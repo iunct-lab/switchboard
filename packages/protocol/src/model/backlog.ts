@@ -358,8 +358,11 @@ export const BacklogQueue = z.object({
 });
 export type BacklogQueue = z.infer<typeof BacklogQueue>;
 
-/** `PUT /api/backlog/queue`: what changes; the fields left out stay. */
-export const BacklogQueueInput = z.object({ enabled: z.boolean().optional(), concurrency: BacklogQueueConcurrency.optional(), items: z.array(BacklogQueueEntry).optional() }).strict();
+/** `PUT /api/backlog/queue`: what changes; the fields left out stay. `add` appends the entries not yet queued (nothing is removed), so it cannot go with `items`. */
+export const BacklogQueueInput = z
+  .object({ enabled: z.boolean().optional(), concurrency: BacklogQueueConcurrency.optional(), items: z.array(BacklogQueueEntry).optional(), add: z.array(BacklogQueueEntry).optional() })
+  .strict()
+  .refine((v) => !(v.items && v.add), { message: "items and add cannot be sent together" });
 export type BacklogQueueInput = z.infer<typeof BacklogQueueInput>;
 
 /**

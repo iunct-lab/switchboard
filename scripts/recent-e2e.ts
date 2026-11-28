@@ -131,7 +131,8 @@ try {
   await call("Page.navigate", { url: `${page}/` });
 
   await click(`[...document.querySelectorAll('.rail-list button.it')].find((b) => b.querySelector('.t')?.textContent === 'task-e2e')`, "open the task from the rail");
-  await click(`[...document.querySelectorAll('.subtabs button')].find((b) => b.textContent.trim() === 'ターミナル')`, "ターミナル tab");
+  // the task view sets its tab back to the conversation in an effect after it mounts, and a click right after the open can land before that, so press again until the tab stays selected
+  await until(() => evaluate(`(() => { const b = [...document.querySelectorAll('.subtabs button')].find((x) => x.textContent.trim() === 'ターミナル'); if (!b) return false; if (b.classList.contains('on')) return true; b.click(); return false; })()`), "ターミナル tab");
 
   const message = await until(() => evaluate(`document.querySelector('.recent-check')?.innerText ?? ''`), "the passkey question appears");
   assert(message.includes("操作の前にパスキーで確かめてください"), `question text: ${message}`);

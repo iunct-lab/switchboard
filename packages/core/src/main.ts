@@ -142,8 +142,9 @@ const adapters = [
 const fakeSuggester: Suggester = {
   // eslint-disable-next-line @typescript-eslint/require-await
   async suggest(ctx) {
-    const runner = (["codex", "dak", "claude"] as const).find((r) => ctx.available.has(r)) ?? "claude";
-    return { runner, reason: "開発用スタブの提案（SWITCHBOARD_SUGGESTER=fake）", ruleId: "llm", model: null, available: ctx.available.has(runner), alternatives: [], llm: null };
+    const runner = (["codex", "dak", "claude"] as const).find((r) => ctx.available.has(r));
+    if (!runner) throw new Error("no runner is installed");
+    return { runner, reason: "開発用スタブの提案（SWITCHBOARD_SUGGESTER=fake）", ruleId: "llm", model: null, available: true, alternatives: [], llm: null };
   },
 };
 

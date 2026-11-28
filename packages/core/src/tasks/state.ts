@@ -170,7 +170,7 @@ export interface TaskManagerOptions {
    * The router. The suggestion is recomputed here at creation time (never taken from the client) so the decision
    * log cannot be poisoned and always matches the prompt that was actually submitted.
    */
-  suggest?: (input: NewTaskInput, scope: string[]) => RoutingSuggestion | undefined;
+  suggest?: (input: NewTaskInput, scope: string[]) => RoutingSuggestion | null;
   /**
    * Knowledge approval rules. "allow" answers the ask at once (recorded as by: rule); "ask" leaves it to the
    * user, optionally with the confirm rule that matched so the UI can show why. Absent = ask every time.

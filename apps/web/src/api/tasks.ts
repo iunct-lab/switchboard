@@ -32,6 +32,9 @@ export interface TaskDetail {
 export const OLDER_PAGE = 200;
 
 /** The calls of this group; `api` (index.ts) holds every group's. */
+/** What `/api/tasks/suggest` returns besides a recommendation; without a usable runner the response is only this. */
+type SuggestExtra = { source: string; problems: string[]; cloudPreparation?: CloudPreparation };
+
 export const tasksApi = {
   /** 改善要望にする: the draft the feedback dialog opens with for a task's evaluations. */
   evalsDraft: (id: string) => req<{ text: string }>(`/api/tasks/${id}/evals/draft`),
@@ -51,7 +54,7 @@ export const tasksApi = {
   deviceAuth: (id: string) => req<DeviceAuthView | null>(`/api/tasks/${id}/device-auth`),
   renameTask: (id: string, title: string) => req<Task>(`/api/tasks/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   createTask: (input: CreateTaskInput) => req<Task>("/api/tasks", { method: "POST", body: JSON.stringify(input) }),
-  suggest: (input: SuggestInput) => req<RoutingSuggestion & { source: string; cloudPreparation?: CloudPreparation }>("/api/tasks/suggest", { method: "POST", body: JSON.stringify(input) }),
+  suggest: (input: SuggestInput) => req<(RoutingSuggestion & SuggestExtra) | SuggestExtra>("/api/tasks/suggest", { method: "POST", body: JSON.stringify(input) }),
   send: (id: string, text: string, attachmentIds?: string[]) => req<Task>(`/api/tasks/${id}/send`, { method: "POST", body: JSON.stringify({ text, attachmentIds }) }),
   /** Fork a Task from the finished turn whose `session.end` is at `seq`: the new Task, idle until its first reply. */
   forkTask: (id: string, seq: number) => req<Task>(`/api/tasks/${id}/fork`, { method: "POST", body: JSON.stringify({ seq }) }),

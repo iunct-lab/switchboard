@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import type { BacklogItem, BacklogQueue } from "@switchboard/protocol";
 import { pickTop } from "./backlogQueue.ts";
-import { keepOpen, queueWithSelected, rowsOf, sameRows, selectable, selectedOf, toggleSelected } from "./backlogSelect.ts";
+import { keepOpen, queueAddInput, queueWithSelected, selectedAfterFailure, rowsOf, sameRows, selectable, selectedOf, toggleSelected } from "./backlogSelect.ts";
 
 const item = (number: number, over: Partial<BacklogItem> = {}): BacklogItem =>
   ({ workspaceId: "ws_a", workspaceName: "A", number, title: `t${number}`, type: "pbi", stage: "ready", priority: null, storyPoints: null, createdAt: "2026-11-01T00:00:00Z", ...over }) as BacklogItem;
@@ -18,6 +18,18 @@ describe("backlog selection", () => {
   test("queueWithSelected は同じ番号で workspaceId の違う 2 件を両方足す", () => {
     const q = queue(["ws_a", 1]);
     expect(queueWithSelected(q, [e("ws_b", 1), e("ws_a", 7), e("ws_b", 7)])).toEqual([e("ws_a", 1), e("ws_b", 1), e("ws_a", 7), e("ws_b", 7)]);
+  });
+
+  test("queueAddInput は選んだ組だけを add で送る入力にし、items を含まない", () => {
+    const input = queueAddInput([e("ws_a", 3), { ...e("ws_b", 3), extra: 1 } as never]);
+    expect(input).toEqual({ add: [e("ws_a", 3), e("ws_b", 3)] });
+    expect(Object.keys(input)).toEqual(["add"]);
+  });
+
+  test("selectedAfterFailure は送った組を選んだ順で先に、今の選択のうち送っていない組を後に並べ、workspaceId の違う同じ番号は別に数える", () => {
+    expect(selectedAfterFailure([e("ws_a", 1), e("ws_a", 2)], [e("ws_a", 3), e("ws_a", 1)])).toEqual([e("ws_a", 1), e("ws_a", 2), e("ws_a", 3)]);
+    expect(selectedAfterFailure([e("ws_a", 1)], [e("ws_b", 1)])).toEqual([e("ws_a", 1), e("ws_b", 1)]);
+    expect(selectedAfterFailure([e("ws_a", 1)], [])).toEqual([e("ws_a", 1)]);
   });
 
   test("toggleSelected は選んだ順を保ち、もう一度で外す", () => {

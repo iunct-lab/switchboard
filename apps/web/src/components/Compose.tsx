@@ -164,9 +164,10 @@ export function Compose(props: {
         .then((s) => {
           if (seq !== suggestSeq.current) return;
           if (cloud) { setCloudPreparation(s.cloudPreparation ?? null); return; }
-          setSuggestion(s);
-          suggestionRef.current = s;
-          const r = startRunner(s);
+          const found = "runner" in s ? s : null; // no runner detected that fits: the response has no recommendation
+          setSuggestion(found);
+          suggestionRef.current = found;
+          const r = startRunner(found);
           if (!runnerTouchedRef.current && r) setRunner(r);
         })
         .catch(() => { if (seq === suggestSeq.current && cloud) setCloudPreparationError(t(home.gitStateUnknown)); });
@@ -598,7 +599,6 @@ export function Compose(props: {
               {t(home.suggested)} <RunnerPill runner={suggestion.runner} />
               {suggestion.model && <span> / {t(home.suggestedModel, { model: props.health?.runners?.find((r) => r.id === suggestion.runner)?.models?.find((m) => m.value === suggestion.model)?.label ?? suggestion.model })}</span>}{" "}
               <span>{suggestion.reason}</span>
-              {!suggestion.available && <span className="warn"> — {t(home.notInstalled)}</span>}
               {(suggestion.runner !== runner || model !== (suggestion.model ?? "")) && props.runnerOk.has(suggestion.runner) && (
                 <button
                   className="ghost"

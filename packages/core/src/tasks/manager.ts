@@ -117,7 +117,7 @@ export class TaskManager extends TaskSettings {
    * `opts.deferUntil`: the row is made without starting a runner (status idle); `resumeAt` = that time and
    * `resumeReason` = "start", and the prompt waits in `deferredPrompt` for `startDeferred` (the resume tick, or 今すぐ再開).
    */
-  create(given: NewTaskInput, precomputed?: RoutingSuggestion, afterInsert?: (task: Task) => void, opts: { deferUntil?: number } = {}): Task {
+  create(given: NewTaskInput, precomputed?: RoutingSuggestion | null, afterInsert?: (task: Task) => void, opts: { deferUntil?: number } = {}): Task {
     // the workspace's rules kept on Switchboard's side go after the first prompt, whatever route made the Task —
     // except the one whose prompt has to stay the whole message
     const rules = given.workspaceId && !this.isBareCommand(given.scheduleId) ? this.db.getWorkspace(given.workspaceId)?.rules : undefined;
@@ -145,7 +145,7 @@ export class TaskManager extends TaskSettings {
     const effort = input.effort || savedEffort || null;
     const whyEffort = effort === null ? undefined : this.checkEffort(input.runner, effort);
     if (whyEffort) throw new Error(whyEffort);
-    const suggestion = cloud ? undefined : precomputed ?? this.suggest?.(given, scope); // the routing reads the request alone
+    const suggestion = cloud ? undefined : precomputed !== undefined ? precomputed : this.suggest?.(given, scope); // the routing reads the request alone
     const task: Task = {
       id,
       workspaceId: input.workspaceId ?? null,

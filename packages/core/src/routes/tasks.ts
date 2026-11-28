@@ -205,7 +205,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
             ? readCloudPreparation(input.cwd ?? sc.db.getWorkspace(input.workspaceId!)!.path)
             : { repository: null, branch: null, dirty: null, unpushed: null, warnings: [cloudTransferNotice, "Cloud の開始には Workspace を明示選択してください。"] }
           : undefined;
-        return sc.json({ ...sc.suggestFor(input), source: sc.routing.source, problems: sc.routing.problems, ...(cloudPreparation ? { cloudPreparation } : {}) });
+        return sc.json({ ...(sc.suggestFor(input) ?? {}), source: sc.routing.source, problems: sc.routing.problems, ...(cloudPreparation ? { cloudPreparation } : {}) });
       },
     },
     // The events: the last `limit` (200 by default; 0 = none, the rest only), or with ?before=<seq> the `limit` just

@@ -68,7 +68,7 @@ export const runRoutingAdvice = (sc: Pick<ServerContext, "settings" | "adviceSto
     };
     const primary = (sc.opts.llmSuggester ?? sc.defaultLlmSuggester)(llmCfg, onUsage, taskId);
     if (!primary) return;
-    const { llm } = await new CompositeSuggester(primary, sc.ruleSuggester, llmCfg.timeoutMs, (m) => console.warn(m)).suggest(ctx, sc.adviceStop.signal);
+    const llm = (await new CompositeSuggester(primary, sc.ruleSuggester, llmCfg.timeoutMs, (m) => console.warn(m)).suggest(ctx, sc.adviceStop.signal))?.llm;
     if (llm && !sc.adviceStop.signal.aborted) sc.tasks.attachLlmSuggestion(taskId, llm);
   })().catch((e) => console.warn(`routing: the LLM suggestion for ${taskId} failed (${String((e as Error).message ?? e)})`));
   sc.adviceRunning.add(run);

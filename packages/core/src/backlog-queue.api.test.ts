@@ -332,3 +332,15 @@ test("startFromQueue: a stage Task's place stays taken while its last reply is j
   expect(startedTitles().sort()).toEqual(["#304 実装", "#307 閉じる"]);
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining("(judged)"));
 }, 30_000);
+
+test("PUT queue: items and add together is 400 and the stored queue stays", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  saveQueue(core!.db, { items: queueOf(304) });
+  const before = await getQueue(base);
+  const res = await putQueue(base, { items: queueOf(307), add: queueOf(308) });
+  expect(res.status).toBe(400);
+  expect(JSON.stringify(await res.json())).toContain("items and add cannot be sent together");
+  expect(await getQueue(base)).toEqual(before);
+  expect((await putQueue(base, { add: queueOf(308) })).status).toBe(200);
+  expect((await getQueue(base)).items).toEqual(queueOf(304, 308));
+});
