@@ -7,7 +7,7 @@ import { Db } from "./db.ts";
 import { writePresets, recordPresetUse } from "./presets.ts";
 import { WAIT_CUT_EXIT, WAIT_USAGE } from "../../../ops-kit/src/wait.ts";
 import { dependsWaits } from "./depends-resume.ts";
-import { compareStopConditions, FenceReader, issueOf, outcomeFromStops, reduceStops, reportedLimit, reserveStopRetry, resumableDepends, StopFenceReader, lastStopMark, openStopsPrompt, stopKey, stopMarks, stopRecordsFor, stopRecoveryPrompt, stopWork, stuckSchedule, tasksWithStops } from "./stops.ts";
+import { compareStopConditions, isSlashCommand, FenceReader, issueOf, outcomeFromStops, reduceStops, reportedLimit, reserveStopRetry, resumableDepends, StopFenceReader, lastStopMark, openStopsPrompt, stopKey, stopMarks, stopRecordsFor, stopRecoveryPrompt, stopWork, stuckSchedule, tasksWithStops } from "./stops.ts";
 import { parseArtifactFence } from "./artifacts.ts";
 
 let n = 0;
@@ -311,7 +311,13 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     // the wait rule names the kit's command with the flags it requires and the exit of a cut wait
     expect(plain).toContain("until / while と sleep の繰り返しでは待たない");
     expect(plain).toContain(`exit ${WAIT_CUT_EXIT}`);
-    for (const flag of ["--for", "--timeout", "--on-timeout <fail|proceed>"]) expect({ flag, prompt: plain.includes(`ops-kit wait`) && plain.includes(flag), kit: WAIT_USAGE.includes(flag) }).toEqual({ flag, prompt: true, kit: true });
+    for (const flag of ["--for", "--timeout", "--on-timeout <fail|proceed>", "--key <pr#N|issue#N|job#N>"]) expect({ flag, prompt: plain.includes(`ops-kit wait`) && plain.includes(flag), kit: WAIT_USAGE.includes(flag) }).toEqual({ flag, prompt: true, kit: true });
+
+    // what a cut wait becomes, by its key and by whether it waits for the person's answer
+    expect(plain).toContain("報告の reason は、鍵つきは depends（conditions に鍵。");
+    expect(plain).toContain("鍵が無く人の答えを待つのでない待ちは transient");
+    expect(plain).toContain("鍵が無く人の答えを待つ待ち（--for に回答・承認・確認・レビュー・マージ・昇格など）は decision");
+    expect(plain).toContain("同じ待ちが答えの無いまま 2 回切れたら decision にしてターンを止める");
 
     const mcp = stopRecoveryPrompt([], { ...NONE, workspaceMcp: true });
     expect(mcp).toContain("Workspace MCP の task.note の引数 stop に書きます");
@@ -792,4 +798,14 @@ describe("an answered grant and the next grant of the same series", () => {
     const anew = stop({ id: "g5", reason: "permission", grant: B, answer: reply, at: 3000 });
     expect(reduceStops([a, answered, moved, anew])[0]).toMatchObject({ count: 2, grant: B, next: "decide" });
   });
+});
+
+test("isSlashCommand is a command name as the message's start, not a path", () => {
+  expect(isSlashCommand("/compact")).toBe(true);
+  expect(isSlashCommand("  /pbi-complete 12")).toBe(true);
+  expect(isSlashCommand("/plugin:skill args")).toBe(true);
+  expect(isSlashCommand("/speckit.plan")).toBe(true);
+  expect(isSlashCommand("/振り返り 先週")).toBe(true);
+  expect(isSlashCommand("/var/log/app.log を見て")).toBe(false);
+  expect(isSlashCommand("続けて /compact")).toBe(false);
 });

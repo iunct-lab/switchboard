@@ -5,7 +5,7 @@ import type { Attachment, StopRecord, Task } from "@switchboard/protocol";
 import { REPLY_QUEUED } from "@switchboard/protocol";
 import { withAttachments } from "../attachments.ts";
 import { IN_FLIGHT } from "../task-status.ts";
-import { answerableStops } from "../stops.ts";
+import { answerableStops, isSlashCommand, REPORT_LANGUAGE_LINE } from "../stops.ts";
 import { type HeldReply, type LiveSession, ResumeSupersededError } from "./state.ts";
 import { TaskAdmission } from "./admission.ts";
 import type { TaskManager } from "./manager.ts";
@@ -313,11 +313,15 @@ export abstract class TaskSending extends TaskAdmission {
       }
       go();
       this.disarmIdle(live);
+      // a reply to the runner's open question is taken whole as the answer (AG-UI), a slash command runs only as the
+      // whole message, and a bare schedule's command has no words of Switchboard's: these go as written
+      const plain = !!live.questionAsked || isSlashCommand(text) || this.isBareCommand(task.scheduleId);
+      live.questionAsked = undefined;
       live.turnErrors = [];
       live.turnQuota = undefined;
       live.turnQuestion = undefined;
       live.lastEventAt = Date.now();
-      live.session.send(text, atts);
+      live.session.send(plain ? text : `${REPORT_LANGUAGE_LINE}\n\n${text}`, atts);
       return { task: this.setStatus(taskId, "running"), held: false };
     }
     if (widened && live) this.record(taskId, { t: "status", text: "添付ディレクトリを scope に加えたので、プロセスを再開します（--resume）" });

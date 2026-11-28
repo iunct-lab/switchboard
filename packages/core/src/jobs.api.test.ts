@@ -67,4 +67,27 @@ describe("/api/jobs recheck", () => {
       await core.stop();
     }
   }, 20000);
+  test("a main review asked twice on the same head with no commit between is accepted both times and recorded with that head", async () => {
+    const home = join(root, "home-same-head");
+    const core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["true"], tail: "" }) });
+    try {
+      core.db.insertTask(claudeTask("t-same"));
+      const base = `http://127.0.0.1:${core.server.port}`;
+      const ask = async () => {
+        const r = await fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify({ kind: "review", taskId: "t-same", pr: 7, cwd: repo, promptFile: "prompt.md", outFile: "out.md" }) });
+        expect(r.status).toBe(202);
+        const job = (await j(r)) as Job;
+        for (let i = 0; i < 100 && core.db.getJob(job.id)!.status === "running"; i++) await Bun.sleep(20);
+        return core.db.getJob(job.id)!;
+      };
+      const first = await ask();
+      const second = await ask();
+      expect(second.id).not.toBe(first.id);
+      expect(first.head).toBeTruthy();
+      expect(second.head).toBe(first.head);
+      expect(core.db.getJob(first.id)!.head).toBe(second.head);
+    } finally {
+      await core.stop();
+    }
+  }, 20000);
 });

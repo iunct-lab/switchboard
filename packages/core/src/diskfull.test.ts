@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerAdapter, RunnerSession, StopRecord } from "@switchboard/protocol";
+import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { Db } from "./db.ts";
 import { DISK_CHECK_MS, DISK_FREE_MIN_BYTES, diskFreeBytes, diskFullHit } from "./diskfull.ts";
 import { stopHeld } from "./backlog-pick.ts";
@@ -34,7 +35,7 @@ function fakeAdapter(turns: AgentEvent[][], sends: string[]): RunnerAdapter {
       play();
       const session: RunnerSession = {
         send: (text) => {
-          sends.push(text);
+          sends.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, ""));
           emit({ t: "message.delta", role: "user", text });
           play();
         },

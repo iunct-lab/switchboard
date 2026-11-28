@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { AgentEvent, AnswerPolicy, AskList, AskQuestion, Backlog, RunnerAdapter, RunnerId, RunnerSession } from "@switchboard/protocol";
 import { importing } from "../fixtures/github-import.ts";
 import type { GhRunner } from "./backlog-gh.ts";
+import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 
@@ -43,7 +44,7 @@ export function runner(id: RunnerId, first: AgentEvent[], sent: string[] = [], a
       queueMicrotask(pump);
       return {
         send: (text) => {
-          sent.push(text);
+          sent.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, ""));
           emit({ t: "message.delta", role: "user", text });
           script = after;
           i = 0;

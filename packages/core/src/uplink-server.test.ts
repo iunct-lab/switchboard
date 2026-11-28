@@ -8,6 +8,7 @@ import { importing } from "../fixtures/github-import.ts";
 import { ACTION_FOR_STAGE } from "./backlog-item.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { loadConfig, UPLINK_PREVIEW } from "./config.ts";
+import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { Db } from "./db.ts";
 import { leaseKey, PbiLeases } from "./lease.ts";
 import { awsS3, memoryS3, runCommand, uplinkStores, type AwsRun } from "./s3.ts";
@@ -216,7 +217,7 @@ describe("the lease where a turn starts, resumes and where a Task ends", () => {
       turn();
       let end!: (c: number | null) => void;
       const exited = new Promise<number | null>((r) => (end = r));
-      return { send: (text: string) => { sends.push(text); turn(); }, respondPermission() {}, abort: async () => end(null), close: async () => end(0), exited };
+      return { send: (text: string) => { sends.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, "")); turn(); }, respondPermission() {}, abort: async () => end(null), close: async () => end(0), exited };
     },
   };
   async function bootEnding(s3 = memoryS3()) {

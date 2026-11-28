@@ -18,7 +18,6 @@ const CONFIRMED = [{ name: "check", run: "make check" }];
 const base = (over: Partial<PrFacts> = {}): PrFacts => ({
   files: [{ path: "src/a.ts", additions: 20, deletions: 5 }],
   checks: [{ name: "test", conclusion: "SUCCESS" }],
-  unresolvedThreads: 0,
   mergeState: "CLEAN",
   reviewed: true,
   ...over,

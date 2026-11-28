@@ -8,7 +8,7 @@ import { STOP_NOTE } from "./evals.ts";
 import { consecutiveStops, lastStopWasDaemon, MAX_STOP_RESUMES, RESUME_CAP_STOP, STOP_RESUME_PROMPT } from "./interrupted.ts";
 import { asksFromTasks } from "./asks.ts";
 import { FALLBACK_DELAY_MS, GITHUB_NOTE, GITHUB_RESUME_PROMPT, GITHUB_WINDOW_MS, LATE_RETRY_MS, MAX_CONSECUTIVE_STOPS, MAX_FALLBACK_DELAY_MS, PAST_GRACE_MS, PROBE_AFTER_MS, RESUME_MARGIN_MS, RESUME_PROMPT, RateLimitResumer, type ResumeTunables, detectLimitStop, fallbackNote, fallbackRunner, fmtTime, githubLimitHit, isLimitText, jobsAtLimit, parseResetBanner, planResumeAt, resetFromQuota, usesGraphql } from "./ratelimit.ts";
-import { parseStopReport, reduceStops } from "./stops.ts";
+import { parseStopReport, reduceStops, REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { ResumeSupersededError } from "./tasks/state.ts";
 import { TaskManager } from "./tasks/manager.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
@@ -158,7 +158,7 @@ function fakeAdapter(turns: AgentEvent[][], starts: StartOptions[], sends: strin
             ctl.failSend = false;
             throw new Error("runner process has exited; resume the task instead");
           }
-          sends.push(text);
+          sends.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, ""));
           emit({ t: "message.delta", role: "user", text });
           play();
         },
@@ -732,7 +732,7 @@ describe("rate limit: RateLimitResumer", () => {
         });
         return {
           send: (text) => {
-            sends.push(text);
+            sends.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, ""));
             e({ t: "message.delta", role: "user", text }); // as every adapter echoes what it sends
           },
           respondPermission: () => undefined,

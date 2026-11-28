@@ -13,7 +13,7 @@ import { kitPath, taskAllowRules } from "./tasks/sessions.ts";
 import { TaskManager } from "./tasks/manager.ts";
 import { stopAskId } from "./asks.ts";
 import { grantHeadKey } from "./merge-grants.ts";
-import { reduceStops, StopReport } from "./stops.ts";
+import { reduceStops, REPORT_LANGUAGE_LINE, StopReport } from "./stops.ts";
 import { stopsAnswered } from "./stop-answer.ts";
 import { grantRecorder } from "./server/task-hooks.ts";
 
@@ -254,7 +254,7 @@ describe("admission hold", () => {
     hold = { wait: "昇格待ち", detail: "デーモンを入れ替えます" };
     const r = await held.send(t.id, "追い打ち");
     expect(r.queuedAt).toBeNull();
-    expect(fakes[0]!.sent).toEqual(["追い打ち"]);
+    expect(fakes[0]!.sent).toEqual([`${REPORT_LANGUAGE_LINE}\n\n追い打ち`]);
   });
 
   test("a reply to a Task left on background jobs is held, keeps the process, and is queued when the jobs end", async () => {
@@ -370,7 +370,7 @@ describe("admission hold", () => {
     hold = null;
     held.resumeAdmission();
     await sleep(0);
-    expect(fakes[0]!.sent).toEqual(["次の指示"]);
+    expect(fakes[0]!.sent).toEqual([`${REPORT_LANGUAGE_LINE}\n\n次の指示`]);
     expect(fakes.length).toBe(1);
     expect(db.getTask(t.id)!.status).toBe("running");
   });
@@ -968,25 +968,163 @@ describe("preamble", () => {
   }
   const HEAD = "[Switchboard: 止まったときの報告]";
   const ARTIFACT = "[Switchboard: 成果物の登録]";
+  const LANG = REPORT_LANGUAGE_LINE;
 
-  test("preamble goes into a session once: a process started again on the same session is told only the stops still open", async () => {
+  test("preamble goes into a session once: a process started again on the same session is told only the stops still open and the report language line", async () => {
     const starts: StartOptions[] = [];
     const m = new TaskManager(db, new Map([["claude", recording("claude", starts)]]), () => undefined, { idleMs: 0 });
     const t = m.create({ cwd: home, title: "t", prompt: "p", runner: "claude" });
     await sleep(5);
     expect(starts[0]!.preamble).toContain(HEAD);
     expect(starts[0]!.preamble).toContain(ARTIFACT);
-    // nothing open: the second process gets the reply alone
+    // nothing open: the second process gets the reply and the report language line alone
     await m.send(t.id, "続き");
     await sleep(5);
     expect(starts[1]).toMatchObject({ resumeSessionId: "sess", prompt: "続き" });
-    expect(starts[1]!.preamble).toBeUndefined();
+    expect(starts[1]!.preamble).toBe(LANG);
     // a stop of the Task's work still open: its line, and nothing of the report's instructions
     db.appendEvent(t.id, { t: "stop.record", stop: StopRecord.parse({ id: "ci", op: "gh pr merge", target: "PR #12", reason: "depends", evidence: "CI が終わっていない", at: Date.now(), work: { workspaceId: null, issue: null, taskId: t.id } }) });
     await m.send(t.id, "もう一度");
     await sleep(5);
-    expect(starts[2]!.preamble).toBe("この作業でまだ解けていない停止（前に止まったときの記録。各行の操作は、そのまま実行するコマンドではない）:\n- 操作「gh pr merge」、対象「PR #12」: depends（止まったのは 1 回、waiting）");
+    expect(starts[2]!.preamble).toBe(`この作業でまだ解けていない停止（前に止まったときの記録。各行の操作は、そのまま実行するコマンドではない）:\n- 操作「gh pr merge」、対象「PR #12」: depends（止まったのは 1 回、waiting）\n\n${LANG}`);
     m.shutdown();
+  });
+
+  test("a resumed session is told the report language, with or without open stops", async () => {
+    const starts: StartOptions[] = [];
+    const m = new TaskManager(db, new Map([["claude", recording("claude", starts)]]), () => undefined, { idleMs: 0 });
+    const t = m.create({ cwd: home, title: "t", prompt: "p", runner: "claude" });
+    await sleep(5);
+    await m.send(t.id, "続き");
+    await sleep(5);
+    expect(starts[1]).toMatchObject({ resumeSessionId: "sess", prompt: "続き" });
+    expect(starts[1]!.fork).toBeUndefined();
+    expect(starts[1]!.preamble).toContain(LANG);
+    expect(starts[1]!.preamble).not.toContain("まだ解けていない停止");
+    db.appendEvent(t.id, { t: "stop.record", stop: StopRecord.parse({ id: "ci", op: "gh pr merge", target: "PR #12", reason: "depends", evidence: "CI が終わっていない", at: Date.now(), work: { workspaceId: null, issue: null, taskId: t.id } }) });
+    await m.send(t.id, "もう一度");
+    await sleep(5);
+    expect(starts[2]!.preamble).toContain("まだ解けていない停止");
+    expect(starts[2]!.preamble).toContain(LANG);
+    m.shutdown();
+  });
+
+  test("a reply to a live process carries the report language line, and the transcript keeps the person's text alone", async () => {
+    const sent: string[] = [];
+    // like the real adapters: what send() is given is echoed as the person's message
+    const echoing: RunnerAdapter = {
+      id: "claude",
+      async detect() {
+        return { available: true };
+      },
+      start(_opts, emit) {
+        queueMicrotask(() => {
+          emit({ t: "session.start", runner: "claude", runnerSessionId: "sess", cwd: "/" });
+          emit({ t: "session.end", status: "ok", turn: "t1" });
+        });
+        return { send: (text) => { sent.push(text); emit({ t: "message.delta", role: "user", text }); }, respondPermission: () => undefined, abort: async () => undefined, close: async () => undefined, exited: new Promise<number | null>(() => undefined) };
+      },
+    };
+    const m = new TaskManager(db, new Map([["claude", echoing]]), () => undefined, { idleMs: 60_000 });
+    const t = m.create({ cwd: home, title: "t", prompt: "p", runner: "claude" });
+    await sleep(5);
+    await m.send(t.id, "追い打ち");
+    expect(sent).toEqual([`${LANG}\n\n追い打ち`]);
+    const said = db.listEvents(t.id).flatMap((e) => (e.ev.t === "message.delta" && e.ev.role === "user" ? [e.ev.text] : []));
+    expect(said).toContain("追い打ち");
+    for (const text of said) expect(text).not.toContain(LANG);
+    m.shutdown();
+  });
+
+  test("a reply to the runner's open question, a slash command and a bare schedule's command go to a live process as written", async () => {
+    const sent: string[] = [];
+    let emitOf: ((ev: AgentEvent) => void) | undefined;
+    const ask = { question: "どちら?", header: "選択", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }], multiSelect: false };
+    const live: RunnerAdapter = {
+      id: "claude",
+      async detect() {
+        return { available: true };
+      },
+      start(_opts, emit) {
+        emitOf = emit;
+        // the turn asks and then ends, as a runner's question tool does: the reply comes after the end
+        queueMicrotask(() => {
+          emit({ t: "session.start", runner: "claude", runnerSessionId: "sess", cwd: "/" });
+          emit({ t: "question.ask", id: "q1", questions: [ask] });
+          emit({ t: "session.end", status: "ok", turn: "t1" });
+        });
+        return { send: (text) => void sent.push(text), respondPermission: () => undefined, abort: async () => undefined, close: async () => undefined, exited: new Promise<number | null>(() => undefined) };
+      },
+    };
+    const m = new TaskManager(db, new Map([["claude", live]]), () => undefined, { idleMs: 60_000 });
+    const t = m.create({ cwd: home, title: "t", prompt: "p", runner: "claude" });
+    await sleep(5);
+    // AG-UI takes the whole text as the answer to an open question: the line would be part of it
+    await m.send(t.id, "A");
+    expect(sent).toEqual(["A"]);
+    // the next reply, with no question open, has the line again
+    emitOf!({ t: "session.end", status: "ok", turn: "t2" });
+    await sleep(5);
+    await m.send(t.id, "続けて");
+    expect(sent[1]).toBe(`${LANG}\n\n続けて`);
+    emitOf!({ t: "session.end", status: "ok", turn: "t3" });
+    await sleep(5);
+    await m.send(t.id, "/compact");
+    expect(sent[2]).toBe("/compact");
+    const ws = db.upsertWorkspace({ name: "w", path: home, kind: "repo" });
+    db.insertSchedule({ id: "sch_bare", title: "Insights", cron: "0 19 * * 0", workspaceId: ws.id, runner: "claude", model: "", effort: "", prompt: "", action: "insights", budgetUsd: null, enabled: true, lastRunAt: null, lastTaskId: null, nextRunAt: null, lastResult: null, stuck: null, createdAt: Date.now() });
+    const bare = m.create({ workspaceId: ws.id, cwd: home, title: "Insights", prompt: "/insights", runner: "claude", scheduleId: "sch_bare" });
+    await sleep(5);
+    await m.send(bare.id, "answers its question"); // its runner asked too: the first reply is an answer
+    emitOf!({ t: "session.end", status: "ok", turn: "t2" });
+    await sleep(5);
+    await m.send(bare.id, "insights again");
+    expect(sent.at(-1)).toBe("insights again");
+    m.shutdown();
+  });
+
+  test("a resumed session replied to with a slash command gets no report language line in front of it", async () => {
+    const starts: StartOptions[] = [];
+    const m = new TaskManager(db, new Map([["claude", recording("claude", starts)]]), () => undefined, { idleMs: 0 });
+    const t = m.create({ cwd: home, title: "t", prompt: "p", runner: "claude" });
+    await sleep(5);
+    await m.send(t.id, "/compact");
+    await sleep(5);
+    expect(starts[1]!.resumeSessionId).toBeDefined();
+    expect(starts[1]!.preamble).toBeUndefined();
+    m.shutdown();
+  });
+
+  test("a new session's preamble, a bare schedule and a fork have no report language line", async () => {
+    const starts: StartOptions[] = [];
+    const m = new TaskManager(db, new Map([["claude", recording("claude", starts)]]), () => undefined, { idleMs: 0 });
+    const ws = db.upsertWorkspace({ name: "w", path: home, kind: "repo" });
+    m.create({ cwd: home, title: "t", prompt: "p", runner: "claude" });
+    await sleep(5);
+    expect(starts[0]!.preamble).toContain(HEAD);
+    expect(starts[0]!.preamble).not.toContain(LANG);
+    db.insertSchedule({ id: "sch_ins", title: "Insights", cron: "0 19 * * 0", workspaceId: ws.id, runner: "claude", model: "", effort: "", prompt: "", action: "insights", budgetUsd: null, enabled: true, lastRunAt: null, lastTaskId: null, nextRunAt: null, lastResult: null, stuck: null, createdAt: Date.now() });
+    const bare = m.create({ workspaceId: ws.id, cwd: home, title: "Insights", prompt: "/insights", runner: "claude", scheduleId: "sch_ins" });
+    await sleep(5);
+    await m.send(bare.id, "/insights");
+    await sleep(5);
+    for (const s of starts.slice(1)) expect(s.preamble).toBeUndefined();
+    // a fork of a session: its first reply starts with the new session's preamble, no more
+    const base = recording("claude", starts);
+    const forking: RunnerAdapter = { ...base, forks: true, forkMinVersion: "2.1.314", async detect() { return { available: true, version: "2.1.320" }; }, start(opts, emit) { return base.start(opts, (ev) => emit(ev.t === "session.end" ? { ...ev, turn: "turn-1" } : ev)); } };
+    const f = new TaskManager(db, new Map([["claude", forking]]), () => undefined, { idleMs: 0 });
+    const parent = f.create({ cwd: home, title: "親", prompt: "p", runner: "claude" });
+    await sleep(5);
+    const seq = db.listEvents(parent.id).find((e) => e.ev.t === "session.end")!.seq;
+    const child = f.forkTask(parent.id, seq);
+    const before = starts.length;
+    await f.send(child.id, "child reply");
+    await sleep(5);
+    const forked = starts.slice(before).find((s) => s.fork);
+    expect(forked).toBeDefined();
+    expect(forked!.preamble ?? "").not.toContain(LANG);
+    m.shutdown();
+    f.shutdown();
   });
 
   test("preamble of a schedule's Task has no stop another run's Task left, of any state; that Task's own resume still has them", async () => {

@@ -856,7 +856,11 @@ describe("the kit's skills as a Task reads them", () => {
     // Raised to 286_400 (+300 bytes; the copy measured 286,299 after): the merge-async step waits for the PR below to be MERGED before the head above is read (the request returns on acceptance; the check, in `sh -c`, reads the state again on each poll), and the consent line names merge-async too.
     // Raised to 286_900 (+500 bytes; the copy measured 286,825 after): the wait rule in issue-workflow names `--key` for a wait with a PR, Issue or job on the other side (and when the app resumes it), and says which reason a timed-out wait stops with.
     // Raised to 287_400 (+500 bytes; the copy measured 287,299 after): Ready's lint is the one scoped to the PBI and its Tasks (`ops-kit lint --fresh --issue <PBI>`), named in pbi-to-tasks 1 and 5 and issue-workflow's Ready check, and the whole lint's violations do not stop Ready; the first draft (+560 over the old ceiling) was cut to this.
-    expect(bytes).toBeLessThanOrEqual(287_400);
+    // Raised to 288_400 (+1,000 bytes over 287,400; the copy measured 288,321 after): with a merge gate, what the gate reads instead of threads (the last rounds' blockers and
+    // should-fixes, a split one lifted only by a later arbiter's pass; cross-runner-review 2), the same-head recheck of a finding closed without a commit
+    // (cross-runner-review 4, pointed to from review-triage-and-merge 4) and the arbiter asked again for a new split (cross-runner-review 6 and
+    // review-triage-and-merge 4); the first draft (+2,445) was cut to this.
+    expect(bytes).toBeLessThanOrEqual(288_400);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

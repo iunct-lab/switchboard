@@ -8,7 +8,8 @@ import { mergeRecordsOf } from "../packages/core/src/merge-records";
 import { changeRepoOf, grantHeadKey } from "../packages/core/src/merge-grants";
 import { noteMergeGrant } from "../packages/core/src/server/task-hooks";
 import recorded from "./merge-gate.recorded.json";
-import { ciOf } from "./merge-gate-records";
+import { ciOf, openFindingsOf } from "./merge-gate-records";
+import { arbiterResult, reviewResult } from "../packages/core/src/jobs";
 import type { MergeRecordJob } from "../ops-kit/src/merge-records";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -59,7 +60,6 @@ afterAll(() => { if (savedRepo === undefined) delete process.env.GH_REPO; else p
 const base = (over: Partial<PrFacts> = {}): PrFacts => ({
   files: [{ path: "packages/core/src/tasks/manager.ts", additions: 20, deletions: 5 }],
   checks: [{ name: "test", conclusion: "SUCCESS" }],
-  unresolvedThreads: 0,
   mergeState: "CLEAN",
   // the app ran a main review and an attacking review that passed (the attacking one is read only for a PR that needs one (attackPaths); the tests of that rule leave it out with `noAttack`)
   reviewed: true,
@@ -197,10 +197,6 @@ describe("merge-gate judge", () => {
     expect(judge(base({ checks: [] }), off).reasons).toEqual(["CI のチェックが 1 つも無い"]);
   });
 
-  test("an unresolved review thread stops", () => {
-    expect(judge(base({ unresolvedThreads: 2 }), off).reasons).toEqual(["解決していないレビュースレッドが 2 件ある"]);
-  });
-
   test("no recorded main review stops, with the reason naming the record", () => {
     const j = judge(base({ reviewed: undefined }), off);
     expect(j.verdict).toBe("stop");
@@ -308,16 +304,83 @@ describe("attack review", () => {
   });
 });
 
+describe("open findings of the newest review round", () => {
+  const open = (path = "a.ts", line = 4) => [{ severity: "should-fix" as const, path, line, repeat: false }];
+  const reasonsOf = (j: ReturnType<typeof judge>) => j.reasons.filter((r) => r.includes("blocker・should-fix"));
+
+  test("a main review round that left a should-fix stops the PR, with its place", () => {
+    const j = judge(base({ reviewOpen: open() }), off);
+    expect(j.verdict).toBe("stop");
+    expect(reasonsOf(j)).toEqual([expect.stringContaining("主レビューの最後の回")]);
+    expect(reasonsOf(j)[0]).toContain("1 件残っている: a.ts:4");
+  });
+
+  test("a blocker of the attacking review's newest round stops the PR; a finding with no place says so", () => {
+    const j = judge(base({ attackOpen: [{ severity: "blocker", path: "", line: 0, repeat: false }] }), off);
+    expect(j.verdict).toBe("stop");
+    expect(reasonsOf(j)).toEqual([expect.stringContaining("攻める側のレビューの最後の回")]);
+    expect(reasonsOf(j)[0]).toContain("（場所なし）");
+  });
+
+  test("neither --allow-large nor the person's grant of the head lifts it", () => {
+    const j = judge(base({ head: HEAD, granted: true, reviewOpen: open(), attackOpen: open("b.ts", 2) }), { allowLarge: true });
+    expect(j.verdict).toBe("stop");
+    expect(reasonsOf(j)).toHaveLength(2);
+  });
+
+  // jobs as the app records them, one after another (each starts after the one before it ended), their results made by the app's own readers
+  const NEXT = "e".repeat(40);
+  const at = (text: string, id: number, over: Partial<MergeRecordJob> = {}) => ({ id, kind: "review", taskId: "t", pr: 1, runner: "claude", status: "pass", exitCode: 0, startedAt: id * 10, endedAt: id * 10 + 5, repo: "o/r", head: HEAD, base: null, as: null, kinds: [], result: { review: reviewResult(text) }, ...over }) as MergeRecordJob;
+  const arbiter = (id: number) => ({ ...at("", id, { as: "arbiter" }), result: { review: arbiterResult("### Rulings\n- none\n\n### Viewpoints\n- none\n") } }) as MergeRecordJob;
+  const facts = async (jobs: MergeRecordJob[], head = HEAD, over: Partial<PrFacts> = {}) => {
+    const reviewOpen = await openFindingsOf(jobs, (h) => h === head, "main");
+    return base({ reviewed: true, ...over, ...(reviewOpen.length ? { reviewOpen } : {}) });
+  };
+
+  test("from the review output: the round's own should-fix stops the judgement, a later clean round at the head lets it merge", async () => {
+    const dirty = at("[claude] review\n\n### Findings\n- [should-fix] `a.ts:4` — split.\n", 1);
+    const clean = at("[claude] review\n\n### Findings\n- none\n", 2);
+    expect(judge(await facts([dirty]), off).verdict).toBe("stop");
+    expect(judge(await facts([dirty, clean]), off).verdict).toBe("merge");
+  });
+
+  test("a finding the review raised again (Repeat of:) is lifted by the arbiter's pass after the round, and stops without one", async () => {
+    const split = at("[claude] review\n\n### Findings\n- [should-fix] `a.ts:4` — still. Repeat of: a.ts:4\n", 1);
+    expect(judge(await facts([split]), off).verdict).toBe("stop");
+    expect(judge(await facts([split, arbiter(2)]), off).verdict).toBe("merge");
+    // an arbiter asked before the round ended did not read it
+    expect(judge(await facts([{ ...split, endedAt: 50 }, arbiter(2)]), off).verdict).toBe("stop");
+  });
+
+  test("a finding that is not split stays open after the arbiter's pass", async () => {
+    const plain = at("[claude] review\n\n### Findings\n- [should-fix] `a.ts:4` — still.\n", 1);
+    expect(judge(await facts([plain, arbiter(2)]), off).verdict).toBe("stop");
+  });
+
+  test("a clean round at a head that is not the PR's does not lift the blocker of the round at the head", async () => {
+    const dirty = at("[claude] review\n\n### Findings\n- [blocker] `a.ts:4` — broken.\n", 1);
+    const stale = at("[claude] review\n\n### Findings\n- none\n", 2, { head: NEXT });
+    expect(judge(await facts([dirty, stale]), off).verdict).toBe("stop");
+  });
+
+  test("a direct PR: a commit after the round that left a finding, with no round since, still stops", async () => {
+    const dirty = at("[claude] review\n\n### Findings\n- [blocker] `a.ts:4` — broken.\n", 1);
+    const direct = { reviewed: undefined, direct: true as const };
+    expect(judge(await facts([dirty], NEXT, direct), off).verdict).toBe("stop");
+    expect(judge(await facts([], NEXT, direct), off).verdict).toBe("merge");
+  });
+});
+
 describe("direct PR (branch sb/direct-)", () => {
   const noReview = { reviewed: undefined };
   test("a direct PR with no large reason merges without a main review and says so", () => {
     expect(judge(base({ direct: true, ...noReview }), off)).toEqual({ verdict: "merge", impact: "small", reasons: [], ask: [], recheck: [], reviewSkipped: true });
   });
 
-  test("a direct PR still needs CI, resolved threads and CLEAN", () => {
-    const j = judge(base({ direct: true, ...noReview, checks: [], unresolvedThreads: 1, mergeState: "BEHIND" }), off);
+  test("a direct PR still needs CI and CLEAN", () => {
+    const j = judge(base({ direct: true, ...noReview, checks: [], mergeState: "BEHIND" }), off);
     expect(j.verdict).toBe("stop");
-    expect(j.reasons).toHaveLength(3);
+    expect(j.reasons).toHaveLength(2);
     expect(j.reasons.join("\n")).not.toContain("主レビュー");
   });
 
@@ -976,7 +1039,6 @@ describe("recheck", () => {
 
   test.each([
     ["a failing CI", { checks: [{ name: "test", conclusion: "FAILURE" }] }, "CI のチェック test が FAILURE"],
-    ["an unresolved thread", { unresolvedThreads: 1 }, "解決していないレビュースレッドが 1 件ある"],
     ["no recorded main review", { reviewed: undefined }, "この head（か、この PR のコミットが同じ差分で入った head）で合格した主レビューの仕事の記録が無い（アプリで回したレビュー。コメントでは満たされない）"],
     ["not CLEAN", { mergeState: "BLOCKED" }, "mergeStateStatus が CLEAN でない: BLOCKED"],
   ] as const)("a mark does not lift %s", (_, over, reason) => {
@@ -1217,11 +1279,10 @@ describe("merge-gate readPr", () => {
   };
 
   test("maps gh output to PrFacts; no comment is read", async () => {
-    const f = await readPr(1, fake(threads([{ isResolved: true }, { isResolved: false }])));
+    const f = await readPr(1, fake({}));
     expect(f).toEqual({
       files: [{ path: "a.ts", additions: 1, deletions: 2 }],
       checks: [{ name: "CI", conclusion: "SUCCESS" }, { name: "labels", conclusion: "" }],
-      unresolvedThreads: 1,
       mergeState: "CLEAN",
       subject: "PR #1",
       head: "abc123",
@@ -1237,7 +1298,7 @@ describe("merge-gate readPr", () => {
     const v = { ...view, files: [{ path: "scripts/promote.ts", additions: 400, deletions: 0, changeType: "MODIFIED" }], headRefOid: HEAD, baseRefOid: BASE };
     const owner = (body: string) => ({ body, createdAt: "2026-09-24T11:30:00Z", author: { login: "x" }, authorAssociation: "OWNER" });
     const comments = [owner("[claude] review\n\n### Findings\n- none"), owner("[claude] attack\n\n### Findings\n- none"), owner(`[recheck] size pass ${HEAD}`), owner(`[local-ci] pass ${HEAD} base=${BASE}\n\n結果`)];
-    const run = (withComments: unknown[]) => async (args: string[]) => JSON.stringify(args[0] === "pr" ? { ...v, comments: withComments } : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : threads([]));
+    const run = (withComments: unknown[]) => async (args: string[]) => JSON.stringify(args[0] === "pr" ? { ...v, comments: withComments } : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : {});
     const judged = async (jobs: MergeRecordJob[]) => judge(await readPr(1, run(comments), REPO, { root: process.cwd(), url: "unused" }, undefined, async () => jobs), off);
     const none = await judged([]);
     expect(none.verdict).toBe("stop");
@@ -1258,11 +1319,22 @@ describe("merge-gate readPr", () => {
     }
   });
 
+  test("readPr reads the open findings of the last main and attacking rounds from the jobs", async () => {
+    const HEAD = "0123456789abcdef0123456789abcdef01234567";
+    const v = { ...view, files: [{ path: "scripts/promote.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }], headRefOid: HEAD };
+    const run = async (args: string[]) => JSON.stringify(args[0] === "pr" ? { ...v, comments: [] } : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : {});
+    const dirty = { review: { findings: [{ severity: "should-fix", path: "a.ts", line: 4 }], firstLine: "[claude] review" } };
+    const read = (jobs: MergeRecordJob[]) => readPr(1, run, REPO, { root: process.cwd(), url: "unused" }, undefined, async () => jobs);
+    const f = await read([reviewJob(HEAD, { result: dirty }), reviewJob(HEAD, { as: "attack", result: dirty })]);
+    expect([f.reviewOpen, f.attackOpen]).toEqual([[{ severity: "should-fix", path: "a.ts", line: 4, repeat: false }], [{ severity: "should-fix", path: "a.ts", line: 4, repeat: false }]]);
+    expect(await read([reviewJob(HEAD)])).not.toHaveProperty("reviewOpen");
+  });
+
   /** A PR with an ask reason (a security path) and every other condition met: the app's jobs of the head, a green CI run. */
   const askedPr = (head: string, over: Record<string, unknown> = {}) => {
     const v = { ...view, files: [{ path: "src/auth/session.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }], headRefOid: head, baseRefOid: "f".repeat(40), ...over };
     const green = { workflow_runs: [{ id: 1, name: "CI", status: "completed", conclusion: "success", created_at: "2026-09-24T12:00:00Z" }] };
-    const run = async (args: string[]) => JSON.stringify(args[0] === "pr" ? v : args[1]?.includes("/actions/runs") ? green : threads([]));
+    const run = async (args: string[]) => JSON.stringify(args[0] === "pr" ? v : args[1]?.includes("/actions/runs") ? green : {});
     const jobs = [reviewJob(head), reviewJob(head, { as: "attack" })];
     return { run, jobs };
   };
@@ -1288,7 +1360,7 @@ describe("merge-gate readPr", () => {
     const HEAD = "0123456789abcdef0123456789abcdef01234567";
     const v = { ...view, headRefName: "sb/direct-x", headRefOid: HEAD, baseRefOid: "f".repeat(40), comments: [] };
     const green = { workflow_runs: [{ id: 1, name: "CI", status: "completed", conclusion: "success", created_at: "2026-09-24T12:00:00Z" }] };
-    const run = async (args: string[]) => JSON.stringify(args[0] === "pr" ? v : args[1]?.includes("/actions/runs") ? green : threads([]));
+    const run = async (args: string[]) => JSON.stringify(args[0] === "pr" ? v : args[1]?.includes("/actions/runs") ? green : {});
     const read = (direct: boolean) => readPrWith(1, run, REPO, { root: process.cwd(), url: "unused" }, undefined, async () => ({ jobs: [], granted: false, direct }));
     const named = judge(await read(false), off);
     expect(named.verdict).toBe("stop");
@@ -1358,7 +1430,6 @@ describe("merge-gate readPr", () => {
         if (args[0] === "pr" && args[1] === "list") return JSON.stringify("stackAbove" in c && args.includes("work-" + c.pr) ? [{ number: 99, headRefName: "work-99" }] : []);
         if (args[0] === "api" && args[1] === "--paginate") return c.filesApi.join("\n");
         if (args[0] === "api" && args[1]!.includes("/actions/runs")) return JSON.stringify({ workflow_runs: c.runs });
-        if (args[0] === "api" && args[1] === "graphql") return JSON.stringify(threads(Array.from({ length: c.threads.totalCount }, (_, i) => ({ isResolved: i >= c.threads.unresolved }))));
         throw new Error(`not recorded: ${args.join(" ")}`);
       };
       const records = (direct: boolean) => async (_repo: string, prs: number[]) => ({ jobs: c.records.jobs.filter((j) => prs.includes(j.pr)) as unknown as MergeRecordJob[], granted: c.records.granted, direct });
@@ -1385,7 +1456,7 @@ describe("merge-gate readPr", () => {
   test("the app out of reach is no judgement", async () => {
     const keyed = appWith([]).env;
     const noKey = { MERGE_RECORDS_URL: "http://app.test" }; // an address with no key file
-    const run = async (args: string[]) => JSON.stringify(args[0] === "pr" ? view : args[1]?.includes("/actions/runs") ? runs : threads([]));
+    const run = async (args: string[]) => JSON.stringify(args[0] === "pr" ? view : args[1]?.includes("/actions/runs") ? runs : {});
     const errs: string[] = [];
     const refuse = (async () => { throw new Error("connect refused"); }) as unknown as typeof fetch;
     const error = (async () => new Response("down", { status: 500 })) as unknown as typeof fetch;
@@ -1399,13 +1470,13 @@ describe("merge-gate readPr", () => {
 
   test("the PR's comments are not asked of GitHub at all", async () => {
     calls.length = 0;
-    await readPr(1, fake(threads([])));
+    await readPr(1, fake({}));
     expect(calls.find((a) => a[0] === "pr")!.join(" ")).not.toContain("comments");
   });
 
   test("CI comes from the head commit's Actions runs, not statusCheckRollup (a fine-grained token has no Checks)", async () => {
     calls.length = 0;
-    await readPr(1, fake(threads([])));
+    await readPr(1, fake({}));
     expect(calls[0]!.join(" ")).not.toContain("statusCheckRollup");
     expect(calls[0]!.join(" ")).toContain("headRefOid");
     expect(calls.find((a) => a[0] === "api" && a[1]!.includes("/actions/runs"))![1]).toBe(`repos/${REPO}/actions/runs?head_sha=abc123&per_page=100`);
@@ -1431,7 +1502,7 @@ describe("merge-gate readPr", () => {
         if (text === undefined) throw new Error("404");
         return text;
       }
-      return JSON.stringify(args[0] === "pr" ? { ...view, baseRefOid: "base1", files: rows.map((x) => ({ path: x.filename, additions: 1, deletions: 1 })) } : args[1]?.includes("/actions/runs") ? runs : threads([]));
+      return JSON.stringify(args[0] === "pr" ? { ...view, baseRefOid: "base1", files: rows.map((x) => ({ path: x.filename, additions: 1, deletions: 1 })) } : args[1]?.includes("/actions/runs") ? runs : {});
     };
     return { asked, facts: readPr(1, run) };
   };
@@ -1458,7 +1529,7 @@ describe("merge-gate readPr", () => {
     ]);
     // a PR with no host file reads no diff and no file
     calls.length = 0;
-    await readPr(1, fake(threads([])));
+    await readPr(1, fake({}));
     expect(calls.some((a) => a.some((s) => s.includes("vnd.github.diff") || s.includes("/contents/")))).toBe(false);
   });
 
@@ -1506,18 +1577,15 @@ describe("merge-gate readPr", () => {
     const odd = await pr([{ filename: "a/fixtures/auth.ts", status: "renamed" }, { filename: "b/auth.test.ts", status: "unknown" }]);
     expect(odd.files.map((x) => x.status)).toEqual([undefined, undefined]);
     expect(security(odd)).toEqual(["[聞く] セキュリティ（security:words）: a/fixtures/auth.ts, b/auth.test.ts"]);
-    const view2 = await readPr(1, async (args) => (args[0] === "pr" ? JSON.stringify({ ...view, files: [{ path: "b/auth.test.ts", additions: 1, deletions: 0 }] }) : args.some((s) => s.includes("/pulls/1/files")) ? "" : args[1]?.includes("/actions/runs") ? JSON.stringify(runs) : JSON.stringify(threads([]))));
+    const view2 = await readPr(1, async (args) => (args[0] === "pr" ? JSON.stringify({ ...view, files: [{ path: "b/auth.test.ts", additions: 1, deletions: 0 }] }) : args.some((s) => s.includes("/pulls/1/files")) ? "" : args[1]?.includes("/actions/runs") ? JSON.stringify(runs) : JSON.stringify({})));
     expect(security(view2)).toEqual(["[聞く] セキュリティ（security:words）: b/auth.test.ts"]);
   });
 
-  test("another repository (--repo): the PR, its runs and its review threads are read there", async () => {
+  test("another repository (--repo): the PR and its runs are read there", async () => {
     calls.length = 0;
-    await readPr(7, fake(threads([])), "acme/lib");
+    await readPr(7, fake({}), "acme/lib");
     expect(calls[0]!.slice(0, 5)).toEqual(["pr", "view", "7", "-R", "acme/lib"]);
     expect(calls.find((a) => a[0] === "api" && a[1]!.includes("/actions/runs"))![1]).toBe("repos/acme/lib/actions/runs?head_sha=abc123&per_page=100");
-    const q = calls.find((a) => a[1] === "graphql")!;
-    expect(q[q.indexOf("o=acme") - 1]).toBe("-f"); // a string even for a name like "123" or "true"
-    expect(q[q.indexOf("r=lib") - 1]).toBe("-f");
     expect(calls.flat().join(" ")).not.toContain("switchboard");
   });
 
@@ -1542,7 +1610,7 @@ describe("merge-gate readPr", () => {
       if (args[1]?.endsWith("/contents")) return JSON.stringify([{ name: "scripts", type: "dir" }, { name: "ops-kit", type: "dir" }]);
       const n = args.find((a) => a.startsWith("n="));
       if (args[1] === "graphql" && args.some((a) => a.includes("issue(number"))) return JSON.stringify({ data: { repository: { issue: issues[Number(n!.slice(2))] } } });
-      return JSON.stringify(threads([]));
+      return JSON.stringify({});
     };
 
     test("a Task's PR that touches ops.config.json: each file's change and the file's two versions are read, and listing its own new document passes", async () => {
@@ -1632,7 +1700,7 @@ describe("merge-gate readPr", () => {
       { id: 2, name: "CI", status: "queued", conclusion: null, created_at: "2026-09-24T13:00:00Z" }, // a later run just started
       { id: 3, name: "release", status: "completed", conclusion: "skipped", created_at: "2026-09-24T12:00:00Z" },
     ])).toEqual([{ name: "CI", conclusion: "" }, { name: "release", conclusion: "SKIPPED" }]);
-    expect(judge({ files: [], checks: checksFromRuns([{ id: 1, name: "CI", status: "completed", conclusion: "failure", created_at: "x" }]), unresolvedThreads: 0, mergeState: "CLEAN", reviewed: true }, { allowLarge: false }).reasons)
+    expect(judge({ files: [], checks: checksFromRuns([{ id: 1, name: "CI", status: "completed", conclusion: "failure", created_at: "x" }]), mergeState: "CLEAN", reviewed: true }, { allowLarge: false }).reasons)
       .toEqual(["CI のチェック CI が FAILURE"]);
     expect(checksFromRuns([])).toEqual([]);
   });
@@ -1731,12 +1799,12 @@ describe("merge-gate readPr", () => {
         if (args[0] === "pr") return JSON.stringify(v);
         if (args[1]?.endsWith("/actions/runs/7/jobs")) return JSON.stringify(actions);
         if (args[1]?.includes("/actions/runs")) return JSON.stringify(r);
-        return JSON.stringify(threads([]));
+        return JSON.stringify({});
       };
       return { asked, jobsAsked, run, jobs, read: (repo?: string, held?: Parameters<typeof readPr>[4]) => readPr(n, run, repo, { root: opts.root ?? clone, url: opts.from ?? url }, held, jobsOf) };
     };
     // the main review is the app's record too, given here, so the reasons are the CI's
-    const reasons = (f: PrFacts) => judge({ ...f, unresolvedThreads: 0, reviewed: true }, { allowLarge: false }).reasons;
+    const reasons = (f: PrFacts) => judge({ ...f, reviewed: true }, { allowLarge: false }).reasons;
     const SUCCESS = [{ name: "CI（Actions が始まらず、ローカルで pass）", conclusion: "SUCCESS" }];
     const STACK = { b1: [2], b2: [3] };
 
@@ -1950,7 +2018,7 @@ describe("merge-gate readPr", () => {
     const OTHER = "fedcba9876543210fedcba9876543210fedcba98";
     const read = (jobs: MergeRecordJob[], comments: unknown[] = []) => {
       const v = { ...view, headRefOid: HEAD, comments };
-      return readPr(1, async (args) => JSON.stringify(args[0] === "pr" ? v : args[1]?.includes("/actions/runs") ? runs : threads([])), undefined, undefined, undefined, async () => jobs);
+      return readPr(1, async (args) => JSON.stringify(args[0] === "pr" ? v : args[1]?.includes("/actions/runs") ? runs : {}), undefined, undefined, undefined, async () => jobs);
     };
     const command = (kind: string, head = HEAD, over: Partial<MergeRecordJob> = {}) => job({ kind: "recheck", head, kinds: [kind], ...over });
     const asRecheck = (kinds: string[], head = HEAD, over: Partial<MergeRecordJob> = {}) => reviewJob(head, { as: "recheck", kinds, ...over });
@@ -1978,7 +2046,7 @@ describe("merge-gate readPr", () => {
   });
 
   test("a job of another PR in the same answer is not this PR's review, recheck or attack", async () => {
-    const f = await readPr(1, async (args) => JSON.stringify(args[0] === "pr" ? view : args[1]?.includes("/actions/runs") ? runs : threads([])), undefined, undefined, undefined, async () => [reviewJob("abc123", { pr: 2 }), reviewJob("abc123", { pr: 2, as: "attack" })]);
+    const f = await readPr(1, async (args) => JSON.stringify(args[0] === "pr" ? view : args[1]?.includes("/actions/runs") ? runs : {}), undefined, undefined, undefined, async () => [reviewJob("abc123", { pr: 2 }), reviewJob("abc123", { pr: 2, as: "attack" })]);
     expect(f.reviewed).toBeUndefined();
     expect(f.attacked).toBeUndefined();
   });
@@ -1998,7 +2066,7 @@ describe("merge-gate readPr", () => {
           if (args.some((a) => a.includes("/compare/"))) return "merge1\n";
           if (args.some((a) => a.includes("/contents/README.md"))) return base;
           if (args[1]?.includes("/actions/runs")) return JSON.stringify(runs);
-          return JSON.stringify(threads([]));
+          return JSON.stringify({});
         }),
       };
     };
@@ -2026,7 +2094,7 @@ describe("merge-gate readPr", () => {
       expect((await x.facts).designRulesTouched).toBeUndefined();
       expect(x.asked.some((a) => a.some((s) => s.includes("select(.filename") || s.includes("/contents/")))).toBe(false);
       calls.length = 0;
-      await readPr(1, fake(threads([])));
+      await readPr(1, fake({}));
       expect(calls.some((a) => a.some((s) => s.includes("select(.filename") || s.includes("/contents/")))).toBe(false);
     });
   });
@@ -2042,7 +2110,7 @@ describe("merge-gate readPr", () => {
         if (args.some((a) => a.includes("/compare/"))) return "merge1\n";
         if (args.some((a) => a.includes("/contents/"))) return file;
         if (args[1]?.includes("/actions/runs")) return JSON.stringify(runs);
-        return JSON.stringify(threads([]));
+        return JSON.stringify({});
       });
     };
 
@@ -2078,9 +2146,18 @@ describe("merge-gate readPr", () => {
     });
   });
 
-  test("more review threads than one page fails instead of judging", async () => {
-    const nodes = Array.from({ length: 100 }, () => ({ isResolved: true }));
-    expect(readPr(1, fake(threads(nodes, 101)))).rejects.toThrow("101");
+  test("the review threads of a PR are never read: their number does not change the verdict or the calls", async () => {
+    const asked = async (unresolved: number) => {
+      calls.length = 0;
+      const f = await readPr(1, fake(threads(Array.from({ length: unresolved }, () => ({ isResolved: false })))));
+      return { f, reasons: judge(f, { allowLarge: false }).reasons, verdict: judge(f, { allowLarge: false }).verdict, calls: calls.map((a) => a.join(" ")) };
+    };
+    const three = await asked(3);
+    const none = await asked(0);
+    expect(three.f).not.toHaveProperty("unresolvedThreads");
+    expect({ verdict: three.verdict, reasons: three.reasons }).toEqual({ verdict: none.verdict, reasons: none.reasons });
+    expect(three.reasons.join("\n")).not.toContain("スレッド");
+    expect(three.calls.join("\n")).not.toMatch(/graphql|reviewThreads/);
   });
 });
 
@@ -2098,7 +2175,6 @@ describe("merge command merges only on verdict merge", () => {
   /** The app's records: a passed main review of each PR's head (`attack`: and an attacking review of PR 7's). */
   const reviewed = (heads: Record<number, string>, attack = false) => appWith([...Object.entries(heads).map(([pr, head]) => reviewJob(head, { pr: Number(pr), repo: REPO })), ...(attack ? [reviewJob(SHA, { pr: 7, repo: REPO, as: "attack" })] : [])]);
   const runs = { workflow_runs: [{ id: 1, name: "CI", status: "completed", conclusion: "success", created_at: "2026-09-24T12:00:00Z" }] };
-  const threads = { data: { repository: { pullRequest: { reviewThreads: { totalCount: 0, nodes: [] } } } } };
   // GitHub's Stacks REST API as gh stack reads it: no stack numbered like a PR (404), and the stack of a PR
   const notFound = () => { throw new Error("gh api repos/x/stacks/7 failed: gh: Not Found (HTTP 404)"); };
   const remote = (prs: Array<{ number: number; head: string; ref?: string; state?: string; draft?: boolean; merged?: boolean }>, base = "main") =>
@@ -2119,7 +2195,7 @@ describe("merge command merges only on verdict merge", () => {
       if (a[0] === "repo") return "main\n";
       if (a[0] === "pr" && a[1] === "list") return "[]";
       if (a[0] === "pr" || a[0] === "stack") return "";
-      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : threads);
+      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
     }, () => {}, (e) => errs.push(e), () => o.local ?? REPO, undefined, undefined, o.app ?? reviewed({ 7: SHA }));
     return { code, merges: calls.filter((a) => (a[0] === "pr" && a[1] === "merge") || a[0] === "stack"), errs };
   };
@@ -2137,7 +2213,7 @@ describe("merge command merges only on verdict merge", () => {
       if (a[0] === "pr" && a[1] === "view") return JSON.stringify(view({ headRefName: "sb/direct-x", comments: [] }));
       if (a[0] === "pr" && a[1] === "list") return "[]";
       if (a[0] === "pr") return "";
-      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : threads);
+      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
     }, () => {}, () => {}, () => REPO, undefined, undefined, appWith([], { direct: [7] }));
     expect(code).toBe(0);
     expect(calls.filter((a) => a[0] === "pr" && (a[1] === "comment" || a[1] === "merge")).map((a) => a[1])).toEqual(["comment", "merge"]);
@@ -2205,7 +2281,7 @@ describe("merge command merges only on verdict merge", () => {
         }
         if (a[0] === "pr" && a[1] === "list") return "[]";
         if (a[0] === "pr" || a[0] === "stack") return "";
-        return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : threads);
+        return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
       }, (s) => out.push(s), (e) => out.push("ERR " + e), () => REPO, undefined, undefined, appWith(Object.entries(HEADS).map(([pr, head]) => reviewJob(head, { pr: Number(pr), repo: REPO })), { direct: o.direct ? [o.direct] : [] }));
       const json = out.filter((l) => !l.startsWith("ERR ")).join("\n");
       return { code, calls, merges: calls.filter((a) => (a[0] === "pr" && a[1] === "merge") || a[0] === "stack"), json: json ? JSON.parse(json) : undefined };
@@ -2270,7 +2346,7 @@ describe("merge command merges only on verdict merge", () => {
         if (a[0] === "repo") return "main\n";
         if (a[0] === "pr" && a[1] === "list") return "[]";
         if (a[0] === "pr" || a[0] === "stack") return "";
-        return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : threads);
+        return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
       }, () => {}, () => {}, () => REPO, undefined, undefined, reviewed({ 7: SHA }));
       expect(envs).toEqual([{ GH_REPO: REPO }]);
     });
@@ -2329,7 +2405,7 @@ describe("merge command merges only on verdict merge", () => {
     const code = await main(["7", "--merge"], async (a) => {
       if (a[0] === "pr" && a[1] === "merge") throw new Error("gh pr merge failed: not mergeable\nmore");
       if (a[0] === "pr") return JSON.stringify(view());
-      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : threads);
+      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
     }, () => {}, (e) => errs.push(e), undefined, undefined, undefined, reviewed({ 7: SHA }));
     expect(code).toBe(1);
     expect(errs).toEqual(["マージできなかった: gh pr merge failed: not mergeable"]);
@@ -2419,7 +2495,7 @@ describe("GitLab MR", () => {
   /** A fake GitLab MR: good to merge unless `over` says otherwise. */
   /** The MR's jobs in the app (repository: the project's path); the notes are only the answers' place. */
   const OF = { pr: 7, repo: "group/app" };
-  function gitlab(over: { status?: string; pipeline?: { sha: string; status: string } | null; notes?: Array<{ body: string; created_at: string; author: number }>; jobs?: MergeRecordJob[]; resolved?: boolean; files?: string[]; diffs?: unknown[]; merge?: number } = {}) {
+  function gitlab(over: { status?: string; pipeline?: { sha: string; status: string } | null; notes?: Array<{ body: string; created_at: string; author: number }>; jobs?: MergeRecordJob[]; files?: string[]; diffs?: unknown[]; merge?: number } = {}) {
     const calls: string[][] = [];
     const notes = over.notes ?? [];
     const jobs = over.jobs ?? [reviewJob(HEAD, OF)];
@@ -2432,7 +2508,6 @@ describe("GitLab MR", () => {
         if (p === `${M}/commits`) return [{ authored_date: "2026-10-28T01:00:00Z" }];
         if (p === `${M}/notes?sort=asc&order_by=created_at`) return [...notes.map((n, k) => ({ id: k, body: n.body, created_at: n.created_at, system: false, author: { id: n.author } })), { id: 99, body: "added 1 commit", created_at: "2026-10-28T03:00:00Z", system: true, author: null }];
         if (p.startsWith("projects/group%2Fapp/members/all/")) return { access_level: p.endsWith("/1") ? 30 : 20 };
-        if (p === `${M}/discussions`) return [{ id: "a".repeat(40), notes: [{ id: 1, body: "x", resolvable: true, resolved: over.resolved ?? true, system: false }] }];
         if (p === "projects/group%2Fapp/repository/branches/main") return { commit: { id: BASE } };
         if (p === `${M}/merge`) {
           if (over.merge) throw new Error(`glab: error (HTTP ${over.merge})`);
@@ -2450,9 +2525,9 @@ describe("GitLab MR", () => {
     return readGitlabPr(7, x.sh, lab, held, recordsOfJobs(x.jobsOf));
   };
 
-  test("an MR whose head pipeline passed, reviewed (a recorded main review of the head), with every discussion resolved, merges", async () => {
+  test("an MR whose head pipeline passed, reviewed (a recorded main review of the head), merges", async () => {
     const f = await readLab();
-    expect(f).toMatchObject({ files: [{ path: "src/a.ts", additions: 2, deletions: 1 }], reviewed: true, checks: [{ name: "GitLab pipeline", conclusion: "SUCCESS" }], unresolvedThreads: 0, mergeState: "CLEAN", head: HEAD, base: "main" });
+    expect(f).toMatchObject({ files: [{ path: "src/a.ts", additions: 2, deletions: 1 }], reviewed: true, checks: [{ name: "GitLab pipeline", conclusion: "SUCCESS" }], mergeState: "CLEAN", head: HEAD, base: "main" });
     expect(judge(f, { allowLarge: false })).toMatchObject({ verdict: "merge", impact: "small" });
   });
 
@@ -2470,7 +2545,7 @@ describe("GitLab MR", () => {
     expect(judge(g, { allowLarge: true }).reasons.join("\n")).not.toContain("利用者の許可の記録が無い");
   });
 
-  test("an old pipeline, a failed one, an open discussion, no recorded review of the head, or a status not mergeable stop it", async () => {
+  test("an old pipeline, a failed one, an open discussion (GitLab's own status), no recorded review of the head, or a status not mergeable stop it", async () => {
     const stop = async (over: Parameters<typeof gitlab>[0], reason: string) => {
       const j = judge(await readLab(over), { allowLarge: false });
       expect({ verdict: j.verdict, reasons: j.reasons.filter((r) => r.includes(reason)).length }).toEqual({ verdict: "stop", reasons: 1 });
@@ -2478,7 +2553,7 @@ describe("GitLab MR", () => {
     await stop({ pipeline: { sha: "3".repeat(40), status: "success" } }, "CI のチェックが 1 つも無い");
     await stop({ pipeline: { sha: HEAD, status: "failed" } }, "GitLab pipeline が FAILED");
     await stop({ pipeline: { sha: HEAD, status: "running" } }, "GitLab pipeline が 未完了");
-    await stop({ resolved: false }, "解決していないレビュースレッドが 1 件");
+    await stop({ status: "discussions_not_resolved" }, "CLEAN でない: discussions_not_resolved");
     await stop({ jobs: [] }, "主レビュー");
     // a review of another head, one that did not pass, and a note that says it was a review
     await stop({ jobs: [reviewJob("3".repeat(40), OF)] }, "主レビュー");
@@ -2525,7 +2600,7 @@ describe("GitLab MR", () => {
       expect(merged.slice(4)).toEqual(["-X", "PUT", "-f", `sha=${HEAD}`, "-f", "should_remove_source_branch=true", `${M}/merge`]);
       // the head moved after the judgement: GitLab refuses (409) and nothing is merged
       expect(await main(["7", "--merge"], noGh, quiet, quiet, () => undefined, gitlab({ merge: 409 }).sh, dir, gitlab().backlog)).toBe(1);
-      expect(await main(["7", "--merge"], noGh, quiet, quiet, () => undefined, gitlab({ resolved: false }).sh, dir, gitlab().backlog)).toBe(1);
+      expect(await main(["7", "--merge"], noGh, quiet, quiet, () => undefined, gitlab({ status: "discussions_not_resolved" }).sh, dir, gitlab().backlog)).toBe(1);
       expect(await main(["7", "--merge-stack"], noGh, quiet, quiet, () => undefined, g.sh, dir, g.backlog)).toBe(2);
       expect(await main(["7"], noGh, quiet, quiet, () => undefined, gitlab({ status: "checking" }).sh, dir, gitlab().backlog)).toBe(2);
       // --scope on an MR prints the review material only: no judgement and no merge, even with --merge

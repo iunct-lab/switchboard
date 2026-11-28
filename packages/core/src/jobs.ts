@@ -333,25 +333,42 @@ const MAX_FINDINGS = 200;
 const MAX_FIRST_LINE = 200;
 const FINDING_LINE = /^\s*-\s*\[(blocker|should-fix|nit|question)\]/;
 const FINDING_PLACE = /^\s*`([^`]+?):(\d+)(?:-\d+)?`/;
+/** The mark of a split finding: the line ends with `Repeat of: <path:line>` (the place may be in backticks, a closing period is allowed); a sentence that only mentions the words is not split. */
+const FINDING_REPEAT = /\sRepeat of:\s*`?[^\s`]+:\d+(?:-\d+)?`?[.)]?\s*$/;
+/** Inside the Findings section, a line the record could not keep that names a blocking weight in any shape (another bullet, none, bold, backticks, another case, the weight after the place): the section holds only finding lines, so it is counted (a table row, the status of earlier findings, is not). */
+const BLOCKING_WORD = /\b(?:blocker|should[- ]?fix)\b/i;
+/** After the section (under a heading the reviewer put inside it), a line that opens with a blocking weight in brackets or parentheses, near its start; prose such as a verdict's sentence is not counted. */
+const BLOCKING_AFTER = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\S{0,40}?[[(]\s*(?:blocker|should[- ]?fix)\s*[\])]/i;
 
 /**
  * What a review's output says, as the job's record keeps it: the severity, path and line of each finding line (`- [blocker|should-fix|nit|question] `path:line` …`)
  * of its `### Findings` section (a weighted line whose `path:line` cannot be read is kept with an empty path and line 0), and the output's first line. The words are the four the review's instructions define; their weight is not decided here. Null when there is no `### Findings` section.
+ * A finding ending its line with `Repeat of: <path:line>` is kept with `repeat`. Blocker and should-fix lines it cannot keep are counted in `unreadable`, so an output off the format does not read as a clean round: in the section any line naming a blocking weight (not a table row), after it a line with a bracketed weight near its start, past the cap, or a section with neither a finding nor `- none`. A blocking line after the section in another shape is not counted.
  */
 export function reviewResult(text: string): JobResult["review"] | null {
   const lines = text.split("\n");
   const at = lines.findIndex((l) => /^###\s+Findings\s*$/.test(l.trim()));
   if (at < 0) return null;
   const findings: NonNullable<JobResult["review"]>["findings"] = [];
-  for (const l of lines.slice(at + 1)) {
-    if (/^#{1,3}\s/.test(l)) break;
+  let unreadable = 0;
+  let none = false;
+  let end = lines.length;
+  for (let i = at + 1; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (/^#{1,3}\s/.test(l)) { end = i; break; }
+    if (/^\s*-\s*none\b/i.test(l)) none = true;
     const m = FINDING_LINE.exec(l);
-    if (!m || findings.length >= MAX_FINDINGS) continue;
+    // a table row is the status of earlier findings a follow-up round lists, not a finding of its own
+    if (!m) { if (!/^\s*-\s*none\b/i.test(l) && !/^\s*\|/.test(l) && BLOCKING_WORD.test(l)) unreadable++; continue; }
+    if (findings.length >= MAX_FINDINGS) { if (m[1] === "blocker" || m[1] === "should-fix") unreadable++; continue; }
     // a line with a weight and no place that can be read is still a finding: it is kept with no path and line 0, so it is not taken for `- none`
     const at = FINDING_PLACE.exec(l.slice(m[0].length));
-    findings.push({ severity: m[1] as NonNullable<JobResult["review"]>["findings"][number]["severity"], path: at?.[1] ?? "", line: at ? Number(at[2]) : 0 });
+    findings.push({ severity: m[1] as NonNullable<JobResult["review"]>["findings"][number]["severity"], path: at?.[1] ?? "", line: at ? Number(at[2]) : 0, ...(FINDING_REPEAT.test(l) ? { repeat: true } : {}) });
   }
-  return { findings, firstLine: (lines[0] ?? "").trim().slice(0, MAX_FIRST_LINE) };
+  // a blocking line after the section (under a heading the reviewer put inside it) is not kept either; the verdict must not read the round as clean
+  for (const l of lines.slice(end)) if (BLOCKING_AFTER.test(l)) unreadable++;
+  if (findings.length === 0 && !none && unreadable === 0) unreadable = 1;
+  return { findings, ...(unreadable > 0 ? { unreadable } : {}), firstLine: (lines[0] ?? "").trim().slice(0, MAX_FIRST_LINE) };
 }
 
 /**

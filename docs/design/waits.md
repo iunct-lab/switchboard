@@ -39,7 +39,7 @@ reads it from where it already is, and gives it a limit:
 | A job the daemon runs for the Task | an unmet `job#N` condition | `job` | stop + limit for own work |
 | A date | an unmet `after` condition | `date` | the date + grace |
 | Another runner's usage limit | an unmet `runner#<runner>` condition | `resume` | its time + grace |
-| Any other condition, or a `depends` stop that names nothing | the open stop | `stop` | stop + limit for others' work |
+| Any other condition, a `depends` stop that names nothing, or a cut wait's `transient` stop | the open stop | `stop` | stop + limit for others' work |
 
 The conditions of stops are read only for a Task that stopped on them: its stored outcome is `waits` or
 `needs_action`, the person has not reviewed it, and no later stage Task of its Issue has taken the work over. Such a
@@ -149,7 +149,7 @@ A Task that keeps giving events through a long turn is never silent. A Task that
 The shared kit's command is the one way a Task waits on a check:
 
 ```
-ops-kit wait --for <what> --timeout <seconds> --on-timeout <fail|proceed> [--interval <seconds>] [--progress <command> --stall <seconds>] -- <check command…>
+ops-kit wait --for <what> --timeout <seconds> --on-timeout <fail|proceed> [--key <pr#N|issue#N|job#N>]… [--interval <seconds>] [--progress <command> --stall <seconds>] -- <check command…>
 ```
 
 What is waited for, the limit, and what a cut does are required; without them the command does not run. A wait for a
@@ -168,14 +168,28 @@ outside a Task nothing is written. A record whose command is gone is removed at 
 
 ### A cut wait
 
-A wait cut with `fail` leaves its record behind with the reason. The look turns it into a `stop.record` of the Task
-(`op: wait`, the label as the target, reason `decision`), so the Task is listed on the asks screen with the reason, and
-the Task itself goes on. The record is read from the file, not from the command's output: a wait started in the
-background ends long after the tool call that started it returned.
+A wait cut with `fail` leaves its record behind with the reason and the keys it was given (`--key`, the other sides of
+the wait: a pull request, an Issue or a job the daemon runs). The look turns it into a `stop.record` of the Task
+(`op: wait`, the label as the target), and the Task itself goes on. The record is read from the file, not from the
+command's output: a wait started in the background ends long after the tool call that started it returned. What the
+stop's reason is depends on what was waited for:
 
-If the same wait (same work, same label) is cut again and the person has not answered since the last cut, the stop is
-recorded as `exhausted`, the turn is stopped, and the Task's conversation says so. A Task does not go back into a wait
-it was just cut from without being told to; after the person's reply it may wait once more.
+- With keys: `depends`, each key an unmet condition. Once the other side ends it goes on like any depends stop
+  (`resumeDepends`): a Task started by hand is resumed; a stage Task (one for an Issue) is resumed on a job's end, and on
+  a pull request's or an Issue's end its stop is resolved and backlog-next starts the next stage Task of its Issue. If
+  the other side does not end, the wait's limit passes and the question is asked on the asks screen.
+- Without keys, and not for the person's answer: `transient`, no conditions. It is not listed as waiting for the
+  person; when it stays, the wait's limit passes and it is asked about the same way.
+- Without keys, for the person's answer (`waitsOnPerson`): `decision`, so the Task is listed on the asks screen at once.
+
+If the same wait (same work, same label) is cut again and the person has not answered since the last cut, whatever the
+first cut's reason, the stop is recorded as an `exhausted` `decision` with no conditions, so the person is asked; the
+turn is stopped, and the Task's conversation says so. Only the stops the look recorded count as the last cut, not a
+stop the Task reported itself about the same wait. A resolved last cut makes this a first cut again, except a depends
+stop the daemon resolved because its keys ended when the same Task waits again on nothing but those keys: such a wait
+can only be cut again, and each cut would be resumed again. A reply marks only open stops, so that case is a second cut
+even after a reply. A Task does not go back into a wait it was just cut from without being told to; after the person's
+reply (or their `止める`) it may wait once more, except on keys that already ended, as above.
 
 A wait cut with `proceed` is no stop: the caller chose to go on.
 

@@ -109,8 +109,7 @@ When `scripts/merge-gate.ts` has no `--repo` and the checkout's `forge` is gitla
 | `files` | The `+` / `-` line counts of the diffs in `merge_requests/:iid/diffs`. For a renamed file the original path is included too (a change that moves a file out of a protected path is counted as well). If GitLab omitted a diff (`too_large`), no decision is made (exit 2) |
 | `headCommittedAt` | The latest `authored_date` in `commits` |
 | `checks` | The head pipeline (the MR's `head_pipeline`). Only when its sha is the head. When there is none or it is stale, the `[local-ci] pass` at the current tips of the head and target branches |
-| `unresolvedThreads` | Discussions that are resolvable and not resolved |
-| `mergeState` | `detailed_merge_status`. `mergeable` = CLEAN; `ci_must_pass` / `ci_still_running` when counted by local CI = UNSTABLE; while it is computing (`checking` and so on), no decision is made (exit 2) |
+| `mergeState` | `detailed_merge_status`. `mergeable` = CLEAN; `ci_must_pass` / `ci_still_running` when counted by local CI = UNSTABLE; while it is computing (`checking` and so on), no decision is made (exit 2). The gate does not read the discussions: an unresolved one stops the merge here (`discussions_not_resolved`) only when the project requires all discussions to be resolved |
 | Markers (`[codex] review`, `[local-ci]`, `[recheck]`, `[merge-ask]` / `[merge-answer]`) | The MR's notes whose author's access level in the project is Developer (30) or higher |
 | `designRulesTouched` | An MR that touched README.md counts as having touched them (GitLab does not read the sections; `[再チェック design-rules]`) |
 

@@ -33,7 +33,10 @@ export const JobResult = z.object({
   /** What a tag CI run records: whether the tag's commit (the job's `head`) passed. Only a run that judged it leaves this; a run that was cut, or did not judge the commit, leaves none. */
   tagCi: z.object({ ok: z.boolean() }).optional(),
   review: z.object({
-    findings: z.array(z.object({ severity: FindingSeverity, path: z.string(), line: z.number() })),
+    /** `repeat`: the output's line ends with `Repeat of: <path:line>` (a finding the implementer's answer and the reviewer split on; the supervisor rules on it). No `repeat` = not split. */
+    findings: z.array(z.object({ severity: FindingSeverity, path: z.string(), line: z.number(), repeat: z.boolean().optional() })),
+    /** How many blocker or should-fix lines the output has that the record could not keep as findings: off the line shape (any line of the Findings section naming a blocking weight), after the section with a bracketed weight, or past the cap; 1 also for a Findings section with neither a finding nor `- none`. Absent = 0. Meant for the merge verdict to stop on a round with any (`openFindingsOf`). */
+    unreadable: z.number().optional(),
     firstLine: z.string(),
     /** An arbiter's output (`as: "arbiter"`): the reviewer-side rulings (a `reviewer` ruling that names a rule), the viewpoints no round looked at, and the lines that could not be read. The merge verdict reads the arbiter's ruling here and nowhere else. */
     rulings: z.object({ reviewerSide: z.array(z.string()), missing: z.array(z.string()), unreadable: z.array(z.string()) }).optional(),

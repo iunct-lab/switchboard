@@ -1,5 +1,6 @@
 // test-reads: packages/core/fixtures/ scripts/parallel-guard.ts
 import { recordingText, skipRecordings, assertRecordings } from "../../../scripts/recordings.ts";
+import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -549,10 +550,10 @@ describe("core daemon", () => {
     try {
       const t = await fetch(`${b2}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h2, title: "t", prompt: "p", runner: "claude" }) }).then(j);
       await waitFor(async () => (await fetch(`${b2}/api/tasks/${t.id}`).then(j)).task.status === "done");
-      // the record is here: an ordinary --resume, no recap, and nothing the session was already told at its start
+      // the record is here: an ordinary --resume, no recap, nothing the session was told at its start but the report language line
       await send(t.id, "again");
       expect(starts[1]).toMatchObject({ resumeSessionId: "sess-1", prompt: "again" });
-      expect(starts[1]?.preamble).toBeUndefined();
+      expect(starts[1]?.preamble).toBe(REPORT_LANGUAGE_LINE);
       await waitFor(async () => (await fetch(`${b2}/api/tasks/${t.id}`).then(j)).task.status === "done");
       // the record is gone (the task came from another machine): a new session, told what happened so far
       here = false;

@@ -36,7 +36,6 @@ if (a[0] === "repo") out("main\\n");
 if (a[0] === "pr" && a[1] === "list") out("[]");
 if (a[0] === "pr" || a[0] === "stack") out("");
 if (a[1] && a[1].includes("/actions/runs")) out({ workflow_runs: [{ id: 1, name: "CI", status: "completed", conclusion: "success", created_at: "2026-09-24T12:00:00Z" }] });
-out({ data: { repository: { pullRequest: { reviewThreads: { totalCount: 0, nodes: [] } } } } });
 `;
 
 describe("the app judges and merges for a Task", () => {

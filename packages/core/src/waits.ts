@@ -10,7 +10,7 @@ import { otherMachineOf } from "./machine.ts";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { personWait, waitOver, type QuotaAndResumeSettings, type StopRecord, type Task, type WaitRecord } from "@switchboard/protocol";
-import { WaitFile } from "../../../ops-kit/src/wait.ts";
+import { WaitFile, waitsOnPerson } from "../../../ops-kit/src/wait.ts";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import type { Db } from "./db.ts";
 import { AFTER_CHECK_MS, STOP_WAITS_MS } from "./depends-resume.ts";
@@ -111,8 +111,8 @@ function stopWaits(s: Pick<StopRecord, "id" | "reason" | "op" | "target" | "cond
     }
     return { kind: "stop", key: `${s.id}:${c.key}`, label: `${c.key}: ${c.value}`, until: (since, b) => since + b.othersMs };
   });
-  // a stop that names nothing to wait for and is not the person's: nothing would ever end it
-  if (!unmet.length && s.reason === "depends") out.push({ kind: "stop", key: s.id, label: `${s.op}${s.target ? ` ${s.target}` : ""}`, until: (since, b) => since + b.othersMs });
+  // a stop that names nothing to wait for and is not the person's: nothing would ever end it (a cut `ops-kit wait` with no key is `transient`)
+  if (!unmet.length && (s.reason === "depends" || (s.reason === "transient" && s.op === WAIT_OP))) out.push({ kind: "stop", key: s.id, label: `${s.op}${s.target ? ` ${s.target}` : ""}`, until: (since, b) => since + b.othersMs });
   return out;
 }
 
@@ -253,8 +253,10 @@ export const SILENT_AFTER_MS = 10 * 60_000;
 export const WAIT_LIMIT_MS = 6 * 3600_000;
 export const DEPENDS_LIMIT_MS = 3 * 86_400_000;
 
-/** The stop a cut `ops-kit wait` is recorded as: the person decides whether to wait again. */
+/** The op of the stop a cut `ops-kit wait` is recorded as (its reason: `cutWaitReason`). */
 export const WAIT_OP = "wait";
+/** The id the look gives the stop of a cut wait (`<task>/wait/<pid>-<cut at>`), apart from a stop the Task reported itself. */
+const CUT_STOP_ID = new RegExp(`/${WAIT_OP}/\\d+-\\d+$`);
 /** The note left on a Task whose turn was stopped at the second cut of the same wait. */
 export const WAIT_REPEATED_NOTE = "同じ待ちが 2 回切れたので止めました（返信すると続けます）";
 
@@ -272,8 +274,8 @@ export interface WaitWatchDeps {
 
 /**
  * One look at every wait: the waits of each Task that can have one are worked out again and stored when they changed
- * (the screens are told), and each `ops-kit wait` cut since the last look becomes a stop of its Task that waits for
- * the person. The same wait cut again with no answer from the person in between is recorded as exhausted and the turn
+ * (the screens are told), and each `ops-kit wait` cut since the last look becomes a stop of its Task (`cutWaitReason`).
+ * The same wait cut again with no answer from the person in between is recorded as an exhausted decision and the turn
  * is stopped: a Task must not go back into the wait it was just cut from without being told to.
  */
 /**
@@ -291,6 +293,14 @@ export function refreshTaskWaits(deps: Pick<WaitWatchDeps, "db" | "broadcastTask
   if (next) deps.broadcastTask(next);
 }
 
+/**
+ * The reason of the stop a cut wait becomes, by what the wait was for: one with keys has another side that ends
+ * (`depends`: the Task is resumed when it does, and asked about at the wait limit if it does not), one with no key
+ * that is not for the person's answer is a plain failure to try again (`transient`), and a wait for the person's own
+ * answer stays `decision`.
+ */
+export const cutWaitReason = (file: WaitFile): "depends" | "transient" | "decision" => (file.keys.length ? "depends" : waitsOnPerson(file.label) ? "decision" : "transient");
+
 export async function checkWaits(deps: WaitWatchDeps, now: number): Promise<void> {
   const { db, tasks } = deps;
   const { waiting, cut } = readWaitFiles(deps.dir, deps.alive);
@@ -299,20 +309,29 @@ export async function checkWaits(deps: WaitWatchDeps, now: number): Promise<void
     const task = db.getTask(file.taskId);
     // a wait file names its Task itself: one that names another machine's Task is not acted on here
     if (!task || otherMachineOf(task)) continue;
-    // the cut before this one of the same wait (same work, same label), unless the person answered it since: then this is a first cut again
-    const prior = stopRecordsFor(db, task).filter((r) => r.op === WAIT_OP && r.target === file.label && r.reason === "decision");
+    // the cut before this one of the same wait (same work, same label), as the look recorded it — not a stop the Task
+    // reported itself about the same wait — unless the person answered it since: then this is a first cut again. A
+    // resolved stop is a first cut again, but for one the daemon resolved (no 止める) because its keys ended, when this
+    // same Task waits again on nothing but those ended keys: that wait can only be cut again, and the daemon would
+    // resume it again. A reply of the person marks no resolved stop, so that one stays the second cut after a reply too
+    const prior = stopRecordsFor(db, task).filter((r) => r.op === WAIT_OP && r.target === file.label && CUT_STOP_ID.test(r.id));
     const last = prior.at(-1);
     const lastCame = last ? prior.find((r) => r.id === last.id)!.at : 0;
-    const repeated = !!last && last.state !== "resolved" && !(last.answer?.ref.startsWith("seq:") && last.answer.at >= lastCame);
+    const answered = !!last?.answer?.ref.startsWith("seq:") && last.answer.at >= lastCame;
+    const ended = !!last && last.state === "resolved" && last.reason === "depends" && last.work.taskId === task.id && !last.actions.some((a) => a.what.startsWith(WAIT_STOPPED_ACTION)) && file.keys.length > 0 && file.keys.every((k) => last.conditions.some((c) => c.key === k && c.met));
+    const repeated = !!last && !answered && (last.state !== "resolved" || ended);
+    // the second cut is the person's to decide whatever the wait was for, as it always was: a depends or transient stop
+    // would wait on its own and leave the person unasked
+    const reason = repeated ? "decision" : cutWaitReason(file);
     const r = tasks.recordStop(task.id, {
       // a new id each time: the same wait cut again is the series stopping again, not an update of the first stop
       id: `${WAIT_OP}/${file.pid}-${file.cut!.at}`,
       op: WAIT_OP,
       target: file.label,
-      reason: "decision",
+      reason,
       evidence: `待ちが${file.cut!.reason === "stalled" ? `無進捗（${file.stallSec} 秒）` : `上限（${spanText(file.timeoutAt - file.startedAt)}）`}で切れた`,
       safety: "unknown",
-      conditions: [],
+      conditions: reason === "depends" ? file.keys.map((key) => ({ key, value: "open", met: false })) : [],
       actions: [],
       state: repeated ? "exhausted" : "waiting",
     });

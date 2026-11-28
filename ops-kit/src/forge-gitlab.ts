@@ -304,7 +304,6 @@ export interface GitlabMergeRead {
   authored: string[];
   /** Notes not GitLab's own, oldest first, with the author's access level on the project (0 = none, not read). */
   notes: Array<{ body: string; createdAt: string; access: number }>;
-  unresolved: number;
   /** The target branch's tip now. */
   baseTip: string;
 }
@@ -330,7 +329,6 @@ export async function readGitlabMerge(sh: Sh, target: ForgeTarget, iid: number):
       levels.set(id, 0);
     }
   }
-  const discussions = await gitlabMrDiscussions(sh, target, iid);
   const branch = (await glabApi(sh, target, `${projectPath(target)}/repository/branches/${encodeURIComponent(mr.target)}`)) as { commit?: { id?: string } };
   if (!/^[0-9a-f]{40}$/.test(branch?.commit?.id ?? "")) throw new GitlabError(`枝 ${mr.target} の先端が読めない`, null);
   return {
@@ -338,7 +336,7 @@ export async function readGitlabMerge(sh: Sh, target: ForgeTarget, iid: number):
     // a renamed file is both its paths: the old one's protection (a security file moved away) counts too
     files: diffs.flatMap((d) => [{ path: d.new_path, ...counted(d.diff) }, ...(d.old_path !== d.new_path ? [{ path: d.old_path, additions: 0, deletions: 0 }] : [])]), authored: commits.map((c) => c.authored_date),
     notes: notes.map((n) => ({ body: n.body, createdAt: n.created_at, access: n.author ? (levels.get(n.author.id) ?? 0) : 0 })),
-    unresolved: discussions.filter((d) => d.resolvable && !d.resolved).length, baseTip: branch.commit!.id!,
+    baseTip: branch.commit!.id!,
   };
 }
 

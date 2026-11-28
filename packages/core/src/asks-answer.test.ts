@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AgentEvent, Ask, AskAnswerResult, AskQuestion, AskChanged, AskList, Backlog, RunnerAdapter, RunnerSession, Task } from "@switchboard/protocol";
 import { mergeGranted } from "../../../ops-kit/src/backlog-client.ts";
 import { importing } from "../fixtures/github-import.ts";
+import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { answerStoredDecision, commentStoredIssue, screenAnswer } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { loadConfig } from "./config.ts";
@@ -792,7 +793,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
     const [A, MID, B] = ["git push を origin の sb/x にすることだけ許可します", "git push を origin の sb/y にすることだけ許可します", "git push を origin の sb/z にすることだけ許可します"];
     const prompts: string[] = [];
     const turns = scripted([[end("止まった")], [end("止まった")], [end("止まった")]]);
-    const base = await boot(fakeGh().gh, { ...turns, start: (o, emit) => (prompts.push(o.prompt), ((s) => ({ ...s, send: (text: string) => (prompts.push(text), s.send(text)) }))(turns.start(o, emit))) });
+    const base = await boot(fakeGh().gh, { ...turns, start: (o, emit) => (prompts.push(o.prompt), ((s) => ({ ...s, send: (text: string) => (prompts.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, "")), s.send(text)) }))(turns.start(o, emit))) });
     const t = insertStage("#306 実装: PBI: 判断待ちの PBI", "done", { issue: 306, action: "complete" });
     // the same stop (id, op, target, reason) reported with `grant`; the outcome its record would set is set by hand
     const report = async (grant: string) => {
