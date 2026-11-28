@@ -1,9 +1,9 @@
 // test-reads: packages/core/fixtures/ scripts/parallel-guard.ts
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, StartOptions, Task } from "@switchboard/protocol";
+import type { AgentEvent, RunnerDetection, StartOptions, Task } from "@switchboard/protocol";
 import { TaskSummary } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { claudeBedrockModel } from "@switchboard/adapter-claude";
@@ -180,6 +180,115 @@ describe("core daemon", () => {
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("codex on bedrock from config.toml without a ChatGPT login", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-bedrock-cli-nologin-"));
+    const script = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
+    // what the codex detection answers when config.toml is on Bedrock and `codex login status` says "Not logged in": the login is not asked
+    const codex = fakeAdapter(script, { id: "codex", models: ["gpt-6-luna"], detect: () => ({ login: "ok", loginKind: "bedrock", bedrockFrom: "cli" }) });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [codex], { port: 0, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const run = () => fetch(`${b}/api/health`).then(j).then((x) => x.runners.find((r: { id: string }) => r.id === "codex"));
+    try {
+      const info = await run();
+      expect(info).toMatchObject({ login: "ok", loginKind: "bedrock", bedrockFrom: "cli" });
+      expect(info.login).not.toBe("expired");
+      const t = await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, title: "t", prompt: "p", runner: "codex", model: "gpt-6-luna" }) }).then(j);
+      await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "done");
+      const rows = await fetch(`${b}/api/ledger/tasks?billing=bedrock`).then(j);
+      expect(rows.map((r: { taskId: string }) => r.taskId)).toEqual([t.id]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("bedrock on the row and in the ledger agree", async () => {
+    const authError: AgentEvent[] = [{ t: "session.start", runner: "codex", runnerSessionId: "sess-auth", cwd: "/tmp" }, { t: "error", message: "Not logged in" }, { t: "session.end", status: "error", summary: "Not logged in" }];
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+    try {
+      for (const login of ["ok", "expired"] as const) {
+        for (const from of ["cli", undefined] as const) {
+          for (const flagged of [false, true]) {
+            const h = mkdtempSync(join(tmpdir(), "switchboard-bedrock-agree-"));
+            const events: AgentEvent[] = [...authError];
+            let state: Partial<RunnerDetection> = { login: "ok" };
+            const codex = fakeAdapter(events, { id: "codex", models: ["gpt-6-luna"], detect: () => state });
+            const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [codex], { port: 0, gh: NO_GH });
+            const b = `http://127.0.0.1:${c.server.port}`;
+            const health = () => fetch(`${b}/api/health`).then(j).then((x) => x.runners.find((r: { id: string }) => r.id === "codex"));
+            const start = (title: string) => fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, title, prompt: "p", runner: "codex", model: "gpt-6-luna" }) }).then(j);
+            const settled = async (id: string) => waitFor(async () => ["done", "error"].includes((await fetch(`${b}/api/tasks/${id}`).then(j)).task.status));
+            try {
+              // a turn that ended on the auth error marks the runner expired, then the detection changes under it
+              if (flagged) { await settled((await start("auth")).id); expect((await health()).login).toBe("expired"); }
+              state = from === "cli" ? { login, loginKind: "bedrock", bedrockFrom: "cli" } : { login };
+              offset += 61_000; await health(); // over the minute this answer starts the check behind it; the next carries it
+              const row = await health();
+              // the Task stops on a question, so the Bedrock set is read while it works (bedrockRunning counts its members)
+              events.splice(0, events.length, ...SCRIPT.filter((e) => e.t !== "tool.call" && e.t !== "tool.result"));
+              const t = await start("agree");
+              await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "waiting");
+              const inSet = (await health()).bedrockRunning === 1;
+              await fetch(`${b}/api/tasks/${t.id}/permission`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "perm1", decision: "allow" }) });
+              await settled(t.id);
+              const billed = (await fetch(`${b}/api/ledger/tasks?billing=bedrock`).then(j)).map((r: { taskId: string }) => r.taskId).includes(t.id);
+              const label = `login ${login}, bedrockFrom ${from}, flagged ${flagged}`;
+              expect({ label, inSet: row.bedrockFrom === "cli", billed: row.bedrockFrom === "cli" }).toEqual({ label, inSet, billed });
+              // the detection's Bedrock is read as Bedrock, and as logged in, whatever marks the runner's own login
+              if (from === "cli") expect(row).toMatchObject({ bedrockFrom: "cli", login: "ok" });
+              if (from === undefined) expect(row.bedrockFrom).toBeUndefined();
+            } finally {
+              await c.stop();
+              rmSync(h, { recursive: true, force: true });
+            }
+          }
+        }
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("codex on bedrock from config.toml stays on Bedrock when a ChatGPT turn marks the login expired", async () => {
+    const begin = (id: string): AgentEvent => ({ t: "session.start", runner: "codex", runnerSessionId: id, cwd: "/tmp" });
+    // a Task started on the ChatGPT login that ends on its auth error only after the config became Bedrock
+    const events: AgentEvent[] = [begin("sess-old"), { t: "permission.ask", id: "p1", kind: "write", tool: "Write", input: {}, detail: "x" }, { t: "error", message: "Not logged in" }, { t: "session.end", status: "error", summary: "Not logged in" }];
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+    const h = mkdtempSync(join(tmpdir(), "switchboard-bedrock-cli-marked-"));
+    let state: Partial<RunnerDetection> = { login: "ok" };
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(events, { id: "codex", models: ["gpt-6-luna"], detect: () => state })], { port: 0, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const post = (path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(j);
+    const health = () => fetch(`${b}/api/health`).then(j).then((x) => x.runners.find((r: { id: string }) => r.id === "codex"));
+    const detail = (id: string) => fetch(`${b}/api/tasks/${id}`).then(j);
+    const start = (title: string) => post("/api/tasks", { cwd: h, title, prompt: "p", runner: "codex", model: "gpt-6-luna" });
+    const settled = (id: string) => waitFor(async () => ["done", "error"].includes((await detail(id)).task.status));
+    try {
+      const old = await start("old");
+      await waitFor(async () => (await detail(old.id)).task.status === "waiting");
+      state = { login: "ok", loginKind: "bedrock", bedrockFrom: "cli" };
+      offset += 61_000; await health(); await health();
+      await post(`/api/tasks/${old.id}/permission`, { id: "p1", decision: "allow" });
+      await settled(old.id);
+      // the mark is about the ChatGPT login: the row still says Bedrock from the CLI's settings, logged in
+      expect(await health()).toMatchObject({ login: "ok", bedrockFrom: "cli" });
+      // a new Task is billed on Bedrock, and its AWS auth failure does not tell the person to log in to ChatGPT
+      events.splice(0, events.length, begin("sess-aws"), { t: "usage", source: "reported", model: "gpt-6-luna", inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 }, { t: "error", message: "unauthorized" }, { t: "session.end", status: "error", summary: "unauthorized" });
+      const t = await start("aws");
+      await settled(t.id);
+      expect((await fetch(`${b}/api/ledger/tasks?billing=bedrock`).then(j)).map((r: { taskId: string }) => r.taskId)).toContain(t.id);
+      expect(JSON.stringify(await detail(t.id))).not.toContain("のログインが切れています");
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+      clock.mockRestore();
     }
   });
 

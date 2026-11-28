@@ -98,7 +98,7 @@ Issue 化: #<n>（<なぜこの PR の外か>）
 
 ```bash
 gh api "repos/{owner}/{repo}/pulls/$N/comments/<id>/replies" -f body="..."
-# 返信したスレッドは resolve する（マージ判定は未解決のスレッドがある PR を止める）。resolve は「返信した」印（片づいたかは修正後の見直しが見る）。返信の前（見送る nit・question は要約の投稿の前）に resolve しない
+# 返信したスレッドは resolve する。resolve は「返信した」印で、表示のための片づけ（片づいたかは修正後の見直しが見る）。返信の前（見送る nit・question は要約の投稿の前）に resolve しない
 gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ pullRequest(number:$n){ reviewThreads(first:100){ nodes{ id isResolved comments(first:1){ nodes{ databaseId } } } } } } }' -F o=<owner> -F r=<repo> -F n=$N \
   -q '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved|not) | "\(.id)\t\(.comments.nodes[0].databaseId)"'
 ops-kit pr resolve-thread <thread id>...   # resolve だけをするコマンド（Task の許可に入る。素の gh api graphql の mutation は使わない）
@@ -124,6 +124,10 @@ gh pr comment $N --body-file "$W/summary.md"   # W=$(mktemp -d "${TMPDIR:-/tmp}/
 ```
 
 **ローカルの変更では**（`task-to-pr` の「ローカルの変更では」の workspace）: スレッドが無いので、指摘ごとの振り分けと返信（見送る nit・question も）は、変更へのコメント 1 件に表で書く（`| 指摘（引用） | 振り分け | 返信 |`、`ops-kit backlog comment <変更> --body-file "$W/summary.md"`。上の要約も同じコメントに）。`gh api` の返信も resolve も無い。修正は枝に commit するだけ（push しない）。
+
+<!-- when mergeGate=on -->
+**コミットを積まずに閉じた blocker・should-fix**（本文だけの修正・対処不要・Issue 化）も、resolve では判定が外れないので `cross-runner-review` の 4 の冒頭の段の見直しを頼む。監督者の後に挙げ直されたら監督者をもう一度（6 の例外）。
+<!-- end when -->
 
 ## 5. マージ可否
 

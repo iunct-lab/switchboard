@@ -263,6 +263,9 @@ request が出す `job#<id>` と JSON を止まりの報告に書き（reason `d
 
 マージ判定が数えるのは、レビューの仕事の記録（head と、出力の `### Findings` の節の指摘）。PR への投稿（`post_review`）は人が読むため。主レビュー・攻める側・監督者を仕事で頼まず自分のシェルで回した結果は判定に数えられない。アプリが持つ変更（ローカルの変更）のレビューと `local-ci` は `--change` を付けて頼む。
 <!-- end when -->
+<!-- when mergeGate=on -->
+判定はスレッドを読まず、主レビュー・攻める側それぞれの最後の回（今の head か同じ head で後の回が走るまで残る）の blocker・should-fix で止める。割れた指摘（`Repeat of:`）は、その回の後に始まった監督者（6）の合格でだけ外れる。
+<!-- end when -->
 
 **再チェック**（判定の `[再チェック <kind>]`）: LLM が読む種類は PR を読み直す回を頼まず、監督者（6）が裁定する。コマンドで決まる種類（`migration`・`security:lockfile`、rescue のコマンド側）は `ops-kit job request recheck <PR> --kind <種類>`（`pbi-complete` の 5）。`--as recheck` のレビューは判定の何も外さない。
 
@@ -393,6 +396,9 @@ post_review $N <extra> "$M/<extra>.md"   # 仕事ではないので JOB を付�
 ## 4. 修正後の見直し
 
 レビューのあとに修正コミットを積んだら、**マージ前に主レビュアーに見直させる**。マージ判定（CLAUDE.md のコマンド）は「今の head（かそのコミットが同じ差分で入った head）で合格した主レビュアーの仕事の記録」が無い PR を止める。
+<!-- when mergeGate=on -->
+コミットを積まずに blocker・should-fix を閉じたとき（本文だけの修正・対処不要・Issue 化）も同じ head で見直しを頼む（`OLD` = `NEW`。材料は `pr.md`・`handled.md`・前回のレビュー）。攻める側の指摘なら 2b の見直しを。挙げ直されたら 6（監督者の後でも）。
+<!-- end when -->
 材料は**この PR の修正コミットだけ**の差分、前回のレビュー、作り直した `handled.md` と `old-paths.md`。出力形式は 1 と同じ:
 
 ```bash
@@ -454,6 +460,9 @@ rebase だけ（`gh stack rebase`、下のマージ後の GitHub の自動 rebas
 使いどころは、`review-triage-and-merge` の 2 の「収束しないとき」と 3 の「同じ論点が続いたら」（実装者の答えにレビュアーが `Repeat of:` を重ねた）と、マージ判定の `[再チェック <kind>]` のうち LLM が読む種類（`pbi-complete` の 5）。PR を読み直す回ではない。
 
 監督者は新しいサブエージェントで、これまでの回の材料だけを読み、割れた指摘ごとに、書かれたルール（README の Design rules、PBI の受け入れ条件・スコープ外・決定ログ、指摘の場所の `docs/design/*.md`）で実装者とレビュアーのどちらの側かを決める（拠れるルールが無ければ実装者の側）。観点があれば、それが見られたかも答える。**PR ごとに 1 回**で、直しを積んだら下の `--follow-up` の 1 回だけ。利用者の確認は挟まない（`## 判断待ち` も Task の会話の確認も出さない）。
+<!-- when mergeGate=on -->
+例外: 監督者の後の新しい `Repeat of:` には、もう一度頼む。
+<!-- end when -->
 
 材料は 1 の clone（`KIND=review`。無ければ 1 を流し直す）の `_review/` の `handled.md`・各回のレビューの出力・`tests/`・`pbi.md`・`design-rules.md`・関係する `docs/design`。
 <!-- when mergeGate=on -->

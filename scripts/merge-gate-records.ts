@@ -17,7 +17,7 @@ export type Covers = (jobHead: string) => boolean | Promise<boolean>;
 /** The rechecks a command decides (`scripts/recheck.ts`, a job of kind `recheck`); every other kind is read by a review. `rescue` is both. */
 export const COMMAND_RECHECKS = ["migration", "rescue", "security:lockfile"];
 
-type Review = { findings: { severity: string }[]; rulings?: { reviewerSide?: unknown; missing?: unknown; unreadable?: unknown } };
+type Review = { findings: { severity: string; path?: string; line?: number; repeat?: boolean }[]; unreadable?: unknown; rulings?: { reviewerSide?: unknown; missing?: unknown; unreadable?: unknown } };
 /** The findings a review job's end recorded; none when its output had no Findings section. */
 const reviewOf = (j: MergeRecordJob): Review | undefined => {
   const r = (j.result as { review?: Review } | null)?.review;
@@ -50,6 +50,49 @@ export const reviewedOf = (jobs: MergeRecordJob[], covers: Covers): Promise<bool
 
 /** The attacking-side review: a review job run as `attack`. */
 export const attackedOf = (jobs: MergeRecordJob[], covers: Covers): Promise<boolean> => someReview(jobs, covers, (j) => j.as === "attack");
+
+/**
+ * A blocker or should-fix a review round left, with the place the round named (empty path and line 0 when it named none).
+ * `unreadable`: the round had that many blocking lines its record could not keep (off the format); it stands for them.
+ */
+export type OpenFinding = { severity: "blocker" | "should-fix"; path: string; line: number; repeat: boolean; unreadable?: number };
+
+/** Whether job `b` started after job `a` ended, so it could read what `a` said: the order of the request (`id`) is not that. */
+const after = (b: MergeRecordJob, a: MergeRecordJob): boolean => a.endedAt !== null && b.startedAt >= a.endedAt;
+
+/**
+ * The blockers and should-fixes the main review (`main`) or the attacking review (`attack`) left open. Of this PR's review jobs
+ * that passed and left their findings (at any head), a round stands until another round of the same side started after it
+ * ended at the PR's head (`covers`) or at the same head as that round; the rounds that stand leave their blockers and
+ * should-fixes (several when they ran at the same time). A round that does not cover the PR's head stands too, so a new head
+ * that no round has read does not drop what the last round said, and a round at another commit does not drop a round's
+ * findings at this head. Limit: a clean round at an older head of a direct PR stops replacing a round of a still older head
+ * once a commit comes after it (the earlier findings come back until a round reads the new head).
+ * A finding the round marked `repeat` (one the implementer's answer and the reviewer split on) is left out when an arbiter's
+ * pass (`arbiterPassOf`) at a covered head started after that round ended; a finding that is not a repeat is never lifted by it.
+ * A round whose record counts blocking lines it could not keep (`unreadable`) leaves one entry for them. None when there is no round.
+ */
+export async function openFindingsOf(jobs: MergeRecordJob[], covers: Covers, as: "main" | "attack"): Promise<OpenFinding[]> {
+  const mine = (j: MergeRecordJob) => as === "attack" ? j.as === "attack" : j.as === null || j.as === "fallback";
+  const rounds = jobs.filter((j) => j.kind === "review" && j.status === "pass" && reviewOf(j) && isSha(j.head) && mine(j)).sort((a, b) => a.id - b.id);
+  // a later round replaces one only when it read the PR's head (`covers`, as `reviewedOf` asks) or the same head as that round:
+  // a round from a checkout at another commit says nothing of this PR's code
+  const read = new Map<string, boolean>();
+  for (const r of rounds) if (!read.has(r.head!)) read.set(r.head!, await covers(r.head!));
+  const standing = rounds.filter((r) => !rounds.some((s) => s !== r && after(s, r) && (read.get(s.head!) || s.head === r.head)));
+  const out: OpenFinding[] = [];
+  for (const round of standing) {
+    const review = reviewOf(round)!;
+    const open = review.findings
+      .filter((f) => f.severity === "blocker" || f.severity === "should-fix")
+      .map((f) => ({ severity: f.severity as OpenFinding["severity"], path: f.path ?? "", line: f.line ?? 0, repeat: f.repeat === true }));
+    const arbitrated = open.some((f) => f.repeat) && await someReview(jobs, covers, (j) => arbiterPassOf(j) && after(j, round));
+    out.push(...(arbitrated ? open.filter((f) => !f.repeat) : open));
+    const unreadable = review.unreadable;
+    if (typeof unreadable === "number" && unreadable > 0) out.push({ severity: "blocker", path: "", line: 0, repeat: false, unreadable });
+  }
+  return out;
+}
 
 /**
  * The recheck kinds (of `kinds`, the table's) the jobs satisfy at `head`. A kind a command decides (`COMMAND_RECHECKS`): a recheck

@@ -9,7 +9,7 @@ import type { AgentEvent, Ask, RunnerAdapter, RunnerSession } from "@switchboard
 import { Db } from "./db.ts";
 import { TaskManager } from "./tasks/manager.ts";
 import { stopAskId } from "./asks.ts";
-import { reduceStops } from "./stops.ts";
+import { reduceStops, REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { answerAsk, answerTask, nowOf, submitAnswer, failed } from "./server/asks.ts";
 import { grantRecorder } from "./server/task-hooks.ts";
 
@@ -30,7 +30,7 @@ const adapter: RunnerAdapter = {
       emit({ t: "session.end", status: "ok", summary: "待ちます" });
     });
     const session: RunnerSession = {
-      send: (text) => void fake.sent.push(text),
+      send: (text) => void fake.sent.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, "")),
       respondPermission: () => undefined,
       abort: async () => done(null),
       close: async () => {

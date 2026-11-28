@@ -8,7 +8,7 @@ import { Db, type BacklogSnapshotEntry } from "./db.ts";
 import { answeredFromRecords, decisionIssueWaits, dependsResumePrompt, dependsWaits, jobResumePrompt, meetJobConditions, resumeDepends, resumeDueAfters, resumeJobsOnTurnEnd, stateFromRecords, waitsClosed, type WaitState } from "./depends-resume.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { blockersOf } from "./asks.ts";
-import { lastStopMark, reduceStops, type StopReport } from "./stops.ts";
+import { lastStopMark, reduceStops, REPORT_LANGUAGE_LINE, type StopReport } from "./stops.ts";
 import { TaskManager } from "./tasks/manager.ts";
 import { releasedOf } from "./server/backlog-read.ts";
 import { resumeDueWaits } from "./server/lifecycle.ts";
@@ -145,7 +145,7 @@ function fakeAdapter(sends: string[], ctl: { failSend?: boolean } = {}): RunnerA
             ctl.failSend = false;
             throw new Error("runner process has exited; resume the task instead");
           }
-          sends.push(text);
+          sends.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, ""));
           emit({ t: "message.delta", role: "user", text });
           play();
         },

@@ -6,7 +6,7 @@ import { CloudSessionRef, isWorkingStatus } from "@switchboard/protocol";
 import { ledgerRowFor, usageSince } from "../pricing.ts";
 import type { ArtifactFence } from "../artifacts.ts";
 import { canTransition, IN_FLIGHT, InvalidTaskTransitionError, outcomeOf, STORED_OUTCOMES, TERMINAL } from "../task-status.ts";
-import { lastAttempt, meetEndedJobs, openStops, outcomeFromStops, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
+import { lastAttempt, meetEndedJobs, REPORT_LANGUAGE_LINE, openStops, outcomeFromStops, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
 import { type LiveSession, type TurnEnd, TaskManagerState } from "./state.ts";
 
 /** How soon a runner's event held back by a locked database is tried again. Each try can itself wait out busy_timeout. */
@@ -268,6 +268,8 @@ export abstract class TaskEvents extends TaskManagerState {
       return;
     }
     if (ev.t === "cloud.session.created") return;
+    // the adapters echo what they were sent as the person's message: the line Switchboard put before it is not the person's
+    if (ev.t === "message.delta" && ev.role === "user" && ev.text.startsWith(`${REPORT_LANGUAGE_LINE}\n\n`)) ev = { ...ev, text: ev.text.slice(REPORT_LANGUAGE_LINE.length + 2) };
     // a DAK turn sends thousands of them in a row and buries the reply under the transcript's tail
     const thinking = ev.t === "status" && ev.text === "thinking";
     if (thinking && live.thinkingRecorded) return;
@@ -346,6 +348,7 @@ export abstract class TaskEvents extends TaskManagerState {
         break;
       case "question.ask":
         live.turnQuestion = true;
+        live.questionAsked = true;
         break;
       case "permission.resolved":
         live.pendingPermissions.delete(ev.id);

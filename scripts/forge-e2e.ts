@@ -281,7 +281,7 @@ export async function run(log = console.log): Promise<boolean> {
       ok(g.mr.notes.some((n) => n.body === `[local-ci] pass ${head} base=${base}`), "ローカル CI の結果が MR に無い");
       // CI passes now: what stops it is the open discussion, and nothing is merged
       const open = await gate();
-      ok(open.code === 1 && open.out.includes("解決していないレビュースレッドが 1 件") && !open.out.includes("CI のチェック") && !g.mr.merged, `未解決で止まる理由が違う: ${open.out.slice(0, 200)}`);
+      ok(open.code === 1 && open.out.includes("discussions_not_resolved") && !open.out.includes("CI のチェック") && !g.mr.merged, `未解決で止まる理由が違う: ${open.out.slice(0, 200)}`);
       ok(!g.writes.includes("PUT /merge_requests/7/merge"), "止めたのにマージを頼んだ");
       for (const d of await gitlabMrDiscussions(g.glab, LAB_KEY, 7)) await resolveGitlabDiscussion(g.glab, LAB_KEY, 7, d.id);
       // the review summary (posted with the discussion) is older than no commit since: the gate counts it

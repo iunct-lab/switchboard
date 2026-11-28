@@ -13,7 +13,7 @@ import { markedLinesTouched } from "./merge-gate-rules.ts";
 import { heldSettingsOf, type HeldSettings } from "./workspace-settings.ts";
 import { mergeRecords, type MergeRecordJob, type MergeRecords } from "../ops-kit/src/merge-records.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
-import { attackedOf, ciAtTips, ciOf, COMMAND_RECHECKS, rechecksOf, reviewedOf } from "./merge-gate-records.ts";
+import { attackedOf, ciAtTips, ciOf, COMMAND_RECHECKS, openFindingsOf, rechecksOf, reviewedOf, type OpenFinding } from "./merge-gate-records.ts";
 import { viewpointsOf } from "./review-viewpoints.ts";
 
 export const LARGE_LINES = 300;
@@ -192,7 +192,10 @@ export interface PrFacts {
   reviewed?: true;
   /** The same for the attacking-side review (`attackedOf`); absent = none. */
   attacked?: true;
-  unresolvedThreads: number;
+  /** The blockers and should-fixes the main review's last rounds left open (`openFindingsOf`); absent = none. `reviewed` only says a round is on record. */
+  reviewOpen?: OpenFinding[];
+  /** The same for the attacking-side review's rounds; absent = none. */
+  attackOpen?: OpenFinding[];
   /**
    * A local change that stands in for this GitHub PR while GitHub cannot be read: its review threads are not known, so it
    * is not merged here. The PR is the one the change was made with, else an open PR the stored records have for an Issue
@@ -703,7 +706,6 @@ export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
     }
   }
   if (f.localCiNote && reasons.some((r) => r.startsWith("CI のチェック"))) reasons.push(f.localCiNote);
-  if (f.unresolvedThreads > 0) reasons.push(`解決していないレビュースレッドが ${f.unresolvedThreads} 件ある`);
   if (f.threadsUnread) reasons.push(`PR #${f.threadsUnread} のレビュースレッドを読めない（GitHub が使えない間のローカルの変更）。未解決のスレッドが無いと確かめられないので、GitHub が戻ってから PR で進める`);
   else if (f.threadsUnknown) reasons.push(`枝 ${f.threadsUnknown} は origin に push 済みで、PR があるか・未解決のレビュースレッドが無いかを確かめられない（GitHub が使えない間のローカルの変更）。GitHub が戻ってから PR で進める`);
   if (!reviewSkipped && !f.reviewed) {
@@ -714,6 +716,10 @@ export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
   if (attack.length > 0 && !f.attacked) {
     const named = f.files.filter((x) => attack.includes(x.path)).map((x) => (x.previous && x.previous !== x.path ? `${x.path}（改名前: ${x.previous}）` : x.path));
     reasons.push(`この head（か、この PR のコミットが同じ差分で入った head）で合格した攻める側のレビューの仕事の記録が無い: ${named.join(", ")}`);
+  }
+  // the newest round's own findings, read from the job record: a thread resolved or an answer in a comment does not lift them, and neither does --allow-large
+  for (const [who, open] of [["主レビュー", f.reviewOpen], ["攻める側のレビュー", f.attackOpen]] as const) {
+    if (open?.length) reasons.push(`${who}の最後の回（仕事の記録）に blocker・should-fix が ${open.reduce((n, x) => n + (x.unreadable ?? 1), 0)} 件残っている: ${open.map((x) => x.unreadable ? `（形が読めない ${x.unreadable} 件）` : x.path ? `${x.path}:${x.line}` : "（場所なし）").join(", ")}（直したなら今の head で見直しを頼む。割れた指摘は監督者の合格で外れる）`);
   }
   const unstableForLocalCi = f.mergeState === "UNSTABLE" && f.localCi === true;
   if (f.mergeState === "BLOCKED" && f.localCi) {
@@ -1076,7 +1082,6 @@ export const appJobs = (env: Record<string, string | undefined>, f?: (url: strin
  * the worktree's origin is another: --repo).
  */
 export async function readPr(n: number, run = gh, repo = currentRepo(), git = { root: process.cwd(), url: `https://github.com/${repo}.git` }, held: HeldSettings | undefined = heldSettingsOf(git.root), recordsOf: RecordsOf = appRecords(process.env)): Promise<PrFacts> {
-  const [owner, name] = repo.split("/");
   const pr = JSON.parse(
     await run(["pr", "view", String(n), "-R", repo, "--json", "body,files,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus"]),
   );
@@ -1089,16 +1094,6 @@ export async function readPr(n: number, run = gh, repo = currentRepo(), git = { 
     ? await readUserRulesTouched(n, run, repo, pr.baseRefOid, pr.headRefOid)
     : [];
   const runs = JSON.parse(await run(["api", `repos/${repo}/actions/runs?head_sha=${pr.headRefOid}&per_page=100`]));
-  const threads = JSON.parse(
-    await run([
-      "api", "graphql",
-      "-f", "query=query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ pullRequest(number:$n){ reviewThreads(first:100){ totalCount nodes{ isResolved } } } } }",
-      "-f", `o=${owner}`, "-f", `r=${name}`, "-F", `n=${n}`, // -f: a name like "123" or "true" stays a String (-F would type it)
-    ]),
-  ).data.repository.pullRequest.reviewThreads;
-  if (threads.totalCount > threads.nodes.length) {
-    throw new Error(`レビュースレッドが ${threads.totalCount} 件あり、1 ページ（${threads.nodes.length} 件）で読み切れない`);
-  }
   // what the app recorded for this PR and for the top of its stack, where local CI is run: one read of its records
   const top = await stackTop(n, pr.headRefName, run, repo);
   const { jobs, granted, direct } = await recordsOf(repo.toLowerCase(), top === n ? [n] : [n, top], pr.headRefOid);
@@ -1111,6 +1106,8 @@ export async function readPr(n: number, run = gh, repo = currentRepo(), git = { 
   const rechecks = (await rechecksOf(own, pr.headRefOid, covers, RECHECK_KINDS)) as RecheckKind[];
   const reviewed = await reviewedOf(own, covers);
   const attacked = await attackedOf(own, covers);
+  const reviewOpen = await openFindingsOf(own, covers, "main");
+  const attackOpen = await openFindingsOf(own, covers, "attack");
   const task = await readTask(pr, pr.files.map((x: { path: string }) => x.path), run, repo);
   // how each file changed, and its path before a rename: the security groups and the scope check both judge by them
   const status = await readFileStatus(n, run, repo);
@@ -1135,7 +1132,8 @@ export async function readPr(n: number, run = gh, repo = currentRepo(), git = { 
     ...(rechecks.length > 0 ? { rechecks } : {}),
     ...(reviewed ? { reviewed: true as const } : {}),
     ...(attacked ? { attacked: true as const } : {}),
-    unresolvedThreads: threads.nodes.filter((t: { isResolved: boolean }) => !t.isResolved).length,
+    ...(reviewOpen.length > 0 ? { reviewOpen } : {}),
+    ...(attackOpen.length > 0 ? { attackOpen } : {}),
     mergeState: pr.mergeStateStatus,
     ...(granted ? { granted: true } : {}),
     subject: `PR #${n}`,
@@ -1236,6 +1234,8 @@ export async function readChange(d: ChangeDetail, root: string, records?: Stored
   const rechecks = (await rechecksOf(jobs, head, sameHead, RECHECK_KINDS)) as RecheckKind[];
   const reviewed = await reviewedOf(jobs, sameHead);
   const attacked = await attackedOf(jobs, sameHead);
+  const reviewOpen = await openFindingsOf(jobs, sameHead, "main");
+  const attackOpen = await openFindingsOf(jobs, sameHead, "attack");
   // a conflict with the base's tip: the merge cannot be made as is. Only exit 1 is a conflict; any other failure (an old
   // git without --write-tree, a missing object) is no judgement
   const tree = Bun.spawnSync(["git", "-C", root, "merge-tree", "--write-tree", base, head], { stdout: "ignore", stderr: "pipe" });
@@ -1257,7 +1257,8 @@ export async function readChange(d: ChangeDetail, root: string, records?: Stored
     ...(rechecks.length > 0 ? { rechecks } : {}),
     ...(reviewed ? { reviewed: true as const } : {}),
     ...(attacked ? { attacked: true as const } : {}),
-    unresolvedThreads: 0,
+    ...(reviewOpen.length > 0 ? { reviewOpen } : {}),
+    ...(attackOpen.length > 0 ? { attackOpen } : {}),
     ...(pr ? { threadsUnread: pr } : {}),
     ...(pushed ? { threadsUnknown: d.issue.change.head } : {}),
     mergeState: d.issue.state === "CLOSED" ? "CLOSED" : clean ? "CLEAN" : "DIRTY",
@@ -1351,6 +1352,8 @@ export async function readGitlabPr(iid: number, sh: Sh, target: ForgeTarget, hel
   const rechecks = (await rechecksOf(jobs, head, sameHead, RECHECK_KINDS)) as RecheckKind[];
   const reviewed = await reviewedOf(jobs, sameHead);
   const attacked = await attackedOf(jobs, sameHead);
+  const reviewOpen = await openFindingsOf(jobs, sameHead, "main");
+  const attackOpen = await openFindingsOf(jobs, sameHead, "attack");
   // GitLab says the CI must pass when it has no pipeline of the head: the local pass is that CI here, as UNSTABLE is on GitHub
   const mergeState = status === "mergeable" ? "CLEAN" : localCi && (status === "ci_must_pass" || status === "ci_still_running") ? "UNSTABLE" : status;
   if (!r.authored.length) throw new Error(`!${iid} のコミットが読めない`);
@@ -1365,7 +1368,8 @@ export async function readGitlabPr(iid: number, sh: Sh, target: ForgeTarget, hel
     ...(rechecks.length ? { rechecks } : {}),
     ...(reviewed ? { reviewed: true as const } : {}),
     ...(attacked ? { attacked: true as const } : {}),
-    unresolvedThreads: r.unresolved,
+    ...(reviewOpen.length > 0 ? { reviewOpen } : {}),
+    ...(attackOpen.length > 0 ? { attackOpen } : {}),
     mergeState,
     ...(granted ? { granted: true } : {}),
     // the sentence the app reads (`parseMergeGrants`) names the number as `PR #n` for an MR too; an `MR !n` would grant nothing

@@ -1,6 +1,6 @@
 // test-reads: packages/adapters/codex/fixtures/fake-app-server.ts
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QUESTION_DEFERRED_REPLY, type AgentEvent } from "@switchboard/protocol";
@@ -280,6 +280,48 @@ describe("bedrock", () => {
       expect(read()).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("bedrock without a ChatGPT login", () => {
+  test("bedrock from config.toml without a ChatGPT login", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sb-codex-bedrock-nologin-"));
+    // a stand-in `codex` whose `login status` says "Not logged in" (exit 1) and leaves a mark when it is asked
+    const asked = join(dir, "asked");
+    const bin = join(dir, "codex");
+    writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli 0.155.0-alpha.9.2"; exit 0; fi\nif [ "$1 $2" = "login status" ]; then touch "${asked}"; echo 'Not logged in' >&2; exit 1; fi\nexit 9\n`);
+    chmodSync(bin, 0o755);
+    const detect = (toml: string) => {
+      const home = mkdtempSync(join(dir, "home-"));
+      writeFileSync(join(home, "config.toml"), toml);
+      return createCodexAdapter({ bin, codexHome: home }).detect();
+    };
+    try {
+      // the provider at the top level, and in the profile in use: Bedrock, with no ChatGPT login and no question to `login status`
+      expect(await detect('model_provider = "amazon-bedrock"\n')).toMatchObject({ available: true, login: "ok", loginKind: "bedrock", bedrockFrom: "cli" });
+      expect(await detect('profile = "aws"\n\n[profiles.aws]\nmodel_provider = "amazon-bedrock"\n')).toMatchObject({ available: true, login: "ok", loginKind: "bedrock", bedrockFrom: "cli" });
+      expect(existsSync(asked)).toBe(false);
+      // another provider: the ChatGPT login decides as before
+      const openai = await detect('model_provider = "openai"\n');
+      expect(openai).toMatchObject({ available: true, login: "expired" });
+      expect(openai.loginKind).toBeUndefined();
+      expect(openai.bedrockFrom).toBeUndefined();
+      expect(existsSync(asked)).toBe(true);
+      // with no codexHome given, the home is the spawned codex's: CODEX_HOME wins over ~/.codex
+      const home = mkdtempSync(join(dir, "codex-home-"));
+      writeFileSync(join(home, "config.toml"), 'model_provider = "openai"\n');
+      const saved = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = home;
+      try {
+        expect(bedrockFromConfig()).toBe(false);
+        writeFileSync(join(home, "config.toml"), 'model_provider = "amazon-bedrock"\n');
+        expect(bedrockFromConfig()).toBe(true);
+      } finally {
+        if (saved === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = saved;
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

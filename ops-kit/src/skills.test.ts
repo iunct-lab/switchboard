@@ -1338,3 +1338,26 @@ test("skills: the wait rule in issue-workflow names --key and the reason a timed
   expect(line).toBeDefined();
   for (const part of ["[--key <pr#N|issue#N|job#N>]", "その相手を `--key`", "鍵つきの待ちなら `depends`", "鍵が無く人の答えの待ちでないなら `transient`", "鍵が無く人の答えの待ちなら `decision`"]) expect({ part, says: line!.includes(part) }).toEqual({ part, says: true });
 });
+
+test("review-triage-and-merge and cross-runner-review: same head — a repository with a merge gate says resolve is not the judgment's key and asks a same-head recheck for findings closed without a commit; one without it does not", () => {
+  // each skill's lines a merge gate brings: the same-head recheck (the attacking side's too), resolve not being the key, and a second arbiter for a split after the first
+  const lines: Record<string, string[]> = {
+    "review-triage-and-merge": ["コミットを積まずに閉じた blocker・should-fix", "resolve では判定が外れない", "監督者の後に挙げ直されたら監督者をもう一度（6 の例外）"],
+    "cross-runner-review": ["コミットを積まずに blocker・should-fix を閉じたとき", "判定はスレッドを読まず", "攻める側の指摘なら 2b の見直し", "例外: 監督者の後の新しい `Repeat of:` には、もう一度頼む"],
+  };
+  for (const [name, want] of Object.entries(lines)) {
+    const text = readFileSync(join(skills, name, "SKILL.md"), "utf8");
+    for (const task of ["in", "out"] as const) {
+      const render = (mergeGate: "on" | "off") => renderConditions(text, { runner: "claude", review: "same", recheck: "same", reviewer: "claude", task, backlog: "github", mergeGate, extra: "off" }, name);
+      const on = render("on");
+      const off = render("off");
+      for (const line of want) {
+        expect({ name, task, line, has: on.includes(line) }).toEqual({ name, task, line, has: true });
+        expect({ name, task, line, has: off.includes(line) }).toEqual({ name, task, line, has: false });
+      }
+    }
+  }
+  // the gate no longer reads threads: no skill names an unresolved thread as its stop reason
+  const complete = readFileSync(join(skills, "pbi-complete", "SKILL.md"), "utf8");
+  expect(complete.includes("未解決のスレッド")).toBe(false);
+});

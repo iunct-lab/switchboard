@@ -82,6 +82,8 @@ export interface LiveSession {
   turnQuota?: Extract<AgentEvent, { t: "quota" }>;
   /** The turn in flight asked the person through the runner's question tool: its ok end leaves the Task 要対応. */
   turnQuestion?: boolean;
+  /** The runner asked a question since the last reply was sent; unlike turnQuestion it outlives the turn's end. */
+  questionAsked?: boolean;
   /** `switchboard-stop` reports in the runner's reply as it streams. */
   stopReader: StopFenceReader;
 }

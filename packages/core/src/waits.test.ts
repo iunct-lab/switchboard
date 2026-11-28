@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { overWaits, QuotaAndResumeSettings, silentSince, type AgentEvent, type RunnerAdapter, type RunnerSession, type ServerMessage, type StopRecord, type Task, type WaitRecord } from "@switchboard/protocol";
-import { waitFileName, type WaitFile } from "../../../ops-kit/src/wait.ts";
+import { parseWaitArgs, runWait, waitFileName, type WaitFile } from "../../../ops-kit/src/wait.ts";
 import { asksFromTasks } from "./asks.ts";
 import { loadConfig } from "./config.ts";
 import { abortOrphanedTasks, Db, type BacklogSnapshotEntry } from "./db.ts";
@@ -400,6 +400,216 @@ describe("checkWaits: the one look at every wait", () => {
     await look(at + 4000);
     expect(stopsOf(t.id).at(-1)!.state).toBe("exhausted");
     expect(aborted).toBe(2);
+  });
+
+  /** A real `ops-kit wait` that is cut at its limit: the record it leaves is the one the look reads. `at` is when it was cut. */
+  const realCut = async (taskId: string, args: string[], at: number, pid: number) => {
+    const o = parseWaitArgs([...args, "--timeout", "60", "--on-timeout", "fail", "--", "false"])!;
+    let clock = at - 60_000;
+    const r = await runWait(o, { now: () => clock, sleep: async (ms) => void (clock += ms), run: async () => ({ code: 1, stdout: "" }), env: { OPS_KIT_WAITS_DIR: waitsDirOf(home), OPS_KIT_TASK_ID: taskId }, pid, err: () => undefined });
+    expect(r.code).toBe(124);
+  };
+  const KEY = { service: "github" as const, host: "github.com", repository: "acme/app" };
+  const pr12 = (state: string) => ({ objectKind: "pull-request" as const, externalId: "PR_12", remote: { number: 12, state, isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "", files: [], closedAt: null, mergedAt: null, head: null }, fetchState: "fetched" }) as BacklogSnapshotEntry;
+  const endedTask = async (workspaceId: string | null = null) => {
+    const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", ...(workspaceId ? { workspaceId } : {}) });
+    await settle();
+    return t;
+  };
+
+  test("cut wait: a wait with a key is cut into a depends stop on that key, and the Task is resumed when the PR closes", async () => {
+    db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
+    db.setWorkspaceBacklogSource("ws_app", { ...KEY, project: { owner: "acme", number: 1 }, private: true });
+    const t = await endedTask("ws_app");
+    const at = Date.now();
+    db.putBacklogSnapshot(KEY, { records: [pr12("OPEN")], cursor: null, syncedAt: at });
+    await realCut(t.id, ["--for", "CI の完了", "--key", "pr#12"], at, 41_001);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(stopsOf(t.id)).toMatchObject([{ op: "wait", target: "CI の完了", reason: "depends", conditions: [{ key: "pr#12", value: "open", met: false }], state: "waiting" }]);
+    expect(asks(at + 1000).filter((a) => a.kind === "stop" && a.needs === "person")).toEqual([]);
+    // the PR still open: nothing is sent; once it is closed, the real resume reads the stop and sends the turn
+    expect(await resumeDepends({ db, tasks, workspaceId: "ws_app", now: at + 2000 })).toEqual([]);
+    db.putBacklogSnapshot(KEY, { records: [pr12("MERGED")], cursor: null, syncedAt: at + 3000 });
+    expect(await resumeDepends({ db, tasks, workspaceId: "ws_app", now: at + 4000 })).toEqual([t.id]);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ state: "resolved", conditions: [{ key: "pr#12", met: true }] });
+  });
+
+  test("cut wait: a wait with no key that is not for the person is a transient stop with no condition — not asked about before its limit, asked about after it", async () => {
+    const t = await endedTask();
+    const at = Date.now();
+    await realCut(t.id, ["--for", "タグの作成"], at, 41_002);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(stopsOf(t.id)).toMatchObject([{ op: "wait", target: "タグの作成", reason: "transient", conditions: [], state: "waiting" }]);
+    expect(asks(at + 1000).filter((a) => a.kind === "stop" && a.needs === "person")).toEqual([]);
+    expect(asks(at + 1000).filter((a) => a.id.startsWith("waitover:"))).toEqual([]);
+    await look(at + BOUNDS.othersMs - HOUR);
+    expect(asks(at + BOUNDS.othersMs - HOUR).filter((a) => a.id.startsWith("waitover:"))).toEqual([]);
+    const later = at + BOUNDS.othersMs + HOUR;
+    await look(later);
+    expect(asks(later).filter((a) => a.id.startsWith("waitover:"))).toHaveLength(1);
+  });
+
+  test("cut wait: a wait with no key for the person's answer stays a decision stop on the asks screen", async () => {
+    const t = await endedTask();
+    const at = Date.now();
+    await realCut(t.id, ["--for", "利用者の回答"], at, 41_003);
+    await look(at + 1000);
+    expect(stopsOf(t.id)).toMatchObject([{ op: "wait", target: "利用者の回答", reason: "decision", conditions: [] }]);
+    expect(asks(at + 1000).filter((a) => a.kind === "stop")).toMatchObject([{ needs: "person", state: "open" }]);
+  });
+
+  for (const [name, args, reason] of [
+    ["depends", ["--for", "CI の完了", "--key", "pr#12"], "depends"],
+    ["transient", ["--for", "タグの作成"], "transient"],
+    ["decision", ["--for", "利用者の回答"], "decision"],
+  ] as const) {
+    test(`cut wait: the same ${name} wait cut a second time with no answer is exhausted and the turn is stopped`, async () => {
+      const t = await endedTask();
+      const at = Date.now();
+      await realCut(t.id, [...args], at, 42_001);
+      await look(at + 1000);
+      await realCut(t.id, [...args], at + 7, 42_002);
+      await look(at + 2000);
+      // the second cut is the person's, whatever the first was for
+      expect(stopsOf(t.id).map((s) => [s.reason, s.state, s.conditions.length])).toEqual([[reason, "waiting", reason === "depends" ? 1 : 0], ["decision", "exhausted", 0]]);
+      expect(aborted).toBe(1);
+      expect(db.getTask(t.id)!.status).toBe("aborted");
+    });
+
+    test(`cut wait: the same ${name} wait cut a second time after the turn ended is asked of the person`, async () => {
+      const t = await endedTask();
+      const at = Date.now();
+      await realCut(t.id, [...args], at, 43_001);
+      await look(at + 1000);
+      await realCut(t.id, [...args], at + 7, 43_002);
+      emit({ t: "session.end", status: "ok", summary: "done" });
+      await settle();
+      await look(at + 2000);
+      expect(stopsOf(t.id).map((s) => s.state)).toEqual(["waiting", "exhausted"]);
+      expect(asks(at + 2000).filter((a) => a.kind === "stop").map((a) => [a.needs, a.state, (a.reason ?? "").split(":")[0]])).toContainEqual(["person", "open", "decision"]);
+    });
+  }
+
+  test("cut wait: a later stage Task of the same Issue cut a second time on the same keyed wait is asked of the person", async () => {
+    db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
+    const stage = async () => {
+      const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app", stage: { issue: 50, action: "complete" } });
+      await settle();
+      return t;
+    };
+    const first = await stage();
+    const at = Date.now();
+    await realCut(first.id, ["--for", "CI の完了", "--key", "pr#12"], at, 44_001);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    await new Promise((r) => setTimeout(r, 5));
+    const second = await stage();
+    await realCut(second.id, ["--for", "CI の完了", "--key", "pr#12"], at + 7, 44_002);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 2000);
+    expect(stopsOf(second.id).map((s) => [s.reason, s.state])).toEqual([["decision", "exhausted"]]);
+    // a stage Task's stop reaches the person through the Issue's asks (asksFromBacklog), not this screen's Task list: it ends needing them
+    expect(db.getTask(second.id)).toMatchObject({ outcome: "needs_action", waits: [{ kind: "person" }] });
+  });
+
+  test("cut wait: the same keyed wait cut again after the daemon (not the person) resumed it on the PR's end is the second cut", async () => {
+    db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
+    db.setWorkspaceBacklogSource("ws_app", { ...KEY, project: { owner: "acme", number: 1 }, private: true });
+    const t = await endedTask("ws_app");
+    const at = Date.now();
+    db.putBacklogSnapshot(KEY, { records: [pr12("MERGED")], cursor: null, syncedAt: at });
+    await realCut(t.id, ["--for", "タグの作成", "--key", "pr#12"], at, 45_001);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(await resumeDepends({ db, tasks, workspaceId: "ws_app", now: at + 2000 })).toEqual([t.id]);
+    await settle();
+    await realCut(t.id, ["--for", "タグの作成", "--key", "pr#12"], at + 3000, 45_002);
+    await look(at + 4000);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "decision", state: "exhausted" });
+  });
+
+  test("cut wait: after the daemon resolved a keyed cut on its end, a wait on another key is a first cut — in the same Task and in a later stage Task", async () => {
+    db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
+    db.setWorkspaceBacklogSource("ws_app", { ...KEY, project: { owner: "acme", number: 1 }, private: true });
+    const pr13 = { ...pr12("OPEN"), externalId: "PR_13", remote: { ...pr12("OPEN").remote, number: 13 } } as BacklogSnapshotEntry;
+    const at = Date.now();
+    db.putBacklogSnapshot(KEY, { records: [pr12("MERGED"), pr13], cursor: null, syncedAt: at });
+    // the same Task, resumed on PR 12's end, waits for the same thing on PR 13
+    const t = await endedTask("ws_app");
+    await realCut(t.id, ["--for", "CI の完了", "--key", "pr#12"], at, 48_001);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(await resumeDepends({ db, tasks, workspaceId: "ws_app", now: at + 2000 })).toEqual([t.id]);
+    await settle();
+    await realCut(t.id, ["--for", "CI の完了", "--key", "pr#13"], at + 3000, 48_002);
+    await look(at + 4000);
+    expect({ last: [stopsOf(t.id).at(-1)!.reason, stopsOf(t.id).at(-1)!.state], aborted }).toEqual({ last: ["depends", "waiting"], aborted: 0 });
+    // a later stage Task of an Issue whose first stage Task's stop the daemon resolved
+    const stage = async () => {
+      const x = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app", stage: { issue: 50, action: "complete" } });
+      await settle();
+      return x;
+    };
+    const first = await stage();
+    await realCut(first.id, ["--for", "CI の完了", "--key", "pr#12"], at + 5000, 48_003);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 6000);
+    await resumeDepends({ db, tasks, workspaceId: "ws_app", now: at + 7000 });
+    expect(stopsOf(first.id).at(-1)!.state).toBe("resolved");
+    await new Promise((r) => setTimeout(r, 5));
+    const second = await stage();
+    await realCut(second.id, ["--for", "CI の完了", "--key", "pr#12"], at + 8000, 48_004);
+    await look(at + 9000);
+    expect(stopsOf(second.id).map((x) => [x.reason, x.state])).toEqual([["depends", "waiting"]]);
+    expect(aborted).toBe(0);
+  });
+
+  test("cut wait: a stage Task's keyed cut on a job is resumed with the job's end (as waits.md says)", async () => {
+    db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
+    const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app", stage: { issue: 50, action: "complete" } });
+    await settle();
+    const at = Date.now();
+    const job = db.insertJob({ kind: "local-ci", taskId: t.id, pr: 12, runner: null, cwd: home, startedAt: at, repo: "acme/app", head: null, as: null, kinds: [] });
+    await realCut(t.id, ["--for", "テストの完了", "--key", `job#${job.id}`], at, 49_001);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    db.finishJob(job.id, { status: "pass", exitCode: 0, summary: "ok", endedAt: at + 1500 });
+    expect(await resumeDepends({ db, tasks, workspaceId: "ws_app", now: at + 2000 })).toEqual([t.id]);
+  });
+
+  test("cut wait: a stop the Task reported itself about the same wait before the look does not make the first cut a second one", async () => {
+    const t = await endedTask();
+    const at = Date.now();
+    await realCut(t.id, ["--for", "CI の完了", "--key", "pr#12"], at, 46_001);
+    tasks.recordStop(t.id, { id: "ci-wait", op: "wait", target: "CI の完了", reason: "depends", safety: "read-only", evidence: "cut", state: "waiting", conditions: [{ key: "pr#12", value: "open", met: false }], actions: [] });
+    await look(at + 1000);
+    expect({ last: stopsOf(t.id).at(-1)!.state, aborted }).toEqual({ last: "waiting", aborted: 0 });
+  });
+
+  test("cut wait: a keyed wait whose PR stays open is asked about once the limit for others' work passes", async () => {
+    db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
+    db.setWorkspaceBacklogSource("ws_app", { ...KEY, project: { owner: "acme", number: 1 }, private: true });
+    const t = await endedTask("ws_app");
+    const at = Date.now();
+    db.putBacklogSnapshot(KEY, { records: [pr12("OPEN")], cursor: null, syncedAt: at });
+    await realCut(t.id, ["--for", "CI の完了", "--key", "pr#12"], at, 47_001);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    await look(at + BOUNDS.othersMs - HOUR);
+    expect(asks(at + BOUNDS.othersMs - HOUR).filter((a) => a.id.startsWith("waitover:"))).toEqual([]);
+    await look(at + BOUNDS.othersMs + HOUR);
+    expect(asks(at + BOUNDS.othersMs + HOUR).filter((a) => a.id.startsWith("waitover:"))).toHaveLength(1);
   });
 
   test("a cut wait of a Task that is gone is dropped, and nothing is written without a waits directory", async () => {

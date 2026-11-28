@@ -1,7 +1,7 @@
 # Running Claude and Codex on Amazon Bedrock
 
 Switchboard can run the Claude and Codex runners on Amazon Bedrock instead of the user's own login (the Claude account,
-the OpenAI subscription). It is a choice the user makes on the settings screen, per runner, and it is never made for them.
+the OpenAI subscription). It is a choice the user makes on the settings screen, per runner, and it is never made for them. A CLI whose own settings are already on Bedrock is read as being on it too (see "Set in the CLI's own settings").
 
 ## What is switched
 
@@ -54,10 +54,21 @@ models turn into the same Bedrock id only the first is shown. The list is
 kept once, in the model choices: it is edited there under its own ids, and the daemon turns it into Bedrock ids while the
 runner is on Bedrock. What the account can call is decided by IAM.
 
+## Set in the CLI's own settings
+
+A runner can also be on Bedrock because its CLI's own settings say so, with nothing saved in Switchboard. The detection reads it, and the row and the ledger take it as Bedrock:
+
+- Claude: `claude auth status` reports `apiProvider: "bedrock"`.
+- Codex: `config.toml` names an `amazon-bedrock` `model_provider`, at the top level or in the active profile. Codex then reads as logged in whether or not a ChatGPT login exists: `codex login status` knows nothing about the provider, so it is not asked.
+
+The one rule that decides where Bedrock comes from is shared by the row and the Task ledger, so they agree. A runner on Bedrock from its CLI's settings reads as logged in even while a turn's auth error has marked its own login expired: the mark is about that login, which a Task on Bedrock does not use.
+
+The row shows where the setting lives and offers no button, because the way back is to edit the CLI's own settings. Its Tasks are counted as `bedrock` in the ledger, and nothing is passed to the child. Switchboard never writes the CLI's settings files.
+
 ## Showing it
 
-While a runner is on Bedrock, its row in the settings says so ("Amazon Bedrock as a third-party platform"), and the row
-offers the way back to the runner's own login. Usage on Bedrock is billed by AWS: the ledger prices a Bedrock model id like
+While a runner is on Bedrock by the setting, its row in the settings says so ("Amazon Bedrock as a third-party platform"), and the row
+offers the way back to the runner's own login (on Bedrock from the CLI's own settings, the row is the one described above). Usage on Bedrock is billed by AWS: the ledger prices a Bedrock model id like
 the same Anthropic or OpenAI model (a price row or alias written for the Bedrock id itself wins) and counts it as actual cost, whatever the
 runner's plan says. Bedrock's regional price differences are not modelled.
 

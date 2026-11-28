@@ -581,6 +581,64 @@ describe("jobs", () => {
     expect(reviewResult("x\n### Findings\n- none")!.findings).toEqual([]);
   });
 
+  test("reviewResult: a finding line with Repeat of: is recorded with repeat: true, wherever it follows Evidence: or Test:", () => {
+    const out = [
+      "x",
+      "### Findings",
+      "- [should-fix] `a.ts:4` — split. Repeat of: a.ts:4",
+      "- [blocker] `b.ts:9` — y. Evidence: foo. Repeat of: b.ts:9",
+      "- [nit] `c.ts:1` — z. Test: bar. Repeat of: c.ts:1",
+      "- [nit] `d.ts:2` — plain",
+    ].join("\n");
+    expect(reviewResult(out)!.findings).toEqual([
+      { severity: "should-fix", path: "a.ts", line: 4, repeat: true },
+      { severity: "blocker", path: "b.ts", line: 9, repeat: true },
+      { severity: "nit", path: "c.ts", line: 1, repeat: true },
+      { severity: "nit", path: "d.ts", line: 2 },
+    ]);
+  });
+
+  test("reviewResult: a sentence that only mentions Repeat of: is not split; the mark is read at the end of the line, its place in backticks too", () => {
+    const out = [
+      "x",
+      "### Findings",
+      "- [should-fix] `a.ts:4` — the parser drops the Repeat of: suffix. Scenario: x. Evidence: y",
+      "- [blocker] `b.ts:9` — any line with ` Repeat of:` is taken as split. Scenario: x. Evidence: y",
+      "- [should-fix] `c.ts:2` — z. Evidence: y. Repeat of: `c.ts:2`",
+    ].join("\n");
+    expect(reviewResult(out)!.findings).toEqual([
+      { severity: "should-fix", path: "a.ts", line: 4 },
+      { severity: "blocker", path: "b.ts", line: 9 },
+      { severity: "should-fix", path: "c.ts", line: 2, repeat: true },
+    ]);
+  });
+
+  test("reviewResult: blocking lines the record cannot keep are counted as unreadable, so the round is not read as clean", () => {
+    const at = (...l: string[]) => reviewResult(["x", "### Findings", ...l, "### Verdict", "ok"].join("\n"));
+    // off the line shape: bold, another case, another bullet
+    expect(at("- **[should-fix]** `a.ts:1` — y", "- [Blocker] `b.ts:2` — y", "* [should-fix] `c.ts:3` — y")).toEqual({ findings: [], unreadable: 3, firstLine: "x" });
+    // under a heading the reviewer put inside the section
+    expect(reviewResult(["x", "### Findings", "## Correctness", "- [blocker] `a.ts:1` — y", "### Verdict", "ok"].join("\n"))).toEqual({ findings: [], unreadable: 1, firstLine: "x" });
+    // a section with neither a finding nor `- none`
+    expect(at("")).toEqual({ findings: [], unreadable: 1, firstLine: "x" });
+    expect(at("- none")).toEqual({ findings: [], firstLine: "x" });
+    // beside a readable line: backticks, no bullet, italics, the weight after the place, in parentheses
+    for (const l of ["- `[should-fix]` `a.ts:1` — y", "- **`[blocker]`** `a.ts:1` — y", "[blocker] `a.ts:1` — y", "- *[should-fix]* `a.ts:1` — y", "- `a.ts:4` [blocker] — y", "- (blocker) `a.ts:4` — y"]) {
+      expect([l, at(l, "- [nit] `b.ts:2` — z")]).toEqual([l, { findings: [{ severity: "nit", path: "b.ts", line: 2 }], unreadable: 1, firstLine: "x" }]);
+    }
+    // a table of earlier findings' status in a follow-up round is not a finding
+    expect(at("- none", "| Blocker: `a.ts:1` | Closed. |")).toEqual({ findings: [], firstLine: "x" });
+    // a verdict's sentence after the section is not a finding
+    expect(reviewResult(["x", "### Findings", "- none", "### Verdict", "- should-fix: 0 件", "not mergeable: a blocker remains"].join("\n"))).toEqual({ findings: [], firstLine: "x" });
+    // nits off the shape do not count; a well-formed round has no unreadable
+    expect(at("- **[nit]** `a.ts:1` — y", "- [should-fix] `b.ts:2` — y")).toEqual({ findings: [{ severity: "should-fix", path: "b.ts", line: 2 }], firstLine: "x" });
+    // past the cap
+    const many = Array.from({ length: 201 }, (_, i) => `- [should-fix] \`a.ts:${i + 1}\` — y`);
+    const r = at(...many)!;
+    expect(r.findings).toHaveLength(200);
+    expect(r.unreadable).toBe(1);
+  });
+
   test("a review's prompt must exist; its command reads the prompt and writes the out file", () => {
     const { deps } = fake("true");
     expect(() => requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner: "codex", cwd: repo, promptFile: "missing.md", outFile: "out.md" })).toThrow("promptFile not found");

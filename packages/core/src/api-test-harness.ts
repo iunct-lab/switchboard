@@ -8,6 +8,7 @@ import { beforeAll, afterAll, beforeEach, afterEach, expect } from "bun:test";
 import { mkdtempSync, existsSync, mkdirSync, readdirSync, symlinkSync, rmSync, cpSync, writeFileSync } from "node:fs";
 import { join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
+import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { loadConfig } from "./config.ts";
 import { startServer as startDaemon } from "./server.ts";
 import type { AgentEvent, ModelOption, RunnerId, StartOptions, RunnerDetection, RunnerAdapter, RunnerSession, BacklogAction, Task, Backlog, BacklogItem, BacklogIssueDetail, BacklogQueue, BacklogSource, BacklogIssueData } from "@switchboard/protocol";
@@ -79,7 +80,7 @@ export function fakeAdapter(script: AgentEvent[], opts: { id?: RunnerId; lingers
       schedule(pump);
       const session: RunnerSession = {
         send: (text) => {
-          opts.sends?.push(text);
+          opts.sends?.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, ""));
           emit({ t: "message.delta", role: "user", text });
           i = 0;
           schedule(pump);

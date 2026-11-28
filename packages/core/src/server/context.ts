@@ -89,6 +89,7 @@ export interface ServerContext {
   readonly savedAutoResume: (runner: RunnerId) => boolean;
   readonly savedModels: (runner: RunnerId) => { value: string; label: string; }[] | undefined;
   readonly bedrockOf: (runner: RunnerId) => { region: string; } | undefined;
+  readonly bedrockFromOf: (runner: RunnerId) => "settings" | "cli" | undefined;
   readonly bedrockTasks: Set<string>;
   readonly loginKindOf: (runner: RunnerId, taskId?: string) => LoginKind | undefined;
   readonly runnerInfo: () => RunnerInfo[];

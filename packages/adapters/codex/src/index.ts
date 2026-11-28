@@ -151,9 +151,10 @@ export function defaultModelFromConfig(codexHome = join(homedir(), ".codex")): s
 
 /**
  * Whether the user's own config.toml puts Codex on Amazon Bedrock: the `model_provider` of the active profile
- * (`profile = "x"` → `[profiles.x]`), else the top-level one, is `amazon-bedrock`. Nothing in the file is written.
+ * (`profile = "x"` → `[profiles.x]`), else the top-level one, is `amazon-bedrock`. Nothing in the file is written. The
+ * default home is the spawned codex's: CODEX_HOME (inherited by the child), else ~/.codex.
  */
-export function bedrockFromConfig(codexHome = join(homedir(), ".codex")): boolean {
+export function bedrockFromConfig(codexHome = process.env.CODEX_HOME || join(homedir(), ".codex")): boolean {
   try {
     const cfg = Bun.TOML.parse(readFileSync(join(codexHome, "config.toml"), "utf8")) as { profile?: unknown; model_provider?: unknown; profiles?: Record<string, { model_provider?: unknown } | undefined> };
     const provider = typeof cfg.profile === "string" ? cfg.profiles?.[cfg.profile]?.model_provider : cfg.model_provider;
@@ -349,14 +350,16 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): RunnerAda
         const available = proc.exitCode === 0;
         const fallbackNote = fallback ? `using the codex bundled with ChatGPT.app (fallback). Prefer the official installer: ${CODEX_INSTALL_HINT}` : undefined;
         const notes = [fallbackNote, available ? await memoryOffNote(exe) : undefined].filter(Boolean);
-        const login = available ? await loginStatus(exe) : undefined;
+        // a config.toml on Bedrock bills there whatever the ChatGPT login says: `codex login status` does not read the provider, so it is not asked
+        const onBedrock = available && bedrockFromConfig(options.codexHome);
+        const login = !available ? undefined : onBedrock ? ("ok" as const) : await loginStatus(exe);
         return {
           available,
           version,
           path: exe,
           note: notes.length ? notes.join(" / ") : undefined,
           ...(available ? { login, loginHint: CODEX_LOGIN_HINT } : {}),
-          ...(login === "ok" && bedrockFromConfig(options.codexHome) ? { loginKind: "bedrock" as const, bedrockFrom: "cli" as const } : {}),
+          ...(onBedrock ? { loginKind: "bedrock" as const, bedrockFrom: "cli" as const } : {}),
         };
       } catch (e) {
         return { available: false, note: String(e) };

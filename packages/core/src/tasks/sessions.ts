@@ -13,7 +13,7 @@ import { recapOf } from "../recap.ts";
 import { IN_FLIGHT } from "../task-status.ts";
 import { setupScripts, skillCopiesCurrent, syncSkills, type SkillSyncOptions } from "../skillsync.ts";
 import { savedConfigFile } from "../workspace-config.ts";
-import { FenceReader, issueOf, reduceStops, openStopsPrompt, StopFenceReader, stopRecordsFor, stopRecoveryPrompt } from "../stops.ts";
+import { FenceReader, issueOf, reduceStops, isSlashCommand, openStopsPrompt, REPORT_LANGUAGE_LINE, StopFenceReader, stopRecordsFor, stopRecoveryPrompt } from "../stops.ts";
 import { originMismatch } from "../workspace-clone.ts";
 import type { LiveSession } from "./state.ts";
 import { TaskEvents } from "./events.ts";
@@ -296,7 +296,7 @@ export abstract class TaskSessions extends TaskEvents {
     // How to report a stop and when to retry, and how to register an artifact: once per session, with only the
     // sentences that hold for this Task. A process started again on the same session (a reply after the idle release,
     // a queued reply, an automatic resume) already has them in its conversation and is told only the stops still
-    // open. A recap (`preamble`) goes last: it ends with the heading of the person's message, which the prompt follows.
+    // open and the report language line (not in front of a slash command, which runs only as the whole message). A recap (`preamble`) goes last: it ends with the heading of the person's message, which the prompt follows.
     // A schedule's Task does not take over the stops another run's Task left: they are not this run's stops, and the
     // retries left are counted per Task. Its own records alone are read, so a later run stopping at the same operation
     // (the same series) neither hides this Task's stop nor adds to its count. A stage Task keeps its Issue's.
@@ -304,7 +304,7 @@ export abstract class TaskSessions extends TaskEvents {
     const open = reduceStops(issueOf(task) !== null ? records : records.filter((r) => r.work.taskId === task.id)).filter((s) => s.state !== "resolved");
     const servers = this.mcpServers?.(task);
     if (this.isBareCommand(task.scheduleId)) preamble = undefined;
-    else if (resumeSessionId && !fork) preamble = openStopsPrompt(open) || undefined;
+    else if (resumeSessionId && !fork) preamble = [openStopsPrompt(open), isSlashCommand(prompt) ? "" : REPORT_LANGUAGE_LINE].filter(Boolean).join("\n\n") || undefined;
     else preamble = [stopRecoveryPrompt(open, { workspaceMcp: !!servers && "workspace" in servers, stage: !!task.stage, planMode: task.permissionMode === "plan" }), artifactPrompt(), preamble].filter((p): p is string => !!p).join("\n\n");
     // in flight before the adapter can emit anything: its events only move a running / waiting task (onEvent)
     this.setStatus(task.id, "running");

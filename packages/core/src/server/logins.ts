@@ -62,6 +62,15 @@ export const bedrockOf = (sc: Pick<ServerContext, "adapterMap" | "settings">, ru
 // runner's last status check reported (a Claude account or an Anthropic Console one). undefined = not known.
 export const loginKindOf = (sc: Pick<ServerContext, "bedrockTasks" | "detected">, runner: RunnerId, taskId?: string): LoginKind | undefined => (taskId !== undefined && sc.bedrockTasks.has(taskId) ? "bedrock" : sc.detected.find((d) => d.adapter.id === runner)?.info.loginKind);
 
+// Where a runner's Bedrock comes from, for the row and the ledger alike: the setting chosen on the screen, or the CLI's own
+// settings the detection read. A mark of an expired login is about the runner's own login, which a Task on Bedrock does not
+// use, so it does not change this. undefined = not on Bedrock.
+export const bedrockFromOf = (sc: Pick<ServerContext, "detected" | "bedrockOf">, runner: RunnerId): "settings" | "cli" | undefined => {
+  if (sc.bedrockOf(runner)) return "settings";
+  const info = sc.detected.find((d) => d.adapter.id === runner)?.info;
+  return info?.bedrockFrom === "cli" && info.loginKind === "bedrock" ? "cli" : undefined;
+};
+
 // The saved list by Bedrock ids: a model with none there is left out, and a later one that maps to an id already listed is dropped
 const bedrockModels = (listed: RunnerInfo["models"], toBedrock: (m: RunnerInfo["models"][number]) => RunnerInfo["models"][number] | null): RunnerInfo["models"] => {
   const seen = new Set<string>();
@@ -71,10 +80,10 @@ const bedrockModels = (listed: RunnerInfo["models"], toBedrock: (m: RunnerInfo["
 export const runnerInfo = (sc: Pick<ServerContext, "detected" | "bedrockOf" | "bedrockTasks" | "db" | "loginExpired" | "settings" | "savedAutoResume" | "savedModels" | "savedDefaultMode">): RunnerInfo[] =>
   sc.detected.map(({ adapter, info }) => {
     const bedrock = sc.bedrockOf(adapter.id);
+    // where Bedrock comes from is decided by bedrockFromOf, which the ledger's hook also reads
+    const bedrockFrom: RunnerInfo["bedrockFrom"] = bedrockFromOf(sc, adapter.id);
     // on Bedrock the runner's own login is not used: it reads as ok, with the kind that says where the bill goes
-    const login = bedrock ? "ok" : info.login !== undefined && sc.loginExpired.has(adapter.id) ? "expired" : info.login;
-    // where Bedrock comes from is decided here and nowhere else: the setting chosen on the screen, or the CLI's own settings the detection read
-    const bedrockFrom: RunnerInfo["bedrockFrom"] = bedrock ? "settings" : login === "ok" && info.bedrockFrom === "cli" && info.loginKind === "bedrock" ? "cli" : undefined;
+    const login = bedrockFrom ? "ok" : info.login !== undefined && sc.loginExpired.has(adapter.id) ? "expired" : info.login;
     const loginKind = bedrock ? "bedrock" : login === "ok" ? info.loginKind : undefined;
     // Tasks started on Bedrock that still work, also after the setting went back: a switch back does not change what they run on
     const bedrockRunning = [...sc.bedrockTasks].filter((id) => { const t = sc.db.getTask(id); return t?.runner === adapter.id && isWorkingStatus(t.status); }).length;

@@ -254,7 +254,7 @@ describe("the merge verdict reads the jobs the app ran", () => {
     baseRefName: "main", baseRefOid: BASE, body: "", headRefName: "work-a", headRefOid: head, mergeStateStatus: "CLEAN", comments,
   });
   const gh = (head: string, comments: unknown[]) => async (args: string[]) => JSON.stringify(
-    args[0] === "pr" ? view(head, comments) : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : { data: { repository: { pullRequest: { reviewThreads: { totalCount: 0, nodes: [] } } } } },
+    args[0] === "pr" ? view(head, comments) : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : {},
   );
 
   test("a job the app ran at the head lifts the reason; a comment alone does not", async () => {
