@@ -992,11 +992,71 @@ try {
   await tick(appKey);
   await tick(libKey);
   await countIs(2, "the same two rows again");
-  await evaluate(`document.querySelector('[data-select-queue]')?.click()`); // may be disabled when nothing would be added: then nothing happens
+  await evaluate(`document.querySelector('[data-select-queue]')?.click()`); // pressable: the daemon adds only what is not queued, so the queue stays the same
   await Bun.sleep(1_500);
   assert(JSON.stringify(await queueNow()) === JSON.stringify(queued), `the same rows queued twice: ${JSON.stringify(await queueNow())}`);
   await clearSelection();
   selectBar.queued = queued.slice(-2).map((q) => q.number);
+  // (b2)-(b4) what 「キューに入れる」 sends is `add`, so a write from elsewhere after the screen read the queue stays; a failed save puts the rows back; the button waits for the answer
+  const sameKey = (a: { workspaceId: string; number: number }, k: string) => a.workspaceId === keyOf(k).workspaceId && a.number === keyOf(k).number;
+  const queuePut = (body: unknown) => fetch(`${base}/api/backlog/queue`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const removedNow = async () => ((await (await fetch(`${base}/api/backlog/queue`)).json()) as { ended: Array<{ reason: string }> }).ended.filter((e) => e.reason === "removed").length;
+  const free = [...metaKeys, ...libKeys].filter((k) => !queued.some((q) => sameKey(q, k)));
+  assert(free.length >= 3, `rows not queued: ${free.length}`);
+  const [otherKey, pickA, pickB] = [free[0]!, free[1]!, free[2]!];
+  // (b2) another writer puts a PBI in after the screen read the queue; two rows chosen on the screen are added after it
+  const removedBefore = await removedNow();
+  assert((await queuePut({ items: [...queued, keyOf(otherKey)] })).ok, "the other writer's PUT");
+  await tick(pickA);
+  await tick(pickB);
+  await countIs(2, "b2: two rows");
+  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b2)");
+  const afterOther = await until(async () => { const q = await queueNow(); return q.length === queued.length + 3 ? q : null; }, "b2: the queue holds the other writer's PBI and the two rows");
+  assert(JSON.stringify(afterOther) === JSON.stringify([...queued, keyOf(otherKey), keyOf(pickA), keyOf(pickB)]), `b2 queue: ${JSON.stringify(afterOther)}`);
+  assert((await removedNow()) === removedBefore, "b2: nothing was recorded as removed");
+  selectBar.otherWriter = { kept: true, removed: (await removedNow()) - removedBefore };
+  assert((await queuePut({ items: queued })).ok, "b2: back to the queue before");
+  // (b3) a 503 on the PUT: the error line shows, the count is what it was, and pressing again sends the PUT again
+  let puts = 0;
+  let held = null as string | null;
+  let mode: "fail" | "hold" | "pass" = "fail";
+  onPaused = async (p) => {
+    const isPut = p.request.method === "PUT" && new URL(p.request.url).pathname === "/api/backlog/queue";
+    if (isPut) puts++;
+    if (isPut && mode === "fail") await call("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 503, responseHeaders: [{ name: "content-type", value: "application/json" }], body: Buffer.from('{"error":"unavailable"}').toString("base64") }).catch(() => undefined);
+    else if (isPut && mode === "hold") held = p.requestId;
+    else await call("Fetch.continueRequest", { requestId: p.requestId }).catch(() => undefined);
+  };
+  await call("Fetch.enable", { patterns: [{ urlPattern: "*/api/backlog/queue", requestStage: "Request" }] });
+  await clearSelection();
+  await tick(pickA);
+  await tick(pickB);
+  await countIs(2, "b3: two rows");
+  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b3, refused)");
+  await until(() => evaluate(`[...document.querySelectorAll('.banner.error[role="alert"]')].some((b) => b.textContent.includes('キューを保存できませんでした'))`), "b3: the save failure line");
+  await countIs(2, "b3: the rows are chosen again");
+  assert(puts === 1 && JSON.stringify(await queueNow()) === JSON.stringify(queued), `b3: ${puts} PUT, queue ${JSON.stringify(await queueNow())}`);
+  // the button can be pressed again once the failed save has been answered and the queue read back
+  mode = "hold";
+  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b3, again)");
+  await until(() => (held ? true : null), "b3: the second PUT");
+  assert(puts === 2, `b3: PUTs ${puts}`);
+  selectBar.failedSave = { count: 2, puts };
+  // (b4) while that PUT is held, rows chosen again show the button off; once the answer is back it can be pressed
+  await tick(otherKey);
+  await countIs(1, "b4: one row chosen while the save is held");
+  const whileHeld = await evaluate(`document.querySelector('[data-select-queue]')?.disabled`);
+  assert(whileHeld === true, `b4: button while the PUT is held: ${whileHeld}`);
+  mode = "pass";
+  await call("Fetch.continueRequest", { requestId: held as unknown as string });
+  await until(() => evaluate(`document.querySelector('[data-select-queue]')?.disabled === false`), "b4: the button can be pressed after the answer");
+  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b4)");
+  await until(async () => { const q = await queueNow(); return q.length === queued.length + 3 ? q : null; }, "b4: the queue holds the rows");
+  selectBar.heldDisabled = { whileHeld, afterAnswer: false };
+  await call("Fetch.disable");
+  onPaused = null;
+  assert((await queuePut({ items: queued })).ok, "b4: back to the queue before");
+  await clearSelection();
   // (c) 条件で選ぶ (選ぶ) only ticks rows: the queue stays, the count is what it ticked
   await showLayout("キュー");
   await clearSelection();

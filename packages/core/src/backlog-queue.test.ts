@@ -67,6 +67,19 @@ describe("backlog queue", () => {
       expect(readQueue(db)).toEqual(q);
     }));
 
+  test("saveQueue add appends only the pairs not queued, in sent order, and moves nothing to ended", () =>
+    withDb((db) => {
+      const a = { workspaceId: "w1", number: 3 };
+      const b = { workspaceId: "w1", number: 4 };
+      const c = { workspaceId: "w1", number: 5 };
+      const bOther = { workspaceId: "w2", number: 4 };
+      saveQueue(db, { items: [a, b] }, () => null, 1);
+      const q = saveQueue(db, { add: [b, c, bOther, c] }, () => null, 2);
+      expect(q.items).toEqual([a, b, c, bOther]);
+      expect(q.ended).toEqual([]);
+      expect(readQueue(db)).toEqual(q);
+    }));
+
   test("saveQueue keeps the newest ENDED_KEEP of the ended", () =>
     withDb((db) => {
       const items = Array.from({ length: ENDED_KEEP + 5 }, (_, i) => ({ workspaceId: "w", number: i + 1 }));

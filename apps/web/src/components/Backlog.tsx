@@ -19,7 +19,7 @@ import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { common } from "../i18n/common.ts";
 import { dropIndex, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueFacts, queueSaver, queueSections, withRemoved, withWaiting, type QueueRow } from "../backlogQueue.ts";
-import { keepOpen, queueWithSelected, rowsOf, toggleSelected } from "../backlogSelect.ts";
+import { keepOpen, queueAddInput, queueWithSelected, rowsOf, selectedAfterFailure, toggleSelected } from "../backlogSelect.ts";
 import { bundleGate, UNREAD } from "../bundle.ts";
 import { applyView, itemMarks, loadView, PRIORITIES, resetView, saveView, SORTS, STAGES, TYPES, viewSummary, type BacklogView } from "../backlogView.ts";
 
@@ -1186,9 +1186,10 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
     queueSaver<BacklogQueue, BacklogQueueInput>({
       send: (input) => api.saveBacklogQueue(input),
       show: (f) => setQueue(f),
-      apply: (q, input) => ({ ...q, ...input }),
+      apply: (q, input) => (input.add ? { ...q, items: queueWithSelected(q, input.add) } : { ...q, ...input }),
       reread: () => api.backlogQueue(),
-      failed: (e) => props.onError(t(m.queueSaveFailed, { error: String((e as Error).message ?? e) })),
+      // a failed add puts what was sent back in the selection, to press again
+      failed: (e, input) => (props.onError(t(m.queueSaveFailed, { error: String((e as Error).message ?? e) })), input.add && setSelected((s) => selectedAfterFailure(input.add!, s))),
     }),
   );
   // the board's stage on a phone: not kept; none chosen = the first with a tile
@@ -1479,11 +1480,10 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
         count={selected.length}
         canQueue={queue !== null}
         onQueue={() => {
-          if (!queue) return;
-          const items = queueWithSelected(queue, selected);
+          if (!queue || !selected.length) return;
+          const input = queueAddInput(selected);
           setSelected([]);
-          // nothing new to add: no write (a write sends the whole list as read here)
-          return items.length > queue.items.length ? saveQueue({ items }) : undefined;
+          return saveQueue(input);
         }}
         onClear={() => setSelected([])}
       >

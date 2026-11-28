@@ -73,7 +73,7 @@ export class RoutingQueries extends EventQueries {
    * actually ran on, counted from `routing_log` (one row per suggestion).
    *
    * The two denominators are not the same population and the numbers must not be read as a head-to-head score: a
-   * rule suggestion is recorded for every task, an LLM one only when it answered in time, and a task a
+   * rule suggestion is recorded for every local task a detected runner fits (a task without one has no row), an LLM one only when it answered in time, and a task a
    * schedule creates directly never asks the LLM at all. A dropped LLM answer lowers its `total`, it is not a miss.
    * Rows from any other source are reported as `otherTotal` rather than dropped, so "no records" stays truthful.
    */

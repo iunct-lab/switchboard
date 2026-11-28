@@ -18,22 +18,22 @@ describe("core daemon", () => {
     const multi = await post("/api/tasks/suggest", { cwd: dir, title: "x", prompt: "y", scope: [dir, join(home, "other")] });
     expect(multi).toMatchObject({ runner: "claude", ruleId: "multi-repo", available: true });
     const review = await post("/api/tasks/suggest", { cwd: dir, title: "PR review", prompt: "" });
-    expect(review).toMatchObject({ runner: "codex", ruleId: "single-repo-long", available: false }); // only the fake claude adapter is installed
+    expect(review).toMatchObject({ runner: "claude", ruleId: "fallback", available: true }); // the rule names codex, but only the fake claude adapter is installed: it is skipped
     expect(await post("/api/tasks/suggest", { cwd: dir, title: "", prompt: "状況を教えて" })).toMatchObject({ runner: "claude", ruleId: "status-question", model: "claude-haiku-5-5" });
     expect((await fetch(`${base}/api/tasks/suggest`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspaceId: "nope", title: "", prompt: "" }) })).status).toBe(404);
     // nothing ran in this directory yet → fallback; after a task, "previous" wins for a neutral prompt
     expect((await post("/api/tasks/suggest", { cwd: dir, title: "typo", prompt: "fix the typo" })).ruleId).toBe("fallback");
-    // the client cannot dictate the recorded suggestion: it is recomputed from the prompt ("PR review" → codex) and
-    // compared with the chosen runner (claude) → overridden
+    // the client cannot dictate the recorded suggestion: it is recomputed from the prompt ("PR review" → the codex rule is
+    // skipped, only claude is registered) and compared with the chosen runner
     const t = await post("/api/tasks", { cwd: dir, title: "PR review", prompt: "p", runner: "claude", routing: { suggested: "dak", ruleId: "forged", reason: "x" } });
-    expect(t.routing).toEqual({ suggested: "codex", ruleId: "single-repo-long", reason: expect.any(String), overridden: true, suggestedModel: null, chosenModel: null, llm: null });
+    expect(t.routing).toEqual({ suggested: "claude", ruleId: "fallback", reason: expect.any(String), overridden: false, suggestedModel: null, chosenModel: null, llm: null });
     expect((await post("/api/tasks/suggest", { cwd: dir, title: "typo", prompt: "fix the typo" })).ruleId).toBe("previous");
     await waitFor(async () => (await getTask(t.id)).task.status === "waiting");
     const ask = (await getTask(t.id)).events.map((e: { ev: AgentEvent }) => e.ev).find((e: AgentEvent) => e.t === "permission.ask");
     await post(`/api/tasks/${t.id}/permission`, { id: ask.id, decision: "allow" });
     await waitFor(async () => (await getTask(t.id)).task.status === "done");
     const log = await fetch(`${base}/api/routing/log`).then(j);
-    expect(log[0]).toMatchObject({ taskId: t.id, suggested: "codex", chosen: "claude", status: "done" });
+    expect(log[0]).toMatchObject({ taskId: t.id, suggested: "claude", chosen: "claude", status: "done" });
   });
 
   test("suggested model: the rule's proposed model is kept on the task and in the routing log next to the model the task started with", async () => {
@@ -63,7 +63,7 @@ describe("core daemon", () => {
     core.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 10, outputTokens: 2, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.25, billedUsd: 0, source: "reported", ts: Date.now() });
     const logRows = async (query = "") => (await fetch(`${base}/api/routing/log${query}`).then(j)) as Array<Record<string, unknown>>;
     const row = (await logRows()).find((r) => r.taskId === t.id)!;
-    expect(row).toMatchObject({ suggested: "codex", chosen: "claude", status: "done" });
+    expect(row).toMatchObject({ suggested: "claude", chosen: "claude", status: "done" });
     // the whole ledger of the task, not just what the turn reported (the fake runner also emits usage)
     expect(row.costUsd).toBeCloseTo(core.db.taskCost(t.id).costUsd, 10);
     expect(row.costUsd as number).toBeGreaterThanOrEqual(0.25);
@@ -116,7 +116,7 @@ describe("core daemon", () => {
     const fake: Suggester = {
       async suggest(ctx, signal) {
         calls.push({ title: ctx.title, kind: "llm" });
-        return { runner: "dak", reason: "LLM がそう言った", ruleId: "llm", model: null, available: ctx.available.has("dak"), alternatives: [], llm: null };
+        return { runner: "claude", reason: "LLM がそう言った", ruleId: "llm", model: null, available: ctx.available.has("claude"), alternatives: [], llm: null };
       },
     };
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { lingers: true })], { port: 0, llmSuggester: () => fake });
@@ -138,10 +138,10 @@ describe("core daemon", () => {
       const on = await post("/api/tasks", { cwd: dir, title: "t-on", prompt: "p", runner: "claude" });
       expect(on.routing).toMatchObject({ suggested: "claude", overridden: false, llm: null });
       await waitFor(async () => c.db.getTask(on.id)?.routing?.llm != null);
-      expect(c.db.getTask(on.id)).toMatchObject({ runner: "claude", routing: { llm: { runner: "dak", reason: "LLM がそう言った" } } });
+      expect(c.db.getTask(on.id)).toMatchObject({ runner: "claude", routing: { llm: { runner: "claude", reason: "LLM がそう言った" } } });
       const rows = c.db.routingLog().filter((r) => r.taskId === on.id);
       expect(rows.map((r) => r.suggestedBy).sort()).toEqual(["llm", "rule"]);
-      expect(rows.find((r) => r.suggestedBy === "llm")).toMatchObject({ suggested: "dak", chosen: "claude", ruleId: "llm" });
+      expect(rows.find((r) => r.suggestedBy === "llm")).toMatchObject({ suggested: "claude", chosen: "claude", ruleId: "llm" });
 
       // a runner that is not installed cannot be the suggester (its adapter would have to produce the answer)
       expect((await patch({ routing: { llm: { runner: "codex" } } })).status).toBe(400);
@@ -152,9 +152,81 @@ describe("core daemon", () => {
     }
   }, 20000);
 
+  /** A daemon with the shipped rule table and only the given runners registered. */
+  const bootWith = async (ids: RunnerId[], opts: Parameters<typeof startServer>[2] = {}) => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-registered-"));
+    const dir = join(h, "repo");
+    mkdirSync(dir, { recursive: true });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), ids.map((id) => fakeAdapter(SCRIPT, { id, lingers: true })), { port: 0, selfdevChecks: false, gh: NO_GH, ...opts });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const post = (path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { c, h, dir, b, post, stop: async () => { await c.stop(); rmSync(h, { recursive: true, force: true }); } };
+  };
+
+  test("a suggester naming an unregistered runner leaves the task's routing.llm null", async () => {
+    const gone: Suggester = { suggest: async () => ({ runner: "custom:gone", reason: "x", ruleId: "llm", model: null, available: true, alternatives: [], llm: null }) };
+    const asked = { n: 0 };
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    const d = await bootWith(["claude"], { llmSuggester: () => ({ suggest: (ctx, signal) => (asked.n++, gone.suggest(ctx, signal)) }) });
+    try {
+      expect((await fetch(`${d.b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ routing: { llm: { enabled: true } } }) })).status).toBe(200);
+      const t = await d.post("/api/tasks", { cwd: d.dir, title: "t", prompt: "p", runner: "claude" }).then(j);
+      await waitFor(async () => warn.mock.calls.some((c) => String(c[0]).includes("the LLM suggestion was dropped") && String(c[0]).includes("is not registered")));
+      expect(asked.n).toBe(1);
+      expect(d.c.db.getTask(t.id)?.routing?.llm).toBeNull();
+      expect(d.c.db.routingLog().filter((r) => r.taskId === t.id).map((r) => r.suggestedBy)).toEqual(["rule"]);
+    } finally {
+      warn.mockRestore();
+      await d.stop();
+    }
+  }, 20000);
+
+  // one input per rule of the shipped table, plus the fallback
+  const RULE_INPUTS: Array<{ ruleId: string; body: Record<string, unknown> }> = [
+    { ruleId: "status-question", body: { title: "t", prompt: "状況を教えて" } },
+    { ruleId: "multi-repo", body: { title: "x", prompt: "y", scopeExtra: true } },
+    { ruleId: "design-research", body: { title: "t", prompt: "この設計を比較して" } },
+    { ruleId: "self-dev", body: { title: "x", prompt: "y", meta: true } },
+    { ruleId: "maintenance-routine", body: { title: "t", prompt: "nightly の deps トリアージ", kind: "maintenance" } },
+    { ruleId: "single-repo-long", body: { title: "PR review", prompt: "p" } },
+    { ruleId: "fallback", body: { title: "typo", prompt: "fix the typo" } },
+  ];
+
+  test("only registered runners are suggested by /api/tasks/suggest and at creation", async () => {
+    const d = await bootWith(["claude"]);
+    try {
+      const metaWs = d.c.db.upsertWorkspace({ name: "meta", path: d.dir, kind: "meta" }); // the self-dev rule needs the meta workspace
+      for (const { ruleId, body } of RULE_INPUTS) {
+        const { scopeExtra, meta, ...rest } = body as Record<string, unknown> & { scopeExtra?: boolean; meta?: boolean };
+        const input = { cwd: d.dir, ...rest, ...(scopeExtra ? { scope: [d.dir, join(d.h, "other")] } : {}), ...(meta ? { workspaceId: metaWs.id } : {}) };
+        const s = await d.post("/api/tasks/suggest", input).then(j);
+        expect(s.runner, ruleId).toBe("claude");
+        expect(s.available).toBe(true);
+        for (const a of s.alternatives) expect(a.runner).toBe("claude");
+        const t = await d.post("/api/tasks", { ...input, runner: "claude" }).then(j);
+        expect(t.routing.suggested, ruleId).toBe("claude");
+      }
+    } finally {
+      await d.stop();
+    }
+  }, 30000);
+
+  test("no runner in the table is available: no suggestion, the task is still created", async () => {
+    const d = await bootWith(["custom:solo"]);
+    try {
+      const s = await d.post("/api/tasks/suggest", { cwd: d.dir, title: "PR review", prompt: "" }).then(j);
+      expect(Object.keys(s).sort()).toEqual(["problems", "source"]);
+      const res = await d.post("/api/tasks", { cwd: d.dir, title: "PR review", prompt: "p", runner: "custom:solo" });
+      expect(res.status).toBeLessThan(300);
+      expect(((await res.json()) as { routing: unknown }).routing).toBeNull();
+    } finally {
+      await d.stop();
+    }
+  }, 20000);
+
   describe("routing advice", () => {
     const script = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
-    const ANSWER = { runner: "dak" as const, reason: "後から届いた", ruleId: "llm", model: null, available: true, alternatives: [], llm: null };
+    const ANSWER = { runner: "claude" as const, reason: "後から届いた", ruleId: "llm", model: null, available: true, alternatives: [], llm: null };
     const deferred = () => {
       let release!: () => void;
       const held = new Promise<void>((r) => (release = r));
@@ -201,7 +273,7 @@ describe("core daemon", () => {
         gate.release();
         await waitFor(async () => (await get()).routing.llm !== null);
         const after = await get();
-        expect(after).toEqual({ ...finished, routing: { ...finished.routing, llm: { runner: "dak", reason: "後から届いた" } } });
+        expect(after).toEqual({ ...finished, routing: { ...finished.routing, llm: { runner: "claude", reason: "後から届いた" } } });
         expect(c.db.routingLog().filter((r) => r.taskId === t.id).map((r) => [r.suggestedBy, r.chosen, r.status])).toEqual([["llm", "claude", "done"], ["rule", "claude", "done"]]);
       } finally {
         gate.release();
@@ -376,7 +448,7 @@ describe("core daemon", () => {
           onUsage({ t: "usage", source: "reported", model: "cheap-model", inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.02 });
           // a second model of the same turn (Claude's `modelUsage`): billed too, not overwritten
           onUsage({ t: "usage", source: "reported", model: "cheaper-model", inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001 });
-          return { runner: "dak", reason: `${cfg.runner} が答えた`, ruleId: "llm", model: null, available: ctx.available.has("dak"), alternatives: [], llm: null };
+          return { runner: "claude", reason: `${cfg.runner} が答えた`, ruleId: "llm", model: null, available: ctx.available.has("claude"), alternatives: [], llm: null };
         },
       }),
     });
@@ -385,7 +457,7 @@ describe("core daemon", () => {
       await fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ routing: { llm: { enabled: true } } }) });
       const t = await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: dir, title: "t", prompt: "p", runner: "claude" }) }).then(j);
       await waitFor(async () => c.db.getTask(t.id)?.routing?.llm != null);
-      expect(c.db.getTask(t.id)?.routing?.llm).toMatchObject({ runner: "dak", reason: "claude が答えた" });
+      expect(c.db.getTask(t.id)?.routing?.llm).toMatchObject({ runner: "claude", reason: "claude が答えた" });
       const row = c.db.ledgerTasks(1, Date.now()).find((r) => r.taskId === t.id);
       expect(row).toBeDefined();
       const suggestionRow = c.db.sqlite.query("SELECT runner, model, cost_usd AS costUsd FROM ledger WHERE task_id = ? AND model = 'cheap-model'").all(t.id) as Array<{ runner: string; costUsd: number }>;

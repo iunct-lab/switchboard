@@ -17,7 +17,7 @@ export const RoutingSuggestion = z.object({
   ruleId: z.string(),
   /** Model the matching rule proposes. null = no proposal; the runner's CLI default stays. */
   model: z.string().nullable().default(null),
-  /** Whether the suggested runner is installed. The UI still shows the reason when it is not. */
+  /** Whether the suggested runner is installed. Always true on a returned suggestion: the daemon only suggests runners it detected. */
   available: z.boolean(),
   alternatives: z.array(z.object({ runner: RunnerId, reason: z.string(), ruleId: z.string() })),
   /** The LLM's proposal for the same task, when that is switched on and answered in time; null otherwise. */
@@ -97,7 +97,8 @@ export type RunnerStats = z.infer<typeof RunnerStats>;
 /**
  * How often each suggester's proposal matched the runner the person actually picked. `agreed / total` is the
  * agreement rate and `total` is how many decisions that source actually produced a proposal for — which is *not*
- * the same denominator for both: a rule suggestion exists for every task, while an LLM proposal that failed or
+ * the same denominator for both: a rule suggestion exists for every local task that a detected runner fits (a task
+ * with no usable runner has no suggestion and no row), while an LLM proposal that failed or
  * missed its deadline writes nothing at all. The LLM's rate is therefore over the proposals it managed to make,
  * and the two percentages are not directly comparable; the UI shows both counts for that reason.
  */

@@ -53,8 +53,8 @@ export const insights = msgs({
   routingNoteBefore: { ja: "提案は助言です。一致率が低いこと自体は問題ではなく、ルール表を直す手がかりになります。", en: "Suggestions are advice. A low agreement rate is not a problem in itself; it is a hint for fixing the rule table. " },
   routingNoteStrong: { ja: "2 つの割合は分母が違うので優劣の比較には使えません", en: "The two rates have different denominators, so they cannot tell which is better" },
   routingNoteAfter: {
-    ja: ": ルール表は全 Task に提案を出しますが、LLM は設定（Home）で ON にしていて、かつ待ち時間内に答えられた Task だけです（間に合わなかった提案は「外れ」ではなく記録なしになります）。工程以外の定期実行の Task は LLM に聞きません。",
-    en: ": the rule table suggests for every Task, the LLM only for Tasks where it is turned on in the settings (Home) and answered within the wait (a suggestion that came too late is not a miss but no record). Scheduled runs other than the stages do not ask the LLM.",
+    ja: ": ルール表は使えるランナーが当たる Task に提案を出しますが（当たらない Task は記録なし）、LLM は設定（Home）で ON にしていて、かつ待ち時間内に答えられた Task だけです（間に合わなかった提案は「外れ」ではなく記録なしになります）。工程以外の定期実行の Task は LLM に聞きません。",
+    en: ": the rule table suggests for every Task a usable runner fits (others have no record), the LLM only for Tasks where it is turned on in the settings (Home) and answered within the wait (a suggestion that came too late is not a miss but no record). Scheduled runs other than the stages do not ask the LLM.",
   },
   outcomesByRunner: { ja: "ランナーごとの結末（{days} 日）", en: "Outcomes by runner ({days} days)" },
   outcomesHint: { ja: "1 Task 1 件。件数の少ないランナーは薄く出します", en: "One per Task. Runners with few records are faded" },

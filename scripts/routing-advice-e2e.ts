@@ -29,7 +29,8 @@ const adapter: RunnerAdapter = {
 let release!: () => void;
 const held = new Promise<void>((r) => (release = r));
 const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-const core = await startServer(cfg, [adapter], {
+// the suggester answers codex, so codex is registered too: an answer naming an unregistered runner is dropped
+const core = await startServer(cfg, [adapter, { ...adapter, id: "codex" }], {
   port: 0, selfdevChecks: false, dryRunRestart: true,
   llmSuggester: () => ({
     kind: "llm",

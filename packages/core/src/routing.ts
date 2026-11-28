@@ -47,7 +47,7 @@ export interface RoutingContext {
   workspaceKind?: WorkspaceKind;
   /** Runner last used for a task in the same workspace / cwd, if any. */
   previousRunner?: RunnerId;
-  /** Runners the daemon detected. A suggestion for a missing runner is still returned, flagged unavailable. */
+  /** Runners the daemon detected. A suggestion is chosen from these only; none usable means no suggestion. */
   available: ReadonlySet<RunnerId>;
 }
 
@@ -105,17 +105,21 @@ export function keywordHit(keywords: string[], ctx: Pick<RoutingContext, "title"
   });
 }
 
-export function suggestRunner(table: RoutingTable, ctx: RoutingContext): RoutingSuggestion {
-  const matched = table.rules.filter((r) => ruleMatches(r, ctx));
+/** The suggestion, chosen from the runners the daemon detected (`ctx.available`) only; null when none of them can be suggested. */
+export function suggestRunner(table: RoutingTable, ctx: RoutingContext): RoutingSuggestion | null {
+  const matched = table.rules.filter((r) => ruleMatches(r, ctx) && ctx.available.has(r.runner));
   const first = matched[0];
   const alternatives = matched.slice(1).map((r) => ({ runner: r.runner, reason: r.reason, ruleId: r.id }));
   if (first) {
-    return { runner: first.runner, reason: first.reason, ruleId: first.id, model: first.model ?? null, available: ctx.available.has(first.runner), alternatives: dedupe(alternatives, first.runner), llm: null };
+    return { runner: first.runner, reason: first.reason, ruleId: first.id, model: first.model ?? null, available: true, alternatives: dedupe(alternatives, first.runner), llm: null };
   }
-  if (ctx.previousRunner) {
-    return { runner: ctx.previousRunner, reason: "前回このリポジトリで使ったランナー", ruleId: "previous", model: null, available: ctx.available.has(ctx.previousRunner), alternatives: [], llm: null };
+  if (ctx.previousRunner && ctx.available.has(ctx.previousRunner)) {
+    return { runner: ctx.previousRunner, reason: "前回このリポジトリで使ったランナー", ruleId: "previous", model: null, available: true, alternatives: [], llm: null };
   }
-  return { runner: table.fallback.runner, reason: table.fallback.reason, ruleId: "fallback", model: null, available: ctx.available.has(table.fallback.runner), alternatives: [], llm: null };
+  if (ctx.available.has(table.fallback.runner)) {
+    return { runner: table.fallback.runner, reason: table.fallback.reason, ruleId: "fallback", model: null, available: true, alternatives: [], llm: null };
+  }
+  return null;
 }
 
 /** Longest reason a suggester may attach. It is shown in the Brief and stored in `routing_log`; a runaway answer is not advice. */
@@ -126,9 +130,10 @@ export const MAX_LLM_REASON = 300;
  * that answered in free text — so nothing here may be trusted: a missing `reason` used to reach the NOT NULL
  * column in `routing_log` and turn the whole task creation into a 409 with no task at all.
  */
-function checkedLlmSuggestion(answer: RoutingSuggestion): LlmSuggestion {
+function checkedLlmSuggestion(answer: RoutingSuggestion | null, available: ReadonlySet<RunnerId>): LlmSuggestion {
   const runner = RunnerId.safeParse(answer?.runner);
   if (!runner.success) return failSuggestion(`suggested runner ${JSON.stringify(answer?.runner)} is not a runner id`);
+  if (!available.has(runner.data)) return failSuggestion(`suggested runner ${JSON.stringify(runner.data)} is not registered`);
   const reason = typeof answer?.reason === "string" ? answer.reason.trim() : "";
   if (!reason) return failSuggestion("the suggestion came back without a reason");
   return { runner: runner.data, reason: reason.length > MAX_LLM_REASON ? `${reason.slice(0, MAX_LLM_REASON)}…` : reason };
@@ -152,14 +157,14 @@ function dedupe(alts: RoutingSuggestion["alternatives"], chosen: RunnerId): Rout
  * from the object that produced it.
  */
 export interface Suggester {
-  suggest(ctx: RoutingContext, signal: AbortSignal): Promise<RoutingSuggestion>;
+  suggest(ctx: RoutingContext, signal: AbortSignal): Promise<RoutingSuggestion | null>;
 }
 
 /** The rule table as a Suggester. The table is read per call so a reload is picked up without rebuilding anything. */
 export class RuleSuggester implements Suggester {
   constructor(private table: () => RoutingTable) {}
   // eslint-disable-next-line @typescript-eslint/require-await
-  async suggest(ctx: RoutingContext): Promise<RoutingSuggestion> {
+  async suggest(ctx: RoutingContext): Promise<RoutingSuggestion | null> {
     return suggestRunner(this.table(), ctx);
   }
 }
@@ -178,9 +183,10 @@ export class CompositeSuggester implements Suggester {
     private log: (msg: string) => void = (m) => console.warn(m),
   ) {}
 
-  async suggest(ctx: RoutingContext, signal: AbortSignal): Promise<RoutingSuggestion> {
+  async suggest(ctx: RoutingContext, signal: AbortSignal): Promise<RoutingSuggestion | null> {
     const base = await this.fallback.suggest(ctx, signal);
-    if (signal.aborted) return base;
+    // Nothing to attach a second opinion to: no suggestion, and the primary is not asked.
+    if (!base || signal.aborted) return base;
     const ac = new AbortController();
     const abort = (why: string) => ac.abort(new Error(why));
     const onOuterAbort = () => abort("the caller gave up");
@@ -197,7 +203,7 @@ export class CompositeSuggester implements Suggester {
     giveUp.catch(() => undefined);
     try {
       const answer = await Promise.race([Promise.resolve().then(() => this.primary.suggest(ctx, ac.signal)), giveUp]);
-      return { ...base, llm: checkedLlmSuggestion(answer) };
+      return { ...base, llm: checkedLlmSuggestion(answer, ctx.available) };
     } catch (e) {
       this.log(`routing: the LLM suggestion was dropped (${String((e as Error).message ?? e)}); using the rule table`);
       return base;

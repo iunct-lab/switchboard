@@ -18,6 +18,12 @@ export function queueWithSelected(queue: BacklogQueue, selected: BacklogQueueEnt
   return out;
 }
 
+/** What "put in the queue" sends: the selected entries to append, and nothing else (`items` would replace what another writer put in since the queue was read). */
+export const queueAddInput = (selected: BacklogQueueEntry[]): { add: BacklogQueueEntry[] } => ({ add: selected.map(entryOf) });
+
+/** The selection to show after an add that failed: the entries sent, in the order chosen, then what is selected now that was not sent. Compared by workspace and number. */
+export const selectedAfterFailure = (sent: BacklogQueueEntry[], selected: BacklogQueueEntry[]): BacklogQueueEntry[] => [...sent.map(entryOf), ...selected.filter((e) => !sent.some((s) => same(s, e))).map(entryOf)];
+
 /** The rows as a selection, in the same order. */
 export const selectedOf = (items: BacklogItem[]): BacklogQueueEntry[] => items.map(entryOf);
 

@@ -61,7 +61,7 @@ describe("queueSaver", () => {
       show: (f) => void (shown = f(shown)),
       apply: (_q, input) => input,
       reread: () => (failReread ? Promise.reject(new Error("unreachable")) : slowReread ? new Promise<Q>((resolve) => (rereadLater = () => resolve(stored))) : Promise.resolve(stored)),
-      failed: (e) => void failures.push(e),
+      failed: (e, input) => void failures.push([e, input]),
     });
     const tick = () => new Promise((r) => setTimeout(r, 0));
     return { sent, save, shown: () => shown, stored: () => stored, failures, tick, slow: () => void (slowReread = true), unreachable: () => void (failReread = true), answerReread: () => rereadLater() };
@@ -84,6 +84,15 @@ describe("queueSaver", () => {
     await b;
     expect(r.stored()).toEqual({ items: [1, 2] });
     expect(r.shown()).toEqual({ items: [1, 2] });
+  });
+
+  test("a failed send gives `failed` the input it sent, so what was sent can be put back", async () => {
+    const r = rig();
+    const a = r.save({ items: [1, 2] });
+    await r.tick();
+    r.sent[0]!.answer(false);
+    await a;
+    expect(r.failures.map(([, input]) => input)).toEqual([{ items: [1, 2] }]);
   });
 
   test("a failed save with a later one waiting does not read back over it; the later answer takes the place", async () => {

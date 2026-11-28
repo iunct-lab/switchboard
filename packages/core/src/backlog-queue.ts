@@ -30,11 +30,12 @@ const withEnded = (ended: BacklogQueueEnded[], add: BacklogQueueEnded[]): Backlo
 
 /**
  * The queue after `input` (the fields left out stay), stored. An entry dropped from `items` goes to `ended` as
- * "removed", with its title from `titleOf` (the number when not known).
+ * "removed", with its title from `titleOf` (the number when not known). `add` appends the entries not queued yet, in the
+ * order sent, and drops nothing.
  */
 export function saveQueue(db: Db, input: BacklogQueueInput, titleOf: (e: BacklogQueueEntry) => string | null = () => null, now = Date.now()): BacklogQueue {
   const before = readQueue(db);
-  const items = input.items ? unique(input.items) : before.items;
+  const items = input.items ? unique(input.items) : input.add ? unique([...before.items, ...input.add]) : before.items;
   const kept = new Set(items.map(keyOf));
   const removed = before.items.filter((e) => !kept.has(keyOf(e))).map((e): BacklogQueueEnded => ({ ...e, title: titleOf(e) ?? `#${e.number}`, at: now, reason: "removed" }));
   const enabled = input.enabled ?? before.enabled;

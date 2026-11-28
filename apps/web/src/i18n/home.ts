@@ -103,7 +103,6 @@ export const home = msgs({
   rule: { ja: "ルール: {rule}", en: "Rule: {rule}" },
   suggested: { ja: "推奨:", en: "Suggested:" },
   suggestedModel: { ja: "モデル: {model}", en: "Model: {model}" },
-  notInstalled: { ja: "未インストール", en: "not installed" },
   backToSuggested: { ja: "推奨に戻す", en: "Back to the suggestion" },
   cloudUsesClaude: { ja: "Cloud は Claude を使います", en: "Cloud uses Claude" },
   suggestHint: { ja: "推奨ランナー: 入力するとルール表（routing.yaml）から提案します", en: "Suggested runner: proposed from the rules (routing.yaml) as you type" },

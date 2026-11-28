@@ -102,7 +102,7 @@ export interface ServerContext {
   readonly broadcast: (msg: ServerMessage) => number;
   readonly deviceAuths: DeviceAuths;
   readonly routingContext: (input: SuggestCtxInput) => RoutingContext;
-  readonly suggestFor: (input: SuggestCtxInput) => RoutingSuggestion;
+  readonly suggestFor: (input: SuggestCtxInput) => RoutingSuggestion | null;
   readonly ruleSuggester: RuleSuggester;
   readonly suggestDir: string;
   readonly runnerChoice: (runner: RunnerId, model: string, effort: string) => { runner: RunnerId; model: string; effort: string; };
