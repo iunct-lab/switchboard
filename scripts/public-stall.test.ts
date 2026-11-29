@@ -233,3 +233,25 @@ describe("stallFollow", () => {
     expect(body).toContain("認証に使える値が含まれるので書かない");
   });
 });
+
+test("the stall watch reads the tag CI marks on the host tag-ci writes them (github.com), so GH_HOST does not make it miss a pass", async () => {
+  const sha = "a".repeat(40);
+  const filed: string[] = [];
+  await stallFollow("o/r", ".", {
+    sh: async (cmd) => {
+      if (cmd.includes("for-each-ref")) return `v1.0.0\t1\t${sha}\t\n`;
+      if (cmd[cmd.indexOf("-R") + 1] === "github.com/o/r") return `## CI\n[tag-ci] pass ${sha}\n`;
+      throw new Error("Release missing on the default host");
+    },
+    open: async () => [],
+    file: async (req) => {
+      filed.push(req.title);
+      return { filed: 1 };
+    },
+    text: async () => "",
+    comment: async () => {},
+    log: () => {},
+    print: () => {},
+  }, { target: null, now: 48 * 3600_000 });
+  expect(filed).toEqual([]);
+});

@@ -12,13 +12,14 @@ permissions:
 # commits go into its release notes (git log <previous tag>..<sha>). Tags follow main, not every single merge.
 # The tag does not wait for CI; scripts/tag-ci.ts runs CI on the tags and records the result in their Releases.
 # Without Actions, the same command runs by hand after a merge (docs/design/releases-and-rescue.md, Tags).
+# A repository that turned Actions off (SWITCHBOARD_ACTIONS=off) skips the job, so a push leaves no failed run behind.
 concurrency:
   group: release-tag
   cancel-in-progress: false
 
 jobs:
   tag:
-    if: vars.SWITCHBOARD_RELEASE_TAGS == 'on'
+    if: vars.SWITCHBOARD_RELEASE_TAGS == 'on' && vars.SWITCHBOARD_ACTIONS != 'off'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

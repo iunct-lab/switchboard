@@ -46,6 +46,8 @@ function fake(tags: Array<{ tag: string; body: string | null; at?: number; fail?
       // `at` = the tag's creatordate in unix seconds
       if (c.includes(" for-each-ref ")) return tags.map((t) => `${t.tag}\t${t.at ?? ""}`).join("\n");
       if (c.includes(" rev-parse ")) return `${shaOf(cmd.at(-1)!.replace("^{commit}", ""))}\n`;
+      // every Release call names the host: the repair in release-tag.ts writes to github.com, so the reads and the result go there too, whatever GH_HOST says
+      if (c.startsWith("gh release") && !cmd[cmd.indexOf("-R") + 1]?.startsWith("github.com/")) throw new Error(`gh release without the host: ${c}`);
       if (c.startsWith("gh release view")) {
         viewed.push(cmd[3]!);
         const b = bodies.get(cmd[3]!);

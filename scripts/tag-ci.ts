@@ -462,7 +462,7 @@ async function walkTags(d: TagCiDeps, repo: string, root: string, cache: string,
     for (const [i, tag] of tags.entries()) {
       const sha = (await d.sh(["git", "-C", root, "rev-parse", `${tag}^{commit}`])).trim();
       if (d.sha && sha !== d.sha) continue;
-      const body = await d.sh(["gh", "release", "view", tag, "-R", repo, "--json", "body", "-q", ".body"]).catch(() => null);
+      const body = await d.sh(["gh", "release", "view", tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
       if (body === null) {
         d.log(`${tag}: release が無いか読めない（release-tag.ts で作る）。ここで止める`);
         break;
@@ -487,7 +487,7 @@ async function walkTags(d: TagCiDeps, repo: string, root: string, cache: string,
         d.log(`${tag}: ${notStartedLines(r.notStarted)}\n${tag}: 判定しない（印は書かない）`);
         break;
       }
-      await d.sh(["gh", "release", "edit", tag, "-R", repo, "--notes-file", "-"], undefined, `${body.trimEnd()}${resultSection(r, host)}`.trimStart());
+      await d.sh(["gh", "release", "edit", tag, "-R", `github.com/${repo}`, "--notes-file", "-"], undefined, `${body.trimEnd()}${resultSection(r, host)}`.trimStart());
       clearTagPending(cache, repo, tag);
       d.log(`${tag}: ${r.ok ? "pass" : "fail"}${r.warnings.length ? `（perf の警告 ${r.warnings.length} 件）` : ""}`);
       if (r.warnings.length && d.onPerfStreak) await perfStreakOf(d, tag, sha, r.warnings, tags.slice(i + 1), repo, root);
@@ -516,7 +516,7 @@ async function perfStreakOf(d: TagCiDeps, tag: string, sha: string, lines: strin
     for (const t of older) {
       if (earlier.length >= PERF_STREAK - 1) break;
       const s = (await d.sh(["git", "-C", root, "rev-parse", `${t}^{commit}`])).trim();
-      const body = await d.sh(["gh", "release", "view", t, "-R", repo, "--json", "body", "-q", ".body"]).catch(() => null);
+      const body = await d.sh(["gh", "release", "view", t, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
       if (body === null) break;
       if (tagResult(body, s)) earlier.push({ tag: t, sha: s, lines: warningsOf(body) });
     }
@@ -538,7 +538,7 @@ export async function latestPassTag(sh: TagCiDeps["sh"], repo: string, root: str
   await sh(["git", "-C", root, "fetch", "-q", "origin", "--tags", "--force"]);
   return latestPass(await listTags(root, sh, containedIn), async (tag) => {
     const sha = (await sh(["git", "-C", root, "rev-parse", `${tag}^{commit}`])).trim();
-    const body = await sh(["gh", "release", "view", tag, "-R", repo, "--json", "body", "-q", ".body"]).catch(() => null);
+    const body = await sh(["gh", "release", "view", tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
     return body === null ? null : tagResult(body, sha);
   });
 }
@@ -662,7 +662,7 @@ async function passBefore(tag: string, repo: string, root: string, sh: TagCiDeps
   const tags = await listTags(root, sh);
   for (const t of tags.slice(tags.indexOf(tag) + 1, tags.indexOf(tag) + 51)) {
     const sha = (await sh(["git", "-C", root, "rev-parse", `${t}^{commit}`])).trim();
-    const body = await sh(["gh", "release", "view", t, "-R", repo, "--json", "body", "-q", ".body"]).catch(() => null);
+    const body = await sh(["gh", "release", "view", t, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
     if (body === null) return null;
     if (tagResult(body, sha) === "pass") return t;
   }
@@ -694,7 +694,7 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
   }
   const failed = newest.ran
     ? { step: newest.step ?? "", fails: newest.fails ?? [] }
-    : failedIn(await d.sh(["gh", "release", "view", newest.tag, "-R", repo, "--json", "body", "-q", ".body"]));
+    : failedIn(await d.sh(["gh", "release", "view", newest.tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]));
   if (failed === null) {
     d.log(`${newest.tag}: Release に落ちた手順が書かれていない（認証に使える値で省いた）。要望は立てない`);
     return;
