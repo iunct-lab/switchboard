@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bumpType, latestSemver, mergedCommitOf, nextVersion, parseTarget, releaseNotes, repairReleases, run, targetSha, withReleaseLock, type Sh } from "./release-tag";
+import { bumpType, latestSemver, mergedCommitOf, nextVersion, parseTarget, releaseNotes, repairReleases, run, checkOrigin, checkPush, targetRepo, targetSha, withReleaseLock, type Sh } from "./release-tag";
 
 describe("release-tag bumpType", () => {
   test("feat only → minor", () => expect(bumpType(["feat(web): a"])).toBe("minor"));
@@ -111,21 +111,21 @@ describe("release-tag repo", () => {
     expect(f.calls.indexOf("git fetch origin --tags --force +refs/heads/main:refs/remotes/origin/main")).toBeLessThan(f.calls.findIndex((c) => c.startsWith("git tag -l")));
     expect(f.calls).toContain("git push origin v0.2.1");
     const create = f.calls.findIndex((c) => c.startsWith("gh release create v0.2.1"));
-    expect(f.calls[create]).toEndWith("-R x/y");
+    expect(f.calls[create]).toEndWith("-R github.com/x/y");
     expect(f.inputs[create]).toContain("https://github.com/x/y/compare/v0.2.0...v0.2.1");
   });
 
   test("--repo: an existing release is looked up in that repository", () => {
     const f = fake({ "git remote get-url": { out: "https://github.com/x/y" }, "git tag -l": { out: "v0.4.0" }, "git tag --points-at": { out: "v0.4.0" } });
     expect(run("c1", f.sh, "x/y")).toBe("c1 already has v0.4.0 and its release");
-    expect(f.calls).toContain("gh release view v0.4.0 -R x/y");
+    expect(f.calls).toContain("gh release view v0.4.0 -R github.com/x/y");
   });
 
   test("--repo: a tag already on the commit gets its missing release in that repository", () => {
     const f = fake({ "git remote get-url": { out: "https://github.com/x/y.git" }, "git tag -l": { out: "v0.4.0\nv0.3.0" }, "git tag --points-at": { out: "v0.4.0" }, "gh release view": { ok: false }, "git merge-base": { ok: false }, "git log": { out: "c1\tfix: y" } });
     expect(run("c1", f.sh, "x/y")).toBe("created the missing release for v0.4.0");
     const create = f.calls.findIndex((c) => c.startsWith("gh release create v0.4.0"));
-    expect(f.calls[create]).toEndWith("-R x/y");
+    expect(f.calls[create]).toEndWith("-R github.com/x/y");
     expect(f.inputs[create]).toContain("https://github.com/x/y/compare/v0.3.0...v0.4.0");
   });
 
@@ -314,7 +314,7 @@ describe("release-tag repairReleases", () => {
     const f = fake(["v1.3.0", "v1.1.0"]);
     expect(repairReleases(f.sh, "x/y")).toEqual(["v1.2.0"]);
     const at = f.calls.findIndex((c) => c.startsWith("gh release create"));
-    expect(f.calls[at]).toBe("gh release create v1.2.0 --title v1.2.0 --notes-file - --verify-tag --latest=false -R x/y");
+    expect(f.calls[at]).toBe("gh release create v1.2.0 --title v1.2.0 --notes-file - --verify-tag --latest=false -R github.com/x/y");
     expect(f.calls).toContain("git log --format=%H%x09%s v1.1.0..v1.2.0");
     expect(f.inputs[at]).toContain("https://github.com/x/y/compare/v1.1.0...v1.2.0");
     // the tag only in this clone is not on GitHub: never given a Release
@@ -389,7 +389,7 @@ describe("release-tag --pr", () => {
     expect(t).toEqual({ pr: 7, repo: "o/r" });
     const sha = targetSha(t, f.sh);
     expect(sha).toBe("c1");
-    expect(f.calls[0]).toBe('gh pr view 7 --json state,mergeCommit -q .state + " " + (.mergeCommit.oid // "") -R o/r');
+    expect(f.calls[0]).toBe('gh pr view 7 --json state,mergeCommit -q .state + " " + (.mergeCommit.oid // "") -R github.com/o/r');
     expect(run(sha, f.sh)).toBe("tagged c1 as v0.3.1");
     expect(writes(f.calls)).toEqual(["git tag v0.3.1 c1", "git push origin v0.3.1", expect.stringMatching(/^gh release create v0\.3\.1 /)]);
     expect(f.calls.some((c) => / c2\b/.test(c))).toBe(false);
@@ -405,6 +405,38 @@ describe("release-tag --pr", () => {
     const f = fake({ "gh pr view": { ok: false } });
     expect(() => mergedCommitOf(f.sh, 7)).toThrow("could not be read");
     expect(writes(f.calls)).toEqual([]);
+  });
+
+  test("without --repo every step names origin's repository, not gh's default: the PR is read with -R <origin>", () => {
+    const f = fake({ "git remote get-url origin": { out: "git@github.com:own/here.git" }, "gh pr view 7": { out: "MERGED c1" } });
+    const repo = targetRepo({ pr: 7 }, f.sh);
+    expect(repo).toBe("own/here");
+    expect(targetSha({ pr: 7, repo }, f.sh)).toBe("c1");
+    expect(f.calls.at(-1)).toEndWith("-R github.com/own/here");
+    // a named repository is checked against origin before the PR is read
+    expect(targetRepo({ pr: 7, repo: "o/r" }, fake({ "git remote get-url origin": { out: "https://github.com/o/r.git" } }).sh)).toBe("o/r");
+    const named = fake({ "git remote get-url origin": { out: "https://github.com/own/here.git" } });
+    expect(() => targetRepo({ pr: 7, repo: "o/r" }, named.sh)).toThrow("not o/r");
+    expect(named.calls.some((c) => c.startsWith("gh "))).toBe(false);
+    // local paths and an scp-like path are not read as a github.com URL with a port
+    for (const out of ["github.com/own/here", "./github.com/own/here", "/srv/github.com/own/here.git", "git@github.com:22/own/here", "file:///github.com/own/here", "http://github.com/own/here"])
+      expect(() => targetRepo({ pr: 7 }, fake({ "git remote get-url origin": { out } }).sh)).toThrow("pass --repo");
+    expect(() => targetRepo({ sha: "c1" }, fake({ "git remote get-url origin": { out: "https://gitlab.example/a/b.git" } }).sh)).toThrow("pass --repo");
+    // origin's host is read, not searched for: another host whose name ends in github.com is not GitHub
+    expect(() => targetRepo({ pr: 7 }, fake({ "git remote get-url origin": { out: "https://notgithub.com/own/here.git" } }).sh)).toThrow("pass --repo");
+    for (const out of ["ssh://git@github.com:22/own/here.git", "https://GITHUB.COM/own/here", "https://github.com/own/here.git"]) expect(targetRepo({ pr: 7 }, fake({ "git remote get-url origin": { out } }).sh)).toBe("own/here");
+  });
+
+  test("the tagging run refuses an origin whose push URL names another repository or host, before any tag; the same repository in another spelling passes", () => {
+    const push = (out: string) => fake({ "git remote get-url origin": { out: "git@github.com:own/here.git" }, "git remote get-url --push --all origin": { out } });
+    for (const out of ["git@github.com:own/here.git\ngit@github.com:else/where.git\n", "https://notgithub.com/own/here.git\n"]) {
+      const f = push(out);
+      expect(() => run("c1", f.sh, "own/here")).toThrow("pushes to");
+      expect(writes(f.calls)).toEqual([]);
+    }
+    expect(() => checkPush(push("https://GITHUB.COM/own/here.git\nssh://git@github.com:22/own/here\n").sh, "own/here")).not.toThrow();
+    // the Release repair pushes no tag: a split push URL does not stop it
+    expect(() => checkOrigin(push("git@github.com:else/where.git\n").sh, "own/here")).not.toThrow();
   });
 
   test("the command takes exactly one of a sha and --pr", () => {

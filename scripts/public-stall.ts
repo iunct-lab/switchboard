@@ -103,7 +103,8 @@ export async function readStallTags(root: string, repo: string, sh: FollowDeps["
     const [tag, unix, object, peeled] = line.split("\t");
     if (!tag || !/^v\d+\.\d+\.\d+$/.test(tag)) continue;
     const sha = peeled || object!;
-    const body = await sh(["gh", "release", "view", tag, "-R", repo, "--json", "body", "-q", ".body"]).catch(() => null);
+    // the host as tag-ci writes the marks (github.com), so GH_HOST cannot make this read another host than --latest-pass
+    const body = await sh(["gh", "release", "view", tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
     const result = body === null ? null : tagResult(body, sha);
     const reason = body === null
       ? "Release が無いか読めない"

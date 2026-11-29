@@ -1,6 +1,6 @@
 /**
  * What every Task waits for, in one form (`WaitRecord`: what, since when, until when at the latest), and the one
- * watch that looks at them (docs/design/waits.md). A wait is not made here: it is read from where it already is — an
+ * watch that looks at them. A wait is not made here: it is read from where it already is — an
  * `ops-kit wait` record file, the Task's planned resume, its place in the queue, an open approval, its open stops'
  * conditions, the runner's last event — and each gets a limit. The watch stores the list on the Task (`Task.waits`), so
  * the list, the Task's header and the asks screen show the same thing; a wait past its limit (`waitOver`) is a question

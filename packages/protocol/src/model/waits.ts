@@ -11,7 +11,7 @@ export type WaitKind = z.infer<typeof WaitKind>;
 
 /**
  * One wait of a Task, whatever it waits for: what, since when, and until when at the latest. Every wait has the limit
- * (`until`): one that lasts past it is shown as over and the person is told (docs/design/waits.md).
+ * (`until`): one that lasts past it is shown as over and the person is told.
  */
 export const WaitRecord = z.object({
   kind: WaitKind,

@@ -47,11 +47,56 @@ function commitsIn(sh: Sh, range: string) {
   });
 }
 
+/**
+ * `owner/name` of a github.com remote, else undefined. Two forms only, told apart before the host is read: a URL
+ * (`https://`, `ssh://`, `git://`, with an optional user and port) and the scp-like `[user@]github.com:owner/name` (no
+ * port: there the part after the colon is the path). A local path (no scheme and no `host:`) is never GitHub. The host is
+ * compared case-insensitively; the path is exactly two parts.
+ */
+const githubRepo = (url: string) => {
+  const u = url.trim();
+  const m = /^(?:https|ssh|git):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(u) ?? (u.includes("://") ? null : /^(?:[^@/:]+@)?([^/:]+):([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(u));
+  return m && m[1]!.toLowerCase() === "github.com" && !m[2]!.split("/").some((x) => x === "." || x === "..") ? m[2] : undefined;
+};
+
+/** gh's `-R`, with the host: the remote was checked to be github.com, so gh must not follow `GH_HOST` to another host. */
+const ghRepo = (repo?: string) => (repo ? ["-R", `github.com/${repo}`] : []);
+
+/** The GitHub repository of the clone's `origin` (its fetch URL), or undefined when origin is not a github.com repository. */
+function originOf(sh: Sh): { url: string; repo: string | undefined } {
+  const url = must(sh, ["git", "remote", "get-url", "origin"]);
+  return { url, repo: githubRepo(url) };
+}
+
+/**
+ * The tag is pushed with `git push origin`, which goes to origin's push URLs (`remote.origin.pushurl`) when they are set:
+ * each must name `repo` on github.com, or the tag would land in another repository than the PR and the Releases. Only the
+ * tagging run checks this; the Release repair and the callers of `checkOrigin` push no tag.
+ */
+export function checkPush(sh: Sh, repo: string) {
+  const other = lines(must(sh, ["git", "remote", "get-url", "--push", "--all", "origin"])).find((u) => githubRepo(u)?.toLowerCase() !== repo.toLowerCase());
+  if (other !== undefined) throw new Error(`origin of the clone in the cwd pushes to ${other}, not ${repo}`);
+}
+
 /** The tag is pushed to `origin`, so it is `origin` (not gh's default repository) that must be `repo`. */
 export function checkOrigin(sh: Sh, repo: string) {
-  const url = must(sh, ["git", "remote", "get-url", "origin"]);
-  const here = /github\.com[:/]([^/]+\/[^/]+?)(\.git)?\/?$/.exec(url)?.[1];
+  const { url, repo: here } = originOf(sh);
   if (here?.toLowerCase() !== repo.toLowerCase()) throw new Error(`origin of the clone in the cwd is ${url}, not ${repo}`);
+}
+
+/**
+ * The repository every step reads and writes: the one named with --repo, else the clone's `origin`. Without --repo, gh's
+ * default (GH_REPO) is not used: the tag goes to origin, so the PR, the Releases and the tag all name origin's repository.
+ */
+export function targetRepo(t: Target, sh: Sh): string {
+  // a named repository is checked against the clone before anything is read from it (the PR) or written to it
+  if (t.repo) {
+    checkOrigin(sh, t.repo);
+    return t.repo;
+  }
+  const { url, repo } = originOf(sh);
+  if (!repo) throw new Error(`origin of the clone in the cwd is ${url}, not a GitHub repository: pass --repo`);
+  return repo;
 }
 
 const RETRY = Symbol("retry");
@@ -62,7 +107,7 @@ function newerContaining(sh: Sh, sha: string, own: string): string | undefined {
 }
 
 function once(sha: string, sh: Sh, repo: string | undefined, target: string): string | typeof RETRY {
-  const R = repo ? ["-R", repo] : [];
+  const R = ghRepo(repo);
   const all = lines(must(sh, ["git", "tag", "-l", "v*", "--sort=-v:refname"]));
   const own = latestSemver(lines(must(sh, ["git", "tag", "--points-at", sha, "--list", "v*", "--sort=-v:refname"])));
   if (own) {
@@ -110,7 +155,11 @@ function once(sha: string, sh: Sh, repo: string | undefined, target: string): st
  * `repo`: another repository's backlog stage Task tags its merge from that repository's clone (the cwd) with --repo.
  */
 export function run(sha: string, sh: Sh, repo?: string): string {
-  if (repo) checkOrigin(sh, repo);
+  // the CLI always names the repository (targetRepo), so every real run checks both
+  if (repo) {
+    checkOrigin(sh, repo);
+    checkPush(sh, repo);
+  }
   const target = repo ?? currentRepo();
   for (let attempt = 1; attempt <= 3; attempt++) {
     must(sh, ["git", "fetch", "origin", "--tags", "--force", "+refs/heads/main:refs/remotes/origin/main"]);
@@ -133,7 +182,7 @@ export const REPAIR_DEPTH = 30;
 export function repairReleases(sh: Sh, repo?: string, depth = REPAIR_DEPTH): string[] {
   // checked here too: the CLI calls this after a `run` that may have thrown at the same check
   if (repo) checkOrigin(sh, repo);
-  const R = repo ? ["-R", repo] : [];
+  const R = ghRepo(repo);
   const target = repo ?? currentRepo();
   const remote = new Set(lines(must(sh, ["git", "ls-remote", "--tags", "--refs", "origin", "v*"])).map((l) => l.split("\t")[1]?.replace(/^refs\/tags\//, "")));
   const tags = lines(must(sh, ["git", "tag", "-l", "v*", "--sort=-v:refname"])).filter((t) => /^v\d+\.\d+\.\d+$/.test(t) && remote.has(t));
@@ -189,7 +238,7 @@ export function must(sh: Sh, cmd: string[], input?: string): string {
  * Task names what it merged — a moving ref (`origin/main`) read after a merge that failed is the merge before it.
  */
 export function mergedCommitOf(sh: Sh, pr: number, repo?: string): string {
-  const r = sh(["gh", "pr", "view", String(pr), "--json", "state,mergeCommit", "-q", '.state + " " + (.mergeCommit.oid // "")', ...(repo ? ["-R", repo] : [])]);
+  const r = sh(["gh", "pr", "view", String(pr), "--json", "state,mergeCommit", "-q", '.state + " " + (.mergeCommit.oid // "")', ...ghRepo(repo)]);
   if (!r.ok) throw new Error(`PR ${pr} could not be read: no tag`);
   const [state, oid] = r.out.trim().split(" ");
   if (state !== "MERGED" || !oid) throw new Error(`PR ${pr} is ${state || "unreadable"}, not merged: no tag`);
@@ -225,11 +274,11 @@ if (import.meta.main) {
     console.error("usage: bun scripts/release-tag.ts <sha>|--pr <n> [--repo <owner/name>]");
     process.exit(2);
   }
-  const repo = target.repo;
   try {
+    const repo = targetRepo(target, spawnSh);
     withReleaseLock(must(spawnSh, ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]), () => {
       // a PR that is not merged stops here: no tag, and no repair of other Releases either
-      const sha = targetSha(target, spawnSh);
+      const sha = targetSha({ ...target, repo }, spawnSh);
       let failed: unknown;
       try {
         console.log(run(sha, spawnSh, repo));

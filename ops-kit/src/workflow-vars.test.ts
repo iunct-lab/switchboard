@@ -29,6 +29,11 @@ test.each([
   for (const f of files) for (const c of conditions(f)) expect({ f, c }).toEqual({ f, c: condition });
 });
 
+test("the release tag workflow runs only with its own variable on, and is skipped where Actions is turned off, so a push there leaves no failed run", () => {
+  const p = (JSON.parse(readFileSync(join(root, "ops.config.json"), "utf8")) as { envPrefix: string }).envPrefix;
+  expect(conditions(".github/workflows/release-tag.yml")).toEqual([`vars.${p}_RELEASE_TAGS == 'on' && vars.${p}_ACTIONS != 'off'`]);
+});
+
 test("the public kit's workflow runs only with vars.PUBLIC_ACTIONS on, on top of its exclusions", () => {
   for (const c of conditions(KIT_COPY)) expect(c).toMatch(/^\$\{\{ vars\.PUBLIC_ACTIONS == 'on'\s+&& /);
 });

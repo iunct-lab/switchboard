@@ -573,7 +573,7 @@ describe("checkWaits: the one look at every wait", () => {
     expect(aborted).toBe(0);
   });
 
-  test("cut wait: a stage Task's keyed cut on a job is resumed with the job's end (as waits.md says)", async () => {
+  test("cut wait: a stage Task's keyed cut on a job is resumed with the job's end", async () => {
     db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
     const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app", stage: { issue: 50, action: "complete" } });
     await settle();
