@@ -186,7 +186,7 @@ When `_review/viewpoints.md` exists, also read it and, when it exists, `request.
 Judge the PR on these, in this order:
 1. Intent: does the diff do what the Task's 手順 and the PBI's acceptance criteria ask — no less, and nothing beyond it?
    Name anything the PR does that no criterion asks for, and any criterion the PR claims but does not meet.
-   Check that every point where the PR departs from the Task's 手順 or the acceptance criteria is written in the PR body's 逸脱 item and in a comment on the Task, and that every change the Task does not list is named in the PR body; report one that is not written as a finding.
+   Check that every point where the PR departs from the Task's 手順 or the acceptance criteria is written in the PR body's 逸脱 item and in a comment on the Task, and that every change the Task does not list is named in the PR body; report one that is not written, as a `[nit]`.
    For each file `_review/scope.md` lists (outside the Task's named paths), say whether the Task's purpose needs it or it is a mix-in from another Task; a mix-in or incidental change is `[should-fix]`.
    If the diff changes design documents (e.g. `docs/design/*.md`), say whether each change is within the PBI's acceptance criteria and the original request (`pbi.md`); list out-of-scope edits as `[should-fix]`.
 2. Design consistency: contradictions with `design-rules.md`, the relevant `docs/design/*.md`, the PBI's スコープ外 and
@@ -343,12 +343,12 @@ PR を出した直後、主レビューを頼むのと同じ時点で `bun scrip
 - 直接走らせる（2 のコマンドの `prompt.md` を `attack-prompt.md` に、出力を `attack.md` に替える）
 <!-- end when -->
 - 出力に `### Findings` が無ければ転記しない（空でも要約が付く。判定が数えるのは仕事の記録で、Findings の節の無い出力は満たさない）。2 と同じく一度だけやり直す
-- 転記は 3 の `post_review` を、1 行目だけ `[<runner>] attack` にして（`printf '[%s] review%s\n\n'` を `printf '[%s] attack%s\n\n'` に替えた関数を、使う呼び出しの中で定義する）: `post_review_attack $N <runner> "$M/attack.md" '' <攻める側の仕事の id>`。代替なら 4 つ目の引数に `（<上限のランナー> が利用上限のため代替）`（1 行目が `[<runner>] attack（…）`）。`[<runner>] review` では転記しない（マージ判定は主レビューと攻める側を別に数える）。ローカルの変更では、転記先は変更へのコメント（`ops-kit backlog comment <変更> --body-file -`）で、1 行目は同じ `[<runner>] attack`
-- 4 の修正後の見直しと同じく、修正を積んだら修正の差分（`fix.range-diff`）で攻める側の見直しを頼み直す（判定は、PR の今の head かそのコミットが同じ差分で入った head で合格した攻める側の仕事の記録を求める）。4 のブロックで `prompt.md`→`attack-prompt.md`、`prompt-fix.md`→`attack-prompt-fix.md`、`PREV=_review/attack.md`、出力 `attack-fix.md`、`--as attack`、`post_review_attack` に替える。follow-up の文（Follow-up rounds）は 4 のまま
+- 転記は 3 の `post_review` を、1 行目だけ `[<runner>] attack` にして（関数の写しは作らず、変数 `POST_MARK=attack` を前に付ける）: `POST_MARK=attack post_review $N <runner> "$M/attack.md" '' <攻める側の仕事の id>`。代替なら 4 つ目の引数に `（<上限のランナー> が利用上限のため代替）`（1 行目が `[<runner>] attack（…）`）。`[<runner>] review` では転記しない（マージ判定は主レビューと攻める側を別に数える）。ローカルの変更では、転記先は変更へのコメント（`ops-kit backlog comment <変更> --body-file -`）で、1 行目は同じ `[<runner>] attack`
+- 4 の修正後の見直しと同じく、修正を積んだら修正の差分（`fix.range-diff`）で攻める側の見直しを頼み直す（判定は、PR の今の head かそのコミットが同じ差分で入った head で合格した攻める側の仕事の記録を求める）。4 のブロックで `prompt.md`→`attack-prompt.md`、`prompt-fix.md`→`attack-prompt-fix.md`、`PREV=_review/attack.md`、出力 `attack-fix.md`、`--as attack`、`POST_MARK=attack post_review` に替える。follow-up の文（Follow-up rounds）は 4 のまま
 
 ## 3. PR に転記する
 
-レビュアーは `_review/tests/` のテストのほかにファイルを変えず、PR にも書かない。**自分がレビュアーの名前の接頭辞つきで転記する**（`[<runner>]`。下の `post_review` の 2 つ目の引数）。Findings の各行はインラインに、残りは要約コメントに。
+レビュアーは `_review/tests/` のテストのほかにファイルを変えず、PR にも書かない。**自分がレビュアーの名前の接頭辞つきで転記する**（`[<runner>]`。下の `post_review` の 2 つ目の引数）。差分の中の指摘は 1 件のレビューの行のスレッドに、差分の外の指摘と残りは要約コメントに（`ops-kit pr post-review` が、書き込み 2 回で送る。レビューが GitHub に断られたら全部の指摘を要約に回す）。
 要約の 1 行目の下に使ったモデルの 1 行（`model: <model> / effort <effort>`）を出す。値は仕事の記録から読む（レビュアーは自分のモデルを確かには知らないので書かせない）。仕事の id は 5 つ目の引数か、呼び出しの前の `JOB=<id>`
 <!-- when task=in -->
 （2 で頼んだ仕事。0 の代替ならその仕事）。
@@ -358,20 +358,10 @@ PR を出した直後、主レビューを頼むのと同じ時点で `bun scrip
 <!-- end when -->
 
 ```bash
-post_review() { # <pr> <who> <file> [1 行目の印の続き] [仕事の id]   ※ スクリプトとして保存せず、使う呼び出しの中で定義する（別のセッションに上書きされる）。※ 変数名に path を使わない（zsh では $path が PATH に結ばれ、local path で全コマンドが見えなくなる）
-  local pr=$1 who=$2 f=$3 note=${4:-} job=${5:-${JOB:-}} sha line rel ln model='model: 不明（仕事の口の外）'
+post_review() { # <pr> <who> <file> [1 行目の印の続き] [仕事の id]   ※ スクリプトとして保存せず、使う呼び出しの中で定義する（別のセッションに上書きされる）。POST_MARK=attack を前に付けると 1 行目が `[<who>] attack` になる（2b）
+  local pr=$1 who=$2 f=$3 note=${4:-} job=${5:-${JOB:-}}
   job=${job#job#}
-  if [ -n "$job" ]; then
-    model=$(ops-kit job list --json | jq -r --argjson id "$job" '.[] | select(.id==$id) | "model: \(.model // "CLI の既定") / effort \(.effort // "既定")"')
-    [ -n "$model" ] || model="model: 不明（job#$job が仕事の記録に無い）"
-  fi
-  sha=$(gh pr view "$pr" --json headRefOid -q .headRefOid)
-  grep -E '^- \[(blocker|should-fix|nit|question)\] `[^`]+:[0-9]+`' "$f" | while IFS= read -r line; do
-    rel=$(sed -E 's/^- \[[^]]+\] `([^`]+):([0-9]+)`.*/\1/' <<<"$line"); ln=$(sed -E 's/^- \[[^]]+\] `([^`]+):([0-9]+)`.*/\2/' <<<"$line")
-    gh api "repos/{owner}/{repo}/pulls/$pr/comments" -f path="$rel" -F line="$ln" -f side=RIGHT -f commit_id="$sha" -f body="[$who] $line" >/dev/null 2>&1 \
-      || gh pr comment "$pr" --body "[$who] $line（差分外の行のため一般コメント）" >/dev/null
-  done
-  { printf '[%s] review%s\n\n' "$who" "$note"; printf '%s\n\n' "$model"; sed -n '/^### Intent and design/,$p' "$f"; } | gh pr comment "$pr" --body-file - >/dev/null
+  ops-kit pr post-review "$pr" --who "$who" --file "$f" --mark "${POST_MARK:-review}" ${note:+--note "$note"} ${job:+--job "$job"}
 }
 <!-- when review=other reviewer=codex -->
 JOB=<id> post_review $N codex "$M/codex.md"   # 0 の代替で頼んだときは、実際のランナーとそのファイル、4 つ目の引数に代替の印
@@ -397,7 +387,7 @@ post_review $N <extra> "$M/<extra>.md"   # 仕事ではないので JOB を付�
 
 レビューのあとに修正コミットを積んだら、**マージ前に主レビュアーに見直させる**。マージ判定（CLAUDE.md のコマンド）は「今の head（かそのコミットが同じ差分で入った head）で合格した主レビュアーの仕事の記録」が無い PR を止める。
 <!-- when mergeGate=on -->
-コミットを積まずに blocker・should-fix を閉じたとき（本文だけの修正・対処不要・Issue 化）も同じ head で見直しを頼む（`OLD` = `NEW`。材料は `pr.md`・`handled.md`・前回のレビュー）。攻める側の指摘なら 2b の見直しを。挙げ直されたら 6（監督者の後でも）。
+コミットを積まずに blocker・should-fix を閉じたとき（対処不要・Issue 化）も同じ head で見直しを頼む（`OLD` = `NEW`。材料は `pr.md`・`handled.md`・前回のレビュー）。攻める側の指摘なら 2b の見直しを。挙げ直されたら 6（監督者の後でも）。
 <!-- end when -->
 材料は**この PR の修正コミットだけ**の差分、前回のレビュー、作り直した `handled.md` と `old-paths.md`。出力形式は 1 と同じ:
 

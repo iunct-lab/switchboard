@@ -259,7 +259,7 @@ test("cross-runner-review: the main reviewer is split by the review setting, eac
   expect(sideOf("上限の代替は無い")).toEqual([]);
   // the 4th argument of post_review is how either mark reaches the summary's first line
   expect(text).toContain("note=${4:-}");
-  expect(text).toContain("printf '[%s] review%s\\n\\n' \"$who\" \"$note\"");
+  expect(text).toContain('--mark "${POST_MARK:-review}" ${note:+--note "$note"}');
 });
 
 test("cross-runner-review: the arbiter's runner is split by the recheck setting, and the arbiter is asked without --runner", () => {
@@ -314,42 +314,56 @@ test("arbiter: the skills hand a split finding and the model-read rechecks to th
   expect(complete).toContain("`ops-kit job request recheck <PR> --kind <種類>");
 });
 
-test("cross-runner-review: post_review prints the model the job ran with under the summary's first line", () => {
-  const lines = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8").split("\n");
+test("cross-runner-review: post_review hands the arguments to ops-kit pr post-review, the attack mark through POST_MARK", () => {
+  const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
+  const lines = text.split("\n");
   const from = lines.findIndex((l) => l.startsWith("post_review() {"));
   const to = lines.findIndex((l, i) => i > from && l === "}");
   expect(from).toBeGreaterThan(-1);
-  const dir = mkdtempSync(join(tmpdir(), "post-review-model-"));
+  // no copy of the old one-by-one posting stays in the skill
+  for (const old of ["post_review_attack", 'pulls/$pr/comments" -f path']) expect(text).not.toContain(old);
+  // the attacking review's transcription and its follow-up both put the mark in front of the call
+  const attack = text.slice(text.indexOf("## 2b."), text.indexOf("## 3. PR に転記する"));
+  expect(attack).toContain("`POST_MARK=attack post_review $N <runner> \"$M/attack.md\" '' <攻める側の仕事の id>`");
+  expect(attack).toContain("`POST_MARK=attack post_review` に替える");
+  const dir = mkdtempSync(join(tmpdir(), "post-review-command-"));
   try {
     const bin = join(dir, "bin");
     mkdirSync(bin);
-    // gh: the PR's head, no inline comment taken, and the summary's body kept
-    writeFileSync(join(bin, "gh"), `#!/bin/bash\ncase "$1 $2" in\n  "pr view") echo abc123;;\n  "pr comment") cat > "${dir}/body.md";;\n  *) exit 1;;\nesac\n`, { mode: 0o755 });
-    writeFileSync(join(bin, "ops-kit"), `#!/bin/bash\n[ "$*" = "job list --json" ] || exit 1\necho '[{"id":7,"kind":"review","runner":"codex","model":"m1","effort":"high","as":null},{"id":8,"kind":"review","runner":"codex","model":null,"effort":null,"as":"recheck"}]'\n`, { mode: 0o755 });
-    writeFileSync(join(dir, "codex.md"), "### Findings\n- none\n### Intent and design\nfine\n### Verdict\nmergeable as is\n");
+    // ops-kit: the arguments it was given, one per line
+    writeFileSync(join(bin, "ops-kit"), `#!/bin/bash\nprintf '%s\\n' "$@" > "${dir}/args.txt"\n`, { mode: 0o755 });
     const post = (args: string, before = "") => {
-      rmSync(join(dir, "body.md"), { force: true });
-      const run = spawnSync("bash", ["-c", `unset JOB\n${lines.slice(from, to + 1).join("\n")}\n${before}post_review 5 codex "${join(dir, "codex.md")}" ${args}`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+      rmSync(join(dir, "args.txt"), { force: true });
+      const run = spawnSync("bash", ["-c", `unset JOB POST_MARK\n${lines.slice(from, to + 1).join("\n")}\n${before}post_review 5 codex /m/codex.md ${args}`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
       expect(run.status).toBe(0);
-      return readFileSync(join(dir, "body.md"), "utf8").split("\n");
+      return readFileSync(join(dir, "args.txt"), "utf8").trimEnd().split("\n");
     };
-    const body = post("'' 7");
-    expect(body[0]).toBe("[codex] review");
-    const model = body.indexOf("model: m1 / effort high");
-    expect(model).toBeGreaterThan(0);
-    expect(model).toBeLessThan(body.indexOf("### Intent and design"));
-    // the job ran with the CLI's own model and effort
-    expect(post("'' 8")).toContain("model: CLI の既定 / effort 既定");
-    // the main review's calls give the id as JOB in front, in the form `ops-kit job request` prints it
-    expect(post("", "JOB='job#7' ")).toContain("model: m1 / effort high");
-    expect(post("", "JOB=7 ")).toContain("model: m1 / effort high");
-    // run outside the app's jobs (no job id): the model is not known, and nothing is guessed
-    expect(post("")).toContain("model: 不明（仕事の口の外）");
-    // a mark on the first line stays there, with the model under it
-    expect(post("'（同じランナーの別セッション。設定による選択）' 7").slice(0, 3)).toEqual(["[codex] review（同じランナーの別セッション。設定による選択）", "", "model: m1 / effort high"]);
+    const base = ["pr", "post-review", "5", "--who", "codex", "--file", "/m/codex.md", "--mark", "review"];
+    expect(post("")).toEqual(base);
+    // the job id comes as the 5th argument or as JOB in front, in the form `ops-kit job request` prints it
+    expect(post("'' 7")).toEqual([...base, "--job", "7"]);
+    expect(post("", "JOB='job#7' ")).toEqual([...base, "--job", "7"]);
+    expect(post("", "JOB=7 ")).toEqual([...base, "--job", "7"]);
+    // a mark on the first line goes as --note
+    expect(post("'（同じランナーの別セッション。設定による選択）' 7")).toEqual([...base, "--note", "（同じランナーの別セッション。設定による選択）", "--job", "7"]);
+    // the attacking review gives its mark in front
+    expect(post("'' 9", "POST_MARK=attack ")).toEqual(["pr", "post-review", "5", "--who", "codex", "--file", "/m/codex.md", "--mark", "attack", "--job", "9"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("review-triage-and-merge and stacked-pr-delivery: replies and resolves go in one ops-kit pr reply-threads call after the summary", () => {
+  const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
+  const triage = read("review-triage-and-merge");
+  const reply = triage.slice(triage.indexOf("## 4. 返信する"), triage.indexOf("要約コメント（`$W/summary.md`"));
+  expect(reply).toContain('ops-kit pr reply-threads $N --file "$W/replies.json"');
+  expect(reply.indexOf("gh pr comment $N --body-file")).toBeLessThan(reply.indexOf("ops-kit pr reply-threads $N"));
+  expect(reply).toContain("`body` の無い");
+  expect(reply).toContain("その行だけを");
+  expect(reply).not.toContain("-f body=");
+  expect(read("stacked-pr-delivery")).toContain("ops-kit pr reply-threads");
+  expect(read("stacked-pr-delivery")).not.toContain("comments/<id>/replies");
 });
 
 test("skills: condition markers in every skill and process definition render for every combination", () => {
@@ -786,7 +800,7 @@ test("skills: task-to-pr: a change outside the Task is a deviation, commented on
   const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   const intent = review.slice(review.indexOf("1. Intent:"), review.indexOf("2. Design consistency:"));
   expect(intent).toContain("PR body's 逸脱 item and in a comment on the Task");
-  expect(intent).toContain("report one that is not written as a finding");
+  expect(intent).toContain("report one that is not written, as a `[nit]`");
 });
 
 test("skills: task-to-pr: an added test asserts the behaviour of what is built and cleans up the environment it changes", () => {
@@ -1337,6 +1351,17 @@ test("skills: the wait rule in issue-workflow names --key and the reason a timed
     .find((l) => l.includes("待つのは `ops-kit wait` で、素のループで待たない"));
   expect(line).toBeDefined();
   for (const part of ["[--key <pr#N|issue#N|job#N>]", "その相手を `--key`", "鍵つきの待ちなら `depends`", "鍵が無く人の答えの待ちでないなら `transient`", "鍵が無く人の答えの待ちなら `decision`"]) expect({ part, says: line!.includes(part) }).toEqual({ part, says: true });
+});
+
+test("review-triage-and-merge and cross-runner-review: the PR description is brought up to date once before the merge judgment, and a record left out of it is raised as a nit", () => {
+  const triage = readFileSync(join(skills, "review-triage-and-merge", "SKILL.md"), "utf8");
+  expect(triage).toContain("PR 本文は、見直しのたびには合わせず、マージ判定の前に 1 回だけ今の実装に合わせる");
+  expect(triage.includes("見直しの前に PR 本文を今の実装に合わせる")).toBe(false);
+  expect(triage).toContain("- [ ] PR 本文が今の差分と一致");
+  const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
+  expect(review).toContain("report one that is not written, as a `[nit]`");
+  // a finding closed by editing the description alone is no blocker or should-fix any more: neither skill lists it for the same-head recheck
+  for (const text of [triage, review]) expect(text.includes("本文だけの修正")).toBe(false);
 });
 
 test("review-triage-and-merge and cross-runner-review: same head — a repository with a merge gate says resolve is not the judgment's key and asks a same-head recheck for findings closed without a commit; one without it does not", () => {

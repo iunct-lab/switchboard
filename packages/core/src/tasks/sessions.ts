@@ -103,6 +103,8 @@ export function taskAllowRules(metaPath: string, cwd: string): string[] {
     "Bash(bun scripts/parallel-guard.ts release:*)",
     `Bash(bun ${join(metaPath, "scripts/parallel-guard.ts")} release:*)`,
     "Bash(ops-kit pr resolve-thread:*)",
+    "Bash(ops-kit pr post-review:*)",
+    "Bash(ops-kit pr reply-threads:*)",
     "Bash(gh pr comment:*)",
     "Bash(gh stack submit:*)",
     "Bash(gh stack push:*)",

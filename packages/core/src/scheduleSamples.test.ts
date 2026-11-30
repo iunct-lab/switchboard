@@ -99,6 +99,34 @@ test("samples: the section a prompt names is a heading of the samples' document,
   expect(doc).not.toMatch(/ws_[0-9a-f]{6}|iunct-lab|47831/);
 });
 
+test("samples: the weekly eval report opens on the outcome conditions and the effect of the hands put in, and the three filing samples point to the one place that says how an already-handled cluster is left out", () => {
+  const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
+  const section = (title: string): string => {
+    const start = doc.indexOf(`\n### ${title}\n`);
+    expect(start).toBeGreaterThan(-1);
+    const next = doc.slice(start + 1).search(/\n#{2,3} /);
+    return doc.slice(start, next === -1 ? undefined : start + 1 + next);
+  };
+  const weekly = section("Weekly eval report");
+  for (const word of ["成果の条件", "入れた手の効き目", "kernel-report", "--baseline", "byProcess"]) expect(weekly).toContain(word);
+  expect(weekly.indexOf("成果の条件")).toBeLessThan(weekly.indexOf("入れた手の効き目"));
+  expect(weekly.indexOf("入れた手の効き目")).toBeLessThan(weekly.indexOf("byProcess"));
+  const common = doc.slice(doc.indexOf("\n## Where a sample files its request"), doc.indexOf("\n## Samples for one workspace"));
+  expect(common).toContain("扱い中");
+  // the search reads the stored records (bodies, close dates, sub-issue states), not a title-only `--search`
+  for (const word of ["/api/backlog/records", "body", "closedAt", "subIssues"]) expect(common).toContain(word);
+  const searching = ["Weekly eval report", "Why tasks stopped", "Ideas from upstream changes"];
+  for (const title of searching) {
+    const body = section(title);
+    expect(body).toContain("扱い中");
+    expect(body).toMatch(/[Ss]earch first, as "Where a sample files its request" says/);
+  }
+  // only those three leave out an already-handled cluster; the other samples' outlets are unchanged
+  const others = [...doc.matchAll(/\n### (.+)\n/g)].map((m) => m[1]!).filter((t) => !searching.includes(t));
+  expect(others.length).toBeGreaterThan(0);
+  for (const title of others) expect(section(title)).not.toMatch(/[Ss]earch first|扱い中/);
+});
+
 test("samples: an instance from before the list (the old flag in its settings) is recorded as holding every sample of that time, and gets none", () => {
   db.setSetting("uiLayers.seeded", true);
   const file = join(home, "db.sqlite");

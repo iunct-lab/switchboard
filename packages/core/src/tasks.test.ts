@@ -782,7 +782,7 @@ describe("kitPath", () => {
 describe("task allow rules", () => {
   test("allow rules for stack pushes and backlog writes", () => {
     const rules = taskAllowRules("/meta", "/work");
-    for (const r of ["Bash(gh stack submit:*)", "Bash(gh stack push:*)", "Bash(ops-kit pr push-rebased)", "Bash(ops-kit backlog:*)"]) expect(rules).toContain(r);
+    for (const r of ["Bash(gh stack submit:*)", "Bash(gh stack push:*)", "Bash(ops-kit pr push-rebased)", "Bash(ops-kit pr post-review:*)", "Bash(ops-kit pr reply-threads:*)", "Bash(ops-kit backlog:*)"]) expect(rules).toContain(r);
     // no bare push, no merge, no raw API: the merge stays with the gate and the rewrite push with its one command
     expect(rules.filter((r) => /git push|gh (pr|stack) merge|gh api/.test(r))).toEqual([]);
   });

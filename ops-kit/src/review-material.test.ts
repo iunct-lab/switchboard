@@ -31,6 +31,14 @@ describe("handledFindings", () => {
     expect(text.split("\n").filter((l) => l.startsWith("## "))).toEqual(["## Threads", "## Triage summaries"]);
   });
 
+  test("a reply sent by reply-threads is a comment of the thread with in_reply_to_id of the finding: it is read as one sent by REST, and several replies all show", () => {
+    const rest = handledFindings(INLINE, [], "review");
+    const late: InlineComment[] = [...INLINE.slice(0, 2), { id: 20, in_reply_to_id: 1, path: "src/a.ts", line: 49, body: "対処不要: 二つ目の返信" }];
+    const text = handledFindings(late, [], "review");
+    expect(text).toContain("  - reply: 対処不要: コメントは次の Task が書き直す。Task #7 の手順 3\n  - reply: 対処不要: 二つ目の返信");
+    expect(rest).toContain("- `src/b.ts:7`");
+  });
+
   test("every reply is quoted the same way; the rule makes the implementer's answer a judgement, with one Repeat of: to object", () => {
     const blocker: InlineComment = { id: 5, path: "src/c.ts", line: 3, body: "[codex] - [blocker] `src/c.ts:3` — the grant is taken without the head." };
     const thread = (reply: string) => handledFindings([blocker, { id: 6, in_reply_to_id: 5, path: "src/c.ts", line: 3, body: reply }], [], "review");
@@ -234,6 +242,16 @@ describe("what every review is told", () => {
     expect(REVIEW_RULES).toContain("check in the code as it is now whether it is; raise it again");
     // a regression from the base is not a nit because no criterion names it
     expect(REVIEW_RULES.split("\n").find((l) => l.startsWith("- should-fix:"))).toContain("something that worked on the base no longer works with this change is a should-fix too");
+    // a record that only disagrees with the code does not stop the merge: it is a nit, and the should-fix line names no claim of the description
+    const weightOf = (mark: string) => REVIEW_RULES.split("\n").find((l) => l.startsWith(mark))!;
+    expect(weightOf("- should-fix:")).not.toMatch(/PR description|record/i);
+    expect(weightOf("- nit:")).toContain("A record (the PR description, the Task or its comments) that only disagrees with the code");
+    expect(weightOf("- nit:")).toContain("When the code breaks an acceptance criterion or a 守る条件, whatever the records say, the finding is about the code");
+    // what stays blocking: the criterion and the condition to keep are still named on the should-fix line
+    for (const kept of ["breaks an acceptance criterion or a condition", "守る条件"]) expect(weightOf("- should-fix:")).toContain(kept);
+    // no other paragraph of the rules makes an item missing from the description alone a should-fix
+    expect(REVIEW_RULES).not.toContain("in its description is a should-fix");
+    expect(REVIEW_RULES).toContain("without that item in its description is a nit");
     expect(REVIEW_RULES).toContain("Repeat of: <path:line of the earlier finding>");
     expect(REVIEW_RULES).toContain("`_review/old-paths.md`");
     expect(REVIEW_RULES).toContain("### Read outside the diff");

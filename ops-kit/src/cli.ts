@@ -9,6 +9,7 @@ import { defaultConfig, findConfig, loadConfig, loadPublicSync, projectOf, publi
 import { realGh, repoOf, type GhClient } from "./gh.ts";
 import { exportCopy } from "./export-copy.ts";
 import { resolveReviewThread } from "./forge-github.ts";
+import { readReplyFile, replyThreads } from "./review-reply.ts";
 import { forgeTargetOf, originOf, remoteOf } from "./forge.ts";
 import { createGitlabMr, gitlabMrDiscussions, resolveGitlabDiscussion, runGlab, startGitlabDiscussion, viewGitlabMr, type Sh } from "./forge-gitlab.ts";
 import { withHeavySlot } from "./heavy.ts";
@@ -23,6 +24,7 @@ import { formatLint, lint } from "./lint.ts";
 import { KNOWN_FAILURES_FILE, parseKnownFailures } from "./known-failures.ts";
 import { findIssueRefs, publicFiles } from "./issue-refs.ts";
 import { pullMain } from "./pull-main.ts";
+import { modelLine, NO_JOB_MODEL, postReview } from "./review-post.ts";
 import { gitIn, pushRebased } from "./push-rebased.ts";
 import { depsCheck } from "./deps-check.ts";
 import { realDepsCheckDeps } from "./deps-check-io.ts";
@@ -123,6 +125,14 @@ ${DEPS_CHECK_USAGE}
   pr resolve-thread <thread id>...
       PR のレビュースレッドを resolve する（GraphQL の resolveReviewThread だけ。id は PRRT_ で始まるもの）。
       id の形が違えば何もせず exit 1。resolve にならなかったスレッドがあれば exit 1。設定ファイルは要らない
+  pr reply-threads <PR> --file <path>
+      振り分けが済んだ指摘への返信と resolve をまとめて送る。--file は JSON の配列 [{"comment": <指摘のインラインコメントの id>, "body": "<返信>", "resolve": true|false}]
+      （body が無い行は resolve だけ。body も resolve も無い行は入力の誤りで exit 2）。返信するスレッド 20 件ごとに GraphQL の要求 1 回
+      （addPullRequestReviewThreadReply と resolveReviewThread だけ）。スレッドが見つからない・返信が付かない・resolve にならなかった comment は名指しして exit 1（ほかは送ったまま）
+  pr post-review <PR> --who <runner> --file <path> [--mark review|attack] [--note <text>] [--job <id>]
+      レビュアーの出力（--file）を PR に転記する。差分の中の行の Findings は 1 件のレビュー（POST pulls/<n>/reviews）に全部載せ、
+      要約（1 行目 [<runner>] <mark><note>、2 行目 model、差分外の行の指摘、### Intent and design 以降）は PR のコメント 1 件。書き込みは合わせて 2 回
+      レビューが 422 で断られたら、全部の指摘を要約に回す。差分の中の指摘が 0 件ならレビューは送らない。--job は model の行を読む仕事（無ければ「不明」）
   pr push-rebased
       自動の rebase が解けなかった枝を手で rebase した後、今の枝だけを origin の同名の枝へ --force-with-lease で push する（引数なし）。
       今の枝が既定の枝（origin/HEAD。読めなければ main と master）か枝の無い HEAD なら push せずに exit 1。push が断られても exit 1
@@ -593,7 +603,54 @@ export async function main(argv: string[], gh: GhClient = realGh(), out: (s: str
       (r.ok ? out : err)(r.message);
       return r.ok ? 0 : 1;
     }
-    if (sub !== "resolve-thread" || ids.length === 0) return usage(err, "pr resolve-thread <thread id>... | pr push-rebased");
+    if (sub === "post-review") {
+      const POST = "pr post-review <PR> --who <runner> --file <path> [--mark review|attack] [--note <text>] [--job <id>]";
+      const [pr, ...flags] = ids;
+      const given: Record<string, string> = {};
+      for (let i = 0; i < flags.length; i += 2) {
+        const v = flags[i + 1];
+        if (!["--who", "--file", "--mark", "--note", "--job"].includes(flags[i]!) || v === undefined || (v.startsWith("--") && flags[i] !== "--note") || flags[i]! in given) return usage(err, POST, 2);
+        given[flags[i]!] = v;
+      }
+      const mark = given["--mark"] ?? "review";
+      if (!/^[1-9]\d*$/.test(pr ?? "") || !given["--who"] || !given["--file"] || (mark !== "review" && mark !== "attack")) return usage(err, POST, 2);
+      try {
+        let model = NO_JOB_MODEL;
+        if (given["--job"]) {
+          let listed = "";
+          const code = await runJob(["list", "--json"], env, { out: (s) => (listed += s), err: () => {} });
+          model = modelLine(code === 0 ? listed : "", given["--job"]);
+        }
+        const r = await postReview(gh, { pr: pr!, who: given["--who"], file: given["--file"], mark, note: given["--note"] ?? "", model });
+        out(`PR #${pr}: レビュー ${r.inline} 件の指摘、要約に差分外の指摘 ${r.outside} 件${r.refused ? "（レビューは GitHub が断ったので全部を要約に回した）" : ""}`);
+        return 0;
+      } catch (e) {
+        err((e as Error).message);
+        return 1;
+      }
+    }
+    if (sub === "reply-threads") {
+      const REPLY = "pr reply-threads <PR> --file <path>";
+      const [pr, ...flags] = ids;
+      if (!/^[1-9]\d*$/.test(pr ?? "") || flags.length !== 2 || flags[0] !== "--file" || !flags[1] || flags[1].startsWith("--")) return usage(err, REPLY, 2);
+      let rows;
+      try {
+        rows = readReplyFile(flags[1]);
+      } catch (e) {
+        return usage(err, `${REPLY}\n${(e as Error).message}`, 2);
+      }
+      try {
+        const r = await repoOf(gh);
+        const done = await replyThreads(gh, r.owner, r.name, pr!, rows);
+        out(`PR #${pr}: 返信 ${done.replied} 件、resolve ${done.resolved} 件`);
+        for (const f of done.failed) err(f);
+        return done.failed.length ? 1 : 0;
+      } catch (e) {
+        err((e as Error).message);
+        return 1;
+      }
+    }
+    if (sub !== "resolve-thread" || ids.length === 0) return usage(err, "pr resolve-thread <thread id>... | pr reply-threads ... | pr post-review ... | pr push-rebased");
     const bad = ids.filter((id) => !/^PRRT_[\w-]+$/.test(id));
     if (bad.length) return usage(err, `レビュースレッドの id ではありません（PRRT_ で始まるもの）: ${bad.join(" ")}`);
     let failed = 0;
