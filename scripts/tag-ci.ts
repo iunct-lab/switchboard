@@ -53,7 +53,7 @@ import { join } from "node:path";
 import { forgeTargetOf, originOf } from "../ops-kit/src/forge.ts";
 import { withHeavySlot } from "../ops-kit/src/heavy.ts";
 import { findSecrets, hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
-import { FILE_DEPS, type Filed, type OpenRequest, commentRequest, fileRequest, openRequests, requestText } from "./file-request.ts";
+import { FILE_DEPS, type Filed, type OpenRequest, closeRequest, commentRequest, fileRequest, openRequests, requestText } from "./file-request.ts";
 import { BYTES_RECORDS_PATH, COUNTS_RECORDS_PATH, envOf, RECORDS_BRANCH, RECORDS_PATH } from "./perf-ratchet.ts";
 import { requireRecordings } from "./recordings.ts";
 import { must, repairReleases, withReleaseLock } from "./release-tag.ts";
@@ -267,8 +267,8 @@ async function recordOne(
   at: string,
 ): Promise<void> {
   await (async () => (forgeTargetOf(root, originOf(root)).service === "gitlab" ? "none" : record(repo, dir, at, d.sh)))().then(
-    (r) => r === "recorded" && d.log(`${what}の記録: ${RECORDS_BRANCH}/${path} に足した`),
-    (e: unknown) => d.log(`${what}の記録に失敗（結果は変えない）: ${e instanceof Error ? e.message : String(e)}`),
+    (r) => r === "recorded" && d.log(`${what}の記録: GitHub の枝 ${RECORDS_BRANCH} の ${path} に足した（作業ツリーは変えていない）`),
+    (e: unknown) => d.log(`GitHub の枝 ${RECORDS_BRANCH} への${what}の記録に失敗（結果は変えない）: ${e instanceof Error ? e.message : String(e)}`),
   );
 }
 
@@ -644,6 +644,8 @@ export interface FollowDeps {
   log: (line: string) => void;
   file: (req: { title: string; body: string }) => Promise<Filed>;
   comment: (ref: string, body: string) => Promise<void>;
+  /** Comments the body (null: already said), then closes the request (only the public stall watch uses it). */
+  close: (ref: string, body: string | null) => Promise<void>;
   open: () => Promise<OpenRequest[]>;
   /** An open request's body and comments: a comment already there is not posted again. */
   text: (ref: string) => Promise<string>;
@@ -832,7 +834,7 @@ if (import.meta.main) {
   const file = (req: { title: string; body: string }) => fileRequest(req, { ...FILE_DEPS, out: (o) => process.stderr.write(o) });
   const report = async (entries: TagCiEntry[]) => {
     try {
-      await followUp(entries, t.repo, t.root, !process.argv.includes("--repo"), { sh, log, file, comment: commentRequest, open: openRequests, text: requestText, print: log });
+      await followUp(entries, t.repo, t.root, !process.argv.includes("--repo"), { sh, log, file, comment: commentRequest, close: closeRequest, open: openRequests, text: requestText, print: log });
     } catch (e) {
       console.error(`要望: 起票かコメントができなかった（${(e as Error).message}）`);
     }
@@ -851,7 +853,7 @@ if (import.meta.main) {
   const sync = async () => void log((await sh([process.execPath, join(import.meta.dir, "fixtures.ts"), "sync"], t.root)).trim());
   const self = !process.argv.includes("--repo");
   const onPerfStreak = (tag: string, sha: string, keys: string[], lines: string[], earlier: PerfRun[]) =>
-    perfStreakFollow(tag, sha, keys, lines, { sh, log, file, comment: commentRequest, open: openRequests, text: requestText, print: log }, undefined, earlier);
+    perfStreakFollow(tag, sha, keys, lines, { sh, log, file, comment: commentRequest, close: closeRequest, open: openRequests, text: requestText, print: log }, undefined, earlier);
   const offload = offloadFor(a.local);
   // asked after the walk's fetch of the tags (a tag made since the job was asked for is in the list by then), once
   let followed: Promise<boolean> | undefined;
@@ -865,7 +867,7 @@ if (import.meta.main) {
       // imported here: public-stall.ts imports this file
       const { publicTarget, skipReason, stallFollow } = await import("./public-stall.ts");
       const skipped = Object.fromEntries(Object.entries(missingOf).map(([tag, missing]) => [tag, skipReason(missing)]));
-      await stallFollow(t.repo, t.root, { sh, log, file, comment: commentRequest, open: openRequests, text: requestText, print: log }, { target: publicTarget(t.root), skipped });
+      await stallFollow(t.repo, t.root, { sh, log, file, comment: commentRequest, close: closeRequest, open: openRequests, text: requestText, print: log }, { target: publicTarget(t.root), skipped });
     } catch (e) {
       console.error(`公開の同期の見張り: 判定か起票ができなかった（${(e as Error).message}）`);
     }

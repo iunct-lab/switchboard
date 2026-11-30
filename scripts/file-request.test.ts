@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { commentRequest, type FileDeps, fileRequest, openRequests, requestText } from "./file-request";
+import { closeRequest, commentRequest, type FileDeps, fileRequest, openRequests, requestText } from "./file-request";
 
 const TITLE = "定期の検査: モデル一覧のズレ";
 const LIST = { creates: [{ localId: "op_7f3a", title: "アプリだけの要望" }, { localId: "op_9c1d", title: "閉じた作成" }] };
@@ -97,6 +97,23 @@ describe("commentRequest", () => {
     await commentRequest("#12", "x", g.deps);
     expect(g.calls[0]!.slice(0, 4)).toEqual(["gh", "issue", "comment", "12"]);
     await expect(commentRequest("op_7f3a", "x", g.deps)).rejects.toThrow("番号が無い");
+  });
+});
+
+describe("closeRequest", () => {
+  test("アプリの Task: backlog comment then backlog edit --state closed; outside: gh issue comment then gh issue close; a failed close throws", async () => {
+    const f = fake();
+    await closeRequest("#2875", "解けた", f.deps);
+    expect(f.calls.map((c) => c.slice(2, 4).join(" "))).toEqual(["backlog comment", "backlog edit"]);
+    expect(f.calls[1]).toEqual(["bun", expect.any(String), "backlog", "edit", "2875", "--state", "closed", "--reason", "completed"]);
+    const g = fake({ env: { GH_REPO: "acme/app" } });
+    await closeRequest("#12", "x", g.deps);
+    expect(g.calls.map((c) => c.slice(0, 4).join(" "))).toEqual(["gh issue comment 12", "gh issue close 12"]);
+    const bad: FileDeps = { ...f.deps, exec: async (cmd) => ({ out: "", code: cmd.includes("edit") ? 1 : 0 }) };
+    await expect(closeRequest("#2875", "x", bad)).rejects.toThrow("閉じられなかった");
+    const h = fake();
+    await closeRequest("#2875", null, h.deps);
+    expect(h.calls.map((c) => c.slice(2, 4).join(" "))).toEqual(["backlog edit"]);
   });
 });
 

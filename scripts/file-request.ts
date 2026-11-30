@@ -112,6 +112,18 @@ export async function commentRequest(ref: string, body: string, deps: FileDeps =
   }
 }
 
+/**
+ * Comments on an open request and closes it as completed. In the app's Task through `ops-kit backlog comment` and
+ * `backlog edit --state closed`, outside through `gh issue comment` and `gh issue close`. `body` null: the comment is
+ * already there (a close that failed after it), only the close is retried.
+ */
+export async function closeRequest(ref: string, body: string | null, deps: FileDeps = FILE_DEPS): Promise<void> {
+  if (body !== null) await commentRequest(ref, body, deps);
+  const issue = ref.replace(/^#/, "");
+  const r = await deps.exec(deps.env.BACKLOG_URL ? ["bun", CLI, "backlog", "edit", issue, "--state", "closed", "--reason", "completed"] : ["gh", "issue", "close", issue, "-R", currentRepo(), "--reason", "completed"]);
+  if (r.code !== 0) throw new Error(`${ref} を閉じられなかった（exit ${r.code}）`);
+}
+
 /** The text of an open request, its body and comments (in the app's Task, a comment not sent yet is among them): to tell what was already said. */
 export async function requestText(ref: string, deps: FileDeps = FILE_DEPS): Promise<string> {
   const issue = ref.replace(/^#/, "");

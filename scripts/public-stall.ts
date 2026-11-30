@@ -4,12 +4,14 @@
  * public repository without anyone filing anything. tag-ci's scheduled run (Switchboard itself, no --repo) calls
  * stallFollow after its own report: when a tag newer than the newest pass has stood for more than STALL_HOURS, it files
  * one request (type:request, from a scheduled check) with the reasons it can read, or comments once a day on the open
- * one. When the public repository's newest Release is not the one the request read, it says so once per Release; it
- * never closes the request (the PBI that fixed it does). The stall is judged on the dev tags alone: the public
+ * one. When the public repository's newest Release is not the one the request read, it says so once per Release. When
+ * the stall is over by then and the request's `## 派生 PBI` names no Issue (the cause was fixed without a PBI), the run
+ * comments the result and closes the request; with a derived PBI it leaves the request open (the PBI closes it). The stall is judged on the dev tags alone: the public
  * repository's tags are numbered on their own, so its newest tag says only whether something was published, not which.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { derivedPbisOf } from "../packages/core/src/backlog-item.ts";
 import { findSecrets, hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
 import { failedIn, hidePaths, tagResult, type FollowDeps } from "./tag-ci.ts";
 
@@ -50,6 +52,8 @@ const when = (ms: number) => `${new Date(ms).toISOString().slice(0, 16)}Z`;
 export const LAST_PASS_LINE = "タグの CI を通った最新のタグ: ";
 /** The line that names the public repository's newest Release: stallFollow reads it back to tell the public sync moved on. */
 export const PUBLIC_LINE = "公開側の最新のタグ: ";
+/** The first line of the closing comment: a close that failed after it is retried without saying it again. */
+export const CLEARED_LINE = "止まりが解けた: 公開側の最新のタグ ";
 
 /** The reason lines: what the sync is waiting on. No host paths; with a value usable for auth, a note instead. */
 export function stallDetail(j: Extract<Stall, { stalled: true }>, host: HostAws = hostAws()): string[] {
@@ -70,7 +74,7 @@ export const skipReason = (missing: string[]): string => (missing[0]?.startsWith
 export function stallRequest(j: Extract<Stall, { stalled: true }>, date = new Date().toISOString().slice(0, 10), host: HostAws = hostAws(), hours = STALL_HOURS): { title: string; body: string } {
   const body = [
     "## 要望",
-    `公開の同期が ${hours} 時間を超えて進んでいない（${when(j.since)} に付いたタグから）。止まっている理由を直してほしい（この要望は直した PBI が閉じる）。`,
+    `公開の同期が ${hours} 時間を超えて進んでいない（${when(j.since)} に付いたタグから）。止まっている理由を直してほしい（この要望は直した PBI が閉じる。派生 PBI が無いまま止まりが解けて公開が進めば見張りが閉じる）。`,
     "",
     "````text",
     ...stallDetail(j, host),
@@ -89,7 +93,7 @@ export function stallRequest(j: Extract<Stall, { stalled: true }>, date = new Da
     "## 派生 PBI",
     "",
     "## 解釈メモ",
-    "- 題は固定。止まりが続けば 1 日 1 回この要望に今の理由のコメントが付き、公開側の最新の Release がこの要望の読んだものから変われば「公開が進んだ: <公開側のタグ>」とコメントが付く（閉じない）",
+    "- 題は固定。止まりが続けば 1 日 1 回この要望に今の理由のコメントが付き、公開側の最新の Release がこの要望の読んだものから変われば「公開が進んだ: <公開側のタグ>」とコメントが付く（止まりが解けて公開が進んだ回に、派生 PBI が無ければ見張りが結果をコメントして閉じる。派生 PBI があれば閉じない: その PBI が閉じる）",
   ].join("\n");
   return { title: STALL_TITLE, body };
 }
@@ -158,11 +162,20 @@ export async function stallFollow(
     const said = (await d.text(open)).split("\n");
     const named = said.map((l) => l.trim()).find((l) => l.startsWith(PUBLIC_LINE) && !l.endsWith("読めなかった"))?.slice(PUBLIC_LINE.length).split("（")[0];
     const line = `公開が進んだ: ${publicLatest.tag}`;
+    const moved = named !== undefined && named !== publicLatest.tag;
+    const pass = j.stalled ? j.lastPass?.tag : j.lastPass;
     if (named === undefined) {
       await d.comment(open, `${PUBLIC_LINE}${publicLatest.tag}（${publicLatest.at}。要望を立てたときは読めなかった。この後の公開をこれと比べる）`);
       d.log(`要望 ${open}: 公開側の最新のタグを書いた`);
-    } else if (named !== publicLatest.tag && !said.some((l) => l.trim().startsWith(`${line}（`))) {
-      const pass = j.stalled ? j.lastPass?.tag : j.lastPass;
+    } else if (moved && !j.stalled && pass && derivedPbisOf(said.join("\n")).length === 0) {
+      // the stall is over (a pass read back, nothing newer standing past the hours) and the public sync moved on, whether
+      // or not 公開が進んだ was told while it stood. A close that failed after its comment closes without saying it again
+      const cleared = `${CLEARED_LINE}${publicLatest.tag}`;
+      const told = said.some((l) => l.trim().startsWith(`${cleared}（`));
+      await d.close(open, told ? null : [`${cleared}（${publicLatest.at}）`, `${LAST_PASS_LINE}${pass}`, "派生 PBI が無いので見張りが閉じた（原因は PBI を経ずに直った）"].join("\n"));
+      d.log(`要望 ${open}: 止まりが解けたので閉じた`);
+      return;
+    } else if (moved && !said.some((l) => l.trim().startsWith(`${line}（`))) {
       await d.comment(open, `${line}（${publicLatest.at}${pass ? `、タグの CI を通った最新のタグ ${pass}` : ""}）`);
       d.log(`要望 ${open}: ${line}とコメントした`);
     }

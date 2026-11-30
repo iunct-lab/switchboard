@@ -175,7 +175,8 @@ describe("tag-ci", () => {
       // counts.tsv: a row per count of the tag (no times), with the tag and its commit; the environment is the run's (PERF_ENV=offload inside the external build)
       if (!recordFails) expect(contents[2]!.split("\n").filter((l) => l.includes("\tjourneys.new-task.layoutCount\t"))).toEqual([expect.stringMatching(/^\S+\t(github|local|offload)\tv1\.0\.0\t[0-9a-f]{40}\tjourneys\.new-task\.layoutCount\t6$/)]);
       expect(logged.filter((l) => l.includes("の記録")).length).toBe(3);
-      expect(logged.some((l) => l.includes("の記録に失敗（結果は変えない）"))).toBe(recordFails);
+      if (!recordFails) expect(logged.filter((l) => l.includes("枝 perf-records") && l.includes("作業ツリーは変えていない")).length).toBe(3);
+      expect(logged.some((l) => l.includes("枝 perf-records") && l.includes("の記録に失敗（結果は変えない）"))).toBe(recordFails);
       expect(removed).toBe(true);
     }
   });
@@ -554,6 +555,7 @@ function requests(f: ReturnType<typeof fake>) {
       return { filed: 99 + open.length };
     },
     comment: async (ref, body) => void comments.push({ ref, body }),
+    close: async () => undefined,
     open: async () => [...open, { ref: "#7", title: "要望: ほかの検査" }],
     text: async (ref) => [bodies[Number(ref.slice(1)) - 100] ?? "", ...comments.filter((c) => c.ref === ref).map((c) => c.body)].join("\n"),
     print: (t) => void printed.push(t),
