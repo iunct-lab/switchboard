@@ -102,6 +102,34 @@ describe("ops-kit/bin/gh", () => {
     }
   });
 
+  test("a review that `ops-kit pr post-review` sends stops before gh when a comment holds a value, from a file and from the standard input", () => {
+    const review = (body: string) => JSON.stringify({ commit_id: "abc", event: "COMMENT", body: "[claude] review の指摘 1 件", comments: [{ path: "a.ts", line: 3, side: "RIGHT", body }] });
+    const path = "repos/{owner}/{repo}/pulls/7/reviews";
+    const file = join(dir, "review.json");
+    writeFileSync(file, review(`[claude] - [nit] \`a.ts:3\` ${secret}`));
+    for (const [argv, stdin] of [[["api", path, "--include", "--method", "POST", "--input", file], ""], [["api", path, "--include", "--method", "POST", "--input", "-"], review(`[claude] ${secret}`)]] as const) {
+      const r = run([...argv], stdin);
+      expect({ code: r.code, called: r.called }).toEqual({ code: 1, called: null });
+      expect(r.err + r.out).not.toContain("QWJK");
+    }
+    writeFileSync(file, review("[claude] - [nit] `a.ts:3` fine"));
+    expect(run(["api", path, "--include", "--method", "POST", "--input", file]).code).toBe(3);
+  });
+
+  test("the replies that `ops-kit pr reply-threads` sends stop before gh when a reply variable holds a value; the bodies are read from the variables of the request", () => {
+    const request = (reply: string) => JSON.stringify({
+      query: "mutation($t0:ID!,$b0:String!){ r0: addPullRequestReviewThreadReply(input:{ pullRequestReviewThreadId: $t0, body: $b0 }){ comment{ databaseId } } s0: resolveReviewThread(input:{ threadId: $t0 }){ thread{ isResolved } } }",
+      variables: { t0: "PRRT_x", b0: reply },
+    });
+    const argv = ["api", "graphql", "--include", "--input", "-"];
+    const r = run(argv, request(`修正: ${secret}`));
+    expect({ code: r.code, called: r.called }).toEqual({ code: 1, called: null });
+    expect(r.err + r.out).not.toContain("QWJK");
+    expect(bodiesOf(argv, () => request(`修正: ${secret}`), true)?.some((b) => b.text.includes("user_code"))).toBe(true);
+    const fine = run(argv, request("修正: abc1234"));
+    expect({ code: fine.code, stdin: fine.called?.stdin }).toEqual({ code: 3, stdin: request("修正: abc1234") });
+  });
+
   test("a write without a value, and a read, reach gh unchanged: arguments, standard input, exit code, output", () => {
     const file = join(dir, "fine.md");
     writeFileSync(file, "着手: 枝 `sb/1-x`\n承認 URL `?user_code=…` は書かない\n");

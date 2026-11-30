@@ -79,7 +79,7 @@ gh stack rebase && gh stack push   # 下の枝を直したら上に cascade（st
 
 修正が Task の手順・受け入れ条件から外れたら（別の直し方にした、範囲を広げた・削った）、見直しの前に PR 本文の「逸脱」の項（`task-to-pr` の「レビュアーへ」）と Task のコメント（`ops-kit backlog comment <Task>`）を更新し、PBI の決定ログ（`ops-kit backlog edit <PBI>`）に日付つきで 1 行書く。
 
-修正を push するたびに（ローカルの変更ではコミットするたびに）、見直しの前に PR 本文を今の実装に合わせる（概要・レビュアーへ・テスト観点のうち修正で変わったもの。squash でマージするリポジトリではこれがマージのメッセージになる）: `gh pr view $N --json body -q .body > "$W/pr.md"` → 直す → `gh pr edit $N --body-file "$W/pr.md"`（`W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.triage<PR番号>.XXXXXX")`。4 の要約にも使う）。ローカルの変更では `ops-kit backlog view <変更> --json` の `.issue.body` を `$W/pr.md` に、`.bodyRevision` を控える → `ops-kit backlog edit <変更> --body-file "$W/pr.md" --rev <版>`（`gh pr view` は呼ばない）。それから `cross-runner-review` の 4（修正後の見直し）を回す。
+PR 本文は、見直しのたびには合わせず、マージ判定の前に 1 回だけ今の実装に合わせる（修正で変わった節。上の逸脱と古い前提の行だけは修正のたび。記録の食い違いだけの指摘は nit）: `gh pr view $N --json body -q .body > "$W/pr.md"` → 直す → `gh pr edit $N --body-file "$W/pr.md"`（`W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.triage<PR番号>.XXXXXX")`。4 の要約にも使う）。ローカルの変更では `ops-kit backlog view <変更> --json` の `.issue.body` を `$W/pr.md` に、`.bodyRevision` を控える → `ops-kit backlog edit <変更> --body-file "$W/pr.md" --rev <版>`（`gh pr view` は呼ばない）。修正を push したら（ローカルの変更ではコミットしたら）`cross-runner-review` の 4（修正後の見直し）を回す。
 
 **1 回のレビューの修正は 1 コミットにまとめてから見直しを頼む**。nit ごとにコミットすると、コミットごとに新しい見直しが次の端のケースを見つけ、収束しない。直す範囲は 2 の表のとおり（nit は 1 行程度だけ）。直し方は、端のケースを広げる推測より、限界を書いた保守的な規則を選ぶ。文書に「〜だけ」「全部」のような網羅の主張を書かない。
 
@@ -96,15 +96,15 @@ Issue 化: #<n>（<なぜこの PR の外か>）
 回答: <事実>
 ```
 
+返信は指摘ごとに送らない。振り分けが全部済んでから `$W/replies.json` に書く（`[{"comment": <指摘のインラインコメントの id>, "body": "<返信>", "resolve": true}]`。見送る nit・question は返信しないので `body` の無い `{"comment": <id>, "resolve": true}` の行で同じファイルに入れる）。順は「要約 → まとめた返信と resolve」: 要約を投稿してから `ops-kit pr reply-threads` を 1 回回す。resolve は「返信した」印で、表示のための片づけ（片づいたかは修正後の見直しが見る）。コマンドは返信と resolve を同じ要求の中で返信の後に並べるので、返信の前（見送る nit・question は要約の投稿の前）に resolve しない決まりは守られる。
+
 ```bash
-gh api "repos/{owner}/{repo}/pulls/$N/comments/<id>/replies" -f body="..."
-# 返信したスレッドは resolve する。resolve は「返信した」印で、表示のための片づけ（片づいたかは修正後の見直しが見る）。返信の前（見送る nit・question は要約の投稿の前）に resolve しない
-gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ pullRequest(number:$n){ reviewThreads(first:100){ nodes{ id isResolved comments(first:1){ nodes{ databaseId } } } } } } }' -F o=<owner> -F r=<repo> -F n=$N \
-  -q '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved|not) | "\(.id)\t\(.comments.nodes[0].databaseId)"'
-ops-kit pr resolve-thread <thread id>...   # resolve だけをするコマンド（Task の許可に入る。素の gh api graphql の mutation は使わない）
-gh pr comment $N --body-file "$W/summary.md"   # W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.triage<PR番号>.XXXXXX")。固定の /tmp/summary.md にしない
-# <owner> / <repo> は gh repo view --json owner,name で見る。{owner}/{repo} は gh api が今のリポジトリで埋める
+W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.triage<PR番号>.XXXXXX")   # 固定の /tmp/summary.md にしない
+gh pr comment $N --body-file "$W/summary.md"
+ops-kit pr reply-threads $N --file "$W/replies.json"   # Task の許可に入る。返信を 1 件ずつ gh api で送らず、素の graphql の mutation も使わない
 ```
+
+exit 1 は、名指しされた行だけが返信されなかったか resolve にならなかった印（ほかは送ったまま）。その行だけを新しいファイルに入れて送り直す（全部を送り直すと返信が重なる）。resolve だけを後から足すときは `ops-kit pr resolve-thread <thread id>...`（thread id は `gh api graphql` の `reviewThreads` で `isResolved` が false のものから `databaseId` と対応づけて読む）。
 
 要約コメント（`$W/summary.md`。1 行目は必ず `## レビュー対応` — `ops-kit review-handled` がこの見出しで拾う）:
 
@@ -126,7 +126,7 @@ gh pr comment $N --body-file "$W/summary.md"   # W=$(mktemp -d "${TMPDIR:-/tmp}/
 **ローカルの変更では**（`task-to-pr` の「ローカルの変更では」の workspace）: スレッドが無いので、指摘ごとの振り分けと返信（見送る nit・question も）は、変更へのコメント 1 件に表で書く（`| 指摘（引用） | 振り分け | 返信 |`、`ops-kit backlog comment <変更> --body-file "$W/summary.md"`。上の要約も同じコメントに）。`gh api` の返信も resolve も無い。修正は枝に commit するだけ（push しない）。
 
 <!-- when mergeGate=on -->
-**コミットを積まずに閉じた blocker・should-fix**（本文だけの修正・対処不要・Issue 化）も、resolve では判定が外れないので `cross-runner-review` の 4 の冒頭の段の見直しを頼む。監督者の後に挙げ直されたら監督者をもう一度（6 の例外）。
+**コミットを積まずに閉じた blocker・should-fix**（対処不要・Issue 化）も、resolve では判定が外れないので `cross-runner-review` の 4 の冒頭の段の見直しを頼む。監督者の後に挙げ直されたら監督者をもう一度（6 の例外）。
 <!-- end when -->
 
 ## 5. マージ可否

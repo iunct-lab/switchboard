@@ -75,6 +75,24 @@ When this workspace is the meta workspace the two are the same repository: file 
   skill or `CLAUDE.md`), when it has one.
 - At most one request per place and per run, unless the section says otherwise.
 
+A section that says "Search first" (the weekly eval report, why Tasks stopped, ideas from upstream changes) proposes
+only what no Issue handles yet. The other samples do not search this way.
+
+- Read the stored records of the workspace each proposal would be filed to:
+  `api "/api/backlog/records?workspaceId=<id>" > "$W/records-<id>.json"`. Its `.issues` has every Issue, open and
+  closed, with `number`, `title`, `body`, `state`, `labels`, `subIssues` and `closedAt`. `ops-kit backlog list
+  --search` matches titles only, and a title carries the date, so it does not find last week's request; read the
+  bodies instead.
+- For each proposal, look through the open Issues labelled `type:request` or `type:pbi` (the requests this sample
+  filed in earlier weeks are among them): `jq` on `.issues` for a few words of the finding in `title` or `body`, then
+  read the bodies that match and judge whether the Issue handles the same cluster (same cause, same document or rule).
+- An Issue that handles it takes the proposal's place: the proposal is not made, and the Issue goes into the
+  `## 扱い中` table. The table has one row per Issue, with columns number / title / Tasks (its `subIssues`, counted by
+  their `state` in the same records: `2 open / 5 closed`) / the outcome condition it moves, as the Issue says it, or
+  `unknown` when it does not say.
+- Only a cluster no Issue handles becomes a proposal. When there is none, file nothing: the reply (and the HTML report,
+  where the section has one) says `新しい塊なし` and shows the `## 扱い中` table.
+
 An HTML report, where a section asks for one: one file under `W`, `<meta charset=utf-8>`, no external script, css or
 font (css goes into a `style` element), and nothing else in HTML in `W`. Text copied from the database or from a
 command's output has `&`, `<`, `>` and `"` escaped and is never written as a tag. The reply ends with a
@@ -111,16 +129,40 @@ Analyses the evaluations of this workspace's Tasks of the last week and files on
   none is guessed.
 - **File**: to the repository, improvements of its instructions and structure; to Switchboard itself, routing rules,
   default models, the wording of skills. Title `評価の週報（<workspace name>）: <the Monday of the week, YYYY-MM-DD>`.
-  `## 要望` has at most three proposals, one line each, largest effect first, each saying which document, rule or
-  default changes and how. `## 分析` has a table (kind / count / up to three Task ids), the suspected causes and the
-  proposals not taken; the rows for a changed model, a changed effort, an unknown model and the gap to the person's
-  score are there also when they are 0. `## 分析` also has the five stages of (g) with their counts and example
-  numbers, each row there when it is 0. When `request` or `pbi` is the largest, a proposal changes the wording of the
-  `request-to-backlog` or `pbi-to-tasks` skill; when `impl`, of `task-to-pr`; when `report`, the form of the final report.
+  Search first, as "Where a sample files its request" says. `## 要望` has at most three proposals, only for clusters no
+  Issue handles, one line each, largest effect first, each saying which document, rule or default changes and how;
+  `## 扱い中` is the table of the Issues that already handle a cluster. `## 分析` has a table (kind / count / up to
+  three Task ids), the suspected causes and the proposals not taken; the rows for a changed model, a changed effort, an
+  unknown model and the gap to the person's score are there also when they are 0. `## 分析` also has the five stages of
+  (g) with their counts and example numbers, each row there when it is 0. When `request` or `pbi` is the largest, a
+  proposal changes the wording of the `request-to-backlog` or `pbi-to-tasks` skill; when `impl`, of `task-to-pr`; when
+  `report`, the form of the final report. With no new cluster, file nothing.
 - **Report**: an HTML report `weekly-<Monday>.html`, registered with the title
-  `評価の週報（<workspace name>）<Monday>`: the period; per runner the count, the outcomes and the median cost; the five
-  weakest Tasks and what they share; the low rubric items; the gap to the person's score; the request's number, or why
-  none was filed.
+  `評価の週報（<workspace name>）<Monday>`. Its first three sections come first, in this order, and then the period;
+  per runner the count, the outcomes and the median cost; the five weakest Tasks and what they share; the low rubric
+  items; the gap to the person's score; the `## 扱い中` table (with `新しい塊なし` when there is no new cluster); the request's number, or why none was
+  filed. The three sections read the instance as follows, and each says why when it cannot be read (one line, no
+  guess):
+  1. `成果の条件`: in Switchboard's repository (`MP`, the `path` of the `meta` workspace, where the script is), run
+     `bun scripts/kernel-report.ts --json --db "$DB" --repo-dir <this workspace's path>` and read `.outcomes`: three
+     rows, (a) rework, (b) the size of the instructions a Task reads, (c) days until a request closes, each with the
+     `baseline` (the 28 days up to `.baselineDate`, which the section names) and `recent` (the last 28 days) values and
+     their `n`. Row (a) has no `value` of its own: its figures are in `split` (`p0` and `other`: `n` merged PRs,
+     `reworked` of them reworked), and it counts this workspace's repository only. Rows (b) and (c) are figures of the
+     whole instance, not of this workspace: say so in one line.
+  2. `入れた手の効き目`: the PBIs of this workspace's repository that carry the labels `type:pbi` and
+     `flow-improvement`, from the stored records ("Where a sample files its request": `.issues` of
+     `/api/backlog/records?workspaceId=$WS`, with `closedAt`). Those closed in the last 8 weeks are grouped by the week
+     they closed (Monday to Sunday). Per week: the count and the numbers, and the three rows of
+     `kernel-report --json --db "$DB" --repo-dir <this workspace's path> --baseline <that week's Monday>` (run in `MP`:
+     the 28 days up to that Monday, against the last 28 days). A week that closed less than 28 days ago says
+     `まだ判断できない` beside its values. The weeks group PBIs, not single PBIs: the windows overlap, so one PBI's
+     effect is not separated out. When no Issue, open or closed, carries `flow-improvement`, one line says the
+     repository has no `flow-improvement` label; when some do but none closed in the 8 weeks, one line says that.
+  3. A table by way of working: in `MP`, `bun scripts/flow-report.ts --days 30 --repo <owner>/<name> --json
+     "$W/flow.json"` (this workspace's repository), then `.byProcess` of that file. A row with `few` set says `少ない`.
+     How to read it is `flow-metrics.md`, "By process". When the command stops (it exits non-zero when the app or the
+     repository is not reached), one line gives its reason.
 
 ### Review comment trends
 
@@ -150,9 +192,9 @@ Turns the last week's changes in what this workspace's repository depends on int
   not have yet.
 - **File**: to the repository, when there is at least one idea. Title `動向からの案: <Monday, YYYY-MM-DD>`. `## 要望`
   has at most five ideas, largest effect first: a heading, the source URL, three lines on how the repository would use
-  it, and the document it touches. Ideas already in an open request or backlog item
-  (`ops-kit backlog list --workspace "$WS" --search <words>`) are left out and listed by number as already there.
-  `## 出典` lists the versions read. With no idea, file nothing and report the versions read.
+  it, and the document it touches. Search first, as "Where a sample files its request" says: an idea that an open
+  request or backlog item already handles is not made, and that Issue goes into the `## 扱い中` table. `## 出典` lists
+  the versions read. With no idea that no Issue handles, file nothing and report the versions read and `新しい塊なし`.
 
 ### Dependency updates
 
@@ -280,10 +322,13 @@ Counts why Tasks stopped in the last 7 days, over every workspace.
   `metrics.lastCutByDaemon` true is counted in the row of the daemon's stops even when its status is `error` or
   `aborted`, and is no evidence for a proposal.
 - **Table**: reason / count / workspace / runner / up to three Task ids / total time stopped.
-- **Propose** (at most three, one line each, largest effect first): for usage limits, the hours, the split between
+- **Propose** (search first, as "Where a sample files its request" says; at most three clusters no Issue handles, one
+  line each, largest effect first): for usage limits, the hours, the split between
   runners, the auto-resume settings; for the GitHub budget, how it is read (REST, how often); for many waits on a
   decision, how requests are written or a skill; for many waits on an approval, the default approval mode.
-- **File**: to Switchboard itself. Title `止まった理由: <Monday, YYYY-MM-DD>`; `## 集計` is the table.
+- **File**: to Switchboard itself. Title `止まった理由: <Monday, YYYY-MM-DD>`; `## 集計` is the table, `## 要望` the
+  proposals and `## 扱い中` the Issues that already handle a cluster. With no new cluster, file nothing and say
+  `新しい塊なし` with the `## 扱い中` table.
 
 ### Backlog inventory
 

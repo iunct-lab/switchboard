@@ -26,7 +26,7 @@ description: Task を Stacked PR（GitHub public preview, gh stack）として�
 4. レビュー: PR ごとに `cross-runner-review`（主レビュアー）と、使うなら `review-with-subagent`（追加）。どちらもレビュアーは PR に書かず、自分が接頭辞つきで転記する。
    マージ判定の JSON の `attack` が空でない PR は、攻める側のレビュー（`cross-runner-review` の 2b）も、最後にまとめず、その PR を出した直後（主レビューを起動する同じ時点）に頼む。
 5. 指摘対応: **指摘のある枝で**修正 → commit → `gh stack rebase`（スタック全体を下から rebase）→ `gh stack push`（`submit` と同じく全部の枝を atomic に push する。1 本でも断られたらどの枝も更新されない）。
-   `review-triage-and-merge` の 4 の形で返信し（`gh api .../comments/<id>/replies`。見送る nit は要約の表）、最後に要約コメント。Issue にも結果を記録する（`ops-kit backlog comment <Task> --body-file …`）。
+   `review-triage-and-merge` の 4 の形で返信し（見送る nit は要約の表。返信と resolve は `ops-kit pr reply-threads` で 1 回にまとめ、先に要約コメント）。Issue にも結果を記録する（`ops-kit backlog comment <Task> --body-file …`）。
 6. CI 緑・返信済みを確認して `<マージ判定> <一番上の PR番号> --merge-stack`（下の PR も今の head で判定し、全部 merge のときだけ `gh stack merge <PR番号> --rebase -y` を呼ぶ。`gh stack merge` はその PR と下の PR をまとめて atomic に merge する）。
    スタックに属さない単発 PR は `<マージ判定> <n> --merge`（`gh stack merge` は「not a stacked pull request」で失敗する）。
    判定の外で許可されたスタックの PR は `pbi-complete` の 5 の形（`merge-async`。上の PR は自動 rebase の後の head で許可を聞き直す）で入れ、上の PR の付け替わりを `gh pr view <上> --json state,baseRefName` で見る（既定の枝でなければ下の「1 本だけ残ったスタック」）。
