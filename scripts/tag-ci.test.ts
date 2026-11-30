@@ -2,14 +2,14 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { withHeavySlot } from "../ops-kit/src/heavy";
 import { NO_HOST } from "../ops-kit/src/secrets";
 import type { Filed, OpenRequest } from "./file-request";
 import { stepWithIdle } from "./local-ci";
 import { ciSteps } from "./ci";
 import { OffloadStartError, stepsOf, type Offload } from "./local-ci-offload";
-import { baseTreeTar, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, tagCi, tagCiExit, tagResult, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { baseTreeTar, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, tagCi, tagCiExit, tagResult, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
 
 const ciYml = await Bun.file(new URL("../.github/workflows/ci.yml", import.meta.url)).text();
 const ciTs = await Bun.file(new URL("./ci.ts", import.meta.url)).text();
@@ -933,6 +933,62 @@ describe("tag-ci requests", () => {
     const g = fake([{ tag: "v2.0.0", body: "" }]);
     await followUp(await tagCi(g.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", false, q.d);
     expect(q.comments).toEqual([]);
+  });
+
+  const repoFollow = (entries: TagCiEntry[], q: ReturnType<typeof requests>, sh?: FollowDeps["sh"]) => followUp(entries, "o/r", "/repo", false, { ...q.d, ...(sh ? { sh } : {}), log: (l) => void logs.push(l) }, "2026-10-30", NO_HOST);
+  let logs: string[] = [];
+  beforeEach(() => void (logs = []));
+
+  test("--repo: a fail at the same step as the result before files a request in that repository, and the next one comments", async () => {
+    const f = fake([{ tag: "v2.0.0", body: "", fail: testFail }, { tag: "v1.0.0", body: "", fail: testFail }]);
+    const q = requests(f);
+    // the walk ran both: the tag before has the same fail marked, so v2's follow-up files
+    await repoFollow(await tagCi(f.d, "o/r", "/repo", CACHE, NO_HOST), q);
+    expect(q.printed).toEqual([]);
+    expect(q.open).toHaveLength(1);
+    expect(q.bodies[0]).toContain("落ちたタグ: v2.0.0");
+    // a newer tag failing the same way: the open request is commented, nothing new is filed
+    const g = fake([{ tag: "v3.0.0", body: "", fail: testFail }, { tag: "v2.0.0", body: f.bodies.get("v2.0.0")! }, { tag: "v1.0.0", body: f.bodies.get("v1.0.0")! }]);
+    await repoFollow(await tagCi(g.d, "o/r", "/repo", CACHE, NO_HOST), q, g.d.sh);
+    expect(q.open).toHaveLength(1);
+    expect(q.comments.some((c) => c.ref === "#100" && c.body.includes("v3.0.0"))).toBe(true);
+    expect(q.printed).toEqual([]);
+  });
+
+  test("--repo: a first fail, or a fail at another step, files nothing and prints the request's text", async () => {
+    const first = fake([{ tag: "v1.0.0", body: "", fail: testFail }]);
+    const q = requests(first);
+    await repoFollow(await tagCi(first.d, "o/r", "/repo", CACHE, NO_HOST), q);
+    expect(q.open).toEqual([]);
+    expect(q.printed).toHaveLength(1);
+    expect(q.printed[0]).toContain("落ちたタグ: v1.0.0");
+    // the tag before failed at another step
+    const other = fake([{ tag: "v2.0.0", body: "", fail: testFail }, { tag: "v1.0.0", body: `[tag-ci] fail ${shaOf("v1.0.0")}\n\n\`bun run typecheck\` が落ちた:\n    error TS1` }]);
+    const r = requests(other);
+    await repoFollow(await tagCi(other.d, "o/r", "/repo", CACHE, NO_HOST), r);
+    expect(r.open).toEqual([]);
+    expect(r.printed).toHaveLength(1);
+    // the tag before passed
+    const passed = fake([{ tag: "v2.0.0", body: "", fail: testFail }, { tag: "v1.0.0", body: `[tag-ci] pass ${shaOf("v1.0.0")}` }]);
+    const p = requests(passed);
+    await repoFollow(await tagCi(passed.d, "o/r", "/repo", CACHE, NO_HOST), p);
+    expect(p.open).toEqual([]);
+    expect(p.printed).toHaveLength(1);
+    expect(logs.some((l) => l.startsWith("要望:"))).toBe(false);
+  });
+
+  test("--repo: a filed or commented request prints its number and the cause's class on stderr", async () => {
+    const f = fake([{ tag: "v2.0.0", body: "", fail: testFail }, { tag: "v1.0.0", body: "", fail: testFail }]);
+    const q = requests(f);
+    const entries = await tagCi(f.d, "o/r", "/repo", CACHE, NO_HOST);
+    await repoFollow(entries, q);
+    expect(logs).toContain("要望を立てた: #100");
+    expect(logs).toContain("要望: #100（分類: コードの失敗）");
+    logs = [];
+    await repoFollow(entries, q);
+    expect(logs).toContain("要望: #100（分類: コードの失敗）");
+    expect(classifyCause("bun test", ["(fail) a > b"])).toBe("コードの失敗");
+    expect(classifyCause("sam build", [])).toBe("ホストに足りないもの");
   });
 });
 
