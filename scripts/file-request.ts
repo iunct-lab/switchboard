@@ -18,8 +18,8 @@ export function alreadyFiled(title: string, open: OpenRequest[]): string | null 
 
 type Exec = (cmd: string[]) => Promise<{ out: string; code: number }>;
 
-async function run(cmd: string[]): Promise<{ out: string; code: number }> {
-  const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "inherit" });
+async function run(cmd: string[], env?: Record<string, string | undefined>): Promise<{ out: string; code: number }> {
+  const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "inherit", ...(env ? { env } : {}) });
   const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
   return { out, code };
 }
@@ -31,11 +31,21 @@ export interface FileDeps {
   records: (env: Record<string, string | undefined>) => Promise<{ issues: Array<{ number: number; title: string; state: string; labels: string[] }> }>;
   /** Where request_issue.sh's output goes (stdout when not given). */
   out?: (text: string) => void;
+  /** The repository the requests are in (owner/name); not given: currentRepo(). */
+  repo?: string;
 }
 
 const CLI = join(import.meta.dir, "..", "ops-kit", "src", "cli.ts");
 
 export const FILE_DEPS: FileDeps = { env: process.env, exec: run, records: (env) => readRecords(env, { fresh: false }) };
+
+/** FILE_DEPS for another repository: its reads and comments name it (`repo`), and the commands it runs get it as `GH_REPO`. */
+export const fileDepsFor = (repo: string): FileDeps => {
+  const env = { ...process.env, GH_REPO: repo };
+  return { ...FILE_DEPS, env, repo, exec: (cmd) => run(cmd, env) };
+};
+
+const repoOf = (deps: FileDeps): string => deps.repo ?? currentRepo();
 
 /**
  * The open requests. In the app's Task (BACKLOG_URL) they are what the app stores — an Issue `ops-kit request` made is
@@ -61,7 +71,7 @@ export async function openRequests(deps: FileDeps = FILE_DEPS): Promise<OpenRequ
     return [...stored.issues.filter((i) => i.state === "OPEN" && i.labels.includes("type:request")).map((i) => ({ ref: `#${i.number}`, title: i.title })), ...creates];
   }
   // REST, not GraphQL: the GraphQL budget is shared with the Project tools (--paginate prints one array per page).
-  const listed = await deps.exec(["gh", "api", "-X", "GET", `repos/${currentRepo()}/issues`, "-f", "state=open", "-f", "labels=type:request", "-f", "per_page=100", "--paginate", "--jq", ".[] | {number, title}"]);
+  const listed = await deps.exec(["gh", "api", "-X", "GET", `repos/${repoOf(deps)}/issues`, "-f", "state=open", "-f", "labels=type:request", "-f", "per_page=100", "--paginate", "--jq", ".[] | {number, title}"]);
   if (listed.code !== 0) throw new Error(`開いている要望を読めなかった（gh api exit ${listed.code}）`);
   return listed.out.split("\n").filter(Boolean).map((l) => {
     const i = JSON.parse(l) as { number: number; title: string };
@@ -69,8 +79,11 @@ export async function openRequests(deps: FileDeps = FILE_DEPS): Promise<OpenRequ
   });
 }
 
-/** What filing did: the new Issue's number (null when request_issue.sh printed none), or the open request with the same title (`#N` or a localId). */
-export type Filed = { filed: number | null } | { open: string };
+/**
+ * What filing did: the new Issue's number (null when request_issue.sh printed none; `localId` = the app stored it and
+ * GitHub has not numbered it yet), or the open request with the same title (`#N` or a localId).
+ */
+export type Filed = { filed: number | null; localId?: string } | { open: string };
 
 /** The number in request_issue.sh's `要望を作成: #N` line, or null. */
 export function filedNumber(out: string): number | null {
@@ -88,7 +101,8 @@ export async function fileRequest(req: { title: string; body: string }, deps: Fi
     (deps.out ?? ((o: string) => process.stdout.write(o)))(filed.out);
     // It can fail after the Issue exists (setting the Project Status): its output above then names the Issue.
     if (filed.code !== 0) throw new Error(`request_issue.sh exit ${filed.code}。上に「要望を作成: #N」があれば Issue はできている`);
-    return { filed: filedNumber(filed.out) };
+    const local = /localId (\S+?)(?:[。）)]|$)/m.exec(filed.out)?.[1];
+    return { filed: filedNumber(filed.out), ...(local ? { localId: local } : {}) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -105,7 +119,7 @@ export async function commentRequest(ref: string, body: string, deps: FileDeps =
   try {
     writeFileSync(join(dir, "body.md"), body);
     const f = join(dir, "body.md");
-    const r = await deps.exec(deps.env.BACKLOG_URL ? ["bun", CLI, "backlog", "comment", issue, "--body-file", f] : ["gh", "issue", "comment", issue, "-R", currentRepo(), "--body-file", f]);
+    const r = await deps.exec(deps.env.BACKLOG_URL ? ["bun", CLI, "backlog", "comment", issue, "--body-file", f] : ["gh", "issue", "comment", issue, "-R", repoOf(deps), "--body-file", f]);
     if (r.code !== 0) throw new Error(`${ref} にコメントできなかった（exit ${r.code}）`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -120,7 +134,7 @@ export async function commentRequest(ref: string, body: string, deps: FileDeps =
 export async function closeRequest(ref: string, body: string | null, deps: FileDeps = FILE_DEPS): Promise<void> {
   if (body !== null) await commentRequest(ref, body, deps);
   const issue = ref.replace(/^#/, "");
-  const r = await deps.exec(deps.env.BACKLOG_URL ? ["bun", CLI, "backlog", "edit", issue, "--state", "closed", "--reason", "completed"] : ["gh", "issue", "close", issue, "-R", currentRepo(), "--reason", "completed"]);
+  const r = await deps.exec(deps.env.BACKLOG_URL ? ["bun", CLI, "backlog", "edit", issue, "--state", "closed", "--reason", "completed"] : ["gh", "issue", "close", issue, "-R", repoOf(deps), "--reason", "completed"]);
   if (r.code !== 0) throw new Error(`${ref} を閉じられなかった（exit ${r.code}）`);
 }
 
@@ -134,7 +148,7 @@ export async function requestText(ref: string, deps: FileDeps = FILE_DEPS): Prom
     return [v.issue.body, ...(v.comments ?? []).map((c) => c.body)].join("\n");
   }
   if (!/^\d+$/.test(issue)) throw new Error(`${ref} は番号が無いのでアプリの外から読めない`);
-  const r = await deps.exec(["gh", "issue", "view", issue, "-R", currentRepo(), "--json", "body,comments", "-q", '[.body, .comments[].body] | join("\\n")']);
+  const r = await deps.exec(["gh", "issue", "view", issue, "-R", repoOf(deps), "--json", "body,comments", "-q", '[.body, .comments[].body] | join("\\n")']);
   if (r.code !== 0) throw new Error(`${ref} を読めなかった（gh issue view exit ${r.code}）`);
   return r.out;
 }

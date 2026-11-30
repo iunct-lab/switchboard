@@ -16,8 +16,10 @@
  * For the newest tag (a fail before the walk and again after it, anything else after it; Switchboard itself, no --repo): a fail files a request (type:request, from a
  * scheduled check) unless one with the same title is open, which gets a comment naming the tag instead; a pass comments
  * on the open tag-CI requests (they stay open: the PBI that fixed it closes them). What an open request already says is
- * not said again. With --repo no request is filed: a fail prints the request's text to stderr on every run (the
- * scheduled Task reports it as its stop).
+ * not said again. With --repo (another repository, named to the filing) a request is filed in that repository only when the
+ * newest tag's fail is at the same step and lines as the result marked before it (markedFailBefore): the first fail, a fail at
+ * another step, or one after a pass only prints the request's text to stderr on every run (the scheduled Task reports it as its
+ * stop). A request filed or commented prints `要望: <#N|localId>（分類: <class>）` on stderr (classifyCause).
  * Where it runs (the same choice as local-ci's): where `sb-offload` is on PATH (`deps.offload`) every step of the CI, perf included,
  * runs in one build off the host (`runCheckout`), so no heavy slot is held; the compared tag goes to that build as a tar of
  * `git archive` (`--base-tree`: the build has no history and no GitHub credentials), and perf is judged against the
@@ -53,7 +55,7 @@ import { join } from "node:path";
 import { forgeTargetOf, originOf } from "../ops-kit/src/forge.ts";
 import { withHeavySlot } from "../ops-kit/src/heavy.ts";
 import { findSecrets, hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
-import { FILE_DEPS, type Filed, type OpenRequest, closeRequest, commentRequest, fileRequest, openRequests, requestText } from "./file-request.ts";
+import { FILE_DEPS, fileDepsFor, type Filed, type OpenRequest, closeRequest, commentRequest, fileRequest, openRequests, requestText } from "./file-request.ts";
 import { BYTES_RECORDS_PATH, COUNTS_RECORDS_PATH, envOf, RECORDS_BRANCH, RECORDS_PATH } from "./perf-ratchet.ts";
 import { requireRecordings } from "./recordings.ts";
 import { must, repairReleases, withReleaseLock } from "./release-tag.ts";
@@ -137,7 +139,7 @@ export function perfStreak(now: string[], earlier: string[][]): string[] {
  * step's name or its lines have a value usable for auth (`findSecrets`), none of them is written: the mark stays, a note
  * says why the rest is missing.
  */
-export function resultSection(r: { sha: string; ok: boolean; step?: string; fails?: string[]; warnings?: string[]; durations?: string[]; selection?: string; known?: KnownResult }, host: HostAws = hostAws()): string {
+export function resultSection(r: { sha: string; ok: boolean; step?: string; fails?: string[]; warnings?: string[]; durations?: string[]; selection?: string; known?: KnownResult; cause?: Cause }, host: HostAws = hostAws()): string {
   // the mark is `[tag-ci] pass|fail <sha>` alone: it is what tagResult reads
   const out = ["", "", "## CI", `[tag-ci] ${r.ok ? "pass" : "fail"} ${r.sha}`, "", "`bun scripts/tag-ci.ts` がこのタグのコミットで `.github/workflows/ci.yml` の手順（local-ci と同じ）を回した。"];
   // an unnamed step's name is its script's first line, which may hold a path or a value as much as its output
@@ -145,7 +147,9 @@ export function resultSection(r: { sha: string; ok: boolean; step?: string; fail
   const detail = [
     ...(r.ok ? [] : [`\`${step}\` が落ちた:`]),
     ...(r.fails ?? []).slice(0, 20).map((l) => `    ${hidePaths(l)}`),
-    // failedIn reads the lines under "が落ちた:" up to the first line that is not indented: the heading ends them
+    // failedIn reads the lines under "が落ちた:" up to the first line that is not indented: this line and the headings end them.
+    // The class is decided from the steps' commands, which the Release does not keep: a fail read back reads it here (causeIn)
+    ...(!r.ok && r.cause ? [`${CAUSE_LINE}${r.cause}`] : []),
     ...knownSection(KNOWN_HEADING, r.known?.subtracted).map((l) => hidePaths(l)),
     ...knownSection(KNOWN_EXPIRED_HEADING, r.known?.expired).map((l) => hidePaths(l)),
     ...(r.known?.unreadable ? [`known-failures.json（このタグのコミットの登録）を読めなかったので差し引いていない: ${hidePaths(r.known.unreadable)}`] : []),
@@ -237,7 +241,8 @@ export interface TagCiDeps extends Omit<Deps, "sh"> {
 export const MAX_TAG_RUNS = 3;
 
 /** `step` / `fails`: a fail run now, the failed step and its lines (without host paths). */
-export interface TagCiEntry { tag: string; sha: string; result: "pass" | "fail"; ran: boolean; step?: string; fails?: string[] }
+/** `cause` = a fail run now, classed from each failed step's command (classifyCause); a result read back has only the written step. */
+export interface TagCiEntry { tag: string; sha: string; result: "pass" | "fail"; ran: boolean; step?: string; fails?: string[]; cause?: Cause }
 
 /**
  * main's bundle and bytes as this tag's run measured them (perf-base.json in `dir`) and the tag's own counts
@@ -422,8 +427,11 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
     // a CI without those steps (stepSeconds throws) or a budget that cannot be read compares nothing: the result stays
     const durations = compared ? await (async () => durationOver(dir, stepSeconds(run.results)))().catch(() => []) : [];
     const step = counted.length ? counted.map((f) => f.name).join(" / ") : undefined;
+    // by each step's command, which the Release does not keep (a named step writes its name only): the code's when any step's is
+    const causes = counted.map((f) => classifyCause(f.run, f.fails ?? []));
+    const cause: Cause | undefined = causes.length ? (causes.includes("コードの失敗") ? "コードの失敗" : "ホストに足りないもの") : undefined;
     const hide = (l: string) => hidePaths(l, { [dir]: "<checkout>", [tmp]: "<tmp>" });
-    return { sha, ok: counted.length === 0, step, fails: fails.map(hide), warnings: warnings.map(hide), durations: durations.map(hide), selection, ...(known ? { known } : {}) };
+    return { sha, ok: counted.length === 0, step, fails: fails.map(hide), warnings: warnings.map(hide), durations: durations.map(hide), selection, ...(known ? { known } : {}), ...(cause ? { cause } : {}) };
   } finally {
     await d.sh(["git", "-C", root, "worktree", "remove", "--force", dir]).catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
@@ -491,7 +499,7 @@ async function walkTags(d: TagCiDeps, repo: string, root: string, cache: string,
       clearTagPending(cache, repo, tag);
       d.log(`${tag}: ${r.ok ? "pass" : "fail"}${r.warnings.length ? `（perf の警告 ${r.warnings.length} 件）` : ""}`);
       if (r.warnings.length && d.onPerfStreak) await perfStreakOf(d, tag, sha, r.warnings, tags.slice(i + 1), repo, root);
-      out.push({ tag, sha, result: r.ok ? "pass" : "fail", ran: true, ...(r.ok ? {} : { step: hidePaths(r.step ?? ""), fails: r.fails }) });
+      out.push({ tag, sha, result: r.ok ? "pass" : "fail", ran: true, ...(r.ok ? {} : { step: hidePaths(r.step ?? ""), fails: r.fails, ...(r.cause ? { cause: r.cause } : {}) }) });
       if (r.ok) break;
       if (out.length === 1 && (!d.follows || (await d.follows()))) await d.onNewest?.(out);
       if (d.sha) break;
@@ -585,6 +593,9 @@ export const REQUEST_TITLE = "要望: タグの CI が ";
  * same `(fail)` / `over:` / `raised:` lines) gets the same title and fileRequest files it once. No host paths; when the
  * step, its lines or the commits hold a value usable for auth, they are left out and a note says so.
  */
+/** A failed line without bun's elapsed time at its end (`(fail) a > b [0.12ms]` -> `(fail) a > b`). */
+export const untimed = (line: string): string => line.replace(/ \[\d+(?:\.\d+)?m?s\]$/, "");
+
 export function failureRequest(
   r: { tag: string; sha: string; step: string; fails: string[]; lastPass: string | null; commits: string[]; repo?: string },
   date = new Date().toISOString().slice(0, 10),
@@ -593,8 +604,9 @@ export function failureRequest(
   const step = hidePaths(r.step);
   const fails = r.fails.map((l) => hidePaths(l));
   const commits = r.commits.map((l) => hidePaths(l));
-  // the lines a Release keeps (at most 20): a fail read back from it gets the same title
-  const hash = createHash("sha256").update(fails.slice(0, 20).join("\n")).digest("hex").slice(0, 8);
+  // the lines a Release keeps (at most 20): a fail read back from it gets the same title. bun's elapsed time
+  // (`(fail) a > b [0.12ms]`) differs from run to run for the same failure: it is not part of the title
+  const hash = createHash("sha256").update(fails.slice(0, 20).map(untimed).join("\n")).digest("hex").slice(0, 8);
   const range = r.lastPass ? `${r.lastPass}..${r.tag}` : null;
   const detail = [
     `手順: ${step}`,
@@ -651,12 +663,75 @@ export interface FollowDeps {
   text: (ref: string) => Promise<string>;
   /** With --repo: where the request's text goes instead of filing it. */
   print: (text: string) => void;
+  /** Called from onNewest, before the walk has judged the older tags (markedFailBefore does not read past an unmarked one). */
+  walking?: boolean;
+}
+
+/** Every result resultSection wrote in a Release's body, oldest first: the mark, and for a fail its step and lines (null when none were written). */
+function resultsIn(releaseBody: string): Array<{ result: "pass" | "fail"; sha: string; failed: { step: string; fails: string[] } | null; cause: Cause | null }> {
+  const marks = [...releaseBody.matchAll(new RegExp(TAG_CI_RESULT.source, "gm"))];
+  return marks.map((m, i) => {
+    const part = releaseBody.slice(m.index, marks[i + 1]?.index ?? releaseBody.length);
+    const cause = new RegExp(`^${CAUSE_LINE}(コードの失敗|ホストに足りないもの)$`, "m").exec(part)?.[1] as Cause | undefined;
+    return { result: m[1] as "pass" | "fail", sha: m[2]!, failed: failedIn(part), cause: cause ?? null };
+  });
 }
 
 /** The failed step and its lines as resultSection wrote them in a Release's body (the last ones), or null when it wrote none. */
 export function failedIn(releaseBody: string): { step: string; fails: string[] } | null {
   const m = [...releaseBody.matchAll(/^`(.*)` が落ちた:\n((?: {4}.*(?:\n|$))*)/gm)].at(-1);
   return m ? { step: m[1]!, fails: m[2]!.split("\n").filter(Boolean).map((l) => l.slice(4)) } : null;
+}
+
+/**
+ * The result marked before the newest tag's own (the last mark of its Release): the mark before it in the same Release,
+ * else the last mark of the newest older tag that has one, read as passBefore reads (at most 50; a tag without a Release
+ * stops it). A fail gives its step and lines; a pass, a fail without them, or nothing found, null. `walking` = asked from
+ * onNewest, before the walk has judged the older tags: a tag with no mark yet may be judged by this same walk, so it is
+ * not read past then (the follow-up after the walk reads past what stayed unjudged). Nothing is stored for it.
+ */
+async function markedFailBefore(newest: TagCiEntry, repo: string, root: string, sh: TagCiDeps["sh"], walking: boolean): Promise<{ step: string; fails: string[] } | null> {
+  const read = (tag: string) => sh(["gh", "release", "view", tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
+  const own = await read(newest.tag);
+  const last = (own === null ? [] : resultsIn(own).filter((r) => r.sha === newest.sha).slice(0, -1)).at(-1);
+  if (last) return last.result === "fail" ? last.failed : null;
+  const tags = await listTags(root, sh);
+  for (const t of tags.slice(tags.indexOf(newest.tag) + 1, tags.indexOf(newest.tag) + 51)) {
+    const body = await read(t);
+    if (body === null) return null;
+    const sha = (await sh(["git", "-C", root, "rev-parse", `${t}^{commit}`])).trim();
+    const marked = resultsIn(body).filter((r) => r.sha === sha).at(-1);
+    if (marked) return marked.result === "fail" ? marked.failed : null;
+    if (walking) return null;
+  }
+  return null;
+}
+
+export type Cause = "コードの失敗" | "ホストに足りないもの";
+/** The line of a fail's class in the Release's `## CI` (resultSection), after the failed lines. */
+const CAUSE_LINE = "原因の分類: ";
+
+/** The class written with the last result of `sha` in a Release's body (resultSection), or null (a pass, or none written). */
+export function causeIn(releaseBody: string, sha: string): Cause | null {
+  const part = resultsIn(releaseBody).filter((r) => r.sha === sha).at(-1);
+  return part?.result === "fail" ? part.cause : null;
+}
+
+/**
+ * Whose fault a failed step is, from its command and the lines it kept (local-ci's failLines), with a fixed rule: a line
+ * naming a failed test or measure, or a cut for making no progress, is the code's; an off-host build's end other than a
+ * cut (`sb-offload: exit 1（ビルドの失敗）`: the build could not run) is the host's. A step that kept no line is read by
+ * what it runs: the repository's own `bun` command (a type check, a check script, the install from the lockfile) is the
+ * code's; another program (`sam validate …`: a command the host lacks keeps no line) is the host's. Classed when the steps
+ * run (the Release keeps a named step's name only) and written with the result (`原因の分類:`), so a fail read back gets
+ * the same class. The limit: such a program failing on the repository's own content reads as the host's too; the request
+ * names the step for the reader.
+ */
+export function classifyCause(command: string, fails: string[]): Cause {
+  const code = (l: string) => l.startsWith("(fail)") || l.includes("over:") || /^(?:raised|improved|grew): /.test(l) || l.startsWith("無進捗で打ち切り") || l.startsWith("sb-offload: exit 124");
+  if (fails.some(code)) return "コードの失敗";
+  if (fails.some((l) => l.startsWith("sb-offload: exit "))) return "ホストに足りないもの";
+  return /^bunx?\s/.test(command.trim()) ? "コードの失敗" : "ホストに足りないもの";
 }
 
 /** The newest tag before `tag` whose Release says pass, read without running (at most 50; a tag without a Release stops it). */
@@ -694,9 +769,8 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
     }
     return;
   }
-  const failed = newest.ran
-    ? { step: newest.step ?? "", fails: newest.fails ?? [] }
-    : failedIn(await d.sh(["gh", "release", "view", newest.tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]));
+  const readBack = newest.ran ? null : await d.sh(["gh", "release", "view", newest.tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]);
+  const failed = readBack === null ? { step: newest.step ?? "", fails: newest.fails ?? [] } : failedIn(readBack);
   if (failed === null) {
     d.log(`${newest.tag}: Release に落ちた手順が書かれていない（認証に使える値で省いた）。要望は立てない`);
     return;
@@ -705,12 +779,21 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
   const commits = lastPass ? (await d.sh(["git", "-C", root, "log", "--format=%h %s", `${lastPass}..${newest.tag}`])).split("\n").filter(Boolean) : [];
   const req = failureRequest({ tag: newest.tag, sha: newest.sha, ...failed, lastPass, commits, repo }, date, host);
   if (!self) {
-    d.print(`要望は立てない（--repo）。止まった理由として報告する:\n${req.title}\n\n${req.body}`);
-    return;
+    // the same step as the result marked before (the request's title is the step and its lines' hash): the failure stays
+    const before = await markedFailBefore(newest, repo, root, d.sh, d.walking ?? false);
+    if (before === null || failureRequest({ tag: newest.tag, sha: newest.sha, ...before, lastPass: null, commits: [], repo }, date, host).title !== req.title) {
+      d.print(`要望は立てない（--repo）。止まった理由として報告する:\n${req.title}\n\n${req.body}`);
+      return;
+    }
   }
+  // run now: from the commands; read back: the class the run wrote, else (a Release written before the class was) the written step
+  const cause = `（分類: ${newest.cause ?? (readBack === null ? null : causeIn(readBack, newest.sha)) ?? classifyCause(failed.step, failed.fails)}）`;
   const r = await d.file(req);
   if (!("open" in r)) {
-    d.log(`要望を立てた: ${r.filed === null ? "番号不明" : `#${r.filed}`}`);
+    // a request the app stores before GitHub numbers it is named by its localId
+    const ref = r.filed !== null ? `#${r.filed}` : (r.localId ?? "番号不明");
+    d.log(`要望を立てた: ${ref}`);
+    if (!self) d.log(`要望: ${ref}${cause}`);
     return;
   }
   // the request's body (filed for this tag) or an earlier comment names the tag and its commit
@@ -720,6 +803,7 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
     await d.comment(r.open, `${named}でも同じ失敗`);
     d.log(`要望: 既存 ${r.open} にコメントした（起票しない）`);
   }
+  if (!self) d.log(`要望: ${r.open}${cause}`);
   // filed before the walk, or by a run cut after it: a nearer pass narrows the commits
   if (lastPass && !said.includes(`最後に通ったタグ: ${lastPass}`)) await d.comment(r.open, `最後に通ったタグ: ${lastPass}（間のコミット ${commits.length} 件）。戻す先の候補: ${lastPass}（間のマージ ${commits.length} 件。戻すなら bun scripts/rollback-pr.ts ${lastPass} --repo ${repo}）`);
 }
@@ -831,10 +915,12 @@ if (import.meta.main) {
   // stdout is the JSON only
   const log = (l: string) => console.error(l);
   // fileRequest's own output goes to stderr: stdout is the JSON only
-  const file = (req: { title: string; body: string }) => fileRequest(req, { ...FILE_DEPS, out: (o) => process.stderr.write(o) });
-  const report = async (entries: TagCiEntry[]) => {
+  // with --repo the request goes to that repository (currentRepo reads GH_REPO)
+  const fdeps = process.argv.includes("--repo") ? fileDepsFor(t.repo) : FILE_DEPS;
+  const file = (req: { title: string; body: string }) => fileRequest(req, { ...fdeps, out: (o) => process.stderr.write(o) });
+  const report = async (entries: TagCiEntry[], walking = false) => {
     try {
-      await followUp(entries, t.repo, t.root, !process.argv.includes("--repo"), { sh, log, file, comment: commentRequest, close: closeRequest, open: openRequests, text: requestText, print: log });
+      await followUp(entries, t.repo, t.root, !process.argv.includes("--repo"), { sh, log, file, comment: (ref, body) => commentRequest(ref, body, fdeps), close: (ref, body) => closeRequest(ref, body, fdeps), open: () => openRequests(fdeps), text: (ref) => requestText(ref, fdeps), print: log, walking });
     } catch (e) {
       console.error(`要望: 起票かコメントができなかった（${(e as Error).message}）`);
     }
@@ -858,7 +944,7 @@ if (import.meta.main) {
   // asked after the walk's fetch of the tags (a tag made since the job was asked for is in the list by then), once
   let followed: Promise<boolean> | undefined;
   const follows = () => (followed ??= judgesNewest(a.sha, t.root, sh));
-  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: report, onSkip, repair, ...(self ? { sync, onPerfStreak } : {}), ...(offload ? { offload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn) => withHeavySlot(name, fn) }, t.repo, t.root);
+  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: (e) => report(e, true), onSkip, repair, ...(self ? { sync, onPerfStreak } : {}), ...(offload ? { offload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn) => withHeavySlot(name, fn) }, t.repo, t.root);
   console.log(JSON.stringify(entries));
   writeJobResult(process.env.J, entries, log);
   if (await follows()) await report(entries);
