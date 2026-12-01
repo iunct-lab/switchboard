@@ -3,7 +3,7 @@
  * Task's private temporary directory, the commands it is allowed without asking, and the kit's place on its PATH.
  */
 import { FORGE_READ_ONLY_ENV } from "../../../../ops-kit/src/gh-reads.ts";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { basename, delimiter, dirname, join } from "node:path";
 import type { Attachment, RunnerAdapter, RunnerSession, Task } from "@switchboard/protocol";
 import { readCloudPreparation } from "../claude-cloud.ts";
@@ -36,10 +36,46 @@ export function privateTmpOf(root: string, taskId: string): string {
   return dir;
 }
 
-/** Makes it (or takes the one a resume left): a real directory of this user's, closed to others. A symlink or a foreign one is refused. */
+/**
+ * The area itself (`<home>/tmp`): a directory of this user's that nobody else can write in, else an error — what is made,
+ * swept, registered or read under it would not be the daemon's. It may be this user's own link to such a directory (an
+ * area moved to another disk), as the home above it may be reached through a link.
+ */
+export function ownPrivateRoot(root: string): void {
+  const uid = process.getuid?.();
+  const link = lstatSync(root);
+  const st = statSync(root);
+  if (!st.isDirectory() || (uid !== undefined && (st.uid !== uid || link.uid !== uid)) || (st.mode & 0o022) !== 0) throw new Error(`${root} is not a directory only this user writes in`);
+}
+/** Whether the area can be trusted as the daemon's (`ownPrivateRoot`); false also when it is not there. */
+export const privateRootOk = (root: string): boolean => {
+  try {
+    ownPrivateRoot(root);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/**
+ * A task's temp directory for a reader (the artifact scope): its path when the area is the daemon's and the entry is a
+ * real directory of this user's, as `makePrivateTmp` leaves it; undefined otherwise (not there yet, a link, a foreign one).
+ */
+export const trustedPrivateTmp = (root: string, taskId: string): string | undefined => {
+  try {
+    if (!privateRootOk(root)) return undefined;
+    const dir = privateTmpOf(root, taskId);
+    const st = lstatSync(dir);
+    return st.isDirectory() && (!process.getuid || st.uid === process.getuid()) ? dir : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Makes it (or takes the one a resume left): a real directory of this user's, closed to others, in an area that is this user's alone. A symlink or a foreign one is refused. */
 export function makePrivateTmp(root: string, taskId: string): string {
   const dir = privateTmpOf(root, taskId);
   mkdirSync(root, { recursive: true, mode: 0o700 });
+  ownPrivateRoot(root);
   mkdirSync(dir, { mode: 0o700, recursive: true });
   const st = lstatSync(dir);
   if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid())) throw new Error(`${dir} is not a directory of this user's`);
@@ -49,6 +85,15 @@ export function makePrivateTmp(root: string, taskId: string): string {
   return dir;
 }
 
+/** `makePrivateTmp`, or undefined when the directory cannot be made: for the runner that does not need it to be stopped. */
+export const tryPrivateTmp = (root: string, taskId: string): string | undefined => {
+  try {
+    return makePrivateTmp(root, taskId);
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Removes the directories of tasks the database lets go. A `done` task is not over (a follow-up resumes the same
  * thread and its files), so those wait for this sweep at the daemon's start: older than `maxAgeMs` by their mtime.
@@ -57,6 +102,8 @@ export function sweepPrivateTmps(root: string, maxAgeMs: number, removable: (tas
   let n = 0;
   let names: string[];
   try {
+    // an area that somebody else can write in (or another user's link) is not swept: its children are not known to be the daemon's
+    ownPrivateRoot(root);
     names = readdirSync(root);
   } catch {
     return 0;
@@ -313,9 +360,11 @@ export abstract class TaskSessions extends TaskEvents {
     const live: LiveSession = { session: undefined as unknown as RunnerSession, lastEventAt: Date.now(), held: [], pendingPermissions: new Map(), hostAsks: new Map(), ruleMatches: new Map(), effort: task.effort ?? "", turnErrors: [], turnCalls: new Map(), turnGithub: new Map(), stopReader: new StopFenceReader(), artifactReader: new FenceReader("switchboard-artifact", parseArtifactFence) };
     this.live.set(task.id, live);
     try {
-      // For the runner that cannot run the hook (Codex): a temp directory of the task's own, removed when it ends.
-      // Not made = the task does not start (the error below), never a Codex without the stop.
-      const privateTmp = meta && task.runner === "codex" && this.privateTmpRoot ? makePrivateTmp(this.privateTmpRoot, task.id) : undefined;
+      // A temp directory of the task's own (its TMPDIR). Codex needs it as its stop (it cannot run the hook): not made =
+      // the task does not start (the error below), never a Codex without the stop. Claude Code gets the same directory so
+      // that a bare `mktemp` stays out of the shared /tmp; its brake is the hook, so a directory that cannot be made only
+      // leaves it with the TMPDIR it had (it starts).
+      const privateTmp = !this.privateTmpRoot ? undefined : task.runner === "codex" && meta ? makePrivateTmp(this.privateTmpRoot, task.id) : task.runner === "claude" ? tryPrivateTmp(this.privateTmpRoot, task.id) : undefined;
       // The heavy slots are writable to the sandbox too: only for this start, never into the saved scope
       const heavy = meta && task.runner === "codex" ? this.heavySlotsDir(task.id) : undefined;
       // so are the records of its waits (`ops-kit wait`): without them the screen cannot say what a sandboxed Task waits for

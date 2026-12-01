@@ -264,8 +264,10 @@ export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: b
   }
   const violations: Violation[] = [];
   const bad = (issue: number, message: string) => violations.push({ issue, message });
-  // shown, but not counted: the exit stays what the violations make it
+  // shown, but not counted: the exit stays what the violations make it. A check decides its own severity where it reports:
+  // `bad` for what would break the Project or what a tool reads by machine, `warn` for the rest (missing sections, the checkbox line, kernel marks)
   const warnings: Violation[] = [];
+  const warn = (issue: number, message: string) => warnings.push({ issue, message });
   // a predecessor named only in free text: an open PBI or Task, not on the **前提**: line, and not the Issue's own
   // parent, child or sibling Task (the stack's order). A closed one is met and stops nothing
   const open = new Set(rows.filter((r) => labelsOf(r).some((l) => l === "type:pbi" || l === "type:task")).map((r) => r.number));
@@ -275,7 +277,7 @@ export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: b
     const parent = row.parent?.number ?? null;
     const own = (k: number) => k === row.number || k === parent || parentOf.get(k) === row.number || (parent !== null && parentOf.get(k) === parent);
     const named = freeTextPrereqs(body).filter((k) => open.has(k) && !declared.includes(k) && !own(k));
-    if (named.length) warnings.push({ issue: row.number, message: freeTextPrereq(named) });
+    if (named.length) warn(row.number, freeTextPrereq(named));
   };
   // `（リリース）` is for a PR's number: an Issue's number carries none (it is read as a pull request by the schedule)
   const released = new Map<number, number[]>();
@@ -286,28 +288,29 @@ export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: b
   const isPoint = (n: number) => STORY_POINTS.includes(n);
 
   const origin = cfg.sections.origin;
-  // the marks of `fields.kernel` on a PBI's or a request's Project item: a value outside the choices is a violation; one
-  // not set is not (the report counts it as not marked yet)
+  // the marks of `fields.kernel` on a PBI's or a request's Project item: a value outside the choices is a warning (the
+  // report counts it as not marked, and nothing acts on it); one not set is not (the report counts it as not marked yet)
   type Item = NonNullable<Row["projectItems"]>["nodes"][number];
   const kernelMarks = (n: number, item: Item) => {
     for (const [field, options] of Object.entries(cfg.fields.kernel ?? {})) {
       const mark = item.fieldValues.nodes.find((v) => v.field?.name === field)?.name;
-      if (mark && !options.includes(mark)) bad(n, `Project の ${field} が ${options.join(" / ")} 以外（${mark}）`);
+      if (mark && !options.includes(mark)) warn(n, `Project の ${field} が ${options.join(" / ")} 以外（${mark}）`);
     }
   };
   for (const row of rows.filter((r) => labelsOf(r).includes("type:pbi"))) {
     const n = row.number;
     const body = row.body.replace(/\r\n/g, "\n");
-    for (const s of cfg.sections.pbi) if (sectionName(s) !== origin?.name && !hasSection(body, sectionName(s))) bad(n, missing("PBI ", s));
-    if (!/^- \[[ x]\]/m.test(body)) bad(n, "PBI の受け入れ条件にチェックボックス行が無い");
+    for (const s of cfg.sections.pbi) if (sectionName(s) !== origin?.name && !hasSection(body, sectionName(s))) warn(n, missing("PBI ", s));
+    if (!/^- \[[ x]\]/m.test(body)) warn(n, "PBI の受け入れ条件にチェックボックス行が無い");
     for (const message of postMergeProblems(body)) bad(n, message);
     if (origin && !hasSection(body, origin.name)) {
-      bad(n, missing("PBI ", cfg.sections.pbi.find((s) => sectionName(s) === origin.name) ?? origin.name));
+      warn(n, missing("PBI ", cfg.sections.pbi.find((s) => sectionName(s) === origin.name) ?? origin.name));
     } else if (origin) {
       // the first non-empty line under the heading
       const lines = body.split("\n");
       const at = lines.findIndex((l) => new RegExp(`^##+ *${escape(origin.name)}`).test(l));
       const first = lines.slice(at + 1).find((l) => l.trim() !== "") ?? "";
+      // core reads this line as the request the PBI came from (the picker and the known-failure lookup follow it): a wrong form stays a violation
       if (!new RegExp(origin.pattern).test(first)) bad(n, `PBI の「## ${origin.name}」は ${origin.hint}（今: ${[...first].slice(0, 40).join("")}）`);
     }
     const bodySp = bodyStoryPoints(body);
@@ -339,7 +342,7 @@ export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: b
 
   for (const row of rows.filter((r) => labelsOf(r).includes("type:task"))) {
     const body = row.body.replace(/\r\n/g, "\n");
-    for (const s of cfg.sections.task) if (!hasSection(body, sectionName(s))) bad(row.number, missing("Task ", s));
+    for (const s of cfg.sections.task) if (!hasSection(body, sectionName(s))) warn(row.number, missing("Task ", s));
     if (!row.parent) bad(row.number, "Task に親 PBI（sub-issue の親）が付いていない");
     else if (!labelsOf(row.parent).includes("type:pbi")) bad(row.number, `Task の親 #${row.parent.number} が type:pbi ではない`);
     freePrereqs(row, body);
@@ -384,7 +387,8 @@ export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: b
 
   for (const row of rows.filter((r) => labelsOf(r).includes("type:request"))) {
     const body = row.body.replace(/\r\n/g, "\n");
-    for (const s of cfg.sections.request) if (!hasSection(body, sectionName(s))) bad(row.number, missing("要望", s));
+    for (const s of cfg.sections.request) if (!hasSection(body, sectionName(s))) warn(row.number, missing("要望", s));
+    // core reads the speaker to tell a routine check from a person's request (what maintenance mode may plan by itself): stays a violation
     if (hasSection(body, "出典") && !speakerOf(body)) bad(row.number, SPEAKER_MISSING);
     const item = withProject ? row.projectItems?.nodes.find((i) => i.project.number === projectNumber) : undefined;
     if (item) kernelMarks(row.number, item);

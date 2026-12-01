@@ -7,8 +7,8 @@ import { ciExit, ciSteps } from "./ci";
 import { withHeavySlot } from "../ops-kit/src/heavy";
 import { RECORDS_HEADER } from "./perf-ratchet";
 import type { MergeRecordJob } from "../ops-kit/src/merge-records";
-import { checkoutSteps, fileSizeBaseOf, parseBuild, setupFailure, quote, existingPass, failLines, incrementalBase, incrementalSteps, INCREMENTAL_ALSO, LOCAL_CI_RESULT, localCi, main, mainFork, narrowTestStep, notify, readTarget, remoteRepo, reportResult, resultComment, resolveTarget, reusablePass, runCheckout, selectTests, SHARED_ENTRY, sh as realSh, stepEnv, stepWithIdle, TargetError, withoutPerf, collectPending, type Deps, type LocalCiResult, checkoutCi, CI_STEPS_PLACES, imageRootFor, stepsHash, newestCiRecord, writeJobResult } from "./local-ci";
-import { buildFiles, ciScript, stepsOf, hostOffload, runBuild, OffloadStartError, pendingDirOf, recordLive, writePending, pendingFor, type Offload } from "./local-ci-offload";
+import { warnedLines, checkoutSteps, fileSizeBaseOf, parseBuild, setupFailure, quote, existingPass, failLines, incrementalBase, incrementalSteps, INCREMENTAL_ALSO, LOCAL_CI_RESULT, localCi, main, mainFork, narrowTestStep, notify, readTarget, remoteRepo, reportResult, resultComment, resolveTarget, reusablePass, runCheckout, selectTests, SHARED_ENTRY, sh as realSh, stepEnv, stepWithIdle, TargetError, withoutPerf, collectPending, type Deps, type LocalCiResult, checkoutCi, CI_STEPS_PLACES, imageRootFor, stepsHash, newestCiRecord, writeJobResult } from "./local-ci";
+import { buildFiles, ciScript, stepsOf, hostOffload as realHostOffload, runBuild, OffloadStartError, pendingDirOf, recordLive, writePending, pendingFor, type Offload } from "./local-ci-offload";
 import { listedIn } from "./file-size";
 import { ciAtTips } from "./merge-gate-records";
 import { markerSeconds, perfVerdict, stepSeconds, testsOf } from "./local-ci-notes";
@@ -33,6 +33,18 @@ const builtSteps = (...a: Parameters<typeof ciScript>) => stepsOf(ciScript(...a)
 
 // local-ci's worktrees and failure logs: never the real ~/.cache (a failure removes that PR's earlier logs)
 const CACHE = mkdtempSync(join(tmpdir(), "sb-local-ci-test-"));
+// hostOffload reads the machine's setting under HOME: these tests read an empty one (or the `home` they name), not the real HOME's
+const NO_SETTING_HOME = mkdtempSync(join(CACHE, "home-none-"));
+const hostOffload = (home = NO_SETTING_HOME) => {
+  const saved = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    return realHostOffload();
+  } finally {
+    if (saved === undefined) delete process.env.HOME;
+    else process.env.HOME = saved;
+  }
+};
 afterAll(() => rmSync(CACHE, { recursive: true, force: true }));
 
 describe("local-ci", () => {
@@ -1559,9 +1571,9 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
         const savedHome = process.env.HOME;
         process.env.HOME = home;
         try {
-          expect(hostOffload()!.fixtures).toBeUndefined();
+          expect(hostOffload(home)!.fixtures).toBeUndefined();
           mkdirSync(join(home, ".switchboard", "fixtures"), { recursive: true });
-          expect(hostOffload()!.fixtures).toEqual({ dir: join(home, ".switchboard", "fixtures"), required: false });
+          expect(hostOffload(home)!.fixtures).toEqual({ dir: join(home, ".switchboard", "fixtures"), required: false });
         } finally {
           if (savedHome === undefined) delete process.env.HOME;
           else process.env.HOME = savedHome;
@@ -1760,7 +1772,7 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
       expect(logged).toEqual(["file sizes: no-such:scripts/file-size.ts を読めない: git show failed: fatal: invalid object name 'no-such'.", "file sizes: v1.0.0:scripts/file-size.ts に STILL_OVER が無い"]);
     });
 
-    test("an off-host build's file sizes step compares with the base's list: the host reads it from the base ref, ciScript exports it and the real scripts/file-size.ts fails a raised ceiling in a tree with no base", async () => {
+    test("an off-host build's file sizes step compares with the base's list: the host reads it from the base ref, ciScript exports it and the real scripts/file-size.ts warns about a raised ceiling in a tree with no base", async () => {
       // the parts joined as they are: runCheckout's reading of the base, ciScript's script run in bash, scripts/file-size.ts; only the host's git is a fake
       const dir = mkdtempSync(join(CACHE, "file-size-base-"));
       try {
@@ -1807,8 +1819,23 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
         const r = await runCheckout(work, {}, "file-size-base", d, dir, undefined, undefined, false);
         expect(asked).toEqual(["origin/main:scripts/file-size.ts"]);
         expect(stepsOf(scripts[0]!)).toContain(`export FILE_SIZE_BASE_LIST='${JSON.stringify(base)}'\n`);
-        expect(r.results.map((x) => [x.name, x.code])).toEqual([["file sizes", 1]]);
-        expect(r.outputs["file sizes"]).toContain(`${raised}: its ceiling ${ceiling + 1} > the base's ${ceiling}: a ceiling only goes down\nthe ceilings are compared with FILE_SIZE_BASE_LIST\n`);
+        expect(r.results.map((x) => [x.name, x.code])).toEqual([["file sizes", 0]]);
+        // the step passes and its warning lines stay with the result: the comment shows them, the verdict does not count them
+        const warned = r.results[0]!.warned ?? [];
+        expect(warned.some((l) => l.startsWith(`warning: file-size: ${raised}: its ceiling ${ceiling + 1} > the base's ${ceiling}`))).toBe(true);
+        const text = resultComment({ sha: "a".repeat(40), base: "main", results: r.results, ok: true });
+        expect(text.split("\n")[0]).toBe(`[local-ci] pass ${"a".repeat(40)} base=main`);
+        expect(text).toContain("警告（file sizes。合否には数えない）:");
+        expect(text).toContain(warned[0]!);
+        // only the lines the check marks, cut to 20 and to 300 bytes: any other program's warning in the step — which can
+        // name the host's paths — is not read, whatever its shape; a finding's path may have blanks or any letters
+        const mark = "warning: file-size: ";
+        const many = warnedLines(`${Array.from({ length: 30 }, (_, i) => `${mark}src/f${i}.ts: ${"あ".repeat(400)}`).join("\n")}\nfiles: 30\n`);
+        expect([many.length, Math.max(...many.map((l) => Buffer.byteLength(l))) <= 300, many[0]!.endsWith("あ")]).toEqual([20, true, true]);
+        const home = ["", "home", "someone"].join("/");
+        const findings = [`${mark}packages/core/src/a.ts: 1001 lines > 1000 (a source file): split it by feature`, `${mark}packages/core/src/日本語 の 場所/it's.ts: 1001 lines > 1000 (a source file): split it by feature`];
+        const others = [`warning: unable to access '${home}/.config/git/attributes': Permission denied`, "warning: src/b.ts: something another program says", "warning: ignoring an unreadable file", `${mark}src/c.ts: under ${home}`, `${mark}src/d.ts: token ghp_${"a".repeat(36)}`];
+        expect(warnedLines([findings[0], ...others, findings[1]].join("\n"), home)).toEqual(findings);
         // a build given no list (test-changed's, or a base that cannot be read) has no FILE_SIZE_BASE_LIST
         expect(builtSteps([{ name: "file sizes", run: "bun scripts/file-size.ts" }], {})).not.toContain("FILE_SIZE_BASE_LIST");
       } finally {
@@ -2067,6 +2094,26 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
           const fy = y.d.sh;
           y.d.sh = async (cmd, cwd) => (cmd.includes("get-url") ? "https://github.com/example/development.git\n" : fy(cmd, cwd));
           expect(await main(["42", "--local"], root, y.d, async () => undefined, root, CACHE)).toBe(0);
+          expect(y.builds).toHaveLength(0);
+          expect(existsSync(FILE)).toBe(false);
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+      test("pending: a run on the host without --local (offload.json's use: false leaves no offload) also removes the record of an off-host build for the same head and base", async () => {
+        const root = mkdtempSync(join(CACHE, "main-root-"));
+        Bun.spawnSync(["git", "init", "-q", root]);
+        Bun.spawnSync(["git", "-C", root, "remote", "add", "origin", "https://github.com/example/development.git"]);
+        try {
+          forget();
+          await cutOff();
+          expect(existsSync(FILE)).toBe(true);
+          const y = withOffload();
+          const fy = y.d.sh;
+          const { offload: _off, ...here } = y.d;
+          here.sh = async (cmd, cwd) => (cmd.includes("get-url") ? "https://github.com/example/development.git\n" : fy(cmd, cwd));
+          expect(await main(["42"], root, here, async () => undefined, root, CACHE)).toBe(0);
           expect(y.builds).toHaveLength(0);
           expect(existsSync(FILE)).toBe(false);
         } finally {

@@ -860,7 +860,11 @@ describe("the kit's skills as a Task reads them", () => {
     // should-fixes, a split one lifted only by a later arbiter's pass; cross-runner-review 2), the same-head recheck of a finding closed without a commit
     // (cross-runner-review 4, pointed to from review-triage-and-merge 4) and the arbiter asked again for a new split (cross-runner-review 6 and
     // review-triage-and-merge 4); the first draft (+2,445) was cut to this.
-    expect(bytes).toBeLessThanOrEqual(288_400);
+    // Lowered to 287_800 (the copy measured 287,795 after, 287,911 before): the rules that decide whether a new rule is added
+    // (pbi-to-tasks 3, request-to-backlog 2.5, review-triage-and-merge 2, cross-runner-review 2, issue-workflow 5) were paid for
+    // by removing text said elsewhere: the mktemp work folder (the hook enforces it), the shell-variable notes, and the
+    // ops-kit wait details (its --help and the stop-report instructions the app gives every Task).
+    expect(bytes).toBeLessThanOrEqual(287_800);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

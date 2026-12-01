@@ -91,9 +91,9 @@ export function socketHandlers(sc: Pick<ServerContext, "cookieSockets" | "pty" |
         if (m.type === "task.send") {
           sc.catchUpWithShadow(m.taskId);
           // the web UI sends a reply over HTTP (/api/tasks/:id/send), never over this socket: a grant sentence that comes
-          // in here is recorded as a bare call's and answers no check (merge-grants.ts)
+          // in here is recorded as a bare call's and answers no check (merge-grants.ts); the reply marks no stop answered, like a `from` reply
           void sc.noteMergeGrant(m.taskId, m.text, { via: "api" }).catch(() => undefined)
-            .then(() => sc.tasks.send(m.taskId, m.text))
+            .then(() => sc.tasks.send(m.taskId, m.text, { answers: () => false }))
             .catch((e) => ws.send(JSON.stringify({ type: "error", message: String((e as Error).message ?? e) } satisfies ServerMessage)));
         } else if (m.type === "permission.respond") sc.tasks.respondPermission(m.taskId, m.id, m.decision);
         else if (m.type === "task.abort") void sc.tasks.abort(m.taskId).catch((e) => ws.send(JSON.stringify({ type: "error", message: String((e as Error).message ?? e) } satisfies ServerMessage))); // a refusal (another machine's Task) is answered, never left unhandled

@@ -12,7 +12,7 @@ export type StopChange = z.infer<typeof StopChange>;
  * What the work needs next: none = it went on; resume = an answer / condition changed, so going on once is due;
  * wait = nothing to do until a condition changes (no new question, no 「続けて」); retry = a bounded retry is running;
  * decide = the person has to answer (retries used up, or a reason only a person can fix — auth / permission / input /
- * decision / unknown — that has no answer of its own yet: an answer counts for the stop that was newest when it was
+ * decision / unknown — that has no answer of its own yet: an answer counts for the stops it marked, else for the stop that was newest when it was
  * given). A new cause of such a reason is always asked; one that time or a condition fixes waits.
  */
 export const StopNext = z.enum(["none", "resume", "wait", "retry", "decide"]);

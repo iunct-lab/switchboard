@@ -116,13 +116,20 @@ export function capSnapshot(s: TaskDiffSnapshot, maxBytes = 1_000_000, exists: (
 }
 
 /** The live rows, with the copied rows of a removed place added right after its `removed` row. */
-export function withSnapshot(live: TaskDiffFile[], snap: TaskDiffSnapshot | null): TaskDiffFile[] {
-  if (!snap) return live;
+export function withSnapshot(live: TaskDiffFile[], snap: TaskDiffSnapshot | null, quiet: string[] = []): TaskDiffFile[] {
   const out: TaskDiffFile[] = [];
+  // a removed row's path is a real path: the area is compared as one too (a home reached through a link)
+  const quietDirs = quiet.map(canonical);
   for (const f of live) {
+    if (f.source !== "removed") {
+      out.push(f);
+      continue;
+    }
+    const kept = (snap?.files ?? []).filter((s) => s.root && (s.root === f.path || under(s.root, f.path)));
+    // a vanished place in a Task's own temp area with nothing saved under it is scratch that was cleaned up: no row
+    if (!kept.length && quietDirs.some((q) => under(f.path, q))) continue;
     out.push(f);
-    if (f.source !== "removed") continue;
-    for (const s of snap.files) if (s.root && (s.root === f.path || under(s.root, f.path))) out.push({ ...s, source: "snapshot", at: s.at ?? snap.at });
+    for (const s of kept) out.push({ ...s, source: "snapshot", at: s.at ?? snap!.at });
   }
   return out;
 }

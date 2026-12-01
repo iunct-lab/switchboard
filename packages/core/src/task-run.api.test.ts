@@ -2,7 +2,7 @@
 import { recordingText, skipRecordings, assertRecordings } from "../../../scripts/recordings.ts";
 import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentEvent, RunnerAdapter, StartOptions } from "@switchboard/protocol";
@@ -11,7 +11,7 @@ import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { measureFootprint } from "./footprint.ts";
 import { seedNewHome } from "./server.ts";
-import { makePrivateTmp, privateTmpOf, sweepPrivateTmps } from "./tasks/sessions.ts";
+import { makePrivateTmp, privateRootOk, privateTmpOf, sweepPrivateTmps, trustedPrivateTmp, tryPrivateTmp } from "./tasks/sessions.ts";
 import { TaskManager } from "./tasks/manager.ts";
 import { NO_GH, NO_HISTORY, SCRIPT, base, fakeAdapter, getTask, home, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
 
@@ -392,6 +392,28 @@ describe("core daemon", () => {
         symlinkSync(victim, privateTmpOf(join(h, "tmp2"), evil));
         makePrivateTmp(join(h, "tmp2"), evil);
       }).toThrow();
+      const victim2 = join(h, "victim2");
+      mkdirSync(victim2);
+      // the area itself: this user's own link to their own closed directory is the area (moved to another disk)…
+      mkdirSync(join(h, "elsewhere"), { mode: 0o700 });
+      symlinkSync(join(h, "elsewhere"), join(h, "tmp3"));
+      expect(makePrivateTmp(join(h, "tmp3"), "task_a")).toBe(join(h, "tmp3", "task_a"));
+      expect(privateRootOk(join(h, "tmp3"))).toBe(true);
+      // …one others can write in (directly or behind a link) is refused, not swept, and not trusted by the readers; Claude then starts without
+      mkdirSync(join(h, "open"));
+      chmodSync(join(h, "open"), 0o777);
+      symlinkSync(join(h, "open"), join(h, "tmp6"));
+      expect(() => makePrivateTmp(join(h, "tmp6"), "task_a")).toThrow("only this user writes in");
+      expect([privateRootOk(join(h, "tmp6")), privateRootOk(join(h, "not-there"))]).toEqual([false, false]);
+      // a reader (the artifact scope) takes a task's directory only as makePrivateTmp leaves it: not a link in its place, not one in a refused area, not one that is not there
+      symlinkSync(victim2, privateTmpOf(join(h, "tmp3"), "task_link"));
+      expect([trustedPrivateTmp(join(h, "tmp3"), "task_a"), trustedPrivateTmp(join(h, "tmp3"), "task_link"), trustedPrivateTmp(join(h, "tmp6"), "task_a"), trustedPrivateTmp(join(h, "tmp3"), "task_none")]).toEqual([join(h, "tmp3", "task_a"), undefined, undefined, undefined]);
+      mkdirSync(join(h, "tmp4"));
+      chmodSync(join(h, "tmp4"), 0o777);
+      expect(() => makePrivateTmp(join(h, "tmp4"), "task_a")).toThrow("only this user writes in");
+      expect(tryPrivateTmp(join(h, "tmp4"), "task_a")).toBeUndefined();
+      mkdirSync(join(h, "tmp4", "task_old"));
+      expect(sweepPrivateTmps(join(h, "tmp4"), 0, () => true, Date.now() + 10_000)).toBe(0);
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -484,7 +506,9 @@ describe("core daemon", () => {
       // an absolute path, quoted for the shell (the folder's name holds a quote)
       const guard = `'${join(h, "it'\\''s checkout")}/ops-kit/bin/deny-shared-tmp'`;
       expect(starts.map((s) => s.guards)).toEqual([[guard], [guard]]);
-      expect(starts.map((s) => s.privateTmp)).toEqual([undefined, undefined]); // Claude runs the guard instead
+      // Claude gets the task's own temp directory as TMPDIR too, and keeps the guard
+      expect(starts.every((s) => s.privateTmp!.startsWith(join(h, "tmp") + "/task_"))).toBe(true);
+      expect(new Set(starts.map((s) => s.privateTmp)).size).toBe(2);
       // the skills' operations as allow rules: the merge gate of this checkout and of the task's own folder
       expect(starts.map((s) => s.allow?.filter((r) => r.includes("merge-gate")))).toEqual([checkout, other].map(() => ["Bash(bun scripts/merge-gate.ts:*)", `Bash(bun ${checkout}/scripts/merge-gate.ts:*)`]));
       expect(starts[1]!.allow).toContain(`Edit(/${other}/ops-kit/skills/**)`);
@@ -619,4 +643,43 @@ describe("core daemon", () => {
     expect(fp.bytes).toBe(400);
     expect(fp.estTokens).toBe(100);
   });
+});
+
+test("a Claude task's temp directory: its files are still there after an interruption and a reply, and a directory that cannot be made does not stop the start", async () => {
+  const starts: StartOptions[] = [];
+  const h = mkdtempSync(join(tmpdir(), "switchboard-test-claudetmp-"));
+  const cwd = join(h, "work");
+  mkdirSync(cwd);
+  // the script stops at the permission ask: the turn is in flight until it is answered
+  const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY, SWITCHBOARD_REPO_ROOT: cwd }), [fakeAdapter(SCRIPT, { starts })], { port: 0, selfdevChecks: false });
+  const b = `http://127.0.0.1:${c.server.port}`;
+  const post = (path: string, body?: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  try {
+    const t = await post("/api/tasks", { cwd, title: "t", prompt: "p", runner: "claude" }).then(j);
+    await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "waiting");
+    const draft = join(starts[0]!.privateTmp!, "draft.md");
+    writeFileSync(draft, "work the agent has not published yet\n");
+    await post(`/api/tasks/${t.id}/abort`).then(j);
+    await post(`/api/tasks/${t.id}/send`, { text: "go on" }).then(j);
+    await waitFor(async () => starts.length === 2);
+    expect(existsSync(draft)).toBe(true);
+  } finally {
+    await c.stop();
+    rmSync(h, { recursive: true, force: true });
+  }
+  // a file where the area goes: the hook is Claude Code's brake, so the task starts with the TMPDIR it had
+  const starts2: StartOptions[] = [];
+  const h2 = mkdtempSync(join(tmpdir(), "switchboard-test-claudetmp-"));
+  const cwd2 = join(h2, "work");
+  mkdirSync(cwd2);
+  writeFileSync(join(h2, "tmp"), "");
+  const c2 = await startServer(loadConfig({ SWITCHBOARD_HOME: h2, SWITCHBOARD_PORT: "0", ...NO_HISTORY, SWITCHBOARD_REPO_ROOT: cwd2 }), [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask"), { starts: starts2 })], { port: 0, selfdevChecks: false });
+  try {
+    await fetch(`http://127.0.0.1:${c2.server.port}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: cwd2, title: "t", prompt: "p", runner: "claude" }) }).then(j);
+    await waitFor(async () => starts2.length === 1);
+    expect(starts2[0]!.privateTmp).toBeUndefined();
+  } finally {
+    await c2.stop();
+    rmSync(h2, { recursive: true, force: true });
+  }
 });

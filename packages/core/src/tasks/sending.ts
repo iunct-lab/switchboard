@@ -2,7 +2,7 @@
 import { WORK_MACHINE_OFF } from "../machine.ts";
 import { dirname } from "node:path";
 import type { Attachment, StopRecord, Task } from "@switchboard/protocol";
-import { REPLY_QUEUED } from "@switchboard/protocol";
+import { REPLY_HELD, REPLY_QUEUED } from "@switchboard/protocol";
 import { withAttachments } from "../attachments.ts";
 import { IN_FLIGHT } from "../task-status.ts";
 import { answerableStops, isSlashCommand, REPORT_LANGUAGE_LINE } from "../stops.ts";
@@ -291,7 +291,7 @@ export abstract class TaskSending extends TaskAdmission {
         const answers = held?.answers;
         (live.heldReplies ??= []).push({ text, ...(going ? { going: () => void going() } : {}), ...held, ...(answers ? { answers: (s: StopRecord) => open.has(seen(s)) && answers(s) } : {}) });
         // the input box is cleared: this line is where the text stays in the log until the Task is queued
-        this.record(taskId, { t: "status", text: `${REPLY_QUEUED}（${hold.wait}、裏の処理の終わりを待って待ち列に入れます、${hold.detail}）: 「${text.trim()}」` });
+        this.record(taskId, { t: "status", text: `${REPLY_QUEUED}（${hold.wait}、${REPLY_HELD}、${hold.detail}）: 「${text.trim()}」` });
         this.broadcast({ type: "task.updated", task: this.mustGet(taskId) });
         return { task: this.mustGet(taskId), held: true };
       }
@@ -338,6 +338,11 @@ export abstract class TaskSending extends TaskAdmission {
     if (warning) this.record(taskId, { t: "status", text: warning });
     this.startOrFail(this.withResolvedMode(task), text, atts, resume, preamble);
     return { task: this.mustGet(taskId), held: false };
+  }
+
+  /** Whether a reply sent now would be held in memory for the Task's background jobs under the admission hold (the condition `dispatch` holds it on). */
+  wouldHold(taskId: string): boolean {
+    return this.live.has(taskId) && this.db.getTask(taskId)?.status === "background" && this.holdBlock() !== null;
   }
 
   /**

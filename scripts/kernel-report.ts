@@ -32,10 +32,10 @@ export const SKILLS_PREFIX = 8;
 export type ReasonKind = "button" | "auto" | "returned" | "other" | "none";
 
 /** The words a button writes as its reason; `backlog stage <x>` (the stage buttons) is read by its prefix. */
-const isButton = (reason: string) => reason === "direct button" || reason === "baseline button" || reason.startsWith("backlog stage ");
+const isButton = (reason: string) => reason === "direct button" || reason === "baseline button" || reason === "drive button" || reason.startsWith("backlog stage ");
 
 /**
- * Who chose the process, from `processReason` (the words the choosers write): the button (`direct button`, `baseline button`,
+ * Who chose the process, from `processReason` (the words the choosers write): the button (`direct button`, `baseline button`, `drive button`,
  * `backlog stage <action>`), the automatic choice (`auto direct: …` / `auto pipeline: …`), a direct Task sent back to the
  * pipeline (`direct returned`). No reason recorded (no provenance, or none named) is `none`; any other text is `other`.
  */
@@ -83,7 +83,9 @@ export type OutcomeSide = { n: number; value: number | null; split?: { p0: Rewor
  */
 export type Outcome = { key: "bytes" | "closeDays" | "rework"; baseline: OutcomeSide; recent: OutcomeSide };
 
-export type Report = { days: number; since: number; tasks: number; byBundle: boolean; strata: Stratum[]; choices: ChoiceScore[]; baselineDate: string; outcomes: Outcome[];
+export type DriveRow = { process: string; pbis: number; costMedian: number | null; reviewRoundsMedian: number | null; reworked: number | null; merged: number; decisions: number; returned: number | null };
+
+export type Report = { drive: DriveRow[]; days: number; since: number; tasks: number; byBundle: boolean; strata: Stratum[]; choices: ChoiceScore[]; baselineDate: string; outcomes: Outcome[];
   /** PR numbers merged in the window by a merge verdict that skipped the main review (the app's gate jobs); null when they could not be read. */
   directMerges: number[] | null;
   /**
@@ -96,7 +98,7 @@ export type Report = { days: number; since: number; tasks: number; byBundle: boo
 
 /**
  * The kind of reason, with the numbers a chooser writes into it left out so equal rules count together:
- * `direct button` / `baseline button` / `backlog stage <x>` → ボタン, `auto direct: <what> N 字 ≤ M` → `自動 direct: <what> ≤ M` (what was
+ * `direct button` / `baseline button` / `drive button` / `backlog stage <x>` → ボタン, `auto direct: <what> N 字 ≤ M` → `自動 direct: <what> ≤ M` (what was
  * measured — 本文 or 要望の文 — and the criterion's limit stay, the actual size goes), `auto pipeline: …` → 自動 pipeline, `direct returned` → 戻した.
  * Any other text is その他 (a schedule's reason), no reason at all is 理由なし.
  */
@@ -187,7 +189,10 @@ export type GitCommit = { sha?: string; at: string; subject: string; files: stri
 
 /**
  * The numbers of the pull requests that were reworked: a commit whose subject starts with `fix` or `revert`, committed from the
- * PR's merge to 7 days after it, touching at least one of the PR's files (the PR's own merge commit, `mergeCommit`, is not its rework).
+ * PR's merge to 7 days after it, touching at least one of the PR's files. The PR's own commits are not its rework: a rebase merge
+ * gives every commit of the PR the merge's committer date, so the commits with the date of `mergeCommit` (itself included) are the
+ * PR's. A stack merged in one go can give other PRs' commits the same second, and those are left out too (rework is counted low, not
+ * high). A PR whose `mergeCommit` is not among `commits` has only that one commit left out, as before (the stored record holds no commit list).
  */
 export function reworkOf(prs: Array<{ number: number; mergedAt: string; files: string[]; mergeCommit?: string | null }>, commits: GitCommit[]): Set<number> {
   const out = new Set<number>();
@@ -196,13 +201,17 @@ export function reworkOf(prs: Array<{ number: number; mergedAt: string; files: s
     const from = Date.parse(pr.mergedAt);
     if (!Number.isFinite(from)) continue;
     const files = new Set(pr.files);
-    if (fixes.some((c) => c.t >= from && c.t <= from + REWORK_DAYS * 86_400_000 && !(c.sha && c.sha === pr.mergeCommit) && c.files.some((f) => files.has(f)))) out.add(pr.number);
+    const merge = pr.mergeCommit ? commits.find((c) => c.sha === pr.mergeCommit) : undefined;
+    const ownAt = merge ? Date.parse(merge.at) : NaN;
+    const own = (c: { sha?: string; t: number }) => (c.sha && c.sha === pr.mergeCommit) || c.t === ownAt;
+    if (fixes.some((c) => c.t >= from && c.t <= from + REWORK_DAYS * 86_400_000 && !own(c) && c.files.some((f) => files.has(f)))) out.add(pr.number);
   }
   return out;
 }
 
 /** What `readGit` found: the repository (`owner/name` of `origin`) the commits are of, and its main's commits since a time. */
-export type GitHistory = { repository: string; commits: GitCommit[] };
+/** `since`: the time (ms) the history starts at; a PR merged before it cannot be judged on it. Absent = the whole history. */
+export type GitHistory = { repository: string; commits: GitCommit[]; since?: number };
 
 /** `origin/main`'s commits since `sinceMs` with their files, of the repository at `dir`; null when git cannot be read there. */
 export function readGit(dir: string, sinceMs: number): GitHistory | null {
@@ -218,7 +227,7 @@ export function readGit(dir: string, sinceMs: number): GitHistory | null {
     const [sha, at, ...subject] = head.split("\t");
     if (sha && at) commits.push({ sha, at, subject: subject.join("\t"), files: files.filter(Boolean) });
   }
-  return { repository, commits };
+  return { repository, commits, since: sinceMs };
 }
 
 /** The text under `## <name>` up to the next `## ` heading; headings and `#N` inside a ``` / ~~~ fence do not count (as `section` in the backlog code). */
@@ -425,6 +434,108 @@ function experimentStats(db: Database, since: number): Report["experiments"] {
   return { ...r, changedShare: r.decided === 0 ? null : r.changed / r.decided };
 }
 
+/** The two processes the comparison puts side by side. */
+const DRIVE_PROCESSES = ["p4-drive", "p0-pipeline"] as const;
+/**
+ * How the daemon's message that takes a drive Task back to the current process begins (`offPath` in server/pr-drive.ts: with the
+ * pipeline's entry, or without one when the PBI or workspace cannot be found). Both are counted: either way the drive left its path.
+ * The message is recorded as a user `message.delta` of the Task, so the count is those events of the `p4-drive` Task.
+ */
+const DRIVE_RETURNED_HEADS = ["進行型から今の工程に戻しました。理由:", "進行型から外れました。理由:"];
+
+type DrivePbi = { process: string; cost: number; rounds: number; decisions: number; returned: number; reworked: boolean | null };
+
+function driveRows(pbis: DrivePbi[]): DriveRow[] {
+  return DRIVE_PROCESSES.map((process) => {
+    const mine = pbis.filter((p) => p.process === process);
+    const judged = mine.filter((p) => p.reworked !== null);
+    return {
+      process,
+      pbis: mine.length,
+      costMedian: median(mine.map((p) => p.cost)),
+      reviewRoundsMedian: median(mine.map((p) => p.rounds)),
+      reworked: judged.length === 0 ? null : judged.filter((p) => p.reworked).length,
+      merged: judged.length,
+      decisions: mine.reduce((a, p) => a + p.decisions, 0),
+      returned: process === "p4-drive" ? mine.reduce((a, p) => a + p.returned, 0) : null,
+    };
+  });
+}
+
+/**
+ * The drive process and `p0-pipeline` per closed PBI: PBIs closed in the window whose `complete` Task (a Task of the stage; shadows
+ * left out) was started under one of the two, and that have one Task issue and one merged PR (the drive's own limit; the same limit
+ * for both so the two are compared on the same work). A PBI whose Tasks ran under both is left out. Cost = the Tasks' ledger
+ * (a job's usage under the Task's name included); rounds = their plain main reviews (`jobs.as_reason` empty); rework = `reworkOf` on
+ * the PR (judged only with `git`, for a PR of its repository merged after its history starts; another PBI counts in every other column,
+ * so the rework denominator can be smaller than the PBI count); decisions = distinct `decision` stops they recorded;
+ * returned = the daemon's messages sending the drive Task back to the current process. Any table or column missing (an older database): no PBIs.
+ */
+function driveComparison(db: Database, since: number, now: number, git: GitHistory | null): DriveRow[] {
+  try {
+    const repoOf = workspaceRepos(db);
+    const issues = new Map<string, { state?: string; closedAt?: string | null; parent?: unknown }>();
+    const children = new Map<string, number>();
+    for (const r of db.query("SELECT repository, remote FROM backlog_records WHERE object_kind = 'issue' AND remote IS NOT NULL").all() as Array<{ repository: string; remote: string }>) {
+      try {
+        const i = JSON.parse(r.remote) as { number?: unknown; state?: string; closedAt?: string | null; parent?: unknown };
+        if (typeof i.number !== "number") continue;
+        issues.set(`${r.repository}#${i.number}`, i);
+        if (typeof i.parent === "number") children.set(`${r.repository}#${i.parent}`, (children.get(`${r.repository}#${i.parent}`) ?? 0) + 1);
+      } catch {
+        /* an unreadable record is no issue */
+      }
+    }
+    const prs = mergedPullRequests(db);
+    const groups = new Map<string, { repo: string; issue: number; ids: string[]; processes: Set<string> }>();
+    for (const t of db.query("SELECT id, workspace_id, stage_issue, provenance FROM tasks WHERE shadow_of IS NULL AND stage_action = 'complete' AND stage_issue IS NOT NULL AND provenance IS NOT NULL").all() as Array<{ id: string; workspace_id: string | null; stage_issue: number; provenance: string }>) {
+      const repo = t.workspace_id ? repoOf.get(t.workspace_id) : undefined;
+      if (!repo) continue;
+      let process: string | undefined;
+      try {
+        process = (JSON.parse(t.provenance) as Provenance).process?.id;
+      } catch {
+        continue;
+      }
+      if (!process) continue;
+      const g = groups.get(`${repo}#${t.stage_issue}`) ?? { repo, issue: t.stage_issue, ids: [], processes: new Set<string>() };
+      g.ids.push(t.id);
+      g.processes.add(process);
+      groups.set(`${repo}#${t.stage_issue}`, g);
+    }
+    const one = <T>(sql: string) => db.query(sql) as unknown as { get: (...a: unknown[]) => T };
+    const costOf = one<{ c: number | null }>("SELECT SUM(cost_usd) AS c FROM ledger WHERE task_id = ?");
+    const roundsOf = one<{ n: number }>("SELECT COUNT(*) AS n FROM jobs WHERE task_id = ? AND kind = 'review' AND (as_reason IS NULL OR as_reason = '')");
+    const decisionsOf = one<{ n: number }>(`SELECT COUNT(DISTINCT json_extract(json, '$.stop.id')) AS n FROM events WHERE task_id = ? AND substr(json, 1, 19) = '{"t":"stop.record",' AND json_extract(json, '$.stop.reason') = 'decision'`);
+    const returnedOf = one<{ n: number }>(`SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND substr(json, 1, 34) = '{"t":"message.delta","role":"user"' AND (${DRIVE_RETURNED_HEADS.map(() => "substr(json_extract(json, '$.text'), 1, ?) = ?").join(" OR ")})`);
+    const out: DrivePbi[] = [];
+    for (const g of groups.values()) {
+      const pbi = issues.get(`${g.repo}#${g.issue}`);
+      const closed = Date.parse(pbi?.closedAt ?? "");
+      if (g.processes.size !== 1 || pbi?.state !== "CLOSED" || !(closed >= since && closed <= now) || children.get(`${g.repo}#${g.issue}`) !== 1) continue;
+      const own = prs.filter((pr) => pr.repository === g.repo && pr.closes.some((n) => n === g.issue || (issues.get(`${g.repo}#${n}`)?.parent === g.issue)));
+      if (own.length !== 1) continue;
+      const pr = own[0]!;
+      // judged only on the history of the repository git reads, for a PR merged after that history starts (an older one is unknown, not "not reworked")
+      const judged = git && g.repo === git.repository && pr.mergedAt !== null && pr.files !== null && !(git.since !== undefined && Date.parse(pr.mergedAt) < git.since) ? reworkOf([{ number: pr.number, mergedAt: pr.mergedAt, files: pr.files, mergeCommit: pr.mergeCommit }], git.commits).size > 0 : null;
+      const heads = DRIVE_RETURNED_HEADS.flatMap((h) => [h.length, h]);
+      out.push({
+        process: [...g.processes][0]!,
+        cost: g.ids.reduce((a, id) => a + (costOf.get(id)?.c ?? 0), 0),
+        rounds: g.ids.reduce((a, id) => a + (roundsOf.get(id)?.n ?? 0), 0),
+        decisions: g.ids.reduce((a, id) => a + (decisionsOf.get(id)?.n ?? 0), 0),
+        returned: g.ids.reduce((a, id) => a + (returnedOf.get(id, ...heads)?.n ?? 0), 0),
+        reworked: judged,
+      });
+    }
+    return driveRows(out);
+  } catch (e) {
+    // a database from before the jobs or events tables (or their columns) has nothing to compare; any other failure is the report's, not a zero
+    if (!/no such (table|column)/.test(String((e as Error)?.message ?? e))) throw e;
+    return driveRows([]);
+  }
+}
+
 /** `git`: the history the rework row reads (`readGit`); none given or null = that row has no record. */
 export function kernelReport(db: Database, opts: { days: number; now?: number; byBundle?: boolean; baseline?: string; git?: GitHistory | null; directMerges?: number[] | null }): Report {
   const now = opts.now ?? Date.now();
@@ -477,7 +588,7 @@ export function kernelReport(db: Database, opts: { days: number; now?: number; b
   const baselineDate = opts.baseline ?? DEFAULT_BASELINE;
   const baselineMs = baselineEndMs(baselineDate);
   if (!Number.isFinite(baselineMs)) throw new Error(`--baseline must be a date (YYYY-MM-DD): ${baselineDate}`);
-  return { days: opts.days, since, tasks: rows.length, byBundle, strata, choices, baselineDate, outcomes: hasProvenance ? outcomes(db, baselineMs, now, opts.git ?? null) : noOutcomes(), directMerges: opts.directMerges ?? null, experiments: experimentStats(db, since) };
+  return { drive: hasProvenance ? driveComparison(db, since, now, opts.git ?? null) : driveRows([]), days: opts.days, since, tasks: rows.length, byBundle, strata, choices, baselineDate, outcomes: hasProvenance ? outcomes(db, baselineMs, now, opts.git ?? null) : noOutcomes(), directMerges: opts.directMerges ?? null, experiments: experimentStats(db, since) };
 }
 
 const fmtMs = (ms: number | null) => (ms === null ? "-" : `${(ms / 60_000).toFixed(1)} 分`);
@@ -542,7 +653,10 @@ export function renderReport(r: Report): string {
     if (o.key === "rework") lines.push(`| ${OUTCOME_LABELS.rework.label} | ${fmtRework(o.baseline)} | ${fmtRework(o.recent)} | ${fmtReworkN(o.baseline)} / ${fmtReworkN(o.recent)} |`);
     else lines.push(`| ${OUTCOME_LABELS[o.key].label} | ${cell(o.baseline, OUTCOME_LABELS[o.key].fmt)} | ${cell(o.recent, OUTCOME_LABELS[o.key].fmt)} | ${o.baseline.n} / ${o.recent.n} |`);
   }
-  lines.push("", "値を並べるだけで、良し悪しは書かない（利用者が決める）。b は窓内に始めた Task（shadow を除く）の由来の記録から、c は窓内に閉じた要望（type:request）のうち、workspace のバックログが指すリポジトリのものから。a は窓内にマージされた PR（PR 記録の mergedAt があるもの）のうち、p0-pipeline の Task が出した仕事とそれ以外の Task が出した仕事（PR が閉じた Issue かその親を、Task が stage_issue に持つもの。由来の記録が無い Task の PR は入れない）に分け、main のコミット（fix / revert で始まる題、PR のマージから 7 日以内、同じファイルを触る。PR 自身のマージコミットは除く）で再作業になった割合。a の n は「p0-pipeline の PR 数 + それ以外の PR 数」。git が読めなければ記録なし。");
+  lines.push("", "値を並べるだけで、良し悪しは書かない（利用者が決める）。b は窓内に始めた Task（shadow を除く）の由来の記録から、c は窓内に閉じた要望（type:request）のうち、workspace のバックログが指すリポジトリのものから。a は窓内にマージされた PR（PR 記録の mergedAt があるもの）のうち、p0-pipeline の Task が出した仕事とそれ以外の Task が出した仕事（PR が閉じた Issue かその親を、Task が stage_issue に持つもの。由来の記録が無い Task の PR は入れない）に分け、main のコミット（fix / revert で始まる題、PR のマージから 7 日以内、同じファイルを触る。PR 自身のコミット（rebase のマージでマージと同じ時刻で入ったもの。まとめてマージしたスタックでは同じ秒のほかの PR のコミットも除き、少なめに数える）は除く）で再作業になった割合。a の n は「p0-pipeline の PR 数 + それ以外の PR 数」。git が読めなければ記録なし。");
+  lines.push("", `## PR の後の進行の比較（直近 ${r.days} 日）`, "", "| 候補 | PBI の数 | PBI あたりの費用（中央値） | レビューの往復（中央値） | 手戻りの数 / マージした PR | 判断待ちの数（合計） | 今の工程に戻した数（合計） |", "|---|---:|---:|---:|---:|---:|---:|");
+  for (const d of r.drive) lines.push(`| ${d.process} | ${d.pbis} | ${fmtUsd(d.costMedian)} | ${fmtNum(d.reviewRoundsMedian)} | ${d.reworked === null ? "-" : `${d.reworked} / ${d.merged}`} | ${d.pbis === 0 ? "-" : d.decisions} | ${d.returned === null || d.pbis === 0 ? "-" : d.returned} |`);
+  lines.push("", "閉じた PBI のうち、Task が 1 件・PR が 1 本のものだけを、complete の Task の候補で分けて数える（比べる対象を揃える。両方の候補が走った PBI は入れない）。費用はその Task の台帳（仕事の分を含む）、往復は主レビューの仕事の数、手戻りはマージから 7 日以内に同じファイルを触る fix / revert（git が読めなければ -）、判断待ちは decision の止まり、戻した数は進行型の Task に届いた「今の工程に戻しました」の文。判定はしない（n を見て利用者が決める）。");
   lines.push("", `レビューなしで出た PR（判定が主レビューを省いてマージ）: ${r.directMerges === null ? "数えられない（リポジトリか仕事の記録が読めない）" : `${r.directMerges.length} 件`}`);
   const e = r.experiments;
   lines.push("", e.changedShare === null ? (e.registered > 0 ? `実験の記録なし、記録待ち ${e.registered} 件` : "実験の記録なし") : `決定を変えた実験: ${e.changed}/${e.decided}（${Math.round(e.changedShare * 100)}%）、記録待ち ${e.registered - e.decided} 件`);
@@ -649,7 +763,8 @@ if (import.meta.main) {
   try {
     const baseline = arg("--baseline");
     // the rework row reads main's commits from the oldest window's start on (`--repo-dir`, else the current directory)
-    const git = readGit(arg("--repo-dir") ?? process.cwd(), Math.min(baselineEndMs(baseline), Date.now()) - OUTCOME_WINDOW_DAYS * 86_400_000);
+    // (the report's window too: a PR merged before the baseline's window is judged on its own 7 days)
+    const git = readGit(arg("--repo-dir") ?? process.cwd(), Math.min(baselineEndMs(baseline), Date.now() - days * 86_400_000) - OUTCOME_WINDOW_DAYS * 86_400_000);
     const report = kernelReport(db, { days, byBundle: process.argv.includes("--by-bundle"), baseline, git, directMerges: directMerges(db, days, Date.now(), () => currentRepo(arg("--repo-dir") ?? process.cwd())) });
     console.log(process.argv.includes("--json") ? JSON.stringify(report, null, 2) : renderReport(report));
   } finally {

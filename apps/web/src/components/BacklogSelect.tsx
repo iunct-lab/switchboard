@@ -21,7 +21,7 @@ export function SelectBox(props: { item: BacklogItem }) {
 
 /**
  * The bar at the foot of the screen while anything is chosen: the count, 「キューに入れる」, the clear button and `children`
- * (the bundle button and its reason). 「キューに入れる」 stays off until the save it started is answered (and, when it
+ * (the bundle button and its reason, the drive button and its reason). 「キューに入れる」 stays off until the save it started is answered (and, when it
  * failed, the queue is read back): until then the queue shown still holds rows that may not have been saved.
  */
 export function SelectBar(props: { count: number; canQueue: boolean; onQueue: () => Promise<void> | void; onClear: () => void; children?: React.ReactNode }) {

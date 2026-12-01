@@ -133,6 +133,8 @@ export const OpsConfig = z
     mergeGate: z.string().min(1).optional(),
     /** The name of the extra reviewer (the prefix of its review comments). Set: the skills a Task reads carry the extra reviewer's steps; how to call it stays in CLAUDE.md. */
     extraReviewer: z.string().min(1).optional(),
+    /** The command `ops-kit review-prep` runs in the review's clone to prepare dependencies (no install scripts). Omitted = none is run. Read from the caller's settings, never from the PR's checkout. */
+    reviewInstall: z.string().min(1).optional(),
     /**
      * Files many PBIs touch (paths from the repository root): two pieces of work that overlap only on these go on side by
      * side and are brought together before the merge (the parallel guard does not hold one back; the merge gate asks for a
@@ -303,6 +305,16 @@ export function extraReviewerOf(cwd = process.cwd(), fallback?: string): string 
   try {
     const json = JSON.parse(readFileSync(findConfig(undefined, cwd, fallback), "utf8")) as { extraReviewer?: unknown } | null;
     return typeof json?.extraReviewer === "string" && json.extraReviewer !== "" ? json.extraReviewer : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `reviewInstall` of the nearest `ops.config.json` (read as `mergeGateOf` reads its string); null when there is none. */
+export function reviewInstallOf(cwd = process.cwd(), fallback?: string): string | null {
+  try {
+    const json = JSON.parse(readFileSync(findConfig(undefined, cwd, fallback), "utf8")) as { reviewInstall?: unknown } | null;
+    return typeof json?.reviewInstall === "string" && json.reviewInstall !== "" ? json.reviewInstall : null;
   } catch {
     return null;
   }

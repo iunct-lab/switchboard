@@ -316,6 +316,15 @@ test("reworkOf: the PR's own merge commit is not its rework", () => {
   expect([...reworkOf(prs, [commit("2026-11-01T00:00:01Z", "fix(core): another PR", ["a.ts"], "def")])]).toEqual([1]);
 });
 
+test("reworkOf: the commits a rebase merge brought in with the PR (the merge's committer date) are not its rework, a later PR's fix is", () => {
+  const prs = [pr(1, "2026-11-01T00:00:00Z", ["a.ts"], "last")];
+  const own = commit("2026-11-01T00:00:00Z", "fix(core): review follow-ups", ["a.ts"], "mid");
+  const merge = commit("2026-11-01T00:00:00Z", "feat(core): the PR", ["a.ts"], "last");
+  expect([...reworkOf(prs, [merge, own])]).toEqual([]);
+  expect([...reworkOf(prs, [merge, own, commit("2026-11-02T00:00:00Z", "fix(core): another PR", ["a.ts"], "later")])]).toEqual([1]);
+  expect([...reworkOf(prs, [own])]).toEqual([1]); // no mergeCommit in the history: only that one commit is left out, as before
+});
+
 test("the rework row splits the window's merged PRs into p0-pipeline's and the rest's, and a side with no pull request reads 記録なし", () => {
   const db = outcomeDb();
   const taskOn = (id: string, process: string | null, issue: number, withProvenance = true) =>
@@ -502,6 +511,102 @@ test("kernel-report --backlog refuses --days and --db, and a config without fiel
     const r = run("--repo-dir", dir);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("fields.kernel がありません");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the drive comparison counts closed PBIs with one Task and one PR per process, and each column by hand", () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchboard-kernel-report-"));
+  try {
+    const path = join(dir, "switchboard.db");
+    new Db(path).close();
+    const raw = new Database(path);
+    const now = Date.parse("2026-12-01T00:00:00Z");
+    const closedAt = "2026-11-25T00:00:00Z";
+    raw.query("INSERT INTO workspaces (id, name, path, kind, created_at, backlog_source) VALUES ('w1', 'w', '/w', 'repo', 1, ?)").run(JSON.stringify({ repository: "o/r" }));
+    let ext = 0;
+    const record = (kind: string, remote: object) => raw.query("INSERT INTO backlog_records (service, host, repository, object_kind, external_id, remote, fetch_state) VALUES ('github', 'github.com', 'o/r', ?, ?, ?, 'ok')").run(kind, String(++ext), JSON.stringify(remote));
+    const issue = (number: number, state: string, parent: number | null, at = closedAt) => record("issue", { number, state, parent, closedAt: state === "CLOSED" ? at : null });
+    const merged = (number: number, closes: number[], files: string[]) => record("pull-request", { number, state: "MERGED", closes, mergedAt: "2026-11-24T00:00:00Z", files, mergeCommit: `m${number}` });
+    const task = (id: string, process: string, pbi: number, action = "complete") =>
+      raw.query("INSERT INTO tasks (id, title, runner, cwd, scope, status, status_at, created_at, updated_at, provenance, workspace_id, stage_issue, stage_action) VALUES (?, ?, 'claude', '/w', '[]', 'done', ?, ?, ?, ?, 'w1', ?, ?)").run(id, id, now, now - 5 * 86_400_000, now, prov(process, "s".repeat(64), 1, process === "p4-drive" ? "drive button" : "backlog stage complete"), pbi, action);
+    const cost = (id: string, usd: number, source = "reported") => raw.query("INSERT INTO ledger (task_id, runner, input_tokens, output_tokens, cache_read, cache_write, cost_usd, source, ts) VALUES (?, 'claude', 0, 0, 0, 0, ?, ?, ?)").run(id, usd, source, now);
+    const job = (id: string, kind: string, asReason: string | null) => raw.query("INSERT INTO jobs (kind, task_id, pr, cwd, status, started_at, as_reason) VALUES (?, ?, 1, '/w', 'pass', ?, ?)").run(kind, id, now, asReason);
+    let seq = 0;
+    const event = (id: string, ev: object) => raw.query("INSERT INTO events VALUES (?, ?, ?, ?)").run(id, ++seq, now, JSON.stringify(ev));
+    const stop = (id: string, stopId: string, reason: string) => event(id, { t: "stop.record", stop: { id: stopId, reason } });
+    const said = (id: string, text: string) => event(id, { t: "message.delta", role: "user", text });
+    // drive PBI 10: Task 11, PR 100 (fixed again within 7 days)
+    issue(10, "CLOSED", null); issue(11, "CLOSED", 10); merged(100, [11], ["a.ts"]);
+    task("d1", "p4-drive", 10); cost("d1", 1); cost("d1", 0.5, "job"); job("d1", "review", null); job("d1", "review", null); job("d1", "review", "attack"); job("d1", "local-ci", null);
+    stop("d1", "merge-ask-100", "decision"); stop("d1", "merge-ask-100", "decision"); stop("d1", "other", "permission");
+    said("d1", "進行型から今の工程に戻しました。理由: x\n\n入口"); said("d1", "進行型から外れました。理由: y"); said("d1", "直してください");
+    // pipeline PBIs 20 and 60: one Task, one PR each
+    issue(20, "CLOSED", null); issue(21, "CLOSED", 20); merged(101, [21], ["b.ts"]);
+    task("p1", "p0-pipeline", 20); cost("p1", 4); job("p1", "review", null); job("p1", "review", null); job("p1", "review", null); stop("p1", "ask", "decision");
+    said("p1", "進行型から今の工程に戻しました。理由: not a drive Task");
+    issue(60, "CLOSED", null); issue(61, "CLOSED", 60); merged(102, [61], ["c.ts"]);
+    task("p2", "p0-pipeline", 60); cost("p2", 2); job("p2", "review", null);
+    // left out: two Tasks (PBI 30), closed before the window (40), still open (50), another stage of PBI 20's Task
+    issue(30, "CLOSED", null); issue(31, "CLOSED", 30); issue(32, "CLOSED", 30); merged(103, [31, 32], ["d.ts"]); task("p3", "p0-pipeline", 30); cost("p3", 100);
+    issue(40, "CLOSED", null, "2026-09-01T00:00:00Z"); issue(41, "CLOSED", 40); merged(104, [41], ["e.ts"]); task("p4", "p0-pipeline", 40); cost("p4", 100);
+    issue(50, "OPEN", null); issue(51, "OPEN", 50); task("p5", "p0-pipeline", 50); cost("p5", 100);
+    issue(70, "CLOSED", null); issue(71, "CLOSED", 70); merged(105, [71], ["f.ts"]); merged(106, [71], ["f.ts"]); task("p7", "p0-pipeline", 70); cost("p7", 100); // one Task, two PRs
+    task("p6", "p0-pipeline", 20, "to-tasks"); cost("p6", 100);
+    raw.close();
+
+    const db = new Database(path, { readonly: true });
+    try {
+      const git = { repository: "o/r", commits: [commit("2026-11-26T00:00:00Z", "fix: a again", ["a.ts"]), commit("2026-11-26T00:00:00Z", "fix: other", ["z.ts"])] };
+      const r = kernelReport(db, { days: 30, now, git });
+      expect(r.drive).toEqual([
+        { process: "p4-drive", pbis: 1, costMedian: 1.5, reviewRoundsMedian: 2, reworked: 1, merged: 1, decisions: 1, returned: 2 },
+        { process: "p0-pipeline", pbis: 2, costMedian: 3, reviewRoundsMedian: 2, reworked: 0, merged: 2, decisions: 1, returned: null },
+      ]);
+      const text = renderReport(r);
+      expect(text).toContain("## PR の後の進行の比較（直近 30 日）");
+      expect(text).toContain("| p4-drive | 1 | $1.50 | 2 | 1 / 1 | 1 | 2 |");
+      expect(text).toContain("| p0-pipeline | 2 | $3.00 | 2 | 0 / 2 | 1 | - |");
+      // without git history the rework cell is unknown, the rest is unchanged
+      expect(kernelReport(db, { days: 30, now }).drive.map((d) => d.reworked)).toEqual([null, null]);
+      // git reading another repository: the PBIs still count in every column but rework
+      const elsewhere = kernelReport(db, { days: 30, now, git: { repository: "o/elsewhere", commits: [] } }).drive;
+      expect(elsewhere.map((d) => [d.pbis, d.reworked])).toEqual([[1, null], [2, null]]);
+      // a history that starts after the PRs merged judges none of them (unknown, not "not reworked")
+      const late = kernelReport(db, { days: 30, now, git: { repository: "o/r", commits: [], since: Date.parse("2026-11-25T00:00:00Z") } }).drive;
+      expect(late.map((d) => [d.pbis, d.reworked])).toEqual([[1, null], [2, null]]);
+      expect(reasonKind("drive button")).toBe("button");
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the drive comparison of a database without the job and event tables is two empty rows", () => {
+  const r = kernelReport(requestDb(), { days: 30, now: 1000 });
+  expect(r.drive.map((d) => [d.process, d.pbis])).toEqual([["p4-drive", 0], ["p0-pipeline", 0]]);
+  expect(renderReport(r)).toContain("| p4-drive | 0 | - | - | - | - | - |");
+});
+
+// A database an older daemon still owns: provenance is there, the jobs table's later columns are not. The read-only report never
+// migrates it and still prints, with the comparison empty.
+test("the report still prints on a database whose jobs table has no as_reason column yet", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kr-old-"));
+  try {
+    const path = join(dir, "switchboard.db");
+    new Db(path).close();
+    const raw = new Database(path);
+    raw.exec("ALTER TABLE jobs DROP COLUMN as_reason");
+    raw.close();
+    const db = new Database(path, { readonly: true });
+    try {
+      expect(renderReport(kernelReport(db, { days: 30 }))).toContain("# カーネルの報告");
+    } finally {
+      db.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

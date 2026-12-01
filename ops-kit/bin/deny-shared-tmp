@@ -15,5 +15,5 @@ const command = input?.tool_input?.command;
 if (input?.tool_name !== "Bash" || typeof command !== "string") process.exit(0);
 const hits = sharedTmpWrites(command);
 if (hits.length === 0) process.exit(0);
-for (const path of hits) console.error(`deny-shared-tmp: /tmp 直下の固定の名前（${path}）に書く・消すコマンドは止めます。W=$(mktemp -d /tmp/<用途>.XXXXXX) の下を使ってください`);
+for (const path of hits) console.error(`deny-shared-tmp: /tmp 直下の固定の名前（${path}）に書く・消すコマンドは止めます。W=$(mktemp -d "\${TMPDIR:-/tmp}/<用途>.XXXXXX") の下を使ってください`);
 process.exit(2);

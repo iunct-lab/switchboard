@@ -1344,13 +1344,13 @@ echo '{"issue":{"number":7,"body":"## A"},"bodyRevision":"r1"}'
   }
 });
 
-test("skills: the wait rule in issue-workflow names --key and the reason a timed-out wait stops with", () => {
+test("skills: the wait rule in issue-workflow names --key and leaves how a timed-out wait stops to the stop-report instructions the app gives (stops.test.ts checks those)", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
   const line = read("issue-workflow")
     .split("\n")
     .find((l) => l.includes("待つのは `ops-kit wait` で、素のループで待たない"));
   expect(line).toBeDefined();
-  for (const part of ["[--key <pr#N|issue#N|job#N>]", "その相手を `--key`", "鍵つきの待ちなら `depends`", "鍵が無く人の答えの待ちでないなら `transient`", "鍵が無く人の答えの待ちなら `decision`"]) expect({ part, says: line!.includes(part) }).toEqual({ part, says: true });
+  for (const part of ["`--key` に付ける", "`sleep` の繰り返しでは待たない", "止まりの報告の指示に従う"]) expect({ part, says: line!.includes(part) }).toEqual({ part, says: true });
 });
 
 test("review-triage-and-merge and cross-runner-review: the PR description is brought up to date once before the merge judgment, and a record left out of it is raised as a nit", () => {

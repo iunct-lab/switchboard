@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, PendingApproval, PolicyInput } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
+import { seenGrantOf } from "../api/asks.ts";
 import { ArtifactBody } from "./Artifacts.tsx";
 import { DeviceAuth } from "./DeviceAuth.tsx";
 import { WaitGroups, type WaitFailure } from "./WaitGroups.tsx";
@@ -111,6 +112,8 @@ function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswe
  */
 export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void }) {
   const { ask: x, busy } = props;
+  // a grant the check folded in is shown and pressed here too: the options' answer is sent with it as the grant seen
+  const grants = x.answers.includes("questions") ? answerButtons(x).filter((b) => b.answer.kind === "grant") : [];
   if (x.answers.includes("questions"))
     return (
       <div className="ask-answer">
@@ -119,6 +122,19 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
             {l}
           </div>
         ))}
+        {grants.length > 0 && (
+          <div className="ask-buttons">
+            {grants.map((b) => (
+              <div key={b.label} className="ask-button">
+                <button className={b.primary ? "pri" : undefined} disabled={busy} onClick={() => props.onAnswer(b.answer)}>
+                  {b.label}
+                  {b.sub && <span className="ask-button-sub">{b.sub}</span>}
+                </button>
+                {b.grant && <div className="ask-grant">{t(m.grant, { grant: b.grant })}</div>}
+              </div>
+            ))}
+          </div>
+        )}
         <QuestionFields ask={x} busy={busy} onAnswer={props.onAnswer} />
       </div>
     );
@@ -480,7 +496,7 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
       setAnsweredRows((r) => [...r, here]);
     };
     api
-      .answerAsk(x.id, answer, policy)
+      .answerAsk(x.id, answer, policy, seenGrantOf(x))
       .then((r) => {
         if (wait) setWaitAnswered((w) => new Map(w).set(x.id, answer.kind === "choice" && answer.choice === wait.keep ? "keep" : "stop"));
         else done({ ask: r.ask ?? x, changes: r.changes.length ? r.changes : undefined });

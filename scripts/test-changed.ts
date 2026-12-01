@@ -7,8 +7,8 @@
 // 使い方: bun scripts/test-changed.ts [--local] [--force]
 // sb-offload があるホストでは、選んだテスト全部（録画を読むものも）を外の 1 本のビルドで回す（local-ci と同じ runBuild /
 // ciScript / parseBuild。docs/design/local-ci-offload.md）。ホストの重い処理の枠は取らない。外が失敗・時間切れ・中断しても
-// ホストで回し直さない。重い処理の枠を取ってホストで回すのは、--local を付けたときと、sb-offload が無いホストだけ
-// （tag-ci.ts の offloadFor。local-ci の --local と同じ選び方。環境変数や設定では切り替えない）。
+// ホストで回し直さない。重い処理の枠を取ってホストで回すのは、--local を付けたときと、sb-offload が無いホストと、
+// マシンの設定 ~/.config/switchboard/offload.json が `{ "use": false }` のホストだけ（tag-ci.ts の offloadFor）。環境変数では切り替えない。
 // 外のビルドは、入力の鍵（選んだテスト・作業ツリーの全ファイル・録画）がまったく同じビルドが 24 時間以内にあれば新しく始めず、
 // そのビルドの結果を受け取る（走っていれば終わるのを待つ）。--force はその 1 回を回し直す。幅は SWITCHBOARD_OFFLOAD_REUSE_HOURS（0 で使い回さない）。
 import { readFileSync } from "node:fs";

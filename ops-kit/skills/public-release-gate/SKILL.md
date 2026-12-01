@@ -17,7 +17,7 @@ description: 公開リポジトリを Public にする前に 1 回、公開に�
 公開に出すツリーは `ops-kit public-sync --dry-run` が作る tree（設定は `ops.config.json` の `publicSync`。除外・書き換え・ホームパスとメールアドレスの検査を通ったもの）。dry-run が exit 1 なら先にその理由を直す。
 
 ```bash
-NAME=<リポジトリ名>; W=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.gate.XXXXXX"); echo "$W"   # 表示されたパスを以後そのまま使う（Bash の呼び出しをまたぐと変数は消える）
+NAME=<リポジトリ名>; W=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.gate.XXXXXX"); echo "$W"   # 表示されたパスを以後そのまま使う
 git fetch -q origin --tags
 ops-kit public-sync --dry-run > "$W/dry-run.txt" 2>&1 || { tail -1 "$W/dry-run.txt"; echo "STOP: dry-run が止まった。先にその理由を直す（この先へ進まない）"; }
 T=$(grep -oE 'with tree [0-9a-f]{40}' "$W/dry-run.txt" | awk '{print $3}')

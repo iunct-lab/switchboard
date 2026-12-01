@@ -71,7 +71,7 @@ export class ArtifactStore {
   constructor(
     private db: Db,
     readonly dir: string,
-    private opts: { /** The task's own temp directory (outside `os.tmpdir()` for Codex). */ privateTmp: (taskId: string) => string; /** Paths never registrable, whatever the scope says (the daemon's token and database). */ deny: string[]; tmpRoots: string[] },
+    private opts: { /** The task's own temp directory (outside `os.tmpdir()`); undefined when its area is not the daemon's alone (then nothing under it is registrable through it). */ privateTmp: (taskId: string) => string | undefined; /** Paths never registrable, whatever the scope says (the daemon's token and database). */ deny: string[]; tmpRoots: string[] },
   ) {
     mkdirSync(dir, { recursive: true });
     this.recover();
@@ -284,7 +284,7 @@ export class ArtifactStore {
     } catch {
       throw new ArtifactError(`${abs} does not exist`, strictGone ? 410 : 400);
     }
-    const allowed = [task.cwd, ...task.scope, ...this.opts.tmpRoots, this.opts.privateTmp(task.id)].flatMap(realOrNone);
+    const allowed = [task.cwd, ...task.scope, ...this.opts.tmpRoots, this.opts.privateTmp(task.id)].filter((p): p is string => !!p).flatMap(realOrNone);
     if (!allowed.some((root) => inside(root, real))) throw new ArtifactError(`${abs} is outside this task's scope, working directory and temp directories`, 403);
     if (this.opts.deny.flatMap(realOrNone).some((d) => inside(d, real) || inside(real, d))) throw new ArtifactError(`${abs} cannot be registered`, 403);
     if (inside(realOrNone(this.dir)[0] ?? this.dir, real)) throw new ArtifactError("the artifacts store itself cannot be registered", 403);

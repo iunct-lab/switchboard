@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { commentOnGithub, createOnGithub, editOnGithub, listFromGithub, viewFromGithub, type Project } from "./backlog-github.ts";
 import { readyGateCheck } from "./gate-keys.ts";
 import { projectOf, type OpsConfig } from "./config.ts";
@@ -24,7 +27,7 @@ export const triageUsage = (phase: boolean) => `triage <issue> <priority> ${phas
 export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [--state open|closed|all] [--fresh] [--json]
       保存済みの Issue を、取得の時刻と同期の状態つきで出す（行: #番号 type OPEN|CLOSED Status 題）。GitHub には問い合わせない
       --search: 題の部分一致（大文字小文字を区別しない）/ --label: すべてを持つもの / --state: 既定 open
-  backlog view <issue> [--change] [--fresh] [--json]
+  backlog view <issue> [--change] [--fresh] [--json] [--body-out]
       Issue 1 件（本文、コメント、Project のフィールド、送信待ち、同期の状態）。<issue> は番号か、ここで作ってまだ番号の無い Issue の localId。保留中の編集（競合・失敗・結果不明）は「保留:」の行に理由つき
   backlog retry <issue>
       GitHub が受け付けなかった（失敗で保留中の）編集を、原因を直した後に全部送り直す（アプリの Task の中だけ）。無ければ 1
@@ -37,7 +40,9 @@ export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [
       --change（view / edit / comment）: <issue> を Issue ではなくローカルの「変更」の番号として読む・書く
   backlog edit <issue> [--title <t>] [--body-file <f|->] [--rev <版>] [--add-label <l>]... [--remove-label <l>]... [--state open|closed]
                [--reason completed|not-planned] [--milestone <m> | --no-milestone] [--parent <n> | --no-parent] [--allow-empty]
-      --rev: --body-file の本文を読んだときの版（backlog view <n> --json | jq -r .bodyRevision）。アプリ経由では --body-file に必須。読んだ後に本文が変わっていれば保存せず 1（読み直して書き直す）
+      --rev: --body-file の本文を読んだときの版。省くと、F=$(backlog view <n> --body-out) で取ったファイル（CLI が Task の一時フォルダに作り、パスを出す）なら、取ったときの版を使う（版はファイルと一緒に CLI が記録する。ほかの view では動かない）。
+             記録が無ければ 1。読んだ後に本文が変わっていれば 1（--body-out で取り直して書き直す）。保存できたら、そのファイルの記録は新しい版になる
+             アプリ経由では --body-file に版が要る。読んだ後に本文が変わっていれば保存せず 1（読み直して書き直す）
       --body-file: 本文が先頭 null だけ、または type:pbi の必須の節・**Story Points**: の行を失う本文は保存せず 1（押し切る口は無い。節を消す --allow-empty でも同じ）
       --reason: 閉じた理由（--state closed と一緒だけ。重複・やらないと決めた Issue は not-planned。閉じている Issue の理由の付け替えも同じ形）
   backlog comment <issue> --body-file <f|->
@@ -55,6 +60,71 @@ export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [
       （--fresh は何もしない、--workspace は 1、set / triage / --field は ops.config.json の Project）。
       BACKLOG_URL があってアプリに届かなければ GitHub に切り替えず 2
       リポジトリは --workspace <id>、無ければ GH_REPO、無ければ BACKLOG_WORKSPACE（GitHub 連携の無い workspace の Task にアプリが渡す）、無ければ origin`;
+
+/**
+ * The one record of the revision a body file was read at: `backlog view <n> --body-out` writes the body into a file of
+ * the CLI's own choosing (under the Task's temp area: an auto-allowed command never writes a path the caller names) and
+ * this record beside it, so the revision travels with the file the edit is built in. `backlog edit --body-file <that
+ * file>` without --rev sends the recorded revision — of the same workspace and issue (or local change) — and no other
+ * read moves it: a view whose body the agent never looked at (piped to jq, written for a reviewer) cannot stand in for
+ * the read the body came from. A folder per Task (OPS_KIT_TASK_ID); null without a Task id: nothing is shared across callers.
+ */
+type BodyRead = { workspaceId: string; ref: string; change: boolean; revision: string };
+const safeName = (v: string) => v.replace(/[^A-Za-z0-9_-]/g, "_");
+/** The Task's folder of body files: made 0700, and used only when it is a real directory of this user (not a link somebody put there). */
+function bodyDir(env: Record<string, string | undefined>): string | null {
+  const task = env.OPS_KIT_TASK_ID;
+  if (!task) return null;
+  const dir = join(env.TMPDIR || tmpdir(), `ops-kit.backlog-read.${safeName(task)}`);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    return st.isDirectory() && (typeof process.getuid !== "function" || st.uid === process.getuid()) ? realpathSync(dir) : null;
+  } catch {
+    return null;
+  }
+}
+/**
+ * A body file of an issue (or local change) in the Task's folder, new for every read: two reads of the same issue in one
+ * Task (two subagents, or one read after another) never share a file, so one's record cannot become the other's.
+ */
+const bodyFileOf = (dir: string, read: Omit<BodyRead, "revision">) => join(dir, `${safeName(read.workspaceId)}.${read.change ? "change" : "issue"}.${safeName(read.ref)}.${randomBytes(6).toString("hex")}.md`);
+/** Writes `body` to a new file of the CLI's with the record of its revision beside it; the file's path, or null when it cannot be kept. */
+function writeBodyRead(env: Record<string, string | undefined>, read: BodyRead, body: string): string | null {
+  const dir = bodyDir(env);
+  if (!dir) return null;
+  const file = bodyFileOf(dir, read);
+  try {
+    // made anew (wx): never written through a link left at the name
+    writeFileSync(file, body, { mode: 0o600, flag: "wx" });
+    writeFileSync(`${file}.rev`, JSON.stringify(read), { mode: 0o600, flag: "wx" });
+    return file;
+  } catch {
+    return null;
+  }
+}
+/** The record of `file` when it is the CLI's own body file of this Task; undefined for any other path. */
+function recordedBodyRead(env: Record<string, string | undefined>, file: string): BodyRead | undefined {
+  const dir = bodyDir(env);
+  try {
+    if (!dir || dirname(realpathSync(file)) !== dir) return undefined;
+    return JSON.parse(readFileSync(`${realpathSync(file)}.rev`, "utf8")) as BodyRead;
+  } catch {
+    return undefined;
+  }
+}
+/** After an edit of the CLI's body file: the record moves to `revision`, or goes (null). */
+function moveBodyRead(env: Record<string, string | undefined>, file: string, read: BodyRead | null): void {
+  const dir = bodyDir(env);
+  try {
+    if (!dir || dirname(realpathSync(file)) !== dir) return;
+    const rev = `${realpathSync(file)}.rev`;
+    rmSync(rev, { force: true });
+    if (read) writeFileSync(rev, JSON.stringify(read), { mode: 0o600, flag: "wx" });
+  } catch {
+    // without the record the next edit asks for a read
+  }
+}
 
 const EMPTY_BODY = (sub: string) => `backlog ${sub}: 本文が空なので保存しません（--body-file の前段の失敗を確かめる。空にするなら --allow-empty）`;
 
@@ -203,7 +273,7 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
       const kinds = [...new Set(texts.flatMap((t) => (t ? findSecrets(t, hostAws(env as NodeJS.ProcessEnv)).map((h) => h.kind) : [])))];
       if (kinds.length) throw new Refused(`認証に使える値（${kinds.join(", ")}）が含まれるので送りません。値を消してから実行してください`);
     };
-    const edit = async (ref: string, body: Record<string, unknown>, showRevision = false) => {
+    const edit = async (ref: string, body: Record<string, unknown>, showRevision = false, onSaved?: (saved: Detail | null) => void) => {
       const ws = await workspace();
       if (!asChange && env.BACKLOG_URL && /^[0-9]+$/.test(issueRef(ref)) && (body.fields as Record<string, unknown> | undefined)?.Status === "Ready") {
         const read = async (n: number) => (await api("GET", `/${n}?workspaceId=${encodeURIComponent(ws.workspaceId)}`)) as Detail;
@@ -216,6 +286,7 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
       else {
         // the save is done: a failed read of the new revision does not make it a failure
         const saved = (await api("GET", `/${encodeURIComponent(issueRef(ref))}?workspaceId=${encodeURIComponent(ws.workspaceId)}${asChange ? "&change=1" : ""}`).catch(() => null)) as Detail | null;
+        onSaved?.(saved);
         io.out(saved ? `#${issueRef(ref)} を保存しました（版 ${saved.bodyRevision}）` : `#${issueRef(ref)} を保存しました（版は読めませんでした。次に保存する前に view --json の .bodyRevision で読み直す）`);
       }
       return 0;
@@ -254,8 +325,10 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
         return 0;
       }
       case "view": {
+        const bodyOut = has("--body-out");
         const [ref, ...extra] = args;
-        if (!ref || extra.length) throw new Refused("backlog view <issue> [--change] [--fresh] [--json]");
+        if (!ref || extra.length) throw new Refused("backlog view <issue> [--change] [--fresh] [--json] [--body-out]");
+        if (bodyOut && (direct || !env.OPS_KIT_TASK_ID)) throw new Refused("--body-out はアプリの Task の中だけ（本文のファイルは Task の一時フォルダに CLI が作る。Task の外では view --json の .issue.body と .bodyRevision を使う）");
         if (direct) {
           const d = await viewFromGithub(direct.gh, await githubRepo(), await direct.project(), number(ref));
           io.out(asJson ? JSON.stringify(d) : formatDetail(d));
@@ -264,6 +337,15 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
         let ws = await workspace(!fresh);
         if (fresh) await settle(ws);
         const d = (await api("GET", `/${encodeURIComponent(issueRef(ref))}?workspaceId=${encodeURIComponent(ws.workspaceId)}${mark}`)) as Detail;
+        if (bodyOut) {
+          // the body and the record of the revision it was read at, together, in the CLI's own file: the edit of that file goes with this read
+          const file = d.bodyRevision ? writeBodyRead(env, { workspaceId: ws.workspaceId, ref: issueRef(ref), change: asChange, revision: d.bodyRevision }, d.issue.body) : null;
+          if (!file) throw new Refused("--body-out: 本文のファイルを Task の一時フォルダに作れませんでした。view --json の .issue.body と .bodyRevision（--rev）を使ってください");
+          // the path alone on stdout: F=$(ops-kit backlog view <n> --body-out)
+          io.err(`本文を書きました（版 ${d.bodyRevision}）。このファイルを直して backlog edit --body-file <このファイル> で保存できます（--rev は要りません）`);
+          io.out(file);
+          return 0;
+        }
         io.out(asJson ? JSON.stringify(d) : formatDetail(d));
         return 0;
       }
@@ -297,8 +379,9 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
       case "edit": {
         const [ref] = args.splice(0, 1);
         const title = take("--title");
-        const body = await text(take("--body-file"));
-        const rev = take("--rev");
+        const bodyFile = take("--body-file");
+        const body = await text(bodyFile);
+        const explicitRev = take("--rev");
         const allowEmpty = has("--allow-empty");
         const add = takeAll("--add-label");
         const remove = takeAll("--remove-label");
@@ -313,7 +396,16 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
           throw new Refused("backlog edit <issue> [--title <t>] [--body-file <f|->] [--rev <版>] [--add-label <l>]... [--remove-label <l>]... [--state open|closed] [--reason completed|not-planned（--state closed と一緒だけ）] [--milestone <m> | --no-milestone] [--parent <n> | --no-parent] [--allow-empty]");
         if (body !== undefined && !body.trim() && !allowEmpty) throw new Refused(EMPTY_BODY("edit"));
         // the app's save is checked against the version the body was read at; without it a save would put over a newer one unseen
-        if (!direct && body !== undefined && rev === undefined) throw new Refused("backlog edit: --body-file には読んだ版が要ります（ops-kit backlog view <n> --json | jq -r .bodyRevision を --rev に渡す）");
+        // without --rev: the revision the body file was read at (`view --body-out`), when it is a read of this very issue.
+        // Never a revision fetched now, nor the one of some other read: either would pass with a body built from an older one
+        const target = !direct && body !== undefined ? { workspaceId: (await workspace()).workspaceId, ref: issueRef(ref), change: asChange } : undefined;
+        const read = target && bodyFile !== undefined && bodyFile !== "-" ? recordedBodyRead(env, bodyFile) : undefined;
+        const recorded = read && target && read.workspaceId === target.workspaceId && read.ref === target.ref && read.change === target.change ? read.revision : undefined;
+        const rev = explicitRev ?? recorded;
+        if (!direct && body !== undefined && rev === undefined) {
+          const flags = `${asChange ? " --change" : ""}${explicit !== undefined ? ` --workspace ${explicit}` : ""}`;
+          throw new Refused(`backlog edit: --body-file には読んだ版が要ります。F=$(ops-kit backlog view ${ref.replace(/^#/, "")}${flags} --body-out) で本文のファイルを取り、そのファイルを直して --body-file "$F" に渡す（版は CLI が持つ）か、--rev に読んだ版を渡す`);
+        }
         noSecrets(title, body, milestone ?? undefined, ...add);
         // a body that loses what the Issue had is not saved: read the Issue as it is now, before anything is sent
         if (body !== undefined) {
@@ -349,7 +441,11 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
           io.out(`#${number(ref)} を保存しました`);
           return 0;
         }
-        return await edit(ref, input, body !== undefined);
+        // after the save the file holds what was saved: its record moves to the new revision when the stored body is that
+        // very body (another save in between is not this file's read), else it goes and the next edit needs a new read
+        return await edit(ref, input, body !== undefined, (saved) => {
+          if (target && bodyFile !== undefined && bodyFile !== "-") moveBodyRead(env, bodyFile, saved?.bodyRevision && saved.issue.body === body ? { ...target, revision: saved.bodyRevision } : null);
+        });
       }
       case "comment": {
         const [ref] = args.splice(0, 1);

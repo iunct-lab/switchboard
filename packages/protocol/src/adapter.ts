@@ -73,9 +73,11 @@ export interface StartOptions {
    */
   allow?: string[];
   /**
-   * A directory only this task writes under: the temp area of a runner that cannot run `guards`. Codex makes it
+   * A directory only this task writes under: the task's own temp area. Codex (which cannot run `guards`) makes it
    * TMPDIR and a writable root and closes the rest of /tmp, so a fixed name there fails with a read-only error and
-   * cannot meet another session's files. Claude Code ignores it. The daemon creates it and removes it when the task ends.
+   * cannot meet another session's files. Claude Code makes it TMPDIR only (its `guards` stay). The daemon creates it
+   * at each start and keeps it after the task ends (a reply continues the task with its files); its sweep at startup
+   * removes those of tasks that ended days ago.
    */
   privateTmp?: string;
   /**

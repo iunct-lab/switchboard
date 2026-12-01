@@ -61,14 +61,19 @@ export abstract class TaskEvents extends TaskManagerState {
 
   /**
    * Record a stop the runner reported: task.note's `stop` or a `switchboard-stop` fence. Its id is the runner's
-   * within this task. The answer is the one it names (an Issue comment), else the newest one this stop or the same
-   * work + op + target already had — never one made up from the conversation. The same report twice (a note and a
+   * within this task. The answer is the one it names (an Issue comment), else the one this stop already had; only the first
+   * record of a new id copies the newest answer of the same op + target among this Task's stops, and only from a stop that said
+   * the same grant. A stop reported again keeps its own
+   * answer and takes none it was not there for — never one made up from the conversation. The same report twice (a note and a
    * fence) is recorded once. A retry is reserved only by the bounded rule (`reserveStopRetry`) and only for the
    * next attempt: one refused is recorded as waiting / exhausted with the reason, and the caller hears why.
    */
-  recordStop(taskId: string, report: StopReport): { ok: true; stop: StopRecord } | { ok: false; why: string } {
+  recordStop(taskId: string, report: StopReport, by: "runner" | "daemon" = "daemon"): { ok: true; stop: StopRecord } | { ok: false; why: string } {
     const task = this.mustGet(taskId);
     this.requireOwn(task);
+    // the runner's own report (its fence, its task.note) during a tool approval's wait: the daemon's writes of a stop are not
+    const wait = by === "runner" ? this.live.get(taskId)?.approvalWait : undefined;
+    if (wait) wait.reported = true;
     const now = Date.now();
     report = meetEndedJobs(report, (jobId) => {
       const j = this.db.getJob(jobId);
@@ -77,12 +82,21 @@ export abstract class TaskEvents extends TaskManagerState {
     const id = `${taskId}/${report.id}`;
     const known = stopRecordsFor(this.db, task);
     const prev = known.filter((r) => r.id === id).at(-1);
-    const place = known.filter((r) => r.op === report.op && r.target === report.target && r.answer).at(-1);
+    // the newest answer at the place, given to a stop of this Task that said the same grant: one given to a stop with another
+    // grant (or none) did not answer this grant, and one from another Task of the same work is not on the records this Task's
+    // questions are read from (the stop it marked is not), so a stop that shows it is not taken as answered — it is asked again
+    // Only from a stop the answer marked (it was there when the answer came, as `answerOwner` reads a mark): a stop that only
+    // carries a copy is not the one the answer was to, so a copy of a copy is never taken
+    const cameAt = (sid: string) => known.find((r) => r.id === sid)?.at ?? Infinity;
+    const place = known.filter((r) => r.op === report.op && r.target === report.target && r.answer && r.work.taskId === task.id && r.answer.at >= cameAt(r.id)).at(-1);
+    // the grant that stop said when the answer came (its record from then; a later report with another grant does not move it)
+    const then = place && known.filter((r) => r.id === place.id && r.at <= place.answer!.at).at(-1);
+    const placeAnswer = place && then && (then.grant ?? null) === (report.grant ?? null) ? place.answer : null;
     const named = report.answer && (prev?.answer?.ref === report.answer ? prev.answer : { ref: report.answer, at: now });
     const { answer: _, ...rest } = report;
     // an action reported without a time keeps the one it was first recorded with
     const actions = rest.actions.map((a) => (a.at ? a : { ...a, at: prev?.actions.find((p) => p.attempt === a.attempt && p.what === a.what)?.at ?? now }));
-    const stop: StopRecord = { ...rest, actions, id, work: stopWork(task), answer: named || prev?.answer || place?.answer || null, at: now };
+    const stop: StopRecord = { ...rest, actions, id, work: stopWork(task), answer: named || (prev ? prev.answer : placeAnswer) || null, at: now };
     if (stop.state === "retrying") {
       const r = reserveStopRetry(prev, stop);
       if (!r.ok) {
@@ -111,6 +125,16 @@ export abstract class TaskEvents extends TaskManagerState {
    */
   recordStopEvent(taskId: string, stop: StopRecord): void {
     this.record(taskId, { t: "stop.record", stop });
+    this.outcomeFromRecords(taskId);
+  }
+
+  /**
+   * Set the Task's `outcome` from its stop records (the rule of `recordStopEvent`). Also when a tool approval brings the
+   * Task back to `running` and the turn's stops had set the outcome before the wait, or the runner reported a stop during it: the wait resets it to `unknown`, and a stop
+   * the approval did not answer (one showing a grant) is still the person's open question. A turn whose stops had set none stays
+   * `unknown` (the judge decides it).
+   */
+  private outcomeFromRecords(taskId: string): void {
     const cur = this.db.getTask(taskId);
     if (!cur || cur.reviewedAt !== null) return;
     const records = this.db.listStopRecords([taskId]);
@@ -344,7 +368,10 @@ export abstract class TaskEvents extends TaskManagerState {
         break;
       case "permission.ask":
         live.pendingPermissions.set(ev.id, { ask: ev, at: env.ts }); // the recorded event's time, as the transcript and /api/queue show it
-        if (IN_FLIGHT.has(task.status)) this.transition(taskId, "waiting");
+        if (IN_FLIGHT.has(task.status)) {
+          if (task.status !== "waiting") live.approvalWait = { outcome: task.outcome, reported: false };
+          this.transition(taskId, "waiting");
+        }
         break;
       case "question.ask":
         live.turnQuestion = true;
@@ -352,7 +379,15 @@ export abstract class TaskEvents extends TaskManagerState {
         break;
       case "permission.resolved":
         live.pendingPermissions.delete(ev.id);
-        if (task.status === "waiting" && live.pendingPermissions.size === 0) this.transition(taskId, "running");
+        if (task.status === "waiting" && live.pendingPermissions.size === 0) {
+          this.transition(taskId, "running");
+          // the wait reset the outcome: set it from the stops again when the turn's stops had set one before it, or the runner
+          // reported a stop during it (`recordStop` from its fence or task.note; an answer's own mark or the daemon writing a stop again is not one) — not for an older turn's stop
+          // alone (that turn's reply is the judge's)
+          const w = live.approvalWait;
+          if (w && (w.outcome !== "unknown" || w.reported)) this.outcomeFromRecords(taskId);
+          live.approvalWait = undefined;
+        }
         break;
       case "usage":
         if (ev.source === "reported" && !ev.cumulative) {
@@ -471,14 +506,15 @@ export abstract class TaskEvents extends TaskManagerState {
 
   /**
    * Stop reports in the runner's own reply: assistant text only — a tool's output or the person's message is
-   * never read; a tool call, an ask, the turn's end or the person's message closes the message. A person's answer to an ask answers the task's open stops that wait on one.
+   * never read; a tool call, an ask, the turn's end or the person's message closes the message. A person's answer to a tool's approval answers the task's open stops that wait on one and show no grant.
    */
   private readStops(taskId: string, live: LiveSession, ev: AgentEvent, seq: number, ts: number) {
     if (ev.t === "stop.record") return;
     // the reply's own text and the person's next message, after they are recorded; the other ends were read before (onEvent)
     if (ev.t === "message.delta") this.readFences(taskId, live, ev);
-    // an answer to an ask answers the stops waiting on one (permission / decision), not a CI wait or a usage limit
-    if (ev.t === "permission.resolved" && ev.by === "user") this.moveOpenStops(taskId, (s) => (s.reason === "permission" || s.reason === "decision" ? { ...s, answer: { ref: `seq:${seq}`, at: ts } } : null));
+    // an approval answers the stops waiting on one (permission / decision) that show no grant: a stop showing a grant
+    // is answered by that grant's answer only. Not a CI wait or a usage limit
+    if (ev.t === "permission.resolved" && ev.by === "user") this.moveOpenStops(taskId, (s) => ((s.reason === "permission" || s.reason === "decision") && !s.grant ? { ...s, answer: { ref: `seq:${seq}`, at: ts } } : null));
   }
 
   /**
@@ -488,7 +524,7 @@ export abstract class TaskEvents extends TaskManagerState {
   private readFences(taskId: string, live: LiveSession, ev: AgentEvent) {
     const text = ev.t === "message.delta" && ev.role === "assistant" ? ev : null;
     const reports = text ? live.stopReader.feed(text.text, text.messageId) : live.stopReader.end();
-    for (const r of reports) this.recordStop(taskId, r);
+    for (const r of reports) this.recordStop(taskId, r, "runner");
     const found = text ? live.artifactReader.feed(text.text, text.messageId) : live.artifactReader.end();
     for (const a of found) this.saveArtifact(taskId, a);
   }

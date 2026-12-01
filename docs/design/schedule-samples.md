@@ -130,7 +130,13 @@ Analyses the evaluations of this workspace's Tasks of the last week and files on
 - **File**: to the repository, improvements of its instructions and structure; to Switchboard itself, routing rules,
   default models, the wording of skills. Title `評価の週報（<workspace name>）: <the Monday of the week, YYYY-MM-DD>`.
   Search first, as "Where a sample files its request" says. `## 要望` has at most three proposals, only for clusters no
-  Issue handles, one line each, largest effect first, each saying which document, rule or default changes and how;
+  Issue handles, one line each, largest effect first, each saying which document, rule or default changes and how, and
+  whether it removes, shortens or adds. Prefer removing or shortening a rule; a proposal that adds a rule, check,
+  refusal or mandatory record names what would otherwise break (a secret, data, an approval, an irreversible outward
+  action, a merge without review, a decision of the person) or a failure seen at least twice (Task ids), and a rule it
+  lets us remove. When the repository keeps a ledger of its mechanisms (what each one caught), read it, put the new
+  counts in `## 分析` (in the report when nothing is filed), and propose removing a mechanism that caught nothing and stopping a question that only ever got
+  yes (the ledger itself is changed by the pull request that acts on the proposal);
   `## 扱い中` is the table of the Issues that already handle a cluster. `## 分析` has a table (kind / count / up to
   three Task ids), the suspected causes and the proposals not taken; the rows for a changed model, a changed effort, an
   unknown model and the gap to the person's score are there also when they are 0. `## 分析` also has the five stages of
@@ -172,12 +178,15 @@ Collects the kinds of review comment that came up twice or more in this workspac
 - **Read**: the pull requests merged or closed in the last 30 days and their comments, over REST only
   (`gh api repos/<owner>/<name>/pulls/<n>/comments` and `.../issues/<n>/comments`), whoever the reviewer was (a
   subagent, another runner, a person).
-- **Sort** each recurring comment into: an instruction was missing (writing it into `CLAUDE.md`, `AGENTS.md`, a skill
-  or a design note would have prevented it) / a design rule was read differently / a kind of test was missing / a habit
-  of the code itself.
+- **Sort** each recurring comment into: the comment itself asks for more than the change needs (a guard for a path
+  nobody uses, an edge case nobody hit, form for its own sake: the fix is to loosen the review or remove a rule) / an
+  instruction was missing (writing it into `CLAUDE.md`, `AGENTS.md`, a skill or a design note would have prevented it)
+  / a design rule was read differently / a kind of test was missing / a habit of the code itself. Count the first kind
+  before the others.
 - **File**: to the repository, what its own documents can prevent; to Switchboard itself, what a shared skill
   (`ops-kit/skills`) or Switchboard's own behaviour can prevent. Title `レビュー指摘の傾向（<workspace name>）: <YYYY-MM>`.
-  `## 要望` has at most five proposals, one line each: which section of which document gets what. `## 集計` is a table
+  `## 要望` has at most five proposals, one line each: which section of which document gets what, removals first. A
+  proposal that adds a rule names a rule it lets us remove. `## 集計` is a table
   (kind of comment / count / up to three pull requests). Comments are summarised, not copied.
 
 ### Ideas from upstream changes

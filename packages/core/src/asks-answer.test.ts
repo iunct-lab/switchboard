@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentEvent, Ask, AskAnswerResult, AskQuestion, AskChanged, AskList, Backlog, RunnerAdapter, RunnerSession, Task } from "@switchboard/protocol";
 import { mergeGranted } from "../../../ops-kit/src/backlog-client.ts";
 import { importing } from "../fixtures/github-import.ts";
-import { REPORT_LANGUAGE_LINE } from "./stops.ts";
+import { REPORT_LANGUAGE_LINE, StopReport } from "./stops.ts";
 import { answerStoredDecision, commentStoredIssue, screenAnswer } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { loadConfig } from "./config.ts";
@@ -98,7 +98,12 @@ async function boot(gh: GhRunner, adapter: RunnerAdapter = holding, pulls: Array
 const asks = async (base: string) => ((await (await fetch(`${base}/api/asks`)).json()) as AskList).asks;
 const decisionOf306 = async (base: string) => (await asks(base)).find((a) => a.kind === "decision" && a.pbi?.number === 306)!;
 /** The screen's answer: the headers a browser adds on its own page (`page: false` = a bare call, as a Task's curl sends). */
-const answer = (base: string, id: string, a: unknown, page = true, more: object = {}) => fetch(`${base}/api/asks/answer`, { method: "POST", headers: page ? { origin: base, "sec-fetch-site": "same-origin" } : {}, body: JSON.stringify({ id, answer: a, ...more }) });
+/** An answer in words or by an option to a Task's stop or check carries the grant the question shows now, as the screen sends it, unless `more` names `seenGrant` (even as undefined: the old form with none). */
+const answer = async (base: string, id: string, a: unknown, page = true, more: object = {}) => {
+  const kind = (a as { kind?: string }).kind;
+  if (!("seenGrant" in more) && (id.startsWith("stop:") || id.startsWith("check:")) && kind !== "grant") more = { ...more, seenGrant: (await asks(base)).find((x) => x.id === id)?.grant ?? null };
+  return fetch(`${base}/api/asks/answer`, { method: "POST", headers: page ? { origin: base, "sec-fetch-site": "same-origin" } : {}, body: JSON.stringify({ id, answer: a, ...more }) });
+};
 /** What waits to be sent to GitHub: per operation, its Issue's number, kind, field and what is sent. */
 const queued = () =>
   core!.db.listPendingBacklogOperations().map((o) => {
@@ -1385,7 +1390,7 @@ describe("POST /api/asks/answer — the stop the person saw", () => {
   const userTurns = (id: string) => core!.db.listEvents(id).filter((e) => e.ev.t === "message.delta" && e.ev.role === "user").map((e) => (e.ev as { text: string }).text);
   const grantCount = (taskId: string) => (core!.db.sqlite.query("SELECT count(*) AS n FROM task_grants WHERE task_id = ?").get(taskId) as { n: number }).n;
   /** A permission stop of the stage Task `t` of Issue 306, written straight to its log (the outcome its record would set is set by hand). */
-  const refuse = (t: Task, id: string, grant: string, at = Date.now()) => {
+  const refuse = (t: Task, id: string, grant: string | null, at = Date.now()) => {
     core!.db.appendEvent(t.id, { t: "stop.record", stop: { id, work: { workspaceId: meta().id, issue: 306, taskId: t.id }, op: "gh pr merge", target: "PR", reason: "permission", evidence: "refused", safety: "before-effect", conditions: [], answer: null, actions: [], state: "waiting", grant, at } });
     core!.db.updateTask(t.id, { outcome: "needs_action" });
   };
@@ -1465,6 +1470,37 @@ describe("POST /api/asks/answer — the stop the person saw", () => {
     expect(userTurns(id)).toEqual([GB]);
   });
 
+  test("words seen grant: an answer in words carries the grant the screen showed — another grant now is 409 and nothing reaches the Task, none sent is 400", async () => {
+    const base = await boot(fakeGh({ pr: PR12 }).gh, scripted([checkTurn(CONTINUE_QS), []]));
+    const id = ((await (await fetch(`${base}/api/tasks`, { method: "POST", body: JSON.stringify({ cwd: home, title: "check me", prompt: "go", runner: "claude" }) })).json()) as Task).id;
+    await until(() => core!.db.getTask(id)!.status !== "running");
+    const refused = (grant: string) => {
+      core!.db.appendEvent(id, { t: "stop.record", stop: { id: "s1", work: { workspaceId: null, issue: null, taskId: id }, op: "gh pr merge", target: "PR", reason: "permission", evidence: "refused", safety: "before-effect", conditions: [], answer: null, actions: [], state: "waiting", grant, at: Date.now() } });
+      core!.db.updateTask(id, { outcome: "needs_action" });
+    };
+    const check = async () => (await asks(base)).find((a) => a.kind === "check" && a.task?.id === id)!;
+    const words = { kind: "questions", answers: [{ choices: ["A: 続ける"] }] };
+    refused(GA);
+    const seen = await check();
+    expect(seen).toMatchObject({ grant: GA, answers: ["grant", "questions"] });
+    await Bun.sleep(2);
+    refused(GB);
+    // the screen showed A; the stop shows B now (the check's id did not move)
+    const r = await answer(base, seen.id, words, true, { seenGrant: GA });
+    expect(r.status).toBe(409);
+    expect((await r.json()) as AskChanged).toMatchObject({ error: "問いが新しくなりました", current: { id: seen.id, grant: GB } });
+    // an answer with no grant seen is the old form: not taken
+    const old = await answer(base, seen.id, words, true, { seenGrant: undefined });
+    expect(old.status).toBe(400);
+    expect(((await old.json()) as { error: string }).error).toContain("seenGrant");
+    await Bun.sleep(50);
+    expect(userTurns(id)).toEqual([]);
+    // what the screen shows now goes through
+    expect((await answer(base, seen.id, words, true, { seenGrant: GB })).status).toBe(200);
+    await until(() => userTurns(id).length === 1);
+    expect(userTurns(id)).toEqual(["- 続けるか: A: 続ける"]);
+  });
+
   test("grant changed while sending: the stop reported with another grant while the PR's head is read is 409 — nothing is sent and no grant is recorded", async () => {
     const fake = fakeGh({ pr: PR12 });
     let t!: Task;
@@ -1514,6 +1550,118 @@ describe("POST /api/asks/answer — the stop the person saw", () => {
     expect(userTurns(t.id)).toEqual([]);
     expect(grantCount(t.id)).toBe(0);
     expect(core!.db.getTask(t.id)).toMatchObject({ resumeAt, resumeReason: "limit" });
+  });
+
+  test("reported again takes no answer: a stop that came while another grant was answered, reported again, keeps no copy of that answer and stays the person's open question", async () => {
+    let t!: Task;
+    // the Task stops at the same place with another grant while the reply is sent, and reports that stop again afterwards
+    const base = await boot(fakeGh({ pr: PR12 }).gh, echoing(() => refuse(t, `${t.id}/s2`, GB)));
+    t = stage();
+    refuse(t, `${t.id}/s1`, GA, Date.now() - 30_000);
+    const seen = await stopOf306(base);
+    expect((await answer(base, seen.id, { kind: "grant", grant: GA })).status).toBe(200);
+    await until(() => userTurns(t.id).length === 1);
+    const report = StopReport.parse({ id: "s2", op: "gh pr merge", target: "PR", reason: "permission", evidence: "refused", grant: GB, actions: [{ attempt: 1, what: "もう一度試した", ok: false }] });
+    expect(core!.tasks.recordStop(t.id, report)).toMatchObject({ ok: true });
+    core!.db.updateTask(t.id, { outcome: "needs_action" });
+    const mine = core!.db.listStopRecords([t.id]).filter((s) => s.id === `${t.id}/s2`);
+    expect(mine.length).toBeGreaterThan(1);
+    expect(mine.at(-1)!.answer ?? null).toBeNull();
+    expect(await stopOf306(base)).toMatchObject({ state: "open", needs: "person", grant: GB, answers: ["grant", "text"] });
+  });
+
+  test("words mark the stops that were there: a stop with no grant that came while the reply was sent stays the person's open question", async () => {
+    let t!: Task;
+    const base = await boot(fakeGh({ pr: PR12 }).gh, echoing(() => refuse(t, "s2", null)));
+    t = stage();
+    refuse(t, "s1", GA, Date.now() - 30_000);
+    const seen = await stopOf306(base);
+    expect((await answer(base, seen.id, { kind: "text", text: "確かめてから続けて" })).status).toBe(200);
+    await until(() => userTurns(t.id).length === 1);
+    core!.db.updateTask(t.id, { outcome: "needs_action" });
+    const latest = new Map(core!.db.listStopRecords([t.id]).map((s) => [s.id.split("/").at(-1), s]));
+    expect(latest.get("s1")!.answer?.ref).toMatch(/^seq:/);
+    expect(latest.get("s2")!.answer ?? null).toBeNull();
+    expect(await stopOf306(base)).toMatchObject({ state: "open", needs: "person", grant: null });
+  });
+
+  test("grant gone: a stop shown with a grant that is reported again without one takes no grant — 409 with the question now, nothing is sent", async () => {
+    const base = await boot(fakeGh({ pr: PR12 }).gh, echoing());
+    const t = stage();
+    const at = Date.now() - 30_000;
+    const decide = (grant: string | null) => {
+      core!.db.appendEvent(t.id, { t: "stop.record", stop: { id: "s1", work: { workspaceId: meta().id, issue: 306, taskId: t.id }, op: "gh pr merge", target: "PR", reason: "input", evidence: "ask", safety: "before-effect", conditions: [], answer: null, actions: [], state: "waiting", grant, at } });
+      core!.db.updateTask(t.id, { outcome: "needs_action" });
+    };
+    decide(GA);
+    const seen = await stopOf306(base);
+    expect(seen).toMatchObject({ grant: GA, answers: ["grant", "text"] });
+    // the same stop (same id: the same millisecond) now has no grant, so the question takes words only
+    decide(null);
+    expect(await stopOf306(base)).toMatchObject({ id: seen.id, grant: null, answers: ["text"] });
+    const r = await answer(base, seen.id, { kind: "grant", grant: GA });
+    expect(r.status).toBe(409);
+    const body = (await r.json()) as AskChanged;
+    expect(body.error).toBe("問いが新しくなりました");
+    expect(body.current).toMatchObject({ id: seen.id, grant: null });
+    await Bun.sleep(50);
+    expect(userTurns(t.id)).toEqual([]);
+    expect(grantCount(t.id)).toBe(0);
+  });
+
+  describe("folded card through", () => {
+    const refusedOf = (id: string, grant: string) => {
+      core!.db.appendEvent(id, { t: "stop.record", stop: { id: "s1", work: { workspaceId: meta().id, issue: null, taskId: id }, op: "gh pr merge", target: "PR", reason: "permission", evidence: "refused", safety: "before-effect", conditions: [], answer: null, actions: [], state: "waiting", grant, at: Date.now() } });
+      core!.db.updateTask(id, { outcome: "needs_action" });
+    };
+    const checkOf = async (base: string) => {
+      const id = ((await (await fetch(`${base}/api/tasks`, { method: "POST", body: JSON.stringify({ cwd: home, title: "check me", prompt: "go", runner: "claude", workspaceId: meta().id }) })).json()) as Task).id;
+      await until(() => core!.db.getTask(id)!.status !== "running");
+      return id;
+    };
+    const stops = async (base: string, id: string) => (await asks(base)).filter((a) => a.kind === "stop" && a.task?.id === id);
+
+    test("(a) the grant pressed on the check answers the folded stop: one reply, one recorded grant, the stop answered", async () => {
+      const base = await boot(fakeGh({ pr: PR12 }).gh, scripted([checkTurn(CONTINUE_QS), []]));
+      const id = await checkOf(base);
+      refusedOf(id, GA);
+      const card = (await asks(base)).find((a) => a.kind === "check" && a.task?.id === id)!;
+      expect(card).toMatchObject({ grant: GA, answers: ["grant", "questions"] });
+      expect((await answer(base, card.id, { kind: "grant", grant: GA })).status).toBe(200);
+      await until(() => userTurns(id).length === 1);
+      expect(userTurns(id)).toEqual([GA]);
+      expect(grantCount(id)).toBe(1);
+      core!.db.updateTask(id, { outcome: "needs_action" });
+      expect((await stops(base, id)).map((a) => a.state)).toEqual(["answered"]);
+    });
+
+    test("(b) a card that borrows another stop's grant: pressing it answers the grant's stop only, the card's own question stays open without a grant", async () => {
+      const base = await boot(fakeGh({ pr: PR12 }).gh, echoing());
+      const t = stage();
+      refuse(t, "s1", GA, Date.now() - 30_000);
+      core!.db.appendEvent(t.id, { t: "stop.record", stop: { id: "s2", work: { workspaceId: meta().id, issue: 306, taskId: t.id }, op: "bun test", target: "", reason: "input", evidence: "ask", safety: "unknown", conditions: [], answer: null, actions: [], state: "waiting", grant: null, at: Date.now() - 10_000 } });
+      const card = (await asks(base)).find((a) => a.kind === "stop" && a.task?.id === t.id && a.grant === GA)!;
+      expect(card).toBeDefined();
+      expect((await answer(base, card.id, { kind: "grant", grant: GA })).status).toBe(200);
+      await until(() => userTurns(t.id).length === 1);
+      core!.db.updateTask(t.id, { outcome: "needs_action" });
+      const latest = new Map(core!.db.listStopRecords([t.id]).map((s) => [s.id.split("/").at(-1), s]));
+      expect(latest.get("s1")!.answer?.ref).toMatch(/^seq:/);
+      expect(latest.get("s2")!.answer ?? null).toBeNull();
+      expect(await stopOf306(base)).toMatchObject({ state: "open", needs: "person", grant: null });
+    });
+
+    test("(c) an answer in words to the check reach the Task once and the folded stop is answered", async () => {
+      const base = await boot(fakeGh({ pr: PR12 }).gh, scripted([checkTurn(CONTINUE_QS), []]));
+      const id = await checkOf(base);
+      refusedOf(id, GA);
+      const card = (await asks(base)).find((a) => a.kind === "check" && a.task?.id === id)!;
+      expect((await answer(base, card.id, { kind: "questions", answers: [{ choices: ["A: 続ける"] }] })).status).toBe(200);
+      await until(() => userTurns(id).length === 1);
+      expect(userTurns(id)).toEqual(["- 続けるか: A: 続ける"]);
+      core!.db.updateTask(id, { outcome: "needs_action" });
+      expect((await stops(base, id)).map((a) => a.state)).toEqual(["answered"]);
+    });
   });
 
   for (const how of ["grant", "text"] as const) {

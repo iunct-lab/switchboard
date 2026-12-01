@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isWorkingStatus, type RunnerInfo, type TaskStopMark, type Ask, AskAnswer, DeviceAuthView, PolicyInput, StopSummary, EventEnvelope, Task, StoredOutcome, TaskDiffFile, TaskSummary, TeleportProgress } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
+import { seenGrantOf } from "../api/asks.ts";
 import { OLDER_PAGE, type TaskDetail } from "../api/tasks.ts";
 import { journeyCancel, journeyEnd, journeyStart } from "../perf.ts";
 import { eventsArchiveNotice } from "../events-archive.ts";
@@ -678,7 +679,7 @@ function TaskAsks(props: { task: Task; stops: StopSummary[]; onError: (msg: stri
     if (busy) return;
     setBusy(true);
     api
-      .answerAsk(x.id, a, policy)
+      .answerAsk(x.id, a, policy, seenGrantOf(x))
       // a reply the Task refused (its budget) is a 200 whose resume failed: said, as the 判断待ち screen's badge says it
       .then((r) => r.ask?.resume?.state === "failed" && props.onError(r.ask.resume.reason ? t(m.resumeFailedWhy, { reason: r.ask.resume.reason }) : t(m.resumeFailed)))
       .catch((e) => props.onError(String((e as Error).message ?? e)))

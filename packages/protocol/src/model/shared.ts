@@ -25,7 +25,7 @@ export function archiveRefusal(status: TaskStatus): "in-flight" | "idle" | null 
  * `finished` = finished, nothing to do (not the status `done`: the two sets share no value); `needs_action` = waits on the person (an approval, a question); `failed` = error /
  * aborted; `waits` = waits on something other than the person (another job, a limit, a retry; no action needed);
  * `unknown` = not judged yet. Set by the rule in `Db.updateTask` when the status changes, by the person, by reading the
- * last reply, and from the stop records each time one is written (`outcomeFromStops`).
+ * last reply, and from the stop records each time one is written or a tool approval ends a wait in a turn they had set it in or the runner reported one during (`outcomeFromStops`).
  */
 export const TaskOutcome = z.enum(["finished", "needs_action", "waits", "failed", "unknown"]);
 export type TaskOutcome = z.infer<typeof TaskOutcome>;

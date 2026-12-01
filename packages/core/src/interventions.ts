@@ -289,7 +289,7 @@ export function summarizeInterventions(items: Intervention[], unknown: Intervent
   const list = [...byId.values()].map((s) => ({ ...s, began: s.first.at })).sort((a, b) => a.began - b.began);
   // series → when the person answered it. Only an answer the daemon saw (`seq:`; a runner's pointer to an Issue comment is not
   // proof), and only for the series of the stop that was newest at that place when it came — an answer a later record carried
-  // over belongs to the series it was given to (the same rule as `reduceStops`)
+  // over belongs to the series it was given to (an approximation: `reduceStops` gives it to the stops it marked)
   const answeredAt = new Map<string, number[]>();
   // the stops of one place in `list` order (oldest began first), so the newest one that began before an answer is found by bisection
   const atPlace = new Map<string, typeof list>();

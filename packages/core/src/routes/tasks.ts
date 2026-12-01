@@ -10,6 +10,7 @@ import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
 import { otherMachineOf } from "../machine.ts";
 import { collectTaskDiff, withSnapshot } from "../taskdiff.ts";
+import { privateRootOk } from "../tasks/sessions.ts";
 import { runGh } from "../backlog-gh.ts";
 import { reduceStops, stopMarks, stopRecordsFor, tasksWithStops } from "../stops.ts";
 import { IN_FLIGHT, InvalidTaskOutcomeError, OutcomeNotSettableError } from "../task-status.ts";
@@ -426,7 +427,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       // are not read as the Task's changes. Only what came in with the Task (its snapshot) is shown.
       if (otherMachineOf(t)) return sc.json(withSnapshot([], sc.db.getTaskDiffSnapshot(t.id)));
       try {
-        return sc.json(withSnapshot(await collectTaskDiff(t, sc.db.listEvents(t.id), sc.staging.list(t.id)), sc.db.getTaskDiffSnapshot(t.id)));
+        return sc.json(withSnapshot(await collectTaskDiff(t, sc.db.listEvents(t.id), sc.staging.list(t.id)), sc.db.getTaskDiffSnapshot(t.id), privateRootOk(join(sc.cfg.home, "tmp")) ? [join(sc.cfg.home, "tmp")] : []));
       } catch (e) {
         return sc.bad(String((e as Error).message ?? e), 500);
       }

@@ -25,8 +25,8 @@ afterEach(() => {
 });
 
 async function lines(name: string) {
-  const { violations } = await lint(fakeGh([page(name)]), cfg, { sleep: noSleep });
-  return formatLint(violations);
+  const { violations, warnings } = await lint(fakeGh([page(name)]), cfg, { sleep: noSleep });
+  return formatLint(violations, warnings);
 }
 
 describe("lint", () => {
@@ -44,18 +44,19 @@ describe("lint", () => {
 
   test("lint: missing-section — each required section from the config, and the checkbox line", async () => {
     expect(await lines("missing-section")).toEqual([
-      "#10: PBI に「## スコープ外」が無い",
-      "#10: PBI の受け入れ条件にチェックボックス行が無い",
-      "#11: Task に「## 検証」が無い",
-      "violations: 3  warnings: 0  (api errors: 0)",
+      "warning: #10: PBI に「## スコープ外」が無い",
+      "warning: #10: PBI の受け入れ条件にチェックボックス行が無い",
+      "warning: #11: Task に「## 検証」が無い",
+      "violations: 0  warnings: 3  (api errors: 0)",
     ]);
   });
 
   test("lint: origin-format — `なし` without a reason, a missing section (with its hint), a blank line before the value", async () => {
     expect(await lines("origin-format")).toEqual([
+      // the form is read by core (a violation); the missing section is a warning
       "#10: PBI の「## 元要望」は `#N（要望のどの部分か）` か `なし（理由）`（今: なし）",
-      "#12: PBI に「## 元要望」が無い（要望 Issue の番号。無ければ「なし（理由）」）",
-      "violations: 2  warnings: 0  (api errors: 0)",
+      "warning: #12: PBI に「## 元要望」が無い（要望 Issue の番号。無ければ「なし（理由）」）",
+      "violations: 1  warnings: 1  (api errors: 0)",
     ]);
   });
 
@@ -94,35 +95,36 @@ describe("lint", () => {
     ]);
   });
 
-  test("lint: kernel marks — a value outside the config's choices on a PBI is a violation; one not set, or one of the choices (including 不明), is not", async () => {
+  test("lint: kernel marks — a value outside the config's choices on a PBI is a warning; one not set, or one of the choices (including 不明), is not", async () => {
     const withKernel = { ...cfg, fields: { ...cfg.fields, kernel: { Problem: ["明確", "曖昧", "不明"], Scale: ["小", "大", "不明"] } } };
     const run = async (marks: Array<[string, string]>, config: typeof cfg = withKernel) => {
       const json = JSON.parse(readFileSync(join(fixtures, "lint", "ok.json"), "utf8"));
       const pbi = json.repository.issues.nodes.find((n: { number: number }) => n.number === 10);
       pbi.projectItems.nodes[0].fieldValues.nodes.push(...marks.map(([field, name]) => ({ name, field: { name: field } })));
-      return formatLint((await lint(fakeGh([() => json]), config, { sleep: noSleep })).violations);
+      const r = await lint(fakeGh([() => json]), config, { sleep: noSleep });
+      return formatLint(r.violations, r.warnings);
     };
     expect(await run([])).toEqual(["violations: 0  warnings: 0  (api errors: 0)"]);
     expect(await run([["Problem", "曖昧"], ["Scale", "不明"]])).toEqual(["violations: 0  warnings: 0  (api errors: 0)"]);
     expect(await run([["Problem", "x"], ["Scale", "中"]])).toEqual([
-      "#10: Project の Problem が 明確 / 曖昧 / 不明 以外（x）",
-      "#10: Project の Scale が 小 / 大 / 不明 以外（中）",
-      "violations: 2  warnings: 0  (api errors: 0)",
+      "warning: #10: Project の Problem が 明確 / 曖昧 / 不明 以外（x）",
+      "warning: #10: Project の Scale が 小 / 大 / 不明 以外（中）",
+      "violations: 0  warnings: 2  (api errors: 0)",
     ]);
     // a config without fields.kernel reads no mark
     expect(await run([["Problem", "x"]], cfg)).toEqual(["violations: 0  warnings: 0  (api errors: 0)"]);
   });
 
-  test("lint: kernel marks on a request — a value outside the config's choices is a violation; a request not in the Project is not", async () => {
+  test("lint: kernel marks on a request — a value outside the config's choices is a warning; a request not in the Project is not", async () => {
     const withKernel = { ...cfg, fields: { ...cfg.fields, kernel: { Problem: ["明確", "曖昧", "不明"] } } };
     const run = async (item: unknown) => {
       const json = JSON.parse(readFileSync(join(fixtures, "lint", "ok.json"), "utf8"));
       const request = json.repository.issues.nodes.find((n: { labels: { nodes: Array<{ name: string }> } }) => n.labels.nodes.some((l) => l.name === "type:request"));
       request.projectItems = { nodes: item ? [item] : [] };
-      return { number: request.number as number, lines: formatLint((await lint(fakeGh([() => json]), withKernel, { sleep: noSleep })).violations) };
+      return { number: request.number as number, lines: await (async () => { const r = await lint(fakeGh([() => json]), withKernel, { sleep: noSleep }); return formatLint(r.violations, r.warnings); })() };
     };
     const bad = await run({ project: { number: 1 }, fieldValues: { nodes: [{ name: "x", field: { name: "Problem" } }] } });
-    expect(bad.lines).toEqual([`#${bad.number}: Project の Problem が 明確 / 曖昧 / 不明 以外（x）`, "violations: 1  warnings: 0  (api errors: 0)"]);
+    expect(bad.lines).toEqual([`warning: #${bad.number}: Project の Problem が 明確 / 曖昧 / 不明 以外（x）`, "violations: 0  warnings: 1  (api errors: 0)"]);
     expect((await run({ project: { number: 1 }, fieldValues: { nodes: [{ name: "曖昧", field: { name: "Problem" } }] } })).lines).toEqual(["violations: 0  warnings: 0  (api errors: 0)"]);
     expect((await run(null)).lines).toEqual(["violations: 0  warnings: 0  (api errors: 0)"]);
   });
@@ -157,10 +159,10 @@ describe("lint", () => {
 
   test("lint: request-missing-source — the request's sections, with their hints", async () => {
     expect(await lines("request-missing-source")).toEqual([
-      "#1: 要望に「## 出典」が無い（誰の言葉 / いつ / 経路）",
-      "#2: 要望に「## 要望」が無い（意図を変えずに整えた文を入れる）",
-      "#2: 要望に「## 出典」が無い（誰の言葉 / いつ / 経路）",
-      "violations: 3  warnings: 0  (api errors: 0)",
+      "warning: #1: 要望に「## 出典」が無い（誰の言葉 / いつ / 経路）",
+      "warning: #2: 要望に「## 要望」が無い（意図を変えずに整えた文を入れる）",
+      "warning: #2: 要望に「## 出典」が無い（誰の言葉 / いつ / 経路）",
+      "violations: 0  warnings: 3  (api errors: 0)",
     ]);
   });
 
@@ -228,18 +230,21 @@ describe("lint", () => {
   test("lint: a missing origin section comes after the checkbox line, and is required even when sections.pbi does not list it", async () => {
     const body = "## ユーザーストーリー\nx\n\n## 到達点 / 受け入れ条件\n条件\n\n## スコープ外\n- なし\n\n**Story Points**: 3\n";
     const one = () => ({ ...page("ok")(), repository: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ ...page("ok")().repository.issues.nodes[0], body }] } } });
-    expect(formatLint((await lint(fakeGh([one]), cfg, { sleep: noSleep })).violations)).toEqual([
-      "#10: PBI の受け入れ条件にチェックボックス行が無い",
-      "#10: PBI に「## 元要望」が無い（要望 Issue の番号。無ければ「なし（理由）」）",
-      "violations: 2  warnings: 0  (api errors: 0)",
+    const first = await lint(fakeGh([one]), cfg, { sleep: noSleep });
+    expect(formatLint(first.violations, first.warnings)).toEqual([
+      "warning: #10: PBI の受け入れ条件にチェックボックス行が無い",
+      "warning: #10: PBI に「## 元要望」が無い（要望 Issue の番号。無ければ「なし（理由）」）",
+      "violations: 0  warnings: 2  (api errors: 0)",
     ]);
     const unlisted = { ...cfg, sections: { ...cfg.sections, pbi: cfg.sections.pbi.filter((s) => typeof s === "string") } };
-    expect(formatLint((await lint(fakeGh([one]), unlisted, { sleep: noSleep })).violations)).toContain("#10: PBI に「## 元要望」が無い");
+    const second = await lint(fakeGh([one]), unlisted, { sleep: noSleep });
+    expect(formatLint(second.violations, second.warnings)).toContain("warning: #10: PBI に「## 元要望」が無い");
   });
 
   test("lint: the origin format comes from the config", async () => {
     const other = { ...cfg, sections: { ...cfg.sections, origin: { name: "元要望", pattern: "^Request #[0-9]+$", hint: "`Request #N`" } } };
-    expect(formatLint((await lint(fakeGh([page("ok")]), other, { sleep: noSleep })).violations)).toEqual([
+    const r = await lint(fakeGh([page("ok")]), other, { sleep: noSleep });
+    expect(formatLint(r.violations, r.warnings)).toEqual([
       "#10: PBI の「## 元要望」は `Request #N`（今: #1（要望の一文））",
       "violations: 1  warnings: 0  (api errors: 0)",
     ]);
@@ -254,7 +259,7 @@ describe("lint", () => {
     expect(call.vars).toEqual({ ro: "example", rn: "repo", after: null, p: 1 });
     const noPhase = loadConfig(join(fixtures, "config-no-phase.json"));
     const r = await lint(fakeGh([page("origin-format")]), noPhase, { withProject: false, sleep: noSleep });
-    expect(r.violations.some((v) => v.message.includes("元要望"))).toBe(false);
+    expect([...r.violations, ...r.warnings].some((v) => v.message.includes("元要望"))).toBe(false);
   });
 
   /** One page of open Issues: the ok page's PBI and Task bodies under other numbers and parents. */
@@ -382,14 +387,14 @@ describe("lint", () => {
 });
 
 describe("lint --issue", () => {
-  /** PBI 10 (clean) with Task 11 and request 1 (clean), plus request 2 without a speaker, PBI 20 (a free-text prerequisite: a warning) and its Task 21 without a section. */
+  /** PBI 10 (clean) with Task 11 and request 1 (clean), plus request 2 without a speaker, PBI 20 (a free-text prerequisite: a warning) and Task 21 without a parent (an error). */
   const scoped = (taskBroken: boolean) => {
     const d = page("ok")();
     const nodes = d.repository.issues.nodes as any[];
     const bare = (number: number, label: string, body: string, parent: number | null) => ({ number, body, labels: { nodes: [{ name: label }] }, parent: parent === null ? null : { number: parent, labels: { nodes: [{ name: "type:pbi" }] } }, subIssues: { totalCount: 0 }, projectItems: { nodes: [] } });
     nodes.push(bare(2, "type:request", "## 要望\nx\n\n## 出典\n- いつ: 2026-01-01 / チャット\n", null));
     nodes.push({ ...nodes[0], number: 20, body: "## ユーザーストーリー\nとして…\n\n前提: #10 が Done\n", subIssues: { totalCount: 1 } });
-    nodes.push(bare(21, "type:task", "## 親 PBI\n#20\n", 20));
+    nodes.push(bare(21, "type:task", "## 親 PBI\n#20\n", null));
     if (taskBroken) nodes[1].body = nodes[1].body.replace("## 完了条件\n- [ ] …\n", "");
     return d;
   };
@@ -401,7 +406,7 @@ describe("lint --issue", () => {
 
   test("lint --issue: a violation outside the PBI and its Tasks does not count", async () => {
     const all = await lint(fakeGh([() => scoped(false)]), cfg, { sleep: noSleep });
-    expect(all.violations.map((v) => v.issue)).toContain(2);
+    expect(all.violations.map((v) => v.issue)).toEqual(expect.arrayContaining([2, 21]));
     expect(all.warnings.map((v) => v.issue)).toContain(20);
     const r = await lint(fakeGh([() => scoped(false)]), cfg, { sleep: noSleep, scope: 10 });
     expect(r.violations).toEqual([]);
@@ -409,9 +414,10 @@ describe("lint --issue", () => {
     expect(formatLint(r.violations, r.warnings, 10)).toEqual(["violations: 0  warnings: 0  (api errors: 0)  （範囲: #10 と子の Task）"]);
   });
 
-  test("lint --issue: a violation on a child Task counts", async () => {
+  test("lint --issue: a finding on a child Task counts", async () => {
     const r = await lint(fakeGh([() => scoped(true)]), cfg, { sleep: noSleep, scope: 10 });
-    expect(r.violations).toEqual([{ issue: 11, message: "Task に「## 完了条件」が無い" }]);
+    expect(r.violations).toEqual([]);
+    expect(r.warnings).toEqual([{ issue: 11, message: "Task に「## 完了条件」が無い" }]);
   });
 
   test("lint --issue: a number that is not an open PBI cannot be checked", async () => {
@@ -424,8 +430,8 @@ describe("lint --issue", () => {
   test("lint --issue: the stored records and GitHub's answer give the same scope", async () => {
     const viaGh = await lint(fakeGh([() => scoped(true)]), cfg, { sleep: noSleep, scope: 10 });
     const viaRecords = await lint(fakeGh([]), cfg, { records: recordsOf(scoped(true)), scope: 10 });
-    expect(viaRecords.violations).toEqual(viaGh.violations);
-    expect(viaRecords.violations.map((v) => v.issue)).toEqual([11]);
+    expect(viaRecords.warnings).toEqual(viaGh.warnings);
+    expect(viaRecords.warnings.map((v) => v.issue)).toEqual([11]);
     expect((await lint(fakeGh([]), cfg, { records: recordsOf(scoped(true)) })).violations.some((v) => v.message === speaker)).toBe(true);
   });
 
@@ -437,7 +443,9 @@ describe("lint --issue", () => {
     };
     expect(await run(["--issue", "10"], scoped(false))).toEqual({ code: 0, last: "violations: 0  warnings: 0  (api errors: 0)  （範囲: #10 と子の Task）" });
     expect((await run([], scoped(false))).code).toBe(1);
-    expect((await run(["--issue", "10"], scoped(true))).code).toBe(1);
+    expect((await run(["--issue", "10"], scoped(true))).code).toBe(0);
+    // a violation inside the scope still exits 1 (PBI 20's own)
+    expect((await run(["--issue", "20"], scoped(false))).code).toBe(1);
     for (const bad of [["--issue"], ["--issue", "x"], ["--issue", "0"], ["--issue", "10", "--issue", "10"]]) expect((await run(bad, scoped(false))).code).toBe(2);
   });
 });

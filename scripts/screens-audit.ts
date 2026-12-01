@@ -41,6 +41,10 @@ const SELECT_TWO = afterRows("[data-select]", "for (const b of [...document.quer
 const PICK_FOR_QUEUE = afterRows("[data-queue-pick-add]", "document.querySelector('[data-queue-pick-add]')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('[data-select-bar]')) throw new Error('no selection bar after 選ぶ');");
 /** Two rows of one workspace (the first with two or more; a bundle starts in any single repository), ticked, then the bundle button, which opens its confirmation; 「まとめて始める」 is not pressed. */
 const OPEN_BUNDLE_CONFIRM = afterRows("[data-select]", `const ids = [...document.querySelectorAll('[data-select]')]; const ws = ids.map((b) => b.dataset.select.split(':')[0]).find((w, _, all) => all.filter((x) => x === w).length >= 2); for (const b of ids.filter((b) => b.dataset.select.startsWith(ws + ':')).slice(0, 2)) b.click(); await new Promise((r) => setTimeout(r, 300)); document.querySelector('[data-select-bundle]:not([disabled])')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('dialog[data-bundle-confirm][open]')) throw new Error('the bundle confirmation did not open (a hold standing in this data, or fewer than two PBIs of one workspace)');`);
+/** One row ticked (the drive button asks for exactly one PBI). */
+const SELECT_ONE = afterRows("[data-select]", "document.querySelector('[data-select]')?.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelectorAll('[data-select]:checked').length !== 1) throw new Error('one row is not ticked');");
+/** The first row ticked, then the PR-after-daemon button, which opens its confirmation; 「始める」 is not pressed. */
+const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...document.querySelectorAll('[data-select]')]) { b.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelector('[data-select-drive]:not([disabled])')) break; b.click(); } document.querySelector('[data-select-drive]:not([disabled])')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('dialog[data-drive-confirm][open]')) throw new Error('the drive confirmation did not open (no PBI with exactly one Task in this data)');`);
 
 /** The header's screens and the Backlog's three layouts; `task` opens the newest stage Task (`taskId`). */
 export function screens(taskId: string | null): Screen[] {
@@ -55,6 +59,8 @@ export function screens(taskId: string | null): Screen[] {
     { name: "backlog-list-selected", path: "/backlog", layout: "list" as const, prepare: SELECT_TWO },
     { name: "backlog-queue-selected", path: "/backlog", layout: "queue" as const, prepare: PICK_FOR_QUEUE },
     { name: "backlog-bundle-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_BUNDLE_CONFIRM },
+    { name: "backlog-drive-selected", path: "/backlog", layout: "list" as const, prepare: SELECT_ONE },
+    { name: "backlog-drive-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_DRIVE_CONFIRM },
     { name: "resources", path: "/resources" },
     { name: "schedules", path: "/schedules" },
     { name: "approvals", path: "/approvals" },

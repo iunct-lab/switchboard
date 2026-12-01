@@ -47,7 +47,7 @@ if [ "$(git rev-parse --is-shallow-repository)" = true ]; then depth=--depth=1; 
 git fetch $depth origin +refs/heads/main:refs/remotes/origin/main`, // the tag CI compares perf (PERF_BASE_REF) and file sizes (FILE_SIZE_BASE_REF) with the tag before, not this tip
   },
   // A file of the product's code (packages/core/src, packages/protocol/src, apps/web/src) over 1,000 lines, or a test
-  // file there over 2,000, fails: one feature's change stays in that feature's file. The files still over are listed in the script.
+  // file there over 2,000, is warned about (the step exits 0): one feature's change stays in that feature's file. The files still over are listed in the script.
   { name: "file sizes", run: "bun scripts/file-size.ts" },
   { name: "bun run licenses:check", run: "bun run licenses:check" },
   // typecheck は Codex から型を生成する（scripts/codex_types.ts）ので CI を回す環境にも Codex CLI が要る。入っていれば飛ばし（Codex のあるホストのローカル CI）、無ければ入れる（公開側の Actions。ログインは要らない）

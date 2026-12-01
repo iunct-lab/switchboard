@@ -161,6 +161,12 @@ export const AskAnswerInput = z.object({
    * another version when the approval is handed over is not sent it (409 with the batch now and who was sent).
    */
   stopIds: z.array(z.string()).max(500).optional(),
+  /**
+   * An answer to a Task's stop or check other than a tool approval and a pressed grant (`kind: "grant"` carries its own
+   * `grant`): the grant the screen showed on the question when it was answered, null when it showed none. Required for
+   * these answers; one that differs from the question's grant now is 409.
+   */
+  seenGrant: z.string().nullable().optional(),
 });
 export type AskAnswerInput = z.infer<typeof AskAnswerInput>;
 /**

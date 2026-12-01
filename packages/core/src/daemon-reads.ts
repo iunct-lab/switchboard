@@ -34,7 +34,7 @@ const SITE = /import\.meta\.(dir|dirname|url|path|file|filename)|findRepoRoot\(|
  */
 export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> = {
   // the template's choices for a workspace without its own file; the `cwd = process.cwd()` defaults find the nearest ops.config.json, the release root's when a caller passes none
-  "ops-kit/src/config.ts": { sites: 13, reads: ["ops-kit/template/ops.config.json", "ops.config.json"] },
+  "ops-kit/src/config.ts": { sites: 14, reads: ["ops-kit/template/ops.config.json", "ops.config.json"] },
   // `cwd` only names the folder git asks for the origin remote in (git's own data, no file of the tree)
   "ops-kit/src/gh.ts": { sites: 1, reads: [] },
   // the working folder is written into the slot holder's record, nothing is read from it
@@ -79,11 +79,13 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "scripts/repo.ts": { sites: 2, reads: [] },
   // ROOT is read only when the file is run as a command, which the daemon does not do
   "scripts/test-select.ts": { sites: 1, reads: [] },
-  // reached from cli.ts, which the daemon runs only as `request` (through request_issue.sh); none of these lines is on that path
-  "ops-kit/src/cli.ts": { sites: 6, reads: [] },
+  // reached from cli.ts, which the daemon runs as `request` (through request_issue.sh) and as `review-prep` (a child of the review step; it reads the skill that holds the review instruction from the release)
+  "ops-kit/src/cli.ts": { sites: 10, reads: ["ops-kit/skills/"] },
   "ops-kit/src/deps-check-io.ts": { sites: 1, reads: [] },
   "ops-kit/src/export-copy.ts": { sites: 1, reads: [] },
+  "ops-kit/src/drive-client.ts": { sites: 1, reads: [] },
   "ops-kit/src/job-client.ts": { sites: 1, reads: [] },
+  "ops-kit/src/review-prep.ts": { sites: 1, reads: [] },
   "ops-kit/src/public-sync.ts": { sites: 1, reads: [] },
 };
 

@@ -9,11 +9,11 @@ import type { Backlog, BacklogItem, RunnerAdapter, Task } from "@switchboard/pro
 import { type CoreServer } from "./server.ts";
 import { RESUME_MARGIN_MS } from "./ratelimit.ts";
 import { delegatedNote } from "./evals.ts";
-import { buildDirectPrompt, buildStartPrompt, subagentModelAlias, otherRepoRules } from "./backlog-prompt.ts";
+import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, subagentModelAlias, otherRepoRules } from "./backlog-prompt.ts";
 import { otherRepo } from "./server/helpers.ts";
 import { canStartStoredBacklog } from "./backlog-stored.ts";
 import type { GhRunner } from "./backlog-gh.ts";
-import { DECOMPOSED_READY, FAKE_ORIGIN, backlogNextSchedule, boot, closeTried, decomposedGh, fakeGh, holdingClaude, importedAs, limitedGh, metaId, openTaskAndConfirmationGh, patch, queued, refreshed, runSchedule, scheduleLogAll, start, startedTasks, threeWorkspaces, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
+import { DECOMPOSED_READY, FAKE_ORIGIN, backlogNextSchedule, boot, closeTried, decomposedGh, fakeGh, holdingClaude, importedAs, limitedGh, metaId, openTaskAndConfirmationGh, overlapReadyGh, patch, queued, refreshed, runSchedule, scheduleLogAll, start, startedTasks, threeWorkspaces, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -990,4 +990,87 @@ test("created rows: a row's 実装 that overlaps an open PR is refused with the 
   expect(error.startsWith("重なり: #304（")).toBe(true);
   expect(error).toContain("PR #900: src/a.ts");
   expect(core!.db.listTasks().map((t) => t.id)).toEqual([opener]);
+});
+
+describe("p4-drive: the start button's 進行型", () => {
+  const oneTask = () => overlapReadyGh({ 304: "src/a.ts", 309: "src/b.ts", 310: "src/c.ts" });
+  /** The PBI 304 with two Tasks, which the 進行型 does not take. */
+  const twoTasks = (): GhRunner => {
+    const inner = oneTask();
+    return async (args, cwd) => {
+      const r = await inner(args, cwd);
+      if (!args.find((a) => a.startsWith("query="))?.includes("comments(last:")) return r;
+      const body = JSON.parse(r.stdout);
+      const own = body.data.repository.i304.subIssues.nodes[0];
+      body.data.repository.i304.subIssues.nodes.push({ ...own, number: 3042 });
+      return { ...r, stdout: JSON.stringify(body) };
+    };
+  };
+
+  test("a PBI with one Task starts under p4-drive: the provenance says so, the first prompt is the drive entry naming the Task", async () => {
+    const claude = holdingClaude();
+    const base = await boot(oneTask(), claude.adapter);
+    const r = await start(base, 304, { action: "complete", process: "p4-drive" });
+    expect(r.status).toBe(201);
+    const task = await r.json() as Task;
+    expect(task.stage).toMatchObject({ issue: 304, action: "complete" });
+    expect(await fetch(`${base}/api/tasks/${task.id}/provenance`).then((x) => x.json())).toMatchObject({ process: { id: "p4-drive", version: 1 }, processReason: "drive button" });
+    for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
+    const prompt = claude.starts[0]!.prompt;
+    expect(prompt).toContain("PBI #304 の Task #3041 を実装して PR を 1 本出し");
+    expect(prompt).toContain("ops-kit drive <PR>");
+    expect(prompt).not.toContain("/pbi-complete");
+  });
+
+  test("a PBI with two Tasks is refused with 409 and the count, and no Task is made", async () => {
+    const base = await boot(twoTasks(), holdingClaude().adapter);
+    const r = await start(base, 304, { action: "complete", process: "p4-drive" });
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as { error: string }).error).toBe("進行型で始められるのは Task が 1 件の PBI だけです（#304 は Task 2 件）");
+    expect(core!.db.listTasks()).toHaveLength(0);
+    // the same PBI still starts by the pipeline
+    expect((await start(base, 304, { action: "complete" })).status).toBe(201);
+  });
+
+  test("the 進行型 is for 実装 only", async () => {
+    const base = await boot(oneTask(), holdingClaude().adapter);
+    const r = await start(base, 304, { action: "check", process: "p4-drive" });
+    expect(r.status).toBe(409);
+    expect(core!.db.listTasks()).toHaveLength(0);
+  });
+
+  test("another registered workspace's PBI (not the meta one) starts too, in that workspace", async () => {
+    const claude = holdingClaude();
+    const { base, ids, dirs } = await threeWorkspaces(claude.adapter, undefined, oneTask());
+    // the drive asks the PR's jobs by the checkout's GitHub origin: one without it is refused, with why
+    const refused = await start(base, 304, { workspaceId: ids.lib!, action: "complete", process: "p4-drive" });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain("GitHub の PR を出すリポジトリだけ");
+    for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/lib.git"]]) Bun.spawnSync(["git", ...a], { cwd: dirs.lib! });
+    const r = await start(base, 304, { workspaceId: ids.lib!, action: "complete", process: "p4-drive" });
+    expect(r.status).toBe(201);
+    const task = await r.json() as Task;
+    expect(task.workspaceId).toBe(ids.lib!);
+    expect(task.stage).toMatchObject({ issue: 304, action: "complete" });
+    for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
+    expect(claude.starts[0]!.prompt).toContain("PBI #304 の Task #3041 を実装して PR を 1 本出し");
+    expect(claude.starts[0]!.prompt).toContain("このディレクトリのリポジトリ");
+    // the merge-side rules a stage Task gets are left out: the daemon runs the CI, the verdict and the tags
+    expect(claude.starts[0]!.prompt).not.toContain("scripts/local-ci.ts <PR>");
+    expect(claude.starts[0]!.prompt).not.toContain("scripts/release-tag.ts --pr");
+  });
+
+  test("a delegated implementation model hands the implementation only, not the steps after the PR", () => {
+    const prompt = buildDrivePrompt({ number: 304 }, { task: 3041, taskModel: "claude-sonnet-5-5", runner: "claude" });
+    expect(prompt).toContain("model に `sonnet` を指定したサブエージェント");
+    expect(prompt).not.toContain("マージ判定・PBI を閉じるのはこの会話で");
+  });
+
+  test("a PBI with a listed Task and a second one still waiting to be listed is refused", async () => {
+    const base = await boot(oneTask(), holdingClaude().adapter);
+    expect((await fetch(`${base}/api/backlog`, { method: "POST", body: JSON.stringify({ workspaceId: metaId(), title: "Task: second", body: "触る場所: `src/z.ts`", labels: ["type:task"], parent: 304 }) })).status).toBe(202);
+    const r = await start(base, 304, { action: "complete", process: "p4-drive" });
+    expect(r.status).toBe(409);
+    expect(await r.text()).toContain("Task 2 件");
+  });
 });

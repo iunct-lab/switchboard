@@ -7,7 +7,8 @@ import { githubOutage, outageRefusal } from "../forge-outage.ts";
 import { landedTip } from "../landing.ts";
 import { noticeTargets } from "../backlog-sync.ts";
 import { heldLine } from "../lease.ts";
-import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, checkLocalFields, checkLocalParent, localProjectFields } from "../backlog-local.ts";
+import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, checkLocalFields, checkLocalParent, localForgeOf, localProjectFields } from "../backlog-local.ts";
+import { githubRepoOf } from "../jobs.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { readProjectFields } from "../backlog-send.ts";
 import { readQueue, saveQueue } from "../backlog-queue.ts";
@@ -424,7 +425,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         if (!item) return sc.bad(`#${req.params.number} はバックログにありません`, 404);
         const can = canStartStoredBacklog(item);
         if (!can.ok) return sc.bad(`#${n} は始めません: ${can.why}`, 409);
-        const { action, runner: wantRunner, model: wantModel, effort: wantEffort } = parsed.data;
+        const { action, runner: wantRunner, model: wantModel, effort: wantEffort, process: wantProcess } = parsed.data;
         if (wantRunner && !sc.adapterMap.has(wantRunner)) return sc.bad("ランナーが検出されていません", 409);
         // 閉じる goes with progress.closableByApi (Tasks all closed, 利用者確認 may remain), not with a stage; complete on an in-progress item is backlog-next's resume
         // of a stalled one, started from a waiting row's 続きを始める
@@ -436,7 +437,23 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         // the row's button does not start what backlog-next leaves for its overlap: the reason is the log's;
         // a running stage Task is the 409 with its taskId below (the row opens it), not a refusal
         if (action === "complete" && !sc.activeStageTask(ws.id, n) && isOverlapped(item)) return sc.json({ error: overlapLine([item]).join("・") }, 409);
-        const r = await sc.startStage({ ws, meta: meta!, item, action, resume: resume || undefined, ...(wantRunner ? { extra: { runner: wantRunner, model: wantModel, effort: wantEffort } } : {}) });
+        // 進行型: the PBI's one Task is what the entry names; the count is checked here, not on the screen only
+        let drive: { task: number } | undefined;
+        if (wantProcess) {
+          if (action !== "complete") return sc.bad("進行型で始められるのは実装（complete）だけです", 409);
+          // the drive asks a PR's local CI and merge verdict by number: a workspace with no GitHub origin (another repository), or whose
+          // changes are the app's own (a local backlog without a forge), cannot be carried, so it is refused here with why
+          const local = ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id));
+          if (local || (ws.kind !== "meta" && !githubRepoOf(ws.path))) return sc.bad("進行型で始められるのは GitHub の PR を出すリポジトリだけです（この workspace は GitHub の origin が無いか、変更をアプリが持ちます）", 409);
+          // the Tasks waiting to be listed under the PBI count too (the row's count has them)
+          const detail = readStoredIssue(sc.db, ws, n);
+          const subs = detail?.issue.subIssues ?? [];
+          const count = subs.length + (detail?.waitingSubIssues.length ?? 0);
+          if (item.type !== "pbi" || count !== 1) return sc.bad(`進行型で始められるのは Task が 1 件の PBI だけです（#${n} は Task ${count} 件）`, 409);
+          if (subs.length !== 1) return sc.bad(`#${n} の Task がまだ一覧に載っていません（載ってから始めてください）`, 409);
+          drive = { task: subs[0]! };
+        }
+        const r = await sc.startStage({ ws, meta: meta!, item, action, resume: resume || undefined, ...(drive ? { drive } : {}), ...(wantRunner ? { extra: { runner: wantRunner, model: wantModel, effort: wantEffort } } : {}) });
         if ("active" in r) return sc.json({ error: `#${n} の工程 Task が実行中です`, taskId: r.active.id }, 409);
         return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
       },

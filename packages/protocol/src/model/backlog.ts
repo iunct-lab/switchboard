@@ -283,7 +283,7 @@ export const BacklogItem = z.object({
 export type BacklogItem = z.infer<typeof BacklogItem>;
 
 /** `workspaceId`: the registered workspace whose repository the Issue is in (#n is per repository). */
-export const BacklogStartInput = z.object({ workspaceId: z.string(), action: BacklogAction, runner: RunnerId.optional(), model: z.string().optional(), effort: z.string().optional() });
+export const BacklogStartInput = z.object({ workspaceId: z.string(), action: BacklogAction, runner: RunnerId.optional(), model: z.string().optional(), effort: z.string().optional(), /** 進行型で始める（`action: "complete"` のときだけ。Task が 1 件の PBI だけ）。 */ process: z.literal("p4-drive").optional() });
 export type BacklogStartInput = z.infer<typeof BacklogStartInput>;
 
 /**

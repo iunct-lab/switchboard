@@ -5,7 +5,7 @@ import { AgentEvent, QUESTION_DEFERRED_REPLY } from "@switchboard/protocol";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountName, buildArgs, childEnv, otelEnv, CLAUDE_EFFORTS, CLAUDE_LOGIN_HINT, CLAUDE_MODELS, CLAUDE_PERMISSION_MODES, cliDefaultModelFromSettings, createClaudeAdapter, loginStatus, subagentEnv } from "./index.ts";
+import { accountName, buildArgs, childEnv, otelEnv, CLAUDE_EFFORTS, CLAUDE_LOGIN_HINT, CLAUDE_MODELS, CLAUDE_PERMISSION_MODES, cliDefaultModelFromSettings, createClaudeAdapter, loginStatus, sessionEnv, subagentEnv } from "./index.ts";
 import { askQuestionsOf, createClaudeParser, permissionResponseLine, setPermissionModeLine, summarizeToolInput } from "./parse.ts";
 
 const fixture = recordingText("packages/adapters/claude/fixtures/write-with-permission.jsonl");
@@ -261,6 +261,13 @@ describe("--resume (recorded against Claude Code 2.1.261)", () => {
     expect(result.ok).toBe(false);
     expect(result.summary).toContain("PreToolUse:Bash hook error");
     expect(result.summary).toContain('blocking because onFailure is "block"');
+  });
+
+  test("sessionEnv: the task's own temp directory is the claude process's TMPDIR, and nothing else is changed without it", () => {
+    const base = { cwd: "/w", scope: ["/w"], prompt: "p", env: { A: "1" } };
+    expect(sessionEnv({ ...base, privateTmp: "/home/u/.switchboard/tmp/task_x" }).TMPDIR).toBe("/home/u/.switchboard/tmp/task_x");
+    expect(sessionEnv({ ...base, privateTmp: "/p" }).A).toBe("1");
+    expect(sessionEnv(base).TMPDIR).toBe(process.env.TMPDIR);
   });
 
   test("buildArgs passes --resume and never --no-session-persistence", () => {

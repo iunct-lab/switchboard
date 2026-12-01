@@ -1595,7 +1595,7 @@ describe("tag-ci: the build off the host", () => {
       const f = fake([{ tag: "v1.0.0", body: "", container: true }]);
       const r = await tagCi({ ...f.d, containerE2E: true }, "o/r", "/repo", CACHE, NO_HOST);
       expect(r.map((x) => x.result)).toEqual(["pass"]);
-      expect(f.bodies.get("v1.0.0")).toContain("コンテナの E2E: 回していない（sb-offload が無い）");
+      expect(f.bodies.get("v1.0.0")).toContain("コンテナの E2E: 回していない（外のビルドを使えない: sb-offload が無いか、offload.json が use: false）");
       // a build that cannot run a command alone is the same
       const o = execOffload();
       delete o.offload.exec;

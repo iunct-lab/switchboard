@@ -368,6 +368,11 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): RunnerA
   };
 }
 
+/** The environment of the `claude` process: the task's own temp directory is its TMPDIR (the sockets Claude Code makes there are short: the path is `<home>/tmp/<task id>`). */
+export function sessionEnv(opts: StartOptions): Record<string, string> {
+  return childEnv(process.env, { ...opts.env, ...(opts.privateTmp ? { TMPDIR: opts.privateTmp } : {}), ...bedrockEnv(opts), ...subagentEnv(opts), ...telemetryEnv(opts), ...otelEnv(opts) });
+}
+
 class ClaudeSession implements RunnerSession {
   readonly exited: Promise<number | null>;
   private proc: ReturnType<typeof Bun.spawn>;
@@ -392,7 +397,7 @@ class ClaudeSession implements RunnerSession {
     if (!opts.bedrock) rereadAccount(accountRereadMs);
     this.proc = Bun.spawn([bin, ...args], {
       cwd: opts.cwd,
-      env: childEnv(process.env, { ...opts.env, ...bedrockEnv(opts), ...subagentEnv(opts), ...telemetryEnv(opts), ...otelEnv(opts) }),
+      env: sessionEnv(opts),
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

@@ -1,6 +1,6 @@
 import type { ReleaseReview } from "../release-review.ts";
 import type { ServerWebSocket } from "bun";
-import type { AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, LlmRoutingSettings, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
+import type { DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, LlmRoutingSettings, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
 import type { CoreConfig, UplinkConfig } from "../config.ts";
 import type { Db, ApiRequestRow } from "../db.ts";
 import type { GhRunner } from "../backlog-gh.ts";
@@ -221,15 +221,15 @@ export interface ServerContext {
   readonly answering: Map<string, Promise<{ status: number; body: object; }>>;
   readonly leaseGate: (task: Task, by: "person" | "daemon") => Promise<void>;
   readonly stopForRefusedProceed: (ws: Workspace, n: number, text: string, from?: string) => string | null;
-  readonly answerAsk: (id: string, answer: AskAnswer, pre?: { pr: number; facts: PrFacts; } | null, by?: AnswerPolicy | null, batch?: boolean, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
+  readonly answerAsk: (id: string, answer: AskAnswer, pre?: { pr: number; facts: PrFacts; } | null, by?: AnswerPolicy | null, batch?: boolean, via?: "screen" | "api", seenGrant?: string | null) => Promise<{ status: number; body: object; }>;
   readonly policyGone: (by: AnswerPolicy | null) => string | null;
   readonly basisLine: (p: AnswerPolicy, subject: PolicySubject | null) => string;
-  readonly submitAnswer: (id: string, answer: AskAnswer, policy?: PolicyInput, by?: AnswerPolicy | null, pre?: { pr: number; facts: PrFacts; } | null, batch?: boolean, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
+  readonly submitAnswer: (id: string, answer: AskAnswer, policy?: PolicyInput, by?: AnswerPolicy | null, pre?: { pr: number; facts: PrFacts; } | null, batch?: boolean, via?: "screen" | "api", seenGrant?: string | null) => Promise<{ status: number; body: object; }>;
   readonly confirmProceeding: (workspaceId: string, shown: readonly string[]) => Promise<{ confirmed: string[]; }>;
   applying: Promise<void>;
   readonly applyPolicies: () => Promise<void>;
-  readonly answerWithPolicy: (id: string, answer: AskAnswer, input: PolicyInput) => Promise<{ status: number; body: object; }>;
-  readonly answerTask: (id: string, ask: Ask, answer: AskAnswer, by?: AnswerPolicy | null, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
+  readonly answerWithPolicy: (id: string, answer: AskAnswer, input: PolicyInput, seenGrant?: string | null) => Promise<{ status: number; body: object; }>;
+  readonly answerTask: (id: string, ask: Ask, answer: AskAnswer, by?: AnswerPolicy | null, via?: "screen" | "api", seenGrant?: string | null) => Promise<{ status: number; body: object; }>;
   readonly releaseStatus: () => Promise<RescueStatus | { managed: false; error?: string; }>;
   readonly bundleHold: () => BundleHold | null;
   readonly bundlePromotionHold: () => BundleHold | null;
@@ -287,6 +287,9 @@ export interface ServerContext {
   readonly queueTaskFreed: (taskId: string, reason: "judged" | "job-end") => void;
   readonly resumer: RateLimitResumer;
   readonly jobDeps: JobDeps;
+  readonly startDrive: (input: DriveInput) => DriveStarted;
+  readonly driveOf: (taskId: string) => boolean;
+  readonly advanceDrive: (job: Job) => Promise<void>;
   wsCount: number;
   readonly cookieSockets: Set<ServerWebSocket<WsData>>;
   readonly recheckTimer: NodeJS.Timeout;

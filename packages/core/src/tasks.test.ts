@@ -1036,6 +1036,33 @@ describe("preamble", () => {
     m.shutdown();
   });
 
+  test("an approval answers no stop that shows a grant: the tool's approval answers only the permission / decision stops that show none", async () => {
+    const approval: RunnerAdapter = {
+      id: "claude",
+      async detect() {
+        return { available: true };
+      },
+      start(_opts, emit) {
+        queueMicrotask(() => {
+          emit({ t: "session.start", runner: "claude", runnerSessionId: "sess", cwd: "/" });
+          emit({ t: "permission.ask", id: "perm1", kind: "write", tool: "Write", detail: "Write" });
+        });
+        return { send: () => undefined, respondPermission: (id, decision) => emit({ t: "permission.resolved", id, decision, by: "user" }), abort: async () => undefined, close: async () => undefined, exited: new Promise<number | null>(() => undefined) };
+      },
+    };
+    const m = new TaskManager(db, new Map([["claude", approval]]), () => undefined, { idleMs: 60_000 });
+    const t = m.create({ cwd: home, title: "t", prompt: "p", runner: "claude" });
+    await sleep(5);
+    const grant = "git push を origin の sb/x にすることだけ許可します";
+    expect(m.recordStop(t.id, StopReport.parse({ id: "shows", op: "git push", target: "origin", reason: "permission", evidence: "refused", grant })).ok).toBe(true);
+    expect(m.recordStop(t.id, StopReport.parse({ id: "plain", op: "gh pr merge", target: "PR", reason: "decision", evidence: "CI" })).ok).toBe(true);
+    m.respondPermission(t.id, "perm1", "allow");
+    const latest = new Map(db.listStopRecords([t.id]).map((r) => [r.id.split("/").at(-1), r]));
+    expect(latest.get("shows")!.answer ?? null).toBeNull();
+    expect(latest.get("plain")!.answer?.ref).toMatch(/^seq:/);
+    m.shutdown();
+  });
+
   test("a reply to the runner's open question, a slash command and a bare schedule's command go to a live process as written", async () => {
     const sent: string[] = [];
     let emitOf: ((ev: AgentEvent) => void) | undefined;

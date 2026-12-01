@@ -23,7 +23,7 @@ import { KnowledgeStore } from "../knowledge.ts";
 import * as materializer from "../materializer.ts";
 import { RuleSuggester } from "../routing.ts";
 import { heavyStateDir } from "../../../../ops-kit/src/heavy.ts";
-import { kitPath, privateTmpOf } from "../tasks/sessions.ts";
+import { kitPath, trustedPrivateTmp } from "../tasks/sessions.ts";
 import { TaskManager } from "../tasks/manager.ts";
 import { HistoryImporter } from "../history.ts";
 import { DeviceAuths } from "../deviceauth.ts";
@@ -62,7 +62,7 @@ export function setupStores(sc: Pick<ServerContextInit, "knowledge" | "cfg" | "d
   const swept = sc.attachments.sweep();
   if (swept) console.log(`attachments: removed ${swept} upload(s) that were never sent`);
   // Artifacts: reports registered on the Task screen, copied under <home>/artifacts; a removed one is deleted a day later.
-  sc.artifacts = new ArtifactStore(sc.db, sc.cfg.artifactsDir, { privateTmp: (taskId) => privateTmpOf(join(sc.cfg.home, "tmp"), taskId), deny: [sc.cfg.tokenPath, sc.cfg.dbPath, `${sc.cfg.dbPath}-wal`, `${sc.cfg.dbPath}-shm`], tmpRoots: [tmpdir()] });
+  sc.artifacts = new ArtifactStore(sc.db, sc.cfg.artifactsDir, { privateTmp: (taskId) => trustedPrivateTmp(join(sc.cfg.home, "tmp"), taskId), deny: [sc.cfg.tokenPath, sc.cfg.dbPath, `${sc.cfg.dbPath}-wal`, `${sc.cfg.dbPath}-shm`], tmpRoots: [tmpdir()] });
   const sweptArtifacts = sc.artifacts.sweep();
   if (sweptArtifacts) console.log(`artifacts: removed ${sweptArtifacts} registered report(s) removed a day ago`);
   sc.teleportCwds = new Set<string>();
@@ -106,7 +106,7 @@ export async function setupTasks(sc: Pick<ServerContextInit, "leaseGate" | "task
   if (sc.pty) sc.pty.idleMs = sc.cfg.workspaceShellIdleMs;
 }
 
-export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "runnerChoice" | "pricingTable" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle">): void {
+export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "runnerChoice" | "pricingTable" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle" | "advanceDrive">): void {
   // Usage-limit auto-resume: a task stopped on the runner's limit is continued once it lifts, per-runner setting.
   sc.resumer = new RateLimitResumer(sc.db, sc.tasks, { enabled: sc.savedAutoResume, tunables: () => sc.settings().quotaAndResume, log: (m) => console.log(m), githubBudget: (cwd) => sc.githubBudget.get(cwd) });
   if (!sc.cfg.candidate) sc.resumer.start();
@@ -160,7 +160,11 @@ export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks"
       void (decidesNothing(sc.cfg) ? Promise.resolve([]) : resumeDepends({ db: sc.db, tasks: sc.tasks, workspaceId, now: Date.now() }))
         .catch((e) => console.error(`[jobs] depends resume after job#${job.id}: ${String((e as Error)?.message ?? e)}`))
         // after the resume: a Task it resumed is running again and keeps its place
-        .finally(() => sc.queueTaskFreed(job.taskId, "job-end"));
+        .finally(() => {
+          sc.queueTaskFreed(job.taskId, "job-end");
+          // a Task of the drive process: its PR goes on to the next step (the Task is not told unless it has something to fix)
+          if (!decidesNothing(sc.cfg)) sc.advanceDrive(job).catch((e) => console.error(`[jobs] drive after job#${job.id}: ${String((e as Error)?.message ?? e)}`));
+        });
     },
   };
   if (!sc.cfg.candidate) recoverJobs(sc.jobDeps);

@@ -307,6 +307,20 @@ describe("rate limit: RateLimitResumer", () => {
     expect(await resumer.tick()).toEqual([]); // nothing left
   });
 
+  test("resume now answers the stops that show no grant: a stop showing a grant stays the person's question", async () => {
+    boot([LIMIT_TURN, OK_TURN]);
+    const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude" });
+    await settle();
+    expect(db.getTask(t.id)!.resumeAt).not.toBeNull();
+    expect(tasks.recordStop(t.id, { id: "in", op: "choose", target: "name", reason: "input", evidence: "asked", safety: "before-effect", conditions: [], actions: [], state: "waiting" })).toMatchObject({ ok: true });
+    expect(tasks.recordStop(t.id, { id: "pm", op: "git push", target: "origin", reason: "permission", evidence: "refused", safety: "before-effect", conditions: [], actions: [], state: "waiting", grant: "git push を origin の sb/x にすることだけ許可します" })).toMatchObject({ ok: true });
+    await resumer.resumeNow(t.id);
+    await settle();
+    const last = (id: string) => db.listStopRecords([t.id]).filter((r) => r.id === `${t.id}/${id}`).at(-1)!;
+    expect(last("in").answer?.ref).toStartWith("seq:");
+    expect(last("pm").answer ?? null).toBeNull();
+  });
+
   test("resume now with a note", async () => {
     boot([LIMIT_TURN, OK_TURN, LIMIT_TURN, OK_TURN]);
     const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude" });

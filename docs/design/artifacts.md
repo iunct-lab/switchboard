@@ -28,7 +28,7 @@ the Task (`会話` / `差分` / `成果物` / `ターミナル`).
 
 ## What can be registered, and the limits
 
-Only a path that, after `realpath`, is inside the task's cwd / scope, `os.tmpdir()` or the task's private temp directory,
+Only a path that, after `realpath`, is inside the task's cwd / scope, `os.tmpdir()` or the task's private temp directory (only while that directory is a real one of this user's, in a temp area that only this user writes in),
 and is not the daemon's token file or the artifacts store itself. Outside, `..`, and a symlink that leaves the area are 403.
 A relative path is read from the task's working directory. Limits (constants in `packages/core/src/artifacts.ts`): 20 MB per
 file, 50 MB and 1000 files per folder; over is 413 and nothing is kept.

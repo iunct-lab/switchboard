@@ -98,7 +98,7 @@ export interface TaskBridge {
   /** Raise permission.ask on the task and resolve with the user's decision (or a Knowledge allow rule the user wrote). */
   askPermission(taskId: string, ask: Omit<Extract<AgentEvent, { t: "permission.ask" }>, "t" | "id">): Promise<PermissionDecision>;
   /** Record a stop the runner reported; refused when it reserves a retry the rule does not allow. */
-  recordStop(taskId: string, report: StopReport): { ok: true } | { ok: false; why: string };
+  recordStop(taskId: string, report: StopReport, by?: "runner" | "daemon"): { ok: true } | { ok: false; why: string };
   /** The task's stop `reportId` as last recorded. */
   stopOf(taskId: string, reportId: string): StopRecord | undefined;
   /** Staged writes: nothing here touches the repository until the user applies it in the UI. */
@@ -833,7 +833,7 @@ export class WorkspaceMcp {
         if (!text && !stop) return { content: [{ type: "text", text: "text or stop is required" }], isError: true };
         if (text) this.bridge.record(taskId, { t: "message.delta", role: "assistant", text });
         if (stop) {
-          const r = this.bridge.recordStop(taskId, stop);
+          const r = this.bridge.recordStop(taskId, stop, "runner");
           if (!r.ok) return { content: [{ type: "text", text: r.why }], isError: true };
         }
         return { content: [{ type: "text", text: "noted" }] };

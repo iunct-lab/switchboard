@@ -49,7 +49,7 @@ export function failLines(output: string, code: number): string[] {
 export async function runContainerE2E(dir: string, d: { offload?: Offload; self?: boolean; log: (l: string) => void }): Promise<ContainerE2E> {
   if (!d.self) return { ran: false, fails: [], note: "" };
   if (!existsSync(join(dir, CONTAINER_E2E[0]))) return { ran: false, fails: [], note: `コンテナの E2E: 回していない（このタグに ${CONTAINER_E2E[0]} が無い）` };
-  if (!d.offload?.exec) return { ran: false, fails: [], note: "コンテナの E2E: 回していない（sb-offload が無い）" };
+  if (!d.offload?.exec) return { ran: false, fails: [], note: "コンテナの E2E: 回していない（外のビルドを使えない: sb-offload が無いか、offload.json が use: false）" };
   const fails: ContainerE2E["fails"] = [];
   const unjudged: { name: string; code: number; output: string }[] = [];
   for (const name of CONTAINER_E2E) {

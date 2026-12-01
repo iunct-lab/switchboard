@@ -31,7 +31,7 @@ const NOT_WAITING = new Set<Task["status"]>([...IN_FLIGHT, "aborted"]);
  * by itself) and not answered since it stopped. Only an answer the daemon saw counts (`seq:`, as `reduceStops`: a reply of
  * the person's answers the stops its `answers` names — every open stop of its Task for one typed in its conversation, the
  * approved stop's series for a deploy batch approval, tasks/sending.ts `send`); a runner's pointer to a comment does not, and a stop
- * again at the same place carries the earlier answer (`recordStop`), older than the stop. A newer stop of any kind, even
+ * again at the same place carries the earlier answer given to a stop with the same grant (`recordStop`), older than the stop. A newer stop of any kind, even
  * resolved, means the Task went on past it.
  */
 function waitingStop(records: StopRecord[]): { stop: StopRecord; at: number } | null {
@@ -153,7 +153,8 @@ export class BatchAnswers {
       const [first, ...rest] = batch.asks.map((a) => a.taskId);
       const p = (this.pendingSso = { first: first!, rest, at: Date.now() });
       try {
-        await this.deps.send(first!, SSO_RESUME_TEXT, {});
+        // the press carries no grant: it answers the stops that show none, and a stop showing a grant stays the person's question
+        await this.deps.send(first!, SSO_RESUME_TEXT, { answers: (s) => !s.grant });
       } catch (e) {
         if (this.pendingSso === p) this.pendingSso = null;
         return { status: 500, body: { error: `続きを送れませんでした: ${String((e as Error).message ?? e)}` } };
@@ -235,7 +236,7 @@ export class BatchAnswers {
     const sent: string[] = [];
     for (const t of p.rest.filter((x) => waiting.has(x))) {
       // one that fails to send stays in the batch; the others still go on
-      await this.deps.send(t, SSO_REST_TEXT, {}).then(() => sent.push(t), () => {});
+      await this.deps.send(t, SSO_REST_TEXT, { answers: (s) => !s.grant }).then(() => sent.push(t), () => {});
     }
     return sent;
   }
