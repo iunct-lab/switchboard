@@ -657,7 +657,7 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
       // the read of the PR's head, and of its state, base and default branch (FAKE_PR_BASE), and of the PR's registered stack (FAKE_STACK; "fail" fails either read), are
       // answered and kept apart (only for PR 12 of acme/app, the PR the merge names: a read of another lands in `calls`):
       // `ran` is whether anything else reached gh
-      writeFileSync(join(fake, "gh"), `#!/usr/bin/env bun\nconst a = process.argv.slice(2);\nif (a[0] === "api" && a[1] === "repos/acme/app/pulls/12" && a.join(" ").includes(".base.repo.default_branch")) { const b = process.env.FAKE_PR_BASE ?? "open main main"; if (b === "fail") process.exit(1); console.log(b); process.exit(0); }\nif (a[0] === "api" && a[1] === "repos/acme/app/stacks?pull_request=12") { const b = process.env.FAKE_STACK ?? "[]"; if (b === "fail") process.exit(1); console.log(b); process.exit(0); }\nif (a.includes("headRefOid")) { ${headNow === null ? "process.exit(1);" : headLater === undefined ? `console.log(${JSON.stringify(headNow)}); process.exit(0);` : `const f = ${JSON.stringify(join(tree, "reads"))}; const fs = require("node:fs"); const n = fs.existsSync(f) ? 1 : 0; fs.writeFileSync(f, "x"); console.log(n ? ${JSON.stringify(headLater)} : ${JSON.stringify(headNow)}); process.exit(0);`} }\nrequire("node:fs").appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");\n`);
+      writeFileSync(join(fake, "gh"), `#!/usr/bin/env bun\nconst a = process.argv.slice(2);\nif (a[0] === "api" && a[1] === "repos/acme/app/pulls/12" && a.join(" ").includes(".base.repo.default_branch")) { const b = process.env.FAKE_PR_BASE ?? "open main main"; if (b === "fail") process.exit(1); console.log(b); process.exit(0); }\nif (a[0] === "api" && a[1] === "repos/acme/app" && a.includes(".default_branch")) { console.log("main"); process.exit(0); }\nif (a[0] === "api" && a[1] === "repos/acme/app/stacks?pull_request=12") { const b = process.env.FAKE_STACK ?? "[]"; if (b === "fail") process.exit(1); console.log(b); process.exit(0); }\nif (a.includes("headRefOid")) { ${headNow === null ? "process.exit(1);" : headLater === undefined ? `console.log(${JSON.stringify(headNow)}); process.exit(0);` : `const f = ${JSON.stringify(join(tree, "reads"))}; const fs = require("node:fs"); const n = fs.existsSync(f) ? 1 : 0; fs.writeFileSync(f, "x"); console.log(n ? ${JSON.stringify(headLater)} : ${JSON.stringify(headNow)}); process.exit(0);`} }\nrequire("node:fs").appendFileSync(${JSON.stringify(calls)}, JSON.stringify(a) + "\\n");\n`);
       chmodSync(join(fake, "gh"), 0o755);
       writeFileSync(join(tree, "ops.config.json"), JSON.stringify(mergeGate === undefined ? config : { ...config, mergeGate }));
       if (noWrite) for (const args of [["init", "-q"], ["config", "--add", "ops-kit.noWrite", noWrite]]) Bun.spawnSync(["git", ...args], { cwd: tree });
@@ -684,6 +684,107 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
     expect(merge.err).toContain("前段がどの PR のマージか読めない");
     const other = await inTree("scripts/merge-gate.ts", {}, ["api", "graphql", "-f", "query=mutation { addReaction(input: {}) { clientMutationId } }"]);
     expect([other.code, other.ran]).toEqual([0, true]);
+  });
+
+  test("the shortcut shapes of a merge stop with exit 1 before gh even with a grant", async () => {
+    const mutation = (name: string) => ["api", "graphql", "-f", `query=mutation { ${name}(input: {}) { clientMutationId } }`];
+    const shapes: string[][] = [
+      ["api", "-X", "PUT", "repos/acme/app/pulls/12/merge/", "-f", `sha=${GRANTED_HEAD}`],
+      ["api", "-X", "POST", "repos/acme/app/merges", "-f", "base=main", "-f", "head=feature"],
+      ["api", "-X", "PATCH", "repos/acme/app/git/refs/heads/main", "-f", `sha=${GRANTED_HEAD}`],
+      ...["mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest", "mergeBranch"].map(mutation),
+    ];
+    for (const argv of shapes) {
+      const r = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, argv);
+      expect([argv, r.code, r.ran]).toEqual([argv, 1, false]);
+      expect(r.err).toContain("merge-gate.ts");
+    }
+    // the same repository named by gh's own placeholder is asked of gh: the default branch is told by gh, not written here
+    const placeholder = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, ["api", "-X", "PATCH", "repos/{owner}/{repo}/git/refs/heads/main", "-f", `sha=${GRANTED_HEAD}`]);
+    expect([placeholder.code, placeholder.ran]).toEqual([1, false]);
+    // gh fills `{branch}` with the checkout's branch: where there is no branch to read (this tree is no clone), it stops without asking
+    for (const path of ["repos/{owner}/{repo}/git/refs/heads/{branch}", "repos/:owner/:repo/git/refs/heads/:branch", "repos/acme/app/git/refs/heads/{branch}"]) {
+      const r = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, ["api", "-X", "PATCH", path, "-f", `sha=${GRANTED_HEAD}`]);
+      expect([path, r.code, r.ran]).toEqual([path, 1, false]);
+    }
+    // `{branch}` is the checkout's branch, as gh fills it: on the default branch the write stops, on another it goes on
+    // (a tag of the same name does not hide the branch: gh takes `refs/heads/` off the full ref)
+    for (const [checkout, code] of [["main", 1], ["feature", 0]] as const) {
+      const git = mkdtempSync(join(tmpdir(), "ops-kit.gh-guard.branch."));
+      try {
+        Bun.spawnSync(["git", "init", "-q", "-b", checkout], { cwd: git });
+        Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: git });
+        Bun.spawnSync(["git", "tag", checkout], { cwd: git });
+        const argv = ["api", "-X", "PATCH", "repos/{owner}/{repo}/git/refs/heads/{branch}", "-f", `sha=${GRANTED_HEAD}`];
+        const r = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app", GIT_DIR: join(git, ".git") }, argv);
+        expect([checkout, r.code, r.calls]).toEqual([checkout, code, code === 0 ? [argv] : []]);
+      } finally {
+        rmSync(git, { recursive: true, force: true });
+      }
+    }
+    // one placeholder takes its part of GH_REPO and keeps the named part: the default branch is asked of acme/other, and when
+    // that cannot be read (the fake gh answers only for acme/app) the write stops
+    const mixed = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, ["api", "-X", "PATCH", "repos/{owner}/other/git/refs/heads/feature", "-f", `sha=${GRANTED_HEAD}`]);
+    expect([mixed.code, mixed.calls]).toEqual([1, [["api", "repos/acme/other", "-q", ".default_branch"]]]);
+  });
+
+  test("a merge with gh's flags before the subcommand, or the endpoint as a URL, stops with exit 1 before gh", async () => {
+    const path = "repos/acme/app/pulls/12/merge";
+    const body = ["-f", `sha=${GRANTED_HEAD}`];
+    const shapes: string[][] = [
+      ["-X", "PUT", "api", path, ...body],
+      ["--method", "PUT", "api", path, ...body],
+      ["--method=PUT", "api", path, ...body],
+      ["-XPUT", "api", path, ...body],
+      // a switch before `api` written so that gh still finds `api`: on its own with a value flag after it, grouped, or with `=`
+      ["-iXPUT", "api", path, ...body],
+      ["--silent", "-XPUT", "api", path, ...body],
+      ["-i", "-XPUT", "api", path, ...body],
+      ["-X", "PUT", "--include=true", "api", path, ...body],
+      ["--silent=true", "api", "-X", "PUT", path, ...body],
+      // gh reads the flags in the order written with `api` taken out: a later method wins, and a value flag just before `api` takes the word after it
+      ["-X", "GET", "api", "-X", "PUT", path, ...body],
+      ["--method=GET", "api", "-XPUT", path, ...body],
+      ["--silent", "-X", "api", "PUT", path, ...body],
+      ["--silent", "-f", "api", "query=mutation { mergeBranch(input: {}) { clientMutationId } }", "graphql"],
+      // a switch written with `=`, and the endpoint written before `api`: gh reads them as flags and the endpoint of `api`
+      ["-i=true", "-X", "PUT", "api", path, ...body],
+      ["--silent", path, "api", "-X", "PUT", ...body],
+      // `-R` as the value of a flag of `api` is no `-R`
+      ["-X", "PUT", "-t", "-R", "api", path, ...body],
+      ["--hostname", "github.com", "api", "-X", "PUT", path, ...body],
+      ["-H", "Accept: x", "api", "-X", "PUT", path, ...body],
+      ["--jq", ".", "api", "-X", "PUT", path, ...body],
+      ["-f", `sha=${GRANTED_HEAD}`, "api", path],
+      ["--input", "b.json", "api", path],
+      ["-f", "query=mutation { mergePullRequest(input: {}) { clientMutationId } }", "api", "graphql"],
+      ["api", "-X", "PUT", `https://api.github.com/${path}`, ...body],
+      ["-X", "PUT", "api", `https://api.github.com/${path}/`, ...body],
+    ];
+    for (const argv of shapes) {
+      const r = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, argv);
+      expect([argv, r.code, r.ran, r.asked]).toEqual([argv, 1, false, []]);
+    }
+  });
+
+  test("reads of the same endpoints reach gh unchanged", async () => {
+    const reads: string[][] = [
+      ["api", "repos/acme/app/pulls/12/merge"],
+      ["api", "repos/acme/app/git/refs/heads/main"],
+      ["-X", "GET", "api", "repos/acme/app/pulls/12/merge/"],
+      ["api", "graphql", "-f", "query=query { viewer { login } }"],
+      ["api", "graphql", "-f", "query=mutation { addReaction(input: {}) { clientMutationId } }"],
+      // a write to a branch that is not the default one is no merge
+      ["api", "-X", "PATCH", "repos/acme/app/git/refs/heads/feature", "-f", `sha=${GRANTED_HEAD}`],
+      ["-X", "POST", "api", "repos/acme/app/git/refs/heads/feature", "-f", `sha=${GRANTED_HEAD}`],
+      ["-X", "PUT", "api", "-X", "GET", "repos/acme/app/pulls/12/merge"],
+      ["-i=true", "api", "repos/acme/app/pulls/12/merge"],
+      ["--silent", "repos/acme/app/pulls/12/merge", "api"],
+    ];
+    for (const argv of reads) {
+      const r = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, argv);
+      expect([argv, r.code, r.ran, r.calls]).toEqual([argv, 0, true, [argv]]);
+    }
   });
 
   test("OPS_MERGE_GATE_PR does not let a merge through: the variable is no mark, so a merge of the PR it names stops like any other, and only the app's record of the person's grant lets one go", async () => {
@@ -889,6 +990,20 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
     expect(mergeWrite(["api", "-X", "PUT", "repos/x/y/pulls/12/merge-async"])).toEqual({ pr: 12 });
     expect(mergeWrite(["api", "repos/x/y/pulls/12/merge-async/0f3c9a1e-5b7d-4c2a-8e61-9d4b2a7c1f30"])).toBeNull();
     expect(mergeWrite(["api", "-X", "PUT", "repos/x/y/pulls/12/merge-asyncx"])).toBeNull();
+    expect(mergeWrite(["api", "-X", "PUT", "repos/x/y/pulls/12/merge/"])).toEqual({ pr: 12 });
+    expect(mergeWrite(["api", "-X", "POST", "repos/x/y/merges"])).toEqual({ pr: null });
+    expect(mergeWrite(["api", "-X", "PATCH", "repos/x/y/git/refs/heads/main"])).toEqual({ pr: null, ref: { owner: "x", name: "y", branch: "main" } });
+    expect(mergeWrite(["api", "-X", "PATCH", "repos/{owner}/{repo}/git/refs/heads/a/b"])).toEqual({ pr: null, ref: { owner: null, name: null, branch: "a/b" } });
+    expect(mergeWrite(["api", "-X", "PATCH", "repos/{owner}/y/git/refs/heads/{branch}"])).toEqual({ pr: null, ref: { owner: null, name: "y", branch: null } });
+    expect(mergeWrite(["api", "-X", "PATCH", "repos/x/:repo/git/refs/heads/:branch"])).toEqual({ pr: null, ref: { owner: "x", name: null, branch: null } });
+    expect(mergeWrite(["-X", "PUT", "api", "repos/x/y/pulls/12/merge"])).toEqual({ pr: 12 });
+    expect(mergeWrite(["-XPUT", "api", "https://api.github.com/repos/x/y/pulls/12/merge"])).toEqual({ pr: 12 });
+    expect(mergeWrite(["-f", "a=b", "api", "repos/x/y/merges"])).toEqual({ pr: null });
+    // a switch before `api` and a flag `api` does not have are not gh's flags of `api` (gh refuses these); the guard reads them as before and stops
+    expect(mergeWrite(["--silent", "api", "-X", "PUT", "repos/x/y/merges"])).toEqual({ pr: null });
+    expect(mergeWrite(["api", "repos/x/y/merges"])).toBeNull();
+    expect(mergeWrite(["api", "-X", "GET", "repos/x/y/git/refs/heads/main"])).toBeNull();
+    expect(mergeWrite(["api", "repos/x/y/git/refs/heads"])).toBeNull();
   });
 
   test("plainMergeOf: only the shape the guard reads as gh does", () => {
@@ -1107,6 +1222,8 @@ describe("merge-answer: the gate's yes mark is no longer stopped (the gate reads
     expect(mergeHeadOf(["pr", "merge", "12", "-b", "--match-head-commit", "--match-head-commit", h])).toEqual({ head: h.toLowerCase(), at: 2, carries: true });
     expect(mergeHeadOf(["stack", "merge", "12"])).toEqual({ head: null, at: null, carries: false });
     expect(mergeHeadOf(["api", "graphql", "-f", "query=mutation { mergePullRequest }"])).toEqual({ head: null, at: null, carries: false });
+    for (const name of ["mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest", "mergeBranch"]) expect(mergeHeadOf(["api", "graphql", "-f", `query=mutation { ${name} }`])).toEqual({ head: null, at: null, carries: false });
+    expect(mergeHeadOf(["-f", "query=mutation { mergeBranch }", "api", "graphql"])).toEqual({ head: null, at: null, carries: false });
     expect(mergeHeadOf(api)).toEqual({ head: null, at: null, carries: true });
     const l = h.toLowerCase();
     for (const f of [["-f", `sha=${l}`], ["-F", `sha=${l}`], ["--field", `sha=${l}`], [`--raw-field=sha=${l}`]]) expect(mergeHeadOf([...api, ...f])).toEqual({ head: l, at: null, carries: true });

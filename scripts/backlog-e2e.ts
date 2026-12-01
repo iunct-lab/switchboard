@@ -1069,13 +1069,13 @@ try {
   assert(picked === ticked, `選ぶ: count ${picked}, ticked ${ticked}`);
   await clearSelection();
   selectBar.picked = picked;
-  // (d) a row of acme/app and one of acme/lib: no bundle (the API takes Switchboard's own PBIs); the line under the button names lib and its number
+  // (d) a row of acme/app and one of acme/lib: no bundle (one repository per bundle); the line under the button names both repositories
   await showLayout("一覧");
   await tick(appKey);
   await tick(libKey);
   await countIs(2, "one row of each workspace");
   const mixed = await evaluate(`(() => { const b = document.querySelector('[data-select-bundle]'); return { disabled: b?.disabled ?? null, reason: document.querySelector('[data-select-bundle-reason]')?.textContent ?? '' }; })()`) as { disabled: boolean | null; reason: string };
-  assert(mixed.disabled === true && mixed.reason.includes("lib") && mixed.reason.includes(`#${keyOf(libKey).number}`), `mixed bundle: ${JSON.stringify(mixed)}`);
+  assert(mixed.disabled === true && mixed.reason.includes("lib") && mixed.reason.includes("app"), `mixed bundle: ${JSON.stringify(mixed)}`);
   await clearSelection();
   // (i)-(iii) the bundle's hold and the workspace list are read again each time the list is read, and a failed read says so under the button.
   // Answers are made up in the page's requests (CDP Fetch); the daemon is not touched
@@ -1112,7 +1112,7 @@ try {
     await tick(appKey2);
     await countIs(2, "two rows of acme/app");
   };
-  const holdBody = JSON.stringify({ taskId: "task_e2ehold", since: Date.now() - 60_000, schedules: ["a", "b"], base: "v1.0.0" });
+  const holdBody = JSON.stringify({ taskId: "task_e2ehold", since: Date.now() - 60_000, schedules: ["a", "b"], base: "v1.0.0", promotion: true });
   // (i) the hold is read on opening and again by 再読込, even when the list answers with the same fetchedAt: the line goes when the second answer is null
   const listBody = await (await fetch(`${base}/api/backlog`)).text();
   const fetchedAt = (JSON.parse(listBody) as { fetchedAt: number }).fetchedAt;

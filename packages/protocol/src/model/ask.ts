@@ -155,6 +155,12 @@ export const AskAnswerInput = z.object({
    * above may be (a stop's id carries its operation and target).
    */
   askIds: z.array(z.string()).max(500).optional(),
+  /**
+   * `batch:deploy`: the `stopId` of each chosen Task as the batch listed it — the stop's own version, which moves with its
+   * operation, reason and grant even where the list folds the stop into a check. Required; a chosen Task whose stop has
+   * another version when the approval is handed over is not sent it (409 with the batch now and who was sent).
+   */
+  stopIds: z.array(z.string()).max(500).optional(),
 });
 export type AskAnswerInput = z.infer<typeof AskAnswerInput>;
 /**
@@ -170,12 +176,13 @@ export type AskChanged = z.infer<typeof AskChanged>;
 /**
  * The Tasks stopped on the same kind of wait across workspaces: sso = an SSO login (reason `auth`), deploy = a
  * deploy the runner refused (reason `permission` with a deploy word in its op / target). Each Task once, oldest Task
- * first; `askId` = the question it shows as on its own (the stop, or what it folded into).
+ * first; `askId` = the question it shows as on its own (the stop, or what it folded into), `stopId` = the stop's own version
+ * (its id as a question: it moves with the stop's operation, reason and grant even where `askId` does not).
  */
 export const AskBatch = z.object({
   id: z.enum(["batch:sso", "batch:deploy"]),
   kind: z.enum(["sso", "deploy"]),
-  asks: z.array(z.object({ askId: z.string(), taskId: z.string(), title: z.string(), workspaceId: z.string().nullable(), op: z.string(), at: z.number() })),
+  asks: z.array(z.object({ askId: z.string(), stopId: z.string(), taskId: z.string(), title: z.string(), workspaceId: z.string().nullable(), op: z.string(), at: z.number() })),
   /** sso: the Task sent on to log in (no longer in `asks`), until its turn ends; the others are sent on after it. */
   loggingIn: z.object({ taskId: z.string(), title: z.string() }).nullable().default(null),
   /** sso: that Task's device code, while it waits for the person's approval. */

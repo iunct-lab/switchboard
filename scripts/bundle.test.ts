@@ -23,8 +23,13 @@ test("release with no hold exits 0 and says so; an unreachable daemon or a refus
 });
 
 test("status prints the hold in one line, or that there is none", async () => {
-  const r = await bundle({ cmd: "status", ...base, fetch: reply(200, { taskId: "tsk_1", since: 0, schedules: ["a"], base: null }) });
+  const r = await bundle({ cmd: "status", ...base, fetch: reply(200, { taskId: "tsk_1", since: 0, schedules: ["a"], base: null, promotion: true }) });
   expect(r.code).toBe(0);
-  expect(r.out).toBe("止め中: Task tsk_1、1970-01-01T00:00:00.000Z から、止めた定期実行 1 件");
+  expect(r.out).toBe("止め中: Task tsk_1、1970-01-01T00:00:00.000Z から、止めた定期実行 1 件、昇格も止めている");
+  const other = await bundle({ cmd: "status", ...base, fetch: reply(200, { taskId: "tsk_1", since: 0, schedules: [], base: null, promotion: false }) });
+  expect(other.out).toBe("止め中: Task tsk_1、1970-01-01T00:00:00.000Z から、止めた定期実行 0 件、昇格は止めていない");
+  // a record without the field (a daemon older than the field) holds promotion, so it is not read as "not held"
+  const older = await bundle({ cmd: "status", ...base, fetch: reply(200, { taskId: "tsk_1", since: 0, schedules: [], base: null }) });
+  expect(older.out).toEndWith("昇格も止めている");
   expect(await bundle({ cmd: "status", ...base, fetch: reply(200, null) })).toEqual({ code: 0, out: "止めはありません" });
 });

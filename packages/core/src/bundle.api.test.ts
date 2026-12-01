@@ -4,11 +4,14 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogIssueData, BundleHold, Provenance, RunnerAdapter, Schedule, StartOptions, Task } from "@switchboard/protocol";
+import type { BacklogSource } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { localBacklogSource } from "./backlog-gh.ts";
 import type { BacklogSnapshotEntry } from "./db.ts";
 import { bundleRoutes } from "./routes/bundle.ts";
+import { bundlePromotionHold } from "./server/bundle.ts";
+import { requestPromote } from "./server/promotion.ts";
 import { Scheduler } from "./scheduler.ts";
 import type { TaskManager } from "./tasks/manager.ts";
 
@@ -52,18 +55,25 @@ async function boot(opts: { runner?: boolean; cfg?: ReturnType<typeof loadConfig
   const source = localBacklogSource(meta.id);
   core.db.setWorkspaceBacklogSource(meta.id, source);
   // two open PBIs, an open Task, a closed PBI
-  core.db.putBacklogSnapshot(source, { records: [issue(11, ["type:pbi"]), issue(12, ["type:pbi"]), issue(13, ["type:task"]), issue(14, ["type:pbi"], "CLOSED")], cursor: null, syncedAt: Date.now() });
-  const post = async (body: unknown) => {
-    const r = await fetch(`${base}/api/bundle`, { method: "POST", body: JSON.stringify(body) });
+  core.db.putBacklogSnapshot(source, { records: [issue(11, ["type:pbi"]), issue(12, ["type:pbi"]), issue(13, ["type:task"]), issue(14, ["type:pbi"], "CLOSED"), issue(15, ["type:pbi"])], cursor: null, syncedAt: Date.now() });
+  // a second workspace (a repository of its own) whose backlog has the same numbers 11 and 12, and 21 that Switchboard's has not
+  mkdirSync(join(root, "other"), { recursive: true });
+  const elsewhere = core.db.upsertWorkspace({ name: "other-app", path: join(root, "other"), kind: "repo" });
+  const elsewhereSource: BacklogSource = { service: "github", host: "github.com", repository: "acme/other-app", project: { owner: "acme", number: 1 } };
+  core.db.setWorkspaceBacklogSource(elsewhere.id, elsewhereSource);
+  core.db.putBacklogSnapshot(elsewhereSource, { records: [issue(11, ["type:pbi"]), issue(12, ["type:pbi"]), issue(21, ["type:pbi"])], cursor: null, syncedAt: Date.now() });
+  // the body names the workspace Switchboard's own is: `workspaceId` is theirs unless a test says otherwise
+  const post = async (body: { pbis?: unknown; workspaceId?: string } | null) => {
+    const r = await fetch(`${base}/api/bundle`, { method: "POST", body: JSON.stringify(body && { workspaceId: meta.id, ...body }) });
     return { status: r.status, body: (await r.json()) as Task & { error?: string } };
   };
   const hold = async () => (await (await fetch(`${base}/api/bundle`)).json()) as BundleHold | null;
   const release = async () => (await (await fetch(`${base}/api/bundle`, { method: "DELETE" })).json()) as { released: boolean; restored: string[] };
   const schedules = async () => (await (await fetch(`${base}/api/schedules`)).json()) as Schedule[];
-  const schedule = async (title: string, enabled: boolean) => (await (await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title, cron: "0 3 * * *", workspaceId: meta.id, runner: "claude", prompt: "go", enabled }) })).json()) as Schedule;
+  const schedule = async (title: string, enabled: boolean, workspaceId = meta.id) => (await (await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title, cron: "0 3 * * *", workspaceId, runner: "claude", prompt: "go", enabled }) })).json()) as Schedule;
   const enable = (id: string, enabled: boolean) => fetch(`${base}/api/schedules/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
   const remove = (id: string) => fetch(`${base}/api/schedules/${id}`, { method: "DELETE" });
-  return { base, root, meta, post, hold, release, schedules, schedule, enable, remove };
+  return { base, root, meta, elsewhere, post, hold, release, schedules, schedule, enable, remove };
 }
 
 test("starts one Task under p3-bundle", async () => {
@@ -147,7 +157,7 @@ test("a start still under way refuses a second, and the hold keeps the running v
     releaseStatus: () => status as never,
     startMetaTask: async () => ({ task: { id: `tsk_${++tasks}` } }) as never,
   })["/api/bundle"] as { POST: (req: Request) => Promise<Response> };
-  const post = () => route.POST(new Request("http://x/api/bundle", { method: "POST", body: JSON.stringify({ pbis: [11, 12] }) }));
+  const post = () => route.POST(new Request("http://x/api/bundle", { method: "POST", body: JSON.stringify({ workspaceId: b.meta.id, pbis: [11, 12] }) }));
   const first = post();
   const second = await post();
   expect([second.status, await second.json()]).toEqual([409, { error: "束を始めている途中です" }]);
@@ -200,4 +210,61 @@ test("a second release does nothing", async () => {
   expect((await b.schedules()).find((s) => s.id === a.id)?.enabled).toBe(false);
   // and a bundle can begin again
   expect((await b.post({ pbis: [11, 12] })).status).toBe(201);
+});
+
+test("another workspace's PBIs start the bundle there, and its hold does not hold promotion", async () => {
+  const b = await boot();
+  const mine = await b.schedule("meta's", true);
+  const theirs = await b.schedule("theirs", true, b.elsewhere.id);
+  const theirsOff = await b.schedule("theirs-off", false, b.elsewhere.id);
+  const r = await b.post({ workspaceId: b.elsewhere.id, pbis: [11, 12] });
+  expect(r.status).toBe(201);
+  expect(r.body).toMatchObject({ workspaceId: b.elsewhere.id, title: "まとめて入れる: #11, #12" });
+  for (let i = 0; !started.length && i < 100; i++) await Bun.sleep(10);
+  expect(started[0]!.cwd).toBe(b.elsewhere.path);
+  expect(started[0]!.prompt).toContain("--repo <このリポジトリの owner/name>");
+  expect(started[0]!.prompt).not.toContain("scripts/promote.ts");
+  expect(core!.db.listTasks().filter((t) => t.workspaceId === b.meta.id)).toHaveLength(0);
+  // the hold: no promotion, no version to go back to, only that workspace's enabled schedules stopped
+  const held = await b.hold();
+  expect(held).toMatchObject({ taskId: r.body.id, promotion: false, base: null, schedules: [theirs.id] });
+  const now = await b.schedules();
+  expect(now.find((s) => s.id === theirs.id)?.enabled).toBe(false);
+  expect(now.find((s) => s.id === theirsOff.id)?.enabled).toBe(false);
+  expect(now.find((s) => s.id === mine.id)?.enabled).toBe(true);
+  // the way every promotion goes in (requestPromote) reads this hold and asks sb-rescue; Switchboard's own hold would answer 409
+  const asked: string[] = [];
+  const through = { askRescue: async (path: string) => (asked.push(path), Response.json({ ok: true }, { status: 202 })), bundlePromotionHold: () => bundlePromotionHold({ db: core!.db }) };
+  expect((await requestPromote(through, "abc123")).status).toBe(202);
+  expect(asked).toEqual(["/api/promote"]);
+  expect(await b.release()).toEqual({ released: true, restored: [theirs.id] });
+  expect((await b.schedules()).find((s) => s.id === theirs.id)?.enabled).toBe(true);
+  // Switchboard's own bundle holds promotion through the same entrance
+  expect((await b.post({ pbis: [11, 12] })).status).toBe(201);
+  expect((await b.hold())?.promotion).toBe(true);
+  const refused = await requestPromote(through, "abc123");
+  expect([refused.status, JSON.stringify(refused.body)]).toEqual([409, expect.stringContaining("束の作業中")]);
+  expect(asked).toHaveLength(1);
+});
+
+test("numbers are matched in the chosen workspace only", async () => {
+  const b = await boot();
+  // 15 is Switchboard's alone: another workspace names it as not its open PBI
+  const a = await b.post({ workspaceId: b.elsewhere.id, pbis: [11, 15] });
+  expect([a.status, a.body.error]).toEqual([400, "#15 は other-app の開いている PBI ではありません"]);
+  // 21 is the other workspace's alone: Switchboard's own does not have it
+  const m = await b.post({ pbis: [11, 21] });
+  expect([m.status, m.body.error]).toEqual([400, `#21 は ${b.meta.name} の開いている PBI ではありません`]);
+  expect(core!.db.listTasks()).toHaveLength(0);
+  expect(await b.hold()).toBeNull();
+});
+
+test("a missing or unknown workspace starts nothing", async () => {
+  const b = await boot();
+  const missing = await fetch(`${b.base}/api/bundle`, { method: "POST", body: JSON.stringify({ pbis: [11, 12] }) });
+  expect(missing.status).toBe(400);
+  const unknown = await b.post({ workspaceId: "ws_nope", pbis: [11, 12] });
+  expect([unknown.status, unknown.body.error]).toEqual([404, "workspace not found"]);
+  expect(core!.db.listTasks()).toHaveLength(0);
+  expect(await b.hold()).toBeNull();
 });

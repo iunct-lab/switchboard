@@ -1295,7 +1295,7 @@ describe("a bundle's hold on promotion", () => {
       // the newest tag waits on the running Task, and new starts are held for it
       for (const t0 = Date.now(); (await health(base)) === null && Date.now() - t0 < 20_000; ) await Bun.sleep(10);
       expect(await health(base)).toMatchObject({ tag: "v0.2.0", tasks: 1 });
-      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old" });
+      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: true });
       // no promotion can come while the hold stands, so the next check does not keep new starts held
       for (const t0 = Date.now(); (await health(base)) !== null && Date.now() - t0 < 20_000; ) await Bun.sleep(10);
       expect(await health(base)).toBeNull();
@@ -1313,7 +1313,7 @@ describe("a bundle's hold on promotion", () => {
     const promote = (base: string, body: object) => fetch(`${base}/api/daemon/promote`, { method: "POST", body: JSON.stringify(body) });
     try {
       const base = await boot(fakeGh().gh, claude.adapter, r.env, undefined, undefined, { ...CHECK, promotionIdleRetryMs: 50 });
-      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old" });
+      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: true });
       // backlog-next, the interval check (50 ms: it runs several times in the wait below) and a Task's end
       expect((await start(base, 304, { action: "complete" })).status).toBe(201);
       await claude.started(1);
@@ -1332,6 +1332,33 @@ describe("a bundle's hold on promotion", () => {
       expect(await releaseHold(base)).toMatchObject({ tag: "v0.2.0", failed: false, tasks: false, reason: "束の作業中（Task tsk_9）" });
       // the hold released: the same check asks
       core!.db.setSetting(BUNDLE_HOLD_KEY, null);
+      await settle(() => r.asks.length > 0);
+      expect(r.promoted).toEqual([r.sha]);
+    } finally {
+      r.rescue.stop(true);
+      rmSync(r.repo, { recursive: true, force: true });
+    }
+  }, 30_000);
+  test("a hold that does not hold promotion lets every way in ask", async () => {
+    const r = await releasedDaemon();
+    try {
+      const base = await boot(fakeGh().gh, endableClaude().adapter, r.env);
+      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: false });
+      // by hand: sb-rescue is asked
+      const res = await fetch(`${base}/api/daemon/promote`, { method: "POST", body: JSON.stringify({ commit: r.sha }) });
+      expect(res.status).toBe(202);
+      expect(r.asks.length).toBeGreaterThan(0);
+      expect(r.promoted).toEqual([r.sha]);
+    } finally {
+      r.rescue.stop(true);
+      rmSync(r.repo, { recursive: true, force: true });
+    }
+  }, 30_000);
+  test("a hold that does not hold promotion lets the interval check ask with nothing asked by hand", async () => {
+    const r = await releasedDaemon();
+    try {
+      await boot(fakeGh().gh, endableClaude().adapter, r.env, undefined, undefined, CHECK);
+      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: false });
       await settle(() => r.asks.length > 0);
       expect(r.promoted).toEqual([r.sha]);
     } finally {

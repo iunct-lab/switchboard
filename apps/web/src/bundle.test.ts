@@ -1,34 +1,36 @@
 // test-reads: apps/web/src/i18n.ts apps/web/src/i18n/bundle.ts apps/web/src/i18n/backlog.ts apps/web/src/time.ts
 import { describe, expect, test } from "bun:test";
 import type { BacklogItem, BundleHold } from "@switchboard/protocol";
-import { bundleClosedReason, bundleGate, bundleReasonLine, holdLine, latestRead, unreadableHold, UNREAD } from "./bundle.ts";
+import { bundleClosedReason, bundleGate, bundleWarning, bundleReasonLine, holdLine, latestRead, releaseConfirmText, unreadableHold, UNREAD } from "./bundle.ts";
 import { backlog } from "./i18n/backlog.ts";
 import { bundle as bm } from "./i18n/bundle.ts";
 import { jstClock } from "./time.ts";
 
-const hold = (over: Partial<BundleHold> = {}): BundleHold => ({ taskId: "task_x", since: Date.UTC(2026, 10, 18, 11, 40), schedules: ["a", "b", "c"], base: "v1.529.4", ...over });
+const hold = (over: Partial<BundleHold> = {}): BundleHold => ({ taskId: "task_x", since: Date.UTC(2026, 10, 18, 11, 40), schedules: ["a", "b", "c"], base: "v1.529.4", promotion: true, ...over });
 
 const META = "ws_meta";
 const pbi = (number: number, workspaceId = META, workspaceName = "Switchboard"): BacklogItem => ({ workspaceId, workspaceName, number, title: `t${number}`, type: "pbi", stage: "ready" }) as BacklogItem;
 
 describe("bundle gate and line", () => {
-  test("bundleGate: Switchboard の PBI が 2 件で止めが無ければ押せて、選んだ順の番号を返す", () => {
-    expect(bundleGate([pbi(9), pbi(4)], META, null)).toEqual({ ok: true, pbis: [9, 4] });
+  test("bundleGate: 同じリポジトリの PBI が 2 件で止めが無ければ押せて、その workspace と選んだ順の番号を返す（Switchboard 以外でも）", () => {
+    expect(bundleGate([pbi(9), pbi(4)], META, null)).toEqual({ ok: true, workspaceId: META, pbis: [9, 4] });
+    expect(bundleGate([pbi(3, "ws_other", "Other"), pbi(1, "ws_other", "Other")], META, null)).toEqual({ ok: true, workspaceId: "ws_other", pbis: [3, 1] });
   });
 
-  test("bundleGate: ほかのリポジトリの PBI が入っていると押せず、その workspace の名前と番号を理由に出す", () => {
+  test("bundleGate: 別々のリポジトリの PBI が混ざると押せず、理由に 2 つの名前が出る", () => {
     const g = bundleGate([pbi(1), pbi(2, "ws_other", "Other")], META, null);
     expect(g.ok).toBe(false);
     if (!g.ok) {
-      expect(g.reason).toContain("Other");
-      expect(g.reason).toContain("#2");
+      expect(g.reason).toContain("Switchboard と Other が混ざっています");
+      expect(g.reason).toContain("同じリポジトリの PBI を 2 件以上");
     }
+    expect(bundleGate([pbi(1, "ws_other", "Other"), pbi(2, "ws_third", "Third")], META, null).ok).toBe(false);
   });
 
   test("bundleGate: 1 件だけでは押せない", () => {
     const g = bundleGate([pbi(1)], META, null);
     expect(g.ok).toBe(false);
-    if (!g.ok) expect(g.reason).toContain("1 件だけ");
+    if (!g.ok) expect(g.reason).toContain("同じリポジトリの PBI を 2 件以上選んだときだけ使えます（1 件だけ選んでいます）");
     expect(bundleGate([], META, null).ok).toBe(false);
   });
 
@@ -37,9 +39,7 @@ describe("bundle gate and line", () => {
     expect(g).toEqual({ ok: false, reason: "束の作業中は始められません" });
   });
 
-  test("bundleGate: ほかのリポジトリの PBI は、Switchboard に同じ番号の PBI があっても押せない", () => {
-    expect(bundleGate([pbi(1), pbi(2, "ws_other", "Other")], META, null).ok).toBe(false);
-    expect(bundleGate([pbi(1, "ws_other", "Other"), pbi(2, "ws_other", "Other")], META, null).ok).toBe(false);
+  test("bundleGate: 別のリポジトリの同じ番号の PBI が混ざっても押せない", () => {
     expect(bundleGate([pbi(1), pbi(1, "ws_other", "Other")], META, null).ok).toBe(false);
   });
 
@@ -61,6 +61,20 @@ describe("bundle gate and line", () => {
     const g = bundleGate([pbi(1), pbi(2)], UNREAD, UNREAD);
     expect(g.ok).toBe(false);
     if (!g.ok) expect(g.reason).toContain("リポジトリの一覧を読めなかった");
+  });
+
+  test("bundleWarning: Switchboard 自身は定期実行を全部と昇格、ほかのリポジトリはその名前の定期実行だけで昇格を止めないと言う", () => {
+    expect(bundleWarning(META, "Switchboard", META)).toBe("始めると、有効な定期実行を全部止め、入れ切るまで昇格を止めます。");
+    const other = bundleWarning("ws_other", "Other", META);
+    expect(other).toBe("始めると、Other の有効な定期実行を止めます（Switchboard の昇格と、ほかのリポジトリの定期実行は止めません）。");
+    expect(bundleWarning("ws_other", "Other", null)).toBe(other);
+  });
+
+  test("holdLine: 昇格を止めていない止めは昇格と言わない", () => {
+    const h = hold({ promotion: false, schedules: ["a", "b"] });
+    expect(holdLine(h, h.since)).toBe(`束の作業中: 定期実行 2 件を止めています（${jstClock(h.since, h.since)} から。昇格は止めていません）`);
+    expect(releaseConfirmText(h)).toBe("止めた定期実行 2 件を有効に戻します。");
+    expect(releaseConfirmText(hold())).toContain("昇格を通常に戻します");
   });
 
   test("holdLine names the schedules, the time and the version", () => {

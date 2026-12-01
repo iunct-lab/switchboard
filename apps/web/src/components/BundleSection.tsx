@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BacklogItem, BundleHold, Task } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
-import { bundleClosedReason, bundleReasonLine, holdLine, latestRead, unreadableHold, UNREAD, type BundleGate } from "../bundle.ts";
+import { bundleClosedReason, bundleReasonLine, bundleWarning, holdLine, releaseConfirmText, latestRead, unreadableHold, UNREAD, type BundleGate } from "../bundle.ts";
 import { sameRows } from "../backlogSelect.ts";
 import { t } from "../i18n.ts";
 import { bundle as m } from "../i18n/bundle.ts";
@@ -39,7 +39,7 @@ export function BundleButton(props: { gate: BundleGate; reason: string; onOpen: 
  * selection or the gate changes under it (a reload took a row away, a hold appeared), it closes instead of starting
  * something other than what was read.
  */
-export function BundleDoor(props: { chosen: BacklogItem[]; gate: BundleGate; hold: BundleHold | null | undefined | typeof UNREAD; onStarted: (task: Task) => void; onChanged: () => void; onError: (msg: string) => void }) {
+export function BundleDoor(props: { chosen: BacklogItem[]; gate: BundleGate; metaId: string | null; hold: BundleHold | null | undefined | typeof UNREAD; onStarted: (task: Task) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const [shown, setShown] = useState<BacklogItem[] | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
   const stale = shown !== null && (!props.gate.ok || !sameRows(shown, props.chosen));
@@ -58,16 +58,16 @@ export function BundleDoor(props: { chosen: BacklogItem[]; gate: BundleGate; hol
           setShown(props.chosen);
         }}
       />
-      {shown && !stale && <BundleConfirm items={shown} onClose={() => setShown(null)} onStarted={props.onStarted} onChanged={props.onChanged} onError={props.onError} />}
+      {shown && !stale && <BundleConfirm items={shown} warning={bundleWarning(shown[0]!.workspaceId, shown[0]!.workspaceName, props.metaId)} onClose={() => setShown(null)} onStarted={props.onStarted} onChanged={props.onChanged} onError={props.onError} />}
     </>
   );
 }
 
 /**
- * The confirmation before a bundle starts: the chosen PBIs by number and title, and the warning (schedules and
- * promotion stop) shown unfolded. 「やめる」 calls nothing; there is no field to type numbers in.
+ * The confirmation before a bundle starts: the chosen PBIs by number and title, and the warning (what starting stops,
+ * by repository) shown unfolded. 「やめる」 calls nothing; there is no field to type numbers in.
  */
-export function BundleConfirm(props: { items: BacklogItem[]; onClose: () => void; onStarted: (task: Task) => void; onChanged: () => void; onError: (msg: string) => void }) {
+export function BundleConfirm(props: { items: BacklogItem[]; warning: string; onClose: () => void; onStarted: (task: Task) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -76,7 +76,7 @@ export function BundleConfirm(props: { items: BacklogItem[]; onClose: () => void
   const start = () => {
     setBusy(true);
     api
-      .startBundle(props.items.map((i) => i.number))
+      .startBundle(props.items[0]!.workspaceId, props.items.map((i) => i.number))
       .then((task) => {
         props.onChanged();
         props.onStarted(task);
@@ -110,7 +110,7 @@ export function BundleConfirm(props: { items: BacklogItem[]; onClose: () => void
         ))}
       </ul>
       <div className="bundle-confirm-warn" role="alert">
-        {t(m.confirmWarn)}
+        {props.warning}
       </div>
       <div className="hint">{t(m.confirmNote)}</div>
       <div className="bundle-confirm-actions">
@@ -125,13 +125,13 @@ export function BundleConfirm(props: { items: BacklogItem[]; onClose: () => void
   );
 }
 
-/** Shown only while a hold stands, and not folded: schedules and promotion are stopped. Releasing asks once. */
+/** Shown only while a hold stands, and not folded: schedules are stopped (and promotion, for Switchboard's own bundle). Releasing asks once. */
 export function BundleHoldLine(props: { hold: BundleHold | null | undefined | typeof UNREAD; now: number; onOpenTask: (id: string) => void; onReleased: () => void; onError: (msg: string) => void }) {
   const [busy, setBusy] = useState(false);
   if (!props.hold || props.hold === UNREAD) return null;
   const hold = props.hold;
   const release = () => {
-    if (!window.confirm(t(m.releaseConfirm, { n: hold.schedules.length }))) return;
+    if (!window.confirm(releaseConfirmText(hold))) return;
     setBusy(true);
     api
       .releaseBundle()

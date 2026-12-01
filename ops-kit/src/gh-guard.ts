@@ -84,6 +84,38 @@ function flagOf(arg: string, flags: Record<string, string>, switches: string): {
   return null;
 }
 
+/**
+ * Where `api` stands when it is the subcommand gh finds after leading flags (`gh -X PUT api …`, `gh --silent -XPUT api …`,
+ * `gh -iXPUT api …`), found as gh (cobra) finds a subcommand: a flag written `--flag` or `-x` takes the next argument as its
+ * value, `--flag=value` and a longer short group do not. gh then reads every flag before `api` as a flag of `api`, so the
+ * guard reads them all as such and does not try to tell which of them gh would refuse. -1 when `api` does not stand so (and for no `api`).
+ */
+function apiAtOf(argv: string[]): number {
+  const at = subcommandAt(argv, -1);
+  return at > 0 && argv[at] === "api" ? at : -1;
+}
+
+/**
+ * The arguments of a `gh api` call and the place of `api` among them. gh reads the words written before `api` as flags of `api`, in
+ * the order written with `api` taken out (a later `-X` wins, a value flag just before `api` takes the word after it, an endpoint
+ * written there is the endpoint), so they stay where they are and `api` is put first for apiCallOf and the field reads. `-R` before
+ * `api`, which gh refuses, is read as before: `api` as the first word. Null when the command is not `gh api`.
+ */
+function apiArgsOf(argv: string[]): { args: string[]; at: number } | null {
+  const front = apiAtOf(argv);
+  // `-R x/y api …`: gh refuses it, and the guard reads it as it did before (`api` as the first word, its value not taken for the endpoint)
+  // only where gh reads a flag: the value of a flag of `api` (`-t -R`) is no `-R`
+  let repoFlag = false;
+  for (let i = 0; i < front; i++) {
+    const a = argv[i]!;
+    if (a === "-R" || a === "--repo" || /^(?:-R|--repo=)./.test(a)) repoFlag = true;
+    else if (flagOf(a, API_FLAGS, API_SWITCHES)?.value === undefined && flagOf(a, API_FLAGS, API_SWITCHES) !== null) i++;
+  }
+  if (front > 0 && !repoFlag) return { args: ["api", ...argv.slice(0, front), ...argv.slice(front + 1)], at: 0 };
+  if (front === 0) return { args: argv, at: 0 };
+  return wordsOf(argv)[0] === "api" ? { args: argv, at: argv.indexOf("api") } : null;
+}
+
 /** Every string of a JSON document (a body sent with --input), each read with its own line breaks; the text itself when it is not JSON. */
 function stringsOf(text: string): string[] {
   const out: string[] = [];
@@ -122,7 +154,9 @@ function subcommandAt(argv: string[], group: number): number {
  * `stdinPiped`: the standard input is not a terminal, so `gist create` with no file reads it.
  */
 export function bodiesOf(argv: string[], read: (path: string) => string | null, stdinPiped = false): Read[] | null {
-  const group = argv.findIndex((a) => !a.startsWith("-"));
+  // the flags of `api` that stand before it are read too (the value of one is not the group)
+  const front = apiAtOf(argv);
+  const group = front >= 0 ? front : argv.findIndex((a) => !a.startsWith("-"));
   if (group < 0) return null;
   const api = argv[group] === "api";
   let flags: Record<string, string> = API_FLAGS;
@@ -143,7 +177,10 @@ export function bodiesOf(argv: string[], read: (path: string) => string | null, 
   let args = 0;
   // after `--` gh reads no more flags: every argument is positional, even one that starts with `-`
   let flagsEnd = false;
-  for (let i = group + 1; i < argv.length; i++) {
+  // the places gh reads, in its order: with flags before `api`, every argument but `api` (a value flag just before it takes the word after it)
+  const places = argv.map((_, k) => k).filter((k) => (front > 0 ? k !== group : k > group));
+  for (let p = 0; p < places.length; p++) {
+    const i = places[p]!;
     const f = flagsEnd ? null : flagOf(argv[i]!, flags, switches);
     if (f === null) {
       if (!flagsEnd && argv[i] === "--" && i > subAt) {
@@ -158,11 +195,12 @@ export function bodiesOf(argv: string[], read: (path: string) => string | null, 
       continue;
     }
     const attached = f.value !== undefined;
-    const value = attached ? f.value! : argv[i + 1];
-    const at = attached ? i : i + 1;
+    const next = places[p + 1];
+    const value = attached ? f.value! : next === undefined ? undefined : argv[next];
+    const at = attached ? i : next!;
     // what stands before the value in its argument, so that the argument can be written again with another path
     const prefix = attached ? argv[i]!.slice(0, argv[i]!.length - value!.length) : "";
-    if (!attached) i++;
+    if (!attached) p++;
     if (value === undefined) continue;
     const kind = flags[f.flag];
     if (kind === "text") reads.push({ text: value });
@@ -310,23 +348,36 @@ function wordsOf(argv: string[]): string[] {
   return words;
 }
 
+/** The graphql mutations that merge a pull request or queue it to merge: `mergeWrite` stops a write that names one of them. */
+const MERGE_MUTATIONS = ["mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest", "mergeBranch"];
+
 /**
  * A write that merges a pull request: `gh pr merge <n|url|branch>`, `gh stack merge <n>`, `gh api` with a method other than GET /
- * HEAD on `repos/<o>/<r>/pulls/<n>/merge` or `…/pulls/<n>/merge-async` (the stack merge of gh-stack), and a graphql mutation
- * that names `mergePullRequest` in `texts`. `pr` is the PR it names (a number, or the number in its URL); null when it names none (a branch, the current branch, graphql). `-R` before the
+ * HEAD on `repos/<o>/<r>/pulls/<n>/merge` or `…/pulls/<n>/merge-async` (the stack merge of gh-stack; a trailing `/` too), on
+ * `repos/<o>/<r>/merges` (merging a branch), or on `repos/<o>/<r>/git/refs/heads/<branch>` (moving a branch to a commit is a
+ * merge when the branch is the default one: `ref` names the owner, the repository and the branch, each null when it is one
+ * of gh's placeholders, and the caller asks gh which branch is the default), and a graphql mutation that names one of MERGE_MUTATIONS in `texts`. The flags
+ * of `api` that gh reads before `api` count, and the endpoint as a URL. `pr` is the PR it names (a number, or the number in its URL); null when it names none (a branch, the current branch, graphql). `-R` before the
  * group, `--` and a URL are read as backlogWrite reads them. Null for anything else.
  */
-export function mergeWrite(argv: string[], texts: string[] = []): { pr: number | null } | null {
-  const words = wordsOf(argv);
-  const [group, sub, ref] = words;
-  if (group === "api") {
-    const at = argv.indexOf("api");
-    const call = apiCallOf(argv, at);
+export function mergeWrite(argv: string[], texts: string[] = []): { pr: number | null; ref?: { owner: string | null; name: string | null; branch: string | null } } | null {
+  const form = apiArgsOf(argv);
+  if (form !== null) {
+    const call = apiCallOf(form.args, form.at);
     if (call === null) return null;
-    if (call.path === "graphql") return call.mutation && texts.some((t) => /\bmutation\b/.test(t) && /\bmergePullRequest\b/.test(t)) ? { pr: null } : null;
-    const m = /^repos\/[^/?]+\/[^/?]+\/pulls\/(\d+)\/merge(?:-async)?(?:\?|$)/.exec(call.path);
-    return call.writes && m ? { pr: Number(m[1]) } : null;
+    if (call.path === "graphql") return call.mutation && texts.some((t) => /\bmutation\b/.test(t) && MERGE_MUTATIONS.some((n) => new RegExp(`\\b${n}\\b`).test(t))) ? { pr: null } : null;
+    if (!call.writes) return null;
+    const m = /^repos\/[^/?]+\/[^/?]+\/pulls\/(\d+)\/merge(?:-async)?\/?(?:\?|$)/.exec(call.path);
+    if (m) return { pr: Number(m[1]) };
+    if (/^repos\/[^/?]+\/[^/?]+\/merges\/?(?:\?|$)/.test(call.path)) return { pr: null };
+    const r = /^repos\/([^/?]+)\/([^/?]+)\/git\/refs\/heads\/([^?]+?)\/?(?:\?|$)/.exec(call.path);
+    // `{owner}`, `{repo}` and `{branch}` (and the older `:owner`, `:repo`, `:branch`) are filled by gh from GH_REPO or the
+    // checkout, each on its own: a placeholder is null, and the caller fills it as gh does or stops when it cannot
+    const named = (seg: string) => (/^[{:]/.test(seg) ? null : seg);
+    if (r) return { pr: null, ref: { owner: named(r[1]!), name: named(r[2]!), branch: named(r[3]!) } };
+    return null;
   }
+  const [group, sub, ref] = wordsOf(argv);
   if (!((group === "pr" || group === "stack") && sub === "merge")) return null;
   const n = ref === undefined ? undefined : /^\d+$/.test(ref) ? ref : /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/(\d+)/.exec(ref)?.[1];
   return { pr: n === undefined ? null : Number(n) };
@@ -341,15 +392,16 @@ export function mergeWrite(argv: string[], texts: string[] = []): { pr: number |
  */
 export function mergeHeadOf(argv: string[]): { head: string | null; at: number | null; carries: boolean } {
   const [group, sub] = wordsOf(argv);
-  if (group === "api") {
-    const call = apiCallOf(argv, argv.indexOf("api"));
+  const form = apiArgsOf(argv);
+  if (form !== null) {
+    const call = apiCallOf(form.args, form.at);
     if (call === null || call.path === "graphql") return { head: null, at: null, carries: false };
     const shas: string[] = [];
     let input = false;
-    for (let j = argv.indexOf("api") + 1; j < argv.length; j++) {
-      const f = flagOf(argv[j]!, API_FLAGS, API_SWITCHES);
+    for (let j = form.at + 1; j < form.args.length; j++) {
+      const f = flagOf(form.args[j]!, API_FLAGS, API_SWITCHES);
       if (f === null) continue;
-      const value = f.value ?? argv[++j];
+      const value = f.value ?? form.args[++j];
       if (value === undefined) continue;
       const kind = API_FLAGS[f.flag];
       if (kind === "file") input = true;

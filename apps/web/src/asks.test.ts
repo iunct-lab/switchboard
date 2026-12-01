@@ -333,8 +333,8 @@ test("batch lines and hidden asks", () => {
     id: "batch:sso",
     kind: "sso",
     asks: [
-      { askId: "check:tk_a:", taskId: "tk_a", title: "A", workspaceId: "ws_1", op: "aws sso login", at: Date.parse("2026-10-20T02:30:00Z") },
-      { askId: "stop:task:tk_b|aws sso login||auth|", taskId: "tk_b", title: "B", workspaceId: "ws_2", op: "aws sso login", at: Date.parse("2026-10-19T02:30:00Z") },
+      { askId: "check:tk_a:", stopId: "stop:task:tk_a|aws sso login||auth|", taskId: "tk_a", title: "A", workspaceId: "ws_1", op: "aws sso login", at: Date.parse("2026-10-20T02:30:00Z") },
+      { askId: "stop:task:tk_b|aws sso login||auth|", stopId: "stop:task:tk_b|aws sso login||auth|", taskId: "tk_b", title: "B", workspaceId: "ws_2", op: "aws sso login", at: Date.parse("2026-10-19T02:30:00Z") },
     ],
     loggingIn: null,
     deviceAuth: null,

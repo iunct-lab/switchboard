@@ -1489,7 +1489,7 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
       >
         <BundleDoor
           chosen={chosen}
-          gate={gate} hold={hold}
+          gate={gate} metaId={metaId} hold={hold}
           onChanged={readHold}
           onStarted={(task) => {
             setSelected([]);
