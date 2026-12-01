@@ -47,8 +47,8 @@ describe("verifyFiles", () => {
       throw new Error("download.docker.com answered 404");
     };
     const got = await verifyFiles("DOCKER_VERSION", "29.10.0", bytes, fetchText);
-    // four files over three URLs: the arm64 docker tgz is pinned twice but its .sha256 is read once
-    expect(asked.length).toBe(3);
+    // six files over four URLs: each arm64 tgz is pinned twice (host and image) but its .sha256 is read once
+    expect(asked.length).toBe(4);
     expect(got).toEqual({
       ok: true,
       how: "公表なし",
@@ -56,11 +56,13 @@ describe("verifyFiles", () => {
         DOCKER_SHA256: own("https://download.docker.com/linux/static/stable/aarch64/docker-29.10.0.tgz"),
         DOCKER_ROOTLESS_SHA256: own("https://download.docker.com/linux/static/stable/aarch64/docker-rootless-extras-29.10.0.tgz"),
         DOCKER_SHA256_X86_64: own("https://download.docker.com/linux/static/stable/x86_64/docker-29.10.0.tgz"),
+        DOCKER_ROOTLESS_SHA256_X86_64: own("https://download.docker.com/linux/static/stable/x86_64/docker-rootless-extras-29.10.0.tgz"),
       },
       unpublished: [
         "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.0.tgz",
         "https://download.docker.com/linux/static/stable/aarch64/docker-rootless-extras-29.10.0.tgz",
         "https://download.docker.com/linux/static/stable/x86_64/docker-29.10.0.tgz",
+        "https://download.docker.com/linux/static/stable/x86_64/docker-rootless-extras-29.10.0.tgz",
       ],
     });
     // a failure that is not "no such file" is "cannot tell", not "not published"
@@ -81,13 +83,13 @@ describe("verifyFiles", () => {
       return fetchText(u);
     });
     expect(partly.ok && partly.how).toBe("公表なし");
-    expect(partly.ok && partly.unpublished).toEqual(["https://download.docker.com/linux/static/stable/aarch64/docker-rootless-extras-29.10.0.tgz"]);
+    expect(partly.ok && partly.unpublished).toEqual(["https://download.docker.com/linux/static/stable/aarch64/docker-rootless-extras-29.10.0.tgz", "https://download.docker.com/linux/static/stable/x86_64/docker-rootless-extras-29.10.0.tgz"]);
     // the two CPUs' archives have the same file name: the one without a .sha256 is named by its URL
     const x86 = await verifyFiles("DOCKER_VERSION", "29.10.0", bytes, async (u) => {
       if (u.includes("x86_64")) throw new Error("download.docker.com answered 404");
       return fetchText(u);
     });
-    expect(x86.ok && x86.unpublished).toEqual(["https://download.docker.com/linux/static/stable/x86_64/docker-29.10.0.tgz"]);
+    expect(x86.ok && x86.unpublished).toEqual(["https://download.docker.com/linux/static/stable/x86_64/docker-29.10.0.tgz", "https://download.docker.com/linux/static/stable/x86_64/docker-rootless-extras-29.10.0.tgz"]);
   });
 
   test("verifyFiles: github-digest・checksums.txt・SHASUMS256.txt を読んで照らす", async () => {

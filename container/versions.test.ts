@@ -54,6 +54,31 @@ describe("container/Dockerfile pins", () => {
     expect(arg(dockerfile, "PLAYWRIGHT_VERSION")).toBe(pin);
   });
 
+  // the base stage (client) and the ci stage (daemon) fetch the same Docker tarball: one copy of its pins, before the first
+  // stage, so a bump (scripts/host-pin-files.ts rewrites the first line of a name) moves both
+  test("the Docker pins are written once, before the first stage, and both stages that fetch Docker declare them", () => {
+    const firstFrom = dockerfile.search(/^FROM /m);
+    for (const name of ["DOCKER_VERSION", "DOCKER_SHA256", "DOCKER_SHA256_X86_64", "DOCKER_ROOTLESS_SHA256", "DOCKER_ROOTLESS_SHA256_X86_64"]) {
+      const valued = [...dockerfile.matchAll(new RegExp(`^ARG ${name}=`, "gm"))].map((m) => m.index!);
+      expect({ name, valued: valued.length, beforeFirstStage: valued[0]! < firstFrom }).toEqual({ name, valued: 1, beforeFirstStage: true });
+    }
+    // each stage that fetches reads every pin it names: the base stage the client's three, the ci stage all five
+    const stage = (name: string) => {
+      const from = dockerfile.search(new RegExp(`^FROM \\S+ AS ${name}$`, "m"));
+      const next = dockerfile.slice(from + 1).search(/^FROM /m);
+      return dockerfile.slice(from, next < 0 ? undefined : from + 1 + next);
+    };
+    const declared = (text: string, names: string[]) => names.filter((n) => !new RegExp(`^ARG ${n}$`, "m").test(text));
+    expect(declared(stage("base"), ["DOCKER_VERSION", "DOCKER_SHA256", "DOCKER_SHA256_X86_64"])).toEqual([]);
+    expect(declared(stage("ci"), ["DOCKER_VERSION", "DOCKER_SHA256", "DOCKER_SHA256_X86_64", "DOCKER_ROOTLESS_SHA256", "DOCKER_ROOTLESS_SHA256_X86_64"])).toEqual([]);
+  });
+
+  test("the rootless-extras sha256 is the host's, and its x86-64 one is another file", () => {
+    expect(arg(dockerfile, "DOCKER_ROOTLESS_SHA256")).toBe(arg(devtoolsSh, "DOCKER_ROOTLESS_SHA256"));
+    expect(arg(dockerfile, "DOCKER_ROOTLESS_SHA256_X86_64")).toMatch(/^[0-9a-f]{64}$/);
+    expect(arg(dockerfile, "DOCKER_ROOTLESS_SHA256_X86_64")).not.toBe(arg(dockerfile, "DOCKER_ROOTLESS_SHA256"));
+  });
+
   test("the ci stage stops before the repository is copied in, and the last stage is the stand-alone one", () => {
     const stages = [...dockerfile.matchAll(/^FROM \S+ AS (\S+)$/gm)];
     expect(stages.map((m) => m[1])).toEqual(["base", "ci", "stand-alone"]);

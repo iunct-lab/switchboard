@@ -3,6 +3,13 @@
 # /home/switchboard/repos, as on the host, so a task's cwd and ~/.claude/projects read the same in both. Build from the repository root:
 #   docker build -t sb-local -f container/Dockerfile .
 # The versions and sha256 below that the host pins too are checked against those scripts by container/versions.test.ts.
+# The Docker pins, before the first stage so the base stage (the client) and the ci stage (the daemon) read the one copy
+ARG DOCKER_VERSION=29.10.1
+ARG DOCKER_SHA256=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
+ARG DOCKER_SHA256_X86_64=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+# the rootless-extras tarball of the same version as DOCKER_VERSION, from the same upstream
+ARG DOCKER_ROOTLESS_SHA256=9b677eb3bb0ce21c4e6aae3e44678309250f1aa6fbc95f66a94de7b88b04e45b
+ARG DOCKER_ROOTLESS_SHA256_X86_64=11eb5fa9a88e5971e71713aa277dbd916b7d368c6625844cacffa1c42b8df60c
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023 AS base
 
 # diffutils: sb-rescue makes the diff of a new release with `diff -ruN` for its check; without it no release is ever checked
@@ -11,9 +18,9 @@ RUN dnf install -y -q git sqlite unzip tar xz gzip shadow-utils findutils jq dif
 
 # pinned as in aws/host/devtools.sh and node.sh (same versions, same URLs, same sha256). The unsuffixed sha256 are the arm64 ones the
 # host pins; <NAME>_SHA256_X86_64 is the same version's x86-64 file from the same upstream release
-ARG DOCKER_VERSION=29.10.1
-ARG DOCKER_SHA256=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
-ARG DOCKER_SHA256_X86_64=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+ARG DOCKER_VERSION
+ARG DOCKER_SHA256
+ARG DOCKER_SHA256_X86_64
 ARG COMPOSE_VERSION=5.8.0
 ARG COMPOSE_SHA256=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3
 ARG COMPOSE_SHA256_X86_64=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6
@@ -101,13 +108,40 @@ ENV HOME=/home/switchboard
 
 # the stage that CI runs in, off the host (sb-offload: `docker build --target ci`): what the stand-alone image has (Chromium and the
 # Noto fonts come from the base stage), plus a git with PCRE (git grep -P), zstd, rsync and the like (the build fetches the work tree
-# from S3 with the base stage's aws CLI). It stops before the repository
+# from S3 with the base stage's aws CLI), and what a rootless dockerd needs (the daemon, containerd, runc, the rootless helpers, the
+# network tools and a subuid range). It stops before the repository
 # is copied in: the work tree is mounted or copied by the CI steps. No USER, so root can mount tmpfs, and the
 # unprivileged user of the base stage (switchboard, uid 1000) is the one that runs the steps.
 FROM base AS ci
-RUN dnf install -y -q git-core zstd rsync procps-ng file diffutils && dnf clean all
+# the Docker pins written once before the first stage (the base stage fetches the same tarball)
+ARG DOCKER_VERSION
+ARG DOCKER_SHA256
+ARG DOCKER_SHA256_X86_64
+ARG DOCKER_ROOTLESS_SHA256
+ARG DOCKER_ROOTLESS_SHA256_X86_64
+RUN dnf install -y -q git-core zstd rsync procps-ng file diffutils iptables-nft iproute shadow-utils util-linux && dnf clean all
+# dockerd and the rest of the static tarball (the base stage keeps only the client), and docker-rootless-extras (dockerd-rootless.sh,
+# rootlesskit); newuidmap and newgidmap come from shadow-utils, and the user gets a subuid/subgid range for the daemon's user namespace
+RUN set -eu; \
+  case "$(uname -m)" in \
+    x86_64) CPU=x86_64; DOCKER_SHA="$DOCKER_SHA256_X86_64"; ROOTLESS_SHA="$DOCKER_ROOTLESS_SHA256_X86_64" ;; \
+    aarch64) CPU=aarch64; DOCKER_SHA="$DOCKER_SHA256"; ROOTLESS_SHA="$DOCKER_ROOTLESS_SHA256" ;; \
+    *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; \
+  esac; \
+  fetch() { curl -fsSL -o "$3" "$1" && echo "$2  $3" | sha256sum -c --quiet -; }; \
+  DL="$(mktemp -d)"; \
+  fetch "https://download.docker.com/linux/static/stable/$CPU/docker-$DOCKER_VERSION.tgz" "$DOCKER_SHA" "$DL/docker.tgz"; \
+  tar --no-same-owner -xzf "$DL/docker.tgz" -C /usr/local/bin --strip-components=1 docker; \
+  fetch "https://download.docker.com/linux/static/stable/$CPU/docker-rootless-extras-$DOCKER_VERSION.tgz" "$ROOTLESS_SHA" "$DL/rootless.tgz"; \
+  tar --no-same-owner -xzf "$DL/rootless.tgz" -C /usr/local/bin --strip-components=1 docker-rootless-extras; \
+  rm -rf "$DL"; \
+  for f in /etc/subuid /etc/subgid; do grep -q '^switchboard:' "$f" || echo 'switchboard:100000:65536' >> "$f"; done
 # --no-index: the build is not in a repository, where git grep stops with 128 before it looks at -P
 RUN git grep --no-index -P x </dev/null; [ $? -ne 128 ]
+# each name and each file on its own (`command -v a b` and `grep -q x f g` pass when any one of them does)
+RUN set -e; dockerd --version; runc --version; iptables --version; \
+  for c in dockerd-rootless.sh rootlesskit setpriv unshare ip newuidmap newgidmap; do command -v "$c" >/dev/null || { echo "missing: $c" >&2; exit 1; }; done; \
+  for f in /etc/subuid /etc/subgid; do grep -q '^switchboard:' "$f" || { echo "no range in $f" >&2; exit 1; }; done
 
 # the stand-alone image, the last stage and so the one `docker build` makes without --target
 FROM base AS stand-alone

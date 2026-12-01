@@ -46,6 +46,8 @@ export const PIN_FILES: Record<string, PinFile[]> = {
     { shaVar: "DOCKER_ROOTLESS_SHA256", file: "devtools", url: (v) => `${DOCKER("aarch64")}/docker-rootless-extras-${v}.tgz`, published: "sha256-file", optional: true },
     { shaVar: "DOCKER_SHA256", file: "dockerfile", url: (v) => `${DOCKER("aarch64")}/docker-${v}.tgz`, published: "sha256-file", optional: true },
     { shaVar: "DOCKER_SHA256_X86_64", file: "dockerfile", url: (v) => `${DOCKER("x86_64")}/docker-${v}.tgz`, published: "sha256-file", optional: true },
+    { shaVar: "DOCKER_ROOTLESS_SHA256", file: "dockerfile", url: (v) => `${DOCKER("aarch64")}/docker-rootless-extras-${v}.tgz`, published: "sha256-file", optional: true },
+    { shaVar: "DOCKER_ROOTLESS_SHA256_X86_64", file: "dockerfile", url: (v) => `${DOCKER("x86_64")}/docker-rootless-extras-${v}.tgz`, published: "sha256-file", optional: true },
   ],
   COMPOSE_VERSION: [
     { shaVar: "COMPOSE_SHA256", file: "devtools", url: composeUrl("aarch64"), published: "sha256-file" },

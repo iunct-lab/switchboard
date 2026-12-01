@@ -14,7 +14,7 @@
 # The releases run the real core (the newest release, the check's Task, the promotion and sb-rescue's candidate are the
 # real code); only the runner is a fake and the check for a new release comes every 2 seconds
 # (container/release-boot-fake.ts). The fake runner's verdict is read from ~/.switchboard/e2e-verdict.
-# Not a step of scripts/ci.ts (the ci build has no docker): the tag CI (scripts/tag-ci.ts) runs it by `sb-offload --size medium 'bash container/e2e-release.sh'`; run it by hand the same way
+# Not a step of scripts/ci.ts (not measured under the rootless docker the ci build starts for the steps): the tag CI (scripts/tag-ci.ts) runs it by `sb-offload --size medium 'bash container/e2e-release.sh'`; run it by hand the same way
 # It takes a while: the daemon keeps the answer about the newest release for 10 minutes, so each new release may wait that long.
 # The project names sb-e2e-release and sb-e2e-clone keep the volumes apart from a real start's (the project
 # switchboard), so down -v here cannot touch them. Needs git, jq, curl and tar on the machine.
