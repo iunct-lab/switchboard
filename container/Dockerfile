@@ -92,10 +92,10 @@ RUN dnf install -y -q fontconfig google-noto-sans-fonts google-noto-sans-cjk-ttc
   && npm cache clean --force
 ENV CHROME_BIN=/usr/local/bin/chromium
 
-# the user, its HOME, and the four paths that container/compose.yaml mounts volumes on (a new named volume takes the
+# the user, its HOME, and the five paths that container/compose.yaml mounts volumes on (a new named volume takes the
 # owner of the directory it covers, so the daemon can write to them); what gh-stack's install above made is the user's
 RUN useradd -u 1000 -m -d /home/switchboard switchboard \
-  && mkdir -p /home/switchboard/.switchboard /home/switchboard/.claude /home/switchboard/.codex /home/switchboard/repos \
+  && mkdir -p /home/switchboard/.switchboard /home/switchboard/.claude /home/switchboard/.codex /home/switchboard/repos /home/switchboard/Knowledge \
   && chown -R switchboard:switchboard /home/switchboard
 ENV HOME=/home/switchboard
 

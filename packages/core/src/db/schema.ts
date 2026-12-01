@@ -184,6 +184,12 @@ CREATE TABLE IF NOT EXISTS api_requests (
   ts INTEGER NOT NULL, method TEXT NOT NULL, route TEXT NOT NULL, status INTEGER NOT NULL, ms REAL NOT NULL, bytes INTEGER
 );
 CREATE INDEX IF NOT EXISTS api_requests_ts ON api_requests (ts);
+-- one row per call to GitHub the daemon made (github-calls.ts): never its arguments, query, body or credential. 7 days
+CREATE TABLE IF NOT EXISTS github_calls (
+  at INTEGER NOT NULL, op TEXT NOT NULL, kind TEXT NOT NULL, host TEXT NOT NULL, repo TEXT, trigger TEXT NOT NULL, task_id TEXT,
+  ok INTEGER NOT NULL, failure TEXT, cost INTEGER, remaining INTEGER, resource TEXT, reset_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS github_calls_at ON github_calls (at);
 -- the schedules log (scheduler.note): one row per line, schedule_id when it belongs to one schedule. 90 days
 CREATE TABLE IF NOT EXISTS schedule_log (
   ts INTEGER NOT NULL, schedule_id TEXT, text TEXT NOT NULL

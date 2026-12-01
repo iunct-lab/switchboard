@@ -136,11 +136,13 @@ a run of Claude Code 2.1.330 with these flags, a write to a link under `_review/
 checkout was refused. A reviewer's test waits for a heavy slot like any other; one
 that was cut or did not run is reported as not run. The daemon writes `<jobs dir>/<id>/prompt.md` — the Task's instructions
 followed by the note of the runner that actually reviews (`REVIEWER_NOTE`) — and the job reads that file; the Task's own
-file is not changed. The note is added at the start, not written into the instructions or chosen by the skill's
+file is not changed. An arbiter's job gets only the part of the note that says how it runs: the rest tells a reviewer how
+to weigh and raise findings, and an arbiter that was given it answered with findings instead of rulings, which its record
+cannot read. The note is added at the start, not written into the instructions or chosen by the skill's
 condition blocks, because a usage-limit fallback changes the reviewer after the instructions were written. A person who
 runs a review directly gets the same text from `ops-kit review-note <codex|claude>`.
 
-The same note carries the rules that hold for every review, whatever its kind (`REVIEW_RULES`): the one definition of a
+For every job that writes findings (every review but the arbiter's), the same note carries the rules that hold whatever the review's kind (`REVIEW_RULES`): the one definition of a
 finding's weight (blocker / should-fix / nit / question, decided by what breaks and not by an earlier round's mark; a blocking
 finding — blocker or should-fix — carries `Evidence:`, a test that shows the break or the written rule it rests on, and one
 without it is a nit; the implementer decides whether to take a non-blocking one — nit or question), taking

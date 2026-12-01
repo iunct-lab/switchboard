@@ -71,7 +71,7 @@ export const reloadRelease = (sc: Pick<ServerContext, "cfg" | "routing" | "prici
   return basename(root);
 };
 
-export const stopAll = async (sc: Pick<ServerContext, "adviceStop" | "adviceRunning" | "recheckTimer" | "uplinkTimer" | "leaseTimer" | "promotionTimer" | "afterTimer" | "waitTimer" | "stopWorktreeSweep" | "stopSettleSweep" | "history" | "knowledge" | "scheduler" | "resumer" | "backlog" | "hostIdle" | "dockerdIdle" | "opsLoadSampler" | "runnerLogins" | "githubLogins" | "deviceAuths" | "selfdev" | "pty" | "mcp" | "tasks" | "runId" | "db" | "judgeStop" | "applying" | "server" | "apiRequestsTimer" | "snapshotTimer" | "stopped" | "flushApiRequests">, cleanExit: CleanExit = "shutdown") => {
+export const stopAll = async (sc: Pick<ServerContext, "adviceStop" | "adviceRunning" | "recheckTimer" | "uplinkTimer" | "leaseTimer" | "promotionTimer" | "afterTimer" | "waitTimer" | "stopWorktreeSweep" | "stopSettleSweep" | "history" | "knowledge" | "scheduler" | "resumer" | "backlog" | "hostIdle" | "dockerdIdle" | "opsLoadSampler" | "runnerLogins" | "githubLogins" | "deviceAuths" | "selfdev" | "pty" | "mcp" | "tasks" | "runId" | "db" | "judgeStop" | "applying" | "server" | "apiRequestsTimer" | "githubCalls" | "snapshotTimer" | "stopped" | "flushApiRequests">, cleanExit: CleanExit = "shutdown") => {
   sc.adviceStop.abort(new Error("the daemon is stopping"));
   await Promise.all(sc.adviceRunning);
   clearInterval(sc.recheckTimer);
@@ -107,6 +107,7 @@ export const stopAll = async (sc: Pick<ServerContext, "adviceStop" | "adviceRunn
   clearInterval(sc.snapshotTimer);
   sc.stopped = true;
   sc.flushApiRequests();
+  sc.githubCalls.stop();
   sc.db.close();
 };
 

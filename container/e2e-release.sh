@@ -4,12 +4,17 @@
 #     of this tree. It must build v0.1.0 into the sb-home volume with no .git anywhere, listen on the machine's
 #     127.0.0.1 only (the daemon and sb-rescue, with nothing on a docker bridge able to reach them), leave v0.2.0 alone when the check of its diff says `concern`,
 #     go up to v0.3.0 when the check says `ok`, and still run v0.3.0 after the container is recreated and rebuilt.
+#   Move: before that, the history of another environment (HOME /home/old, a fake runner's finished Task, a conversation
+#     file and a Knowledge note) is exported with main.ts, imported and relocated into the new volumes with the
+#     commands of docs/design/local-container.md ("Moving from an install without Docker"), and the use-only checks
+#     below then run on that moved home. The Task, its conversation file under the new path and the note must be there
+#     after the first start, after down and up, and after the rebuild at the end.
 #   Develop: with SWITCHBOARD_REPO_ROOT on a clone in the sb-repos volume it must build the clone's HEAD, go up to a
 #     new tag with no check of the diff, and still run it after a recreate.
 # The releases run the real core (the newest release, the check's Task, the promotion and sb-rescue's candidate are the
 # real code); only the runner is a fake and the check for a new release comes every 2 seconds
 # (container/release-boot-fake.ts). The fake runner's verdict is read from ~/.switchboard/e2e-verdict.
-# Not in CI (the image and five release builds are heavy); run it by hand: sb-offload --size medium 'bash container/e2e-release.sh'
+# Not a step of scripts/ci.ts (the ci build has no docker): the tag CI (scripts/tag-ci.ts) runs it by `sb-offload --size medium 'bash container/e2e-release.sh'`; run it by hand the same way
 # It takes a while: the daemon keeps the answer about the newest release for 10 minutes, so each new release may wait that long.
 # The project names sb-e2e-release and sb-e2e-clone keep the volumes apart from a real start's (the project
 # switchboard), so down -v here cannot touch them. Needs git, jq, curl and tar on the machine.
@@ -57,7 +62,10 @@ YAML
 PROJECT=sb-e2e-release
 OVERRIDE=$W/release.yaml
 dc() { docker compose -p "$PROJECT" -f container/compose.yaml -f "$OVERRIDE" "$@"; }
+OLD=sb-e2e-old # the container and the volume that stand for the environment moved from
 down_all() {
+  docker rm -f "$OLD" >/dev/null 2>&1 || true
+  docker volume rm "$OLD" >/dev/null 2>&1 || true
   for p in sb-e2e-release:release sb-e2e-clone:clone; do
     docker compose -p "${p%%:*}" -f container/compose.yaml -f "$W/${p##*:}.yaml" down -v --remove-orphans >/dev/null 2>&1 || true
   done
@@ -74,7 +82,7 @@ fail() {
 }
 cleanup() {
   down_all
-  rm -rf "$W"
+  rm -rf "$W" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -135,6 +143,17 @@ recreated() { # <release> <description>: the version comes from the volume, not 
   echo "after $2: still $1"
 }
 
+# what the move brought: the Task by its id (with its folder under the new HOME), its conversation file under the new
+# path and not the old one, and the Knowledge note, all in the new volumes
+migrated() { # <description>
+  curl -fsS "$BASE/api/tasks" | jq -e --arg id "$TASK" 'map(.id) | index($id) != null' >/dev/null || fail "$1: the moved Task $TASK is not in GET /api/tasks"
+  [ "$(curl -fsS "$BASE/api/tasks/$TASK" | jq -r .task.cwd)" = /home/switchboard/repos/proj ] || fail "$1: the Task's folder was not relocated"
+  dc exec -T switchboard grep -q e2e-mark /home/switchboard/.claude/projects/-home-switchboard-repos-proj/e2e-session-1.jsonl || fail "$1: the conversation file is not under the new path"
+  [ -z "$(dc exec -T switchboard sh -c 'ls -d "$HOME"/.claude/projects/-home-old-*' 2>/dev/null)" ] || fail "$1: a conversation folder under the old path is left"
+  [ "$(dc exec -T switchboard cat /home/switchboard/Knowledge/note.md | tr -d '\r\n')" = "a note" ] || fail "$1: the Knowledge note is gone"
+  echo "$1: the moved Task, its conversation file and the Knowledge note are there"
+}
+
 # --- the releases: this tree at HEAD, started by release-boot-fake.ts, one marker file apart
 mkdir -p "$W/releases" "$W/tree"
 if git rev-parse --git-dir >/dev/null 2>&1; then
@@ -157,10 +176,42 @@ make_release v0.3.0 "$SHA3"
 
 down_all
 
-# --- use only: from the Releases, with the check of the diff
 dc build switchboard || fail "image build"
+
+# --- move: another environment's history into the new volumes (docs/design/local-container.md, "Moving from an install without Docker")
+# the old environment: a throwaway container of the same image with HOME=/home/old in a volume of its own (a new volume is
+# root's, so its owner is set first), running the fake daemon of container/boot-fake.ts
+IMAGE=sb-e2e-release
+IN=$W/in
+mkdir -p "$IN"
+chmod 777 "$IN"
+docker volume create "$OLD" >/dev/null
+docker run --rm --user root -v "$OLD:/home/old" --entrypoint chown "$IMAGE" switchboard:switchboard /home/old || fail "own the old HOME"
+docker run -d --name "$OLD" --network host -e HOME=/home/old -v "$OLD:/home/old" --entrypoint bun "$IMAGE" /opt/switchboard/container/boot-fake.ts >/dev/null || fail "start the old environment"
+wait_for 90 "the old environment's daemon" healthy
+docker exec "$OLD" mkdir -p /home/old/repos/proj /home/old/Knowledge || fail "folders in the old HOME"
+docker exec "$OLD" sh -c 'echo "a note" > /home/old/Knowledge/note.md' || fail "the Knowledge note"
+TASK=$(curl -fsS -X POST -H 'content-type: application/json' \
+  -d '{"cwd":"/home/old/repos/proj","title":"moved","prompt":"p","runner":"claude"}' "$BASE/api/tasks" | jq -r .id) || fail "POST /api/tasks in the old environment"
+[ -n "$TASK" ] && [ "$TASK" != null ] || fail "no task id from the old environment"
+wait_for 60 "the old Task $TASK done" sh -c "[ \"\$(curl -fsS $BASE/api/tasks/$TASK | jq -r .task.status)\" = done ]"
+# stop it, then export (the same command as on an install from a Release, there under ~/.switchboard/releases/current)
+docker stop "$OLD" >/dev/null || fail "stop the old environment"
+docker rm "$OLD" >/dev/null || fail "remove the old container"
+docker run --rm -e HOME=/home/old -v "$OLD:/home/old" -v "$IN:/out" --entrypoint bun "$IMAGE" /opt/switchboard/packages/core/src/main.ts export /out/history.tar.zst || fail "export"
+[ -s "$IN/history.tar.zst" ] || fail "export wrote no file"
+# into the new volumes, before the container is started: the command of the document (-T: no terminal here)
+dc run --rm --no-deps -T -v "$IN:/in:ro" --entrypoint bash switchboard -c 'bun /opt/switchboard/packages/core/src/main.ts import /in/history.tar.zst && bun /opt/switchboard/packages/core/src/main.ts relocate --from /home/old/repos --to /home/switchboard/repos && bun /opt/switchboard/packages/core/src/main.ts relocate --from /home/old --to /home/switchboard' || fail "import and relocate"
+echo "move: imported and relocated /home/old into the new volumes"
 dc up -d || fail "compose up"
-wait_for 900 "the first release built and the daemon healthy" healthy
+wait_for 900 "the first release built on the moved home and the daemon healthy" healthy
+migrated "after the first start"
+dc down || fail "compose down (moved)"
+dc up -d || fail "compose up after down (moved)"
+recreated "$SHA1" "down and up (moved)"
+migrated "after down and up"
+
+# --- use only: from the Releases, with the check of the diff, on the moved home
 loopback_only || fail "the daemon or sb-rescue is reachable beyond the machine's 127.0.0.1"
 wait_for 30 "the rescue page on the machine's loopback" rescue_page
 current_is "$SHA1" || fail "current is $(current), not v0.1.0 ($SHA1)"
@@ -185,6 +236,7 @@ dc up -d || fail "compose up after down"
 recreated "$SHA3" "down and up"
 dc up -d --build --force-recreate || fail "compose up --build"
 recreated "$SHA3" "a rebuild of the image"
+migrated "after the rebuild"
 dc down -v --remove-orphans >/dev/null 2>&1 || true
 
 # --- develop: from a clone's tags, no check of the diff

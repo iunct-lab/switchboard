@@ -3,7 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OpsLatency, OpsLoad, OpsResources, OpsStops } from "@switchboard/protocol";
+import { GithubCallsSummary, OpsLatency, OpsLoad, OpsResources, OpsStops } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import * as heavyModule from "../../../ops-kit/src/heavy.ts";
@@ -87,6 +87,69 @@ describe("ops latency", () => {
       rmSync(h, { recursive: true, force: true });
     }
   }, 30_000); // startServer and the API round trips: over the 5 s default on a loaded host (docs/design/perf.md "Test flakiness")
+});
+
+describe("ops github-calls", () => {
+  test("GET /api/ops/github-calls: 1,000 rows add up per hour / trigger / repo / Task like the test's own count; no cost is counted as unknown, observed is the fall of remaining per window; hours is an integer 1..168", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-ops-github-calls-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const HOUR = 3_600_000;
+      const now = Date.now();
+      const hour0 = Math.floor(now / HOUR) * HOUR - 2 * HOUR; // two whole hours ago, and the one after
+      const triggers = ["poll", "push", "readback", "other"];
+      const repos = ["a/one", "a/two", "a/three"];
+      const tasks: Array<string | null> = ["t1", "t2"];
+      const kinds = ["call", "call", "shared", "waited"] as const;
+      const rows = Array.from({ length: 1000 }, (_, i) => ({
+        at: hour0 + (i < 500 ? 0 : HOUR) + i, op: "x", kind: kinds[i % 4]!, host: "github.com", repo: repos[i % 3]!, trigger: triggers[i % 4]!, taskId: tasks[i % 2]!,
+        ok: i % 10 !== 0, failure: i % 10 !== 0 ? null : "boom", cost: i % 4 === 0 ? 2 : null, remaining: null, resource: "rest", resetAt: null,
+      }));
+      // graphql rows of one window and then a second: remaining falls 4900 -> 4880 and 5000 -> 4990
+      const g = (at: number, remaining: number, resetAt: number) => ({ at, op: "q", kind: "call" as const, host: "github.com", repo: null, trigger: "graph", taskId: null, ok: true, failure: null, cost: 1, remaining, resource: "graphql", resetAt });
+      const graph = [g(hour0 + 10, 4900, 1), g(hour0 + 11, 4890, 1), g(hour0 + 12, 4880, 1), g(hour0 + HOUR + 10, 5000, 2), g(hour0 + HOUR + 11, 4990, 2)];
+      c.db.insertGithubCalls([...rows, ...graph, { ...g(now - 200 * HOUR, 1, 3), cost: 99 }], 365 * 24 * HOUR);
+      const total = (rs: typeof rows) => ({
+        calls: rs.filter((r) => r.kind === "call").length, waited: rs.filter((r) => r.kind === "waited").length, shared: rs.filter((r) => r.kind === "shared").length,
+        failed: rs.filter((r) => !r.ok).length, cost: rs.reduce((n, r) => n + (r.cost ?? 0), 0), costUnknown: rs.filter((r) => r.kind === "call" && r.cost === null).length,
+      });
+      const body = GithubCallsSummary.parse(await fetch(`${b}/api/ops/github-calls?hours=24`).then(j));
+      expect(body.hours).toBe(24);
+      for (const t of triggers) expect(body.byTrigger.find((r) => r.key === t)).toMatchObject(total(rows.filter((r) => r.trigger === t) as typeof rows));
+      for (const r of repos) expect(body.byRepo.find((x) => x.key === r)).toMatchObject(total(rows.filter((x) => x.repo === r)));
+      for (const t of tasks) expect(body.byTask.find((x) => x.key === t)).toMatchObject(total(rows.filter((x) => x.taskId === t)));
+      expect(body.byTrigger.find((r) => r.key === "graph")).toMatchObject({ calls: 5, cost: 5 });
+      expect(body.byRepo.find((x) => x.key === null)).toMatchObject({ calls: 5 });
+      expect(body.byTask.find((x) => x.key === null)).toMatchObject({ calls: 5, cost: 5, costUnknown: 0 }); // the graphql rows have no Task
+      for (const hr of [hour0, hour0 + HOUR]) {
+        const inHour = rows.filter((r) => Math.floor(r.at / HOUR) * HOUR === hr);
+        const cell = body.byHour.find((r) => r.hour === hr && r.trigger === "other" && r.repo === "a/three" && r.taskId === "t2");
+        expect(cell).toMatchObject(total(inHour.filter((r) => r.trigger === "other" && r.repo === "a/three" && r.taskId === "t2")));
+        expect(body.byHour.filter((r) => r.hour === hr).reduce((n, r) => n + r.calls + r.waited + r.shared, 0)).toBe(inHour.length + graph.filter((x) => Math.floor(x.at / HOUR) * HOUR === hr).length);
+      }
+      // a whole hour's cells add up, field by field, to the test's own count of that hour (every field is non-zero there)
+      for (const hr of [hour0, hour0 + HOUR]) {
+        const mine = [...rows, ...graph].filter((r) => Math.floor(r.at / HOUR) * HOUR === hr);
+        const own = { calls: mine.filter((r) => r.kind === "call").length, waited: mine.filter((r) => r.kind === "waited").length, shared: mine.filter((r) => r.kind === "shared").length, failed: mine.filter((r) => !r.ok).length, cost: mine.reduce((n, r) => n + (r.cost ?? 0), 0), costUnknown: mine.filter((r) => r.kind === "call" && r.cost === null).length };
+        const cells = body.byHour.filter((r) => r.hour === hr);
+        const sum = (f: "calls" | "waited" | "shared" | "failed" | "cost" | "costUnknown") => cells.reduce((n, r) => n + r[f], 0);
+        expect({ calls: sum("calls"), waited: sum("waited"), shared: sum("shared"), failed: sum("failed"), cost: sum("cost"), costUnknown: sum("costUnknown") }).toEqual(own);
+        expect(Object.values(own).every((v) => v > 0)).toBe(true);
+      }
+      // largest first: by calls for the three alone, by hour then calls for the cells
+      for (const list of [body.byTrigger, body.byRepo, body.byTask]) expect(list.map((r) => r.calls)).toEqual(list.map((r) => r.calls).sort((a, b) => b - a));
+      expect(body.byHour.map((r) => [r.hour, r.calls])).toEqual(body.byHour.map((r) => [r.hour, r.calls]).sort((a, b) => b[0]! - a[0]! || b[1]! - a[1]!));
+      expect(body.byHour.reduce((n, r) => n + r.cost, 0)).toBe(body.attributed);
+      expect(body.attributed).toBe(rows.reduce((n, r) => n + (r.cost ?? 0), 0) + 5); // the row 200 hours back is outside the window
+      expect(body.observed).toEqual([{ resetAt: 1, used: 20 }, { resetAt: 2, used: 10 }]);
+      expect(GithubCallsSummary.parse(await fetch(`${b}/api/ops/github-calls`).then(j)).hours).toBe(24); // default
+      for (const bad of ["0", "abc", "169", "1.5", ""]) expect((await fetch(`${b}/api/ops/github-calls?hours=${bad}`)).status).toBe(400);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe("ops resources", () => {

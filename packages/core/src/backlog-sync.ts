@@ -34,6 +34,7 @@ import { advanceEnabling, enablingWaits } from "./backlog-enable.ts";
 import { stopWaitNumbers } from "./depends-resume.ts";
 import { forgeTargetOf, ForgeUnsupported, originOf, runForgeOperation, type ForgeTarget } from "../../../ops-kit/src/forge.ts";
 import { GitlabError, readGitlabIssue, readGitlabIssues, readGitlabNotes, runGlab, type GitlabIssue, type Sh } from "../../../ops-kit/src/forge-gitlab.ts";
+import { githubTrigger, outsideTrigger, withTrigger } from "./github-calls.ts";
 import { callMetric, githubHost, GithubRetryState, noCall, retryAtFromResponse, waitMessage, type GithubFailure, type MetricSink } from "../../../ops-kit/src/gh.ts";
 import { TYPES, fetchGithubSnapshot, requireReadableProject } from "./backlog-fetch.ts";
 
@@ -374,7 +375,7 @@ export class BacklogSync {
           void this.send(ws);
           for (const l of [...this.imported, ...this.everyImport]) {
             try {
-              l(ws.id);
+              outsideTrigger(() => l(ws.id));
             } catch (e) {
               console.error(`[backlog] after the copy of ${ws.id}: ${String((e as Error)?.message ?? e)}`);
             }
@@ -417,6 +418,9 @@ export class BacklogSync {
   sync(ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">, notice?: { echo: boolean }, opts?: { full?: boolean; readBack?: boolean }): Promise<void> {
     // a workspace the instance does not read: nothing is asked of GitHub, by a hint or a poll either (both come here)
     if (!this.reads(ws)) return Promise.resolve();
+    // the calls it makes are named by why it was asked: a full import is a refresh, one that reads back the daemon's write a read-back
+    const named = opts?.full ? "refresh" : opts?.readBack ? "read-back" : null;
+    if (named && githubTrigger.getStore() !== named) return withTrigger(named, () => this.sync(ws, notice, opts));
     const now = this.clock();
     // the repository the workspace reads, for the measures of what asks nothing (null before its first import)
     const source = this.db.getWorkspaceBacklogSource(ws.id);
@@ -506,7 +510,7 @@ export class BacklogSync {
         const listeners = superseded ? [] : [...(changed ? this.imported : []), ...this.everyImport];
         for (const l of listeners) {
           try {
-            l(ws.id);
+            outsideTrigger(() => l(ws.id));
           } catch (e) {
             console.error(`[backlog] after the import of ${ws.id}: ${String((e as Error)?.message ?? e)}`);
           }
@@ -629,7 +633,7 @@ export class BacklogSync {
         const began = performance.now();
         if (t) t.queueMs = began - queued;
         try {
-          await this.sendNow(ws, source);
+          await withTrigger("send", () => this.sendNow(ws, source));
         } finally {
           if (t) t.sendMs = performance.now() - began;
         }
@@ -754,7 +758,7 @@ export class BacklogSync {
     }
     this.hinted.set(ws.id, now);
     this.hints.push(now);
-    this.sync(ws, { echo }).catch(() => undefined);
+    withTrigger("notice", () => this.sync(ws, { echo })).catch(() => undefined);
     return true;
   }
 
@@ -808,7 +812,7 @@ export class BacklogSync {
       this.polls.delete(ws.id);
       // a workspace removed meanwhile, or whose checkout is gone, is not read again
       const cur = this.db.getWorkspace(ws.id);
-      if (cur && existsSync(cur.path)) this.request(cur);
+      if (cur && existsSync(cur.path)) withTrigger("poll", () => this.request(cur));
     }, at - now);
     timer.unref?.();
     this.polls.set(ws.id, { at, timer });
@@ -830,6 +834,10 @@ export class BacklogSync {
    * outage, or when GitHub cannot be read — a start then goes on with the stored data.
    */
   async settle(ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">): Promise<SettleTimings> {
+    return withTrigger("start", () => this.settleAs(ws));
+  }
+
+  private async settleAs(ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">): Promise<SettleTimings> {
     const timings: SettleTimings = { queueMs: 0, sendMs: 0, importMs: 0 };
     await this.sendTimed(ws, timings);
     const began = performance.now();

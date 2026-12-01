@@ -6,6 +6,7 @@
  * budget is under 500; none when no GitHub repository is known: the PR stages are unknown), and the Switchboard DB (SWITCHBOARD_HOME, read-only) for each PBI's Tasks.
  * `--repo` chooses the workspace whose stored values are read and the repository whose PRs are read; a repository the app
  * has not imported finds no workspace (exit 2). A backlog kept in the app only has no repository to name: leave it out.
+ * With a repository it also reads the commits that say `This reverts commit` (GitHub's commit search, one read per report) to count the PRs a later PR reverted.
  * After the Story Points table comes the table by process (`byProcess`: the closed PBIs by the way they were worked; `--json` has it as `byProcess`), then the review-rounds table (scripts/review-rounds.ts) and its candidates for review; when it
  * cannot be read, one line says why and the exit code does not change. `--json` has it as `reviews: { rows, candidates }`.
  * Exit 0 = printed / 1 = stopped (FlowError: budget low, a read over 100 points, gh failed…) / 2 = bad arguments, or the stored values could
@@ -17,7 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { FlowStage } from "../packages/protocol/src/index.ts";
 import { runGh } from "../packages/core/src/backlog-gh.ts";
-import { actualsByStoryPoints, backlogGrowth, byProcess, fetchFlow, FlowError, launchShare, type Spread, prRepoOf, summarize, weekStartOf, withSwitchboardTasks } from "../packages/core/src/flow.ts";
+import { actualsByStoryPoints, backlogGrowth, byProcess, fetchFlow, fetchRevertedPrs, FlowError, launchShare, type Spread, prRepoOf, summarize, weekStartOf, withSwitchboardTasks } from "../packages/core/src/flow.ts";
 import { bundleTasks, deferredTasksSince } from "../packages/core/src/db.ts";
 import { readRecords, type StoredRecords } from "../ops-kit/src/backlog-client.ts";
 import { formatSince, spawnRun } from "./merge-audit.ts";
@@ -91,11 +92,14 @@ async function main(): Promise<number> {
     console.log("\nSP\t件数\tTask の数 p50 (p25〜p75)\t費用 p50 (p25〜p75)\t稼働時間 p50 (p25〜p75)");
     for (const a of bySp) console.log(`${a.storyPoints}\t${a.count}\t${range(a.taskIssues, String)}\t${range(a.costUsd, (n) => `$${n.toFixed(2)}`)}\t${range(a.runMs, dur)}`);
     // the same PBIs by the way they were worked: a bundle Task's cost and PRs count once however many PBIs it took
-    const byProc = byProcess(pbis, mergedPrs);
-    console.log("\n型\tPBI\tSP\t着手→main p50\t着手→閉じる p50\t額\t額/SP\tレビュー往復 p50\t後退（比較した PR）");
+    // the PRs a later PR reverted, read from the earliest merge on (the PRs' own range); none without a repository
+    const since = mergedPrs.map((p) => p.mergedAt).filter((m): m is string => !!m).sort()[0] ?? new Date(Date.now() - days * 86_400_000).toISOString();
+    const reverted = repo ? await fetchRevertedPrs(runGh, cwd, repo, since) : null;
+    const byProc = byProcess(pbis, mergedPrs, reverted);
+    console.log("\n型\tPBI\tSP\t着手→main p50\t着手→閉じる p50\t額\t額/SP\tレビュー往復 p50\t後退（戻した PR / PR）");
     for (const r of byProc) {
       const perSp = r.costPerSp === null ? "不明" : `$${r.costPerSp.toFixed(2)}`;
-      console.log(`${r.process ?? "不明"}${r.few ? "（少ない）" : ""}\t${r.pbis}\t${r.storyPoints}\t${dur(r.toMainP50)}\t${dur(r.toCloseP50)}\t${r.costUsd === null ? "不明" : `$${r.costUsd.toFixed(2)}`}\t${perSp}\t${r.reviewsP50 ?? "不明"}\t${r.comparedPrs === 0 ? "比較なし" : `${r.regressions}（${r.comparedPrs}）`}`);
+      console.log(`${r.process ?? "不明"}${r.few ? "（少ない）" : ""}\t${r.pbis}\t${r.storyPoints}\t${dur(r.toMainP50)}\t${dur(r.toCloseP50)}\t${r.costUsd === null ? "不明" : `$${r.costUsd.toFixed(2)}`}\t${perSp}\t${r.reviewsP50 ?? "不明"}\t${r.revertedPrs === null ? "不明" : `${r.revertedPrs}（${r.prs}）`}`);
     }
     // the review rounds of the same period: a failure here is one line, never the exit code
     let reviews: { rows: TableRow[]; candidates: Candidate[] } | null = null;

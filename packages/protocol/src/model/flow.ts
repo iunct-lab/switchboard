@@ -8,8 +8,8 @@ import { z } from "zod";
 export const FlowStage = z.enum(["request", "split", "wait", "build", "review-wait", "review", "close"]);
 export type FlowStage = z.infer<typeof FlowStage>;
 
-/** One merged PR: how many review rounds it had, and how many REGRESSION lines its last readable `[<runner>] compare` comment holds (null = no comparison). */
-export const FlowPrRecord = z.object({ number: z.number(), reviews: z.number(), regressions: z.number().nullable() });
+/** One merged PR: how many review rounds it had. */
+export const FlowPrRecord = z.object({ number: z.number(), reviews: z.number() });
 export type FlowPrRecord = z.infer<typeof FlowPrRecord>;
 
 /** One closed PBI's flow. A stage is ms, or null when a mark it needs is missing (never guessed). */
@@ -52,7 +52,7 @@ export const FlowPbi = z.object({
   startAt: z.number().nullable(),
   /** When the last of its merged PRs was merged (ms); null = none. */
   mainAt: z.number().nullable(),
-  /** Its merged PRs: the review marks each has, and the REGRESSION lines of the last comparison with main (null = never compared). */
+  /** Its merged PRs: the review marks each has. */
   prs: z.array(FlowPrRecord),
 });
 export type FlowPbi = z.infer<typeof FlowPbi>;
@@ -121,9 +121,8 @@ export const FlowProcessRow = z.object({
   costPerSp: z.number().nullable(),
   /** Median review rounds over the PRs. */
   reviewsP50: z.number().nullable(),
-  /** REGRESSION lines summed over the PRs that were compared. */
-  regressions: z.number(),
-  comparedPrs: z.number(),
+  /** How many of the way's PRs a later PR reverted; null = the reverts were not read (no repository). */
+  revertedPrs: z.number().nullable(),
   prs: z.number(),
   /** Fewer than 3 PBIs: too few to read a median from. */
   few: z.boolean(),

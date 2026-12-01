@@ -85,3 +85,28 @@ export type OpsLatencyStat = z.infer<typeof OpsLatencyStat>;
 /** `GET /api/ops/latency?days=`: `total` over the whole period (largest p90 first), `byDay` per JST day (newest first). */
 export const OpsLatency = z.object({ days: z.number(), total: z.array(OpsLatencyStat), byDay: z.array(OpsLatencyStat.extend({ day: z.string() })) });
 export type OpsLatency = z.infer<typeof OpsLatency>;
+/** One call the daemon made to GitHub, as github_calls keeps it: no arguments, query, body or credential. `cost` only when the answer carried it. */
+export const GithubCall = z.object({
+  at: z.number(), op: z.string(), kind: z.enum(["call", "shared", "waited"]), host: z.string(), repo: z.string().nullable(),
+  trigger: z.string(), taskId: z.string().nullable(), ok: z.boolean(), failure: z.string().nullable(),
+  cost: z.number().nullable(), remaining: z.number().nullable(), resource: z.string().nullable(), resetAt: z.number().nullable(),
+});
+export type GithubCall = z.infer<typeof GithubCall>;
+/** Totals of github_calls: `calls` are the requests made (kind call), `waited` / `shared` the ones that waited for or shared another's, `failed` those not ok; `cost` sums the recorded points and `costUnknown` counts the requests whose answer had none (never estimated). */
+export const GithubCallsTotal = z.object({ calls: z.number(), waited: z.number(), shared: z.number(), failed: z.number(), cost: z.number(), costUnknown: z.number() });
+export type GithubCallsTotal = z.infer<typeof GithubCallsTotal>;
+/**
+ * `GET /api/ops/github-calls?hours=`: the calls of the last `hours` (1..168) added up per hour (`hour` = epoch ms of its start, UTC), trigger, repo and Task,
+ * and per trigger / repo / Task alone (largest `calls` first; `key` null: none). `observed`: per `resetAt` window of the graphql rows, how far GitHub's `remaining` fell between
+ * its largest and its smallest value in the window; `attributed`: the sum of the recorded `cost`, to set beside it.
+ */
+export const GithubCallsSummary = z.object({
+  hours: z.number(),
+  byHour: z.array(GithubCallsTotal.extend({ hour: z.number(), trigger: z.string(), repo: z.string().nullable(), taskId: z.string().nullable() })),
+  byTrigger: z.array(GithubCallsTotal.extend({ key: z.string() })),
+  byRepo: z.array(GithubCallsTotal.extend({ key: z.string().nullable() })),
+  byTask: z.array(GithubCallsTotal.extend({ key: z.string().nullable() })),
+  observed: z.array(z.object({ resetAt: z.number(), used: z.number() })),
+  attributed: z.number(),
+});
+export type GithubCallsSummary = z.infer<typeof GithubCallsSummary>;

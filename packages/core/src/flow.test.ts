@@ -1,7 +1,7 @@
 // test-reads: none
 import { describe, expect, test } from "bun:test";
 import { bundleTasks, Db } from "./db.ts";
-import { actualsByStoryPoints, backlogGrowth, fetchFlow, fetchMergedPrs, FlowCache, FlowError, byProcess, flowOfPbi, flowOfStored, prRecord, flowScope, flowView, launchShare, weekStartOf, repoOfRemote, summarize, withSwitchboardTasks, type RawComment, type StoredFlowPr, type RawPbi, type RawPr } from "./flow.ts";
+import { actualsByStoryPoints, backlogGrowth, fetchFlow, fetchMergedPrs, fetchRevertedPrs, FlowCache, FlowError, byProcess, flowOfPbi, flowOfStored, prRecord, flowScope, flowView, launchShare, weekStartOf, repoOfRemote, summarize, withSwitchboardTasks, type RawComment, type StoredFlowPr, type RawPbi, type RawPr } from "./flow.ts";
 import { requestOf } from "./backlog-item.ts";
 import type { StoredRecords } from "../../../ops-kit/src/backlog-client.ts";
 import { loadConfig } from "./config.ts";
@@ -307,21 +307,22 @@ describe("switchboard tasks", () => {
     const merged = [pr(5, 40, [{ createdAt: sec(20), body: "[codex] review" }, { createdAt: sec(21), body: "[claude] review" }]), pr(6, 90)];
     const of = (n: number, sp: number, closedSec: number) =>
       withSwitchboardTasks({ pbi: { repo: "o/r", number: n, title: "", url: "", storyPoints: sp, closedAt: sec(closedSec), stages: {}, userWaitMs: 0, reviewRounds: [], tasks: null, process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [n] }, db.sqlite, ["w"], bundles);
-    const rows = byProcess([of(7, 2, 100), of(8, 3, 100), of(9, 5, 100), of(10, 1, 100), of(11, 1, 100)], merged);
+    const rows = byProcess([of(7, 2, 100), of(8, 3, 100), of(9, 5, 100), of(10, 1, 100), of(11, 1, 100)], merged, new Set([5, 77]));
     expect(rows.map((r) => r.process)).toEqual(["p0-pipeline", "p3-bundle"]); // a type with no PBI is left out
     expect(rows[0]).toMatchObject({ process: "p0-pipeline", pbis: 2, few: true });
     expect(rows[1]).toMatchObject({ process: "p3-bundle", pbis: 3, storyPoints: 10, costUsd: 30, costPerSp: 3, prs: 2, few: false, reviewsP50: 1 });
     expect(rows[1]!.toMainP50).toBe(89_000); // the bundle Task's creation (1s) to the last bundle PR's merge (90s)
     expect(rows[1]!.toCloseP50).toBe(99_000);
-    expect(rows[1]).toMatchObject({ comparedPrs: 0, regressions: 0 });
+    expect(rows[1]).toMatchObject({ revertedPrs: 1 }); // PR 5 was reverted, 6 was not, 77 is no PR of the type
+    expect(byProcess([of(7, 2, 100)], merged, null)[0]!.revertedPrs).toBeNull(); // not read
     // the cost per SP is of the PBIs that have Story Points only; a type whose Tasks were not read has no cost, not $0
     const noSp = withSwitchboardTasks({ pbi: { repo: "o/r", number: 10, storyPoints: null, closedAt: sec(100), process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [10] }, db.sqlite, ["w"], bundles);
     db.insertLedger({ taskId: "p10", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 100, billedUsd: 100, source: "api", ts: 2000 } as never);
     const withCost = withSwitchboardTasks({ pbi: { repo: "o/r", number: 10, storyPoints: null, closedAt: sec(100), process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [10] }, db.sqlite, ["w"], bundles);
-    expect(byProcess([of(11, 1, 100), withCost], [])[0]).toMatchObject({ process: "p0-pipeline", costUsd: 100, costPerSp: 0, storyPoints: 1 });
+    expect(byProcess([of(11, 1, 100), withCost], [], null)[0]).toMatchObject({ process: "p0-pipeline", costUsd: 100, costPerSp: 0, storyPoints: 1 });
     expect(noSp.tasks!.costUsd).toBe(0);
     const unread = withSwitchboardTasks({ pbi: { repo: "o/r", number: 11, storyPoints: 1, closedAt: sec(100), process: null, tasks: null, startAt: null, mainAt: null, prs: [] } as never, issues: [11] }, null, ["w"]);
-    expect(byProcess([unread], [])[0]).toMatchObject({ process: null, costUsd: null, costPerSp: null });
+    expect(byProcess([unread], [], null)[0]).toMatchObject({ process: null, costUsd: null, costPerSp: null });
   });
 
   test("implement launches: the PBI's stage Tasks of 実装 (complete), not its other stages nor its Tasks'", () => {
@@ -337,31 +338,95 @@ describe("switchboard tasks", () => {
   });
 });
 
-describe("regressions", () => {
-  const raw = (comments: RawComment[]): RawPr => ({ number: 1, createdAt: at("10:00"), mergedAt: at("11:00"), comments });
-  const compare = (runner: string, regressions: number, others = 0) =>
-    [`[${runner}] compare`, "### Compared with main", ...Array.from({ length: regressions }, (_, i) => `- REGRESSION \`a/b.ts:${i + 1}\` — x. main: ok (a:1). HEAD: ng (a:2). Conditions: c.`), ...Array.from({ length: others }, () => "- SAME \`c.ts:1\` — y. main: m. HEAD: h. Conditions: c."), "### Verdict versus main", "worse than main"].join("\n");
+describe("reverted PRs", () => {
+  const sha = (c: string) => c.repeat(40);
+  const revert = (r: string, s: string) => ({ sha: sha(r), commit: { message: `Revert "x"\n\nThis reverts commit ${sha(s)}.` } });
+  /** A fake gh: the commit search answers `pages` (by page number) and each commit's merged PRs come from `pulls` (a sha letter -> PR numbers; a missing one has none). */
+  function fakeGh(pages: Array<{ total: number; items: unknown[] }>, pulls: Record<string, number[]>, calls: string[] = []): GhRunner {
+    return async (args) => {
+      calls.push(args.join(" "));
+      const path = args.find((a) => a.startsWith("search/") || a.startsWith("repos/"))!;
+      if (path === "search/commits") {
+        const page = Number(args.find((a) => a.startsWith("page="))!.slice(5));
+        const p = pages[page - 1] ?? { total: pages[0]!.total, items: [] };
+        return { code: 0, stdout: JSON.stringify({ total_count: p.total, items: p.items }), stderr: "" };
+      }
+      const letter = path.match(/commits\/(.)\1{39}\/pulls/)![1]!;
+      return { code: 0, stdout: JSON.stringify((pulls[letter] ?? []).map((number) => ({ number, merged_at: "2026-01-05T10:00:00Z" }))), stderr: "" };
+    };
+  }
 
-  test("counts the REGRESSION lines of the last comparison; none is null; a review is not a regression", () => {
-    expect(prRecord(raw([comment("10:10", compare("codex", 2, 1))])).regressions).toBe(2); // SAME lines are not counted
-    expect(prRecord(raw([comment("10:10", compare("codex", 2)), comment("10:30", compare("claude", 1))])).regressions).toBe(1); // the later comparison wins
-    expect(prRecord(raw([comment("10:30", compare("codex", 1)), comment("10:10", compare("codex", 3))])).regressions).toBe(1); // by time, not by order read
-    expect(prRecord(raw([comment("10:10", compare("codex", 0))])).regressions).toBe(0);
-    expect(prRecord(raw([comment("10:10", "[codex] review\n- REGRESSION \`a.ts:1\` — x.")])).regressions).toBeNull();
-    expect(prRecord(raw([])).regressions).toBeNull();
-    // a comparison that cannot be read (no section, a row without its line) is not 0: the last one that can be read counts, else none
-    expect(prRecord(raw([comment("10:10", "[codex] compare\n(the output was cut)")])).regressions).toBeNull();
-    expect(prRecord(raw([comment("10:10", "[codex] compare\n### Compared with main\n- REGRESSION \`a.ts\` — no line")])).regressions).toBeNull();
-    expect(prRecord(raw([comment("10:10", compare("codex", 2)), comment("10:30", "[claude] compare\n(cut)")])).regressions).toBe(2);
+  test("a PR another PR reverted is in; a revert inside the same PR, a commit with no PR, and a second revert add nothing", async () => {
+    const gh = fakeGh(
+      [{ total: 5, items: [revert("a", "b"), revert("c", "d"), revert("e", "f"), revert("g", "b"), revert("h", "i")] }],
+      { a: [20], b: [10], c: [31], d: [31], e: [32], g: [21], h: [22] }, // a reverts b (10 by 20); c and d are one PR; f has no PR; g reverts b again (10 by 21); h reverts i, which has no PR
+    );
+    expect([...(await fetchRevertedPrs(gh, "/", "o/r", "2026-01-01T00:00:00Z"))]).toEqual([10]);
   });
 
-  test("flowOfPbi carries start, main and the PRs; byProcess sums only compared PRs", () => {
-    const f = flowOfPbi({ ...madeUpPbi(), subIssues: [{ ...madeUpPbi().subIssues[0]!, pullRequests: [raw([comment("10:10", compare("codex", 2)), comment("10:20", "[codex] review")])] }] }, null);
+  test("a commit that came in a PR which was not merged is not a PR it reverted", async () => {
+    const gh: GhRunner = async (args) => {
+      const path = args.find((a) => a.startsWith("search/") || a.startsWith("repos/"))!;
+      if (path === "search/commits") return { code: 0, stdout: JSON.stringify({ total_count: 1, items: [revert("a", "b")] }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify(path.includes(sha("b")) ? [{ number: 10, merged_at: null }] : [{ number: 20, merged_at: "2026-01-05T10:00:00Z" }]), stderr: "" };
+    };
+    expect((await fetchRevertedPrs(gh, "/", "o/r", "2026-01-01")).size).toBe(0);
+  });
+
+  test("more than 100 reverts are read page by page, from the day on", async () => {
+    const calls: string[] = [];
+    const first = Array.from({ length: 100 }, () => revert("a", "b"));
+    const gh = fakeGh([{ total: 101, items: first }, { total: 101, items: [revert("c", "d")] }], { a: [20], b: [10], c: [21], d: [11] }, calls);
+    expect([...(await fetchRevertedPrs(gh, "/", "o/r", "2026-01-01T09:00:00Z"))].sort()).toEqual([10, 11]);
+    const searches = calls.filter((c) => c.includes("search/commits"));
+    expect(searches).toHaveLength(2);
+    expect(searches[1]).toContain("page=2");
+    expect(searches[0]).toContain('q=repo:o/r "This reverts commit" committer-date:>=2026-01-01');
+    expect(calls.filter((c) => c.includes(`commits/${sha("b")}/pulls`))).toHaveLength(1); // a commit is asked once
+  });
+
+  test("a reverted sha GitHub does not have (a pre-rebase commit) adds nothing and does not stop the read", async () => {
+    const gh: GhRunner = async (args) => {
+      const path = args.find((a) => a.startsWith("search/") || a.startsWith("repos/"))!;
+      if (path === "search/commits") return { code: 0, stdout: JSON.stringify({ total_count: 2, items: [revert("a", "b"), revert("c", "d")] }), stderr: "" };
+      if (path.includes(sha("b"))) return { code: 1, stdout: "", stderr: `gh: No commit found for SHA: ${sha("b")} (HTTP 422)\n` };
+      const n = path.includes(sha("a")) ? 20 : path.includes(sha("c")) ? 21 : 11;
+      return { code: 0, stdout: JSON.stringify([{ number: n, merged_at: "2026-01-05T10:00:00Z" }]), stderr: "" };
+    };
+    expect([...(await fetchRevertedPrs(gh, "/", "o/r", "2026-01-01"))]).toEqual([11]);
+  });
+
+  test("only git's own revert line counts: a message quoting the phrase in prose is not a revert", async () => {
+    const prose = { sha: sha("a"), commit: { message: `fix: go forward\n\nWe considered a commit saying "This reverts commit ${sha("b")}" but fixed it forward.` } };
+    const merge = { sha: sha("c"), commit: { message: `Revert "m"\n\nThis reverts commit ${sha("d")}, reversing\nchanges made to ${sha("e")}.` } };
+    const gh = fakeGh([{ total: 2, items: [prose, merge] }], { a: [20], b: [10], c: [21], d: [11] });
+    expect([...(await fetchRevertedPrs(gh, "/", "o/r", "2026-01-01"))]).toEqual([11]);
+  });
+
+  test("a search GitHub answered incompletely or over its cap is a FlowError, never a short count", async () => {
+    const answer = (j: object): GhRunner => async () => ({ code: 0, stdout: JSON.stringify(j), stderr: "" });
+    await expect(fetchRevertedPrs(answer({ total_count: 1, incomplete_results: true, items: [] }), "/", "o/r", "2026-01-01")).rejects.toBeInstanceOf(FlowError);
+    await expect(fetchRevertedPrs(answer({ total_count: 1001, items: [] }), "/", "o/r", "2026-01-01")).rejects.toBeInstanceOf(FlowError);
+  });
+
+  test("a failed read or an unreadable answer is a FlowError", async () => {
+    const fail: GhRunner = async () => ({ code: 1, stdout: "", stderr: "HTTP 403\n" });
+    await expect(fetchRevertedPrs(fail, "/", "o/r", "2026-01-01")).rejects.toBeInstanceOf(FlowError);
+    const junk: GhRunner = async () => ({ code: 0, stdout: "not json", stderr: "" });
+    await expect(fetchRevertedPrs(junk, "/", "o/r", "2026-01-01")).rejects.toBeInstanceOf(FlowError);
+    await expect(fetchRevertedPrs(fail, "/", "not a repo", "2026-01-01")).rejects.toBeInstanceOf(FlowError);
+  });
+
+  test("flowOfPbi carries start, main and the PRs; byProcess counts the way's PRs that were reverted", () => {
+    const raw: RawPr = { number: 1, createdAt: at("10:00"), mergedAt: at("11:00"), comments: [comment("10:20", "[codex] review")] };
+    const f = flowOfPbi({ ...madeUpPbi(), subIssues: [{ ...madeUpPbi().subIssues[0]!, pullRequests: [raw] }] }, null);
     expect(f.startAt).toBe(Date.parse(at("10:05")));
     expect(f.mainAt).toBe(Date.parse(at("11:00")));
-    expect(f.prs).toEqual([{ number: 1, reviews: 1, regressions: 2 }]);
+    expect(f.prs).toEqual([{ number: 1, reviews: 1 }]);
     const pbi = { ...f, repo: "o/r", url: "", tasks: null, process: "p0-pipeline" } as never;
-    expect(byProcess([pbi], [])[0]).toMatchObject({ regressions: 2, comparedPrs: 1, prs: 1, reviewsP50: 1, few: true });
+    expect(byProcess([pbi], [], new Set([1, 99]))[0]).toMatchObject({ revertedPrs: 1, prs: 1, reviewsP50: 1, few: true });
+    expect(byProcess([pbi], [], new Set([99]))[0]).toMatchObject({ revertedPrs: 0, prs: 1 });
+    expect(byProcess([pbi], [], null)[0]).toMatchObject({ revertedPrs: null, prs: 1 });
   });
 });
 
@@ -495,6 +560,7 @@ describe("flow view", () => {
       expect(v.weeks.reduce((n, w) => n + w.requestOpened, 0)).toBe(1);
       expect(issueSearches(calls)).toEqual([]);
       expect(calls.some((c) => c.includes("is:pr is:merged"))).toBe(true);
+      expect(calls.some((c) => c.includes("search/commits") || c.includes("/pulls"))).toBe(false); // the screen does not read reverts
     } finally {
       await d.done();
     }

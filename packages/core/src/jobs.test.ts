@@ -1548,8 +1548,10 @@ describe("/api/jobs", () => {
     ].join("\n");
     const argvs: string[][] = [];
     // the real settings route and job request; only the runner's process is a fake (it writes the arbiter's output)
-    const core = await startServer(cfg, [fakeAdapter([], { id: "claude", models: [], efforts: [] })], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: (r) => ((argvs.push(jobCommand(r as ResolvedJobRequest).argv), { argv: ["sh", "-c", `printf '%s\\n' "$ARBITER_OUT" > "$JOB_OUT"`], tail: "" })) });
+    const core = await startServer(cfg, [fakeAdapter([], { id: "claude", models: [], efforts: [] })], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: (r) => ((argvs.push(jobCommand(r as ResolvedJobRequest).argv), { argv: ["sh", "-c", `printf '%s\\n' "$ARBITER_OUT" > "$JOB_OUT"; cat "$JOB_PROMPT" > "$ARBITER_SEEN"`], tail: "" })) });
     process.env.ARBITER_OUT = out;
+    const seen = join(root, "arbiter-seen.md");
+    process.env.ARBITER_SEEN = seen;
     try {
       core.db.insertTask(mkTask("t9", join(root, "task")));
       writeFileSync(join(repo, "prompt.md"), "arbiter");
@@ -1574,6 +1576,10 @@ describe("/api/jobs", () => {
       const other = await done(await ask());
       expect(other).toMatchObject({ runner: "claude", as: "arbiter", kinds: [], status: "pass" });
       expect(other.result?.review).toMatchObject({ rulings: { reviewerSide: ["- [reviewer] `a.ts:3` — rule: README Design rules"], missing: ["- old callers — missing"], unreadable: [] } });
+      // the arbiter is told how it runs, not the reviewers' rules (it writes rulings; given the rules it answered with findings)
+      const told = readFileSync(seen, "utf8");
+      expect(told.startsWith("arbiter\n\nYou run in ")).toBe(true);
+      for (const rule of ["Weight of a finding", "Follow-up rounds."]) expect(told).not.toContain(rule);
       const wrong = await ask({ runner: "codex" });
       expect([wrong.status, ((await wrong.json()) as { error: string }).error]).toEqual([400, expect.stringContaining("監督者は claude")]);
       // setting same: the main reviewer's own runner, in a new session
@@ -1582,14 +1588,23 @@ describe("/api/jobs", () => {
       expect(same).toMatchObject({ runner: "codex", as: "arbiter" });
       expect(argvs.length).toBe(2);
       for (const argv of argvs) expect(argv.filter((a) => a === "resume" || a.startsWith("--resume") || a === "--continue")).toEqual([]);
+      // every other review of the same setup still gets the rules
+      const plain = await done(await fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify({ kind: "review", taskId: "t9", pr: 77, cwd: repo, promptFile: "prompt.md", outFile: "out-main.md" }) }));
+      expect(plain.as).toBeNull();
+      expect(readFileSync(seen, "utf8")).toContain("Weight of a finding");
       // kinds belong to a recheck only
       expect((await ask({ kinds: ["size"] })).status).toBe(400);
     } finally {
       delete process.env.ARBITER_OUT;
+      delete process.env.ARBITER_SEEN;
       await core.stop();
     }
     // an output that cannot be read is on record as unreadable, so it is not taken for a ruling that found nothing
     expect(arbiterResult("looks fine").rulings).toEqual({ reviewerSide: [], missing: [], unreadable: ["no `### Rulings` section", "no `### Viewpoints` section"] });
+    // notes after the rows do not make the record unreadable, and a ruling written after a note still reaches the record: for the reviewer, or as a line that cannot be read
+    const noted = (ruling: string, viewpoint: string) => arbiterResult(`### Rulings\n- [implementer] \`a.ts:1\` — rule: none\n\nNotes on the rulings:\n- **Scope:** the findings marked \`Repeat of:\`.\n${ruling}\n### Viewpoints\n- none\n\nNotes for the record:\n- **Missing material:** \`_review/tests/\` was not there.\n${viewpoint}`).rulings;
+    expect(noted("", "")).toEqual({ reviewerSide: [], missing: [], unreadable: [] });
+    expect(noted("- [reviewer] `b.ts:2` — rule: README.md:40\n- [maybe] `c.ts:3` — rule: x\n", "- d — missing\n- [reviewer] `e.ts:5` — rule: README.md:41\n")).toEqual({ reviewerSide: ["- [reviewer] `b.ts:2` — rule: README.md:40"], missing: ["- d — missing"], unreadable: ["- [maybe] `c.ts:3` — rule: x", "- [reviewer] `e.ts:5` — rule: README.md:41"] });
   });
 
   test("POST with a relative fixtures folder answers 400", async () => {

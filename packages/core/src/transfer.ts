@@ -429,8 +429,11 @@ export async function importHistory(cfg: CoreConfig, file: string, opts: { ident
     }
     for (const { entry, source } of Object.values(dirs)) {
       if (!existsSync(join(stage, entry))) continue;
-      rmSync(source, { recursive: true, force: true }); // empty (checked above)
-      move(join(stage, entry), source);
+      // the folder is empty (checked above) and may be a mount point, which can be neither removed nor renamed onto: fill it.
+      // A link to nothing passed that check as missing; remove it so the folder can be made in its place.
+      if (!existsSync(source) && lstatSync(source, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(source);
+      mkdirSync(source, { recursive: true });
+      for (const name of readdirSync(join(stage, entry))) move(join(stage, entry, name), join(source, name));
     }
     return manifest;
   } finally {

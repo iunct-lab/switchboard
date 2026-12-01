@@ -74,6 +74,12 @@ describe("handledFindings", () => {
     expect(later).not.toContain("\n## Rulings for the reviewer (standing)");
     expect(later).toContain("## Rulings (closed)\n- [implementer] `src/a.ts:12` — rule: none\n- [reviewer] `src/b.ts:3` — rule: README.md:40\n");
     expect(later).toContain("- [fixed] `src/b.ts:3` — rule: README.md:40");
+    // a place written as a range of lines is a ruling's place too, and its [fixed] row closes it
+    const range = handledFindings([], ["[claude] arbiter\n\n### Rulings\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42\n"], "review");
+    expect(range).toContain("## Rulings for the reviewer (standing)\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42");
+    const closed = handledFindings([], ["[claude] arbiter\n\n### Rulings\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42\n", "[claude] arbiter\n\n### Rulings\n- [fixed] `src/e.ts:10-20` — rule: README.md:42\n"], "review");
+    expect(closed).toContain("## Rulings (closed)\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42\n- [fixed] `src/e.ts:10-20` — rule: README.md:42");
+    expect(closed).not.toContain("\n## Rulings for the reviewer (standing)");
     // a ruling alone is material; an arbiter comment without readable rows is not
     expect(handledFindings([], ["[claude] arbiter\n\n### Rulings\n- none"], "review")).toBe("");
   });
@@ -235,6 +241,15 @@ describe("what every review is told", () => {
       expect(prompt.startsWith("Review this.\n\n")).toBe(true);
       expect(prompt).toContain(REVIEWER_NOTE[runner]);
       expect(REVIEWER_NOTE[runner].endsWith(REVIEW_RULES)).toBe(true);
+    }
+    // a job that writes no findings (the arbiter) is told how it runs and nothing of the reviewers' rules
+    for (const runner of ["codex", "claude"] as const) {
+      for (const readOnly of [false, true]) {
+        const prompt = reviewPrompt("Rule once.", runner, readOnly, false);
+        expect(prompt.startsWith("Rule once.\n\nYou run in ")).toBe(true);
+        for (const rule of ["Weight of a finding", "Follow-up rounds.", "### Read outside the diff", "in a finding"]) expect(prompt).not.toContain(rule);
+        expect(prompt).toContain("say so in your notes");
+      }
     }
     for (const mark of ["- blocker:", "- should-fix:", "- nit:", "- question:"]) expect(REVIEW_RULES.split("\n").filter((l) => l.startsWith(mark))).toHaveLength(1);
     expect(REVIEW_RULES).toContain("not by the mark an earlier round gave the same point");

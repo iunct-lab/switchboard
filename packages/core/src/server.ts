@@ -81,6 +81,7 @@ import { setupCliUpdate } from "./server/cli-update.ts";
 import { setupScheduler } from "./server/backlog-next.ts";
 import { setupQueue } from "./server/queue.ts";
 import { setupUplink } from "./server/lease.ts";
+import { setupGithubCalls } from "./github-calls.ts";
 import { setupTurnEndHooks, setupSnapshots } from "./server/task-hooks.ts";
 
 /**
@@ -207,6 +208,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
   const sc = { cfg, adapters, opts } as ServerContextInit;
   bindFunctions(sc);
   setupHome(sc);
+  setupGithubCalls(sc);
 
   await setupLogins(sc);
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The E2E of the stand-alone mode: in the image of container/Dockerfile a fake runner's Task finishes, and after
-# the container is recreated the Task list and the session file are still there. No real runner is run. Not in CI (the
-# image build is heavy); run it by hand: sb-offload --size medium 'bash container/e2e.sh'
+# the container is recreated the Task list and the session file are still there. No real runner is run. Not a step of
+# scripts/ci.ts (the ci build has no docker): the tag CI (scripts/tag-ci.ts) runs it by `sb-offload --size medium 'bash container/e2e.sh'`; run it by hand the same way
 # The same compose.yaml as container/up.sh, with an override file that (a) starts container/boot-fake.ts, the fake
 # daemon, in place of the entrypoint and (b) names the image sb-e2e. The project name sb-e2e keeps the volumes
 # (sb-e2e_sb-home ...) apart from the ones of a real start (the project switchboard), so down -v here cannot touch them.

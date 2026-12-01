@@ -812,8 +812,9 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   if (req.kind === "review") mkdirSync(deps.dir, { recursive: true });
   const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "recheck" || req.kind === "tag-ci" ? { head: head! } : {}) };
   if (resolved.kind === "review") Object.assign(env, { JOB_OUT: resolved.outFile, TMPDIR: resolved.tmpDir });
-  // what the reviewer reads: the Task's instructions (left as written) and the note of the runner that reviews, in the job's folder
-  const prompt = resolved.kind === "review" ? reviewPrompt(readFileSync(resolved.promptFile, "utf8"), resolved.runner, resolved.readOnly) : null;
+  // what the reviewer reads: the Task's instructions (left as written) and the note of the runner that reviews, in the job's folder.
+  // An arbiter writes rulings, not findings: it is told how it runs, not the reviewers' rules
+  const prompt = resolved.kind === "review" ? reviewPrompt(readFileSync(resolved.promptFile, "utf8"), resolved.runner, resolved.readOnly, resolved.as !== "arbiter") : null;
   if (prompt !== null) env.JOB_PROMPT = join(jobDir, "prompt.md");
   const { argv, tail } = deps.command ? deps.command(resolved) : jobCommand(resolved, deps.reviewIdleS, choice, deps.env.HOME || homedir());
   env.J = jobDir;

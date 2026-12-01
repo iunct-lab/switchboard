@@ -55,9 +55,19 @@ const HOW_IT_RUNS: Record<Reviewer, string> = {
 };
 export const REVIEWER_NOTE: Record<Reviewer, string> = { codex: `${HOW_IT_RUNS.codex}\n\n${REVIEW_RULES}`, claude: `${HOW_IT_RUNS.claude}\n\n${REVIEW_RULES}` };
 /** Claude Code on a machine where its sandbox cannot start (no bubblewrap): it is started in plan mode and runs nothing. */
-export const READ_ONLY_NOTE = `You run in plan mode: the sandbox your tests would run in cannot start on this machine, so do not change files and do not run tests, type checks or dependency installs. Verify each claim by reading the code; when something could only be confirmed by running it, say so in a finding, and say in your output that no test was run because the sandbox is unavailable.\n\n${REVIEW_RULES}`;
+const READ_ONLY_RUNS = "You run in plan mode: the sandbox your tests would run in cannot start on this machine, so do not change files and do not run tests, type checks or dependency installs. Verify each claim by reading the code; when something could only be confirmed by running it, say so in a finding, and say in your output that no test was run because the sandbox is unavailable.";
+export const READ_ONLY_NOTE = `${READ_ONLY_RUNS}\n\n${REVIEW_RULES}`;
+
+/** Where a reviewer says what it could not confirm; each how-it-runs text has it once. */
+const IN_A_FINDING = "say so in a finding";
 
 export const isReviewer = (v: unknown): v is Reviewer => v === "codex" || v === "claude";
 
-/** The instructions a reviewer reads: the review's own, then the note of the runner that reviews (`readOnly`: Claude Code without its sandbox). */
-export const reviewPrompt = (instructions: string, runner: Reviewer, readOnly = false) => `${instructions.trimEnd()}\n\n${readOnly ? READ_ONLY_NOTE : REVIEWER_NOTE[runner]}\n`;
+/**
+ * The instructions a reviewer reads: the review's own, then the note of the runner that reviews (`readOnly`: Claude Code without its sandbox).
+ * `rules: false` is for a job that writes no findings (the arbiter): it gets only how it runs, with what it could not
+ * confirm sent to its notes. `REVIEW_RULES` tells a reviewer to weigh and raise findings and what a follow-up round
+ * reads, and an arbiter given them answered as a reviewer.
+ */
+export const reviewPrompt = (instructions: string, runner: Reviewer, readOnly = false, rules = true) =>
+  `${instructions.trimEnd()}\n\n${rules ? (readOnly ? READ_ONLY_NOTE : REVIEWER_NOTE[runner]) : (readOnly ? READ_ONLY_RUNS : HOW_IT_RUNS[runner]).replace(IN_A_FINDING, "say so in your notes")}\n`;

@@ -3,6 +3,7 @@
 import { SizeClass } from "@switchboard/protocol";
 import type { LoadKind, Journey, PerfSample, PerfSummaryRow } from "@switchboard/protocol";
 import { CheckRunQueries } from "./check-runs.ts";
+import type { GithubCall } from "@switchboard/protocol";
 import type { PromotionDecision, PromotionDecisionKind } from "@switchboard/protocol";
 
 /** How long the everyday journey timings are kept: older rows go when new ones are saved. */
@@ -61,6 +62,21 @@ export class OpsQueries extends CheckRunQueries {
       for (const r of rows) insert.run(r.ts, r.method, r.route, r.status, r.ms, r.bytes);
       this.sqlite.query("DELETE FROM api_requests WHERE ts < ?").run(now - API_REQUESTS_KEEP_MS);
     })();
+  }
+
+  /** Saves buffered GitHub calls and drops those older than `keepMs` (github-calls.ts: 7 days unless set), in one transaction. */
+  insertGithubCalls(rows: GithubCall[], keepMs: number, now = Date.now()) {
+    const insert = this.sqlite.query("INSERT INTO github_calls (at, op, kind, host, repo, trigger, task_id, ok, failure, cost, remaining, resource, reset_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    this.sqlite.transaction(() => {
+      for (const r of rows) insert.run(r.at, r.op, r.kind, r.host, r.repo, r.trigger, r.taskId, r.ok ? 1 : 0, r.failure, r.cost, r.remaining, r.resource, r.resetAt);
+      this.sqlite.query("DELETE FROM github_calls WHERE at < ?").run(now - keepMs);
+    })();
+  }
+
+  /** The saved GitHub calls from `since` (epoch ms) on, oldest first, through the `at` index. */
+  listGithubCalls(since: number): GithubCall[] {
+    const rows = this.sqlite.query("SELECT at, op, kind, host, repo, trigger, task_id AS taskId, ok, failure, cost, remaining, resource, reset_at AS resetAt FROM github_calls WHERE at >= ? ORDER BY at, rowid").all(since) as Array<Omit<GithubCall, "ok"> & { ok: number }>;
+    return rows.map((r) => ({ ...r, ok: r.ok === 1 }));
   }
 
   /** Saves the Web UI's journey timings and drops those older than 30 days, in one transaction. */

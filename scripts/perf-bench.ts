@@ -80,7 +80,7 @@ function findChrome(): string {
  * GitHub as the bench's daemon sees it: the GraphQL budget only (the ledger asks for it), answered at once and
  * the same every run — the real gh would put GitHub's network into what the UI is timed on. Anything else fails.
  */
-const benchGh = async (args: string[]) => args.some((a) => a.includes("rateLimit"))
+const benchGh = async (args: string[]) => args.some((a) => a.includes("rateLimit {"))
   ? { code: 0, stdout: JSON.stringify({ data: { rateLimit: { limit: 5000, remaining: 4000, resetAt: new Date(Date.now() + 30 * 60_000).toISOString() } } }), stderr: "" }
   : { code: 1, stdout: "", stderr: "no GitHub in the bench" };
 

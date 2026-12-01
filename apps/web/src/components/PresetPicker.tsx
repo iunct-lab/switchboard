@@ -32,7 +32,7 @@ export function PresetPicker(props: { scene: PresetScene; taskId?: string; works
   const { scene, taskId, workspaceId, text, onText, onError } = props;
   const [data, setData] = useState<PresetList | null>(null);
   const [focused, setFocused] = useState(false);
-  const [hidden, setHidden] = useState(false); // closed by Esc or by putting a text in, until the box is emptied
+  const [hidden, setHidden] = useState(false); // closed by Esc or by putting a text in, until the box is emptied or the cursor leaves the box and comes back (a text still held exactly as put in stays closed)
   const [composing, setComposing] = useState(false);
   const [sel, setSel] = useState(0);
   const [moved, setMoved] = useState(false); // the arrows were used since the text last changed: Tab then takes the chosen preset
