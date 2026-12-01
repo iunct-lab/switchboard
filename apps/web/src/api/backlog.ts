@@ -11,7 +11,7 @@ export const backlogApi = {
   /** Changes the fields of the queue it names and answers the queue as stored. */
   saveBacklogQueue: (input: BacklogQueueInput) => req<BacklogQueue>("/api/backlog/queue", { method: "PUT", body: JSON.stringify(input) }),
   /** Starts a row's next stage as a meta Task. 409 with `body.taskId` = that stage is already running. */
-  startBacklog: (workspaceId: string, n: number, action: BacklogAction) => req<Task>(`/api/backlog/${n}/start`, { method: "POST", body: JSON.stringify({ workspaceId, action }) }),
+  startBacklog: (workspaceId: string, n: number, action: BacklogAction, opts?: { process?: "p4-drive" }) => req<Task>(`/api/backlog/${n}/start`, { method: "POST", body: JSON.stringify({ workspaceId, action, ...opts }) }),
   /** Answers a needs-decision item: `## 回答` on the Issue and the label off. */
   answerBacklog: (workspaceId: string, n: number, text: string, issue?: number, at?: string) => req<{ ok: boolean }>(`/api/backlog/${n}/answer`, { method: "POST", body: JSON.stringify({ workspaceId, text, issue, at }) }),
   /** One stored Issue with its stored edits, held conflicts and sync; `ref` = its number or the localId of one made here. */

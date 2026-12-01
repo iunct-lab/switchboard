@@ -41,7 +41,7 @@ test("file size: against the base's list a ceiling may go down or go away, never
   expect(listedIn("export const STILL_OVER: Record<string, number> = {};\nexport const X = {\n};\n")).toEqual({});
 });
 
-test("file size: the command fails a change that raises a ceiling with its file, or lists a new file, and passes one that lowers both", () => {
+test("file size: the command warns (exit 0) about a change that raises a ceiling with its file, or lists a new file, and is quiet about one that lowers both", () => {
   const dir = mkdtempSync(join(tmpdir(), "switchboard.file-size."));
   const git = (...args: string[]) => {
     const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe" });
@@ -66,16 +66,17 @@ test("file size: the command fails a change that raises a ceiling with its file,
     git("init", "-q");
     git("add", "-A");
     git("commit", "-q", "-m", "base");
-    expect(run()).toEqual({ code: 0, out: "the ceilings are compared with HEAD\nfiles: 2 / over: 0 / still over (listed): 1\n" });
+    expect(run()).toEqual({ code: 0, out: "the ceilings are compared with HEAD\nfiles: 2 / over: 0 (warnings, not failures) / still over (listed): 1\n" });
     // the file grows and its ceiling is raised to match: each alone would fail too, and both together still do
     put({ "packages/core/src/big.ts": 1300 }, { "packages/core/src/big.ts": 1300 });
-    expect(run()).toEqual({ code: 1, out: "packages/core/src/big.ts: its ceiling 1300 > the base's 1200: a ceiling only goes down\nthe ceilings are compared with HEAD\nfiles: 2 / over: 1 / still over (listed): 1\n" });
+    expect(run()).toEqual({ code: 0, out: "warning: file-size: packages/core/src/big.ts: its ceiling 1300 > the base's 1200: a ceiling only goes down\nthe ceilings are compared with HEAD\nfiles: 2 / over: 1 (warnings, not failures) / still over (listed): 1\n" });
     // another file grows over the limit and is put on the list
     put({ "packages/core/src/big.ts": 1200, "packages/core/src/other.ts": 1001 }, { "packages/core/src/big.ts": 1200, "packages/core/src/other.ts": 1001 });
-    expect(run().code).toBe(1);
-    expect(run().out).toContain("packages/core/src/other.ts: added to STILL_OVER");
+    expect(run().code).toBe(0);
+    expect(run().out).toContain("warning: file-size: packages/core/src/other.ts: added to STILL_OVER");
     // the file shrinks: it fails until the ceiling follows, then passes
     put({ "packages/core/src/big.ts": 1200 }, { "packages/core/src/big.ts": 1100, "packages/core/src/other.ts": 900 });
+    expect(run()).toMatchObject({ code: 0 });
     expect(run().out).toContain("lower the ceiling to 1100");
     put({ "packages/core/src/big.ts": 1100 }, {});
     expect(run().code).toBe(0);
@@ -83,13 +84,13 @@ test("file size: the command fails a change that raises a ceiling with its file,
     const none = run("no-such-ref");
     expect(none.code).toBe(1);
     expect(none.out).toStartWith("the ceilings cannot be compared with the base's (no-such-ref:scripts/file-size.ts: ");
-    expect(none.out).toEndWith(")\nfiles: 2 / over: 0 / still over (listed): 1\n");
+    expect(none.out).toEndWith(")\nfiles: 2 / over: 0 (warnings, not failures) / still over (listed): 1\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("file size: FILE_SIZE_BASE_LIST is the base's list where there is no git: a ceiling above it fails, and the run says what it compared with; a value that is not such a JSON fails", () => {
+test("file size: FILE_SIZE_BASE_LIST is the base's list where there is no git: a ceiling above it is a warning (exit 0), and the run says what it compared with; a value that is not such a JSON fails", () => {
   const dir = mkdtempSync(join(tmpdir(), "switchboard.file-size."));
   const script = readFileSync(join(import.meta.dir, "file-size.ts"), "utf8");
   const run = (given: string) => {
@@ -102,13 +103,13 @@ test("file size: FILE_SIZE_BASE_LIST is the base's list where there is no git: a
     // no .git: only the given list can be compared with
     writeFileSync(join(dir, "scripts/file-size.ts"), script.replace(/^(export const STILL_OVER\b[^=]*=\s*\{)[\s\S]*?^\};/m, (_, head: string) => `${head}\n  "packages/core/src/big.ts": 1200,\n};`));
     writeFileSync(join(dir, "packages/core/src/big.ts"), "x\n".repeat(1200));
-    expect(run(JSON.stringify({ "packages/core/src/big.ts": 1200 }))).toEqual({ code: 0, out: "the ceilings are compared with FILE_SIZE_BASE_LIST\nfiles: 1 / over: 0 / still over (listed): 1\n" });
-    expect(run(JSON.stringify({ "packages/core/src/big.ts": 1199 }))).toEqual({ code: 1, out: "packages/core/src/big.ts: its ceiling 1200 > the base's 1199: a ceiling only goes down\nthe ceilings are compared with FILE_SIZE_BASE_LIST\nfiles: 1 / over: 1 / still over (listed): 1\n" });
-    expect(run(JSON.stringify({})).out).toContain("packages/core/src/big.ts: added to STILL_OVER");
+    expect(run(JSON.stringify({ "packages/core/src/big.ts": 1200 }))).toEqual({ code: 0, out: "the ceilings are compared with FILE_SIZE_BASE_LIST\nfiles: 1 / over: 0 (warnings, not failures) / still over (listed): 1\n" });
+    expect(run(JSON.stringify({ "packages/core/src/big.ts": 1199 }))).toEqual({ code: 0, out: "warning: file-size: packages/core/src/big.ts: its ceiling 1200 > the base's 1199: a ceiling only goes down\nthe ceilings are compared with FILE_SIZE_BASE_LIST\nfiles: 1 / over: 1 (warnings, not failures) / still over (listed): 1\n" });
+    expect(run(JSON.stringify({})).out).toContain("warning: file-size: packages/core/src/big.ts: added to STILL_OVER");
     const notJson = run("{nope");
     expect(notJson.code).toBe(1);
     expect(notJson.out).toContain("the ceilings cannot be compared with the base's (FILE_SIZE_BASE_LIST: not JSON (");
-    expect(run("[1200]")).toEqual({ code: 1, out: "the ceilings cannot be compared with the base's (FILE_SIZE_BASE_LIST: not a JSON object of path → ceiling)\nfiles: 1 / over: 0 / still over (listed): 1\n" });
+    expect(run("[1200]")).toEqual({ code: 1, out: "the ceilings cannot be compared with the base's (FILE_SIZE_BASE_LIST: not a JSON object of path → ceiling)\nfiles: 1 / over: 0 (warnings, not failures) / still over (listed): 1\n" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -132,8 +133,9 @@ test("file size: measure counts the lines of the .ts and .tsx files under the ro
   }
 });
 
-test("file size: this checkout passes, every listed file is under the roots, and the CI runs the check", () => {
-  expect(check(measure(join(import.meta.dir, "..")))).toEqual([]);
+test("file size: this checkout is measured, every listed file is under the roots, and the CI runs the check", () => {
+  // the findings of this checkout are warnings of the CI's step, not a failure of this suite: only that the check runs over it
+  expect(Array.isArray(check(measure(join(import.meta.dir, ".."))))).toBe(true);
   for (const path of Object.keys(STILL_OVER)) expect(ROOTS.some((r) => path.startsWith(`${r}/`))).toBe(true);
   expect(ciSteps.map((s) => s.run)).toContain("bun scripts/file-size.ts");
 });

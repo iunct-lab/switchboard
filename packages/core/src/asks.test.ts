@@ -1085,14 +1085,14 @@ describe("GET /api/asks", () => {
     expect(check).toMatchObject({ kind: "check", needs: "person", question: "どこを直すか", questions, choices: [], answers: ["questions"], route: "task" });
     // one answer for two questions, an option not offered, two options of a single choice: 409, nothing sent
     for (const answers of [[{ choices: ["web"] }], [{ choices: ["ui"] }, { choices: ["テスト"] }], [{ choices: ["web", "core"] }, { choices: ["テスト"] }]]) {
-      const r = await fetch(`${base}/api/asks/answer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: check!.id, answer: { kind: "questions", answers } }) });
+      const r = await fetch(`${base}/api/asks/answer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: check!.id, seenGrant: check!.grant ?? null, answer: { kind: "questions", answers } }) });
       expect(r.status).toBe(409);
     }
     // the daemon restarts: the same question, under the same id, from the events
     await core.stop();
     await boot();
     expect((await mine()).map((x) => [x.id, x.questions.length, x.answers])).toEqual([[check!.id, 2, ["questions"]]]);
-    const r = await post("/api/asks/answer", { id: check!.id, answer: { kind: "questions", answers: [{ choices: ["core"] }, { choices: ["テスト", "文書"] }] } });
+    const r = await post("/api/asks/answer", { id: check!.id, seenGrant: check!.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["core"] }, { choices: ["テスト", "文書"] }] } });
     expect(r.ask).toMatchObject({ id: check!.id, state: "answered" });
     // one reply with every answer reaches the runner, and the Task goes on
     await until(async () => core.db.listEvents(t.id).filter((e) => e.ev.t === "session.end").length === 2);
@@ -1132,7 +1132,7 @@ describe("question tool answer on any PR", () => {
     expect(check).toMatchObject({ answers: ["questions"], place: null });
     const userTurns = () => core!.db.listEvents(t.id).filter((e) => e.ev.t === "message.delta" && e.ev.role === "user").length;
     // the PR's head is not the one the question named, and no gh read is needed: the option goes as one reply
-    const r = await post("/api/asks/answer", { id: check.id, answer: { kind: "questions", answers: [{ choices: ["A: マージする (Recommended)"] }] } });
+    const r = await post("/api/asks/answer", { id: check.id, seenGrant: check.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["A: マージする (Recommended)"] }] } });
     expect(r.status).toBe(200);
     expect(((await r.json()) as { ask: { state: string } }).ask.state).toBe("answered");
     for (let n = 0; n < 400 && userTurns() < 1; n++) await Bun.sleep(10);

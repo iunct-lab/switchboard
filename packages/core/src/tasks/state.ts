@@ -34,6 +34,8 @@ export interface LiveSession {
   artifactReader: FenceReader<ArtifactFence>;
   /** Unanswered permission.ask by id, with when it was asked (kept in memory: an ask lives only as long as its runner). */
   pendingPermissions: Map<string, { ask: Extract<AgentEvent, { t: "permission.ask" }>; at: number }>;
+  /** The outcome the turn's stops had set when a tool approval made the Task wait, and whether the runner reported a stop during the wait: the wait resets the outcome, so its end sets it from the stops again. */
+  approvalWait?: { outcome: string; reported: boolean };
   /** permission.ask raised by Switchboard itself (Workspace MCP exec.run), resolved by the user's answer. */
   hostAsks: Map<string, (d: PermissionDecision) => void>;
   /** ask id → rule that auto-allowed it, so the adapter's permission.resolved can carry the rule. */

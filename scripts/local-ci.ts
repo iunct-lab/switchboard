@@ -32,7 +32,7 @@
  * `--repo <owner/name>`: another repository's PR, run from that repository's working tree (its origin must be
  * owner/name); the mark goes on that PR. Without it: the repository of the clone this script is in (that clone's
  * origin), run in that clone.
- * On the cloud host (`sb-offload` on PATH) every step of the CI runs off the host in one build, in the CI's order: here only the
+ * On the cloud host (`sb-offload` on PATH, and `~/.config/switchboard/offload.json` not saying `use: false`) every step of the CI runs off the host in one build, in the CI's order: here only the
  * work tree is made and the result read (docs/design/local-ci-offload.md).
  * What does not decide the result goes in support files (merge-gate's `security:gate-support`): the tag CI's records in
  * scripts/local-ci-records.ts, the lines added to a comment in scripts/local-ci-notes.ts, the tools that run the build off
@@ -49,7 +49,7 @@ import { appForge } from "../ops-kit/src/forge-app.ts";
 import { CiConfig, CONFIG_FILE, ciStepsHash } from "../ops-kit/src/config.ts";
 import { type WorkspaceSettings, workspaceSettingsOf } from "./workspace-settings.ts";
 import { IDLE_KILLED_LINE, runIdle } from "../ops-kit/src/idle-run.ts";
-import { hostAws } from "../ops-kit/src/secrets.ts";
+import { findSecrets, hostAws } from "../ops-kit/src/secrets.ts";
 import { ciExit, runCi, STEP_IDLE_SECONDS, type Step } from "./ci.ts";
 import { durationOver, notStartedLines, perfVerdict, type PerfVerdict, SECONDS_STEPS, type StepSeconds, stepSeconds } from "./local-ci-notes.ts";
 import { readChangeDetail, sharedMoved } from "./merge-gate.ts";
@@ -68,7 +68,23 @@ export type { Step };
 export const LOCAL_CI_RESULT = /^\[local-ci\] (pass|fail) ([0-9a-f]{40}) base=([0-9a-f]{40})(?=\s|$)/;
 
 /** `log` = where the whole output of a step that failed was kept, `fails` = its failLines; passing steps keep nothing. */
-export interface StepResult extends Step { code: number; seconds: number; tail: string; log?: string; fails?: string[] }
+/** `warned`: the file sizes check's findings in a step that passed (it warns instead of failing), at most 20: the comment carries them, the verdict does not count them. */
+export interface StepResult extends Step { code: number; seconds: number; tail: string; log?: string; fails?: string[]; warned?: string[] }
+/** How scripts/file-size.ts begins each finding: the mark by which its lines are told from any other program's warnings in the same step. */
+export const FILE_SIZE_WARNING = "warning: file-size: ";
+/**
+ * The file sizes check's own findings in a step that passed: the lines it marks (`FILE_SIZE_WARNING`), which name
+ * repository paths and line counts. No other line of the step is read, so another program's warning — which can name
+ * the host's paths — never reaches the PR, whatever its shape. A line with the home directory or a value usable for
+ * auth is still left out. At most 20 lines of 300 bytes.
+ */
+export const warnedLines = (output: string, home = homedir()): string[] =>
+  output
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith(FILE_SIZE_WARNING) && !l.includes(home) && findSecrets(l).length === 0)
+    .slice(0, 20)
+    .map((l) => Buffer.from(l).subarray(0, 300).toString().replace(/\uFFFD$/, ""));
 
 /** The lines of a step's output that name what failed: bun test's `(fail)` lines, perf-ratchet's `over:` / `raised:` / `improved:` / `grew:` lines, idle-run's reason and an off-host build's end (`sb-offload: exit`), once each, in order. */
 export function failLines(output: string): string[] {
@@ -221,6 +237,7 @@ export function resultComment(r: LocalCiResult): string {
     ...(r.incremental ? [`増分: ${r.incremental.pass.slice(0, 7)} の pass の後の ${r.incremental.commits} コミット（変更 ${r.incremental.files} ファイル）で、型検査と選んだテストだけ`] : []),
     ...testsLines(r.selection),
     ...(r.warnings?.length ? ["", "所要時間の警告（合否には数えない。`perf-budget.json` の `local.durations`）:", "```", ...r.warnings, "```"] : []),
+    ...r.results.flatMap((x) => (x.warned?.length ? ["", `警告（${x.name}。合否には数えない）:`, "```", ...x.warned, "```"] : [])),
     ...(r.bundle?.length ? ["", "bundle（gzip、マージ後と main の先端の差）:", ...r.bundle.map((l) => `    ${l}`)] : []),
     // a fenced block: 4 spaces right after a paragraph line are no code block in CommonMark (they join the paragraph)
     ...failed.flatMap((f) => {
@@ -533,7 +550,7 @@ export async function collectPending(d: Deps, cache: string, post = reportResult
   }
   if (names.length === 0) return 0;
   if (!d.offload) {
-    console.error("pending の結果を拾えない: sb-offload が無い");
+    console.error("pending の結果を拾えない: 外のビルドを使えない（sb-offload が無いか、~/.config/switchboard/offload.json が use: false）");
     return 1;
   }
   let left = 0;
@@ -739,7 +756,10 @@ export async function runCheckout(dir: string, env: Record<string, string>, labe
  * log kept under `cache` for the failure lines; `dir`'s perf-result.json copied beside it when there is a work tree). Shared by a run here and a result collected later.
  */
 async function settle(ran: Array<Step & { code: number; output: string; seconds: number; tail: string }>, d: Pick<Deps, "log">, label: string, cache: string, dir?: string): Promise<{ results: StepResult[]; ok: boolean; perf?: PerfVerdict; outputs: Record<string, string>; bundle: string[] }> {
-  const results: StepResult[] = ran.map(({ output: _, ...r }) => r);
+  const results: StepResult[] = ran.map(({ output, ...r }) => {
+    const warned = r.code === 0 ? warnedLines(output) : [];
+    return warned.length ? { ...r, warned } : r;
+  });
   const check = ran.find(isPerfCheck);
   const bundle = check ? check.output.split("\n").filter((l) => l.startsWith("bundle: ") || l.startsWith("grew: ")) : [];
   const failedAt = ran.flatMap((x, i) => (x.code === 0 ? [] : [i]));
@@ -1073,8 +1093,8 @@ export async function main(args: string[], cwd: string, d: Deps, post = reportRe
     const { posted, readFailed } = await notifyKeeping(t, r, d, post);
     // written, or not to be (moved): the record has done its work. A post that failed or a head and base that could not be read leaves it: the next run of the same head and base takes this build's result
     if (!readFailed) {
-      // a --local run has no build of its own; an off-host build's record of this head and base would make `--collect` post a second mark
-      const gone = r.build ?? (t.local ? pendingFor(cache ?? join(homedir(), ".cache"), t.repo, t.pr, r.sha, r.base)?.build : undefined);
+      // a run on the host (--local, or offload.json's use: false) has no build of its own; an off-host build's record of this head and base would make `--collect` post a second mark
+      const gone = r.build ?? (!d.offload ? pendingFor(cache ?? join(homedir(), ".cache"), t.repo, t.pr, r.sha, r.base)?.build : undefined);
       if (gone) clearPending(cache ?? join(homedir(), ".cache"), t.repo, t.pr, gone);
     }
     if (!posted) return 1;

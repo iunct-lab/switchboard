@@ -24,8 +24,8 @@
  * Where it runs (the same choice as local-ci's): where `sb-offload` is on PATH (`deps.offload`) every step of the CI, perf included,
  * runs in one build off the host (`runCheckout`), so no heavy slot is held; the compared tag goes to that build as a tar of
  * `git archive` (`--base-tree`: the build has no history and no GitHub credentials), and perf is judged against the
- * `offload` ceilings. `--local`, or a host without `sb-offload`, runs every step here inside the slot against the `local`
- * ceilings. The fetch, the Releases, the requests and the records stay on the host either way (docs/design/releases-and-rescue.md).
+ * `offload` ceilings. `--local`, a host without `sb-offload`, or a host whose `~/.config/switchboard/offload.json` says `{ "use": false }`, runs every step here inside the slot against the `local`
+ * ceilings (with `use: false` the container's E2E do not run either, as without `sb-offload`: one line says so). The fetch, the Releases, the requests and the records stay on the host either way (docs/design/releases-and-rescue.md).
  * A build's id is written to `~/.cache/switchboard.tag-ci-pending/<owner>_<name>-<tag>.json` once it has started and removed after the mark is written: a run
  * that is gone (the daemon restarted, the host stopped) leaves the result to the next run, which reads it before running the tag, writes the mark and starts no
  * CI build (the container's E2E keep no such record: they run again). A record of another commit (the tag moved) is not used and the build's own record replaces it; one whose build's log is gone (kept 7 days) is removed; either way the tag runs again. Nothing picks it up at the daemon's start.

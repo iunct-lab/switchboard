@@ -144,6 +144,11 @@ export function subagentModelAlias(model: string): string | null {
   return /^claude-(sonnet|opus|haiku|fable)-/.exec(model)?.[1] ?? null;
 }
 
+/** The delegated implementation model for a drive Task: the implementation only; what follows the PR is the daemon's, not this conversation's. */
+function driveModelParagraph(alias: string): string {
+  return `実装（Task の着手コメントから PR を出すまで）は、Agent ツールの model に \`${alias}\` を指定したサブエージェントに前景で任せてください（\`run_in_background\` にしない）。`;
+}
+
 /** The paragraph of an 実装 Task's prompt: each Task's implementation on a foreground subagent of `alias`; the rest stays here. */
 function taskModelParagraph(alias: string): string {
   return `Task ごとの実装（task-to-pr の着手コメントから PR を出して In review にするまで）は、Agent ツールの model に \`${alias}\` を指定したサブエージェントに前景で任せてください（\`run_in_background\` にしない）。並べる順・レビューの処理・マージ判定・PBI を閉じるのはこの会話で行ってください。`;
@@ -169,6 +174,23 @@ export function buildDirectPrompt(item: Pick<BacklogItem, "number">, opts: { oth
     : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: true })}` : "";
   const inOther = opts.other ? `\n\n${directOther(opts.other)}` : "";
   return `${skillPathsFor(`${body}\n\n対象: #${n}。始める前に Issue #${n} の最新の \`## 回答\` コメントを読み（\`ops-kit backlog view ${n} --fresh\`。アプリが GitHub と同期してから答え、GitHub に届かなければ保存値と未同期の印で答える）、あればそれに従ってください。${elsewhere}${inOther}`, opts.runner ?? "claude")}${saidOf(opts.answer)}`;
+}
+
+/**
+ * The first prompt of a 進行型 start: the `drive` entry of the `p4-drive` candidate with the PBI and its only Task, then the readings a
+ * stage Task gets for a local backlog or another repository without the merge-side rules (the daemon runs CI, the verdict and the merge;
+ * the entry tells the Task not to), the delegated implementation model as a stage start gives it, and the screen answer.
+ */
+export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task: number; other?: OtherRepo; local?: boolean; answer?: { issue: number; text: string } | null; taskModel?: string; review?: ReviewSetting; runner?: RunnerId }, def: ProcessDef = loadProcess("p4-drive")): string {
+  const n = item.number;
+  const runner = opts.runner ?? "claude";
+  const rendered = renderEntry(def, "drive", { n, task: opts.task }, entryConditions({ runner, review: opts.review ?? "other", local: !!opts.local }));
+  const alias = runner === "claude" && opts.taskModel ? subagentModelAlias(opts.taskModel) : null;
+  const body = alias ? `${rendered}\n\n${driveModelParagraph(alias)}` : rendered;
+  const elsewhere = opts.local
+    ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, merges: false }) : localBacklogRules({ merges: false })}`
+    : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: false })}` : "";
+  return `${skillPathsFor(`${body}\n\n対象: #${n}。始める前に Issue #${n} の最新の \`## 回答\` コメント（sub-issue の Task のものも）を読み（\`ops-kit backlog view ${n} --fresh\`）、あればそれに従ってください。${elsewhere}`, runner)}${saidOf(opts.answer)}`;
 }
 
 /** What the `direct` entry's own paths mean in another repository: the invariants are Switchboard's, the working rules are the repository's. */

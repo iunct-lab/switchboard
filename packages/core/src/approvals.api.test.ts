@@ -238,7 +238,7 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
       const [check] = await asksOf(x.b, x.t.id);
       expect(check).toMatchObject({ kind: "check", answers: ["questions"] });
       const answer = { kind: "questions", answers: [{ choices: ["B: 登録する (Recommended)"] }] };
-      expect((await post(x.b, "/api/asks/answer", { id: check!.id, answer })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: check!.id, seenGrant: check!.grant ?? null, answer })).status).toBe(200);
       await waitFor(async () => x.replies().length > 0);
       expect(x.replies()).toEqual([`- ${question}: B: 登録する (Recommended) — 許可: ${GRANT}`]);
       await noneSaved(x);
@@ -319,7 +319,7 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const [check] = await asksOf(x.b, x.t.id);
       expect(x.c.db.hasMergeGrant(x.t.id, "o/a", "merge", 12, HEAD)).toBe(false);
-      expect((await post(x.b, "/api/asks/answer", { id: check!.id, answer: { kind: "questions", answers: [{ choices: ["B: マージする"] }] } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: check!.id, seenGrant: check!.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["B: マージする"] }] } })).status).toBe(200);
       expect(x.c.db.hasMergeGrant(x.t.id, "o/a", "merge", 12, HEAD)).toBe(true);
       // for the head the PR had then, and no other
       expect(x.c.db.hasMergeGrant(x.t.id, "o/a", "merge", 12, "d".repeat(40))).toBe(false);
@@ -390,7 +390,7 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
       const x = await boot(stopOf(STACK.join("\n")));
       try {
         const [stop] = await asksOf(x.b, x.t.id);
-        expect((await post(x.b, "/api/asks/answer", { id: stop!.id, answer: { kind: "text", text: STACK.slice(0, 2).join("\n") } })).status).toBe(200);
+        expect((await post(x.b, "/api/asks/answer", { id: stop!.id, seenGrant: stop!.grant ?? null, answer: { kind: "text", text: STACK.slice(0, 2).join("\n") } })).status).toBe(200);
         await waitFor(async () => x.replies().length > 0);
         expect([await granted(x.b, x.t.id, "answer", 21), await granted(x.b, x.t.id, "answer", 22)]).toEqual([true, true]);
         expect([await granted(x.b, x.t.id, "merge", 23), await granted(x.b, x.t.id, "answer", 23)]).toEqual([false, false]);
@@ -870,8 +870,15 @@ describe("merge grants", () => {
         ws.onopen = () => ok();
         ws.onerror = () => no(new Error("the WebSocket did not open"));
       });
+      // a stop that shows a grant, waiting on the person: the bare reply is no answer to it
+      c.db.appendEvent(t.id, { t: "stop.record", stop: { id: "s1", work: { workspaceId: null, issue: null, taskId: t.id }, op: "git push", target: "origin", reason: "permission", evidence: "refused", safety: "before-effect", conditions: [], answer: null, actions: [], state: "waiting", grant: "git push を origin の sb/x にすることだけ許可します", at: Date.now() } });
+      c.db.updateTask(t.id, { outcome: "needs_action" });
+      const stopAsk = async () => ((await (await fetch(`${b}/api/asks`)).json()) as { asks: Array<{ kind: string; state: string; task?: { id: string } }> }).asks.find((a) => a.kind === "stop" && a.task?.id === t.id);
+      expect(await stopAsk()).toMatchObject({ state: "open" });
       ws.send(JSON.stringify({ type: "task.send", taskId: t.id, text: SENTENCE }));
       await waitFor(async () => sent.includes(SENTENCE));
+      expect(await stopAsk()).toMatchObject({ state: "open" });
+      expect(c.db.listStopRecords([t.id]).at(-1)!.answer ?? null).toBeNull();
       expect(await kit(b, t.id, 12)).toBe(false);
       // it is on the record as a bare call's, which is why the check is not answered
       expect(c.db.sqlite.query("SELECT repo, kind, target, by FROM task_grants WHERE task_id = ?").all(t.id)).toEqual([{ repo: "o/a", kind: "merge", target: 12, by: "api" }]);

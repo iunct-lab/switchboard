@@ -222,13 +222,41 @@ export async function runBuild(offload: Offload, steps: Step[], cwd: string, o: 
   return offload.collect(build);
 }
 
+/** The machine's setting of whether to use the off-host build (`~/.config/switchboard/offload.json`, `{ "use": false }`). */
+export const offloadSettingPath = (home: string) => join(home, ".config", "switchboard", "offload.json");
+
 /**
- * The real build when `sb-offload` is on PATH (the cloud host), else none. Its environment has no GitHub token and no recordings' place.
+ * Whether this machine uses the off-host build when `sb-offload` is on PATH: `{ "use": false }` in `offloadSettingPath` says no. No file, or `use: true`, says yes.
+ * A file that cannot be read, or that says something other than `{ "use": boolean }`, stops with an error: going back to the off-host build quietly would run steps where the file says they must not run.
+ */
+export function offloadUse(home: string): boolean {
+  const path = offloadSettingPath(home);
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw new Error(`${path}: 読めません（${(e as Error).message}）。直すか、ファイルを消すと外のビルドを使う`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${path}: JSON として読めません（${(e as Error).message}）。直すか、ファイルを消すと外のビルドを使う`);
+  }
+  const use = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>).use : undefined;
+  if (typeof use !== "boolean") throw new Error(`${path}: { "use": true または false } ではありません。直すか、ファイルを消すと外のビルドを使う`);
+  return use;
+}
+
+/**
+ * The real build when `sb-offload` is on PATH (the cloud host) and the machine's setting (`offloadUse`) does not say `use: false`, else none. Its environment has no GitHub token and no recordings' place.
  * The recordings go by `--fixtures`: `SWITCHBOARD_FIXTURES` here when given (the run needs them: `required`), else `~/.switchboard/fixtures` when it exists.
  */
 export function hostOffload(): Offload | undefined {
   const bin = Bun.which("sb-offload", { PATH: process.env.PATH ?? "" });
   if (!bin) return undefined;
+  if (!offloadUse(process.env.HOME || homedir())) return undefined;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !["GH_TOKEN", "GITHUB_TOKEN", "SWITCHBOARD_FIXTURES"].includes(k))) as Record<string, string>;
   const given = process.env.SWITCHBOARD_FIXTURES;
   const usual = join(process.env.HOME || homedir(), ".switchboard", "fixtures");

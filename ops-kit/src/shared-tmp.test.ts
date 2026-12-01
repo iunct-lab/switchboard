@@ -94,8 +94,8 @@ describe("ops-kit/bin/deny-shared-tmp", () => {
     const r = run(bash("cat > /tmp/pr.md && rm -rf /tmp/review1"));
     expect(r.code).toBe(2);
     expect(r.err.trim().split("\n")).toEqual([
-      "deny-shared-tmp: /tmp 直下の固定の名前（/tmp/pr.md）に書く・消すコマンドは止めます。W=$(mktemp -d /tmp/<用途>.XXXXXX) の下を使ってください",
-      "deny-shared-tmp: /tmp 直下の固定の名前（/tmp/review1）に書く・消すコマンドは止めます。W=$(mktemp -d /tmp/<用途>.XXXXXX) の下を使ってください",
+      "deny-shared-tmp: /tmp 直下の固定の名前（/tmp/pr.md）に書く・消すコマンドは止めます。W=$(mktemp -d \"${TMPDIR:-/tmp}/<用途>.XXXXXX\") の下を使ってください",
+      "deny-shared-tmp: /tmp 直下の固定の名前（/tmp/review1）に書く・消すコマンドは止めます。W=$(mktemp -d \"${TMPDIR:-/tmp}/<用途>.XXXXXX\") の下を使ってください",
     ]);
   });
 

@@ -1,0 +1,176 @@
+/**
+ * `ops-kit review-prep <PR> --out <dir>`: the material a main review reads, made by the command instead of by the shell
+ * blocks of the skill's "1. 材料を用意する" (cross-runner-review). The result is the same: the PR's head branch cloned
+ * into `<dir>`, the dependencies prepared, and under `<dir>/_review/` the files the instruction names. The instruction
+ * (`prompt.md`) is not copied: it is read from the skill's heredoc and rendered, so editing the skill changes it.
+ * A local change (not a PR) is not handled.
+ */
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { renderConditions, type Conditions } from "./conditions.ts";
+import { addedLines, handledFindings, oldPathHits, oldPathsReport, type Hit, type InlineComment } from "./review-material.ts";
+
+const HEREDOC_OPEN = /^cat > "\$M\/prompt\.md" <<'PROMPT'\s*$/;
+const HEREDOC_CLOSE = "PROMPT";
+
+/** The review instruction: the skill's `prompt.md` heredoc rendered with `conds`. Throws when the skill has no such heredoc (a terminated one). */
+export function reviewPrompt(skillText: string, conds: Conditions): string {
+  const lines = skillText.split("\n");
+  const open = lines.findIndex((l) => HEREDOC_OPEN.test(l));
+  if (open < 0) throw new Error("スキルに prompt.md の heredoc（cat > \"$M/prompt.md\" <<'PROMPT'）がありません");
+  const close = lines.findIndex((l, i) => i > open && l === HEREDOC_CLOSE);
+  if (close < 0) throw new Error("スキルの prompt.md の heredoc に終わりの行（PROMPT）がありません");
+  return renderConditions(lines.slice(open + 1, close).join("\n"), conds, "cross-runner-review/SKILL.md（prompt.md）").replace(/\n*$/, "\n");
+}
+
+/** What the command touches outside the files it writes; the tests answer for it. */
+export interface PrepIo {
+  /** `gh <args>` (run from the caller's directory); resolves to stdout, throws on failure. */
+  gh(args: string[]): Promise<string>;
+  /** `git <args>` in `cwd`, synchronously; exit codes not in `ok` throw. */
+  git(cwd: string, args: string[], ok?: number[]): string;
+  /** A command in `cwd`; never throws for a non-zero exit. */
+  run(cwd: string, cmd: string[]): Promise<{ code: number; out: string; err: string }>;
+  /** `ops-kit backlog view <n> --fresh`. */
+  view(n: number): Promise<string>;
+}
+
+export interface PrepOptions {
+  pr: number;
+  /** The clone's place (`<name>.review<PR>`), decided by the caller. It is emptied first. */
+  out: string;
+  repo: string;
+  /** The skill's text (`reviewPrompt` reads the instruction from it). */
+  skillText: string;
+  /** The merge gate: the script and the directory it runs in (the repository with the `ops.config.json`); null = none. */
+  gate: { dir: string; script: string } | null;
+  /** The command that prepares dependencies in the clone, from the repository's own settings; null = none to run. */
+  install: string | null;
+  /** The caller's directory: `out` may not be it or contain it. */
+  cwd?: string;
+}
+
+/** The Task a PR closes, read as the skill does: `Closes #N`, else `Refs #N`, else a line `Backlog-Task: N`. */
+export function taskOf(prMd: string): number | null {
+  const text = prMd.replace(/\r/g, "");
+  const m = /Closes #(\d+)/.exec(text) ?? /Refs #(\d+)/.exec(text) ?? /^Backlog-Task: (\d+)$/m.exec(text);
+  return m ? Number(m[1]) : null;
+}
+
+/** The first `#N` under `## 親 PBI`. */
+export function parentOf(taskMd: string): number | null {
+  let inside = false;
+  for (const l of taskMd.split("\n")) {
+    if (/^## 親 PBI/.test(l)) inside = true;
+    else if (inside) {
+      const m = /#(\d+)/.exec(l);
+      if (m) return Number(m[1]);
+    }
+  }
+  return null;
+}
+
+/** The request under `## 元要望` in the PBI ("なし…" = none). */
+export function requestOf(pbiMd: string): number | null {
+  let inside = false;
+  for (const l of pbiMd.split("\n")) {
+    if (/^## 元要望/.test(l)) inside = true;
+    else if (/^## /.test(l)) inside = false;
+    else if (inside) {
+      if (l.startsWith("なし")) return null;
+      const m = /#(\d+)/.exec(l);
+      if (m) return Number(m[1]);
+    }
+  }
+  return null;
+}
+
+/** The lines from the heading `## Design rules` through `## License` of the README. */
+export function designRulesOf(readme: string): string {
+  const lines = readme.split("\n");
+  const from = lines.findIndex((l) => l.startsWith("## Design rules"));
+  if (from < 0) return "";
+  const to = lines.findIndex((l, i) => i > from && l.startsWith("## License"));
+  return lines.slice(from, to < 0 ? undefined : to + 1).join("\n") + "\n";
+}
+
+/** Splits a command line the repository's settings give (`a b "c d"`); the install command has no shell syntax. */
+function words(cmd: string): string[] {
+  return [...cmd.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]!);
+}
+
+/** Makes the material; throws an Error whose message is the one-line reason when it cannot. */
+export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
+  const out = resolve(o.out);
+  const here = resolve(o.cwd ?? process.cwd());
+  if (out === sep || out === here || here.startsWith(out + sep)) throw new Error(`--out ${o.out} は今の作業フォルダを含むので作り直せません`);
+  const n = String(o.pr);
+  const prompt = reviewPrompt(o.skillText, { mergeGate: o.gate ? "on" : "off" });
+  const info = JSON.parse(await io.gh(["pr", "view", n, "-R", o.repo, "--json", "headRefName,baseRefName,number,title,body,url"])) as {
+    headRefName: string;
+    baseRefName: string;
+    number: number;
+    title: string;
+    body: string;
+    url: string;
+  };
+  const prMd = `# PR #${info.number} ${info.title}\n${info.url}\n\n${info.body}\n`;
+  const task = taskOf(prMd);
+  if (task === null) throw new Error(`PR #${n} の本文に Closes #N・Refs #N・Backlog-Task: N が無く、Task が分かりません`);
+
+  rmSync(out, { recursive: true, force: true });
+  await io.gh(["repo", "clone", o.repo, out, "--", "-q", "--branch", info.headRefName]);
+  const notes: string[] = [];
+  if (o.install === null) notes.push("dependencies: not prepared (the repository's settings give no command)");
+  else {
+    // like the skill's `|| echo`: a command that fails, or cannot even start, is noted and the material goes on
+    const r = await io.run(out, words(o.install)).catch((e: unknown) => ({ code: -1, out: "", err: e instanceof Error ? e.message : String(e) }));
+    notes.push(r.code === 0 ? `dependencies: prepared with \`${o.install}\`` : `dependencies: \`${o.install}\` failed (exit ${r.code}): ${r.err.trim().split("\n").at(-1) ?? ""}`);
+  }
+
+  // the branch may track `_review/` (files, or links leading out of the clone): drop it whole, so every write lands in a
+  // fresh folder of ours and no file the command leaves out stays as the branch wrote it
+  const m = join(out, "_review");
+  rmSync(m, { recursive: true, force: true });
+  mkdirSync(m);
+  const put = (name: string, text: string) => writeFileSync(join(m, name), text);
+  put("pr.md", prMd);
+  put("diff.patch", await io.gh(["pr", "diff", n, "-R", o.repo]));
+  const taskMd = await io.view(task);
+  put("task.md", taskMd);
+  const pbi = parentOf(taskMd);
+  if (pbi === null) throw new Error(`Task #${task} の「## 親 PBI」に #N がありません`);
+  const pbiMd = await io.view(pbi);
+  put("pbi.md", pbiMd);
+  const readme = join(out, "README.md");
+  put("design-rules.md", existsSync(readme) ? designRulesOf(readFileSync(readme, "utf8")) : "");
+  const docs = join(out, "docs/design");
+  put("design-docs.txt", existsSync(docs) ? readdirSync(docs).sort().join("\n") + "\n" : "");
+
+  const pages = JSON.parse(await io.gh(["api", "--paginate", "--slurp", `repos/${o.repo}/pulls/${n}/comments`])) as InlineComment[][];
+  const view = JSON.parse(await io.gh(["pr", "view", n, "-R", o.repo, "--json", "comments"])) as { comments: Array<{ body: string }> };
+  const handled = handledFindings(pages.flat(), view.comments.map((c) => c.body), "review");
+  if (handled) put("handled.md", handled);
+
+  const base = `origin/${info.baseRefName}`;
+  const added = addedLines(io.git(out, ["diff", "-U0", "--no-color", "--no-ext-diff", `${base}...HEAD`]));
+  const hitsFor = (ws: string[]): Hit[] => oldPathHits(io.git(out, ["grep", "-n", "-I", "-F", "--no-color", ...ws.flatMap((w) => ["-e", w])], [0, 1]), added);
+  put("old-paths.md", oldPathsReport(prMd, hitsFor).text + "\n");
+
+  if (o.gate) {
+    // like the skill: an empty answer leaves the file out, and the gate's exit code does not stop the material
+    const ask = async (flag: string, file: string) => {
+      const r = await io.run(o.gate!.dir, ["bun", o.gate!.script, n, flag]);
+      if (r.out.trim() !== "") put(file, r.out);
+      if (r.code !== 0) notes.push(`merge gate ${flag}: exit ${r.code}`);
+      return r.out.trim() !== "";
+    };
+    await ask("--scope", "scope.md");
+    if (await ask("--viewpoints", "viewpoints.md")) {
+      const req = requestOf(pbiMd);
+      if (req !== null) put("request.md", await io.view(req));
+    }
+  }
+  put("prompt.md", prompt);
+  put("prep.md", notes.join("\n") + "\n");
+}

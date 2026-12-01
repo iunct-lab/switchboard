@@ -45,8 +45,10 @@ export type StopCondition = z.infer<typeof StopCondition>;
 /**
  * One stop of a piece of work, recorded by the daemon as `stop.record`. Same work + op + target + reason = the same
  * series. `work`: the Issue it is for (workspace + number) or, with none, the task. `evidence` is a short reason in words
- * — never a credential or a command's raw output. `answer` = the person's newest answer known at the stop (`seq:<n>` of
- * a permission.resolved / send, or an Issue comment URL). `actions` = what was done about it (retries, with their result).
+ * — never a credential or a command's raw output. `answer` = the person's answer this stop took (`seq:<n>` of
+ * a permission.resolved / send, or an Issue comment URL): a stop reported again keeps its own (read as an answer only to the grant it said
+ * then); only a new stop takes the newest answer of the same place, from a stop of the Task that it marked and that said
+ * the same grant. `actions` = what was done about it (retries, with their result).
  * Over-long text and lists are cut rather than refused, so a stop is never lost to its own length.
  */
 export const StopRecord = z.object({

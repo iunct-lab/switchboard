@@ -53,8 +53,8 @@ describe("stopsAnswered", () => {
     // a third stop of the Task with no grant (folded into the card too), and one that shows another grant (not on the card)
     const other = rec({ id: "t1/s4", op: "choose", reason: "decision", grant: null, at: 1500 });
     const later = rec({ id: "t1/s3", op: "git push", grant: B });
-    // the pressed grant answers the stop that says it and the stop the card is (its id is answered once); words answer all the card stood for
-    expect([rec(), input, other, later].map(stopsAnswered(ask, press(A), seen)!)).toEqual([true, true, false, false]);
+    // the pressed grant answers the stop that says it and no other; words answer all the card stood for
+    expect([rec(), input, other, later].map(stopsAnswered(ask, press(A), seen)!)).toEqual([true, false, false, false]);
     expect([rec(), input, other, later].map(stopsAnswered(ask, words, seen)!)).toEqual([true, true, true, false]);
     // words to a stop's own question (nothing folded) answer the Task's other stops without a grant too, as a reply did before
     expect([input, other, later].map(stopsAnswered({ ...ask, grant: null }, words, [input])!)).toEqual([true, true, false]);
@@ -74,7 +74,42 @@ describe("stopsAnswered", () => {
     expect(stopsAnswered(check(A), press(B), [rec(), rec({ id: "t1/s2", op: "git push", grant: B })])).toBeNull();
     // the stop was answered or resolved meanwhile
     expect(stopsAnswered(check(A), press(A), [rec(), rec({ state: "resolved", at: 2000 })])).toBeNull();
-    // an answer in words to the check answers all the Task asks, as before
-    expect([rec(), rec({ grant: B })].map(stopsAnswered(check(A), words, [rec()])!)).toEqual([true, true]);
+    // an answer in words to the check answers the stops showing no grant or the grant it showed, not one showing another
+    expect([rec(), rec({ grant: B }), rec({ id: "t1/s3", reason: "input", grant: null })].map(stopsAnswered(check(A), words, [rec()])!)).toEqual([true, false, true]);
+  });
+
+  test("a borrowed grant answers its own stop only", () => {
+    const input = rec({ id: "t1/s2", op: "bun test", reason: "input", grant: null, at: 2000 });
+    const seen = [rec(), input];
+    const ask = { id: stopAskId(reduceStops(seen).find((s) => s.op === "bun test")!), kind: "stop", grant: A } as Pick<Ask, "id" | "kind" | "grant">;
+    const answers = stopsAnswered(ask, press(A), seen)!;
+    // the stop that shows the grant is answered; the card's own stop asked something else and stays open
+    expect(answers(rec())).toBe(true);
+    expect(answers(input)).toBe(false);
+  });
+
+  test("words answer the stops that were there when the answer came in, not the ones that came after", () => {
+    const first = rec({ id: "t1/s1", reason: "input", grant: null });
+    const seen = [first];
+    const later = rec({ id: "t1/s2", op: "choose", reason: "decision", grant: null, at: 2000 });
+    const there = new Set([first.id]);
+    expect([first, later].map(stopsAnswered(stopAsk(seen, null), words, seen, there)!)).toEqual([true, false]);
+    expect([first, later].map(stopsAnswered(check(null), words, seen, there)!)).toEqual([true, false]);
+    // without the set (a caller that does not say which stops were there) words to a check answer every stop
+    expect([first, later].map(stopsAnswered(check(null), words, seen)!)).toEqual([true, true]);
   });
 });
+
+describe("words to a check", () => {
+  test("do not mark the same stop once it shows another grant (reported again while the reply was being sent)", () => {
+    const now = rec({ grant: B, at: 2000 });
+    const answers = stopsAnswered(check(A), words, [rec(), now], new Set(["t1/s1"]), A);
+    expect(answers ? answers(now) : false).toBe(false);
+  });
+  test("do not mark a stop whose grant the card did not show", () => {
+    const other = rec({ id: "t1/s2", op: "git push", grant: B });
+    const answers = stopsAnswered(check(A), words, [rec(), other], new Set(["t1/s1", "t1/s2"]), A)!;
+    expect([rec(), other].map(answers)).toEqual([true, false]);
+  });
+});
+

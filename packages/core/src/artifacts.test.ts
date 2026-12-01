@@ -103,7 +103,8 @@ describe("artifacts", () => {
 
   test("outside the scope, `..`, and a symlink pointing out are 403; a URL is kept as is; other schemes are 400", async () => {
     expect((await add("/etc/hostname")).status).toBe(403);
-    expect((await add("../../../../../../etc/hostname")).status).toBe(403);
+    // enough `..` to reach / from wherever the test's folders are (a Task's own TMPDIR is deep)
+    expect((await add(`${"../".repeat(40)}etc/hostname`)).status).toBe(403);
     symlinkSync("/etc/hostname", join(work, "sneaky"));
     expect((await add(join(work, "sneaky"))).status).toBe(403);
     expect((await add(join(home, "token"))).status).toBe(403);

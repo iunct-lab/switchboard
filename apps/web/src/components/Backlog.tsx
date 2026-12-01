@@ -11,6 +11,7 @@ import { Interventions } from "./Interventions.tsx";
 import { Mockups } from "./Approvals.tsx";
 import { RunnerLogin } from "./RunnerLogin.tsx";
 import { Stops } from "./Stops.tsx";
+import { DriveDoor } from "./DriveDoor.tsx";
 import { BundleDoor, BundleHoldLine, useBundleHold } from "./BundleSection.tsx";
 import { QueueOutside, SelectBar, SelectBox, Selection } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask, Overlap } from "./BacklogOwner.tsx";
@@ -1170,7 +1171,7 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
   const [approvals, setApprovals] = useState(0);
   const [promotion, setPromotion] = useState<ReturnType<typeof promotionLine>>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
-  // the rows chosen, in the order chosen: the one place the choice lives (the queue and the bundle both read it); not kept past this screen
+  // the rows chosen, in the order chosen: the one place the choice lives (the queue, the bundle and the drive read it); not kept past this screen
   const [selected, setSelected] = useState<BacklogQueueEntry[]>([]);
   const [hold, setHold, readHold] = useBundleHold();
   const [workspacesUnread, setWorkspacesUnread] = useState(false);
@@ -1491,12 +1492,10 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
           chosen={chosen}
           gate={gate} metaId={metaId} hold={hold}
           onChanged={readHold}
-          onStarted={(task) => {
-            setSelected([]);
-            props.onStarted(task);
-          }}
+          onStarted={(task) => { setSelected([]); props.onStarted(task); }}
           onError={props.onError}
         />
+        <DriveDoor chosen={chosen} onChanged={() => load(false)} onStarted={(task) => { setSelected([]); props.onStarted(task); }} onError={props.onError} />
       </SelectBar>
     </main>
     </Selection.Provider>

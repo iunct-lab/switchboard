@@ -29,7 +29,7 @@ gh pr view $N --comments --json comments -q '.comments[] | "---- \(.author.login
 |---|---|---|
 | **修正** | blocker。should-fix で Task の範囲内。non-blocking（nit・question）は採るかを実装者が決める（直す nit は同じ修正コミットに入る 1 行程度だけ） | 前の回に直した論点にまた付いた blocker / should-fix（行末の `Repeat of:` か自分の読み）は、直す前に 3 の「同じ論点が続いたら」。ほかはこの枝で直す。回帰テストを先に書き、修正前に fail することを見る。指摘の行に `Test: _review/tests/<file>` があれば先にそれを、レビューの clone（`cross-runner-review` の 1 の `$R`）から worktree のテストの置き場へ写して（相対 import は直す）走らせ、修正前に落ちるのを見る（`_review/` の下に写さない。写した先が残す回帰テストになる）。書く前に `task-to-pr` の「足す前に」を通す（既存のテストに条件を足す・軽い階層を先に。回帰テストは要る） |
 | **Issue 化** | 正しいが Task の範囲外（別の受け入れ条件、別の場所、リファクタ、将来の改善）。同じ PBI なら Task、別の価値なら PBI（`request-to-backlog` の粒度で。元要望は「なし（PR #N のレビュー）」） | Issue を作り（`ops-kit backlog create`。Task なら `--parent <PBI>`）、返信に番号。PBI の決定ログにも 1 行（`ops-kit backlog edit <PBI> --body-file … --rev <版>`）。既にある次の Task に回すなら、その Task の本文（手順か「守る条件」の行）に足してから（`ops-kit backlog edit <Task> --rev <版> --body-file …`。`task-to-pr` の 3 の「見つけた穴」）、返信に Task の番号と「本文に足した」を書く（PR 本文にだけ書いた穴は、受け取る Task に届かない） |
-| **対処不要** | 観点がずれている: 設計原則（設計ルール。場所は CLAUDE.md）や PBI の決定ログ・スコープ外に反する提案、互換層・一度しか使わない抽象・念のための切り替えの設定の追加（環境・運用で変わる値の上書きの口は除く。`pbi-to-tasks` の設計チェック）、レビュアーの誤読、実行環境の上で検証できない懸念。採らないと決めた non-blocking | 返信に**根拠**（ファイル・Issue・doc の名指し）。「意図的です」だけは不可。non-blocking の見送りは要約の「見送った nit・question」の表に 1 行（指摘と理由）で足りる |
+| **対処不要** | 観点がずれている: 設計原則（設計ルール。場所は CLAUDE.md）や PBI の決定ログ・スコープ外に反する提案、互換層・一度しか使わない抽象・念のための切り替えの設定の追加（環境・運用で変わる値の上書きの口は除く。`pbi-to-tasks` の設計チェック）、レビュアーの誤読、実行環境の上で検証できない懸念、使われない経路・誰も踏まない端のケースへの備え（Issue にもしない。安全・データ・承認・守る条件に触るものは除く）。採らないと決めた non-blocking | 返信に**根拠**（ファイル・Issue・doc の名指し）。「意図的です」だけは不可。non-blocking の見送りは要約の「見送った nit・question」の表に 1 行（指摘と理由）で足りる |
 
 採る question は事実で答える（「分からない」なら調べてから）。**レビュアーが正しくて自分の修正が間違いのこともある**。自分の変更を守らず、より小さく安全な直し方があればそちらに切り替える。
 
@@ -99,7 +99,7 @@ Issue 化: #<n>（<なぜこの PR の外か>）
 返信は指摘ごとに送らない。振り分けが全部済んでから `$W/replies.json` に書く（`[{"comment": <指摘のインラインコメントの id>, "body": "<返信>", "resolve": true}]`。見送る nit・question は返信しないので `body` の無い `{"comment": <id>, "resolve": true}` の行で同じファイルに入れる）。順は「要約 → まとめた返信と resolve」: 要約を投稿してから `ops-kit pr reply-threads` を 1 回回す。resolve は「返信した」印で、表示のための片づけ（片づいたかは修正後の見直しが見る）。コマンドは返信と resolve を同じ要求の中で返信の後に並べるので、返信の前（見送る nit・question は要約の投稿の前）に resolve しない決まりは守られる。
 
 ```bash
-W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.triage<PR番号>.XXXXXX")   # 固定の /tmp/summary.md にしない
+W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.triage<PR番号>.XXXXXX")
 gh pr comment $N --body-file "$W/summary.md"
 ops-kit pr reply-threads $N --file "$W/replies.json"   # Task の許可に入る。返信を 1 件ずつ gh api で送らず、素の graphql の mutation も使わない
 ```

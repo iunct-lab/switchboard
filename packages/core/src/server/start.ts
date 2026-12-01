@@ -9,7 +9,7 @@ import { loadProcess } from "../process-defs.ts";
 import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { syncsGithub } from "../backlog-gh.ts";
-import { buildDirectPrompt, buildStartPrompt, subagentModelAlias, startTitle } from "../backlog-prompt.ts";
+import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, subagentModelAlias, startTitle } from "../backlog-prompt.ts";
 import { screenAnswer } from "../backlog-edit.ts";
 import { readAutoHeld } from "../backlog-stored.ts";
 import { otherRepo } from "./helpers.ts";
@@ -154,6 +154,8 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   item: BacklogItem;
   action: BacklogAction;
   resume?: true;
+  /** A start under the drive process (p4-drive): the PBI's only Task, which the entry names. Only the start button's route gives it. */
+  drive?: { task: number };
   /** Why this candidate (backlog-next: `chooseProcess`'s); the buttons leave it out and are recorded as the button / the stage. */
   processReason?: string;
   /**
@@ -202,7 +204,7 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   // 直行で直す runs under the direct candidate, the stages under the pipeline
   let def;
   try {
-    def = loadProcess(action === "direct" ? "p1-direct" : "p0-pipeline", input.meta.path);
+    def = loadProcess(input.drive ? "p4-drive" : action === "direct" ? "p1-direct" : "p0-pipeline", input.meta.path);
   } catch (e) {
     return orGiveBack({ error: `候補の定義を読めません: ${(e as Error).message ?? e}`, status: 409 });
   }
@@ -221,6 +223,7 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   };
   if (action === "direct") return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDirectPrompt(item, { other, review: sc.settings().reviewRunner, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, runner }, def), process: def.id, processReason: input.processReason ?? "direct button", ...input.extra })));
   const taskModel = action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : "";
+  if (input.drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: input.drive!.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskModel, runner }, def), process: def.id, processReason: input.processReason ?? "drive button", ...(taskModel ? { note: delegatedNote(taskModel) } : {}), ...input.extra })));
   return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, taskModel, runner }, def), process: def.id, processReason: input.processReason ?? `backlog stage ${action}`, ...(taskModel ? { note: delegatedNote(taskModel) } : {}), ...input.extra })));
 };
 

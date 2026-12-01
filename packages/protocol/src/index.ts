@@ -12,6 +12,7 @@ export * from "./model/cli-update.ts";
 export * from "./model/evals.ts";
 export * from "./model/experiments.ts";
 export * from "./model/feedback.ts";
+export * from "./model/drive.ts";
 export * from "./model/flow.ts";
 export * from "./model/history.ts";
 export * from "./model/intervention.ts";
@@ -41,3 +42,5 @@ export const PROTOCOL_VERSION = "0.1.0";
 
 /** The start of the daemon's status line for a reply put in the run-slot queue (the screen shows that line in the conversation). */
 export const REPLY_QUEUED = "実行枠待ちに返信を入れました";
+/** The words in the status line of a reply held in memory for a process's background jobs (not yet in the stored queue; lost if the daemon stops). */
+export const REPLY_HELD = "裏の処理の終わりを待って待ち列に入れます";

@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKLOG_USAGE, readRecords, repoName, repoTop, runBacklog, triageUsage } from "./backlog-client.ts";
 import { JOB_USAGE, runJob } from "./job-client.ts";
+import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
 import { runTask, TASK_USAGE } from "./task-client.ts";
 import { bootstrap } from "./bootstrap.ts";
-import { defaultConfig, findConfig, loadConfig, loadPublicSync, projectOf, publicCopyRefusal, resolveProject, sectionName, type OpsConfig } from "./config.ts";
+import { defaultConfig, findConfig, loadConfig, loadPublicSync, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, type OpsConfig } from "./config.ts";
 import { realGh, repoOf, type GhClient } from "./gh.ts";
 import { exportCopy } from "./export-copy.ts";
 import { resolveReviewThread } from "./forge-github.ts";
@@ -20,6 +21,8 @@ import { attackPrompt } from "./review-attack.ts";
 import { arbiterPrompt, checkRulings } from "./review-arbiter.ts";
 import { isReviewer, REVIEW_RULES, REVIEWER_NOTE, type Reviewer } from "./review-note.ts";
 import { addedLines, handledFindings, oldPathHits, oldPathsItem, oldPathsReport, type Hit, type InlineComment } from "./review-material.ts";
+import { prepareReview, type PrepIo } from "./review-prep.ts";
+import { gateScriptOf } from "./gate-keys.ts";
 import { formatLint, lint } from "./lint.ts";
 import { KNOWN_FAILURES_FILE, parseKnownFailures } from "./known-failures.ts";
 import { findIssueRefs, publicFiles } from "./issue-refs.ts";
@@ -87,6 +90,7 @@ const USAGE = `使い方: bun ops-kit/src/cli.ts <command> [--config <ops.config
 
 ${BACKLOG_USAGE}
 ${JOB_USAGE}
+${DRIVE_USAGE}
 ${TASK_USAGE}
 
   pull-main
@@ -172,6 +176,11 @@ ${DEPS_CHECK_USAGE}
       list は PR 本文に貼る「古い前提を持つ既存の箇所」の項目を出す（base を HEAD にすれば差分なしで全部。Task を切るとき・修正が値の意味を変えたとき）。
       check は本文の項目の語で探し直し、一覧に無い箇所を出す（レビュアーに渡す材料）。設定ファイルは要らない
       exit 0 = 出した / 一覧が揃っている（「なし」も）、1 = 一覧に無い箇所がある・項目が無い、2 = 使い方の誤りか git の失敗
+  review-prep <PR> --out <dir>
+      主レビューの材料を作る（cross-runner-review の「1. 材料を用意する」と同じ中身）。PR の head の枝を <dir> に clone して依存を準備し（設定の reviewInstall。無ければ流さない）、
+      <dir>/_review/ に pr.md・diff.patch・task.md・pbi.md・design-rules.md・design-docs.txt・handled.md・old-paths.md・prep.md、マージ判定のあるリポジトリでは scope.md・viewpoints.md・request.md、
+      指示の prompt.md（スキルの heredoc を読んで描く）を書く。<dir> は先に消す。ローカルの変更は扱わない。ランナーも起動しない
+      exit 0 = 作った、1 = 作れない（理由を 1 行）、2 = 使い方の誤り
   idle-run --idle <秒> [--] <コマンド…>
       コマンドを自分のプロセスグループで動かし、stdout / stderr のどちらにも <秒> 出力が無ければグループごと切る。総時間の上限は無い。
       出力はそのまま流す。設定ファイルは要らない。exit = コマンドの exit、124 = 切った（理由を stderr に出す）、127 = 起動できない、2 = 使い方の誤り
@@ -291,6 +300,13 @@ export async function main(argv: string[], gh: GhClient = realGh(), out: (s: str
       }
     };
     return runBacklog(command === "backlog" ? rest : args, env, { out, err }, { phase, gh, project, config, pbiSections });
+  }
+  if (command === "drive") {
+    if (rest[0] === "--help" || rest[0] === "-h") {
+      out(DRIVE_USAGE);
+      return 0;
+    }
+    return runDrive(rest, env, { out, err });
   }
   if (command === "job") {
     if (rest[0] === "--help" || rest[0] === "-h") {
@@ -482,6 +498,45 @@ export async function main(argv: string[], gh: GhClient = realGh(), out: (s: str
     } catch (e) {
       err((e as Error).message);
       return 2;
+    }
+  }
+  if (command === "review-prep") {
+    const outAt = rest.indexOf("--out");
+    const dir = outAt < 0 ? undefined : rest[outAt + 1];
+    const [pr, ...extra] = rest.filter((_, i) => i !== outAt && i !== outAt + 1);
+    if (!/^[1-9]\d*$/.test(pr ?? "") || extra.length || !dir || dir.startsWith("--")) return usage(err, "review-prep <PR> --out <dir>", 2);
+    const sh = async (cwd: string, cmd: string[]) => {
+      const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env });
+      const [o, e, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      return { code, out: o, err: e };
+    };
+    const io: PrepIo = {
+      gh: async (a) => {
+        const r = await sh(process.cwd(), ["gh", ...a]);
+        if (r.code !== 0) throw new Error(`gh ${a.slice(0, 2).join(" ")}: ${r.err.trim().split("\n").at(-1) || `exit ${r.code}`}`);
+        return r.out;
+      },
+      git: (cwd, a, ok = [0]) => {
+        const p = Bun.spawnSync(["git", ...a], { cwd, stdout: "pipe", stderr: "pipe" });
+        if (!ok.includes(p.exitCode)) throw new Error(`git ${a[0]}: ${p.stderr.toString().trim() || `exit ${p.exitCode}`}`);
+        return p.stdout.toString();
+      },
+      run: sh,
+      view: async (n) => {
+        const r = await sh(process.cwd(), [process.execPath, join(import.meta.dir, "cli.ts"), "backlog", "view", String(n), "--fresh"]);
+        if (r.code !== 0) throw new Error(`backlog view ${n}: ${r.err.trim().split("\n").at(-1) || `exit ${r.code}`}`);
+        return r.out;
+      },
+    };
+    try {
+      const skillText = readFileSync(join(import.meta.dir, "../skills/cross-runner-review/SKILL.md"), "utf8");
+      const r = await repoOf(gh, env);
+      await prepareReview(io, { pr: Number(pr), out: dir, repo: `${r.owner}/${r.name}`, skillText, gate: gateScriptOf(), install: reviewInstallOf(process.cwd(), env.OPS_KIT_CONFIG) });
+      out(resolve(dir, "_review"));
+      return 0;
+    } catch (e) {
+      err(`review-prep: ${(e as Error).message}`);
+      return 1;
     }
   }
   if (command === "idle-run") {

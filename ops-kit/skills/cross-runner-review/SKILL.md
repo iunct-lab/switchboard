@@ -196,7 +196,9 @@ Judge the PR on these, in this order:
    Conditions to keep: when the PBI's 決定ログ lists 守る条件 with their entry points, and the Task has a `守る条件:` line, check
    that the diff keeps each of the Task's conditions at every listed entry point and that the test the Task names for it
    joins the real implementations of both sides (only an outside service faked). Report as `[should-fix]` a listed entry
-   point the diff leaves open, and an entry point you find by searching that the list lacks.
+   point the diff leaves open, and an entry point you find by searching that the list lacks, only when something
+   reaches it; otherwise `[nit]`. A finding that only asks for a new guard, rule or record weighs by the definitions
+   added after these instructions (safety, data, approval, 守る条件); "to be safe" alone is `[nit]`.
    Flag any diff that copies a value the running app owns and can change (a registered schedule's cron/prompt/budget/runner,
    a settings value or default, a default model name) into docs/skills/templates/CLAUDE.md; point to its source instead.
 3. Correctness: concrete bugs with a failure scenario (input/state → wrong output). Reproduce claims by reading the code.
@@ -381,7 +383,7 @@ post_review $N <extra> "$M/<extra>.md"   # 仕事ではないので JOB を付�
 ```
 
 転記したら Task の Issue に 1 行（「レビュー: <レビュアーごとの件数>、要約は PR」。`ops-kit backlog comment <Task> --body-file -`）。`$R` は**まだ消さない**（4 の見直しで使う）。
-転記した時点の head を `OLD` として控える: `git -C "$R" rev-parse HEAD`（値を文字で控える。Bash の呼び出しをまたぐと変数は消える）。
+転記した時点の head を `OLD` として控える: `git -C "$R" rev-parse HEAD`（値を文字で控える）。
 
 ## 4. 修正後の見直し
 

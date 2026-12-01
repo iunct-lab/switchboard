@@ -88,22 +88,36 @@ function nextOf(s: StopRecord, changes: StopChange[], askedBefore: boolean, answ
 }
 
 /**
- * Whether `a` is an answer to `last`'s series (the newest stop of it): an answer is to the stop at the same place
- * (work + op + target) that was newest when it was given — one to another series' stop is not this one's, and one given
+ * Whether `a` is an answer to `last`'s series (the newest stop of it): an answer is to the stops it marked (`answerOwner`),
+ * else to the stop at the same place (work + op + target) that was newest when it was given — one to another series' stop is not this one's, and one given
  * before anything stopped here answers nothing. A runner names an Issue comment by URL, which is a pointer, not proof:
  * until the comment is read and its repository and author checked (nothing reads it yet), only an answer the daemon saw
  * the person give (`seq:`) counts. `stops` = one record per stop (its latest), `first` = when each stop first came,
  * `places` = each stop's `placeKey` (made once by `reduceStops`).
  */
-function answerIsOwn(stops: StopRecord[], first: Map<string, number>, places: Map<string, string>, last: StopRecord, a: StopRecord["answer"]): boolean {
-  return answerOwner(stops, first, places, last, a) !== null;
+function answerIsOwn(stops: StopRecord[], first: Map<string, number>, places: Map<string, string>, marks: Marks, last: StopRecord, a: StopRecord["answer"]): boolean {
+  return answerOwner(stops, first, places, marks, last, a) !== null;
+}
+
+/** Per stop id, the answers put on it after it came (`ref@at`), in any of its records: a later answer or report does not hide one. */
+type Marks = Map<string, Set<string>>;
+const markOf = (a: NonNullable<StopRecord["answer"]>) => `${a.ref}@${a.at}`;
+function marksOf(sorted: StopRecord[], first: Map<string, number>): Marks {
+  const marks: Marks = new Map();
+  for (const r of sorted) if (r.answer && r.answer.at >= first.get(r.id)!) marks.set(r.id, (marks.get(r.id) ?? new Set()).add(markOf(r.answer)));
+  return marks;
 }
 
 /** The stop `a` was given to when it is an answer to `last`'s series (`answerIsOwn`); null when it is not. */
-function answerOwner(stops: StopRecord[], first: Map<string, number>, places: Map<string, string>, last: StopRecord, a: StopRecord["answer"]): StopRecord | null {
+function answerOwner(stops: StopRecord[], first: Map<string, number>, places: Map<string, string>, marks: Marks, last: StopRecord, a: StopRecord["answer"]): StopRecord | null {
   if (!a || !a.ref.startsWith("seq:")) return null;
   const lastPlace = places.get(last.id);
-  const owner = stops.filter((s) => places.get(s.id) === lastPlace && first.get(s.id)! < a.at).at(-1);
+  const here = stops.filter((s) => places.get(s.id) === lastPlace && first.get(s.id)! < a.at);
+  // a reply marks the stops it answers (`tasks.send`'s `answers`): when it marked any here (by its number and time — a
+  // number alone is per Task), the answer is theirs and no other's — not the newest stop's at the place, which it left open
+  const marked = here.filter((s) => marks.get(s.id)?.has(markOf(a)));
+  if (marked.length) return marked.find((s) => stopKey(s) === stopKey(last)) ?? null;
+  const owner = here.at(-1);
   return owner && stopKey(owner) === stopKey(last) ? owner : null;
 }
 
@@ -116,9 +130,9 @@ function answerOwner(stops: StopRecord[], first: Map<string, number>, places: Ma
  * answer came (`history`: each stop's records in time order; reported again with another grant since, what was answered
  * stays).
  */
-function answeredSameGrant(stops: StopRecord[], first: Map<string, number>, places: Map<string, string>, history: Map<string, StopRecord[]>, last: StopRecord, x: StopRecord): boolean {
+function answeredSameGrant(stops: StopRecord[], first: Map<string, number>, places: Map<string, string>, marks: Marks, history: Map<string, StopRecord[]>, last: StopRecord, x: StopRecord): boolean {
   const a = x.answer;
-  const owner = answerOwner(stops, first, places, last, a);
+  const owner = answerOwner(stops, first, places, marks, last, a);
   if (!a || !owner) return false;
   const to = a.at >= first.get(x.id)! ? x : owner;
   const records = history.get(to.id)!;
@@ -130,8 +144,8 @@ function answeredSameGrant(stops: StopRecord[], first: Map<string, number>, plac
  * Whether `last` (the newest stop of its series) was answered after it came: an answer the newest stop carries over from
  * an earlier stop at the same place (recordStop keeps it) is not an answer to this one — the Task stopped again after it.
  */
-function answeredAfter(stops: StopRecord[], first: Map<string, number>, since: Map<string, number>, places: Map<string, string>, last: StopRecord): boolean {
-  return answerIsOwn(stops, first, places, last, last.answer) && last.answer!.at >= since.get(last.id)!;
+function answeredAfter(stops: StopRecord[], first: Map<string, number>, since: Map<string, number>, places: Map<string, string>, marks: Marks, last: StopRecord): boolean {
+  return answerIsOwn(stops, first, places, marks, last, last.answer) && last.answer!.at >= since.get(last.id)!;
 }
 
 /**
@@ -168,6 +182,7 @@ export function reduceStops(records: StopRecord[], opts: { newestTaskId?: string
     byId.set(r.id, r);
     history.set(r.id, [...(history.get(r.id) ?? []), r]);
   }
+  const marks = marksOf(sorted, first);
   // One entry per stop (its latest state), in the order the stops first happened.
   const stops = [...byId.values()].sort((a, b) => first.get(a.id)! - first.get(b.id)!);
   const series = new Map<string, StopRecord[]>();
@@ -181,8 +196,16 @@ export function reduceStops(records: StopRecord[], opts: { newestTaskId?: string
     const newest = (rs: StopRecord[]) => rs.reduce<StopRecord["answer"]>((a, s) => (s.answer && (!a || s.answer.at >= a.at) ? s.answer : a), null);
     // Answers seen before `last`, at this place in any series: one that came back is not a new answer.
     const before = stops.filter((s) => places.get(s.id) === places.get(last.id) && first.get(s.id)! < lastFirst);
-    const ours = (a: StopRecord["answer"]) => answerIsOwn(stops, first, places, last, a);
-    const changes = compareStopConditions(before.at(-1), last, newest(before)).filter((c) => c.kind !== "answer" || ours(last.answer));
+    const ours = (a: StopRecord["answer"]) => answerIsOwn(stops, first, places, marks, last, a);
+    // an answer is a change only while `last` says the grant it said when the answer came: reported again with another grant
+    // since (the record keeps the answer), the grant it shows now was not what was answered
+    const toThisGrant = (a: StopRecord["answer"]) => {
+      if (!a) return false;
+      const rs = history.get(last.id)!;
+      const then = rs.filter((r) => r.at <= a.at).at(-1) ?? rs[0]!;
+      return (then.grant ?? null) === (last.grant ?? null);
+    };
+    const changes = compareStopConditions(before.at(-1), last, newest(before)).filter((c) => c.kind !== "answer" || (ours(last.answer) && toThisGrant(last.answer)));
     const lastAnswer = newest(list.filter((x) => x.answer?.ref.startsWith("seq:")));
     const unchanged = list.length > 1 && changes.length === 0;
     out.push({
@@ -200,13 +223,13 @@ export function reduceStops(records: StopRecord[], opts: { newestTaskId?: string
       lastAt: last.at,
       contentAt: since.get(last.id)!,
       lastAnswer,
-      answered: answeredAfter(stops, first, since, places, last) || answeredOnIssue(last),
+      answered: answeredAfter(stops, first, since, places, marks, last) || answeredOnIssue(last),
       grant: last.grant ?? null,
       conditions: last.conditions,
       actions: last.actions,
       changes,
       unchanged,
-      next: nextOf(last, changes, list.length > 1, list.some((x) => answeredSameGrant(stops, first, places, history, last, x))),
+      next: nextOf(last, changes, list.length > 1, list.some((x) => answeredSameGrant(stops, first, places, marks, history, last, x))),
     });
   }
   return out.sort((a, b) => b.lastAt - a.lastAt);
@@ -243,7 +266,8 @@ export function lastStopMark(records: StopRecord[]): Omit<TaskStopMark, "replies
   const { key, last, count } = best;
   // the answer is checked for the newest series only: the others are not shown; the places are made only when it carries an answer to check
   const places = new Map<string, string>(last.answer ? stops.map((s) => [s.id, placeKey(s)]) : []);
-  return { key, reason: last.reason, state: last.state, conditions: last.conditions, count, answered: answeredAfter(stops, first, since, places, last) || answeredOnIssue(last) };
+  const marks = last.answer ? marksOf(sorted, first) : new Map();
+  return { key, reason: last.reason, state: last.state, conditions: last.conditions, count, answered: answeredAfter(stops, first, since, places, marks, last) || answeredOnIssue(last) };
 }
 
 /**
@@ -381,10 +405,11 @@ export function stuckSchedule(db: Db, schedule: { id: string; lastTaskId: string
       firstAt = at;
     }
     if (count < 2) continue;
-    // the person answered the latest stop (a stop carries the newest answer known when it came: only a later one is to it)
+    // the person answered the latest stop (a stop carries the newest answer known when it came: only a later one is to it),
+    // and what it says now (`contentAt`): reported again with another grant since, that answer was to the grant it said then
     const latest = [...stops].filter(([, x]) => x.taskId === last).sort((a, b) => b[1].at - a[1].at)[0];
     const answer = latest && records.filter((r) => r.id === latest[0]).at(-1)?.answer;
-    if (latest && answer?.ref.startsWith("seq:") && answer.at > latest[1].at) continue;
+    if (latest && answer?.ref.startsWith("seq:") && answer.at > latest[1].at && (latest[0] !== s.id || answer.at >= s.contentAt)) continue;
     return { ...s, count, firstAt };
   }
   return null;
@@ -409,7 +434,8 @@ export function openStops(records: StopRecord[]): StopRecord[] {
  * it is). Of each stop's newest record, those not `resolved` and not answered since the stop was last reported are open: one that waits for the person
  * (a human reason, `waiting` / `exhausted`, no condition to wait on; or a `depends` the app does not continue, `resumableDepends`) is `needs_action`; any other open one is `waits`;
  * records that are all closed are `unknown` during a turn (`inTurn`: the reply after them is still to come) and `finished`
- * after it. Written each time a stop is recorded (`TaskManager.recordStopEvent`), so the column is the one place that
+ * after it. Written each time a stop is recorded (`TaskManager.recordStopEvent`) and when a tool approval ends a wait in a turn
+ * whose stops had set the outcome or that reported a stop during the wait, so the column is the one place that
  * says whether the Task waits on the person.
  */
 export function outcomeFromStops(records: StopRecord[], inTurn: boolean): TaskOutcome | null {
@@ -422,7 +448,7 @@ export function outcomeFromStops(records: StopRecord[], inTurn: boolean): TaskOu
     latest.set(r.id, r);
   }
   // Answered: the newest record brought the answer to this stop's earlier record, or the answer is not older than it. An answer
-  // carried over (the stop reported again, or a first stop at a place answered before: `recordStop` keeps the last answer) is older.
+  // carried over (the stop reported again, or a first stop at a place answered before: `recordStop` keeps the last answer, given to a stop with the same grant) is older.
   const brought = (r: StopRecord) => before.has(r.id) && r.answer!.ref !== before.get(r.id)!.answer?.ref;
   const answered = (r: StopRecord) => !!r.answer && (brought(r) || r.answer.at >= r.at);
   const open = [...latest.values()].filter((r) => r.state !== "resolved" && !answered(r));

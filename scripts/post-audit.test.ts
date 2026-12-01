@@ -276,6 +276,8 @@ describe("promptFor / pbiFor", () => {
     try {
       const r = await lint(fakeGh([page]), cfg, { withProject: false, sleep: async () => undefined });
       expect(r.violations).toEqual([]);
+      // the sections and the checkbox line are warnings: a body that loses one still shows here
+      expect(r.warnings).toEqual([]);
     } finally {
       if (saved === undefined) delete process.env.GH_REPO;
       else process.env.GH_REPO = saved;

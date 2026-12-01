@@ -59,6 +59,7 @@ import { ledgerRoutes } from "./routes/ledger.ts";
 import { perfRoutes } from "./routes/perf.ts";
 import { opsRoutes } from "./routes/ops.ts";
 import { jobsRoutes } from "./routes/jobs.ts";
+import { driveRoutes } from "./routes/drive.ts";
 import { evalsRoutes } from "./routes/evals.ts";
 import { experimentsRoutes } from "./routes/experiments.ts";
 import { knowledgeRoutes } from "./routes/knowledge.ts";
@@ -72,6 +73,7 @@ import { setupLogins } from "./server/logins.ts";
 import { setupShipped } from "./server/settings.ts";
 import type { Sh } from "../../../ops-kit/src/forge-gitlab.ts";
 import { setupStores, setupTasks, setupJobs } from "./server/setup.ts";
+import { setupDrive, setupDriveAfterListen, type DriveChild } from "./server/pr-drive.ts";
 import { setupEntrance, setupSockets, setupRequestLog } from "./server/guards.ts";
 import { setupWorkspaceMcp } from "./server/mcp.ts";
 import { setupBacklog } from "./server/backlog-read.ts";
@@ -148,6 +150,8 @@ export interface StartServerOptions {
   glab?: Sh;
   /** Overrides the command of a job a Task asks for; tests run a fake. Unset = local CI / the review runner. */
   jobCommand?: JobDeps["command"];
+  /** Overrides how the drive runs its children (`ops-kit review-prep`, `ops-kit pr post-review`); tests answer from a fake. Unset = the real commands. */
+  driveChild?: DriveChild;
   /**
    * Collects, once at start, the results of local CI builds that outlived the daemon (`recoverJobs`); main.ts passes
    * `spawnCollectPending`. Unset (tests, the E2E) = nothing is collected, so a test daemon never writes to a real PR.
@@ -226,6 +230,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
   setupScheduler(sc);
   setupQueue(sc);
   setupJobs(sc);
+  setupDrive(sc);
   setupSockets(sc);
   setupUplink(sc);
   setupPromotionCheck(sc);
@@ -285,6 +290,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
       perfRoutes(sc),
       opsRoutes(sc),
       jobsRoutes(sc),
+      driveRoutes(sc),
       evalsRoutes(sc),
       experimentsRoutes(sc),
       knowledgeRoutes(sc),
@@ -296,6 +302,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
   });
 
   setupAfterListen(sc);
+  setupDriveAfterListen(sc);
 
   return {
     server: sc.server,

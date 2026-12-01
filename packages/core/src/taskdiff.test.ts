@@ -1,6 +1,6 @@
 // test-reads: none
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EventEnvelope, StagedChange, Task, TaskDiffFile } from "@switchboard/protocol";
@@ -216,6 +216,22 @@ describe("task diff", () => {
     // a place that is not removed never gets copied rows
     expect(withSnapshot([row(root, "a.ts")], second).map((f) => f.source)).toEqual(["worktree"]);
     expect(withSnapshot([row(root, "a.ts")], null).length).toBe(1);
+    // a removed place in a Task's own temp area (`quiet`): shown with the rows saved under it, dropped when nothing was saved (scratch that was cleaned up)
+    const removedRow = { path: gone, rel: gone, stat: "", diff: "", source: "removed" as const };
+    expect(withSnapshot([removedRow], second, [gone]).map((f) => f.source)).toEqual(["removed", "snapshot"]);
+    expect(withSnapshot([removedRow, row(root, "a.ts")], null, [gone]).map((f) => f.source)).toEqual(["worktree"]);
+    expect(withSnapshot([removedRow], mergeSnapshot(null, [row(root, "a.ts")], 1), [gone]).length).toBe(0);
+    // the area named through a link (a daemon home that is one) is the same area: a removed row's path is a real path
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "sb-snapshot-link-")));
+    try {
+      mkdirSync(join(base, "area"));
+      symlinkSync(join(base, "area"), join(base, "link"));
+      expect(withSnapshot([{ ...removedRow, path: join(base, "area", "work.X"), rel: "work.X" }], null, [join(base, "link")]).length).toBe(0);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+    // elsewhere a removed place keeps its row, saved rows or not
+    expect(withSnapshot([removedRow], null, []).map((f) => f.source)).toEqual(["removed"]);
   });
 
   test("snapshot cap", () => {

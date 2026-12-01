@@ -68,10 +68,25 @@ export abstract class TaskAdmission extends TaskSessions {
     return this.refusalNoted.get(taskId) ?? null;
   }
 
+  protected admissionResumedListeners = new Set<() => void>();
+
+  /** Called after the admission hold has ended and what waited for it was started. */
+  onAdmissionResumed(l: () => void): () => void {
+    this.admissionResumedListeners.add(l);
+    return () => this.admissionResumedListeners.delete(l);
+  }
+
   /** The admission hold has ended: start what waited for it (the same as drain()). */
   resumeAdmission(): void {
     for (const [id, live] of [...this.live]) this.flushHeldReplies(id, live);
     this.drain();
+    for (const l of this.admissionResumedListeners) {
+      try {
+        l();
+      } catch (e) {
+        console.error("admission-resumed listener failed:", e);
+      }
+    }
   }
 
   /** How many more Tasks may start now (0 while the memory is short too). */

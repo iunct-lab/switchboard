@@ -687,7 +687,8 @@ export class RateLimitResumer {
       const disk = t.resumeReason === "disk";
       this.tasks.record(taskId, { t: "status", text: stopped ? "中断されたターンを今すぐ再開します" : github ? "GitHub の上限の待ちを打ち切って今すぐ再開します" : disk ? "空き待ちを打ち切って今すぐ再開します" : "使用上限の待ちを打ち切って今すぐ再開します" });
       const base = stopped ? STOP_RESUME_PROMPT : this.followUp(t);
-      return await this.tasks.send(taskId, extra ? `${base}\n\n${extra}` : base, { mirror: false }); // the shadow's runner hit no limit
+      // the press carries no grant: it answers the stops that show none, and a stop showing a grant stays the person's question
+      return await this.tasks.send(taskId, extra ? `${base}\n\n${extra}` : base, { mirror: false, answers: (s) => !s.grant }); // the shadow's runner hit no limit
     } finally {
       this.sending.delete(taskId);
     }

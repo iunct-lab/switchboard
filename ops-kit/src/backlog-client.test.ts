@@ -1,6 +1,6 @@
 // test-reads: ops-kit/fixtures/
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appSync, BACKLOG_USAGE, BacklogUnknown, readRecords, runBacklog, syncedRepositories, triageUsage } from "./backlog-client.ts";
@@ -335,13 +335,102 @@ async function editBody(body: string, opts: { stored?: string; labels?: string[]
   return { code, out: out.join("\n"), err: err.join("\n"), patches: fake.calls.filter((c) => c.method === "PATCH") };
 }
 
+test("edit --body-file without --rev sends the revision the file was read at (view --body-out); no other view moves it, and a race still stops with exit 1", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ops-kit.test-read."));
+  const env = (task: string) => ({ TMPDIR: tmp, OPS_KIT_TASK_ID: task });
+  const file = (name: string) => join(tmp, name);
+  try {
+    // the app: one body with its revision; a save with another revision than the current one is refused
+    let stored = { body: PBI_BODY, rev: "rev1" };
+    const fake = app((m, p) => {
+      if (m === "PATCH") {
+        if (p !== "/3") return { status: 404 };
+        const sent = fake.calls.at(-1)!.body as { expectedBodyRevision: string; body: string };
+        if (sent.expectedBodyRevision !== stored.rev) return { status: 409, body: { error: "本文が変わりました。読み直してください" } };
+        stored = { body: sent.body, rev: `rev${Number(stored.rev.slice(3)) + 1}` };
+        return { status: 202, body: { localId: null, operations: ["o"] } };
+      }
+      return { body: p === "/syncs" ? LIST : { issue: { number: 3, body: stored.body, labels: [] }, bodyRevision: stored.rev } };
+    });
+    const other = (body: string) => (stored = { body, rev: `rev${Number(stored.rev.slice(3)) + 1}` });
+    const patched = () => fake.calls.filter((c) => c.method === "PATCH").map((c) => (c.body as { expectedBodyRevision: string }).expectedBodyRevision);
+    const bodyOut = async (task: string, ...more: string[]) => {
+      const r = await run(["view", "3", "--body-out", ...more], fake, env(task));
+      expect(r.code).toBe(0);
+      return r.out.trim();
+    };
+    // a file the CLI did not write: refused, nothing sent, and the refusal names --body-out
+    writeFileSync(file("mine.md"), PBI_BODY);
+    const none = await run(["edit", "3", "--body-file", file("mine.md")], fake, env("A"));
+    expect([none.code, patched()]).toEqual([1, []]);
+    expect(none.err).toContain("backlog view 3 --body-out");
+    // a plain view (its body may never have been looked at) is no read of that file either
+    expect((await run(["view", "3", "--json"], fake, env("A"))).code).toBe(0);
+    expect((await run(["edit", "3", "--body-file", file("mine.md")], fake, env("A"))).code).toBe(1);
+    expect(patched()).toEqual([]);
+    // --body-out takes no path: the CLI writes the body to its own file under the Task's temp area and prints the path
+    const a0 = await bodyOut("A");
+    expect(a0.startsWith(`${realpathSync(tmp)}/ops-kit.backlog-read.A/`)).toBe(true);
+    expect(readFileSync(a0, "utf8")).toBe(PBI_BODY);
+    // a path given after it is not a file to write: refused as a usage error, and nothing is written there
+    expect((await run(["view", "3", "--body-out", file("named.md")], fake, env("A"))).code).not.toBe(0);
+    expect(existsSync(file("named.md"))).toBe(false);
+    // another save, then a view by A that reads nothing: the edit of the file still goes with rev1 and is refused
+    other(`${PBI_BODY}\nsomebody else\n`);
+    expect((await run(["view", "3", "--json"], fake, env("A"))).code).toBe(0);
+    writeFileSync(a0, `${PBI_BODY}\nmine\n`);
+    const raced = await run(["edit", "3", "--body-file", a0], fake, env("A"));
+    expect([raced.code, patched()]).toEqual([1, ["rev1"]]);
+    expect(raced.err).toContain("本文が変わりました");
+    // read again into the file, write, save: goes with rev2; after the save the file's record is the new revision,
+    // so the next edit of the same file needs no read in between
+    // (every read is a new file: the old one keeps its own record)
+    const a2 = await bodyOut("A");
+    expect(a2).not.toBe(a0);
+    writeFileSync(a2, `${readFileSync(a2, "utf8")}mine\n`);
+    expect((await run(["edit", "3", "--body-file", a2], fake, env("A"))).code).toBe(0);
+    writeFileSync(a2, `${readFileSync(a2, "utf8")}more\n`);
+    expect((await run(["edit", "3", "--body-file", a2], fake, env("A"))).code).toBe(0);
+    expect(patched()).toEqual(["rev1", "rev2", "rev3"]);
+    // two reads in one Task (two subagents) at the same revision: the first saves, the second's file still carries the
+    // revision it was read at, so its edit is refused and the first one's text stays
+    const [s1, s2] = [await bodyOut("A"), await bodyOut("A")];
+    writeFileSync(s1, `${readFileSync(s1, "utf8")}first\n`);
+    expect((await run(["edit", "3", "--body-file", s1], fake, env("A"))).code).toBe(0);
+    writeFileSync(s2, `${readFileSync(s2, "utf8")}second\n`);
+    expect((await run(["edit", "3", "--body-file", s2], fake, env("A"))).code).toBe(1);
+    expect(stored.body.endsWith("first\n")).toBe(true);
+    expect(patched()).toEqual(["rev1", "rev2", "rev3", "rev4", "rev4"]);
+    const a = s1;
+    // a save by somebody else after that one: the file's record is the revision of A's own save, and the edit is refused
+    other("somebody else again\n");
+    expect((await run(["edit", "3", "--body-file", a], fake, env("A"))).code).toBe(1);
+    expect(patched()).toEqual(["rev1", "rev2", "rev3", "rev4", "rev4", "rev5"]);
+    // the record is of that Task, that workspace and that issue or change: none of these stands in for another, and
+    // a copy of the file elsewhere is not the CLI's file
+    const b = await bodyOut("A");
+    writeFileSync(file("copy.md"), readFileSync(b, "utf8"));
+    for (const [args, task] of [[["edit", "3", "--body-file", file("copy.md")], "A"], [["edit", "3", "--body-file", b], "B"], [["edit", "3", "--body-file", b, "--workspace", "ws2"], "A"], [["edit", "3", "--change", "--body-file", b], "A"]] as const) expect((await run([...args], fake, env(task))).code).toBe(1);
+    expect(patched().length).toBe(6);
+    // stdin has no file to go with, and without a Task id there is no file of the CLI's
+    expect((await run(["edit", "3", "--body-file", "-"], fake, env("A"))).code).toBe(1);
+    expect((await run(["view", "3", "--body-out"], fake, { TMPDIR: tmp })).code).toBe(1);
+    expect(patched().length).toBe(6);
+    // an explicit --rev wins over the record
+    expect((await run(["edit", "3", "--body-file", b, "--rev", "nope"], fake, env("A"))).code).toBe(1);
+    expect(patched().at(-1)).toBe("nope");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("edit --body-file sends the revision it read and exits 1 when the body moved", async () => {
   // no --rev: refused with how to get one, nothing is sent
   const fake = app((m, p) => (m === "GET" ? { body: p === "/syncs" ? LIST : { issue: { number: 3, body: PBI_BODY, labels: [] }, bodyRevision: "abc123def456" } } : { status: 202, body: { localId: null, operations: ["o"] } }));
   const bare = await run(["edit", "3", "--body-file", "-"], fake);
   expect([bare.code, fake.calls.some((c) => c.method === "PATCH")]).toEqual([1, false]);
   expect(bare.err).toContain("--body-file には読んだ版が要ります");
-  expect(bare.err).toContain(".bodyRevision");
+  expect(bare.err).toContain("backlog view 3 --body-out)");
   // the body moved: the app answers 409, exit 1 with its sentence
   const moved = app((m, p) => (m === "GET" ? { body: p === "/syncs" ? LIST : { issue: { number: 3, body: PBI_BODY, labels: [] } } } : { status: 409, body: { error: "本文が変わりました。読み直してください" } }));
   const refused = await run(["edit", "3", "--body-file", "-", "--rev", "old"], moved);

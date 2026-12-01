@@ -1,4 +1,4 @@
-// test-reads: ops-kit/processes/p0-pipeline.md ops-kit/processes/p1-direct.md ops-kit/processes/p2-baseline.md ops-kit/processes/p3-bundle.md
+// test-reads: ops-kit/processes/p0-pipeline.md ops-kit/processes/p1-direct.md ops-kit/processes/p2-baseline.md ops-kit/processes/p3-bundle.md ops-kit/processes/p4-drive.md
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -126,6 +126,21 @@ test("p3-bundle: the entry names no Switchboard-only tool for tests or promotion
   expect(text).not.toContain("scripts/test-changed.ts");
   expect(text).not.toContain("scripts/promote.ts");
   expect(text).toContain("リポジトリの CLAUDE.md / AGENTS.md に昇格の決まりがあるときだけ");
+});
+
+test("p4-drive: loads without auto, one entry that hands the work after the pull request to the daemon and names none of the four pipeline skills", () => {
+  const def = loadProcess("p4-drive");
+  expect(def.auto).toBeNull();
+  expect(Object.keys(def.entries)).toEqual(["drive"]);
+  const text = renderEntry(def, "drive", { n: 1, task: 2 });
+  expect(text).not.toContain("{{");
+  expect(text).toContain("`ops-kit drive <PR>`");
+  expect(text).toContain("`ops-kit drive <PR> --gate`");
+  expect(text).toContain('"key":"pr#<PR>"');
+  for (const skill of ["pbi-complete", "cross-runner-review", "review-triage-and-merge", "stacked-pr-delivery"]) expect(text).not.toContain(skill);
+  // the choice is the owner's alone: the backlog's automatic processing never picks it
+  expect(chooseProcess({ bodyChars: 100, requestChars: 100, labels: ["type:request"] }, [def]).process).toBe("p0-pipeline");
+  expect(() => renderEntry(def, "drive", { n: 1 })).toThrow("uses {{task}}, which was not given");
 });
 
 test("buildBundlePrompt: for another repository no Switchboard-only path stands bare", () => {

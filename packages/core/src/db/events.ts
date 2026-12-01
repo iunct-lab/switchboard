@@ -1,6 +1,6 @@
 /** A Task's events. */
 
-import { AskQuestion } from "@switchboard/protocol";
+import { AskQuestion, REPLY_HELD, REPLY_QUEUED } from "@switchboard/protocol";
 import type { AgentEvent, EventEnvelope, StopRecord } from "@switchboard/protocol";
 import { TaskQueries } from "./tasks.ts";
 
@@ -147,6 +147,17 @@ export class EventQueries extends TaskQueries {
     return (this.sqlite.query("SELECT seq, ts, json FROM events WHERE task_id = ? AND seq > ? ORDER BY seq").all(taskId, afterSeq) as Array<{ seq: number; ts: number; json: string }>).map(
       (r) => ({ taskId, seq: r.seq, ts: r.ts, ev: JSON.parse(r.json) as AgentEvent }),
     );
+  }
+
+  /**
+   * Whether a message handed to the task (a user turn, the daemon's included) or a reply queued for it (its status line, `REPLY_QUEUED`)
+   * holds `text`. A reply held in memory for the process's background jobs (`REPLY_HELD` in the line's own words, before the quoted reply) is not counted: it is lost if the
+   * daemon stops before handing it over.
+   */
+  hasMessageWith(taskId: string, text: string): boolean {
+    return this.sqlite
+      .query(`SELECT 1 FROM events WHERE task_id = ? AND (json LIKE '{"t":"message.delta","role":"user"%' OR (json LIKE '{"t":"status"%' AND instr(json_extract(json, '$.text'), ?) = 1 AND NOT (instr(json_extract(json, '$.text'), ?) BETWEEN 1 AND instr(json_extract(json, '$.text'), '）: 「')))) AND instr(json_extract(json, '$.text'), ?) > 0 LIMIT 1`)
+      .get(taskId, REPLY_QUEUED, REPLY_HELD, text) !== null;
   }
 
   /** One event of a task by its seq; null = none. */

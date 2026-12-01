@@ -32,6 +32,7 @@
 - 今は動いていない仕組み（Actions・無効にした定期実行など）を理由に、安全の検討を省かない。動かしたときに起きることで判断する。権限は、自動化に使われたときと乗っ取られたときで考える（2026-11-07 の利用者の指摘。共通キットの `pbi-to-tasks` の設計チェックにも同じ趣旨の行がある）
 - 費用の上限で Task を止める案（Task に予算を自動で付ける、既定の予算を入れる・下げる）は PBI にしない。予算で止まった Task は成果がゼロになり、費用は利用者がサブスクの残りで調整する。Task の費用（モデルの利用料）を下げる案は、同じ成果が出ることを数字で示せるもの（安いモデルで判定と利用者の手が変わらない、など）だけ。利用者が自分で付ける予算と、今ある予算の機能の不具合の修正は対象外（2026-11-25・2026-11-27 の利用者の指摘）
 - Switchboard 自身にしか使えない開発の機能を作らない。指示・工程・束などの機能は、登録したどのリポジトリでも同じに使える形で作る。限定が要るなら理由を書いて利用者に聞く（2026-11-21 の利用者の指摘）
+- Switchboard は Claude Code / Codex を単体で使うより縛らない。エージェントの判断を決まりで置き換えない（README の「Agent DECIDES」）。エージェントへの決まり（スキル・CLAUDE.md の文）や強制（拒否・決まった文・印・必須の記録や手順・自己報告）を足す案は、無いと壊れるもの（秘密の漏れ・データの消失・承認の素通り・取り消せない外向きの操作・レビューを通らないマージ・利用者が決めたことと守る条件）か、実際に 2 回以上起きた失敗（Task を名指し）を書き、同じ変更で外せる決まりを 1 つ名指しする。どちらも書けない再発防止・念のため・揃える・まだ誰も踏んでいない端のケースへの備えは PBI にせず、消す・縮める・何もしない案を先に出す。使われない仕組みは無価値で、複雑さだけが残る（2026-12-01 の利用者の指摘）
 
 ## テスト
 
@@ -43,7 +44,7 @@ env -u SWITCHBOARD_SUPERVISED bun test <file> -t "<name>"     # 変数を継承�
 
 レビューの clone に依存を入れるコマンド（スキルの `<依存の準備>`。clone の中で流す。lockfile のとおりに入れ、依存の install scripts は走らせない）: `bun install --frozen-lockfile --ignore-scripts`
 
-型検査（`bun scripts/typecheck.ts`）はこのマシンで回り、外のビルドを使わず、重い処理の枠を取らない（`ops-kit heavy` で包まない。空きメモリが型検査だけの床を下回る間だけ待つ。床は既定 512 MB で、heavy.json の `minFreeMb` ではなく、マシンごとに `~/.config/ops-kit/heavy.json` の `floors.typecheck` で変える。枠の仕組みはキットの README の「Heavy-process slots」）。`test-changed`（一式に広がることがある）は枠を自分で取る（`ops-kit heavy` で包まない）。`sb-offload` があるマシンでは選んだテストを（録画を読むものも）全部外のビルドで回し、枠を持たない。1 ファイルの `bun test` は包まない。ローカル CI（`bun scripts/local-ci.ts`）は自分で枠を取るので `ops-kit heavy` で包まない。一式（`ops-kit heavy -- env -u SWITCHBOARD_SUPERVISED bun test`）は Task の中で手では回さない（`bun scripts/test-changed.ts` が判定できない変更は、スクリプトが自分で一式に広げる）。PR の CI は差分の決まった head で 1 回回り（Actions は全テスト、`bun scripts/local-ci.ts` は影響範囲に絞る）、全テストの安全網はタグの CI。足したテストは実装を 1 か所壊して赤を見る。壊し方は PR 本文に（`task-to-pr` の「足す前に」）。
+型検査（`bun scripts/typecheck.ts`）はこのマシンで回り、外のビルドを使わず、重い処理の枠を取らない（`ops-kit heavy` で包まない。空きメモリが型検査だけの床を下回る間だけ待つ。床は既定 512 MB で、heavy.json の `minFreeMb` ではなく、マシンごとに `~/.config/ops-kit/heavy.json` の `floors.typecheck` で変える。枠の仕組みはキットの README の「Heavy-process slots」）。`test-changed`（一式に広がることがある）は枠を自分で取る（`ops-kit heavy` で包まない）。`sb-offload` があるマシンでは選んだテストを（録画を読むものも）全部外のビルドで回し、枠を持たない。`~/.config/switchboard/offload.json` が `{ "use": false }` のマシンは、`sb-offload` があってもホストで枠を取って回る（`docs/design/local-ci.md` の「Where it runs」）。1 ファイルの `bun test` は包まない。ローカル CI（`bun scripts/local-ci.ts`）は自分で枠を取るので `ops-kit heavy` で包まない。一式（`ops-kit heavy -- env -u SWITCHBOARD_SUPERVISED bun test`）は Task の中で手では回さない（`bun scripts/test-changed.ts` が判定できない変更は、スクリプトが自分で一式に広げる）。PR の CI は差分の決まった head で 1 回回り（Actions は全テスト、`bun scripts/local-ci.ts` は影響範囲に絞る）、全テストの安全網はタグの CI。足したテストは実装を 1 か所壊して赤を見る。壊し方は PR 本文に（`task-to-pr` の「足す前に」）。
 
 変更ごとのテストの型（軽い順。上の行で足りるなら下の行へ行かない。足す前の検討は `task-to-pr` の「足す前に」）:
 

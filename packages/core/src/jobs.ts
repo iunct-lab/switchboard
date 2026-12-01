@@ -7,6 +7,7 @@ import { childEnv } from "@switchboard/adapter-claude";
 import { checkRulings } from "../../../ops-kit/src/review-arbiter.ts";
 import { primaryReviewer } from "../../../ops-kit/src/conditions.ts";
 import { RECHECK_KINDS } from "../../../scripts/merge-gate.ts";
+import { offloadUse } from "../../../scripts/local-ci-offload.ts";
 import { heavyStateDir } from "../../../ops-kit/src/heavy.ts";
 import { REVIEWER_ISOLATION, reviewPrompt } from "../../../ops-kit/src/review-note.ts";
 import { storedEnds } from "./backlog-stored.ts";
@@ -107,10 +108,24 @@ export type JobDeps = {
   loginKind?: (runner: RunnerId) => LoginKind | undefined;
   /** Whether Claude Code's sandbox can start for a review job: bubblewrap and socat on `path`, the PATH of the job's own environment (production: `Bun.which`). Without them Claude Code would run its Bash unsandboxed, so a Claude reviewer then only reads. */
   claudeSandbox?: (path: string) => boolean;
-  /** Whether this machine runs the CI's steps in a build off the host (production: `sb-offload` is on PATH, as `scripts/local-ci.ts` decides). */
+  /** Whether this machine runs the CI's steps in a build off the host (production: `machineOffHost` — `sb-offload` is on PATH and the machine's setting does not say `use: false`, as `scripts/local-ci.ts` decides). */
   offHost?: () => boolean;
   now?: () => number;
 };
+
+/**
+ * Whether the job's script will run the CI's steps off the host: `sb-offload` on the job's PATH, and the machine's setting
+ * (`offload.json` under the job's HOME, read by `offloadUse`) not saying `use: false`. A setting that cannot be read counts
+ * as on the host: the script stops on it, and a guard that needs the steps off the host must not let them through.
+ */
+export function machineOffHost(env: Record<string, string | undefined>): boolean {
+  if (Bun.which("sb-offload", { PATH: env.PATH ?? "" }) === null) return false;
+  try {
+    return offloadUse(env.HOME || homedir());
+  } catch {
+    return false;
+  }
+}
 
 // codex's events go to codex.jsonl (the usage); its error events also go to the job log, so the summary a Task reads says why it failed.
 // `fromjson?` skips a line that is not JSON, so jq does not fail the pipeline (pipefail) on it.
@@ -254,7 +269,7 @@ export function sameRepository(taskCwd: string, cwd: string, workspaceOrigins: s
 }
 
 /** `owner/name` of a checkout's origin on GitHub, or null. */
-const githubRepoOf = (cwd: string): string | null => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)$/.exec(remoteKey(git(cwd, "remote", "get-url", "origin"))?.replace(/^ssh:\/\/git@github\.com\//, "https://github.com/") ?? "")?.[1] ?? null;
+export const githubRepoOf = (cwd: string): string | null => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)$/.exec(remoteKey(git(cwd, "remote", "get-url", "origin"))?.replace(/^ssh:\/\/git@github\.com\//, "https://github.com/") ?? "")?.[1] ?? null;
 
 /**
  * What the record's `repo` says a checkout's PRs are keyed by: `owner/name` on GitHub, else the project path its `forge` names
@@ -734,8 +749,8 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   const meta = workspaces.find((w) => w.kind === "meta");
   // someone else's repository (a workspace with an upstream): the steps of its PR's CI are code nobody here reviewed. They
   // run only in a build off the host, which has none of this user's files or logins — never here as the host's user
-  if (req.kind === "local-ci" && ws?.upstream && (req.local || !(deps.offHost ?? (() => Bun.which("sb-offload", { PATH: deps.env.PATH ?? "" }) !== null))())) {
-    throw new JobError("他者のリポジトリ（元の更新を取り込む workspace）のローカル CI は、外のビルド（sb-offload）があるマシンでだけ回します（PR の CI の手順がこのホストの利用者の権限で走るため。--local も不可）", 409);
+  if (req.kind === "local-ci" && ws?.upstream && (req.local || !(deps.offHost ?? (() => machineOffHost(deps.env)))())) {
+    throw new JobError("他者のリポジトリ（元の更新を取り込む workspace）のローカル CI は、外のビルド（sb-offload）があるマシンでだけ回します（PR の CI の手順がこのホストの利用者の権限で走るため。--local も不可。~/.config/switchboard/offload.json が use: false のマシンでも回さない）", 409);
   }
   // the tag CI runs the CI steps of the tag's commit; of someone else's repository that is code nobody here reviewed
   if (req.kind === "tag-ci" && ws?.upstream) throw new JobError("他者のリポジトリ（元の更新を取り込む workspace）のタグの CI は、このホストの利用者の権限では回しません", 409);

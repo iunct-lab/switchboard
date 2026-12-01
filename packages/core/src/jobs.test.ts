@@ -8,7 +8,7 @@ import { Settings, type Job, type JobRequest, type RunnerId, type Task } from "@
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { mergeRecordsOf } from "./merge-records.ts";
-import { DAEMON_MERGE_GATE, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
+import { DAEMON_MERGE_GATE, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
 import { fakeAdapter } from "./api-test-harness.ts";
 import { startServer } from "./server.ts";
 import { runnerChoice } from "./server/routing.ts";
@@ -381,6 +381,15 @@ describe("jobs", () => {
       expect(() => ask(false)).toThrow("外のビルド（sb-offload）があるマシンでだけ");
       expect(() => ask(true, true)).toThrow("外のビルド（sb-offload）があるマシンでだけ");
       expect(ask(true).id).toBeGreaterThan(0);
+      // without an injected offHost the guard reads the job's PATH and HOME: sb-offload there, but offload.json says use: false
+      const offBin = join(root, "offhost-bin");
+      const offHome = join(root, "offhost-home");
+      mkdirSync(offBin, { recursive: true });
+      mkdirSync(join(offHome, ".config", "switchboard"), { recursive: true });
+      writeFileSync(join(offBin, "sb-offload"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      writeFileSync(join(offHome, ".config", "switchboard", "offload.json"), '{ "use": false }');
+      const base = fake("true").deps;
+      expect(() => requestJob({ ...base, db: db2, env: { ...base.env, PATH: offBin, HOME: offHome }, command: () => ({ argv: ["true"], tail: "" }) }, { kind: "local-ci", taskId: "t-theirs", pr: 7, cwd: theirs })).toThrow("外のビルド（sb-offload）があるマシンでだけ");
       // the settings taken away: the file goes and the next job gets none
       db2.recordConfigChange({ workspaceId: lib.id, at: 3, source: "person", after: null, keys: ["ci"], state: "confirmed" });
       writeWorkspaceConfigs(home, db2.listWorkspaces());
@@ -977,7 +986,8 @@ describe("jobs", () => {
         expect(tmp).toBe(join(realpathSync(J), "tmp"));
         expect(got!.kind === "review" && got!.tmpDir).toBe(tmp); // the folder the runner's sandbox is told of is the one it gets
         // the longest name Claude Code gives a socket there (`claude-socks-<16 hex>.sock`) still fits
-        expect(Buffer.byteLength(join(tmp, "claude-socks-0123456789abcdef.sock"))).toBeLessThanOrEqual(107);
+        // (counted from the daemon's home: the test's own home is as long as the TMPDIR it runs under, a Task's own one included)
+        expect(Buffer.byteLength(join(tmp, "claude-socks-0123456789abcdef.sock")) - Buffer.byteLength(realpathSync(root))).toBeLessThanOrEqual(60);
         // what the reviewer left there goes with the job, and nothing was made in the checkout for it
         expect(existsSync(tmp)).toBe(false);
         expect(existsSync(join(long, "_review"))).toBe(false);
@@ -1371,6 +1381,28 @@ describe("jobs", () => {
     expect(db.getJob(job.id)!.status).toBe("aborted");
     expect(calls).toBe(1);
   });
+});
+
+test("machineOffHost: off the host only with sb-offload on PATH and no offload.json saying use: false; an unreadable setting counts as on the host", () => {
+  const root = mkdtempSync(join(tmpdir(), "jobs-offhost."));
+  try {
+    const bin = join(root, "bin");
+    const home = join(root, "home");
+    mkdirSync(bin);
+    mkdirSync(join(home, ".config", "switchboard"), { recursive: true });
+    writeFileSync(join(bin, "sb-offload"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const setting = join(home, ".config", "switchboard", "offload.json");
+    expect(machineOffHost({ PATH: bin, HOME: home })).toBe(true);
+    expect(machineOffHost({ PATH: join(root, "none"), HOME: home })).toBe(false);
+    writeFileSync(setting, '{ "use": false }');
+    expect(machineOffHost({ PATH: bin, HOME: home })).toBe(false);
+    writeFileSync(setting, '{ "use": true }');
+    expect(machineOffHost({ PATH: bin, HOME: home })).toBe(true);
+    writeFileSync(setting, "not json");
+    expect(machineOffHost({ PATH: bin, HOME: home })).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the list keeps a job for 7 days after it ended, and every running one", () => {

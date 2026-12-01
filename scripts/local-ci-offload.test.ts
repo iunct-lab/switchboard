@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ciScript, stepsOf } from "./local-ci-offload";
+import { ciScript, hostOffload, offloadSettingPath, stepsOf } from "./local-ci-offload";
 import { parseBuild, setupFailure } from "./local-ci";
 
 describe("ciScript mount mask", () => {
@@ -158,5 +158,50 @@ describe("stepsOf", () => {
     expect(stepsOf(wrap(Buffer.from("echo hi").toString("base64")))).toBe("echo hi");
     for (const bad of ["", "abc", "ab!d", "====", "ab=d"]) expect(() => stepsOf(wrap(bad))).toThrow("stepsOf");
     expect(() => stepsOf("no steps here")).toThrow("stepsOf");
+  });
+});
+
+describe("offload setting", () => {
+  // a fake sb-offload on PATH and a HOME of its own, so the machine's real setting is never read
+  const withHome = async (setting: string | undefined, f: () => void | Promise<void>) => {
+    const dir = mkdtempSync(join(tmpdir(), "sb-offload-setting."));
+    const saved = { home: process.env.HOME, path: process.env.PATH };
+    try {
+      const bin = join(dir, "bin");
+      const home = join(dir, "home");
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(bin, "sb-offload"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      if (setting !== undefined) {
+        mkdirSync(join(home, ".config", "switchboard"), { recursive: true });
+        writeFileSync(offloadSettingPath(home), setting);
+      }
+      process.env.HOME = home;
+      process.env.PATH = `${bin}:${saved.path}`;
+      await f();
+    } finally {
+      if (saved.home === undefined) delete process.env.HOME;
+      else process.env.HOME = saved.home;
+      process.env.PATH = saved.path;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("offload setting: use false gives no off-host build though sb-offload is on PATH", async () => {
+    await withHome('{ "use": false }', () => expect(hostOffload()).toBeUndefined());
+  });
+
+  test("offload setting: no file gives the off-host build as before", async () => {
+    await withHome(undefined, () => expect(hostOffload()).toBeDefined());
+  });
+
+  test("offload setting: use true gives the off-host build", async () => {
+    await withHome('{ "use": true }', () => expect(hostOffload()).toBeDefined());
+  });
+
+  test("offload setting: a file that is not { use: boolean } throws with its path", async () => {
+    for (const bad of ["not json", "[]", "{}", '{ "use": "no" }']) {
+      await withHome(bad, () => expect(() => hostOffload()).toThrow(offloadSettingPath(process.env.HOME!)));
+    }
   });
 });

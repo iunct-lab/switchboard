@@ -467,6 +467,12 @@ test("question tool card: the answer area has no 「次回も使う」 form, and
   const html2 = renderToStaticMarkup(createElement(AnswerArea, { ask: two, busy: false, onAnswer: () => undefined }));
   expect(html2).toContain("二つ目\n補足");
   expect(html2.match(/PR #12/g)).toBeNull();
+  // a grant the check folded in is shown with its button above the options, so the options' answer carries a grant the card showed
+  const G = "git push を origin の sb/x にすることだけ許可します";
+  const folded = ask({ kind: "check", task: { id: "tk", title: null }, answers: ["grant", "questions"], questions: [q], grant: G, grants: [G] });
+  const html3 = renderToStaticMarkup(createElement(AnswerArea, { ask: folded, busy: false, onAnswer: () => undefined }));
+  expect(html3).toContain(G);
+  expect(html3).toContain("マージする (Recommended)");
 });
 
 const pbiOf = (n: number) => ({ number: n, title: `PBI ${n}`, url: `https://github.com/o/r/issues/${n}` });

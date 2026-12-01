@@ -10,10 +10,7 @@ description: PBI 1 件を一気通貫で終わらせるコマンド。/pbi-compl
 
 ## 0. 前提
 
-- 作業ファイルは `/tmp` 直下に固定の名前で置かない（別のリポジトリのセッションと混ざる）。作業ごとに `W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.<用途>.XXXXXX")` で作り、表示されたパスを文字で控えてそのまま使う（Bash の呼び出しをまたぐとシェル変数は消える）。消すときもそのパスだけ（glob で消さない。`task-to-pr` の 3）
-<!-- when runner=codex -->
-- Codex の Task は `/tmp` に書けず、アプリが渡す `$TMPDIR` の下に作る（上の形のままで通る。`TMPDIR` が無ければ `/tmp`）
-<!-- end when -->
+- 作業ファイルは `task-to-pr` の 3 のとおり `mktemp -d` の下
 - CLAUDE.md が求めるなら、`gh` の PR の書き込み（作成・コメント・編集・マージ・クローズ）には `-R <owner/name>` を付ける。`-R` を取れない `gh stack` は、作業しているリポジトリの worktree の中でだけ実行する（`task-to-pr` の 3）
 
 <!-- when task=in -->
