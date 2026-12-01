@@ -822,7 +822,7 @@ describe("scheduler approval-window", () => {
     expect(proceedingLine(asks)).toBe("推奨で進行中: switchboard 2 / other-repo 1");
     expect(proceedingLine([])).toBeNull();
     expect(proceedingLine(asks.filter((a) => a.state !== "open"))).toBeNull();
-    const sso: AskBatch = { id: "batch:sso", kind: "sso", asks: [{ askId: "s1", taskId: "tk_a", title: "A", workspaceId: "ws_1", op: "aws sso login", at: 1 }], loggingIn: null, deviceAuth: null };
+    const sso: AskBatch = { id: "batch:sso", kind: "sso", asks: [{ askId: "s1", stopId: "s1", taskId: "tk_a", title: "A", workspaceId: "ws_1", op: "aws sso login", at: 1 }], loggingIn: null, deviceAuth: null };
     expect(approvalWindowLine([], [])).toBe("待ちなし");
     expect(approvalWindowLine([sso], [])).toBe("SSO・配備の承認待ち: 1");
     expect(approvalWindowLine([sso], asks)).toBe("SSO・配備の承認待ち: 1 / 推奨で進行中: switchboard 2 / other-repo 1");
@@ -843,8 +843,8 @@ describe("scheduler approval-window", () => {
 
   test("approval window memo", async () => {
     let batches: AskBatch[] = [
-      { id: "batch:sso", kind: "sso", asks: [{ askId: "s1", taskId: "tk_a", title: "A", workspaceId: "ws_1", op: "aws sso login", at: 1 }, { askId: "s2", taskId: "tk_b", title: "B", workspaceId: "ws_2", op: "aws sso login", at: 2 }], loggingIn: null, deviceAuth: null },
-      { id: "batch:deploy", kind: "deploy", asks: [{ askId: "s3", taskId: "tk_c", title: "C", workspaceId: null, op: "sam deploy", at: 3 }], loggingIn: null, deviceAuth: null },
+      { id: "batch:sso", kind: "sso", asks: [{ askId: "s1", stopId: "s1", taskId: "tk_a", title: "A", workspaceId: "ws_1", op: "aws sso login", at: 1 }, { askId: "s2", stopId: "s2", taskId: "tk_b", title: "B", workspaceId: "ws_2", op: "aws sso login", at: 2 }], loggingIn: null, deviceAuth: null },
+      { id: "batch:deploy", kind: "deploy", asks: [{ askId: "s3", stopId: "s3", taskId: "tk_c", title: "C", workspaceId: null, op: "sam deploy", at: 3 }], loggingIn: null, deviceAuth: null },
     ];
     const notes: { title: string; body: string; schedule: string }[] = [];
     const window = async (s: { id: string }) => {

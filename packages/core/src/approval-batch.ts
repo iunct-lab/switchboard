@@ -1,7 +1,7 @@
 import type { Ask, AskBatch, AskBatchResult, DeviceAuthView, StopRecord, Task } from "@switchboard/protocol";
 import { IN_FLIGHT, TERMINAL } from "./task-status.ts";
 import { askIdBase, stopAskId } from "./asks.ts";
-import { stopKey } from "./stops.ts";
+import { reduceStops, stopKey } from "./stops.ts";
 
 /**
  * SSO logins and refused deploys across Tasks (docs/design/asks.md): each Task stopped on one of them shows once in
@@ -29,7 +29,8 @@ const NOT_WAITING = new Set<Task["status"]>([...IN_FLIGHT, "aborted"]);
 /**
  * The Task's newest stop (by when it stopped) when it waits on the person: open (waiting / exhausted — not one retrying
  * by itself) and not answered since it stopped. Only an answer the daemon saw counts (`seq:`, as `reduceStops`: a reply of
- * the person's answers every open stop of its Task, tasks/sending.ts `send`); a runner's pointer to a comment does not, and a stop
+ * the person's answers the stops its `answers` names — every open stop of its Task for one typed in its conversation, the
+ * approved stop's series for a deploy batch approval, tasks/sending.ts `send`); a runner's pointer to a comment does not, and a stop
  * again at the same place carries the earlier answer (`recordStop`), older than the stop. A newer stop of any kind, even
  * resolved, means the Task went on past it.
  */
@@ -56,12 +57,26 @@ function eachStop(records: StopRecord[]): { stop: StopRecord; at: number; stoppe
 }
 
 /**
+ * The version of the Task's waiting stop: its id as a question (`stop:<series>@<time its op, reason and grant took their
+ * present form>`, which moves with the stop even when the list folds the stop into a check) and its series key. null =
+ * the Task waits on no stop.
+ */
+function stopVersion(records: StopRecord[]): { stopId: string; key: string } | null {
+  const newest = waitingStop(records);
+  if (!newest) return null;
+  const key = stopKey(newest.stop);
+  const summary = reduceStops(records).find((x) => x.key === key);
+  return summary ? { stopId: stopAskId(summary), key } : null;
+}
+
+/**
  * The batches of these Tasks' stop records (each Task's own): per Task its newest stop, when it waits on the person and is
  * sso / deploy and its outcome is `needs_action`; per kind one batch, oldest Task first, none for a kind with no Task. A shadow waits on nothing either.
  * `asks` = the questions as listed, for the one each Task shows as (its stop, or the check it folded into). A Task's
  * `askId` is that listed question's id itself — the version the person sees, which an approval is checked against
  * (`BatchAnswers`) — so a Task whose deploy stop is tied to no listed question is in no batch: it shows as its own card or
  * not at all. A login (sso) is checked against no id: such a Task stays in its batch, under its stop's id without the time.
+ * `stopId` = the stop's own version (`stopVersion`), the one a deploy approval is checked against right before it is handed over.
  */
 export function approvalBatches(entries: { task: Task; records: StopRecord[] }[], asks: Ask[]): AskBatch[] {
   const lists: Record<BatchKind, AskBatch["asks"]> = { sso: [], deploy: [] };
@@ -76,7 +91,7 @@ export function approvalBatches(entries: { task: Task; records: StopRecord[] }[]
     const shown = asks.find((a) => a.kind === "stop" && a.task?.id === task.id && askIdBase(a.id) === id) ?? asks.find((a) => a.task?.id === task.id && a.state === "open" && (a.kind === "stop" || a.kind === "check"));
     // an approval is checked against the listed id (deploy); a login is asked of every Task that waits for it, listed or not
     if (!shown && kind === "deploy") continue;
-    lists[kind].push({ askId: shown?.id ?? id, taskId: task.id, title: task.title, workspaceId: task.workspaceId, op: newest.stop.op, at: newest.at });
+    lists[kind].push({ askId: shown?.id ?? id, stopId: stopVersion(records)?.stopId ?? id, taskId: task.id, title: task.title, workspaceId: task.workspaceId, op: newest.stop.op, at: newest.at });
   }
   return (["sso", "deploy"] as const).filter((k) => lists[k].length > 0).map((k) => ({ id: `batch:${k}` as const, kind: k, asks: lists[k], loggingIn: null, deviceAuth: null }));
 }
@@ -89,7 +104,8 @@ export const SSO_REST_TEXT = "ほかの Task で SSO のログインが済みま
 export const deployApprovedText = (op: string) => `利用者が ${op} を承認しました。続けてください。`;
 
 export interface BatchDeps {
-  send: (taskId: string, text: string) => Promise<unknown>;
+  /** `answers` = which of the Task's stops the reply answers, `going` = the last check right before the hand-over (throws to stop it). */
+  send: (taskId: string, text: string, opts: { answers?: (s: StopRecord) => boolean; going?: () => void }) => Promise<unknown>;
   task: (taskId: string) => Task | null;
   stopRecords: (taskId: string) => StopRecord[];
   /** The batches as GET /api/asks lists them now (decorated). */
@@ -97,17 +113,24 @@ export interface BatchDeps {
   deviceAuth: (taskId: string) => DeviceAuthView | null;
 }
 
-type Answered = { status: number; body: AskBatchResult | { error: string; batch?: AskBatch | null } };
+type Answered = { status: number; body: AskBatchResult | { error: string; batch?: AskBatch | null; sent?: string[] } };
+
+/** A chosen Task's stop is not the version the screen showed, found right before the approval was handed to it. */
+class StopMoved extends Error {}
 
 /**
  * The answers to a batch. sso: one click sends the batch's oldest Task on to log in, and once its turn ends
  * without a new login stop the rest are sent on. A background process left (`device-auth` runs behind the turn until
  * the person has logged in) is still the login going on, so the wait covers it too — the wait is `pendingSso`, memory only (a restart forgets it;
  * the rest stay in the batch, and one more click starts again). deploy: each Task the person chose is sent its approval
- * once; the others wait. The approval comes with the ids of the questions the screen showed for the chosen Tasks
- * (`askIds`): a chosen Task whose question in the batch now has another id (its stop was reported again with another
- * operation or grant since the screen was drawn) was not seen as it is — nothing is sent to any Task, and the answer is
- * 409 with the batch now. Nothing is saved as a policy, and nothing is sent that the person did not press.
+ * once; the others wait. The approval comes with the ids the screen showed for the chosen Tasks: the listed question's
+ * (`askIds`) and the stop's own version (`stopIds`, which moves with the stop's operation even where the list folds it into
+ * a check). A chosen Task that is not in the batch now, or whose ids are others (its stop was reported again with another
+ * operation or grant since the screen was drawn), was not seen as it is — nothing is sent to any Task, and the answer is
+ * 409 with the batch now. Each send checks its Task's stop version again right before the hand-over: one that moved while
+ * the Tasks before it were sent gets nothing, the rest are not sent, and the 409 carries who was already sent (`sent`; that
+ * approval was of the version seen). The reply answers only the approved stop's series, the Task's other stops stay open.
+ * Nothing is saved as a policy, and nothing is sent that the person did not press.
  */
 export class BatchAnswers {
   /** `at` = when `first` was sent on: a login stop reported from then on (not the answer the send itself wrote) is a new one. */
@@ -116,13 +139,13 @@ export class BatchAnswers {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private deps: BatchDeps) {}
 
-  answer(id: string, taskIds: string[] | undefined, askIds: string[] | undefined): Promise<Answered> {
-    const run = this.queue.then(() => this.answerNow(id, taskIds, askIds));
+  answer(id: string, taskIds: string[] | undefined, askIds: string[] | undefined, stopIds: string[] | undefined): Promise<Answered> {
+    const run = this.queue.then(() => this.answerNow(id, taskIds, askIds, stopIds));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async answerNow(id: string, taskIds: string[] | undefined, askIds: string[] | undefined): Promise<Answered> {
+  private async answerNow(id: string, taskIds: string[] | undefined, askIds: string[] | undefined, stopIds: string[] | undefined): Promise<Answered> {
     const batch = (await this.deps.batches()).find((b) => b.id === id);
     if (id === "batch:sso") {
       if (this.pendingSso && !this.dropIfGone()) return { status: 200, body: { sent: [], already: true, batch: batch ?? null } };
@@ -130,7 +153,7 @@ export class BatchAnswers {
       const [first, ...rest] = batch.asks.map((a) => a.taskId);
       const p = (this.pendingSso = { first: first!, rest, at: Date.now() });
       try {
-        await this.deps.send(first!, SSO_RESUME_TEXT);
+        await this.deps.send(first!, SSO_RESUME_TEXT, {});
       } catch (e) {
         if (this.pendingSso === p) this.pendingSso = null;
         return { status: 500, body: { error: `続きを送れませんでした: ${String((e as Error).message ?? e)}` } };
@@ -141,15 +164,31 @@ export class BatchAnswers {
     if (!taskIds?.length) return { status: 400, body: { error: "承認する Task を選んでください" } };
     // what is approved is what the screen showed, by id: without the ids nothing is
     if (!askIds) return { status: 400, body: { error: "画面に出ていた問いの id（askIds）が要ります" } };
+    if (!stopIds) return { status: 400, body: { error: "画面に出ていた停止の id（stopIds）が要ります" } };
     if (!batch) return { status: 409, body: { error: "配備の承認待ちの Task はもうありません" } };
     const chosen = taskIds.map((t) => batch.asks.find((a) => a.taskId === t));
-    if (chosen.some((a) => !a)) return { status: 400, body: { error: "まとまりに無い Task があります" } };
-    // every chosen Task is checked before anything is sent: one whose question is not the one seen stops them all
+    // a chosen Task that left the batch (answered or resolved elsewhere) was not seen as it is now
+    if (chosen.some((a) => !a)) return { status: 409, body: { error: "問いが新しくなりました", batch } };
+    // every chosen Task is checked before anything is sent: one whose question or stop is not the one seen stops them all
     const seen = new Set(askIds);
-    if (chosen.some((a) => !seen.has(a!.askId))) return { status: 409, body: { error: "問いが新しくなりました", batch } };
+    const seenStops = new Set(stopIds);
+    if (chosen.some((a) => !seen.has(a!.askId) || !seenStops.has(a!.stopId))) return { status: 409, body: { error: "問いが新しくなりました", batch } };
     const sent: string[] = [];
     for (const a of new Set(chosen)) {
-      await this.deps.send(a!.taskId, deployApprovedText(a!.op));
+      // the stop's version is read again right before the hand-over (what `send` waits for comes before it): the approval
+      // answers this stop's series only
+      const key = stopVersion(this.deps.stopRecords(a!.taskId))?.key ?? null;
+      try {
+        await this.deps.send(a!.taskId, deployApprovedText(a!.op), {
+          answers: (s) => key !== null && stopKey(s) === key,
+          going: () => {
+            if (stopVersion(this.deps.stopRecords(a!.taskId))?.stopId !== a!.stopId) throw new StopMoved();
+          },
+        });
+      } catch (e) {
+        if (!(e instanceof StopMoved)) throw e;
+        return { status: 409, body: { error: "問いが新しくなりました", batch: (await this.deps.batches()).find((b) => b.id === id) ?? null, sent } };
+      }
       sent.push(a!.taskId);
     }
     return { status: 200, body: { sent, already: false, batch: (await this.deps.batches()).find((b) => b.id === id) ?? null } };
@@ -196,7 +235,7 @@ export class BatchAnswers {
     const sent: string[] = [];
     for (const t of p.rest.filter((x) => waiting.has(x))) {
       // one that fails to send stays in the batch; the others still go on
-      await this.deps.send(t, SSO_REST_TEXT).then(() => sent.push(t), () => {});
+      await this.deps.send(t, SSO_REST_TEXT, {}).then(() => sent.push(t), () => {});
     }
     return sent;
   }

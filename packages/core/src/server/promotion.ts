@@ -107,9 +107,9 @@ export const releaseStatus = async (sc: Pick<ServerContext, "cfg" | "askRescue">
 };
 
 /** sb-rescue builds, checks on a spare port, switches and rolls back by itself; this only asks (202 = started). */
-export const requestPromote = async (sc: Pick<ServerContext, "askRescue" | "bundleHold">, commit: string, expectSha?: string, ifNoRestart = false): Promise<{ status: number; body: object }> => {
+export const requestPromote = async (sc: Pick<ServerContext, "askRescue" | "bundlePromotionHold">, commit: string, expectSha?: string, ifNoRestart = false): Promise<{ status: number; body: object }> => {
   // every way in ends here, so the hold of a bundle of work is checked here: nothing is asked of sb-rescue while it stands
-  const held = sc.bundleHold();
+  const held = sc.bundlePromotionHold();
   if (held) return { status: 409, body: { error: `束の作業中（Task ${held.taskId}）。止めを解いてから昇格する` } };
   // `expectSha`: from an update source the release is asked for by its tag, with the commit that was checked; a tag moved since is not built
   // `ifNoRestart`: only a switch that keeps the Tasks; sb-rescue refuses (409, `restart: true`) a release that needs a restart
@@ -211,7 +211,7 @@ export const latestOfSource = async (sc: Pick<ServerContext, "sourceLatest" | "a
 };
 
 /** Before picking: bring the app up to the newest tag, or hold everything while that tag failed to start. */
-export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "latestOfSource" | "git" | "cfg" | "releaseReviewFor" | "drainBusy" | "db" | "settings" | "requestPromote" | "reviewStartFailed" | "REVIEW_RETRY_MS" | "startReleaseReview" | "heldSince" | "promotionHold" | "drainHold" | "setDrain" | "promotionDrain" | "promotionAsked" | "opts" | "backlog" | "tagCi" | "watchAsked" | "bundleHold" | "updatePressed">, meta: Workspace, { report, by }: { report: boolean; by: "check" | "backlog-next" | "idle" }): Promise<string | null> => {
+export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "latestOfSource" | "git" | "cfg" | "releaseReviewFor" | "drainBusy" | "db" | "settings" | "requestPromote" | "reviewStartFailed" | "REVIEW_RETRY_MS" | "startReleaseReview" | "heldSince" | "promotionHold" | "drainHold" | "setDrain" | "promotionDrain" | "promotionAsked" | "opts" | "backlog" | "tagCi" | "watchAsked" | "bundlePromotionHold" | "updatePressed">, meta: Workspace, { report, by }: { report: boolean; by: "check" | "backlog-next" | "idle" }): Promise<string | null> => {
   const status = await sc.releaseStatus();
   if (!status.managed) return null;
   // an update source (sb-rescue builds from tarballs, no git): the newest release comes from it, and it is a public copy by being the source
@@ -239,7 +239,7 @@ export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "
   // (a newest tag that could not be read this time does not end it: the read is asked again on the next firing)
   if (sc.updatePressed && latest && (sc.updatePressed.tag !== latest.tag || sc.updatePressed.sha !== latest.sha || latest.sha === current || latestInCurrent)) sc.updatePressed = null;
   const pressed = sc.updatePressed && !sc.updatePressed.stopped ? { tag: sc.updatePressed.tag, sha: sc.updatePressed.sha } : undefined;
-  const decide = (needsRestart = false) => promotionStep({ status: status as ReleaseState, latest, busyTasks: sc.drainBusy(), latestInCurrent, review, auto, pressed, needsRestart, bundle: sc.bundleHold(), ci, requireCi: sc.settings().release.tagCi });
+  const decide = (needsRestart = false) => promotionStep({ status: status as ReleaseState, latest, busyTasks: sc.drainBusy(), latestInCurrent, review, auto, pressed, needsRestart, bundle: sc.bundlePromotionHold(), ci, requireCi: sc.settings().release.tagCi });
   const send = async (p: Extract<PromotionStep, { action: "promote" }>): Promise<{ status: number; restart: boolean; heavy: boolean; error: string; files: string[]; fileCount: number }> => {
     try {
       const r = await (source ? sc.requestPromote(p.tag, p.sha, !!p.ifNoRestart) : sc.requestPromote(p.sha, undefined, !!p.ifNoRestart));

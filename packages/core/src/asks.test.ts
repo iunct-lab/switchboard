@@ -1253,13 +1253,13 @@ describe("approvalBatches", () => {
     expect(batches.map((x) => x.id)).toEqual(["batch:sso", "batch:deploy"]);
     // oldest Task first, across workspaces; each one's question as listed (a needs_action Task with no question tool question has no check, so its stop stays its own)
     expect(batches[0]!.asks).toEqual([
-      { askId: `stop:task:tk_a|aws sso login||auth|@${NOW - 50_000}`, taskId: "tk_a", title: "title tk_a", workspaceId: "ws_1", op: "aws sso login", at: NOW - 50_000 },
-      { askId: `stop:task:tk_b|aws sso login||auth|@${NOW - 40_000}`, taskId: "tk_b", title: "title tk_b", workspaceId: "ws_2", op: "aws sso login", at: NOW - 40_000 },
-      { askId: `stop:task:tk_j|aws sso login||auth|@${NOW - 9_000}`, taskId: "tk_j", title: "title tk_j", workspaceId: null, op: "aws sso login", at: NOW - 9_000 },
+      { askId: `stop:task:tk_a|aws sso login||auth|@${NOW - 50_000}`, stopId: `stop:task:tk_a|aws sso login||auth|@${NOW - 50_000}`, taskId: "tk_a", title: "title tk_a", workspaceId: "ws_1", op: "aws sso login", at: NOW - 50_000 },
+      { askId: `stop:task:tk_b|aws sso login||auth|@${NOW - 40_000}`, stopId: `stop:task:tk_b|aws sso login||auth|@${NOW - 40_000}`, taskId: "tk_b", title: "title tk_b", workspaceId: "ws_2", op: "aws sso login", at: NOW - 40_000 },
+      { askId: `stop:task:tk_j|aws sso login||auth|@${NOW - 9_000}`, stopId: `stop:task:tk_j|aws sso login||auth|@${NOW - 9_000}`, taskId: "tk_j", title: "title tk_j", workspaceId: null, op: "aws sso login", at: NOW - 9_000 },
       // asked and answered before
-      { askId: `stop:task:tk_h|aws sso login||auth|@${NOW - 5_000}`, taskId: "tk_h", title: "title tk_h", workspaceId: null, op: "aws sso login", at: NOW - 5_000 },
+      { askId: `stop:task:tk_h|aws sso login||auth|@${NOW - 5_000}`, stopId: `stop:task:tk_h|aws sso login||auth|@${NOW - 5_000}`, taskId: "tk_h", title: "title tk_h", workspaceId: null, op: "aws sso login", at: NOW - 5_000 },
     ]);
-    expect(batches[1]!.asks).toEqual([{ askId: `stop:task:tk_c|POST /api/daemon/promote|main|permission|@${NOW - 20_000}`, taskId: "tk_c", title: "title tk_c", workspaceId: "ws_3", op: "POST /api/daemon/promote", at: NOW - 30_000 }]);
+    expect(batches[1]!.asks).toEqual([{ askId: `stop:task:tk_c|POST /api/daemon/promote|main|permission|@${NOW - 20_000}`, stopId: `stop:task:tk_c|POST /api/daemon/promote|main|permission|@${NOW - 20_000}`, taskId: "tk_c", title: "title tk_c", workspaceId: "ws_3", op: "POST /api/daemon/promote", at: NOW - 30_000 }]);
     // each names its stop's question as listed, whose id carries the time the stop took its present content
     expect(batches.flatMap((x) => x.asks).map((x) => asks.find((q) => q.id === x.askId)?.task?.id)).toEqual(["tk_a", "tk_b", "tk_j", "tk_h", "tk_c"]);
     // a kind with no Task has no batch

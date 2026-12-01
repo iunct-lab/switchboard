@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chooseProcess } from "./backlog-item.ts";
-import { buildDirectPrompt, buildStartPrompt, PIPELINE_ENTRIES } from "./backlog-prompt.ts";
+import { BUNDLE_NO_TASK, buildBundlePrompt, buildDirectPrompt, buildStartPrompt, localBacklogRules, otherRepoRules, PIPELINE_ENTRIES } from "./backlog-prompt.ts";
 import { buildBaselinePrompt } from "./feedback.ts";
-import { entryConditions, listProcesses, loadProcess, parseProcessDef, renderEntry, PROCESS_SOURCE } from "./process-defs.ts";
+import { entryConditions, listProcesses, loadProcess, parseProcessDef, renderEntry, PROCESS_SOURCE, REVIEWER_WORDS } from "./process-defs.ts";
 
 const P0_ENTRIES = ["to-pbi", "to-tasks", "to-tasks-ready", "complete", "complete-other", "complete-resume", "check", "close"];
 
@@ -119,6 +119,50 @@ test("p3-bundle: loads without auto and renders the bundle entry", () => {
   for (const step of ["集める", "切る", "入れる", "合わせる", "攻める", "入れ切る", "確かめる"]) expect(text).toContain(`**${step}**`);
   // a bundle needs the PBIs: rendering without them is refused, not sent with a literal hole
   expect(() => renderEntry(def, "bundle", { reviewer: "別のランナー" })).toThrow("uses {{pbis}}, which was not given");
+});
+
+test("p3-bundle: the entry names no Switchboard-only tool for tests or promotion", () => {
+  const text = renderEntry(loadProcess("p3-bundle"), "bundle", { pbis: "#1, #2", reviewer: "別のランナー" });
+  expect(text).not.toContain("scripts/test-changed.ts");
+  expect(text).not.toContain("scripts/promote.ts");
+  expect(text).toContain("リポジトリの CLAUDE.md / AGENTS.md に昇格の決まりがあるときだけ");
+});
+
+test("buildBundlePrompt: for another repository no Switchboard-only path stands bare", () => {
+  const other = { meta: "/work/switchboard", setup: { config: false, kit: [], copies: [] } };
+  const p = buildBundlePrompt([1, 2], { other });
+  // what the entry says in the repository's own words stays, and the readings are the process Tasks' own
+  expect(p).toContain(otherRepoRules(other, { merges: true }));
+  expect(p).toContain("/work/switchboard/ops-kit/invariants.md");
+  expect(p).toContain("worktree・枝・型検査・テスト・昇格の決まりとコマンドは、このリポジトリの CLAUDE.md / AGENTS.md に書かれていればそれに従ってください。");
+  // a backlog on GitHub has no Task-number lines to read again
+  expect(p).not.toContain(BUNDLE_NO_TASK);
+  expect(p).toContain("スクリプト（`scripts/…`）はこのリポジトリには無く、Switchboard のリポジトリ /work/switchboard からの相対パスです。");
+  expect(p).toContain("`scripts/merge-gate.ts`・`scripts/parallel-guard.ts`・`scripts/local-ci.ts` の既定の対象は実行する場所（環境変数・作業ツリー・スクリプトの clone）で変わるので、必ず `--repo <このリポジトリの owner/name>` を付けて実行し");
+  for (const script of ["merge-gate", "bundle", "parallel-guard"]) expect(p).toContain(`scripts/${script}.ts`);
+  expect(p).not.toContain("scripts/promote.ts");
+  expect(p).not.toContain("scripts/test-changed.ts");
+  // without the paths under the checkout and the sentence that says where scripts/ are, no file of Switchboard's is named bare
+  const bare = p.replace(/\/work\/switchboard\/\S*/g, "").replace(/スクリプト（`scripts\/…`）はこのリポジトリには無く[^。]*。/, "");
+  expect(bare).not.toContain("ops-kit/invariants.md");
+  expect(bare).not.toContain("docs/merge-gate.md");
+  // a workspace without a remote gets the one-change-at-a-time rule of a process Task, and no PR rule
+  const local = buildBundlePrompt([1, 2], { other, local: true, localForge: true });
+  expect(local).toContain("選んだ PBI はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。" + otherRepoRules(other, { local: true, localForge: true, merges: true }));
+  expect(local).toContain("枝は `git checkout -b sb/<Task>-<topic>` で 1 本ずつ（積まず");
+  // a bundle has no Task Issue: with a local backlog, the Task-number lines are given a reading, whether or not the repository is another one
+  expect(local).toContain(BUNDLE_NO_TASK);
+  expect(buildBundlePrompt([1, 2], { other, local: true })).toContain(BUNDLE_NO_TASK);
+  const own = buildBundlePrompt([1, 2], { local: true });
+  expect(own).toContain(localBacklogRules({ merges: true }));
+  expect(own).toContain(BUNDLE_NO_TASK);
+  expect(BUNDLE_NO_TASK).toContain("`Backlog-Task:` の行は書かず");
+});
+
+test("buildBundlePrompt: without another repository nothing is added", () => {
+  const def = loadProcess("p3-bundle");
+  expect(buildBundlePrompt([1, 2])).toBe(renderEntry(def, "bundle", { pbis: "#1, #2", reviewer: REVIEWER_WORDS.other }));
+  expect(buildBundlePrompt([1, 2])).not.toContain("/work/");
 });
 
 test("a definition without id, version or title is refused with the path and the reason", () => {

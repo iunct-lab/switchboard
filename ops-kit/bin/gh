@@ -86,7 +86,28 @@ if (backlog) {
 // Nothing is sent to GitHub either way; the app is asked for every merge from the Task's shell. public-sync's merge of its own
 // sync PR on the public copy is not this repository's PR and the gate does not judge it: it goes on with public-sync's mark
 const gate = process.env.BACKLOG_URL ? mergeGateOf() : null;
-const merge = gate !== null ? mergeWrite(argv, texts) : null;
+let merge = gate !== null ? mergeWrite(argv, texts) : null;
+// a write to a branch's ref is a merge only when the branch is the repository's default one: gh is asked which it is (only for
+// this form), and a branch that cannot be told stops as a merge does
+if (merge?.ref) {
+  const { owner, name, branch } = merge.ref;
+  // gh fills `{owner}` and `{repo}` each from the same repository (GH_REPO, else the clone's): a placeholder takes its part of it
+  const filled = owner === null || name === null ? await repoName(process.env).catch(() => null) : null;
+  const repo = owner === null || name === null ? (filled === null ? null : `${owner ?? filled.split("/")[0]}/${name ?? filled.split("/")[1]}`) : `${owner}/${name}`;
+  // `{branch}` is filled by gh with the checkout's current branch: the front reads it the same way, and stops when it cannot
+  // the full ref with `refs/heads/` taken off, as gh does (`--short` gives `heads/main` when a tag is also named `main`)
+  const head = branch !== null ? null : Bun.spawnSync(["git", "symbolic-ref", "--quiet", "HEAD"], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const full = head !== null && head.exitCode === 0 ? head.stdout.toString().trim() : "";
+  const named = branch ?? (full.startsWith("refs/heads/") ? full.slice("refs/heads/".length) : "");
+  const p = repo === null || named === "" ? null : Bun.spawnSync([real, "api", `repos/${repo}`, "-q", ".default_branch"], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const main = p !== null && p.exitCode === 0 ? p.stdout.toString().trim() : "";
+  if (main === "" || main === named) {
+    const why = named === "" ? "。枝の {branch} は gh が checkout の枝で埋めますが、その枝を読めなかったので、既定の枝でないとは言えません" : main === "" ? "。既定の枝を読めなかったので、この枝がそうでないとは言えません" : "";
+    console.error(`gh-guard: アプリの Task の中のマージは ${gate} の --merge / --merge-stack で行います（既定の枝${named === "" ? "" : ` ${named}`} の ref の書き込みはマージと同じに止めます${why}）`);
+    process.exit(1);
+  }
+  merge = null;
+}
 // the head a granted merge is held to: `gh pr merge` gets `--match-head-commit <head>` added below, so GitHub merges only it
 let pin: { at: number; args: string[]; repo: string } | undefined;
 if (merge && !publicSyncMerge(argv, process.env, publicCopyOf(), merge.pr)) {

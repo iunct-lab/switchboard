@@ -230,7 +230,8 @@ export interface ServerContext {
   readonly answerTask: (id: string, ask: Ask, answer: AskAnswer, by?: AnswerPolicy | null, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
   readonly releaseStatus: () => Promise<RescueStatus | { managed: false; error?: string; }>;
   readonly bundleHold: () => BundleHold | null;
-  readonly holdForBundle: (taskId: string, base: string | null) => BundleHold;
+  readonly bundlePromotionHold: () => BundleHold | null;
+  readonly holdForBundle: (taskId: string, base: string | null, ws: Pick<Workspace, "id" | "kind">) => BundleHold;
   readonly releaseBundle: () => { released: boolean; restored: string[]; };
   readonly requestPromote: (commit: string, expectSha?: string, ifNoRestart?: boolean) => Promise<{ status: number; body: object; }>;
   readonly busyTasks: () => number;

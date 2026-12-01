@@ -88,7 +88,7 @@ describe("BatchAnswers: the wait stays only while the login can still finish", (
     expect(b.decorate([batch("t1", "t2")])[0]).toMatchObject({ loggingIn: null });
     expect(b.pendingSso).toBeNull();
     b.pendingSso = { first: "t1", rest: ["t2"], at: 5 };
-    const r = await b.answer("batch:sso", undefined, undefined);
+    const r = await b.answer("batch:sso", undefined, undefined, undefined);
     expect(r.body).toMatchObject({ already: false });
     expect(sent).toEqual(["t2"]);
   });
@@ -96,7 +96,7 @@ describe("BatchAnswers: the wait stays only while the login can still finish", (
   test("a Task that had failed before the click is the one being sent on: its status does not drop the wait", async () => {
     const { b } = make(() => "error", () => {}, 1);
     expect(b.decorate([batch("t1", "t2")])[0]).toMatchObject({ loggingIn: { taskId: "t1" } });
-    expect((await b.answer("batch:sso", undefined, undefined)).body).toMatchObject({ already: true });
+    expect((await b.answer("batch:sso", undefined, undefined, undefined)).body).toMatchObject({ already: true });
   });
 
   test("a turn that ended failed drops the wait even when the next turn already runs: nothing is sent when that one ends done", async () => {
@@ -134,7 +134,9 @@ describe("approvalBatches", () => {
     const asks = [listed({ id: stopId, task: { id: "t1", title: null } }), listed({ id: "check:t2", kind: "check", task: { id: "t2", title: null } }), listed({ id: "check:t3", kind: "check", state: "answered", task: { id: "t3", title: null } })];
     const [batch, ...rest] = approvalBatches(entries, asks);
     expect(rest).toEqual([]);
-    expect(batch).toMatchObject({ id: "batch:deploy", asks: [{ taskId: "t1", askId: stopId }, { taskId: "t2", askId: "check:t2" }] });
+    // `stopId` is the stop's own version, also for t2 whose listed question is a check that does not move with the stop
+    const own = (id: string) => stopAskId({ key: stopKey(refused(id)), contentAt: 1000 });
+    expect(batch).toMatchObject({ id: "batch:deploy", asks: [{ taskId: "t1", askId: stopId, stopId: own("t1") }, { taskId: "t2", askId: "check:t2", stopId: own("t2") }] });
     expect(stopId).toMatch(/@777$/);
     // every id of the batch is an id of the list
     for (const a of batch!.asks) expect(asks.map((q) => q.id)).toContain(a.askId);
@@ -144,6 +146,21 @@ describe("approvalBatches", () => {
     const login = (id: string): StopRecord => ({ ...refused(id), op: "aws sso login", reason: "auth" });
     const sso = approvalBatches([{ task: task("t4", 4), records: [login("t4")] }], []);
     expect(sso).toMatchObject([{ id: "batch:sso", asks: [{ taskId: "t4" }] }]);
+  });
+});
+
+describe("BatchAnswers: a chosen Task that left the batch", () => {
+  test("a chosen Task that left the batch is 409 with the batch now, and send is not called", async () => {
+    const sent: string[] = [];
+    const batch = { id: "batch:deploy", kind: "deploy", asks: [{ askId: "stop:a@1", stopId: "stop:a@1", taskId: "t1", op: "sam deploy" }], loggingIn: null, deviceAuth: null } as unknown as AskBatch;
+    const b = new BatchAnswers({ send: async (id) => void sent.push(id), task: () => null, stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null });
+    // t2 was answered elsewhere since the card was drawn
+    const r = await b.answer("batch:deploy", ["t1", "t2"], ["stop:a@1", "stop:b@1"], ["stop:a@1", "stop:b@1"]);
+    expect(r.status).toBe(409);
+    expect(r.body).toEqual({ error: "問いが新しくなりました", batch });
+    expect(sent).toEqual([]);
+    // without the stop ids nothing is approved
+    expect((await b.answer("batch:deploy", ["t1"], ["stop:a@1"], undefined)).status).toBe(400);
   });
 });
 

@@ -1,9 +1,12 @@
 import { BundleInput, type RunnerId } from "@switchboard/protocol";
 import { buildBundlePrompt } from "../backlog-prompt.ts";
 import { readStoredIssue } from "../backlog-stored.ts";
+import { localForgeOf } from "../backlog-local.ts";
 import { loadProcess, type ProcessDef } from "../process-defs.ts";
 import { bundleHold, holdForBundle, releaseBundle } from "../server/bundle.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
+import { otherRepo } from "../server/helpers.ts";
+import { savedConfigFile } from "../workspace-config.ts";
 
 /** The routes under /api/bundle: see the hold (GET), start a bundle of PBIs (POST), end the hold (DELETE). */
 export function bundleRoutes(sc: Pick<ServerContext, "json" | "bad" | "db" | "scheduler" | "startMetaTask" | "metaWorkspace" | "settings" | "releaseStatus">): Routes {
@@ -13,17 +16,19 @@ export function bundleRoutes(sc: Pick<ServerContext, "json" | "bad" | "db" | "sc
     "/api/bundle": {
       GET: () => sc.json(bundleHold(sc)),
       /**
-       * 束: one Task in the meta workspace under the p3-bundle candidate, then the hold under that Task's id. Switchboard's own
-       * backlog only. A Task that does not start leaves no hold.
+       * 束: one Task in the chosen workspace under the p3-bundle candidate, then the hold under that Task's id. The numbers are
+       * matched in that workspace's backlog only; the definition is read from the meta checkout. A Task that does not start leaves no hold.
        */
       POST: async (req) => {
         const parsed = BundleInput.safeParse(await req.json().catch(() => null));
         if (!parsed.success) return sc.bad(parsed.error.message);
+        const ws = sc.db.getWorkspace(parsed.data.workspaceId);
+        if (!ws) return sc.bad("workspace not found", 404);
         const meta = sc.metaWorkspace();
         if (!meta) return sc.bad("meta workspace がありません", 409);
         for (const n of parsed.data.pbis) {
-          const issue = readStoredIssue(sc.db, meta, n)?.issue;
-          if (!issue || issue.state !== "OPEN" || !issue.labels.includes("type:pbi")) return sc.bad(`#${n} は開いている PBI ではありません`);
+          const issue = readStoredIssue(sc.db, ws, n)?.issue;
+          if (!issue || issue.state !== "OPEN" || !issue.labels.includes("type:pbi")) return sc.bad(`#${n} は ${ws.name} の開いている PBI ではありません`);
         }
         const held = bundleHold(sc);
         if (held || starting) return sc.bad(held ? `束の作業中です（Task ${held.taskId}）。止めを解いてから始める` : "束を始めている途中です", 409);
@@ -33,19 +38,19 @@ export function bundleRoutes(sc: Pick<ServerContext, "json" | "bad" | "db" | "sc
         try {
           const read = loadProcess("p3-bundle", meta.path);
           def = read;
-          prompt = (runner) => buildBundlePrompt(parsed.data.pbis, { review: sc.settings().reviewRunner, runner }, read);
+          prompt = (runner) => buildBundlePrompt(parsed.data.pbis, { review: sc.settings().reviewRunner, runner, other: otherRepo(meta, ws), local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)) }, read);
           prompt("claude");
         } catch (e) {
           return sc.bad(`候補の定義を読めません: ${(e as Error).message ?? e}`, 409);
         }
         starting = true;
         try {
-          // the version to go back to is read first: between the Task's start and its hold nothing is waited on
-          const status = await sc.releaseStatus();
-          const base = "current" in status ? status.current ?? null : null;
-          const r = await sc.startMetaTask({ kind: "bundle", title: `まとめて入れる: ${parsed.data.pbis.map((n) => "#" + n).join(", ")}`, prompt, process: def.id, processReason: "bundle button", issues: [...new Set(parsed.data.pbis)].sort((a, b) => a - b) });
+          // the version to go back to is read first: between the Task's start and its hold nothing is waited on; only Switchboard's own bundle holds promotion
+          const status = ws.kind === "meta" ? await sc.releaseStatus() : null;
+          const base = status && "current" in status ? status.current ?? null : null;
+          const r = await sc.startMetaTask({ kind: "bundle", ws, title: `まとめて入れる: ${parsed.data.pbis.map((n) => "#" + n).join(", ")}`, prompt, process: def.id, processReason: "bundle button", issues: [...new Set(parsed.data.pbis)].sort((a, b) => a - b) });
           if ("error" in r) return sc.bad(r.error, r.status);
-          holdForBundle(sc, r.task.id, base);
+          holdForBundle(sc, r.task.id, base, ws);
           return sc.json(r.task, 201);
         } finally {
           starting = false;

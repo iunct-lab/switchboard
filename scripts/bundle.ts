@@ -6,7 +6,7 @@
 // exit: 0 = 済んだ（止めが無いときも） / 2 = 使い方の誤り・デーモンに届かない・答えが読めない
 import { readFileSync } from "node:fs";
 
-type Hold = { taskId: string; since: number; schedules: string[]; base: string | null };
+type Hold = { taskId: string; since: number; schedules: string[]; base: string | null; promotion: boolean };
 
 export async function bundle(o: { cmd: string | undefined; base: string; token: string; fetch: typeof fetch }): Promise<{ code: 0 | 2; out: string }> {
   if (o.cmd !== "release" && o.cmd !== "status") return { code: 2, out: "使い方: bun scripts/bundle.ts release | status" };
@@ -21,7 +21,7 @@ export async function bundle(o: { cmd: string | undefined; base: string; token: 
       return { code: 0, out: released ? `止めを解いた。戻した定期実行 ${restored?.length ?? 0} 件` : "止めはありません" };
     }
     const hold = body as Hold | null;
-    return { code: 0, out: hold ? `止め中: Task ${hold.taskId}、${new Date(hold.since).toISOString()} から、止めた定期実行 ${hold.schedules.length} 件` : "止めはありません" };
+    return { code: 0, out: hold ? `止め中: Task ${hold.taskId}、${new Date(hold.since).toISOString()} から、止めた定期実行 ${hold.schedules.length} 件、${hold.promotion === false ? "昇格は止めていない" : "昇格も止めている"}` : "止めはありません" };
   } catch (e) {
     return { code: 2, out: `デーモンに届かない: ${(e as Error).message}` };
   }

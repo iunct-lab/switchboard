@@ -4,16 +4,16 @@ import { bundle as m } from "./i18n/bundle.ts";
 import { jstClock } from "./time.ts";
 
 /** Whether a bundle can start, with the PBI numbers in the order chosen, or why not (empty = nothing to say yet). */
-export type BundleGate = { ok: true; pbis: number[] } | { ok: false; reason: string };
+export type BundleGate = { ok: true; workspaceId: string; pbis: number[] } | { ok: false; reason: string };
 
 /** A read that failed: the value to hand `bundleGate` instead of a list or hold it could not read. */
 export const UNREAD = "unread" as const;
 
 /**
- * Whether the selected rows can start a bundle, and why not when they cannot. The API reads the numbers in the
- * Switchboard workspace only, so the rows are judged by `workspaceId` (a number alone would start the bundle on a
- * different PBI of the same number): a hold standing, a row of another workspace, or fewer than two rows says no.
- * `metaId` null = the workspace list is not read yet, `hold` undefined = the hold is not read yet (unknown is not
+ * Whether the selected rows can start a bundle, and why not when they cannot. The API reads the numbers in the one
+ * workspace it is given, so the rows are judged by `workspaceId` (a number alone would start the bundle on a
+ * different PBI of the same number): a hold standing, rows of more than one workspace, or fewer than two rows says no.
+ * Any workspace may bundle; `metaId` only tells the warning which one is Switchboard itself. `metaId` null = the workspace list is not read yet, `hold` undefined = the hold is not read yet (unknown is not
  * "none"): no, with no reason to show. `UNREAD` = the read failed: no, with the reason to read again.
  */
 export function bundleGate(selected: BacklogItem[], metaId: string | null | typeof UNREAD, hold: BundleHold | null | undefined | typeof UNREAD): BundleGate {
@@ -21,10 +21,16 @@ export function bundleGate(selected: BacklogItem[], metaId: string | null | type
   if (hold === UNREAD) return { ok: false, reason: t(m.gateHoldUnread) };
   if (metaId === null || hold === undefined) return { ok: false, reason: "" };
   if (hold) return { ok: false, reason: t(m.gateHeld) };
-  const other = selected.find((i) => i.workspaceId !== metaId);
-  if (other) return { ok: false, reason: t(m.gateOther, { workspace: other.workspaceName, n: other.number }) };
-  if (selected.length < 2) return { ok: false, reason: t(m.gateOne) };
-  return { ok: true, pbis: selected.map((i) => i.number) };
+  const first = selected[0];
+  const other = first && selected.find((i) => i.workspaceId !== first.workspaceId);
+  if (first && other) return { ok: false, reason: t(m.gateMixed, { a: first.workspaceName, b: other.workspaceName }) };
+  if (!first || selected.length < 2) return { ok: false, reason: t(m.gateOne) };
+  return { ok: true, workspaceId: first.workspaceId, pbis: selected.map((i) => i.number) };
+}
+
+/** The warning in the confirmation: what starting stops. Switchboard itself stops every schedule and promotion; another repository stops only its own enabled schedules. */
+export function bundleWarning(workspaceId: string, workspaceName: string, metaId: string | null): string {
+  return workspaceId === metaId ? t(m.confirmWarn) : t(m.confirmWarnOther, { workspace: workspaceName });
 }
 
 /**
@@ -45,10 +51,10 @@ export function latestRead<T>(read: () => Promise<T>, set: (v: T | typeof UNREAD
 /** A hold whose record the daemon could not read: it still holds, but has no Task, time or version to show (`since` 0). */
 export const unreadableHold = (hold: BundleHold): boolean => hold.since === 0;
 
-/** The one line shown while the hold stands: how many schedules it stopped, since when, and the version to go back to. */
+/** The one line shown while the hold stands: how many schedules it stopped, since when, and (when promotion is held too) the version to go back to. */
 export function holdLine(hold: BundleHold, now: number): string {
   if (unreadableHold(hold)) return t(m.holdUnreadable);
-  return t(m.holdLine, { n: hold.schedules.length, since: jstClock(hold.since, now), base: hold.base ?? t(m.baseNone) });
+  return t(hold.promotion ? m.holdLine : m.holdLineSchedules, { n: hold.schedules.length, since: jstClock(hold.since, now), base: hold.base ?? t(m.baseNone) });
 }
 
 /**
@@ -71,3 +77,6 @@ export function bundleReasonLine(closed: string | null, gate: BundleGate): strin
   if (closed === t(m.closedHeld) && gate.reason === t(m.gateHeld)) return closed;
   return t(m.closedThen, { closed, next: gate.reason });
 }
+
+/** The question before releasing the hold: promotion is named only when the hold stopped it. */
+export const releaseConfirmText = (hold: BundleHold): string => t(hold.promotion ? m.releaseConfirm : m.releaseConfirmSchedules, { n: hold.schedules.length });

@@ -5,18 +5,22 @@ export const bundle = msgs({
   button: { ja: "1 本の枝でまとめて実装…", en: "Implement together on one branch…" },
   confirmTitle: { ja: "1 本の枝でまとめて実装", en: "Implement together on one branch" },
   confirmWarn: { ja: "始めると、有効な定期実行を全部止め、入れ切るまで昇格を止めます。", en: "Starting stops every enabled schedule and holds promotion until it is all in." },
+  confirmWarnOther: {
+    ja: "始めると、{workspace} の有効な定期実行を止めます（Switchboard の昇格と、ほかのリポジトリの定期実行は止めません）。",
+    en: "Starting stops the enabled schedules of {workspace} (it does not stop Switchboard's promotion or other repositories' schedules).",
+  },
   confirmNote: {
     ja: "向かないもの（判断待ち・保留・外の関門）は Task が外して理由を PBI に書きます。",
     en: "Ones that do not fit (waiting for a decision, on hold, behind an outside gate) are left out by the Task, with the reason written on the PBI.",
   },
   cancel: { ja: "やめる", en: "Cancel" },
-  gateOther: {
-    ja: "まとめて実装は、Switchboard 自身の PBI を 2 件以上選んだときだけ使えます（{workspace} の #{n} が入っています）",
-    en: "Implementing together works only with two or more PBIs of Switchboard itself ({workspace} #{n} is in the selection)",
+  gateMixed: {
+    ja: "まとめて実装は、同じリポジトリの PBI を 2 件以上選んだときだけ使えます（{a} と {b} が混ざっています）",
+    en: "Implementing together works only with two or more PBIs of the same repository ({a} and {b} are mixed)",
   },
   gateOne: {
-    ja: "まとめて実装は、Switchboard 自身の PBI を 2 件以上選んだときだけ使えます（1 件だけ選んでいます）",
-    en: "Implementing together works only with two or more PBIs of Switchboard itself (only one is selected)",
+    ja: "まとめて実装は、同じリポジトリの PBI を 2 件以上選んだときだけ使えます（1 件だけ選んでいます）",
+    en: "Implementing together works only with two or more PBIs of the same repository (only one is selected)",
   },
   gateHeld: { ja: "束の作業中は始められません", en: "Cannot start while a bundle is under way" },
   gateHoldUnread: {
@@ -37,6 +41,10 @@ export const bundle = msgs({
     ja: "束の作業中: 定期実行 {n} 件と昇格を止めています（{since} から、戻す先 {base}）",
     en: "Bundle under way: {n} schedules and promotion are stopped (since {since}, going back to {base})",
   },
+  holdLineSchedules: {
+    ja: "束の作業中: 定期実行 {n} 件を止めています（{since} から。昇格は止めていません）",
+    en: "Bundle under way: {n} schedules are stopped (since {since}; promotion is not stopped)",
+  },
   holdUnreadable: {
     ja: "束の作業中: 止めの記録が読めないため、定期実行と昇格を止めたものとして扱っています",
     en: "Bundle under way: the hold's record cannot be read, so schedules and promotion are treated as stopped",
@@ -47,6 +55,10 @@ export const bundle = msgs({
   releaseConfirm: {
     ja: "止めた定期実行 {n} 件を有効に戻し、昇格を通常に戻します。束のスタックが入り切っていなければ、途中の版が昇格することがあります。",
     en: "This turns the {n} stopped schedules back on and returns promotion to normal. If the bundle's stack is not all in, a half-way version may be promoted.",
+  },
+  releaseConfirmSchedules: {
+    ja: "止めた定期実行 {n} 件を有効に戻します。",
+    en: "This turns the {n} stopped schedules back on.",
   },
   releaseFailed: { ja: "止めを解けませんでした: {error}", en: "Could not release the hold: {error}" },
 });

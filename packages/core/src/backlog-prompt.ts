@@ -176,8 +176,26 @@ function directOther(other: OtherRepo): string {
   return `上の入口が指す不変条件のファイルは ${other.meta}/ops-kit/invariants.md です。そこを読んでください。worktree・枝・テストのコマンドは、このリポジトリの CLAUDE.md / AGENTS.md に書かれていればそれに従ってください。この Task には PBI も Task の Issue も無い。上の読み替えのうち PBI・Task の番号を使う行は、PBI の結果に書くものは PR（ローカルの変更）の本文に書き、\`Backlog-Task:\` の行は書かず（閉じる Task が無い。ほかの番号を書くとその Issue を閉じる）、Task を閉じる手順は飛ばし、枝の \`<Task>\` は \`sb/direct-<topic>\` と読む。`;
 }
 
-/** The first prompt of a 束: the `bundle` entry of the `p3-bundle` candidate with the PBIs to put in together and who reviews. */
-export function buildBundlePrompt(pbis: number[], opts: { review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p3-bundle")): string {
+/**
+ * The first prompt of a 束: the `bundle` entry of the `p3-bundle` candidate with the PBIs to put in together and who
+ * reviews, then, for another workspace, the same readings a process Task gets (`otherRepoRules`, with `merges`: a bundle
+ * merges) and where the invariants are; the type check, the tests and promotion are the repository's own CLAUDE.md / AGENTS.md.
+ * With a local backlog it adds how the Task-number lines read for a bundle, which has no Task Issue.
+ */
+export function buildBundlePrompt(pbis: number[], opts: { review?: ReviewSetting; runner?: RunnerId; other?: OtherRepo; local?: boolean; localForge?: boolean } = {}, def: ProcessDef = loadProcess("p3-bundle")): string {
   const body = renderEntry(def, "bundle", { pbis: pbis.map((n) => "#" + n).join(", "), reviewer: REVIEWER_WORDS[opts.review ?? "other"] });
-  return skillPathsFor(body, opts.runner ?? "claude");
+  const elsewhere = opts.local
+    ? `\n\n選んだ PBI はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, localForge: !!opts.localForge, merges: true }) : localBacklogRules({ localForge: opts.localForge, merges: true })}`
+    : opts.other ? `\n\n選んだ PBI はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: true })}` : "";
+  const inOther = opts.other ? `\n\n${bundleOther(opts.other)}` : "";
+  const noTask = opts.local ? `\n\n${BUNDLE_NO_TASK}` : "";
+  return skillPathsFor(`${body}${elsewhere}${inOther}${noTask}`, opts.runner ?? "claude");
 }
+
+/** What the `bundle` entry's own paths mean in another repository: the invariants are Switchboard's, the working rules are the repository's. */
+function bundleOther(other: OtherRepo): string {
+  return `不変条件のファイルは ${other.meta}/ops-kit/invariants.md です。そこを読んでください。worktree・枝・型検査・テスト・昇格の決まりとコマンドは、このリポジトリの CLAUDE.md / AGENTS.md に書かれていればそれに従ってください。`;
+}
+
+/** A bundle has PBIs and no Task Issue: how the local backlog's Task-number lines read for it, as the direct entry has them. */
+export const BUNDLE_NO_TASK = "この束には Task の Issue が無い。上の読み替えのうち Task の番号を使う行は、`Backlog-Task:` の行は書かず（閉じる Task が無い。選んだ PBI の番号を書くとマージでその PBI を閉じ、(7) で受け入れ条件を確かめる前に閉じてしまう）、Task を閉じる手順は飛ばし、枝の `sb/<番号>-<topic>`・`sb/<Task>-<topic>` は入口の `sb/bundle-<topic>` と読む。PBI は (7) のとおり、全部済んだものだけ閉じる。";

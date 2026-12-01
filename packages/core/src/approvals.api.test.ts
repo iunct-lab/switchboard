@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { AgentEvent, AskList, AskQuestion, StartOptions, Task } from "@switchboard/protocol";
+import type { AgentEvent, AskBatch, AskList, AskQuestion, StartOptions, Task } from "@switchboard/protocol";
 import { mergeGranted } from "../../../ops-kit/src/backlog-client.ts";
 import { loadConfig } from "./config.ts";
 import { StopReport } from "./stops.ts";
@@ -559,20 +559,23 @@ describe("approval batches", () => {
       expect((await x.batches()).map((y) => [y.id, y.asks.length])).toEqual([["batch:deploy", 3]]);
       // the questions as the card shows them go with the approval
       const askIds = (await x.batches())[0]!.asks.map((q) => q.askId);
-      // none chosen, one not in the batch, or no question ids → 400 and nothing sent
-      expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, askIds })).status).toBe(400);
-      expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id, "tk_nope"], askIds })).status).toBe(400);
+      const stopIds = (await x.batches())[0]!.asks.map((q) => q.stopId);
+      // none chosen, or no question / stop ids → 400; one not in the batch → 409; nothing sent
+      expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, askIds, stopIds })).status).toBe(400);
+      expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id, "tk_nope"], askIds, stopIds })).status).toBe(409);
       expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id] })).status).toBe(400);
-      expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id], askIds, policy: { scope: "once", target: "x", when: [], expiresAt: null } })).status).toBe(400);
+      // without the stop ids nothing is approved either
+      expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id], askIds })).status).toBe(400);
+      expect((await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id], askIds, stopIds, policy: { scope: "once", target: "x", when: [], expiresAt: null } })).status).toBe(400);
       expect(x.said(a).some((t) => t.includes("承認しました"))).toBe(false);
 
       // two presses at once: each Task is sent once, the second finds them gone from the batch
       const [r, again] = await Promise.all([
-        post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id, c2.id, a.id], askIds }).then(j),
-        post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [c2.id], askIds }),
+        post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id, c2.id, a.id], askIds, stopIds }).then(j),
+        post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [c2.id], askIds, stopIds }),
       ]);
       expect(r.sent).toEqual([a.id, c2.id]);
-      expect(again.status).toBe(400);
+      expect(again.status).toBe(409);
       expect(x.said(a).filter((t) => t === deployApprovedText("POST /api/daemon/promote"))).toHaveLength(1);
       expect(x.said(c2).filter((t) => t === deployApprovedText("aws cloudformation deploy"))).toHaveLength(1);
       // the one not chosen still waits
@@ -600,13 +603,14 @@ describe("approval batches", () => {
       const now = (await x.batches())[0]!;
       const idNow = now.asks.find((q) => q.taskId === a.id)!.askId;
       expect(idNow).not.toBe(seen.asks[0]!.askId);
-      const stale = await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id, b2.id], askIds: seen.asks.map((q) => q.askId) });
+      // the stop versions sent are the ones now: the 409 comes from the question ids alone
+      const stale = await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id, b2.id], askIds: seen.asks.map((q) => q.askId), stopIds: now.asks.map((q) => q.stopId) });
       expect(stale.status).toBe(409);
       expect(await stale.json()).toMatchObject({ error: "問いが新しくなりました", batch: { id: "batch:deploy", asks: [{ taskId: a.id, askId: idNow }, { taskId: b2.id }] } });
       await Bun.sleep(50);
       // nothing went to either Task, also not to the one whose question did not change
       expect([...x.said(a), ...x.said(b2)].filter((t) => t.includes("承認しました"))).toEqual([]);
-      const r = await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id], askIds: [idNow] });
+      const r = await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id], askIds: [idNow], stopIds: [now.asks.find((q) => q.taskId === a.id)!.stopId] });
       expect(r.status).toBe(200);
       expect(((await r.json()) as { sent: string[] }).sent).toEqual([a.id]);
       expect(x.said(a).filter((t) => t.includes("承認しました"))).toEqual([deployApprovedText("aws cloudformation deploy")]);
@@ -616,6 +620,65 @@ describe("approval batches", () => {
       rmSync(x.h, { recursive: true, force: true });
     }
   });
+  // the daemon, `approvalBatches` and `BatchAnswers` are the real ones; only the runner is a fake
+  test("deploy batch version: a stop version seen before the stop was reported again, a stop that moves while the Tasks before it are sent, and the stops of a Task that the approval does not answer", async () => {
+    const x = await boot(3);
+    const [a, b2, c2] = x.ts as [Task, Task, Task];
+    const approvals = (t: Task) => x.said(t).filter((q) => q.includes("承認しました"));
+    const approve = (taskIds: string[], seen: AskBatch["asks"]) => post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds, askIds: seen.map((q) => q.askId), stopIds: seen.map((q) => q.stopId) });
+    try {
+      x.c.tasks.recordStop(a.id, report({ id: "p", op: "POST /api/daemon/promote", target: "main", reason: "permission" }));
+      x.c.tasks.recordStop(b2.id, report({ id: "p", op: "sam deploy", target: "stack", reason: "permission" }));
+      // a Task with another permission stop of its own (not a deploy), then its deploy stop
+      x.c.tasks.recordStop(c2.id, report({ id: "m", op: "gh pr merge", target: "PR #1", reason: "permission" }));
+      await Bun.sleep(5); // the deploy stop is the newer one
+      x.c.tasks.recordStop(c2.id, report({ id: "p", op: "aws cloudformation deploy", target: "stack", reason: "permission" }));
+      const seen = (await x.batches())[0]!;
+      expect(seen.asks.map((q) => q.taskId)).toEqual([a.id, b2.id, c2.id]);
+
+      // (a) the stop was reported again as another operation: the stop version seen is not the one that stands. The listed
+      // question ids of now go with it, so the stop version alone is what turns it away
+      x.c.tasks.recordStop(a.id, report({ id: "p", op: "aws cloudformation deploy", target: "prod", reason: "permission" }));
+      const now = (await x.batches())[0]!;
+      const seenA = seen.asks.find((q) => q.taskId === a.id)!;
+      const nowA = now.asks.find((q) => q.taskId === a.id)!;
+      expect(nowA.stopId).not.toBe(seenA.stopId);
+      const stale = await post(x.b, "/api/asks/answer", { id: "batch:deploy", answer: { kind: "allow" }, taskIds: [a.id], askIds: [nowA.askId], stopIds: [seenA.stopId] });
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ error: "問いが新しくなりました", batch: { asks: [{ taskId: a.id, stopId: nowA.stopId }, { taskId: b2.id }, { taskId: c2.id }] } });
+      await Bun.sleep(50);
+      expect([...approvals(a), ...approvals(b2), ...approvals(c2)]).toEqual([]);
+
+      // (b) two Tasks chosen: while the first is sent, the second one's stop is reported again as another operation
+      const send = x.c.tasks.send.bind(x.c.tasks);
+      let calls = 0;
+      x.c.tasks.send = (async (...args: Parameters<typeof send>) => {
+        const t = await send(...args);
+        if (++calls === 1) x.c.tasks.recordStop(b2.id, report({ id: "p", op: "aws cloudformation deploy", target: "prod", reason: "permission" }));
+        return t;
+      }) as typeof send;
+      const mid = await approve([a.id, b2.id], now.asks.filter((q) => q.taskId !== c2.id));
+      x.c.tasks.send = send;
+      expect(mid.status).toBe(409);
+      expect(await mid.json()).toMatchObject({ error: "問いが新しくなりました", sent: [a.id], batch: { asks: [{ taskId: b2.id }, { taskId: c2.id }] } });
+      expect(approvals(a)).toEqual([deployApprovedText("aws cloudformation deploy")]);
+      expect(approvals(b2)).toEqual([]);
+
+      // (c) the approval answers the deploy stop only: the same Task's other permission stop stays a question of the person's
+      const asks = async () => ((await fetch(`${x.b}/api/asks`).then(j)) as AskList).asks.filter((q) => q.kind === "stop" && q.task?.id === c2.id);
+      // the list folds both stops of the Task into one card (the deploy stop's, the newer): the card the batch shows for it
+      expect((await asks()).map((q) => [q.id.includes("cloudformation"), q.state])).toEqual([[true, "open"]]);
+      const ok = await approve([c2.id], (await x.batches())[0]!.asks.filter((q) => q.taskId === c2.id));
+      expect(ok.status).toBe(200);
+      expect(approvals(c2)).toEqual([deployApprovedText("aws cloudformation deploy")]);
+      // only the deploy stop's series was answered: the merge stop is still the person's open question
+      expect((await asks()).map((q) => [q.id.includes("gh pr merge"), q.id.includes("cloudformation"), q.state]).sort()).toEqual([[false, true, "answered"], [true, false, "open"]]);
+    } finally {
+      await x.c.stop();
+      rmSync(x.h, { recursive: true, force: true });
+    }
+  });
+
 });
 
 describe("merge grants", () => {

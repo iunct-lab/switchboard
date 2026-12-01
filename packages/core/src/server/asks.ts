@@ -718,7 +718,7 @@ export function setupAsks(sc: Pick<ServerContextInit, "headMisses" | "batchAnswe
   /** One login / one approval for the Tasks of a batch. */
   sc.batchAnswers = new BatchAnswers({
     // the person approved this Task's own operation: not copied to a shadow running alongside it
-    send: (taskId, text) => sc.tasks.send(taskId, text, { mirror: false }),
+    send: (taskId, text, opts) => sc.tasks.send(taskId, text, { ...opts, mirror: false }),
     task: (id) => sc.db.getTask(id),
     stopRecords: (id) => sc.db.listStopRecords([id]),
     batches: async () => (await sc.currentAsks()).batches,
