@@ -9,7 +9,8 @@ import type { Filed, OpenRequest } from "./file-request";
 import { stepWithIdle } from "./local-ci";
 import { ciSteps } from "./ci";
 import { OffloadStartError, stepsOf, type Offload } from "./local-ci-offload";
-import { baseTreeTar, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, tagCi, tagCiExit, tagResult, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, tagCi, tagCiExit, tagResult, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { failLines } from "./tag-ci-container.ts";
 
 const ciYml = await Bun.file(new URL("../.github/workflows/ci.yml", import.meta.url)).text();
 const ciTs = await Bun.file(new URL("./ci.ts", import.meta.url)).text();
@@ -24,7 +25,7 @@ const CHECK = "bun scripts/perf-ratchet.ts check perf-result.json --base perf-ba
  * A fake clone of o/r: `tags` newest first, each with its Release body (null = no Release) and how its CI goes
  * (`fail`: the step's script that fails and its output; none = every step passes). Edits of a Release change its body.
  */
-function fake(tags: Array<{ tag: string; body: string | null; at?: number; fail?: { at: string; output: string }; merged?: false; budget?: string; slowTest?: number }>, yml = ciYml, select?: string | Error, changed = "") {
+function fake(tags: Array<{ tag: string; body: string | null; at?: number; fail?: { at: string; output: string }; merged?: false; budget?: string; slowTest?: number; container?: true }>, yml = ciYml, select?: string | Error, changed = "") {
   const bodies = new Map(tags.map((t) => [t.tag, t.body]));
   const ran: Array<{ tag: string; script: string }> = [];
   const viewed: string[] = [];
@@ -65,6 +66,10 @@ function fake(tags: Array<{ tag: string; body: string | null; at?: number; fail?
         await Bun.write(`${dir}/.github/workflows/ci.yml`, yml);
         await Bun.write(`${dir}/scripts/ci.ts`, ciTs);
         if (select !== undefined) await Bun.write(`${dir}/scripts/test-select.ts`, "");
+        if (tags.find((t) => t.tag === tagOfDir(dir))?.container) {
+          await Bun.write(`${dir}/container/e2e-release.sh`, "");
+          await Bun.write(`${dir}/container/e2e.sh`, "");
+        }
         const budget = tags.find((t) => t.tag === tagOfDir(dir))?.budget;
         if (budget !== undefined) await Bun.write(`${dir}/scripts/perf-budget.json`, budget);
       }
@@ -1541,6 +1546,133 @@ describe("tag-ci: the build off the host", () => {
         expect(envs.length).toBeGreaterThan(0);
         for (const e of envs) expect([e.PERF_BASE_REF, "PERF_ENV" in e]).toEqual(["v1.0.0", false]);
       }
+    });
+  });
+
+  describe("the container's E2E", () => {
+    /** The build's `exec` (the E2E scripts, each in a build of its own) with the codes it returns per command; the CI's own build is `fakeOffload`'s and passes. */
+    function execOffload(codes: Record<string, number> = {}, failing?: { at: string; output: string }) {
+      const base = fakeOffload(failing);
+      const execs: Array<{ command: string; cwd: string; size: string }> = [];
+      const offload: Offload = {
+        ...base.offload,
+        exec: async (command, cwd, o) => {
+          execs.push({ command, cwd, size: o.size });
+          const code = codes[command] ?? 0;
+          return { code, output: code === 0 ? "ok" : `step 1\nFAIL: v0.3.0 did not come up\nsb-offload: exit ${code}` };
+        },
+      };
+      return { offload, execs, base };
+    }
+    const walk = (tags: Parameters<typeof fake>[0], o: ReturnType<typeof execOffload>) => {
+      const h = offloaded(tags, o.base);
+      return { f: h.f, run: (self = true) => tagCi({ ...h.d, offload: o.offload, ...(self ? { containerE2E: true as const } : {}) }, "o/r", "/repo", CACHE, NO_HOST) };
+    };
+
+    test("both E2E exit 0: each runs in its own medium build of the tag's tree and the tag passes", async () => {
+      const o = execOffload();
+      const r = await walk([{ tag: "v1.0.0", body: "", container: true }], o).run();
+      expect(r.map((x) => x.result)).toEqual(["pass"]);
+      expect(o.execs.map((e) => `${e.command} ${e.size}`)).toEqual(["bash container/e2e-release.sh medium", "bash container/e2e.sh medium"]);
+      expect(o.execs[0]!.cwd).toMatch(/switchboard\.tag-ci-v1\.0\.0\./);
+    });
+
+    test("container/e2e-release.sh exiting 1 fails the tag, and the Release's ## CI names it with its last lines; the other script still runs", async () => {
+      const o = execOffload({ "bash container/e2e-release.sh": 1 });
+      const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);
+      const r = await w.run();
+      expect(r.map((x) => x.result)).toEqual(["fail"]);
+      expect(tagCiExit(r)).toBe(1);
+      expect(r[0]!.step).toBe("container/e2e-release.sh");
+      expect(o.execs).toHaveLength(2);
+      const body = w.f.bodies.get("v1.0.0")!;
+      expect(tagResult(body, shaOf("v1.0.0"))).toBe("fail");
+      expect(failedIn(body)).toEqual({ step: "container/e2e-release.sh", fails: expect.arrayContaining(["FAIL: v0.3.0 did not come up"]) });
+      expect(causeIn(body, shaOf("v1.0.0"))).toBe("コードの失敗");
+    });
+
+    test("no sb-offload: neither is run, one line says so, and the result is the CI steps' alone", async () => {
+      const f = fake([{ tag: "v1.0.0", body: "", container: true }]);
+      const r = await tagCi({ ...f.d, containerE2E: true }, "o/r", "/repo", CACHE, NO_HOST);
+      expect(r.map((x) => x.result)).toEqual(["pass"]);
+      expect(f.bodies.get("v1.0.0")).toContain("コンテナの E2E: 回していない（sb-offload が無い）");
+      // a build that cannot run a command alone is the same
+      const o = execOffload();
+      delete o.offload.exec;
+      const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);
+      expect((await w.run()).map((x) => x.result)).toEqual(["pass"]);
+      expect(w.f.bodies.get("v1.0.0")).toContain("コンテナの E2E: 回していない");
+    });
+
+    test("another repository's tag (--repo) runs neither script of the same path and says nothing of them", async () => {
+      const o = execOffload({ "bash container/e2e-release.sh": 1, "bash container/e2e.sh": 1 });
+      const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);
+      expect((await w.run(false)).map((x) => x.result)).toEqual(["pass"]);
+      expect(o.execs).toEqual([]);
+      expect(w.f.bodies.get("v1.0.0")).not.toContain("コンテナの E2E");
+    });
+
+    test("a build that ended without the command's exit line (no free build, a stopped build) judges nothing: no mark", async () => {
+      const o = execOffload();
+      o.offload.exec = async () => ({ code: 1, output: "sb-offload: 2 builds are running; waiting for one to end\nsb-offload: no free build in 15 minutes (2 run at a time)" });
+      const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);
+      expect(await w.run()).toEqual([]);
+      expect(tagResult(w.f.bodies.get("v1.0.0") ?? "", shaOf("v1.0.0"))).toBeNull();
+      // the CI build's record stays: the next run reads that result again and runs only the E2E anew
+      expect(readdirSync(tagPendingDirOf(CACHE))).toHaveLength(1);
+      rmSync(tagPendingDirOf(CACHE), { recursive: true, force: true });
+    });
+
+    test("a failure already found is written even when an E2E build ended without its exit line: a failed CI step, or the other script", async () => {
+      const noBuild = { code: 1, output: "sb-offload: no free build in 15 minutes (2 run at a time)" };
+      const ci = execOffload({}, { at: "bun test", output: "(fail) a > b\n1 fail" });
+      ci.offload.exec = async () => noBuild;
+      const w = walk([{ tag: "v1.0.0", body: "", container: true }], ci);
+      expect((await w.run()).map((x) => x.result)).toEqual(["fail"]);
+      expect(tagResult(w.f.bodies.get("v1.0.0")!, shaOf("v1.0.0"))).toBe("fail");
+      expect(w.f.bodies.get("v1.0.0")).toContain("は判定できなかった");
+      const e2e = execOffload();
+      e2e.offload.exec = async (command) => (command.includes("e2e-release") ? { code: 1, output: "FAIL: image build\nsb-offload: exit 1" } : noBuild);
+      const v = walk([{ tag: "v1.0.0", body: "", container: true }], e2e);
+      expect((await v.run()).map((x) => x.result)).toEqual(["fail"]);
+      expect(failedIn(v.f.bodies.get("v1.0.0")!)).toEqual({ step: "container/e2e-release.sh", fails: ["FAIL: image build"] });
+      expect(v.f.bodies.get("v1.0.0")).toContain("container/e2e.sh（sb-offload exit 1） は判定できなかった");
+    });
+
+    test("a script whose log says sb-offload: exit 0 passed, even when sb-offload ended non-zero after it", async () => {
+      const o = execOffload();
+      o.offload.exec = async () => ({ code: 1, output: "PASS\nsb-offload: exit 0\nsb-offload: could not read the state of p:aaaa" });
+      const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);
+      expect((await w.run()).map((x) => x.result)).toEqual(["pass"]);
+    });
+
+    test("a FAIL: line's run ids (a Task's id, a commit's sha) are replaced, so the same failure keeps the same lines", () => {
+      const a = failLines(`FAIL: timed out: task task_0123456789ab done\nFAIL: current is x, not the clone's HEAD (${"a".repeat(40)})\nsb-offload: exit 1`, 1);
+      const b = failLines(`FAIL: timed out: task task_ba9876543210 done\nFAIL: current is x, not the clone's HEAD (${"b".repeat(40)})\nsb-offload: exit 1`, 1);
+      expect(a).toEqual(b);
+      expect(a).toEqual(["FAIL: timed out: task task_ID done", "FAIL: current is x, not the clone's HEAD (SHA)"]);
+    });
+
+    test("a failure's lines are its FAIL: lines, the same from build to build, so its request title is the same", async () => {
+      const log = (stamp: string, build: string) => ["FAIL: v0.3.0 (ok) is promoted", ...Array.from({ length: 30 }, (_, i) => `switchboard-1  | ${stamp} daemon line ${i}`), "sb-offload: exit 1", `[Container] ${stamp} Phase complete: BUILD State: SUCCEEDED`, `sb-offload: sent the work tree and started p:${build} (medium)`].join("\n");
+      const title = async (stamp: string, build: string) => {
+        const o = execOffload();
+        o.offload.exec = async (command) => ({ code: command.includes("e2e-release") ? 1 : 0, output: log(stamp, build) });
+        const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);
+        await w.run();
+        const f = failedIn(w.f.bodies.get("v1.0.0")!)!;
+        expect(f.fails).toEqual(["FAIL: v0.3.0 (ok) is promoted"]);
+        return failureRequest({ tag: "v1.0.0", sha: shaOf("v1.0.0"), ...f, lastPass: null, commits: [] }, "2026-12-01", NO_HOST).title;
+      };
+      expect(await title("2026/12/01 01:00:00", "aaaa")).toBe(await title("2026/12/01 05:00:00", "bbbb"));
+    });
+
+    test("a tag whose tree has no container/e2e-release.sh runs neither, even with a build that would fail", async () => {
+      const o = execOffload({ "bash container/e2e-release.sh": 1, "bash container/e2e.sh": 1 });
+      const w = walk([{ tag: "v1.0.0", body: "" }], o);
+      expect((await w.run()).map((x) => x.result)).toEqual(["pass"]);
+      expect(o.execs).toEqual([]);
+      expect(w.f.bodies.get("v1.0.0")).toContain("このタグに container/e2e-release.sh が無い");
     });
   });
 });

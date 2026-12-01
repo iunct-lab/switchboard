@@ -62,12 +62,15 @@ type RawIssue = {
 type GqlError = { type?: string; path?: Array<string | number>; message?: string };
 type Vars = Record<string, string | number>;
 
+/** The query asks for what GitHub charged for it (`rateLimit.cost`, free to ask for), so the call's record holds the points; a query is a block, and the field goes before its last `}`. */
+const withCost = (query: string) => query.replace(/\}\s*$/, " rateLimit{ cost } }");
+
 /**
  * One GraphQL call. `partial`: an alias GitHub answered with NOT_FOUND / FORBIDDEN is an answer (null data plus the
  * error), not a failure; every other error fails the import.
  */
 async function graphql(gh: GhRunner, cwd: string, query: string, vars: Vars, partial = false): Promise<{ data: any; errors: GqlError[] }> {
-  const args = ["api", "graphql", "--include", "-f", `query=${query}`, ...Object.entries(vars).flatMap(([k, v]) => (typeof v === "number" ? ["-F", `${k}=${v}`] : ["-f", `${k}=${v}`]))];
+  const args = ["api", "graphql", "--include", "-f", `query=${withCost(query)}`, ...Object.entries(vars).flatMap(([k, v]) => (typeof v === "number" ? ["-F", `${k}=${v}`] : ["-f", `${k}=${v}`]))];
   const r = await gh(args, cwd);
   let answer: { data?: unknown; errors?: GqlError[] } | null = null;
   try {

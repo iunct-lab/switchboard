@@ -12,7 +12,6 @@ import { questionsAnswered } from "./backlog-comments.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { closesOf } from "./backlog-fetch.ts";
 import type { StoredRecords } from "../../../ops-kit/src/backlog-client.ts";
-import { parseCompared } from "../../../ops-kit/src/review-compare.ts";
 
 export type RawComment = { createdAt: string; body: string };
 export type RawPr = { number: number; createdAt: string; mergedAt: string | null; comments: RawComment[] };
@@ -30,7 +29,6 @@ export type RawPbi = {
 
 /** The same shape as merge-gate's review mark, plus DAK (the extra reviewer). */
 const REVIEW = /^\[(codex|claude|dak)\] review/;
-const COMPARE = /^\[(codex|claude|dak)\] compare/;
 const CLAIM = /^(<!-- parallel-guard:task-claim -->|着手)/m; // a line of its own, not only the comment's first
 const CLAIM_TOKEN = /^<!-- parallel-guard:task-claim (\S+) -->/m;
 const WITHDRAW = /<!-- parallel-guard:withdraw (\S+) -->/; // a Task that yielded takes its claim back: it had not started
@@ -79,13 +77,9 @@ function userWait(comments: RawComment[]): number {
   return total;
 }
 
-/**
- * One PR's review rounds, and the REGRESSION lines of its last comparison with main that can be read (`parseCompared`, the reader
- * `ops-kit review-compare` uses; a comparison it finds unreadable is passed over, as `review-compare check` refuses it); null = none.
- */
+/** One PR's review rounds. */
 export function prRecord(p: RawPr): FlowPrRecord {
-  const last = sorted(p.comments).filter((c) => COMPARE.test(c.body)).map((c) => parseCompared(c.body)).filter((c) => c.bad.length === 0).at(-1);
-  return { number: p.number, reviews: p.comments.filter((c) => REVIEW.test(c.body)).length, regressions: last ? last.rows.filter((r) => r.cls === "REGRESSION").length : null };
+  return { number: p.number, reviews: p.comments.filter((c) => REVIEW.test(c.body)).length };
 }
 
 export function flowOfPbi(raw: RawPbi, requestCreatedAt: string | null): Omit<FlowPbi, "tasks" | "process" | "repo" | "url"> {
@@ -301,6 +295,60 @@ export async function fetchFlow(gh: GhRunner, cwd: string, repo: string | null, 
   return { reads, prs, spent, cutPbis: reads.filter((r) => r.issues.some((n) => cut.has(n))).map((r) => r.pbi.number), growth };
 }
 
+// git revert's own line: the full sha and a period (", reversing" for a merge commit). Prose quoting it is not a revert.
+const REVERTS = /^This reverts commit ([0-9a-f]{40})(?:\.|, reversing)$/gm;
+
+/** `gh api` of a sha GitHub does not have (a branch's pre-rebase commit that was never pushed). */
+const NO_COMMIT = /HTTP (404|422)/;
+
+async function restJson(gh: GhRunner, cwd: string, args: string[], missing?: unknown): Promise<any> {
+  const r = await gh(["api", "-X", "GET", ...args], cwd);
+  if (r.code !== 0 && missing !== undefined && NO_COMMIT.test(r.stderr)) return missing;
+  if (r.code !== 0) throw new FlowError(`gh api ${args[0]} が失敗しました: ${r.stderr.trim().split("\n")[0] || r.code}`);
+  try { return JSON.parse(r.stdout); } catch { throw new FlowError(`gh api ${args[0]} の応答を読めませんでした`); }
+}
+
+/**
+ * The numbers of the merged PRs that a later PR reverted: for each commit R on the default branch committed on or after `since`
+ * whose message says `This reverts commit <S>` (GitHub's commit search, every page), the merged PRs S came in minus the merged PRs R
+ * came in (`commits/<sha>/pulls`). A revert inside the same PR, an S that came in no merged PR, and an S GitHub does not have
+ * (404 / 422: a pre-rebase commit) add nothing; a PR reverted twice is one. Only git's own revert line counts, not prose quoting it.
+ * A failed read, an answer that cannot be read, and a search GitHub answered incompletely or over its 1,000-result cap are a FlowError.
+ */
+export async function fetchRevertedPrs(gh: GhRunner, cwd: string, repo: string, since: string): Promise<Set<number>> {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new FlowError(`リポジトリ名の形が違います: ${repo}`);
+  const PER_PAGE = 100;
+  const reverts: Array<{ sha: string; message: string }> = [];
+  for (let page = 1; ; page++) {
+    const j = await restJson(gh, cwd, ["search/commits", "-f", `q=repo:${repo} "This reverts commit" committer-date:>=${since.slice(0, 10)}`, "-f", `per_page=${PER_PAGE}`, "-f", `page=${page}`]);
+    if (!Array.isArray(j?.items) || typeof j.total_count !== "number") throw new FlowError("gh api search/commits の応答を読めませんでした");
+    if (j.incomplete_results === true) throw new FlowError("gh api search/commits の結果が途中まででした（GitHub の検索の打ち切り）");
+    if (j.total_count > SEARCH_MAX) throw new FlowError(`gh api search/commits の当たりが ${j.total_count} 件で、検索の上限 ${SEARCH_MAX} 件を超えます（--days を短く）`);
+    for (const it of j.items) reverts.push({ sha: String(it.sha), message: String(it.commit?.message ?? "") });
+    if (j.items.length === 0 || page * PER_PAGE >= j.total_count) break;
+  }
+  const prsOf = new Map<string, Promise<Set<number>>>();
+  const mergedPrsOf = (sha: string): Promise<Set<number>> => {
+    let p = prsOf.get(sha);
+    if (!p) {
+      p = restJson(gh, cwd, [`repos/${repo}/commits/${sha}/pulls`], []).then((j) => {
+        if (!Array.isArray(j)) throw new FlowError(`gh api commits/${sha}/pulls の応答を読めませんでした`);
+        return new Set<number>(j.filter((x) => x?.merged_at).map((x) => Number(x.number)));
+      });
+      prsOf.set(sha, p);
+    }
+    return p;
+  };
+  const out = new Set<number>();
+  for (const r of reverts) {
+    for (const m of r.message.matchAll(REVERTS)) {
+      const own = await mergedPrsOf(r.sha);
+      for (const n of await mergedPrsOf(m[1]!)) if (!own.has(n)) out.add(n);
+    }
+  }
+  return out;
+}
+
 const WEEK_COUNTS = ["pbiOpened", "pbiClosed", "requestOpened", "requestClosed", "net", "deferredTasks", "deferredIssues"] as const;
 
 /**
@@ -383,8 +431,9 @@ const latest = (xs: Array<number | null | undefined>): number | null => { const 
  * merges (`prs`, the merged PRs read). A Task is added once by its id and a PR once by its number, so a bundle that took
  * several PBIs is not counted per PBI. `few`: under 3 PBIs. `costUsd` is null when no PBI of the way had its Tasks read (no DB);
  * `costPerSp` divides the cost of the PBIs with Story Points by their Story Points.
+ * `reverted`: the numbers of the PRs a later PR reverted (`fetchRevertedPrs`); `revertedPrs` is how many of the way's PRs are in it, null when it is null (not read).
  */
-export function byProcess(pbis: FlowPbi[], prs: StoredFlowPr[]): FlowProcessRow[] {
+export function byProcess(pbis: FlowPbi[], prs: StoredFlowPr[], reverted: Set<number> | null): FlowProcessRow[] {
   const merged = new Map(prs.map((p) => [p.number, p]));
   return PROCESS_ORDER.flatMap((process) => {
     const of = pbis.filter((p) => p.process === process);
@@ -410,10 +459,9 @@ export function byProcess(pbis: FlowPbi[], prs: StoredFlowPr[]): FlowProcessRow[
     for (const p of of) for (const r of p.prs) records.set(r.number, r);
     for (const p of of) for (const n of p.tasks?.bundlePrs ?? []) { const m = merged.get(n); if (m && !records.has(n)) records.set(n, prRecord(m)); }
     const rs = [...records.values()];
-    const compared = rs.filter((r) => r.regressions !== null);
     return [{
       process, pbis: of.length, storyPoints, toMainP50: median(toMain), toCloseP50: median(toClose), costUsd, costPerSp: pointedSp > 0 ? costOf(pointed) / pointedSp : null,
-      reviewsP50: median(rs.map((r) => r.reviews)), regressions: compared.reduce((s, r) => s + r.regressions!, 0), comparedPrs: compared.length, prs: rs.length, few: of.length < 3,
+      reviewsP50: median(rs.map((r) => r.reviews)), revertedPrs: reverted === null ? null : rs.filter((r) => reverted.has(r.number)).length, prs: rs.length, few: of.length < 3,
     }];
   });
 }

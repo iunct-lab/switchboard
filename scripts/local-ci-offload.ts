@@ -40,6 +40,11 @@ export interface Offload {
   collect: (build: string) => Promise<{ code: number; output: string }>;
   /** Whether the installed `sb-offload` takes `flag` (`--base-tree`, `--image-root`: its usage names it; the host's is replaced only at boot, so an older one may not). Not given = it does. */
   knows?: (flag: string) => Promise<boolean>;
+  /**
+   * `command` in a build of its own (`sb-offload --size <size> <command>`: the default image, which has docker, not the ci image), with `cwd`'s work tree sent, waited for in this process:
+   * its code is the command's (sb-offload's own 124 timed out / 130 stopped / 1 failed before it) and its log. The container's E2E (scripts/tag-ci-container.ts) is the one that runs this way. Not given = no such build.
+   */
+  exec?: (command: string, cwd: string, o: { size: OffloadSize }) => Promise<{ code: number; output: string }>;
 }
 
 /** Written by the steps' script before anything else, on the tmpfs the root script mounts (the steps' user can write it, the root shell reads it). */
@@ -245,6 +250,11 @@ export function hostOffload(): Offload | undefined {
       // sb-offload writes the image build's started line to stderr (only the ci build's goes to stdout)
       const image = `${out}\n${err}`.split("\n").map((l) => /^sb-offload: no ci image \S+ yet; building it, started (\S+)$/.exec(l.trim())?.[1]).find((b) => b);
       return { build, ...(image ? { image } : {}) };
+    },
+    exec: async (command, cwd, o) => {
+      const p = Bun.spawn([bin, "--size", o.size, command], { cwd, env, stdout: "pipe", stderr: "pipe" });
+      const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      return { code, output: `${out}${err}` };
     },
     collect: async (build) => {
       const p = Bun.spawn([bin, "--collect", build], { env, stdout: "pipe", stderr: "pipe" });

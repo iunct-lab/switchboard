@@ -6,6 +6,7 @@
  */
 export const RULINGS_HEADING = "### Rulings";
 export const VIEWPOINTS_HEADING = "### Viewpoints";
+const NOTES_HEADING = "### Notes";
 
 const MATERIAL =
   "Material, in `_review/`: `handled.md` (earlier findings with the implementer's replies), the output of each round of the review, `viewpoints.md` (the viewpoints the review was to look at), `tests/` (the tests the change added), `pbi.md` (the PBI: acceptance criteria, out of scope, decision log), `design-rules.md` (the repository's design rules) and the `docs/design` files that concern the places the findings point at.";
@@ -34,13 +35,16 @@ export function arbiterPrompt(followUp: boolean): string {
     "One line per viewpoint (write `- none` when `viewpoints.md` is empty):",
     "- <viewpoint> — covered|missing",
     "",
+    `Anything else you want on record (what you read, what was not there, what you ran) goes after the two sections, under a \`${NOTES_HEADING}\` heading — never inside them.`,
+    "",
     "This ruling is for the record the app keeps of the job; a comment copied to the pull request is for display only.",
   ]
     .filter((l, i, a) => !(l === "" && a[i - 1] === ""))
     .join("\n");
 }
 
-export const RULING_ROW = /^- \[(implementer|reviewer|fixed)\] `([^`\t]+?:\d+)` — rule: (.+)$/;
+/** The place is the finding's, as a review writes it: `path:line` or `path:line-line`. */
+export const RULING_ROW = /^- \[(implementer|reviewer|fixed)\] `([^`\t]+?:\d+(?:-\d+)?)` — rule: (.+)$/;
 /** A ruling row for the reviewer that names a rule: the finding stands until a follow-up round writes it `[fixed]`. */
 export function standsForReviewer(row: string): boolean {
   const m = RULING_ROW.exec(row);
@@ -48,6 +52,46 @@ export function standsForReviewer(row: string): boolean {
 }
 
 const VIEWPOINT = /^- (.+?) — (covered|missing)$/;
+// A line of the notes that is still read as a row, whatever its marker (a bullet, a number, a table bar, none). The list
+// is the limit of what the notes are searched for; a ruling worded in any other way inside the notes is not read:
+// - it opens with a bracket, or with a side (`implementer`, `reviewer`, `fixed`), or has a side in brackets or in a table cell;
+// - it has `rule:`;
+// - it has a verdict (`covered`, `missing`) after a dash (`—`, `–`, or a `-` with a space before it inside the line), after a colon, or in a table cell.
+// A side or a verdict may be in emphasis (`**`, `__`, backticks).
+const MARKER = String.raw`^\s*(?:[-*+]|\d+[.)]|\|)?\s*`;
+/** What may stand between a marker, a bar or a separator and the word: spaces and emphasis marks, in any order (`**security:** missing`). */
+const EMPHASIS = String.raw`[\s\`*_]*`;
+/** The word with no letter on either side (`\b` would not end a word at the `_` of an emphasis). */
+const word = (w: string) => `(?<![a-z])(?:${w})(?![a-z])`;
+const SIDE = word("implementer|reviewer|fixed");
+const VERDICT = word("covered|missing");
+/** One alternative per shape of the list above; the test has a line for each that no other alternative matches. */
+export const NOTE_ROW_SHAPES = {
+  "opens with a bracket": String.raw`${MARKER}\[`,
+  "opens with a side": `${MARKER}${EMPHASIS}${SIDE}`,
+  "a side in brackets": String.raw`\[[^\]]*${SIDE}[^\]]*\]`,
+  "a side or a verdict after a table bar": String.raw`\|${EMPHASIS}(?:${SIDE}|${VERDICT})`,
+  "a side or a verdict before a table bar": String.raw`(?:${SIDE}|${VERDICT})${EMPHASIS}\|`,
+  "rule:": "(?<![a-z])rule:",
+  "a verdict after a dash or a colon": String.raw`(?:[—–:]|\S\s+-)${EMPHASIS}${VERDICT}`,
+};
+const NOTE_ROW = new RegExp(Object.values(NOTE_ROW_SHAPES).join("|"), "i");
+
+/**
+ * The rows of a section. Every line is a row, so one off the format is unreadable — until, after at least one row that
+ * reads (or `- none`), a line comes that is neither empty nor a list item. From that line on the text is the arbiter's
+ * own notes (a sentence, then bullets or a table, with no heading of their own): there only a line that says a side or a
+ * verdict (`NOTE_ROW`) is still read, as a row of this section. So a note after the rows does not make them unreadable,
+ * while a ruling or a viewpoint written off the format, before the rows or after a note, still is.
+ */
+function rowsOf(lines: string[], row: RegExp): string[] {
+  let read = false;
+  const note = lines.findIndex((l) => {
+    if (l === "- none" || row.test(l)) read = true;
+    return read && l.trim() !== "" && !l.startsWith("- ");
+  });
+  return note < 0 ? lines : [...lines.slice(0, note), ...lines.slice(note).filter((l) => NOTE_ROW.test(l))];
+}
 
 /** Splits the text into the lines of one section (to the next `### ` heading); a heading inside a fence is not one. */
 export function section(lines: string[], heading: string): string[] | null {
@@ -72,7 +116,7 @@ export function section(lines: string[], heading: string): string[] | null {
 /**
  * reviewerSide: rulings for the reviewer that name a rule (a `none` rule, in any case or in backticks, reads as the implementer's
  * side; `fixed` is a reviewer-side ruling the follow-up round found fixed);
- * missing: viewpoints no round looked at; unreadable: a missing section or a line that does not parse.
+ * missing: viewpoints no round looked at; unreadable: a missing section or a row (`rowsOf`) that does not parse.
  */
 export function checkRulings(text: string): { reviewerSide: string[]; missing: string[]; unreadable: string[] } {
   const lines = text.split("\n").map((l) => l.trimEnd());
@@ -83,13 +127,13 @@ export function checkRulings(text: string): { reviewerSide: string[]; missing: s
   const viewpoints = section(lines, VIEWPOINTS_HEADING);
   if (!rulings) unreadable.push(`no \`${RULINGS_HEADING}\` section`);
   if (!viewpoints) unreadable.push(`no \`${VIEWPOINTS_HEADING}\` section`);
-  for (const l of rulings ?? []) {
+  for (const l of rowsOf(rulings ?? [], RULING_ROW)) {
     if (l.trim() === "" || l === "- none") continue;
     const m = RULING_ROW.exec(l);
     if (!m) unreadable.push(l);
     else if (standsForReviewer(l)) reviewerSide.push(l);
   }
-  for (const l of viewpoints ?? []) {
+  for (const l of rowsOf(viewpoints ?? [], VIEWPOINT)) {
     if (l.trim() === "" || l === "- none") continue;
     const m = VIEWPOINT.exec(l);
     if (!m) unreadable.push(l);

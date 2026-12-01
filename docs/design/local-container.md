@@ -40,6 +40,8 @@ SWITCHBOARD_REPO_ROOT=/home/switchboard/repos/<name> bash container/up.sh
 
 Pass the variable on every `up.sh`. The two sources are not mixed in one `sb-home`: a start without the variable, on a volume whose releases were built from a clone, stops and says so, and nothing is replaced.
 
+To bring the history of an environment that does not use Docker (an install from a Release, or the EC2 host), start with section 9 instead of `up.sh` alone.
+
 No AWS setting is needed or read in either case. The daemon starts as a stand-alone instance: no starter, no EC2 instance, no automatic stop.
 
 ## 2. Log in and bring your repositories
@@ -53,7 +55,7 @@ Then add repositories on the Settings screen with `From GitHub`: they are cloned
 
 ## 3. What is kept and what is not
 
-Four named volumes are mounted, and they are the only state that survives recreating the container:
+Five named volumes are mounted, and they are the only state that survives recreating the container:
 
 | Volume | Mounted at | Holds |
 |---|---|---|
@@ -61,6 +63,7 @@ Four named volumes are mounted, and they are the only state that survives recrea
 | `sb-claude` | `~/.claude` | Claude Code's login and the session files that `--resume` reads |
 | `sb-codex` | `~/.codex` | Codex's login and sessions |
 | `sb-repos` | `~/repos` | the repositories and their worktrees |
+| `sb-knowledge` | `~/Knowledge` | the Markdown notes (rules, commands, notes) the daemon reads and writes; the same place as on the EC2 host |
 
 Compose prefixes the volume names with the project name, which `container/compose.yaml` fixes as `switchboard` (so `switchboard_sb-home` and so on; `docker volume ls` shows them).
 
@@ -68,13 +71,13 @@ The running version is therefore the volume's: after `up.sh` is run again, after
 
 Everything else in the container's HOME is part of the container and is gone after it is recreated (for example after `up.sh` rebuilds the image with new tools, or after `docker compose down` followed by `up`). That includes `~/.config/gh` (your GitHub login), `~/.gitconfig`, and `~/.claude.json` (Claude Code's first-run setup and folder trust). After a recreate, log in and set these again (section 2). Only `docker compose stop` / `start` and a restart of the engine keep the container itself.
 
-A container made before this (it ran the code in the image directly, with no sb-rescue) is moved by starting it again from a current tree with the steps of section 1: the image is rebuilt, the container recreated, and the first release built into `sb-home` beside the database, which is used as it is (the new version migrates it, taking a snapshot first). Nothing moves by itself; until then the old container keeps running the old image.
+A container made before this (it ran the code in the image directly, with no sb-rescue) is moved by starting it again from a current tree with the steps of section 1: the image is rebuilt, the container recreated, and the first release built into `sb-home` beside the database, which is used as it is (the new version migrates it, taking a snapshot first). Nothing moves by itself; until then the old container keeps running the old image. Its `~/Knowledge`, if it holds notes, was not in a volume and goes with the container: copy it out first (`docker cp`).
 
 To remove the data on purpose:
 
 ```bash
 docker compose -f container/compose.yaml down        # remove the container, keep the volumes
-docker compose -f container/compose.yaml down -v     # also delete the four volumes: Tasks, logins, repositories, releases
+docker compose -f container/compose.yaml down -v     # also delete the five volumes: Tasks, logins, repositories, notes, releases
 ```
 
 `down -v` is not undoable.
@@ -119,8 +122,50 @@ bash container/e2e.sh
 bash container/e2e-release.sh
 ```
 
-To use: the first release is built into the volume with no `.git`, the daemon answers on the machine's `127.0.0.1:47831` and the rescue page on `127.0.0.1:47841` (status 200), and neither port is reachable from a container on the docker bridge, a second release whose review says `concern` is not promoted, a third whose review says `ok` is, and that version still runs after `down` / `up` and after a rebuilt image. To develop: a clone in the volume is built at its `HEAD`, a new tag is promoted with no review, and it still runs after a recreate. It makes its releases from `HEAD` of the clone it is run in, so it needs git on the machine, and it takes a while: the daemon keeps what it learned about the newest Release for ten minutes.
+Neither is a step of `scripts/ci.ts` (the ci build has no docker, so a PR's local CI could not run them). The tag CI (`scripts/tag-ci.ts`) runs both on each tag's tree, each in its own `sb-offload --size medium '<command>'` build, and a script that exits non-zero makes the tag `[tag-ci] fail` (the Release keeps its `FAIL:` lines; a build that ended before the script returned judges nothing unless a CI step or the other script failed, and one that timed out counts as the script's failure); a host without `sb-offload` runs neither and the Release says so in one line.
 
-They use compose's project names `sb-e2e`, `sb-e2e-release` and `sb-e2e-clone`, so their volumes (`sb-e2e_sb-home` and so on) are separate from your own, and their `down -v` at the end cannot touch them. They refuse to start when `127.0.0.1:47831` or `127.0.0.1:47841` is already in use, so stop a real start first (`docker compose -f container/compose.yaml stop`). The image and the release builds are heavy, so neither is in CI; run them by hand, through `sb-offload` if you have it.
+Move: before the use-only checks, another environment's history is exported, imported and relocated into the new volumes (section 9), and the checks that follow run on that home; the Task, its conversation file under the new path and a Knowledge note are checked after the first start, after `down` / `up` and after the rebuilt image. To use: the first release is built into the volume with no `.git`, the daemon answers on the machine's `127.0.0.1:47831` and the rescue page on `127.0.0.1:47841` (status 200), and neither port is reachable from a container on the docker bridge, a second release whose review says `concern` is not promoted, a third whose review says `ok` is, and that version still runs after `down` / `up` and after a rebuilt image. To develop: a clone in the volume is built at its `HEAD`, a new tag is promoted with no review, and it still runs after a recreate. It makes its releases from `HEAD` of the clone it is run in, so it needs git on the machine, and it takes a while: the daemon keeps what it learned about the newest Release for ten minutes.
+
+They use compose's project names `sb-e2e`, `sb-e2e-release` and `sb-e2e-clone`, so their volumes (`sb-e2e_sb-home` and so on) are separate from your own, and their `down -v` at the end cannot touch them. They refuse to start when `127.0.0.1:47831` or `127.0.0.1:47841` is already in use, so stop a real start first (`docker compose -f container/compose.yaml stop`). The image and the release builds are heavy, so a PR's CI does not run them; outside the tag CI, run them by hand, through `sb-offload` if you have it.
 
 The same install outside a container, against a real Release: `bun scripts/release-smoke.ts <owner/name>` unpacks the newest Release into a temporary HOME, installs it with a PATH that has no git, starts it under sb-rescue on two free ports and checks `/api/health` and the rescue page, then removes everything; its last line is `[release-smoke] pass|fail <tag> <sha>`. The scheduled public sync runs it after a sync that ended 0 (with `--record <tag>`, which also writes the line into the Release of the source repository's tag it was synced from, and on a fail opens an issue there); run it by hand the same way to check a Release.
+
+## 9. Moving from an install without Docker
+
+The history of an install from a Release, or of the EC2 host (Tasks, their conversations, attachments, the Knowledge notes), moves into the container with the commands that already carry history from one machine to another (`docs/design/cloud-hosting.md`, "Migrating history"): `main.ts export`, `import` and `relocate`. Nothing is built for this, and nothing runs it for you: it is done by hand, once, before the first start of the container. Without it a new container starts with no Tasks.
+
+What moves: the database (Tasks, their events, settings), Claude's and Codex's session files, attachments and the Knowledge folder (with its `.git`, if it has one). What does not: logins (log in again, section 2), the repositories (clone them again into `~/repos` with `From GitHub`, or into `sb-repos` for a development clone, section 1), and the releases (the container builds its own).
+
+With the tree unpacked as in section 1, it is three commands, after the old environment is stopped:
+
+```bash
+# 0. In the old environment: stop the daemon and sb-rescue (the service, or the process you started them as; stop sb-rescue first, since it restarts the daemon).
+#    Two Switchboards must not write the same history, and the container will hold the same two ports.
+
+# 1. In the old environment: export one file. On the EC2 host it is the same command. Do not add --encrypt: the image has no age to read it.
+bun ~/.switchboard/releases/current/packages/core/src/main.ts export ~/switchboard-history.tar.zst
+
+# 2. On the machine of the container, with the file alone in <folder> and before the container is first started: import it into the new volumes
+#    and rewrite the old absolute paths. The container is not started yet, so nothing runs while this writes.
+#    The container's user is uid 1000; when `id -u` is not 1000, first `sudo chown -R 1000 <folder>` so it can read the file.
+docker compose -f container/compose.yaml run --build --rm --no-deps -v <folder>:/in:ro --entrypoint bash switchboard -c \
+  'bun /opt/switchboard/packages/core/src/main.ts import /in/switchboard-history.tar.zst \
+   && bun /opt/switchboard/packages/core/src/main.ts relocate --from <old repositories folder> --to /home/switchboard/repos \
+   && bun /opt/switchboard/packages/core/src/main.ts relocate --from <old HOME> --to /home/switchboard'
+
+# 3. Start: the first release is built, and the new version migrates the imported database to its own form (taking a snapshot first)
+bash container/up.sh
+```
+
+Notes:
+
+- The two `relocate` lines are the old paths turned into the container's, the repositories' folder first and then HOME, one pair at a time (also when the repositories are under HOME). When the repositories were directly in HOME, put one line per repository in place of the first, `relocate --from <old HOME>/<name> --to /home/switchboard/repos/<name>`, still before the HOME line, so they too are in `~/repos` (the `sb-repos` volume; anything else under the container's HOME is lost when it is recreated, section 3). The export prints the old HOME (`HOME …` at the end of its first line). The container's repositories are in `/home/switchboard/repos` and its HOME is `/home/switchboard`. From the EC2 host the paths are the same (HOME `/home/switchboard`, repositories in `/home/switchboard/repos`), so the two `relocate` lines are left out.
+- `import` writes into an empty home only. It stops, and writes nothing, when the database already has Tasks or when one of the session, attachment or Knowledge folders is not empty (nothing is merged or overwritten). So run command 2 before the container is first started. If it was started and has Tasks, and you want the old environment's history instead, `docker compose -f container/compose.yaml down -v` first (this deletes what the container made, section 3).
+- `relocate` also stops, and writes nothing, when a folder it would rename already exists or when the daemon answers on `127.0.0.1:47831` (stop the other Switchboard first). If it stops after `import` wrote, run command 2 again with only the two `relocate` lines after `-c`. Paths that do not exist in the container, such as a worktree of the old machine, are not created: a Task that used one still shows its list entry, transcript and diff, and replying to it reports that its working folder is not on this machine.
+- The file holds the history unencrypted: move it over a channel you trust and delete it once the container shows the Tasks (after the `chown` above, with `sudo rm`).
+- The old environment is not changed: `export` only reads it. Keep it stopped while the container runs (the same ports and the same history), and delete it only after the container shows the Tasks you expect and has gone up to a newer version.
+- After command 3, `docker compose -f container/compose.yaml down` and `up`, or a rebuilt image, keep the moved history: it is in the volumes of section 3, `~/Knowledge` included.
+- The moved database is the one the old version wrote. The container takes the newest Release (or your clone's tag), and the first start migrates it forward; there is no way back to an older version of the database except the snapshot taken first (the rescue page restores it).
+- Moving from macOS or Windows is not covered here.
+
+`container/e2e-release.sh` runs this move with a throwaway container of the image as the old environment (`HOME=/home/old`, a fake runner's finished Task, a conversation file and a Knowledge note), and then runs the use-only checks of section 8 on the moved home. The commands correspond one to one: the old environment's `export` is the same command; the `docker compose run` is the same command with `-T` (no terminal in a script) and without `--build` (the script has just built the image); `bash container/up.sh` is `docker compose up -d` of the same file.

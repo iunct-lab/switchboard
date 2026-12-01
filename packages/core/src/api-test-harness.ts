@@ -219,7 +219,7 @@ export function fakeGh(fail?: { code: number; stderr: string }, failIssueWrite =
     return { code: 0, stdout: JSON.stringify(page), stderr: "" };
   };
   // GitHub's budget is not a read of the backlog
-  return { gh, calls, cwds, graphql: () => calls.filter((a) => a[0] === "api" && !a.some((x) => x.includes("rateLimit"))).length };
+  return { gh, calls, cwds, graphql: () => calls.filter((a) => a[0] === "api" && !a.some((x) => x.includes("rateLimit {"))).length };
 }
 
 /** fakeGh with the 分解待ち Issue 303 already decomposed into 2 open sub-issues, its Status still Backlog. */
@@ -255,7 +255,7 @@ export const DECOMPOSED_READY = (n: number, total: number) => `PBI #${n} は Tas
 export function budgetGh(remaining: number, resetAt = new Date(Date.now() + 40 * 60_000).toISOString()) {
   const fake = fakeGh();
   const gh: GhRunner = async (args, cwd) => {
-    if (args.some((a) => a.includes("rateLimit"))) return { code: 0, stdout: JSON.stringify({ data: { rateLimit: { limit: 5000, remaining, resetAt } } }), stderr: "" };
+    if (args.some((a) => a.includes("rateLimit {"))) return { code: 0, stdout: JSON.stringify({ data: { rateLimit: { limit: 5000, remaining, resetAt } } }), stderr: "" };
     return fake.gh(args, cwd);
   };
   const hhmm = `${String(new Date(resetAt).getHours()).padStart(2, "0")}:${String(new Date(resetAt).getMinutes()).padStart(2, "0")}`;

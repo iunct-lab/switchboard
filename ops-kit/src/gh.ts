@@ -159,6 +159,10 @@ export interface GithubCallMetric {
   remaining: number | null;
   resource: string | null;
   resetAt: number | null;
+  /** What asked for it (`poll`, `notice`, `read-back`, `refresh`, `send`, `start`, `other`); null until the daemon's record names it. */
+  trigger: string | null;
+  /** The Task whose `gh` made it; null for the daemon's own calls. */
+  taskId: string | null;
 }
 
 /** `api graphql`, `api rest`, or the gh command and its verb (`issue comment`) — the values are left out. */
@@ -189,6 +193,7 @@ export function callMetric(args: string[], out: string, err: string, code: numbe
     op: opOf(args), kind: "call", host: githubHost(), repo: repoOfCall(args, vars), at, ok: code === 0,
     failure: code === 0 ? null : (retryAtFromResponse(responseOf(out, err), at)?.kind ?? null),
     cost, remaining: num(headers["x-ratelimit-remaining"]), resource: headers["x-ratelimit-resource"] ?? null, resetAt: reset === null ? null : reset * 1000,
+    trigger: null, taskId: null,
   };
 }
 
@@ -197,7 +202,7 @@ export function callMetric(args: string[], out: string, err: string, code: numbe
  * (`owner/name`), when the workspace has been imported once — never its path or name.
  */
 export const noCall = (op: string, kind: "shared" | "waited", at: number, failure: GithubFailure | null = null, repo: string | null = null): GithubCallMetric =>
-  ({ op, kind, host: githubHost(), repo, at, ok: kind === "shared", failure, cost: null, remaining: null, resource: null, resetAt: null });
+  ({ op, kind, host: githubHost(), repo, at, ok: kind === "shared", failure, cost: null, remaining: null, resource: null, resetAt: null, trigger: null, taskId: null });
 
 export type MetricSink = (m: GithubCallMetric) => void;
 

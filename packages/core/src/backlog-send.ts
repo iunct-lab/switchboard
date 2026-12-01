@@ -117,7 +117,9 @@ async function callWith(gh: GhRunner, cwd: string, args: string[]): Promise<{ da
 const call = async (gh: GhRunner, cwd: string, args: string[]): Promise<any> => (await callWith(gh, cwd, args)).data;
 
 const vars = (v: Record<string, string | number>) => Object.entries(v).flatMap(([k, x]) => (typeof x === "number" ? ["-F", `${k}=${x}`] : ["-f", `${k}=${x}`]));
-const graphqlWith = (gh: GhRunner, cwd: string, query: string, v: Record<string, string | number> = {}) => callWith(gh, cwd, ["graphql", "-f", `query=${query}`, ...vars(v)]);
+/** A read asks for what GitHub charged (`rateLimit.cost`) so the call's record holds the points. Only a query has the field: `rateLimit` is not on a mutation, which GitHub refuses with it. */
+export const withCost = (query: string) => (query.startsWith("query") ? query.replace(/\}\s*$/, " rateLimit{ cost } }") : query);
+const graphqlWith = (gh: GhRunner, cwd: string, query: string, v: Record<string, string | number> = {}) => callWith(gh, cwd, ["graphql", "-f", `query=${withCost(query)}`, ...vars(v)]);
 const graphql = async (gh: GhRunner, cwd: string, query: string, v: Record<string, string | number> = {}) => (await graphqlWith(gh, cwd, query, v)).data;
 
 const ISSUE_Q = "query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ issue(number:$n){ id title body state stateReason milestone{ title } parent{ id number } labels(first:100){ nodes{ name } } } } }";

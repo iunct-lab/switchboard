@@ -476,6 +476,32 @@ describe("import", () => {
     expect(placed[0]?.normalize("NFC")).toBe(placed[0]); // not only equal on a normalization-insensitive disk
   });
 
+  test("import fills a folder that already exists and is empty without removing it (a mount point cannot be removed)", async () => {
+    const { cfg } = fakeHistory(join(tmp, "fillA"));
+    const out = join(tmp, "fillA.tar.zst");
+    await exportHistory(cfg, out);
+    const b = emptyHome(join(tmp, "fillB"));
+    const folders = [b.claudeProjectsDir, join(b.codexHome, "sessions"), b.attachmentsDir, b.knowledgeDir];
+    for (const f of folders) mkdirSync(f, { recursive: true });
+    const inodes = folders.map((f) => statSync(f).ino);
+    await importHistory(b, out);
+    expect(folders.map((f) => statSync(f).ino)).toEqual(inodes);
+    for (const [from, to] of [[cfg.claudeProjectsDir, b.claudeProjectsDir], [join(cfg.codexHome, "sessions"), join(b.codexHome, "sessions")], [cfg.attachmentsDir, b.attachmentsDir], [cfg.knowledgeDir, b.knowledgeDir]] as const) {
+      expect(snapshot(to)).toEqual(snapshot(from));
+    }
+  });
+
+  test("import replaces a folder that is a link to nothing, as before it filled folders", async () => {
+    const { cfg } = fakeHistory(join(tmp, "danglingA"));
+    const out = join(tmp, "danglingA.tar.zst");
+    await exportHistory(cfg, out);
+    const b = emptyHome(join(tmp, "danglingB"));
+    mkdirSync(join(b.knowledgeDir, ".."), { recursive: true });
+    symlinkSync(join(tmp, "danglingB-not-there"), b.knowledgeDir);
+    await importHistory(b, out);
+    expect(snapshot(b.knowledgeDir)).toEqual(snapshot(cfg.knowledgeDir));
+  });
+
   test("import restores permission bits and empty folders, so a Knowledge git repository still works", async () => {
     const { cfg } = fakeHistory(join(tmp, "pa"));
     const transcript = join(cfg.claudeProjectsDir, "-Users-dev-repo", "a.jsonl");

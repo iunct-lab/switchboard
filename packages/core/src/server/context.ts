@@ -3,6 +3,8 @@ import type { ServerWebSocket } from "bun";
 import type { AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, LlmRoutingSettings, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
 import type { CoreConfig, UplinkConfig } from "../config.ts";
 import type { Db, ApiRequestRow } from "../db.ts";
+import type { GhRunner } from "../backlog-gh.ts";
+import type { GithubCallLog } from "../github-calls.ts";
 import type { OpsLoadSampler } from "../ops-load.ts";
 import type { JobDeps } from "../jobs.ts";
 import type { CleanExit } from "../ops-stops.ts";
@@ -358,6 +360,9 @@ export interface ServerContext {
   readonly refused: (req: Request, srv: Peer, res: Response) => Response;
   readonly limitedGuard: (h: AnyHandler | Record<string, AnyHandler>) => AnyHandler | Record<string, AnyHandler>;
   readonly logOp: (req: Request, srv: Peer, op: string, extra?: { task?: string; detail?: unknown; }, from?: string | undefined) => void;
+  /** The runner for GitHub as given (`opts.gh` or `gh`), without the measuring that `opts.gh` has from setupGithubCalls on: BacklogSync measures through `githubCalls.sink` itself. */
+  readonly ghRaw: GhRunner;
+  readonly githubCalls: GithubCallLog;
   apiRequests: ApiRequestRow[];
   apiRequestsFailed: boolean;
   readonly flushApiRequests: () => void;

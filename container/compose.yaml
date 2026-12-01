@@ -27,6 +27,8 @@ services:
       - sb-claude:/home/switchboard/.claude
       - sb-codex:/home/switchboard/.codex
       - sb-repos:/home/switchboard/repos
+      # the Markdown notes (rules, commands, notes) the daemon reads and writes: ~/Knowledge, as on the EC2 host
+      - sb-knowledge:/home/switchboard/Knowledge
       # a task's docker is the machine's dockerd, through its socket
       - /var/run/docker.sock:/var/run/docker.sock
     group_add:
@@ -37,3 +39,4 @@ volumes:
   sb-claude:
   sb-codex:
   sb-repos:
+  sb-knowledge:

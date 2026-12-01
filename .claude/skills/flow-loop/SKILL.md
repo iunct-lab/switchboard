@@ -96,7 +96,7 @@ jq '.byProcess' "$W/flow.json"   # 値を確かめるとき
 - `few`（少ない）の型は比べない
 - `不明`（`process` が null）が多い期間は、型の比較を信じない
 - 束（`p3-bundle`）は SP の大きい PBI と、重なりで待った PBI が集まる。PBI の数でなく、`costPerSp`（額/SP）と `toMainP50`（着手→main）で比べる
-- 後退は比較した PR（`comparedPrs`）の中の数で、比較の無い PR は 0 ではない（`comparedPrs` が 0 なら比較なし）
+- 後退は、マージの後に別の PR で戻した PR の本数（`revertedPrs`）で、分母は型の PR の全部。戻さずに直した修正は入らないので、0 は手戻りが無いことではない。`不明` はリポジトリが無く PR を読まなかったとき
 
 ## 3. 原因を 1 つに絞る
 

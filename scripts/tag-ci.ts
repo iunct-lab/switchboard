@@ -20,6 +20,7 @@
  * newest tag's fail is at the same step and lines as the result marked before it (markedFailBefore): the first fail, a fail at
  * another step, or one after a pass only prints the request's text to stderr on every run (the scheduled Task reports it as its
  * stop). A request filed or commented prints `要望: <#N|localId>（分類: <class>）` on stderr (classifyCause).
+ * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they are not steps of the CI (its build has no docker), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Without `sb-offload` (or `--local`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
  * Where it runs (the same choice as local-ci's): where `sb-offload` is on PATH (`deps.offload`) every step of the CI, perf included,
  * runs in one build off the host (`runCheckout`), so no heavy slot is held; the compared tag goes to that build as a tar of
  * `git archive` (`--base-tree`: the build has no history and no GitHub credentials), and perf is judged against the
@@ -27,7 +28,7 @@
  * ceilings. The fetch, the Releases, the requests and the records stay on the host either way (docs/design/releases-and-rescue.md).
  * A build's id is written to `~/.cache/switchboard.tag-ci-pending/<owner>_<name>-<tag>.json` once it has started and removed after the mark is written: a run
  * that is gone (the daemon restarted, the host stopped) leaves the result to the next run, which reads it before running the tag, writes the mark and starts no
- * build. A record of another commit (the tag moved) is not used and the build's own record replaces it; one whose build's log is gone (kept 7 days) is removed; either way the tag runs again. Nothing picks it up at the daemon's start.
+ * CI build (the container's E2E keep no such record: they run again). A record of another commit (the tag moved) is not used and the build's own record replaces it; one whose build's log is gone (kept 7 days) is removed; either way the tag runs again. Nothing picks it up at the daemon's start.
  * A run here (not in a build off the host: its seconds are another machine's) whose steps all ran and whose `bun test` passed (a perf-only fail too) also compares the type check's and bun
  * test's seconds with the `local.durations` ceilings of scripts/perf-budget.json (scripts/local-ci-notes.ts's `durationOver`): the `over:`
  * lines stay in the Release's `## CI` under `所要時間が上限を超えた（結果は変えない）:`, and the result, the exit code and
@@ -63,6 +64,7 @@ import { knownLines, readKnownFailures, subtractKnown, type Subtracted } from ".
 import { workspaceSettingsOf } from "./workspace-settings.ts";
 import { imageRootFor, isPerfStep, remoteRepo, runCheckout, selectTests, step, stepEnv, TargetError, type Deps } from "./local-ci.ts";
 import { BUILD_LOG_KEEP_MS, buildSpoke, hostOffload, type Offload } from "./local-ci-offload.ts";
+import { runContainerE2E } from "./tag-ci-container.ts";
 import { durationOver, notStartedLines, stepSeconds } from "./local-ci-notes.ts";
 import { recordBundle, recordBytes, recordCounts } from "./local-ci-records.ts";
 
@@ -139,7 +141,7 @@ export function perfStreak(now: string[], earlier: string[][]): string[] {
  * step's name or its lines have a value usable for auth (`findSecrets`), none of them is written: the mark stays, a note
  * says why the rest is missing.
  */
-export function resultSection(r: { sha: string; ok: boolean; step?: string; fails?: string[]; warnings?: string[]; durations?: string[]; selection?: string; known?: KnownResult; cause?: Cause }, host: HostAws = hostAws()): string {
+export function resultSection(r: { sha: string; ok: boolean; step?: string; fails?: string[]; warnings?: string[]; durations?: string[]; selection?: string; known?: KnownResult; cause?: Cause; note?: string }, host: HostAws = hostAws()): string {
   // the mark is `[tag-ci] pass|fail <sha>` alone: it is what tagResult reads
   const out = ["", "", "## CI", `[tag-ci] ${r.ok ? "pass" : "fail"} ${r.sha}`, "", "`bun scripts/tag-ci.ts` がこのタグのコミットで `.github/workflows/ci.yml` の手順（local-ci と同じ）を回した。"];
   // an unnamed step's name is its script's first line, which may hold a path or a value as much as its output
@@ -156,6 +158,8 @@ export function resultSection(r: { sha: string; ok: boolean; step?: string; fail
     ...(r.warnings?.length ? [PERF_WARNING_HEADING, ...r.warnings.slice(0, 20).map((l) => `    ${hidePaths(l)}`)] : []),
     // not the heading failedIn reads, and it ends the lines above it; the ceilings do not decide the result
     ...(r.durations?.length ? [DURATIONS_HEADING, ...r.durations.slice(0, 20).map((l) => `    ${hidePaths(l)}`)] : []),
+    // one line, not indented: it ends the lines above it (failedIn)
+    ...(r.note ? [r.note] : []),
   ];
   if (detail.length === 0) return `${out.join("\n")}\n`;
   const safe = findSecrets(detail.join("\n"), host).length === 0;
@@ -223,6 +227,8 @@ export interface TagCiDeps extends Omit<Deps, "sh"> {
   onPerfStreak?: (tag: string, sha: string, keys: string[], lines: string[], earlier: PerfRun[]) => Promise<void>;
   /** Called for a tag not judged because of missing recordings: the public sync's watch names them. */
   onSkip?: (tag: string, missing: string[]) => void;
+  /** Given for Switchboard itself only: run the container's E2E (scripts/tag-ci-container.ts). */
+  containerE2E?: true;
   /** With SWITCHBOARD_FIXTURES given, run first: syncs the recordings folder with its branch (Switchboard itself only). Throws on a failure. */
   sync?: () => Promise<void>;
   /** Creates the Releases missing from the newest tags and returns their names (release-tag.ts's repairReleases). */
@@ -416,6 +422,11 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
       ...(p && !p.unknown ? [...p.raised, ...p.grew, ...p.improved, ...p.over] : ["perf の判定ができなかった（bench が落ちたか、check が判定の前に止まった）"]),
       ...(p?.reasons ?? []).map((r) => `perf の bundle・bytes を比べられなかった: ${hidePaths(r.replace(/^perf-base: /, ""))}`),
     ];
+    // the container's E2E are not steps of scripts/ci.ts (the ci build has no docker): each is a build of its own, and one that fails counts toward the result like any step
+    const container = await runContainerE2E(dir, { ...d, self: d.containerE2E });
+    // a script not judged leaves the tag unmarked only when nothing else failed: a failure found is written (an unmarked tag can be promoted)
+    if (container.notStarted && counted.length === 0 && container.fails.length === 0) return { notStarted: container.notStarted };
+    counted = [...counted, ...container.fails.map((f) => ({ name: f.name, run: `bash ${f.name}`, code: 1, seconds: 0, tail: f.tail, fails: f.tail.split("\n") }))];
     // the Release keeps 20 lines: each failed step gets its share
     const fails = counted.flatMap((f) => (f.fails ?? []).slice(0, Math.floor(20 / counted.length)));
     const test = run.outputs["bun test"];
@@ -428,10 +439,11 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
     const durations = compared ? await (async () => durationOver(dir, stepSeconds(run.results)))().catch(() => []) : [];
     const step = counted.length ? counted.map((f) => f.name).join(" / ") : undefined;
     // by each step's command, which the Release does not keep (a named step writes its name only): the code's when any step's is
-    const causes = counted.map((f) => classifyCause(f.run, f.fails ?? []));
+    // (a container E2E that exited non-zero ran the tag's own scripts: the code's)
+    const causes = counted.map((f) => (container.fails.some((c) => c.name === f.name) ? "コードの失敗" : classifyCause(f.run, f.fails ?? [])));
     const cause: Cause | undefined = causes.length ? (causes.includes("コードの失敗") ? "コードの失敗" : "ホストに足りないもの") : undefined;
     const hide = (l: string) => hidePaths(l, { [dir]: "<checkout>", [tmp]: "<tmp>" });
-    return { sha, ok: counted.length === 0, step, fails: fails.map(hide), warnings: warnings.map(hide), durations: durations.map(hide), selection, ...(known ? { known } : {}), ...(cause ? { cause } : {}) };
+    return { sha, ok: counted.length === 0, step, note: container.note, fails: fails.map(hide), warnings: warnings.map(hide), durations: durations.map(hide), selection, ...(known ? { known } : {}), ...(cause ? { cause } : {}) };
   } finally {
     await d.sh(["git", "-C", root, "worktree", "remove", "--force", dir]).catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
@@ -944,7 +956,7 @@ if (import.meta.main) {
   // asked after the walk's fetch of the tags (a tag made since the job was asked for is in the list by then), once
   let followed: Promise<boolean> | undefined;
   const follows = () => (followed ??= judgesNewest(a.sha, t.root, sh));
-  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: (e) => report(e, true), onSkip, repair, ...(self ? { sync, onPerfStreak } : {}), ...(offload ? { offload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn) => withHeavySlot(name, fn) }, t.repo, t.root);
+  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: (e) => report(e, true), onSkip, repair, ...(self ? { sync, onPerfStreak, containerE2E: true as const } : {}), ...(offload ? { offload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn) => withHeavySlot(name, fn) }, t.repo, t.root);
   console.log(JSON.stringify(entries));
   writeJobResult(process.env.J, entries, log);
   if (await follows()) await report(entries);

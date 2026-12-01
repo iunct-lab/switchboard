@@ -16,7 +16,7 @@ describe("GitHub budget", () => {
     const low = budgetGh(500);
     const limited = { on: false };
     const gh: GhRunner = async (args, cwd) =>
-      limited.on && args[0] === "api" && !args.some((a) => a.includes("rateLimit"))
+      limited.on && args[0] === "api" && !args.some((a) => a.includes("rateLimit {"))
         ? { code: 1, stdout: `HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: ${Math.floor(Date.now() / 1000) + 1800}\n\n${JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] })}`, stderr: "gh: API rate limit exceeded" }
         : low.gh(args, cwd);
     const base = await boot(gh, holdingClaude().adapter);
@@ -68,7 +68,7 @@ describe("GitHub budget", () => {
     const reset = Math.floor(Date.now() / 1000) + 1800;
     const fake = fakeGh();
     const gh: GhRunner = async (args, cwd) => {
-      if (args.some((a) => a.includes("rateLimit"))) return { code: 1, stdout: `HTTP/2.0 200 OK\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: ${reset}\n\n${JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] })}`, stderr: "gh: API rate limit exceeded" };
+      if (args.some((a) => a.includes("rateLimit {"))) return { code: 1, stdout: `HTTP/2.0 200 OK\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: ${reset}\n\n${JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] })}`, stderr: "gh: API rate limit exceeded" };
       return fake.gh(args, cwd);
     };
     const base = await boot(gh, holdingClaude().adapter);
@@ -80,7 +80,7 @@ describe("GitHub budget", () => {
     const reset = Math.floor(Date.now() / 1000) + 1800;
     const fake = fakeGh();
     const gh: GhRunner = async (args, cwd) => {
-      if (args.some((a) => a.includes("rateLimit"))) return { code: 0, stdout: `HTTP/2.0 200 OK\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: ${reset}\n\n${JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] })}`, stderr: "" };
+      if (args.some((a) => a.includes("rateLimit {"))) return { code: 0, stdout: `HTTP/2.0 200 OK\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: ${reset}\n\n${JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] })}`, stderr: "" };
       return fake.gh(args, cwd);
     };
     const base = await boot(gh, holdingClaude().adapter);
@@ -111,10 +111,10 @@ describe("GitHub budget", () => {
     const base = await boot(async (args, cwd) => (asked.push(args), fake.gh(args, cwd)), holdingClaude().adapter);
     core!.db.setBacklogRetryAt(core!.db.getWorkspaceBacklogSource(metaId())!, Date.now() + 10 * 60_000);
     expect(((await (await fetch(`${base}/api/ledger/summary`)).json()) as { github: unknown }).github).toBeNull();
-    expect(asked.filter((a) => a.some((x) => x.includes("rateLimit")))).toHaveLength(0);
+    expect(asked.filter((a) => a.some((x) => x.includes("rateLimit {")))).toHaveLength(0);
     // a start goes on the stored data during the wait, without asking GitHub
     expect((await start(base, 304, { action: "complete" })).status).toBe(201);
-    expect(asked.filter((a) => a.some((x) => x.includes("rateLimit")))).toHaveLength(0);
+    expect(asked.filter((a) => a.some((x) => x.includes("rateLimit {")))).toHaveLength(0);
   });
 
   test("GitHub budget: the limit a refusal names is kept for the next budget made in a wait", async () => {
@@ -135,7 +135,7 @@ describe("GitHub budget", () => {
     };
     const base = await boot(limited, holdingClaude().adapter);
     expect(((await (await fetch(`${base}/api/ledger/summary`)).json()) as { github: unknown }).github).toEqual({ remaining: 0, limit: 5000, resetsAt: reset });
-    expect(asked.filter((a) => a.some((x) => x.includes("rateLimit")))).toHaveLength(0);
+    expect(asked.filter((a) => a.some((x) => x.includes("rateLimit {")))).toHaveLength(0);
   });
 
   test("GitHub budget: a failure that is not the limit, or a gh that does not answer in time, is not known and holds nothing", async () => {

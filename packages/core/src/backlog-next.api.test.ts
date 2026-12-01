@@ -564,7 +564,7 @@ test("backlog-next slots: Claude usage at 0.8 or more — a stage Task that star
   let during: (() => void) | null = null;
   const gh: GhRunner = async (args, cwd) => {
     // a read of the backlog, not of GitHub's budget, which comes before the quota check
-    if (args[0] === "api" && !args.some((a) => a.includes("rateLimit")) && during) { during(); during = null; }
+    if (args[0] === "api" && !args.some((a) => a.includes("rateLimit {")) && during) { during(); during = null; }
     return ok.gh(args, cwd);
   };
   const base = await boot(gh, holdingClaude().adapter);
@@ -658,7 +658,7 @@ describe("backlog-next auth", () => {
   const refused = (stderr: string): GhRunner => {
     const ok = budgetGh(5000);
     let on = false;
-    const gh: GhRunner = async (args, cwd) => (on && args[0] === "api" && !args.some((a) => a.includes("rateLimit")) ? { code: 1, stdout: "", stderr } : ok.gh(args, cwd));
+    const gh: GhRunner = async (args, cwd) => (on && args[0] === "api" && !args.some((a) => a.includes("rateLimit {")) ? { code: 1, stdout: "", stderr } : ok.gh(args, cwd));
     return Object.assign(gh, { refuse: () => { on = true; }, allow: () => { on = false; } });
   };
   const run = async (stderr: string) => {

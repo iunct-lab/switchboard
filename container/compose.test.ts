@@ -1,4 +1,4 @@
-// test-reads: container/compose.yaml container/entrypoint.sh container/up.sh container/work-machine.env.example .gitignore .dockerignore packages/core/src/config.ts container/e2e.sh container/e2e-release.sh
+// test-reads: container/compose.yaml container/Dockerfile container/entrypoint.sh container/up.sh container/work-machine.env.example .gitignore .dockerignore packages/core/src/config.ts container/e2e.sh container/e2e-release.sh
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -137,4 +137,21 @@ test.skipIf(!hasCompose)("work-machine: with the file the container's environmen
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("five named volumes keep the state at the EC2 host's paths, and the image makes each mount point the user's so a new volume is writable", () => {
+  const mounts = [...compose.matchAll(/^\s+- (sb-[a-z]+):(\/home\/switchboard\/\S+)\s*$/gm)].map((m) => [m[1], m[2]]);
+  expect(mounts).toEqual([
+    ["sb-home", "/home/switchboard/.switchboard"],
+    ["sb-claude", "/home/switchboard/.claude"],
+    ["sb-codex", "/home/switchboard/.codex"],
+    ["sb-repos", "/home/switchboard/repos"],
+    ["sb-knowledge", "/home/switchboard/Knowledge"],
+  ]);
+  const declared = compose.slice(compose.indexOf("\nvolumes:\n")).split("\n").filter((l) => /^ {2}sb-/.test(l));
+  expect(declared).toEqual(mounts.map(([name]) => `  ${name}:`));
+  // a named volume takes the owner of the directory it covers; one the image does not make comes up root's
+  const dockerfile = read("Dockerfile");
+  const made = dockerfile.split("\n").find((l) => l.includes("mkdir -p /home/switchboard/")) ?? "";
+  for (const [, path] of mounts) expect({ path, made: made.split(" ").includes(path) }).toEqual({ path, made: true });
 });

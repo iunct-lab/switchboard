@@ -45,11 +45,11 @@ describe("flow-report's review-rounds table", () => {
     const copies = <T extends { pr?: number; issue?: number }>(xs: T[], key: "pr" | "issue") => [...xs, ...xs.filter((x) => x[key] === 5845).flatMap((x, i) => [9001, 9002].map((pr) => ({ ...x, [key]: pr, ...(key === "pr" ? { id: 1000 * pr + i } : {}) })))];
     return { jobs: copies(fx.jobs, "pr"), grants: [], pulls: [], comments: copies(fx.comments, "issue"), since: Date.parse("2026-11-01T00:00:00Z") };
   };
-  /** A `gh` first on PATH that answers only main's commits of another repository (`--repo o/r`: this clone has no such history; none) and fails on any other call: the table is read from the app's records. */
+  /** A `gh` first on PATH that answers only main's commits of another repository (`--repo o/r`: this clone has no such history; none) and the commit search for reverts (none), and fails on any other call: the table is read from the app's records. */
   const bin = join(home, "bin");
   const noGh = () => {
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "gh"), "#!/bin/sh\ncase \"$*\" in *repos/o/r/commits*) exit 0 ;; esac\necho \"gh was called: $*\" >&2\nexit 1\n");
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\ncase \"$*\" in *repos/o/r/commits*) exit 0 ;; *search/commits*) echo '{\"total_count\":0,\"items\":[]}'; exit 0 ;; esac\necho \"gh was called: $*\" >&2\nexit 1\n");
     chmodSync(join(bin, "gh"), 0o755);
   };
 
