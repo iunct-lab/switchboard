@@ -137,7 +137,7 @@ export async function importGithubSnapshot(gh: GhRunner, db: Db, ws: Pick<Backlo
     });
     project = readable.project;
     const projectFields = readable.fields;
-    changed = changedFrom(stored, snap.records);
+    changed = changedFrom(stored, db.asBacklogStored(key, snap.records));
     // the daemon wrote to the repository while this read: what it read is older than what the read-back stores; or
     // the workspace's GitHub sync was turned off meanwhile, its first import too: nothing of GitHub is stored then
     // — unless this is the read that turns it on (enableGithubSync: it writes the source itself, after the records moved)

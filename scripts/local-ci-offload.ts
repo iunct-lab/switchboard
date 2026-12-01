@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
 import type { Step } from "./ci.ts";
 import { isPerfStep, quote, type StepsSource, type TestSelection } from "./local-ci.ts";
+import { dockerSetupLines, dockerStepLines, dockerStopLines } from "./ci-docker.ts";
 import { buildKey, fileLog, findReusable, offloadRecordPath, reusableOutput, type OffloadCaller, type OffloadLog } from "./offload-record.ts";
 
 /** The size of an off-host build, `sb-offload --size`. */
@@ -73,6 +74,7 @@ export function ciScript(steps: Step[], o: { repo?: string; fixtures?: { require
     `: > ${STARTED}`,
     "set -u",
     "cd /sb/work",
+    ...dockerStepLines(),
     'export CI=true TMPDIR="$(mktemp -d /sb/tmp/t.XXXXXX)"',
     ...(o.fixtures?.required ? ["export SWITCHBOARD_FIXTURES=$HOME/.switchboard/fixtures"] : []),
     ...(o.perf ? ["export PERF_ENV=offload"] : []),
@@ -103,7 +105,13 @@ export function ciScript(steps: Step[], o: { repo?: string; fixtures?: { require
     `rm -f ${STARTED}`,
     `cat > /tmp/sb-run.sh <<'SB_RUN_EOF' || { echo "sb-setup: 起動の手順を書けない"; exit 1; }`,
     'if [ -d /codebuild/output/tmp ]; then mount -t tmpfs -o size=1m,mode=755 tmpfs /codebuild/output/tmp || { echo "sb-setup: env.sh を覆えない"; exit 1; }; fi',
-    `unshare --pid --fork --mount-proc bash -c 'su - switchboard -c "CHROME_BIN=\${CHROME_BIN:-} PLAYWRIGHT_BROWSERS_PATH=\${PLAYWRIGHT_BROWSERS_PATH:-} PERF_BASE_TREE=\${PERF_BASE_TREE:-} bash /tmp/sb-local-ci.sh"; exit $?'`,
+    // the rootless dockerd of the steps' user (scripts/ci-docker.ts), in this mount namespace after the mask
+    ...dockerSetupLines(),
+    // the namespace's bash starts from an empty environment with only the values the steps are given: none of the build role's credential variables (AWS_*, CODEBUILD_*) is in it
+    `env -i PATH="$PATH" CHROME_BIN="\${CHROME_BIN:-}" PLAYWRIGHT_BROWSERS_PATH="\${PLAYWRIGHT_BROWSERS_PATH:-}" PERF_BASE_TREE="\${PERF_BASE_TREE:-}" unshare --pid --fork --mount-proc bash -c 'su - switchboard -c "CHROME_BIN=\${CHROME_BIN:-} PLAYWRIGHT_BROWSERS_PATH=\${PLAYWRIGHT_BROWSERS_PATH:-} PERF_BASE_TREE=\${PERF_BASE_TREE:-} bash /tmp/sb-local-ci.sh"; exit $?'`,
+    "c=$?",
+    ...dockerStopLines(),
+    'exit "$c"',
     "SB_RUN_EOF",
     "unshare --mount --propagation private bash /tmp/sb-run.sh; c=$?",
     // the launcher's code passes through; no marker means the steps never started (any stage before them), and then the code is kept when it is non-zero, so a step that deleted

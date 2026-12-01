@@ -20,7 +20,7 @@
  * newest tag's fail is at the same step and lines as the result marked before it (markedFailBefore): the first fail, a fail at
  * another step, or one after a pass only prints the request's text to stderr on every run (the scheduled Task reports it as its
  * stop). A request filed or commented prints `要望: <#N|localId>（分類: <class>）` on stderr (classifyCause).
- * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they are not steps of the CI (its build has no docker), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Without `sb-offload` (or `--local`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
+ * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they are not steps of the CI (not measured under the rootless docker the ci build starts for the steps), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Without `sb-offload` (or `--local`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
  * Where it runs (the same choice as local-ci's): where `sb-offload` is on PATH (`deps.offload`) every step of the CI, perf included,
  * runs in one build off the host (`runCheckout`), so no heavy slot is held; the compared tag goes to that build as a tar of
  * `git archive` (`--base-tree`: the build has no history and no GitHub credentials), and perf is judged against the
@@ -422,7 +422,7 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
       ...(p && !p.unknown ? [...p.raised, ...p.grew, ...p.improved, ...p.over] : ["perf の判定ができなかった（bench が落ちたか、check が判定の前に止まった）"]),
       ...(p?.reasons ?? []).map((r) => `perf の bundle・bytes を比べられなかった: ${hidePaths(r.replace(/^perf-base: /, ""))}`),
     ];
-    // the container's E2E are not steps of scripts/ci.ts (the ci build has no docker): each is a build of its own, and one that fails counts toward the result like any step
+    // the container's E2E are not steps of scripts/ci.ts (not measured under the rootless docker the ci build starts for the steps): each is a build of its own, and one that fails counts toward the result like any step
     const container = await runContainerE2E(dir, { ...d, self: d.containerE2E });
     // a script not judged leaves the tag unmarked only when nothing else failed: a failure found is written (an unmarked tag can be promoted)
     if (container.notStarted && counted.length === 0 && container.fails.length === 0) return { notStarted: container.notStarted };

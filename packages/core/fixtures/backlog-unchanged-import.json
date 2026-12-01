@@ -1,0 +1,3242 @@
+{
+ "issues": [
+  {
+   "id": "I_fx_1713",
+   "number": 1713,
+   "title": "Issue 1713",
+   "url": "https://github.com/acme/app/issues/1713",
+   "state": "OPEN",
+   "body": "body 1713",
+   "createdAt": "2026-10-17T08:26:05Z",
+   "updatedAt": "2026-11-21T07:14:02Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:request"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_1713",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 7,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "曖昧",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "選択肢が複数",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "小",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "エージェントの推測",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "合う",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_2978",
+   "number": 2978,
+   "title": "Issue 2978",
+   "url": "https://github.com/acme/app/issues/2978",
+   "state": "OPEN",
+   "body": "body 2978",
+   "createdAt": "2026-10-28T17:36:08Z",
+   "updatedAt": "2026-11-14T13:03:12Z",
+   "milestone": null,
+   "parent": {
+    "number": 2932
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_2978",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P3",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_4044",
+   "number": 4044,
+   "title": "Issue 4044",
+   "url": "https://github.com/acme/app/issues/4044",
+   "state": "OPEN",
+   "body": "body 4044",
+   "createdAt": "2026-11-06T13:46:45Z",
+   "updatedAt": "2026-11-18T19:20:28Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 10,
+    "nodes": [
+     {
+      "number": 4195
+     },
+     {
+      "number": 4196
+     },
+     {
+      "number": 4197
+     },
+     {
+      "number": 4198
+     },
+     {
+      "number": 4199
+     },
+     {
+      "number": 4200
+     },
+     {
+      "number": 4201
+     },
+     {
+      "number": 5683
+     },
+     {
+      "number": 5684
+     },
+     {
+      "number": 5685
+     }
+    ]
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_4044",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 9,
+       "nodes": [
+        {
+         "name": "In progress",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P1",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "8",
+         "field": {
+          "name": "Story Points"
+         }
+        },
+        {
+         "name": "明確",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "特定済み",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "補償できる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "大",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "利用者の言葉",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "合う",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_4234",
+   "number": 4234,
+   "title": "Issue 4234",
+   "url": "https://github.com/acme/app/issues/4234",
+   "state": "OPEN",
+   "body": "body 4234",
+   "createdAt": "2026-11-07T18:33:27Z",
+   "updatedAt": "2026-11-18T06:09:05Z",
+   "milestone": null,
+   "parent": {
+    "number": 4046
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "id": "IC_fx_a",
+      "body": "comment a",
+      "createdAt": "2026-11-20T10:00:01Z"
+     },
+     {
+      "id": "IC_fx_b",
+      "body": "comment b",
+      "createdAt": "2026-11-20T10:05:09Z"
+     }
+    ]
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_4234",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "In review",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_5439",
+   "number": 5439,
+   "title": "Issue 5439",
+   "url": "https://github.com/acme/app/issues/5439",
+   "state": "OPEN",
+   "body": "body 5439",
+   "createdAt": "2026-11-16T20:11:21Z",
+   "updatedAt": "2026-11-25T01:05:36Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     },
+     {
+      "name": "needs-decision"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "number": 5514
+     },
+     {
+      "number": 5515
+     }
+    ]
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_5439",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 9,
+       "nodes": [
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "In review",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "5",
+         "field": {
+          "name": "Story Points"
+         }
+        },
+        {
+         "name": "曖昧",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "未知",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "中",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "利用者の言葉",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "どの候補にも合わない",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_5684",
+   "number": 5684,
+   "title": "Issue 5684",
+   "url": "https://github.com/acme/app/issues/5684",
+   "state": "OPEN",
+   "body": "body 5684",
+   "createdAt": "2026-11-18T19:17:55Z",
+   "updatedAt": "2026-11-18T19:17:55Z",
+   "milestone": null,
+   "parent": {
+    "number": 4044
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_5684",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P1",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_5866",
+   "number": 5866,
+   "title": "Issue 5866",
+   "url": "https://github.com/acme/app/issues/5866",
+   "state": "OPEN",
+   "body": "body 5866",
+   "createdAt": "2026-11-19T20:03:17Z",
+   "updatedAt": "2026-11-20T13:31:11Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_5866",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 9,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "5",
+         "field": {
+          "name": "Story Points"
+         }
+        },
+        {
+         "name": "明確",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "選択肢が複数",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "中",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "利用者の言葉",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "合う",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6088",
+   "number": 6088,
+   "title": "Issue 6088",
+   "url": "https://github.com/acme/app/issues/6088",
+   "state": "OPEN",
+   "body": "body 6088",
+   "createdAt": "2026-11-21T11:14:58Z",
+   "updatedAt": "2026-11-21T11:33:12Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:request"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "id": "IC_fx_c",
+      "body": "comment c",
+      "createdAt": "2026-11-21T01:02:03Z"
+     }
+    ]
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6088",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 7,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "明確",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "特定済み",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "小",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "不具合",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "合う",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6190",
+   "number": 6190,
+   "title": "Issue 6190",
+   "url": "https://github.com/acme/app/issues/6190",
+   "state": "OPEN",
+   "body": "body 6190",
+   "createdAt": "2026-11-22T01:20:11Z",
+   "updatedAt": "2026-11-25T06:12:45Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:request"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6190",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 7,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "曖昧",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "未知",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "大",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "利用者の言葉",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "どの候補にも合わない",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6295",
+   "number": 6295,
+   "title": "Issue 6295",
+   "url": "https://github.com/acme/app/issues/6295",
+   "state": "OPEN",
+   "body": "body 6295",
+   "createdAt": "2026-11-22T19:06:05Z",
+   "updatedAt": "2026-11-28T13:26:32Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:request"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6295",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 7,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "不明",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "不明",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "不明",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "観察",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "不明",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6317",
+   "number": 6317,
+   "title": "Issue 6317",
+   "url": "https://github.com/acme/app/issues/6317",
+   "state": "OPEN",
+   "body": "body 6317",
+   "createdAt": "2026-11-23T02:24:45Z",
+   "updatedAt": "2026-11-24T08:37:11Z",
+   "milestone": null,
+   "parent": {
+    "number": 6303
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6317",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "In progress",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P1",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6435",
+   "number": 6435,
+   "title": "Issue 6435",
+   "url": "https://github.com/acme/app/issues/6435",
+   "state": "OPEN",
+   "body": "body 6435",
+   "createdAt": "2026-11-24T17:39:22Z",
+   "updatedAt": "2026-11-28T13:07:15Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:request"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6435",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 7,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "明確",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "特定済み",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "小",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "エージェントの推測",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "合う",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6531",
+   "number": 6531,
+   "title": "Issue 6531",
+   "url": "https://github.com/acme/app/issues/6531",
+   "state": "OPEN",
+   "body": "body 6531",
+   "createdAt": "2026-11-25T13:15:59Z",
+   "updatedAt": "2026-11-30T19:17:35Z",
+   "milestone": null,
+   "parent": {
+    "number": 6528
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6531",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "In review",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6671",
+   "number": 6671,
+   "title": "Issue 6671",
+   "url": "https://github.com/acme/app/issues/6671",
+   "state": "OPEN",
+   "body": "body 6671",
+   "createdAt": "2026-11-27T00:37:16Z",
+   "updatedAt": "2026-11-28T13:48:49Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "number": 6674
+     },
+     {
+      "number": 6882
+     }
+    ]
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6671",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 9,
+       "nodes": [
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "Ready",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "5",
+         "field": {
+          "name": "Story Points"
+         }
+        },
+        {
+         "name": "明確",
+         "field": {
+          "name": "Problem"
+         }
+        },
+        {
+         "name": "特定済み",
+         "field": {
+          "name": "Solution"
+         }
+        },
+        {
+         "name": "戻せる",
+         "field": {
+          "name": "Reversibility"
+         }
+        },
+        {
+         "name": "小",
+         "field": {
+          "name": "Scale"
+         }
+        },
+        {
+         "name": "観察",
+         "field": {
+          "name": "Origin"
+         }
+        },
+        {
+         "name": "合う",
+         "field": {
+          "name": "Fit"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6722",
+   "number": 6722,
+   "title": "Issue 6722",
+   "url": "https://github.com/acme/app/issues/6722",
+   "state": "OPEN",
+   "body": "body 6722",
+   "createdAt": "2026-11-27T08:03:56Z",
+   "updatedAt": "2026-11-27T08:03:56Z",
+   "milestone": null,
+   "parent": {
+    "number": 6715
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6722",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6773",
+   "number": 6773,
+   "title": "Issue 6773",
+   "url": "https://github.com/acme/app/issues/6773",
+   "state": "OPEN",
+   "body": "body 6773",
+   "createdAt": "2026-11-27T12:02:15Z",
+   "updatedAt": "2026-11-27T12:04:08Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     },
+     {
+      "name": "flow-improvement"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "number": 6774
+     }
+    ]
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6773",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "name": "Ready",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "2",
+         "field": {
+          "name": "Story Points"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6800",
+   "number": 6800,
+   "title": "Issue 6800",
+   "url": "https://github.com/acme/app/issues/6800",
+   "state": "OPEN",
+   "body": "body 6800",
+   "createdAt": "2026-11-27T16:58:44Z",
+   "updatedAt": "2026-11-27T16:58:44Z",
+   "milestone": null,
+   "parent": {
+    "number": 6790
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6800",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P1",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6821",
+   "number": 6821,
+   "title": "Issue 6821",
+   "url": "https://github.com/acme/app/issues/6821",
+   "state": "OPEN",
+   "body": "body 6821",
+   "createdAt": "2026-11-27T20:41:59Z",
+   "updatedAt": "2026-11-27T20:41:59Z",
+   "milestone": null,
+   "parent": {
+    "number": 6820
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6821",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6865",
+   "number": 6865,
+   "title": "Issue 6865",
+   "url": "https://github.com/acme/app/issues/6865",
+   "state": "OPEN",
+   "body": "body 6865",
+   "createdAt": "2026-11-28T05:26:34Z",
+   "updatedAt": "2026-11-28T05:26:34Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6865",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "name": "P3",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "1",
+         "field": {
+          "name": "Story Points"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6896",
+   "number": 6896,
+   "title": "Issue 6896",
+   "url": "https://github.com/acme/app/issues/6896",
+   "state": "OPEN",
+   "body": "body 6896",
+   "createdAt": "2026-11-30T05:03:11Z",
+   "updatedAt": "2026-11-30T09:07:40Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     },
+     {
+      "name": "flow-improvement"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 3,
+    "nodes": [
+     {
+      "number": 6897
+     },
+     {
+      "number": 6898
+     },
+     {
+      "number": 6899
+     }
+    ]
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6896",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "In review",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "8",
+         "field": {
+          "name": "Story Points"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6928",
+   "number": 6928,
+   "title": "Issue 6928",
+   "url": "https://github.com/acme/app/issues/6928",
+   "state": "OPEN",
+   "body": "body 6928",
+   "createdAt": "2026-11-30T23:14:22Z",
+   "updatedAt": "2026-11-30T23:20:16Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     },
+     {
+      "name": "flow-improvement"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6928",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "5",
+         "field": {
+          "name": "Story Points"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6944",
+   "number": 6944,
+   "title": "Issue 6944",
+   "url": "https://github.com/acme/app/issues/6944",
+   "state": "OPEN",
+   "body": "body 6944",
+   "createdAt": "2026-12-01T00:51:32Z",
+   "updatedAt": "2026-12-01T01:10:14Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "name": "type:pbi"
+     },
+     {
+      "name": "flow-improvement"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 6,
+    "nodes": [
+     {
+      "number": 6954
+     },
+     {
+      "number": 6955
+     },
+     {
+      "number": 6956
+     },
+     {
+      "number": 6957
+     },
+     {
+      "number": 6958
+     },
+     {
+      "number": 6959
+     }
+    ]
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6944",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 3,
+       "nodes": [
+        {
+         "name": "Ready",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        },
+        {
+         "name": "13",
+         "field": {
+          "name": "Story Points"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6958",
+   "number": 6958,
+   "title": "Issue 6958",
+   "url": "https://github.com/acme/app/issues/6958",
+   "state": "OPEN",
+   "body": "body 6958",
+   "createdAt": "2026-12-01T01:08:40Z",
+   "updatedAt": "2026-12-01T01:08:40Z",
+   "milestone": null,
+   "parent": {
+    "number": 6944
+   },
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:task"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6958",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 2,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        },
+        {
+         "name": "P2",
+         "field": {
+          "name": "Priority"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "I_fx_6990",
+   "number": 6990,
+   "title": "Issue 6990",
+   "url": "https://github.com/acme/app/issues/6990",
+   "state": "OPEN",
+   "body": "body 6990",
+   "createdAt": "2026-12-01T09:01:44Z",
+   "updatedAt": "2026-12-01T09:01:44Z",
+   "milestone": null,
+   "parent": null,
+   "labels": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "name": "type:request"
+     }
+    ]
+   },
+   "subIssues": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "projectItems": {
+    "totalCount": 1,
+    "nodes": [
+     {
+      "id": "PVTI_fx_6990",
+      "project": {
+       "number": 1,
+       "owner": {
+        "login": "acme"
+       }
+      },
+      "fieldValues": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "name": "Backlog",
+         "field": {
+          "name": "Status"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "pulls": [
+  {
+   "id": "PR_fx_2194",
+   "number": 2194,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-10-21T09:16:41Z",
+   "headRefName": "sb/1041-topic",
+   "headRefOid": "0000000000000000000000000000000000002194",
+   "body": "Closes #1041",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 7,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_2518",
+   "number": 2518,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-10-24T07:40:05Z",
+   "headRefName": "sb/2517-topic",
+   "headRefOid": "0000000000000000000000000000000000002518",
+   "body": "Closes #2517",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 7,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_2780",
+   "number": 2780,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-10-27T09:21:33Z",
+   "headRefName": "sb/2733-topic",
+   "headRefOid": "0000000000000000000000000000000000002780",
+   "body": "Closes #2733",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 4,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_3014",
+   "number": 3014,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-10-28T23:43:11Z",
+   "headRefName": "sb/2114-topic",
+   "headRefOid": "0000000000000000000000000000000000003014",
+   "body": "Closes #2114",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 5,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_3203",
+   "number": 3203,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-10-30T09:48:08Z",
+   "headRefName": "sb/2997-topic",
+   "headRefOid": "0000000000000000000000000000000000003203",
+   "body": "Closes #2997",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 6,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_3463",
+   "number": 3463,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-01T11:23:37Z",
+   "headRefName": "sb/1891-topic",
+   "headRefOid": "0000000000000000000000000000000000003463",
+   "body": "Closes #1891",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 3,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_3613",
+   "number": 3613,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-03T07:30:48Z",
+   "headRefName": "sb/3431-topic",
+   "headRefOid": "0000000000000000000000000000000000003613",
+   "body": "Closes #3431",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 5,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_3887",
+   "number": 3887,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-05T08:47:23Z",
+   "headRefName": "sb/2442-topic",
+   "headRefOid": "0000000000000000000000000000000000003887",
+   "body": "Closes #2442",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 16,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     },
+     {
+      "path": "src/file7.ts"
+     },
+     {
+      "path": "src/file8.ts"
+     },
+     {
+      "path": "src/file9.ts"
+     },
+     {
+      "path": "src/file10.ts"
+     },
+     {
+      "path": "src/file11.ts"
+     },
+     {
+      "path": "src/file12.ts"
+     },
+     {
+      "path": "src/file13.ts"
+     },
+     {
+      "path": "src/file14.ts"
+     },
+     {
+      "path": "src/file15.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_4061",
+   "number": 4061,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-06T20:48:35Z",
+   "headRefName": "sb/4060-topic",
+   "headRefOid": "0000000000000000000000000000000000004061",
+   "body": "Closes #4060",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 5,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_4293",
+   "number": 4293,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-08T04:42:11Z",
+   "headRefName": "sb/3871-topic",
+   "headRefOid": "0000000000000000000000000000000000004293",
+   "body": "Closes #3871",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 4,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_4484",
+   "number": 4484,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-10T13:02:42Z",
+   "headRefName": "sb/1179-topic",
+   "headRefOid": "0000000000000000000000000000000000004484",
+   "body": "Closes #1179",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 13,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     },
+     {
+      "path": "src/file7.ts"
+     },
+     {
+      "path": "src/file8.ts"
+     },
+     {
+      "path": "src/file9.ts"
+     },
+     {
+      "path": "src/file10.ts"
+     },
+     {
+      "path": "src/file11.ts"
+     },
+     {
+      "path": "src/file12.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_4664",
+   "number": 4664,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-11T22:35:41Z",
+   "headRefName": "sb/2772-topic",
+   "headRefOid": "0000000000000000000000000000000000004664",
+   "body": "Closes #2772",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 6,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_4833",
+   "number": 4833,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-13T03:21:57Z",
+   "headRefName": "sb/4833-topic",
+   "headRefOid": "0000000000000000000000000000000000004833",
+   "body": "body 4833",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 5,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_5039",
+   "number": 5039,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-14T08:19:11Z",
+   "headRefName": "sb/5037-topic",
+   "headRefOid": "0000000000000000000000000000000000005039",
+   "body": "Closes #5037",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 3,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_5263",
+   "number": 5263,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-15T22:03:37Z",
+   "headRefName": "sb/4373-topic",
+   "headRefOid": "0000000000000000000000000000000000005263",
+   "body": "Closes #4373",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 10,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     },
+     {
+      "path": "src/file7.ts"
+     },
+     {
+      "path": "src/file8.ts"
+     },
+     {
+      "path": "src/file9.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_5541",
+   "number": 5541,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-17T08:13:16Z",
+   "headRefName": "sb/5210-topic",
+   "headRefOid": "0000000000000000000000000000000000005541",
+   "body": "Closes #5210",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 4,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_5908",
+   "number": 5908,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-20T05:46:05Z",
+   "headRefName": "sb/5622-topic",
+   "headRefOid": "0000000000000000000000000000000000005908",
+   "body": "Closes #5622",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 5,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6112",
+   "number": 6112,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-21T20:00:44Z",
+   "headRefName": "sb/5649-topic",
+   "headRefOid": "0000000000000000000000000000000000006112",
+   "body": "Closes #5649",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 7,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6404",
+   "number": 6404,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-24T10:55:42Z",
+   "headRefName": "sb/6319-topic",
+   "headRefOid": "0000000000000000000000000000000000006404",
+   "body": "Closes #6319",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6553",
+   "number": 6553,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-25T17:20:42Z",
+   "headRefName": "sb/6524-topic",
+   "headRefOid": "0000000000000000000000000000000000006553",
+   "body": "Closes #6524",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 4,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6772",
+   "number": 6772,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-27T16:32:13Z",
+   "headRefName": "sb/6666-topic",
+   "headRefOid": "0000000000000000000000000000000000006772",
+   "body": "Closes #6666",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 6,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6917",
+   "number": 6917,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-11-30T21:59:36Z",
+   "headRefName": "sb/6531-topic",
+   "headRefOid": "0000000000000000000000000000000000006917",
+   "body": "Closes #6531",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 4,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6961",
+   "number": 6961,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-12-01T09:36:33Z",
+   "headRefName": "sb/6265-topic",
+   "headRefOid": "0000000000000000000000000000000000006961",
+   "body": "Closes #6265",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 31,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     },
+     {
+      "path": "src/file7.ts"
+     },
+     {
+      "path": "src/file8.ts"
+     },
+     {
+      "path": "src/file9.ts"
+     },
+     {
+      "path": "src/file10.ts"
+     },
+     {
+      "path": "src/file11.ts"
+     },
+     {
+      "path": "src/file12.ts"
+     },
+     {
+      "path": "src/file13.ts"
+     },
+     {
+      "path": "src/file14.ts"
+     },
+     {
+      "path": "src/file15.ts"
+     },
+     {
+      "path": "src/file16.ts"
+     },
+     {
+      "path": "src/file17.ts"
+     },
+     {
+      "path": "src/file18.ts"
+     },
+     {
+      "path": "src/file19.ts"
+     },
+     {
+      "path": "src/file20.ts"
+     },
+     {
+      "path": "src/file21.ts"
+     },
+     {
+      "path": "src/file22.ts"
+     },
+     {
+      "path": "src/file23.ts"
+     },
+     {
+      "path": "src/file24.ts"
+     },
+     {
+      "path": "src/file25.ts"
+     },
+     {
+      "path": "src/file26.ts"
+     },
+     {
+      "path": "src/file27.ts"
+     },
+     {
+      "path": "src/file28.ts"
+     },
+     {
+      "path": "src/file29.ts"
+     },
+     {
+      "path": "src/file30.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6964",
+   "number": 6964,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-12-01T09:36:29Z",
+   "headRefName": "sb/6266-topic",
+   "headRefOid": "0000000000000000000000000000000000006964",
+   "body": "Closes #6266",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 9,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     },
+     {
+      "path": "src/file7.ts"
+     },
+     {
+      "path": "src/file8.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6972",
+   "number": 6972,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-12-01T09:36:27Z",
+   "headRefName": "sb/6267-topic",
+   "headRefOid": "0000000000000000000000000000000000006972",
+   "body": "Closes #6267",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 19,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     },
+     {
+      "path": "src/file2.ts"
+     },
+     {
+      "path": "src/file3.ts"
+     },
+     {
+      "path": "src/file4.ts"
+     },
+     {
+      "path": "src/file5.ts"
+     },
+     {
+      "path": "src/file6.ts"
+     },
+     {
+      "path": "src/file7.ts"
+     },
+     {
+      "path": "src/file8.ts"
+     },
+     {
+      "path": "src/file9.ts"
+     },
+     {
+      "path": "src/file10.ts"
+     },
+     {
+      "path": "src/file11.ts"
+     },
+     {
+      "path": "src/file12.ts"
+     },
+     {
+      "path": "src/file13.ts"
+     },
+     {
+      "path": "src/file14.ts"
+     },
+     {
+      "path": "src/file15.ts"
+     },
+     {
+      "path": "src/file16.ts"
+     },
+     {
+      "path": "src/file17.ts"
+     },
+     {
+      "path": "src/file18.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  },
+  {
+   "id": "PR_fx_6987",
+   "number": 6987,
+   "state": "OPEN",
+   "isDraft": false,
+   "updatedAt": "2026-12-01T08:35:29Z",
+   "headRefName": "sb/5935-topic",
+   "headRefOid": "0000000000000000000000000000000000006987",
+   "body": "Closes #5935",
+   "comments": {
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   },
+   "labels": {
+    "totalCount": 0,
+    "nodes": []
+   },
+   "files": {
+    "totalCount": 2,
+    "nodes": [
+     {
+      "path": "src/file0.ts"
+     },
+     {
+      "path": "src/file1.ts"
+     }
+    ]
+   },
+   "mergeCommit": null
+  }
+ ]
+}

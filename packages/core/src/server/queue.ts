@@ -247,7 +247,7 @@ export function setupQueue(sc: Pick<ServerContextInit, "SLOT_ACTIONS" | "queueRu
    * order that may go starts as the row's button starts it (`startStage`; the runner of 自動で始まる Task の既定). What
    * holds the others is judged as backlog-next judges it, and said in its words (`leftLines`). What it decided goes to
    * the schedules' log (`キュー: …`) and to the queue's `lastNote`. Called when the queue is saved enabled, when a stage
-   * Task's turn or Task ends, after an import that stored a change, and at boot; a call while one runs makes it run once
+   * Task's turn or Task ends, after every import, and at boot; a call while one runs makes it run once
    * more after.
    */
   sc.queueRun = null;
@@ -255,11 +255,12 @@ export function setupQueue(sc: Pick<ServerContextInit, "SLOT_ACTIONS" | "queueRu
   if (!decidesNothing(sc.cfg)) {
     sc.tasks.onTurnEnd(sc.queueTaskEnded);
     sc.tasks.onTaskEnd(sc.queueTaskEnded);
-    // an import that stored a change: a queued PBI's wait may have closed, or it became Ready
+    // after every import, not only one that stored a change: a queued PBI's wait may have closed or it became Ready,
+    // and a hold that ends by the clock (a runner's usage window, an after= date) has nothing else to wake it
     sc.backlog.onImported((wsId) => {
       const queue = readQueue(sc.db);
       if (queue.enabled && queue.items.some((e) => e.workspaceId === wsId)) void sc.startFromQueue("import");
-    });
+    }, { every: true });
   }
   if (!decidesNothing(sc.cfg)) sc.backlog.onImported((wsId) => void sc.resumeUnblocked(wsId).catch((e) => console.error(`[backlog] resume after the import of ${wsId}: ${String((e as Error)?.message ?? e)}`)));
   // a Task started by hand that stopped on other work (its depends stop's pr#N / issue#N) goes on once that closed;

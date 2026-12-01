@@ -136,7 +136,7 @@ export class BacklogQueries extends WorkspaceQueries {
        ON CONFLICT (service, host, repository, object_kind, external_id) DO UPDATE SET fetch_state = excluded.fetch_state`,
     );
     this.sqlite.transaction(() => {
-      const stored = snap.records.map((r) => (r.fetchState === "fetched" && r.remote && r.objectKind === "comment" ? { ...r, remote: this.writtenComment(key, r.externalId, r.remote as BacklogCommentData) } : r));
+      const stored = this.asBacklogStored(repo, snap.records);
       for (const r of stored) {
         if (r.fetchState !== "fetched") marked.run(...key, r.objectKind, r.externalId, r.fetchState);
         else if (!r.remote) throw new Error(`a fetched ${r.objectKind} ${r.externalId} has no value`);
@@ -432,6 +432,16 @@ export class BacklogQueries extends WorkspaceQueries {
       }
       if (result.follow?.length) this.applyBacklogEdit(op, { records: [], operations: result.follow }, now);
     })();
+  }
+
+  /**
+   * The entries of an import as `putBacklogSnapshot` stores them (a comment the app wrote keeps its written time). The
+   * import compares what it read with what is stored in this form: a comment read as GitHub dates it (to the second) is
+   * not a change of the one stored with its written time.
+   */
+  asBacklogStored(repo: BacklogRepositoryKey, records: BacklogSnapshotEntry[]): BacklogSnapshotEntry[] {
+    const key = [repo.service, repo.host, repo.repository] as const;
+    return records.map((r) => (r.fetchState === "fetched" && r.remote && r.objectKind === "comment" ? { ...r, remote: this.writtenComment(key, r.externalId, r.remote as BacklogCommentData) } : r));
   }
 
   /**

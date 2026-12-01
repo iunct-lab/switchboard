@@ -1,4 +1,5 @@
-// test-reads: ops-kit/fixtures/gitlab-issues.json
+// test-reads: ops-kit/fixtures/gitlab-issues.json packages/core/fixtures/backlog-unchanged-import.json
+import { Database } from "bun:sqlite";
 import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -951,6 +952,43 @@ test("BacklogSync polls every minute while the backlog changes, twice as long ea
   expect(sync.nextPoll(ws.id)).toBe(now - 60_000 + 3_600_000);
   sync.stop();
   expect(sync.nextPoll(ws.id)).toBeNull();
+});
+
+test("unchanged import: a repository read twice with nothing new is not changed the second time (a comment written here included), and waits twice as long", async () => {
+  const ws = db.upsertWorkspace({ id: WS.id, name: "app", path: WS.path, kind: "repo" });
+  // a sanitized copy of a real repository's open Issues and PRs (24 and 26)
+  const fx = (await Bun.file(new URL("../fixtures/backlog-unchanged-import.json", import.meta.url)).json()) as { issues: Array<{ number: number; id: string; title: string; comments: { nodes: Array<{ id: string; createdAt: string }> } }>; pulls: unknown[] };
+  expect(fx.issues.length).toBeGreaterThanOrEqual(20);
+  expect(fx.pulls.length).toBeGreaterThanOrEqual(20);
+  // the app wrote the first comment before GitHub received it: it keeps the written time (to the millisecond), GitHub dates it to the second
+  const commented = fx.issues.find((i) => i.comments.nodes.length > 0)!;
+  const [written] = commented.comments.nodes;
+  const at = Date.parse(written!.createdAt) - 400;
+  expect(at % 1000).not.toBe(0);
+  const raw2 = new Database(join(dir, "switchboard.db"));
+  raw2.query(`INSERT INTO backlog_operations (id, service, host, repository, issue, target_kind, target, kind, field, payload, base, status, retry_at, created_at, updated_at)
+              VALUES ('op_fx', 'github', ?, 'acme/app', ?, 'comment', ?, 'comment', NULL, '{}', NULL, 'done', NULL, ?, ?)`).run(KEY.host, commented.id, written!.id, at, at);
+  raw2.close();
+  let page = pageOf(fx.issues, null, fx.pulls);
+  const { gh } = fakeGh({ changed: () => page, open: () => page });
+  const now = 1_000_000;
+  const sync = makeSync(db, gh, () => now);
+  const woken: string[] = [];
+  sync.onImported((id) => woken.push(id));
+  sync.startPolling();
+  await sync.sync(ws);
+  expect(sync.nextPoll(ws.id)! - now).toBe(POLL_MIN_MS); // the first read stored everything
+  expect(woken).toEqual([ws.id]);
+  expect(db.listBacklogRecords(KEY, "comment").find((r) => r.externalId === written!.id)!.remote).toMatchObject({ createdAt: new Date(at).toISOString() });
+  // the same answer again: not changed, so the listeners are not woken and the wait doubles
+  await sync.sync(ws);
+  expect(woken).toEqual([ws.id]);
+  expect(sync.nextPoll(ws.id)! - now).toBe(2 * POLL_MIN_MS);
+  // something really changed: woken, and the wait is a minute again
+  page = pageOf([{ ...fx.issues[0]!, title: "Issue renamed" }, ...fx.issues.slice(1)], null, fx.pulls);
+  await sync.sync(ws);
+  expect(woken).toEqual([ws.id, ws.id]);
+  expect(sync.nextPoll(ws.id)! - now).toBe(POLL_MIN_MS);
 });
 
 test("BacklogSync polls: what reads back the daemon's own write does not bring the next read back to a minute; a change of anyone else does", async () => {

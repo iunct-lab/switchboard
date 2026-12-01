@@ -22,7 +22,8 @@ test("backlog-next queue: with the queue enabled a firing starts no Ready PBI, l
   const claude = holdingClaude();
   const base = await boot(fakeGh().gh, claude.adapter);
   closeTried();
-  saveQueue(core!.db, { enabled: true, items: [{ workspaceId: metaId(), number: 304 }] });
+  // the queue holds a PBI it cannot start (not Ready), so what starts is the firing's own doing: the queue also runs after the firing's read
+  saveQueue(core!.db, { enabled: true, items: [{ workspaceId: metaId(), number: 303 }] });
   const id = await backlogNextSchedule(base);
   expect((await runSchedule(base, id)).status).toBe(201);
   expect(startedTasks().map((t) => t.title.split(":")[0])).toEqual(["#303 Task に分解"]);
@@ -344,3 +345,33 @@ test("PUT queue: items and add together is 400 and the stored queue stays", asyn
   expect((await putQueue(base, { add: queueOf(308) })).status).toBe(200);
   expect((await getQueue(base)).items).toEqual(queueOf(304, 308));
 });
+
+test("backlog queue: a read that finds nothing new still starts a PBI the usage limit held, once the window has reset", async () => {
+  const gh = waitsGh({ i307: [["a note written here", "2026-09-30T00:00:00Z"]] }).gh;
+  const base = await boot(gh, holdingClaude().adapter);
+  closeTried();
+  const db = core!.db;
+  // a comment written in the app: its operation is dated to the millisecond, so the stored copy keeps that time and a read with nothing new is unchanged
+  const source = db.getWorkspaceBacklogSource(metaId())!;
+  const comment = db.listBacklogRecords(source, "comment").find((r) => (r.remote as { body: string }).body === "a note written here")!;
+  const at = Date.parse((comment.remote as { createdAt: string }).createdAt) - 400;
+  db["sqlite"]
+    .query(`INSERT INTO backlog_operations (id, service, host, repository, issue, target_kind, target, kind, field, payload, base, status, retry_at, created_at, updated_at)
+            VALUES ('op_written', ?, ?, ?, 'I_307', 'comment', ?, 'comment', NULL, '{}', NULL, 'done', NULL, ?, ?)`)
+    .run(source.service, source.host, source.repository, comment.externalId, at, at);
+  await refreshed(base);
+
+  // the runner is at its limit; its window resets in a few seconds
+  const resetsAt = Math.floor(Date.now() / 1000) + 3;
+  db.upsertQuota("claude", "five_hour", 1, resetsAt);
+  saveQueue(db, { items: [{ workspaceId: metaId(), number: 304 }] });
+  await putQueue(base, { enabled: true });
+  await until(async () => (await getQueue(base)).lastNote?.includes("使用量") ?? false);
+  expect(startedTasks()).toEqual([]);
+  await Bun.sleep(resetsAt * 1000 - Date.now() + 200);
+
+  // nothing changed on GitHub: the next read still lets the queue go on
+  await refreshed(base);
+  await until(() => startedTasks().length > 0, 3000);
+  expect(startedTasks().map((t) => t.title.split(":")[0])).toEqual(["#304 実装"]);
+}, 30_000);

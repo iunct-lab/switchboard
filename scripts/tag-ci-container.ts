@@ -1,7 +1,7 @@
 /**
  * The container's two E2E scripts (container/e2e.sh, container/e2e-release.sh) as part of the tag's CI (scripts/tag-ci.ts).
- * They need docker, which the ci image of `sb-offload --ci` does not have, so they are not steps of scripts/ci.ts (the PR's
- * local-ci would run them in a build that must fail): each runs by itself in an `sb-offload --size medium '<command>'` build
+ * They need docker, and were not measured under the rootless docker the ci build of `sb-offload --ci` starts for the steps, so they
+ * are not steps of scripts/ci.ts: each runs by itself in an `sb-offload --size medium '<command>'` build
  * from the tag's tree, and a script that exits non-zero fails the tag. Where there is no `sb-offload` (`--local`, a host
  * without it) they are not run, and the Release says so in one line; that is no fail either. They are Switchboard's own scripts:
  * a run for another repository (`--repo`) does not run or mention them. The script's own code is the build log's

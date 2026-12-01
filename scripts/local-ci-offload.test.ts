@@ -48,6 +48,9 @@ describe("ciScript as run", () => {
       if (opt.baseFails) stub("base64", "exit 1");
       if (opt.catFails) stub("cat", "exit 1");
       stub("chown", ":");
+      // the daemon of the steps' user (scripts/ci-docker.test.ts runs it for real): started and answering at once
+      for (const n of ["install", "pkill", "sleep", "docker", "setpriv"]) stub(n, ":");
+      stub("id", "echo 1000");
       stub("mount", `echo "mount $*" >> ${log}`);
       // the real unshare's options are dropped and the command after them runs in this same namespace
       stub("unshare", `echo "unshare $*" >> ${log}
@@ -64,7 +67,8 @@ exec "$@"`);
         .replaceAll("/sb/tmp", join(dir, "sbtmp"))
         .replaceAll("/tmp/sb-local-ci.sh", join(dir, "sb-local-ci.sh"))
         .replaceAll("/tmp/sb-run.sh", join(dir, "sb-run.sh"))
-        .replaceAll("/codebuild/output/tmp", join(dir, "cb"));
+        .replaceAll("/codebuild/output/tmp", join(dir, "cb"))
+        .replaceAll("/home/switchboard/dockerd.log", join(dir, "dockerd.log"));
       mkdirSync(join(dir, "cb"));
       mkdirSync(join(dir, "sbtmp"));
       const p = Bun.spawnSync(["sh", "-c", script], { cwd: dir, env: { PATH: `${bin}:${process.env.PATH ?? ""}` }, stdout: "pipe", stderr: "pipe" });

@@ -142,7 +142,7 @@ let noDockerPath = "";
 export function useCoreDaemon(): void {
   beforeAll(async () => {
     // The end of a task also runs the container cleanup, which records a status line a moment after `done` when `docker` is on PATH
-    // (the CI image has the CLI and no dockerd). Tests that read a task's events or times right after `done` would see that line
+    // (the CI image has the CLI and, in a build off the host, a rootless dockerd). Tests that read a task's events or times right after `done` would see that line
     // arrive in the middle of their reads, so the file runs without docker on PATH; none of it uses docker (containers.test.ts does).
     // A directory that holds `docker` stands in as a copy of itself without it, so what else lives there (bun, gh, node) is still found.
     const shim = mkdtempSync(join(tmpdir(), "switchboard-test-nodocker-"));
