@@ -20,7 +20,7 @@
  * newest tag's fail is at the same step and lines as the result marked before it (markedFailBefore): the first fail, a fail at
  * another step, or one after a pass only prints the request's text to stderr on every run (the scheduled Task reports it as its
  * stop). A request filed or commented prints `要望: <#N|localId>（分類: <class>）` on stderr (classifyCause).
- * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they are not steps of the CI (not measured under the rootless docker the ci build starts for the steps), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Without `sb-offload` (or `--local`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
+ * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they start together with a CI build this run starts (not after it; they use neither its result nor its changes to the tree), one after the other between themselves, so a tag takes the longer of the two; when that CI build could not start, the running E2E is waited for and its result dropped; after a build an earlier run left, they start once its result is read (a record that cannot be read starts no build); the start and end of each print a timestamp on stderr. They are not steps of the CI (not measured under the rootless docker the ci build starts for the steps), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Without `sb-offload` (or `--local`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
  * Where it runs (the same choice as local-ci's): where `sb-offload` is on PATH (`deps.offload`) every step of the CI, perf included,
  * runs in one build off the host (`runCheckout`), so no heavy slot is held; the compared tag goes to that build as a tar of
  * `git archive` (`--base-tree`: the build has no history and no GitHub credentials), and perf is judged against the
@@ -347,6 +347,7 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
   mkdirSync(cache, { recursive: true });
   const dir = mkdtempSync(join(cache, `switchboard.tag-ci-${tag}.`));
   const tmp = mkdtempSync(join(tmpdir(), `switchboard.tag-ci-${tag}-tmp.`));
+  let e2e: Promise<Awaited<ReturnType<typeof runContainerE2E>>> | undefined;
   try {
     await d.sh(["git", "-C", root, "worktree", "add", "-q", "--detach", dir, sha]);
     // the host's run compares with the tag before by ref; off the host the build gets no env from here (the compared tag goes as a tar, `baseTreeTar`).
@@ -355,12 +356,29 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
     // a build of this tag left by a run that is gone: its result is read, no build starts (a tag that moved since is not the one it built)
     const prior = d.offload ? readTagPending(cache, repo, tag) : undefined;
     let run: Awaited<ReturnType<typeof runCheckout>> | undefined;
+    // the container's E2E start with a CI build started here, not after it: they use neither its result nor its tree's changes (both read `dir` as it is
+    // after the worktree is added), so a run takes the longer of the two. Started once; a result no early exit below reads is still awaited in `finally`.
+    // A build left by an earlier run is read first (a record that cannot be read starts no build), so there the E2E start where their result is read
+    const startE2E = () => {
+      e2e ??= runContainerE2E(dir, { ...d, self: d.containerE2E });
+      // a rejection is read where the result is used; until then (or never, on an early exit) it must not be unhandled
+      e2e.catch(() => undefined);
+    };
+    const timed = async (go: () => ReturnType<typeof runCheckout>) => {
+      const at = () => new Date(d.now?.() ?? Date.now()).toISOString();
+      d.log(`${tag}: CI のビルドを始める（${at()}）`);
+      try {
+        return await go();
+      } finally {
+        d.log(`${tag}: CI のビルドが終わった（${at()}）`);
+      }
+    };
     const workspace = d.workspace?.(root);
     const x = { ...(d.imageRoot ? { imageRoot: d.imageRoot } : {}), ...(workspace ? { workspace } : {}) };
     if (prior && prior.sha === sha) {
       d.log(`${tag}: 始まっているビルド ${prior.build} の結果を待つ（新しくは始めない）`);
       try {
-        run = await runCheckout(dir, env, `tag-ci-${repo.replaceAll("/", "_")}`, { ...d, offload: resumed(d.offload!, prior.build) }, cache, undefined, repo, true, false, undefined, undefined, workspace ? { workspace } : {});
+        run = await timed(() => runCheckout(dir, env, `tag-ci-${repo.replaceAll("/", "_")}`, { ...d, offload: resumed(d.offload!, prior.build) }, cache, undefined, repo, true, false, undefined, undefined, workspace ? { workspace } : {}));
       } catch (e) {
         if (!(e instanceof BuildGone)) throw e;
         // a younger one may be a blip (the read failed, the build still runs): the record stays for the next run, which reads it again (as local-ci's pending records)
@@ -388,7 +406,8 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
       const baseTree = knows ? await baseTreeTar(before ?? "origin/main", root, join(tmp, "base.tar"), d.sh) : undefined;
       // the build's id is written down as soon as it has started: a run cut off then leaves its result to the next run
       const started = d.offload ? (build: string) => writeTagPending(cache, { repo, tag, sha, before: before ?? null, build, at: Date.now() }) : undefined;
-      run = await runCheckout(dir, env, `tag-ci-${repo.replaceAll("/", "_")}`, d, cache, undefined, repo, true, false, started, baseTree, x);
+      startE2E();
+      run = await timed(() => runCheckout(dir, env, `tag-ci-${repo.replaceAll("/", "_")}`, d, cache, undefined, repo, true, false, started, baseTree, x));
     }
     // sb-offload could not start the build: no step ran, so there is nothing to record or to judge
     if (run.notStarted) {
@@ -423,7 +442,8 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
       ...(p?.reasons ?? []).map((r) => `perf の bundle・bytes を比べられなかった: ${hidePaths(r.replace(/^perf-base: /, ""))}`),
     ];
     // the container's E2E are not steps of scripts/ci.ts (not measured under the rootless docker the ci build starts for the steps): each is a build of its own, and one that fails counts toward the result like any step
-    const container = await runContainerE2E(dir, { ...d, self: d.containerE2E });
+    startE2E();
+    const container = await e2e!;
     // a script not judged leaves the tag unmarked only when nothing else failed: a failure found is written (an unmarked tag can be promoted)
     if (container.notStarted && counted.length === 0 && container.fails.length === 0) return { notStarted: container.notStarted };
     counted = [...counted, ...container.fails.map((f) => ({ name: f.name, run: `bash ${f.name}`, code: 1, seconds: 0, tail: f.tail, fails: f.tail.split("\n") }))];
@@ -445,6 +465,8 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
     const hide = (l: string) => hidePaths(l, { [dir]: "<checkout>", [tmp]: "<tmp>" });
     return { sha, ok: counted.length === 0, step, note: container.note, fails: fails.map(hide), warnings: warnings.map(hide), durations: durations.map(hide), selection, ...(known ? { known } : {}), ...(cause ? { cause } : {}) };
   } finally {
+    // an E2E build still running reads `dir`: it ends (its result is dropped) before the tree goes
+    await e2e?.catch(() => undefined);
     await d.sh(["git", "-C", root, "worktree", "remove", "--force", dir]).catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
     rmSync(tmp, { recursive: true, force: true });

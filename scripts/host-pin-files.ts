@@ -235,9 +235,11 @@ export interface BodyRow {
   how: How;
   /** the URLs of the files checked against nothing (`Verified.unpublished`); `how` is "公表なし" exactly when this is not empty */
   unpublished: string[];
+  /** what the new version answered when it was run (container/tool-run.ts): the command and the `x.y.z` it printed */
+  ran: { command: string; answered: string };
 }
 
-/** The pull request's body: per tool the old → new version, the new one's publish date and age, where it was taken from and how the checksum was checked. */
+/** The pull request's body: per tool the old → new version, the new one's publish date and age, where it was taken from, how the checksum was checked and what the new version answered when run. */
 export function prBody(rows: BodyRow[], opts: { minAgeDays: number; securityMinAgeDays: number; now: Date }): string {
   const age = (published: string) => {
     const at = Date.parse(published);
@@ -249,9 +251,11 @@ export function prBody(rows: BodyRow[], opts: { minAgeDays: number; securityMinA
     "",
     `寝かせる期間: 公開から ${opts.minAgeDays} 日（セキュリティ修正の版は ${opts.securityMinAgeDays} 日）を過ぎた版だけを選んでいる。`,
     "",
-    "| 道具 | 旧版 → 新版 | 新版の公開日（経過日数） | 取得元 | checksum の確かめ方 |",
-    "|---|---|---|---|---|",
-    ...rows.map((r) => `| ${r.name.replace(/_VERSION$/, "")} | ${r.from} → ${r.to} | ${r.published.slice(0, 10)}（${age(r.published)} 日） | ${r.urls.join("<br>")} | ${r.how} |`),
+    "| 道具 | 旧版 → 新版 | 新版の公開日（経過日数） | 取得元 | checksum の確かめ方 | 動かした結果（新しい版のイメージの中で） |",
+    "|---|---|---|---|---|---|",
+    ...rows.map((r) => `| ${r.name.replace(/_VERSION$/, "")} | ${r.from} → ${r.to} | ${r.published.slice(0, 10)}（${age(r.published)} 日） | ${r.urls.join("<br>")} | ${r.how} | \`${r.ran.command}\` → ${r.ran.answered} |`),
+    "",
+    "動かした結果: 外のビルドの ci のイメージの中で、root でなく、認証の値の無い環境で動かした（`container/tool-run.ts`）。",
   ];
   for (const r of rows) {
     if ((r.how === "公表なし") !== r.unpublished.length > 0) throw new Error(`${r.name}: 公表なしと、公表値の無い物の一覧が合わない`);

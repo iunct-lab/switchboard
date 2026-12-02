@@ -12,6 +12,7 @@
  * A build that timed out (124) without the line counts as the script's failure (a hang; the safe side: the tag is not promoted).
  * A script's lines in the Release are its `FAIL:` lines only, with the ids that differ from run to run (a Task's id, a commit's
  * sha) replaced, so the same failure keeps the same lines and the request for it is found again.
+ * They start together with the CI build the tag's run starts (after a build an earlier run left is read) and run one after the other (one build slot); the start and the end print a timestamp, and the tag's result combines them in scripts/tag-ci.ts.
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -52,19 +53,24 @@ export async function runContainerE2E(dir: string, d: { offload?: Offload; self?
   if (!d.offload?.exec) return { ran: false, fails: [], note: "コンテナの E2E: 回していない（外のビルドを使えない: sb-offload が無いか、offload.json が use: false）" };
   const fails: ContainerE2E["fails"] = [];
   const unjudged: { name: string; code: number; output: string }[] = [];
-  for (const name of CONTAINER_E2E) {
-    if (!existsSync(join(dir, name))) continue;
-    d.log(`コンテナの E2E ${name} を sb-offload で回す`);
-    const r = await d.offload.exec(`bash ${name}`, dir, { size: "medium" });
-    if (r.code === 0) continue;
-    // the script's own code; a build that timed out (124) ran the script until then: a hang is the script's
-    const code = commandExit(r.output) ?? (r.code === 124 ? 124 : null);
-    if (code === 0) continue;
-    if (code === null) {
-      unjudged.push({ name, code: r.code, output: r.output });
-      continue;
+  d.log(`コンテナの E2E を始める（${new Date().toISOString()}）`);
+  try {
+    for (const name of CONTAINER_E2E) {
+      if (!existsSync(join(dir, name))) continue;
+      d.log(`コンテナの E2E ${name} を sb-offload で回す`);
+      const r = await d.offload.exec(`bash ${name}`, dir, { size: "medium" });
+      if (r.code === 0) continue;
+      // the script's own code; a build that timed out (124) ran the script until then: a hang is the script's
+      const code = commandExit(r.output) ?? (r.code === 124 ? 124 : null);
+      if (code === 0) continue;
+      if (code === null) {
+        unjudged.push({ name, code: r.code, output: r.output });
+        continue;
+      }
+      fails.push({ name, tail: failLines(r.output, code).join("\n") });
     }
-    fails.push({ name, tail: failLines(r.output, code).join("\n") });
+  } finally {
+    d.log(`コンテナの E2E が終わった（${new Date().toISOString()}）`);
   }
   const first = unjudged[0];
   if (!first) return { ran: true, fails, note: "" };

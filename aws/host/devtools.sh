@@ -21,8 +21,8 @@ UV_VERSION=0.13.10
 UV_SHA256=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
 GITLEAKS_VERSION=8.30.1
 GITLEAKS_SHA256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
-SAM_VERSION=1.173.0
-SAM_SHA256=b31858ecb3bdadeadca1ffb9e584896f9ff6ad61c1e5148ce94de07107fa8141
+SAM_VERSION=1.174.0
+SAM_SHA256=65901c10e2260aaacbb2b9447c017bb5d82490f294247278c63c1a61412dc8ef
 # sigstore's verifier: the daemon checks the signature of a new Codex CLI with it (cli-update-source.ts). Pinned 2026-11-19
 # (the release's asset digest and cosign_checksums.txt agree)
 COSIGN_VERSION=3.1.4

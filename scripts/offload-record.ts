@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { OffloadSize } from "./local-ci-offload.ts";
 
-export type OffloadCaller = "local-ci" | "tag-ci" | "test-changed" | "typecheck";
+export type OffloadCaller = "local-ci" | "tag-ci" | "test-changed" | "typecheck" | "bump-host-pins";
 
 /** `kind: "image"` は ci イメージ作りのビルドで、入力の鍵を持たない。`at` はどちらも ci のビルドが始まった時刻（イメージ作りはその前に終わっている）。 */
 export interface OffloadRecord { at: string; caller: OffloadCaller; kind: "ci" | "image"; build: string; size: OffloadSize; key?: string; tree: string }

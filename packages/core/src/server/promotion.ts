@@ -192,7 +192,7 @@ export const latestRelease = async (sc: Pick<ServerContext, "latestOfSource" | "
   if (source) {
     const l = await sc.latestOfSource(source);
     // no git: the commits cannot be counted (`ahead` null), only whether it is newer than what runs
-    // the answer is kept 10 minutes: the release just promoted to is not offered again
+    // the release that runs is not offered again: sb-rescue answers `newer` from what runs, and an answer kept from before the switch is caught by the sha
     return l ? { tag: l.tag, sha: l.sha, ahead: null, newer: l.newer && l.sha !== current } : null;
   }
   if (!(await sc.git(["remote", "get-url", "origin"]).then((u) => isPublicCopy(u, sc.cfg.repoRoot), () => false))) return null;
@@ -203,8 +203,10 @@ export const latestRelease = async (sc: Pick<ServerContext, "latestOfSource" | "
   return { tag, sha, ahead, newer: ahead !== null && ahead > 0 };
 };
 
-export const latestOfSource = async (sc: Pick<ServerContext, "sourceLatest" | "askRescue">, source: string): Promise<{ tag: string; sha: string; newer: boolean } | null> => {
-  if (sc.sourceLatest?.source === source && Date.now() - sc.sourceLatest.at < (sc.sourceLatest.value ? 10 * 60_000 : 5 * 60_000)) return sc.sourceLatest.value;
+export const latestOfSource = async (sc: Pick<ServerContext, "sourceLatest" | "askRescue" | "opts">, source: string): Promise<{ tag: string; sha: string; newer: boolean } | null> => {
+  // kept 10 minutes with a value, 5 with none; only startServer's option shortens it
+  const keepMs = sc.opts.sourceLatestKeepMs ?? (sc.sourceLatest?.value ? 10 * 60_000 : 5 * 60_000);
+  if (sc.sourceLatest?.source === source && Date.now() - sc.sourceLatest.at < keepMs) return sc.sourceLatest.value;
   const value = await sc.askRescue("/api/latest-release").then(async (r) => (r.ok ? ((await r.json()) as { tag: string; sha: string; newer: boolean }) : null), () => null);
   sc.sourceLatest = { source, at: Date.now(), value };
   return value;

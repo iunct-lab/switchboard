@@ -1,10 +1,11 @@
 // test-reads: container/Dockerfile aws/host/devtools.sh aws/host/node.sh
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readPins } from "./host-pins.ts";
 import { main, type Deps } from "./bump-host-pins.ts";
+import { stepsOf, type OffloadRun } from "./local-ci-offload.ts";
 
 const root = join(import.meta.dir, "..");
 const PATHS = ["aws/host/devtools.sh", "aws/host/node.sh", "container/Dockerfile"];
@@ -77,7 +78,16 @@ function distributor(opts: { uvShaOverride?: Record<string, string>; dockerWitho
   };
 }
 
-function setup(o: { open?: string; fetchText?: (u: string) => Promise<string> } = {}) {
+/** every file under `dir` (paths from it), `.git` left out */
+const filesUnder = (dir: string, under = ""): string[] =>
+  readdirSync(join(dir, under), { withFileTypes: true }).flatMap((e) => (e.name === ".git" ? [] : e.isDirectory() ? filesUnder(dir, join(under, e.name)) : [join(under, e.name)]));
+
+/**
+ * `tools`: what the off-host build prints for the tools it was asked to run (default: every tool answers its new version);
+ * `noOffload`: a machine without sb-offload.
+ */
+function setup(o: { open?: string; fetchText?: (u: string) => Promise<string>; tools?: (names: string[], sent: Record<string, string>) => string[]; noOffload?: true } = {}) {
+  const builds: { script: string; sent: Record<string, string>; run: OffloadRun }[] = [];
   const before = files();
   const calls: string[][] = [];
   const downloads: string[] = [];
@@ -91,7 +101,11 @@ function setup(o: { open?: string; fetchText?: (u: string) => Promise<string> } 
     const git = cmd[0] === "env" ? cmd.slice(2) : cmd;
     const ok = (out = "") => ({ ok: true, out });
     if (git[0] === "git" && git[1] === "fetch") return ok();
-    if (git[0] === "git" && git[1] === "show") return ok(before[git[2]!.replace("origin/main:", "")]!.trim());
+    if (git[0] === "git" && git[1] === "rev-parse") return ok("base1");
+    if (git[0] === "git" && git[1] === "show" && git[2] === "base1:container/tool-run.ts") return ok("// tool-run");
+    if (git[0] === "git" && git[1] === "show") return ok(before[git[2]!.replace("base1:", "")]!.trim());
+    // the temporary tree that is sent to the build
+    if (git[0] === "git" && git[1] === "-C") return ok();
     if (git[1] === "remote") return ok("git@github.com:o/r.git");
     if (git[0] === "gh" && git[1] === "pr" && git[2] === "list") return ok(o.open ?? "");
     if (git[1] === "read-tree" || git[1] === "push") return ok();
@@ -120,9 +134,28 @@ function setup(o: { open?: string; fetchText?: (u: string) => Promise<string> } 
     },
     now: () => NOW,
     log: (l) => logs.push(l),
+    offload: () =>
+      o.noOffload
+        ? undefined
+        : {
+          // given here to see that it is not passed on
+          fixtures: { dir: "/recordings", required: true },
+          start: async (script, cwd, run) => {
+            const sent = Object.fromEntries(filesUnder(cwd).map((p) => [p, readFileSync(join(cwd, p), "utf8")]));
+            builds.push({ script: stepsOf(script), sent, run });
+            return { build: "b1" };
+          },
+          collect: async () => {
+            const { script, sent } = builds.at(-1)!;
+            const names = /bun container\/tool-run\.ts ([A-Z_ ]+)/.exec(script)![1]!.trim().split(" ");
+            const pin = (n: string) => /^(?:ARG )?\w+=v?(\S+)$/m.exec(Object.values(sent).map((t) => t.split("\n").find((l) => l.replace(/^ARG /, "").startsWith(`${n}=`)) ?? "").find(Boolean)!)![1]!;
+            const lines = o.tools?.(names, sent) ?? names.map((n) => `tool-run: ${n} tool --version => ${pin(n)} ok`);
+            return { code: lines.some((l) => l.endsWith(" ng")) ? 1 : 0, output: ["[Container] noise", ...lines, "sb-offload: exit 0"].join("\n") };
+          },
+        },
     repo: "o/r",
   };
-  return { deps, calls, downloads, tree, logs, before, bodies };
+  return { deps, calls, downloads, tree, logs, before, bodies, builds };
 }
 
 const versionOf = (text: string, name: string) => new RegExp(`^(?:ARG )?${name}=(\\S+)$`, "m").exec(text)?.[1];
@@ -169,6 +202,76 @@ describe("bump-host-pins main", () => {
     expect(t.calls.some((c) => c.includes("push") || (c[0] === "gh" && c[2] === "create"))).toBe(false);
   });
 
+  const wrote = (t: ReturnType<typeof setup>) => t.calls.some((c) => c.includes("push") || (c[0] === "gh" && c[2] === "create"));
+
+  test("照合に失敗すれば外のビルドを始めない", async () => {
+    const t = setup({ fetchText: distributor({ uvShaOverride: { [UV_URL("aarch64")]: "0".repeat(64) } }) });
+    expect(await main(["--pr"], t.deps)).toBe(1);
+    expect(t.builds).toEqual([]);
+  });
+
+  test("動かして ng があれば push も PR 作成もせず exit 1", async () => {
+    const t = setup({ tools: (names) => names.map((n) => (n === "UV_VERSION" ? `tool-run: ${n} uv --version => 答えなし ng` : `tool-run: ${n} node --version => ${NODE_SECURITY} ok`)) });
+    expect(await main(["--pr"], t.deps)).toBe(1);
+    expect(t.logs).toContain("動かして確かめられなかった: UV_VERSION");
+    expect(wrote(t)).toBe(false);
+    // a version that is not the shape of one is not an answer either, whatever the line's last word says
+    const odd = setup({ tools: (names) => names.map((n) => `tool-run: ${n} tool --version => latest ok`) });
+    expect(await main(["--pr"], odd.deps)).toBe(1);
+    expect(wrote(odd)).toBe(false);
+  });
+
+  test("tool-run の行が上げた道具の数に足りなければ exit 2", async () => {
+    const t = setup({ tools: (names) => names.slice(1).map((n) => `tool-run: ${n} tool --version => 1.2.3 ok`) });
+    expect(await main(["--pr"], t.deps)).toBe(2);
+    expect(t.logs.join("\n")).toContain("動かした結果の行が無い: NODE_VERSION");
+    expect(wrote(t)).toBe(false);
+    // the build refused to run anything (tool-run's exit 2): no line at all
+    const refused = setup({ tools: () => ["tool-run: 動かさない（root で動いている）"] });
+    expect(await main(["--pr"], refused.deps)).toBe(2);
+    expect(wrote(refused)).toBe(false);
+    // two different lines for one tool: neither is believed
+    const twice = setup({ tools: (names) => [...names.map((n) => `tool-run: ${n} tool --version => 1.2.3 ok`), `tool-run: ${names[0]} tool --version => 1.2.4 ok`] });
+    expect(await main(["--pr"], twice.deps)).toBe(2);
+    expect(twice.logs.join("\n")).toContain("食い違う");
+    expect(wrote(twice)).toBe(false);
+  });
+
+  test("sb-offload が無ければ --pr は exit 2 で何も取ってこない", async () => {
+    const t = setup({ noOffload: true });
+    expect(await main(["--pr"], t.deps)).toBe(2);
+    expect(t.logs).toContain("判定できない（取ってきた物を動かす場所（sb-offload）が無い）");
+    expect(t.downloads).toEqual([]);
+    expect(wrote(t)).toBe(false);
+    // a dry run needs no place to run anything
+    expect(await main([], setup({ noOffload: true }).deps)).toBe(0);
+  });
+
+  test("外のビルドに送るのは 3 ファイルと tool-run.ts だけで、fixtures と names を渡さない", async () => {
+    const t = setup();
+    expect(await main(["--pr"], t.deps)).toBe(0);
+    expect(t.builds).toHaveLength(1);
+    const b = t.builds[0]!;
+    expect(Object.keys(b.sent).sort()).toEqual(["aws/host/devtools.sh", "aws/host/node.sh", "container/Dockerfile", "container/tool-run.ts"]);
+    expect(b.run).toEqual({ size: "small" });
+    expect(b.script).toContain("bun container/tool-run.ts NODE_VERSION UV_VERSION");
+    expect(b.script).not.toContain("SWITCHBOARD_FIXTURES");
+    // what is sent is what the pull request will hold: the rewritten files
+    expect(b.sent["aws/host/devtools.sh"]).toBe(t.tree["aws/host/devtools.sh"]!);
+    expect(b.sent["container/Dockerfile"]).toBe(t.tree["container/Dockerfile"]!);
+  });
+
+  test("動かした結果は PR 本文の表に道具ごとに並び、版と sha256 の行は照合の値のまま", async () => {
+    // the build answers with other versions in other lines: only the asked tools' own lines are read, and nothing is rewritten from them
+    const t = setup({ tools: (names) => [...names.map((n) => `tool-run: ${n} ${n === "UV_VERSION" ? "uv" : "node"} --version => ${n === "UV_VERSION" ? UV_AGED : NODE_SECURITY} ok`), "tool-run: SAM_VERSION sam --version => 9.9.9 ok"] });
+    expect(await main(["--pr"], t.deps)).toBe(0);
+    const body = t.bodies.join("\n");
+    expect(body).toContain(`| 公表値と一致 | \`uv --version\` → ${UV_AGED} |`);
+    expect(body).toContain(`\`node --version\` → ${NODE_SECURITY} |`);
+    expect(body).not.toContain("9.9.9");
+    expect(t.tree["aws/host/devtools.sh"]).toContain(`UV_VERSION=${UV_AGED}\nUV_SHA256=${sha(UV_URL("aarch64"))}\n`);
+  });
+
   test("main --pr: この checkout のファイルを書かず、push は host-pins/bump だけ", async () => {
     const t = setup();
     expect(await main(["--pr"], t.deps)).toBe(0);
@@ -202,7 +305,7 @@ describe("bump-host-pins main", () => {
     expect(await main([], t.deps)).toBe(0);
     expect(t.logs.join("\n")).toContain(`UV ${UV_OLD} → ${UV_AGED}（公開 `);
     expect(t.downloads).toEqual([]);
-    expect(t.calls.every((c) => c[0] === "git" && (c[1] === "fetch" || c[1] === "show"))).toBe(true);
+    expect(t.calls.every((c) => c[0] === "git" && (c[1] === "fetch" || c[1] === "show" || c[1] === "rev-parse"))).toBe(true);
     // an empty value is not read as 0 days
     expect(await main(["--min-age-days", ""], setup().deps)).toBe(2);
     const shorter = setup();

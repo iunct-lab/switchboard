@@ -1577,6 +1577,70 @@ describe("tag-ci: the build off the host", () => {
       expect(o.execs[0]!.cwd).toMatch(/switchboard\.tag-ci-v1\.0\.0\./);
     });
 
+    test("the E2E start while the CI build is still running, not after it ends", async () => {
+      const o = execOffload();
+      let ciDone = false;
+      let openAtExec: boolean | undefined;
+      let seen!: () => void;
+      const gate = new Promise<void>((r) => (seen = r));
+      const collect = o.offload.collect;
+      // the CI build ends only once an E2E has been started (or after 300 ms, so a sequential run fails the check instead of hanging)
+      o.offload.collect = async (b) => {
+        await Promise.race([gate, Bun.sleep(300)]);
+        ciDone = true;
+        return collect(b);
+      };
+      const exec = o.offload.exec!;
+      o.offload.exec = async (command, cwd, opts) => {
+        openAtExec ??= !ciDone;
+        seen();
+        return exec(command, cwd, opts);
+      };
+      const r = await walk([{ tag: "v1.0.0", body: "", container: true }], o).run();
+      expect(openAtExec).toBe(true);
+      expect(r.map((x) => x.result)).toEqual(["pass"]);
+      expect(o.execs).toHaveLength(2);
+    });
+
+    test("a run that reads a build an earlier run left starts no E2E while that record cannot be read", async () => {
+      const cache = mkdtempSync(join(CACHE, "pending-"));
+      writeTagPending(cache, { repo: "o/r", tag: "v1.0.0", sha: shaOf("v1.0.0"), before: null, build: "b8", at: Date.now() - 24 * 3600 * 1000 });
+      const o = execOffload();
+      const collect = o.offload.collect;
+      o.offload.collect = async (b) => (b === "b8" ? { code: 255, output: "" } : collect(b));
+      const h = offloaded([{ tag: "v1.0.0", body: "", container: true }], o.base);
+      await tagCi({ ...h.d, offload: o.offload, containerE2E: true }, "o/r", "/repo", cache, NO_HOST);
+      expect(o.execs).toEqual([]);
+      expect(o.base.started).toHaveLength(0);
+      expect(h.f.bodies.get("v1.0.0") ?? "").not.toContain("[tag-ci]");
+    });
+
+    test("a CI build that could not start waits for the running E2E before the tree goes and drops their result: no mark", async () => {
+      const o = execOffload({ "bash container/e2e-release.sh": 1 });
+      o.offload.start = async () => {
+        throw new OffloadStartError(1, "no image\n");
+      };
+      const exec = o.offload.exec!;
+      let ended = 0;
+      o.offload.exec = async (command, cwd, opts) => {
+        await Bun.sleep(20);
+        const r = await exec(command, cwd, opts);
+        ended++;
+        return r;
+      };
+      const h = offloaded([{ tag: "v1.0.0", body: "", container: true }], o.base);
+      let endedAtRemove: number | undefined;
+      const sh = h.d.sh;
+      const d: TagCiDeps = { ...h.d, offload: o.offload, containerE2E: true, sh: async (cmd, cwd, input) => {
+        if (cmd.includes("worktree") && cmd.includes("remove")) endedAtRemove = ended;
+        return sh(cmd, cwd, input);
+      } };
+      const r = await tagCi(d, "o/r", "/repo", CACHE, NO_HOST);
+      expect(endedAtRemove).toBe(2);
+      expect(r).toEqual([]);
+      expect(h.f.edits).toEqual([]);
+    });
+
     test("container/e2e-release.sh exiting 1 fails the tag, and the Release's ## CI names it with its last lines; the other script still runs", async () => {
       const o = execOffload({ "bash container/e2e-release.sh": 1 });
       const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);

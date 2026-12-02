@@ -12,10 +12,10 @@
 #   Develop: with SWITCHBOARD_REPO_ROOT on a clone in the sb-repos volume it must build the clone's HEAD, go up to a
 #     new tag with no check of the diff, and still run it after a recreate.
 # The releases run the real core (the newest release, the check's Task, the promotion and sb-rescue's candidate are the
-# real code); only the runner is a fake and the check for a new release comes every 2 seconds
+# real code); only the runner is a fake and the check for a new release comes every 2 seconds and its answer is kept 1 second
 # (container/release-boot-fake.ts). The fake runner's verdict is read from ~/.switchboard/e2e-verdict.
 # Not a step of scripts/ci.ts (not measured under the rootless docker the ci build starts for the steps): the tag CI (scripts/tag-ci.ts) runs it by `sb-offload --size medium 'bash container/e2e-release.sh'`; run it by hand the same way
-# It takes a while: the daemon keeps the answer about the newest release for 10 minutes, so each new release may wait that long.
+# It takes a while: each promotion builds a release in the container. The fake boot keeps the daemon's answer about the newest release for 1 second (the real daemon keeps it 10 minutes), so a new release waits only for the next check.
 # The project names sb-e2e-release and sb-e2e-clone keep the volumes apart from a real start's (the project
 # switchboard), so down -v here cannot touch them. Needs git, jq, curl and tar on the machine.
 set -eu
