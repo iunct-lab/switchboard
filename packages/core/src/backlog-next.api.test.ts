@@ -683,10 +683,10 @@ describe("backlog-next auth", () => {
   });
 
   test("backlog-next auth: the read right before a start refused with HTTP 401 holds the implement slot too", async () => {
-    // one settle is 4 `gh api` calls here: the firing's first read gets through, the read right before the start is refused
+    // one settle is 4 GraphQL calls here (the REST question of whether anything changed is not counted): the firing's first read gets through, the read right before the start is refused
     const ok = budgetGh(5000);
     let calls = -1;
-    const gh: GhRunner = async (args, cwd) => (calls >= 0 && args[0] === "api" && ++calls > 4 ? { code: 1, stdout: "", stderr: "HTTP 401: Bad credentials (https://api.github.com/graphql)" } : ok.gh(args, cwd));
+    const gh: GhRunner = async (args, cwd) => (calls >= 0 && args[0] === "api" && args.some((a) => a.startsWith("query=")) && ++calls > 4 ? { code: 1, stdout: "", stderr: "HTTP 401: Bad credentials (https://api.github.com/graphql)" } : ok.gh(args, cwd));
     const base = await boot(gh, holdingClaude().adapter);
     closeTried();
     calls = 0;

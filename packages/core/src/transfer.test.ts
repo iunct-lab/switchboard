@@ -244,10 +244,11 @@ describe("export streams", () => {
       let other: number | undefined;
       let running = true;
       let watching = false;
+      let n: string | undefined; // the package's descriptor number, once the watcher found it
       const beforePack = () => {
         if (watching) return;
         watching = true;
-        const n = readdirSync("/proc/self/fd").find((f) => link(f) === outLink);
+        n = readdirSync("/proc/self/fd").find((f) => link(f) === outLink);
         if (n === undefined) return;
         const watch = () => {
           if (!running || other !== undefined) return;
@@ -264,8 +265,18 @@ describe("export streams", () => {
         if (kind === "success") throw e;
       });
       running = false;
+      if (n !== undefined && other === undefined) {
+        // The export settled before the watcher saw the number free (a slow machine): look once more, so a round
+        // is not lost to timing.
+        try {
+          fstatSync(Number(n));
+        } catch {
+          other = openSync(probe, "r");
+        }
+      }
       if (other !== undefined) {
         took++;
+        await Bun.sleep(2); // a close that arrives late lands before the link is read
         if (link(other) === realpathSync(probe)) closeSync(other);
         else stolen++;
       }

@@ -64,10 +64,10 @@ function fences(text: string): { rest: string; blocks: string[] } {
   const rest = lines.map((line, i) => {
     const f = /^\s*(`{3,}|~{3,})/.exec(line);
     if (!open) {
-      if (f) { open = { ch: f[1][0], len: f[1].length, at: i }; return blank(line); }
+      if (f) { open = { ch: f[1]![0]!, len: f[1]!.length, at: i }; return blank(line); }
       return line;
     }
-    if (f && f[1][0] === open.ch && f[1].length >= open.len && line.trim() === f[1]) {
+    if (f && f[1]![0] === open.ch && f[1]!.length >= open.len && line.trim() === f[1]) {
       blocks.push(lines.slice(open.at + 1, i).join("\n").trim());
       open = undefined;
     }
@@ -136,7 +136,7 @@ export function codeOf(text: string): string[] {
     });
   }
   for (const m of rest.matchAll(INLINE)) {
-    const ticks = m[1].length;
+    const ticks = m[1]!.length;
     out.push(m[0].slice(ticks, m[0].length - ticks).trim());
   }
   return out.filter((s) => s !== "");
@@ -224,8 +224,9 @@ function runCompare(rev: string, files: string[]): number {
 
 if (import.meta.main) {
   const [cmd, ...args] = process.argv.slice(2);
+  const [original, ...copies] = args;
   if (cmd === "check") process.exit(runCheck(args));
-  else if (cmd === "compare" && args.length >= 2) process.exit(runCompare(args[0], args.slice(1)));
+  else if (cmd === "compare" && original !== undefined && copies.length >= 1) process.exit(runCompare(original, copies));
   else if (cmd === "list") console.log(defaultTargets().join("\n"));
   else {
     console.error("usage: bun scripts/public-docs.ts check [files…] | compare <rev> <files…> | list");

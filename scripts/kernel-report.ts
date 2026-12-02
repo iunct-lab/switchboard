@@ -405,13 +405,13 @@ function reworkSides(db: Database, windows: Record<"baseline" | "recent", readon
   const prs = mergedPullRequests(db).flatMap((pr) => {
     if (pr.repository !== git.repository || pr.mergedAt === null || pr.files === null) return []; // without a date or a file list it cannot be judged
     const groups = pr.closes.flatMap((n) => [taskGroup.get(n), taskGroup.get(parents.get(n) ?? -1)]);
-    const group = groups.includes("p0") ? "p0" : groups.includes("other") ? "other" : null;
+    const group: "p0" | "other" | null = groups.includes("p0") ? "p0" : groups.includes("other") ? "other" : null;
     const { mergedAt, files } = pr;
     return group ? [{ number: pr.number, mergedAt, files, mergeCommit: pr.mergeCommit, group }] : [];
   });
   const reworked = reworkOf(prs, git.commits);
   const side = (k: "baseline" | "recent"): OutcomeSide => {
-    const split = { p0: { n: 0, reworked: 0 }, other: { n: 0, reworked: 0 } };
+    const split: Record<"p0" | "other", ReworkGroup> = { p0: { n: 0, reworked: 0 }, other: { n: 0, reworked: 0 } };
     for (const pr of prs) {
       const at = Date.parse(pr.mergedAt);
       if (!(at >= windows[k][0] && at < windows[k][1])) continue;

@@ -171,7 +171,7 @@ A PR's run has no perf verdict. An `over:` / `raised:` / `improved:` / `grew:` r
 
 ## Type check (tsc and bun check)
 
-`bun run typecheck` runs a type check in each package. Two checkers read the same `tsconfig.json`: `tsc --noEmit -p tsconfig.json` and `bun check -p tsconfig.json`. The `typecheck` script of each package's `package.json` says which one is in use. If you want to know whether the faster one gives the same verdict on your machine, compare them yourself.
+`bun run typecheck` runs a type check in each package. Two checkers read the same `tsconfig.json`: `tsc --noEmit -p tsconfig.json` and `bun check -p tsconfig.json`. The `typecheck` script of each package's `package.json` says which one is in use. If you want to know whether the faster one gives the same verdict on your machine, compare them yourself. `scripts/` is not a package, so the root `typecheck` script checks it as well, with `bun check -p scripts/tsconfig.json`.
 
 To compare, in each package's directory (the depth of the path to `node_modules` depends on where the package is):
 

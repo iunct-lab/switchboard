@@ -1,7 +1,7 @@
 // test-reads: none
 import { describe, expect, test } from "bun:test";
 import type { MergeRecordJob } from "../ops-kit/src/merge-records";
-import { attackedOf, ciAtTips, ciOf, isSha, openFindingsOf, rechecksOf, reviewedOf } from "./merge-gate-records";
+import { attackedOf, ciAtTips, ciOf, isSha, openFindingsOf, rechecksOf, reviewedOf, type OpenFinding } from "./merge-gate-records";
 import { arbiterResult, reviewResult } from "../packages/core/src/jobs";
 import { stepsHash } from "./local-ci";
 
@@ -51,7 +51,7 @@ describe("openFindingsOf", () => {
     job({ result: { review: { findings: findings.map((f) => ({ path: "a.ts", line: 3, ...f })), firstLine: "x" } }, ...over });
   const pass = (over: Partial<MergeRecordJob> = {}) => job({ as: "arbiter", result: { review: { findings: [], firstLine: "a", rulings: { reviewerSide: [], missing: [], unreadable: [] } } }, ...over });
   const should = { severity: "should-fix" };
-  const open = (p = "a.ts", l = 3, repeat = false) => ({ severity: "should-fix", path: p, line: l, repeat });
+  const open = (p = "a.ts", l = 3, repeat = false): OpenFinding => ({ severity: "should-fix", path: p, line: l, repeat });
 
   test("reads the last round: blockers and should-fixes, not nits or questions", async () => {
     const old = round([should], { head: OLD });
@@ -74,7 +74,7 @@ describe("openFindingsOf", () => {
     const dirty = round([{ ...should, repeat: true }], { startedAt: 100, endedAt: 500 });
     // a clean round that ran at the same time: both stand
     expect(await openFindingsOf([dirty, round([], { startedAt: 200, endedAt: 300 })], covers(), "main")).toEqual([open("a.ts", 3, true)]);
-    expect(await openFindingsOf([dirty, round([should], { path: "b.ts", startedAt: 200, endedAt: 600 })], covers(), "main")).toHaveLength(2);
+    expect(await openFindingsOf([dirty, round([{ ...should, path: "b.ts" }], { startedAt: 200, endedAt: 600 })], covers(), "main")).toHaveLength(2);
     // an arbiter that started before the round ended could not read its repeat
     expect(await openFindingsOf([dirty, pass({ startedAt: 110, endedAt: 200 })], covers(), "main")).toEqual([open("a.ts", 3, true)]);
     expect(await openFindingsOf([dirty, pass({ startedAt: 500, endedAt: 600 })], covers(), "main")).toEqual([]);

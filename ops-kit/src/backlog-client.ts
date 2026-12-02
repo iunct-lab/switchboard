@@ -681,7 +681,7 @@ function isSandboxRefusal(e: unknown): boolean {
 }
 
 /** The app's key from the file `BACKLOG_TOKEN_FILE` names ("" = none is asked for); it throws when the file cannot be read. */
-const appKey = (env: Record<string, string | undefined>): string => (env.BACKLOG_TOKEN_FILE ? readFileSync(env.BACKLOG_TOKEN_FILE, "utf8").trim() : "");
+export const appKey = (env: Record<string, string | undefined>): string => (env.BACKLOG_TOKEN_FILE ? readFileSync(env.BACKLOG_TOKEN_FILE, "utf8").trim() : "");
 
 /**
  * The headers that say a request is this Task's (`OPS_KIT_TASK_ID`), with the proof the app asks for: the token of the

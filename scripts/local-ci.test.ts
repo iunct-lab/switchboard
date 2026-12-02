@@ -8,7 +8,7 @@ import { withHeavySlot } from "../ops-kit/src/heavy";
 import { RECORDS_HEADER } from "./perf-ratchet";
 import type { MergeRecordJob } from "../ops-kit/src/merge-records";
 import { warnedLines, checkoutSteps, fileSizeBaseOf, parseBuild, setupFailure, quote, existingPass, failLines, incrementalBase, incrementalSteps, INCREMENTAL_ALSO, LOCAL_CI_RESULT, localCi, main, mainFork, narrowTestStep, notify, readTarget, remoteRepo, reportResult, resultComment, resolveTarget, reusablePass, runCheckout, selectTests, SHARED_ENTRY, sh as realSh, stepEnv, stepWithIdle, TargetError, withoutPerf, collectPending, type Deps, type LocalCiResult, checkoutCi, CI_STEPS_PLACES, imageRootFor, stepsHash, newestCiRecord, writeJobResult } from "./local-ci";
-import { buildFiles, ciScript, stepsOf, hostOffload as realHostOffload, runBuild, OffloadStartError, pendingDirOf, recordLive, writePending, pendingFor, type Offload } from "./local-ci-offload";
+import { buildFiles, ciScript, stepsOf, hostOffload as realHostOffload, runBuild, OffloadStartError, pendingDirOf, recordLive, writePending, pendingFor, type Offload, type Pending } from "./local-ci-offload";
 import { listedIn } from "./file-size";
 import { ciAtTips } from "./merge-gate-records";
 import { markerSeconds, perfVerdict, stepSeconds, testsOf } from "./local-ci-notes";
@@ -362,7 +362,7 @@ describe("local-ci", () => {
         const x = mk();
         const posted: string[] = [];
         // a build of this head and base sent off the host before: --collect must not post it after this exit
-        writePending(CACHE, { repo: "example/development", pr: 42, root, head: SHA, base: BASE, build: "b-rebase-only", at: Date.now(), steps: [] });
+        writePending(CACHE, { repo: "example/development", pr: 42, root, head: SHA, base: BASE, build: "b-rebase-only", at: Date.now(), steps: [], ciTs: true, pid: 1, boot: null });
         expect(await main(["42"], root, x.d, async (_t, body) => void posted.push(body), root, CACHE)).toBe(0);
         expect([x.slots, posted, x.calls.some((c) => c.includes("worktree") && c.includes("add"))]).toEqual([[], [], false]);
         expect(x.logged.join("\n")).toContain("前の pass（aaaaaaa）の後に足されたコミットが無い（rebase だけ）");
@@ -1853,7 +1853,7 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
         void localCi(42, "/repo", x.d, "example/development", CACHE);
         for (let i = 0; i < 300 && !existsSync(FILE); i++) await Bun.sleep(10);
         expect(existsSync(FILE)).toBe(true);
-        return JSON.parse(readFileSync(FILE, "utf8")) as { build: string; steps: Array<{ name: string }>; [k: string]: unknown };
+        return JSON.parse(readFileSync(FILE, "utf8")) as Pending;
       };
       /** `main(["--collect"])` on a host whose build ends with `answer`; the head the PR names now is `head`, its base's tip `base`. */
       const collect = async (rec: { build: string; steps: Array<{ name: string }> }, o: { head?: string; base?: string; post?: () => Promise<void>; output?: string; code?: number; live?: boolean; during?: () => void; registry?: string } = {}) => {
@@ -2002,12 +2002,12 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
         expect(r.posted).toEqual([]);
         expect(r.code).toBe(0);
         expect(existsSync(FILE)).toBe(true);
-        const at = (boot: string | null, cmd: string | null) => ({ p: { ...(rec as never), pid: 4242, boot } as never, boot, cmd });
+        const at = (boot: string | null, cmd: string | null) => ({ p: { ...rec, pid: 4242, boot }, boot, cmd });
         for (const [w, live] of [[at("b1", "bun scripts/local-ci.ts 42"), true], [at("b1", "sleep 100"), false], [at("b1", null), false], [{ ...at("b1", "bun scripts/local-ci.ts 42"), boot: "b2" }, false], [at(null, "bun scripts/local-ci.ts 42"), false]] as const) {
           expect(recordLive(w.p, w.boot, () => w.cmd)).toBe(live);
         }
         // this process itself is not "another local-ci"
-        expect(recordLive({ ...(rec as never), pid: process.pid, boot: "b1" } as never, "b1", () => "local-ci")).toBe(false);
+        expect(recordLive({ ...rec, pid: process.pid, boot: "b1" }, "b1", () => "local-ci")).toBe(false);
       });
 
       test("pending: a record whose build is gone is dropped by the next run of that head, which builds on its own", async () => {

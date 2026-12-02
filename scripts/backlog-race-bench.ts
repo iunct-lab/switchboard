@@ -173,7 +173,7 @@ export async function replay(moment: Moment, kind: Forge): Promise<RaceResult> {
   const db = new Db(":memory:");
   let t = 1_000_000;
   const f = forge(kind, () => t);
-  const issue: BacklogIssueData = { number: 12, title: "PBI", url: "", state: "OPEN", stateReason: null, body: BASE, labels: [], milestone: null, parent: null, subIssues: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" };
+  const issue: BacklogIssueData = { number: 12, title: "PBI", url: "", state: "OPEN", stateReason: null, body: BASE, labels: [], milestone: null, parent: null, subIssues: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", closedAt: null };
   db.putBacklogSnapshot(S, { records: [{ objectKind: "issue", externalId: "I_12", remote: issue, fetchState: "fetched" }], cursor: null, syncedAt: 1 });
   // the other editor wrote before the edit here was made, and no notice or import brought it: the edit is made on v1
   if (moment === "notice-lost") f.remoteEdit(REMOTE);
