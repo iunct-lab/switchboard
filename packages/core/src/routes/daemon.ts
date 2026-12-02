@@ -1,6 +1,7 @@
 import { isSupervised, restartArgv } from "../selfdev.ts";
 import type { ReleaseState } from "../promotion.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
+import { hostToolsOf } from "../server/host-tools.ts";
 
 /** The routes under /api/daemon. */
 export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | "readJson" | "restarting" | "bad" | "db" | "selfdev" | "logOp" | "opts" | "json" | "broadcast" | "performRestart" | "releaseStatus" | "latestRelease" | "git" | "releaseReviewFor" | "cfg" | "busyTasks" | "promotionAsked" | "updatePressed" | "promotionHold" | "drainBusy" | "drainView" | "nextPromotionCheckAt" | "rechecking" | "tasks" | "startReleaseReview" | "askPromotion" | "latestOfSource" | "UPSTREAM_FAILED" | "clientOf" | "requestPromote" | "holdForRestart">): Routes {
@@ -64,7 +65,7 @@ export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | 
         // a public copy's clone: the newest release and the check of its diff (null on a development origin)
         const latest = await sc.latestRelease(s.current, s.source).catch(() => null);
         const review = latest ? sc.releaseReviewFor(latest) : null;
-        return sc.json({ managed: true, latestRelease: latest, review, rescuePage: sc.cfg.rescuePageUrl, head, headSubject, ahead, behind, busyTasks: sc.busyTasks(), dirty: dirty !== "", current: s.current, running: s.running ?? null, previous: s.previous, state: s.state, busy: s.busy, lastError: s.lastError ?? null, history: s.history.slice(0, 5), asked: sc.promotionAsked, pressed: sc.updatePressed, hold: sc.promotionHold ? { ...sc.promotionHold, busyTasks: sc.drainBusy() } : null, drain: sc.drainView(), nextCheckAt: sc.nextPromotionCheckAt });
+        return sc.json({ managed: true, latestRelease: latest, review, rescuePage: sc.cfg.rescuePageUrl, head, headSubject, ahead, behind, busyTasks: sc.busyTasks(), dirty: dirty !== "", current: s.current, running: s.running ?? null, previous: s.previous, state: s.state, busy: s.busy, lastError: s.lastError ?? null, history: s.history.slice(0, 5), ...hostToolsOf(sc, s), lastRebuild: s.lastRebuild ?? null, asked: sc.promotionAsked, pressed: sc.updatePressed, hold: sc.promotionHold ? { ...sc.promotionHold, busyTasks: sc.drainBusy() } : null, drain: sc.drainView(), nextCheckAt: sc.nextPromotionCheckAt });
       } catch (e) {
         return sc.json({ managed: false, error: `sb-rescue did not answer at ${sc.cfg.rescueUrl}: ${String((e as Error).message ?? e)}` });
       }

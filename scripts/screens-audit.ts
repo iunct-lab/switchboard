@@ -210,8 +210,15 @@ const MEASURE_BANDS = `[...document.querySelectorAll('header')].map((h) => { con
  */
 export const RELEASE_AS_MANAGED = { managed: true, rescuePage: "/rescue/", ahead: 0, busyTasks: 0, dirty: false, current: null, previous: null, state: "idle", busy: false, lastError: null, history: [], hold: null };
 
-/** The same with a newer version to promote: the header carries 新しい版 too, its widest form. Measured once per width. */
-export const RELEASE_WITH_NEW_VERSION = { ...RELEASE_AS_MANAGED, ahead: 3, head: "0123456789abcdef0123456789abcdef01234567", headSubject: "screens-audit" };
+/** The same with a newer version to promote and three tools that wait for a rebuild: the header carries 新しい版 and 作り直し待ち too, its widest form. Measured once per width. */
+export const RELEASE_WITH_NEW_VERSION = {
+  ...RELEASE_AS_MANAGED,
+  ahead: 3,
+  head: "0123456789abcdef0123456789abcdef01234567",
+  headSubject: "screens-audit",
+  hostTools: ["Docker Compose", "SAM CLI", "Playwright MCP"].map((label) => ({ name: label, label, installed: "1.0.0", pinned: "1.0.1", state: "differs" })),
+  lastRebuild: 1795644720000,
+};
 
 /** What the page runs to measure: every element with a box, as `Box`. */
 const MEASURE = `(() => { const textLines = (e) => { const tops = new Set(); for (const n of e.childNodes) { if (n.nodeType !== 3 || !n.textContent.trim()) continue; const r = document.createRange(); r.selectNodeContents(n); for (const q of r.getClientRects()) if (q.width > 0) tops.add(Math.round(q.top)); } return tops.size; }; const sideScroller = (e) => { for (let x = e.parentElement; x && !x.matches('main, body'); x = x.parentElement) if (['auto', 'scroll'].includes(getComputedStyle(x).overflowX) && x.scrollHeight <= x.clientHeight + 1) return true; return false; }; return [...document.querySelectorAll('body *')].map((e) => {

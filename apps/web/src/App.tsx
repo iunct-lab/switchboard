@@ -17,7 +17,7 @@ import { type WorkspaceClone } from "./api/workspaces.ts";
 import { marksFromList, stopsToRead, type StopsSeen } from "./attention.ts";
 import { journeyCancel, journeyEnd, journeyStart } from "./perf.ts";
 import { loginRoute, runnerLoginLabel, sessionLabel, sessionRefreshDelay, STUCK_MESSAGE, STUCK_LOGIN, STUCK_RESCUE, withoutFromAuth } from "./login.ts";
-import { drainBanner, newVersionLink, rescueLink, type ReleaseStatus } from "./release.ts";
+import { drainBanner, newVersionLink, rebuildLink, releaseRereadMs, rescueLink, type ReleaseStatus } from "./release.ts";
 import { archiveBanner } from "./archive.ts";
 import { uplinkSkippedBanner } from "./machine.ts";
 import { watchHealth } from "./healthWatch.ts";
@@ -252,7 +252,17 @@ export function App() {
       firstUp.current = false;
       return;
     }
-    api.release().then((r) => { setRelease(r); setRescueHref(rescueLink(r)); }).catch(() => undefined);
+    // Read again while the daemon is still comparing the host's tools: a new daemon's first answer has no rows yet. Nothing is
+    // cancelled when the connection changes: the login's read is still on its way when the first connection comes, and its
+    // answer and its re-reads must stand. The re-reads end by themselves once the daemon has compared.
+    const read = (): Promise<void> =>
+      api.release().then((r) => {
+        setRelease(r);
+        setRescueHref(rescueLink(r));
+        const again = releaseRereadMs(r);
+        if (again !== null) setTimeout(() => void read(), again);
+      }).catch(() => undefined);
+    void read();
   }, [authorized, connected]);
   // Nothing but health before the daemon says we are in: each refused read counts toward the failure limit
   useEffect(() => {
@@ -286,6 +296,7 @@ export function App() {
   };
   const openRelease = () => openSettingsAt("release");
   const newVersion = newVersionLink(release);
+  const rebuildMark = rebuildLink(release);
   const drain = drainBanner(health?.promotionDrain, Date.now());
   // in: the passkey page's mark has done its job; a later refusal must go back to the passkey page, not read as stuck
   useEffect(() => {
@@ -547,6 +558,12 @@ export function App() {
         {newVersion && (
           <button className="new-version" onClick={openRelease}>
             {newVersion}
+          </button>
+        )}
+        {rebuildMark && (
+          <button className="new-version rebuild-mark" onClick={openRelease}>
+            <span className="wide">{rebuildMark.wide}</span>
+            <span className="narrow">{rebuildMark.narrow}</span>
           </button>
         )}
         {rescueHref && (

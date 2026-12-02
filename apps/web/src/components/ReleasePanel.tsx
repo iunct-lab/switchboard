@@ -3,6 +3,7 @@ import { api } from "../api/index.ts";
 import { pendingForce, promoteTarget, releasePanel, rescueLink, shortSha, type PromoteTarget, type ReleaseStatus } from "../release.ts";
 import { t } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
+import { HostTools } from "./HostTools.tsx";
 
 /** Which version runs, whether HEAD is newer, and the button that promotes it. Under sb-rescue only; elsewhere one line. */
 export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => void }) {
@@ -95,6 +96,7 @@ export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => voi
         </div>
       )}
       {msg && <div className="hint">{msg}</div>}
+      <HostTools release={release} />
       {rescueLink(release) && (
         <div className="hint">
           <a href={rescueLink(release)!}>{t(settings.rescuePage)}</a>

@@ -182,7 +182,22 @@ export async function main(args: string[], deps: Deps): Promise<0 | 1 | 2> {
     log("試し（--pr なし）: 何も書かない");
     return 0;
   }
-  // what is downloaded is run in one place only; there is no way to run it on this host
+  try {
+    checkOrigin(sh, deps.repo);
+    // only this repository's own branch: a fork's pull request from a branch of the same name is not the script's, and is neither waited for nor gone on with
+    const open = must(sh, ["gh", "pr", "list", "-R", deps.repo, "--head", BRANCH, "--state", "open", "--json", "number,isCrossRepository", "-q", ".[] | select(.isCrossRepository | not) | .number"]).split("\n").filter(Boolean);
+    if (open.length) {
+      log(`開いた PR #${open[0]} がある（新しく選べる版: ${picks.map((p) => `${short(p.pin.name)} ${p.release.version}`).join(", ")}）。作らない`);
+      // read by the Task that ran this: the pull request to take through review, local CI and the person's confirmation
+      log(`続きを進める: PR #${open[0]}`);
+      return 0;
+    }
+  } catch (e) {
+    log(`判定できない（${(e as Error).message}）`);
+    return 2;
+  }
+
+  // asked only now: an open pull request (above) is gone on with without it. What is downloaded is run in one place only; there is no way to run it on this host
   let offload: Offload | undefined;
   try {
     offload = deps.offload();
@@ -192,18 +207,6 @@ export async function main(args: string[], deps: Deps): Promise<0 | 1 | 2> {
   }
   if (!offload) {
     log("判定できない（取ってきた物を動かす場所（sb-offload）が無い）");
-    return 2;
-  }
-
-  try {
-    checkOrigin(sh, deps.repo);
-    const open = must(sh, ["gh", "pr", "list", "-R", deps.repo, "--head", BRANCH, "--state", "open", "--json", "number", "-q", ".[].number"]).split("\n").filter(Boolean);
-    if (open.length) {
-      log(`開いた PR #${open[0]} がある（新しく選べる版: ${picks.map((p) => `${short(p.pin.name)} ${p.release.version}`).join(", ")}）。作らない`);
-      return 0;
-    }
-  } catch (e) {
-    log(`判定できない（${(e as Error).message}）`);
     return 2;
   }
 

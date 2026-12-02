@@ -83,7 +83,8 @@ test("start: another workspace's Issue runs there, uses the skills synced into i
   expect(s.prompt).toContain("gh variable get LIB_PROJECT_URL");
   expect(s.prompt).toContain("スキル中の「このリポジトリ」「開発リポジトリ」はこのリポジトリ"); // no repository name: the skills name none
   // a decomposition merges nothing: the merge gate, local CI and the release tag are not in its prompt
-  for (const w of ["merge-gate", "local-ci", "release-tag", "rollback-pr"]) expect(s.prompt).not.toContain(w);
+  // the prompt names the meta repository's path, which can itself contain these words (a temp directory named for local CI), so the path is removed first
+  for (const w of ["merge-gate", "local-ci", "release-tag", "rollback-pr"]) expect(s.prompt.replaceAll(meta.path, "")).not.toContain(w);
   // the running Task marks lib's Issue 303, not the meta's; the meta's Issue 303 can still start
   const items = (await (await fetch(`${base}/api/backlog`)).json() as Backlog).items.filter((i) => i.number === 303);
   expect(items.find((i) => i.workspaceId === lib.id)!.activeTaskId).toBe(task.id);

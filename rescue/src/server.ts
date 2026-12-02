@@ -382,6 +382,7 @@ export function startRescue(ctx: Ctx, o: RescueOptions) {
 
   const status = async () => {
     const [unhealthy, stopping] = await Promise.all([checkDaemon(ctx.port, ctx.home), tasksThatStop(ctx.port, ctx.home)]);
+    const history = readHistory(ctx.home);
     return {
       current: currentOf(ctx.home),
       previous: previousOf(ctx.home),
@@ -397,7 +398,9 @@ export function startRescue(ctx: Ctx, o: RescueOptions) {
       port: ctx.port,
       busy,
       lastError,
-      history: readHistory(ctx.home).slice(-20).reverse(),
+      history: history.slice(-20).reverse(),
+      /** When the root volume last came up new: the last `install` (the first release after a rebuild or a new machine). null = none in the history. */
+      lastRebuild: history.filter((e) => e.action === "install").at(-1)?.ts ?? null,
       snapshots: listSnapshots(ctx.home),
       log: ctx.sup.logTail(200),
       agent: agent.status(),

@@ -247,6 +247,9 @@ export function prBody(rows: BodyRow[], opts: { minAgeDays: number; securityMinA
     return Math.floor((opts.now.getTime() - at) / 86_400_000);
   };
   const lines = [
+    // the merge gate's question to the person quotes these two sections (概要, ゲートの変更)
+    "## 概要",
+    "",
     "固定版の道具を、公開から寝かせる期間を過ぎた版へ上げる（`scripts/bump-host-pins.ts` が作った PR）。",
     "",
     `寝かせる期間: 公開から ${opts.minAgeDays} 日（セキュリティ修正の版は ${opts.securityMinAgeDays} 日）を過ぎた版だけを選んでいる。`,
@@ -266,5 +269,15 @@ export function prBody(rows: BodyRow[], opts: { minAgeDays: number; securityMinA
     }
     if (r.how === "GitHub の digest と一致") lines.push("", `- ${r.name.replace(/_VERSION$/, "")}: 照らした相手は GitHub が受け取った物の digest で、配布元の改ざんは見分けられない。`);
   }
+  // when a merged pin reaches a running host: Node.js at a start once the host scripts hold the new pin (sb-host-update runs sb-node, which replaces a different version), the others only with a rebuild (devtools.sh skips what is installed)
+  const node = rows.some((r) => r.name === "NODE_VERSION");
+  const others = rows.some((r) => r.name !== "NODE_VERSION");
+  const reach = [node ? "Node.js は、この固定を含む版のホストのスクリプトを入れる起動で、その起動のうちに動いているホストに入る（`sb-host-update` が root で `sb-node` を回し、版が違えば入れ替える。昇格した版があればその版の `node.sh`、無ければ main のもの）。" : "", others ? `${node ? "ほかの道具は、" : "動いているホストには"}次の 作り直す まで入らない。` : ""].join("");
+  lines.push(
+    "",
+    "## ゲートの変更",
+    "",
+    `変わらない。起動のたびに root で走る \`aws/host/\` のスクリプトとイメージが取ってくる道具の、版と照らす sha256 の値だけが変わる。root で走る処理・取得元・照合のしかたは同じ。${reach}`,
+  );
   return `${lines.join("\n")}\n`;
 }

@@ -16,6 +16,7 @@ import { SelfDev } from "./selfdev.ts";
 import { type S3Store } from "./s3.ts";
 import { warmInterventions } from "./interventions.ts";
 import { runGh, type GhRunner } from "./backlog-gh.ts";
+import type { HostToolDeps } from "./host-tools.ts";
 import type { RemoteHead } from "./remote-heads.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { type Suggester } from "./routing.ts";
@@ -145,6 +146,8 @@ export interface StartServerOptions {
   llmSuggester?: (cfg: LlmRoutingSettings, onUsage: (ev: Extract<AgentEvent, { t: "usage" }>) => void, taskId: string) => Suggester | null;
   /** Overrides how the terminal tab's PTY library is loaded; a test passes one that throws to get features.pty = false. */
   loadPty?: () => Promise<PtyManager | null>;
+  /** Overrides how the host's pinned tools are asked for their versions, and the text of aws/host/devtools.sh; tests pass fakes. Unset = the machine. */
+  hostTools?: { deps?: HostToolDeps; devtoolsSh?: string };
   /** Overrides how `gh` is run for GET /api/backlog; tests and the E2E answer from a fixture. Unset = `gh` from PATH. */
   gh?: GhRunner;
   /** Overrides how a PR's head is read with `git ls-remote` for an answer or a grant; tests answer from a fake. Unset = git. */

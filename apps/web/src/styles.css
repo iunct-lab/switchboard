@@ -51,6 +51,12 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .conn.off::before { background: var(--red); }
 .rescue-link { font-family: var(--mono); font-size: 10.5px; color: var(--ink3); white-space: nowrap; }
 .new-version { font-family: var(--mono); font-size: 10.5px; color: var(--ink3); white-space: nowrap; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
+.new-version + .new-version { margin-left: 8px; }
+.rebuild-mark .narrow { display: none; }
+.host-tools { margin-top: 8px; }
+.host-tools-rows { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 2px 14px; font-size: 12px; margin: 4px 0; }
+.host-tools-rows .head { color: var(--ink3); }
+.host-tools-rows .warn { color: var(--amber); }
 .banner { padding: 8px 14px; display: flex; justify-content: space-between; align-items: center; }
 .banner.error { background: color-mix(in srgb, var(--red) 14%, transparent); }
 /* one row on a phone held upright: the line cuts with an ellipsis, the Tasks and minutes open from it */
@@ -679,6 +685,10 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .chrome .conn { display: none; }
   .chrome .rescue-link, .chrome .new-version { margin-left: auto; }
   .chrome .new-version + .rescue-link { margin-left: 8px; }
+  /* the second mark sits a gap from the first: with both and 救援画面, the phone's second row has no room for more */
+  .chrome .new-version + .new-version { margin-left: 0; }
+  .rebuild-mark .wide { display: none; }
+  .rebuild-mark .narrow { display: inline; }
   .banner { flex-wrap: wrap; }
   .banner code { word-break: break-all; }
   .body, .body:has(.side) { display: flex; flex-direction: column-reverse; }

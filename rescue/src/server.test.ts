@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitFile, daemonSource, freePort, health, makeRepo, until } from "./fixture.ts";
 import { snapshotNeeds, type Ctx } from "./promote.ts";
-import { buildRelease, currentOf, listReleases, readHistory, run, switchTo } from "./releases.ts";
+import { appendHistory, buildRelease, currentOf, listReleases, readHistory, run, switchTo } from "./releases.ts";
 import { startRescue } from "./server.ts";
 import { DISK_FLOOR_BYTES, sweepTmp } from "./tmp.ts";
 import { Supervisor } from "./supervisor.ts";
@@ -1168,3 +1168,14 @@ test("release-tree: unpacks the tagged tarball without git and diffs it against 
     rmSync(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+// last in the file: it fills the shared history
+test("status says when the root volume last came up new: the last install of the whole history, past the 20 lines it lists", async () => {
+  appendHistory(f.home, { action: "install", from: null, to: v2, ok: true, reason: "first release" });
+  const { ts } = appendHistory(f.home, { action: "install", from: null, to: v2, ok: true, reason: "first release" });
+  for (let i = 0; i < 25; i++) appendHistory(f.home, { action: "restart", from: v2, to: v2, ok: true, reason: `restart ${i}` });
+  const s = (await status()) as Awaited<ReturnType<typeof status>> & { lastRebuild: number | null };
+  expect(s.history).toHaveLength(20);
+  expect(s.history.some((e) => e.action === "install")).toBe(false);
+  expect(s.lastRebuild).toBe(ts);
+});
