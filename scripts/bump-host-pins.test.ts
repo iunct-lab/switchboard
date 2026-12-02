@@ -291,10 +291,17 @@ describe("bump-host-pins main", () => {
     }
   });
 
-  test("main --pr: 開いた PR があれば作らず、ダウンロードもしない", async () => {
+  test("main --pr: 開いた PR があれば作らず、続きを進める PR の番号を出す", async () => {
     const t = setup({ open: "77" });
     expect(await main(["--pr"], t.deps)).toBe(0);
     expect(t.logs.join("\n")).toContain("開いた PR #77");
+    expect(t.logs.at(-1)).toBe("続きを進める: PR #77");
+    // a fork's pull request from a branch of the same name is left out of the lookup
+    expect(t.calls.find((c) => c[0] === "gh" && c[2] === "list")!.join(" ")).toContain("select(.isCrossRepository | not)");
+    // going on with an open pull request needs no place to run anything
+    const bare = setup({ open: "77", noOffload: true });
+    expect(await main(["--pr"], bare.deps)).toBe(0);
+    expect(bare.logs.at(-1)).toBe("続きを進める: PR #77");
     expect(t.logs.join("\n")).toContain(`UV ${UV_AGED}`);
     expect(t.downloads).toEqual([]);
     expect(t.calls.some((c) => c.includes("push") || (c[0] === "gh" && c[2] === "create"))).toBe(false);

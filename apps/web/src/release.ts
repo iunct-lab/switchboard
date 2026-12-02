@@ -1,6 +1,6 @@
 import { t } from "./i18n.ts";
 import { settings } from "./i18n/settings.ts";
-import { jstClock } from "./time.ts";
+import { jstClock, jstDateTime } from "./time.ts";
 
 /** Releases: what `GET /api/daemon/release` returns under sb-rescue, and one line of its history in words. */
 export interface ReleaseHistoryEntry {
@@ -11,8 +11,22 @@ export interface ReleaseHistoryEntry {
   ok: boolean;
   reason: string;
 }
+/** One pinned tool of the host against the pin of the version that runs. `unreadable` = the tool gave no version, or the pin's line is not one. */
+export interface HostToolRow {
+  name: string;
+  label: string;
+  pinned: string | null;
+  installed: string | null;
+  state: "same" | "differs" | "unreadable";
+}
 export interface ReleaseStatus {
   managed: boolean;
+  /** The host's pinned tools; null/absent = no 作り直す here, not under sb-rescue, or not compared yet. */
+  hostTools?: HostToolRow[] | null;
+  /** The daemon is still comparing the host's tools: `hostTools` is null for now, and a later read has the rows. */
+  hostToolsPending?: boolean;
+  /** When the host's root volume last came up new (ms); null = not in sb-rescue's history. */
+  lastRebuild?: number | null;
   error?: string;
   head?: string;
   /** The subject line of HEAD's commit. */
@@ -248,6 +262,34 @@ export function promoteTarget(r: ReleaseStatus | null, view: ReleasePanelView | 
  */
 export function pendingForce(confirming: PromoteTarget | null, current: PromoteTarget | null): string | null {
   return confirming && current && confirming.key === current.key ? confirming.commit : null;
+}
+
+/** How long until the header reads the release status again (ms): only while the daemon is still comparing the host's tools, else null. */
+export const releaseRereadMs = (r: ReleaseStatus | null): number | null => (r?.hostToolsPending ? 3000 : null);
+
+/** The tools whose installed version is not the pin: they wait for the next 作り直す. An unreadable tool is not counted. */
+const waitingTools = (r: ReleaseStatus | null) => (r?.hostTools ?? []).filter((x) => x.state === "differs");
+
+/** The second mark at the top of every screen: only while a tool waits for a rebuild. `narrow` is the phone's shorter text. */
+export function rebuildLink(r: ReleaseStatus | null): { wide: string; narrow: string } | null {
+  const n = waitingTools(r).length;
+  return n > 0 ? { wide: t(settings.rebuildMark, { n }), narrow: t(settings.rebuildMarkNarrow, { n }) } : null;
+}
+
+/**
+ * The breakdown under 動いている版: the tools that wait and the ones that could not be read (never shown as the same), and the last
+ * rebuild. null where the daemon returned no comparison.
+ */
+export function hostToolsView(r: ReleaseStatus | null): { title: string; rows: Array<{ label: string; installed: string; pinned: string; warn: boolean }>; note: string } | null {
+  if (!r?.hostTools) return null;
+  const waiting = waitingTools(r).length;
+  const rows = r.hostTools.filter((x) => x.state !== "same").map((x) => ({ label: x.label, installed: x.installed ?? t(settings.hostToolUnreadable), pinned: x.pinned ?? t(settings.hostToolUnreadable), warn: x.state === "differs" }));
+  const last = r.lastRebuild ? t(settings.hostToolsLast, { at: jstDateTime(r.lastRebuild).slice(0, 16) }) : t(settings.hostToolsLastNone);
+  return {
+    title: waiting > 0 ? t(settings.hostToolsWaiting, { n: waiting }) : t(settings.hostTools),
+    rows,
+    note: [rows.length === 0 ? t(settings.hostToolsSame) : null, last, waiting > 0 ? t(settings.hostToolsNext) : null].filter(Boolean).join(" "),
+  };
 }
 
 /** The mark at the top of every screen: only when HEAD (or a public copy's newest tag) is newer than what runs. */

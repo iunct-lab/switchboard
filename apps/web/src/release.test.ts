@@ -144,6 +144,57 @@ test("newVersionLink shows only when HEAD is ahead of what runs under sb-rescue"
   expect(newVersionLink({ ...managed, ahead: 1 })).toBe("新しい版 bbbbbbb →");
 });
 
+test("rebuildLink counts only the tools that differ; hostToolsView lists them and the unreadable ones, never as the same", async () => {
+  const { rebuildLink, hostToolsView } = await import("./release.ts");
+  const row = (label: string, installed: string | null, pinned: string | null, state: "same" | "differs" | "unreadable") => ({ name: label, label, installed, pinned, state });
+  const tools = [row("Docker", "29.10.1", "29.10.1", "same"), row("Docker Compose", "5.7.1", "5.8.0", "differs"), row("SAM CLI", "1.172.1", "1.174.0", "differs"), row("gitleaks", null, "8.30.1", "unreadable")];
+  const at = Date.UTC(2026, 10, 25, 22, 12); // 2026-11-26 07:12 JST
+  expect(rebuildLink({ ...managed, hostTools: tools })).toEqual({ wide: "作り直し待ち 2 →", narrow: "作り直し 2" });
+  expect(hostToolsView({ ...managed, hostTools: tools, lastRebuild: at })).toEqual({
+    title: "ホストの道具 — 作り直し待ち 2 件",
+    rows: [
+      { label: "Docker Compose", installed: "5.7.1", pinned: "5.8.0", warn: true },
+      { label: "SAM CLI", installed: "1.172.1", pinned: "1.174.0", warn: true },
+      { label: "gitleaks", installed: "読めない", pinned: "8.30.1", warn: false },
+    ],
+    note: "最後の作り直し: 2026/11/26 07:12。 新しい版は次の 作り直す で入ります（救援画面）。",
+  });
+  // nothing waits: no mark; an unreadable tool alone gives no mark and is still listed
+  const same = tools.filter((x) => x.state === "same");
+  expect(rebuildLink({ ...managed, hostTools: same })).toBeNull();
+  expect(hostToolsView({ ...managed, hostTools: same, lastRebuild: null })).toEqual({ title: "ホストの道具", rows: [], note: "入っている版は固定版と同じです。 最後の作り直し: 記録なし。" });
+  const unreadable = tools.filter((x) => x.state !== "differs");
+  expect(rebuildLink({ ...managed, hostTools: unreadable })).toBeNull();
+  expect(hostToolsView({ ...managed, hostTools: unreadable })!.rows).toHaveLength(1);
+  // no 作り直す here (or not compared yet): neither the mark nor the breakdown
+  for (const r of [null, { managed: false }, { ...managed }, { ...managed, hostTools: null }]) {
+    expect(rebuildLink(r)).toBeNull();
+    expect(hostToolsView(r)).toBeNull();
+  }
+});
+
+test("the header reads the release status again only while the daemon is still comparing the host's tools", async () => {
+  const { releaseRereadMs, rebuildLink } = await import("./release.ts");
+  // a new daemon's first answer: no rows yet, so no mark, and the header asks again
+  const first = { ...managed, hostTools: null, hostToolsPending: true };
+  expect(rebuildLink(first)).toBeNull();
+  expect(releaseRereadMs(first)).toBe(3000);
+  for (const r of [null, { managed: false }, { ...managed }, { ...managed, hostTools: [], hostToolsPending: false }]) expect(releaseRereadMs(r)).toBeNull();
+});
+
+test("HostTools draws the waiting tools with both versions and the last rebuild, and nothing without a comparison", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { HostTools } = await import("./components/HostTools.tsx");
+  const tools = [{ name: "COMPOSE_VERSION", label: "Docker Compose", installed: "5.7.1", pinned: "5.8.0", state: "differs" as const }, { name: "UV_VERSION", label: "uv", installed: "0.13.10", pinned: "0.13.10", state: "same" as const }];
+  const html = renderToStaticMarkup(createElement(HostTools, { release: { ...managed, hostTools: tools, lastRebuild: Date.UTC(2026, 10, 25, 22, 12) } }));
+  expect(html).toContain("ホストの道具 — 作り直し待ち 1 件");
+  expect(html).toContain('<span>Docker Compose</span><span class="warn">5.7.1</span><span>5.8.0</span>');
+  expect(html).not.toContain("uv");
+  expect(html).toContain("最後の作り直し: 2026/11/26 07:12。");
+  expect(renderToStaticMarkup(createElement(HostTools, { release: { ...managed, hostTools: null } }))).toBe("");
+});
+
 test("in English: the release lines, a policy row, a price form error and the login's end read in English", () => {
   // the language is read once when i18n.ts loads: a fresh process with the browser's choice set to en
   const at = (f: string) => JSON.stringify(new URL(f, import.meta.url).pathname);

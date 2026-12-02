@@ -53,6 +53,8 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "packages/core/src/routes/health.ts": { sites: 2, reads: [] },
   // codeRoot is the folder gh is asked in for the budget, and liveRoot is cut out of a path shown on the screen
   "packages/core/src/routes/ledger.ts": { sites: 3, reads: [] },
+  // the pins of the version that runs, compared with the tools on the host once per daemon: a release that changes them needs a new daemon
+  "packages/core/src/server/host-tools.ts": { sites: 1, reads: ["aws/host/devtools.sh"] },
   // the replacement daemon starts in the same folder; a reload reads releases/current (the new release), not the started one
   "packages/core/src/server/lifecycle.ts": { sites: 3, reads: [] },
   // the shipped routing table, from liveRoot (the started release until a reload)

@@ -115,8 +115,8 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
     url: string;
   };
   const prMd = `# PR #${info.number} ${info.title}\n${info.url}\n\n${info.body}\n`;
+  // null: the pull request names no Task (one a schedule or a script opened). Its material is made all the same; the reviewer judges the intent by pr.md
   const task = taskOf(prMd);
-  if (task === null) throw new Error(`PR #${n} の本文に Closes #N・Refs #N・Backlog-Task: N が無く、Task が分かりません`);
 
   rmSync(out, { recursive: true, force: true });
   await io.gh(["repo", "clone", o.repo, out, "--", "-q", "--branch", info.headRefName]);
@@ -136,12 +136,21 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
   const put = (name: string, text: string) => writeFileSync(join(m, name), text);
   put("pr.md", prMd);
   put("diff.patch", await io.gh(["pr", "diff", n, "-R", o.repo]));
-  const taskMd = await io.view(task);
-  put("task.md", taskMd);
-  const pbi = parentOf(taskMd);
-  if (pbi === null) throw new Error(`Task #${task} の「## 親 PBI」に #N がありません`);
-  const pbiMd = await io.view(pbi);
-  put("pbi.md", pbiMd);
+  let pbiMd: string | null = null;
+  if (task === null) {
+    // the prompt names both files, so each holds a line that says why it is empty
+    const none = "This pull request names no Task (no `Closes #N`, `Refs #N` or `Backlog-Task: N` in its description), so there is no Task and no PBI to read. Judge its intent by `pr.md`.\n";
+    put("task.md", none);
+    put("pbi.md", none);
+    notes.push("task: none (the pull request names no Task)");
+  } else {
+    const taskMd = await io.view(task);
+    put("task.md", taskMd);
+    const pbi = parentOf(taskMd);
+    if (pbi === null) throw new Error(`Task #${task} の「## 親 PBI」に #N がありません`);
+    pbiMd = await io.view(pbi);
+    put("pbi.md", pbiMd);
+  }
   const readme = join(out, "README.md");
   put("design-rules.md", existsSync(readme) ? designRulesOf(readFileSync(readme, "utf8")) : "");
   const docs = join(out, "docs/design");
@@ -168,7 +177,7 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
     };
     await ask("--scope", "scope.md");
     if (await ask("--viewpoints", "viewpoints.md")) {
-      const req = requestOf(pbiMd);
+      const req = pbiMd === null ? null : requestOf(pbiMd);
       if (req !== null) put("request.md", await io.view(req));
     }
   }

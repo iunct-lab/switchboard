@@ -56,7 +56,8 @@ export type SuggestCtxInput = { workspaceId?: string; cwd?: string; title?: stri
 // peer, never a header. A Mac (no public key) is unchanged.
 export type Peer = { requestIP(r: Request): { address: string } | null } | undefined;
 /** sb-rescue's view of the releases; `managed: false` when not under sb-rescue or when it does not answer. */
-export type RescueStatus = ReleaseState & { previous: string | null; running?: string | null; state: string; busy: string | null; lastError: string | null };
+/** `rebuild`: the host has 作り直す (a Starter). `lastRebuild`: when the root volume last came up new (ms), null when the history has no such line. */
+export type RescueStatus = ReleaseState & { previous: string | null; running?: string | null; state: string; busy: string | null; lastError: string | null; rebuild?: boolean; lastRebuild?: number | null };
 // Every /api route except health goes through the token check when off-loopback.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyHandler = (req: any, srv: any) => any;

@@ -243,6 +243,16 @@ describe("prBody", () => {
     expect(body).toContain("| checksum の確かめ方 | 動かした結果（新しい版のイメージの中で） |");
     expect(body).toContain("外のビルドの ci のイメージの中で、root でなく、認証の値の無い環境で動かした（`container/tool-run.ts`）");
     expect(body).toContain("公開から 7 日（セキュリティ修正の版は 2 日）");
+    // the two sections the merge gate's question quotes: what was done, and what changes at the gate
+    expect(body.startsWith("## 概要\n\n固定版の道具を")).toBe(true);
+    expect(body).toMatch(/\n## ゲートの変更\n\n変わらない。.*版と照らす sha256 の値だけが変わる。.*動いているホストには次の 作り直す まで入らない。\n$/);
+    // a Node.js pin reaches a running host at the next start, not only with a rebuild: the question the person answers must not say otherwise
+    const row = (name: string) => ({ name, from: "1.0.0", to: "1.0.1", published: "2026-11-10T00:00:00Z", urls: ["u"], how: "公表値と一致" as const, unpublished: [], ran: RAN });
+    const opts = { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") };
+    const nodeOnly = prBody([row("NODE_VERSION")], opts);
+    expect(nodeOnly).toContain("その起動のうちに動いているホストに入る");
+    expect(nodeOnly).not.toContain("作り直す まで入らない");
+    expect(prBody([row("NODE_VERSION"), row("UV_VERSION")], opts)).toMatch(/その起動のうちに動いているホストに入る.*ほかの道具は、次の 作り直す まで入らない。\n$/);
     expect(body).toContain("DOCKER: 次の物は配布元が checksum を公表していないので、取ってきた物が正しいかを確かめられない（sha256 は取ってきた物から算出した値）: https://example.test/docker-x86_64/docker-29.10.0.tgz");
     // "公表なし" without the list of files (or a list without "公表なし") is refused, not written as an empty note
     expect(() => prBody([{ name: "DOCKER_VERSION", from: "1", to: "2", published: "2026-11-10T00:00:00Z", urls: ["u"], how: "公表なし", unpublished: [], ran: RAN }], { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") })).toThrow("合わない");

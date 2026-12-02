@@ -158,11 +158,25 @@ describe("prepareReview", () => {
     }
   });
 
-  test("a PR with no Task, or an out that holds the working directory, is refused before anything is cloned", async () => {
+  test("a PR that names no Task still gets its material, with a note in place of the Task and the PBI", async () => {
+    // the gate asks for viewpoints: with a Task the request behind its PBI would be read too
+    const s = setup({ gate: true, viewpoints: "## 観点: size\n", body: "raises a pin; made by a script" });
+    try {
+      await s.run();
+      expect(readdirSync(s.m).sort()).toEqual(["design-docs.txt", "design-rules.md", "diff.patch", "pbi.md", "pr.md", "prep.md", "prompt.md", "scope.md", "task.md", "viewpoints.md"]);
+      for (const f of ["task.md", "pbi.md"]) expect(readFileSync(join(s.m, f), "utf8")).toContain("names no Task");
+      expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("task: none");
+      // no issue is read: neither a Task, a PBI nor the request behind it
+      expect(s.calls.filter((c) => c.startsWith("view "))).toEqual([]);
+    } finally {
+      rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("an out that holds the working directory is refused before anything is cloned", async () => {
     const s = setup();
     try {
       const io = { gh: async (a: string[]) => (a[0] === "pr" ? JSON.stringify({ headRefName: "h", baseRefName: "main", number: 7, title: "t", body: "none", url: "u" }) : ""), git: () => "", run: async () => ({ code: 0, out: "", err: "" }), view: async () => "" } as PrepIo;
-      await expect(prepareReview(io, { pr: 7, out: s.out, repo: "o/n", skillText: SKILL, gate: null, install: null, cwd: s.root })).rejects.toThrow("Task が分かりません");
       await expect(prepareReview(io, { pr: 7, out: s.root, repo: "o/n", skillText: SKILL, gate: null, install: null, cwd: join(s.root, "sub") })).rejects.toThrow("含む");
       expect(existsSync(s.out)).toBe(false);
     } finally {
