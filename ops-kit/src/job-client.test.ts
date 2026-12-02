@@ -1,6 +1,6 @@
 // test-reads: none
 import { describe, expect, test } from "bun:test";
-import { runJob, stopExample } from "./job-client.ts";
+import { JOB_USAGE, runJob, stopExample } from "./job-client.ts";
 
 // `ops-kit job`: a Task asks the app for its local CI / review as the app's job, through BACKLOG_URL's origin.
 
@@ -107,15 +107,13 @@ describe("ops-kit job", () => {
     expect(ci.calls[0]!.body).toMatchObject({ kind: "local-ci", pr: 3, change: true });
   });
 
-  test("job request recheck sends the kind and --change, and a kind that is not a command's, a missing one or a stray flag is a usage error (1) calling nothing", async () => {
-    const sent = await run(["request", "recheck", "12", "--kind", "security:lockfile", "--change"], () => job({ kind: "recheck" }));
-    expect(sent.code).toBe(0);
-    expect(sent.calls[0]!.body).toEqual({ kind: "recheck", taskId: "task_1", pr: 12, cwd: "/work/app", recheck: "security:lockfile", change: true });
-    expect(sent.out).toContain("job#7");
-    for (const argv of [["request", "recheck", "12"], ["request", "recheck", "12", "--kind", "size"], ["request", "recheck", "12", "--kind", "rescue", "--local"], ["request", "local-ci", "12", "--kind", "rescue"], ["request", "review", "12", "--kind", "rescue", "--prompt", "p", "--out", "o"]]) {
+  test("the command recheck job is gone: the kind and --kind are usage errors (1) calling nothing", async () => {
+    const files = ["--prompt", "p.md", "--out", "o.md", "--cwd", "/tmp/clone"];
+    for (const argv of [["request", "recheck", "12", "--kind", "security:lockfile", "--change"], ["request", "recheck", "12"], ["request", "local-ci", "12", "--kind", "rescue"], ["request", "review", "12", "--kind", "rescue", ...files]]) {
       const r = await run(argv, () => job());
       expect([r.code, r.calls.length]).toEqual([1, 0]);
     }
+    expect(JOB_USAGE).not.toContain(["job request", "recheck"].join(" "));
   });
 
   test("job request tag-ci takes no PR: it sends the kind and the folder, and a PR or another flag is a usage error (1) calling nothing", async () => {

@@ -226,7 +226,7 @@ describe("a reply in the person's own words as a merge grant", () => {
       expect(((await pressed.json()) as { ask: unknown }).ask).toMatchObject({ state: "open", resume: { state: "failed" } });
       expect(await kit()).toBe(false);
       // an answer in the person's words that carries the fixed sentence, on the same question
-      expect(((await (await post(x.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "text", text: GRANT } })).json()) as { ask: unknown }).ask).toMatchObject({ state: "open", resume: { state: "failed" } });
+      expect(((await (await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "text", text: GRANT } })).json()) as { ask: unknown }).ask).toMatchObject({ state: "open", resume: { state: "failed" } });
       expect(await kit()).toBe(false);
       // the same sentence as a reply in the Task's conversation
       expect((await post(x.b, `/api/tasks/${x.t.id}/send`, { text: GRANT })).status).toBe(409);
@@ -435,7 +435,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     const answerQuestion = async (x: Awaited<ReturnType<typeof boot>>) => {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === x.t.id)!;
-      expect((await post(x.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["B: マージする"] }] } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: ["B: マージする"] }] } })).status).toBe(200);
     };
     const ways: Array<[string, () => Promise<Awaited<ReturnType<typeof boot>>>, (x: Awaited<ReturnType<typeof boot>>) => Promise<unknown>]> = [
       ["the person's own words", () => boot(reads({ kind: "answer", target: 12 })), (x) => post(x.b, `/api/tasks/${x.t.id}/send`, { text: "はい、進めて" })],
@@ -467,7 +467,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     const answer = async (x: Awaited<ReturnType<typeof boot>>, choice: string) => {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === x.t.id)!;
-      expect((await post(x.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "questions", answers: [{ choices: [choice] }] } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: [choice] }] } })).status).toBe(200);
     };
     const x = await boot(reads(), undefined, "確認をお願いします", options("PR #12 をマージしてよい"));
     try {
@@ -493,7 +493,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     try {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === x.t.id)!;
-      expect((await post(x.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["いいえ"] }, { choices: ["はい"] }] } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: ["いいえ"] }, { choices: ["はい"] }] } })).status).toBe(200);
       await waitFor(async () => x.readerStarts.length > 0);
       const prompt = x.readerStarts[0]!.prompt;
       expect(prompt).toContain("質問 1: PR #12 を判定の外でマージしてよいですか\n質問 2: PR #12 をマージしてよいですか");
@@ -528,7 +528,7 @@ describe("a reply in the person's own words as a merge grant", () => {
       try {
         await post(y.b, `/api/tasks/${y.t.id}/outcome`, { outcome: "needs_action" });
         const ask = ((await fetch(`${y.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === y.t.id)!;
-        expect((await post(y.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "questions", answers: [{ choices: [], text }, { choices: ["はい"] }] } })).status).toBe(200);
+        expect((await post(y.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: [], text }, { choices: ["はい"] }] } })).status).toBe(200);
         await waitFor(async () => y.readerStarts.length > 0);
         expect([text, await grantedAt(y.b, y.t.id, "answer", 12)]).toEqual([text, { granted: false }]);
       } finally {
@@ -543,7 +543,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     const submit = async (x: Awaited<ReturnType<typeof boot>>, answers: object[]) => {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === x.t.id)!;
-      expect((await post(x.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "questions", answers } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers } })).status).toBe(200);
     };
     const run = async (questions: AskQuestion[], answers: object[]) => {
       const x = await boot(reads(), undefined, "確認をお願いします", questions);
@@ -583,7 +583,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     try {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === x.t.id)!;
-      expect((await post(x.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["いいえ"] }, { choices: ["好きな名前"] }] } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: ["いいえ"] }, { choices: ["好きな名前"] }] } })).status).toBe(200);
       expect(await grantedAt(x.b, x.t.id, "answer", 12)).toEqual({ granted: true });
       expect(x.readerStarts).toHaveLength(0);
     } finally {
@@ -598,7 +598,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     try {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === x.t.id)!;
-      expect((await post(x.b, "/api/asks/answer", { id: ask.id, seenGrant: ask.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["はい"] }] } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: ["はい"] }] } })).status).toBe(200);
       expect(await grantedAt(x.b, x.t.id, "answer", 77)).toEqual({ granted: true });
     } finally {
       await x.stop();
@@ -812,7 +812,7 @@ describe("when a conversation reply's grant is recorded", () => {
     const task = fakeAdapter([{ t: "session.start", runner: "claude", runnerSessionId: "s1", cwd: "/tmp" }, { t: "session.end", status: "ok", turn: "t1", summary: "PR #12 をマージしてよいですか？" }], { lingers: true, closeMs: 800 });
     const reader = fakeAdapter([{ t: "message.delta", role: "assistant", text: JSON.stringify({ grants: [{ kind: "merge", target: 12 }] }) }, { t: "session.end", status: "ok" }], { id: "codex" });
     const gh: typeof NO_GH = async (...a: unknown[]) => ((a[0] as string[]).includes("headRefOid") ? { code: 0, stdout: JSON.stringify({ headRefOid: heads.now }), stderr: "" } : NO_GH());
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [task, reader], { port: 0, selfdevChecks: false, gh });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [task, reader], { port: 0, selfdevChecks: false, gh, remoteHead: async () => heads.now });
     const b = `http://127.0.0.1:${c.server.port}`;
     await fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ judge: { runner: "codex" } }) });
     const t = (await post(b, "/api/tasks", { cwd: clone, title: "t", prompt: "p" }).then(j)) as Task;

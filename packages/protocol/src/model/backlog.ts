@@ -36,12 +36,6 @@ export const ProceedingQuestion = z.object({
   at: z.string(),
   answer: z.object({ at: z.string(), body: z.string() }).nullable(),
   closedAt: z.string().nullable(),
-  /**
-   * Why the reversibility table does not let the work go on from this question although its 進め方 line says 推奨で進める
-   * (no kind, a kind the table does not list as compensable, a stop word, a table that cannot be read): it is asked of
-   * the person like a question that waits. null = the table lets it go on.
-   */
-  stopped: z.string().nullable().default(null),
 });
 export type ProceedingQuestion = z.infer<typeof ProceedingQuestion>;
 

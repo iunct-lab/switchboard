@@ -3,6 +3,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeGh } from "./gh.ts";
 import { appSync, BACKLOG_USAGE, BacklogUnknown, readRecords, runBacklog, syncedRepositories, triageUsage } from "./backlog-client.ts";
 
 // `ops-kit backlog` against a fake app: what it sends, and the exit it gives for each answer. The real app's
@@ -849,99 +850,86 @@ test("scope: a Task body that names more paths is saved without a grant, and the
   }
 });
 
-// a checkout whose ops.config.json names a merge gate script: it answers `--gate-paths` with the given paths under `gate/`, and leaves a line in `started` when run
-const KEYS = (change: string, key = "k1") => `## ゲートの鍵\n**鍵の変更**: ${change}\n| 鍵 | 誰が書けるか | どこで読むか | 利用者の操作（1 件あたり） |\n|---|---|---|---|\n| ${key} | a | b | c |\n`;
-function gateCheckout(withGate: boolean) {
-  const dir = mkdtempSync(join(tmpdir(), "ops-kit.gate-keys."));
-  mkdirSync(join(dir, "gate"));
-  mkdirSync(join(dir, "docs"));
-  writeFileSync(join(dir, "gate", "a.ts"), "");
-  writeFileSync(join(dir, "docs", "a.md"), "");
-  writeFileSync(join(dir, "fake-gate.ts"), `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(join(dir, "started"))}, "run\\n");\nif (process.argv[2] !== "--gate-paths") process.exit(2);\nfor (const p of process.argv.slice(3)) if (p.startsWith("gate/")) console.log(p);\n`);
-  writeFileSync(join(dir, "ops.config.json"), JSON.stringify(withGate ? { mergeGate: "fake-gate.ts" } : {}));
-  const git = (...a: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir });
-  git("init", "-q");
-  git("remote", "add", "origin", "https://github.com/acme/app.git");
-  git("add", ".");
-  git("commit", "-q", "-m", "x");
-  return dir;
-}
-/** `backlog <argv>` for PBI 3 (its body and comments as given) whose one Task 4 names `taskPath`; what was sent and what the gate script was asked. */
-async function readyGate(dir: string, argv: string[], pbi: { body: string; comments?: Array<{ id: string; body: string; createdAt: string; screen?: true }> }, taskPath = "gate/a.ts") {
-  const fake = app((m, p) => {
-    if (m !== "GET") return { status: 202, body: { localId: null, operations: ["o"] } };
-    if (p === "/syncs") return { body: LIST };
-    if (p.startsWith("/3?")) return { body: { issue: { number: 3, body: pbi.body, labels: ["type:pbi"], subIssues: [4] }, comments: pbi.comments ?? [], fields: { Status: "Backlog" } } };
-    return { body: { issue: { number: 4, body: `## やること\n1. \`${taskPath}\`: 直す\n`, labels: ["type:task"], subIssues: [] }, comments: [], fields: null } };
-  });
-  const out: string[] = [];
-  const err: string[] = [];
-  const code = await runBacklog(argv, { BACKLOG_URL: "http://app/api/backlog", GH_REPO: undefined }, { out: (s) => out.push(s), err: (s) => err.push(s) }, { fetch: fake.fetch, cwd: dir, phase: true });
-  return { code, err: err.join("\n"), sent: fake.calls.filter((c) => c.method === "PATCH").length };
-}
-const ASK = (change: string, key?: string) => ({ id: "c1", body: `## 判断待ち\n${KEYS(change, key)}`, createdAt: "2026-01-01" });
-const ANSWER = (screen: boolean) => ({ id: "c2", body: "## 回答\nはい", createdAt: "2026-01-02", ...(screen ? { screen: true as const } : {}) });
-const READY = [["set", "3", "Status", "Ready"], ["triage", "3", "P1", "Phase 0", "", "Ready"]];
-
-test("gate keys: a PBI whose Tasks name a gate path is not made Ready without the table, and with あり not without the question and the screen's answer to it; なし or a Task that names no gate path goes", async () => {
-  const dir = gateCheckout(true);
-  try {
-    const stops = [
-      [{ body: "## ユーザーストーリー\nx\n" }, "ゲートの鍵"],
-      [{ body: "## ゲートの鍵\n**鍵の変更**: あり\n" }, "ゲートの鍵"],
-      [{ body: KEYS("あり") }, "問いを出して"],
-      [{ body: KEYS("あり"), comments: [ASK("あり")] }, "画面からの"],
-      // a Task's `backlog comment` is not the screen's answer
-      [{ body: KEYS("あり"), comments: [ASK("あり"), ANSWER(false)] }, "画面からの"],
-      // an answer before the question does not count
-      [{ body: KEYS("あり"), comments: [ANSWER(true), ASK("あり")] }, "画面からの"],
-      // the table was changed after the answer
-      [{ body: KEYS("あり", "k2"), comments: [ASK("あり"), ANSWER(true)] }, "問いの写しと違"],
-    ] as const;
-    for (const argv of READY) {
-      for (const [pbi, why] of stops) {
-        const r = await readyGate(dir, argv, { ...pbi, comments: "comments" in pbi ? [...pbi.comments] : undefined });
-        expect([r.code, r.sent]).toEqual([1, 0]);
-        expect(r.err).toContain(why);
-      }
-      for (const pbi of [{ body: KEYS("あり"), comments: [ASK("あり"), ANSWER(true)] }, { body: KEYS("なし") }]) {
-        expect(await readyGate(dir, argv, pbi)).toMatchObject({ code: 0, sent: 1 });
-      }
-      // no gate path in the Task: nothing is asked of the PBI
-      expect(await readyGate(dir, argv, { body: "## ユーザーストーリー\nx\n" }, "docs/a.md")).toMatchObject({ code: 0, sent: 1 });
-    }
-    // another field is not Ready
-    expect(await readyGate(dir, ["set", "3", "Priority", "P1"], { body: "x" })).toMatchObject({ code: 0, sent: 1 });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("gate keys without mergeGate: no mergeGate in ops.config.json means the script is not started and a gate-path PBI without the table is made Ready as before", async () => {
-  const dir = gateCheckout(false);
-  try {
-    for (const argv of READY) expect(await readyGate(dir, argv, { body: "## ユーザーストーリー\nx\n" })).toMatchObject({ code: 0, sent: 1 });
-    expect(existsSync(join(dir, "started"))).toBe(false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("gate keys: a gate script that cannot be asked stops the Ready with the reason", async () => {
-  const dir = gateCheckout(true);
-  try {
-    writeFileSync(join(dir, "ops.config.json"), JSON.stringify({ mergeGate: "missing.ts" }));
-    const r = await readyGate(dir, READY[0]!, { body: KEYS("なし") });
-    expect([r.code, r.sent]).toEqual([1, 0]);
-    expect(r.err).toContain("確かめられません");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("view lists the children not sent yet", async () => {
   const detail = { issue: { number: 3, title: "PBI 3", state: "OPEN", labels: [], milestone: null, parent: null, body: "本文", url: "" }, comments: [], fields: null, fetchedAt: 1, localId: null, pending: 0, waitingSubIssues: [{ localId: "L9", number: 0, title: "子 A", state: "OPEN" }, { localId: null, number: 12, title: "子 B", state: "OPEN" }], sync: { state: "synced", reason: null, lastSuccessfulSync: SYNC.syncedAt } };
   const r = await run(["view", "3"], app((m, p) => ({ body: p === "/syncs" ? LIST : detail })));
   expect(r.out).toContain("送信待ち L9 子 A");
   expect(r.out).toContain("送信待ち #12 子 B");
+});
+
+// view --pull: a pull request's present values with when they were read, from the app's store or from GitHub
+const STORED_PULL = { pull: { number: 7, state: "OPEN", isDraft: false, labels: ["sb"], head: "abcdef0123", headRefName: "sb/7-x", baseRefName: "main", baseRefOid: "1234567890", mergeStateStatus: "CLEAN", files: ["a.ts"], fileChanges: [{ path: "a.ts", additions: 3, deletions: 1, changeType: "MODIFIED" }] }, fetchedAt: 1_760_000_000_000, stack: { below: null, above: [8] } };
+const GH_PULL = { number: 7, state: "OPEN", isDraft: false, headRefName: "sb/7-x", headRefOid: "abcdef0123", baseRefName: "main", baseRefOid: "1234567890", mergeStateStatus: "CLEAN", labels: [{ name: "sb" }], files: [{ path: "a.ts", additions: 3, deletions: 1 }] };
+const ghPulls = () => fakeGh([() => JSON.stringify(GH_PULL), () => JSON.stringify([{ number: 8 }]), () => JSON.stringify([])]);
+
+test("view --pull: the app's stored pull request with its last read time, and GitHub is not called", async () => {
+  const gh = fakeGh([]);
+  const out: string[] = [];
+  const fake = app(routes((_m, path) => (path.includes("pull=1") ? { body: STORED_PULL } : { body: {} })));
+  const io = { out: (s: string) => out.push(s), err: () => {} };
+  expect(await runBacklog(["view", "7", "--pull"], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: "acme/app" }, io, { fetch: fake.fetch, gh })).toBe(0);
+  expect(fake.calls.map((c) => c.path)).toEqual(["/syncs", "/7?workspaceId=ws1&pull=1"]);
+  expect(gh.calls).toHaveLength(0);
+  expect(out.join("\n")).toContain("PR #7 OPEN head abcdef0 ← base main@1234567");
+  expect(out.join("\n")).toContain("a.ts (+3 -1)");
+  expect(out.join("\n")).toContain("スタック: 下 なし / 上 #8");
+  expect(out.join("\n")).toContain("最終取得 2025-10-09");
+  expect(out.join("\n")).toContain("出所 保存");
+  out.length = 0;
+  await runBacklog(["view", "7", "--pull", "--json"], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: "acme/app" }, io, { fetch: fake.fetch, gh });
+  expect(JSON.parse(out[0]!)).toMatchObject({ source: "stored", fetchedAt: 1_760_000_000_000, stack: { above: [8] } });
+});
+
+test("view --pull: a pull request the app has not stored (404) or a repository it has not imported (409) is asked of GitHub", async () => {
+  for (const status of [404, 409]) {
+    const gh = ghPulls();
+    const out: string[] = [];
+    const fake = app(routes((_m, path) => (path.includes("pull=1") ? { status, body: { error: "x" } } : { body: {} })));
+    const code = await runBacklog(["view", "7", "--pull"], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: "acme/app" }, { out: (s) => out.push(s), err: () => {} }, { fetch: fake.fetch, gh });
+    expect(code).toBe(0);
+    expect(gh.calls).toHaveLength(3);
+    expect(out.join("\n")).toContain("出所 GitHub");
+    expect(out.join("\n")).toContain("スタック: 下 なし / 上 #8");
+  }
+});
+
+test("view --pull: a repository the app has not registered, and a daemon that answers the Issue (no pull=1), are asked of GitHub", async () => {
+  for (const [repo, answer] of [["acme/unlisted", STORED_PULL], ["acme/app", { issue: { number: 7 }, comments: [] }]] as const) {
+    const gh = ghPulls();
+    const out: string[] = [];
+    const fake = app(routes((_m, path) => (path.includes("pull=1") ? { body: answer } : { body: {} })));
+    const code = await runBacklog(["view", "7", "--pull"], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: repo }, { out: (s) => out.push(s), err: () => {} }, { fetch: fake.fetch, gh });
+    expect(code).toBe(0);
+    expect(gh.calls).toHaveLength(3);
+    expect(out.join("\n")).toContain("出所 GitHub");
+  }
+});
+
+test("view --pull is refused with --change and with --body-out", async () => {
+  for (const extra of ["--change", "--body-out"]) {
+    const err: string[] = [];
+    const code = await runBacklog(["view", "7", "--pull", extra], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: "acme/app" }, { out: () => {}, err: (s) => err.push(s) }, { fetch: app(routes(() => ({ body: {} }))).fetch, gh: fakeGh([]) });
+    expect(code).toBe(1);
+    expect(err.join("\n")).toContain("--pull");
+  }
+});
+
+test("view --pull: without BACKLOG_URL GitHub is read, in the same shape as the stored one", async () => {
+  const gh = ghPulls();
+  const out: string[] = [];
+  const code = await runBacklog(["view", "7", "--pull", "--json"], { GH_REPO: "acme/app" }, { out: (s) => out.push(s), err: () => {} }, { gh });
+  expect(code).toBe(0);
+  const r = JSON.parse(out[0]!);
+  expect(r).toMatchObject({ source: "github", stack: { below: null, above: [8] }, pull: { number: 7, state: "OPEN", head: "abcdef0123", baseRefName: "main", baseRefOid: "1234567890", labels: ["sb"], mergeStateStatus: "CLEAN" } });
+  expect(Object.keys(r.pull)).toEqual(expect.arrayContaining(Object.keys(STORED_PULL.pull)));
+  expect(gh.calls.map((c) => (c.kind === "run" ? c.args.slice(0, 2).join(" ") : c.kind))).toEqual(["pr view", "pr list", "pr list"]);
+});
+
+test("view --pull: the app not reached is exit 2 and GitHub is not asked in its place", async () => {
+  const gh = fakeGh([]);
+  const err: string[] = [];
+  const fake = app(() => "down");
+  const code = await runBacklog(["view", "7", "--pull"], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: "acme/app" }, { out: () => {}, err: (s) => err.push(s) }, { fetch: fake.fetch, gh });
+  expect(code).toBe(2);
+  expect(gh.calls).toHaveLength(0);
 });

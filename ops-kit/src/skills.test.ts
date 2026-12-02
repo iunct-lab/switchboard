@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { checkConditions, CONDITION_KEYS, parseConditions, renderConditions, unmarkedConditions } from "./conditions.ts";
 import { REVIEW_RULES, REVIEWER_ISOLATION, REVIEWER_NOTE, reviewPrompt } from "./review-note.ts";
-import { OLD_PATHS_ITEM, TRIAGE_HEADING } from "./review-material.ts";
+import { TRIAGE_HEADING } from "./review-material.ts";
 import { DOC_RULES, docViolations } from "./runner-docs.ts";
 
 /**
@@ -107,10 +107,8 @@ test("skills: a request is checked against the repository's premises before it b
   for (const word of ["`## 守れる範囲`", "守れないものを受け入れ条件にしない"]) expect(scope).toContain(word);
   const tasks = read("pbi-to-tasks");
   // the body is read from .issue.body (.body is null: writing it back emptied PBIs), fresh, before Ready writes Tasks and the log
-  const ready = tasks.slice(tasks.indexOf("### 5. PBI を Ready にする"), tasks.indexOf("\n## 報告"));
-  expect(ready).toContain("`ops-kit backlog view <PBI> --fresh --json > \"$W/v.json\"`");
-  expect(ready).toContain("`jq -r .issue.body \"$W/v.json\"`");
-  expect(ready).toContain("--rev <版>");
+  const ready = tasks.slice(tasks.indexOf("### 5. PBI を Ready にする"), tasks.indexOf("\n## やらないこと"));
+  expect(ready).toContain("`issue-workflow` の「本文を書き換えるとき」");
   expect(tasks).toMatch(/前提.*矛盾していたら.*Task にしない。PBI に `## 判断待ち`.*Ready にしない。.*`request-to-backlog` の「2\.5 前提と照らす」/);
   const own = read("issue-workflow");
   const list = own.slice(own.indexOf("使う側のリポジトリが持つもの"), own.indexOf("\n## 階層"));
@@ -132,10 +130,10 @@ test("cross-runner-review: an extra reviewer that can be off says its switch in 
 
 test("cross-runner-review: the material step lists the files outside the Task's named paths for a repository with a merge gate, and the prompt has the reviewer sort them", () => {
   const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
+  // `ops-kit review-prep` makes scope.md (it asks the merge gate itself); the skill names it for a repository with a merge gate only
   const block = text.slice(text.indexOf("<!-- when mergeGate=on -->"), text.indexOf("<!-- end when -->", text.indexOf("<!-- when mergeGate=on -->")));
-  expect(block).toContain('<マージ判定> $N --scope > "$M/scope.md"; grep -q . "$M/scope.md" || rm -f "$M/scope.md"');
-  expect(block).toContain("--change <変更> --scope");
-  expect(text).toContain("`handled.md`, `old-paths.md` and `scope.md` when they exist");
+  expect(block).toContain("`scope.md`");
+  expect(text).toContain("`handled.md` and `scope.md` when they exist");
   const intent = text.slice(text.indexOf("1. Intent:"), text.indexOf("2. Design consistency"));
   const line = intent.split("\n").find((l) => l.includes("`_review/scope.md`")) ?? "";
   expect(line).toContain("mix-in from another Task");
@@ -148,8 +146,7 @@ test("cross-runner-review: viewpoints — a repository with a merge gate hands t
   const on = render("on");
   const prompt = on.slice(on.indexOf('cat > "$M/prompt.md"'), on.indexOf("\nPROMPT\n"));
   // only the main review gets the viewpoints: a recheck reuses step 1 and reads its own kind's instructions
-  expect(on).toContain('[ "$KIND" = review ] && <マージ判定> $N --viewpoints > "$M/viewpoints.md"');
-  expect(on).toContain('ops-kit backlog view "$REQ" --fresh > "$M/request.md"');
+  expect(on).toContain("`viewpoints.md`（その PR に求める観点。見られたかは監督者（6）が確かめる）・観点があれば `request.md`（元要望）");
   expect(prompt).toContain("When `_review/viewpoints.md` exists, also read it and, when it exists, `request.md`");
   // the reviewer's output names each viewpoint it read, after the sections every review writes
   expect(prompt.indexOf("\n### Viewpoints covered\n")).toBeGreaterThan(prompt.indexOf("### Read outside the diff"));
@@ -157,18 +154,16 @@ test("cross-runner-review: viewpoints — a repository with a merge gate hands t
   const off = render("off");
   // a blocking finding carries its evidence on its line, in every repository
   for (const copy of [on, off]) expect(copy).toContain("Evidence: a test that shows the break, or the written rule relied on (`path:line` or section) — on blocker and should-fix lines only.");
-  for (const word of ["--viewpoints", "viewpoints.md", "### Viewpoints covered", '"$M/request.md"']) expect({ word, has: off.includes(word) }).toEqual({ word, has: false });
+  for (const word of ["--viewpoints", "viewpoints.md", "### Viewpoints covered", "request.md"]) expect({ word, has: off.includes(word) }).toEqual({ word, has: false });
 });
 
 test("cross-runner-review: the review clone gets the repository's dependencies, a finding names its reviewer test, and the implementer runs that test first", () => {
   const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   for (const task of ["in", "out"] as const) {
     const copy = renderConditions(text, { runner: "claude", review: "other", recheck: "other", reviewer: "codex", task, backlog: "github", mergeGate: "on", extra: "off" }, "cross-runner-review");
-    const lines = copy.split("\n");
-    // the dependencies go in right after the clone, before any material, with the command the repository names
-    const clone = lines.findIndex((l) => l.startsWith('gh repo clone "$REPO" "$R"'));
-    expect(clone).toBeGreaterThan(-1);
-    expect(lines[clone + 1]).toStartWith('( cd "$R" && <依存の準備> )');
+    // the clone and its dependencies are `ops-kit review-prep`'s (the command reads the repository's own setting; a failure is in prep.md)
+    expect(copy).toContain('M=$(ops-kit review-prep $N --out "$R")');
+    expect(copy).toContain("依存の準備の失敗は PR に書く");
     const prompt = copy.slice(copy.indexOf('cat > "$M/prompt.md"'), copy.indexOf("\nPROMPT\n"));
     expect(prompt).not.toContain("Do not install dependencies");
     const finding = prompt.split("\n").find((l) => l.startsWith("- [blocker|should-fix|nit|question]")) ?? "";
@@ -214,7 +209,7 @@ test("pbi-complete: a stack's grants are asked in one question, and the stack me
   const step = text.slice(text.indexOf("## 5. "), text.indexOf("## 6. "));
   // every PR is judged first; the PRs that need the person are asked together, each with its number, size and reasons, one grant sentence a line
   const ask = step.split("\n").find((l) => l.includes("**1 つの問いにまとめ**")) ?? "";
-  for (const word of ["`[聞く]` の PR", "`+add/-del`", "`reasons`", "1 行 1 文で全部並べる", "認める行だけを返信に書けばよい"]) expect({ word, has: ask.includes(word) }).toEqual({ word, has: true });
+  for (const word of ["`[聞く]` の PR", "各 PR の `question`", "1 行 1 文で全部並べる", "認める行だけを返信に書けばよい"]) expect({ word, has: ask.includes(word) }).toEqual({ word, has: true });
   // after the answer the top PR is named: the gate judges every PR below at its head and merges them together
   expect(step).toContain("<マージ判定> <一番上の PR> --merge-stack");
   expect(step).not.toContain("<一番下の PR> --merge-stack");
@@ -306,12 +301,11 @@ test("arbiter: the skills hand a split finding and the model-read rechecks to th
   // the merge checklist asks for an answer to every finding and the supervisor's ruling where a kind needs one
   const checklist = triage.slice(triage.indexOf("## 5. マージ可否"), triage.indexOf("## 6. マージと記録"));
   expect(checklist).toContain("全部の指摘に答えがある");
-  expect(checklist).toContain("要る種類に監督者の裁定がある");
   expect(checklist).not.toContain("main と比べて");
   const complete = read("pbi-complete");
   expect(complete).toContain("`ops-kit job request review <PR> --as arbiter --cwd … --prompt … --out …`");
   expect(complete).not.toContain("--as recheck --kinds");
-  expect(complete).toContain("`ops-kit job request recheck <PR> --kind <種類>");
+  expect(complete).not.toContain(["job request", "recheck"].join(" "));
 });
 
 test("cross-runner-review: post_review hands the arguments to ops-kit pr post-review, the attack mark through POST_MARK", () => {
@@ -378,7 +372,7 @@ test("skills: condition markers in every skill and process definition render for
 test("cross-runner-review: the commands that run a reviewer directly carry the same isolation as the app's review job", () => {
   const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   const commands = text.split("\n").filter((l) => /^(# )?\( .*(exec --sandbox|claude -p)/.test(l));
-  expect(commands.length).toBe(4);
+  expect(commands.length).toBe(2);
   for (const line of commands) {
     const runner = line.includes("claude -p") ? "claude" : "codex";
     const { env, args } = REVIEWER_ISOLATION[runner];
@@ -402,7 +396,7 @@ test("cross-runner-review: the instructions do not say whether to run anything; 
   for (const note of Object.values(REVIEWER_NOTE)) expect(note).toContain("say so in a finding");
 });
 
-/** cross-runner-review's step 1 before the clone, run as written with REVIEW_ROOT moved under `root` and a fake gh / df first on PATH. */
+/** cross-runner-review's step 1 before the clone, run as written with REVIEW_ROOT moved under `root` and a fake ops-kit / df first on PATH. */
 function runCloneSweep(availKb: number) {
   const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   const lines = text.split("\n");
@@ -415,8 +409,8 @@ function runCloneSweep(availKb: number) {
   mkdirSync(bin);
   const reviewRoot = join(root, "cache", "ops-kit", "review");
   mkdirSync(reviewRoot, { recursive: true });
-  // PR 1 merged, 2 closed, 3 open, 4: gh fails
-  writeFileSync(join(bin, "gh"), `#!/bin/bash\ncase $3 in 1) echo MERGED;; 2) echo CLOSED;; 3) echo OPEN;; *) echo "not found" >&2; exit 1;; esac\n`, { mode: 0o755 });
+  // PR 1 merged, 2 closed, 3 open, 4: ops-kit fails
+  writeFileSync(join(bin, "ops-kit"), `#!/bin/bash\ncase $3 in 1) echo '{"pull":{"state":"MERGED"}}';; 2) echo '{"pull":{"state":"CLOSED"}}';; 3) echo '{"pull":{"state":"OPEN"}}';; *) echo "not found" >&2; exit 1;; esac\n`, { mode: 0o755 });
   // only the review root has the given free space: a check of another place (e.g. /tmp) sees 0 and stops
   writeFileSync(join(bin, "df"), `#!/bin/bash\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n[ "$2" = "${reviewRoot}" ] && echo "disk 1900000 0 ${availKb} 1% ${reviewRoot}" || echo "tmpfs 1900000 0 0 100% $2"\n`, { mode: 0o755 });
   const dirs = ["app.review1", "app.recheck2", "app.review3", "app.review4", "other.review1", "app.reviewx"];
@@ -440,33 +434,24 @@ test("cross-runner-review: step 1 stops before cloning when the review root has 
   expect(out).toMatch(/^\d+\t.*other\.review1$/m); // du's top entries are reported
 });
 
-test("cross-runner-review: running the clone lines twice for one PR leaves one directory; a recheck keeps the review's clone", () => {
+test("cross-runner-review: the review clone's path is made from REVIEW_ROOT, NAME and N alone, and a new shell that lost one stops", () => {
   const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   const lines = text.split("\n");
-  const at = lines.findIndex((l) => l.startsWith("N=<PR番号>; KIND=review"));
+  const at = lines.findIndex((l) => l.startsWith("N=<PR番号>"));
   expect(at).toBeGreaterThan(-1);
-  expect(lines[at + 1]).toStartWith('R="${REVIEW_ROOT:?}/${NAME:?}.${KIND:?}${N:?}";');
-  expect(lines[at + 1]).not.toContain("rm -rf"); // rebuilding R on resume only assigns
-  expect(lines[at + 2]).toStartWith('rm -rf "$R"');
-  const block = lines.slice(at, at + 3).map((l) => l.split("#")[0]).join("\n");
-  expect(block).not.toContain("/tmp");
+  // `ops-kit review-prep --out "$R"` empties and makes $R itself: the line only assigns, so rebuilding R on resume costs nothing
+  expect(lines[at + 1]).toStartWith('R="${REVIEW_ROOT:?}/${NAME:?}.review${N:?}"');
+  expect(lines[at + 2]).toStartWith('M=$(ops-kit review-prep $N --out "$R")');
+  const assign = lines[at + 1]!.split("#")[0]!;
+  expect(assign).not.toContain("/tmp");
   const root = mkdtempSync(join(tmpdir(), "skills-same-pr-"));
   try {
     const reviewRoot = join(root, "review");
-    mkdirSync(reviewRoot);
-    // the clone itself is `gh repo clone`, which makes $R; stand in with mkdir and a file the first run left
-    const once = block.replace("N=<PR番号>;", "N=7;");
-    const recheck = once.replace("KIND=review", "KIND=recheck");
-    const script = `REVIEW_ROOT=${reviewRoot}; NAME=app\n${once}\nmkdir "$R" && touch "$R/old"\n${once}\nmkdir "$R"\nls "$R" | wc -l\n${recheck}\nmkdir "$R"`;
-    const run = spawnSync("bash", ["-c", script], { encoding: "utf8" });
-    expect(run.status).toBe(0);
-    expect(readdirSync(reviewRoot).sort()).toEqual(["app.recheck7", "app.review7"]);
-    expect(run.stdout.trim().split("\n")).toContain("0"); // the previous run's file is gone
-    const unset = spawnSync("bash", ["-c", `unset REVIEW_ROOT NAME\n${once}`], { encoding: "utf8" }); // a new shell without REVIEW_ROOT / NAME stops instead of using /
-    expect(unset.status).not.toBe(0);
-    for (const missing of ["KIND", "N"]) {
-      // a new shell that lost KIND or N stops instead of making `<name>.` / `<name>.review` (unset: the runner's environment may export them)
-      const lost = spawnSync("bash", ["-c", `unset KIND N; REVIEW_ROOT=${reviewRoot}; NAME=app; ${missing === "KIND" ? "N=7" : "KIND=review"}\n${lines[at + 1]!.split("#")[0]}`], { encoding: "utf8" });
+    const ok = spawnSync("bash", ["-c", `REVIEW_ROOT=${reviewRoot}; NAME=app; N=7\n${assign}\necho "$R"`], { encoding: "utf8" });
+    expect(ok.stdout.trim()).toBe(join(reviewRoot, "app.review7"));
+    // a new shell without REVIEW_ROOT / NAME / N stops instead of using `/` or `<name>.review` (unset: the runner's environment may export them)
+    for (const keep of ["NAME=app; N=7", "REVIEW_ROOT=" + reviewRoot + "; N=7", "REVIEW_ROOT=" + reviewRoot + "; NAME=app"]) {
+      const lost = spawnSync("bash", ["-c", `unset REVIEW_ROOT NAME N; ${keep}\n${assign}`], { encoding: "utf8" });
       expect(lost.status).not.toBe(0);
     }
   } finally {
@@ -612,32 +597,31 @@ test("cross-runner-review: a cut follow-up review posts nothing, not even the pr
   const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8").split("\n");
   const from = text.findIndex((l) => l.startsWith('rm -f "$M/fix-review.md"'));
   const check = text.findIndex((l) => l.startsWith('[ "$RC" = 0 ]'));
-  const block = [text[from], text.find((l, i) => i > from && l.startsWith("( cd")), text[check], text[check + 1]].join("\n").replace("--idle 900", "--idle 1");
-  const run = (fake: string) => {
+  expect(from).toBeGreaterThan(-1);
+  expect(check).toBeGreaterThan(from);
+  // the skill's lines from the removal of the previous output to the check, run with the reviewer's result stood in for
+  const run = (rc: number, output: boolean) => {
     const dir = mkdtempSync(join(tmpdir(), "review-fix-idle-"));
     try {
       const M = join(dir, "_review");
       mkdirSync(M);
-      writeFileSync(join(M, "prompt-fix.md"), "review this\n");
-      writeFileSync(join(M, "fix-review.md"), "### Findings\n- none\n");
-      writeFileSync(join(dir, "codex"), `#!/bin/bash\n${fake}\n`, { mode: 0o755 });
-      noFloor(dir);
-      const script = `post_review() { echo POSTED; }\nN=1 R=${dir} M=${M} CODEX=${join(dir, "codex")}\n${block}\n`;
-      return spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...process.env, HOME: dir, PATH: `${join(import.meta.dir, "../bin")}:${process.env.PATH}` } }).stdout;
+      writeFileSync(join(M, "fix-review.md"), "### Findings\n- none\n(the previous output)\n");
+      const script = `post_review() { echo POSTED; }\nN=1 M=${M} RC=${rc} WHO=codex NOTE= JOB=\n${text[from]}\n${output ? `echo '### Findings' > "$M/fix-review.md"\n` : ""}${text[check]}\n${text[check + 1]}\n`;
+      return spawnSync("bash", ["-c", script], { encoding: "utf8" }).stdout;
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  const cut = run("sleep 600");
+  const cut = run(124, false);
   expect(cut).not.toContain("POSTED");
   expect(cut).toContain("exit 124");
-  expect(run(CODEX_TALKS)).toContain("POSTED");
-}, 15_000);
+  expect(run(0, true)).toContain("POSTED");
+});
 
 test("cross-runner-review: every review command goes through idle-run, and the skill says what to do with 124", () => {
   const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   const commands = text.split("\n").filter((l) => /^(# )?\( .*(exec --sandbox|claude -p)/.test(l));
-  expect(commands.length).toBe(4);
+  expect(commands.length).toBe(2);
   for (const line of commands) expect(line).toContain("ops-kit idle-run --idle 900 --");
   // no slot, only the memory floor (PBI 4017: a review runs about a minute, the slot's wait ran minutes to hours), and outside idle-run: waiting is not 'no progress'
   for (const line of commands) expect(line).toMatch(/ops-kit heavy --memory-only --name "review (codex|claude)" -- ops-kit idle-run --idle 900 -- /);
@@ -649,7 +633,8 @@ test("cross-runner-review: every review command goes through idle-run, and the s
 test("skills: the review clones are removed by their own path, and a cut session's leftovers only after gh says MERGED / CLOSED", () => {
   for (const name of ["cross-runner-review", "review-triage-and-merge"]) {
     const text = readFileSync(join(skills, name, "SKILL.md"), "utf8");
-    expect({ name, glob: text.includes("glob で消さない"), state: text.includes("MERGED / CLOSED") }).toEqual({ name, glob: true, state: true });
+    // the sweep that checks MERGED / CLOSED is cross-runner-review's alone; the other skill points to it
+    expect({ name, glob: text.includes("glob で消さない"), state: text.includes("MERGED / CLOSED") }).toEqual({ name, glob: true, state: name === "cross-runner-review" });
   }
 });
 
@@ -692,7 +677,7 @@ test("skills: the backlog is read and written only through ops-kit backlog", () 
   // an instruction to comment, close or record names the command, so the runner does not reach for gh
   const lines = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8").split("\n");
   const INSTRUCTIONS: [string, string][] = [
-    ["task-to-pr", "着手コメント（3 行"],
+    ["task-to-pr", "着手コメント（ブランチ"],
     ["task-to-pr", 'Status "In review"'],
     ["task-to-pr", "PR: #<n>"],
     ["pbi-complete", "1 で在りかの無い行（満たせなかった行を含む）が残っておらず、Task も全部閉じていれば"],
@@ -712,8 +697,9 @@ test("skills: the backlog is read and written only through ops-kit backlog", () 
   }
 
   const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
-  expect(review).toContain('ops-kit backlog view "$TASK" --fresh');
-  expect(review).toContain('ops-kit backlog view "$PBI" --fresh');
+  // the Task and the PBI are read by `ops-kit review-prep` (through ops-kit backlog); a local change reads them by hand the same way
+  expect(review).toContain("ops-kit review-prep");
+  expect(review).toContain("`task.md`・`pbi.md`・`handled.md` は `ops-kit backlog view <番号> --fresh`");
   expect(review).not.toContain("BACKLOG_WORKSPACE");
 });
 
@@ -729,7 +715,7 @@ test("skills: the five delivery skills say what a workspace without a remote doe
     expect(read(name)).toContain("local-merge.ts <変更>");
   }
   expect(read("pbi-complete")).toContain("<ローカル CI> --change <変更>");
-  expect(read("pbi-complete")).toContain("を回し直してから判定する（前の合格は新しい base では数えられない）");
+  expect(read("pbi-complete")).toContain("を回し直してから判定する");
   // the examples carry no Phase or Milestone; a repository that uses Phase is pointed to the kit fixture once, in issue-workflow
   for (const name of ["request-to-backlog", "pbi-to-tasks"]) expect(read(name)).toContain("ops-kit backlog triage <num> <P0-P3>");
   for (const name of ["issue-workflow", "request-to-backlog", "pbi-to-tasks"]) expect(read(name)).not.toContain("<area> <kind>");
@@ -738,9 +724,9 @@ test("skills: the five delivery skills say what a workspace without a remote doe
   expect(read("issue-workflow")).toContain("（形はキットの `ops-kit/fixtures/config-with-phase.json`）");
   for (const name of ["request-to-backlog", "pbi-to-tasks", "pbi-complete"]) expect(read(name)).not.toMatch(/Phase|Milestone/);
   expect(read("cross-runner-review")).toContain("ops-kit backlog comment <変更> --body-file");
-  expect(read("cross-runner-review")).toContain("`gh repo clone`・`gh pr view` の行は飛ばす（`gh` を呼ばない");
+  expect(read("cross-runner-review")).toContain("`review-prep` も `gh` も使わない");
   expect(read("review-triage-and-merge")).toContain("CI 緑は `<ローカル CI> --change <変更>` の合格");
-  expect(read("review-triage-and-merge")).toContain("`ops-kit backlog view <変更> --fresh` の末尾のコメント");
+  expect(read("review-triage-and-merge")).toContain("`ops-kit backlog view <変更> --fresh` のコメント");
   expect(read("stacked-pr-delivery")).toContain("積まない");
 });
 
@@ -787,20 +773,18 @@ test("skills: task-to-pr: an added test is seen red by breaking the implementati
   const before = skill.slice(skill.indexOf("**足す前に**"), skill.indexOf("**テストを消す・統合するとき**"));
   expect(before).toContain("実装を 1 か所壊して");
   expect(before).toContain("赤になるのを実行して見る");
-  expect(before).toContain("壊し方と赤になったテスト名を PR 本文の「テスト観点」に書く");
+  expect(before).toContain("壊し方と赤になったテスト名を PR 本文に書く");
 });
 
 test("skills: task-to-pr: a change outside the Task is a deviation, commented on the Task before the PR and named next to 変えなかったこと", () => {
   const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
   expect(skill).toContain("Task に無い方針・拒否・機構の追加と、別 Task の修正も同じ");
   expect(skill).toContain("PR に入れる前に Task へ逸脱としてコメントし");
-  const template = skill.slice(skill.indexOf("## レビュアーへ"));
-  expect(template.indexOf("- 逸脱:")).toBe(template.indexOf("- 変えなかったこと:") + template.slice(template.indexOf("- 変えなかったこと:")).indexOf("\n") + 1);
-  // the review prompt has the reviewer check that a deviation is written in the PR body and on the Task
+  // the review prompt does not ask the reviewer to check the PR body's form: the body is free-form
   const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   const intent = review.slice(review.indexOf("1. Intent:"), review.indexOf("2. Design consistency:"));
-  expect(intent).toContain("PR body's 逸脱 item and in a comment on the Task");
-  expect(intent).toContain("report one that is not written, as a `[nit]`");
+  expect(intent).not.toContain("逸脱");
+  expect(intent).not.toContain("named in the PR body");
 });
 
 test("skills: task-to-pr: an added test asserts the behaviour of what is built and cleans up the environment it changes", () => {
@@ -815,8 +799,8 @@ test("skills: task-to-pr: an added test asserts the behaviour of what is built a
 
 test("skills: task-to-pr: a new rule in a design doc, CLAUDE.md or a skill is outside the Task and goes to the PBI's decision log or a new Task", () => {
   const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
-  expect(skill).toContain("設計文書・CLAUDE.md（`AGENTS.md`）・スキルへの規則の追記も同じ扱い");
-  expect(skill).toContain("Task に無い新しい規則は PR に入れず、PBI の決定ログ（`ops-kit backlog edit <PBI>`）か新しい Task");
+  expect(skill).toContain("設計文書・CLAUDE.md・スキルへの規則の追記も同じ扱い");
+  expect(skill).toContain("Task に無い新しい規則は PR に入れず、PBI の決定ログか新しい Task");
   expect(skill).toContain("規則の文の追記はこの節の「Task の手順に書いたファイルと名前で作る」の項のとおり PR に入れない");
 });
 
@@ -825,33 +809,20 @@ test("skills: task-to-pr: a PR that changes rule text checks it against the scri
   expect(skill).toContain("関係するスクリプトを実行して実際の動きと、同じファイルのほかの行とに照らす");
   expect(skill).toContain("同じ規則を 2 か所に書かず既にある行を指す");
   expect(skill).toContain("観測していないことは「未検証」と書く");
-  expect(skill).toContain("`path:line` は書く前にその行を開いて中身を確かめる");
+  expect(skill).toContain("`path:line` は書く前にその行を開く");
   expect(skill).toContain("他リポジトリの Issue・PR は `owner/repo#N` で書く");
-});
-
-test("task-to-pr: the PR body has a correspondence table of the Task's steps, acceptance criteria and DoD", () => {
-  const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
-  const template = skill.slice(skill.indexOf("## レビュアーへ"), skill.indexOf("## 概要 / Summary"));
-  const row = template.split("\n").find((l) => l.startsWith("- 対応表:")) ?? "";
-  expect(row).toContain("`## 手順` の各番号");
-  expect(row).toContain("受け入れ条件");
-  expect(row).toContain("`## 完了条件 (DoD)` の各行");
-  expect(row).toContain("`## 検証` の各項目");
-  expect(row).toContain("「実施した / していない（理由）」と証跡の在りか");
 });
 
 test("skills: a PR with a step left undone says Refs, not Closes, and no skill closes its Task", () => {
   const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
-  const rule = skill.slice(skill.indexOf("## 概要 / Summary"));
-  expect(rule).toContain("「していない」の行（後回しの検証を含む");
-  expect(skill).toContain("後回し・改変した検証の書き方は「レビュアーへ」の「検証」と「対応表」");
-  expect(rule).toContain("マージの後に書く結果コメントの行は「マージ後」と書き、数えない");
+  const rule = skill.slice(skill.indexOf("未実施の手順（後回しの検証を含む"));
+  expect(rule).toContain("マージの後に書く結果コメントの行は数えない");
   expect(rule).toContain("`Closes` ではなく `Refs #<Task>` にし、残りの手順を Task にコメントする");
-  expect(rule).toContain("利用者の判断を待つ Task（`**進め方**: 止めて待つ` の `## 判断待ち` に回答が無い、`（利用者確認: …）` の行が残る）の PR は");
-  expect(rule).toContain("`**進め方**: 推奨で進める` の問いだけなら、推奨の案で終えたものとして `Closes` にする");
+  expect(rule).toContain("利用者の判断を待つ Task（`## 判断待ち` に回答が無い、`（利用者確認: …）` の行が残る）の PR は");
+  expect(rule).not.toContain("推奨で進める");
   expect(skill).toContain("未実施の手順が残る PR は `Refs #N`");
   const close: [string, string][] = [
-    ["review-triage-and-merge", "PR が `Refs #<Task>` なら、Task に途中経過のコメント（マージした PR と残りの手順）を書き、Status を `In review` から `In progress` に戻して閉じない"],
+    ["review-triage-and-merge", "PR が `Refs #<Task>` なら、Task に途中経過のコメント（マージした PR と残りの手順）を書き、Status を `In progress` に戻して閉じない"],
     ["pbi-complete", "PR が `Refs #<Task>` の Task は閉じず、Status を `In progress` に戻して"],
     ["issue-workflow", "手順が残る PR は `Refs #N` で、マージしても Task は閉じず"],
     ["issue-workflow", "`Refs` の PR なら（マージ + 途中経過のコメント）In progress に戻り"],
@@ -864,45 +835,9 @@ test("skills: a PR with a step left undone says Refs, not Closes, and no skill c
   }
 });
 
-/** cross-runner-review's step 1 TASK lines, run as written on a PR body. */
-function readTask(body: string) {
-  const lines = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8").split("\n");
-  const from = lines.findIndex((l) => l.startsWith("TASK=$(tr"));
-  const to = lines.findIndex((l, i) => i > from && l.startsWith("TASK=$(echo"));
-  expect(from).toBeGreaterThan(-1);
-  expect(to).toBeGreaterThan(from);
-  const dir = mkdtempSync(join(tmpdir(), "skills-task-"));
-  try {
-    mkdirSync(join(dir, "_review"));
-    writeFileSync(join(dir, "_review", "pr.md"), body);
-    const run = spawnSync("bash", ["-c", `M=${dir}/_review\n${lines.slice(from, to + 1).join("\n")}\necho "$TASK"`], { encoding: "utf8" });
-    return run.stdout.trim();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-test("cross-runner-review: step 1 reads the Task from a PR that says only Refs #N", () => {
-  expect(readTask("# PR #1 t\n\nRefs #12。残りは次の PR\n")).toBe("12");
-  expect(readTask("Refs #12\nCloses #7\n")).toBe("7");
-  expect(readTask("Backlog-Task: 5\n")).toBe("5");
-});
-
-test("task-to-pr: the PR body's verification checks only what has a result, names where a deferred one goes, and does not count a pass of an altered check", () => {
-  const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
-  const template = skill.slice(skill.indexOf("## レビュアーへ"), skill.indexOf("## 概要 / Summary"));
-  const check = template.split("\n").find((l) => l.startsWith("- 検証:")) ?? "";
-  expect(check).toContain("結果の無い検証にはチェックを付けない");
-  expect(check).toContain("手で変えて（コマンド・場面・データを改めて）走らせた pass は Task の検証の pass と数えず、変えた点を書く");
-  const table = template.split("\n").find((l) => l.startsWith("- 対応表:")) ?? "";
-  expect(table).toContain("後回しにした検証は後回し先（例: 「PBI の最後」）を書く");
-  expect(table).toContain("対応するテストの場面（テスト名かコマンド）");
-  expect(skill).toContain("「していない」の行（後回しの検証を含む");
-});
-
 test("task-to-pr: raising a performance ceiling named in CLAUDE.md gives the reason and the increase, and is the user's call", () => {
   const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
-  const heading = skill.split("\n").find((l) => l.startsWith("## チェックリスト / Checklist")) ?? "";
+  const heading = skill.split("\n").find((l) => l.includes("性能の上限を上げた PR は")) ?? "";
   expect(heading).toContain("性能の上限を上げた PR は、上げた項目ごとに理由と増分（前 → 後、%）を本文に書く");
   expect(heading).toContain("上げるのは利用者の判断なので、マージの前に聞く");
   expect(heading).toContain("理由をコミットにだけ書かない");
@@ -917,12 +852,11 @@ function triageStep3(): string {
 
 test("review-triage-and-merge: each fixed finding's Scenario is reproduced before asking for the follow-up review", () => {
   const step3 = triageStep3();
-  const at = step3.indexOf("指摘の `Scenario:`（入力・状態）を再現して直ったことを確かめる");
+  const at = step3.indexOf("`Scenario:`（入力・状態）を再現して直ったことを確かめる");
   expect(at).toBeGreaterThan(-1);
   const paragraph = step3.slice(at, step3.indexOf("\n", at));
-  expect(paragraph).toContain("修正前に fail を見たもの");
-  expect(paragraph).toContain("Scenario の入力・状態を再現したコマンドと出力");
-  expect(paragraph).toContain("`path:line` を読み直した結果");
+  expect(paragraph).toContain("再現したコマンドと出力");
+  expect(paragraph).toContain("直した行を読み直した結果");
   expect(paragraph).toContain("見直しを頼まずに直し続ける");
   expect(step3.indexOf("見直しを頼む前に、修正した指摘ごとに")).toBeLessThan(step3.indexOf("`cross-runner-review` の 4"));
 });
@@ -935,12 +869,13 @@ test("review-triage-and-merge: a fix reply names the commit and how it was check
   expect(line).toContain("Scenario を再現したコマンドと結果");
 });
 
-test("review-triage-and-merge: a deviation in a fix is written in the PR body's 逸脱 and the PBI's decision log before the follow-up review", () => {
+test("review-triage-and-merge: a deviation in a fix is written on the Task and in the PBI's decision log before the follow-up review", () => {
   const step3 = triageStep3();
   const at = step3.indexOf("修正が Task の手順・受け入れ条件から外れたら");
   expect(at).toBeGreaterThan(-1);
   const paragraph = step3.slice(at, step3.indexOf("\n", at));
-  expect(paragraph).toContain("見直しの前に PR 本文の「逸脱」の項");
+  expect(paragraph).toContain("見直しの前に Task のコメント");
+  expect(paragraph).not.toContain("逸脱");
   expect(paragraph).toContain("ops-kit backlog comment <Task>");
   expect(paragraph).toContain("ops-kit backlog edit <PBI>");
   expect(paragraph).toContain("日付つきで 1 行");
@@ -949,14 +884,14 @@ test("review-triage-and-merge: a deviation in a fix is written in the PR body's 
 test("cross-runner-review: the follow-up review re-reads the PR body, which the fix wrote first", () => {
   expect(triageStep3()).toContain("gh pr edit");
   const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
-  const step4 = review.slice(review.indexOf("## 4. 修正後の見直し"), review.indexOf("## 報告"));
+  const step4 = review.slice(review.indexOf("## 4. 修正後の見直し"), review.indexOf("## 6. 監督者"));
   expect(step4).toContain('> "$M/pr.md"');
   expect(step4).toContain("gh pr view $N --json number,title,body,url");
   // ローカルの変更（PR の無い workspace）でも、見直しの前に本文を直して取り直す
   expect(triageStep3()).toContain("ops-kit backlog edit <変更> --body-file");
   expect(triageStep3()).toContain("ops-kit backlog view <変更> --json` の `.issue.body`");
   const local = review.slice(review.indexOf("**ローカルの変更では**"), review.indexOf("レビュー指示（"));
-  expect(local).toContain('`ops-kit backlog view <変更> > "$M/pr.md"`（4 の見直しの前にも同じ行で取り直す）');
+  expect(local).toContain("`pr.md` は `ops-kit backlog view <変更>`（4 の前にも取り直す）");
 });
 
 test("cross-runner-review: a follow-up round's request (4 and 2b's attack) says it is one, in the word the rules' Follow-up rounds section answers to", () => {
@@ -1035,7 +970,7 @@ test("pbi-complete: resuming recreates the PBI worktree with step 3's worktree a
   expect(start).toBeGreaterThanOrEqual(0);
   const next = text.indexOf("\n## ", start + heading.length);
   const section = text.slice(start, next < 0 ? undefined : next);
-  expect(section).toContain("git worktree add --detach <PBI の worktree> origin/main");
+  expect(section).toContain("3 で作り直す");
 });
 
 /** The rows of the inventory table in docs/design/skill-sync.md (`## Conditional text inventory`): where the skills' text depends on a condition. */
@@ -1133,7 +1068,7 @@ test("skills: a working directory is made by one form both runners can run (no m
   expect(all.filter((s) => s.text.includes("mktemp -d /tmp/")).map((s) => s.name)).toEqual([]);
   // the form itself, wherever a skill names a directory under the shared temp
   const made = all.flatMap((s) => [...s.text.matchAll(/mktemp -d ("[^"]*"|\S+)/g)].map((m) => m[1]!)).filter((arg) => !/^[…)`]/.test(arg));
-  expect(made.length).toBeGreaterThan(8);
+  expect(made.length).toBeGreaterThan(7);
   for (const arg of made) expect(arg.startsWith('"${TMPDIR:-/tmp}/')).toBe(true);
 });
 
@@ -1177,12 +1112,11 @@ test("skills: the other contradictions stay on one side (reviewer at its limit, 
   expect(read("pbi-complete")).not.toContain("計画に入れる");
   expect(read("pbi-complete")).toContain("レビューは `cross-runner-review` の 0 のとおり待たずに代替する");
   // local CI: also when there is no run at all (Actions turned off by a variable), not only a run that never starts
-  expect(read("pbi-complete")).toContain("run が無い・全部 skip（Actions を変数で止めたリポジトリ）なら待たずローカル CI");
+  expect(read("pbi-complete")).toContain("run が無い・全部 skip なら待たずローカル CI");
   for (const name of ["pbi-complete", "review-triage-and-merge"]) expect(read(name)).not.toContain("請求の問題");
   // a Task closes when its PR lands on the default branch; nobody says it always does or that it is fine to leave
   expect(read("issue-workflow")).not.toContain("自動 close される（それで良い）");
   expect(read("issue-workflow")).toContain("PR が既定の枝に入ったマージで `Closes #N` の Task が閉じる");
-  expect(read("review-triage-and-merge")).toContain("Task は PR が既定の枝に入ったマージで閉じる");
   // who adds a new Issue to the Project depends on where the command runs: each side says its own
   const lines = parseConditions(read("issue-workflow"), "issue-workflow").filter((l) => l.text.includes("--field が無いと Project に入らない"));
   expect(lines.map((l) => l.when)).toEqual([{ task: "out" }]);
@@ -1209,7 +1143,7 @@ test("skills: the three flow skills say what to do while GitHub cannot be used a
   expect(complete).toContain("`cross-runner-review` に通してから `<GitHub への復帰> --merge-sync <PR>`");
   expect(complete).not.toContain("直接の push を受けず");
   // a sync PR the person said yes to still goes in as a Merge commit, never by the gate's rebase merge
-  expect(complete).toContain("yes の後は `--allow-large` を足して同じく `--merge-sync`");
+  expect(complete).toContain("yes の後は `--allow-large` を足す");
 });
 
 test("skills: what keeps a review from going round — the conditions decided when Tasks are cut, the lists a command makes, and going back to the policy", () => {
@@ -1220,35 +1154,31 @@ test("skills: what keeps a review from going round — the conditions decided wh
   for (const item of ["1. **守る条件**", "2. 条件ごとに、それを通る**入口の一覧**", "3. **失敗したときの扱い**", "4. 部品の間で渡す**値の意味**"]) expect(cross).toContain(item);
   expect(cross).toContain("`またぐ条件: なし（理由）` の 1 行");
   expect(toTasks.split("当たる PBI").length - 1).toBe(1);
-  expect(toTasks).toContain("守る条件 1 → Task B → 証明するテスト");
-  expect(toTasks).toContain("両側が偽のテストは、つないだときの条件を証明しない");
-  expect(toTasks).toContain("守る条件に、担う Task と証明するテストの割り当てが無いまま Ready にする");
   expect(read("request-to-backlog")).toContain("**信頼の境界を変える PBI**");
   // the Task's line reaches the implementer, the template and the reviewer
   for (const text of [toTasks, read("issue-workflow"), readFileSync(join(skills, "../template/.github/ISSUE_TEMPLATE/task.yml"), "utf8")]) expect(text).toContain("守る条件: なし");
   const review = read("cross-runner-review");
   expect(review).toContain("Conditions to keep: when the PBI's 決定ログ lists 守る条件");
   // the lists are made by the kit's commands, and how a reviewer uses them is not written in the skill a second time
-  for (const cmd of ['ops-kit review-handled $N --kind "$KIND" > "$M/handled.md"', 'ops-kit review-handled $N --kind review > "$M/handled.md"', 'ops-kit old-paths check "origin/$BASE_REF" "$M/pr.md"']) expect(review).toContain(cmd);
+  for (const cmd of ['ops-kit review-handled $N --kind review > "$M/handled.md"']) expect(review).toContain(cmd);
+  expect(review).toContain("ops-kit review-prep");
   expect(review).toContain("### Read outside the diff");
   for (const rule of ["- blocker:", "the arbiter rules on it by the written rules", "Repeat of:"]) {
     expect(REVIEW_RULES).toContain(rule);
     expect({ rule, inSkill: review.includes(rule) }).toEqual({ rule, inSkill: rule === "Repeat of:" });
   }
-  for (const name of ["task-to-pr", "pbi-to-tasks", "review-triage-and-merge"]) expect(read(name)).toContain("ops-kit old-paths list");
-  expect(read("task-to-pr")).toContain(`- ${OLD_PATHS_ITEM}（語: `);
+  expect(read("pbi-to-tasks")).toContain("ops-kit old-paths list");
   expect(read("task-to-pr")).toContain("受け取る Task の本文に書く");
   expect(read("task-to-pr")).toContain("その環境・道に入っていることをテストの中で断言する");
   // a point raised again after its fix: back to the policy before the next fix, reachable from the unattended flow
   const triage = read("review-triage-and-merge");
   const again = triage.slice(triage.indexOf("### 同じ論点が続いたら（直す前に）"), triage.indexOf("### 修正する"));
-  for (const word of ["同じ形にできるならそうする", "PBI の決定ログに書く", "Task の手順を方針（裁定が `[reviewer]` ならその裁定）に合わせて直す", "回数では止めない", "`Repeat of:`"]) expect(again).toContain(word);
-  expect(read("pbi-complete").split("「同じ論点が続いたら」").length - 1).toBe(2);
+  for (const word of ["同じ形にできるならそうする", "PBI の決定ログに書く", "Task の手順を方針（裁定が `[reviewer]` ならその裁定）に合わせて直す", "1 件ずつ直す", "`Repeat of:`"]) expect(again).toContain(word);
+  expect(read("pbi-complete").split("「同じ論点が続いたら」").length - 1).toBe(1);
   expect(again).not.toContain("`## 判断待ち` を出して止める");
   // nits left as they are: one table in the summary the handled list picks up by its heading
   expect(triage).toContain("| 見送った nit・question（[レビュアー] `path:line` と 1 文の引用） | 根拠 |");
   expect(triage).toContain(`1 行目は必ず \`${TRIAGE_HEADING}\``);
-  expect(triage).toContain("読み手: <変わらない / n か所と結果>");
   expect(read("review-with-subagent")).toContain("ops-kit review-note rules");
   // waiting goes through the kit's command
   expect(read("issue-workflow")).toContain("**待つのは `ops-kit wait` で、素のループで待たない**");
@@ -1271,27 +1201,27 @@ test("skills: a PBI that raises or lowers a review rule carries the rounds table
   expect(owned).toContain("往復の表");
 });
 
-test("skills: the user's mark and the split of instruction-file Tasks are written down (利用者の決まりの印・指示のファイルの Task)", () => {
+test("skills: the user's mark is written down and instruction files are no gate reason (利用者の決まりの印)", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
   const rules = read("issue-workflow");
   expect(rules).toContain("括弧の中に `YYYY-MM-DD の利用者の指摘|決定|指示`（この形だけ）");
   expect(rules).toContain("利用者の文を引けない行（エージェントが足した決まり）には付けない");
-  expect(rules).toContain("`instructions` の理由");
-  const split = read("pbi-to-tasks");
-  expect(split).toContain("それだけの Task に分ける");
-  expect(split).toContain("`[分ける]`");
-  expect(split).toContain("`instructions`");
-  expect(read("task-to-pr")).toContain("「ついでの整合」をしない");
+  // the gate no longer stops for instruction files, so no skill tells to split them or lists them as a reason
+  expect(rules).not.toContain("`instructions` の理由");
+  expect(read("pbi-to-tasks")).not.toContain("`[分ける]`");
+  expect(read("task-to-pr")).not.toContain("「ついでの整合」をしない");
+  expect(read("task-to-pr")).toContain("## ゲートの変更");
 });
 
-test("skills: gate keys — pbi-to-tasks bars a display record or a gated side's value as a key and asks for the 鍵 section, request-to-backlog puts removing the mechanism among the options", () => {
+test("skills: gate keys — pbi-to-tasks bars a display record or a gated side's value as a key and asks no question of its own for a gate change, request-to-backlog puts removing the mechanism among the options", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
   const pbi = read("pbi-to-tasks");
   const row = pbi.indexOf("ゲートされる側が書ける値（環境変数・枝の名前・本文の印）をゲートの鍵にする");
   expect(row).toBeGreaterThanOrEqual(0);
   expect(row).toBeLessThan(pbi.indexOf("| 新しいテーブル・エンドポイント・画面 |"));
-  for (const word of ["`## ゲートの鍵`", "`**鍵の変更**: あり|なし`", "`**進め方**: 止めて待つ`", "決定ログに 1 行"]) expect(pbi).toContain(word);
-  expect(pbi.indexOf("### 4.5 ゲートの鍵")).toBeLessThan(pbi.indexOf("### 5. PBI を Ready にする"));
+  expect(pbi).not.toContain("## ゲートの鍵");
+  // no question takes the table's place at decomposition: a gate change is asked about at the merge
+  expect(pbi).not.toContain("### 4.5");
   expect(read("request-to-backlog")).toContain("「仕組みを無くす（無くすと何が起きるか）」を必ず入れる");
 });
 
@@ -1304,46 +1234,6 @@ test("skills: every body save in the skills and processes passes the version it 
   expect(files.filter((f) => readFileSync(f, "utf8").includes("二重の組")).map((f) => relative(skills, f))).toEqual([]);
 });
 
-test("issue-workflow: re-running the chained edit block keeps the original body", () => {
-  const text = readFileSync(join(skills, "issue-workflow", "SKILL.md"), "utf8");
-  const block = / *```bash\n( *set -euo pipefail\n[\s\S]*?) *```/.exec(text)?.[1];
-  expect(block).toBeDefined();
-  const script = (block as string).replaceAll("<番号か localId>", "7").replaceAll("<直す>", "sed s/A/B/");
-  for (const second of ["newer", "fails"]) {
-    const dir = mkdtempSync(join(tmpdir(), "skills-rerun."));
-    try {
-      const W = join(dir, "w");
-      mkdirSync(W);
-      const bin = join(dir, "bin");
-      mkdirSync(bin);
-      // a fake ops-kit: the first fresh view gives "## A" at r1; later fresh views give "## B" at r2 or fail; edit records its arguments
-      writeFileSync(
-        join(bin, "ops-kit"),
-        `#!/bin/bash
-if [ "$2" = edit ] || [ "$1 $2" = "backlog edit" ]; then echo "$*" >> "${dir}/edits"; exit 0; fi
-if [[ " $* " == *" --fresh "* ]]; then
-  n=$(cat "${dir}/fresh" 2>/dev/null || echo 0); echo $((n+1)) > "${dir}/fresh"
-  if [ "$n" -ge 1 ]; then ${second === "fails" ? "exit 1" : `echo '{"issue":{"number":7,"body":"## B"},"bodyRevision":"r2"}'; exit 0`}; fi
-  echo '{"issue":{"number":7,"body":"## A"},"bodyRevision":"r1"}'; exit 0
-fi
-echo '{"issue":{"number":7,"body":"## A"},"bodyRevision":"r1"}'
-`,
-        { mode: 0o755 },
-      );
-      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, W };
-      const run = () => spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
-      expect(run().status).toBe(0);
-      expect(readFileSync(join(W, "orig.md"), "utf8").trim()).toBe("## A");
-      run();
-      expect(readFileSync(join(W, "orig.md"), "utf8").trim()).toBe("## A");
-      const edits = readFileSync(join(dir, "edits"), "utf8").trim().split("\n");
-      expect({ second, edits: edits.map((e) => e.includes("--rev r1")) }).toEqual({ second, edits: [true, true] });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-});
-
 test("skills: the wait rule in issue-workflow names --key and leaves how a timed-out wait stops to the stop-report instructions the app gives (stops.test.ts checks those)", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
   const line = read("issue-workflow")
@@ -1353,22 +1243,22 @@ test("skills: the wait rule in issue-workflow names --key and leaves how a timed
   for (const part of ["`--key` に付ける", "`sleep` の繰り返しでは待たない", "止まりの報告の指示に従う"]) expect({ part, says: line!.includes(part) }).toEqual({ part, says: true });
 });
 
-test("review-triage-and-merge and cross-runner-review: the PR description is brought up to date once before the merge judgment, and a record left out of it is raised as a nit", () => {
+test("review-triage-and-merge and cross-runner-review: the PR description is brought up to date once before the merge judgment, and no skill asks the reviewer for its form", () => {
   const triage = readFileSync(join(skills, "review-triage-and-merge", "SKILL.md"), "utf8");
   expect(triage).toContain("PR 本文は、見直しのたびには合わせず、マージ判定の前に 1 回だけ今の実装に合わせる");
   expect(triage.includes("見直しの前に PR 本文を今の実装に合わせる")).toBe(false);
   expect(triage).toContain("- [ ] PR 本文が今の差分と一致");
   const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
-  expect(review).toContain("report one that is not written, as a `[nit]`");
+  expect(review).not.toContain("report one that is not written");
   // a finding closed by editing the description alone is no blocker or should-fix any more: neither skill lists it for the same-head recheck
   for (const text of [triage, review]) expect(text.includes("本文だけの修正")).toBe(false);
 });
 
-test("review-triage-and-merge and cross-runner-review: same head — a repository with a merge gate says resolve is not the judgment's key and asks a same-head recheck for findings closed without a commit; one without it does not", () => {
+test("review-triage-and-merge and cross-runner-review: same head — a repository with a merge gate asks a same-head recheck for findings closed without a commit; one without it does not", () => {
   // each skill's lines a merge gate brings: the same-head recheck (the attacking side's too), resolve not being the key, and a second arbiter for a split after the first
   const lines: Record<string, string[]> = {
-    "review-triage-and-merge": ["コミットを積まずに閉じた blocker・should-fix", "resolve では判定が外れない", "監督者の後に挙げ直されたら監督者をもう一度（6 の例外）"],
-    "cross-runner-review": ["コミットを積まずに blocker・should-fix を閉じたとき", "判定はスレッドを読まず", "攻める側の指摘なら 2b の見直し", "例外: 監督者の後の新しい `Repeat of:` には、もう一度頼む"],
+    "review-triage-and-merge": ["コミットを積まずに閉じた blocker・should-fix"],
+    "cross-runner-review": ["コミットを積まずに blocker・should-fix を閉じたとき", "攻める側の指摘なら 2b の見直し", "例外: 監督者の後の新しい `Repeat of:` には、もう一度頼む"],
   };
   for (const [name, want] of Object.entries(lines)) {
     const text = readFileSync(join(skills, name, "SKILL.md"), "utf8");
@@ -1385,4 +1275,17 @@ test("review-triage-and-merge and cross-runner-review: same head — a repositor
   // the gate no longer reads threads: no skill names an unresolved thread as its stop reason
   const complete = readFileSync(join(skills, "pbi-complete", "SKILL.md"), "utf8");
   expect(complete.includes("未解決のスレッド")).toBe(false);
+});
+
+test("skills: the owner's own rules, the tool-read labels and the stop conditions the trim once cut are still in the skills", () => {
+  const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
+  const has = (name: string, words: string[]) => words.map((word) => ({ name, word, says: read(name).includes(word) }));
+  const wanted = [
+    ...has("request-to-backlog", ["自動か手動かが書かれていない要望は、自動の側に読む**（利用者の方針: 開発を自動化できるところは自動化する）", "同じ矛盾で `## 判断待ち` を出し直さない"]),
+    ...has("pbi-complete", ["（利用者の回答 A、2026-11-20。", "切れたら上へ進まない）", "dry-run のために一時タグを作らない"]),
+    ...has("public-release-gate", ["モデルは利用者の指定（2026-10-17", "変えるのは利用者の指定でこのファイルを直す（設定は足さない）", "find \"$W/claude/tree\" -name .git", "git ls-tree -r --name-only \"$T\"", "| ブラウザに残るデータ |", "| 公開側の CI が確かめる範囲 |"]),
+    ...has("issue-workflow", ["**確かめてから言う**", "実行環境の権限で止められたときは、その事実と要る許可を書く", "そのサービスの脆弱性と要る最小権限を調べて", "「古い前提を持つ既存の箇所」の行と続く字下げか `-` `*` 行"]),
+    ...has("pbi-to-tasks", ["`古い前提を持つ既存の箇所:` の行"]),
+  ];
+  expect(wanted.filter((w) => !w.says)).toEqual([]);
 });

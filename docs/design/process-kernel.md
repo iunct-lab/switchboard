@@ -56,6 +56,8 @@ Each element below says what it is for, what exists today, and how it is itself 
 
 ## K3 Reversibility
 
+**Not in the current design.** The reversibility table described below is not implemented: what the merge gate asks about and what it rechecks are two lists in the gate itself, and questions to the person are not classified by a table. The section stays as the record of the idea.
+
 **For.** Replacing approval with rollback is only safe where rollback actually restores the world. Today's gate judges by *file kind* (`PROTECTED`, security words); the kernel judges by *what the operation does* and to whom.
 
 **Shape.** Four kinds of effect — on the repository, on the daemon's own state, on an external system, on a person — and three answers: reversible (undo restores everything), compensable (an undo operation exists but traces, cost or time remain), irreversible. The question that decides most cases is whether the effect can be stopped *before anyone observes it*: a delayed send is reversible, a sent comment is compensable, a notification read is irreversible. A compensable operation runs unattended only when its compensation is prepared; an irreversible one is an invariant (K6) or the owner's call beforehand.

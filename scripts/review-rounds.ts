@@ -13,8 +13,7 @@
 import { writeFileSync } from "node:fs";
 import { mergeHistory, type MergeHistory, type MergeHistoryJob } from "../ops-kit/src/merge-records.ts";
 import { auditRows, formatSince, mergeCommitsOf, prViewsOf, revertsSince, spawnRun, tally, type PrRecord, type Revert, type Run } from "./merge-audit";
-import { RECHECK_KINDS } from "./merge-gate";
-import { arbiterPassOf, COMMAND_RECHECKS, commandPassOf } from "./merge-gate-records.ts";
+import { arbiterPassOf, COMMAND_RECHECKS, commandPassOf, HISTORICAL_RECHECK_KINDS } from "./merge-gate-records.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
 import { currentRepo } from "./repo.ts";
 
@@ -25,7 +24,7 @@ export interface AfterMergeRow { rule: string; autoMerged: number | null; revert
 
 export function afterMergeRows(prs: PrRecord[], reverts: Revert[], period: Period): AfterMergeRow[] {
   const latestAudit = (pr: PrRecord) => pr.marks.filter((m) => m.kind === "post-audit" && m.at >= period.since && m.at < period.until).at(-1);
-  const kindRows = tally(prs, reverts, period).filter((t) => (RECHECK_KINDS as string[]).includes(t.kind)).map((t): AfterMergeRow => {
+  const kindRows = tally(prs, reverts, period).filter((t) => (HISTORICAL_RECHECK_KINDS as readonly string[]).includes(t.kind)).map((t): AfterMergeRow => {
     let audited = 0;
     let findings = 0;
     for (const pr of prs.filter((p) => t.recheckMerged.includes(p.number))) {
@@ -52,7 +51,7 @@ export interface Round { pr: number; runner: string; rule: string; at: string; f
 export interface PrComment { pr: number; body: string; created_at: string }
 
 const byAt = <T extends { at: string }>(a: T, b: T) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
-const kindsOf = (j: MergeHistoryJob) => j.kinds.filter((k) => (RECHECK_KINDS as readonly string[]).includes(k));
+const kindsOf = (j: MergeHistoryJob) => j.kinds.filter((k) => (HISTORICAL_RECHECK_KINDS as readonly string[]).includes(k));
 
 function groupBy<T>(xs: T[], key: (x: T) => string): Map<string, T[]> {
   const m = new Map<string, T[]>();
@@ -104,7 +103,7 @@ export function parseTriage(comments: PrComment[]): TriageRow[] {
       if (cells.length !== 6 || !who || !cells.slice(1).every((x) => /^\d+$/.test(x))) continue;
       const kinds = /recheck ([a-z: -]+)/.exec(who[1] ?? "");
       // a reviewer cell without a recheck is the main review, by the same runners as the main review (a DAK cell is not)
-      const rules = kinds ? kinds[1]!.trim().split(" ").filter((w) => (RECHECK_KINDS as readonly string[]).includes(w)) : cells[0]!.startsWith("dak") ? [] : ["review"];
+      const rules = kinds ? kinds[1]!.trim().split(" ").filter((w) => (HISTORICAL_RECHECK_KINDS as readonly string[]).includes(w)) : cells[0]!.startsWith("dak") ? [] : ["review"];
       const [, , fixed, issued, notNeeded, answered] = cells.map(Number) as [number, number, number, number, number, number];
       for (const rule of rules) rows.push({ pr: c.pr, rule, at: c.created_at, fixed, issued, notNeeded, answered });
     }

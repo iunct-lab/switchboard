@@ -53,7 +53,7 @@ describe("applying saved policies", () => {
     expect(await policies()).toHaveLength(1);
     expect(h.sent).toEqual([]);
     // without a policy the same answer goes as one reply
-    expect((await post("/api/asks/answer", { id: ask.id, answer: mergeAnswer, seenGrant: ask.grant ?? null })).status).toBe(200);
+    expect((await post("/api/asks/answer", { id: ask.id, answer: mergeAnswer })).status).toBe(200);
     expect(h.sent).toEqual(["- PR #12 をマージしてよいか: マージする (Recommended)"]);
   });
 

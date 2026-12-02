@@ -249,7 +249,7 @@ describe("the merge verdict reads the jobs the app ran", () => {
     return { b, c, h, repo, head, ask, review, jobs, records, stop: async () => { await c.stop(); rmSync(h, { recursive: true, force: true }); } };
   };
   const view = (head: string, comments: unknown[]) => ({
-    // 400 lines of a path the attacking review looks at: a size recheck (the arbiter's), an attacking review, a main review and CI are all asked of it
+    // 400 lines of a path the attacking review looks at: an attacking review, a main review and CI are asked of it (a large diff no longer asks a recheck)
     files: [{ path: "scripts/promote.ts", additions: 400, deletions: 0, changeType: "MODIFIED" }],
     baseRefName: "main", baseRefOid: BASE, body: "", headRefName: "work-a", headRefOid: head, mergeStateStatus: "CLEAN", comments,
   });
@@ -266,7 +266,7 @@ describe("the merge verdict reads the jobs the app ran", () => {
       const verdict = async (comments: unknown[]) => judge(await readPr(12, gh(x.head, comments), "acme/app", { root: x.repo, url: "unused" }, undefined, x.records), { allowLarge: false });
       const before = await verdict(marks);
       expect(before.verdict).toBe("stop");
-      expect(before.reasons).toHaveLength(4); // the `[claude] arbiter` comment lifts nothing either
+      expect(before.reasons).toHaveLength(3); // no comment lifts any of them
       // the jobs, as the app runs them (the command is a script that leaves what the real one leaves; everything else is the real path)
       await x.ask({ kind: "local-ci" });
       await x.review();

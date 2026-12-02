@@ -103,12 +103,12 @@ describe("stopsAnswered", () => {
 describe("words to a check", () => {
   test("do not mark the same stop once it shows another grant (reported again while the reply was being sent)", () => {
     const now = rec({ grant: B, at: 2000 });
-    const answers = stopsAnswered(check(A), words, [rec(), now], new Set(["t1/s1"]), A);
+    const answers = stopsAnswered(check(A), words, [rec(), now], new Set(["t1/s1"]));
     expect(answers ? answers(now) : false).toBe(false);
   });
   test("do not mark a stop whose grant the card did not show", () => {
     const other = rec({ id: "t1/s2", op: "git push", grant: B });
-    const answers = stopsAnswered(check(A), words, [rec(), other], new Set(["t1/s1", "t1/s2"]), A)!;
+    const answers = stopsAnswered(check(A), words, [rec(), other], new Set(["t1/s1", "t1/s2"]))!;
     expect([rec(), other].map(answers)).toEqual([true, false]);
   });
 });

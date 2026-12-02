@@ -3,7 +3,7 @@ import { GhError, repoOf, type GhClient } from "./gh.ts";
 import { projectFragment, selectProject } from "./set.ts";
 import type { StoredRecords } from "./backlog-client.ts";
 import { KNOWN_FAILURES_FILE, type KnownFailure } from "./known-failures.ts";
-import { proceedLine, proceedRefusal, tableRefusal, unfenced, type AskPlace } from "./reversibility.ts";
+import { unfenced } from "./ask-line.ts";
 
 export interface Violation {
   issue: number;
@@ -22,20 +22,17 @@ interface Row {
   labels: { nodes: Array<{ name: string }> };
   parent: { number: number; labels: { nodes: Array<{ name: string }> } } | null;
   subIssues: { totalCount: number };
-  comments: Array<{ body: string; createdAt: string }>;
   projectItems?: { nodes: Array<{ project: { number: number }; fieldValues: { nodes: Array<{ number?: number; name?: string; field?: { name?: string } }> } }> };
 }
 
 const PROJECT_FIELDS =
   "projectItems(first:10){ nodes{ project{ number } fieldValues(first:30){ nodes{ ... on ProjectV2ItemFieldNumberValue{ number field{ ... on ProjectV2FieldCommon{ name } } } ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ name } } } } } } }";
 
-// comments(last:10): the 進め方 line check reads the last 10 comments of each Issue when it reads GitHub directly; the
-// app's stored records carry every comment
 /** With the Project, the query also reads its id, so a Project the config names wrongly fails the fetch (exit 2). */
 export function lintQuery(withProject: boolean, projectOwner = ""): string {
   const vars = withProject ? `${projectOwner === "@me" ? "" : ",$o:String!"},$p:Int!` : "";
   const project = withProject ? `${projectFragment(projectOwner, "")} ` : "";
-  return `query($ro:String!,$rn:String!,$after:String${vars}){ ${project}repository(owner:$ro,name:$rn){ issues(states:OPEN, labels:["type:pbi","type:task","type:request"], first:100, after:$after, orderBy:{field:CREATED_AT, direction:DESC}){ pageInfo{ hasNextPage endCursor } nodes{ number body labels(first:50){ nodes{ name } } parent{ number labels(first:20){ nodes{ name } } } subIssues(first:1){ totalCount } comments(last:10){ nodes{ body createdAt } } ${withProject ? PROJECT_FIELDS : ""} } } } }`;
+  return `query($ro:String!,$rn:String!,$after:String${vars}){ ${project}repository(owner:$ro,name:$rn){ issues(states:OPEN, labels:["type:pbi","type:task","type:request"], first:100, after:$after, orderBy:{field:CREATED_AT, direction:DESC}){ pageInfo{ hasNextPage endCursor } nodes{ number body labels(first:50){ nodes{ name } } parent{ number labels(first:20){ nodes{ name } } } subIssues(first:1){ totalCount } ${withProject ? PROJECT_FIELDS : ""} } } } }`;
 }
 
 /** The kinds of a `（マージの後: <種類> …）` mark. Core keeps the same four for the app's reading. */
@@ -159,28 +156,6 @@ export function freeTextPrereqs(body: string): number[] {
 
 export const freeTextPrereq = (named: number[]) => `本文の自由文に先行（${named.map((k) => `#${k}`).join(", ")}）があるが **前提**: 行に無い。定期実行と並列ガードは **前提**: 行だけを読む`;
 
-/** How a `## 判断待ち` says the work goes on: `recommended` = on with the recommended option, `wait` = stopped until the answer. */
-export type AskProceed = "recommended" | "wait";
-
-/** From this time on, a `## 判断待ち` that says 推奨で進める without the table's leave is a violation (older ones are read as `wait` and not reported: a comment cannot be edited). */
-export const PROCEED_KIND_SINCE = "2026-11-18T00:00:00+09:00";
-
-/** From this time on, a `## 判断待ち` comment without the 進め方 line is a violation; an older one is read as `wait`. */
-export const PROCEED_LINE_SINCE = "2026-11-14T00:00:00+09:00";
-
-/**
- * How the work goes on after a `## 判断待ち`, or null when it has no 進め方 line. `recommended` only when the line says
- * 推奨で進める AND the reversibility table lets a question of its kind go on (`proceedRefusal`: the kind named, listed as
- * compensable, no stop word in the question, and the question's `place` agreeing with the kind — without a place it
- * cannot be checked and is `wait`). A line that says 推奨で進める without that is `wait`: what its writer wrote
- * does not by itself let the work go on. Every reader (the lint, the app's questions, the counts) reads it here.
- */
-export function askProceed(body: string, place: AskPlace | null = null): AskProceed | null {
-  const line = proceedLine(body);
-  if (!line) return null;
-  return line.said === "recommended" && proceedRefusal(body, undefined, place) === null ? "recommended" : "wait";
-}
-
 async function fetchAll(gh: GhClient, owner: string, name: string, project: { owner: string; number: number } | null, sleep: (ms: number) => Promise<void>): Promise<Row[]> {
   const withProject = project !== null;
   const projectVars = project === null ? {} : { ...(project.owner === "@me" ? {} : { o: project.owner }), p: project.number };
@@ -205,7 +180,7 @@ async function fetchAll(gh: GhClient, owner: string, name: string, project: { ow
     if (withProject && issues.nodes.some((n: Row) => !Array.isArray(n?.projectItems?.nodes) || n.projectItems!.nodes.some((i) => !Array.isArray(i?.fieldValues?.nodes)))) {
       throw new LintFetchError("open の Issue の取得結果の形が想定と違う（Project のフィールドが無い）");
     }
-    rows.push(...issues.nodes.map((n: Row & { comments?: { nodes?: Row["comments"] } }) => ({ ...n, comments: n.comments?.nodes ?? [] })));
+    rows.push(...issues.nodes);
     if (issues.pageInfo?.hasNextPage !== true) return rows;
     after = issues.pageInfo.endCursor;
   }
@@ -232,7 +207,6 @@ export function storedRows(r: StoredRecords, withProject: boolean): Row[] {
     parent: i.parent === null ? null : { number: i.parent, labels: nodes(byNumber.get(i.parent)?.labels ?? []) },
     // a child kept in the app and not in GitHub's list yet counts, as the backlog's rows count it
     subIssues: { totalCount: i.subIssues.length + (i.waitingSubIssues?.length ?? 0) },
-    comments: r.comments.filter((c) => c.issue === i.number),
     ...(withProject && {
       projectItems: { nodes: i.fields ? [{ project: { number: r.project.number }, fieldValues: { nodes: Object.entries(i.fields).map(([name, v]) => (typeof v === "number" ? { number: v, field: { name } } : { name: v ?? undefined, field: { name } })) } }] : [] },
     }),
@@ -247,7 +221,7 @@ export function storedRows(r: StoredRecords, withProject: boolean): Row[] {
  * Priority, or an open request with such a PBI (no extra API calls: an Issue not among the open rows is read as closed).
  * Without the Project (`withProject: false`) the Priority is not checked, only that the Issue and a PBI are open.
  */
-export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: boolean; /** Only this open PBI and the open Tasks under it count: the checks run over every Issue, then the output is cut to these numbers. */ scope?: number; sleep?: (ms: number) => Promise<void>; records?: StoredRecords; knownFailures?: KnownFailure[]; /** The names at the top of the linted repository's checkout (`repoTop`); absent = no checkout of it here, and a question's kind is not checked against its paths. */ top?: { name: string; dir: boolean }[] } = {}): Promise<{ violations: Violation[]; warnings: Violation[]; fetched: number }> {
+export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: boolean; /** Only this open PBI and the open Tasks under it count: the checks run over every Issue, then the output is cut to these numbers. */ scope?: number; sleep?: (ms: number) => Promise<void>; records?: StoredRecords; knownFailures?: KnownFailure[] } = {}): Promise<{ violations: Violation[]; warnings: Violation[]; fetched: number }> {
   const withProject = opts.withProject ?? true;
   const project = !withProject ? null : opts.records ? opts.records.project : projectOf(cfg);
   const projectNumber = project?.number ?? 0;
@@ -347,27 +321,6 @@ export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: b
     else if (!labelsOf(row.parent).includes("type:pbi")) bad(row.number, `Task の親 #${row.parent.number} が type:pbi ではない`);
     freePrereqs(row, body);
     noteReleased(row, body);
-  }
-
-  // the top of the linted repository: this checkout's when it is that repository's (`opts.top`), else what the app's records carry of the workspace's
-  const top = opts.top?.length ? opts.top : (opts.records?.top ?? []);
-  // where a question stands, for the check of its kind: its Issue, and its PBI's Tasks (the rows whose parent is that PBI)
-  const placeOf = (row: Row): AskPlace => {
-    const pbi = labelsOf(row).includes("type:pbi") ? row.number : row.parent && labelsOf(row.parent).includes("type:pbi") ? row.parent.number : null;
-    return { issue: { number: row.number, body: row.body, labels: labelsOf(row) }, pbi: pbi === null ? null : { number: pbi, tasks: rows.filter((r) => r.parent?.number === pbi).map((r) => r.number) }, top };
-  };
-  for (const row of rows.filter((r) => labelsOf(r).some((l) => l === "type:pbi" || l === "type:task"))) {
-    // the heading is `## 判断待ち` itself: another heading that starts with it (`## 判断待ちの取り下げ`) is not an ask
-    const asks = row.comments.filter((c) => /^## 判断待ち(?:\s|$)/.test(c.body.trimStart()));
-    // an ask re-posted with the line replaces the older ones without it (a comment cannot be edited)
-    const lastWithLine = Math.max(-Infinity, ...asks.filter((c) => askProceed(c.body) !== null).map((c) => Date.parse(c.createdAt)));
-    for (const c of asks) {
-      // the newest ask says 推奨で進める and the table does not let its kind go on: the work must stop and ask
-      const refusal = Date.parse(c.createdAt) >= Date.parse(PROCEED_KIND_SINCE) && Date.parse(c.createdAt) >= lastWithLine ? (top.length ? proceedRefusal(c.body, undefined, placeOf(row)) : tableRefusal(c.body)) : null;
-      if (refusal) bad(row.number, `## 判断待ち（${c.createdAt}）は「推奨で進める」では進められない: ${refusal}。「**進め方**: 止めて待つ — 理由」で書き直してラベル needs-decision を付け、回答を待つ`);
-      if (Date.parse(c.createdAt) < Date.parse(PROCEED_LINE_SINCE) || askProceed(c.body) !== null || Date.parse(c.createdAt) < lastWithLine) continue;
-      bad(row.number, `## 判断待ち（${c.createdAt}）に「**進め方**: 推奨で進める（種類: <種類>） / 止めて待つ — 理由」の行が無い`);
-    }
   }
 
   // one REST call per distinct number: no `pull_request` = an Issue; not found (404) is no violation

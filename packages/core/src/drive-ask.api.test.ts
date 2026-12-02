@@ -123,7 +123,7 @@ describe("the merge question after a fix round and after an earlier answer", () 
       const [first] = await w.mergeAsks();
       expect([first!.needs, first!.state]).toEqual(["person", "open"]);
       // as the screen sends it: the grant the question showed when the person wrote the answer
-      const r = await w.post("/api/asks/answer", { id: first!.id, seenGrant: first!.grant ?? null, answer: { kind: "text", text: "まだ許可しません。docs を直してください" } });
+      const r = await w.post("/api/asks/answer", { id: first!.id, answer: { kind: "text", text: "まだ許可しません。docs を直してください" } });
       expect(r.status).toBe(200);
       await Bun.sleep(500);
       // the Task fixed, asked the drive again and stopped again; the verdict asks for the same PR

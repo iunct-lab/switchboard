@@ -143,6 +143,25 @@ test("GET /api/backlog/:number: the stored body, comments and Project fields; 40
   expect((await fetch(`${base}/api/backlog/306?workspaceId=nope`)).status).toBe(404);
 });
 
+test("GET /api/backlog/:number?pull=1: a stored PR with its stack below and above, without a gh call; 404 when not stored", async () => {
+  const fake = fakeGh();
+  const base = await boot(fake.gh);
+  await fetch(`${base}/api/backlog`);
+  const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
+  const source = core!.db.getWorkspaceBacklogSource(meta.id)!;
+  // main <- A(7001) <- B(7002) <- C(7003), and a merged PR on B's base that is not the stack
+  const pr = (n: number, head: string, baseRef: string, state: "OPEN" | "MERGED" = "OPEN") => ({ objectKind: "pull-request" as const, externalId: `PR_s${n}`, fetchState: "fetched" as const, remote: { number: n, state, isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: ["a.ts"], closedAt: null, mergedAt: null, head: `sha${n}`, headRefName: head, baseRefName: baseRef, baseRefOid: `base${n}`, mergeStateStatus: "CLEAN", headCommittedAt: "2026-10-01T00:00:00Z", fileChanges: [{ path: "a.ts", additions: 1, deletions: 0, changeType: "ADDED" }], backlogTask: false } });
+  core!.db.putBacklogSnapshot(source, { records: [pr(7001, "sb/1-a", "main"), pr(7002, "sb/2-b", "sb/1-a"), pr(7003, "sb/3-c", "sb/2-b"), pr(7000, "sb/1-a", "main", "MERGED")], cursor: null, syncedAt: Date.now() });
+  const calls = fake.calls.length;
+  const got = await (await fetch(`${base}/api/backlog/7002?workspaceId=${meta.id}&pull=1`)).json() as { pull: { number: number; head: string; baseRefName: string; mergeStateStatus: string; fileChanges: unknown[] }; fetchedAt: number | null; stack: { below: number | null; above: number[] } };
+  expect(got).toMatchObject({ pull: { number: 7002, head: "sha7002", baseRefName: "sb/1-a", mergeStateStatus: "CLEAN", fileChanges: [{ path: "a.ts", additions: 1, deletions: 0, changeType: "ADDED" }] }, stack: { below: 7001, above: [7003] } });
+  expect(typeof got.fetchedAt).toBe("number");
+  expect((await (await fetch(`${base}/api/backlog/7001?workspaceId=${meta.id}&pull=1`)).json() as typeof got).stack).toEqual({ below: null, above: [7002] });
+  expect(fake.calls.length).toBe(calls);
+  expect((await fetch(`${base}/api/backlog/99999?workspaceId=${meta.id}&pull=1`)).status).toBe(404);
+  expect((await fetch(`${base}/api/backlog/306?workspaceId=${meta.id}&pull=1`)).status).toBe(404);
+});
+
 test("GET /api/backlog: gh failing → the workspace and the reason in errors, never an empty list as if read (kind gh-login)", async () => {
   const base = await boot(fakeGh({ code: 1, stderr: "To get started with GitHub CLI, please run:  gh auth login\n" + "x".repeat(400) }).gh);
   const r = await fetch(`${base}/api/backlog`);
@@ -460,41 +479,6 @@ test("ops-kit backlog: reads answer what is stored with GitHub out of reach and 
   await core!.stop();
   core = undefined;
   expect((await cli("list")).code).toBe(2);
-});
-
-test("ops-kit backlog: a gate PBI is not made Ready without the key table, nor on a Task's answer to its question, nor after the table changed; the screen's answer to the question lets it", async () => {
-  // PBI 304 has one Task, 3041, that names a file the merge gate covers; the kit asks the real script which paths those are
-  const base = await boot(overlapReadyGh({ 304: "scripts/merge-gate.ts", 309: "src/b.ts", 310: "src/c.ts" }));
-  const cli = async (argv: string[], stdin = "") => {
-    const out: string[] = [];
-    const code = await runBacklog(argv, { BACKLOG_URL: `${base}/api/backlog`, GH_REPO: "acme/app" }, { out: (s) => out.push(s), err: (s) => out.push(s), stdin: async () => stdin });
-    return { code, out: out.join("\n") };
-  };
-  const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
-  const readied = async () => (await cli(["set", "304", "Status", "Ready"])).code;
-  const table = (key: string) => `## ゲートの鍵\n**鍵の変更**: あり\n| 鍵 | 誰が書けるか | どこで読むか | 利用者の操作（1 件あたり） |\n|---|---|---|---|\n| ${key} | a | b | c |\n`;
-  const body = async () => ((await detailOf(base, 304)).issue.body).replace(/\n## ゲートの鍵[\s\S]*$/, "");
-  const written = async (key: string) => (await cli(["edit", "304", "--body-file", "-", "--rev", (await detailOf(base, 304)).bodyRevision], `${await body()}\n${table(key)}`)).code;
-  const screenAnswer = async () => {
-    const at = (await detailOf(base, 304)).comments.filter((c) => c.body.startsWith("## 判断待ち")).at(-1)!.createdAt;
-    answerStoredDecision(core!.db, core!.db.getWorkspaceBacklogSource(meta.id)!, 304, "はい", Date.now() + 5000, { question: { at }, screen: true, heads: {} });
-  };
-  // (1) no table
-  expect(await readied()).toBe(1);
-  expect((await cli(["set", "304", "Status", "Ready"])).out).toContain("ゲートの鍵");
-  expect(await written("k1")).toBe(0);
-  // (2) the table says あり: no question yet, then a question a Task answers with `backlog comment`, then the screen's answer
-  expect(await readied()).toBe(1);
-  expect((await cli(["comment", "304", "--body-file", "-"], `## 判断待ち\n${table("k1")}`)).code).toBe(0);
-  expect(await readied()).toBe(1);
-  expect((await cli(["comment", "304", "--body-file", "-"], "## 回答\nTask が書いた")).code).toBe(0);
-  expect(await readied()).toBe(1);
-  expect((await cli(["comment", "304", "--body-file", "-"], `## 判断待ち\n${table("k1")}`)).code).toBe(0);
-  await screenAnswer();
-  expect(await readied()).toBe(0);
-  // (3) the table is changed after the answer
-  expect(await written("k2")).toBe(0);
-  expect(await readied()).toBe(1);
 });
 
 test("GET /api/backlog/records: lint and the parallel guard read the stored records with GitHub out of reach, --fresh too", async () => {

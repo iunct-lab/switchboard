@@ -266,7 +266,6 @@ export function askWithdrawnPrereqs(db: Db, source: BacklogSource, items: Backlo
         `- A: 前提の行から ${refs} を外して進める — 影響: 外したあとの発火から、この PBI が始まる`,
         "- B: この PBI をやらない（閉じる）— 影響: この PBI と開いている Task を「やらない」で閉じる",
         "**推奨**: A — 取り下げた前提は待っても満たされない。外す前に、前提を書いた理由が残っていないかを見る",
-        "**進め方**: 止めて待つ — 前提を書いた理由が残っているかは人の判断",
         "**止めた場所**: バックログを進める（定期実行・キュー）",
         "",
         ...fresh.map((p) => withdrawnMarker(p.number)),

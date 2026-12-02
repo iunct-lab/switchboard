@@ -1,7 +1,6 @@
 // test-reads: scripts/merge-gate.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ASK_KINDS, recheckWay, gatePaths, checksFromRuns, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, loadReversibility, main, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, REVERSIBILITY_PATH, SECURITY_KINDS, readGitlabPr, readPr as readPrWith, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
-import { markedLinesTouched } from "./merge-gate-rules";
+import { ASK_KINDS, askQuestion, bodySection, recheckWay, gatePaths, checksFromRuns, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, main, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, SECURITY_KINDS, readGitlabPr, readPr as readPrWith, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
 import { VIEWPOINTS } from "./review-viewpoints";
 import { Db } from "../packages/core/src/db";
 import { mergeRecordsOf } from "../packages/core/src/merge-records";
@@ -49,6 +48,8 @@ const appWith = (jobs: MergeRecordJob[] | (() => MergeRecordJob[]), o: { granted
   writeFileSync(tokenFile, "k\n");
   const fetch = (async (url: string) => {
     asked.push(String(url));
+    // the daemon's backlog API (the stored reads the app's job makes at the same address) does not store these PRs: GitHub is read
+    if (new URL(String(url)).pathname.startsWith("/api/backlog")) return Response.json({ error: "not stored" }, { status: 404 });
     const q = new URL(String(url)).searchParams;
     const asking = q.has("taskId") && q.has("head");
     return Response.json({ jobs: typeof jobs === "function" ? jobs() : jobs, granted: asking ? o.granted ?? false : null, direct: q.has("taskId") && (o.direct ?? []).includes(Number(q.get("pr"))) });
@@ -68,7 +69,7 @@ const base = (over: Partial<PrFacts> = {}): PrFacts => ({
 });
 const off = { allowLarge: false };
 /** The security groups the owner moved from asking to a recheck (docs/design/merge-gate.md). */
-const MOVED: string[] = ["security:docs", "security:tests", "security:lockfile", "security:gate-support"];
+const MOVED: string[] = ["security:docs", "security:tests", "security:gate-support"];
 const HEAD = "a".repeat(40);
 /** The facts with the person's grant of the head in the app's record (--allow-large lifts nothing without it); `_kinds` says what the test means the person allowed (the record has no kinds). */
 const yes = (_kinds: string, over: Partial<PrFacts> = {}) => base({ ...over, head: HEAD, granted: true });
@@ -124,11 +125,16 @@ describe("merge-gate judge", () => {
     expect(judge(base(), off)).toEqual({ verdict: "merge", impact: "small", reasons: [], ask: [], recheck: [] });
   });
 
-  test("301 counted lines is large and stops", () => {
+  test("301 counted lines is large and merges: size asks nothing and waits for no ruling", () => {
     const j = judge(base({ files: [{ path: "apps/web/src/App.tsx", additions: 300, deletions: 1 }] }), off);
-    expect(j.impact).toBe("large");
-    expect(j.verdict).toBe("stop");
-    expect(j.reasons).toEqual(["[再チェック size] テストと docs を除いた変更が 301 行で、300 行を超えている → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"]);
+    expect(j).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [] });
+  });
+
+  test("a large PR still needs the main review: a direct PR does not skip it, and one with no recorded review stops on that", () => {
+    const files = [{ path: "apps/web/src/App.tsx", additions: 400, deletions: 0 }];
+    expect(judge(base({ files, direct: true }), off).reviewSkipped).toBeUndefined();
+    expect(judge(base({ files, direct: true, reviewed: undefined }), off).reasons).toEqual(["この head（か、この PR のコミットが同じ差分で入った head）で合格した主レビューの仕事の記録が無い（アプリで回したレビュー。コメントでは満たされない）"]);
+    expect(judge(base({ direct: true }), off).reviewSkipped).toBe(true);
   });
 
   test("300 counted lines is still small", () => {
@@ -145,37 +151,50 @@ describe("merge-gate judge", () => {
     expect(judge(base({ files }), off)).toMatchObject({ verdict: "merge", impact: "small" });
   });
 
-  test("skill markdown counts and is an instruction file", () => {
-    const j = judge(base({ files: [{ path: ".claude/skills/pbi-complete/SKILL.md", additions: 1, deletions: 0 }] }), off);
-    expect(j.impact).toBe("large");
-    expect(j.reasons).toEqual(["[聞く] 指示のファイル: .claude/skills/pbi-complete/SKILL.md"]);
-    const big = judge(base({ files: [{ path: ".claude/skills/pbi-complete/SKILL.md", additions: 301, deletions: 0 }] }), off);
-    expect(big.reasons[0]).toBe("[再チェック size] テストと docs を除いた変更が 301 行で、300 行を超えている → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）");
-    // the shared skills in the kit are skills too
-    const kit = judge(base({ files: [{ path: "ops-kit/skills/pbi-complete/SKILL.md", additions: 301, deletions: 0 }] }), off);
-    expect(kit.impact).toBe("large");
-    expect(kit.reasons).toEqual([`[再チェック size] テストと docs を除いた変更が 301 行で、300 行を超えている${recheckWay("size")}`, "[聞く] 指示のファイル: ops-kit/skills/pbi-complete/SKILL.md"]);
+  test("skill markdown counts and is an instruction file: large, merges (the instruction files ask nothing)", () => {
+    for (const path of [".claude/skills/pbi-complete/SKILL.md", "ops-kit/skills/pbi-complete/SKILL.md"]) {
+      expect(judge(base({ files: [{ path, additions: 1, deletions: 0 }] }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [] });
+      expect(judge(base({ files: [{ path, additions: 301, deletions: 0 }] }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [] });
+    }
   });
 
   test.each([
-    ["rescue/src/server.ts", "[再チェック rescue] rescue"],
     [".github/workflows/ci.yml", "[聞く] セキュリティ（security:github）"],
-    ["packages/core/src/db.ts", "[再チェック migration] 保護するパスに触れている"],
-    ["packages/core/src/db/migrations/0001-task-columns.ts", "[再チェック migration] 保護するパスに触れている"],
-    ["packages/core/src/schema-baseline.json", "[再チェック migration] 保護するパスに触れている"],
     ["packages/core/src/auth.ts", "[聞く] セキュリティ（security:words）"],
     ["packages/core/src/approval.ts", "[聞く] セキュリティ（security:words）"],
-    ["packages/core/src/selfdev.ts", "[再チェック size] 保護するパスに触れている"],
-    ["packages/core/config/pricing.json", "[再チェック size] 保護するパスに触れている"],
-    ["scripts/setup/lint_backlog.sh", "[再チェック size] 保護するパスに触れている"],
-    [".claude/skills/x/SKILL.md", "[聞く] 指示のファイル"],
-    ["ops-kit/skills/x/SKILL.md", "[聞く] 指示のファイル"],
-    ["package.json", "[再チェック size] 保護するパスに触れている"],
-    ["bun.lock", "[再チェック security:lockfile] セキュリティ（security:lockfile）"],
-  ])("one line in %s is large: %s", (path, why) => {
+  ])("one line in %s is large and asked: %s", (path, why) => {
     const j = judge(base({ files: [{ path, additions: 1, deletions: 0 }] }), off);
     expect(j.impact).toBe("large");
-    expect(j.reasons).toEqual([`${why}: ${path}${/^\[再チェック ([^\]]+)\]/.test(why) ? recheckWay(/^\[再チェック ([^\]]+)\]/.exec(why)![1] as never) : ""}`]);
+    expect(j.reasons).toEqual([`${why}: ${path}`]);
+  });
+
+  // the paths whose change was stopped by a recheck or an ask once: the main review is asked for (a direct PR does not skip it), the verdict asks nothing
+  test.each([
+    "packages/core/src/db.ts",
+    "packages/core/src/db/migrations/0001-task-columns.ts",
+    "packages/core/src/schema-baseline.json",
+    "packages/core/src/selfdev.ts",
+    "packages/core/config/pricing.json",
+    "scripts/setup/lint_backlog.sh",
+    ".claude/skills/x/SKILL.md",
+    "ops-kit/skills/x/SKILL.md",
+    "package.json",
+    "bun.lock",
+  ])("one line in %s is large and stops nothing by itself; the main review is still asked for", (path) => {
+    const files = [{ path, additions: 1, deletions: 0 }];
+    const j = judge(base({ files, attacked: true }), off);
+    expect(j).toMatchObject({ impact: "large", ask: [], recheck: [] });
+    expect(j.reasons).toEqual([]);
+    expect(judge(base({ files, attacked: true, direct: true }), off).reviewSkipped).toBeUndefined();
+    expect(judge(base({ files, attacked: true, reviewed: undefined }), off).reasons).toEqual([expect.stringContaining("主レビューの仕事の記録が無い")]);
+  });
+
+  test("rescue code is a recheck kind the supervisor reads: the arbiter's pass lifts it, no command record is asked", () => {
+    const files = [{ path: "rescue/src/server.ts", additions: 1, deletions: 0 }];
+    const j = judge(base({ files, attacked: true }), off);
+    expect(j).toMatchObject({ verdict: "stop", recheck: ["rescue"], required: ["rescue"] });
+    expect(j.reasons).toEqual(["[再チェック rescue] rescue: rescue/src/server.ts → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"]);
+    expect(judge(base({ files, attacked: true, rechecks: ["rescue"] }), off)).toMatchObject({ verdict: "merge", recheck: [], reasons: [] });
   });
 
   test("every PROTECTED pattern is covered above", () => {
@@ -213,12 +232,12 @@ describe("merge-gate judge", () => {
       { path: "ops.config.json", additions: 1, deletions: 0 },
     ];
     expect(judge(base({ files }), off).reasons).toEqual(["[聞く] セキュリティ（security:words）: src/auth/session.ts", "[再チェック responsibility] 責務: ops.config.json → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"]);
-    expect(judge(yes("security:words,responsibility,design-rules", { files, designRulesTouched: true }), { allowLarge: true })).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: ["security:words"], recheck: ["responsibility", "design-rules"], required: ["responsibility", "design-rules"], attack: ["src/auth/session.ts"] });
+    expect(judge(yes("security:words,responsibility,design-rules", { files, designRulesTouched: true }), { allowLarge: true })).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: ["security:words"], askPaths: { "security:words": ["src/auth/session.ts"] }, recheck: ["responsibility", "design-rules"], required: ["responsibility", "design-rules"], attack: ["src/auth/session.ts"] });
   });
 
   test("--allow-large lifts every large reason, not the others", () => {
     const files = [{ path: "rescue/src/server.ts", additions: 400, deletions: 0 }];
-    expect(judge(yes("rescue,size", { files }), { allowLarge: true })).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: ["size", "rescue"], required: ["size", "rescue"], attack: ["rescue/src/server.ts"] });
+    expect(judge(yes("rescue,size", { files }), { allowLarge: true })).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: ["rescue"], required: ["rescue"], attack: ["rescue/src/server.ts"] });
     const j = judge(yes("rescue,size", { files, reviewed: undefined, attacked: undefined }), { allowLarge: true });
     expect(j.verdict).toBe("stop");
     expect(j.impact).toBe("large");
@@ -371,6 +390,18 @@ describe("open findings of the newest review round", () => {
   });
 });
 
+/** GitHub's answer to the merge's last read (`liveHeads`, one GraphQL read): each PR of `prs` with its head, base and merge state; undefined for any other call. */
+const liveAnswer = (a: string[], prs: Record<number, { head: string; base: string; state?: string }>): string | undefined => {
+  const q = a[0] === "api" && a[1] === "graphql" ? a.find((x) => x.startsWith("query=")) : undefined;
+  if (!q?.includes("defaultBranchRef")) return undefined;
+  const repository: Record<string, unknown> = { defaultBranchRef: { name: "main" } };
+  for (const m of q.matchAll(/p(\d+): pullRequest/g)) {
+    const x = prs[Number(m[1])];
+    repository[`p${m[1]}`] = x ? { headRefOid: x.head, baseRefName: x.base, mergeStateStatus: x.state ?? "CLEAN" } : null;
+  }
+  return JSON.stringify({ data: { repository } });
+};
+
 describe("direct PR (branch sb/direct-)", () => {
   const noReview = { reviewed: undefined };
   test("a direct PR with no large reason merges without a main review and says so", () => {
@@ -411,7 +442,7 @@ describe("direct PR (branch sb/direct-)", () => {
     const facts = base({ head: HEAD40, base: "main" });
     for (const mode of ["merge", "merge-stack"] as const) {
       const calls: Array<[string[], Record<string, string> | undefined]> = [];
-      await mergePr(7, REPO, mode, facts, async (a, env) => { calls.push([a, env]); return stackApi(a, HEAD40) ?? (a[0] === "repo" ? "main\n" : a[0] === "pr" && a[1] === "view" ? `${HEAD40} main\n` : ""); }, () => REPO);
+      await mergePr(7, REPO, mode, facts, async (a, env) => { calls.push([a, env]); return stackApi(a, HEAD40) ?? liveAnswer(a, { 7: { head: HEAD40, base: "main" } }) ?? ""; }, () => REPO);
       const merging = calls.filter(([a]) => (a[0] === "pr" && a[1] === "merge") || a[0] === "stack");
       expect(merging.map(([, env]) => env)).toEqual([mode === "merge" ? undefined : { GH_REPO: REPO }]);
       expect(calls.some(([, env]) => env !== undefined && "OPS_MERGE_GATE_PR" in env)).toBe(false);
@@ -424,7 +455,7 @@ describe("direct PR (branch sb/direct-)", () => {
     const facts = base({ head: HEAD40, base: "main", direct: true });
     for (const mode of ["merge", "merge-stack", "merge-sync"] as const) {
       const calls: string[][] = [];
-      await mergePr(7, REPO, mode, facts, async (a) => { calls.push(a); return stackApi(a, HEAD40) ?? (a[0] === "repo" ? "main\n" : a[0] === "pr" && a[1] === "view" ? `${HEAD40} main\n` : ""); }, () => REPO, true);
+      await mergePr(7, REPO, mode, facts, async (a) => { calls.push(a); return stackApi(a, HEAD40) ?? liveAnswer(a, { 7: { head: HEAD40, base: "main" } }) ?? ""; }, () => REPO, true);
       const at = calls.findIndex((a) => a[0] === "pr" && a[1] === "comment");
       const merge = calls.findIndex((a) => (a[0] === "pr" && a[1] === "merge") || a[0] === "stack");
       expect(at).toBeGreaterThanOrEqual(0);
@@ -432,7 +463,7 @@ describe("direct PR (branch sb/direct-)", () => {
       expect(at).toBeLessThan(merge);
     }
     const none: string[][] = [];
-    await mergePr(7, REPO, "merge", facts, async (a) => { none.push(a); return ""; });
+    await mergePr(7, REPO, "merge", facts, async (a) => { none.push(a); return liveAnswer(a, { 7: { head: HEAD40, base: "main" } }) ?? ""; });
     expect(none.some((a) => a[1] === "comment")).toBe(false);
   });
 });
@@ -453,16 +484,6 @@ describe("security", () => {
     [".env", "words"],
     ["apps/api/.env.production", "words"],
     [".gitleaks.toml", "words"],
-    ["bun.lock", "lockfile"],
-    ["apps/web/package-lock.json", "lockfile"],
-    ["pnpm-lock.yaml", "lockfile"],
-    ["yarn.lock", "lockfile"],
-    ["py/uv.lock", "lockfile"],
-    ["poetry.lock", "lockfile"],
-    ["requirements.txt", "lockfile"],
-    ["svc/requirements-dev.txt", "lockfile"],
-    ["go.sum", "lockfile"],
-    ["crates/x/Cargo.lock", "lockfile"],
     // the gate and the stand-in for CI decide merges themselves
     ["scripts/merge-gate.ts", "gates"],
     ["scripts/local-ci.ts", "gates"],
@@ -472,6 +493,13 @@ describe("security", () => {
     const j = judge(base({ files: [{ path, additions: 1, deletions: 0 }] }), off);
     expect(j).toMatchObject({ verdict: "stop", impact: "large", ask: moved ? [] : [kind], recheck: moved ? [kind] : [] });
     expect(j.reasons).toEqual([`${moved ? `[再チェック ${kind}]` : "[聞く]"} セキュリティ（${kind}）: ${path}${moved ? recheckWay(kind as never) : ""}`]);
+  });
+
+  // a lock file is in a security group (the attacking review reads it) but stops nothing by itself: the person is not asked and no ruling is waited for
+  test.each(["bun.lock", "apps/web/package-lock.json", "pnpm-lock.yaml", "yarn.lock", "py/uv.lock", "poetry.lock", "requirements.txt", "svc/requirements-dev.txt", "go.sum", "crates/x/Cargo.lock"])("one line in %s is large and merges with the attacking review in place; without it the attacking review stops", (path) => {
+    const files = [{ path, additions: 1, deletions: 0 }];
+    expect(judge(base({ files }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [], attack: [path] });
+    expect(judge(base({ files, attacked: undefined }), off).reasons).toEqual([expect.stringContaining("攻める側のレビューの仕事の記録が無い")]);
   });
 
   test("a security reason for aws/host/** points at the review of main's protection; other security reasons do not change", () => {
@@ -489,9 +517,9 @@ describe("security", () => {
   test("the paths of a group go in one reason, in the PR's order; the groups in SECURITY_KINDS' order", () => {
     const files = ["src/a.ts", "go.sum", "src/token.ts", "src/secret.ts"].map((path) => ({ path, additions: 1, deletions: 0 }));
     expect(judge(base({ files }), off)).toMatchObject({
-      reasons: ["[聞く] セキュリティ（security:words）: src/token.ts, src/secret.ts", "[再チェック security:lockfile] セキュリティ（security:lockfile）: go.sum → `ops-kit job request recheck <PR> --kind security:lockfile` をローカル CI と同じ時に回す"],
+      reasons: ["[聞く] セキュリティ（security:words）: src/token.ts, src/secret.ts"],
       ask: ["security:words"],
-      recheck: ["security:lockfile"],
+      recheck: [],
     });
   });
 });
@@ -502,7 +530,6 @@ describe("security sub-kinds", () => {
 
   test.each([
     ["docs/design/secret-guard.md", "security:docs"],
-    ["bun.lock", "security:lockfile"],
   ] as const)("%s → %s: the reason names the group, recheck has it (moved by the owner)", (path, kind) => {
     const j = one(path);
     expect(j).toMatchObject({ verdict: "stop", impact: "large", ask: [], recheck: [kind] });
@@ -515,9 +542,7 @@ describe("security sub-kinds", () => {
     [".github/workflows/ci.yml", "security:github"],
     ["scripts/local-ci.ts", "security:gates"],
     ["scripts/forge-resync.ts", "security:gates"],
-    ["ops-kit/reversibility.json", "security:gates"],
     ["scripts/merge-gate-limits.ts", "security:gates"],
-    ["scripts/merge-gate-rules.ts", "security:gates"],
     ["aws/host/sb-host-update.sh", "security:host"],
   ] as const)("%s → %s: the reason names the group, ask has it, still asked", (path, kind) => {
     const j = one(path);
@@ -691,7 +716,7 @@ describe("security sub-kinds", () => {
     expect(of({ path: "packages/core/src/tasks.test.ts" })).toMatchObject({ verdict: "merge", impact: "small" });
   });
 
-  test("a rescue test a path word meets keeps the rescue recheck beside security:tests", () => {
+  test("a rescue test a path word meets is security:tests and rescue; a security file there is the security kind alone", () => {
     const j = judge(base({ files: [{ path: "rescue/src/auth.test.ts", additions: 1, deletions: 0, status: "modified" }] }), off);
     expect(j).toMatchObject({ ask: [], recheck: ["security:tests", "rescue"] });
     expect(judge(base({ files: [{ path: "rescue/src/auth.ts", additions: 1, deletions: 0, status: "modified" }] }), off)).toMatchObject({ ask: ["security:words"], recheck: [] });
@@ -713,17 +738,18 @@ describe("security sub-kinds", () => {
     expect(groups(one(".github/PULL_REQUEST_TEMPLATE.md"))).toEqual(["security:github"]);
     expect(groups(one(".github/workflows/README.md"))).toEqual(["security:github"]);
     // and an instruction file is asked as instructions too, whatever group its path is in
-    expect(groups(one(".claude/skills/auth/SKILL.md"))).toEqual(["security:words", "instructions"]);
-    expect(groups(one("ops-kit/skills/secret-x/SKILL.md"))).toEqual(["security:words", "instructions"]);
-    expect(groups(one("aws/host/CLAUDE.md"))).toEqual(["security:host", "instructions"]);
-    expect(groups(one("auth/AGENTS.md"))).toEqual(["security:words", "instructions"]);
+    // and an instruction file asks nothing of its own: only the group its path is in
+    expect(groups(one(".claude/skills/auth/SKILL.md"))).toEqual(["security:words"]);
+    expect(groups(one("ops-kit/skills/secret-x/SKILL.md"))).toEqual(["security:words"]);
+    expect(groups(one("aws/host/CLAUDE.md"))).toEqual(["security:host"]);
+    expect(groups(one("auth/AGENTS.md"))).toEqual(["security:words"]);
   });
 
   test("--allow-large with the grant lifts every group left, and stops without it", () => {
-    const files = [{ path: "bun.lock", additions: 1, deletions: 0 }, { path: "scripts/merge-gate.ts", additions: 1, deletions: 0 }];
+    const files = [{ path: "docs/design/secret-guard.md", additions: 1, deletions: 0, status: "modified" as const }, { path: "scripts/merge-gate.ts", additions: 1, deletions: 0 }];
     const allow = { allowLarge: true };
     expect(judge(base({ files, head: HEAD }), allow).verdict).toBe("stop");
-    expect(judge(yes("security:lockfile,security:gates", { files }), allow)).toMatchObject({ verdict: "merge", ask: ["security:gates"], recheck: ["security:lockfile"] });
+    expect(judge(yes("security:docs,security:gates", { files }), allow)).toMatchObject({ verdict: "merge", ask: ["security:gates"], recheck: ["security:docs"] });
   });
 });
 
@@ -733,12 +759,11 @@ describe("approved security sub-kind rechecks", () => {
 
   test.each([
     ["docs/design/secret-guard.md", "security:docs"],
-    ["bun.lock", "security:lockfile"],
   ] as const)("%s alone: [再チェック %s] stops, its mark of the head lifts it", (path, kind) => {
-    expect(marked([path], [])).toEqual({ verdict: "stop", impact: "large", reasons: [`[再チェック ${kind}] セキュリティ（${kind}）: ${path}${recheckWay(kind as never)}`], ask: [], recheck: [kind], required: [kind], ...(kind === "security:lockfile" ? { attack: [path] } : {}) });
-    expect(marked([path], [kind])).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [], required: [kind], ...(kind === "security:lockfile" ? { attack: [path] } : {}) });
+    expect(marked([path], [])).toEqual({ verdict: "stop", impact: "large", reasons: [`[再チェック ${kind}] セキュリティ（${kind}）: ${path}${recheckWay(kind as never)}`], ask: [], recheck: [kind], required: [kind] });
+    expect(marked([path], [kind])).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [], required: [kind] });
     // another kind's mark does not lift it
-    expect(marked([path], ["size"]).verdict).toBe("stop");
+    expect(marked([path], ["responsibility"]).verdict).toBe("stop");
   });
 
   test("a group not moved is still asked, and a mark of the same shape is not read", () => {
@@ -746,13 +771,14 @@ describe("approved security sub-kind rechecks", () => {
   });
 
   test("a PR touching a moved group and an asked one: the marks lift the moved group, the other is still asked", () => {
-    expect(marked(["bun.lock", "docs/design/secret-guard.md", "scripts/merge-gate.ts"], ["security:lockfile", "security:docs"])).toEqual({
+    expect(marked(["bun.lock", "docs/design/secret-guard.md", "scripts/merge-gate.ts"], ["security:docs"])).toEqual({
       verdict: "stop",
       impact: "large",
       reasons: ["[聞く] セキュリティ（security:gates）: scripts/merge-gate.ts"],
       ask: ["security:gates"],
+      askPaths: { "security:gates": ["scripts/merge-gate.ts"] },
       recheck: [],
-      required: ["security:docs", "security:lockfile"],
+      required: ["security:docs"],
       attack: ["bun.lock", "scripts/merge-gate.ts"],
     });
   });
@@ -802,57 +828,32 @@ describe("instructions", () => {
   const file = (path: string, over: Partial<PrFacts["files"][number]> = {}) => ({ path, additions: 1, deletions: 0, ...over });
 
   test.each(["CLAUDE.md", "packages/core/CLAUDE.md", "AGENTS.md", ".claude/skills/a/SKILL.md", "ops-kit/skills/a/SKILL.md"])(
-    "instructions: one line in %s is asked of the owner, whose yes of the head lifts it and no recheck does",
+    "instructions: one line in %s asks nothing: large, merges with the review in place",
     (path) => {
-      const j = judge(base({ files: [file(path)] }), off);
-      expect(j).toEqual({ verdict: "stop", impact: "large", reasons: [`[聞く] 指示のファイル: ${path}`], ask: ["instructions"], recheck: [] });
-      expect(judge(base({ files: [file(path)], rechecks: ["responsibility", "size"] }), off).verdict).toBe("stop");
-      expect(judge(yes("instructions", { files: [file(path)] }), { allowLarge: true })).toMatchObject({ verdict: "merge", reasons: [] });
-      expect(judge(base({ files: [file(path)], head: HEAD }), { allowLarge: true }).verdict).toBe("stop");
+      expect(judge(base({ files: [file(path)] }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [] });
+      // the main review is still asked for: a direct PR does not skip it
+      expect(judge(base({ files: [file(path)], direct: true }), off).reviewSkipped).toBeUndefined();
+      expect(judge(base({ files: [file(path)], reviewed: undefined }), off).reasons).toEqual([expect.stringContaining("主レビューの仕事の記録が無い")]);
     },
   );
 
-  test("instructions mixed: an instruction file with a file that is no test is split, and no yes lifts it", () => {
-    const allow = { allowLarge: true };
-    for (const other of ["scripts/x.ts", "docs/design/x.md", "README.md"]) {
-      const files = [file(".claude/skills/x/SKILL.md"), file(other)];
-      const split = `[分ける] 指示のファイル（.claude/skills/x/SKILL.md）とほかのファイル（${other}）を同じ PR で変えている。指示のファイルだけの PR に分けて出し直す`;
-      expect(judge(base({ files }), off).reasons).toContain(split);
-      const lifted = judge(yes("instructions", { files }), allow);
-      expect(lifted).toMatchObject({ verdict: "stop", reasons: [split] });
+  test("instructions mixed with other files are not split: no [分ける] stop, whatever the other files are", () => {
+    for (const other of ["scripts/x.ts", "docs/design/x.md", "README.md", "ops-kit/src/x.test.ts"]) {
+      expect(judge(base({ files: [file(".claude/skills/x/SKILL.md"), file(other)] }), off)).toMatchObject({ verdict: "merge", reasons: [], ask: [] });
     }
-    // a test beside the instruction file is no mix (the test's name is data; the file is not changed)
-    const withTest = [file("ops-kit/skills/x/SKILL.md"), file("ops-kit/src/x.test.ts")];
-    expect(judge(base({ files: withTest }), off).reasons).toEqual(["[聞く] 指示のファイル: ops-kit/skills/x/SKILL.md"]);
-    expect(judge(yes("instructions,security:tests", { files: withTest }), allow).verdict).toBe("merge");
-    // a rename out of an instruction path is the instruction file's change too
-    const renamed = [file("docs/x.md", { status: "renamed", previous: "CLAUDE.md" }), file("scripts/y.ts")];
-    expect(judge(base({ files: renamed }), off).reasons).toContainEqual(expect.stringContaining("[分ける] 指示のファイル（docs/x.md（改名前: CLAUDE.md））とほかのファイル（docs/x.md, scripts/y.ts）"));
+    // a rename out of an instruction path, a rename into one and a copy out of one are no reason either
+    for (const f of [
+      file("docs/x.md", { status: "renamed", previous: "CLAUDE.md" }),
+      file("CLAUDE.md", { status: "renamed", previous: "src/notes.ts" }),
+      file("docs/rules-copy.md", { additions: 3, status: "copied", previous: "CLAUDE.md" }),
+    ]) expect(judge(base({ files: [f, file("scripts/y.ts")] }), off)).toMatchObject({ verdict: "merge", reasons: [], ask: [] });
   });
 
-  test("rescue/CLAUDE.md is an instruction file too: asked, and split from the rescue code", () => {
-    const alone = judge(base({ files: [file("rescue/CLAUDE.md")] }), off);
-    expect(alone).toMatchObject({ verdict: "stop", ask: ["instructions"], recheck: ["rescue"] });
-    expect(alone.reasons).toContain("[聞く] 指示のファイル: rescue/CLAUDE.md");
-    const j = judge(base({ files: [file("rescue/CLAUDE.md"), file("rescue/src/x.ts")] }), off);
-    expect(j.reasons.some((r) => r.startsWith("[分ける]"))).toBe(true);
-  });
-
-  test("a rename out of an instruction path is asked, and split as a local change shows it (a file removed and a file added)", () => {
-    const j = judge(base({ files: [{ path: "docs/old-rules.md", additions: 0, deletions: 0, status: "renamed", previous: "CLAUDE.md" }] }), off);
-    expect(j).toMatchObject({ verdict: "stop", ask: ["instructions"] });
-    expect(j.reasons).toContain("[聞く] 指示のファイル: docs/old-rules.md（改名前: CLAUDE.md）");
-    expect(j.reasons).toContain("[分ける] 指示のファイル（docs/old-rules.md（改名前: CLAUDE.md））とほかのファイル（docs/old-rules.md）を同じ PR で変えている。指示のファイルだけの PR に分けて出し直す");
-    // a copy out of an instruction file changes no instruction file, as a local change sees it (a file added)
-    const copy = judge(base({ files: [{ path: "docs/rules-copy.md", additions: 3, deletions: 0, status: "copied", previous: "CLAUDE.md" }] }), off);
-    expect(copy.ask).toEqual([]);
-    expect(copy.reasons.some((r) => r.includes("指示のファイル"))).toBe(false);
-    // a rename into an instruction path removes an ordinary file: split, as a local change shows it
-    const into = judge(base({ files: [{ path: "CLAUDE.md", additions: 0, deletions: 0, status: "renamed", previous: "src/notes.ts" }] }), off);
-    expect(into.reasons).toContain("[分ける] 指示のファイル（CLAUDE.md）とほかのファイル（src/notes.ts（改名で消える））を同じ PR で変えている。指示のファイルだけの PR に分けて出し直す");
-    // a rename between instruction paths is not a mix
-    const inside = judge(base({ files: [{ path: ".claude/skills/b/SKILL.md", additions: 0, deletions: 0, status: "renamed", previous: ".claude/skills/a/SKILL.md" }] }), off);
-    expect(inside.reasons.some((r) => r.startsWith("[分ける]"))).toBe(false);
+  test("rescue/CLAUDE.md asks nothing of the person: the rescue recheck is the supervisor's, the instruction file is read by the reviews", () => {
+    expect(judge(base({ files: [file("rescue/CLAUDE.md")], attacked: true }), off)).toMatchObject({ verdict: "stop", ask: [], recheck: ["rescue"] });
+    expect(judge(base({ files: [file("rescue/CLAUDE.md"), file("rescue/src/x.ts")], attacked: true, rechecks: ["rescue"] }), off)).toMatchObject({ verdict: "merge", reasons: [] });
+    // the attacking review of rescue/** is asked for as before
+    expect(judge(base({ files: [file("rescue/CLAUDE.md"), file("rescue/src/x.ts")], attacked: undefined, rechecks: ["rescue"] }), off).reasons).toEqual([expect.stringContaining("攻める側のレビューの仕事の記録が無い")]);
   });
 });
 
@@ -919,81 +920,38 @@ describe("responsibility", () => {
   });
 });
 
-describe("user-marked lines", () => {
-  const file = "# C\n- a\n- b（2026-11-03 の利用者の指摘）\n- c（2026-11-07 の利用者の決定）\n- d\n";
-  test("a deleted or rewritten marked line is listed by its base line number", () => {
-    expect(markedLinesTouched(file, "@@ -2,3 +2,2 @@\n - a\n-- b（2026-11-03 の利用者の指摘）\n - c（2026-11-07 の利用者の決定）\n")).toEqual([3]);
-    expect(markedLinesTouched(file, "@@ -3,2 +3,2 @@\n-- b（2026-11-03 の利用者の指摘）\n+- b, reworded\n-- c（2026-11-07 の利用者の決定）\n+- c2\n")).toEqual([3, 4]);
-  });
-
-  test("an unmarked line changed, or a line only added, is not listed", () => {
-    expect(markedLinesTouched(file, "@@ -2 +2 @@\n-- a\n+- a2\n")).toEqual([]);
-    expect(markedLinesTouched(file, "@@ -3,0 +4 @@\n+- new（2026-11-09 の利用者の指示）\n")).toEqual([]);
-    expect(markedLinesTouched(file, "@@ -3 +3,2 @@\n - b（2026-11-03 の利用者の指摘）\n+- more\n")).toEqual([]);
-  });
-
-  test("the reason of an instruction file's change names the lines; none, no note", () => {
-    const files = [{ path: "CLAUDE.md", additions: 1, deletions: 1 }];
-    const j = judge(base({ files, userRulesTouched: ["CLAUDE.md:3", "AGENTS.md:9"] }), off);
-    expect(j.reasons).toEqual(["[聞く] 指示のファイル: CLAUDE.md（利用者の決まりの行を消す・変える: CLAUDE.md:3, AGENTS.md:9）"]);
-    expect(judge(base({ files }), off).reasons).toEqual(["[聞く] 指示のファイル: CLAUDE.md"]);
-    expect(judge(base({ files, userRulesTouched: [] }), off).reasons).toEqual(["[聞く] 指示のファイル: CLAUDE.md"]);
-    // the responsibility reason carries no such note
-    expect(judge(base({ files: [{ path: "ops.config.json", additions: 1, deletions: 0 }], userRulesTouched: ["CLAUDE.md:3"] }), off).reasons.filter((r) => r.includes("責務"))).toEqual(["[再チェック responsibility] 責務: ops.config.json → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"]);
-  });
-
-  test("the lines are never dropped: an instruction file that is security, in rescue, or renamed out still lists them on the instructions reason", () => {
-    const note = "（利用者の決まりの行を消す・変える: ";
-    // a skill under a security path word: the security reason, and the lines on instructions
-    const sec = judge(base({ files: [{ path: ".claude/skills/auth/SKILL.md", additions: 1, deletions: 1 }], userRulesTouched: [".claude/skills/auth/SKILL.md:4"] }), off);
-    expect(sec.reasons).toContain(`[聞く] 指示のファイル: .claude/skills/auth/SKILL.md${note}.claude/skills/auth/SKILL.md:4）`);
-    expect(sec.ask).toEqual(["security:words", "instructions"]);
-    // under rescue: the rescue recheck, and the lines on instructions
-    const res = judge(base({ files: [{ path: "rescue/CLAUDE.md", additions: 1, deletions: 1 }], userRulesTouched: ["rescue/CLAUDE.md:2"] }), off);
-    expect(res.reasons).toEqual(["[再チェック rescue] rescue: rescue/CLAUDE.md → `ops-kit job request recheck <PR> --kind rescue` をローカル CI と同じ時に回す、監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）", "[聞く] 指示のファイル: rescue/CLAUDE.md" + note + "rescue/CLAUDE.md:2）"]);
-    // renamed out of an instruction path (the PR's paths hold the new path only): the lines name the old one
-    const moved = judge(base({ files: [{ path: "docs/rules.md", additions: 0, deletions: 0, status: "renamed", previous: "CLAUDE.md" }], userRulesTouched: ["CLAUDE.md:3"] }), off);
-    expect(moved.reasons).toContain(`[聞く] 指示のファイル: docs/rules.md（改名前: CLAUDE.md）${note}CLAUDE.md:3）`);
-    expect(moved.ask).toEqual(["instructions"]);
-  });
-});
-
 describe("recheck", () => {
   const one = (path: string, additions = 1) => [{ path, additions, deletions: 0 }];
   const marked = (files: PrFacts["files"], rechecks: RecheckKind[], over: Partial<PrFacts> = {}) => judge(base({ files, rechecks, ...over }), off);
+  // a document in a security group: security:docs alone, decided only when how the file changed is known (status)
+  const doc = [{ path: "docs/design/secret-guard.md", additions: 1, deletions: 0, status: "modified" as const }];
 
   test.each([
     ["security only", one("src/auth.ts"), ["[聞く] セキュリティ（security:words）: src/auth.ts"], ["security:words"], []],
-    ["rescue only", one("rescue/src/server.ts"), ["[再チェック rescue] rescue: rescue/src/server.ts → `ops-kit job request recheck <PR> --kind rescue` をローカル CI と同じ時に回す、監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"], [], ["rescue"]],
     ["Design rules only", one("README.md"), ["[再チェック design-rules] 責務: README.md の ## Design rules → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"], [], ["design-rules"]],
-    ["instructions only", one(".claude/skills/x/SKILL.md"), ["[聞く] 指示のファイル: .claude/skills/x/SKILL.md"], ["instructions"], []],
     ["responsibility only", one("ops.config.json"), ["[再チェック responsibility] 責務: ops.config.json → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"], [], ["responsibility"]],
-    ["size only", one("apps/web/src/App.tsx", 301), ["[再チェック size] テストと docs を除いた変更が 301 行で、300 行を超えている → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"], [], ["size"]],
-    ["another protected path", one("scripts/setup/x.sh"), ["[再チェック size] 保護するパスに触れている: scripts/setup/x.sh → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"], [], ["size"]],
-    ["db.ts only", one("packages/core/src/db.ts"), ["[再チェック migration] 保護するパスに触れている: packages/core/src/db.ts → `ops-kit job request recheck <PR> --kind migration` をローカル CI と同じ時に回す"], [], ["migration"]],
   ] as const)("%s: the reason's head, ask and recheck", (_, files, reasons, ask, recheck) => {
     const j = judge(base({ files: [...files], designRulesTouched: files[0]!.path === "README.md" || undefined }), off);
-    expect(j).toEqual({ verdict: "stop", impact: "large", reasons: [...reasons], ask: [...ask], recheck: [...recheck], ...(recheck.length ? { required: [...recheck] } : {}), ...(["src/auth.ts", "rescue/src/server.ts"].includes(files[0]!.path) ? { attack: [files[0]!.path] } : {}) });
+    expect(j).toEqual({ verdict: "stop", impact: "large", reasons: [...reasons], ask: [...ask], recheck: [...recheck], ...(recheck.length ? { required: [...recheck] } : {}), ...(files[0]!.path === "src/auth.ts" ? { attack: [files[0]!.path], askPaths: { "security:words": ["src/auth.ts"] } } : {}) });
   });
 
   test("an asked security group stays asked: a mark does not lift it, --allow-large does", () => {
-    const files = [...one("src/auth.ts"), ...one("go.sum")];
+    const files = [...one("src/auth.ts"), ...doc];
     const ask = ["security:words"];
-    expect(judge(base({ files }), off)).toMatchObject({ ask, recheck: ["security:lockfile"] });
-    expect(judge(base({ files, rechecks: ["size", "rescue", "security:lockfile"] }), off)).toMatchObject({ verdict: "stop", reasons: ["[聞く] セキュリティ（security:words）: src/auth.ts"], ask, recheck: [] });
-    expect(judge(yes("security:words,security:lockfile", { files }), { allowLarge: true })).toMatchObject({ verdict: "merge", reasons: [], ask });
+    expect(judge(base({ files }), off)).toMatchObject({ ask, recheck: ["security:docs"] });
+    expect(judge(base({ files, rechecks: ["responsibility", "security:docs"] }), off)).toMatchObject({ verdict: "stop", reasons: ["[聞く] セキュリティ（security:words）: src/auth.ts"], ask, recheck: [] });
+    expect(judge(yes("security:words,security:docs", { files }), { allowLarge: true })).toMatchObject({ verdict: "merge", reasons: [], ask });
     // the grant of another head does not lift it: the record says which head it is of (the reader asks the app with the PR's)
     expect(judge(base({ files, head: HEAD }), { allowLarge: true })).toMatchObject({ verdict: "stop" });
   });
 
-  test("rescue is a recheck kind: its mark lifts it, another kind's or none does not", () => {
+  test("rescue code asks nothing of the person: the supervisor's ruling lifts it, and the main and the attacking review are needed too", () => {
     const files = one("rescue/src/x.ts");
-    expect(judge(base({ files }), off)).toMatchObject({ verdict: "stop", impact: "large", ask: [], recheck: ["rescue"], reasons: ["[再チェック rescue] rescue: rescue/src/x.ts → `ops-kit job request recheck <PR> --kind rescue` をローカル CI と同じ時に回す、監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"] });
-    expect(marked(files, ["rescue"])).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [], required: ["rescue"], attack: ["rescue/src/x.ts"] });
-    expect(marked(files, ["size"]).reasons).toEqual(["[再チェック rescue] rescue: rescue/src/x.ts → `ops-kit job request recheck <PR> --kind rescue` をローカル CI と同じ時に回す、監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"]);
-    // an instruction file inside rescue is rescue and instructions; a security one there says セキュリティ
-    expect(marked(one("rescue/CLAUDE.md"), ["rescue"])).toMatchObject({ verdict: "stop", reasons: ["[聞く] 指示のファイル: rescue/CLAUDE.md"], recheck: [] });
-    expect(marked(one("rescue/src/auth.ts"), ["rescue"]).reasons).toEqual(["[聞く] セキュリティ（security:words）: rescue/src/auth.ts"]);
+    expect(judge(base({ files, rechecks: ["rescue"] }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [], required: ["rescue"], attack: ["rescue/src/x.ts"] });
+    expect(judge(base({ files, rechecks: ["rescue"], attacked: undefined }), off).reasons).toEqual([expect.stringContaining("攻める側のレビューの仕事の記録が無い")]);
+    // an instruction file inside rescue is no ask; a security one there says セキュリティ
+    expect(marked(one("rescue/CLAUDE.md"), ["rescue"])).toMatchObject({ verdict: "merge", reasons: [], recheck: [] });
+    expect(marked(one("rescue/src/auth.ts"), []).reasons).toEqual(["[聞く] セキュリティ（security:words）: rescue/src/auth.ts"]);
   });
 
   test("design-rules is a recheck kind: its mark lifts it, another kind's or none does not", () => {
@@ -1004,37 +962,37 @@ describe("recheck", () => {
     expect(marked(files, ["responsibility"], over).reasons).toEqual(["[再チェック design-rules] 責務: README.md の ## Design rules → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"]);
   });
 
-  test("the kinds come once each, in the order size, responsibility, migration", () => {
+  test("the kinds come once each, in the order of RECHECK_KINDS", () => {
     const files = [
-      { path: "packages/core/src/db.ts", additions: 1, deletions: 0 },
+      { path: "docs/design/secret-guard.md", additions: 1, deletions: 0, status: "modified" as const },
       { path: "ops.config.json", additions: 1, deletions: 0 },
+      { path: "packages/core/src/db.ts", additions: 1, deletions: 0 },
       { path: "apps/web/src/App.tsx", additions: 301, deletions: 0 },
-      { path: "package.json", additions: 1, deletions: 0 },
     ];
-    expect(judge(base({ files }), off).recheck).toEqual(["size", "responsibility", "migration"]);
+    expect(judge(base({ files }), off).recheck).toEqual(["security:docs", "responsibility"]);
   });
 
   test("a recheck-only PR with a mark per kind merges; impact stays large", () => {
     expect(marked(one("ops.config.json"), ["responsibility"])).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [], required: ["responsibility"] });
-    const files = [...one("apps/web/src/App.tsx", 301), ...one("ops.config.json"), ...one("packages/core/src/schema-baseline.json")];
-    expect(marked(files, ["size", "responsibility", "migration"])).toMatchObject({ verdict: "merge", reasons: [], ask: [], recheck: [] });
+    const files = [...one("apps/web/src/App.tsx", 301), ...one("ops.config.json"), ...doc];
+    expect(marked(files, ["security:docs", "responsibility"])).toMatchObject({ verdict: "merge", reasons: [], ask: [], recheck: [] });
   });
 
   test("a kind without its mark still stops, and only that kind is left", () => {
-    const files = [...one("apps/web/src/App.tsx", 301), ...one("ops.config.json")];
+    const files = [...one("apps/web/src/App.tsx", 301), ...one("ops.config.json"), ...doc];
     expect(marked(files, ["responsibility"])).toEqual({
       verdict: "stop",
       impact: "large",
-      reasons: ["[再チェック size] テストと docs を除いた変更が 302 行で、300 行を超えている → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）"],
+      reasons: [`[再チェック security:docs] セキュリティ（security:docs）: docs/design/secret-guard.md${recheckWay("security:docs")}`],
       ask: [],
-      recheck: ["size"],
-      required: ["size", "responsibility"],
+      recheck: ["security:docs"],
+      required: ["security:docs", "responsibility"],
     });
   });
 
   test("a mark does not lift an ask reason", () => {
     const files = [...one("src/auth.ts"), ...one("ops.config.json")];
-    expect(marked(files, ["size", "responsibility", "migration"])).toMatchObject({ verdict: "stop", reasons: ["[聞く] セキュリティ（security:words）: src/auth.ts"], recheck: [] });
+    expect(marked(files, ["security:docs", "responsibility"])).toMatchObject({ verdict: "stop", reasons: ["[聞く] セキュリティ（security:words）: src/auth.ts"], recheck: [] });
   });
 
   test.each([
@@ -1114,8 +1072,8 @@ describe("viewpoints", () => {
   const file = (path: string, additions = 1) => ({ path, additions, deletions: 0, status: "modified" as const });
 
   test("viewpoints: the kinds of the PR's [再チェック] reasons, each under its heading; none is empty; a kind already rechecked is still a viewpoint", () => {
-    // size alone: a change over the line limit
-    expect(viewpointsMaterial(base({ files: [file("scripts/a.ts", 400)] }))).toBe(`## 観点: size\n\n${VIEWPOINTS.size}\n`);
+    // a change over the line limit is no viewpoint: size stops nothing, so no reader is told to read for it
+    expect(viewpointsMaterial(base({ files: [file("scripts/a.ts", 400)] }))).toBe("");
     // nothing large: no viewpoint
     expect(viewpointsMaterial(base({ files: [file("scripts/a.ts")] }))).toBe("");
     // a document that meets a security word, and the responsibility file: two sections, nothing else
@@ -1124,10 +1082,10 @@ describe("viewpoints", () => {
     expect(two).toContain(VIEWPOINTS.responsibility);
     expect(two).toContain(VIEWPOINTS["security:docs"]);
     // the main review reads it whether or not the recheck has passed already
-    expect(viewpointsMaterial(base({ files: [file("scripts/a.ts", 400)], rechecks: ["size"] }))).toBe(`## 観点: size\n\n${VIEWPOINTS.size}\n`);
+    expect(viewpointsMaterial(base({ files: [file("docs/design/session-sandbox.md")], rechecks: ["security:docs"] }))).toBe(`## 観点: security:docs\n\n${VIEWPOINTS["security:docs"]}\n`);
   });
 
-  test("viewpoints: a kind a command decides has no viewpoint (migration)", () => {
+  test("viewpoints: a kind that stops nothing has no viewpoint (migration)", () => {
     expect(viewpointsMaterial(base({ files: [file("packages/core/src/db/migrations/0099_x.ts")] }))).toBe("");
   });
 });
@@ -1294,16 +1252,16 @@ describe("merge-gate readPr", () => {
   test("comments alone satisfy none of CI, the main review, the attack review and a recheck; the app's jobs of the head do", async () => {
     const HEAD = "0123456789abcdef0123456789abcdef01234567";
     const BASE = "fedcba9876543210fedcba9876543210fedcba98";
-    // a PR that needs all four: 400 lines (size recheck), an attacking review's path, no Actions run at all
-    const v = { ...view, files: [{ path: "scripts/promote.ts", additions: 400, deletions: 0, changeType: "MODIFIED" }], headRefOid: HEAD, baseRefOid: BASE };
+    // a PR that needs all four: the responsibility file (a ruling), an attacking review's path, no Actions run at all
+    const v = { ...view, files: [{ path: "scripts/promote.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }, { path: "ops.config.json", additions: 1, deletions: 0, changeType: "MODIFIED" }], headRefOid: HEAD, baseRefOid: BASE };
     const owner = (body: string) => ({ body, createdAt: "2026-09-24T11:30:00Z", author: { login: "x" }, authorAssociation: "OWNER" });
-    const comments = [owner("[claude] review\n\n### Findings\n- none"), owner("[claude] attack\n\n### Findings\n- none"), owner(`[recheck] size pass ${HEAD}`), owner(`[local-ci] pass ${HEAD} base=${BASE}\n\n結果`)];
+    const comments = [owner("[claude] review\n\n### Findings\n- none"), owner("[claude] attack\n\n### Findings\n- none"), owner(`[recheck] responsibility pass ${HEAD}`), owner(`[local-ci] pass ${HEAD} base=${BASE}\n\n結果`)];
     const run = (withComments: unknown[]) => async (args: string[]) => JSON.stringify(args[0] === "pr" ? { ...v, comments: withComments } : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : {});
     const judged = async (jobs: MergeRecordJob[]) => judge(await readPr(1, run(comments), REPO, { root: process.cwd(), url: "unused" }, undefined, async () => jobs), off);
     const none = await judged([]);
     expect(none.verdict).toBe("stop");
     expect(none.reasons).toEqual([
-      expect.stringContaining("[再チェック size]"),
+      expect.stringContaining("[再チェック responsibility]"),
       "CI のチェックが 1 つも無い",
       expect.stringContaining("主レビューの仕事の記録が無い"),
       expect.stringContaining("攻める側のレビューの仕事の記録が無い"),
@@ -1313,7 +1271,7 @@ describe("merge-gate readPr", () => {
     const withJobs = judge(await readPr(1, run([]), REPO, { root: process.cwd(), url: "unused" }, undefined, async () => jobs), off);
     expect(withJobs).toMatchObject({ verdict: "merge", reasons: [], recheck: [] });
     // each of the four alone missing stops it again
-    for (const [i, reason] of [[0, "主レビュー"], [1, "攻める側のレビュー"], [2, "再チェック size"], [3, "CI のチェックが 1 つも無い"]] as const) {
+    for (const [i, reason] of [[0, "主レビュー"], [1, "攻める側のレビュー"], [2, "再チェック responsibility"], [3, "CI のチェックが 1 つも無い"]] as const) {
       const j = judge(await readPr(1, run([]), REPO, { root: process.cwd(), url: "unused" }, undefined, async () => jobs.filter((_, k) => k !== i)), off);
       expect([reason, j.verdict, j.reasons.filter((r) => r.includes(reason)).length]).toEqual([reason, "stop", 1]);
     }
@@ -1379,7 +1337,7 @@ describe("merge-gate readPr", () => {
       const errs: string[] = [];
       const code = await main(["1", "--repo", REPO, flag], run, (l) => out.push(l), (e) => errs.push(e), () => REPO, undefined, undefined, { env: { ...app.env, ...extra }, fetch: app.fetch });
       expect(errs).toEqual([]);
-      return { code, verdict: JSON.parse(out.join("\n")).verdict, asked: app.asked.map((u) => new URL(u).searchParams.get("taskId")) };
+      return { code, verdict: JSON.parse(out.join("\n")).verdict, asked: app.asked.filter((u) => !new URL(u).pathname.startsWith("/api/backlog")).map((u) => new URL(u).searchParams.get("taskId")) };
     };
     // the person's terminal: no Task's variable; the app is not asked about a Task (and its answer, whatever it is, does not count against)
     expect(await go({ task: false, granted: false })).toEqual({ code: 0, verdict: "merge", asked: [null] });
@@ -1657,7 +1615,8 @@ describe("merge-gate readPr", () => {
       const posts: string[] = [];
       // the app answers its records (the PR's main review); any other call to it would be a record written
       const records = appWith([reviewJob("abc123", { pr: 12 })]);
-      const fetchApp = async (url: string, init?: RequestInit) => (String(url).includes("/api/merge-records") ? records.fetch(url, init) : (posts.push(url), Response.json({ recorded: true })));
+      // a read of the stored backlog is answered "not stored" (the gate then reads GitHub); anything else but the records is a write
+      const fetchApp = async (url: string, init?: RequestInit) => (String(url).includes("/api/merge-records") ? records.fetch(url, init) : (init?.method ?? "GET") === "GET" ? Response.json({ error: "none" }, { status: 404 }) : (posts.push(url), Response.json({ recorded: true })));
       const env = { BACKLOG_URL: "http://127.0.0.1:1/api/backlog", BACKLOG_TOKEN_FILE: records.env.MERGE_RECORDS_TOKEN_FILE, OPS_KIT_TASK_ID: "t1" };
       const run = async (path: string, extra: string[] = [], additions = 1) => {
         const g = gate({ body: "Closes #5", headRefName: "sb/5-a" });
@@ -1680,7 +1639,9 @@ describe("merge-gate readPr", () => {
       expect(material.out).not.toContain("verdict");
       expect((await run("scripts/a.ts", ["--scope"])).out).toBe("");
       // --viewpoints prints the viewpoints of the kinds the PR asks for, judges nothing and merges nothing
-      expect(await run("scripts/a.ts", ["--viewpoints", "--merge"], 400)).toEqual({ code: 0, out: `## 観点: size\n\n${VIEWPOINTS.size}\n` });
+      expect(await run("ops.config.json", ["--viewpoints", "--merge"])).toEqual({ code: 0, out: `## 観点: responsibility\n\n${VIEWPOINTS.responsibility}\n` });
+      // a change over the line limit is no viewpoint any more
+      expect(await run("scripts/a.ts", ["--viewpoints", "--merge"], 400)).toEqual({ code: 0, out: "" });
       expect(await run("scripts/a.ts", ["--viewpoints"])).toEqual({ code: 0, out: "" });
       expect(posts).toEqual([]);
     });
@@ -1965,18 +1926,18 @@ describe("merge-gate readPr", () => {
 
     test("a job at an older head counts only when the PR's commits are in it with the same diff", async () => {
       const jobsAt = (h: string): MergeRecordJob[] => [
-        reviewJob(h), reviewJob(h, { as: "attack" }), arbiterJob(h), job({ kind: "recheck", head: h, kinds: ["migration"] }), pass(h),
+        reviewJob(h), reviewJob(h, { as: "attack" }), arbiterJob(h), pass(h),
       ];
-      const READING = RECHECK_KINDS.filter((k) => k !== "migration" && k !== "rescue" && k !== "security:lockfile");
+      const READING = [...RECHECK_KINDS];
       const read = async (head: string, baseTip: string, jobs: MergeRecordJob[]) => {
         const f = await facts({ n: 2, head, baseTip, comments: jobs, steps: 0 }).read();
         return { reviewed: f.reviewed, attacked: f.attacked, rechecks: f.rechecks === undefined ? undefined : [...f.rechecks].sort(), ci: f.localCi === true };
       };
-      // the same head: all of them count (the command recheck is of this head)
-      expect(await read(S.b2!, S.b1!, jobsAt(S.b2!))).toEqual({ reviewed: true, attacked: true, rechecks: [...READING, "migration" as const].sort(), ci: true });
+      // the same head: all of them count
+      expect(await read(S.b2!, S.b1!, jobsAt(S.b2!))).toEqual({ reviewed: true, attacked: true, rechecks: [...READING].sort(), ci: true });
       // a fix commit since (the diff of the PR is not the job's): none of them
       expect(await read(S.b2fix!, S.b1!, jobsAt(S.b2!))).toEqual({ reviewed: undefined, attacked: undefined, rechecks: undefined, ci: false });
-      // GitHub's rebase after the PR below merged keeps each commit's diff: what the jobs read still counts, but a recheck a command decides is run again for every head
+      // GitHub's rebase after the PR below merged keeps each commit's diff: what the jobs read still counts
       expect(await read(S.b2r!, S.main1!, jobsAt(S.b2!))).toEqual({ reviewed: true, attacked: true, rechecks: [...READING].sort(), ci: true });
       // a conflict resolution in a merge commit is a change of the diff too
       expect(await read(S.b2merge!, S.b1!, jobsAt(S.b2!))).toMatchObject({ reviewed: undefined, attacked: undefined });
@@ -2013,9 +1974,8 @@ describe("merge-gate readPr", () => {
     });
   });
 
-  test("recheck: only the app's recheck records of the head go in rechecks", async () => {
+  test("recheck: only the arbiter's job record goes in rechecks; a command's recheck job and a review run as recheck lift nothing", async () => {
     const HEAD = "0123456789abcdef0123456789abcdef01234567";
-    const OTHER = "fedcba9876543210fedcba9876543210fedcba98";
     const read = (jobs: MergeRecordJob[], comments: unknown[] = []) => {
       const v = { ...view, headRefOid: HEAD, comments };
       return readPr(1, async (args) => JSON.stringify(args[0] === "pr" ? v : args[1]?.includes("/actions/runs") ? runs : {}), undefined, undefined, undefined, async () => jobs);
@@ -2023,19 +1983,19 @@ describe("merge-gate readPr", () => {
     const command = (kind: string, head = HEAD, over: Partial<MergeRecordJob> = {}) => job({ kind: "recheck", head, kinds: [kind], ...over });
     const asRecheck = (kinds: string[], head = HEAD, over: Partial<MergeRecordJob> = {}) => reviewJob(head, { as: "recheck", kinds, ...over });
     const f = await read([
-      command("migration"),
+      command("migration"), // the gate reads no command's job: the CI runs these checks
       command("rescue"),
-      command("security:lockfile", OTHER), // a command is run again for every head
-      command("size"), // size is read by the arbiter: a command job of it is nothing
-      asRecheck(["responsibility", "security:docs"]), // a review run as recheck lifts nothing now
+      command("security:lockfile"),
+      command("responsibility"),
+      asRecheck(["responsibility", "security:docs"]), // a review run as recheck lifts nothing
       reviewJob(HEAD), // a main review is no recheck
     ]);
-    expect([...f.rechecks!].sort()).toEqual(["migration"]);
-    // the arbiter's job lifts every kind a model reads, and rescue with its command
-    const arbitrated = [...(await read([command("migration"), command("rescue"), arbiterJob(HEAD)])).rechecks!].sort();
-    expect(arbitrated).toEqual([...RECHECK_KINDS.filter((k) => k !== "security:lockfile")].sort());
+    expect(f.rechecks).toBeUndefined();
+    // the arbiter's job lifts every kind
+    const arbitrated = [...(await read([command("migration"), arbiterJob(HEAD)])).rechecks!].sort();
+    expect(arbitrated).toEqual([...RECHECK_KINDS].sort());
     // a pass with a ruling for the reviewer, a missing viewpoint or no rulings, lifts nothing
-    for (const j of [arbiterJob(HEAD, { reviewerSide: ["a.ts:1 x"] }), arbiterJob(HEAD, { missing: ["size"] }), arbiterJob(HEAD, { unreadable: ["?"] }), arbiterJob(HEAD, {}, { result: reviewOutput() })]) {
+    for (const j of [arbiterJob(HEAD, { reviewerSide: ["a.ts:1 x"] }), arbiterJob(HEAD, { missing: ["responsibility"] }), arbiterJob(HEAD, { unreadable: ["?"] }), arbiterJob(HEAD, {}, { result: reviewOutput() })]) {
       expect([JSON.stringify(j.result), (await read([j])).rechecks]).toEqual([JSON.stringify(j.result), undefined]);
     }
     // an arbiter's comment on the PR is for people to read: the gate reads the job's record only
@@ -2099,52 +2059,6 @@ describe("merge-gate readPr", () => {
     });
   });
 
-  describe("user-marked lines (readPr)", () => {
-    const file = "# C\n- a\n- b（2026-11-03 の利用者の指摘）\n- c\n";
-    const read = (instruction: string, patch: string, changeType = "MODIFIED", changes = 2, previous?: string) => {
-      const v = { ...view, baseRefOid: "base1", files: [{ path: instruction, additions: 1, deletions: 1, changeType }] };
-      return readPr(1, async (args) => {
-        if (args[0] === "pr" && args[1] === "list") return "[]";
-        if (args[0] === "pr") return JSON.stringify(v);
-        if (args.some((a) => a.includes("/pulls/1/files"))) return JSON.stringify({ filename: instruction, previous_filename: previous ?? null, status: changeType.toLowerCase(), changes, patch: patch ?? null }) + "\n"; // as jq writes it: a missing key is null
-        if (args.some((a) => a.includes("/compare/"))) return "merge1\n";
-        if (args.some((a) => a.includes("/contents/"))) return file;
-        if (args[1]?.includes("/actions/runs")) return JSON.stringify(runs);
-        return JSON.stringify({});
-      });
-    };
-
-    test("a rewritten marked line is read against the file at the merge base", async () => {
-      const facts = await read("packages/core/CLAUDE.md", "@@ -3 +3 @@\n-- b（2026-11-03 の利用者の指摘）\n+- b2\n");
-      expect(facts.userRulesTouched).toEqual(["packages/core/CLAUDE.md:3"]);
-      expect(judge(facts, off).reasons[0]).toContain("packages/core/CLAUDE.md:3");
-    });
-
-    test("an unmarked line, or a file that is new, gives no field", async () => {
-      expect((await read("CLAUDE.md", "@@ -2 +2 @@\n-- a\n+- a2\n")).userRulesTouched).toBeUndefined();
-      expect((await read("CLAUDE.md", "@@ -0,0 +1 @@\n+x\n", "ADDED")).userRulesTouched).toBeUndefined();
-    });
-
-    test("a rename out of an instruction path is read at the path before it", async () => {
-      const facts = await read("docs/rules.md", "@@ -3 +3 @@\n-- b（2026-11-03 の利用者の指摘）\n+- b2\n", "RENAMED", 2, "CLAUDE.md");
-      expect(facts.userRulesTouched).toEqual(["CLAUDE.md:3"]);
-      // and judge gets the rename from the same rows: asked and split
-      const j = judge(facts, off);
-      expect(j.reasons).toContain("[聞く] 指示のファイル: docs/rules.md（改名前: CLAUDE.md）（利用者の決まりの行を消す・変える: CLAUDE.md:3）");
-      expect(j.reasons.some((r) => r.startsWith("[分ける]"))).toBe(true);
-    });
-
-    test("a copy out of an instruction file reads no line of it", async () => {
-      const facts = await read("docs/copy.md", "@@ -3 +3 @@\n-- b（2026-11-03 の利用者の指摘）\n+- b2\n", "COPIED", 2, "CLAUDE.md");
-      expect(facts.userRulesTouched).toBeUndefined();
-    });
-
-    test("a file whose patch GitHub leaves out is listed as not read", async () => {
-      expect((await read("CLAUDE.md", undefined as unknown as string)).userRulesTouched).toEqual(["CLAUDE.md: 差分を読めない"]);
-      // a pure rename or a binary file has no patch and no changed line
-      expect((await read("CLAUDE.md", undefined as unknown as string, "RENAMED", 0)).userRulesTouched).toBeUndefined();
-    });
-  });
 
   test("the review threads of a PR are never read: their number does not change the verdict or the calls", async () => {
     const asked = async (unresolved: number) => {
@@ -2179,7 +2093,7 @@ describe("merge command merges only on verdict merge", () => {
   const notFound = () => { throw new Error("gh api repos/x/stacks/7 failed: gh: Not Found (HTTP 404)"); };
   const remote = (prs: Array<{ number: number; head: string; ref?: string; state?: string; draft?: boolean; merged?: boolean }>, base = "main") =>
     JSON.stringify([{ number: 100, base: { ref: base }, pull_requests: prs.map((p) => ({ number: p.number, state: p.state ?? "open", draft: p.draft ?? false, merged_at: p.merged ? "2026-11-21T00:00:00Z" : null, head: { sha: p.head, ref: p.ref ?? `feat/${p.number}` } })) }]);
-  const gate = async (args: string[], v: Record<string, unknown> | Error = view(), o: { local?: string; headNow?: string; app?: ReturnType<typeof appWith> } = {}) => {
+  const gate = async (args: string[], v: Record<string, unknown> | Error = view(), o: { local?: string; headNow?: string; stateNow?: string; app?: ReturnType<typeof appWith> } = {}) => {
     const calls: string[][] = [];
     const errs: string[] = [];
     let reads = 0;
@@ -2188,14 +2102,16 @@ describe("merge command merges only on verdict merge", () => {
       if (a[0] === "api" && /\/stacks\/\d+$/.test(a[1]!)) return notFound();
       // the first read is the judgement's; a later one (just before the merge) sees headNow
       if (a[0] === "api" && a[1]!.includes("/stacks?")) return remote([{ number: 7, head: reads++ === 0 ? SHA : o.headNow ?? SHA }]);
+      const live = liveAnswer(a, { 7: { head: o.headNow ?? SHA, base: "main", state: o.stateNow } });
+      if (live) return live;
       if (a[0] === "pr" && a[1] === "view") {
         if (v instanceof Error) throw v;
-        return a.includes("-q") ? `${o.headNow ?? SHA} main\n` : JSON.stringify(v);
+        return JSON.stringify(v);
       }
-      if (a[0] === "repo") return "main\n";
+      if (a[0] === "repo" || a.includes(".default_branch")) return "main\n";
       if (a[0] === "pr" && a[1] === "list") return "[]";
       if (a[0] === "pr" || a[0] === "stack") return "";
-      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
+      return JSON.stringify(a[1]?.includes("/actions/runs") ? (runs) : {});
     }, () => {}, (e) => errs.push(e), () => o.local ?? REPO, undefined, undefined, o.app ?? reviewed({ 7: SHA }));
     return { code, merges: calls.filter((a) => (a[0] === "pr" && a[1] === "merge") || a[0] === "stack"), errs };
   };
@@ -2206,10 +2122,28 @@ describe("merge command merges only on verdict merge", () => {
     expect(r.merges).toEqual([["pr", "merge", "7", "-R", "acme/lib", "--rebase", "--delete-branch", "--match-head-commit", SHA]]);
   });
 
+  test("--merge: a merge state that is not the judged one is judged again at the state GitHub has now and stops; a limit on that read is exit 2 with the time and no merge", async () => {
+    // CLEAN → BLOCKED: the verdict is made again and stops
+    expect(await gate(["7", "--merge"], view(), { stateNow: "BLOCKED" })).toMatchObject({ code: 1, merges: [] });
+    // the limit: `pr merge` is not called, and the message says what was judged and when GitHub takes reads again
+    const errs: string[] = [];
+    const code = await main(["7", "--merge"], async (a) => {
+      if (a[0] === "api" && a[1] === "graphql" && a.some((x) => x.includes("defaultBranchRef"))) throw new Error("gh api failed: GraphQL: API rate limit already exceeded (HTTP 403)");
+      if (a[0] === "api" && a[1] === "rate_limit") return "1790000000\n";
+      if (a[0] === "pr" && a[1] === "view") return JSON.stringify(view());
+      if (a[0] === "pr" && a[1] === "merge") throw new Error("pr merge must not be called");
+      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
+    }, () => {}, (e) => errs.push(e), () => REPO, undefined, undefined, reviewed({ 7: SHA }));
+    expect(code).toBe(2);
+    expect(errs).toEqual([`判定は merge。GitHub の上限の待ち（${new Date(1790000000_000).toISOString()} まで）のためマージしていない`]);
+  });
+
   test("--merge of a direct branch without a main review marks the head, then merges", async () => {
     const calls: string[][] = [];
     const code = await main(["7", "--merge"], async (a) => {
       calls.push(a);
+      const live = liveAnswer(a, { 7: { head: SHA, base: "main" } });
+      if (live) return live;
       if (a[0] === "pr" && a[1] === "view") return JSON.stringify(view({ headRefName: "sb/direct-x", comments: [] }));
       if (a[0] === "pr" && a[1] === "list") return "[]";
       if (a[0] === "pr") return "";
@@ -2245,7 +2179,7 @@ describe("merge command merges only on verdict merge", () => {
     const HEADS: Record<number, string> = { 5: "5".repeat(40), 6: "6".repeat(40), 7: "7".repeat(40) };
     const BRANCH: Record<number, string> = { 5: "feat/a", 6: "feat/b", 7: "feat/c" };
     // `movedAt`: the stack read (0 = the judgement's) from which `moved` has its new head; `ownLags`: the stack keeps the old head, the PR has the new one
-    type O = { dirty?: number; moved?: number; movedAt?: number; ownLags?: boolean; unreadable?: number; numbered?: boolean; stackBase?: string; draft?: number; merged?: number; inserted?: boolean; direct?: number; stacks?: number; rebased?: number; lastReadFails?: boolean; headReadFails?: boolean; repoReadFails?: boolean; retargeted?: number };
+    type O = { dirty?: number; moved?: number; movedAt?: number; ownLags?: boolean; unreadable?: number; numbered?: boolean; stackBase?: string; draft?: number; merged?: number; inserted?: boolean; direct?: number; stacks?: number; rebased?: number; lastReadFails?: boolean; headReadFails?: boolean; repoReadFails?: boolean; retargeted?: number; stateNow?: Record<number, string> };
     const stack = async (args: string[], o: O = {}) => {
       const calls: string[][] = [];
       const out: string[] = [];
@@ -2266,19 +2200,20 @@ describe("merge command merges only on verdict merge", () => {
           if (later && o.inserted) prs.splice(1, 0, { number: 9, head: "9".repeat(40), ref: "feat/x", draft: false, merged: false });
           return remote(prs, o.stackBase);
         }
+        // the read just before the merge, all the PRs in one: the head the PR has, its base, its merge state
+        if (a[0] === "api" && a[1] === "graphql" && a.some((x) => x.includes("defaultBranchRef"))) {
+          if (o.repoReadFails || (o.headReadFails && reads > 0)) throw new Error("timeout");
+          return liveAnswer(a, Object.fromEntries([5, 6, 7].map((pr) => [pr, { head: reads >= (o.movedAt ?? 1) && o.moved === pr ? "e".repeat(40) : HEADS[pr]!, base: reads > 0 && o.retargeted === pr ? "feat/other" : baseOf(pr), state: o.stateNow?.[pr] }])))!;
+        }
         if (a[0] === "pr" && a[1] === "view") {
           const pr = Number(a[2]);
-          if (a.includes("-q") && o.headReadFails && reads > 1) throw new Error("timeout");
-          if (a.includes("-q")) return `${reads - 1 >= (o.movedAt ?? 1) && o.moved === pr ? "e".repeat(40) : HEADS[pr]} ${reads > 1 && o.retargeted === pr ? "feat/other" : baseOf(pr)}\n`;
           if (o.rebased === pr) return JSON.stringify(view({ baseRefName: "feat/other", headRefName: branchOf(pr), headRefOid: HEADS[pr] }));
           if (o.unreadable === pr) throw new Error("network");
           return JSON.stringify(view({ baseRefName: baseOf(pr), headRefName: branchOf(pr), headRefOid: HEADS[pr], ...(o.dirty === pr ? { mergeStateStatus: "DIRTY" } : {}), }));
         }
-        if (a[0] === "repo") {
-          // the judgement reads the default branch once; mergePr reads it again
-          if (o.repoReadFails && calls.filter((c) => c[0] === "repo").length > 1) throw new Error("timeout");
-          return "main\n";
-        }
+        // the judgement reads the default branch by the REST api (not gh's GraphQL `repo view`); mergePr reads it again by `repo view`
+        if (a.includes(".default_branch")) return "main\n";
+        if (a[0] === "repo") return "main\n";
         if (a[0] === "pr" && a[1] === "list") return "[]";
         if (a[0] === "pr" || a[0] === "stack") return "";
         return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
@@ -2342,8 +2277,10 @@ describe("merge command merges only on verdict merge", () => {
         if (a[0] === "stack") envs.push(env);
         if (a[0] === "api" && /\/stacks\/\d+$/.test(a[1]!)) return notFound();
         if (a[0] === "api" && a[1]!.includes("/stacks?")) return remote([{ number: 7, head: SHA, ref: "feat/c" }]);
-        if (a[0] === "pr" && a[1] === "view") return a.includes("-q") ? `${SHA} main\n` : JSON.stringify(view());
-        if (a[0] === "repo") return "main\n";
+        const live = liveAnswer(a, { 7: { head: SHA, base: "main" } });
+        if (live) return live;
+        if (a[0] === "pr" && a[1] === "view") return JSON.stringify(view());
+        if (a[0] === "repo" || a.includes(".default_branch")) return "main\n";
         if (a[0] === "pr" && a[1] === "list") return "[]";
         if (a[0] === "pr" || a[0] === "stack") return "";
         return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
@@ -2387,8 +2324,8 @@ describe("merge command merges only on verdict merge", () => {
   });
 
   test("--allow-large merges only with the app's grant of the head", async () => {
-    const large = { files: [{ path: "rescue/run.sh", additions: 1, deletions: 0, changeType: "MODIFIED" }] };
-    // the app's records have the main review and the attacking review; the rescue recheck is not recorded, so the person's grant is what it takes
+    const large = { files: [{ path: "src/auth/session.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }] };
+    // the app's records have the main review and the attacking review; the asked kind (security:words) has no record, so the person's grant is what it takes
     const records = (o: Parameters<typeof appWith>[1], attack = true) => appWith([reviewJob(SHA, { pr: 7, repo: REPO }), ...(attack ? [reviewJob(SHA, { pr: 7, repo: REPO, as: "attack" })] : [])], o);
     const go = (o: Parameters<typeof appWith>[1], args = ["7", "--merge", "--allow-large"], attack = true) => gate(args, view(large), { app: records(o, attack) });
     expect(await go({ granted: false })).toMatchObject({ code: 1, merges: [] });
@@ -2400,10 +2337,69 @@ describe("merge command merges only on verdict merge", () => {
     expect(await go({ granted: true }, ["7", "--allow-large"])).toMatchObject({ code: 0, merges: [] });
   });
 
+  test("a stop that asks carries the question in the output, from the PR's own title and body; a merge or a stop that asks nothing carries none", async () => {
+    const body = "## 概要 / Summary\n\nマージ判定の読み方を変えた。\n\n## ゲートの変更\n\n- 指示のファイルでは止まらなくなる（緩くなる）\n\n## テスト\n\n- 秘密のメモ\n";
+    const ask = { files: [{ path: "scripts/merge-gate.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }] };
+    const run = (v: Record<string, unknown>) => async (a: string[]) => {
+      if (a[0] === "pr" && a[1] === "view") return JSON.stringify(a.includes("title,body,headRefOid") ? { title: "feat: gate reads less", body, headRefOid: (v as { headRefOid?: string }).headRefOid } : v);
+      return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
+    };
+    const out = async (v: Record<string, unknown>, args = ["7"]) => {
+      const lines: string[] = [];
+      const code = await main(args, run(v), (l) => lines.push(l), () => {}, () => REPO, undefined, undefined, reviewed({ 7: SHA }, true));
+      return { code, json: JSON.parse(lines.join("\n")) };
+    };
+    const asked = await out(view(ask));
+    expect(asked.code).toBe(1);
+    expect(asked.json.question).toBe([
+      "PR #7 をマージしてよいか。マージ判定が、ゲート・ホスト・GitHub の権限などに触る変更として聞いている。",
+      "Task の題が読めなかったので PR #7 の題: feat: gate reads less",
+      "実装したこと: マージ判定の読み方を変えた。",
+      "触れるもの:",
+      "- マージ判定・許可・昇格の判定そのものを変える（security:gates）: scripts/merge-gate.ts",
+      "何が変わるか（PR 本文の `## ゲートの変更`）:\n- 指示のファイルでは止まらなくなる（緩くなる）",
+      "許可するなら、次の 1 文をそのまま返信する: PR #7 をマージしてよい",
+    ].join("\n"));
+    expect(asked.json.question).not.toContain("秘密のメモ");
+    // a granted run that merges, and a PR that asks nothing, print no question
+    expect((await out(view())).json).not.toHaveProperty("question");
+    // a stop that asks nothing of the person (a failing CI only) prints no question either
+    expect((await out(view({ mergeStateStatus: "DIRTY" }))).json).not.toHaveProperty("question");
+  });
+
+  test("the question is printed only while a person's permission is still asked: not after the recorded grant lifted it, and the prose is of the judged head", async () => {
+    const body = "## 概要\n\n読み方を変えた。\n\n## ゲートの変更\n\n- 緩くなる\n";
+    const ask = { files: [{ path: "scripts/merge-gate.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }] };
+    const records = (o: Parameters<typeof appWith>[1]) => appWith([reviewJob(SHA, { pr: 7, repo: REPO }), reviewJob(SHA, { pr: 7, repo: REPO, as: "attack" })], o);
+    const out = async (v: Record<string, unknown>, o: { granted?: boolean; ci?: boolean; proseHead?: string }, args = ["7", "--allow-large"]) => {
+      const lines: string[] = [];
+      const run = async (a: string[]) => {
+        if (a[0] === "pr" && a[1] === "view") return JSON.stringify(a.includes("title,body,headRefOid") ? { title: "feat: gate reads less", body, headRefOid: o.proseHead ?? SHA } : v);
+        return JSON.stringify(a[1]?.includes("/actions/runs") ? (o.ci === false ? { workflow_runs: [] } : runs) : {});
+      };
+      const code = await main(args, run, (l) => lines.push(l), () => {}, () => REPO, undefined, undefined, records({ granted: o.granted }));
+      return { code, json: JSON.parse(lines.join("\n")) };
+    };
+    // asked and not granted: the question is there
+    expect((await out(view(ask), { granted: false })).json.question).toContain("PR #7 をマージしてよい");
+    // granted, --allow-large lifts the ask, only the CI is missing: it is not a question for the person
+    const waiting = await out(view(ask), { granted: true, ci: false });
+    expect(waiting).toMatchObject({ code: 1, json: { verdict: "stop" } });
+    expect(waiting.json.ask).toEqual(["security:gates"]);
+    expect(waiting.json).not.toHaveProperty("question");
+    // the prose read for another head is not paired with these facts: the question says it was not read
+    const other = (await out(view(ask), { granted: false, proseHead: "f".repeat(40) })).json.question as string;
+    expect(other).toContain("判定した head の PR 本文が読めなかった");
+    expect(other).not.toContain("読み方を変えた");
+    expect(other).not.toContain("feat: gate reads less");
+  });
+
   test("a failed merge is exit 1 with gh's first line", async () => {
     const errs: string[] = [];
     const code = await main(["7", "--merge"], async (a) => {
       if (a[0] === "pr" && a[1] === "merge") throw new Error("gh pr merge failed: not mergeable\nmore");
+      const live = liveAnswer(a, { 7: { head: SHA, base: "main" } });
+      if (live) return live;
       if (a[0] === "pr") return JSON.stringify(view());
       return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
     }, () => {}, (e) => errs.push(e), undefined, undefined, undefined, reviewed({ 7: SHA }));
@@ -2475,15 +2471,14 @@ describe("in a Task the gate is the app's job", () => {
   });
 });
 
-describe("merge-gate reads GitHub, not the stored backlog", () => {
-  test("it does not import the daemon's database or the stored backlog: a PR's head, reviews, checks and protection are read from gh each time", async () => {
-    const src = await Bun.file(new URL("./merge-gate.ts", import.meta.url)).text();
-    const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]!);
-    // a local change (--change) has no other place than the app: its view, through the kit's client, never a PR's
-    expect(imports.filter((i) => /packages\/core|db|backlog|sqlite|parallel-guard/.test(i))).toEqual(["../ops-kit/src/backlog-client.ts"]);
-    // readPr (a PR) never reads it
-    expect(src.slice(src.indexOf("export async function readPr("), src.indexOf("/** A local change as")).includes("Backlog")).toBe(false);
-    expect(src).not.toMatch(/bun:sqlite|switchboard\.db|readStoredBacklog|listBacklogRecords/);
+describe("merge-gate reads the stored backlog only through the kit's client", () => {
+  test("neither file imports the daemon's database or the stored backlog's own code: the app's records come by the kit's client (a PR's values, its Issues, a local change)", async () => {
+    for (const file of ["./merge-gate.ts", "./merge-gate-stored.ts"]) {
+      const src = await Bun.file(new URL(file, import.meta.url)).text();
+      const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]!);
+      expect(imports.filter((i) => /packages\/core|db|sqlite|parallel-guard/.test(i) || (/backlog/.test(i) && i !== "../ops-kit/src/backlog-client.ts"))).toEqual([]);
+      expect(src).not.toMatch(/bun:sqlite|switchboard\.db|readStoredBacklog|listBacklogRecords/);
+    }
   });
 });
 
@@ -2758,15 +2753,15 @@ describe("local change", () => {
     expect(g.j.reasons).toEqual(["mergeStateStatus が CLEAN でない: CLOSED"]);
   });
 
-  test("(f) over 300 lines: [再チェック size], lifted by its mark of the head", async () => {
+  test("(f) over 300 lines: large, and merges with the review and the CI in place (size asks nothing and waits for no ruling)", async () => {
     const r = fresh(301);
     const g = await gate(r, [REVIEW, pass(r)]);
-    expect(g.code).toBe(1);
-    expect(g.j).toMatchObject({ impact: "large", recheck: ["size"], reasons: [expect.stringMatching(/^\[再チェック size\] .*301 行/)] });
-    const marked = await gate(r, [REVIEW, pass(r), arbiterJob("HEAD", {}, OF)]);
-    expect(marked.code).toBe(0);
-    // a comment of the mark lifts nothing
-    expect((await gate(r, [REVIEW, pass(r), { body: `[recheck] size pass ${r.tip("sb/5-x")}`, createdAt: "2026-01-04T00:00:00Z" }])).code).toBe(1);
+    expect(g.code).toBe(0);
+    expect(g.j).toMatchObject({ verdict: "merge", impact: "large", ask: [], recheck: [], reasons: [] });
+    // the main review is still what it takes: without it the change stops on that alone
+    const unreviewed = await gate(r, [pass(r)]);
+    expect(unreviewed.code).toBe(1);
+    expect(unreviewed.j.reasons).toEqual([expect.stringContaining("主レビューの仕事の記録が無い")]);
   });
 
   test("readChange instructions and limits", async () => {
@@ -2785,14 +2780,14 @@ describe("local change", () => {
     r.git("checkout", "-q", "main");
     const g = await gate(r, [REVIEW, pass(r)]);
     expect(g.code).toBe(1);
-    expect(g.j.ask).toEqual(["instructions", "limits"]);
+    // CLAUDE.md asks nothing; the raised limit is still asked, and the instruction file beside other files is no mix
+    expect(g.j.ask).toEqual(["limits"]);
     expect(g.j.recheck).toEqual([]);
-    expect(g.j.reasons).toContain("[聞く] 検査の上限・許可リストを上げる: scripts/perf-budget.json local.journeys.launch.layoutCount: 7 → 10");
-    // the limit file beside CLAUDE.md is a mix: split, and no yes lifts it, whatever kinds it names
-    expect(g.j.reasons).toContainEqual(expect.stringContaining("[分ける] 指示のファイル（CLAUDE.md）とほかのファイル（scripts/perf-budget.json, src/b.ts）"));
+    expect(g.j.reasons).toEqual(["[聞く] 検査の上限・許可リストを上げる: scripts/perf-budget.json local.journeys.launch.layoutCount: 7 → 10"]);
+    expect(g.j.question).toContain("検査の上限・許可リストを上げる");
     const lifted = await gate(r, [REVIEW, pass(r)], ["--allow-large"], "OPEN", { granted: true });
-    expect(lifted.code).toBe(1);
-    expect(lifted.j.reasons.filter((x: string) => x.startsWith("[聞く]"))).toEqual([]);
+    expect(lifted.code).toBe(0);
+    expect(lifted.j.reasons).toEqual([]);
   });
 
   describe("host files and renames, from git alone", () => {
@@ -2840,11 +2835,11 @@ describe("local change", () => {
       r.git("commit", "-q", "-m", "rules");
       r.git("checkout", "-q", "main");
       const g = await gate(r, [REVIEW, pass(r)]);
-      expect(g.j.ask).toContain("instructions");
-      expect(g.j.reasons).toContainEqual(expect.stringContaining("[聞く] 指示のファイル: 文書/CLAUDE.md"));
+      // read by its plain path it is an instruction file: large (the main review is asked for), and asks nothing
+      expect(g.j).toMatchObject({ impact: "large", ask: [], verdict: "merge" });
     });
 
-    test("CLAUDE.md renamed out of an instruction path: asked and split, as on GitHub", async () => {
+    test("CLAUDE.md renamed out of an instruction path asks nothing and is no mix, as on GitHub", async () => {
       const r = fresh();
       writeFileSync(join(r.dir, "CLAUDE.md"), "a rule\n");
       r.git("add", "-A");
@@ -2856,8 +2851,8 @@ describe("local change", () => {
       r.git("commit", "-q", "-m", "move");
       r.git("checkout", "-q", "main");
       const g = await gate(r, [REVIEW, pass(r)]);
-      expect(g.j.ask).toContain("instructions");
-      expect(g.j.reasons).toContainEqual(expect.stringMatching(/^\[分ける\] 指示のファイル（CLAUDE\.md）とほかのファイル（.*docs\/old-rules\.md/));
+      expect(g.j.ask).toEqual([]);
+      expect(g.j.reasons.some((r: string) => r.startsWith("[聞く]") || r.startsWith("[分ける]"))).toBe(false);
     });
 
     test("product code renamed into a fixture path is asked by its old path (a rename is a file removed and a file added)", async () => {
@@ -3051,43 +3046,97 @@ describe("local change", () => {
   });
 });
 
-describe("reversibility table", () => {
-  const W = mkdtempSync(join(tmpdir(), "switchboard.t3718.test."));
-  afterAll(() => rmSync(W, { recursive: true, force: true }));
-  const table = () => JSON.parse(require("node:fs").readFileSync(REVERSIBILITY_PATH, "utf8"));
-  const write = (name: string, t: unknown) => { const p = join(W, name); writeFileSync(p, JSON.stringify(t)); return p; };
+describe("the question to the person (askQuestion)", () => {
+  const body = [
+    "<!-- template note -->",
+    "## 概要 / Summary",
+    "",
+    "マージ判定が指示のファイルで止まらないようにした。",
+    "二行目も同じ段落。",
+    "",
+    "二つ目の段落は載らない。",
+    "",
+    "## ゲートの変更",
+    "",
+    "- `[分ける]` の止まりが無くなる（緩くなる）",
+    "",
+    "```",
+    "## 偽の見出し",
+    "```",
+    "",
+    "## テスト",
+    "",
+    "- 本文のほかの節の中身",
+  ].join("\n");
+  const j = (ask: Array<(typeof ASK_KINDS)[number]>, askPaths: Record<string, string[]>) => ({ ask, askPaths }) as Parameters<typeof askQuestion>[0];
 
-  test("derives the ask and recheck kinds from the table (the owner moved security:docs, security:tests and security:lockfile to a recheck, and gate-support is one)", () => {
-    expect(ASK_KINDS).toEqual([...SECURITY_KINDS.filter((k) => !MOVED.includes(k)), "instructions", "limits"]);
-    expect(RECHECK_KINDS).toEqual(["security:docs", "security:tests", "security:lockfile", "security:gate-support", "size", "responsibility", "migration", "rescue", "design-rules"]);
+  test("with every part: the Task's title, what was implemented, what is touched by kind, what changes, and the sentence that grants", () => {
+    expect(askQuestion(j(["security:gates"], { "security:gates": ["scripts/merge-gate.ts", "scripts/local-ci.ts"] }), { subject: "PR #12", taskTitle: "マージ判定の止まりを減らす", prTitle: "feat: less", body })).toBe([
+      "PR #12 をマージしてよいか。マージ判定が、ゲート・ホスト・GitHub の権限などに触る変更として聞いている。",
+      "Task: マージ判定の止まりを減らす",
+      "実装したこと: マージ判定が指示のファイルで止まらないようにした。 二行目も同じ段落。",
+      "触れるもの:",
+      "- マージ判定・許可・昇格の判定そのものを変える（security:gates）: scripts/merge-gate.ts, scripts/local-ci.ts",
+      "何が変わるか（PR 本文の `## ゲートの変更`）:\n- `[分ける]` の止まりが無くなる（緩くなる）\n\n```\n## 偽の見出し\n```",
+      "許可するなら、次の 1 文をそのまま返信する: PR #12 をマージしてよい",
+    ].join("\n"));
   });
 
-  test("moving a kind to irreversible moves it to the ask side", () => {
-    const t = table();
-    t.rows.find((r: { gateKind: string }) => r.gateKind === "size").answer = "irreversible";
-    const d = loadReversibility(write("size.json", t));
-    expect(d.ask).toContain("size" as never);
-    expect(d.recheck).not.toContain("size");
+  test("the section about what changes is missing: the question says so and does not make one up; the body outside the two sections never goes in", () => {
+    const q = askQuestion(j(["security:host"], { "security:host": ["aws/host/x.sh"] }), { subject: "PR #3", taskTitle: "T", body: "## 概要\n\nホストを変えた。\n\n## テスト\n\n- 本文のほかの節の中身\n" });
+    expect(q).toContain("ゲートの何が変わるかが PR 本文に書かれていない（`## ゲートの変更` の節が無いか、空）");
+    expect(q).not.toContain("何が変わるか（PR 本文");
+    expect(q).not.toContain("本文のほかの節の中身");
+    expect(q).toContain("実装したこと: ホストを変えた。");
+    // a section with only a comment in it is empty
+    expect(askQuestion(j(["security:host"], { "security:host": ["aws/host/x.sh"] }), { subject: "PR #3", body: "## 概要\n\nx\n\n## ゲートの変更\n\n<!-- 書く -->\n" })).toContain("書かれていない");
+    // no body read at all, no title at all
+    const none = askQuestion(j(["security:github"], { "security:github": [".github/workflows/ci.yml"] }), { subject: "変更 L7" });
+    expect(none).toContain("Task の題: 読めなかった");
+    expect(none).toContain("実装したこと: 判定した head の PR 本文が読めなかった");
+    expect(none).toContain("判定した head の PR 本文が読めなかったので分からない");
+    expect(none.endsWith("許可するなら、次の 1 文をそのまま返信する: 変更 L7 をマージしてよい")).toBe(true);
   });
 
-  test("a table with a missing kind, an unknown answer or a repeated kind throws with the reason", () => {
-    const t = table();
-    t.rows = t.rows.filter((r: { gateKind: string }) => r.gateKind !== "migration");
-    expect(() => loadReversibility(write("missing.json", t))).toThrow(/kinds missing: migration/);
-    const u = table();
-    u.rows[0].answer = "maybe";
-    expect(() => loadReversibility(write("answer.json", u))).toThrow(/unknown answer "maybe"/);
-    const d = table();
-    d.rows.push({ ...d.rows.find((r: { gateKind: string }) => r.gateKind === "size") });
-    expect(() => loadReversibility(write("dup.json", d))).toThrow(/size appears twice/);
-    const a = table();
-    a.answers.push("maybe");
-    a.rows.find((r: { gateKind: string }) => r.gateKind === "security:docs").answer = "maybe";
-    expect(() => loadReversibility(write("own-answer.json", a))).toThrow(/answers must be/);
-    const e = table();
-    e.effects.push("weather");
-    e.rows[0].effect = "weather";
-    expect(() => loadReversibility(write("own-effect.json", e))).toThrow(/effects must be/);
+  test("several ask kinds: one line each in the kinds' order with its own meaning and paths", () => {
+    const q = askQuestion(j(["security:words", "security:github", "security:gates", "security:host", "limits"], {
+      "security:words": ["src/auth.ts"], "security:github": [".github/workflows/ci.yml"], "security:gates": ["scripts/merge-gate.ts"], "security:host": ["aws/host/a.sh"], limits: ["scripts/perf-budget.json x: 7 → 10"],
+    }), { subject: "PR #1", taskTitle: "T", body: "## 概要\n\nx\n" });
+    expect(q.split("\n").filter((l) => l.startsWith("- "))).toEqual([
+      "- 認証・秘密・権限などの名前のファイルを変える（security:words）: src/auth.ts",
+      "- GitHub の設定（ワークフロー・テンプレートなど）を変える（security:github）: .github/workflows/ci.yml",
+      "- マージ判定・許可・昇格の判定そのものを変える（security:gates）: scripts/merge-gate.ts",
+      "- 起動のたびに root で走るホストのスクリプトを変える（security:host）: aws/host/a.sh",
+      "- 検査の上限・許可リストを上げる（limits）: scripts/perf-budget.json x: 7 → 10",
+    ]);
+  });
+
+  test("a long summary is cut, and the Task's title is not swapped for the PR's when it is read", () => {
+    const long = `## 概要\n\n${"あ".repeat(500)}\n`;
+    const q = askQuestion(j(["limits"], { limits: ["x"] }), { subject: "PR #1", taskTitle: "T", prTitle: "P", body: long });
+    expect(q).toContain(`実装したこと: ${"あ".repeat(300)}…`);
+    expect(q).toContain("Task: T");
+    expect(q).not.toContain("P\n");
+  });
+
+  test("bodySection: the section under the heading up to the next heading; code fences and comments are no headings; none = empty", () => {
+    expect(bodySection(body, "ゲートの変更")).toContain("止まりが無くなる");
+    expect(bodySection(body, "ゲートの変更")).not.toContain("テスト");
+    expect(bodySection("## A\nx", "ゲートの変更")).toBe("");
+    expect(bodySection("## ゲートの変更 / Gate\ny\n## B\nz", "ゲートの変更")).toBe("y");
+    // the whole name: a heading that only starts with it is another section, the bilingual suffix form and trailing blanks are the same one
+    expect(bodySection("## ゲートの変更点の一覧\nx\n## B\nz", "ゲートの変更")).toBe("");
+    expect(bodySection("## ゲートの変更点の一覧\nx\n## ゲートの変更\ny", "ゲートの変更")).toBe("y");
+    expect(bodySection("## ゲートの変更  \ny", "ゲートの変更")).toBe("y");
+    expect(bodySection("## 概要 / Summary\ny", "概要")).toBe("y");
+  });
+});
+
+describe("ask and recheck kinds", () => {
+  test("the kinds asked of the user and the kinds lifted by a ruling: the gate, the host, GitHub's permissions, the secret words and the raised limits are asked", () => {
+    // security:lockfile is in neither list: the attacking review reads it, nothing is asked or waited for
+    expect(ASK_KINDS).toEqual(["security:words", "security:github", "security:gates", "security:host", "limits"]);
+    expect(RECHECK_KINDS).toEqual(["security:docs", "security:tests", "security:gate-support", "responsibility", "rescue", "design-rules"]);
   });
 });
 

@@ -1,10 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { commentOnGithub, createOnGithub, editOnGithub, listFromGithub, viewFromGithub, type Project } from "./backlog-github.ts";
-import { readyGateCheck } from "./gate-keys.ts";
+import { commentOnGithub, createOnGithub, editOnGithub, formatPull, listFromGithub, pullFromGithub, viewFromGithub, type Project, type PullRead } from "./backlog-github.ts";
 import { projectOf, type OpsConfig } from "./config.ts";
 import { repoOf, type GhClient } from "./gh.ts";
 import { fieldChoice, setField, UsageError } from "./set.ts";
@@ -27,7 +25,7 @@ export const triageUsage = (phase: boolean) => `triage <issue> <priority> ${phas
 export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [--state open|closed|all] [--fresh] [--json]
       保存済みの Issue を、取得の時刻と同期の状態つきで出す（行: #番号 type OPEN|CLOSED Status 題）。GitHub には問い合わせない
       --search: 題の部分一致（大文字小文字を区別しない）/ --label: すべてを持つもの / --state: 既定 open
-  backlog view <issue> [--change] [--fresh] [--json] [--body-out]
+  backlog view <issue> [--change] [--pull] [--fresh] [--json] [--body-out]
       Issue 1 件（本文、コメント、Project のフィールド、送信待ち、同期の状態）。<issue> は番号か、ここで作ってまだ番号の無い Issue の localId。保留中の編集（競合・失敗・結果不明）は「保留:」の行に理由つき
   backlog retry <issue>
       GitHub が受け付けなかった（失敗で保留中の）編集を、原因を直した後に全部送り直す（アプリの Task の中だけ）。無ければ 1
@@ -37,6 +35,7 @@ export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [
       --allow-empty: 本文が空（空白と改行だけも）でも送る。無ければ空の本文は送らず 1（前段の失敗で空になった本文を保存しない）
       --head / --base: PR の代わりのローカルの「変更」として作る（両方そろえる。GitHub の workspace では Issue と別に 1 から番号が付き、GitHub には送らない）
       --pr <n>: その「変更」が代わりをする GitHub の PR（GitHub の workspace だけ。GitHub が使えない間の切り替え）
+      --pull（view）: <issue> を PR として読む。head・base・状態・ラベル・変更ファイル・mergeStateStatus・スタックの上下を、最終取得の時刻と出所つきで出す。アプリが保存した PR はアプリから読み GitHub を呼ばない。BACKLOG_URL が無い・保存に無い（404 / 409）ときは GitHub に聞く
       --change（view / edit / comment）: <issue> を Issue ではなくローカルの「変更」の番号として読む・書く
   backlog edit <issue> [--title <t>] [--body-file <f|->] [--rev <版>] [--add-label <l>]... [--remove-label <l>]... [--state open|closed]
                [--reason completed|not-planned] [--milestone <m> | --no-milestone] [--parent <n> | --no-parent] [--allow-empty]
@@ -136,7 +135,11 @@ export interface BacklogIo {
 }
 
 /** The app answered no (4xx): the edit or the read is refused. */
-class Refused extends Error {}
+class Refused extends Error {
+  constructor(message: string, readonly status: number | null = null) {
+    super(message);
+  }
+}
 /** It cannot be told: the app is not reached, answered 5xx / 424, or has not imported the repository. `status`: the app's answer, if any. */
 export class BacklogUnknown extends Error {
   constructor(message: string, readonly status: number | null = null) {
@@ -221,6 +224,7 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
     const asJson = has("--json");
     // the number names the workspace's local change, not the Issue (a GitHub workspace numbers them apart)
     const asChange = has("--change");
+    const asPull = has("--pull");
     const mark = asChange ? "&change=1" : "";
     const api = client(env, opts.fetch ?? fetch);
     // outside the app's Task: GitHub itself, in the same shape. Never when BACKLOG_URL is set and the app is down
@@ -251,6 +255,7 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
     // what the Project's commands say on GitHub goes to stderr: stdout keeps the lines the app's answers give
     const note = (s: string) => io.err(s);
     if (direct && explicit !== undefined) throw new Refused("--workspace はアプリの Task の中だけ（BACKLOG_URL が無いので GitHub に直接つなぐ）");
+    if (asPull && (sub !== "view" || asChange)) throw new Refused("--pull は view だけ（--change とは一緒に使えない）");
     if (asChange && (direct || (sub !== "view" && sub !== "edit" && sub !== "comment"))) throw new Refused("--change は view / edit / comment だけ（ローカルの変更はアプリにある。BACKLOG_URL が要る）");
     const githubRepo = async () => {
       const [owner, name] = (await repoName(env, opts.cwd)).split("/") as [string, string];
@@ -275,11 +280,6 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
     };
     const edit = async (ref: string, body: Record<string, unknown>, showRevision = false, onSaved?: (saved: Detail | null) => void) => {
       const ws = await workspace();
-      if (!asChange && env.BACKLOG_URL && /^[0-9]+$/.test(issueRef(ref)) && (body.fields as Record<string, unknown> | undefined)?.Status === "Ready") {
-        const read = async (n: number) => (await api("GET", `/${n}?workspaceId=${encodeURIComponent(ws.workspaceId)}`)) as Detail;
-        const why = await readyGateCheck(read, Number(issueRef(ref)), opts.cwd, repoTop(opts.cwd));
-        if (why) throw new Refused(`Ready にしません: ${why}`);
-      }
       await api("PATCH", `/${encodeURIComponent(issueRef(ref))}${asChange ? "?change=1" : ""}`, { workspaceId: ws.workspaceId, ...body }, await taskProof(env, opts.fetch ?? fetch));
       // pending or not shows in `view` (送信待ち): a backlog kept in the app is applied at once
       if (!showRevision) io.out(`#${issueRef(ref)} を保存しました`);
@@ -327,7 +327,41 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
       case "view": {
         const bodyOut = has("--body-out");
         const [ref, ...extra] = args;
-        if (!ref || extra.length) throw new Refused("backlog view <issue> [--change] [--fresh] [--json] [--body-out]");
+        if (!ref || extra.length) throw new Refused("backlog view <issue> [--change] [--pull] [--fresh] [--json] [--body-out]");
+        if (asPull && bodyOut) throw new Refused("--pull と --body-out は一緒に使えない（PR に本文のファイルは無い）");
+        if (asPull) {
+          const shown = (r: PullRead) => io.out(asJson ? JSON.stringify(r) : formatPull(r, jst(r.fetchedAt)));
+          const github = async () => shown(await pullFromGithub(opts.gh!, await githubRepo(), number(ref)));
+          if (direct) {
+            await github();
+            return 0;
+          }
+          // a repository the app has not registered or never imported is asked of GitHub, as without the app
+          const looked = await lookWorkspace(api, env, { workspace: explicit, cwd: opts.cwd });
+          if (!looked.ws || looked.ws.syncedAt === null) {
+            if (!opts.gh) throw new Unknown(looked.wanted);
+            await github();
+            return 0;
+          }
+          const ws = looked.ws;
+          if (fresh) await settle(ws);
+          try {
+            const r = (await api("GET", `/${encodeURIComponent(issueRef(ref))}?workspaceId=${encodeURIComponent(ws.workspaceId)}&pull=1`)) as Omit<PullRead, "source">;
+            // a daemon older than the kit does not know pull=1 and answers the Issue: that is not a stored PR
+            if (r?.pull?.number !== number(ref) || !Array.isArray(r.stack?.above)) {
+              if (!opts.gh) throw new Unknown(`アプリの答えが PR の形でない（--pull を知らない版）: #${ref}`);
+              await github();
+              return 0;
+            }
+            shown({ ...r, source: "stored" });
+          } catch (e) {
+            // not stored (404) or the repository not imported (409): GitHub is asked; the app not reached stays unknown
+            const status = e instanceof Refused || e instanceof Unknown ? e.status : null;
+            if ((status !== 404 && status !== 409) || !opts.gh) throw e;
+            await github();
+          }
+          return 0;
+        }
         if (bodyOut && (direct || !env.OPS_KIT_TASK_ID)) throw new Refused("--body-out はアプリの Task の中だけ（本文のファイルは Task の一時フォルダに CLI が作る。Task の外では view --json の .issue.body と .bodyRevision を使う）");
         if (direct) {
           const d = await viewFromGithub(direct.gh, await githubRepo(), await direct.project(), number(ref));
@@ -459,10 +493,8 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
         }
         const ws = await workspace();
         // the comment goes as this Task's (`taskProof`): the app ends only the turn of the Task that proves the question is its own
-        const made = (await api("POST", `/${number(ref)}/comment${asChange ? "?change=1" : ""}`, { workspaceId: ws.workspaceId, text: body }, await taskProof(env, opts.fetch ?? fetch))) as { waits?: unknown } | null;
+        await api("POST", `/${number(ref)}/comment${asChange ? "?change=1" : ""}`, { workspaceId: ws.workspaceId, text: body }, await taskProof(env, opts.fetch ?? fetch));
         io.out(`#${number(ref)} にコメントを保存しました`);
-        // a question that said 推奨で進める and may not go on: it waits for the person, and the work stops here
-        if (typeof made?.waits === "string") io.out(`この問いは「推奨で進める」では進められません（${made.waits}）。アプリは止めて待つ問いとして判断待ちに出しました。推奨の案で作業を続けず、ここで作業を終えて回答を待ってください`);
         return 0;
       }
       case "set": {
@@ -727,7 +759,7 @@ export function client(env: Record<string, string | undefined>, f: Fetch) {
     const message = `backlog: ${res.status} ${(answer as { error?: string } | null)?.error ?? res.statusText}`;
     // 409 on a read / a fresh, and 424, are a backlog not imported or not readable now: unknown, never "none"
     if (res.status >= 500 || res.status === 424 || res.status === 401 || (res.status === 409 && (method === "GET" || path === "/sync"))) throw new Unknown(message, res.status);
-    throw new Refused(message);
+    throw new Refused(message, res.status);
   };
 }
 
@@ -779,17 +811,6 @@ export async function mergeGranted(env: Record<string, string | undefined>, repo
   } catch {
     return null;
   }
-}
-
-/** The names at the top of the clone's HEAD (`dir` for a directory), from any directory of the clone; empty when git cannot read it. */
-export function repoTop(cwd?: string): { name: string; dir: boolean }[] {
-  // --full-tree: from a subdirectory, ls-tree would list that directory instead of the top
-  const r = spawnSync("git", ["ls-tree", "--full-tree", "HEAD"], { cwd, encoding: "utf8" });
-  if (r.status !== 0) return [];
-  return r.stdout.split("\n").flatMap((l) => {
-    const m = /^\d+ (\w+) \S+\t(.+)$/.exec(l);
-    return m ? [{ name: m[2]!, dir: m[1] === "tree" }] : [];
-  });
 }
 
 /** The repository the backlog commands act on: GH_REPO, else origin; GitHub is never asked for it. */

@@ -31,7 +31,7 @@ export function asksRoutes(sc: Pick<ServerContext, "grantSource" | "currentAsks"
       POST: async (req, srv) => {
         const parsed = AskAnswerInput.safeParse(await req.json().catch(() => null));
         if (!parsed.success) return sc.bad(parsed.error.message);
-        const { id, answer, policy, taskIds, askIds, stopIds, seenGrant } = parsed.data;
+        const { id, answer, policy, taskIds, askIds, stopIds } = parsed.data;
         // a batch is answered by pressing its one button: never a policy, never a text of the person's own
         if (id.startsWith("batch:")) {
           if (policy || answer.kind !== "allow") return sc.bad("まとまりへの回答は allow だけです（方針には保存できません）");
@@ -73,7 +73,7 @@ export function asksRoutes(sc: Pick<ServerContext, "grantSource" | "currentAsks"
         }
         // how the answer came in is kept with a merge grant read from it (merge-grants.ts): a call that does not look like
         // the screen's still answers the question, and its grant is recorded as a bare call's, which no check counts
-        const r = await sc.submitAnswer(id, answer, policy, null, null, false, (await sc.grantSource(req, srv)).via, seenGrant);
+        const r = await sc.submitAnswer(id, answer, policy, null, null, false, (await sc.grantSource(req, srv)).via);
         return sc.json(r.body, r.status);
       },
     },

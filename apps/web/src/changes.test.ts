@@ -26,10 +26,10 @@ test("changeMarks: none / the pass of the head and base now / a base moved since
   const marked = [
     { body: "[claude] review\n\n### Intent", createdAt: at(1) },
     { body: `[local-ci] pass ${H} base=${B}\n\n表`, createdAt: at(2) },
-    { body: `[recheck] size pass ${H}`, createdAt: at(3) },
+    { body: `[recheck] security:docs pass ${H}`, createdAt: at(3) },
     { body: `[recheck] responsibility pass ${B}`, createdAt: at(3) },
   ];
-  expect(changeMarks(marked, refs)).toEqual({ review: { runner: "claude", at: at(1) }, localCi: "pass", rechecks: ["size"] });
+  expect(changeMarks(marked, refs)).toEqual({ review: { runner: "claude", at: at(1) }, localCi: "pass", rechecks: ["security:docs"] });
   expect(changeMarks(marked, { head: H, base: B2 }).localCi).toBe("stale");
   expect(changeMarks([...marked, { body: `[local-ci] fail ${H} base=${B}`, createdAt: at(4) }], refs).localCi).toBe("fail");
   // a fail of an older base is a fail, as merge-gate says it

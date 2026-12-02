@@ -104,7 +104,7 @@ The branches of the form "if CLAUDE.md names it … otherwise …" are kept: wha
 | `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `cription: PR を「実装したのと同` | `same` | split | names the main reviewer, which the review setting decides |
 | `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `複数のレビューを集める（主レビュアー 1 +` | `on` | split | steps for the extra reviewer |
 | `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `レビューは主レビュアーの 1 つ（必要なら` | `off` | split | steps for the extra reviewer |
-| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `主レビュアーは、アプリのレビューの設定（別の` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `主レビュアーはアプリのレビューの設定（別の` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `主レビュアーは **Codex**（実装した` | `other+codex` | split | names the main reviewer, which the review setting decides |
 | `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `主レビュアーは **Claude Code*` | `other+claude` | split | names the main reviewer, which the review setting decides |
 | `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `レビュアーは **Claude Code の` | `same+claude` | split | names the main reviewer, which the review setting decides |
@@ -114,85 +114,61 @@ The branches of the form "if CLAUDE.md names it … otherwise …" are kept: wha
 | `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `主レビュアーが利用上限なら、**待たずに実装` | `other` | split | names the main reviewer, which the review setting decides |
 | `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `Codex の 5 時間枠が **0.9 以` | `other+codex` | split | names the main reviewer, which the review setting decides |
 | `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `Claude の枠（週間上限なども）が上限、` | `other+claude` | split | names the main reviewer, which the review setting decides |
-| `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `- 材料と指示は 1 と同じ fresh c` | `other` | split | names the main reviewer, which the review setting decides |
-| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `（実装したランナーの Claude）を名指しして` | `other+codex+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `（実装したランナーの Codex）を名指しして` | `other+claude+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `review+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `- 直接走らせて代替するなら、2 の代替のラ` | `other+out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `実装したランナーの Claude を名指しして` | `other+codex+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `実装したランナーの Codex を名指しして` | `other+claude+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `- 直接走らせて代替するなら、2 の代替のランナーの側のコマンド。` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `で実際のランナーを who にし、要約の` | `other` | split | names the main reviewer, which the review setting decides |
 | `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `待たずに Codex の新しいセッションで代替する（その 1 回だけ` | `same+claude` | split | names the main reviewer, which the review setting decides |
 | `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `待たずに Claude の新しいセッションで代替する（その 1 回だけ` | `same+codex` | split | names the main reviewer, which the review setting decides |
-| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `設定と違うもう片方の Codex を名指しして` | `same+claude+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `設定と違うもう片方の Claude を名指しして` | `same+codex+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `review+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `- 直接走らせて代替するなら、2 のもう片方のランナー` | `same+out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `もう片方の Codex を名指しして` | `same+claude+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `review+reviewer+task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `もう片方の Claude を名指しして` | `same+codex+in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `上限でないときにこの印を付けない` | `same` | split | names the main reviewer, which the review setting decides |
 | `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `主レビュアーは自分のシェルで走らせず、アプリ` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `$N --runner codex --c` | `in+codex` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `$N --runner claude --c` | `in+claude` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `request が出す `job#<id>` と JSON を止まりの報告に書き` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `アプリの Task の外では直接走らせる。読` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `mergeGate` | `ops-kit/skills/cross-runner-review/SKILL.md` | `マージ判定が名指しの外のファイルを数える` | `on` | split | the list of files outside the Task's named paths comes from the merge gate, which only a repository that names one has |
+| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `アプリの Task の外では、アプリのレビューの仕事と同じ引数で直接走らせる` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `mergeGate` | `ops-kit/skills/cross-runner-review/SKILL.md` | `マージ判定があるリポジトリでは `scope.md`` | `on` | split | the list of files outside the Task's named paths comes from the merge gate, which only a repository that names one has |
 | `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `が名指しし、有効の条件を満たしていれば、ど` | `on` | split | steps for the extra reviewer |
-| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `主レビュアーを仕事に頼んだらそこでターンを終` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task+extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `）は枠を通さないので仕事にしない。主レビュア` | `in+on` | split | steps for the extra reviewer |
-| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `直接走らせるとき（アプリの Task の外）` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `直接走らせるときは `--idle 900`` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `レビューは重い処理の枠（席）を取らず` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `追加のレビュアー（ローカルモデルなら 50K` | `on` | split | steps for the extra reviewer |
-| `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `ex "$M/codex.md"   #` | `other+codex` | split | names the main reviewer, which the review setting decides |
-| `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `e "$M/claude.md"   #` | `other+claude` | split | names the main reviewer, which the review setting decides |
-| `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `codex "$M/codex.md" '` | `same+codex` | split | names the main reviewer, which the review setting decides |
-| `review+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `laude "$M/claude.md" '` | `same+claude` | split | names the main reviewer, which the review setting decides |
+| `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `"$M/<runner>.md"   # 0 の代替で頼んだとき` | `other` | split | names the main reviewer, which the review setting decides |
+| `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `'   # 0 で上限のためもう片方に代替したとき` | `same` | split | names the main reviewer, which the review setting decides |
 | `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `post_review $N <extra>` | `on` | split | steps for the extra reviewer |
-| `reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `PREV=_review/codex.md` | `codex` | split | names the main reviewer, which the review setting decides |
-| `reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `PREV=_review/claude.md` | `claude` | split | names the main reviewer, which the review setting decides |
-| `task+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `の行は流さない）、WHO=codex、RC` | `in+codex` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `task+reviewer` | `ops-kit/skills/cross-runner-review/SKILL.md` | `の行は流さない）、WHO=claude、R` | `in+claude` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `task` | `ops-kit/skills/cross-runner-review/SKILL.md` | `# アプリの Task の外では直接走らせる` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `# 0 の代替で頼んだ見` | `other` | split | names the main reviewer, which the review setting decides |
+| `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `NOTE=   # 0 の代替なら、その印の続き` | `other` | split | names the main reviewer, which the review setting decides |
 | `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `NOTE='（同じランナーの別セッション。設` | `same` | split | names the main reviewer, which the review setting decides |
-| `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `/ nit c / question d）。` | `off` | split | steps for the extra reviewer |
-| `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `/ nit c / question d）、` | `on` | split | steps for the extra reviewer |
-| `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `- 追加のレビュアーを待ってマージを止める（` | `on` | split | steps for the extra reviewer |
 | `task` | `ops-kit/skills/doc-to-slides/SKILL.md` | `（渡し方は成果物の登` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `runner` | `ops-kit/skills/issue-workflow/SKILL.md` | `を読む（中身は CLAUDE.md を指す` | `codex` | split | the runner's own tool or file |
 | `backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `この workspace の Task は` | `app` | split | issues live on GitHub, or only in the app |
 | `runner` | `ops-kit/skills/issue-workflow/SKILL.md` | `AskUserQuestio` | `claude` | split | the runner's own tool or file |
 | `runner` | `ops-kit/skills/issue-workflow/SKILL.md` | `request_user_input` | `codex` | split | the runner's own tool or file |
-| `task+backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `がある）、照会のたびに GitHub へは` | `in+github` | split | issues live on GitHub, or only in the app |
-| `task+backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `がある。GitHub 連携の無い work` | `in+app` | split | issues live on GitHub, or only in the app |
-| `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `（アプリが Task に渡す）があればアプリの` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `Project にはアプリが入れる（--field` | `in` | split | the app adds an Issue a Task creates to the Project; outside a Task only `--field` does |
-| `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `アプリの Task の外では --field が無いと` | `out` | split | the app adds an Issue a Task creates to the Project; outside a Task only `--field` does |
+| `task+backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `コマンドはアプリの保存値を読み書きする（`BACKLOG_URL` がある）` | `in+github` | split | issues live on GitHub, or only in the app |
+| `task+backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `GitHub 連携の無い workspace: コマンドはアプリの保存値だけを` | `in+app` | split | issues live on GitHub, or only in the app |
+| `task` | `ops-kit/skills/issue-workflow/SKILL.md` | ``BACKLOG_URL` があればアプリの保存値を読み書きし、無ければ` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `Project にはアプリが入れる` | `in` | split | the app adds an Issue a Task creates to the Project; outside a Task only `--field` does |
+| `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `--field が無いと Project に入らない` | `out` | split | the app adds an Issue a Task creates to the Project; outside a Task only `--field` does |
 | `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `ops-kit task send <tas` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `task+backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `未知の選択肢は送信で失敗する` | `in+github` | split | issues live on GitHub, or only in the app |
-| `task+backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `未知の選択肢は断られる` | `in+app` | split | issues live on GitHub, or only in the app |
-| `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `未知の選択肢は、BACKLOG_URL が無ければ` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `質問ツールの無いランナー・アプリの外では` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task` | `ops-kit/skills/issue-workflow/SKILL.md` | `エージェント管理アプリの外（Task の id が無い）では` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `runner` | `ops-kit/skills/issue-workflow/SKILL.md` | `Codex の承認機構は` | `codex` | split | the runner's own tool or file |
 | `runner` | `ops-kit/skills/issue-workflow/SKILL.md` | `ランナーの承認つきの実行（` | `codex` | split | the loopback refusal comes from the sandbox only Codex Tasks run in (permission-modes.md); the whole section is Codex's |
 | `task` | `ops-kit/skills/pbi-complete/SKILL.md` | `- main の作業ツリーには触らない（wo` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task` | `ops-kit/skills/pbi-complete/SKILL.md` | `- エージェント管理アプリの Task とし` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `review+reviewer` | `ops-kit/skills/pbi-complete/SKILL.md` | `ーの利用上限の見方は CLAUDE.md。C` | `other+codex` | split | names the main reviewer, which the review setting decides |
-| `review+reviewer` | `ops-kit/skills/pbi-complete/SKILL.md` | `の見方は CLAUDE.md。主レビュアー（` | `other+claude` | split | names the main reviewer, which the review setting decides |
-| `review` | `ops-kit/skills/pbi-complete/SKILL.md` | `の見方は CLAUDE.md。主レビュアーは` | `same` | split | names the main reviewer, which the review setting decides |
-| `extra` | `ops-kit/skills/pbi-complete/SKILL.md` | `- 同じ材料を CLAUDE.md の追加の` | `on` | split | steps for the extra reviewer |
+| `review+reviewer` | `ops-kit/skills/pbi-complete/SKILL.md` | `枠: 見方は CLAUDE.md。Codex の 5 時間枠` | `other+codex` | split | names the main reviewer, which the review setting decides |
+| `review+reviewer` | `ops-kit/skills/pbi-complete/SKILL.md` | `枠: 見方は CLAUDE.md。主レビュアー（` | `other+claude` | split | names the main reviewer, which the review setting decides |
+| `review` | `ops-kit/skills/pbi-complete/SKILL.md` | `枠: 見方は CLAUDE.md。主レビュアーは` | `same` | split | names the main reviewer, which the review setting decides |
+| `extra` | `ops-kit/skills/pbi-complete/SKILL.md` | `- 同じ材料を追加のレビュアーに渡すこと` | `on` | split | steps for the extra reviewer |
 | `task` | `ops-kit/skills/pbi-complete/SKILL.md` | `ops-kit job request re` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task` | `ops-kit/skills/pbi-complete/SKILL.md` | `アプリの Task の外では Bash の` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task` | `ops-kit/skills/pbi-complete/SKILL.md` | `ops-kit job request lo` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `mergeGate+task` | `ops-kit/skills/pbi-complete/SKILL.md` | `があるリポジトリのアプリの Task）。通` | `on+in` | split | the check in front of `gh` exists only where a merge gate is named |
+| `mergeGate+task` | `ops-kit/skills/pbi-complete/SKILL.md` | ``gh` の前段が止める。通る` | `on+in` | split | the check in front of `gh` exists only where a merge gate is named |
 | `mergeGate` | `ops-kit/skills/pbi-complete/SKILL.md` | `マージ判定のコマンドが無いリポジトリでは` | `off` | split | a named merge gate judges and merges with --merge / --merge-stack, so the steps for a repository without one are not carried |
-| `mergeGate` | `ops-kit/skills/pbi-complete/SKILL.md` | `が無いリポジトリ（CLAUDE.md がマージ判定を名指ししない` | `off` | split | same |
-| `reviewer+extra` | `ops-kit/skills/pbi-complete/SKILL.md` | `レビュー（codex/<extra` | `codex+on` | split | steps for the extra reviewer |
-| `reviewer+extra` | `ops-kit/skills/pbi-complete/SKILL.md` | `ビュー（codex）` | `codex+off` | split | steps for the extra reviewer |
-| `reviewer+extra` | `ops-kit/skills/pbi-complete/SKILL.md` | `レビュー（claude/<extra>）` | `claude+on` | split | steps for the extra reviewer |
-| `reviewer+extra` | `ops-kit/skills/pbi-complete/SKILL.md` | `レビュー（claude）` | `claude+off` | split | steps for the extra reviewer |
+| `mergeGate` | `ops-kit/skills/pbi-complete/SKILL.md` | `に `--merge` / `--merge-stack` が無いリポジトリでは` | `off` | split | same |
 | `task` | `ops-kit/skills/public-release-gate/SKILL.md` | `env -u CLAUDECODE -u C` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `backlog` | `ops-kit/skills/request-to-backlog/SKILL.md` | `y Points・元要望への参照）にして G` | `github` | split | issues live on GitHub, or only in the app |
 | `backlog` | `ops-kit/skills/request-to-backlog/SKILL.md` | `ry Points・元要望への参照）にしてア` | `app` | split | issues live on GitHub, or only in the app |
 | `backlog` | `ops-kit/skills/request-to-backlog/SKILL.md` | `作った Issue は番号が付くまで` | `github` | split | issues live on GitHub, or only in the app |
 | `backlog` | `ops-kit/skills/request-to-backlog/SKILL.md` | `作った Issue は作成で番号が付く（Gi` | `app` | split | issues live on GitHub, or only in the app |
-| `task` | `ops-kit/skills/request-to-backlog/SKILL.md` | `（exit 2 になるのはアプリに届かない・` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `extra` | `ops-kit/skills/review-triage-and-merge/SKILL.md` | `（追加のレビュアーは未着でもよく、届いたら転` | `on` | split | steps for the extra reviewer |
 | `mergeGate+task` | `ops-kit/skills/review-triage-and-merge/SKILL.md` | `PR #<n> を判定の外でマージし` | `on+in` | split | the check in front of `gh` exists only where a merge gate is named |
 | `backlog` | `ops-kit/skills/stacked-pr-delivery/SKILL.md` | `は Task の PR だけで、手順が残る` | `github` | split | issues live on GitHub, or only in the app |
@@ -202,16 +178,14 @@ The branches of the form "if CLAUDE.md names it … otherwise …" are kept: wha
 | `backlog` | `ops-kit/skills/task-to-pr/SKILL.md` | `# 題: feat(core): … (T` | `app` | split | issues live on GitHub, or only in the app |
 | `task` | `ops-kit/skills/task-to-pr/SKILL.md` | `がローカル CI を名指しするとき）: 自` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `task` | `ops-kit/skills/task-to-pr/SKILL.md` | `がローカル CI を名指しするとき）: ア` | `out` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
-| `backlog` | `ops-kit/skills/task-to-pr/SKILL.md` | `Closes #<Task>。<何を・なぜ。` | `github` | split | issues live on GitHub, or only in the app |
+| `backlog` | `ops-kit/skills/task-to-pr/SKILL.md` | `（手順が残るなら` | `github` | split | issues live on GitHub, or only in the app |
 | `backlog` | `ops-kit/skills/task-to-pr/SKILL.md` | `（上の 1 行はこの節の先頭に、それだけで置` | `app` | split | issues live on GitHub, or only in the app |
 | `extra` | `ops-kit/skills/review-triage-and-merge/SKILL.md` | `<extra> ` | `on` | split | steps for the extra reviewer |
-| `backlog` | `ops-kit/skills/cross-runner-review/SKILL.md` | `単独行の Backlog-Task: N（ローカルのバックログ` | both | keep | one chain of commands reads the Task number in every form a PR body can carry; splitting it would fork the script |
 | `extra` | `ops-kit/skills/issue-workflow/SKILL.md` | `追加のレビュアー（任意。例: ローカルモデル）とその呼び方` | both | keep | a line of the checklist of what a repository declares in its CLAUDE.md, not a step |
 | `review` | `ops-kit/skills/public-release-gate/SKILL.md` | `別のランナーや提供者へ送る経路` | both | keep | a seed of what to inspect in the tree, not the review setting |
 | `review` | `ops-kit/skills/public-release-gate/SKILL.md` | `片方のランナーを別のランナーで代替する` | both | keep | the gate always runs both runners; the line says not to substitute one |
 | `CLAUDE.md` | `ops-kit/skills/pbi-complete/SKILL.md` | `CLAUDE.md が名指しする` | both | keep | a value the repository states in prose (a command, a procedure); the app does not know it when a Task starts |
 | `CLAUDE.md` | `ops-kit/skills/task-to-pr/SKILL.md` | `CLAUDE.md が名指しする` | both | keep | same: the repository states it in prose |
-| `CLAUDE.md` | `ops-kit/skills/review-triage-and-merge/SKILL.md` | `CLAUDE.md が名指し` | both | keep | same: the repository states it in prose |
 | `CLAUDE.md` | `ops-kit/skills/issue-workflow/SKILL.md` | `使う側のリポジトリが持つもの` | both | keep | the section that lists what each repository states; every "if CLAUDE.md names it" branch of the skills resolves there |
 | `forge` | `ops-kit/skills/pbi-complete/SKILL.md` | `Stacked PR（gh stack）で積み` | both | keep | the description names stacked PRs although a repository without a remote uses local changes; whether the repository has a remote is not one of the conditions, and the body says what to do instead (the `ローカルの変更では` paragraphs) |
 | `forge` | `ops-kit/skills/stacked-pr-delivery/SKILL.md` | `ローカルの変更では` | both | keep | same: the paragraph for a repository without a remote stays next to the PR steps |

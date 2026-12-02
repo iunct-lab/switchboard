@@ -1,4 +1,4 @@
-// test-reads: packages/core/src/main.ts
+// test-reads: packages/core/src/main.ts packages/core/src/schema-baseline.json packages/core/src/db.ts packages/core/src/db/
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, closeSync, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";

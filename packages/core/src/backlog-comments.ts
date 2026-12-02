@@ -3,8 +3,7 @@
  * of each, the answers that let a PBI proceed, and the marks the stage Tasks leave.
  */
 import type { ProceedingQuestion } from "@switchboard/protocol";
-import { readdirSync } from "node:fs";
-import { proceedLine, proceedRefusal, type AskPlace } from "../../../ops-kit/src/reversibility.ts";
+import { proceedLine } from "../../../ops-kit/src/ask-line.ts";
 import type { BacklogIssueData, BacklogItem } from "@switchboard/protocol";
 import type { BacklogWorkspace } from "./backlog-gh.ts";
 
@@ -59,13 +58,6 @@ export function questionsAnswered(body: string, asked: readonly number[]): numbe
 const namedLine = (said: string, at: string): string => `${said} — 問い ${at}`;
 export const proceedAnswerLine = (q: { at: string; recommended: string }, said: { same: true; batch?: boolean } | { same: false; choice: string | null }): string =>
   namedLine(said.same ? `${PROCEED_CONFIRMED} ${q.recommended}${said.batch ? "（まとめて）" : ""}` : `${PROCEED_OVERTURNED} ${q.recommended} → ${said.choice ?? "自由文"}`, q.at);
-/**
- * The first line of the `## 回答` the app writes to such a question that stopped and asked instead (its kind could not
- * go on): nothing was confirmed or overturned, so the line only names the question (asked at `at`). Without it the
- * answer reads as one to the newest question before it (`proceedingAnswer`), so with two such questions on an Issue an
- * answer to the older one would count for the newer, and the older would stay open.
- */
-export const stoppedAnswerLine = (at: string): string => namedLine("**止めて聞く問いへの回答**", at);
 /** A `## 回答` that only confirms a recommendation: nothing goes on from it, so it is not the answer a stage waits for. */
 export const isConfirmation = (body: string) => body.split("\n").some((l) => l.trim().startsWith(PROCEED_CONFIRMED));
 /** The newest `## 回答` that asks for work: one that only confirms a recommendation (`PROCEED_CONFIRMED`) is passed over. */
@@ -97,66 +89,20 @@ export function proceedingAnswer(comments: Comment[], q: { at: string }): { at: 
   return null;
 }
 
-/** The names at the top of a checkout, as the paths in an Issue's body are read against; empty when it cannot be read. */
-export function checkoutTop(root: string): { name: string; dir: boolean }[] {
-  try {
-    return readdirSync(root, { withFileTypes: true }).map((e) => ({ name: e.name, dir: e.isDirectory() }));
-  } catch {
-    return [];
-  }
-}
-
-/** Whether the work may go on from a question asked on `issue` with its recommendation: the reason it may not, or null. */
-export type ProceedCheck = (body: string, issue: BacklogIssueData) => string | null;
-
 /**
- * Where a question asked on `issue` stands (`AskPlace`): the Issue, its PBI (itself, or its parent) with that PBI's
- * Tasks, and the top of the checkout. A PBI not among `issues` is not known (null): the kind `task-order` is refused then.
+ * The questions whose 進め方 line says 推奨で進める, on any stored Issue, closed ones too. Its PBI is the Issue itself or
+ * its parent. Not listed: the newest question of an open Issue labelled `needs-decision` (the label says the work waits:
+ * it is asked as a waiting decision), and one answered, or whose PBI closed, more than ASK_HISTORY_MS ago.
  */
-export function askPlaceOf(issue: BacklogIssueData, issues: ReadonlyMap<number, BacklogIssueData>, top: { name: string; dir: boolean }[]): AskPlace {
-  const pbi = issue.labels.includes("type:pbi") ? issue : issue.parent !== null ? issues.get(issue.parent) : undefined;
-  return { issue: { number: issue.number, body: issue.body ?? "", labels: issue.labels }, pbi: pbi?.labels.includes("type:pbi") ? { number: pbi.number, tasks: pbi.subIssues } : null, top };
-}
-
-/** The check of a stored backlog: the table, the stop words and the question's place among `issues` (`top` is read once, when first needed). */
-export function proceedCheckOf(issues: ReadonlyMap<number, BacklogIssueData>, top: () => { name: string; dir: boolean }[]): ProceedCheck {
-  let names: { name: string; dir: boolean }[] | undefined;
-  return (body, issue) => proceedRefusal(body, undefined, askPlaceOf(issue, issues, (names ??= top())));
-}
-
-/** With no place known, nothing that says 推奨で進める goes on (the kind cannot be checked). */
-const noPlace: ProceedCheck = (body) => proceedRefusal(body);
-
-/**
- * The newest `## 判断待ち` of an Issue when it says 推奨で進める, the reversibility table does not let it go on
- * (`proceedRefusal`) and no `## 回答` came to it: the Issue waits for the person exactly as one labelled
- * `needs-decision` does (it is not picked, its question is asked as a waiting decision), although its writer put no label.
- * null = there is no such question.
- */
-export function refusedProceeding(comments: Comment[], issue: BacklogIssueData, refuses: ProceedCheck = noPlace): { at: string; why: string } | null {
-  const d = latestDecision(comments);
-  if (!d || proceedLine(d.body)?.said !== "recommended") return null;
-  const why = refuses(d.body, issue);
-  return why !== null && proceedingAnswer(comments, { at: d.at }) === null ? { at: d.at, why } : null;
-}
-
-/**
- * The questions whose 進め方 line says 推奨で進める, on any stored Issue, closed ones too. Whether the work may really go
- * on from one is not its writer's to say: the reversibility table decides (`proceedRefusal` — the kind named on the line,
- * listed as compensable, the question's place agreeing with that kind, no stop word). One the table refuses carries the reason (`stopped`) and is asked of the person
- * as a question that waits, label or not; nothing in the comment's text can turn that off. Its PBI is the Issue itself or its parent. Not listed: the newest question of an open Issue labelled
- * `needs-decision` (the label says the work waits: it is asked as a waiting decision), and one answered, or whose PBI
- * closed, more than ASK_HISTORY_MS ago.
- */
-export function proceedingOf(ws: Pick<BacklogWorkspace, "id" | "name">, issues: ReadonlyMap<number, BacklogIssueData>, commentsOf: (n: number) => Comment[], now: number, refuses: ProceedCheck = noPlace): ProceedingQuestion[] {
+export function proceedingOf(ws: Pick<BacklogWorkspace, "id" | "name">, issues: ReadonlyMap<number, BacklogIssueData>, commentsOf: (n: number) => Comment[], now: number): ProceedingQuestion[] {
   const out: ProceedingQuestion[] = [];
   const old = (at: string | null) => at !== null && now - Date.parse(at) > ASK_HISTORY_MS;
   for (const i of issues.values()) {
     const nodes = commentsOf(i.number);
     const asked = nodes.filter((c) => c.body.trimStart().startsWith(DECISION_HEADING) && proceedLine(c.body)?.said === "recommended");
     if (!asked.length) continue;
-    // the newest question of an open Issue that waits (labelled, or refused by the table) is the item's waiting decision, not listed here
-    const waiting = i.state === "OPEN" && (i.labels.includes("needs-decision") || refusedProceeding(nodes, i, refuses)) ? latestDecision(nodes)?.at : undefined;
+    // the newest question of an open Issue that waits (labelled) is the item's waiting decision, not listed here
+    const waiting = i.state === "OPEN" && i.labels.includes("needs-decision") ? latestDecision(nodes)?.at : undefined;
     const parent = i.labels.includes("type:pbi") || i.parent === null ? undefined : issues.get(i.parent);
     const pbi = parent ?? i;
     const closedAt = pbi.state === "CLOSED" ? (pbi.closedAt ?? pbi.updatedAt) : null;
@@ -165,7 +111,7 @@ export function proceedingOf(ws: Pick<BacklogWorkspace, "id" | "name">, issues: 
       if (c.createdAt === waiting) continue;
       const answer = proceedingAnswer(nodes, { at: c.createdAt });
       if (old(answer?.at ?? null)) continue;
-      out.push({ workspaceId: ws.id, workspaceName: ws.name, issue: { number: i.number, url: i.url }, pbi: { number: pbi.number, title: pbi.title, url: pbi.url, open: pbi.state === "OPEN" }, body: c.body, at: c.createdAt, answer, closedAt, stopped: refuses(c.body, i) });
+      out.push({ workspaceId: ws.id, workspaceName: ws.name, issue: { number: i.number, url: i.url }, pbi: { number: pbi.number, title: pbi.title, url: pbi.url, open: pbi.state === "OPEN" }, body: c.body, at: c.createdAt, answer, closedAt });
     }
   }
   return out.sort((a, b) => b.at.localeCompare(a.at));

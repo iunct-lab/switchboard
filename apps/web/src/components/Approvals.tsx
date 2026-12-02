@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, PendingApproval, PolicyInput } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
-import { seenGrantOf } from "../api/asks.ts";
 import { ArtifactBody } from "./Artifacts.tsx";
 import { DeviceAuth } from "./DeviceAuth.tsx";
 import { WaitGroups, type WaitFailure } from "./WaitGroups.tsx";
@@ -496,7 +495,7 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
       setAnsweredRows((r) => [...r, here]);
     };
     api
-      .answerAsk(x.id, answer, policy, seenGrantOf(x))
+      .answerAsk(x.id, answer, policy)
       .then((r) => {
         if (wait) setWaitAnswered((w) => new Map(w).set(x.id, answer.kind === "choice" && answer.choice === wait.keep ? "keep" : "stop"));
         else done({ ask: r.ask ?? x, changes: r.changes.length ? r.changes : undefined });

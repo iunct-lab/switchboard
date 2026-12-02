@@ -14,7 +14,7 @@ describe("words to a check, a stop with an empty grant", () => {
     expect(answersOf({ kind: "stop", needs: "person", state: "open", grant: s!.grant, choices: [], questions: [], blockers: [], proceeding: false })).toEqual(["text"]);
   });
   test("is answered by words to that check (seen grant: none)", () => {
-    const answers = stopsAnswered({ id: "check:t1:1", kind: "check", grant: null }, words, [rec], new Set([rec.id]), null)!;
+    const answers = stopsAnswered({ id: "check:t1:1", kind: "check", grant: null }, words, [rec], new Set([rec.id]))!;
     expect(answers).not.toBeNull();
     expect(answers(rec)).toBe(true);
   });
@@ -22,7 +22,7 @@ describe("words to a check, a stop with an empty grant", () => {
     const own = { ...rec, id: "t1/s0", op: "pick", target: "file", grant: null, at: 500 };
     const records = [own, rec];
     const card = reduceStops(records).find((x) => x.op === "pick")!;
-    const answers = stopsAnswered({ id: stopAskId(card), kind: "stop", grant: null }, { kind: "text", text: "a.md" }, records, new Set([own.id, rec.id]), null)!;
+    const answers = stopsAnswered({ id: stopAskId(card), kind: "stop", grant: null }, { kind: "text", text: "a.md" }, records, new Set([own.id, rec.id]))!;
     expect(answers).not.toBeNull();
     expect([own, rec].map(answers)).toEqual([true, true]);
   });

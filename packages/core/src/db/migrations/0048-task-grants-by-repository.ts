@@ -14,7 +14,9 @@ function run(db: Database) {
     db.transaction(() => {
       const repoOf = "(SELECT lower(json_extract(w.backlog_source, '$.repository')) FROM tasks t JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = g.task_id)";
       db.exec(`INSERT OR IGNORE INTO task_grants (task_id, repo, kind, target, by, source, at) SELECT g.task_id, ${repoOf}, g.kind, g.target, '${OWNER}', '', g.at FROM merge_grants g WHERE ${repoOf} IS NOT NULL`);
-      db.exec(`INSERT OR IGNORE INTO task_scope_stops (task_id, repo, issue, pr, at) SELECT g.task_id, ${repoOf}, g.issue, g.pr, g.at FROM merge_scope_stops g WHERE ${repoOf} IS NOT NULL`);
+      // the stop tables are gone from a fresh schema (dropped by 0067): only a database that still has both copies them
+      const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('task_scope_stops', 'merge_scope_stops')").all() as unknown[]).length;
+      if (tables === 2) db.exec(`INSERT OR IGNORE INTO task_scope_stops (task_id, repo, issue, pr, at) SELECT g.task_id, ${repoOf}, g.issue, g.pr, g.at FROM merge_scope_stops g WHERE ${repoOf} IS NOT NULL`);
       const used = db.query("SELECT json FROM settings WHERE key = 'mergeGrantAnswers'").get() as { json: string } | null;
       const spent = db.query(`INSERT OR IGNORE INTO task_grants (task_id, repo, kind, target, by, source, at) VALUES ('', '', 'spent', 0, '${OWNER}', ?, 0)`);
       for (const id of used ? (JSON.parse(used.json) as unknown[]) : []) if (typeof id === "string" && id) spent.run(id);

@@ -155,7 +155,8 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
   const base = `origin/${info.baseRefName}`;
   const added = addedLines(io.git(out, ["diff", "-U0", "--no-color", "--no-ext-diff", `${base}...HEAD`]));
   const hitsFor = (ws: string[]): Hit[] => oldPathHits(io.git(out, ["grep", "-n", "-I", "-F", "--no-color", ...ws.flatMap((w) => ["-e", w])], [0, 1]), added);
-  put("old-paths.md", oldPathsReport(prMd, hitsFor).text + "\n");
+  const oldPaths = oldPathsReport(prMd, hitsFor).text;
+  if (oldPaths) put("old-paths.md", oldPaths + "\n");
 
   if (o.gate) {
     // like the skill: an empty answer leaves the file out, and the gate's exit code does not stop the material

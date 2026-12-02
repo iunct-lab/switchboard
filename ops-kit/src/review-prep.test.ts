@@ -13,7 +13,7 @@ const PR_BODY = "Closes #50。\n\n## 古い前提を持つ既存の箇所\nな�
 const TASK_MD = "#50 Task\n\n## 親 PBI\n\n#40\n\n## やること\nx #99\n";
 const PBI_MD = "#40 PBI\n\n## 元要望\n\n#30（本文）\n\n## スコープ外\nなし\n";
 
-function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: string; comments?: unknown[] } = {}) {
+function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: string; comments?: unknown[]; body?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ops-kit.review-prep."));
   const out = join(root, "repo.review7");
   const calls: string[] = [];
@@ -29,7 +29,7 @@ function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: str
       }
       if (a[0] === "pr" && a[1] === "diff") return "diff --git a/x b/x\n";
       if (a[0] === "pr" && a.includes("comments")) return JSON.stringify({ comments: opts.comments ?? [] });
-      if (a[0] === "pr") return JSON.stringify({ headRefName: "sb/50-x", baseRefName: "main", number: 7, title: "feat: x", body: PR_BODY, url: "https://example.test/pr/7" });
+      if (a[0] === "pr") return JSON.stringify({ headRefName: "sb/50-x", baseRefName: "main", number: 7, title: "feat: x", body: opts.body ?? PR_BODY, url: "https://example.test/pr/7" });
       if (a[0] === "api") return JSON.stringify([[]]);
       throw new Error(`unexpected gh ${a}`);
     },
@@ -93,7 +93,7 @@ describe("prepareReview", () => {
     const s = setup({ gate: true, viewpoints: "## 観点: size\n" });
     try {
       await s.run();
-      expect(readdirSync(s.m).sort()).toEqual(["design-docs.txt", "design-rules.md", "diff.patch", "old-paths.md", "pbi.md", "pr.md", "prep.md", "prompt.md", "request.md", "scope.md", "task.md", "viewpoints.md"]);
+      expect(readdirSync(s.m).sort()).toEqual(["design-docs.txt", "design-rules.md", "diff.patch", "pbi.md", "pr.md", "prep.md", "prompt.md", "request.md", "scope.md", "task.md", "viewpoints.md"]);
       expect(readFileSync(join(s.m, "pr.md"), "utf8")).toBe(`# PR #7 feat: x\nhttps://example.test/pr/7\n\n${PR_BODY}\n`);
       expect(readFileSync(join(s.m, "design-docs.txt"), "utf8")).toBe("a.md\nb.md\n");
       expect(readFileSync(join(s.m, "request.md"), "utf8")).toBe("#30 request");
@@ -131,6 +131,20 @@ describe("prepareReview", () => {
       expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("failed (exit 1)");
     } finally {
       rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("old-paths.md is written only for a description that has the item", async () => {
+    const without = setup();
+    const withItem = setup({ body: "Closes #50。\n\n- 古い前提を持つ既存の箇所: なし（新しいコマンド）\n" });
+    try {
+      await without.run();
+      await withItem.run();
+      expect(existsSync(join(without.m, "old-paths.md"))).toBe(false);
+      expect(readFileSync(join(withItem.m, "old-paths.md"), "utf8")).toContain("says none apply");
+    } finally {
+      rmSync(without.root, { recursive: true, force: true });
+      rmSync(withItem.root, { recursive: true, force: true });
     }
   });
 

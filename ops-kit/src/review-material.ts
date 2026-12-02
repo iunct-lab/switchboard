@@ -174,11 +174,11 @@ export function unlistedHits(body: string, hits: Hit[]): Hit[] {
 const SHOWN = 200;
 const shown = (hits: Hit[]) => [...hits.slice(0, SHOWN).map((h) => `- \`${h.path}:${h.line}\` ${rowText(h)}`), ...(hits.length > SHOWN ? [`- (${hits.length - SHOWN} more)`] : [])];
 
-/** What the reviewer reads about the list (`_review/old-paths.md`), and whether the list is complete for its own words. */
+/** What the reviewer reads about the list (`_review/old-paths.md`), and whether the list is complete for its own words. A description without the item has nothing to compare: empty text, ok. */
 export function oldPathsReport(body: string, hitsFor: (words: string[]) => Hit[]): { ok: boolean; text: string } {
   const head = "# Old assumptions: places outside the change that use the words the PR description names";
   const words = oldPathWords(body);
-  if (words === null) return { ok: false, text: `${head}\nThe PR description has no \`${OLD_PATHS_ITEM}\` item.` };
+  if (words === null) return { ok: true, text: "" };
   if (!words.length) return { ok: true, text: `${head}\nThe PR description says none apply: ${itemLine(body)!.trim()}` };
   const hits = hitsFor(words);
   const missing = unlistedHits(body, hits);

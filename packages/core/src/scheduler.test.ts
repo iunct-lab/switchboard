@@ -815,7 +815,7 @@ describe("scheduler approval-window", () => {
 
   test("approval-window: the firing's line counts the questions going on by their recommendation per Workspace, and has none when there are none", async () => {
     const at = "2026-10-01T00:00:00Z";
-    const asked = (workspaceName: string, issue: number, answer: { at: string; body: string } | null = null) => ({ workspaceId: `ws_${workspaceName}`, workspaceName, issue: { number: issue, url: "" }, pbi: { number: issue, title: "t", url: "", open: true }, body: "## 判断待ち\n**進め方**: 推奨で進める（種類: implementation-choice）", at, answer, closedAt: null, stopped: null });
+    const asked = (workspaceName: string, issue: number, answer: { at: string; body: string } | null = null) => ({ workspaceId: `ws_${workspaceName}`, workspaceName, issue: { number: issue, url: "" }, pbi: { number: issue, title: "t", url: "", open: true }, body: "## 判断待ち\n**進め方**: 推奨で進める（種類: implementation-choice）", at, answer, closedAt: null });
     const t = Date.parse(at) + 1000;
     // two Workspaces; one already looked at is not counted
     const asks = proceedingAsks([asked("other-repo", 1), asked("switchboard", 2), asked("switchboard", 3), asked("switchboard", 4, { at, body: "## 回答\nA" })], t);

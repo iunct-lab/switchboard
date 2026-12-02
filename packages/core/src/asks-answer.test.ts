@@ -7,7 +7,7 @@ import type { AgentEvent, Ask, AskAnswerResult, AskQuestion, AskChanged, AskList
 import { mergeGranted } from "../../../ops-kit/src/backlog-client.ts";
 import { importing } from "../fixtures/github-import.ts";
 import { REPORT_LANGUAGE_LINE, StopReport } from "./stops.ts";
-import { answerStoredDecision, commentStoredIssue, screenAnswer } from "./backlog-edit.ts";
+import { answerStoredDecision, askStoredDecision, commentStoredIssue, screenAnswer } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { loadConfig } from "./config.ts";
 import { readPolicies, writePolicies } from "./policies.ts";
@@ -98,10 +98,7 @@ async function boot(gh: GhRunner, adapter: RunnerAdapter = holding, pulls: Array
 const asks = async (base: string) => ((await (await fetch(`${base}/api/asks`)).json()) as AskList).asks;
 const decisionOf306 = async (base: string) => (await asks(base)).find((a) => a.kind === "decision" && a.pbi?.number === 306)!;
 /** The screen's answer: the headers a browser adds on its own page (`page: false` = a bare call, as a Task's curl sends). */
-/** An answer in words or by an option to a Task's stop or check carries the grant the question shows now, as the screen sends it, unless `more` names `seenGrant` (even as undefined: the old form with none). */
 const answer = async (base: string, id: string, a: unknown, page = true, more: object = {}) => {
-  const kind = (a as { kind?: string }).kind;
-  if (!("seenGrant" in more) && (id.startsWith("stop:") || id.startsWith("check:")) && kind !== "grant") more = { ...more, seenGrant: (await asks(base)).find((x) => x.id === id)?.grant ?? null };
   return fetch(`${base}/api/asks/answer`, { method: "POST", headers: page ? { origin: base, "sec-fetch-site": "same-origin" } : {}, body: JSON.stringify({ id, answer: a, ...more }) });
 };
 /** What waits to be sent to GitHub: per operation, its Issue's number, kind, field and what is sent. */
@@ -344,7 +341,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
       await started;
       const second = await fetch(`${base}/api/backlog/306/answer`, { method: "POST", headers: { origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: meta().id, text: "B で", at: new Date(ask.at).toISOString() }) });
       expect(second.status).toBe(202);
-      if (newer) commentStoredIssue(core!.db, core!.db.getWorkspaceBacklogSource(meta().id)!, 306, ["## 判断待ち", "", "**問い**: 次はどうするか", "**選択肢**:", "- A: 続ける", "- B: 止める", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める"].join("\n"), Date.now() + 60_000);
+      if (newer) askStoredDecision(core!.db, core!.db.getWorkspaceBacklogSource(meta().id)!, 306, ["", "**問い**: 次はどうするか", "**選択肢**:", "- A: 続ける", "- B: 止める", "**推奨**: A — 戻せる"].join("\n"), Date.now() + 60_000);
       release();
       const late = await first;
       const body = (await late.json()) as AskChanged;
@@ -974,58 +971,13 @@ function scripted(turns: Array<AgentEvent[] | (() => AgentEvent[])>, allows: str
 
 describe("POST /api/asks/answer — questions the work went on from with their recommendation", () => {
   const ASKED_AT = "2026-09-25T00:00:00Z";
-  // (no word of the table's stop list in it: a question with one would wait, not go on)
   const B = "B: ファイル — 影響: 読み口はそのまま";
-  const GO = ["## 判断待ち", "", "**問い**: 保存先をどちらにするか", "**選択肢**:", "- A: DB — 影響: 読み口を書き換える", `- ${B}`, "**推奨**: A — 今の読み口のまま", "**進め方**: 推奨で進める（種類: task-order） — 戻せる変更", "#30400 を先にするか、#30401 を先にするか"].join("\n"); // on a PBI's own Issue: the kind a PBI can carry (its place is checked); 30400 and 30401 are the Tasks the fixtures make up for 304 (its subIssuesSummary)
+  const GO = ["## 判断待ち", "", "**問い**: 保存先をどちらにするか", "**選択肢**:", "- A: DB — 影響: 読み口を書き換える", `- ${B}`, "**推奨**: A — 今の読み口のまま", "**進め方**: 推奨で進める — 戻せる変更", "#30400 を先にするか、#30401 を先にするか"].join("\n"); // on a PBI's own Issue: the kind a PBI can carry (its place is checked); 30400 and 30401 are the Tasks the fixtures make up for 304 (its subIssuesSummary)
   const GO_305 = GO.replace(/#3040/g, "#3050");
   const going = () => fakeGh({ comments: { i304: [{ body: GO, createdAt: ASKED_AT }], i305: [{ body: GO_305, createdAt: ASKED_AT }] } });
   const proceeding = async (base: string) => (await asks(base)).filter((a) => a.proceeding);
   const comments = () => queued().filter((o) => o[1] === "comment");
   const NAMED = ` — 問い ${new Date(ASKED_AT).toISOString()}`;
-
-  test("a stage Task that posts a 推奨で進める question the work may not go on from stops at that question: the comment route says why, the Task's turn is ended, and the PBI waits for the person; a question that may go on, or one another Task or a call with no sender wrote, leaves the Task running", async () => {
-    const base = await boot(fakeGh().gh, { ...holding, start: (o) => holding.start(o, () => {}) });
-    const start = async (n: number) => ((await (await fetch(`${base}/api/backlog/${n}/start`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspaceId: meta().id, action: "complete" }) })).json()) as { id: string }).id;
-    // `as`: the Task the request proves it comes from (the headers `ops-kit backlog comment` sends); `token` replaces the Task's own
-    const proofOf = async (id: string) => ((await (await fetch(`${base}/api/tasks/${id}/mcp`)).json()) as { token: string }).token;
-    const post = async (n: number, text: string, as?: string, token?: string) => (await (await fetch(`${base}/api/backlog/${n}/comment`, { method: "POST", headers: as ? { "x-task-id": as, "x-task-token": token ?? (await proofOf(as)) } : {}, body: JSON.stringify({ workspaceId: meta().id, text }) })).json()) as { operation: string; waits?: string };
-    const status = (id: string) => core!.db.getTask(id)!.status;
-    const going = await start(304);
-    const stopping = await start(305);
-    expect([status(going), status(stopping)]).toEqual(["running", "running"]);
-    // 304: the order of its Tasks — the table lets it go on
-    expect((await post(304, GO, going)).waits).toBeUndefined();
-    // 305: the operation is in a code fence and the kind says it is an implementation choice
-    const fenced = ["## 判断待ち", "**問い**: どちらで進めるか", "**選択肢**:", "- A: 下のコマンドで直す", "- B: 待つ", "**推奨**: A", "**進め方**: 推奨で進める（種類: implementation-choice）", "```bash", "gh repo edit --visibility public", "```"].join("\n");
-    // written on 305 by the other PBI's Task, and by a call that names no sender: the question waits for the person, but
-    // it is not the question of the Task at work on 305 — a comment does not end another Task's turn
-    for (const sender of [going, undefined]) {
-      expect((await post(305, fenced, sender)).waits).toContain("安全の確認に当たる語");
-      await Bun.sleep(100);
-      expect([status(going), status(stopping)]).toEqual(["running", "running"]);
-      expect(core!.db.listEvents(stopping).some((e) => e.ev.t === "status" && e.ev.text.includes("この Task はここで止めます"))).toBe(false);
-    }
-    // the Task at work on 305 merely named — with no token, with another Task's token, or in the body (which the route
-    // does not take): the refusal is said, and its turn goes on
-    for (const token of ["", await proofOf(going)]) {
-      expect((await post(305, fenced, stopping, token)).waits).toContain("安全の確認に当たる語");
-      await Bun.sleep(100);
-      expect([status(going), status(stopping)]).toEqual(["running", "running"]);
-    }
-    expect((await fetch(`${base}/api/backlog/305/comment`, { method: "POST", body: JSON.stringify({ workspaceId: meta().id, text: fenced, from: stopping }) })).status).toBe(400);
-    await Bun.sleep(100);
-    expect(status(stopping)).toBe("running");
-    // by the Task at work on 305 itself: it stops
-    const refused = await post(305, fenced, stopping);
-    expect(refused.waits).toContain("安全の確認に当たる語");
-    for (let n = 0; n < 200 && status(stopping) !== "aborted"; n++) await Bun.sleep(10);
-    expect([status(going), status(stopping)]).toEqual(["running", "aborted"]);
-    expect(core!.db.listEvents(stopping).some((e) => e.ev.t === "status" && e.ev.text.includes("「推奨で進める」では進められません") && e.ev.text.includes("この Task はここで止めます"))).toBe(true);
-    // the PBI waits for the person like a labelled one; the other goes on
-    const items = ((await (await fetch(`${base}/api/backlog?workspaceId=${meta().id}`)).json()) as { items: Array<{ number: number; stage: string }> }).items;
-    expect(items.find((i) => i.number === 305)!.stage).toBe("needs-decision");
-    expect(items.find((i) => i.number === 304)!.stage).not.toBe("needs-decision");
-  });
 
   test("proceed-all: one answer confirms every such question of the Workspace on its own Issue, leaves a waiting decision alone, starts nothing; sent again it confirms none", async () => {
     const base = await boot(going().gh);
@@ -1093,85 +1045,12 @@ describe("POST /api/asks/answer — questions the work went on from with their r
     expect(comments()[1]).toEqual([305, "comment", null, { body: `## 回答\n\n**覆す**: 推奨 A → 自由文${NAMED}\n\nC の読みで`, screen: true, heads: {} }]);
   });
 
-  // two questions on one PBI's Issue that could not go on (no kind said): the older keeps its `proceed:` id, the newer is the waiting decision
-  const T1 = "2026-09-25T00:00:00Z";
-  const T2 = "2026-09-25T00:00:02Z";
-  const STOPPED = (q: string) => ["## 判断待ち", "", `**問い**: ${q}`, "**選択肢**:", "- A: DB — 影響: 読み口を書き換える", `- ${B}`, "**推奨**: A — 今の読み口のまま", "**進め方**: 推奨で進める"].join("\n");
-  const stoppedTwice = () => fakeGh({ comments: { i304: [{ body: STOPPED("保存先をどちらにするか"), createdAt: T1 }, { body: STOPPED("読み口をどちらにするか"), createdAt: T2 }] } });
-  const of304 = async (base: string) => {
-    const on = (await asks(base)).filter((a) => a.pbi?.number === 304);
-    return { older: on.find((a) => a.id.startsWith("proceed:") && a.id.endsWith(`@${T1}`))!, newer: on.find((a) => a.id.endsWith(`@${T2}`))!, all: on };
-  };
-
-  test("two stopped questions on one Issue: an answer to the older one names it, so it alone is answered — also when the list is read again — and the newer one still waits", async () => {
-    const base = await boot(stoppedTwice().gh);
-    const before = await of304(base);
-    expect(before.all.map((a) => [a.id.split(":")[0], a.state, a.needs, a.proceeding ?? null]).sort()).toEqual([["decision", "open", "person", null], ["proceed", "open", "person", null]]);
-    const r = (await (await answer(base, before.older.id, { kind: "choice", choice: B })).json()) as AskAnswerResult;
-    expect(r).toMatchObject({ already: false, ask: { id: before.older.id, state: "answered" } });
-    // nothing confirmed or overturned: the first line only names the question
-    expect(comments()).toEqual([[304, "comment", null, { body: `## 回答\n\n**止めて聞く問いへの回答** — 問い ${new Date(T1).toISOString()}\n\n${B}`, screen: true, heads: {} }]]);
-    const after = await of304(base);
-    expect([after.older.state, after.newer.state]).toEqual(["answered", "open"]);
-    expect(after.newer.id).toBe(before.newer.id);
-  });
-
-  test("two stopped questions on one Issue: an answer to the newer one answers it alone — the older one stays open in the reply and when the list is read again", async () => {
-    const base = await boot(stoppedTwice().gh);
-    const before = await of304(base);
-    const r = (await (await answer(base, before.newer.id, { kind: "choice", choice: B })).json()) as AskAnswerResult;
-    expect(r).toMatchObject({ already: false, ask: { id: before.newer.id, state: "answered" } });
-    expect(comments()).toHaveLength(1);
-    const after = (await asks(base)).filter((a) => a.pbi?.number === 304);
-    expect(after.find((a) => a.id === before.older.id)!.state).toBe("open");
-    // the newer one reads as answered, not as gone or open
-    expect(after.filter((a) => a.id === before.newer.id).map((a) => a.state)).not.toContain("open");
-    expect(after.filter((a) => a.id !== before.older.id).map((a) => [a.kind, a.state])).toEqual([["decision", "answered"]]);
-    expect(after.filter((a) => a.state === "open").map((a) => a.id)).toEqual([before.older.id]);
-  });
-
-  // Issue 306 is labelled and waits on its newest question (asked 2026-09-22T03:00:00Z); before it, a question the table did not let go on
-  const T0 = "2026-09-21T12:00:00Z";
-  const WAITING = "2026-09-22T03:00:00Z";
-  const olderAndWaiting = () => fakeGh({ comments: { i306: [{ body: STOPPED("古い保存先をどちらにするか"), createdAt: T0 }] } });
-  const item306 = async (base: string) => ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.number === 306)!;
-  const olderOf306 = async (base: string) => (await asks(base)).find((a) => a.pbi?.number === 306 && a.id.startsWith("proceed:") && a.id.endsWith(`@${T0}`))!;
-
-  test("an answer to an older question keeps the newer one waiting: the label stays on, the item still asks its newest question, and no stage starts", async () => {
-    const base = await boot(olderAndWaiting().gh);
-    const older = await olderOf306(base);
-    expect(older).toMatchObject({ state: "open", needs: "person" });
-    const r = await answer(base, older.id, { kind: "choice", choice: B });
-    expect(r.status).toBe(200);
-    expect(((await r.json()) as AskAnswerResult).ask).toMatchObject({ id: older.id, state: "answered" });
-    // the answer names the older question and is kept; the label is not taken off
-    expect(queued()).toEqual([[306, "comment", null, { body: `## 回答\n\n**止めて聞く問いへの回答** — 問い ${new Date(T0).toISOString()}\n\n${B}`, screen: true, heads: {} }]]);
-    expect(await item306(base)).toMatchObject({ stage: "needs-decision", decision: { at: WAITING, issue: 306 } });
-    expect((await decisionOf306(base)).state).toBe("open");
-    expect((await olderOf306(base)).state).toBe("answered");
-    expect(stageTasks(306)).toHaveLength(0);
-  });
-
-  test("an answer to the newest question takes the label off: the item no longer waits, and the older question stays open", async () => {
-    const base = await boot(olderAndWaiting().gh);
-    const r = await answer(base, (await decisionOf306(base)).id, { kind: "text", text: "B で" });
-    expect(r.status).toBe(200);
-    expect(queued()).toEqual([[306, "comment", null, { body: "## 回答\n\nB で", screen: true, heads: {} }], [306, "set", "label:needs-decision", false]]);
-    expect((await item306(base)).stage).not.toBe("needs-decision");
-    expect((await olderOf306(base)).state).toBe("open");
-  });
-
-  test("an answer to an Issue's question given on the screen keeps the head of the PR its grant names, read when it was answered — a stopped question's and an overturned one's alike", async () => {
+  test("an answer to an Issue's question given on the screen keeps the head of the PR its grant names, read when it was answered — an overturned one's", async () => {
     const GRANT = "PR #12 を判定の外でマージしてよい";
     const HEAD = "1".repeat(40);
-    const fake = fakeGh({ pr: { state: "OPEN", head: HEAD, comments: [], commits: [] }, comments: { i304: [{ body: STOPPED("保存先をどちらにするか"), createdAt: T1 }, { body: STOPPED("読み口をどちらにするか"), createdAt: T2 }], i305: [{ body: GO_305, createdAt: ASKED_AT }] } });
+    const fake = fakeGh({ pr: { state: "OPEN", head: HEAD, comments: [], commits: [] }, comments: { i305: [{ body: GO_305, createdAt: ASKED_AT }] } });
     const base = await boot(fake.gh);
-    const headReads = () => fake.calls.filter((c) => c[0] === "pr" && c.at(-1) === "headRefOid").length;
     const kept = (n: number) => comments().filter((o) => o[0] === n).map((o) => (o[3] as { screen?: boolean; heads?: unknown }));
-    // a stopped question, on the screen: one read of the PR, kept with the answer
-    await answer(base, (await of304(base)).older.id, { kind: "text", text: GRANT });
-    expect(kept(304)).toMatchObject([{ screen: true, heads: { "acme/app#12": HEAD } }]);
-    expect(headReads()).toBe(1);
     // a question the work went on from, overturned on the screen with words that carry the grant
     await answer(base, (await proceeding(base)).find((a) => a.pbi?.number === 305)!.id, { kind: "text", text: GRANT });
     expect(kept(305)).toMatchObject([{ screen: true, heads: { "acme/app#12": HEAD } }]);
@@ -1470,7 +1349,7 @@ describe("POST /api/asks/answer — the stop the person saw", () => {
     expect(userTurns(id)).toEqual([GB]);
   });
 
-  test("words seen grant: an answer in words carries the grant the screen showed — another grant now is 409 and nothing reaches the Task, none sent is 400", async () => {
+  test("words and the grant text: an answer in words names no grant — it answers the check as it stands, and a `seenGrant` an old tab still sends is ignored", async () => {
     const base = await boot(fakeGh({ pr: PR12 }).gh, scripted([checkTurn(CONTINUE_QS), []]));
     const id = ((await (await fetch(`${base}/api/tasks`, { method: "POST", body: JSON.stringify({ cwd: home, title: "check me", prompt: "go", runner: "claude" }) })).json()) as Task).id;
     await until(() => core!.db.getTask(id)!.status !== "running");
@@ -1485,18 +1364,10 @@ describe("POST /api/asks/answer — the stop the person saw", () => {
     expect(seen).toMatchObject({ grant: GA, answers: ["grant", "questions"] });
     await Bun.sleep(2);
     refused(GB);
-    // the screen showed A; the stop shows B now (the check's id did not move)
+    // the screen showed A; the stop shows B now (the check's id did not move): the words answer the check as it stands, and the
+    // field an old tab still sends is dropped by the schema, not refused
     const r = await answer(base, seen.id, words, true, { seenGrant: GA });
-    expect(r.status).toBe(409);
-    expect((await r.json()) as AskChanged).toMatchObject({ error: "問いが新しくなりました", current: { id: seen.id, grant: GB } });
-    // an answer with no grant seen is the old form: not taken
-    const old = await answer(base, seen.id, words, true, { seenGrant: undefined });
-    expect(old.status).toBe(400);
-    expect(((await old.json()) as { error: string }).error).toContain("seenGrant");
-    await Bun.sleep(50);
-    expect(userTurns(id)).toEqual([]);
-    // what the screen shows now goes through
-    expect((await answer(base, seen.id, words, true, { seenGrant: GB })).status).toBe(200);
+    expect(r.status).toBe(200);
     await until(() => userTurns(id).length === 1);
     expect(userTurns(id)).toEqual(["- 続けるか: A: 続ける"]);
   });

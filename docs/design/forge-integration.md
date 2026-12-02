@@ -163,7 +163,7 @@ A workspace whose Issues and PRs are GitHub's keeps working while GitHub cannot 
 | Reason of the gate | On the local path |
 |---|---|
 | Size over the limit; a protected path, a migration | The same, from git's diff of the branch against the base |
-| The security groups (`[聞く]`, `[再チェック]`), `rescue`, the instruction files (asked as `instructions`), the responsibility file, the design rules of the README | The same kinds from the same file lists (git's diff, no rename guessing: both paths of a rename are judged) |
+| The security groups (`[聞く]`, `[再チェック]`), the responsibility file, the design rules of the README | The same kinds from the same file lists (git's diff, no rename guessing: both paths of a rename are judged) |
 | `[再チェック <kind>]` lifted by a `[recheck] <kind> pass <head>` | The same, from the change's comments |
 | `--allow-large` without the person's grant of the change's head | Evaluated: the ask reason is lifted only by the app's record of the person's sentence (`変更 L<n> をマージしてよい`) for the change's head, kept under the workspace's own key `local:<workspace id>`; no `[merge-answer] yes` is read, and one kept on a change lifts nothing. Without the record the change waits for the person's answer |
 | Files the Task's body does not name | The same, from the Task as last imported; the stop is recorded for the Task as a PR's is. A linked Issue that is not stored, or records that cannot be read, is no judgement (exit 2) |

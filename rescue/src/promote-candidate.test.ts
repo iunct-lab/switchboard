@@ -1,4 +1,4 @@
-// test-reads: packages/core/src/config.ts
+// test-reads: rescue/ packages/core/src/config.ts
 // The promotion candidate on the disk: its home holds what is its own (the database copy, its Knowledge), a leftover does
 // not stop the next one, and the live database is never written. The real tryCandidate / promote.
 import { Database } from "bun:sqlite";

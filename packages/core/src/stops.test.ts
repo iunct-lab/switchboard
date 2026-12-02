@@ -317,7 +317,9 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     expect(plain).toContain("報告の reason は、鍵つきは depends（conditions に鍵。");
     expect(plain).toContain("鍵が無く人の答えを待つのでない待ちは transient");
     expect(plain).toContain("鍵が無く人の答えを待つ待ち（--for に回答・承認・確認・レビュー・マージ・昇格など）は decision");
-    expect(plain).toContain("同じ待ちが答えの無いまま 2 回切れたら decision にしてターンを止める");
+    // what the app does with a cut wait by itself (the same split, a second cut becoming a decision) is the app's: not told
+    expect(plain).not.toContain("アプリも切れた待ち");
+    expect(plain).not.toContain("2 回切れたら");
 
     const mcp = stopRecoveryPrompt([], { ...NONE, workspaceMcp: true });
     expect(mcp).toContain("Workspace MCP の task.note の引数 stop に書きます");
@@ -337,7 +339,7 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
 
   test("stopRecoveryPrompt says the two operations with a fixed sentence take the refusing side's sentence as the grant", () => {
     for (const cond of [NONE, ALL, { ...NONE, workspaceMcp: true }]) {
-      expect(stopRecoveryPrompt([], cond)).toContain("マージ判定の外のマージ・聞く理由の解除は、拒んだ側の出力が示す決まった文（聞く理由は「PR #<n> をマージしてよい」、判定の外のマージは「PR #<n> を判定の外でマージしてよい」）をそのまま grant に書く（ほかの言い方では通らない）。");
+      expect(stopRecoveryPrompt([], cond)).toContain("マージ判定の外のマージ・聞く理由の解除は、拒んだ側の出力が示す決まった文（聞く理由は「PR #<n> をマージしてよい」、判定の外のマージは「PR #<n> を判定の外でマージしてよい」）をそのまま grant に書く。");
     }
   });
 
@@ -419,7 +421,9 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     expect(p).toContain("同じ作業で要る許可（スタックの PR ごとの聞く理由の解除・判定の外のマージなど）は 1 行 1 文で全部並べ、行をまとめたり省いたりしない。");
     expect(p).toContain("聞く理由の文を書く grant には決まった文でない行（条件・説明・自由な形の許可文）を混ぜない（1 行でも混じると聞く理由の文は読まれない。判定の外のマージの決まった文は並べてよい）。");
     // the fixed sentences are still written as they are, and no value or secret goes in
-    expect(p).toContain("をそのまま grant に書く（ほかの言い方では通らない）");
+    expect(p).toContain("をそのまま grant に書く。");
+    // an example of a grant is not part of the prompt: the refused operation names it
+    expect(p).not.toContain("登録することだけ許可します");
     expect(p).toContain("値や秘密は書かない");
   });
 

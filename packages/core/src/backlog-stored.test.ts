@@ -9,7 +9,7 @@ import { storedEnds } from "./backlog-stored.ts";
 import { answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIssue, commentStoredIssue } from "./backlog-edit.ts";
 import { askWithdrawnPrereqs, mergePrereqs, prereqOf } from "./backlog-waits.ts";
 import { isUnblocked, overlapIn, pickNext, heldIn, autoActionsOf, flowCounted, notResumed } from "./backlog-pick.ts";
-import { withStageTask, readStoredBacklog, readStoredIssue, readStoredRecords, workspaceSyncOf } from "./backlog-stored.ts";
+import { withStageTask, readStoredBacklog, readStoredIssue, readStoredPull, readStoredRecords, workspaceSyncOf } from "./backlog-stored.ts";
 import { asksFromBacklog } from "./asks.ts";
 import { overlapLine, turnWorks } from "./backlog-overlap.ts";
 import { readOthers, storedMaterial } from "../../../scripts/parallel-guard.ts";
@@ -142,7 +142,7 @@ test("questions, reports and answers are read from every stored comment, a Task'
 });
 
 test("a PBI's waits carry the stored states; a Draft or needs-decision pull request is not waited for, nor a decision Task in an overlap wait", () => {
-  const pr = (n: number, isDraft: boolean, labels: string[] = []): BacklogSnapshotEntry => ({ objectKind: "pull-request", externalId: `PR_${n}`, remote: { number: n, state: "OPEN", isDraft, labels, closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null }, fetchState: "fetched" });
+  const pr = (n: number, isDraft: boolean, labels: string[] = []): BacklogSnapshotEntry => ({ objectKind: "pull-request", externalId: `PR_${n}`, remote: { number: n, state: "OPEN", isDraft, labels, closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null }, fetchState: "fetched" });
   const ws = imported([
     issue(20, ["type:pbi"]), item(20, { Status: "Ready" }),
     comment(20, "c1", "<!-- pbi-complete:release waits=40,41,42,13,14 -->", "2026-10-02T00:00:00Z"),
@@ -164,7 +164,7 @@ test("waiting: each wait says why (overlap / prerequisite) and the PBI that move
     issue(21, ["type:pbi"]), item(21, { Status: "Ready" }),
     comment(21, "c2", "<!-- pbi-complete:release overlap=13,40 -->", "2026-10-02T00:00:00Z"),
     issue(13, ["type:task"], { state: "CLOSED", parent: 30 }), issue(30, ["type:pbi"]),
-    { objectKind: "pull-request", externalId: "PR_40", remote: { number: 40, state: "MERGED", isDraft: false, labels: [], closes: [13], mergeCommit: "m40", updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null }, fetchState: "fetched" },
+    { objectKind: "pull-request", externalId: "PR_40", remote: { number: 40, state: "MERGED", isDraft: false, labels: [], closes: [13], mergeCommit: "m40", updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null }, fetchState: "fetched" },
   ]);
   const items = byNumber(ws);
   expect(items[20]!.waits).toEqual([
@@ -203,7 +203,7 @@ describe("pickNext prerequisite", () => {
     const ws = imported([
       ...pbi(1, "P0", "", { subIssues: [10, 11] }), issue(10, ["type:task"], { body: "**前提**: #2" }), issue(11, ["type:task"], { body: "**前提**: #10, #40（リリース）" }),
       ...pbi(2, "P1"),
-      { objectKind: "pull-request", externalId: "PR_40", remote: { number: 40, state: "MERGED", isDraft: false, labels: [], closes: [], mergeCommit: "m40", updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null }, fetchState: "fetched" },
+      { objectKind: "pull-request", externalId: "PR_40", remote: { number: 40, state: "MERGED", isDraft: false, labels: [], closes: [], mergeCommit: "m40", updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null }, fetchState: "fetched" },
     ]);
     expect(byNumber(ws)[1]!.prereqs).toEqual([
       { number: 2, kind: "issue", need: "done", state: "pending", via: [10], confirming: false },
@@ -253,7 +253,7 @@ describe("pickNext prerequisite", () => {
     db.putBacklogSnapshot(SOURCE, { records: [issue(21, ["type:task"], { state: "CLOSED" }), { ...issue(2, ["type:pbi"], { body: left, subIssues: [20, 21] }), fetchState: "unavailable" }], cursor: null, syncedAt: 7000 });
     expect(await both(ws)).toEqual({ daemon: [{ number: 2, state: "missing", confirming: false }], guard: { state: "missing", confirming: false } });
     // (c) a number stored as both an Issue and a PR (a workspace kept only here numbers its own): the Issue on both sides
-    db.putBacklogSnapshot(SOURCE, { records: [issue(2, ["type:pbi"], { body: left, subIssues: [20, 21] }), { objectKind: "pull-request", externalId: "PR_2", remote: { number: 2, state: "OPEN", isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null }, fetchState: "fetched" }], cursor: null, syncedAt: 8000 });
+    db.putBacklogSnapshot(SOURCE, { records: [issue(2, ["type:pbi"], { body: left, subIssues: [20, 21] }), { objectKind: "pull-request", externalId: "PR_2", remote: { number: 2, state: "OPEN", isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null }, fetchState: "fetched" }], cursor: null, syncedAt: 8000 });
     expect(await both(ws)).toEqual({ daemon: [{ number: 2, state: "met", confirming: true }], guard: { state: "met", confirming: true } });
   });
 
@@ -294,7 +294,6 @@ describe("pickNext prerequisite", () => {
     expect(written.map((o) => [o[0], o[1]])).toEqual([["comment", null], ["set", "label:needs-decision"], ["comment", null], ["set", "label:needs-decision"]]);
     const text = written[2]![2] as string;
     expect(text.startsWith("## 判断待ち\n**問い**: 前提 #2 は取り下げられた")).toBe(true);
-    expect(text).toContain("**進め方**: 止めて待つ");
     expect(text).toContain("- A: 前提の行から #2 を外して進める");
     expect(text).toContain("<!-- prereq-withdrawn:2 -->");
     expect(written[0]![2]).toContain("前提 #2（Task #40 の前提） は取り下げられた");
@@ -344,7 +343,7 @@ test("waiting: a waits= pull request closed unmerged holds the PBI as withdrawn;
   const ws = imported([
     issue(20, ["type:pbi"]), item(20, { Status: "In progress" }), comment(20, "c1", "<!-- pbi-complete:release waits=40 -->", "2026-10-02T00:00:00Z"),
     issue(21, ["type:pbi"]), item(21, { Status: "In progress" }), comment(21, "c2", "<!-- pbi-complete:release overlap=40 -->", "2026-10-02T00:00:00Z"),
-    { objectKind: "pull-request", externalId: "PR_40", remote: { number: 40, state: "CLOSED", isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null }, fetchState: "fetched" },
+    { objectKind: "pull-request", externalId: "PR_40", remote: { number: 40, state: "CLOSED", isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null }, fetchState: "fetched" },
   ]);
   const items = byNumber(ws);
   expect(items[20]!.waits).toEqual([{ number: 40, kind: "pr", open: null, state: "withdrawn", reason: "prerequisite", pbi: null }]);
@@ -460,7 +459,7 @@ describe("pickNext overlap", () => {
   ];
   const pr = (n: number, files: string[] | null, over: { isDraft?: boolean; labels?: string[]; closes?: number[]; state?: "OPEN" | "CLOSED" | "MERGED"; updatedAt?: string } = {}): BacklogSnapshotEntry => ({
     objectKind: "pull-request", externalId: `PR_${n}`, fetchState: "fetched",
-    remote: { number: n, state: over.state ?? "OPEN", isDraft: over.isDraft ?? false, labels: over.labels ?? [], closes: over.closes ?? [], mergeCommit: null, updatedAt: over.updatedAt ?? new Date().toISOString(), files, closedAt: null, mergedAt: null, head: null },
+    remote: { number: n, state: over.state ?? "OPEN", isDraft: over.isDraft ?? false, labels: over.labels ?? [], closes: over.closes ?? [], mergeCommit: null, updatedAt: over.updatedAt ?? new Date().toISOString(), files, closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null },
   });
   const pick = (ws: { id: string; name: string; path: string }) => pickNext(readStoredBacklog(db, ws).items, "implement")?.item.number ?? null;
 
@@ -760,7 +759,7 @@ describe("pickNext overlap", () => {
     test("a Task whose PRs are merged and that only waits for a check is not other work", () => {
       const prOf = (n: number, closes: number[], state: "OPEN" | "MERGED", files: string[]): BacklogSnapshotEntry => ({
         objectKind: "pull-request", externalId: `PR_${n}`, fetchState: "fetched",
-        remote: { number: n, state, isDraft: false, labels: [], closes, mergeCommit: null, updatedAt: new Date().toISOString(), files, closedAt: null, mergedAt: null, head: null },
+        remote: { number: n, state, isDraft: false, labels: [], closes, mergeCommit: null, updatedAt: new Date().toISOString(), files, closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null },
       });
       // the child of a PBI whose stage Task runs: In progress or not, a check-only Task is not other work either
       const ws2 = imported([...pbi(1, "P0", "src/a.ts"), ...pbi(2, "P1", "src/a.ts"), prOf(63, [20], "MERGED", ["src/a.ts"])]);
@@ -1084,34 +1083,12 @@ describe("close with a reason", () => {
 });
 
 describe("questions the work goes on from with their recommendation", () => {
-  // a PBI's own question about its Tasks (the kind a PBI's Issue can carry; the kind is checked against where the question stands)
-  const GO = "## 判断待ち\n\n**問い**: どちらか\n**選択肢**:\n- A: 置き換える\n- B: 足す\n**推奨**: A — 戻せる\n**進め方**: 推奨で進める（種類: task-order） — 戻せる変更\n#901 を先にするか、#902 を先にするか";
+  const GO = "## 判断待ち\n\n**問い**: どちらか\n**選択肢**:\n- A: 置き換える\n- B: 足す\n**推奨**: A — 戻せる\n**進め方**: 推奨で進める — 戻せる変更\n#901 を先にするか、#902 を先にするか";
   const WAIT = "## 判断待ち\n\n**問い**: 公開するか\n**進め方**: 止めて待つ — 公開";
   const NOW = Date.parse("2026-10-06T00:00:00Z");
-  // the workspace's checkout: its top level is what a question's paths are read against (none: nothing goes on)
+  // the workspace's checkout (a folder the read can list)
   const checkout = () => { mkdirSync(join(dir, "checkout", "src"), { recursive: true }); return join(dir, "checkout"); };
   const read = (ws: { id: string; name: string; path: string }) => readStoredBacklog(db, { ...ws, path: checkout() }, { now: NOW });
-
-  test("the declared kind is checked against where the question stands: a question on a Task that names a path outside that Task's, one on a PBI said to be an implementation choice, and any question without a checkout all wait", () => {
-    const impl = (more: string) => `${GO.replace("task-order", "implementation-choice")}\n${more}`;
-    const ws = imported([
-      issue(1, ["type:pbi"], { subIssues: [10, 11, 12] }), item(1, { Status: "In progress", Priority: "P0" }),
-      issue(10, ["type:task"], { parent: 1, body: "1. `src/a.ts`: 直す" }), comment(10, "c1", impl("`src/a.ts` の中の書き方"), "2026-10-05T00:00:00Z"),
-      issue(2, ["type:pbi"], { subIssues: [20] }), item(2, { Status: "In progress", Priority: "P0" }),
-      issue(20, ["type:task"], { parent: 2, body: "1. `src/a.ts`: 直す" }), comment(20, "c2", impl("```\nsed -i s/x/y/ src/b.ts\n```"), "2026-10-05T00:00:00Z"),
-      issue(3, ["type:pbi"]), item(3, { Status: "Ready", Priority: "P0" }), comment(3, "c3", impl(""), "2026-10-05T00:00:00Z"),
-      // a question on a Task that names no path shows nothing of its kind: it waits like a needs-decision one
-      issue(4, ["type:pbi"], { subIssues: [40] }), item(4, { Status: "In progress", Priority: "P0" }),
-      issue(40, ["type:task"], { parent: 4, body: "1. `src/a.ts`: 直す" }), comment(40, "c4", impl("名前をどうするか"), "2026-10-05T00:00:00Z"),
-    ]);
-    const b = read(ws);
-    expect(Object.fromEntries(b.items.map((i) => [i.number, i.stage]))).toEqual({ 1: "in-progress", 2: "needs-decision", 3: "needs-decision", 4: "needs-decision" });
-    expect(b.items.find((i) => i.number === 4)!.decision).toMatchObject({ issue: 40 });
-    expect(b.items.find((i) => i.number === 2)!.decision).toMatchObject({ issue: 20 });
-    expect(b.proceeding!.map((q) => [q.issue.number, q.stopped])).toEqual([[10, null]]);
-    // the same records read without a checkout: the paths cannot be checked, so every one of them waits
-    expect(Object.fromEntries(readStoredBacklog(db, ws, { now: NOW }).items.map((i) => [i.number, i.stage]))).toEqual({ 1: "needs-decision", 2: "needs-decision", 3: "needs-decision", 4: "needs-decision" });
-  });
 
   test("pickNext: an item with only a proceeding question (no label) is a candidate and is not asked as a waiting decision; one with a question that waits (labelled) is not picked", () => {
     const ws = imported([
@@ -1121,31 +1098,7 @@ describe("questions the work goes on from with their recommendation", () => {
     const b = read(ws);
     expect(Object.fromEntries(b.items.map((i) => [i.number, i.stage]))).toEqual({ 1: "ready", 2: "needs-decision" });
     expect(pickNext(b.items, "implement")?.item.number).toBe(1);
-    expect(b.proceeding).toEqual([{ workspaceId: ws.id, workspaceName: "app", issue: { number: 1, url: "https://github.com/acme/app/issues/1" }, pbi: { number: 1, title: "#1", url: "https://github.com/acme/app/issues/1", open: true }, body: GO, at: "2026-10-05T00:00:00Z", answer: null, closedAt: null, stopped: null }]);
-  });
-
-  test("a question that says 推奨で進める but that the reversibility table does not let go on (no kind, a kind not in the table, a safety word) holds its PBI like the label: not picked, asked as a waiting decision, not among the proceeding ones — until its ## 回答", () => {
-    const noKind = GO.replace(/（種類: [^）]+）/, "");
-    const unknown = GO.replace(/種類: [^）]+/, "種類: publish-release");
-    const safety = `${GO}\n- C: 古い表を削除する — 影響: 戻せない`;
-    expect(noKind).not.toBe(GO);
-    const ws = imported([
-      issue(1, ["type:pbi"]), item(1, { Status: "Ready", Priority: "P0" }), comment(1, "c1", noKind, "2026-10-05T00:00:00Z"),
-      issue(2, ["type:pbi"]), item(2, { Status: "Ready", Priority: "P0" }), comment(2, "c2", unknown, "2026-10-05T00:00:00Z"),
-      issue(3, ["type:pbi"]), item(3, { Status: "Ready", Priority: "P0" }), comment(3, "c3", safety, "2026-10-05T00:00:00Z"),
-      // a Task's question holds its in-progress PBI the same way
-      issue(4, ["type:pbi"], { subIssues: [40] }), item(4, { Status: "In progress", Priority: "P0" }), issue(40, ["type:task"], { parent: 4 }), comment(40, "c4", noKind, "2026-10-05T00:00:00Z"),
-      // answered: it no longer holds
-      issue(5, ["type:pbi"]), item(5, { Status: "Ready", Priority: "P3" }), comment(5, "c5", noKind, "2026-10-05T00:00:00Z"), comment(5, "c6", "## 回答\n\nA", "2026-10-05T01:00:00Z"),
-      // the table lets this one go on
-      issue(6, ["type:pbi"], { subIssues: [901, 902] }), item(6, { Status: "Ready", Priority: "P2" }), comment(6, "c7", GO, "2026-10-05T00:00:00Z"),
-    ]);
-    const b = read(ws);
-    expect(Object.fromEntries(b.items.map((i) => [i.number, i.stage]))).toMatchObject({ 1: "needs-decision", 2: "needs-decision", 3: "needs-decision", 5: "ready", 6: "ready" });
-    for (const n of [1, 2, 3]) expect(b.items.find((i) => i.number === n)!.decision).toMatchObject({ at: "2026-10-05T00:00:00Z", issue: n });
-    expect(b.items.find((i) => i.number === 4)!.decision).toMatchObject({ issue: 40 });
-    expect(pickNext(b.items, "implement")?.item.number).toBe(6);
-    expect(b.proceeding!.map((q) => [q.issue.number, q.stopped === null, q.answer === null]).sort()).toEqual([[5, false, false], [6, true, true]]);
+    expect(b.proceeding).toEqual([{ workspaceId: ws.id, workspaceName: "app", issue: { number: 1, url: "https://github.com/acme/app/issues/1" }, pbi: { number: 1, title: "#1", url: "https://github.com/acme/app/issues/1", open: true }, body: GO, at: "2026-10-05T00:00:00Z", answer: null, closedAt: null }]);
   });
 
   test("a Task's question belongs to its parent PBI, closed Tasks too; a PBI closed within the day is listed as closed, one closed earlier is not; the newest question of a labelled Issue is the waiting one", () => {
@@ -1205,7 +1158,7 @@ describe("questions the work goes on from with their recommendation", () => {
   });
 
   test("storedEnds: a closed Issue, a merged and a closed PR have ended, with when; an open one and a number not stored have not", () => {
-    const pr = (n: number, state: "OPEN" | "CLOSED" | "MERGED", over: object = {}): BacklogSnapshotEntry => ({ objectKind: "pull-request", externalId: `PR_${n}`, fetchState: "fetched", remote: { number: n, state, isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-02T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null, ...over } });
+    const pr = (n: number, state: "OPEN" | "CLOSED" | "MERGED", over: object = {}): BacklogSnapshotEntry => ({ objectKind: "pull-request", externalId: `PR_${n}`, fetchState: "fetched", remote: { number: n, state, isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-02T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null, ...over } });
     const ws = imported([issue(1, ["type:pbi"]), issue(2, ["type:task"], { state: "CLOSED", closedAt: "2026-10-03T00:00:00Z" }), pr(11, "OPEN"), pr(12, "MERGED", { mergedAt: "2026-10-04T00:00:00Z" }), pr(13, "CLOSED", { closedAt: "2026-10-05T00:00:00Z" })]);
     const end = storedEnds(db, ws);
     expect([1, 2, 11, 12, 13, 99].map(end)).toEqual([null, { kind: "issue", state: "CLOSED", at: Date.parse("2026-10-03T00:00:00Z") }, null, { kind: "pr", state: "MERGED", at: Date.parse("2026-10-04T00:00:00Z") }, { kind: "pr", state: "CLOSED", at: Date.parse("2026-10-05T00:00:00Z") }, null]);
@@ -1338,5 +1291,26 @@ describe("autoHeld is the gate's answer", () => {
     expect(autoHeldOf({ db }, ws as never, one, "to-pbi")).toBeNull();
     task(ws, "t_topbi", 6, "to-pbi", true, 1100);
     expect(withStageTask(db, { ...req, events: [] }).autoHeld).toMatchObject({ previousTaskId: expect.any(String) });
+  });
+});
+
+describe("readStoredPull", () => {
+  const pr = (n: number, head: string, base: string, over: Partial<BacklogSnapshotEntry["remote"]> & { fetchState?: "fetched" | "missing" } = {}): BacklogSnapshotEntry => {
+    const { fetchState = "fetched", ...rest } = over;
+    return { objectKind: "pull-request", externalId: `PR_${n}`, fetchState, remote: { number: n, state: "OPEN", isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: `sha${n}`, headRefName: head, baseRefName: base, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null, ...rest } } as BacklogSnapshotEntry;
+  };
+  test("the open PRs below and above are found by branch names; a closed one, a PR not read as current and a missing number are not", () => {
+    const ws = imported([pr(1, "a", "main"), pr(2, "b", "a"), pr(3, "c", "b"), pr(4, "d", "b"), pr(5, "e", "b", { state: "CLOSED" }), pr(6, "f", "b", { fetchState: "missing" }), pr(7, "a", "main", { state: "MERGED" })]);
+    expect(readStoredPull(db, ws, 2)).toMatchObject({ pull: { number: 2, head: "sha2" }, stack: { below: 1, above: [3, 4] } });
+    expect(readStoredPull(db, ws, 1)!.stack).toEqual({ below: null, above: [2] });
+    expect(readStoredPull(db, ws, 6)).toBeNull();
+    expect(readStoredPull(db, ws, 99)).toBeNull();
+  });
+  test("a PR stored before the fields were added reads them as null, not as missing keys", () => {
+    const old = pr(8, "h", "main");
+    const remote = { ...(old.remote as Record<string, unknown>) };
+    for (const k of ["headRefName", "baseRefName", "baseRefOid", "mergeStateStatus", "headCommittedAt", "fileChanges", "backlogTask"]) delete remote[k];
+    const ws = imported([{ ...old, remote } as BacklogSnapshotEntry]);
+    expect(readStoredPull(db, ws, 8)!.pull).toMatchObject({ headRefName: null, baseRefName: null, mergeStateStatus: null, fileChanges: null, backlogTask: null });
   });
 });

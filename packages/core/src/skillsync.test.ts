@@ -667,12 +667,9 @@ describe("the kit's skills as a Task reads them", () => {
 
     test("pbi-complete names the main reviewer of the Task's own setting", () => {
       const same = render("pbi-complete", PAIRS[0]);
-      expect(same).not.toContain("レビュー（codex");
-      expect(same).toContain("レビュー（claude）");
       expect(same).not.toContain("Codex の 5 時間枠");
       expect(same).not.toContain("別のランナー");
       const other = render("pbi-complete", PAIRS[2]);
-      expect(other).toContain("レビュー（codex）");
       expect(other).toContain("Codex の 5 時間枠");
     });
   });
@@ -730,12 +727,11 @@ describe("the kit's skills as a Task reads them", () => {
       const sandbox = codex.slice(codex.indexOf("exec") + 1, codex.indexOf("--skip-git-repo-check")).map((a) => (a === H ? '"$H"' : a === T ? '"$T"' : a));
       expect(sandbox).toContain('"$H"');
       expect(sandbox).toContain('"$T"');
-      for (const prompt of ["prompt.md", "prompt-fix.md"]) {
-        const run = line(`( cd "$R" && { cat "$M/${prompt}"`);
-        expect(run).toContain(`TMPDIR="$T" ops-kit heavy`);
-        expect(run).toContain(` exec ${sandbox.join(" ")} --skip-git-repo-check`);
-      }
-      for (const start of ['( set -o pipefail; cd "$R" && TMPDIR="$T" ops-kit heavy', '# ( set -o pipefail; cd "$R" && TMPDIR="$T" ops-kit heavy']) expect(line(start)).toContain('claude -p "${MAY[@]}" --strict-mcp-config');
+      // one copy of each command (step 4 and 2b say which file names to swap)
+      const run = line('( cd "$R" && { cat "$M/prompt.md"');
+      expect(run).toContain(`TMPDIR="$T" ops-kit heavy`);
+      expect(run).toContain(` exec ${sandbox.join(" ")} --skip-git-repo-check`);
+      expect(line('( set -o pipefail; cd "$R" && TMPDIR="$T" ops-kit heavy')).toContain('claude -p "${MAY[@]}" --strict-mcp-config');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -750,26 +746,25 @@ describe("the kit's skills as a Task reads them", () => {
     expect(local("request-to-backlog")).not.toContain("GitHub Project に載せる");
     expect(local("request-to-backlog")).not.toContain("番号が付くまで `localId` で読む");
     for (const name of ["task-to-pr", "stacked-pr-delivery", "request-to-backlog"]) expect({ name, has: github(name).includes("GitHub 連携の無い workspace") }).toEqual({ name, has: false });
-    expect(github("task-to-pr")).toContain("Closes #<Task>。<何を・なぜ");
+    expect(github("task-to-pr")).toContain("本文の `## 概要` に `Closes #<Task>`");
     expect(github("task-to-pr")).not.toContain("ローカルのバックログ");
-    expect(local("task-to-pr")).not.toContain("Closes #<Task>。<何を・なぜ");
-    expect(local("task-to-pr")).toContain("Backlog-Task: <Task>\n（上の 1 行はこの節の先頭に");
-    expect(local("issue-workflow")).toContain("作成で番号が付き、編集はその場で確定する");
-    expect(github("issue-workflow")).not.toContain("作成で番号が付き、編集はその場で確定する");
+    expect(local("task-to-pr")).not.toContain("本文の `## 概要` に `Closes #<Task>`");
+    expect(local("task-to-pr")).toContain("本文の `## 概要` の先頭に `Backlog-Task: <Task>` を、それだけで置く");
+    expect(local("issue-workflow")).toContain("アプリの保存値だけを読み書きし");
+    expect(github("issue-workflow")).not.toContain("アプリの保存値だけを読み書きし");
   });
 
   test("skills by merge gate and extra reviewer", () => {
     for (const name of ["pbi-complete", "review-triage-and-merge"]) {
       const off = render(name, { mergeGate: "off" });
       const on = render(name, { mergeGate: "on" });
-      expect({ name, off: off.includes("`mergeGate`") || off.includes("`gh` の前段"), on: on.includes("`mergeGate`") && on.includes("`gh` の前段") }).toEqual({ name, off: false, on: true });
+      expect({ name, off: off.includes("`mergeGate`") || off.includes("`gh` の前段"), on: on.includes("`gh` の前段") }).toEqual({ name, off: false, on: true });
     }
     for (const name of names) expect({ name, has: render(name, { extra: "off" }).includes("<extra>") }).toEqual({ name, has: false });
     for (const name of ["cross-runner-review", "pbi-complete", "review-triage-and-merge", "task-to-pr", "review-with-subagent"]) expect({ name, has: render(name, { extra: "off" }).includes("追加のレビュアー") }).toEqual({ name, has: false });
     const withExtra = render("cross-runner-review", { extra: "on" });
     expect(withExtra).toContain('post_review $N <extra> "$M/<extra>.md"');
     expect(withExtra).toContain("`ops.config.json` の `extraReviewer`");
-    expect(render("pbi-complete", { extra: "on" })).toContain("レビュー（codex/<extra>）");
   });
 
   test("a Task's copy of pbi-to-tasks keeps the app under development off the agent app's environment", () => {
@@ -864,7 +859,15 @@ describe("the kit's skills as a Task reads them", () => {
     // (pbi-to-tasks 3, request-to-backlog 2.5, review-triage-and-merge 2, cross-runner-review 2, issue-workflow 5) were paid for
     // by removing text said elsewhere: the mktemp work folder (the hook enforces it), the shell-variable notes, and the
     // ops-kit wait details (its --help and the stop-report instructions the app gives every Task).
-    expect(bytes).toBeLessThanOrEqual(287_800);
+    // Lowered to 201_400 (the copy measured 201,314 after, 282,092 before; 287,795 when the cut was asked for: 30.0% less):
+    // the skills lost the copies of the tools' own specifications (arguments, exit codes, how records are counted), the
+    // restatements of a rule in more than one skill, the forms a PR body had to follow, and the history of why a rule exists.
+    // The sentences that carry the owner's own rules, what a tool parses and the stops of the procedures were kept as they were.
+    // Raised to 205_000 (the copy measures about 201,400): the 30% was reached with 86 bytes to spare, and one guidance line
+    // (where a Task's Priority is read) had been cut only to reach it. The owner said on 2026-12-02 that the number itself is
+    // not the goal; the line is back, and the ceiling leaves room for a sentence without paying for it elsewhere. It still
+    // stops the copy from growing back towards what it was.
+    expect(bytes).toBeLessThanOrEqual(205_000);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

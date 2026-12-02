@@ -252,7 +252,7 @@ describe("local-ci", () => {
     };
     const names = (ran: string[]) => ran.map((r) => (r.startsWith("bun test") ? "bun test" : r));
     // the CI's order: the tree checks an added commit can break (issue numbers in comments, file sizes, the public docs) stay in
-    const INCREMENTAL_RUNS = ["bun install --frozen-lockfile", "bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun run typecheck", "bun scripts/public-docs.ts check", "bun test './a.test.ts'"];
+    const INCREMENTAL_RUNS = ["bun install --frozen-lockfile", "bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun run licenses:check", "bun run typecheck", "bun scripts/public-docs.ts check", "bun test './a.test.ts'"];
 
     test("a commit added after the pass: the tests are chosen from its files only, and only install, type check and that bun test run", async () => {
       const { d, ran, calls } = incDeps("selected: 1\na.test.ts  a.ts → a.test.ts");
@@ -500,7 +500,7 @@ describe("local-ci", () => {
     expect(add.at(-1)).toBe(BASE);
     expect(calls.find((c) => c.includes("merge"))!.slice(-4)).toEqual(["-q", "--no-ff", "--no-edit", SHA]);
     expect(calls.find((c) => c.includes("merge"))![2]).toBe(add[add.indexOf("--detach") + 1]);
-    expect(Object.keys(envs[0]!).sort()).toEqual(["CI", "FILE_SIZE_BASE_REF", "HOME", "PATH", "TMPDIR", ...(process.env.SWITCHBOARD_FIXTURES === undefined ? [] : ["SWITCHBOARD_FIXTURES"])].sort());
+    expect(Object.keys(envs[0]!).sort()).toEqual(["CI", "FILE_SIZE_BASE_REF", "HOME", "PATH", "TMPDIR", ...(process.env.SWITCHBOARD_FIXTURES === undefined ? [] : ["SWITCHBOARD_FIXTURES"]), ...(process.env.CHROME_BIN === undefined ? [] : ["CHROME_BIN"])].sort());
     // file sizes compares with the default branch's tip fetched just now (refs/local-ci/42/default), not the clone's origin/main
     expect(envs[0]!.FILE_SIZE_BASE_REF).toBe(BASE);
     // TMPDIR is under the OS temp dir the `local` perf ceilings were measured with, not ~/.cache
@@ -786,6 +786,8 @@ describe("local-ci", () => {
   test("stepEnv preserves only explicitly supplied recordings and excludes other SWITCHBOARD_* values", () => {
     const env = stepEnv("/home/x/.cache/t", { PATH: "/bin", SWITCHBOARD_FIXTURES: "/caller/recordings", SWITCHBOARD_SUPERVISED: "1", SWITCHBOARD_HOST: "0.0.0.0", TMPDIR: "/tmp" });
     expect(env).toEqual({ PATH: "/bin", HOME: expect.any(String), SWITCHBOARD_FIXTURES: "/caller/recordings", CI: "true", TMPDIR: "/home/x/.cache/t" });
+    // the browser a check is to use goes with it when the caller names one (the rescue page E2E fails in CI without a browser)
+    expect(stepEnv("/t", { PATH: "/bin", CHROME_BIN: "/opt/chrome" }).CHROME_BIN).toBe("/opt/chrome");
   });
 
   test("stepEnv: a step gets no token, key or place of the app's files from the caller's environment, whether its script came from the checkout or from the settings Switchboard keeps", () => {

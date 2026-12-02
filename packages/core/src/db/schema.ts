@@ -118,10 +118,9 @@ CREATE TABLE IF NOT EXISTS task_evals (
 -- the copy of a task's diff: one row per task, so a removed worktree can still be shown; kept out of tasks (listTasks reads that often)
 CREATE TABLE IF NOT EXISTS task_diffs (task_id TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ask_answers (id TEXT PRIMARY KEY, at INTEGER NOT NULL, result TEXT, failure TEXT);
--- merge_grants / merge_scope_stops: replaced by task_grants / task_scope_stops, which name the repository and who gave the
--- grant; they stay, unread, because migrations only add (schema.test.ts) and a rolled-back release reads them
+-- merge_grants: replaced by task_grants, which names the repository and who gave the grant; it stays, unread, because a
+-- rolled-back release reads it
 CREATE TABLE IF NOT EXISTS merge_grants (task_id TEXT NOT NULL, kind TEXT NOT NULL, target INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (task_id, kind, target));
-CREATE TABLE IF NOT EXISTS merge_scope_stops (task_id TEXT NOT NULL, issue INTEGER NOT NULL, pr INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (task_id, issue));
 -- a sentence that lets a refused merge step through (merge-grants.ts), valid for the task's conversation. One row says for which
 -- task, repository (lower case), kind and number, the head the PR had then (head, added by migration 0049: a merge / answer
 -- grant answers only for it; '' = not read, answers for none), how the text came in (by: 'owner' = it came the way the
@@ -149,8 +148,6 @@ CREATE INDEX IF NOT EXISTS promotion_decisions_last ON promotion_decisions (last
 -- experiments registered before the work (question, the two branches, the metric, the days watched) and, once, what they decided after
 -- (decided_at, changed 0/1, note); not linked to a Task (db/experiments.ts)
 CREATE TABLE IF NOT EXISTS experiments (id TEXT PRIMARY KEY, question TEXT NOT NULL, branch_a TEXT NOT NULL, branch_b TEXT NOT NULL, metric TEXT NOT NULL, window_days INTEGER NOT NULL, registered_at INTEGER NOT NULL, decided_at INTEGER, changed INTEGER, note TEXT);
--- not read any more; kept because a rolled-back release reads it (like merge_scope_stops)
-CREATE TABLE IF NOT EXISTS task_scope_stops (task_id TEXT NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL, pr INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (task_id, repo, issue));
 -- every change asked of a workspace's settings kept here (workspaces.config), whoever asked: what the settings were
 -- (before) and what was asked (after; NULL = none), the top-level keys that differ (keys, a JSON array), how the request
 -- came in (source: 'person' = the login cookie with a fresh passkey check, 'screen' = it looked like the web page,

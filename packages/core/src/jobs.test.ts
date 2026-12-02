@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Settings, type Job, type JobRequest, type RunnerId, type Task } from "@switchboard/protocol";
+import { Job, JobRequest, Settings, type RunnerId, type Task } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { mergeRecordsOf } from "./merge-records.ts";
@@ -61,7 +61,7 @@ function dbWithStoredPr(file: string, pr: number) {
   const ws = db2.upsertWorkspace({ name: "app", path: clone, kind: "repo" });
   db2.setWorkspaceBacklogSource(ws.id, source);
   let at = 1000;
-  const put = (state: "OPEN" | "MERGED") => db2.putBacklogSnapshot(source, { records: [{ objectKind: "pull-request", externalId: `PR_${pr}`, fetchState: "fetched", remote: { number: pr, state, isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-02T00:00:00Z", files: [], closedAt: null, mergedAt: state === "MERGED" ? "2026-10-02T00:00:00Z" : null, head: null } }], cursor: null, syncedAt: (at += 1000) });
+  const put = (state: "OPEN" | "MERGED") => db2.putBacklogSnapshot(source, { records: [{ objectKind: "pull-request", externalId: `PR_${pr}`, fetchState: "fetched", remote: { number: pr, state, isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: "2026-10-02T00:00:00Z", files: [], closedAt: null, mergedAt: state === "MERGED" ? "2026-10-02T00:00:00Z" : null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null } }], cursor: null, syncedAt: (at += 1000) });
   return { db: db2, put };
 }
 
@@ -439,52 +439,19 @@ describe("jobs", () => {
     expect(db.jobsSince("acme/app", Date.now() + 60_000)).toEqual([]);
   });
 
-  test("a recheck job records its kind and the head of its checkout", async () => {
-    // a checkout of its own: the shared one holds the files other tests left
-    const repo = join(root, "recheck-repo");
-    mkdirSync(repo);
-    sh(repo, "git", "init", "-q");
-    sh(repo, "git", "remote", "add", "origin", ORIGIN);
-    sh(repo, "git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "root");
-    db.insertTask(mkTask("t-recheck", repo));
-    const rev = () => Bun.spawnSync(["git", "-C", repo, "rev-parse", "HEAD"]).stdout.toString().trim();
-    const ask = () => requestJob(deps, { kind: "recheck", taskId: "t-recheck", pr: 12, cwd: repo, recheck: "migration" });
-    const { deps, ended } = fake("true");
-    // the repository has no scripts/recheck.ts: refused, nothing recorded
-    const before = db.listJobs(0).length;
-    expect(ask).toThrow("scripts/recheck.ts");
-    expect(db.listJobs(0).length).toBe(before);
-    mkdirSync(join(repo, "scripts"), { recursive: true });
-    writeFileSync(join(repo, "scripts/recheck.ts"), "");
+  test("the command recheck job is no longer a request, and a row recorded with that kind still reads back", () => {
+    const body = { kind: "recheck", taskId: "t1", pr: 12, cwd: root, recheck: "migration" };
+    expect(JobRequest.safeParse(body).success).toBe(false);
+    // a row from before the job was taken out: recorded as it was, and listed and read as any other
+    const db2 = new Db(join(root, "old-recheck.sqlite"));
     try {
-      // an untracked or modified file would make the code that runs differ from the head that is recorded: refused
-      expect(ask).toThrow("未コミット");
-      expect(db.listJobs(0).length).toBe(before);
-      sh(repo, "git", "add", "scripts/recheck.ts");
-      sh(repo, "git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "recheck script");
-      const head = rev();
-      const job = ask();
-      expect(job).toMatchObject({ kind: "recheck", repo: "acme/app", head, as: null, kinds: ["migration"] });
-      await ended;
-      writeFileSync(join(repo, "scripts/recheck.ts"), "// changed");
-      expect(ask).toThrow("未コミット");
-    } finally {
-      rmSync(repo, { recursive: true, force: true });
-    }
-    // the argv is the app's: the kind and the recorded head, in a heavy slot
-    expect(jobCommand({ kind: "recheck", taskId: "t1", pr: 12, cwd: repo, recheck: "security:lockfile", head: "abc" }).argv).toEqual(["ops-kit", "heavy", "--", "bun", "scripts/recheck.ts", "security:lockfile", "--head", "abc"]);
-  });
-
-  test("a recheck of a workspace that takes in someone else's updates is refused", () => {
-    const dir = join(root, "theirs-recheck");
-    mkdirSync(dir);
-    sh(dir, "git", "init", "-q");
-    sh(dir, "git", "remote", "add", "origin", "https://github.com/acme/theirs-recheck.git");
-    const db2 = new Db(join(root, "db-recheck.sqlite"));
-    try {
-      db2.upsertWorkspace({ name: "theirs-recheck", path: dir, kind: "repo", upstream: "https://github.com/else/theirs-recheck.git" });
-      db2.insertTask(mkTask("t-rc", dir));
-      expect(() => requestJob({ ...fake("true").deps, db: db2 }, { kind: "recheck", taskId: "t-rc", pr: 7, cwd: dir, recheck: "migration" })).toThrow("他者のリポジトリ");
+      const sqlite = new Database(join(root, "old-recheck.sqlite"));
+      const { id } = sqlite.query("INSERT INTO jobs (kind, task_id, pr, runner, cwd, status, started_at, ended_at, repo, head, as_reason, kinds) VALUES ('recheck', 't1', 12, NULL, '/w', 'pass', 1000, 2000, 'acme/app', 'h', NULL, 'migration') RETURNING id").get() as { id: number };
+      sqlite.close();
+      expect(db2.getJob(id)).toMatchObject({ kind: "recheck", status: "pass", kinds: ["migration"] });
+      const listed = db2.listJobs(0).find((j) => j.id === id)!;
+      expect(Job.safeParse(listed).success).toBe(true);
+      expect(db2.jobsOf("acme/app", [12]).map((j) => j.id)).toContain(id);
     } finally {
       db2.close();
     }
@@ -525,8 +492,9 @@ describe("jobs", () => {
     expect(db.getJob(job.id)).toMatchObject({ status: "fail", result: null });
     const recheck = (kinds?: string[]) => requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner: "claude", as: "recheck", kinds, cwd: repo, promptFile: "prompt.md", outFile: "out-r.md" });
     expect(recheck()).toMatchObject({ as: "recheck", kinds: [] });
-    expect(recheck(["size"])).toMatchObject({ as: "recheck", kinds: ["size"] });
+    expect(recheck(["responsibility"])).toMatchObject({ as: "recheck", kinds: ["responsibility"] });
     expect(() => recheck(["no-such-kind"])).toThrow("知らない種類");
+    expect(() => recheck(["size"])).toThrow("知らない種類");
     expect(() => requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner: "codex", kinds: ["size"], cwd: repo, promptFile: "prompt.md", outFile: "out-r.md" })).toThrow("as: recheck");
   });
 

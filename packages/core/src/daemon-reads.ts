@@ -39,8 +39,6 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "ops-kit/src/gh.ts": { sites: 1, reads: [] },
   // the working folder is written into the slot holder's record, nothing is read from it
   "ops-kit/src/heavy.ts": { sites: 1, reads: [] },
-  // REVERSIBILITY_FILE, read by the merge rules
-  "ops-kit/src/reversibility.ts": { sites: 1, reads: ["ops-kit/reversibility.json"] },
   // SCRATCH_APPS_DOC: its path is written into a Task's prompt, and the Task reads the file there
   "packages/core/src/artifacts.ts": { sites: 1, reads: ["docs/design/scratch-apps.md"] },
   // codeRoot is the release root; webDist under it serves the screen (the type field and findRepoRoot's own line read nothing)
@@ -71,8 +69,8 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "scripts/file-size.ts": { sites: 1, reads: [] },
   // scriptRoot is main's, and the daemon's local CI jobs run the checkout's copy of this script, not the release's
   "scripts/local-ci.ts": { sites: 2, reads: [] },
-  // the reversibility list and bunfig.toml; the gate job passes --cwd, so the process.cwd() defaults are the checkout
-  "scripts/merge-gate.ts": { sites: 4, reads: ["ops-kit/reversibility.json", "bunfig.toml"] },
+  // bunfig.toml; the gate job passes --cwd, so the process.cwd() defaults are the checkout
+  "scripts/merge-gate.ts": { sites: 3, reads: ["bunfig.toml"] },
   // BUDGET_PATH; the other lines run git and gh in the folder (git's data, not the tree)
   "scripts/perf-ratchet.ts": { sites: 6, reads: ["scripts/perf-budget.json"] },
   // the folder git asks for the origin remote in
