@@ -269,29 +269,24 @@ export interface PrFacts {
  */
 export const GH_READ_TIMEOUT_MS = 8_000;
 
-export async function prFacts(gh: GhRunner, cwd: string, repo: string, pr: number, askedAt: number, gates: readonly GateRecord[], timeoutMs = GH_READ_TIMEOUT_MS): Promise<PrFacts> {
-  // an answer waits for this read: one that does not end is given up, and the answer is refused with nothing written
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`gh pr view ${pr}: ${timeoutMs / 1000} 秒で応答がありません`)), timeoutMs)));
-  const r = await Promise.race([gh(["pr", "view", String(pr), "-R", repo, "--json", "state,headRefOid,commits"], cwd), late]).finally(() => clearTimeout(timer));
-  if (r.code !== 0) throw new Error(`gh pr view ${pr}: ${(r.stderr.trim() || `exit ${r.code}`).slice(0, 200)}`);
-  const v = JSON.parse(r.stdout) as { state: string; headRefOid: string; commits: Array<{ committedDate: string }> };
-  // a reply without a head says nothing of what the PR is now: not known, as a failed read
-  if (typeof v.headRefOid !== "string" || !/^[0-9a-f]{40}$/i.test(v.headRefOid)) throw new Error(`gh pr view ${pr}: head がありません`);
-  const changes: string[] = [];
-  const head = v.headRefOid.toLowerCase();
-  // the newest verdict before the question that stopped on a kind (to ask or to recheck): the head the question was about
-  const sha = gates.filter((g) => g.startedAt <= askedAt && (g.ask.length > 0 || g.recheck.length > 0)).at(-1)?.head ?? null;
-  if (sha && sha !== head) changes.push(`PR #${pr} の差分が変わりました（${sha.slice(0, 7)} → ${v.headRefOid.slice(0, 7)}）`);
-  else if (!sha && v.commits.some((c) => Date.parse(c.committedDate) > askedAt)) changes.push(`PR #${pr} に問いの後のコミットがあります`);
-  if (v.state !== "OPEN") changes.push(`PR #${pr} は ${v.state} です`);
-  const onHead = gates.filter((g) => g.head === head).at(-1);
-  const kinds = onHead ? [...onHead.ask, ...onHead.recheck] : [];
-  return { head: v.headRefOid, mergeAsk: kinds.length ? kinds.join(",") : null, judged: onHead !== undefined, changes };
+/** What a PR is now, as a reader found it: its head, its state and the time (ms) of its last commit. */
+export interface PrRead {
+  head: string;
+  state: string;
+  headCommittedAt: number | null;
 }
 
-export async function prChanges(gh: GhRunner, cwd: string, repo: string, pr: number, askedAt: number, gates: readonly GateRecord[]): Promise<string[]> {
-  return (await prFacts(gh, cwd, repo, pr, askedAt, gates)).changes;
+export function prFacts(read: PrRead, pr: number, askedAt: number, gates: readonly GateRecord[]): PrFacts {
+  const changes: string[] = [];
+  const head = read.head.toLowerCase();
+  // the newest verdict before the question that stopped on a kind (to ask or to recheck): the head the question was about
+  const sha = gates.filter((g) => g.startedAt <= askedAt && (g.ask.length > 0 || g.recheck.length > 0)).at(-1)?.head ?? null;
+  if (sha && sha !== head) changes.push(`PR #${pr} の差分が変わりました（${sha.slice(0, 7)} → ${read.head.slice(0, 7)}）`);
+  else if (!sha && (read.headCommittedAt ?? 0) > askedAt) changes.push(`PR #${pr} に問いの後のコミットがあります`);
+  if (read.state !== "OPEN") changes.push(`PR #${pr} は ${read.state} です`);
+  const onHead = gates.filter((g) => g.head === head).at(-1);
+  const kinds = onHead ? [...onHead.ask, ...onHead.recheck] : [];
+  return { head: read.head, mergeAsk: kinds.length ? kinds.join(",") : null, judged: onHead !== undefined, changes };
 }
 
 /** A start that failed after an answer: kept by the daemon (nothing records it), by the question's id. */
@@ -591,19 +586,17 @@ export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { 
     .map((q): Ask => {
       const at = Date.parse(q.at);
       const confirmed = !!q.answer && q.answer.body.split("\n").some((l) => l.trim().startsWith(PROCEED_CONFIRMED));
-      // the table did not let the work go on from it: the person's to answer, never among the ones confirmed in one press
-      const stopped = q.stopped ?? null;
       const [state, changedAt, reason]: [Ask["state"], number, string] = q.answer
-        ? ["answered", Date.parse(q.answer.at), stopped ? "実装の判断（回答済み）" : confirmed ? "実装の判断（推奨のままで確定）" : "実装の判断（推奨を覆した）"]
+        ? ["answered", Date.parse(q.answer.at), confirmed ? "実装の判断（推奨のままで確定）" : "実装の判断（推奨を覆した）"]
         : q.pbi.open
-          ? ["open", at, stopped ? `実装の判断（止めて聞く）: 問いは「推奨で進める」と書いているが、${stopped}。進めてよいかは戻せるかの表（ops-kit/reversibility.json）が決める` : "実装の判断（推奨で進行中）"]
-          : ["resolved", q.closedAt ? Date.parse(q.closedAt) : at, stopped ? "PBI が閉じた（回答なし）" : PROCEED_SETTLED];
+          ? ["open", at, "実装の判断（推奨で進行中）"]
+          : ["resolved", q.closedAt ? Date.parse(q.closedAt) : at, PROCEED_SETTLED];
       return withAnswers({
         ...unanswered,
         ...askBlock(q.body, opts.mockups),
         id: `proceed:${q.workspaceId}#${q.issue.number}@${q.at}`,
         kind: "decision",
-        needs: stopped ? "person" : "auto",
+        needs: "auto",
         state,
         at,
         changedAt,
@@ -612,11 +605,11 @@ export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { 
         issue: q.issue,
         task: null,
         reason,
-        next: stopped ? `回答すると、その答えで #${q.pbi.number} の工程 Task が進む` : `答えなくても #${q.pbi.number} は推奨の案で進む。違う答えにすると、その答えで直す工程 Task が始まる`,
+        next: `答えなくても #${q.pbi.number} は推奨の案で進む。違う答えにすると、その答えで直す工程 Task が始まる`,
         source: { label: `#${q.issue.number} の ## 判断待ち`, url: q.issue.url, taskId: null },
         route: "backlog",
         conditions: [],
-        ...(stopped ? {} : { proceeding: true }),
+        proceeding: true,
       });
     })
     .filter(isShown(now));

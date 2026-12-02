@@ -2,6 +2,7 @@
   "envPrefix": "SWITCHBOARD",
   "forge": { "service": "github" },
   "mergeGate": "scripts/merge-gate.ts",
+  "reviewInstall": "bun install --frozen-lockfile --ignore-scripts",
   "sharedFiles": [
     "packages/core/src/server/context.ts",
     "packages/protocol/src/index.ts",

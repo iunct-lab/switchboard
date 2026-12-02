@@ -32,7 +32,13 @@ if (a[0] === "pr" && a[1] === "view") {
 }
 if (a[0] === "api" && /\\/stacks\\/\\d+$/.test(a[1])) { process.stderr.write("gh: Not Found (HTTP 404)"); process.exit(1); }
 if (a[0] === "api" && a[1].includes("/stacks?")) out([{ number: 100, base: { ref: "main" }, pull_requests: [{ number: 7, state: "open", draft: false, merged_at: null, head: { sha: cfg.sha, ref: "feat/x" } }] }]);
+// the one read just before the merge: every PR's head, base and merge state, and the default branch
+if (a[0] === "api" && a[1] === "graphql" && a.some((x) => x.includes("defaultBranchRef"))) {
+  const prs = Object.fromEntries([...a.join(" ").matchAll(/p(\\d+): pullRequest/g)].map((m) => ["p" + m[1], { headRefOid: cfg.sha, baseRefName: "main", mergeStateStatus: "CLEAN" }]));
+  out({ data: { repository: { defaultBranchRef: { name: "main" }, ...prs } } });
+}
 if (a[0] === "repo") out("main\\n");
+if (a[0] === "api" && /^repos\\/[^/]+\\/[^/]+$/.test(a[1] ?? "")) out("main\\n");
 if (a[0] === "pr" && a[1] === "list") out("[]");
 if (a[0] === "pr" || a[0] === "stack") out("");
 if (a[1] && a[1].includes("/actions/runs")) out({ workflow_runs: [{ id: 1, name: "CI", status: "completed", conclusion: "success", created_at: "2026-09-24T12:00:00Z" }] });

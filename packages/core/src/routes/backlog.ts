@@ -15,7 +15,7 @@ import { readQueue, saveQueue } from "../backlog-queue.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub, runGh } from "../backlog-gh.ts";
-import { readStoredIssue, readStoredRecords, storedIssueReader, canStartStoredBacklog } from "../backlog-stored.ts";
+import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, canStartStoredBacklog } from "../backlog-stored.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -38,7 +38,7 @@ export function requestEvalTarget(db: Db, workspaceId: string | null, raw: strin
 }
 
 /** The routes under /api/backlog. */
-export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "stopForRefusedProceed" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage">): Routes {
+export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage">): Routes {
   return {
     /**
      * Open requests and PBIs of every registered workspace's repository and the stage each is at, as the
@@ -223,6 +223,12 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
       GET: (req) => {
         const ws = sc.db.getWorkspace(new URL(req.url).searchParams.get("workspaceId") ?? "");
         if (!ws) return sc.bad("workspace not found", 404);
+        // ?pull=1: the stored open pull request of that number with the stack around it (what the merge judgment reads), not the Issue
+        if (new URL(req.url).searchParams.get("pull") === "1") {
+          if (!sc.db.getWorkspaceBacklogSource(ws.id)) return sc.bad("まだ GitHub から取り込んでいません", 409);
+          const pulled = readStoredPull(sc.db, ws, Number(req.params.number));
+          return pulled ? sc.json(pulled) : sc.bad(`#${req.params.number} の PR は保存されていません`, 404);
+        }
         // ?change=1: the workspace's local change of that number, not the Issue (they are numbered apart where the Issues are a service's)
         const asChange = new URL(req.url).searchParams.get("change") === "1";
         const detail = readStoredIssue(sc.db, ws, sc.issueRef(req.params.number ?? ""), { importFailed: sc.backlog.importError(ws) !== null, ...(asChange ? { source: changeSourceOf(sc.db, ws.id) } : {}) });
@@ -365,12 +371,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
           }
           const made = commentStoredIssue(sc.db, source, Number(req.params.number), parsed.data.text, Date.now(), sc.callingTask(req, srv));
           sc.backlog.send(ws);
-          // a question that says 推奨で進める from which the work may not go on waits for the person, and the stage Task
-          // that posted it stops here (`waits` = why; the kit's command prints it). Which Task posted it is what the
-          // request proves (`callingTask`), not the sender its body names: a comment of another Task, or a request
-          // without the proof, stops no Task
-          const waits = sc.stopForRefusedProceed(ws, Number(req.params.number), parsed.data.text, sc.callingTask(req, srv) ?? undefined);
-          return sc.json(waits ? { ...made, waits } : made, 202);
+          return sc.json(made, 202);
         } catch (e) {
           if (e instanceof BacklogEditError) return sc.bad(e.message, e.status);
           throw e;

@@ -16,6 +16,7 @@ import { SelfDev } from "./selfdev.ts";
 import { type S3Store } from "./s3.ts";
 import { warmInterventions } from "./interventions.ts";
 import { runGh, type GhRunner } from "./backlog-gh.ts";
+import type { RemoteHead } from "./remote-heads.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { type Suggester } from "./routing.ts";
 import { TaskManager } from "./tasks/manager.ts";
@@ -146,6 +147,8 @@ export interface StartServerOptions {
   loadPty?: () => Promise<PtyManager | null>;
   /** Overrides how `gh` is run for GET /api/backlog; tests and the E2E answer from a fixture. Unset = `gh` from PATH. */
   gh?: GhRunner;
+  /** Overrides how a PR's head is read with `git ls-remote` for an answer or a grant; tests answer from a fake. Unset = git. */
+  remoteHead?: RemoteHead;
   /** Overrides how `glab` is run to read a GitLab MR's head for a grant; tests answer from a fake. Unset = `glab` from PATH. */
   glab?: Sh;
   /** Overrides the command of a job a Task asks for; tests run a fake. Unset = local CI / the review runner. */

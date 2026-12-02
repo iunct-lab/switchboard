@@ -135,6 +135,8 @@ test("resources: a job's row — its kind with the review's runner, its status i
   expect(jobRow(job({ kind: "review", runner: "codex", status: "pass", exitCode: 0, endedAt: t0 + 45_000 }), t0 + 3600_000)).toEqual({ kind: "review (codex, CLI の既定)", status: "成功", elapsed: "45 秒" });
   expect(jobRow(job({ status: "fail", exitCode: 1, endedAt: t0 + 3900_000 }), t0 + 9e9).status).toBe("失敗（終了コード 1）");
   expect(jobRow(job({ status: "aborted", endedAt: t0 + 1000 }), t0).status).toBe("中断");
+  // a row of the command recheck job (no longer asked for) that is still on record is shown as it was recorded
+  expect(jobRow(job({ kind: "recheck", status: "pass", exitCode: 0, endedAt: t0 + 45_000 }), t0 + 3600_000)).toEqual({ kind: "recheck", status: "成功", elapsed: "45 秒" });
 });
 
 test("jobRow: a review's row says why it is not the main review and the model / effort it ran with; local CI's stays as it was", () => {

@@ -501,7 +501,10 @@ describe("security sub-kinds", () => {
     expect(tally([lock], [], P).find((r) => r.kind === "security:lockfile")).toMatchObject({ recheckMerged: [4] });
     // the asked groups' PRs (`#1`, `#3`) taken back: nothing; the moved group's PR taken back: back to asking
     expect(proposals(prs, [{ sha: "7".repeat(40), at: t(8), reverted: [1, 3] }], P)).toEqual([]);
-    expect(proposals([...prs, lock], [{ sha: "7".repeat(40), at: t(8), reverted: [1, 3, 4] }], P)).toMatchObject([{ kind: "security:lockfile", evidence: [4], reverts: ["7".repeat(40)] }]);
+    // `security:lockfile` is no recheck kind now: its old merge still counts in the row above, and it proposes nothing
+    expect(proposals([...prs, lock], [{ sha: "7".repeat(40), at: t(8), reverted: [1, 3, 4] }], P)).toEqual([]);
+    const docs = rechecked(5, "security:docs");
+    expect(proposals([...prs, lock, docs], [{ sha: "7".repeat(40), at: t(8), reverted: [1, 3, 4, 5] }], P)).toMatchObject([{ kind: "security:docs", evidence: [5], reverts: ["7".repeat(40)] }]);
   });
 });
 
@@ -619,8 +622,11 @@ describe("監査の行", () => {
     const W = { since: "2026-07-06T00:00:00.000Z", until: "2026-10-05T00:00:00.000Z" };
     // `#923` was lifted by a recheck of its head and no revert took it back; the audit's finding alone proposes asking
     expect(reverts.flatMap((r) => r.reverted)).not.toContain(923);
-    const ps = proposals(prs, reverts, W).filter((x) => x.evidence.includes(923));
-    expect(ps.map((x) => [x.kind, x.audited])).toEqual([["size", [923]]]);
+    // 923 was lifted for `size`, which is no recheck kind now: it proposes nothing; read as a kind that still is, the finding proposes asking
+    expect(proposals(prs, reverts, W).filter((x) => x.evidence.includes(923))).toEqual([]);
+    const current = prs.map((p) => p.number === 923 ? { ...p, marks: p.marks.map((m) => m.kind === "recheck" ? { ...m, kinds: ["design-rules" as const] } : m) } : p);
+    const ps = proposals(current, reverts, W).filter((x) => x.evidence.includes(923));
+    expect(ps.map((x) => [x.kind, x.audited])).toEqual([["design-rules", [923]]]);
     expect(formatProposals(ps)[0]).toContain("再チェックで自動マージして戻された / 監査の指摘: #923");
     // no revert: no empty "戻したコミット" part
     expect(formatProposals(ps)[0]).not.toContain("戻したコミット");
@@ -629,7 +635,7 @@ describe("監査の行", () => {
     const reviewed = prs.find((p) => p.number === 921)!;
     const reviewedFinding = { ...reviewed, marks: [...reviewed.marks, ...parseMarks([c(`[post-audit] finding ${"d".repeat(40)}`, "2026-10-04T06:00:00Z")])] };
     expect(proposals([reviewedFinding], [], W)).toEqual([]);
-    expect(proposals(prs, reverts, { ...W, until: "2026-10-04T05:00:00.000Z" }).some((x) => x.evidence.includes(923))).toBe(false);
+    expect(proposals(current, reverts, { ...W, until: "2026-10-04T05:00:00.000Z" }).some((x) => x.evidence.includes(923))).toBe(false);
   });
 
   test("別のリポジトリで、既定の枝の祖先でない短い sha は数えない", async () => {

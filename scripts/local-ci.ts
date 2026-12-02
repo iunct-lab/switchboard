@@ -480,7 +480,7 @@ export async function incrementalBase(pr: number, repo: string, repoRoot: string
 }
 
 /** The checks of the whole tree that cost seconds and that the added commits can break as easily as the first ones: an incremental run keeps each one the CI has. */
-export const INCREMENTAL_ALSO = ["bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun scripts/public-docs.ts check"];
+export const INCREMENTAL_ALSO = ["bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun run licenses:check", "bun scripts/public-docs.ts check"];
 
 /**
  * The steps of an incremental run: the install, the type check and `bun test` given `files` (none when the CI lacks one
@@ -797,9 +797,9 @@ async function settle(ran: Array<Step & { code: number; output: string; seconds:
   return { results, ok: false, ...(perf ? { perf } : {}), outputs, bundle };
 }
 
-/** The whole environment of a step here: PATH and HOME from here, external recordings only when supplied, CI=true as on the runner, TMPDIR its own dir. A build off the host gets none of it (`ciScript`): its recordings come by `--fixtures`. */
+/** The whole environment of a step here: PATH and HOME from here, external recordings and the browser to use (CHROME_BIN) only when supplied, CI=true as on the runner, TMPDIR its own dir. A build off the host gets none of it (`ciScript`): its recordings come by `--fixtures`. */
 export function stepEnv(tmp: string, from: Record<string, string | undefined> = process.env): Record<string, string> {
-  return { PATH: from.PATH ?? "", HOME: homedir(), ...(from.SWITCHBOARD_FIXTURES === undefined ? {} : { SWITCHBOARD_FIXTURES: from.SWITCHBOARD_FIXTURES }), CI: "true", TMPDIR: tmp };
+  return { PATH: from.PATH ?? "", HOME: homedir(), ...(from.SWITCHBOARD_FIXTURES === undefined ? {} : { SWITCHBOARD_FIXTURES: from.SWITCHBOARD_FIXTURES }), ...(from.CHROME_BIN === undefined ? {} : { CHROME_BIN: from.CHROME_BIN }), CI: "true", TMPDIR: tmp };
 }
 
 /** Why the target cannot be run: exit 2, nothing posted. */

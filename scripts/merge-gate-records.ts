@@ -1,10 +1,11 @@
 /**
  * What the merge verdict reads of the jobs the app ran (GET /api/merge-records): CI, the main review, the attacking
- * review, the arbiter and the command rechecks. Only a job's record counts, at the head the PR has or at one that has the PR's commits with the
+ * review and the arbiter. Only a job's record counts, at the head the PR has or at one that has the PR's commits with the
  * same diff (`covers`): a comment, an argument or a mark is no part of it. These are pure functions of the jobs; the
  * caller reads the jobs (`mergeRecords`) and decides what `covers` and `moved` ask git.
  */
 import type { MergeRecordJob } from "../ops-kit/src/merge-records.ts";
+import type { MergeKind } from "./merge-gate.ts";
 import { newestCiRecord } from "./local-ci.ts";
 import { stepsNotConfirmed, type HeldSettings } from "./workspace-settings.ts";
 
@@ -14,8 +15,14 @@ export const isSha = (s: unknown): s is string => typeof s === "string" && /^[0-
 /** Whether a job's head stands for the PR's head now: the same commit, or the PR's commits are in it with the same diff (`inPass`). */
 export type Covers = (jobHead: string) => boolean | Promise<boolean>;
 
-/** The rechecks a command decides (`scripts/recheck.ts`, a job of kind `recheck`); every other kind is read by a review. `rescue` is both. */
+/** The kinds whose pass was once a command's job of kind `recheck`; the gate no longer reads them (only `review-rounds.ts` counts the old records). */
 export const COMMAND_RECHECKS = ["migration", "rescue", "security:lockfile"];
+
+/**
+ * Every kind a recheck was once recorded for, the removed ones too: what a reader of old records (the rounds table, the weekly audit)
+ * counts. The gate's current kinds are `RECHECK_KINDS` in merge-gate.ts; this list only grows smaller when the records it reads are gone.
+ */
+export const HISTORICAL_RECHECK_KINDS: readonly MergeKind[] = ["security:docs", "security:tests", "security:lockfile", "security:gate-support", "size", "responsibility", "migration", "rescue", "design-rules"];
 
 type Review = { findings: { severity: string; path?: string; line?: number; repeat?: boolean }[]; unreadable?: unknown; rulings?: { reviewerSide?: unknown; missing?: unknown; unreadable?: unknown } };
 /** The findings a review job's end recorded; none when its output had no Findings section. */
@@ -33,7 +40,7 @@ export const arbiterPassOf = (j: MergeRecordJob): boolean => {
   const none = (l: unknown) => Array.isArray(l) && l.length === 0;
   return j.kind === "review" && j.status === "pass" && j.as === "arbiter" && !!g && none(g.reviewerSide) && none(g.missing) && none(g.unreadable);
 };
-/** Whether a job is a passing recheck command of `kind` (the head it ran at is the caller's to check). */
+/** Whether a job is a passing recheck command of `kind` (old records only; the gate does not read it). */
 export const commandPassOf = (j: MergeRecordJob, kind: string): boolean => j.kind === "recheck" && j.status === "pass" && j.kinds.includes(kind);
 
 /** A review job that passed and left its findings (its output had the Findings section), by `as`, at a head the PR's head is covered by. */
@@ -95,16 +102,24 @@ export async function openFindingsOf(jobs: MergeRecordJob[], covers: Covers, as:
 }
 
 /**
- * The recheck kinds (of `kinds`, the table's) the jobs satisfy at `head`. A kind a command decides (`COMMAND_RECHECKS`): a recheck
- * job of the kind that passed at exactly `head` (it is run again for every head). Every other kind is read by the arbiter: an
- * arbiter's pass (`arbiterPassOf`) at a covered head lifts all of them, no review run as `recheck` does. `rescue` needs both.
+ * The recheck kinds (of `kinds`, the table's) the jobs satisfy at `head`. Every kind is read by the supervisor: an arbiter's pass
+ * (`arbiterPassOf`) at a covered head lifts all of them (`_head` stays for the callers that pass it). A command's recheck job decides nothing here; the gate does not read one.
  * An arbiter's comment on the PR is no record: only the app's job is read.
  */
-export async function rechecksOf(jobs: MergeRecordJob[], head: string, covers: Covers, kinds: readonly string[]): Promise<string[]> {
+export async function rechecksOf(jobs: MergeRecordJob[], _head: string, covers: Covers, kinds: readonly string[]): Promise<string[]> {
+  return (await someReview(jobs, covers, (j) => arbiterPassOf(j))) ? [...kinds] : [];
+}
+
+/**
+ * `rechecksOf` as the gate read the records before the command rechecks were removed, for the history readers: a kind in `COMMAND_RECHECKS`
+ * passes with a passing recheck job of the kind at exactly `head`; every other kind with the arbiter's pass. `rescue` needed
+ * both then and needs the arbiter's pass alone now, so it counts by the arbiter's pass: every old rescue merge had it too.
+ */
+export async function historicalRechecksOf(jobs: MergeRecordJob[], head: string, covers: Covers, kinds: readonly string[]): Promise<string[]> {
   const arbitrated = await someReview(jobs, covers, (j) => arbiterPassOf(j));
   return kinds.filter((k) => {
-    if (!COMMAND_RECHECKS.includes(k)) return arbitrated;
-    return jobs.some((j) => commandPassOf(j, k) && j.head === head) && (k !== "rescue" || arbitrated);
+    if (k === "rescue" || !COMMAND_RECHECKS.includes(k)) return arbitrated;
+    return jobs.some((j) => commandPassOf(j, k) && j.head === head);
   });
 }
 

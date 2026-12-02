@@ -76,9 +76,14 @@ export type BacklogProjectItemData = z.infer<typeof BacklogProjectItemData>;
 
 /**
  * A pull request as stored: what a PBI's wait reads and, for an open one, what it changes: `updatedAt` and `files` (the changed paths; null = more than the 100 read, i.e. not fully known, never "no files"). `closes` = the Issues it closes, read
- * from its body's `Closes #n` and its branch `sb/<n>-` (no duplicates, ascending); the body and branch are not stored. `head` = the sha of its head commit when last read (null = a record from before it was kept). Its comments are stored as `comment` records whose `issue` is the PR's number (a PR and an Issue share one numbering).
+ * from its body's `Closes #n` and its branch `sb/<n>-` (no duplicates, ascending); the body and branch are not stored. `head` = the sha of its head commit when last read (null = a record from before it was kept). `headRefName` / `baseRefName` / `baseRefOid` / `mergeStateStatus` (GitHub's string as is) / `headCommittedAt` (the last commit's committedDate) / `fileChanges` (`files` with the counts and change type; null when cut at 100, like `files`) are what the merge judgment reads; null = not kept (a record from before they were: the next import fills it), and a reader then asks the service. Its comments are stored as `comment` records whose `issue` is the PR's number (a PR and an Issue share one numbering).
  */
-export const BacklogPullRequestData = z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), labels: z.array(z.string()), closes: z.array(z.number()), mergeCommit: z.string().nullable(), updatedAt: z.string(), files: z.array(z.string()).nullable(), closedAt: z.string().nullable(), mergedAt: z.string().nullable(), head: z.string().nullable() });
+export const BacklogPullRequestData = z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), labels: z.array(z.string()), closes: z.array(z.number()), mergeCommit: z.string().nullable(), updatedAt: z.string(), files: z.array(z.string()).nullable(), closedAt: z.string().nullable(), mergedAt: z.string().nullable(), head: z.string().nullable(),
+  headRefName: z.string().nullable().default(null), baseRefName: z.string().nullable().default(null), baseRefOid: z.string().nullable().default(null), mergeStateStatus: z.string().nullable().default(null), headCommittedAt: z.string().nullable().default(null),
+  fileChanges: z.array(z.object({ path: z.string(), additions: z.number(), deletions: z.number(), changeType: z.string() })).nullable().default(null),
+  // the body has a line `Backlog-Task: n` (a Task of a backlog kept in the app; merge-gate reads such a PR as having no GitHub Task)
+  backlogTask: z.boolean().nullable().default(null),
+});
 export type BacklogPullRequestData = z.infer<typeof BacklogPullRequestData>;
 
 /**

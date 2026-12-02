@@ -22,6 +22,7 @@ import { ledgerRowFor } from "../pricing.ts";
 import { isAuthText } from "../login.ts";
 import { TURN_DONE } from "../task-status.ts";
 import { withoutWorkspaceRules } from "../tasks/manager.ts";
+import { remoteHeadOf } from "../remote-heads.ts";
 
 // A reply is copied to the task's shadow; a terminal turn on either side goes in before it.
 export const catchUpWithShadow = (sc: Pick<ServerContext, "db" | "history">, taskId: string) => {
@@ -101,6 +102,9 @@ export const grantHeadOf = async (sc: Pick<ServerContext, "db" | "opts">, task: 
       return "";
     }
   };
+  // the head the remote has now, without GitHub's API; one not read there is read with `gh` as before
+  const remote = await (sc.opts.remoteHead ?? remoteHeadOf)(repo, target, task.cwd).catch(() => null);
+  if (remote) return remote;
   const read = (sc.opts.gh ?? runGh)(["pr", "view", String(target), "-R", repo, "--json", "headRefOid"], task.cwd).then((r) => (r.code === 0 ? headOf(r.stdout) : ""), () => "");
   const sha = await Promise.race([read, Bun.sleep(GH_READ_TIMEOUT_MS).then(() => "")]);
   return /^[0-9a-f]{40}$/.test(sha) ? sha : null;

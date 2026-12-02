@@ -1,0 +1,26 @@
+// Reading of a `## 判断待ち` comment's 進め方 line, and of the lines outside code fences, shared by the lint and the app.
+// Nothing here decides whether work goes on: a question that says 推奨で進める is shown as one the work went on from,
+// and every other question waits for the person.
+
+/** Each line outside fences (``` / ~~~): the same reading as core's prereqsOf. */
+export function* unfenced(body: string): Generator<string> {
+  let fence: string | null = null;
+  for (const line of body.replace(/\r\n/g, "\n").split("\n")) {
+    const before = fence;
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    fence = fence ? (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker ? null : fence) : (marker ?? null);
+    if (!before && !fence) yield line;
+  }
+}
+
+/**
+ * The 進め方 line of a `## 判断待ち` body (outside fences) as written: `**進め方**: 推奨で進める` or `**進め方**: 止めて待つ`,
+ * either followed by `（種類: …）` (an older form, ignored) and `— <理由>` or nothing. null = no such line.
+ */
+export function proceedLine(body: string): { said: "recommended" | "wait" } | null {
+  for (const line of unfenced(body)) {
+    const m = /^\*\*進め方\*\*:\s*(推奨で進める|止めて待つ)\s*(?:[（(]\s*種類\s*[:：]\s*[^）)\s]+\s*[）)])?(?:\s|$)/.exec(line.trim());
+    if (m) return { said: m[1] === "推奨で進める" ? "recommended" : "wait" };
+  }
+  return null;
+}

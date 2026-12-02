@@ -1,4 +1,4 @@
-// test-reads: none
+// test-reads: rescue/
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";

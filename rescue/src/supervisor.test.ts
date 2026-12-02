@@ -1,4 +1,4 @@
-// test-reads: none
+// test-reads: rescue/
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,14 +1,14 @@
 import { isWorkMachine, otherMachineOf } from "../machine.ts";
 import { existsSync } from "node:fs";
 import { configAsks } from "./workspace-config.ts";
-import { personWait, type Workspace, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
+import { personWait, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
 import { subjectsOf } from "../approval.ts";
 import { unusableWorkspaces } from "../workspace-clone.ts";
 import { grantHeadKey, parseMergeGrants, type GrantHeads } from "../merge-grants.ts";
 import { readQueue } from "../backlog-queue.ts";
 import { queueStallAsk, staleGrant } from "../queue-stall.ts";
-import { DECISION_HEADING, proceedAnswerLine, stoppedAnswerLine } from "../backlog-comments.ts";
-import { readStoredRecords, storedEnds, storedProceedRefusal } from "../backlog-stored.ts";
+import { proceedAnswerLine } from "../backlog-comments.ts";
+import { readStoredRecords, storedEnds } from "../backlog-stored.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision, setAnswerHeads } from "../backlog-edit.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
@@ -17,7 +17,8 @@ import { runGh } from "../backlog-gh.ts";
 import { reduceStops } from "../stops.ts";
 import { stopsAnswered } from "../stop-answer.ts";
 import { approvalBatches, approvalWindowNote, BatchAnswers } from "../approval-batch.ts";
-import { ASK_HISTORY_MS, ON_HOLD_RESUME, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, prFacts, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts } from "../asks.ts";
+import { ASK_HISTORY_MS, ON_HOLD_RESUME, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts } from "../asks.ts";
+import { readPrFacts } from "../remote-heads.ts";
 import { gateRecordsOf, STACK_GATE_LOOKBACK_MS } from "../gate-records.ts";
 import { closedHits, noticeAsks, type NoticeRecord } from "../asks-notices.ts";
 import { boundsOf, readWaitFiles, refreshTaskWaits, stoppedWait, stopsOfWait, WAIT_KEPT_ACTION, WAIT_STOP_CHOICE, WAIT_STOPPED_ACTION, waitAnswerAction, waitOfAskId, waitsDirOf } from "../waits.ts";
@@ -284,7 +285,7 @@ const sameWork = (asks: Ask[], id: string): Ask | null => {
  * written where it was asked (kept here and sent to GitHub), then — only after that, and unless a hold or something
  * an answer does not take away stands in the way — the work goes on through startStage.
  */
-export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "answerGrantHeads" | "pendingGrantHeads" | "NOTICES_KEY" | "answerTask" | "metaWorkspace" | "opts" | "UPSTREAM_FAILED" | "policyGone" | "storedBacklog" | "storedBacklogReleased" | "basisLine" | "backlog" | "withActive" | "approvalPendingOf" | "startStage" | "tasks" | "settings" | "broadcast" | "cfg">, id: string, answer: AskAnswer, pre: { pr: number; facts: PrFacts } | null = null, by: AnswerPolicy | null = null, batch = false, via: "screen" | "api" = "api", seenGrant?: string | null): Promise<{ status: number; body: object }> => {
+export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "answerGrantHeads" | "pendingGrantHeads" | "NOTICES_KEY" | "answerTask" | "metaWorkspace" | "opts" | "UPSTREAM_FAILED" | "policyGone" | "storedBacklog" | "storedBacklogReleased" | "basisLine" | "backlog" | "withActive" | "approvalPendingOf" | "startStage" | "tasks" | "settings" | "broadcast" | "cfg">, id: string, answer: AskAnswer, pre: { pr: number; facts: PrFacts } | null = null, by: AnswerPolicy | null = null, batch = false, via: "screen" | "api" = "api"): Promise<{ status: number; body: object }> => {
   const changed = (error: string, changes: string[], current: Ask | null) => ({ status: 409, body: { error, changes, current } satisfies AskChanged });
   const { asks } = await sc.currentAsks();
   const ask = asks.find((a) => a.id === id);
@@ -313,7 +314,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
   // a wait past its limit is answered on the stops that make the wait, with no reply to the Task
   if (ask.kind === "wait") return answerWait(sc, ask, answer);
   // a stop of a Task, with an Issue or without, is answered as a reply to that Task, in words or by its grant
-  if (ask.task && (ask.kind === "stop" || (!ask.issue && (ask.kind === "approval" || ask.kind === "check")))) return sc.answerTask(id, ask, answer, by, via, seenGrant);
+  if (ask.task && (ask.kind === "stop" || (!ask.issue && (ask.kind === "approval" || ask.kind === "check")))) return sc.answerTask(id, ask, answer, by, via);
   if (ask.kind !== "decision" && ask.kind !== "confirmation") return { status: 422, body: { error: `${ask.kind} の問いにはここから答えられません` } };
   if (!ask.answers.includes(answer.kind) || (answer.kind === "choice" && !ask.choices.includes(answer.choice))) return changed("選択肢が変わりました", ["選択肢が変わりました"], ask);
   if (answer.kind === "confirm" && !answer.ok && !answer.text) return { status: 400, body: { error: "違うときは理由を書いてください" } };
@@ -334,7 +335,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
   const checked: GrantHeads = {};
   if (ask.place?.pr && !ask.proceeding && (answer.kind === "choice" || answer.kind === "text")) {
     try {
-      const facts = pre?.pr === ask.place.pr ? pre.facts : await prFacts(sc.opts.gh ?? runGh, ws.path, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS));
+      const facts = pre?.pr === ask.place.pr ? pre.facts : await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh ?? runGh);
       moved = facts.changes;
       // the head read now is the head at the answer, also when the PR moved since the question (the answer then says so in its text); none read is none
       checked[grantHeadKey(source.repository, ask.place.pr)] = facts.head || null;
@@ -381,9 +382,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
     } else {
       const said = answer.kind === "choice" ? `${answer.choice}${answer.note ? `\n\n${answer.note}` : ""}` : answer.kind === "text" ? answer.text : "";
       const text = moved.length ? `${said}\n\n（この回答は問いの時点の PR へのものです。回答の時点で: ${moved.join(" / ")}）` : said;
-      // a question that stopped and asked (`proceed:` with no `proceeding`) is one of several its Issue may carry: the answer names it
-      const named = ask.id.startsWith("proceed:") ? `${stoppedAnswerLine(new Date(ask.at).toISOString())}\n\n${text}` : text;
-      const written = by ? `${named}\n\n${sc.basisLine(by, ask.subject)}` : named;
+      const written = by ? `${text}\n\n${sc.basisLine(by, ask.subject)}` : text;
       const screen = !by && via === "screen";
       await keep(written, screen, ownParts(answer));
     }
@@ -457,7 +456,7 @@ export const basisLine = (_sc: unknown, p: AnswerPolicy, subject: PolicySubject 
  * One answer, once: a resend gets the first one's result, a second at the same time waits for the first. The
  * screen's POST and a saved policy's application both come through here.
  */
-export const submitAnswer = async (sc: Pick<ServerContext, "db" | "nowOf" | "answering" | "answerWithPolicy" | "answerAsk" | "currentAsks">, id: string, answer: AskAnswer, policy?: PolicyInput, by: AnswerPolicy | null = null, pre: { pr: number; facts: PrFacts } | null = null, batch = false, via: "screen" | "api" = "api", seenGrant?: string | null): Promise<{ status: number; body: object }> => {
+export const submitAnswer = async (sc: Pick<ServerContext, "db" | "nowOf" | "answering" | "answerWithPolicy" | "answerAsk" | "currentAsks">, id: string, answer: AskAnswer, policy?: PolicyInput, by: AnswerPolicy | null = null, pre: { pr: number; facts: PrFacts } | null = null, batch = false, via: "screen" | "api" = "api"): Promise<{ status: number; body: object }> => {
   // no await from here until the answer is in `answering`: a second one for the same question waits for it
   sc.db.pruneAskAnswers(Date.now() - ASK_HISTORY_MS);
   const had = sc.db.askAnswer(id)?.result;
@@ -474,7 +473,7 @@ export const submitAnswer = async (sc: Pick<ServerContext, "db" | "nowOf" | "ans
     const r = await first;
     return r.status === 200 ? { status: 200, body: { ...sc.nowOf(r.body as AskAnswerResult), already: true } satisfies AskAnswerResult } : r;
   }
-  const p = policy ? sc.answerWithPolicy(id, answer, policy, seenGrant) : sc.answerAsk(id, answer, pre, by, batch, via, seenGrant);
+  const p = policy ? sc.answerWithPolicy(id, answer, policy) : sc.answerAsk(id, answer, pre, by, batch, via);
   sc.answering.set(id, p);
   try {
     const r = await p;
@@ -524,7 +523,7 @@ export const applyPolicies = (sc: Pick<ServerContext, "cfg" | "applying" | "judg
       if (ask.place?.pr && (!ws || !source)) continue;
       if (ask.place?.pr && ws && source) {
         try {
-          const facts = await prFacts(sc.opts.gh ?? runGh, ws.path, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS));
+          const facts = await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh ?? runGh);
           // no verdict of the app judged the head now: what the question asks about (a security merge check or not) is not known, so it is asked
           if (!facts.judged) continue;
           pre = { pr: ask.place.pr, facts };
@@ -558,11 +557,11 @@ export const applyPolicies = (sc: Pick<ServerContext, "cfg" | "applying" | "judg
  * An answer that is saved as a policy too: the policy is checked first (a refusal is 409 and nothing is written or
  * sent), the answer goes the usual way, and only an answer that was written saves it.
  */
-export const answerWithPolicy = async (sc: Pick<ServerContext, "currentAsks" | "answerAsk" | "db" | "opts" | "UPSTREAM_FAILED" | "approval">, id: string, answer: AskAnswer, input: PolicyInput, seenGrant?: string | null): Promise<{ status: number; body: object }> => {
+export const answerWithPolicy = async (sc: Pick<ServerContext, "currentAsks" | "answerAsk" | "db" | "opts" | "UPSTREAM_FAILED" | "approval">, id: string, answer: AskAnswer, input: PolicyInput): Promise<{ status: number; body: object }> => {
   const { asks } = await sc.currentAsks();
   const ask = asks.find((a) => a.id === id);
   // a question that is gone or not open is answerAsk's 409
-  if (!ask || (ask.state !== "open" && ask.state !== "held")) return sc.answerAsk(id, answer, null, null, false, "api", seenGrant);
+  if (!ask || (ask.state !== "open" && ask.state !== "held")) return sc.answerAsk(id, answer, null, null, false, "api");
   const refuse = (error: string) => ({ status: 409, body: { error, changes: [error], current: ask } satisfies AskChanged });
   if (!ask.policy.scopes.length) return refuse(ask.policy.note ?? "この問いは方針にできません");
   if (!ask.policy.scopes.includes(input.scope)) return refuse(ask.policy.note ?? "この範囲では保存できません");
@@ -573,7 +572,7 @@ export const answerWithPolicy = async (sc: Pick<ServerContext, "currentAsks" | "
     const source = ws ? sc.db.getWorkspaceBacklogSource(ws.id) : null;
     if (ws && source) {
       try {
-        const facts = await prFacts(sc.opts.gh ?? runGh, ws.path, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS));
+        const facts = await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh ?? runGh);
         // no verdict of the app judged the head now: what the question asks about is not known, so it is not saved as a policy either
         if (!facts.judged) return refuse("この PR の今の head を判定した記録が無いため、方針にできません");
         pre = { pr: ask.place.pr, facts };
@@ -586,38 +585,12 @@ export const answerWithPolicy = async (sc: Pick<ServerContext, "currentAsks" | "
   const confirmHit = subject ? sc.approval.confirmOf(ask.workspace?.id ?? null, subject.kind, subject.op, subject.target) : null;
   const checked = checkPolicy(input, { subject, workspaceId: ask.workspace?.id ?? null, pbi: policyPbi(ask), askId: id, answer, confirmHit, runnerRefusal: ask.blockers.some((b) => b.kind === "runner"), now: Date.now() });
   if (!checked.ok) return refuse(checked.error);
-  const r = await sc.answerAsk(id, answer, pre, null, false, "api", seenGrant);
+  const r = await sc.answerAsk(id, answer, pre, null, false, "api");
   const body = r.body as AskAnswerResult;
   if (r.status !== 200 || body.already || body.ask?.state !== "answered") return r;
   const saved: AnswerPolicy = { ...checked.policy, id: `pol_${crypto.randomUUID().slice(0, 12)}`, uses: [], useCount: 0, firstUsedAt: null };
   writePolicies(sc.db, [...readPolicies(sc.db), saved]);
   return { status: 200, body: { ...body, policy: saved } satisfies AskAnswerResult };
-};
-
-/**
- * A `## 判断待ち` just stored on Issue `n` that says 推奨で進める although the work may not go on from it
- * (`storedProceedRefusal`: the table, the stop words, the kind against the question's place): the question waits for
- * the person as one labelled `needs-decision` does, and the stage Task at work on its PBI stops here when it is the
- * one that posted the question — its turn is ended and what it had planned by itself is dropped, with a line in its
- * log that says why. The person's answer on the Issue starts the next stage Task, as after any question that waits.
- * Returns the reason, or null when nothing is held.
- * `from`: the Task the comment's request was proved to come from (`callingTask`: `ops-kit backlog comment` sends its
- * Task's proof), never the sender a request's body names. The stage Task is stopped only when it is that Task: a
- * question another Task, the person or a bare call wrote on the Issue waits for the person all the same, but it is not
- * this Task's question, and a comment is no way to end another Task's turn. A request without the proof stops none
- * (the Task is then told by the command's output only).
- */
-export const stopForRefusedProceed = (sc: Pick<ServerContext, "db" | "tasks">, ws: Workspace, n: number, text: string, from?: string): string | null => {
-  if (!text.trimStart().startsWith(DECISION_HEADING)) return null;
-  const refused = storedProceedRefusal(sc.db, ws, n, text);
-  if (!refused) return null;
-  const t = sc.db.activeStageTask(ws.id, refused.pbi);
-  if (t && t.id === from) {
-    sc.tasks.record(t.id, { t: "status", text: `#${n} の問いは「推奨で進める」では進められません（${refused.why}）。止めて待つ問いとして判断待ちに出したので、この Task はここで止めます。回答が来たら次の工程 Task が続けます。` });
-    // after the answer to this request is on its way: the caller may be this Task's own command
-    setTimeout(() => void sc.tasks.abort(t.id).catch((e) => console.error(`[asks] task ${t.id} was not stopped at its question: ${String((e as Error)?.message ?? e)}`)), 0);
-  }
-  return refused.why;
 };
 
 /** The stop the person saw is no longer the one that stands, found right before the reply was handed over (`answerTask`). */
@@ -641,7 +614,7 @@ class StopMoved extends Error {
  * hand-over and the record. The reply marks only the stops it answers (`answers`): one that came with another grant
  * while it was sent stays open.
  */
-export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorder" | "taskGrantHeads" | "currentAsks" | "db" | "policyGone" | "basisLine">, id: string, ask: Ask, answer: AskAnswer, by: AnswerPolicy | null = null, via: "screen" | "api" = "api", seenGrant?: string | null): Promise<{ status: number; body: object }> => {
+export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorder" | "taskGrantHeads" | "currentAsks" | "db" | "policyGone" | "basisLine">, id: string, ask: Ask, answer: AskAnswer, by: AnswerPolicy | null = null, via: "screen" | "api" = "api"): Promise<{ status: number; body: object }> => {
   const taskId = ask.task!.id;
   const changed = (error: string, changes: string[]) => ({ status: 409, body: { error, changes, current: ask } satisfies AskChanged });
   // the question as it is now goes back with the 409, read again (the one in hand is from before the change)
@@ -650,10 +623,6 @@ export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorde
     const current = now.find((a) => a.id === id) ?? now.find((a) => askIdBase(a.id) === askIdBase(id)) ?? sameWork(now, id);
     return { status: 409, body: { error: "問いが新しくなりました", changes: ["問いが新しくなりました"], current } satisfies AskChanged };
   };
-  // an answer in words or by an option is to the grant the screen showed: without it nothing says which stop it answers.
-  // A saved policy's answer is not from a screen: it answers the question as it is listed now
-  if (ask.kind !== "approval" && answer.kind !== "grant" && !by && seenGrant === undefined) return { status: 400, body: { error: "画面に出ていた許可文（seenGrant）が要ります" } };
-  const seen = by ? ask.grant : (seenGrant ?? null);
   // the stops that are there as the answer comes in: words answer these and no stop that comes while the reply is sent
   // (not one resolved by then: reported again as a new question while the reply is sent, it was not on the card)
   const there = new Set([...new Map(sc.db.listStopRecords([taskId]).map((r) => [r.id, r] as const)).values()].filter((r) => r.state !== "resolved").map((r) => r.id));
@@ -676,7 +645,7 @@ export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorde
     }
   }
   // the stops this answer is an answer to, from the Task's records as they are now; null = the question the person saw is not the one that stands
-  const answered = () => stopsAnswered(ask, answer, sc.db.listStopRecords([taskId]), there, seen);
+  const answered = () => stopsAnswered(ask, answer, sc.db.listStopRecords([taskId]), there);
   // whether the stop the card is (its own question) is one the answer leaves open: a pressed grant borrowed from another stop
   const ownLeft = (marks: (s: StopRecord) => boolean): boolean => {
     if (ask.kind !== "stop" || answer.kind !== "grant") return false;

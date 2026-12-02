@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { BACKLOG_USAGE, readRecords, repoName, repoTop, runBacklog, triageUsage } from "./backlog-client.ts";
+import { BACKLOG_USAGE, readRecords, repoName, runBacklog, triageUsage } from "./backlog-client.ts";
 import { JOB_USAGE, runJob } from "./job-client.ts";
 import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
 import { runTask, TASK_USAGE } from "./task-client.ts";
 import { bootstrap } from "./bootstrap.ts";
-import { defaultConfig, findConfig, loadConfig, loadPublicSync, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, type OpsConfig } from "./config.ts";
+import { defaultConfig, findConfig, loadConfig, loadPublicSync, mergeGateOf, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, type OpsConfig } from "./config.ts";
 import { postGithubCall } from "./gh-calls.ts";
 import { realGh, repoOf, type GhClient } from "./gh.ts";
 import { exportCopy } from "./export-copy.ts";
@@ -23,7 +23,6 @@ import { arbiterPrompt, checkRulings } from "./review-arbiter.ts";
 import { isReviewer, REVIEW_RULES, REVIEWER_NOTE, type Reviewer } from "./review-note.ts";
 import { addedLines, handledFindings, oldPathHits, oldPathsItem, oldPathsReport, type Hit, type InlineComment } from "./review-material.ts";
 import { prepareReview, type PrepIo } from "./review-prep.ts";
-import { gateScriptOf } from "./gate-keys.ts";
 import { formatLint, lint } from "./lint.ts";
 import { KNOWN_FAILURES_FILE, parseKnownFailures } from "./known-failures.ts";
 import { findIssueRefs, publicFiles } from "./issue-refs.ts";
@@ -208,6 +207,17 @@ const IN_TASK_WAY = {
   "sync-labels": "ラベルはアプリの保存値と関係なくリポジトリを直接直すものなので、BACKLOG_URL を外して回してください: env -u BACKLOG_URL ops-kit sync-labels",
 };
 const IN_TASK_REFUSED = (cmd: keyof typeof IN_TASK_WAY) => `${cmd}: アプリの Task の中（BACKLOG_URL あり）では GitHub に直接書きません。${IN_TASK_WAY[cmd]}`;
+
+/** The merge gate's script and the directory it runs in (the one with `ops.config.json`); null when there is no `mergeGate`. */
+function gateScriptOf(cwd?: string): { dir: string; script: string } | null {
+  const script = mergeGateOf(cwd);
+  if (script === null) return null;
+  try {
+    return { dir: dirname(findConfig(undefined, cwd)), script };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The repository `public-sync --check` looks for: GH_REPO, else origin. Not gh's chosen remote nor gh itself (as `repoOf`
@@ -498,7 +508,7 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
         return 0;
       }
       const report = oldPathsReport(readFileSync(tail[0]!, "utf8"), hitsFor);
-      out(report.text);
+      if (report.text) out(report.text);
       return report.ok ? 0 : 1;
     } catch (e) {
       err((e as Error).message);
@@ -862,10 +872,7 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
         const registry = dir && own && target && own.toLowerCase() === target.toLowerCase() ? join(dir, KNOWN_FAILURES_FILE) : null;
         if (dir && !registry && existsSync(join(dir, KNOWN_FAILURES_FILE))) err(`${KNOWN_FAILURES_FILE} は検査しない（検査する ${target ?? "リポジトリ不明"} がこの checkout の origin ${own ?? "不明"} と違う）`);
         const knownFailures = registry && existsSync(registry) ? parseKnownFailures(readFileSync(registry, "utf8")) : undefined;
-        // the paths a question names are read against this checkout's top level only when it is the linted repository's
-        const here = dir ? (() => { try { const origin = originOf(dir); return origin ? (remoteOf(origin)?.path ?? null) : null; } catch { return null; } })() : null;
-        const mine = !!dir && !!here && !!target && here.toLowerCase() === target.toLowerCase();
-        const { violations, warnings } = await lint(gh, cfg, { withProject: !rest.includes("--no-project"), records, knownFailures, scope, ...(mine ? { top: repoTop(dir!) } : {}) });
+        const { violations, warnings } = await lint(gh, cfg, { withProject: !rest.includes("--no-project"), records, knownFailures, scope });
         for (const line of formatLint(violations, warnings, scope)) out(line);
         return violations.length > 0 ? 1 : 0;
       }

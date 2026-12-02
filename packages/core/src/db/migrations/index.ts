@@ -65,6 +65,7 @@ import { migration as m0063 } from "./0063-shadow-default-custom.ts";
 import { migration as m0064 } from "./0064-routing-log-models.ts";
 import { migration as m0065 } from "./0065-bundle-hold-promotion.ts";
 import { migration as m0066 } from "./0066-github-calls.ts";
+import { migration as m0067 } from "./0067-drop-scope-stops.ts";
 
 /**
  * Every migration, in the order `migrate` runs them: the order they were written in. A new one is a new file with the next
@@ -78,4 +79,5 @@ export const MIGRATIONS: readonly Migration[] = [
   m0037, m0038, m0039, m0040, m0041, m0042, m0043, m0044, m0045, m0046, m0047, m0048,
   m0049, m0050, m0051, m0052, m0053, m0054, m0055, m0056, m0057, m0058, m0059,
   m0060, m0061, m0062, m0063, m0064, m0065, m0066,
+  m0067,
 ];

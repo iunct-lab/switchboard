@@ -1,4 +1,4 @@
-// test-reads: rescue/src/ rescue/install.ts rescue/package.json packages/core/src/promotion-log.ts
+// test-reads: rescue/ rescue/install.ts rescue/package.json packages/core/src/promotion-log.ts
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, createHmac, createPrivateKey, createPublicKey, sign } from "node:crypto";

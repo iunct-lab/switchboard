@@ -68,7 +68,7 @@ const put = (t: Task, id: string, reason: "permission" | "input", op: string, gr
 };
 const asks = async (base: string) => ((await (await fetch(`${base}/api/asks`)).json()) as AskList).asks;
 const stopOf306 = async (base: string) => (await asks(base)).find((a: Ask) => a.kind === "stop" && a.pbi?.number === 306)!;
-const answer = (base: string, id: string, a: unknown, seenGrant?: string | null) => fetch(`${base}/api/asks/answer`, { method: "POST", headers: { origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ id, answer: a, ...(seenGrant !== undefined ? { seenGrant } : {}) }) });
+const answer = (base: string, id: string, a: unknown) => fetch(`${base}/api/asks/answer`, { method: "POST", headers: { origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ id, answer: a }) });
 const userTurns = (id: string) => core!.db.listEvents(id).filter((e) => e.ev.t === "message.delta" && e.ev.role === "user");
 const until = async (ok: () => boolean) => {
   for (let n = 0; n < 400 && !ok(); n++) await Bun.sleep(10);
@@ -87,7 +87,7 @@ describe("after a borrowed grant is pressed", () => {
     core!.db.updateTask(t.id, { outcome: "needs_action" });
     const left = await stopOf306(base);
     expect(left).toMatchObject({ state: "open", needs: "person", grant: null, answers: ["text"] });
-    const r = await answer(base, left.id, { kind: "text", text: "入力はこれです" }, left.grant ?? null);
+    const r = await answer(base, left.id, { kind: "text", text: "入力はこれです" });
     const body = (await r.json()) as { already?: boolean };
     await Bun.sleep(100);
     expect(body.already).toBe(false);

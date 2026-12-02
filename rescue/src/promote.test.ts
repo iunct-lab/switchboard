@@ -1,4 +1,4 @@
-// test-reads: ops-kit/bin/ops-kit ops-kit/src/cli.ts ops-kit/src/heavy.ts packages/core/src/daemon-reads.ts
+// test-reads: rescue/ ops-kit/bin/ops-kit ops-kit/src/cli.ts ops-kit/src/heavy.ts packages/core/src/daemon-reads.ts
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";

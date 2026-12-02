@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 /** What a Task can ask the daemon to run for it: the kinds are fixed and the daemon builds their argv — no command is taken. */
+/** `recheck` is no longer asked for (the command recheck job is gone); it stays here so that the rows already recorded with it still read. */
 export const JobKind = z.enum(["local-ci", "review", "recheck", "tag-ci", "gate"]);
 export type JobKind = z.infer<typeof JobKind>;
 /** `aborted`: the job's process went away without leaving its exit code (the host stopped, it was killed). */
@@ -105,13 +106,6 @@ export const JobRequest = z.discriminatedUnion("kind", [
     as: ReviewAs.optional(),
     /** The kinds a recheck reads (`as: "recheck"`, each one a recheck kind). Without them the review is recorded with none, and satisfies no kind's recheck. */
     kinds: z.array(z.string().min(1)).optional(),
-    /** `pr` is the number of a change the app holds, not a GitHub PR. */
-    change: z.boolean().optional(),
-  }),
-  z.object({
-    kind: z.literal("recheck"), taskId: z.string().min(1), pr: z.number().int().positive(), cwd: z.string().min(1),
-    /** A recheck whose pass is a command's exit code (`scripts/recheck.ts`); the app builds the command from the kind. */
-    recheck: z.enum(["migration", "rescue", "security:lockfile"]),
     /** `pr` is the number of a change the app holds, not a GitHub PR. */
     change: z.boolean().optional(),
   }),

@@ -169,3 +169,53 @@ export async function editOnGithub(gh: GhClient, repo: Repo, num: number, input:
 export async function commentOnGithub(gh: GhClient, repo: Repo, num: number, body: string): Promise<void> {
   await withBody(body, (file) => gh.run(["issue", "comment", String(num), "-R", slug(repo), "--body-file", file!]));
 }
+
+/** A pull request as `backlog view --pull` shows it: the stored record's fields the merge judgment reads (the app's answer carries more). */
+export interface PullView {
+  number: number;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  labels: string[];
+  head: string | null;
+  headRefName: string | null;
+  baseRefName: string | null;
+  baseRefOid: string | null;
+  mergeStateStatus: string | null;
+  files: string[] | null;
+  fileChanges: Array<{ path: string; additions: number; deletions: number; changeType?: string }> | null;
+}
+/** What `backlog view --pull` prints: the pull request, the open ones stacked around it, when it was read and from where. */
+export interface PullRead {
+  pull: PullView;
+  stack: { below: number | null; above: number[] };
+  fetchedAt: number;
+  source: "stored" | "github";
+}
+
+/** The pull request `num` and its stack read from GitHub now: one `gh pr view` and two `gh pr list` (the open ones on its head and on its base). */
+export async function pullFromGithub(gh: GhClient, repo: Repo, num: number, now = Date.now()): Promise<PullRead> {
+  const slug = `${repo.owner}/${repo.name}`;
+  const j = async (args: string[]) => JSON.parse(await gh.run(args)) as never;
+  const v = (await j(["pr", "view", String(num), "-R", slug, "--json", "number,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,mergeStateStatus,labels,files"])) as { number: number; state: PullView["state"]; isDraft: boolean; headRefName: string; headRefOid: string; baseRefName: string; baseRefOid: string; mergeStateStatus: string; labels: Array<{ name: string }>; files: Array<{ path: string; additions: number; deletions: number; changeType?: string }> };
+  const open = async (flag: string, branch: string) => ((await j(["pr", "list", "-R", slug, flag, branch, "--state", "open", "--json", "number"])) as Array<{ number: number }>).map((p) => p.number).sort((a, b) => a - b);
+  const above = await open("--base", v.headRefName);
+  const below = (await open("--head", v.baseRefName))[0] ?? null;
+  const pull: PullView = { number: v.number, state: v.state, isDraft: v.isDraft, labels: v.labels.map((l) => l.name), head: v.headRefOid, headRefName: v.headRefName, baseRefName: v.baseRefName, baseRefOid: v.baseRefOid, mergeStateStatus: v.mergeStateStatus, files: v.files.map((f) => f.path), fileChanges: v.files };
+  return { pull, stack: { below, above }, fetchedAt: now, source: "github" };
+}
+
+/** The lines of `backlog view --pull`; `at`: the time as the caller shows times. */
+export function formatPull(r: PullRead, at: string): string {
+  const { pull: p, stack: s } = r;
+  const sha = (x: string | null) => (x ? x.slice(0, 7) : "?");
+  const files = p.fileChanges ? p.fileChanges.map((f) => `  ${f.path} (+${f.additions} -${f.deletions})`) : p.files ? p.files.map((f) => `  ${f}`) : ["  （100 件を超えるため一覧は読めていません）"];
+  return [
+    `PR #${p.number} ${p.state}${p.isDraft ? " (draft)" : ""} head ${sha(p.head)} ← base ${p.baseRefName ?? "?"}@${sha(p.baseRefOid)}`,
+    `mergeStateStatus ${p.mergeStateStatus ?? "?"}`,
+    `ラベル: ${p.labels.length ? p.labels.join(", ") : "なし"}`,
+    `ファイル ${files.length}:`,
+    ...files,
+    `スタック: 下 ${s.below === null ? "なし" : `#${s.below}`} / 上 ${s.above.length ? s.above.map((n) => `#${n}`).join(" ") : "なし"}`,
+    `最終取得 ${at} 出所 ${r.source === "stored" ? "保存" : "GitHub"}`,
+  ].join("\n");
+}

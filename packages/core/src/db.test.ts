@@ -1107,7 +1107,7 @@ test("statusAt migration: a tasks table without status_at gets each row's update
   check.close();
 });
 
-test("migration: grants and scope stops move under their task's repository as the person's, once; the answers remembered as used become spent sources", () => {
+test("migration: grants move under their task's repository as the person's, once; the answers remembered as used become spent sources", () => {
   const path = join(dir, "switchboard.db");
   const pre = new Db(path);
   const a = pre.upsertWorkspace({ name: "a", path: "/w/a", kind: "repo" });
@@ -1119,9 +1119,8 @@ test("migration: grants and scope stops move under their task's repository as th
   const put = raw.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, outcome, created_at, updated_at, status_at) VALUES (?, ?, 't', 'claude', '/tmp', '[]', 'done', 'unknown', 1, 1, 1)");
   put.run("t_a", a.id);
   put.run("t_none", none.id);
-  raw.exec("DELETE FROM task_grants; DELETE FROM task_scope_stops");
+  raw.exec("DELETE FROM task_grants");
   raw.exec("INSERT INTO merge_grants (task_id, kind, target, at) VALUES ('t_a', 'merge', 12, 100), ('t_a', 'scope', 7, 300), ('t_none', 'merge', 12, 100), ('t_gone', 'merge', 12, 100)");
-  raw.exec("INSERT INTO merge_scope_stops (task_id, issue, pr, at) VALUES ('t_a', 7, 12, 200), ('t_none', 7, 12, 200)");
   raw.exec("PRAGMA user_version = 7");
   raw.close();
   const db = new Db(path);
@@ -1137,8 +1136,6 @@ test("migration: grants and scope stops move under their task's repository as th
   // a grant recorded with the head answers for that head of that repository only, whatever case the sha is asked in
   db.recordMergeGrant({ taskId: "t_a", repo: "O/A", kind: "merge", target: 12, by: "owner", head: H }, 100);
   expect([db.hasMergeGrant("t_a", "O/A", "merge", 12, H.toUpperCase()), db.hasMergeGrant("t_a", "o/a", "merge", 12, "b".repeat(40)), db.hasMergeGrant("t_a", "o/b", "merge", 12, H)]).toEqual([true, false, false]);
-  // the stop record is moved too and stays, unread (a rolled-back release reads it)
-  expect(db.sqlite.query("SELECT task_id, pr, at FROM task_scope_stops WHERE repo = 'o/a' AND issue = 7").all()).toEqual([{ task_id: "t_a", pr: 12, at: 200 }]);
   expect([db.mergeGrantSourceSpent("op_1"), db.mergeGrantSourceSpent("op_3")]).toEqual([true, false]);
   // an old scope row is not read: an answer that only it names is not spent
   db.sqlite.query("INSERT INTO task_grants (task_id, repo, kind, target, by, source, at) VALUES ('t_a', 'o/a', 'scope', 8, 'owner', 'op_s', 400)").run();

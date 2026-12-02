@@ -49,11 +49,30 @@ test("db.ts contains no statement that removes or renames a table or column", ()
   const destructive = (sql: string) => [...sql.matchAll(/\b(DROP\s+(TABLE|COLUMN)|ALTER\s+TABLE\s+\w+\s+DROP|RENAME)\b[^"'`\n]*/gi)].map((m) => m[0]);
   for (const sql of ["ALTER TABLE tasks RENAME resume_at TO resumed_at", "ALTER TABLE t RENAME COLUMN a TO b", "ALTER TABLE t RENAME TO u", "ALTER TABLE t DROP c", "DROP TABLE t"]) expect(destructive(sql).length, sql).toBe(1);
   expect(destructive('db.exec("DROP INDEX IF EXISTS tasks_shadow_of"); ALTER TABLE tasks ADD COLUMN routing TEXT')).toEqual([]);
-  expect(destructive(source)).toEqual([]); // DROP INDEX is fine: an index is not something an older release reads by name
+  // the one drop on record: the scope-stop tables, which nothing wrote or read any more (the migration drop-scope-stops)
+  expect(destructive(source).filter((d) => !/^DROP\s+TABLE\s+IF\s+EXISTS\s+(task|merge)_scope_stops$/i.test(d.trim()))).toEqual([]); // DROP INDEX is fine: an index is not something an older release reads by name
   // a setting is data an older release reads too: a migration that stops using one leaves the row where it is
   const settingGone = (sql: string) => [...sql.matchAll(/\bDELETE\s+FROM\s+settings\b[^"'`\n]*/gi)].map((m) => m[0]);
   expect(settingGone(`db.exec("DELETE FROM settings WHERE key = 'x'")`).length).toBe(1);
   expect(files.filter((f) => f.startsWith("db/migrations/")).flatMap((f) => settingGone(readFileSync(join(import.meta.dir, f), "utf8")).map((m) => `${f}: ${m}`))).toEqual([]);
+});
+
+test("a database that still has the scope-stop tables, with rows, opens without them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchboard-scope-stops-"));
+  try {
+    const path = join(dir, "switchboard.db");
+    new Db(path).close();
+    const raw = new Database(path);
+    raw.exec("CREATE TABLE task_scope_stops (task_id TEXT NOT NULL, repo TEXT NOT NULL, issue INTEGER NOT NULL, pr INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (task_id, repo, issue))");
+    raw.exec("CREATE TABLE merge_scope_stops (task_id TEXT NOT NULL, issue INTEGER NOT NULL, pr INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (task_id, issue))");
+    raw.exec("INSERT INTO task_scope_stops VALUES ('t', 'o/a', 7, 12, 1); INSERT INTO merge_scope_stops VALUES ('t', 7, 12, 1)");
+    raw.close();
+    expect(Object.keys(shapeOf(path).tables)).toContain("task_scope_stops");
+    new Db(path).close();
+    expect(Object.keys(shapeOf(path).tables).filter((t) => t.endsWith("_scope_stops"))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** Tables (with their columns), indexes (name and the statement that made it) and `user_version` of a database file. */

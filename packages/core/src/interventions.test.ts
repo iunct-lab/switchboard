@@ -34,7 +34,7 @@ const issue = (n: number, labels: string[], over: Partial<BacklogIssueData> = {}
 });
 const pull = (n: number, over: Partial<BacklogPullRequestData> = {}): BacklogSnapshotEntry => ({
   objectKind: "pull-request", externalId: `PR_${n}`, fetchState: "fetched",
-  remote: { number: n, state: "OPEN", isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: iso(T0), files: [], closedAt: null, mergedAt: null, head: null, ...over },
+  remote: { number: n, state: "OPEN", isDraft: false, labels: [], closes: [], mergeCommit: null, updatedAt: iso(T0), files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null, ...over },
 });
 const comment = (n: number, id: string, body: string, at: number): BacklogSnapshotEntry => ({ objectKind: "comment", externalId: id, remote: { issue: n, body, createdAt: iso(at) }, fetchState: "fetched" });
 
@@ -446,9 +446,7 @@ describe("api interventions", () => {
 describe("questions", () => {
   const FROM = NOW - 7 * DAY;
   const WAIT = "## 判断待ち\n\n**問い**: どちらか\n**進め方**: 止めて待つ — 決められない";
-  // a PBI's own question about its Tasks' order: the kind a PBI's Issue can carry (its place is checked: backlog-comments.ts askPlaceOf)
-  const GO = "## 判断待ち\n\n**問い**: どちらか\n**進め方**: 推奨で進める（種類: task-order） — 戻せる\n#901 と #902 のどちらを先にするか";
-  const TOP = [{ name: "src", dir: true }];
+  const GO = "## 判断待ち\n\n**問い**: どちらか\n**進め方**: 推奨で進める — 戻せる\n#901 と #902 のどちらを先にするか";
   const PBI = { number: 1, body: "", labels: ["type:pbi"], parent: null, subIssues: [901, 902] } as unknown as IssueInfo["data"];
   const ANSWER = "## 回答\n\nそれで";
   const OVERTURN = `## 回答\n\n${PROCEED_OVERTURNED} A → B\nB で`;
@@ -456,35 +454,35 @@ describe("questions", () => {
   const repo = (...cs: Array<[string, number]>): Map<number, IssueInfo> => new Map([[1, { data: PBI, comments: cs.map(([body, t], i) => ({ id: `c${i}`, body, createdAt: at(t) })) }]]);
 
   test("stop-and-wait and proceed-with-recommendation are counted apart, with the median time to the first answer", () => {
-    const r = questionCounts(repo([WAIT, NOW - 3 * DAY], [ANSWER, NOW - 3 * DAY + 10 * MIN], [GO, NOW - 2 * DAY], [ANSWER, NOW - 2 * DAY + 30 * MIN], [GO, NOW - DAY]), FROM, NOW, TOP);
+    const r = questionCounts(repo([WAIT, NOW - 3 * DAY], [ANSWER, NOW - 3 * DAY + 10 * MIN], [GO, NOW - 2 * DAY], [ANSWER, NOW - 2 * DAY + 30 * MIN], [GO, NOW - DAY]), FROM, NOW);
     expect(r).toEqual({ stopped: 1, proceeded: 2, overturned: 0, medianAnswerMs: 20 * MIN }); // the unanswered ask adds no time
   });
 
   test("an answer that starts a line with the overturn prefix makes its proceeded ask overturned; a stopped ask is not", () => {
-    const r = questionCounts(repo([GO, NOW - 3 * DAY], [OVERTURN, NOW - 3 * DAY + MIN], [GO, NOW - 2 * DAY], [ANSWER, NOW - 2 * DAY + MIN], [WAIT, NOW - DAY], [OVERTURN, NOW - DAY + MIN]), FROM, NOW, TOP);
+    const r = questionCounts(repo([GO, NOW - 3 * DAY], [OVERTURN, NOW - 3 * DAY + MIN], [GO, NOW - 2 * DAY], [ANSWER, NOW - 2 * DAY + MIN], [WAIT, NOW - DAY], [OVERTURN, NOW - DAY + MIN]), FROM, NOW);
     expect(r).toMatchObject({ stopped: 1, proceeded: 2, overturned: 1 });
   });
 
   test("an old ask with no 進め方 line counts as stopped", () => {
-    expect(questionCounts(repo(["## 判断待ち\n\n**問い**: x", NOW - DAY]), FROM, NOW, TOP)).toEqual({ stopped: 1, proceeded: 0, overturned: 0, medianAnswerMs: null });
+    expect(questionCounts(repo(["## 判断待ち\n\n**問い**: x", NOW - DAY]), FROM, NOW)).toEqual({ stopped: 1, proceeded: 0, overturned: 0, medianAnswerMs: null });
   });
 
   test("an ask outside the window is not counted, and its answer is not read for another ask", () => {
-    const r = questionCounts(repo([GO, FROM - 1], [OVERTURN, FROM + MIN], [WAIT, FROM + 2 * MIN], [WAIT, NOW]), FROM, NOW, TOP);
+    const r = questionCounts(repo([GO, FROM - 1], [OVERTURN, FROM + MIN], [WAIT, FROM + 2 * MIN], [WAIT, NOW]), FROM, NOW);
     expect(r).toEqual({ stopped: 1, proceeded: 0, overturned: 0, medianAnswerMs: null });
   });
 
   test("one answer after two asks adds one time from the first and overturns once", () => {
-    const r = questionCounts(repo([GO, NOW - 3 * DAY], [GO.replace("どちらか", "もう 1 つ"), NOW - 3 * DAY + MIN], [OVERTURN, NOW - 3 * DAY + 10 * MIN]), FROM, NOW, TOP);
+    const r = questionCounts(repo([GO, NOW - 3 * DAY], [GO.replace("どちらか", "もう 1 つ"), NOW - 3 * DAY + MIN], [OVERTURN, NOW - 3 * DAY + 10 * MIN]), FROM, NOW);
     expect(r).toEqual({ stopped: 0, proceeded: 2, overturned: 1, medianAnswerMs: 10 * MIN });
   });
 
   test("an ask the daemon sent again within the duplicate span counts once", () => {
-    const r = questionCounts(repo([`${WAIT}\n\n<!-- switchboard-op:a1 -->`, NOW - DAY], [`${WAIT}\n\n<!-- switchboard-op:b2 -->`, NOW - DAY + MIN], [ANSWER, NOW - DAY + 5 * MIN]), FROM, NOW, TOP);
+    const r = questionCounts(repo([`${WAIT}\n\n<!-- switchboard-op:a1 -->`, NOW - DAY], [`${WAIT}\n\n<!-- switchboard-op:b2 -->`, NOW - DAY + MIN], [ANSWER, NOW - DAY + 5 * MIN]), FROM, NOW);
     expect(r).toEqual({ stopped: 1, proceeded: 0, overturned: 0, medianAnswerMs: 5 * MIN });
     // as answers: the span runs from the last counted send, so a third send 12 minutes after the first counts again
     const op = (id: string) => `${WAIT}\n\n<!-- switchboard-op:${id} -->`;
-    expect(questionCounts(repo([op("a1"), NOW - DAY], [op("b2"), NOW - DAY + 6 * MIN], [op("c3"), NOW - DAY + 12 * MIN]), FROM, NOW, TOP).stopped).toBe(2);
+    expect(questionCounts(repo([op("a1"), NOW - DAY], [op("b2"), NOW - DAY + 6 * MIN], [op("c3"), NOW - DAY + 12 * MIN]), FROM, NOW).stopped).toBe(2);
   });
 
   test("a named answer closes only its question: the newer ask waits for the next answer, and each adds its own time", () => {
@@ -494,19 +492,19 @@ describe("questions", () => {
     const NAMED = `## 回答\n\n**止めて聞く問いへの回答** — 問い ${at(Q1)}\n\nA で`;
     const r = repo([WAIT, Q1], [WAIT2, Q2], [NAMED, Q1 + 30 * MIN], [ANSWER, Q2 + 60 * MIN]);
     // the older ask waited 30 min (to the answer that names it), the newer one 60 min (to the next answer): two times
-    expect(questionCounts(r, FROM, NOW, TOP)).toEqual({ stopped: 2, proceeded: 0, overturned: 0, medianAnswerMs: 45 * MIN });
+    expect(questionCounts(r, FROM, NOW)).toEqual({ stopped: 2, proceeded: 0, overturned: 0, medianAnswerMs: 45 * MIN });
     // each one's own time: a window with the older ask only, and one with the newer only (the named answer is not the newer one's)
-    expect(questionCounts(r, FROM, Q2, TOP).medianAnswerMs).toBe(30 * MIN);
-    expect(questionCounts(r, Q2, NOW, TOP).medianAnswerMs).toBe(60 * MIN);
+    expect(questionCounts(r, FROM, Q2).medianAnswerMs).toBe(30 * MIN);
+    expect(questionCounts(r, Q2, NOW).medianAnswerMs).toBe(60 * MIN);
     // an overturn that names the older ask is not one of the newer ask that proceeded
     const OVERTURN_OLD = `## 回答\n\n${PROCEED_OVERTURNED} A → B — 問い ${at(Q1)}\n\nB で`;
-    expect(questionCounts(repo([WAIT, Q1], [GO, Q2], [OVERTURN_OLD, Q1 + 30 * MIN]), FROM, NOW, TOP)).toEqual({ stopped: 1, proceeded: 1, overturned: 0, medianAnswerMs: 30 * MIN });
+    expect(questionCounts(repo([WAIT, Q1], [GO, Q2], [OVERTURN_OLD, Q1 + 30 * MIN]), FROM, NOW)).toEqual({ stopped: 1, proceeded: 1, overturned: 0, medianAnswerMs: 30 * MIN });
     // the same two answers with no name: the first closes both asks (one time, from the older), the second finds none left
-    expect(questionCounts(repo([WAIT, Q1], [WAIT2, Q2], [ANSWER, Q1 + 30 * MIN], [ANSWER, Q2 + 60 * MIN]), FROM, NOW, TOP)).toEqual({ stopped: 2, proceeded: 0, overturned: 0, medianAnswerMs: 30 * MIN });
+    expect(questionCounts(repo([WAIT, Q1], [WAIT2, Q2], [ANSWER, Q1 + 30 * MIN], [ANSWER, Q2 + 60 * MIN]), FROM, NOW)).toEqual({ stopped: 2, proceeded: 0, overturned: 0, medianAnswerMs: 30 * MIN });
   });
 
   test("summarizeInterventions gives a row per repository in each window", () => {
-    const lookup = { ...lookupOf([]), repositories: [{ workspaceId: "w", issues: repo([GO, NOW - 8 * DAY], [WAIT, NOW - DAY]), top: TOP }] };
+    const lookup = { ...lookupOf([]), repositories: [{ workspaceId: "w", issues: repo([GO, NOW - 8 * DAY], [WAIT, NOW - DAY]) }] };
     const v = sevenDays(summarizeInterventions([], [], [], lookup, NOW));
     expect(v.current.questions).toEqual([{ workspaceId: "w", stopped: 1, proceeded: 0, overturned: 0, medianAnswerMs: null }]);
     expect(v.previous.questions).toEqual([{ workspaceId: "w", stopped: 0, proceeded: 1, overturned: 0, medianAnswerMs: null }]);

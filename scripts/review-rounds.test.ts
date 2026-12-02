@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prViewsOf, type PrRecord, type Revert } from "./merge-audit";
 import type { MergeHistory } from "../ops-kit/src/merge-records.ts";
-import { RECHECK_KINDS } from "./merge-gate";
+import { HISTORICAL_RECHECK_KINDS } from "./merge-gate-records.ts";
 import fx from "./review-rounds.fixture.json";
 import { currentRepo } from "./repo.ts";
 import {
@@ -43,7 +43,7 @@ describe("afterMergeRows", () => {
   });
 
   test("one row per recheck kind; a kind only a user's answer lifts has none", () => {
-    expect(rows.filter((r) => r.autoMerged !== null).map((r) => r.rule).sort()).toEqual([...RECHECK_KINDS].sort());
+    expect(rows.filter((r) => r.autoMerged !== null).map((r) => r.rule).sort()).toEqual([...HISTORICAL_RECHECK_KINDS].sort());
     expect(row("limits")).toBeUndefined();
   });
 

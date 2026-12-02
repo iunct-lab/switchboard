@@ -22,9 +22,6 @@ export const JOB_USAGE = `  job request local-ci <PR> [--cwd <dir>] [--fixtures 
       アプリは --prompt の指示の後ろに、レビューするランナーの動き方（読み取り専用のサンドボックス / plan モード）の文を足して渡す
       request は仕事の id を job#<id> の 1 行で出し、続けて止まりの記録（アプリが Task に渡す止まりの報告の書式）に書く JSON の例を出す。待たずにそれを書いてターンを終えると、
       仕事が終わったときにアプリが結果の要約を添えて Task を再開する。--cwd の既定は今の作業フォルダ（Task のリポジトリの checkout）
-  job request recheck <PR> --kind migration|rescue|security:lockfile [--cwd <dir>] [--change]
-      アプリに、コマンドで合否が決まる再チェック（scripts/recheck.ts <種類>）を仕事として頼む。種類ごとのコマンドはアプリが組む（コマンドは運ばない）。
-      request の出力と待ち方は local-ci と同じ。レビューで見る種類（size など）は監督者の裁定（job request review --as arbiter）で外れる
   job request tag-ci [--cwd <dir>]
       アプリにタグの CI（scripts/tag-ci.ts --sha <最新のタグのコミット>。そのコミットで CI の手順を全部回す）を仕事として頼む。PR は取らない。仕事の記録（そのコミットの合否）を、アプリが昇格の判定で読む。
       request の出力と待ち方は local-ci と同じ
@@ -74,7 +71,6 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
       const fixtures = take("--fixtures");
       const why = take("--as");
       const kindsArg = take("--kinds");
-      const recheckKind = take("--kind");
       const local = args.includes("--local");
       if (local) args.splice(args.indexOf("--local"), 1);
       const change = args.includes("--change");
@@ -85,18 +81,14 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
       if (!env.OPS_KIT_TASK_ID) throw new BacklogUnknown("job: Task の id がありません（OPS_KIT_TASK_ID。アプリの Task の中で実行してください）");
       let body: Record<string, unknown>;
       if (kind === "local-ci") {
-        if (runner || prompt || outFile || why || kindsArg !== undefined || recheckKind !== undefined) throw new Usage("local-ci は --runner / --as / --kinds / --kind / --prompt / --out を取りません");
+        if (runner || prompt || outFile || why || kindsArg !== undefined) throw new Usage("local-ci は --runner / --as / --kinds / --prompt / --out を取りません");
         if (fixtures !== undefined && !isAbsolute(fixtures)) throw new Usage(`--fixtures は絶対パスで渡してください: ${fixtures}`);
         body = { kind, taskId: env.OPS_KIT_TASK_ID, pr, cwd, ...(fixtures !== undefined && { fixtures }), ...(local && { local }), ...(change && { change }) };
       } else if (kind === "tag-ci") {
-        if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local || change || recheckKind !== undefined) throw new Usage("tag-ci は --cwd だけを取ります");
+        if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local || change) throw new Usage("tag-ci は --cwd だけを取ります");
         body = { kind, taskId: env.OPS_KIT_TASK_ID, cwd };
-      } else if (kind === "recheck") {
-        if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local) throw new Usage("recheck は --kind <種類> と --cwd / --change だけを取ります");
-        if (!recheckKind || !["migration", "rescue", "security:lockfile"].includes(recheckKind)) throw new Usage(`recheck には --kind migration|rescue|security:lockfile が要ります: ${recheckKind ?? "(なし)"}`);
-        body = { kind, taskId: env.OPS_KIT_TASK_ID, pr, cwd, recheck: recheckKind, ...(change && { change }) };
       } else if (kind === "review") {
-        if (fixtures !== undefined || local || recheckKind !== undefined) throw new Usage("review は --fixtures / --local / --kind を取りません");
+        if (fixtures !== undefined || local) throw new Usage("review は --fixtures / --local を取りません");
         if ((runner !== undefined && runner !== "codex" && runner !== "claude") || !prompt || !outFile) throw new Usage("review は --prompt <file> と --out <file> が要ります（--runner は codex|claude）");
         if (why !== undefined && !["fallback", "recheck", "audit", "attack", "arbiter"].includes(why)) throw new Usage(`--as は fallback / recheck / audit / attack / arbiter のどれかです: ${why}`);
         if (why && why !== "recheck" && why !== "arbiter" && !runner) throw new Usage("--as（主レビューでない回の理由）は --runner codex|claude と一緒に渡してください（--as recheck と --as arbiter は省けばアプリが選ぶ）");
@@ -104,7 +96,7 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
         if (kinds.some((k) => !k)) throw new Usage("--kinds は再チェックの種類をカンマ区切りで渡してください");
         if (why !== "recheck" && kindsArg !== undefined) throw new Usage("--kinds は --as recheck のときだけ渡します");
         body = { kind, taskId: env.OPS_KIT_TASK_ID, pr, ...(runner && { runner }), ...(why && { as: why }), ...(kinds.length && { kinds }), ...(change && { change }), cwd, promptFile: resolve(cwd, prompt), outFile: resolve(cwd, outFile) };
-      } else throw new Usage(`仕事の種類は local-ci・review・recheck・tag-ci のどれかです: ${kind ?? "(なし)"}`);
+      } else throw new Usage(`仕事の種類は local-ci・review・tag-ci のどれかです: ${kind ?? "(なし)"}`);
       const job = (await jobsApi(env, opts.fetch ?? fetch)("POST", "", body)) as Job;
       io.out(`job#${job.id}`);
       io.out(`待たずに、止まりの報告（アプリの書式）にこの JSON を書いてターンを終えてください（仕事が終わるとアプリが結果を添えて再開します）:\n${stopExample({ id: job.id, kind: job.kind, pr: job.pr })}`);

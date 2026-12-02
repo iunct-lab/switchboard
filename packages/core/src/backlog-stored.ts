@@ -3,7 +3,7 @@
  * (backlog-sync.ts) with the edits made here on top — the whole backlog (`readStoredBacklog`), one Issue, the records
  * the kit's tools read, and how each stands against GitHub (`syncOf`).
  */
-import type { ProceedingQuestion } from "@switchboard/protocol";
+import { BacklogPullRequestData as PullSchema, type ProceedingQuestion } from "@switchboard/protocol";
 import type { Backlog, BacklogAction, BacklogFetchState, BacklogHeldEdit, BacklogIssueData, BacklogIssueDetail, BacklogItem, BacklogWaitingSubIssue, BacklogProjectItemData, BacklogPullRequestData, BacklogRecord, BacklogSource, BacklogSyncInfo, BacklogSyncState } from "@switchboard/protocol";
 import type { BacklogOperation, Db } from "./db.ts";
 import { bodyRevisionOf, conflictRevision, withoutMarker } from "./backlog-merge.ts";
@@ -20,7 +20,7 @@ import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
 import { notResumed, autoActionsOf } from "./backlog-pick.ts";
 import { reduceStops } from "./stops.ts";
-import { ANSWER_HEADING, type Comment, type SubTask, latestDecision, latestAnswer, proceedingOf, proceedCheckOf, checkoutTop, refusedProceeding, heldSince, taskDecision, latestReport } from "./backlog-comments.ts";
+import { ANSWER_HEADING, type Comment, type SubTask, latestDecision, latestAnswer, proceedingOf, heldSince, taskDecision, latestReport } from "./backlog-comments.ts";
 import { type PbiWait, waitsOf, type WaitTarget, storedIssueTarget, readClosedTasks, withWaits, withConfirmDecisions, withPrereqs } from "./backlog-waits.ts";
 import { autoStartHeld, eventsOf } from "./stage-start-gate.ts";
 import type { BacklogCreatePayload } from "./backlog-edit.ts";
@@ -114,20 +114,6 @@ function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: 
 }
 
 /**
- * Why the work may not go on from the `## 判断待ち` `body` asked on Issue `n` with its recommendation, read against the
- * workspace's stored Issues and its checkout (`proceedCheckOf`), and the PBI it holds (the Issue, or its parent).
- * null = it may go on, the body does not say 推奨で進める, or the Issue is not stored.
- */
-export function storedProceedRefusal(db: Db, ws: Pick<BacklogWorkspace, "id" | "path">, n: number, body: string): { why: string; pbi: number } | null {
-  const source = db.getWorkspaceBacklogSource(ws.id);
-  if (!source) return null;
-  const issues = new Map(shownRecords(db, source).flatMap((r) => (r.objectKind === "issue" && r.remote && r.remote.number > 0 ? [[r.remote.number, r.remote] as const] : [])));
-  const issue = issues.get(n);
-  const why = issue ? proceedCheckOf(issues, () => checkoutTop(ws.path))(body, issue) : null;
-  return issue && why !== null ? { why, pbi: issue.labels.includes("type:pbi") || issue.parent === null ? issue.number : issue.parent } : null;
-}
-
-/**
  * The backlog of a workspace as stored by its last import, without asking GitHub: the same items, stages,
  * questions, reports, answers and waits as GitHub's own answer would give, from the records read in full (`fetched`). `fetchedAt` = when
  * the last complete import was stored. A workspace never imported answers `fetchedAt: null` and no items — never an
@@ -184,11 +170,6 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   for (const c of comments.values()) c.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const commentsOf = (n: number) => comments.get(n) ?? [];
 
-  // a question that says 推奨で進める and that the reversibility table does not let go on holds its Issue as the label
-  // `needs-decision` does, whether its writer put the label or not (`refusedProceeding`)
-  // (the declared kind is checked against where the question stands: its Issue, the PBI's Tasks, the checkout's top level)
-  const refuses = proceedCheckOf(issues, () => checkoutTop(ws.path));
-  const labelsOf = (i: BacklogIssueData): string[] => (i.state === "OPEN" && !i.labels.includes("needs-decision") && refusedProceeding(commentsOf(i.number), i, refuses) ? [...i.labels, "needs-decision"] : i.labels);
   const items: BacklogItem[] = [];
   for (const i of issues.values()) {
     if (i.state !== "OPEN" || !i.labels.some((l) => l === "type:pbi" || l === "type:request")) continue;
@@ -196,7 +177,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
     const waiting = waitingChildren.get(i.number) ?? [];
     const raw: RawBacklogIssue = {
       number: i.number, title: i.title, url: i.url, createdAt: i.createdAt, updatedAt: i.updatedAt, body: i.body,
-      labels: { nodes: labelsOf(i).map((name) => ({ name })) },
+      labels: { nodes: i.labels.map((name) => ({ name })) },
       subIssuesSummary: {
         total: i.subIssues.length + waiting.length, completed: closedSubs.length + waiting.filter((w) => w.state === "CLOSED").length,
         doneAt: closedSubs.map((n) => issues.get(n)!.closedAt ?? issues.get(n)!.updatedAt).sort().at(-1) ?? null,
@@ -218,7 +199,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   const tasksOf = (n: number): SubTask[] =>
     (issues.get(n)?.subIssues ?? []).flatMap((m) => {
       const t = issues.get(m);
-      return t ? [{ number: m, state: t.state, labels: { nodes: labelsOf(t).map((name) => ({ name })) }, comments: { nodes: commentsOf(m) } }] : [];
+      return t ? [{ number: m, state: t.state, labels: { nodes: t.labels.map((name) => ({ name })) }, comments: { nodes: commentsOf(m) } }] : [];
     });
   // a claim left by a stage Task that ended is no session at work (`sessionOn`), unless the PBI's Task only waits for a planned resume
   const ended = (n: number, at: number) => !opts.parked?.(n) && db.endedStageRanAt(ws.id, n, at);
@@ -243,7 +224,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   // a workspace whose Issues are a service's keeps its changes apart (changeSourceOf)
   const apart = changesApart(source);
   const changeIssues = apart ? shownRecords(db, localBacklogSource(ws.id)).flatMap((r) => (r.objectKind === "issue" && r.remote ? [r.remote as BacklogIssueData] : [])) : issues.values();
-  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart), turns, unheld, proceeding: proceedingOf(ws, issues, commentsOf, now, refuses) };
+  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart), turns, unheld, proceeding: proceedingOf(ws, issues, commentsOf, now) };
 }
 
 /**
@@ -478,6 +459,30 @@ export function readStoredIssue(db: Db, ws: Pick<BacklogWorkspace, "id">, ref: n
     held, limits: SYNC_LIMITS, changeRefs: null, waitingSubIssues: waitingChildrenOf(records).get(issue.number) ?? [],
     sync: syncOf(db, all.filter((o) => family.has(o.issue)), { lastSuccessfulSync: freshAt(db.getBacklogRepository(source)?.lastSuccessfulSync ?? null, rec), retryAt: db.getBacklogRepository(source)?.retryAt ?? null, fetchState: rec.externalId.startsWith("local:") && !rec.remote ? "fetched" : rec.fetchState, importFailed: opts.importFailed, now: opts.now ?? Date.now() }),
   };
+}
+
+/**
+ * One stored open pull request as the merge judgment reads it, with the stack around it: `below` = the open stored PR whose
+ * head branch is this one's base branch, `above` = the open ones based on this one's head branch (all of them: more than
+ * one is a fork, left for the reader to decide). null = not stored or not read as current (`fetchState` is not fetched).
+ * A merged or closed PR is returned too (its `state` says so); a field the last import did not store reads null.
+ */
+export type StoredPull = { pull: BacklogPullRequestData; fetchedAt: number | null; stack: { below: number | null; above: number[] } };
+export function readStoredPull(db: Db, ws: Pick<BacklogWorkspace, "id">, number: number): StoredPull | null {
+  const source = db.getWorkspaceBacklogSource(ws.id);
+  if (!source) return null;
+  const pulls = db.listBacklogRecords(source, "pull-request").flatMap((r) => {
+    // a record stored before a field was added has no key for it: parsed, the field reads null as the type says
+    const v = r.fetchState === "fetched" && r.remote ? PullSchema.safeParse(r.remote) : null;
+    return v?.success ? [{ at: r.fetchedAt, v: v.data }] : [];
+  });
+  const self = pulls.find((p) => p.v.number === number);
+  if (!self) return null;
+  const open = pulls.filter((p) => p.v.state === "OPEN" && p.v.number !== number);
+  const { headRefName, baseRefName } = self.v;
+  const below = baseRefName ? open.filter((p) => p.v.headRefName === baseRefName).map((p) => p.v.number).sort((a, b) => a - b)[0] ?? null : null;
+  const above = headRefName ? open.filter((p) => p.v.baseRefName === headRefName).map((p) => p.v.number).sort((a, b) => a - b) : [];
+  return { pull: self.v, fetchedAt: self.at, stack: { below, above } };
 }
 
 /**

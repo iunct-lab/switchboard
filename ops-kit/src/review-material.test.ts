@@ -166,7 +166,8 @@ describe("the old-assumption list", () => {
     });
     expect(none).toMatchObject({ ok: true, text: expect.stringContaining("says none apply: - 古い前提を持つ既存の箇所: なし（新しいファイルだけ）") });
     expect(oldPathWords("## レビュアーへ\n- 逸脱: なし")).toBeNull();
-    expect(oldPathsReport("## レビュアーへ", () => hits)).toMatchObject({ ok: false, text: expect.stringContaining("has no `古い前提を持つ既存の箇所` item") });
+    // no item: nothing to compare, and nothing a reviewer could read as a missing item
+    expect(oldPathsReport("## レビュアーへ", () => hits)).toEqual({ ok: true, text: "" });
   });
 });
 
@@ -221,6 +222,8 @@ describe("the commands", () => {
       // the same place written only outside the item does not count
       writeFileSync(join(dir, "pr.md"), "- 古い前提を持つ既存の箇所（語: `releaseOf`）:\n\n## 変更点\n- `old.ts:2` `if (releaseOf(title)) promote();` を直した\n");
       expect(await run(["old-paths", "check", "main", "pr.md"])).toMatchObject({ code: 1, out: expect.stringContaining("missing from the PR's list: 1\n- `old.ts:2`") });
+      writeFileSync(join(dir, "pr.md"), "## 概要\nitem-less body\n");
+      expect(await run(["old-paths", "check", "main", "pr.md"])).toMatchObject({ code: 0, out: "" });
       writeFileSync(join(dir, "pr.md"), `${list.out}\n`);
       expect(await run(["old-paths", "check", "main", "pr.md"])).toMatchObject({ code: 0, out: expect.stringContaining("missing from the PR's list: 0") });
       // a word nothing uses is no error (git grep exits 1); a base git does not know is
@@ -266,7 +269,8 @@ describe("what every review is told", () => {
     for (const kept of ["breaks an acceptance criterion or a condition", "守る条件"]) expect(weightOf("- should-fix:")).toContain(kept);
     // no other paragraph of the rules makes an item missing from the description alone a should-fix
     expect(REVIEW_RULES).not.toContain("in its description is a should-fix");
-    expect(REVIEW_RULES).toContain("without that item in its description is a nit");
+    expect(REVIEW_RULES).not.toContain("item in its description");
+    expect(REVIEW_RULES).not.toContain("a list of departures");
     expect(REVIEW_RULES).toContain("Repeat of: <path:line of the earlier finding>");
     expect(REVIEW_RULES).toContain("`_review/old-paths.md`");
     expect(REVIEW_RULES).toContain("### Read outside the diff");

@@ -70,7 +70,7 @@ export type JobCommand = { argv: string[]; tail: string };
 
 /** A request whose reviewer is decided (`requestJob` decides it from the setting and the Task's runner when the request names none). */
 export type ResolvedJobRequest =
-  | (Exclude<JobRequest, { kind: "review" }> & { /** Another repository's PR: Switchboard's own `scripts/local-ci.ts` (that repository has none) and the `owner/name` it is given as `--repo`. A change in another workspace has `repo` "" and no `--repo` (`--change` takes none). */ other?: { script: string; repo: string }; /** A recheck or a tag CI run: the head the request recorded (a tag CI run judges that commit only); a recheck runs only if the checkout is still on it once the heavy slot is given. */ head?: string })
+  | (Exclude<JobRequest, { kind: "review" }> & { /** Another repository's PR: Switchboard's own `scripts/local-ci.ts` (that repository has none) and the `owner/name` it is given as `--repo`. A change in another workspace has `repo` "" and no `--repo` (`--change` takes none). */ other?: { script: string; repo: string }; /** A tag CI run: the head the request recorded (a tag CI run judges that commit only). */ head?: string })
   // a review's `outFile` is where the reviewer writes: once the job is recorded, the job's own `out.md` (`$J`, which the reviewer cannot write); the daemon copies it to the place the request named when the job ends (`deliverReview`)
   | (Extract<JobRequest, { kind: "review" }> & { runner: "codex" | "claude"; /** The reviewer's TMPDIR: `tmp` in the job's own folder (`requestJob`), outside the checkout. Short whatever the checkout's path is, so the sockets Claude Code makes in it fit a socket's address (108 bytes); removed when the job ends (`finish`). */ tmpDir: string; /** Claude Code whose sandbox cannot start on this machine (`JobDeps.claudeSandbox`): it only reads and runs no tests. */ readOnly?: true });
 
@@ -144,8 +144,6 @@ export function jobCommand(req: ResolvedJobRequest, idleS = 900, choice: { model
   if (req.kind === "gate") return { argv: ["bun", "--no-env-file", DAEMON_MERGE_GATE, ...(req.change ? ["--change", String(req.pr)] : [String(req.pr)]), ...(req.repo ? ["--repo", req.repo] : []), ...(req.allowLarge ? ["--allow-large"] : []), ...(req.merge ? [`--${req.merge}`] : []), ...(req.scope ? ["--scope"] : []), ...(req.viewpoints ? ["--viewpoints"] : []), "--cwd", req.cwd], tail: ` > "$J/out"` };
   if (req.kind === "tag-ci") return { argv: ["bun", req.other!.script, "--sha", req.head!, ...(req.other!.repo ? ["--repo", req.other!.repo] : [])], tail: "" };
   if (req.kind === "local-ci") return { argv: ["bun", req.other?.script ?? "scripts/local-ci.ts", ...(req.change ? ["--change"] : []), String(req.pr), ...(req.other && !req.change ? ["--repo", req.other.repo] : []), ...(req.local ? ["--local"] : [])], tail: "" };
-  // a recheck whose pass is a command: the kind picks `scripts/recheck.ts`'s table in the PR's checkout, in a heavy slot
-  if (req.kind === "recheck") return { argv: ["ops-kit", "heavy", "--", "bun", "scripts/recheck.ts", req.recheck, ...(req.head ? ["--head", req.head] : [])], tail: "" };
   // a review takes no heavy slot, only waits for the memory floor (the kit README, Heavy-process slots): local CI keeps its slot
   const head = ["ops-kit", "heavy", "--memory-only", "--name", `review ${req.runner}`, "--", "ops-kit", "idle-run", "--idle", String(idleS), "--"];
   // A reviewer may write tests in its checkout and run them, in a heavy slot (the note says where and how: review-note.ts).
@@ -754,12 +752,6 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   }
   // the tag CI runs the CI steps of the tag's commit; of someone else's repository that is code nobody here reviewed
   if (req.kind === "tag-ci" && ws?.upstream) throw new JobError("他者のリポジトリ（元の更新を取り込む workspace）のタグの CI は、このホストの利用者の権限では回しません", 409);
-  // someone else's repository: its script is code nobody here reviewed, and a recheck runs it here as the host's user
-  if (req.kind === "recheck" && ws?.upstream) throw new JobError("他者のリポジトリ（元の更新を取り込む workspace）の再チェックは、このホストの利用者の権限では回しません（checkout の scripts/recheck.ts は誰もレビューしていないコードのため）", 409);
-  // a repository without the script has no recheck decided by a command
-  if (req.kind === "recheck" && !existsSync(join(cwd, "scripts/recheck.ts"))) throw new JobError(`このリポジトリには、コマンドで決まる再チェックがありません（scripts/recheck.ts が無い）: ${req.cwd}`, 400);
-  // the record says which head passed, so the job must run that head's code: a checkout with uncommitted or untracked files would run something else
-  if (req.kind === "recheck" && git(cwd, "status", "--porcelain") !== "") throw new JobError(`checkout に未コミットの変更（untracked を含む）があります。コミットしてから頼んでください（記録する head と走るコードを同じにするため）: ${req.cwd}`, 400);
   // a change the app holds belongs to a registered workspace; its local CI is this repository's script with --change, which
   // runs in the build the script picks and takes no --repo: a request that asks for more is refused, not run to fail
   let other: { script: string; repo: string } | undefined;
@@ -797,7 +789,7 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
     if (req.scope && req.merge) throw new JobError("--scope は判定もマージもしません", 400);
     if (req.viewpoints && req.merge) throw new JobError("--viewpoints は判定もマージもしません", 400);
   }
-  // what the record says the job ran on: the repository (a change the app holds is its workspace's; a gate job for another repository's PR, the one it was asked for) and, for a review or a recheck, the head it reads
+  // what the record says the job ran on: the repository (a change the app holds is its workspace's; a gate job for another repository's PR, the one it was asked for) and, for a review, the head it reads
   const repo = change ? `local:${ws!.id.toLowerCase()}` : req.kind === "gate" && req.repo ? req.repo.toLowerCase() : repoKeyOf(cwd, ws);
   // a tag CI run's head is the newest tag's commit (a promotion reads the record by it)
   // (`sha` given: the commit the promotion decided about, which must be a tag's; else the newest tag's)
@@ -819,13 +811,13 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   const readOnly = reviewer === "claude" && !(deps.claudeSandbox ?? ((path: string) => ["bwrap", "socat"].every((b) => Bun.which(b, { PATH: path }) !== null)))(env.PATH ?? "");
   // the model and effort a review starts with, read once: the job's record keeps what its runner was given (empty = the CLI's own = null)
   const choice = req.kind === "review" ? deps.reviewChoice?.(reviewer!) : undefined;
-  const job = deps.db.insertJob({ kind: req.kind, taskId: req.taskId, pr: req.kind === "tag-ci" ? 0 : req.pr, runner: reviewer, cwd, startedAt: (deps.now ?? Date.now)(), repo, head, as: req.kind === "review" ? req.as ?? null : null, kinds: req.kind === "review" ? req.kinds ?? [] : req.kind === "recheck" ? [req.recheck] : [], model: choice?.model || null, effort: choice?.effort || null });
+  const job = deps.db.insertJob({ kind: req.kind, taskId: req.taskId, pr: req.kind === "tag-ci" ? 0 : req.pr, runner: reviewer, cwd, startedAt: (deps.now ?? Date.now)(), repo, head, as: req.kind === "review" ? req.as ?? null : null, kinds: req.kind === "review" ? req.kinds ?? [] : [], model: choice?.model || null, effort: choice?.effort || null });
   const jobDir = join(deps.dir, String(job.id));
   // the reviewer writes its output in the job's own folder, not in the checkout it may write in (`deliverReview` copies it there at the end).
   // Its TMPDIR is in the job's folder too, not in the checkout: Claude Code makes sockets there, and a checkout's path can be too long
   // for a socket's address. A real path, as the sandbox's other folders are: the jobs' folder is made first, so the first job's is real too
   if (req.kind === "review") mkdirSync(deps.dir, { recursive: true });
-  const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "recheck" || req.kind === "tag-ci" ? { head: head! } : {}) };
+  const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "tag-ci" ? { head: head! } : {}) };
   if (resolved.kind === "review") Object.assign(env, { JOB_OUT: resolved.outFile, TMPDIR: resolved.tmpDir });
   // what the reviewer reads: the Task's instructions (left as written) and the note of the runner that reviews, in the job's folder.
   // An arbiter writes rulings, not findings: it is told how it runs, not the reviewers' rules

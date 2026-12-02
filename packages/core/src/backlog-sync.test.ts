@@ -259,8 +259,8 @@ test("an open Issue gone from both lists is asked by number: 404 and 403 mark it
 });
 
 const openPr = (n: number, over: Record<string, unknown> = {}) => ({
-  id: `PR_${n}`, number: n, state: "OPEN", isDraft: false, updatedAt: "2026-10-05T00:00:00Z", headRefName: `sb/${n}-x`, headRefOid: `sha${n}`, body: "", comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
-  labels: { totalCount: 1, nodes: [{ name: "needs-decision" }] }, files: { totalCount: 1, nodes: [{ path: "a.ts" }] },
+  id: `PR_${n}`, number: n, state: "OPEN", isDraft: false, updatedAt: "2026-10-05T00:00:00Z", headRefName: `sb/${n}-x`, headRefOid: `sha${n}`, baseRefName: "main", baseRefOid: `base${n}`, mergeStateStatus: "CLEAN", commits: { nodes: [{ commit: { committedDate: "2026-10-04T00:00:00Z" } }] }, body: "", comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+  labels: { totalCount: 1, nodes: [{ name: "needs-decision" }] }, files: { totalCount: 1, nodes: [{ path: "a.ts", additions: 3, deletions: 1, changeType: "MODIFIED" }] },
   ...over,
 });
 
@@ -273,12 +273,19 @@ test("open pull requests are stored with their files by their own read: a cut li
   });
   await importGithubSnapshot(gh, db, WS, 1000);
   expect(asked(calls)).toEqual(asked(["changed", "open", "pulls"]));
-  expect(stored()["pull-request:PR_50"]?.remote).toEqual({ number: 50, state: "OPEN", isDraft: true, labels: ["needs-decision"], closes: [50], mergeCommit: null, updatedAt: "2026-10-05T00:00:00Z", files: ["a.ts"], closedAt: null, mergedAt: null, head: "sha50" });
-  expect(stored()["pull-request:PR_51"]?.remote).toMatchObject({ files: null });
+  expect(stored()["pull-request:PR_50"]?.remote).toEqual({ number: 50, state: "OPEN", isDraft: true, labels: ["needs-decision"], closes: [50], mergeCommit: null, updatedAt: "2026-10-05T00:00:00Z", files: ["a.ts"], closedAt: null, mergedAt: null, head: "sha50", headRefName: "sb/50-x", baseRefName: "main", baseRefOid: "base50", mergeStateStatus: "CLEAN", headCommittedAt: "2026-10-04T00:00:00Z", fileChanges: [{ path: "a.ts", additions: 3, deletions: 1, changeType: "MODIFIED" }], backlogTask: false });
+  expect(stored()["pull-request:PR_51"]?.remote).toMatchObject({ files: null, fileChanges: null });
   pulls = [openPr(50, { isDraft: true })];
   await importGithubSnapshot(gh, db, WS, 2000);
   expect(asked(calls.slice(3))).toEqual(asked(["changed since 2026-10-03T00:00:00Z", "open", "pulls", "recheck"]));
   expect(stored()["pull-request:PR_51"]?.remote).toMatchObject({ state: "CLOSED" });
+});
+
+test("a PR whose body names a Task of the app's backlog (Backlog-Task:) is stored with that mark", async () => {
+  const { gh } = fakeGh({ changed: () => pageOf([]), open: () => pageOf([], null, [openPr(52, { body: "text\nBacklog-Task: 9\n" }), openPr(53, { body: "Closes #9" })]) });
+  await importGithubSnapshot(gh, db, WS, 1000);
+  expect(stored()["pull-request:PR_52"]?.remote).toMatchObject({ closes: [9, 52], backlogTask: true });
+  expect(stored()["pull-request:PR_53"]?.remote).toMatchObject({ closes: [9, 53], backlogTask: false });
 });
 
 const prComment = (id: string, body: string, at = "2026-10-06T00:00:00Z") => ({ id, body, createdAt: at });
@@ -468,7 +475,7 @@ test("the pull requests an open PBI waits for are stored with their state", asyn
   });
   await importGithubSnapshot(gh, db, WS, 1000);
   expect(asked(calls)).toEqual(asked(["changed", "open", "pulls", "recheck"])); // Issue 13 is open: its state is known without asking
-  expect(stored()["pull-request:PR_40"]).toEqual({ state: "fetched", remote: { number: 40, state: "MERGED", isDraft: false, labels: ["x"], closes: [12, 13], mergeCommit: null, updatedAt: expect.any(String), files: [], closedAt: null, mergedAt: null, head: "aaa" } });
+  expect(stored()["pull-request:PR_40"]).toEqual({ state: "fetched", remote: { number: 40, state: "MERGED", isDraft: false, labels: ["x"], closes: [12, 13], mergeCommit: null, updatedAt: expect.any(String), files: [], closedAt: null, mergedAt: null, head: "aaa", headRefName: "sb/12-x", baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: [], backlogTask: false } });
 });
 
 test("stop waits are rechecked: a pull request a Task's depends stop waits for is asked by number and stored", async () => {
@@ -538,7 +545,7 @@ test("the prerequisites of open PBIs and Tasks are stored: a pull request with i
   await importGithubSnapshot(fakeGh(world(false)).gh, db, WS, 1000);
   expect(asked).toEqual([[13, 40, 41, 42]]); // the fenced Issue 99 is not a prerequisite
   let s = stored();
-  expect(s["pull-request:PR_40"]).toEqual({ state: "fetched", remote: { number: 40, state: "MERGED", isDraft: false, labels: [], closes: [30], mergeCommit: "abc123", updatedAt: expect.any(String), files: [], closedAt: null, mergedAt: null, head: "aaa" } });
+  expect(s["pull-request:PR_40"]).toEqual({ state: "fetched", remote: { number: 40, state: "MERGED", isDraft: false, labels: [], closes: [30], mergeCommit: "abc123", updatedAt: expect.any(String), files: [], closedAt: null, mergedAt: null, head: "aaa", headRefName: "sb/30-x", baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: [], backlogTask: false } });
   expect(s["issue:I_41"]).toMatchObject({ state: "fetched", remote: { state: "CLOSED", stateReason: "NOT_PLANNED" } });
   expect(s["issue:I_13"]).toMatchObject({ state: "fetched", remote: { stateReason: "COMPLETED" } });
   expect(s["issue:I_20"]).toMatchObject({ remote: { stateReason: null } });

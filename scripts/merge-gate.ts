@@ -9,12 +9,12 @@ import { overlaps, scopeIn } from "../ops-kit/src/task-paths.ts";
 import { client, runBacklog, type Detail, type StoredRecords } from "../ops-kit/src/backlog-client.ts";
 import { CONFIG_FILE, sharedFilesOf } from "../ops-kit/src/config.ts";
 import { LIMIT_FILES, limitsRaisedOf } from "./merge-gate-limits.ts";
-import { markedLinesTouched } from "./merge-gate-rules.ts";
 import { heldSettingsOf, type HeldSettings } from "./workspace-settings.ts";
 import { mergeRecords, type MergeRecordJob, type MergeRecords } from "../ops-kit/src/merge-records.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
-import { attackedOf, ciAtTips, ciOf, COMMAND_RECHECKS, openFindingsOf, rechecksOf, reviewedOf, type OpenFinding } from "./merge-gate-records.ts";
+import { attackedOf, ciAtTips, ciOf, openFindingsOf, rechecksOf, reviewedOf, type OpenFinding } from "./merge-gate-records.ts";
 import { viewpointsOf } from "./review-viewpoints.ts";
+import { GithubLimited, liveHeads, readNote, StateChanged, taskIssues, storedPr, storedReads, storedStackTop, verifyLive, type ReadOf, type StoredReads } from "./merge-gate-stored.ts";
 
 export const LARGE_LINES = 300;
 
@@ -36,10 +36,10 @@ export const PROTECTED = [
 ].map((p) => new Bun.Glob(p));
 
 /**
- * Rules for any repository (--repo too): a PR touching one of these is large whatever its size, with the class as the reason.
+ * Rules for any repository (--repo too): a PR touching one of these is large whatever its size (what stops, and what only needs the main review, is `ASK_KINDS` / `RECHECK_KINDS` / `ReviewOnlyKind`).
  * Security: a path word (split at / . _ -, lower-cased) in SECURITY_WORDS, or a path of SECURITY_GROUPS (CI and repository
  * settings, lock files — adding a dependency changes the lock —, the gates, the host scripts) or SECURITY_WORD_FILES (secrets
- * files). Instructions: CLAUDE.md, AGENTS.md and the skills, asked of the owner. Responsibility: the operating settings
+ * files). Instructions: CLAUDE.md, AGENTS.md and the skills (read by the main review, never asked). Responsibility: the operating settings
  * (ops.config.json); README.md's `## Design rules` section is judged per line (designRulesTouched).
  */
 export const SECURITY_WORDS = ["auth", "approval", "permission", "permissions", "secret", "secrets", "credential", "credentials", "token", "tokens", "crypto", "sandbox"];
@@ -67,7 +67,7 @@ export const SECURITY_GROUPS: Record<Exclude<SecurityKind, "security:docs" | "se
   // the gate and local CI decide merges like CI does, local-merge makes them and forge-resync pushes the sync branch that becomes a PR:
   // a small change to them is still the user's to approve. The lines that decide stay in gates; the files that support
   // them (notes, records, the outside build, the --report of a local change) are gate-support, read by a recheck
-  "security:gates": glob(["scripts/merge-gate.ts", "scripts/merge-gate-limits.ts", "scripts/merge-gate-rules.ts", "ops-kit/reversibility.json", "scripts/local-ci.ts", "scripts/local-merge.ts", "scripts/forge-resync.ts"]),
+  "security:gates": glob(["scripts/merge-gate.ts", "scripts/merge-gate-limits.ts", "scripts/local-ci.ts", "scripts/local-merge.ts", "scripts/forge-resync.ts"]),
   "security:gate-support": glob(["scripts/local-ci-notes.ts", "scripts/local-ci-records.ts", "scripts/local-ci-offload.ts", "scripts/forge-resync-report.ts"]),
   // Switchboard's own (a --repo without aws/host never meets it): the cloud host runs main's host scripts as root at
   // every start (sb-host-update)
@@ -86,62 +86,31 @@ const HOST_ROOT_NOTE = "（aws/host は起動のたびに root が main から�
 // Design documents are not here: they do not decide what a Task does, and a PR fixes them with the change, so they would
 // match nearly every PR. Whether a PBI's scope holds for them is the main review's (cross-runner-review).
 export const RESPONSIBILITY = ["ops.config.json"].map((p) => new Bun.Glob(p));
-/** The files that instruct the Task: the owner reads their diff (`instructions`), and they come alone, with tests at most. */
+/** The files that instruct the Task: the main review reads them (a direct PR does not skip it); nothing is asked of them. */
 export const INSTRUCTIONS_FILES = ["**/CLAUDE.md", "**/AGENTS.md", ".claude/skills/**", "ops-kit/skills/**"].map((p) => new Bun.Glob(p));
 const DESIGN_RULES = "README.md の ## Design rules";
 
 /**
- * Two kinds of large reason. Ask: only the user lifts it (--allow-large) — the security groups the table answers
- * irreversible. Recheck: a passing recheck job of the app at the head (or the same diff) lifts it, per kind (size: line count and the other
- * protected paths; responsibility: ops.config.json; migration: MIGRATION; rescue: RESCUE, the rollback itself;
- * design-rules: README.md's Design rules; security:docs, security:tests and security:lockfile: the security groups the
- * owner moved to a recheck; security:gate-support: the files that support the gates, docs/design/merge-gate.md).
+ * What stops a merge besides CI, the reviews and the state: a kind asked of the person, or a kind a supervisor's ruling lifts.
+ * Ask: only the person lifts it (--allow-large) — the gate, the host, GitHub's permissions (security:gates, security:host,
+ * security:github), the secrets and permission words (security:words) and the raised limits (limits). Recheck: the supervisor's
+ * passing review job at the head (or the same diff) lifts it, per kind (responsibility: ops.config.json; rescue: rescue/**; design-rules: README.md's
+ * Design rules; security:docs, security:tests: documents and tests in the security groups; security:gate-support: the files that
+ * support the gates). Every other large change (more than LARGE_LINES lines, the protected paths, instruction files, migrations,
+ * lock files) stops nothing by itself: it needs the main review (`ReviewOnlyKind`), and the attacking review where
+ * ATTACK_PATHS / the security groups say so.
  */
-export type RecheckKind = "size" | "responsibility" | "migration" | "rescue" | "design-rules" | "security:docs" | "security:tests" | "security:lockfile" | "security:gate-support";
-export type AskKind = SecurityKind | "instructions" | "limits";
-/** The words of the record marks, in this order: who lifted which kind of a large PR. */
+export type RecheckKind = "responsibility" | "design-rules" | "rescue" | "security:docs" | "security:tests" | "security:gate-support";
+export type AskKind = "security:words" | "security:github" | "security:gates" | "security:host" | "limits";
+/** The large changes that need the main review (a direct PR does not skip it) and ask nothing and wait for no ruling. */
+export type ReviewOnlyKind = "size" | "instructions" | "migration" | "security:lockfile";
+/** The words of the record marks of earlier merges, in this order (the audits of past marks read them; the verdict reads no mark). */
 export const MERGE_KINDS = [...SECURITY_KINDS, "rescue", "design-rules", "size", "instructions", "responsibility", "migration", "limits"] as const;
 export type MergeKind = (typeof MERGE_KINDS)[number];
 
-/**
- * The split into ask and recheck comes from the reversibility table (ops-kit/reversibility.json, docs/design/process-kernel.md K3):
- * a gateKind whose answer is `irreversible` is asked of the user, any other is lifted by a recheck. The globs stay here.
- * Throws, with the reason, on a table of the wrong shape (unknown effect or answer, a repeated or missing kind).
- */
-export const REVERSIBILITY_PATH = join(import.meta.dir, "..", "ops-kit", "reversibility.json");
-/** The fixed vocabulary of the table: the file must list exactly these, so a table cannot widen its own words. */
-const EFFECTS = ["repository", "state", "external", "person"];
-const ANSWERS = ["reversible", "compensable", "irreversible"];
-export function loadReversibility(path = REVERSIBILITY_PATH): { ask: AskKind[]; recheck: RecheckKind[]; reversible: string[] } {
-  const t = JSON.parse(readFileSync(path, "utf8"));
-  const bad = (m: string): never => { throw new Error(`reversibility table ${path}: ${m}`); };
-  if (t?.v !== 1 || !Array.isArray(t.effects) || !Array.isArray(t.answers) || !Array.isArray(t.rows)) bad("expected { v: 1, effects, answers, rows }");
-  if (JSON.stringify(t.effects) !== JSON.stringify(EFFECTS)) bad(`effects must be ${JSON.stringify(EFFECTS)}`);
-  if (JSON.stringify(t.answers) !== JSON.stringify(ANSWERS)) bad(`answers must be ${JSON.stringify(ANSWERS)}`);
-  const ask: string[] = [];
-  const recheck: string[] = [];
-  const reversible: string[] = [];
-  const seen = new Set<string>();
-  for (const row of t.rows) {
-    if (!t.effects.includes(row.effect)) bad(`unknown effect ${JSON.stringify(row.effect)} in "${row.op}"`);
-    if (!t.answers.includes(row.answer)) bad(`unknown answer ${JSON.stringify(row.answer)} in "${row.op}"`);
-    if (row.gateKind == null) continue;
-    if (seen.has(row.gateKind)) bad(`kind ${row.gateKind} appears twice`);
-    seen.add(row.gateKind);
-    (row.answer === "irreversible" ? ask : recheck).push(row.gateKind);
-    if (row.answer === "reversible") reversible.push(row.gateKind);
-  }
-  const missing = MERGE_KINDS.filter((k) => !seen.has(k));
-  if (missing.length) bad(`kinds missing: ${missing.join(", ")}`);
-  const unknown = [...seen].filter((k) => !(MERGE_KINDS as readonly string[]).includes(k));
-  if (unknown.length) bad(`unknown kinds: ${unknown.join(", ")}`);
-  return { ask: ask as AskKind[], recheck: recheck as RecheckKind[], reversible };
-}
-const REVERSIBILITY = loadReversibility();
-export const RECHECK_KINDS: RecheckKind[] = REVERSIBILITY.recheck;
-export const ASK_KINDS: AskKind[] = REVERSIBILITY.ask;
-/** The kinds the table answers `reversible`: a direct PR (one the app started a Task to merge as a direct one) touching only these skips the main review. */
-const REVERSIBLE_KINDS: string[] = REVERSIBILITY.reversible;
+/** The kinds a supervisor's ruling lifts, and the kinds asked of the person: the one place that says what the gate stops for. The globs stay here. */
+export const RECHECK_KINDS: RecheckKind[] = ["security:docs", "security:tests", "security:gate-support", "responsibility", "rescue", "design-rules"];
+export const ASK_KINDS: AskKind[] = ["security:words", "security:github", "security:gates", "security:host", "limits"];
 export const RESCUE = ["rescue/**"].map((p) => new Bun.Glob(p));
 export const MIGRATION = ["packages/core/src/db.ts", "packages/core/src/db/**", "packages/core/src/schema-baseline.json"].map((p) => new Bun.Glob(p));
 const DESIGN_RULES_HEADING = /^## Design rules[ \t]*$/m;
@@ -172,12 +141,11 @@ export interface PrFacts {
   checks: { name: string; conclusion: string }[];
   /** README.md's `## Design rules` section changed (designRulesTouched); absent = not. */
   designRulesTouched?: boolean;
-  /** `<path>:<line of the base>` of the user-marked lines an instruction file's change deletes or rewrites (markedLinesTouched); absent = none. */
-  userRulesTouched?: string[];
   /** What the PR raises in the limit files (`limitsRaised`, one line each); absent = nothing, or the change was not read. */
   limitsRaised?: string[];
   /** A CI run that never started, or none, was replaced by the local pass of the head and the base's tip; GitHub still calls the PR UNSTABLE for a failed run. */
   localCi?: boolean;
+  /** Where the PR's own facts were read from and when the app last read them; absent = not noted. */ read?: ReadOf;
   /** Why the PR's local-ci results did not count (an older base, a newer fail); absent = none, or one counted. */
   localCiNote?: string;
   /**
@@ -186,7 +154,7 @@ export interface PrFacts {
    * `ops.config.json`, or nothing is kept.
    */
   held?: HeldSettings;
-  /** The kinds the app's recheck jobs satisfy at the head (`rechecksOf`); absent = none. */
+  /** The kinds the supervisor's ruling satisfies at the head (`rechecksOf`); absent = none. */
   rechecks?: RecheckKind[];
   /** The app ran a main review of the head that passed and left its findings (`reviewedOf`); absent = none. */
   reviewed?: true;
@@ -234,6 +202,8 @@ export interface Judgement {
   reasons: string[];
   /** The ask kinds among the large reasons (kept with --allow-large: what the user's yes lifted). */
   ask: AskKind[];
+  /** The paths (or, for `limits`, the raised lines) each ask kind met, what the question names (`askQuestion`); absent = no ask kind. */
+  askPaths?: Partial<Record<AskKind, string[]>>;
   /** The recheck kinds among the large reasons that have no mark of the head yet. */
   recheck: RecheckKind[];
   /** Every recheck kind the change asks for, those already recorded for the head too (what `[再チェック <kind>]` reasons are built from); absent = none. */
@@ -609,37 +579,38 @@ export function scopeMaterial(f: PrFacts): string {
 }
 
 /**
- * The material the main review gets of the viewpoints the PR asks for: the text of each recheck kind a reader decides
+ * The material the main review gets of the viewpoints the PR asks for: the text of each recheck kind
  * (`scripts/review-viewpoints.ts`) among the kinds the judgement requires, those already rechecked too. Empty when none.
  */
 export function viewpointsMaterial(f: PrFacts): string {
   return viewpointsOf(judge(f, { allowLarge: false }).required ?? []);
 }
 
-/** What lifts a recheck kind, said in its reason: a command's kind is run with the local CI, a kind read by a model needs the arbiter's ruling (`rescue` both). */
-export function recheckWay(kind: RecheckKind): string {
-  const arbiter = "監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）";
-  const command = `\`ops-kit job request recheck <PR> --kind ${kind}\` をローカル CI と同じ時に回す`;
-  if (!COMMAND_RECHECKS.includes(kind)) return ` → ${arbiter}`;
-  return kind === "rescue" ? ` → ${command}、${arbiter}` : ` → ${command}`;
+/** What lifts a recheck kind, said in its reason: every kind left is read by a model and needs the arbiter's ruling. */
+export function recheckWay(_kind: RecheckKind): string {
+  return " → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）";
 }
 
 /** --allow-large lifts the large reasons only with the app's record of the person's grant of the head (`PrFacts.granted`); no comment is read. */
 export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
-  const large: { kind: RecheckKind | AskKind; text: string }[] = [];
-  const add = (kind: RecheckKind | AskKind, head: string, paths: string[], note = "") => {
-    if (paths.length > 0) large.push({ kind, text: `${head}: ${paths.join(", ")}${note}` });
+  const large: { kind: RecheckKind | AskKind; text: string; paths: string[] }[] = [];
+  // a large change of a kind that stops nothing by itself: the main review is still asked for (a direct PR does not skip it)
+  const forced: ReviewOnlyKind[] = [];
+  const isAsk = (k: string): k is AskKind => (ASK_KINDS as string[]).includes(k);
+  const isRecheck = (k: string): k is RecheckKind => (RECHECK_KINDS as string[]).includes(k);
+  const add = (kind: RecheckKind | AskKind | ReviewOnlyKind | SecurityKind, head: string, paths: string[], note = "") => {
+    if (paths.length === 0) return;
+    if (isAsk(kind) || isRecheck(kind)) large.push({ kind, text: `${head}: ${paths.join(", ")}${note}`, paths });
+    else forced.push(kind as ReviewOnlyKind);
   };
   const lines = f.files
     .filter((x) => countsTowardSize(x.path))
     .reduce((n, x) => n + x.additions + x.deletions, 0);
-  if (lines > LARGE_LINES) {
-    large.push({ kind: "size", text: `テストと docs を除いた変更が ${lines} 行で、${LARGE_LINES} 行を超えている` });
-  }
+  if (lines > LARGE_LINES) forced.push("size");
   const paths = f.files.map((x) => x.path);
   const kinds = new Map(f.files.map((x) => [x.path, fileSecurityKinds(x)]));
   // rescue is its own kind whatever else its file is (rescue/CLAUDE.md too); a security file there says セキュリティ instead,
-  // but one that is only a test (security:tests, a recheck by reading) keeps the rescue recheck too, which runs rescue's tests
+  // but one that is only a test (security:tests, a recheck by reading) keeps the rescue recheck too
   const rescue = (p: string) => matches(RESCUE, p) && (classify(p) !== "security" || kinds.get(p)!.every((k) => k === "security:tests"));
   const touched = paths.filter((p) => classify(p) === null && matches(PROTECTED, p) && !rescue(p));
   for (const kind of SECURITY_KINDS) {
@@ -650,37 +621,21 @@ export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
   add("rescue", "rescue", paths.filter(rescue));
   add("design-rules", "責務", f.designRulesTouched ? [DESIGN_RULES] : []);
   add("limits", "検査の上限・許可リストを上げる", f.limitsRaised ?? []);
-  // the user-marked lines an instruction file's change deletes or rewrites go on this reason, whatever the file's own kind is
-  // (security by a path word, rescue, renamed out of an instruction path): a line is never left without a reason
-  const userRules = f.userRulesTouched ?? [];
-  // an instruction file is asked whatever else it is (a path word, rescue/), and so is one renamed out of an instruction path
-  // only a rename: a copy leaves its source as it was, and a local change sees the copy as a file added
+  // an instruction file (also one renamed out of an instruction path) is read by the main review; it asks nothing. Only a
+  // rename: a copy leaves its source as it was, and a local change sees the copy as a file added
   const isInstruction = (x: PrFacts["files"][number]) => matches(INSTRUCTIONS_FILES, x.path) || (x.status === "renamed" && x.previous !== undefined && matches(INSTRUCTIONS_FILES, x.previous));
-  const instructed = f.files.filter(isInstruction).map((x) => (matches(INSTRUCTIONS_FILES, x.path) ? x.path : `${x.path}（改名前: ${x.previous}）`));
-  const ruleNote = userRules.length > 0 ? `（利用者の決まりの行を消す・変える: ${userRules.join(", ")}）` : "";
-  if (instructed.length > 0) add("instructions", "指示のファイル", instructed, ruleNote);
-  else if (userRules.length > 0) add("instructions", "指示のファイル", [...new Set(userRules.map((r) => r.replace(/:[^:]*$/, "")))], ruleNote);
+  add("instructions", "指示のファイル", f.files.filter(isInstruction).map((x) => x.path));
   add("responsibility", "責務", paths.filter((p) => classify(p) === "responsibility" && !rescue(p)));
-  // an instruction file comes with tests at most: a PR of both is split, and no yes lifts it. A file renamed out of an
-  // instruction path leaves a file that is not one, as a local change (a file removed and a file added) shows it
-  const others = f.files.flatMap((x) => {
-    const isOther = (p: string) => !matches(INSTRUCTIONS_FILES, p) && !/\.test\.ts$/.test(p);
-    // a rename into an instruction path removes the file it came from, as a local change shows it
-    const from = x.status === "renamed" && x.previous !== undefined && isOther(x.previous) ? [`${x.previous}（改名で消える）`] : [];
-    return [...(isOther(x.path) ? [x.path] : []), ...from];
-  });
-  const mixed = instructed.length > 0 && others.length > 0 ? `[分ける] 指示のファイル（${instructed.join(", ")}）とほかのファイル（${others.join(", ")}）を同じ PR で変えている。指示のファイルだけの PR に分けて出し直す` : "";
   add("migration", "保護するパスに触れている", touched.filter((p) => matches(MIGRATION, p)));
   add("size", "保護するパスに触れている", touched.filter((p) => !matches(MIGRATION, p)));
-  // a direct PR skips the main review when no large reason is left once the kinds the table answers reversible are set aside;
-  // those kinds stay large for the impact, the recheck and the ask
-  const reviewSkipped = f.direct === true && large.every((l) => REVERSIBLE_KINDS.includes(l.kind));
-  const impact = large.length > 0 ? "large" : "small";
+  // a direct PR skips the main review when nothing large is in it
+  const reviewSkipped = f.direct === true && large.length === 0 && forced.length === 0;
+  const impact = large.length > 0 || forced.length > 0 ? "large" : "small";
   const marked = new Set(f.rechecks ?? []);
   const required = RECHECK_KINDS.filter((k) => large.some((l) => l.kind === k));
   const recheck = required.filter((k) => !marked.has(k));
   const ask = ASK_KINDS.filter((k) => large.some((l) => l.kind === k));
-  const isAsk = (k: RecheckKind | AskKind): k is AskKind => (ASK_KINDS as string[]).includes(k);
+  const askPaths = Object.fromEntries(ask.map((k) => [k, [...new Set(large.filter((l) => l.kind === k).flatMap((l) => l.paths))]])) as Partial<Record<AskKind, string[]>>;
 
   // the person's grant of this head lifts every kind left: the kinds are not in the record (a grant is of one head, and
   // the head decides what is asked of it)
@@ -689,9 +644,8 @@ export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
   const reasons = lifted
     ? []
     : large
-      .filter((l) => isAsk(l.kind) || !marked.has(l.kind))
+      .filter((l) => isAsk(l.kind) || !marked.has(l.kind as RecheckKind))
       .map((l) => `${isAsk(l.kind) ? "[聞く]" : `[再チェック ${l.kind}]`} ${l.text}${isAsk(l.kind) ? "" : recheckWay(l.kind)}`);
-  if (mixed) reasons.push(mixed);
   if (opts.allowLarge && !lifted) {
     reasons.push(`利用者の許可の記録が無い: ${left.join(",")}（Task の会話で利用者が「${f.subject ?? "PR #<n>"} をマージしてよい」と認めると、その head に記録される。新しいコミットの後は聞き直す）`);
   }
@@ -727,11 +681,103 @@ export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
     reasons.push(`mergeStateStatus が BLOCKED: base の枝の保護（必須のチェックか承認）がマージを止めている。local-ci の結果はアプリの仕事の記録で、GitHub の必須チェックにはならない（${PROTECTION_DOC}）`);
   } else if (f.mergeState !== "CLEAN" && !unstableForLocalCi) reasons.push(`mergeStateStatus が CLEAN でない: ${f.mergeState}`);
 
-  return { verdict: reasons.length === 0 ? "merge" : "stop", impact, reasons, ask, recheck, ...(required.length > 0 ? { required } : {}), ...(scope.notes.length || f.held ? { notes: [...scope.notes, ...(f.held ? [heldNote(f.held)] : [])] } : {}), ...(reviewSkipped ? { reviewSkipped: true as const } : {}), ...(attack.length > 0 ? { attack } : {}) };
+  const notes = [...scope.notes, ...(f.held ? [heldNote(f.held)] : [])];
+  return { verdict: reasons.length === 0 ? "merge" : "stop", impact, reasons, ask, recheck, ...(ask.length > 0 ? { askPaths } : {}), ...(required.length > 0 ? { required } : {}), ...(notes.length > 0 ? { notes } : {}), ...(reviewSkipped ? { reviewSkipped: true as const } : {}), ...(attack.length > 0 ? { attack } : {}) };
 }
 
 /** The line a judgement names the settings it was made with: the workspace and the version the person confirmed. */
 export const heldNote = (h: HeldSettings): string => `設定: Switchboard の側（workspace ${h.workspace}、利用者が確かめた版 ${h.version ?? "なし"}${h.ciHash ? `、CI の手順のハッシュ ${h.ciHash}` : ""}）${h.pending ? "。確かめていない変更が待っている（使っていない）" : ""}`;
+
+/** The heading of the PR body's section where the implementer says what changes in the gate, the host or GitHub's permissions. */
+export const GATE_CHANGE_HEADING = "ゲートの変更";
+const SUMMARY_HEADING = "概要";
+
+/** What each asked kind means, in the words the question tells the person. */
+const ASK_MEANING: Record<AskKind, string> = {
+  "security:gates": "マージ判定・許可・昇格の判定そのものを変える",
+  "security:host": "起動のたびに root で走るホストのスクリプトを変える",
+  "security:github": "GitHub の設定（ワークフロー・テンプレートなど）を変える",
+  "security:words": "認証・秘密・権限などの名前のファイルを変える",
+  limits: "検査の上限・許可リストを上げる",
+};
+
+/**
+ * The text of the section of `body` whose heading starts with `heading` (any level), up to the next heading; comments and code
+ * fences are not read as headings, and `<!-- -->` comments are left out. Empty = no such section, or nothing written in it.
+ */
+export function bodySection(body: string, heading: string): string {
+  const lines = body.replace(/<!--[\s\S]*?-->/g, "").split("\n");
+  const out: string[] = [];
+  let fenced = false;
+  let inside = false;
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const h = !fenced && /^#{1,6}[ \t]+(.*?)[ \t]*$/.exec(line);
+    if (h) {
+      if (inside) break;
+      inside = h[1]!.startsWith(heading) && /^(\s*$|\s+\/)/.test(h[1]!.slice(heading.length));
+      continue;
+    }
+    if (inside) out.push(line);
+  }
+  return out.join("\n").trim();
+}
+
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** What the question says of the PR; every part is what was read (a part not read is absent). `subject`: how the person names it in the sentence that grants it (`PR #12`). */
+export interface AskContext { subject: string; taskTitle?: string; prTitle?: string; body?: string }
+
+/**
+ * The question to the person for a verdict that asks (`ask`): the Task's title, what was implemented (the first paragraph of the
+ * body's `## 概要`), the files each asked kind met with what the kind means, what changes in the gate (the body's `## ゲートの変更`
+ * section, as the implementer wrote it — said missing when it is not there, never worked out here), and the sentence that grants.
+ * Nothing of the body outside those two sections goes in. The Task's title falls back to the PR's, and says so.
+ */
+export function askQuestion(j: Pick<Judgement, "ask" | "askPaths">, c: AskContext): string {
+  const body = c.body ?? "";
+  const summary = cut(bodySection(body, SUMMARY_HEADING).split(/\n[ \t]*\n/)[0]?.replace(/\s*\n\s*/g, " ").trim() ?? "", 300);
+  const change = cut(bodySection(body, GATE_CHANGE_HEADING), 600);
+  const title = c.taskTitle ? `Task: ${c.taskTitle}` : c.prTitle ? `Task の題が読めなかったので ${c.subject} の題: ${c.prTitle}` : "Task の題: 読めなかった";
+  return [
+    `${c.subject} をマージしてよいか。マージ判定が、ゲート・ホスト・GitHub の権限などに触る変更として聞いている。`,
+    title,
+    `実装したこと: ${c.body === undefined ? "判定した head の PR 本文が読めなかった" : summary || "PR 本文の `## 概要` に書かれていない"}`,
+    "触れるもの:",
+    ...j.ask.map((k) => `- ${ASK_MEANING[k]}（${k}）: ${(j.askPaths?.[k] ?? []).join(", ")}`),
+    c.body === undefined ? "ゲートの何が変わるかは、判定した head の PR 本文が読めなかったので分からない。読み直してから聞く" : change ? `何が変わるか（PR 本文の \`## ${GATE_CHANGE_HEADING}\`）:\n${change}` : `ゲートの何が変わるかが PR 本文に書かれていない（\`## ${GATE_CHANGE_HEADING}\` の節が無いか、空）。実装した Task に書かせてから聞く`,
+    `許可するなら、次の 1 文をそのまま返信する: ${c.subject} をマージしてよい`,
+  ].join("\n");
+}
+
+/** Whether a person's permission is still asked: an ask reason is among the stop reasons (the recorded grant with --allow-large lifts them; the held settings' `[聞く]` is the app's own question, not this one). */
+export const stillAsked = (j: Pick<Judgement, "verdict" | "ask" | "reasons">): boolean =>
+  j.verdict === "stop" && j.ask.length > 0 && j.reasons.some((r) => (r.startsWith("[聞く] ") && !r.startsWith("[聞く] Switchboard の側の設定")) || r.startsWith("利用者の許可の記録が無い"));
+
+/**
+ * What the question names of PR `n`: its title and body (one read, only when a verdict asks), and the title of the Task it closes
+ * (the app's stored Issue, else GitHub's). A read that fails leaves the part out: the question says what it does not have.
+ */
+async function askContextOf(n: number, facts: PrFacts, run: (args: string[]) => Promise<string>, repo: string, stored: StoredReads): Promise<AskContext> {
+  const c: AskContext = { subject: facts.subject ?? `PR #${n}` };
+  try {
+    const v = JSON.parse(await run(["pr", "view", String(n), "-R", repo, "--json", "title,body,headRefOid"])) as { title?: unknown; body?: unknown; headRefOid?: unknown };
+    // the prose is of the head that was judged: another revision's text is not paired with these facts
+    if (v.headRefOid === facts.head) {
+      if (typeof v.title === "string") c.prTitle = v.title;
+      if (typeof v.body === "string") c.body = v.body;
+    }
+  } catch { /* the question says the body was not read */ }
+  const titles: string[] = [];
+  for (const t of facts.task?.numbers ?? []) {
+    try {
+      const d = await stored.issue(t);
+      titles.push(d ? d.issue.title : (JSON.parse(await run(["issue", "view", String(t), "-R", repo, "--json", "title"])) as { title: string }).title);
+    } catch { /* not read: no title */ }
+  }
+  if (titles.length > 0) c.taskTitle = titles.join(" / ");
+  return c;
+}
 
 /** Runs `gh`; `env` is added to the environment (mergePr pins GH_REPO for `gh stack merge`). */
 type Run = (args: string[], env?: Record<string, string>) => Promise<string>;
@@ -913,33 +959,6 @@ async function checksWithLocalCi(runs: WorkflowRun[], localPass: boolean, run: (
 }
 
 /**
- * `<path>:<line>` of the user-marked lines the PR's instruction files delete or rewrite, from the merge base's file and the
- * PR's patch of it. A new file has none; a file whose patch GitHub leaves out (a very large diff) is listed as `<path>: 差分を読めない` (one with no changed line, a pure rename or a binary file, is not).
- */
-async function readUserRulesTouched(n: number, run: (args: string[]) => Promise<string>, repo: string, base: string, head: string): Promise<string[]> {
-  const listed = (await run(["api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "-q", ".[] | {filename, previous_filename, status, changes, patch}"])).trim();
-  // jq writes a key GitHub leaves out as null
-  const files: { filename: string; previous_filename: string | null; status: string; changes: number | null; patch: string | null }[] = listed ? listed.split("\n").map((l) => JSON.parse(l)) : [];
-  // the base's file a row changed: the path before a rename (a copy changes no file of the base)
-  const before = (x: (typeof files)[number]) => (x.status === "renamed" ? x.previous_filename ?? x.filename : x.filename);
-  const mine = files.filter((x) => x.status !== "added" && x.status !== "copied" && matches(INSTRUCTIONS_FILES, before(x)));
-  if (mine.length === 0) return [];
-  const mergeBase = (await run(["api", `repos/${repo}/compare/${base}...${head}`, "-q", ".merge_base_commit.sha"])).trim();
-  const out: string[] = [];
-  for (const x of mine) {
-    const path = before(x);
-    // no patch and no changed line: a pure rename, a mode change or a binary file — no line moved
-    if (x.patch === null) {
-      if (x.changes !== 0) out.push(`${path}: 差分を読めない`);
-      continue;
-    }
-    const text = await run(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${contentsPath(path)}?ref=${mergeBase}`]);
-    out.push(...markedLinesTouched(text, x.patch).map((i) => `${path}:${i}`));
-  }
-  return out;
-}
-
-/**
  * The README at the merge base (the PR's diff is against it, not the base branch's tip) and the PR's README.md patch.
  * GitHub leaves the patch out of a very large diff; then a section that is there cannot be ruled out, so it counts as touched.
  */
@@ -1009,23 +1028,17 @@ async function readConfigScope(run: (args: string[]) => Promise<string>, repo: s
 
 const TASK_LABEL = "type:task";
 const BACKLOG_TASK = /^Backlog-Task: \d+\s*$/im;
-const ISSUE_QUERY = "query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ issue(number:$n){ number body labels(first:20){nodes{name}} parent{ subIssues(first:100){ nodes{ number body labels(first:20){nodes{name}} } } } } } }";
 
 interface TaskIssue { number: number; body: string; labels: { nodes: { name: string }[] } }
 const isTask = (i: TaskIssue) => i.labels.nodes.some((l) => l.name === TASK_LABEL);
 
 /**
- * The Tasks a PR closes, read from GitHub's Issues (not the stored backlog). `Backlog-Task:` names an Issue of
- * the app only, which GitHub does not have. `files`: a path a PR adds at the top of the tree still starts a path (as readOthers).
+ * The Tasks a PR closes, read from the app's stored Issues when it has them, else GitHub's. `Backlog-Task:` (the body's line,
+ * or the stored PR's mark of it) names an Issue of the app only, which GitHub does not have: no Task. `files`: a path a PR adds at the top of the tree still starts a path (as readOthers).
  */
-async function readTask(pr: { body: string | null; headRefName: string | null }, files: string[], run: (args: string[]) => Promise<string>, repo: string): Promise<PrFacts["task"]> {
-  if (BACKLOG_TASK.test(pr.body ?? "")) return undefined;
-  const [owner, name] = repo.split("/");
-  const issues: (TaskIssue & { parent: { subIssues: { nodes: TaskIssue[] } } | null })[] = [];
-  for (const n of new Set(linkedIssues(pr))) {
-    const out = await run(["api", "graphql", "-f", `query=${ISSUE_QUERY}`, "-f", `o=${owner}`, "-f", `r=${name}`, "-F", `n=${n}`]);
-    issues.push(JSON.parse(out).data.repository.issue);
-  }
+async function readTask(pr: { body: string | null; headRefName: string | null; closes?: number[]; backlogTask?: boolean }, files: string[], run: (args: string[]) => Promise<string>, repo: string, stored?: StoredReads): Promise<PrFacts["task"]> {
+  if (pr.backlogTask || BACKLOG_TASK.test(pr.body ?? "")) return undefined;
+  const issues = await taskIssues(pr.closes ?? linkedIssues(pr), run, repo, stored);
   const tasks = issues.filter(isTask);
   if (tasks.length === 0) return undefined;
   const top: { name: string; dir: boolean }[] = (JSON.parse(await run(["api", `repos/${repo}/contents`])) as { name: string; type: string }[])
@@ -1081,21 +1094,18 @@ export const appJobs = (env: Record<string, string | undefined>, f?: (url: strin
  * `git`: where `inPass` fetches the commits to (`root`, a git worktree) and from (`url`, the repository's own, even when
  * the worktree's origin is another: --repo).
  */
-export async function readPr(n: number, run = gh, repo = currentRepo(), git = { root: process.cwd(), url: `https://github.com/${repo}.git` }, held: HeldSettings | undefined = heldSettingsOf(git.root), recordsOf: RecordsOf = appRecords(process.env)): Promise<PrFacts> {
-  const pr = JSON.parse(
+export async function readPr(n: number, run = gh, repo = currentRepo(), git = { root: process.cwd(), url: `https://github.com/${repo}.git` }, held: HeldSettings | undefined = heldSettingsOf(git.root), recordsOf: RecordsOf = appRecords(process.env), stored?: StoredReads): Promise<PrFacts> {
+  const got = stored ? await storedPr(n, stored) : null;
+  const pr = got?.pr ?? JSON.parse(
     await run(["pr", "view", String(n), "-R", repo, "--json", "body,files,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus"]),
   );
   // GitHub has not worked it out yet (just after a push or a base change): nothing to judge by
   if (pr.mergeStateStatus === "UNKNOWN") throw new Error("mergeStateStatus が UNKNOWN（GitHub が計算中。少し待ってやり直す）");
   const rules = pr.files.some((x: { path: string; changeType?: string }) => x.path === "README.md" && x.changeType !== "ADDED")
     && await readmeDesignRulesTouched(n, run, repo, pr.baseRefOid, pr.headRefOid);
-  // a rename may come from an instruction path: readUserRulesTouched reads the path before it
-  const userRules = pr.files.some((x: { path: string; changeType?: string }) => x.changeType !== "ADDED" && (matches(INSTRUCTIONS_FILES, x.path) || x.changeType === "RENAMED"))
-    ? await readUserRulesTouched(n, run, repo, pr.baseRefOid, pr.headRefOid)
-    : [];
   const runs = JSON.parse(await run(["api", `repos/${repo}/actions/runs?head_sha=${pr.headRefOid}&per_page=100`]));
   // what the app recorded for this PR and for the top of its stack, where local CI is run: one read of its records
-  const top = await stackTop(n, pr.headRefName, run, repo);
+  const top = (got && stored ? await storedStackTop(n, got.above, stored) : null) ?? await stackTop(n, pr.headRefName, run, repo);
   const { jobs, granted, direct } = await recordsOf(repo.toLowerCase(), top === n ? [n] : [n, top], pr.headRefOid);
   // a job's head stands for the PR's head when it is the same commit or has the PR's commits with the same diff (read once per head)
   const seen = new Map<string, Promise<boolean>>();
@@ -1108,7 +1118,7 @@ export async function readPr(n: number, run = gh, repo = currentRepo(), git = { 
   const attacked = await attackedOf(own, covers);
   const reviewOpen = await openFindingsOf(own, covers, "main");
   const attackOpen = await openFindingsOf(own, covers, "attack");
-  const task = await readTask(pr, pr.files.map((x: { path: string }) => x.path), run, repo);
+  const task = await readTask(pr, pr.files.map((x: { path: string }) => x.path), run, repo, stored);
   // how each file changed, and its path before a rename: the security groups and the scope check both judge by them
   const status = await readFileStatus(n, run, repo);
   const files: PrFacts["files"] = pr.files.map((x: PrFacts["files"][number]) => ({ path: x.path, additions: x.additions, deletions: x.deletions, ...status.get(x.path) }));
@@ -1124,10 +1134,10 @@ export async function readPr(n: number, run = gh, repo = currentRepo(), git = { 
     ...(configScope ? { configScope } : {}),
     checks,
     ...(rules ? { designRulesTouched: true } : {}),
-    ...(userRules.length > 0 ? { userRulesTouched: userRules } : {}),
     ...(raised.length > 0 ? { limitsRaised: raised } : {}),
     ...(checks.some((c) => c.name.endsWith(LOCAL_CI_SUFFIX) || c.name === LOCAL_CI_ONLY) ? { localCi: true } : {}),
     ...(local.note ? { localCiNote: local.note } : {}),
+    ...(stored ? { read: got ? { source: "stored" as const, fetchedAt: got.fetchedAt } : { source: "github" as const, fetchedAt: Date.now() } } : {}),
     ...(held ? { held } : {}),
     ...(rechecks.length > 0 ? { rechecks } : {}),
     ...(reviewed ? { reviewed: true as const } : {}),
@@ -1221,13 +1231,6 @@ export async function readChange(d: ChangeDetail, root: string, records?: Stored
     const readme = await git("show", `${mergeBase}:README.md`).catch(() => "");
     rules = DESIGN_RULES_HEADING.test(readme) && designRulesTouched(readme, await git("diff", range, "--", "README.md"));
   }
-  const userRules: string[] = [];
-  for (const f of files.filter((x) => x.status !== "added" && matches(INSTRUCTIONS_FILES, x.previous ?? x.path))) {
-    const path = f.previous ?? f.path;
-    const mergeBase = (await git("merge-base", base, head)).trim();
-    const text = await git("show", `${mergeBase}:${path}`).catch(() => "");
-    userRules.push(...markedLinesTouched(text, await git("diff", "--no-renames", range, "--", path)).map((i) => `${path}:${i}`));
-  }
   const raised = await limitsRaisedOf(files, async (side, path) => git("show", `${side === "head" ? head : await mergeBaseOf()}:${path}`));
   // a job's head stands for the change's head only when it is the same commit: no PR's commits to compare by
   const sameHead = (h: string) => h === head;
@@ -1250,7 +1253,6 @@ export async function readChange(d: ChangeDetail, root: string, records?: Stored
     files,
     checks: local.pass ? [{ name: LOCAL_CHANGE_CI, conclusion: "SUCCESS" }] : [],
     ...(rules ? { designRulesTouched: true } : {}),
-    ...(userRules.length > 0 ? { userRulesTouched: userRules } : {}),
     ...(raised.length > 0 ? { limitsRaised: raised } : {}),
     ...(local.note ? { localCiNote: local.note } : {}),
     ...(held ? { held } : {}),
@@ -1386,14 +1388,16 @@ export type MergeMode = "merge" | "merge-stack" | "merge-sync";
 export class NotJudged extends Error {}
 
 /** A PR below the one named, judged in the same process: the head it was judged at, and whether it skipped the main review. */
-export interface StackMember { n: number; head: string; reviewSkipped: boolean; base?: string }
+export interface StackMember { n: number; head: string; reviewSkipped: boolean; base?: string; mergeState?: string }
 
 /**
  * merge: one PR, only at the judged head (`gh pr merge --match-head-commit`). merge-stack: the named PR and every PR below it in
  * GitHub's stack, by one `gh stack merge <n>` (`below`: the lower PRs, each judged `merge` in the same run; none = the named PR is the
  * bottom). gh stack takes no -R and no head to match: it runs in the stack's worktree, whose origin must be the judged
- * repository, and the stack (`stackMembers`: which PRs, at which heads) and each PR's own head and base are read again just before the marks and again just
- * before the merge; any difference from what was judged stops it (a change in the last moment is not caught).
+ * repository, and the stack (`stackMembers`: which PRs, at which heads) and each PR's own head, base and merge state (one GraphQL read for
+ * them all, `liveHeads`) are read again just before the marks and again just before the merge; a head, base or stack that is not the judged one
+ * stops it, and a merge state that is not (`StateChanged`) is judged again by the caller (a change in the last moment is not caught).
+ * A read that GitHub refuses for its limit throws `GithubLimited`.
  */
 export async function mergePr(n: number, repo: string, mode: MergeMode, facts: PrFacts, run: Run, stackRepo: () => string | undefined = originRepo, reviewSkipped = false, below: StackMember[] = []): Promise<void> {
   if (!facts.head) throw new Error("head の sha が読めていない");
@@ -1402,44 +1406,39 @@ export async function mergePr(n: number, repo: string, mode: MergeMode, facts: P
   // environment, where the Task's front of `gh` is not; a variable the Task could set would let any merge past that front
   const marked: Record<string, string> | undefined = mode === "merge" ? undefined : { GH_REPO: repo };
   const mark = (pr: number, head: string, skipped: boolean) => skipped ? run(["pr", "comment", String(pr), "-R", repo, "--body", `[merge-direct] ${head}`]) : undefined;
-  if (mode === "merge") {
-    await mark(n, facts.head, reviewSkipped);
-    await run(["pr", "merge", String(n), "-R", repo, "--rebase", "--delete-branch", "--match-head-commit", facts.head], marked);
-    return;
-  }
-  // the sync PR of the local main (`scripts/forge-resync.ts`): a Merge commit, as the landing ref is its second parent (a rebase or a squash would change the commits the local main has)
-  if (mode === "merge-sync") {
-    await mark(n, facts.head, reviewSkipped);
-    await run(["pr", "merge", String(n), "-R", repo, "--merge", "--delete-branch", "--match-head-commit", facts.head]);
-    return;
-  }
-  const local = stackRepo();
-  if (local !== repo) throw new Error(`--merge-stack は作業ツリーの origin（${local ?? "不明"}）のスタックをマージする。判定した ${repo} と違う`);
-  const stack: StackMember[] = [...below, { n, head: facts.head, reviewSkipped, base: facts.base }];
-  const judged = stack.map((m) => `#${m.n}@${m.head}`).join(" ");
-  // a read that fails here leaves the stack not judged (exit 2), not a failed merge
+  // a read that fails here leaves the PR not judged (exit 2), not a failed merge; the limit passes as it is
   const read = async <T>(what: string, f: () => Promise<T>): Promise<T> => {
     try {
       return await f();
     } catch (e) {
+      if (e instanceof GithubLimited) throw e;
       throw new NotJudged(`マージの直前に${what}を読み直せなかった: ${(e as Error).message}`);
     }
   };
-  const defaultBranch = await read("既定の枝", async () => (await run(["repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"])).trim());
-  // the stack (which PRs, the heads it has) and each PR's own head and base, in case the stack's copy lags or a PR was retargeted
-  const same = async () => {
-    const now = (await read("スタック", () => stackMembers(n, run, repo, defaultBranch))).map((m) => `#${m.n}@${m.head}`).join(" ");
+  const self: StackMember = { n, head: facts.head, reviewSkipped, base: facts.base, mergeState: facts.mergeState };
+  if (mode === "merge" || mode === "merge-sync") {
+    verifyLive([self], (await read("head と base", () => liveHeads(repo, [n], run))).prs);
+    await mark(n, facts.head, reviewSkipped);
+    // the sync PR of the local main (`scripts/forge-resync.ts`): a Merge commit, as the landing ref is its second parent (a rebase or a squash would change the commits the local main has)
+    await run(["pr", "merge", String(n), "-R", repo, mode === "merge" ? "--rebase" : "--merge", "--delete-branch", "--match-head-commit", facts.head]);
+    return;
+  }
+  const local = stackRepo();
+  if (local !== repo) throw new Error(`--merge-stack は作業ツリーの origin（${local ?? "不明"}）のスタックをマージする。判定した ${repo} と違う`);
+  const stack: StackMember[] = [...below, self];
+  const judged = stack.map((m) => `#${m.n}@${m.head}`).join(" ");
+  // the stack (which PRs, the heads it has) and each PR's own head, base and merge state, in case the stack's copy lags or a PR was retargeted
+  // after the marks only head, base and stack are read again: a state change there would judge again with the marks already posted
+  const same = async (state = true) => {
+    const live = await read("head と base", () => liveHeads(repo, stack.map((m) => m.n), run));
+    const now = (await read("スタック", () => stackMembers(n, run, repo, live.defaultBranch))).map((m) => `#${m.n}@${m.head}`).join(" ");
     if (now !== judged) throw new Error(`判定の後にスタックが変わった（${judged} → ${now}）。判定し直す`);
-    for (const m of stack) {
-      const [own, base] = (await read(`#${m.n} の head`, () => run(["pr", "view", String(m.n), "-R", repo, "--json", "headRefOid,baseRefName", "-q", '.headRefOid + " " + .baseRefName']))).trim().split(" ");
-      if (own !== m.head) throw new Error(`判定の後に #${m.n} の head が変わった（${m.head} → ${own}）。判定し直す`);
-      if (m.base !== undefined && base !== m.base) throw new Error(`判定の後に #${m.n} の base が変わった（${m.base} → ${base}）。判定し直す`);
-    }
+    verifyLive(state ? stack : stack.map(({ mergeState: _, ...m }) => m), live.prs);
   };
   await same();
   if (stack.some((m) => m.reviewSkipped)) {
     for (const m of stack) await mark(m.n, m.head, m.reviewSkipped);
-    await same();
+    await same(false);
   }
   await run(["stack", "merge", String(n), "--rebase", "-y"], marked);
 }
@@ -1452,7 +1451,7 @@ const USAGE = "usage: bun scripts/merge-gate.ts <PR> [--allow-large] [--merge | 
  * once the merge is done; a write that fails is said and does not fail the run. `judged`: the named PR's judgement last, with the
  * PRs below it in a stack before it (their reasons carry the PR's number).
  */
-export function writeGateResult(env: Record<string, string | undefined>, r: { head: string | null | undefined; verdict: "merge" | "stop"; judged: Array<{ pr: number | null; j: Judgement; head?: string | null }>; /** The number of the named PR, with the stack's own entries kept per PR. */ topPr?: number; allowLarge: boolean; merged: boolean }, err: (s: string) => void = console.error): void {
+export function writeGateResult(env: Record<string, string | undefined>, r: { head: string | null | undefined; verdict: "merge" | "stop"; judged: Array<{ pr: number | null; j: Judgement; head?: string | null }>; /** The number of the named PR, with the stack's own entries kept per PR. */ topPr?: number; allowLarge: boolean; merged: boolean; read?: ReadOf }, err: (s: string) => void = console.error): void {
   if (!env.J || !r.head) return;
   try {
     const named = r.judged.at(-1)!.j;
@@ -1466,7 +1465,7 @@ export function writeGateResult(env: Record<string, string | undefined>, r: { he
       ...(r.topPr !== undefined && r.judged.length > 1 ? { stack: r.judged.map((x) => ({ pr: x.pr ?? r.topPr!, head: x.head ?? r.head, ask: x.j.ask, recheck: x.j.recheck, required: x.j.required ?? [], merged: r.merged, reviewSkipped: x.j.reviewSkipped === true })) } : {}),
       reasons: r.judged.flatMap((x) => x.j.reasons.map((t) => (x.pr === null ? t : `#${x.pr}: ${t}`))),
       allowLarge: r.allowLarge,
-      reviewSkipped: named.reviewSkipped === true,
+      reviewSkipped: named.reviewSkipped === true, ...readNote(r.read),
       merged: r.merged,
     };
     writeFileSync(join(env.J, "result.json"), JSON.stringify(record));
@@ -1615,8 +1614,10 @@ export async function main(args: string[], run: Run = gh, log = console.log, err
     return 2;
   }
   let facts: PrFacts;
+  const git = { root: cwd, url: `https://github.com/${repo}.git` };
+  const stored = storedReads(backlog.env, repo, git, backlog.fetch);
   try {
-    facts = await readPr(n, run, repo, { root: cwd, url: `https://github.com/${repo}.git` }, undefined, appRecords(backlog.env, backlog.fetch));
+    facts = await readPr(n, run, repo, git, undefined, appRecords(backlog.env, backlog.fetch), stored);
   } catch (e) {
     err(`判定できなかった: ${(e as Error).message}`);
     return 2;
@@ -1630,19 +1631,19 @@ export async function main(args: string[], run: Run = gh, log = console.log, err
     return 0;
   }
   const allowLarge = args.includes("--allow-large");
-  const j = judge(facts, { allowLarge });
+  let j = judge(facts, { allowLarge });
   const mode = modes[0];
   // --merge-stack: the named PR with every PR below it in GitHub's stack (what gh stack merges), each judged at the head the stack has.
   // Without it the run is one PR, as before (a stack is judged PR by PR, or with --merge-stack)
   const lower: Array<{ pr: number; facts: PrFacts; j: Judgement }> = [];
   if (mode === "merge-stack") {
     try {
-      const defaultBranch = (await run(["repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"])).trim();
+      const defaultBranch = (await run(["api", `repos/${repo}`, "-q", ".default_branch"])).trim();
       const members = await stackMembers(n, run, repo, defaultBranch);
       const top = members[members.length - 1];
       if (top?.n !== n || top.head !== facts.head) throw new Error(`スタックの #${n} の head（${top?.head ?? "無い"}）が読んだ head（${facts.head ?? "無い"}）と違う`);
       for (const m of members.slice(0, -1)) {
-        const f = await readPr(m.n, run, repo, { root: cwd, url: `https://github.com/${repo}.git` }, undefined, appRecords(backlog.env, backlog.fetch));
+        const f = await readPr(m.n, run, repo, git, undefined, appRecords(backlog.env, backlog.fetch), stored);
         if (f.head !== m.head) throw new Error(`スタックの #${m.n} の head（${m.head}）が読んだ head（${f.head ?? "無い"}）と違う`);
         lower.push({ pr: m.n, facts: f, j: judge(f, { allowLarge }) });
       }
@@ -1657,10 +1658,21 @@ export async function main(args: string[], run: Run = gh, log = console.log, err
       return 2;
     }
   }
-  const all = lower.every((l) => l.j.verdict === "merge") && j.verdict === "merge";
-  if (lower.length === 0) log(JSON.stringify(j, null, 2));
-  else log(JSON.stringify({ verdict: all ? "merge" : "stop", stack: [...lower.map((l) => ({ pr: l.pr, ...l.j })), { pr: n, ...j }] }, null, 2));
-  const record = (merged: boolean) => writeGateResult(backlog.env, { head: facts.head, verdict: all ? "merge" : "stop", judged: [...lower.map((l) => ({ pr: l.pr, j: l.j, head: l.facts.head })), { pr: null, j, head: facts.head }], topPr: n, allowLarge, merged }, err);
+  let all = false;
+  // the question to the person, for a PR whose verdict stops with an asked kind: the read of its title and body is made once
+  const contexts = new Map<number, Promise<AskContext>>();
+  const questionOf = async (pr: number, f: PrFacts, x: Judgement): Promise<{ question?: string }> => {
+    if (!stillAsked(x)) return {};
+    if (!contexts.has(pr)) contexts.set(pr, askContextOf(pr, f, run, repo, stored));
+    return { question: askQuestion(x, await contexts.get(pr)!) };
+  };
+  const show = async () => {
+    all = lower.every((l) => l.j.verdict === "merge") && j.verdict === "merge";
+    if (lower.length === 0) log(JSON.stringify({ ...j, ...await questionOf(n, facts, j), ...readNote(facts.read) }, null, 2));
+    else log(JSON.stringify({ verdict: all ? "merge" : "stop", stack: [...await Promise.all(lower.map(async (l) => ({ pr: l.pr, ...l.j, ...await questionOf(l.pr, l.facts, l.j), ...readNote(l.facts.read) }))), { pr: n, ...j, ...await questionOf(n, facts, j), ...readNote(facts.read) }] }, null, 2));
+  };
+  await show();
+  const record = (merged: boolean) => writeGateResult(backlog.env, { head: facts.head, verdict: all ? "merge" : "stop", judged: [...lower.map((l) => ({ pr: l.pr, j: l.j, head: l.facts.head })), { pr: null, j, head: facts.head }], topPr: n, allowLarge, merged, read: facts.read }, err);
   record(false);
   if (!all) return 1;
   if (!mode) return 0;
@@ -1669,16 +1681,34 @@ export async function main(args: string[], run: Run = gh, log = console.log, err
     err(`同期の PR ではない（枝 ${facts.branch ?? "不明"}。sb/sync-main-<7 桁> だけが Merge commit で入る）。マージしていない`);
     return 1;
   }
-  try {
-    const below = lower.map((l) => ({ n: l.pr, head: l.facts.head!, reviewSkipped: l.j.reviewSkipped === true, base: l.facts.base }));
-    await mergePr(n, repo, mode, facts, run, stackRepo, j.reviewSkipped === true, below);
-  } catch (e) {
-    if (e instanceof NotJudged) {
-      err(`判定できなかった: ${e.message.split("\n")[0]}`);
-      return 2;
+  // a merge state that is not the one judged at is judged again at the state GitHub has now (twice at most); head, base and stack stay a stop
+  for (let again = 0; ; again++) {
+    try {
+      const below = lower.map((l) => ({ n: l.pr, head: l.facts.head!, reviewSkipped: l.j.reviewSkipped === true, base: l.facts.base, mergeState: l.facts.mergeState }));
+      await mergePr(n, repo, mode, facts, run, stackRepo, j.reviewSkipped === true, below);
+      break;
+    } catch (e) {
+      if (e instanceof GithubLimited) {
+        err(`判定は merge。GitHub の上限の待ち（${e.resetAt === null ? "戻る時刻は不明" : `${new Date(e.resetAt).toISOString()} まで`}）のためマージしていない`);
+        return 2;
+      }
+      if (e instanceof StateChanged && again < 2) {
+        for (const l of lower) l.facts.mergeState = e.now.get(l.pr) ?? l.facts.mergeState;
+        facts.mergeState = e.now.get(n) ?? facts.mergeState;
+        for (const l of lower) l.j = judge(l.facts, { allowLarge });
+        j = judge(facts, { allowLarge });
+        await show();
+        record(false);
+        if (!all) return 1;
+        continue;
+      }
+      if (e instanceof NotJudged) {
+        err(`判定できなかった: ${e.message.split("\n")[0]}`);
+        return 2;
+      }
+      err(`マージできなかった: ${(e as Error).message.split("\n")[0]}`);
+      return 1;
     }
-    err(`マージできなかった: ${(e as Error).message.split("\n")[0]}`);
-    return 1;
   }
   record(true);
   return 0;
@@ -1697,9 +1727,10 @@ async function changeMain(args: string[], at: number, log: (s: string) => void, 
   }
   let facts: PrFacts;
   let records: StoredRecords;
+  let detail: ChangeDetail;
   try {
     const root = (await sh(["git", "-C", cwd, "rev-parse", "--show-toplevel"])).trim();
-    const detail = await readChangeDetail(Number(value), backlog.env, { fetch: backlog.fetch, cwd });
+    detail = await readChangeDetail(Number(value), backlog.env, { fetch: backlog.fetch, cwd });
     records = await readChangeRecords(detail, backlog.env, backlog.fetch);
     facts = await readChange(detail, root, records, appRecords(backlog.env, backlog.fetch));
   } catch (e) {
@@ -1715,7 +1746,10 @@ async function changeMain(args: string[], at: number, log: (s: string) => void, 
     return 0;
   }
   const j = judge(facts, { allowLarge: args.includes("--allow-large") });
-  log(JSON.stringify(j, null, 2));
+  // the change's own title and body stand for the PR's; the Task's title is the stored Issue's
+  const taskTitles = (facts.task?.numbers ?? []).flatMap((t) => records.issues.find((i) => i.number === t)?.title ?? []);
+  const question = stillAsked(j) ? { question: askQuestion(j, { subject: facts.subject ?? `変更 L${value}`, prTitle: detail.issue.title, body: detail.issue.body, ...(taskTitles.length > 0 ? { taskTitle: taskTitles.join(" / ") } : {}) }) } : {};
+  log(JSON.stringify({ ...j, ...question }, null, 2));
   writeGateResult(backlog.env, { head: facts.head, verdict: j.verdict, judged: [{ pr: null, j }], allowLarge: args.includes("--allow-large"), merged: false }, err);
   return j.verdict === "merge" ? 0 : 1;
 }
@@ -1742,7 +1776,8 @@ async function gitlabMain(n: number, target: ForgeTarget, args: string[], modes:
     return 0;
   }
   const j = judge(facts, { allowLarge: args.includes("--allow-large") });
-  log(JSON.stringify(j, null, 2));
+  // an MR's title and body are not read here: the question says what it does not have
+  log(JSON.stringify({ ...j, ...(stillAsked(j) ? { question: askQuestion(j, { subject: facts.subject ?? `PR #${n}` }) } : {}) }, null, 2));
   const record = (merged: boolean) => writeGateResult(backlog.env, { head: facts.head, verdict: j.verdict, judged: [{ pr: null, j }], allowLarge: args.includes("--allow-large"), merged }, err);
   record(false);
   if (j.verdict !== "merge") return 1;

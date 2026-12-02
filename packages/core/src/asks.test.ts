@@ -9,6 +9,7 @@ import type { Ask, ProceedingQuestion } from "@switchboard/protocol";
 import { PROCEED_SETTLED, proceedingAsks, withGone, type GoneFacts } from "./asks.ts";
 import { answersOf, ASK_HISTORY_MS, asksFromBacklog, asksFromTasks, blockersOf, dedupeAsks, grantOfChoice, LAST_REPLY_MAX, lastReplyOf, ON_HOLD_RESUME, parseAskBlock, questionsChosen, questionsReply, rankAsks, resumeOfIssue, resumeOfTask } from "./asks.ts";
 import { prFacts } from "./asks.ts";
+import { prFactsFromGh } from "./remote-heads.ts";
 import { WAIT_ANSWER_NEXT, WAIT_RETRYING_NEXT } from "./waits.ts";
 import { gateRecordsOf } from "./gate-records.ts";
 import { parseMergeGrants } from "./merge-grants.ts";
@@ -454,22 +455,13 @@ describe("asksFromBacklog", () => {
 });
 
 describe("proceedingAsks", () => {
-  const GO = ["## 判断待ち", "**問い**: どちらの読みで作るか", "**選択肢**:", "- A: 置き換える — 影響: URL はそのまま", "- B: 新しい画面 — 影響: Rail が増える", "**推奨**: A — 画面を増やさない", "**進め方**: 推奨で進める（種類: implementation-choice） — 戻せる"].join("\n");
-  const q = (over: Partial<ProceedingQuestion> = {}): ProceedingQuestion => ({ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: GO, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, stopped: null, ...over });
+  const GO = ["## 判断待ち", "**問い**: どちらの読みで作るか", "**選択肢**:", "- A: 置き換える — 影響: URL はそのまま", "- B: 新しい画面 — 影響: Rail が増える", "**推奨**: A — 画面を増やさない", "**進め方**: 推奨で進める — 戻せる"].join("\n");
+  const q = (over: Partial<ProceedingQuestion> = {}): ProceedingQuestion => ({ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: GO, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, ...over });
 
   test("an open PBI's is open, going on by itself, and takes a confirmation, a choice or words — never a hold or a policy", () => {
     const [a] = proceedingAsks([q()], NOW);
     expect(a).toMatchObject({ id: "proceed:ws_meta#51@2026-10-07T00:00:00Z", kind: "decision", needs: "auto", state: "open", proceeding: true, pbi: { number: 5 }, issue: { number: 51 }, question: "どちらの読みで作るか", recommendation: { choice: "A", why: "画面を増やさない" }, answers: ["confirm", "choice", "text"], policy: { scopes: [] }, route: "backlog" });
     expect(a!.choices).toHaveLength(2);
-  });
-
-  test("one the reversibility table did not let go on is the person's to answer: not proceeding (never confirmed in one press), with the table's reason", () => {
-    const [a] = proceedingAsks([q({ stopped: "種類が書かれていない" })], NOW);
-    expect(a).toMatchObject({ kind: "decision", needs: "person", state: "open", answers: expect.arrayContaining(["choice", "text"]) });
-    expect(a!.proceeding).toBeUndefined();
-    expect(a!.reason).toContain("止めて聞く");
-    expect(a!.reason).toContain("種類が書かれていない");
-    expect(a!.next).not.toContain("答えなくても");
   });
 
   test("answered once a ## 回答 came (confirmed or overturned), for a day", () => {
@@ -530,7 +522,7 @@ describe("withGone", () => {
 
   test("a question going on by its recommendation, and a tool approval, are never taken off this way", () => {
     const all: GoneFacts = { endOf: () => ({ kind: "issue", state: "CLOSED", at: NOW }), newerStageDone: () => NOW, jobEnded: () => NOW, laterRunDone: () => NOW };
-    const going = proceedingAsks([{ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: DECISION, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, stopped: null }], NOW);
+    const going = proceedingAsks([{ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: DECISION, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null }], NOW);
     const approval = { ...decision(), id: "approval:tk_1:p1", kind: "approval" as const };
     expect(withGone([...going, approval], all, NOW).map((a) => a.state)).toEqual(["open", "open"]);
   });
@@ -1085,14 +1077,14 @@ describe("GET /api/asks", () => {
     expect(check).toMatchObject({ kind: "check", needs: "person", question: "どこを直すか", questions, choices: [], answers: ["questions"], route: "task" });
     // one answer for two questions, an option not offered, two options of a single choice: 409, nothing sent
     for (const answers of [[{ choices: ["web"] }], [{ choices: ["ui"] }, { choices: ["テスト"] }], [{ choices: ["web", "core"] }, { choices: ["テスト"] }]]) {
-      const r = await fetch(`${base}/api/asks/answer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: check!.id, seenGrant: check!.grant ?? null, answer: { kind: "questions", answers } }) });
+      const r = await fetch(`${base}/api/asks/answer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: check!.id, answer: { kind: "questions", answers } }) });
       expect(r.status).toBe(409);
     }
     // the daemon restarts: the same question, under the same id, from the events
     await core.stop();
     await boot();
     expect((await mine()).map((x) => [x.id, x.questions.length, x.answers])).toEqual([[check!.id, 2, ["questions"]]]);
-    const r = await post("/api/asks/answer", { id: check!.id, seenGrant: check!.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["core"] }, { choices: ["テスト", "文書"] }] } });
+    const r = await post("/api/asks/answer", { id: check!.id, answer: { kind: "questions", answers: [{ choices: ["core"] }, { choices: ["テスト", "文書"] }] } });
     expect(r.ask).toMatchObject({ id: check!.id, state: "answered" });
     // one reply with every answer reaches the runner, and the Task goes on
     await until(async () => core.db.listEvents(t.id).filter((e) => e.ev.t === "session.end").length === 2);
@@ -1132,7 +1124,7 @@ describe("question tool answer on any PR", () => {
     expect(check).toMatchObject({ answers: ["questions"], place: null });
     const userTurns = () => core!.db.listEvents(t.id).filter((e) => e.ev.t === "message.delta" && e.ev.role === "user").length;
     // the PR's head is not the one the question named, and no gh read is needed: the option goes as one reply
-    const r = await post("/api/asks/answer", { id: check.id, seenGrant: check.grant ?? null, answer: { kind: "questions", answers: [{ choices: ["A: マージする (Recommended)"] }] } });
+    const r = await post("/api/asks/answer", { id: check.id, answer: { kind: "questions", answers: [{ choices: ["A: マージする (Recommended)"] }] } });
     expect(r.status).toBe(200);
     expect(((await r.json()) as { ask: { state: string } }).ask.state).toBe("answered");
     for (let n = 0; n < 400 && userTurns() < 1; n++) await Bun.sleep(10);
@@ -1421,18 +1413,18 @@ describe("prFacts", () => {
     // a gh that never answers: the read ends at the limit, with the PR's number in what it says
     const never: GhRunner = () => new Promise(() => undefined);
     const began = Date.now();
-    await expect(prFacts(never, "/", "o/r", 12, ASKED_AT, [], 50)).rejects.toThrow("gh pr view 12: 0.05 秒で応答がありません");
+    await expect(prFactsFromGh(never, "/", "o/r", 12, ASKED_AT, [], 50)).rejects.toThrow("gh pr view 12: 0.05 秒で応答がありません");
     expect(Date.now() - began).toBeLessThan(2000);
     // one that answers in time is read as before
-    expect(await prFacts(view({ state: "OPEN", headRefOid: HEAD, commits: [] }), "/", "o/r", 12, ASKED_AT, [], 50)).toEqual({ head: HEAD, mergeAsk: null, judged: false, changes: [] });
+    expect(await prFactsFromGh(view({ state: "OPEN", headRefOid: HEAD, commits: [] }), "/", "o/r", 12, ASKED_AT, [], 50)).toEqual({ head: HEAD, mergeAsk: null, judged: false, changes: [] });
   });
 
   test("prFacts throws on a reply without a head", async () => {
     // a verdict before the question names a head, and the reply has none: not known, said with the PR's number
     const gates = [{ head: "a".repeat(40), startedAt: ASKED_AT - 60_000, ask: ["security:gates"], recheck: [] }];
-    await expect(prFacts(view({ state: "OPEN", commits: [] }), "/", "o/r", 12, ASKED_AT, gates)).rejects.toThrow("gh pr view 12: head がありません");
-    await expect(prFacts(view({ state: "OPEN", headRefOid: null, commits: [] }), "/", "o/r", 12, ASKED_AT, gates)).rejects.toThrow("gh pr view 12: head がありません");
-    await expect(prFacts(view({ state: "OPEN", headRefOid: "abc", commits: [] }), "/", "o/r", 12, ASKED_AT, [])).rejects.toThrow("gh pr view 12: head がありません");
+    await expect(prFactsFromGh(view({ state: "OPEN", commits: [] }), "/", "o/r", 12, ASKED_AT, gates)).rejects.toThrow("gh pr view 12: head がありません");
+    await expect(prFactsFromGh(view({ state: "OPEN", headRefOid: null, commits: [] }), "/", "o/r", 12, ASKED_AT, gates)).rejects.toThrow("gh pr view 12: head がありません");
+    await expect(prFactsFromGh(view({ state: "OPEN", headRefOid: "abc", commits: [] }), "/", "o/r", 12, ASKED_AT, [])).rejects.toThrow("gh pr view 12: head がありません");
   });
 
   test("the kinds a merge question asks about come from the gate's judgement of the head, not from a PR comment", async () => {
@@ -1441,13 +1433,13 @@ describe("prFacts", () => {
     const gh: GhRunner = async (args) => (asked.push(args), { code: 0, stdout: JSON.stringify({ state: "OPEN", headRefOid: HEAD, commits: [], comments: [{ body: `[merge-ask] size ${HEAD}`, createdAt: new Date(ASKED_AT - 1).toISOString() }] }), stderr: "" });
     // the newest verdict of the head now: its ask then its recheck kinds; an older head's verdict is not this head's
     const gates = [{ head: OLD, startedAt: ASKED_AT - 120_000, ask: ["migration"], recheck: [] }, { head: HEAD, startedAt: ASKED_AT - 60_000, ask: ["security:gates"], recheck: ["size"] }];
-    expect(await prFacts(gh, "/", "o/r", 12, ASKED_AT, gates)).toEqual({ head: HEAD, mergeAsk: "security:gates,size", judged: true, changes: [] });
+    expect(await prFactsFromGh(gh, "/", "o/r", 12, ASKED_AT, gates)).toEqual({ head: HEAD, mergeAsk: "security:gates,size", judged: true, changes: [] });
     // a `[merge-ask]` comment alone is no judgement: the kinds are not known
-    expect(await prFacts(gh, "/", "o/r", 12, ASKED_AT, [])).toMatchObject({ mergeAsk: null, judged: false });
+    expect(await prFactsFromGh(gh, "/", "o/r", 12, ASKED_AT, [])).toMatchObject({ mergeAsk: null, judged: false });
     // the PR's comments are not asked of GitHub
     expect(asked.every((a) => !a.join(" ").includes("comments"))).toBe(true);
     // the question was asked at another head's verdict: the PR moved since
-    expect((await prFacts(gh, "/", "o/r", 12, ASKED_AT, gates.slice(0, 1))).changes).toEqual([`PR #12 の差分が変わりました（${OLD.slice(0, 7)} → ${HEAD.slice(0, 7)}）`]);
+    expect((await prFactsFromGh(gh, "/", "o/r", 12, ASKED_AT, gates.slice(0, 1))).changes).toEqual([`PR #12 の差分が変わりました（${OLD.slice(0, 7)} → ${HEAD.slice(0, 7)}）`]);
   });
 
   test("gateRecordsOf reads the gate jobs' judgements of a PR, oldest first, by the repository as the jobs record it", () => {

@@ -49,7 +49,6 @@ const FIELD_ROWS: Record<string, string[]> = {
   subject: ["The app's records"],
   granted: ["The app's records", "The person's own `--allow-large`"],
   held: ["Switchboard-side settings"],
-  userRulesTouched: ["The dated marks"],
   task: ["The Task Issue"],
 };
 

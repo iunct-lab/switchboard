@@ -20,8 +20,8 @@ const ISSUE = `id number title url state stateReason body createdAt updatedAt cl
 
 const changedQuery = (since: boolean) =>
   `query($o:String!,$r:String!,$after:String${since ? ",$since:DateTime!" : ""}){ repository(owner:$o,name:$r){ issues(first:50, after:$after, states:[OPEN,CLOSED], ${LABELS}${since ? ", filterBy:{since:$since}" : ""}, orderBy:{field:UPDATED_AT, direction:ASC}){ pageInfo{ hasNextPage endCursor } nodes{ ${ISSUE} } } } }`;
-const PR_FILES = "files(first:100){ totalCount nodes{ path } }";
-const PR_FIELDS = `id number state isDraft updatedAt closedAt mergedAt headRefName headRefOid body labels(first:100){ totalCount nodes{ name } } ${PR_FILES} comments(first:100){ ${COMMENTS} }`;
+const PR_FILES = "files(first:100){ totalCount nodes{ path additions deletions changeType } }";
+const PR_FIELDS = `id number state isDraft updatedAt closedAt mergedAt headRefName headRefOid baseRefName baseRefOid mergeStateStatus commits(last:1){ nodes{ commit{ committedDate } } } body labels(first:100){ totalCount nodes{ name } } ${PR_FILES} comments(first:100){ ${COMMENTS} }`;
 /** The open Issues with their Project items and Milestone. */
 const OPEN_ISSUES = `query($o:String!,$r:String!,$after:String){ repository(owner:$o,name:$r){ issues(first:100, after:$after, states:OPEN, ${LABELS}){ pageInfo{ hasNextPage endCursor } nodes{ number milestone{ title } ${PROJECT_ITEMS} } } } }`;
 const OPEN_PULLS = `query($o:String!,$r:String!,$after:String){ repository(owner:$o,name:$r){ pullRequests(first:50, after:$after, states:OPEN, orderBy:{field:UPDATED_AT, direction:DESC}){ pageInfo{ hasNextPage endCursor } nodes{ ${PR_FIELDS} } } } }`;
@@ -33,6 +33,8 @@ const recheckQuery = (numbers: number[]) =>
 /** The Project items of the Issues named: what a light import reads of those it has to (`items`). */
 const itemsQuery = (numbers: number[]) =>
   `query($o:String!,$r:String!){ repository(owner:$o,name:$r){ ${numbers.map((n) => `w${n}: issue(number:${n}){ number ${PROJECT_ITEMS} }`).join(" ")} } }`;
+/** The line of a PR body that names a Task of a backlog kept in the app (the same line `scripts/merge-gate.ts` reads). */
+const BACKLOG_TASK = /^Backlog-Task: \d+\s*$/im;
 /** The Issues a PR closes: the rule of `scripts/task-paths.ts` (`linkedIssues`). No duplicates, ascending. */
 export const closesOf = (body: string | null, headRefName: string | null): number[] => [...new Set(linkedIssues({ body, headRefName }))].sort((a, b) => a - b);
 /** A PR as stored: `files` null = more than the 100 read, so what it touches is not fully known. */
@@ -40,10 +42,13 @@ function pullEntry(raw: RawPull): BacklogSnapshotEntry {
   const text = (v: unknown) => typeof v === "string";
   if (!text(raw?.id) || typeof raw.number !== "number" || !text(raw.state) || !text(raw.updatedAt)) throw new BacklogError("gh api graphql（PR）の応答の形が想定と違います");
   const f = raw.files;
-  const files = Array.isArray(f?.nodes) && typeof f.totalCount === "number" && f.totalCount <= f.nodes.length ? f.nodes.map((x) => x.path) : null;
+  const whole = Array.isArray(f?.nodes) && typeof f.totalCount === "number" && f.totalCount <= f.nodes.length;
+  const files = whole ? f.nodes.map((x) => x.path) : null;
+  const fileChanges = whole ? f.nodes.map((x) => ({ path: x.path, additions: x.additions ?? 0, deletions: x.deletions ?? 0, changeType: x.changeType ?? "" })) : null;
   return {
     objectKind: "pull-request", externalId: raw.id, fetchState: "fetched",
-    remote: { number: raw.number, state: raw.state, isDraft: !!raw.isDraft, labels: all(raw.labels, `#${raw.number} のラベル`).map((l) => l.name), closes: closesOf(raw.body, raw.headRefName), mergeCommit: raw.mergeCommit?.oid ?? null, updatedAt: raw.updatedAt, files, closedAt: raw.closedAt ?? null, mergedAt: raw.mergedAt ?? null, head: raw.headRefOid ?? null },
+    remote: { number: raw.number, state: raw.state, isDraft: !!raw.isDraft, labels: all(raw.labels, `#${raw.number} のラベル`).map((l) => l.name), closes: closesOf(raw.body, raw.headRefName), mergeCommit: raw.mergeCommit?.oid ?? null, updatedAt: raw.updatedAt, files, closedAt: raw.closedAt ?? null, mergedAt: raw.mergedAt ?? null, head: raw.headRefOid ?? null,
+      headRefName: raw.headRefName ?? null, baseRefName: raw.baseRefName ?? null, baseRefOid: raw.baseRefOid ?? null, mergeStateStatus: raw.mergeStateStatus ?? null, headCommittedAt: raw.commits?.nodes?.[0]?.commit?.committedDate ?? null, fileChanges, backlogTask: BACKLOG_TASK.test(raw.body ?? "") },
   };
 }
 /** Numbers per recheck query: each alias is a whole Issue. */
@@ -52,7 +57,7 @@ const RECHECK_BATCH = 20;
 type Page<T> = { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: T[] };
 type Counted<T> = { totalCount: number; nodes: T[] };
 type RawItem = { id: string; project: { number: number; owner: { login: string } }; fieldValues: Counted<{ name?: string; number?: number; text?: string; date?: string; field?: { name: string } }> };
-type RawPull = { id: string; number: number; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; updatedAt: string; closedAt?: string | null; mergedAt?: string | null; headRefName: string | null; headRefOid?: string | null; body: string | null; comments: Page<RawComment>; labels: Counted<{ name: string }>; files: Counted<{ path: string }>; mergeCommit?: { oid: string } | null };
+type RawPull = { id: string; number: number; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; updatedAt: string; closedAt?: string | null; mergedAt?: string | null; headRefName: string | null; headRefOid?: string | null; baseRefName?: string | null; baseRefOid?: string | null; mergeStateStatus?: string | null; commits?: { nodes: Array<{ commit: { committedDate: string } | null }> }; body: string | null; comments: Page<RawComment>; labels: Counted<{ name: string }>; files: Counted<{ path: string; additions?: number; deletions?: number; changeType?: string }>; mergeCommit?: { oid: string } | null };
 type RawComment = { id: string; body: string; createdAt: string; authorAssociation?: string };
 type RawIssue = {
   id: string; number: number; title: string; url: string; state: "OPEN" | "CLOSED"; stateReason?: BacklogIssueData["stateReason"]; body: string; createdAt: string; updatedAt: string; closedAt?: string | null;

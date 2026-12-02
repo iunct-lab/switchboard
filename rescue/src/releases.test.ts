@@ -1,4 +1,4 @@
-// test-reads: .gitattributes
+// test-reads: rescue/ .gitattributes
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

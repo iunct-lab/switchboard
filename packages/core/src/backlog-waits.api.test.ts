@@ -586,7 +586,6 @@ describe("backlog-next prerequisite", () => {
     expect(labelled()).toHaveLength(1);
     const body = String((asked()[0]!.payload as { body: string }).body);
     expect(body).toContain("**問い**: 前提 #402 は取り下げられた");
-    expect(body).toContain("**進め方**: 止めて待つ");
     expect(body).toContain("<!-- prereq-withdrawn:402 -->");
     const log = await scheduleLogAll(base);
     expect(log).toContainEqual(expect.stringContaining(`${metaName()}: 取り下げた前提を判断待ちにした: #401`));

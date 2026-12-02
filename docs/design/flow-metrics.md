@@ -108,7 +108,7 @@ For a recheck kind the after-merge PRs are only those merged in the period, whil
 
 - **`PR`**: PRs with a round of the rule in the period. **`往復の中央値` / `往復の最大`**: the rounds per such PR
 - **`同じ場所への再指摘`**: findings of the 2nd round or later on a `path` that an earlier round of the same PR and rule already named
-- **`合格までの分の中央値`**: minutes from the start of the PR's first round of the rule to the pass. For a recheck, the pass follows merge-gate's rule for the kind (`rechecksOf`): a kind a command decides (`migration`, `security:lockfile`) passes with a passing recheck job, `rescue` needs a passing arbiter job as well (the time is the later of the two), any other kind passes with a passing arbiter job (an `as: arbiter` review job with no ruling for the reviewer, no missing viewpoint and no unreadable line); a PR with none yet is left out. For `review`, it is the end of the last round
+- **`合格までの分の中央値`**: minutes from the start of the PR's first round of the rule to the pass. For a recheck, the pass follows merge-gate's rule for the kind (`rechecksOf`): a kind passes with a passing arbiter job (an `as: arbiter` review job with no ruling for the reviewer, no missing viewpoint and no unreadable line); a PR with none yet is left out. For `review`, it is the end of the last round
 
 A rule with no rounds in the period shows `0` for the round counts and `-` for the medians. The triage columns (`修正` and the others) count the triage tables posted in the period on their own, so a round summarized before the period and triaged inside it adds to them while its rule shows `PR 0`. The time until the pass also ends inside the period: for a recheck, a pass after its end is not used and such a PR has no time in that period; for `review`, the last round before its end closes the time.
 
@@ -125,7 +125,6 @@ A rule with no rounds in the period shows `0` for the round counts and `-` for t
 - The wait before the first round is not included: when the review was asked is not recorded, so the time is measured from the `startedAt` of the first round's job, and the wait before it is not measured. The time is the median over the PRs, to a tenth of a minute
 - `review` is the main review merge-gate counts; a `dak` triage cell is not counted as `review`. A review done before the app recorded its jobs has no job: the records begin at the date the first line says
 - Only the jobs of PRs touched from 7 days before the period are read (`LOOKBACK_DAYS`). For a PR whose rounds began earlier than that, the round number, the repeats on a path and the time until the pass start from its first round that was read
-- A recheck that is no review (`migration`, which runs tests, and `security:lockfile`, which runs the install and the license check) has no rounds: its row shows its after-merge side only
 - The time until the pass ends at the last round or the first pass before the end of the period
 - A recheck's findings are not told apart by kind when it ran several kinds at once (above)
 - A high number in a rule with few PRs is a clue, not a verdict (see "How to read the numbers")

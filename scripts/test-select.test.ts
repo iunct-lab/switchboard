@@ -491,3 +491,26 @@ test("git grep でツリーを検査するテストは、検査するコード�
     expect(pick(changed)).toContain(progress);
   }
 }, 30_000);
+
+// The checks the command recheck used to run: a change under rescue/ or to the database's schema and migrations must always select
+// them (the rescue tests and the page E2E; the schema and transfer tests), not only the tests that import the changed file.
+test("rescue/ の変更は rescue/src の全テストを選ぶ。移行・スキーマの変更は schema と transfer のテストを選ぶ", () => {
+  const root = join(import.meta.dir, "..");
+  const files = repoFiles(root);
+  const read = (p: string) => readFileSync(join(root, p), "utf8");
+  const pick = (changed: string) => {
+    const s = selectFrom([changed], files, read);
+    expect(s.full).toBeUndefined();
+    return s.tests;
+  };
+  const rescueTests = files.filter((f) => /^rescue\/src\/.*\.test\.ts$/.test(f));
+  expect(rescueTests.length).toBeGreaterThan(8);
+  for (const changed of files.filter((f) => f.startsWith("rescue/") && /\.(ts|html)$/.test(f) && !f.endsWith(".test.ts"))) {
+    expect(pick(changed)).toEqual(expect.arrayContaining(rescueTests));
+  }
+  expect(pick("rescue/src/tmp.ts")).toContain("rescue/src/page.e2e.test.ts");
+  const migration = files.find((f) => /^packages\/core\/src\/db\/migrations\/\d+-.*\.ts$/.test(f))!;
+  for (const changed of [migration, "packages/core/src/db/schema.ts", "packages/core/src/db/migration.ts", "packages/core/src/db.ts", "packages/core/src/schema-baseline.json"]) {
+    expect(pick(changed)).toEqual(expect.arrayContaining(["packages/core/src/schema.test.ts", "packages/core/src/transfer.test.ts"]));
+  }
+}, 30_000);
