@@ -61,7 +61,7 @@ export function langOf(text: string): UiString["lang"] {
 const VALUE_MARK = /ui-strings: value((?:\s*"[^"]*")+)/;
 export function markedValues(comment: string): string[] {
   const m = VALUE_MARK.exec(comment);
-  return m ? [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]) : [];
+  return m ? [...m[1]!.matchAll(/"([^"]*)"/g)].map((x) => x[1]!) : [];
 }
 
 export function judge(s: Pick<UiString, "kind" | "text" | "lang">): Pick<UiString, "verdict" | "reason"> {

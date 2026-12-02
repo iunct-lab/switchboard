@@ -243,3 +243,26 @@ describe("realGh's measures", () => {
     expect(JSON.parse(r.stdout.toString())).toEqual([expect.objectContaining({ op: "api rest", kind: "call", repo: "acme/app", ok: true, remaining: 42, resource: "core", cost: null })]);
   });
 });
+
+describe("realGh through the front of gh", () => {
+  test("a call is recorded once: the front does not send what realGh's own measure sends (a fake app and a fake gh behind ops-kit/bin/gh)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ops-kit-gh-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "gh"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+    const key = join(dir, "key");
+    writeFileSync(key, "k\n");
+    const got: unknown[] = [];
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => (got.push(await req.json()), new Response("{}", { status: 202 })) });
+    try {
+      const script = `import { realGh } from ${JSON.stringify(join(import.meta.dir, "gh.ts"))}; import { postGithubCall } from ${JSON.stringify(join(import.meta.dir, "gh-calls.ts"))}; const sent = []; await realGh(undefined, (m) => sent.push(postGithubCall(m, process.env))).run(["pr", "list", "-R", "acme/app"]); await Promise.all(sent);`;
+      const front = join(import.meta.dir, "../bin");
+      const p = Bun.spawn([process.execPath, "-e", script], { cwd: dir, env: { ...process.env, OPS_KIT_GH_RECORDED: undefined, BACKLOG_URL: `http://127.0.0.1:${server.port}/api/backlog`, BACKLOG_TOKEN_FILE: key, OPS_KIT_TASK_ID: "t-1", PATH: `${front}:${dir}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+      const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+      expect(err).toBe("");
+      expect(code).toBe(0);
+      expect(got).toEqual([expect.objectContaining({ op: "pr list", repo: "acme/app", ok: true, taskId: "t-1" })]);
+    } finally {
+      server.stop(true);
+    }
+  }, 20_000);
+});

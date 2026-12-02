@@ -75,7 +75,7 @@ describe("perFile", () => {
     for (const t of many("v")) code[t] = '// test-reads: none\nimport "./w";';
     const g = buildImportGraph(fs, (p) => code[p] ?? "");
     const ts = fs.filter((f) => f.endsWith(".test.ts"));
-    const reads = new Map(ts.map((t) => [t, parseReads(code[t])]));
+    const reads = new Map(ts.map((t) => [t, parseReads(code[t] ?? "")]));
     const { own, rows } = perFile(names, g, ts, reads);
     for (const f of names) expect(own.get(f)).toBe(select([f], g, ts, reads).tests.length);
     // 口で止まるので x.ts は口を直に読む s1 と w.ts 越しの 100 本。口そのものの変更は app.ts 越しの 100 本まで広がる

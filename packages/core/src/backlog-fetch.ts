@@ -141,13 +141,30 @@ async function issueEntries(gh: GhRunner, cwd: string, vars: Vars, raw: RawIssue
 const issueNumber = (r: BacklogRecord) => (r.remote ? ("issue" in r.remote ? r.remote.issue : r.remote.number) : null);
 
 /**
+ * Asks whether the repository's Issues (pull requests too: a push moves its Issue side's `updated_at`) changed since
+ * `etag`, one REST call: 304 = nothing, 200 = something, with the new ETag (a 304 is no use of the REST budget). Any other
+ * answer is a BacklogError carrying GitHub's response, for the caller to tell a limit from other failures.
+ */
+export async function issuesEtag(gh: GhRunner, cwd: string, repository: string, etag: string | null): Promise<{ status: 200 | 304; etag: string | null }> {
+  const args = ["api", "--include", ...(etag ? ["-H", `If-None-Match: ${etag}`] : []), `repos/${repository}/issues?state=all&sort=updated&direction=desc&per_page=1`];
+  const r = await gh(args, cwd);
+  const got = parseIncluded(r.stdout);
+  const status = got.status ?? (Number(/HTTP (\d{3})/.exec(r.stderr)?.[1]) || undefined);
+  if (status === 304) return { status: 304, etag };
+  if (status === 200 && r.code === 0) return { status: 200, etag: got.headers["etag"] ?? null };
+  throw new BacklogError(`gh api repos/${repository}/issues: ${(r.stderr.trim() || `exit ${r.code}`).slice(0, 200)}`, responseOf(r.stdout, r.stderr));
+}
+
+/**
  * Reads what one import stores, against what is `stored` for the repository. `since` = the cursor: the newest
  * `updatedAt` of the last import (null = read every Issue). `full` = false leaves out what costs as much as there are
  * open Issues: their Project items, and asking again by number the stored ones that list no longer has (a first import
  * is full all the same). `items` names the Issues whose Project items are read all the same, unless a list has them.
+ * `lists` = false reads none of the three lists: only what is asked by number (`items`, the waits, the prerequisites,
+ * the Tasks' stops); the cursor stays `since`, and the stored open PRs count as listed, so none is asked again for being absent.
  * Throws BacklogError on any failure.
  */
-export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { owner: string; name: string }, stored: BacklogRecord[], since: string | null, full = true, items: number[] = [], stopWaits: number[] = []): Promise<{ records: BacklogSnapshotEntry[]; cursor: string | null }> {
+export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { owner: string; name: string }, stored: BacklogRecord[], since: string | null, full = true, items: number[] = [], stopWaits: number[] = [], lists = true): Promise<{ records: BacklogSnapshotEntry[]; cursor: string | null }> {
   const vars: Vars = { o: repo.owner, r: repo.name };
   const out = new Map<string, BacklogSnapshotEntry>();
   const put = (e: BacklogSnapshotEntry) => out.set(`${e.objectKind}:${e.externalId}`, e);
@@ -180,7 +197,7 @@ export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { own
   /** List 1: the Issues changed since the cursor; the pages follow each other by their cursor, each Issue's comment pages are read while the next page is. */
   const listChanged = async () => {
     const found: Array<{ raw: RawIssue; entries: Promise<BacklogSnapshotEntry[]> }> = [];
-    for (let after: string | null = null; ; ) {
+    for (let after: string | null = null; lists; ) {
       const { data } = await graphql(gh, cwd, changedQuery(!!since), { ...vars, ...(after ? { after } : {}), ...(since ? { since } : {}) });
       const issues = page<RawIssue>(data?.repository?.issues, "Issue");
       for (const raw of issues.nodes) found.push({ raw, entries: readIssue(raw) });
@@ -191,7 +208,7 @@ export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { own
   };
   /** List 2: the open Issues with their Project items and Milestone. */
   const open = new Set<number>();
-  const listsOpen = full || !since;
+  const listsOpen = lists && (full || !since);
   const listOpen = async () => {
     const found: Array<{ number: number; milestone: { title: string } | null; projectItems: Counted<RawItem> }> = [];
     for (let after: string | null = null; listsOpen; ) {
@@ -206,7 +223,7 @@ export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { own
   /** List 3: the open PRs. */
   const listPulls = async () => {
     const found: RawPull[] = [];
-    for (let after: string | null = null; ; ) {
+    for (let after: string | null = null; lists; ) {
       const { data } = await graphql(gh, cwd, OPEN_PULLS, { ...vars, ...(after ? { after } : {}) });
       const pulls = page<RawPull>(data?.repository?.pullRequests, "開いた PR");
       found.push(...pulls.nodes);
@@ -253,6 +270,8 @@ export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { own
   const pulls = await pullsRead;
   const pullReads = pulls.map((raw) => ({ raw, entries: started(pullEntries(gh, cwd, vars, raw)) }));
   for (const raw of pulls) openPulls.add(raw.number);
+  // without the lists no PR is listed: a stored open one is not "gone" for being absent from a list nobody read
+  if (!lists) for (const r of stored) if (r.objectKind === "pull-request" && (r.remote as BacklogPullRequestData | null)?.state === "OPEN") openPulls.add((r.remote as BacklogPullRequestData).number);
   // what is known after the two lists: the stored records with `entries` (this import's) on top. What is asked again
   // follows from it, so it is worked out twice: before the Project items of the named Issues are in (to start at once), and after
   const recheckNumbers = (entries: Map<string, BacklogSnapshotEntry>) => {

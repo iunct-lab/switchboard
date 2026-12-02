@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { mergeGranted, repoName, syncedRepositories } from "../src/backlog-client.ts";
 import { mergeGateOf, noWriteMarkRefusal, noWriteMarks, noWriteRefusal, noWriteTargets, publicCopyOf } from "../src/config.ts";
 import { backlogWrite, bodiesOf, GUARD_MARK, mergeHeadOf, mergeWrite, NO_EQUIVALENT, plainMergeOf, publicSyncMerge, realCommand, writeTargetOf } from "../src/gh-guard.ts";
+import { postGithubCall } from "../src/gh-calls.ts";
+import { callMetric } from "../src/gh.ts";
 import { forgeReadOnly, ghReadsOnly } from "../src/gh-reads.ts";
 import { findSecrets, hostAws } from "../src/secrets.ts";
 
@@ -206,4 +208,8 @@ for (const r of reads ?? []) {
 }
 const p = Bun.spawnSync([real, ...pinned()], { stdin: stdin ?? "inherit", stdout: "inherit", stderr: "inherit" });
 if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
-process.exit(p.exitCode ?? 1);
+const exitCode = p.exitCode ?? 1;
+// The call is told to the app after gh has finished and printed: what gh printed is not read (so `cost` and `remaining`
+// are null) and nothing here changes it or the exit code. ops-kit's own gh calls say they are measured themselves
+if (!process.env.OPS_KIT_GH_RECORDED) await postGithubCall(callMetric(argv, "", "", exitCode, Date.now()), process.env);
+process.exit(exitCode);

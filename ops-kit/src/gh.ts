@@ -206,6 +206,7 @@ export const noCall = (op: string, kind: "shared" | "waited", at: number, failur
 
 export type MetricSink = (m: GithubCallMetric) => void;
 
+// A sink that records each call measures it itself: the front of `gh` (ops-kit/bin/gh) is told so by this variable and does not send the same call again
 async function spawn(state: GithubRetryState, sink: MetricSink | undefined, args: string[], stdin?: string, vars?: Record<string, unknown>): Promise<string> {
   const wait = state.waiting(githubHost());
   if (wait) {
@@ -213,7 +214,7 @@ async function spawn(state: GithubRetryState, sink: MetricSink | undefined, args
     throw new GhError(waitMessage(wait), wait.reason);
   }
   const startedAt = state.now();
-  const p = Bun.spawn(["gh", ...args], { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn(["gh", ...args], { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe", env: sink ? { ...process.env, OPS_KIT_GH_RECORDED: "1" } : process.env });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   sink?.(callMetric(args, out, err, code, state.now(), vars));
   if (code !== 0) {

@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 function git(cwd: string, args: string[], date?: string) {
-  const env = { ...process.env, GIT_AUTHOR_DATE: date ?? "", GIT_COMMITTER_DATE: date ?? "" };
+  const env: Record<string, string | undefined> = { ...process.env, GIT_AUTHOR_DATE: date ?? "", GIT_COMMITTER_DATE: date ?? "" };
   if (!date) { delete env.GIT_AUTHOR_DATE; delete env.GIT_COMMITTER_DATE; }
   const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd, env, stderr: "pipe" });
   if (r.exitCode !== 0) throw new Error(r.stderr.toString());

@@ -7,6 +7,7 @@ import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
 import { runTask, TASK_USAGE } from "./task-client.ts";
 import { bootstrap } from "./bootstrap.ts";
 import { defaultConfig, findConfig, loadConfig, loadPublicSync, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, type OpsConfig } from "./config.ts";
+import { postGithubCall } from "./gh-calls.ts";
 import { realGh, repoOf, type GhClient } from "./gh.ts";
 import { exportCopy } from "./export-copy.ts";
 import { resolveReviewThread } from "./forge-github.ts";
@@ -221,7 +222,11 @@ function checkedRepo(env: Record<string, string | undefined>): string {
   return `${m[1]}/${m[2]}`;
 }
 
-export async function main(argv: string[], gh: GhClient = realGh(), out: (s: string) => void = console.log, err: (s: string) => void = console.error, sleep: (ms: number) => Promise<void> = Bun.sleep, env: Record<string, string | undefined> = process.env, glab: Sh = runGlab): Promise<number> {
+/** The calls of ops-kit's own gh that are being told to the app; the process waits for them before it ends. */
+const posting: Array<Promise<void>> = [];
+const postingGh = () => realGh(undefined, (m) => void posting.push(postGithubCall(m, process.env)));
+
+export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: string) => void = console.log, err: (s: string) => void = console.error, sleep: (ms: number) => Promise<void> = Bun.sleep, env: Record<string, string | undefined> = process.env, glab: Sh = runGlab): Promise<number> {
   const args = [...argv];
   let configPath: string | undefined;
   const at = args.indexOf("--config");
@@ -960,4 +965,8 @@ function usage(err: (s: string) => void, msg: string, code = 1): number {
   return code;
 }
 
-if (import.meta.main) process.exit(await main(process.argv.slice(2)));
+if (import.meta.main) {
+  const code = await main(process.argv.slice(2));
+  await Promise.all(posting);
+  process.exit(code);
+}

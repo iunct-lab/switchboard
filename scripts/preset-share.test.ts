@@ -61,7 +61,7 @@ describe("preset-share", () => {
 
   test("one preset's uses are not counted again for each target it matches", () => {
     const r = (t: string): [string, number] => [t, 1];
-    const tasks = { a: [["依頼", 1], r("PR #1 を見て"), r("PR #1 を見て"), r("PR #1 を見て"), r("PR #2 を見て"), r("PR #2 を見て"), r("PR #2 を見て")] };
+    const tasks: Record<string, [string, number][]> = { a: [["依頼", 1], r("PR #1 を見て"), r("PR #1 を見て"), r("PR #1 を見て"), r("PR #2 を見て"), r("PR #2 を見て"), r("PR #2 を見て")] };
     const presets = [{ id: "p1", name: "見る", text: "PR {{target}} を見て" }];
     expect(presetShare(db(tasks, { presets, presetUses: use("p1", 3) }), { days: 14, now: NOW })).toEqual({ days: 14, replies: 6, viaPreset: 3 });
   });

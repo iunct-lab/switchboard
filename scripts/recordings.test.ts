@@ -69,7 +69,7 @@ test("recordings: an empty SWITCHBOARD_FIXTURES counts as unset (not the working
 // a test skipped without its recording, run without it when one is required, should say so, not fail on the empty text
 test("recordings: every test guarded by skipRecordings asserts its recordings first", () => {
   const root = join(import.meta.dir, "..");
-  const files = [...new Bun.Glob("{packages,apps,scripts}/**/*.test.ts").scanSync({ root })].filter((f) => !f.includes("node_modules"));
+  const files = [...new Bun.Glob("{packages,apps,scripts}/**/*.test.ts").scanSync({ cwd: root })].filter((f) => !f.includes("node_modules"));
   const bad = files.flatMap((f) => {
     const lines = readFileSync(join(root, f), "utf8").split("\n");
     return lines.flatMap((l, i) => (/\bskipIf\(skipRecordings\(/.test(l) && !lines.slice(i, i + 4).some((n) => n.includes("assertRecordings(")) ? [`${f}:${i + 1}`] : []));

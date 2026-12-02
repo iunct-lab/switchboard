@@ -50,7 +50,7 @@ const benchAdapter: RunnerAdapter = {
     let exit!: (code: number | null) => void;
     const exited = new Promise<number | null>((r) => (exit = r));
     queueMicrotask(() => {
-      emit({ t: "session.start", runner: "claude", runnerSessionId: `s-${opts.resume ?? opts.prompt}`, cwd: opts.cwd });
+      emit({ t: "session.start", runner: "claude", runnerSessionId: `s-${opts.resumeSessionId ?? opts.prompt}`, cwd: opts.cwd });
       if (opts.prompt === "long" || opts.prompt === "huge") for (const ev of longEvents(opts.prompt === "huge" ? HUGE_EVENTS : LONG_EVENTS)) emit(ev);
       else for (let i = 0; i < REPLY_DELTAS; i++) emit({ t: "message.delta", role: "assistant", text: `word${i} `, messageId: "reply" });
       emit({ t: "session.end", status: "ok" });

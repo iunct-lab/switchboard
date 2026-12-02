@@ -243,10 +243,11 @@ describe("host-ops person-deploy", () => {
       expect(f.calls.some((c) => c.includes("execute-change-set"))).toBe(false);
       expect(detach(f.calls.at(-1)!)).toBe(true);
     }
-    for (const [name, answers, error] of [
+    const failures: [string, [string, { ok?: boolean; out?: string; err?: string }][], RegExp][] = [
       ["execute failed", [["aws cloudformation execute-change-set", { ok: false, err: "boom" }]], /execute-change-set/],
       ["wait failed", [["aws cloudformation wait", { ok: false, err: "UPDATE_ROLLBACK_COMPLETE" }]], /wait/],
-    ] as const) {
+    ];
+    for (const [name, answers, error] of failures) {
       const ok = { StackName: "switchboard-host", ExecutionStatus: "AVAILABLE", Changes: [] };
       const f = fake([["aws cloudformation describe-change-set", { out: JSON.stringify(ok) }], ...answers]);
       await expect(runHostOperation("person-deploy", { ...p, execute: CS }, f.d), name).rejects.toThrow(error);

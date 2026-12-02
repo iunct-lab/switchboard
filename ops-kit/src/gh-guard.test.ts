@@ -430,7 +430,7 @@ describe("backlog: the repositories the app syncs", () => {
   beforeAll(async () => {
     askedLog = join(dir, "asked.log");
     const syncs = [{ workspaceId: "ws_a", backlog: "github", repository: "acme/app" }, { workspaceId: "ws_o", backlog: "github", repository: "acme/other" }, { workspaceId: "ws_l", backlog: "local", repository: null }];
-    const code = `const { appendFileSync } = require("node:fs"); const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { appendFileSync(${JSON.stringify(askedLog)}, "."); return Response.json({ syncs: ${JSON.stringify(syncs)}, items: [] }); } }); console.log(s.port);`;
+    const code = `const { appendFileSync } = require("node:fs"); const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); appendFileSync(${JSON.stringify(askedLog)}, "."); return Response.json({ syncs: ${JSON.stringify(syncs)}, items: [] }); } }); console.log(s.port);`;
     server = Bun.spawn([process.execPath, "-e", code], { stdout: "pipe", stderr: "inherit" });
     const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
     port = Number(new TextDecoder().decode((await reader.read()).value).trim());
@@ -649,7 +649,7 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
   async function inTree(mergeGate: string | undefined, env: Record<string, string | undefined>, argv: string[], appDown = false, config: object = {}, headNow: string | null = GRANTED_HEAD, headLater?: string, noWrite?: string) {
     const tree = mkdtempSync(join(tmpdir(), "ops-kit.gh-guard.merge."));
     const asked: string[] = [];
-    const app = appDown ? null : Bun.serve({ port: 0, fetch: (req) => { const u = new URL(req.url); asked.push(u.pathname + u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "merge" && u.searchParams.get("taskId") === "t1" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === GRANTED_HEAD }); } });
+    const app = appDown ? null : Bun.serve({ port: 0, fetch: (req) => { if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); const u = new URL(req.url); asked.push(u.pathname + u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "merge" && u.searchParams.get("taskId") === "t1" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === GRANTED_HEAD }); } });
     try {
       const fake = join(tree, "bin");
       mkdirSync(fake);
@@ -1068,7 +1068,7 @@ describe("merge-answer: the gate's yes mark is no longer stopped (the gate reads
   async function post(argv: string[], opts: { gate?: boolean; down?: boolean; url?: boolean; repo?: boolean } = {}) {
     const tree = mkdtempSync(join(tmpdir(), "ops-kit.gh-guard.answer."));
     const asked: string[] = [];
-    const app = opts.down ? null : Bun.serve({ port: 0, fetch: (req) => { const u = new URL(req.url); asked.push(u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "answer" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === HEAD }); } });
+    const app = opts.down ? null : Bun.serve({ port: 0, fetch: (req) => { if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); const u = new URL(req.url); asked.push(u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "answer" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === HEAD }); } });
     try {
       const fake = join(tree, "bin");
       mkdirSync(fake);
@@ -1111,5 +1111,74 @@ describe("merge-answer: the gate's yes mark is no longer stopped (the gate reads
     const l = h.toLowerCase();
     for (const f of [["-f", `sha=${l}`], ["-F", `sha=${l}`], ["--field", `sha=${l}`], [`--raw-field=sha=${l}`]]) expect(mergeHeadOf([...api, ...f])).toEqual({ head: l, at: null, carries: true });
     for (const f of [["-f", "sha=abc"], ["-f", `sha=${h}`], ["--input", "b.json"], ["-f", `sha=${l}`, "--input", "b.json"], ["-f", `sha=${l}`, "-f", `sha=${"b".repeat(40)}`]]) expect(mergeHeadOf([...api, ...f]).head).toBeNull();
+  });
+});
+
+describe("github call: the front tells the app what a Task's gh did", () => {
+  let key: string;
+  beforeAll(() => {
+    key = join(dir, "app-key");
+    writeFileSync(key, "k-1\n");
+  });
+  // the app as a fake: every request it gets is kept; `answer` decides what it says
+  const daemon = (answer: (req: Request) => Response | Promise<Response>) => {
+    const got: Array<{ url: string; auth: string | null; body: unknown }> = [];
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => (got.push({ url: new URL(req.url).pathname, auth: req.headers.get("authorization"), body: await req.json().catch(() => null) }), answer(req)) });
+    return { got, url: `http://127.0.0.1:${server.port}/api/backlog`, stop: () => server.stop(true) };
+  };
+  const runAsync = async (env: Record<string, string | undefined>) => {
+    const p = Bun.spawn([GUARD, "pr", "list", "-R", "o/r", "--search", "secret-looking-query"], { cwd: dir, env: { ...process.env, OPS_KIT_GH_RECORDED: undefined, ...env, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${dir}:${process.env.PATH}` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { out, err, code };
+  };
+  const bare = { BACKLOG_URL: undefined, OPS_KIT_TASK_ID: undefined };
+
+  test("one record reaches the app with the Task's id, its key and the call's fields only; the output and the exit code are gh's", async () => {
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    try {
+      const r = await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key, OPS_KIT_TASK_ID: "task-7" });
+      expect(r).toEqual({ out: "from gh\n", err: "", code: 3 });
+      expect(d.got).toHaveLength(1);
+      expect(d.got[0]).toMatchObject({ url: "/api/ops/github-calls", auth: "Bearer k-1", body: { op: "pr list", kind: "call", repo: "o/r", ok: false, taskId: "task-7", cost: null, remaining: null } });
+      expect(JSON.stringify(d.got[0]!.body)).not.toContain("secret-looking-query");
+    } finally {
+      d.stop();
+    }
+  });
+
+  test("an app that is not there, refuses, or does not answer leaves the output and the exit code as they are without the record", async () => {
+    const baseline = await runAsync(bare);
+    expect(baseline).toEqual({ out: "from gh\n", err: "", code: 3 });
+    const gone = daemon(() => new Response("{}"));
+    const goneUrl = gone.url;
+    gone.stop();
+    expect(await runAsync({ BACKLOG_URL: goneUrl, BACKLOG_TOKEN_FILE: key })).toEqual(baseline);
+    const refusing = daemon(() => new Response("no", { status: 500 }));
+    try {
+      expect(await runAsync({ BACKLOG_URL: refusing.url, BACKLOG_TOKEN_FILE: key })).toEqual(baseline);
+      expect(refusing.got).toHaveLength(1);
+    } finally {
+      refusing.stop();
+    }
+    const hanging = daemon(() => new Promise<Response>(() => {}));
+    try {
+      const started = Date.now();
+      expect(await runAsync({ BACKLOG_URL: hanging.url, BACKLOG_TOKEN_FILE: key })).toEqual(baseline);
+      expect(Date.now() - started).toBeLessThan(8_000);
+    } finally {
+      hanging.stop();
+    }
+    // a key file that cannot be read is the same
+    expect(await runAsync({ BACKLOG_URL: "http://127.0.0.1:1/api/backlog", BACKLOG_TOKEN_FILE: join(dir, "none") })).toEqual(baseline);
+  }, 30_000);
+
+  test("a call that ops-kit's own gh already measures (OPS_KIT_GH_RECORDED) is not sent again", async () => {
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    try {
+      expect(await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key, OPS_KIT_GH_RECORDED: "1" })).toEqual({ out: "from gh\n", err: "", code: 3 });
+      expect(d.got).toEqual([]);
+    } finally {
+      d.stop();
+    }
   });
 });

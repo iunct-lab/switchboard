@@ -495,15 +495,15 @@ async function walkTags(d: TagCiDeps, repo: string, root: string, cache: string,
       }
       d.log(`${tag}（${sha.slice(0, 7)}）を回す`);
       const r = await runTag(tag, tags[i + 1], sha, repo, root, d, cache);
-      if ("missing" in r) {
+      if (r.missing) {
         d.log(`${tag}: 録画が足りないので判定しない（印は書かない）: ${r.missing.join(" ")}`);
         d.onSkip?.(tag, r.missing);
         break;
       }
       // a build of this tag whose result could not be read yet: no mark, the walk stops (the next run reads it)
-      if ("held" in r) break;
+      if (r.held !== undefined) break;
       // the build could not be started: what the host lacks, not how the tag is (as the missing recordings): no mark, no request, the walk stops
-      if ("notStarted" in r) {
+      if (r.notStarted) {
         d.log(`${tag}: ${notStartedLines(r.notStarted)}\n${tag}: 判定しない（印は書かない）`);
         break;
       }

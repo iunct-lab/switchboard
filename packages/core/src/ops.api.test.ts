@@ -150,6 +150,32 @@ describe("ops github-calls", () => {
       rmSync(h, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("github-calls post: a Task's call is saved with its Task's id and the trigger `other`; fields that are not the measure's (args) are not saved; a body that is not a measure, a time ahead of now, a negative count or a trigger name is refused", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-ops-github-calls-post-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const post = (body: unknown) => fetch(`${b}/api/ops/github-calls`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const at = Date.now();
+      const m = { op: "pr list", kind: "call", host: "github.com", repo: "o/r", at, ok: true, failure: null, cost: null, remaining: null, resource: null, resetAt: null, trigger: null, taskId: "t-9" };
+      expect((await post({ ...m, args: ["--search", "x"], query: "q", token: "z" })).status).toBe(202);
+      expect((await post({ ...m, op: undefined })).status).toBe(400);
+      expect((await post({ ...m, kind: "other" })).status).toBe(400);
+      expect((await post("x")).status).toBe(400);
+      expect((await post({ ...m, at: at + 400 * 86_400_000 })).status).toBe(400); // would never age out
+      expect((await post({ ...m, cost: -5 })).status).toBe(400);
+      expect((await post({ ...m, trigger: "poll" })).status).toBe(400); // the daemon's trigger names are its own
+      await c.stop(); // saves what is buffered
+      const db = new Db(join(h, "switchboard.db"));
+      const rows = db.listGithubCalls(at - 1000);
+      db.close();
+      expect(rows).toEqual([{ at, op: "pr list", kind: "call", host: "github.com", repo: "o/r", trigger: "other", taskId: "t-9", ok: true, failure: null, cost: null, remaining: null, resource: null, resetAt: null }]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe("ops resources", () => {

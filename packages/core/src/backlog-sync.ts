@@ -23,7 +23,7 @@
  * `unavailable` / `forbidden` that was open is asked again by every full import, so one that comes back is seen.
  */
 import { existsSync } from "node:fs";
-import type { Backlog, BacklogErrorKind, BacklogIssueData, BacklogItem, BacklogRecord, BacklogRepositoryKey, BacklogSource } from "@switchboard/protocol";
+import type { Backlog, BacklogErrorKind, BacklogIssueData, BacklogItem, BacklogProjectField, BacklogRecord, BacklogRepositoryKey, BacklogSource } from "@switchboard/protocol";
 import type { BacklogSnapshotEntry, Db } from "./db.ts";
 import { savedConfigFile } from "./workspace-config.ts";
 import { BacklogError, backlogRepoOf, projectOf, syncsGithub, type BacklogWorkspace, type GhRunner } from "./backlog-gh.ts";
@@ -32,11 +32,11 @@ import { Limit, sendGithubOperations } from "./backlog-send.ts";
 import { applyLocalOperations } from "./backlog-local.ts";
 import { advanceEnabling, enablingWaits } from "./backlog-enable.ts";
 import { stopWaitNumbers } from "./depends-resume.ts";
-import { forgeTargetOf, ForgeUnsupported, originOf, runForgeOperation, type ForgeTarget } from "../../../ops-kit/src/forge.ts";
+import { forgeTargetOf, ForgeUnsupported, originOf, remoteOf, runForgeOperation, type ForgeTarget } from "../../../ops-kit/src/forge.ts";
 import { GitlabError, readGitlabIssue, readGitlabIssues, readGitlabNotes, runGlab, type GitlabIssue, type Sh } from "../../../ops-kit/src/forge-gitlab.ts";
 import { githubTrigger, outsideTrigger, withTrigger } from "./github-calls.ts";
 import { callMetric, githubHost, GithubRetryState, noCall, retryAtFromResponse, waitMessage, type GithubFailure, type MetricSink } from "../../../ops-kit/src/gh.ts";
-import { TYPES, fetchGithubSnapshot, requireReadableProject } from "./backlog-fetch.ts";
+import { TYPES, fetchGithubSnapshot, issuesEtag, requireReadableProject } from "./backlog-fetch.ts";
 
 /** How long after its creation an Issue's Project items are read by every light import. */
 const NEW_ISSUE_ITEMS_MS = 60 * 60_000;
@@ -99,14 +99,28 @@ export function limitGh(gh: GhRunner, max: number): { run: GhRunner; stop: (e: u
  * `changed` = it read something other than what was stored (a value, or how a record was read). It reads the Project
  * items of `items` and of the open Issues made in the last NEW_ISSUE_ITEMS_MS: the
  * Project's auto-add comes after the Issue, without moving its updatedAt. Throws BacklogError.
+ * `numbersOnly` (the stored GitHub `source`) reads none of the lists, only what is asked by number, and neither
+ * `gh repo view` nor the Project when no Project item is asked: it is for a read made after the repository's Issues
+ * were seen unchanged. A checkout whose `origin` is no longer that repository is imported the usual way.
  */
-export async function importGithubSnapshot(gh: GhRunner, db: Db, ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">, now = Date.now(), superseded = (_key: BacklogRepositoryKey) => false, enabling = false, full = true, items: number[] = []): Promise<{ key: BacklogRepositoryKey; changed: boolean; project: BacklogSource["project"] | null }> {
+export async function importGithubSnapshot(gh: GhRunner, db: Db, ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">, now = Date.now(), superseded = (_key: BacklogRepositoryKey) => false, enabling = false, full = true, items: number[] = [], numbersOnly?: { source: BacklogSource }, before?: Promise<unknown>): Promise<{ key: BacklogRepositoryKey; changed: boolean; project: BacklogSource["project"] | null }> {
   const limited = limitGh(gh, GH_CONCURRENCY);
   gh = limited.run;
+  const only = numbersOnly && numbersOnly.source.service === "github" && sameOrigin(ws.path, numbersOnly.source) ? numbersOnly.source : null;
+  const onlyKey: BacklogRepositoryKey | null = only ? { service: only.service, host: only.host, repository: only.repository } : null;
+  const onlyStored = onlyKey ? db.listBacklogRecords(onlyKey) : [];
+  const recentOf = (stored: BacklogRecord[]) =>
+    stored.flatMap((r) => {
+      const issue = r.objectKind === "issue" && r.fetchState === "fetched" && !r.externalId.startsWith("sb:") ? (r.remote as BacklogIssueData | null) : null;
+      return issue?.state === "OPEN" && Date.parse(issue.createdAt) >= now - NEW_ISSUE_ITEMS_MS ? [issue.number] : [];
+    });
+  // the Project is asked only when a Project item is: otherwise the stored source stays as it is
+  const guarded = !only || items.length > 0 || recentOf(onlyStored).length > 0;
   // the Project (and its guard) is asked without waiting for the repository: both need only the checkout's path
-  const guard = projectOf(gh, ws).then(async (p) => ({ project: p, fields: await requireReadableProject(gh, ws.path, p) }));
+  const guard = (guarded ? projectOf(gh, ws).then(async (p) => ({ project: p, fields: await requireReadableProject(gh, ws.path, p) })) : Promise.resolve({ project: only!.project, fields: only!.projectFields ?? [] })) as Promise<{ project: BacklogSource["project"]; fields: BacklogProjectField[] }>;
   guard.catch(() => {});
   const { repo, owner, name, private: isPrivate } = await (async () => {
+    if (only) return { repo: only.repository, owner: only.repository.split("/")[0]!, name: only.repository.split("/")[1]!, private: only.private ?? false };
     try {
       const found = await backlogRepoOf(gh, ws.path);
       await refuseAnotherCheckout(gh, ws, db.getWorkspaceBacklogSource(ws.id), found.repo);
@@ -121,13 +135,12 @@ export async function importGithubSnapshot(gh: GhRunner, db: Db, ws: Pick<Backlo
   let changed = false;
   let project: BacklogSource["project"] | null = null;
   try {
+    // `before` (never rejects) is what the lists' read must come after: the ETag the caller stores with what this reads
+    if (before) await before;
     // the Project's guard (started above) and the read go at once; nothing is stored unless the guard passed too
     const stored = db.listBacklogRecords(key);
-    const recent = stored.flatMap((r) => {
-      const issue = r.objectKind === "issue" && r.fetchState === "fetched" && !r.externalId.startsWith("sb:") ? (r.remote as BacklogIssueData | null) : null;
-      return issue?.state === "OPEN" && Date.parse(issue.createdAt) >= now - NEW_ISSUE_ITEMS_MS ? [issue.number] : [];
-    });
-    const reading = fetchGithubSnapshot(gh, ws.path, { owner, name }, stored, db.getBacklogRepository(key)?.cursor ?? null, full, [...items, ...recent], stopWaitNumbers(db, ws.id, now));
+    const recent = recentOf(stored);
+    const reading = fetchGithubSnapshot(gh, ws.path, { owner, name }, stored, db.getBacklogRepository(key)?.cursor ?? null, only ? false : full, [...items, ...recent], stopWaitNumbers(db, ws.id, now), !only);
     reading.catch(() => {});
     // one failed read stops the others: no page is asked after the import failed, and it ends once those under way have
     const [readable, snap] = await Promise.all([guard, reading]).catch(async (e: unknown) => {
@@ -144,7 +157,7 @@ export async function importGithubSnapshot(gh: GhRunner, db: Db, ws: Pick<Backlo
     const current = db.getWorkspaceBacklogSource(ws.id);
     if (superseded(key) || (!enabling && current && !syncsGithub(current))) return { key, changed, project };
     db.putBacklogSnapshot(key, { ...snap, syncedAt: now });
-    if (enabling) return { key, changed, project };
+    if (enabling || !guarded) return { key, changed, project };
     // which repository and Project this workspace reads, so its backlog is read from storage without asking GitHub;
     // not when its Project variable changed meanwhile (that forgot the source, and the next import reads the new one).
     // Turning the sync on and the numbers it gave stay
@@ -156,6 +169,13 @@ export async function importGithubSnapshot(gh: GhRunner, db: Db, ws: Pick<Backlo
     throw e;
   }
   return { key, changed, project };
+}
+
+/** Whether the checkout at `dir` still has the repository of `source` as its `origin` (read from git, no API call). */
+function sameOrigin(dir: string, source: BacklogSource): boolean {
+  const url = originOf(dir);
+  const at = url ? remoteOf(url) : null;
+  return !!at && at.host.toLowerCase() === source.host.toLowerCase() && at.path.toLowerCase() === source.repository.toLowerCase();
 }
 
 /** Whether `records` read something other than what was `stored` (a value, or how a record was read). */
@@ -414,8 +434,10 @@ export class BacklogSync {
    * `opts.full` (再読込): a full import, which a light one under way does not answer. Otherwise it is full only as the
    * first after a start or FULL_READ_MS after the last one. `opts.readBack`: it reads back the daemon's own write, so
    * what it finds is no reason to read again within a minute (one shared with an import under way goes by that import's).
+   * `opts.poll`: the workspace's own timer asked for it; such an import that is not a full one nor reads a notice first asks
+   * whether the repository's Issues changed (`detect`), and reads only the numbers asked when they did not.
    */
-  sync(ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">, notice?: { echo: boolean }, opts?: { full?: boolean; readBack?: boolean }): Promise<void> {
+  sync(ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">, notice?: { echo: boolean }, opts?: { full?: boolean; readBack?: boolean; poll?: boolean }): Promise<void> {
     // a workspace the instance does not read: nothing is asked of GitHub, by a hint or a poll either (both come here)
     if (!this.reads(ws)) return Promise.resolve();
     // the calls it makes are named by why it was asked: a full import is a refresh, one that reads back the daemon's write a read-back
@@ -486,8 +508,29 @@ export class BacklogSync {
     const lastFull = this.fullAt.get(ws.id);
     const full = this.fullAsked.has(ws.id) || lastFull === undefined || now - lastFull >= FULL_READ_MS;
     const items = [...(this.touched.get(ws.id) ?? [])];
+    // the repository's Issues as they were before this import read: stored as the ETag only if this import stored
+    const etagKey = source && target?.service === "github" ? repoName(source) : null;
+    let seen: string | null = null;
     // a service not supported (or a GitLab checkout of another project) is the import's failure, said as it is
-    const read = (ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">) => () => importGithubSnapshot(this.gh, this.db, ws, now, (key) => (superseded = this.writtenSince(ws, key, since)), false, full, items);
+    const read = (ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">) => async () => {
+      const known = etagKey ? this.etags.get(etagKey) : undefined;
+      // only a poll that reads neither in full nor a notice asks with the ETag; any other asks without, to have one for the next
+      const asks = !!opts?.poll && !full && !reads && known !== undefined;
+      const asking = source && etagKey ? this.detect(etagKey, ws.path, source.repository, asks ? known! : null) : Promise.resolve(null);
+      // the ETag is taken before the lists are read (a change between the two is then read by the next poll). The poll
+      // waits for it to choose what to read, and its limit is the import's failure; any other import starts at once (the
+      // repository and the Project are asked meanwhile), reads the lists after the answer, and keeps no ETag on a failure
+      if (asks) {
+        const found = await asking;
+        const imported = await importGithubSnapshot(this.gh, this.db, ws, now, (key) => (superseded = this.writtenSince(ws, key, since)), false, full, items, found?.status === 304 && source ? { source } : undefined);
+        seen = found?.etag ?? null;
+        return imported;
+      }
+      const answered = asking.catch(() => null);
+      const imported = await importGithubSnapshot(this.gh, this.db, ws, now, (key) => (superseded = this.writtenSince(ws, key, since)), false, full, items, undefined, answered);
+      seen = (await answered)?.etag ?? null;
+      return imported;
+    };
     // (an async body runs at once up to its first wait: the read starts now, as it did before)
     const readGitlab = (op: { target: ForgeTarget }) => importGitlabSnapshot(this.glab, this.db, ws, op.target, now, (key) => (superseded = this.writtenSince(ws, key, since)));
     const imported = (async () => {
@@ -501,6 +544,7 @@ export class BacklogSync {
         this.failures.delete(ws.id);
         this.limits.succeeded(host, now);
         if (!superseded) this.stored.set(ws.id, since);
+        if (!superseded && etagKey && seen) this.etags.set(etagKey, seen);
         if (!superseded && full) this.fullAt.set(ws.id, now), this.fullAsked.delete(ws.id);
         if (!superseded) for (const n of items) this.touched.get(ws.id)?.delete(n);
         // GitHub answers again: what was kept while it did not is sent
@@ -534,6 +578,30 @@ export class BacklogSync {
     const run = imported.then(() => (superseded ? this.sync(this.current(ws), undefined, { readBack: true }) : undefined));
     this.running.set(ws.id, { since, run, full });
     return run;
+  }
+
+  /** The ETag of each repository's Issues (`repoName`) as it was before the import that last stored; memory only: the first import after a start reads in full and takes it again. */
+  private etags = new Map<string, string>();
+  /** The one question of a repository's ETag under way, shared by every workspace that reads that repository. */
+  private checking = new Map<string, Promise<{ status: 200 | 304; etag: string | null }>>();
+
+  /**
+   * One REST call: whether the repository's Issues changed since `etag` (null = no condition, to have the current one).
+   * A limit is the import's failure (waited for as any); any other failure is null: the import reads as it did and says why.
+   */
+  private async detect(key: string, cwd: string, repository: string, etag: string | null): Promise<{ status: 200 | 304; etag: string | null } | null> {
+    let run = this.checking.get(key);
+    if (!run) {
+      run = issuesEtag(this.gh, cwd, repository, etag).finally(() => this.checking.delete(key));
+      this.checking.set(key, run);
+    }
+    try {
+      return await run;
+    } catch (e) {
+      const kind = e instanceof BacklogError && e.response ? retryAtFromResponse(e.response, this.clock())?.kind : null;
+      if (kind === "primary" || kind === "secondary") throw e;
+      return null;
+    }
   }
 
   private imported = new Set<(wsId: string) => void>();
@@ -717,7 +785,8 @@ export class BacklogSync {
   /**
    * From now on, every workspace asked for is read again by itself: after its wait (`every`; POLL_MAX_MS for one
    * never imported), and not before the host's or the repository's wait is over. Each import (or refusal during a wait) sets
-   * the next time. Per workspace: two checkouts of one repository are read each on their own.
+   * the next time. Per workspace: two checkouts of one repository are read each on their own and wait each their own time;
+   * the question whether the repository changed is asked once for both (`detect`).
    */
   startPolling(): void {
     this.polling = true;
@@ -812,7 +881,7 @@ export class BacklogSync {
       this.polls.delete(ws.id);
       // a workspace removed meanwhile, or whose checkout is gone, is not read again
       const cur = this.db.getWorkspace(ws.id);
-      if (cur && existsSync(cur.path)) withTrigger("poll", () => this.request(cur));
+      if (cur && existsSync(cur.path)) withTrigger("poll", () => void this.sync(cur, undefined, { poll: true }).catch(() => undefined));
     }, at - now);
     timer.unref?.();
     this.polls.set(ws.id, { at, timer });

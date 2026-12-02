@@ -1,6 +1,6 @@
-// test-reads: none
+// test-reads: package.json
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { heavyConfigPath, heavyStateDir, withHeavySlot } from "../ops-kit/src/heavy";
@@ -33,6 +33,13 @@ describe("runTypecheck", () => {
     const bad = rig(2);
     expect(await runTypecheck(bad.deps)).toBe(2);
     expect(bad.st.offloadStarts).toBe(0);
+  });
+});
+
+describe("the root typecheck script", () => {
+  test("runs the type check of scripts/ through scripts/tsconfig.json", () => {
+    const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as { scripts: { typecheck: string } };
+    expect(pkg.scripts.typecheck).toContain("bun check -p scripts/tsconfig.json");
   });
 });
 
