@@ -4,15 +4,21 @@
  * from origin/main in a temporary index (the same shape as rollback-pr.ts) and only the branch `host-pins/bump` is
  * pushed. The pull request is reviewed and merged like any other.
  *
+ * Before the push the new versions are run: container/tool-run.ts asks each raised tool for its version in an off-host
+ * build whose ci image is made from the rewritten Dockerfile (`runTools`). What it answered goes into the pull request.
+ *
  * Exit: 0 = nothing to do, a dry run, a pull request opened or already open; 1 = a download disagrees with what the
- * distributor publishes (no pull request); 2 = cannot tell (a distributor or GitHub cannot be read).
+ * distributor publishes, or a new version did not answer its version when run (no pull request); 2 = cannot tell (a
+ * distributor or GitHub cannot be read, there is no off-host build to run the tools in, or it could not be read).
  */
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
 import { hostFetch, readPins, type FetchText, type Pin } from "./host-pins.ts";
 import { rewrite, prBody, verifyFiles, PIN_FILES, type BodyRow, type PinFileName, type Texts } from "./host-pin-files.ts";
 import { MIN_AGE_DAYS, SECURITY_MIN_AGE_DAYS, pickAged, releasesOf, type Release } from "./host-pin-releases.ts";
 import { checkOrigin, must, spawnSh, type Sh } from "./release-tag.ts";
+import { hostOffload, runBuild, type Offload } from "./local-ci-offload.ts";
 
 export interface Deps {
   sh: Sh;
@@ -21,6 +27,8 @@ export interface Deps {
   now: () => Date;
   log: (line: string) => void;
   repo: string;
+  /** where what was downloaded is run (the off-host build); none on a machine without `sb-offload`. Asked only when a pull request is to be made, and may throw (a setting that cannot be read) */
+  offload: () => Offload | undefined;
 }
 
 export const BRANCH = "host-pins/bump";
@@ -52,20 +60,71 @@ function parseArgs(args: string[]): { pr: boolean; minAgeDays: number; securityM
 
 const short = (name: string) => name.replace(/_VERSION$/, "");
 
-/** The commit's tree: origin/main with the three files replaced, built in a temporary index so no work tree or index of the clone is touched. */
-function treeWith(sh: Sh, changed: Partial<Texts>): string {
+/** The commit's tree: `base` (main's commit as it was read) with the three files replaced, built in a temporary index so no work tree or index of the clone is touched. */
+function treeWith(sh: Sh, base: string, changed: Partial<Texts>): string {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "switchboard.host-pins."));
   try {
     const git = (...a: string[]) => ["env", `GIT_INDEX_FILE=${join(dir, "index")}`, "git", ...a];
-    must(sh, git("read-tree", "origin/main"));
+    must(sh, git("read-tree", base));
     for (const [file, text] of Object.entries(changed) as [PinFileName, string][]) {
       const path = PATHS[file];
       const mode = must(sh, git("ls-files", "-s", "--", path)).split(/\s+/)[0];
-      if (!mode) throw new Error(`origin/main に ${path} が無い`);
+      if (!mode) throw new Error(`main に ${path} が無い`);
       const blob = must(sh, ["git", "hash-object", "-w", "--stdin"], text);
       must(sh, git("update-index", "--cacheinfo", `${mode},${blob},${path}`));
     }
     return must(sh, git("write-tree"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const TOOL_RUN = "container/tool-run.ts";
+
+/**
+ * Runs the raised tools in an off-host build and gives what each answered; `ng` names the tools that did not answer their
+ * new version. The build is sent a temporary git tree with the three rewritten files and main's container/tool-run.ts,
+ * nothing else: no `package.json` (so nothing is installed), no recordings, none of the host's AWS names. Its ci image
+ * is made from the Dockerfile that is sent, so the image holds the new versions. Throws when the build did not start or
+ * its lines cannot be read (the caller says "cannot tell").
+ */
+export async function runTools(sh: Sh, offload: Offload, base: string, next: Texts, names: string[]): Promise<{ ran: Record<string, { command: string; answered: string }>; ng: string[] }> {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "switchboard.host-pins-run."));
+  try {
+    const files: Record<string, string> = { [TOOL_RUN]: `${must(sh, ["git", "show", `${base}:${TOOL_RUN}`])}\n` };
+    for (const f of Object.keys(PATHS) as PinFileName[]) files[PATHS[f]] = next[f];
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    // sb-offload sends the git work tree it is run in
+    const git = (...a: string[]) => must(sh, ["git", "-C", dir, ...a]);
+    git("init", "-q");
+    git("add", "-A");
+    git("-c", "user.name=bump-host-pins", "-c", "user.email=bump-host-pins@example.invalid", "commit", "-q", "-m", "the pins to run");
+    const { fixtures: _recordings, ...bare } = offload;
+    const r = await runBuild(bare, [{ name: "tool run", run: `bun ${TOOL_RUN} ${names.join(" ")}` }], dir, { caller: "bump-host-pins", host: { names: [], accountIds: [] } });
+    // what the build itself said about why (its own lines only, not the tools' output)
+    const said = r.output.split("\n").map((l) => l.trim()).filter((l) => /^(tool-run|sb-offload): /.test(l)).slice(-5).join(" / ");
+    if (r.notStarted) throw new Error(`外のビルドを始められなかった（exit ${r.code}${said ? `: ${said}` : ""}）`);
+    const ran: Record<string, { command: string; answered: string }> = {};
+    const ng: string[] = [];
+    const seen = new Map<string, string>();
+    // only the name, the command, the `x.y.z` and ok/ng are taken from the build's log; a line of any other shape is not read
+    for (const line of r.output.split("\n")) {
+      const m = /^tool-run: (\w+) ([\w@./ -]+) => (\S.*) (ok|ng)$/.exec(line.trim());
+      if (!m || !names.includes(m[1]!)) continue;
+      const line1 = seen.get(m[1]!);
+      // sb-offload prints the whole log again when it missed late lines: the same line twice is one answer, two different lines are none
+      if (line1 !== undefined && line1 !== m[0]) throw new Error(`${m[1]}: 動かした結果の行が 2 つあり、食い違う`);
+      if (line1 !== undefined) continue;
+      seen.set(m[1]!, m[0]);
+      if (m[4] === "ok" && /^\d+\.\d+\.\d+$/.test(m[3]!)) ran[m[1]!] = { command: m[2]!, answered: m[3]! };
+      else ng.push(m[1]!);
+    }
+    const missing = names.filter((n) => !(n in ran) && !ng.includes(n));
+    if (missing.length) throw new Error(`動かした結果の行が無い: ${missing.join(" ")}（外のビルド exit ${r.code}${said ? `: ${said}` : ""}）`);
+    return { ran, ng };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -81,10 +140,13 @@ export async function main(args: string[], deps: Deps): Promise<0 | 1 | 2> {
   const now = deps.now();
   let texts: Texts;
   let picks: Pick[];
+  // main's commit, named once: the files are read from it and the pull request's commit is built on it, so a main that moves while the tools run is not written over with the old files
+  let base: string;
   try {
     must(sh, ["git", "fetch", "origin", "main"]);
+    base = must(sh, ["git", "rev-parse", "origin/main^{commit}"]);
     // a work tree's files can be ahead of or behind main: what is read is main's
-    const show = (p: string) => must(sh, ["git", "show", `origin/main:${p}`]);
+    const show = (p: string) => must(sh, ["git", "show", `${base}:${p}`]);
     // the shell's output is trimmed; the files end with a newline
     const nl = (s: string) => `${s}\n`;
     texts = { devtools: nl(show(PATHS.devtools)), node: nl(show(PATHS.node)), dockerfile: nl(show(PATHS.dockerfile)) };
@@ -120,6 +182,18 @@ export async function main(args: string[], deps: Deps): Promise<0 | 1 | 2> {
     log("試し（--pr なし）: 何も書かない");
     return 0;
   }
+  // what is downloaded is run in one place only; there is no way to run it on this host
+  let offload: Offload | undefined;
+  try {
+    offload = deps.offload();
+  } catch (e) {
+    log(`判定できない（${(e as Error).message}）`);
+    return 2;
+  }
+  if (!offload) {
+    log("判定できない（取ってきた物を動かす場所（sb-offload）が無い）");
+    return 2;
+  }
 
   try {
     checkOrigin(sh, deps.repo);
@@ -134,7 +208,7 @@ export async function main(args: string[], deps: Deps): Promise<0 | 1 | 2> {
   }
 
   const bumps: { name: string; version: string; shas: Record<string, string> }[] = [];
-  const rows: BodyRow[] = [];
+  const rows: Omit<BodyRow, "ran">[] = [];
   try {
     for (const { pin, release } of picks) {
       const v = await verifyFiles(pin.name, release.version, deps.fetchBytes, deps.fetchText);
@@ -158,13 +232,28 @@ export async function main(args: string[], deps: Deps): Promise<0 | 1 | 2> {
     return 2;
   }
 
+  let next: Texts;
+  let ran: Record<string, { command: string; answered: string }>;
   try {
-    const next = rewrite(texts, bumps);
+    // the versions and sha256 are settled here; what the run answers changes neither
+    next = rewrite(texts, bumps);
+    const run = await runTools(sh, offload, base, next, picks.map((p) => p.pin.name));
+    if (run.ng.length) {
+      log(`動かして確かめられなかった: ${run.ng.join(" ")}`);
+      return 1;
+    }
+    ran = run.ran;
+  } catch (e) {
+    log(`判定できない（${(e as Error).message}）`);
+    return 2;
+  }
+
+  try {
     const changed: Partial<Texts> = {};
     for (const f of Object.keys(PATHS) as PinFileName[]) if (next[f] !== texts[f]) changed[f] = next[f];
     const title = `chore(host): 固定版の道具を上げる: ${picks.map((p) => `${short(p.pin.name)} ${p.pin.pinned}→${p.release.version}`).join(", ")}`;
-    const body = prBody(rows, { minAgeDays: opts.minAgeDays, securityMinAgeDays: opts.securityMinAgeDays, now });
-    const commit = must(sh, ["git", "commit-tree", treeWith(sh, changed), "-p", "origin/main", "-m", title, "-m", body]);
+    const body = prBody(rows.map((r) => ({ ...r, ran: ran[r.name]! })), { minAgeDays: opts.minAgeDays, securityMinAgeDays: opts.securityMinAgeDays, now });
+    const commit = must(sh, ["git", "commit-tree", treeWith(sh, base, changed), "-p", base, "-m", title, "-m", body]);
     // The branch is this script's own and no PR is open on it (checked above): a rerun after a failed PR creation replaces it.
     must(sh, ["git", "push", "origin", `+${commit}:refs/heads/${BRANCH}`]);
     const url = must(sh, ["gh", "pr", "create", "-R", deps.repo, "--head", BRANCH, "--base", "main", "--title", title, "--body-file", "-"], body);
@@ -194,6 +283,7 @@ if (import.meta.main) {
       now: () => new Date(),
       log: console.log,
       repo: repo.out,
+      offload: hostOffload,
     }),
   );
 }

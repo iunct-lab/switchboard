@@ -225,29 +225,34 @@ describe("rewrite", () => {
 });
 
 describe("prBody", () => {
+  const RAN = { command: "uv --version", answered: "0.14.0" };
+
   test("prBody: 旧版 → 新版・公開日・取得元の URL・確かめ方が道具ごとに並ぶ", () => {
     const body = prBody(
       [
-        { name: "UV_VERSION", from: "0.13.7", to: "0.14.0", published: "2026-11-10T01:02:03.000Z", urls: ["https://example.test/uv-a", "https://example.test/uv-b"], how: "公表値と一致", unpublished: [] },
-        { name: "DOCKER_VERSION", from: "29.9.3", to: "29.10.0", published: "2026-11-01T00:00:00.000Z", urls: ["https://example.test/docker"], how: "公表なし", unpublished: ["https://example.test/docker-x86_64/docker-29.10.0.tgz"] },
-        { name: "SAM_VERSION", from: "1.172.1", to: "1.173.0", published: "2026-11-05T00:00:00.000Z", urls: ["https://example.test/sam"], how: "GitHub の digest と一致", unpublished: [] },
+        { name: "UV_VERSION", from: "0.13.7", to: "0.14.0", published: "2026-11-10T01:02:03.000Z", urls: ["https://example.test/uv-a", "https://example.test/uv-b"], how: "公表値と一致", unpublished: [], ran: RAN },
+        { name: "DOCKER_VERSION", from: "29.9.3", to: "29.10.0", published: "2026-11-01T00:00:00.000Z", urls: ["https://example.test/docker"], how: "公表なし", unpublished: ["https://example.test/docker-x86_64/docker-29.10.0.tgz"], ran: { command: "docker --version", answered: "29.10.0" } },
+        { name: "SAM_VERSION", from: "1.172.1", to: "1.173.0", published: "2026-11-05T00:00:00.000Z", urls: ["https://example.test/sam"], how: "GitHub の digest と一致", unpublished: [], ran: RAN },
       ],
       { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") },
     );
-    expect(body).toContain("| UV | 0.13.7 → 0.14.0 | 2026-11-10（9 日） | https://example.test/uv-a<br>https://example.test/uv-b | 公表値と一致 |");
-    expect(body).toContain("| DOCKER | 29.9.3 → 29.10.0 | 2026-11-01（19 日） | https://example.test/docker | 公表なし |");
-    expect(body).toContain("| SAM | 1.172.1 → 1.173.0 | 2026-11-05（15 日） | https://example.test/sam | GitHub の digest と一致 |");
+    expect(body).toContain("| UV | 0.13.7 → 0.14.0 | 2026-11-10（9 日） | https://example.test/uv-a<br>https://example.test/uv-b | 公表値と一致 | `uv --version` → 0.14.0 |");
+    expect(body).toContain("| DOCKER | 29.9.3 → 29.10.0 | 2026-11-01（19 日） | https://example.test/docker | 公表なし | `docker --version` → 29.10.0 |");
+    expect(body).toContain("| SAM | 1.172.1 → 1.173.0 | 2026-11-05（15 日） | https://example.test/sam | GitHub の digest と一致 | `uv --version` → 0.14.0 |");
+    // 動かした結果の列に回したコマンドと答えた版、表の下にどこで動かしたか
+    expect(body).toContain("| checksum の確かめ方 | 動かした結果（新しい版のイメージの中で） |");
+    expect(body).toContain("外のビルドの ci のイメージの中で、root でなく、認証の値の無い環境で動かした（`container/tool-run.ts`）");
     expect(body).toContain("公開から 7 日（セキュリティ修正の版は 2 日）");
     expect(body).toContain("DOCKER: 次の物は配布元が checksum を公表していないので、取ってきた物が正しいかを確かめられない（sha256 は取ってきた物から算出した値）: https://example.test/docker-x86_64/docker-29.10.0.tgz");
     // "公表なし" without the list of files (or a list without "公表なし") is refused, not written as an empty note
-    expect(() => prBody([{ name: "DOCKER_VERSION", from: "1", to: "2", published: "2026-11-10T00:00:00Z", urls: ["u"], how: "公表なし", unpublished: [] }], { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") })).toThrow("合わない");
+    expect(() => prBody([{ name: "DOCKER_VERSION", from: "1", to: "2", published: "2026-11-10T00:00:00Z", urls: ["u"], how: "公表なし", unpublished: [], ran: RAN }], { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") })).toThrow("合わない");
     // nothing is said about the files that were checked, so a tool with none checked is not described as partly checked
     expect(body).not.toContain("ほかの物");
     // a publish date that cannot be read is not shown as NaN days
-    expect(() => prBody([{ name: "UV_VERSION", from: "1", to: "2", published: "?", urls: ["u"], how: "公表値と一致", unpublished: [] }], { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") })).toThrow("公開日");
+    expect(() => prBody([{ name: "UV_VERSION", from: "1", to: "2", published: "?", urls: ["u"], how: "公表値と一致", unpublished: [], ran: RAN }], { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") })).toThrow("公開日");
     expect(body).not.toContain("UV: 配布元が checksum を公表していない");
     expect(body).toContain("SAM: 照らした相手は GitHub が受け取った物の digest");
     // all checked against a published value: no "cannot be checked" line
-    expect(prBody([{ name: "UV_VERSION", from: "1", to: "2", published: "2026-11-10T00:00:00Z", urls: ["u"], how: "公表値と一致", unpublished: [] }], { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") })).not.toContain("確かめられない");
+    expect(prBody([{ name: "UV_VERSION", from: "1", to: "2", published: "2026-11-10T00:00:00Z", urls: ["u"], how: "公表値と一致", unpublished: [], ran: RAN }], { minAgeDays: 7, securityMinAgeDays: 2, now: new Date("2026-11-20T00:00:00Z") })).not.toContain("確かめられない");
   });
 });

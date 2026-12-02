@@ -185,6 +185,8 @@ export interface StartServerOptions {
   sessionRecheckMs?: number;
   /** How often the daemon under sb-rescue reads the newest release tag and asks for its promotion; tests shorten it. Unset = `settings.release.checkMinutes`. */
   promotionCheckMs?: number;
+  /** How long the answer about a source's newest release is kept, with a value or without; tests shorten it. Unset = 10 minutes with a value, 5 without. */
+  sourceLatestKeepMs?: number;
   /** How long a promotion waiting for the Tasks a restart would cut keeps new turns from starting; tests shorten it. Unset = `settings.release.drainMinutes`. */
   promotionDrainLimitMs?: number;
   /** A restart that was asked for: how long new starts stay held when it never comes, and how often sb-rescue's status is read meanwhile; tests shorten them. Unset = 30 minutes / 5 s. */
