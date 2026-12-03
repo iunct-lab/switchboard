@@ -26,6 +26,7 @@
     "request": [{"name": "要望", "hint": "意図を変えずに整えた文を入れる"}, {"name": "出典", "hint": "誰の言葉 / いつ / 経路"}],
     "origin": {"name": "元要望", "pattern": "^(#[0-9]+([^0-9].*)?|なし[（(].+[）)].*)$", "hint": "`#N（要望のどの部分か）` か `なし（理由）`"}
   },
+  "wordCheck": { "wordsFile": "private/product-words.txt", "baseline": 0 },
   "publicSync": {
     "target": "iunct-lab/switchboard",
     "include": [
@@ -71,7 +72,6 @@
       "docs/design/codex-app-server.md",
       "docs/design/custom-adapter.md",
       "docs/design/daemon-jobs.md",
-      "docs/design/dak-adapter.md",
       "docs/design/device-auth.md",
       "docs/design/flow-metrics.md",
       "docs/design/forge-integration.md",
@@ -96,6 +96,7 @@
       "docs/design/self-dev.md",
       "docs/design/shared-tmp-guard.md",
       "docs/design/skill-sync.md",
+      "docs/design/task-overview.md",
       "docs/design/task-work-phase.md",
       "docs/design/ui-language.md",
       "docs/design/ui-layers.md",

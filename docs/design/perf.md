@@ -206,7 +206,7 @@ A `MutationObserver` log (with `performance.mark` in the callback) of the same l
 - `div.hint` with the upstream-request hint (`feedbackText.requestHintUpstream`), drawn in the first render before the settings are read and removed once they are. This is the visible change, and the whole of the `layoutShift` rise (0.0132 → 0.0071 once it is not drawn before the setting is read).
 - `details.compose-save` (`SaveIssue`), mounted inside the closed `詳細` when the Workspace list arrives.
 - `div.compose-fix` inside `詳細`, added when the settings response sets `developSelf`.
-- The shadow toggle row, drawn as "loading" before the default is read and removed when no DAK runner is listed (the old form draws that row only when a DAK runner is listed).
+- The shadow toggle row, drawn as "loading" before the default is read and removed when there is no runner to mirror to (the old form draws that row only when there is one).
 - The text of `div.compose-hint`, which changes when the Workspace list arrives.
 
 The improve buttons and the closed `詳細`'s summary line, which the old form also had, are not a difference.

@@ -249,9 +249,8 @@ export function Compose(props: {
         })
         .catch(() => setShadowDefault(afterFailedRead));
   }, [props.health]);
-  const dakListed = listedRunners(props.health?.runners).includes("dak");
-  const shadowRow = composeShadow({ runner, shadowDefault, touched: shadow, runnerOk: props.runnerOk, dakListed });
-  const shadowRowDefault = composeShadow({ runner, shadowDefault, touched: null, runnerOk: props.runnerOk, dakListed });
+  const shadowRow = composeShadow({ runner, shadowDefault, touched: shadow, runnerOk: props.runnerOk });
+  const shadowRowDefault = composeShadow({ runner, shadowDefault, touched: null, runnerOk: props.runnerOk });
   // What 詳細 says while closed: what differs from an untouched form (the initial model and effort, the saved shadow). Cloud sends
   // none of model / effort / budget / shadow, so they are not shown as changed there. An untouched model is the rule's
   // (the select shows it too): read so, the line does not flash 「モデル: CLI 既定」 meanwhile.
@@ -261,8 +260,7 @@ export function Compose(props: {
     cloud ? { title, executionMode: "cloud", model: defaultModel, effort: "", budget: "", shadow: defaultShadow } : { title, executionMode: "local", model: modelTouched ? model : defaultModel, effort: effort === initial.effort ? "" : effort, budget, shadow: shadowRow.checked ? shadowRow.runner : null },
     { model: defaultModel, shadow: defaultShadow, briefTitle: brief?.title },
   );
-  // What the request says about the shadow: the row's own result. Checked → the named runner; unchecked → null; omitted (the
-  // daemon's saved default then decides) only for a DAK primary, which has no row; loading and unread say null.
+  // What the request says about the shadow: the row's own result. Checked → the named runner; unchecked, loading, unread, no row → null.
   const shadowRunnerField: RunnerId | null | undefined = shadowRow.field;
 
   // runners not listed yet (loading, unreachable, no token): no runner reason is given, the button stays disabled as before
@@ -560,11 +558,11 @@ export function Compose(props: {
                   setRunnerTouched(true); // the pair was chosen for this runner: the router must not swap the primary
                 }}
               />
-              {shadowRow.runner ? t(home.shadow, { runner: runnerLabel(shadowRow.runner) }) : t(home.shadowLabel)}
+              <span className="name">{shadowRow.runner ? t(home.shadow, { runner: runnerLabel(shadowRow.runner) }) : t(home.shadowLabel)}</span>
               {shadowRow.checked && shadowRow.saved && <span className="hint">{t(home.defaultTag)}</span>}
               {shadowRow.note === "unread" && <span className="hint">{t(home.shadowUnread)}</span>}
               {shadowRow.note === "same" && <span className="hint">{t(home.shadowSame)}</span>}
-              {shadowRow.note === "missing" && <span className="hint">{shadowRow.runner === "dak" ? t(home.dakUnreachable) : t(home.shadowMissing, { runner: runnerLabel(shadowRow.runner ?? "") })}</span>}
+              {shadowRow.note === "missing" && <span className="hint">{t(home.shadowMissing, { runner: runnerLabel(shadowRow.runner ?? "") })}</span>}
             </label>
           )}
           <button className="ghost" onClick={props.onOpenSettings} title={t(home.defaultsInSettingsTitle)}>{t(home.defaultsInSettings)}</button>

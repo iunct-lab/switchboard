@@ -12,7 +12,6 @@ const AUTH_TEXT: Record<RunnerId, RegExp[]> = {
   // Not recorded: "Not logged in" (`codex login status`), the refresh-token failure asking to sign in again, and 401s.
   // A bare "refresh token" is not enough: "Failed to refresh token: connection timed out" is the network, not the login.
   codex: [/not logged in/i, /login required/i, /\bunauthori[sz]ed\b/i, /\bstatus:? 401\b/i, /\b401 unauthori[sz]ed\b/i, /refresh token (?:has |had )?(?:expired|was already used|is invalid|been revoked)/i, /sign in again/i],
-  dak: [],
 };
 
 /** How old the last status-command answer may be before GET /api/health asks again. */

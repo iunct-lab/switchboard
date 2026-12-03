@@ -30,36 +30,36 @@ describe("workspace brief", () => {
     const text = workspaceBrief(ws(findRepoRoot(import.meta.dir), "meta", "switchboard"), RUNNERS);
     expect(text.startsWith("あなたは Switchboard（このアプリ自身）のリポジトリで作業しています。")).toBe(true);
     expect(text).toContain("packages/adapters/{claude,codex}（");
-    expect(text).not.toContain("dak");
+    expect(text).not.toContain("custom:sample");
     expect(text).toContain("`bun run typecheck`");
     expect(text).toContain("`bun test`");
     expect(text.endsWith(`${BRIEF_REQUEST_MARKER}\n`)).toBe(true);
   });
 
-  test("the adapters in the architecture map are the registered runners, so enabling DAK adds it and disabling removes it", () => {
+  test("the adapters in the architecture map are the registered runners, so enabling a custom runner adds it and disabling removes it", () => {
     const meta = ws(findRepoRoot(import.meta.dir), "meta", "switchboard");
-    expect(workspaceBrief(meta, ["claude", "codex", "dak"])).toContain("packages/adapters/{claude,codex,dak}（");
+    expect(workspaceBrief(meta, ["claude", "codex", "custom:sample"])).toContain("packages/adapters/{claude,codex,custom:sample}（");
     expect(workspaceBrief(meta, ["claude"])).toContain("packages/adapters/{claude}（");
   });
 
   test("a repository workspace names itself and its path, never Switchboard", () => {
     const d = repo({ "README.md": "# x" });
-    const text = workspaceBrief(ws(d, "repo", "Decentralized-Agent-Kit"), RUNNERS);
-    expect(text.startsWith(`あなたは Decentralized-Agent-Kit（${d}）のリポジトリで作業しています。`)).toBe(true);
+    const text = workspaceBrief(ws(d, "repo", "sample-agent-repo"), RUNNERS);
+    expect(text.startsWith(`あなたは sample-agent-repo（${d}）のリポジトリで作業しています。`)).toBe(true);
     expect(text).not.toContain("Switchboard");
     expect(text).toContain("テスト: 変更にはテストを添え、既存テストを壊さないこと。");
     expect(text).not.toContain("起動:");
     expect(text.endsWith(`${BRIEF_REQUEST_MARKER}\n`)).toBe(true);
   });
 
-  test("a DAK-shaped repository: layout, instruction files, pytest via uv, docker compose", () => {
+  test("a Python agent repository: layout, instruction files, pytest via uv, docker compose", () => {
     const d = repo(
       {
         "AGENTS.md": "rules",
         "CLAUDE.md": "rules",
         "docker-compose.yml": "services: {}",
         "uv.lock": "",
-        "pyproject.toml": "[project]\nname='dak'\n[tool.pytest.ini_options]\n",
+        "pyproject.toml": "[project]\nname='sample'\n[tool.pytest.ini_options]\n",
         "node_modules/x.js": "",
         ".env": "",
       },

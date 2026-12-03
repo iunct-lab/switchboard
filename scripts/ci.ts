@@ -29,6 +29,8 @@ export const ciSteps: Step[] = [
   // An issue number in a comment or a test's name of the code that goes public (the publicSync range) fails: the public
   // side cannot open it, so the reason is written in words. A number as a value (a string, a code span) is not a hit.
   { name: "no issue numbers in code comments", run: "bun ops-kit/src/cli.ts issue-refs" },
+  // A word of the list in the settings' wordCheck (a name that must not be in the product) in the tree that goes public, over the baseline, fails. Fewer than the baseline passes and says to lower it
+  { name: "word check on the public tree", run: "bun ops-kit/src/cli.ts word-check" },
   // main, for the two steps that compare with it: file sizes (the ceilings of STILL_OVER against the base's list) and the perf
   // steps below (the bundle and the ceilings against main's tip). Before file sizes, so that Actions' shallow checkout has
   // origin/main by then. A PR's local CI drops this step with the perf ones (withoutPerf in scripts/local-ci.ts): it gives file

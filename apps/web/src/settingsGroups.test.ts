@@ -99,7 +99,9 @@ describe("SETTINGS_GROUPS", () => {
       expect(own).toMatch(/<details className="card[^"]*"[^>]*>\s*<summary>\s*<h5>/);
       expect(own).not.toMatch(/<section className="card/);
     }
-    expect(source).toContain("<SettingsCard title={t(settings.adk)}>");
+    // the connections card is drawn by its own component, with the screen's folding card handed in
+    expect(source).toContain("<CustomRunnersSection onError={props.onError} Card={SettingsCard} />");
+    expect(readFileSync(new URL("./components/CustomRunners.tsx", import.meta.url), "utf8")).toContain("<Card title={t(settings.adk)}>");
     expect(source).toContain('<SettingsCard title="Workspace MCP">');
     // every card the screen draws is one of the list's (the first test compares the whole order), so nothing is counted apart from it
     expect(screenOrder().filter((x) => !x.startsWith("group:")).sort()).toEqual(SETTINGS_GROUPS.flatMap((g) => g.sections).sort());
@@ -145,7 +147,7 @@ describe("SETTINGS_GROUPS", () => {
     const runner = groupBody("settings-runner");
     for (const part of ["runnerOptions(", "<ModelSelect", "<EffortSelect"]) expect(runner).toContain(part);
     // the runner group holds every section it names, and the cards that moved are not in the groups they left
-    expect(settingsGroup("settings-runner").sections).toEqual(["ランナーごとの既定", "どの仕事をどのランナーで", "ADK のエージェント（カスタムランナー）", "並走の既定", "CLI の更新"]);
+    expect(settingsGroup("settings-runner").sections).toEqual(["ランナーごとの既定", "どの仕事をどのランナーで", "接続先（ADK / AG-UI）", "並走の既定", "CLI の更新"]);
     expect(settingsGroup("settings-model").sections).toEqual(["モデルの価格", "予算"]);
   });
 

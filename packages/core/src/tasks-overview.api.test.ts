@@ -1,0 +1,113 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BacklogIssueData, BacklogSource, Task, TaskOverview } from "@switchboard/protocol";
+import { loadConfig } from "./config.ts";
+import { NO_HISTORY, SCRIPT, fakeAdapter, startServer } from "./api-test-harness.ts";
+
+const SRC: BacklogSource = { service: "github", host: "github.com", repository: "acme/overview", project: { owner: "acme", number: 1 } };
+const issue = (number: number, more: Partial<BacklogIssueData> = {}): BacklogIssueData => ({ number, title: `Issue ${number}`, url: "", state: "OPEN", stateReason: null, body: "", labels: ["type:task"], milestone: null, parent: null, subIssues: [], createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", closedAt: null, ...more });
+const PBI = ["## ユーザーストーリー", "利用者として、状況を読みたい。", "", "## 到達点 / 受け入れ条件", ...[1, 2, 3, 4, 5, 6].map((n) => `- [${n <= 2 ? "x" : " "}] ${n}. 条件 ${n}`)].join("\n");
+const pull = (number: number, closes: number[]) => ({ number, state: "OPEN", isDraft: false, labels: [], closes, mergeCommit: null, updatedAt: "2026-12-02T00:00:00Z", files: null, closedAt: null, mergedAt: null, head: null });
+const mkTask = (id: string, workspaceId: string | null, stage: Task["stage"]): Task => {
+  const at = Date.now();
+  return { id, workspaceId, title: "t", stage, runner: "claude", cwd: "/x", scope: ["/x"], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: at, createdAt: at, updatedAt: at } as unknown as Task;
+};
+
+let home: string;
+let core: Awaited<ReturnType<typeof startServer>>;
+let base: string;
+const ghCalls: string[][] = [];
+const overview = async (id: string) => (await fetch(`${base}/api/tasks/${id}/overview`)).json() as Promise<TaskOverview>;
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), "switchboard-test-"));
+  // a gh that fails the test when anything asks it: the overview reads stored values only
+  const gh = async (args: string[]) => { ghCalls.push(args); throw new Error(`gh was called: ${args.join(" ")}`); };
+  core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, dryRunRestart: true, gh });
+  base = `http://127.0.0.1:${core.server.port}`;
+  const ws = core.db.upsertWorkspace({ path: join(home, "overview-ws"), name: "overview", kind: "repo" });
+  core.db.setWorkspaceBacklogSource(ws.id, SRC);
+  core.db.putBacklogSnapshot(SRC, {
+    cursor: null, syncedAt: 4242,
+    records: [
+      { objectKind: "issue", externalId: "I_1", remote: issue(7131, { title: "PBI", body: PBI, labels: ["type:pbi"], subIssues: [7133, 7134, 7135] }), fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_3", remote: issue(7133, { title: "core" }), fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_4", remote: issue(7134, { title: "web", state: "CLOSED" }), fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_5", remote: issue(7135, { title: "summary" }), fetchState: "fetched" },
+      { objectKind: "pull-request", externalId: "PR_9", remote: pull(9001, [7133]) as never, fetchState: "fetched" },
+    ],
+  });
+  core.db.insertTask(mkTask("tsk_stage", ws.id, { issue: 7131, action: "complete" }));
+  core.db.insertTask(mkTask("tsk_missing", ws.id, { issue: 9999, action: "complete" }));
+  core.db.insertTask(mkTask("tsk_plain", null, null));
+  core.db.insertTask(mkTask("tsk_cloud", null, null));
+  core.db.sqlite.query("UPDATE tasks SET execution_mode = 'cloud' WHERE id = ?").run("tsk_cloud");
+  const t0 = Date.now() - 1_000_000;
+  core.db.appendEventAt("tsk_stage", { t: "message.delta", role: "user", text: "PBI #7131 を進めて" }, t0);
+  core.db.appendEventAt("tsk_stage", { t: "tool.call", id: "c1", name: "Bash", summary: "ops-kit backlog view #7133" }, t0 + 10);
+  core.db.appendEventAt("tsk_stage", { t: "session.end", status: "ok", summary: "done" }, t0 + 20);
+  core.db.appendEventAt("tsk_missing", { t: "message.delta", role: "user", text: "9999 を進めて" }, t0);
+  core.db.appendEventAt("tsk_plain", { t: "message.delta", role: "user", text: "ただの依頼" }, t0);
+});
+
+afterAll(async () => {
+  await core.stop();
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("保存した PBI の工程の Task: ねらい・受け入れ条件 6 行・子 Task 3 件が入り、保存した時刻が出る", async () => {
+  const o = await overview("tsk_stage");
+  const b = o.what.backlog!;
+  expect(b.aim).toBe("利用者として、状況を読みたい。");
+  expect(b.criteria).toHaveLength(6);
+  expect(b.criteria.filter((c) => c.checked)).toHaveLength(2);
+  expect(b.children.map((c) => [c.number, c.title, c.closed, c.pulls, c.current])).toEqual([[7133, "core", false, [{ number: 9001, state: "OPEN" }], true], [7134, "web", true, [], false], [7135, "summary", false, [], false]]);
+  expect(b.children[0]!.firstAt).not.toBeNull();
+  expect(b.children[2]!.firstAt).toBeNull();
+  expect(b.fetchedAt).toBe(4242);
+  expect(o.what.backlogMissing).toBe(false);
+});
+
+test("保存値が無い: 最初の依頼に落ちて backlogMissing。Issue に紐づかない Task は Backlog を持たない。gh は呼ばれない", async () => {
+  const missing = await overview("tsk_missing");
+  expect(missing.what).toMatchObject({ backlog: null, backlogMissing: true, firstRequest: "9999 を進めて" });
+  expect(await overview("tsk_plain")).toMatchObject({ what: { backlog: null, backlogMissing: false, firstRequest: "ただの依頼" } });
+  expect(ghCalls).toEqual([]);
+});
+
+test("無い Task と Cloud の Task は 404", async () => {
+  expect((await fetch(`${base}/api/tasks/nope/overview`)).status).toBe(404);
+  expect((await fetch(`${base}/api/tasks/tsk_cloud/overview`)).status).toBe(404);
+});
+
+test("events 1,000 件（会話の 1 ページ 200 件より多い）の Task: 数が入れた記録と一致し、記録を足すと応答が変わる", async () => {
+  core.db.insertTask({ ...mkTask("tsk_big", null, null), status: "running" });
+  const t0 = Date.now() - 500_000;
+  // 10 turns of 100 records: 1 user + 40 tool calls (every 4th result fails, so no run of 3) + 40 results + 18 said + the end
+  let n = 0;
+  for (let turn = 0; turn < 10; turn++) {
+    core.db.appendEventAt("tsk_big", { t: "message.delta", role: "user", text: `依頼 ${turn}` }, t0 + n++);
+    for (let i = 0; i < 40; i++) {
+      core.db.appendEventAt("tsk_big", { t: "tool.call", id: `c${turn}-${i}`, name: "Bash", summary: `cmd ${i}` }, t0 + n++);
+      core.db.appendEventAt("tsk_big", { t: "tool.result", id: `c${turn}-${i}`, ok: i % 4 !== 0, summary: "" }, t0 + n++);
+    }
+    for (let i = 0; i < 18; i++) core.db.appendEventAt("tsk_big", { t: "status", text: "s" }, t0 + n++);
+    core.db.appendEventAt("tsk_big", { t: "session.end", status: "ok", summary: `結果 ${turn}` }, t0 + n++);
+  }
+  expect(core.db.listEvents("tsk_big")).toHaveLength(1000);
+  const o = await overview("tsk_big");
+  expect(o.counts).toMatchObject({ turns: 10, tools: 400, toolFailures: 100, stops: 0, denials: 0 });
+  expect(o.turns).toHaveLength(10);
+  expect(o.lastSeq).toBe(1000);
+  expect(o.now).not.toBeNull();
+  core.db.appendEvent("tsk_big", { t: "tool.call", id: "late", name: "Edit", summary: "edit a.ts" });
+  core.db.appendEvent("tsk_big", { t: "error", message: "boom" });
+  const after = await overview("tsk_big");
+  expect(after.counts.tools).toBe(401);
+  expect(after.counts.turns).toBe(11);
+  expect(after.now).toMatchObject({ turn: 11, lastTool: { name: "Edit", summary: "edit a.ts" } });
+  expect(after.notable.at(-1)!.text).toBe("エラー: boom");
+  expect(after.lastSeq).toBe(1002);
+});

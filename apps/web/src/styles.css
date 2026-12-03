@@ -3,7 +3,7 @@
   --ink: #1b232c; --ink2: #4b5563; --ink3: #7b8592;
   --acc: #0f6e73; --acc-soft: #d9ecec; --acc-ink: #0a4e52;
   --amber: #b7791f; --amber-soft: #f6e7c8; --red: #b4423a; --green: #2f7d4f;
-  --claude: #b85c38; --codex: #3b4252; --dak: #0f6e73;
+  --claude: #b85c38; --codex: #3b4252; --added: #0f6e73;
   --chrome: #e9ece6; --sel: #e3efef;
   --sans: "IBM Plex Sans JP", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
   --mono: "IBM Plex Mono", "SF Mono", Menlo, monospace;
@@ -15,7 +15,7 @@
     --ink: #e7e9e4; --ink2: #b4bac2; --ink3: #7f8892;
     --acc: #5fb7ba; --acc-soft: #173a3c; --acc-ink: #9ed8da;
     --amber: #d9a24a; --amber-soft: #3a2e17; --red: #d9776f; --green: #6fbf8a;
-    --claude: #d98a66; --codex: #aeb6c4; --dak: #5fb7ba;
+    --claude: #d98a66; --codex: #aeb6c4; --added: #5fb7ba;
     --chrome: #232930; --sel: #1e3436;
   }
 }
@@ -83,7 +83,7 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .tag { display: inline-block; margin-left: 6px; font: 400 9.5px/1.4 var(--mono); padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink3); }
 .tag.origin { border-color: var(--amber); color: var(--amber); white-space: nowrap; flex: none; }
 .tag.machine { white-space: nowrap; flex: none; max-width: 9ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-.tag.shadow { border-color: var(--dak); color: var(--dak); white-space: nowrap; flex: none; }
+.tag.shadow { border-color: var(--added); color: var(--added); white-space: nowrap; flex: none; }
 .tag.shadow.stopped { opacity: .55; }
 .composer-hint { padding: 0 14px 8px; }
 .hint .warn { color: var(--amber); }
@@ -173,7 +173,7 @@ select.model-select { max-width: 100%; min-width: 0; font-size: 12px; }
 .pill { display: inline-block; font: 400 10px/1.5 var(--mono); padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink2); white-space: nowrap; }
 .pill.claude { border-color: var(--claude); color: var(--claude); }
 .pill.codex { border-color: var(--codex); color: var(--codex); }
-.pill.dak { border-color: var(--dak); color: var(--dak); }
+.pill.added { border-color: var(--added); color: var(--added); }
 
 .task .task-head { display: flex; align-items: baseline; gap: 12px; }
 /* The head stays at the top of the scroll area: a long conversation's end and the head's tabs / 詳細 are seen together.
@@ -324,6 +324,33 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .subtabs button { border: 0; background: transparent; padding: 4px 10px; border-radius: 4px; color: var(--ink3); }
 .subtabs button.on { background: var(--sel); color: var(--ink); }
 .diffs { overflow-y: auto; padding: 8px 0; }
+/* 状況 tab: cards one under another; every long line wraps, nothing sets a width */
+.overview { flex: 1 0 auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0; min-width: 0; }
+.overview[hidden] { display: none; }
+.ov-card { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 8px 12px; min-width: 0; }
+.ov-card h3 { margin: 0 0 6px; font-size: 12px; color: var(--ink3); font-weight: 600; }
+.ov-card h4 { margin: 8px 0 4px; font-size: 12px; font-weight: 600; }
+.ov-card p { margin: 4px 0; overflow-wrap: anywhere; }
+.ov-aim { white-space: pre-wrap; }
+.ov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ov-list li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.ov-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ov-sub { display: block; }
+.ov-mark { flex: none; min-width: 2em; font-size: 11px; color: var(--ink3); }
+.ov-child.now .ov-mark { color: var(--acc); font-weight: 600; }
+.ov-child.done .ov-text { color: var(--ink3); }
+.ov-crit.checked .ov-text { color: var(--ink3); }
+.ov-notable .tag { flex: none; margin-left: 0; }
+.ov-line { overflow-wrap: anywhere; }
+.ov-more { margin-top: 4px; }
+.ov-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin: 0; }
+.ov-counts div { min-width: 0; }
+.ov-counts dt { font-size: 11px; }
+.ov-counts dd { margin: 0; font-size: 16px; }
+.ov-turn { flex-direction: column; gap: 2px; align-items: stretch; border-top: 1px solid var(--line2); padding-top: 4px; }
+.ov-turn:first-child { border-top: 0; padding-top: 0; }
+.ov-turn-head { display: flex; gap: 8px; flex-wrap: wrap; }
+.ov-running { color: var(--acc); }
 .artifacts { flex: 1 0 auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 0; }
 .artifacts[hidden] { display: none; }
 .art-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
@@ -372,7 +399,7 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .bar i { display: block; }
 .bar i.claude, .legend i.claude { background: var(--claude); }
 .bar i.codex, .legend i.codex { background: var(--codex); }
-.bar i.dak, .legend i.dak { background: var(--dak); }
+.bar i.added, .legend i.added { background: var(--added); }
 .bar-col .lbl { text-align: center; font: 10px var(--mono); color: var(--ink3); margin-top: 4px; }
 .legend { display: flex; gap: 14px; font-size: 11px; color: var(--ink3); }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; }
@@ -438,6 +465,8 @@ table.flow-table tr[data-tone="faster"] td { color: var(--green); font-weight: 5
 /* `.compose label` stacks its content (flex-direction: column); the checkbox sits beside its text. */
 .compose label.toggle, label.toggle { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
 label.toggle input { margin: 0; }
+/* the row's own name keeps its width beside a long note: on a phone the note wraps, the name does not (a connection's label can be long: past 28ch it is cut with an ellipsis; a length of its own, since a share of the label is a share of the name) */
+label.toggle.shadow > .name { white-space: nowrap; flex: none; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
 label.toggle.off { opacity: .45; cursor: default; }
 
 /* attachments */

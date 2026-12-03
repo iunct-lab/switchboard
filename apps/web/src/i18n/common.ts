@@ -50,7 +50,6 @@ export const common = msgs({
 
   // runners.ts: why a custom runner cannot be added
   runnerNameRule: { ja: "名前は英小文字・数字・- で 32 文字まで（先頭は英小文字か数字）", en: "The name is lowercase letters, digits and -, up to 32 characters (starting with a lowercase letter or a digit)" },
-  runnerNameDak: { ja: "dak は SWITCHBOARD_DAK_URL の DAK の名前です（別の名前に）", en: "dak is the name of the DAK at SWITCHBOARD_DAK_URL (choose another name)" },
   runnerExists: { ja: "custom:{name} は既にあります（変えるなら削除して足し直す）", en: "custom:{name} already exists (to change it, delete it and add it again)" },
   runnerUrlRule: { ja: "URL は http:// か https:// で始まる形で", en: "The URL starts with http:// or https://" },
   customAborted: { ja: "接続を切りました。このサーバが処理を止めたかは分かりません。", en: "The connection was closed. Whether this server stopped its work is not known." },

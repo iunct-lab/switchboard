@@ -7,7 +7,7 @@ the OpenAI subscription). It is a choice the user makes on the settings screen, 
 
 - The setting is `bedrock` in the daemon settings: runner to `{ region }`. No row (the default) means the runner runs on
   its own login. Only a runner whose adapter can name a model by its Bedrock id (`bedrockModel`) can be switched: Claude and Codex;
-  DAK cannot.
+  an ADK / AG-UI runner cannot.
 - Only the region is saved. There is no field for a key, a profile or a token, and none is read.
 - It takes effect for the tasks that start after the change; a running task keeps what it started with. A session is not
   meant to be resumed across the two without starting over.

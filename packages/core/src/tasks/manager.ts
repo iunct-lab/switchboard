@@ -208,10 +208,7 @@ export class TaskManager extends TaskSettings {
    */
   private startShadow(primary: Task, input: NewTaskInput, promptFor: (runner: RunnerId) => string, atts: Attachment[]) {
     if (primary.executionMode === "cloud") return;
-    // The saved default is for the built-in runners: a Task on an ADK server added in Settings gets a shadow only when
-    // its creation asks for one (a second runner on the same prompt is not what that server's agent was added for).
-    const saved = primary.runner.startsWith("custom:") ? null : (this.defaultShadowRunner?.() ?? null);
-    const runner = input.shadowRunner === undefined ? saved : input.shadowRunner;
+    const runner = input.shadowRunner === undefined ? (this.defaultShadowRunner?.() ?? null) : input.shadowRunner;
     if (!runner) return;
     if (runner === primary.runner) {
       this.record(primary.id, { t: "status", text: `並走（${runner}）は主ランナーと同じなので作りません` });

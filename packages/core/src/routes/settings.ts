@@ -5,16 +5,6 @@ import { subagentModelAlias } from "../backlog-prompt.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { SETTINGS_KEY } from "../server/helpers.ts";
 
-/** A runner the parallel-run default and a kind's parallel run may name: detected, and not a custom server. */
-function shadowChoosable(sc: Pick<ServerContext, "adapterMap">, runner: string): boolean {
-  return sc.adapterMap.has(runner as RunnerId) && !runner.startsWith("custom:");
-}
-
-/** The 400 text for a runner shadowChoosable refuses: "not installed" only when it was not detected. */
-function shadowRefusal(sc: Pick<ServerContext, "adapterMap">, runner: string): string {
-  return sc.adapterMap.has(runner as RunnerId) ? `runner "${runner}" cannot be a parallel run default` : `runner "${runner}" is not installed`;
-}
-
 /** The routes under /api/settings. */
 export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "savedModels" | "settings" | "json" | "runnerInfo" | "settingsDefaults" | "strong" | "bad" | "tasks" | "db" | "logOp" | "armPromotionCheck" | "armCliUpdateCheck">): Routes {
   return {
@@ -127,7 +117,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
           next.bedrock[runner] = { region: v.region };
         }
         // The model choices: the whole list per runner, null = back to the bundled list. A runner that has no
-        // list of its own (dak: its model is set on its side) or is not detected cannot have one. The id is not checked
+        // list of its own (an ADK app: its model is set on its side) or is not detected cannot have one. The id is not checked
         // against the CLI (`--model` takes any id); a blank or repeated one, or an empty list, is refused.
         for (const [runner, list] of Object.entries(data.models ?? {})) {
           if (list === null) {
@@ -137,7 +127,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
           const adapter = sc.adapterMap.get(runner as RunnerId);
           if (!adapter) return sc.bad(`runner "${runner}" is not installed`);
           if (!adapter.models?.length) return sc.bad(`runner "${runner}" has no model list`);
-          // an empty list would read as a runner with no list (the screens show it like dak); null is the way back
+          // an empty list would read as a runner with no list (the screens show it like an ADK app); null is the way back
           if (!list.length) return sc.bad("model list is empty; send null to go back to the bundled list");
           const rows = list.map((m) => ({ value: m.value.trim(), label: m.label.trim() || m.value.trim() }));
           if (rows.some((m) => !m.value)) return sc.bad("model id is empty");
@@ -172,7 +162,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
         if (data.outbound) next.outbound = { ...next.outbound, ...data.outbound };
         // Shadow run: the default shadow runner must be detected; null switches the default off.
         if (data.shadowRunner !== undefined) {
-          if (!shadowChoosable(sc, data.shadowRunner)) return sc.bad(shadowRefusal(sc, data.shadowRunner));
+          if (data.shadowRunner !== null && !sc.adapterMap.has(data.shadowRunner)) return sc.bad(`runner "${data.shadowRunner}" is not installed`);
           next.shadowRunner = data.shadowRunner;
         }
         // The automatic judgement: a partial patch; a runner that is not detected cannot be chosen
@@ -275,8 +265,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
             // a shadow is another runner than the one the kind starts on, and one that is detected
             if (choice.shadow && choice.shadow !== "off") {
               if (choice.shadow === choiceRunner) return sc.bad("shadowRunner must differ from runner");
-              // one chosen in this PATCH must be choosable; one saved earlier stays through a change of another field as long as it is detected
-              if (shadowPatch !== undefined ? !shadowChoosable(sc, choice.shadow) : !sc.adapterMap.has(choice.shadow)) return sc.bad(shadowRefusal(sc, choice.shadow));
+              if (!sc.adapterMap.has(choice.shadow)) return sc.bad(`runner "${choice.shadow}" is not installed`);
             }
             if (!choice.runner && !choice.permissionMode && !choice.budgetUsd && !choice.shadow && !choice.model && !choice.effort) delete next.autoStart.byKind[kind];
             else next.autoStart.byKind[kind] = choice;

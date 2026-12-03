@@ -2,7 +2,7 @@
   "name": "switchboard",
   "private": true,
   "version": "0.0.1",
-  "description": "Local control plane for coding agents (Claude Code, Codex, DAK): one screen, one knowledge base, one ledger.",
+  "description": "Local control plane for coding agents (Claude Code, Codex, and ADK / AG-UI agents): one screen, one knowledge base, one ledger.",
   "license": "Apache-2.0",
   "workspaces": [
     "packages/*",

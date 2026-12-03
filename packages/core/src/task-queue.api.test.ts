@@ -326,7 +326,7 @@ describe("core daemon", () => {
       const adapters = new Map<RunnerId, RunnerAdapter>([
         ["claude", fakeAdapter(SCRIPT, { lingers: true, gate: hold })], // its turn stays in flight: it holds a slot
         ["codex", fakeAdapter(quick)],
-        ["dak", fakeAdapter(quick, { id: "dak", starts: shadowStarts })],
+        ["custom:sample", fakeAdapter(quick, { id: "custom:sample", starts: shadowStarts })],
       ]);
       let max = 4;
       const tm = new TaskManager(db, adapters, () => undefined, { maxRunners: () => max });
@@ -334,7 +334,7 @@ describe("core daemon", () => {
         // each case: a primary and its shadow, both finished and closed; every slot taken; a resume of the shadow joins the queue
         const setup = async (title: string) => {
           max = 4;
-          const primary = tm.create({ cwd: home, title, prompt: title, runner: "codex", shadowRunner: "dak" });
+          const primary = tm.create({ cwd: home, title, prompt: title, runner: "codex", shadowRunner: "custom:sample" });
           const shadow = db.shadowTaskOf(primary.id)!;
           await waitFor(async () => ![primary.id, shadow.id].some((id) => ["running", "waiting"].includes(db.getTask(id)!.status)));
           await tm.releaseAndWait(primary.id);

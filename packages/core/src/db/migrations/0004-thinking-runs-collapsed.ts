@@ -5,7 +5,7 @@ import type { Migration } from "../migration.ts";
 const THINKING_JSON = JSON.stringify({ t: "status", text: "thinking" });
 
 function run(db: Database) {
-  // a run of status `thinking` (a DAK turn writes thousands) buried the reply under the transcript's tail; once, keep
+  // a run of status `thinking` (an ADK turn writes thousands) buried the reply under the transcript's tail; once, keep
   // each run's last row only — the task's last seq and ts do not move, and nothing reads the others (TaskManager now records one)
   if ((db.query("PRAGMA user_version").get() as { user_version: number }).user_version < 2) {
     db.transaction(() => {

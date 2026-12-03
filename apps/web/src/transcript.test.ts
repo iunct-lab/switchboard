@@ -170,7 +170,7 @@ describe("assistant generated attachments", () => {
 
   test("copied text names the assistant's files, and a file-only row adds no blank reply", () => {
     const t = foldTranscript(env([user("go"), file("out"), att("out"), { t: "tool.call", id: "1", name: "Write", input: {} }, said("ready")]));
-    expect(transcriptMarkdown(t.items, "dak")).toBe("### YOU\n\ngo\n\n### dak\n\n添付: out.png\n\n- Write …\n\n### dak\n\nready");
+    expect(transcriptMarkdown(t.items, "Sample agent")).toBe("### YOU\n\ngo\n\n### Sample agent\n\n添付: out.png\n\n- Write …\n\n### Sample agent\n\nready");
     expect(turnReply(t.items, t.items[0]!.key)).toEqual({ text: "ready", rows: 1 });
   });
 });

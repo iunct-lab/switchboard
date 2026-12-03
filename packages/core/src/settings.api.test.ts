@@ -76,7 +76,7 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toEqual({ runner: "claude", model: "", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await patch({ autoStart: { runner: "dak" } })).status).toBe(400); // not detected here
+      expect((await patch({ autoStart: { runner: "custom:sample" } })).status).toBe(400); // not detected here
       expect((await fetch(`${b}/api/settings`).then(j)).autoStart.runner).toBe("claude");
       expect((await patch({ autoStart: { model: "m1" } }).then(j)).autoStart).toEqual({ runner: "claude", model: "m1", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
       // a runner change on its own goes back to that runner's CLI default; with a model it takes the model
@@ -118,9 +118,9 @@ describe("core daemon", () => {
     }
   });
 
-  test("settings models: no row = the bundled list; PATCH adds, removes and reorders without a restart; null brings the bundled list back; an empty list, a blank or duplicate id, dak and an undetected runner are 400; Bedrock lists the saved list as Bedrock ids", async () => {
+  test("settings models: no row = the bundled list; PATCH adds, removes and reorders without a restart; null brings the bundled list back; an empty list, a blank or duplicate id, a custom runner and an undetected runner are 400; Bedrock lists the saved list as Bedrock ids", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-settings-models-"));
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { models: ["big", "small"], bedrockModel: (m) => ({ value: `global.${m.value}`, label: m.label }) }), fakeAdapter(SCRIPT, { id: "dak" })], { port: 0 });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { models: ["big", "small"], bedrockModel: (m) => ({ value: `global.${m.value}`, label: m.label }) }), fakeAdapter(SCRIPT, { id: "custom:sample" })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const models = async () => ((await fetch(`${b}/api/health`).then(j)).runners as { id: string; models: { value: string; label: string }[] }[]).find((r) => r.id === "claude")!.models;
@@ -133,7 +133,7 @@ describe("core daemon", () => {
       expect((await patch({ models: { claude: [opt("big", "Big"), opt("small")] } })).status).toBe(200); // removed and reordered
       expect(await models()).toEqual([opt("big", "Big"), opt("small")]);
       const saved = await fetch(`${b}/api/settings`).then(j);
-      for (const body of [{ claude: [] }, { claude: [opt(" ")] }, { claude: [opt("big"), opt(" big")] }, { dak: [opt("x")] }, { codex: [opt("x")] }]) {
+      for (const body of [{ claude: [] }, { claude: [opt(" ")] }, { claude: [opt("big"), opt(" big")] }, { "custom:sample": [opt("x")] }, { codex: [opt("x")] }]) {
         expect((await patch({ models: body })).status).toBe(400);
         expect(await fetch(`${b}/api/settings`).then(j)).toEqual(saved); // a refused PATCH saves nothing
       }
@@ -158,7 +158,7 @@ describe("core daemon", () => {
       asked.push(runner);
       return tables[runner]!();
     };
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { models: ["big", "small"] }), fakeAdapter(SCRIPT, { id: "dak" })], { port: 0, modelCatalog });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { models: ["big", "small"] }), fakeAdapter(SCRIPT, { id: "custom:sample" })], { port: 0, modelCatalog });
     const b = `http://127.0.0.1:${c.server.port}`;
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const candidates = () => fetch(`${b}/api/settings/model-candidates`).then(j);
@@ -184,7 +184,7 @@ describe("core daemon", () => {
       expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-opus-4-0", "Opus 4"), opt("claude-test-2", "Test 2")] });
       expect((await patch({ hiddenModels: { claude: null } })).status).toBe(200);
       expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-test-2", "Test 2")] });
-      for (const body of [{ dak: ["x"] }, { codex: ["x"] }]) expect((await patch({ hiddenModels: body })).status).toBe(400);
+      for (const body of [{ "custom:sample": ["x"] }, { codex: ["x"] }]) expect((await patch({ hiddenModels: body })).status).toBe(400);
       // a CLI not on PATH, an empty table, a failed read
       tables.claude = () => null;
       expect((await candidates())[0]).toEqual({ runner: "claude", error: "CLI が PATH に無い" });
@@ -217,7 +217,7 @@ describe("core daemon", () => {
       expect((await patch({ autoStart: { byKind: { complete: { model: "m-big" } } } }).then(j)).autoStart.byKind).toEqual({ check: { runner: "codex", model: "", effort: "" }, complete: { runner: "claude", model: "m-big", effort: "high" } });
       // over a kind's saved choice
       expect((await patch({ autoStart: { byKind: { check: { model: "gpt-mini", effort: "medium" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "codex", model: "gpt-mini", effort: "medium" });
-      expect((await patch({ autoStart: { byKind: { fix: { runner: "dak" } } } })).status).toBe(400); // not detected here
+      expect((await patch({ autoStart: { byKind: { fix: { runner: "custom:sample" } } } })).status).toBe(400); // not detected here
       const bad = await patch({ autoStart: { byKind: { check: { effort: "high" } } } }); // high is claude's, not codex's
       expect(bad.status).toBe(400);
       expect((await j(bad)).error).toContain('unknown effort "high"');
@@ -288,7 +288,7 @@ describe("core daemon", () => {
       expect((await patch({ autoStart: { byKind: { complete: { shadow: "off" } } } }).then(j)).autoStart.byKind.complete).toEqual({ model: "", effort: "", budgetUsd: 5, shadow: "off" });
       // the common runner is claude: a shadow on it, an undetected one and a budget of 0 are refused, and nothing is saved
       expect((await patch({ autoStart: { byKind: { complete: { shadow: "claude" } } } })).status).toBe(400);
-      expect((await patch({ autoStart: { byKind: { complete: { shadow: "dak" } } } })).status).toBe(400);
+      expect((await patch({ autoStart: { byKind: { complete: { shadow: "custom:sample" } } } })).status).toBe(400);
       expect((await patch({ autoStart: { byKind: { complete: { budgetUsd: 0 } } } })).status).toBe(400);
       expect((await get()).autoStart.byKind.complete).toEqual({ model: "", effort: "", budgetUsd: 5, shadow: "off" });
       // the kind's own runner is the one a shadow must differ from
@@ -313,9 +313,9 @@ describe("core daemon", () => {
     try {
       expect((await patch({ shadowRunner: "codex" })).status).toBe(200);
       expect((await fetch(`${b}/api/settings`).then(j)).shadowRunner).toBe("codex");
-      const refused = await patch({ shadowRunner: "dak" });
+      const refused = await patch({ shadowRunner: "custom:sample" });
       expect(refused.status).toBe(400);
-      expect(((await refused.json()) as { error: string }).error).toBe(`runner "dak" is not installed`);
+      expect(((await refused.json()) as { error: string }).error).toBe(`runner "custom:sample" is not installed`);
       expect((await fetch(`${b}/api/settings`).then(j)).shadowRunner).toBe("codex");
     } finally {
       await c.stop();
@@ -359,16 +359,16 @@ describe("core daemon", () => {
       expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toMatchObject({ fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
       expect((await patch({ autoStart: { fallback: ["codex", "claude"], fallbackAt: 0.85 } }).then(j)).autoStart).toMatchObject({ runner: "claude", fallback: ["codex", "claude"], fallbackAt: 0.85 });
       expect((await patch({ autoStart: { fallback: ["codex"] } }).then(j)).autoStart).toMatchObject({ fallback: ["codex"], fallbackAt: 0.85 });
-      for (const body of [{ autoStart: { fallback: ["codex", "dak"] } }, { autoStart: { fallbackAt: 0.4 } }, { autoStart: { fallbackAt: 1.1 } }]) expect((await patch(body)).status).toBe(400);
+      for (const body of [{ autoStart: { fallback: ["codex", "custom:sample"] } }, { autoStart: { fallbackAt: 0.4 } }, { autoStart: { fallbackAt: 1.1 } }]) expect((await patch(body)).status).toBe(400);
       expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toMatchObject({ fallback: ["codex"], fallbackAt: 0.85 }); // a refused PATCH saves nothing
       expect((await patch({ autoStart: { fallback: [] } }).then(j)).autoStart.fallback).toEqual([]);
       // a runner saved in the order that is no longer detected does not lock it: the order can be edited around it
       const saved = c.db.getSetting("settings", {}) as Record<string, any>;
-      c.db.setSetting("settings", { ...saved, autoStart: { ...saved.autoStart, fallback: ["codex", "dak"] } });
-      expect((await patch({ autoStart: { fallback: ["dak"] } }).then(j)).autoStart.fallback).toEqual(["dak"]);
-      expect((await patch({ autoStart: { fallback: ["dak", "codex"] } }).then(j)).autoStart.fallback).toEqual(["dak", "codex"]);
+      c.db.setSetting("settings", { ...saved, autoStart: { ...saved.autoStart, fallback: ["codex", "custom:sample"] } });
+      expect((await patch({ autoStart: { fallback: ["custom:sample"] } }).then(j)).autoStart.fallback).toEqual(["custom:sample"]);
+      expect((await patch({ autoStart: { fallback: ["custom:sample", "codex"] } }).then(j)).autoStart.fallback).toEqual(["custom:sample", "codex"]);
       expect((await patch({ autoStart: { fallback: ["codex"] } }).then(j)).autoStart.fallback).toEqual(["codex"]);
-      expect((await patch({ autoStart: { fallback: ["codex", "dak"] } })).status).toBe(400); // once out of the order, dak is new again
+      expect((await patch({ autoStart: { fallback: ["codex", "custom:sample"] } })).status).toBe(400); // once out of the order, custom:sample is new again
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -566,8 +566,8 @@ describe("core daemon", () => {
         { quotaAndResume: { retryDelayMs: 20_000_000 } }, // past the saved maximum of 4 h
         { quotaAndResume: { resumePrompt: "  " } },
         { judgeAndChoice: { judgeTimeoutMs: -5 } },
-        { judgeAndChoice: { judgeFallbackRunner: "dak" } }, // not detected here
-        { newDefaults: { taskRunner: "dak" } },
+        { judgeAndChoice: { judgeFallbackRunner: "custom:sample" } }, // not detected here
+        { newDefaults: { taskRunner: "custom:sample" } },
         { newDefaults: { scheduleCron: "bogus" } },
         { quotaAndResume: { maxLimitStops: 9 }, newDefaults: { scheduleCron: "bogus" } }, // the valid half is not saved either
       ]) {

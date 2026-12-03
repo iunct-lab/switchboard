@@ -19,15 +19,15 @@ describe("core daemon", () => {
     expect(metaBrief.text.endsWith("やってほしいこと:\n")).toBe(true);
 
     // under `home` (removed in afterAll): later tests list workspaces and expect every path to exist
-    const other = join(home, "Decentralized-Agent-Kit");
+    const other = join(home, "sample-agent-repo");
     mkdirSync(other);
     {
       writeFileSync(join(other, "docker-compose.yml"), "services: {}\n");
-      const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: other, name: "Decentralized-Agent-Kit" }) });
+      const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: other, name: "sample-agent-repo" }) });
       expect(r.status).toBe(201);
       const added = (await r.json()) as { id: string };
       const brief = await fetch(`${base}/api/workspaces/${added.id}/brief`).then(j);
-      expect(brief.text.startsWith(`あなたは Decentralized-Agent-Kit（${other}）のリポジトリで作業しています。`)).toBe(true);
+      expect(brief.text.startsWith(`あなたは sample-agent-repo（${other}）のリポジトリで作業しています。`)).toBe(true);
       expect(brief.text).not.toContain("Switchboard");
       expect(brief.text).toContain("起動: `docker compose up`。");
     }

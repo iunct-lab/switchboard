@@ -25,7 +25,7 @@ beforeAll(() => {
   store.write("rules/repo.md", `---\ntargets: [claude]\nrepo: ${ws.path}\n---\n## このリポジトリ\n- bun test を回す\n`);
   store.write("rules/other.md", "---\ntargets: [claude]\nrepo: /elsewhere/other\n---\n## 無関係\n");
   store.write("commands/triage-deps.md", "依存を triage する手順\n");
-  store.write("commands/dak/nightly.md", "夜間バッチ\n");
+  store.write("commands/sample/nightly.md", "夜間バッチ\n");
   store.write("notes/idea.md", "# アイデア\nまだ targets なし\n");
 });
 
@@ -90,8 +90,8 @@ describe("managed blocks", () => {
   });
 
   test("targetsOf keeps command namespaces; appliesTo matches repo paths exactly, not by basename", () => {
-    const cmd = store.list().find((d) => d.path === "commands/dak/nightly.md")!;
-    expect(targetsOf(cmd)).toEqual([{ target: "commands", relPath: ".claude/commands/dak/nightly.md" }]);
+    const cmd = store.list().find((d) => d.path === "commands/sample/nightly.md")!;
+    expect(targetsOf(cmd)).toEqual([{ target: "commands", relPath: ".claude/commands/sample/nightly.md" }]);
     const other: Workspace = { id: "x", name: "other", path: join(root, "other"), kind: "repo", createdAt: 0, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false };
     const doc = store.list().find((d) => d.path === "rules/other.md")!; // repo: /elsewhere/other
     expect(appliesTo(doc, other)).toBe(false);
@@ -105,7 +105,7 @@ describe("user-level plan / apply", () => {
   test("writes global rules and namespaced commands only at user level, warning for repo-scoped documents", () => {
     const preview = user();
     expect(preview.warnings.map((w) => w.path)).toEqual(["rules/other.md", "rules/repo.md"]);
-    expect(preview.files.map((f) => f.relPath)).toEqual([".claude/CLAUDE.md", ".claude/commands/dak/nightly.md", ".claude/commands/triage-deps.md", ".codex/AGENTS.md"]);
+    expect(preview.files.map((f) => f.relPath)).toEqual([".claude/CLAUDE.md", ".claude/commands/sample/nightly.md", ".claude/commands/triage-deps.md", ".codex/AGENTS.md"]);
     const claude = preview.files[0]!;
     expect(claude.sources).toEqual(["rules/global.md"]);
     expect(claude.abs).toBe(join(root, "user", ".claude", "CLAUDE.md"));

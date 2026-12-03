@@ -1112,8 +1112,8 @@ try {
     await tick(appKey2);
     await countIs(2, "two rows of acme/app");
   };
-  const holdBody = JSON.stringify({ taskId: "task_e2ehold", since: Date.now() - 60_000, schedules: ["a", "b"], base: "v1.0.0", promotion: true });
-  // (i) the hold is read on opening and again by 再読込, even when the list answers with the same fetchedAt: the line goes when the second answer is null
+  const holdBody = JSON.stringify([{ taskId: "task_e2ehold", workspaceId: keyOf(appKey).workspaceId, since: Date.now() - 60_000, schedules: ["a", "b"], base: "v1.0.0", promotion: true }]);
+  // (i) the hold is read on opening and again by 再読込, even when the list answers with the same fetchedAt: the line goes when the second answer is the empty list
   const listBody = await (await fetch(`${base}/api/backlog`)).text();
   const fetchedAt = (JSON.parse(listBody) as { fetchedAt: number }).fetchedAt;
   const listAnswers: number[] = [];
@@ -1122,7 +1122,7 @@ try {
       listAnswers.push((JSON.parse(listBody) as { fetchedAt: number }).fetchedAt);
       return { status: 200, body: listBody };
     }
-    if (path === "/api/bundle") return { status: 200, body: n === 1 ? holdBody : "null" };
+    if (path === "/api/bundle") return { status: 200, body: n === 1 ? holdBody : "[]" };
     return null;
   });
   await reopenBacklog();
@@ -1187,7 +1187,7 @@ try {
     await press(`document.querySelector('[data-select-bundle]')`, "the bundle button");
     await until(() => evaluate(`!!document.querySelector('dialog[data-bundle-confirm]')?.open`), "the bundle confirmation");
   };
-  assert((await (await fetch(`${base}/api/bundle`)).json()) === null, "no bundle before");
+  assert(((await (await fetch(`${base}/api/bundle`)).json()) as unknown[]).length === 0, "no bundle before");
   await openConfirm();
   const confirmText = await dialogText();
   const warning = "始めると、有効な定期実行を全部止め、入れ切るまで昇格を止めます";
@@ -1197,10 +1197,10 @@ try {
   await press(`document.querySelector('dialog[data-bundle-confirm] [data-bundle-cancel]')`, "やめる");
   await until(() => evaluate(`!document.querySelector('dialog[data-bundle-confirm]')?.open`), "the confirmation closed");
   await Bun.sleep(1_000);
-  assert((await (await fetch(`${base}/api/bundle`)).json()) === null, "やめる started a bundle");
+  assert(((await (await fetch(`${base}/api/bundle`)).json()) as unknown[]).length === 0, "やめる started a bundle");
   await openConfirm();
   await press(`document.querySelector('dialog[data-bundle-confirm] [data-bundle-start]')`, "まとめて始める");
-  const hold = await until(async () => ((await (await fetch(`${base}/api/bundle`)).json()) as { taskId: string } | null), "the bundle's hold") as { taskId: string };
+  const hold = await until(async () => ((await (await fetch(`${base}/api/bundle`)).json()) as Array<{ taskId: string }>)[0] ?? null, "the bundle's hold") as { taskId: string };
   const bundleTitle = `まとめて入れる: #${pa}, #${pb}`;
   const bundleTask = await until(async () => ((await (await fetch(`${base}/api/tasks`)).json()) as Array<{ id: string; title: string }>).find((t) => t.title === bundleTitle) ?? null, "the bundle's Task");
   assert(bundleTask.id === hold.taskId, `hold ${hold.taskId} / Task ${bundleTask.id}`);
@@ -1217,7 +1217,7 @@ try {
   await tick(appKey2);
   await countIs(2, "two rows while the bundle works");
   const heldGate = await evaluate(`(() => ({ disabled: document.querySelector('[data-select-bundle]')?.disabled ?? null, reason: document.querySelector('[data-select-bundle-reason]')?.textContent ?? '' }))()`) as { disabled: boolean | null; reason: string };
-  assert(heldGate.disabled === true && heldGate.reason.includes("束の作業中は始められません"), `held gate: ${JSON.stringify(heldGate)}`);
+  assert(heldGate.disabled === true && heldGate.reason.includes("の束の作業中は、") && heldGate.reason.includes("の束を始められません"), `held gate: ${JSON.stringify(heldGate)}`);
   await clearSelection();
   selectBar.bundle = { task: bundleTask.title, hold: hold.taskId };
   // (g) the old doors are gone: no folded bundle section, no per-row queue button, and 「まとめて入れる」 is on no screen but in the Task's title

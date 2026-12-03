@@ -315,7 +315,7 @@ describe("the API", () => {
   test("codex relays its device code; an unknown runner or a bad body is refused", async () => {
     const v = (await (await post("/api/runners/codex/login")).json()) as { code: string };
     expect(v.code).toBe("ABCD-EFGHI");
-    expect((await post("/api/runners/dak/login")).status).toBe(404);
+    expect((await post("/api/runners/custom:sample/login")).status).toBe(404);
     expect((await post("/api/runners/claude/login/code", { code: "" })).status).toBe(400);
   });
 

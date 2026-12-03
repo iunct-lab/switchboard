@@ -201,6 +201,19 @@ describe("repeatPaths and roundRows", () => {
     expect(row("size")!.blocker).toBe(16);
   });
 
+  test("a reviewer cell of any name counts as the main review unless it is the extra reviewer", () => {
+    const c = (body: string): PrComment[] => [{ pr: 1, body, created_at: "2026-11-01T00:00:00Z" }];
+    const body = "## レビュー対応\n| codex | 1 | 1 | 0 | 0 | 0 |\n| claude（修正の見直し、2 回目） | 2 | 2 | 0 | 0 | 0 |\n| sample | 4 | 4 | 0 | 0 | 0 |\n| other-name2 | 3 | 3 | 0 | 0 | 0 |";
+    expect(parseTriage(c(body), "sample").map((t) => [t.rule, t.fixed])).toEqual([["review", 1], ["review", 2], ["review", 3]]);
+    // no extra reviewer configured: every cell is a main review
+    expect(parseTriage(c(body)).map((t) => t.fixed)).toEqual([1, 2, 4, 3]);
+    expect(parseTriage(c(body), null).map((t) => t.fixed)).toEqual([1, 2, 4, 3]);
+    // the kit's `subagent` review is not counted, with or without an extra reviewer
+    const withSub = "## レビュー対応\n| codex | 1 | 1 | 0 | 0 | 0 |\n| subagent | 3 | 3 | 0 | 0 | 0 |";
+    expect(parseTriage(c(withSub)).map((t) => [t.rule, t.fixed])).toEqual([["review", 1]]);
+    expect(parseTriage(c(withSub), "sample").map((t) => [t.rule, t.fixed])).toEqual([["review", 1]]);
+  });
+
   test("the triage of one cell per rule: `claude（修正の見直し…）` is the main review", () => {
     expect(parseTriage(triageFx).filter((t) => t.pr === 5864 && t.rule === "review").map((t) => t.fixed)).toEqual([3, 2, 0, 1, 1, 1, 2]);
     expect(parseTriage(triageFx).filter((t) => t.pr === 5864 && t.rule === "responsibility")).toHaveLength(7);
@@ -208,8 +221,8 @@ describe("repeatPaths and roundRows", () => {
     const multi = parseTriage(c("## レビュー対応\n| codex（recheck size responsibility、2 回目） | 3 | 1 | 1 | 1 | 0 |"));
     expect(multi.map((t) => [t.rule, t.fixed, t.issued, t.notNeeded])).toEqual([["size", 1, 1, 1], ["responsibility", 1, 1, 1]]);
     expect(parseTriage(c("## レビュー対応\n| codex（recheck security:docs） | 2 | 2 | 0 | 0 | 0 |")).map((t) => [t.rule, t.fixed])).toEqual([["security:docs", 2]]);
-    const dak = parseTriage(c("## レビュー対応\n| dak | 1 | 1 | 0 | 0 | 0 |\n| dak（recheck size） | 2 | 2 | 0 | 0 | 0 |"));
-    expect(dak.map((t) => [t.rule, t.fixed])).toEqual([["size", 2]]);
+    const sample = parseTriage(c("## レビュー対応\n| sample | 1 | 1 | 0 | 0 | 0 |\n| sample（recheck size） | 2 | 2 | 0 | 0 | 0 |"), "sample");
+    expect(sample.map((t) => [t.rule, t.fixed])).toEqual([["size", 2]]);
     // a comment that does not begin with the heading is no triage
     expect(parseTriage(c("memo\n| claude | 1 | 1 | 0 | 0 | 0 |"))).toEqual([]);
   });

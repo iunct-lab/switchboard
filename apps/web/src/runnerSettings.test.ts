@@ -19,6 +19,13 @@ describe("runnerRows", () => {
     expect(runnerRows(codex).filter((r) => r.key.startsWith("subagent")).map((r) => r.editable)).toEqual([false, false]);
     expect(runnerRows(claude).filter((r) => r.key.startsWith("subagent")).map((r) => r.editable)).toEqual([true, true]);
   });
+  test("runnerRows gives the same rows to custom:sample and custom:other with the same reported capabilities", () => {
+    const caps = { models: [opt("m")], permissionModes: [{ value: "p", label: "p" }] };
+    expect(runnerRows(info({ id: "custom:sample", ...caps }))).toEqual(runnerRows(info({ id: "custom:other", ...caps })));
+    expect(runnerRows(info({ id: "custom:sample" }))).toEqual(runnerRows(info({ id: "custom:other" })));
+    expect(runnerRows(info({ id: "custom:sample" })).find((r) => r.key === "autoResume")?.editable).toBe(false);
+    expect(runnerRows(info({ id: "claude" })).find((r) => r.key === "autoResume")?.editable).toBe(true);
+  });
   test("an ADK runner still has all 7 rows, none editable", () => {
     const rows = runnerRows(adk);
     expect(rows).toHaveLength(7);
@@ -42,7 +49,7 @@ describe("runnerRows", () => {
     expect(modelsRowView(claude)).toEqual({ folded: true, list: true, candidates: true });
     expect(modelsRowView({ ...claude, loginKind: "bedrock" })).toEqual({ folded: true, list: true, candidates: true });
     expect(modelsRowView(adk)).toEqual({ folded: false, list: false, candidates: false });
-    expect(modelsRowView(info({ id: "dak" }))).toEqual({ folded: false, list: false, candidates: false });
+    expect(modelsRowView(info({ id: "custom:sample" }))).toEqual({ folded: false, list: false, candidates: false });
   });
 });
 

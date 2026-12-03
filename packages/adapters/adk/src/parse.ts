@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import type { AgentEvent, Attachment } from "@switchboard/protocol";
 
 /**
- * Pure mapping from Google ADK `POST /run_sse` events (`adk api_server`, or DAK's agent container, `adk web --a2a`) to
- * AgentEvent. Recorded against google-adk 2.x behind DAK @ e966c05 (text, tool calls, usage, attachments) and against
+ * Pure mapping from Google ADK `POST /run_sse` events (`adk api_server`, or an ADK app in a container, `adk web --a2a`) to
+ * AgentEvent. Recorded against google-adk 2.x (an ADK app, recorded 2026-09) (text, tool calls, usage, attachments) and against
  * `adk api_server` of google-adk 2.13.0 with a sample agent (both confirmation forms, an artifact; adk-replay.test.ts):
  *  - event.content.parts[].text (partial, not thought)   → message.delta (assistant), messageId = invocationId:segment
  *  - parts[].text with thought: true                      → status "thinking" (content not shown)
@@ -232,7 +232,7 @@ export function attachmentParts(attachments: Attachment[] = []): unknown[] {
   });
 }
 
-/** Answer a confirmation the way ADK expects (and DAK's CLI does): a functionResponse for `adk_request_confirmation` with `confirmed`. */
+/** Answer a confirmation the way ADK expects (and the ADK CLI does): a functionResponse for `adk_request_confirmation` with `confirmed`. */
 export function confirmationMessage(app: string, user: string, session: string, callId: string, confirmed: boolean, invocationId?: string): unknown {
   return {
     app_name: app,

@@ -345,13 +345,15 @@ export const settings = msgs({
 
   // ADK のエージェント
   adkUnreadable: { ja: "ADK の接続先を読めませんでした: {error}", en: "Could not read the ADK connections: {error}" },
-  adk: { ja: "ADK のエージェント（カスタムランナー）", en: "ADK agents (custom runners)" },
-  adkHint: { ja: "ADK または AG-UI を話すエージェントの接続先を足すと、再起動の後に Home のランナーに並びます。トークンの値は保存せず、環境変数の名前だけを保存します。DAK は SWITCHBOARD_DAK_URL で有効にし、ここには出ません。", en: "Add the address of an agent that speaks ADK or AG-UI and it appears among Home's runners after a restart. The token's value is not saved, only the environment variable's name. DAK is turned on with SWITCHBOARD_DAK_URL and does not appear here." },
+  adk: { ja: "接続先（ADK / AG-UI）", en: "Connections (ADK / AG-UI)" },
+  adkHint: { ja: "ADK または AG-UI を話すエージェントの接続先を足すと、再起動の後に Home のランナーに並びます。トークンの値は保存せず、環境変数の名前だけを保存します。", en: "Add the address of an agent that speaks ADK or AG-UI and it appears among Home's runners after a restart. The token's value is not saved, only the environment variable's name." },
   adkSentHere: { ja: "（依頼の文と添付がこのサーバへ送られます）", en: " (the request's text and attachments are sent to this server)" },
   adkToken: { ja: "トークン: ${name}", en: "Token: ${name}" },
   adkNoToken: { ja: "トークンなし", en: "No token" },
   nothingYet: { ja: "まだありません", en: "None yet" },
   adkApp: { ja: "アプリ名", en: "App name" },
+  adkSkipPrefix: { ja: "成果物から除く接頭辞（任意）", en: "Artifact prefix to skip (optional)" },
+  adkSkipPrefixShown: { ja: "除く接頭辞: {prefix}", en: "Prefix to skip: {prefix}" },
   adkTokenEnv: { ja: "トークンの環境変数名（任意）", en: "Token's environment variable name (optional)" },
   adkOffHost: { ja: "この URL はローカルではありません。依頼の文と添付がこのサーバへ送られます。", en: "This URL is not local. The request's text and attachments are sent to this server." },
   runnerKind: { ja: "種類", en: "Kind" },

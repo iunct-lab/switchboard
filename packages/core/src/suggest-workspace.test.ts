@@ -15,12 +15,15 @@ import { buildWorkspacePrompt, parseWorkspaceChoice, WorkspaceSuggester, type Wo
 // the same way as suggest-claude.jsonl: no `control_response` line, `system/init` keeps only what the parser reads.
 const fixture = recordingText("packages/core/fixtures/suggest-workspace-claude.jsonl");
 
+// The recording is kept outside git: the candidate it picked takes its id from the recorded answer
+const PICKED = /workspaceId\\?": \\?"(ws_[a-z0-9_]+)/.exec(fixture)?.[1] ?? "ws_sample";
+
 const WORKSPACES: Workspace[] = [
   { id: "ws_switchboard", name: "switchboard", path: "/Users/dev/work/switchboard", kind: "meta", createdAt: 1, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false },
-  { id: "ws_dak", name: "dak", path: "/Users/dev/work/dak", kind: "repo", createdAt: 2, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false },
+  { id: PICKED, name: "sample", path: "/Users/dev/work/sample", kind: "repo", createdAt: 2, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false },
   { id: "ws_blog", name: "blog", path: "/Users/dev/work/blog", kind: "repo", createdAt: 3, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false },
 ];
-const CTX: WorkspaceContext = { title: "dak の README の誤字を直す", prompt: "dak の README にあるインストール手順の誤字を直してください。", workspaces: WORKSPACES, runners: ["claude", "codex"] };
+const CTX: WorkspaceContext = { title: "sample の README の誤字を直す", prompt: "sample の README にあるインストール手順の誤字を直してください。", workspaces: WORKSPACES, runners: ["claude", "codex"] };
 
 const NO_HISTORY = { SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -58,7 +61,7 @@ describe("WorkspaceSuggester (recorded Claude replay)", () => {
     const usage: Array<Extract<AgentEvent, { t: "usage" }>> = [];
     const s = new WorkspaceSuggester({ adapter: replayAdapter(recorded, { starts }), cwd: "/tmp/switchboard-home/suggest", model: "claude-haiku-4-5", permissionMode: "plan", onUsage: (u) => usage.push(u) });
     const out = await s.suggest(CTX, new AbortController().signal);
-    expect(out.workspaceId).toBe("ws_dak");
+    expect(out.workspaceId).toBe(PICKED);
     expect(out.reason.length).toBeGreaterThan(0);
     expect(starts[0]).toMatchObject({ cwd: "/tmp/switchboard-home/suggest", scope: ["/tmp/switchboard-home/suggest"], model: "claude-haiku-4-5", permissionMode: "plan" });
     // one per model of the result's `modelUsage`
@@ -67,7 +70,7 @@ describe("WorkspaceSuggester (recorded Claude replay)", () => {
 
   test("no candidates, an id outside the candidates, and no answer all throw — nothing is chosen by default", async () => {
     const run = (events: AgentEvent[], workspaces = WORKSPACES) => new WorkspaceSuggester({ adapter: replayAdapter(() => events), cwd: "/tmp/h" }).suggest({ ...CTX, workspaces }, new AbortController().signal);
-    await expect(run(text('{"workspaceId": "ws_dak", "reason": "x"}'), [])).rejects.toThrow(/no workspace is registered/);
+    await expect(run(text(`{"workspaceId": "${PICKED}", "reason": "x"}`), [])).rejects.toThrow(/no workspace is registered/);
     await expect(run(text('{"workspaceId": "ws_elsewhere", "reason": "x"}'))).rejects.toThrow(/none of which is a registered workspace/);
     await expect(run(text("わかりません"))).rejects.toThrow(/no JSON object/);
     await expect(run([{ t: "session.end", status: "ok" }])).rejects.toThrow(/answered nothing/);
@@ -78,12 +81,12 @@ describe("WorkspaceSuggester (recorded Claude replay)", () => {
 
   test("parseWorkspaceChoice skips the echoed format line and reads fenced or nested answers", () => {
     expect(parseWorkspaceChoice('形式: {"workspaceId": "<候補の id のいずれか>", "reason": "…"}\n{"workspaceId": "ws_blog", "reason": "記事の話"}', WORKSPACES)).toEqual({ workspaceId: "ws_blog", reason: "記事の話" });
-    expect(parseWorkspaceChoice('```json\n{"answer": {"workspaceId": "ws_dak", "reason": " "}}\n```', WORKSPACES)).toEqual({ workspaceId: "ws_dak", reason: "（理由なし）" });
+    expect(parseWorkspaceChoice(`\`\`\`json\n{"answer": {"workspaceId": "${PICKED}", "reason": " "}}\n\`\`\``, WORKSPACES)).toEqual({ workspaceId: PICKED, reason: "（理由なし）" });
   });
 
   test("the prompt lists every candidate by id, name, kind, path and the head of its brief; the task is capped", () => {
     const p = buildWorkspacePrompt({ ...CTX, prompt: "あ".repeat(3000) });
-    expect(p).toContain("- id: ws_dak / name: dak / kind: repo / path: /Users/dev/work/dak");
+    expect(p).toContain(`- id: ${PICKED} / name: sample / kind: repo / path: /Users/dev/work/sample`);
     expect(p).toContain("あなたは Switchboard（このアプリ自身）のリポジトリで作業しています。");
     expect(p).not.toContain("あ".repeat(1201));
   });
@@ -150,8 +153,8 @@ describe("POST /api/tasks without cwd and workspaceId", () => {
     const cases: Array<{ adapters: RunnerAdapter[]; why: RegExp }> = [
       { adapters: [chooser([], () => "ws_elsewhere")], why: /none of which is a registered workspace/ },
       { adapters: [chooser([], () => null)], why: /no JSON object/ },
-      // the routing runner (claude by default) is not installed: only dak is
-      { adapters: [{ ...chooser([], () => null), id: "dak" }], why: /claude が未検出/ },
+      // the routing runner (claude by default) is not installed: only custom:sample is
+      { adapters: [{ ...chooser([], () => null), id: "custom:sample" }], why: /claude が未検出/ },
       // a runner with permission modes but no read-only one is not asked
       { adapters: [replayAdapter(() => text("{}"), { modes: ["auto"] })], why: /読み取り専用モードがありません/ },
     ];

@@ -18,9 +18,9 @@ export function resetLabel(resetsAt: number, now = Date.now()): string {
   return t(m.resetsAt, { time: jstClock(resetsAt * 1000, now) });
 }
 
-/** The quota rows grouped per runner: claude, codex, dak in that order (the Ledger's), then any other, each runner's rows as given. */
+/** The quota rows grouped per runner: claude, codex in that order (the Ledger's), then any other, each runner's rows as given. */
 export function quotaByRunner<T extends { runner: string }>(rows: T[]): Array<{ runner: string; rows: T[] }> {
-  const order = ["claude", "codex", "dak"];
+  const order = ["claude", "codex"];
   const runners = [...order.filter((r) => rows.some((q) => q.runner === r)), ...rows.map((q) => q.runner).filter((r, i, all) => !order.includes(r) && all.indexOf(r) === i)];
   return runners.map((runner) => ({ runner, rows: rows.filter((q) => q.runner === runner) }));
 }

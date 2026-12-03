@@ -26,11 +26,11 @@ test("logged out: ログアウト中 and the two login buttons, no logout button
   expect(h).not.toContain("ログアウト</button>");
 });
 
-test("codex has its own row with login, and dak has none", () => {
+test("codex has its own row with login, and a runner added in Settings has none", () => {
   const h = html(runner({ id: "codex", login: "expired" }));
   expect(h).toContain("Codex");
   expect(h).toContain("ログアウト中");
-  expect(html(runner({ id: "dak" as RunnerInfo["id"], login: "expired" }))).not.toContain("ログアウト中");
+  expect(html(runner({ id: "custom:sample", label: "Sample agent", login: "expired" }))).not.toContain("ログアウト中");
 });
 
 test("the four rows share one shape, Switchboard first; inside the host it has no button", () => {

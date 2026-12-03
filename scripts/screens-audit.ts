@@ -46,11 +46,14 @@ const SELECT_ONE = afterRows("[data-select]", "document.querySelector('[data-sel
 /** The first row ticked, then the PR-after-daemon button, which opens its confirmation; 「始める」 is not pressed. */
 const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...document.querySelectorAll('[data-select]')]) { b.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelector('[data-select-drive]:not([disabled])')) break; b.click(); } document.querySelector('[data-select-drive]:not([disabled])')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('dialog[data-drive-confirm][open]')) throw new Error('the drive confirmation did not open (no PBI with exactly one Task in this data)');`);
 
+/** The Task screen's 状況 tab, opened (the tab is the one after 会話). */
+const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')][1]; tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
+
 /** The header's screens and the Backlog's three layouts; `task` opens the newest stage Task (`taskId`). */
 export function screens(taskId: string | null): Screen[] {
   return [
     { name: "home", path: "/" },
-    ...(taskId ? [{ name: "task", path: `/task/${taskId}` }] : []),
+    ...(taskId ? [{ name: "task", path: `/task/${taskId}` }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
     { name: "ledger", path: "/ledger" },
     { name: "insights", path: "/insights" },
     { name: "backlog-list", path: "/backlog", layout: "list" as const },

@@ -7,7 +7,7 @@
 #   keywords            : any of these (case-insensitive) in the title or prompt
 #   kinds               : explicit task kind passed by the UI (design | research | review | maintenance | ...)
 #   workspaceKind       : "meta" (Switchboard itself) | "repo"
-# runner  : claude | codex | dak
+# runner  : claude | codex | custom:<name>
 # model   : model to propose (optional; a runner model id). Absent = the runner's CLI default
 # reason  : shown in the Task Brief as the recommendation's justification
 version: 1
@@ -35,13 +35,6 @@ rules:
     when: { workspaceKind: meta }
     runner: claude
     reason: Switchboard 自身の改善。構成図とテスト手順を Brief に同梱して対話で進める
-
-  - id: maintenance-routine
-    when:
-      kinds: [maintenance]
-      keywords: [依存, deps, dependency, dependencies, トリアージ, triage, 定型, nightly, 保守, lint, フォーマット, format]
-    runner: dak
-    reason: 定型の保守。DAK skill があれば DAK で足りる（ローカルモデルなら API 料金なし）。DAK の eval にも寄与する
 
   - id: single-repo-long
     when:

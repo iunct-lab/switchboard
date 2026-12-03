@@ -28,7 +28,7 @@ test("quotaAsOf and resetLabel: JST; a reset today is the clock only, another da
   expect(resetLabel(0, now)).toBe("—");
 });
 
-test("quotaByRunner: claude, codex, dak first in that order, other runners after, rows kept in order", () => {
+test("quotaByRunner: claude, codex first in that order, other runners after, rows kept in order", () => {
   const rows = [
     { runner: "codex", window: "seven_day" },
     { runner: "newrunner", window: "five_hour" },

@@ -68,7 +68,7 @@ export const RunnerInfo = z.object({
   version: z.string().optional(),
   path: z.string().optional(),
   note: z.string().optional(),
-  /** Modes the runner offers (empty = no knob; DAK). */
+  /** Modes the runner offers (empty = no knob; a runner added in Settings, such as an ADK app). */
   permissionModes: z.array(PermissionModeOption).default([]),
   /** Effective default for new tasks: the saved setting, else the adapter's default. */
   defaultPermissionMode: z.string().optional(),
@@ -81,13 +81,13 @@ export const RunnerInfo = z.object({
   subagents: z.boolean().optional(),
   /** Tasks of this runner stopped on the usage limit are resumed by the daemon once it lifts. */
   autoResume: z.boolean().optional(),
-  /** Models the runner offers (empty = the runner decides itself; DAK). */
+  /** Models the runner offers (empty = the runner decides itself; a runner added in Settings, such as an ADK app). */
   models: z.array(ModelOption).default([]),
-  /** Thinking efforts the runner offers (empty = the runner decides itself; DAK). */
+  /** Thinking efforts the runner offers (empty = the runner decides itself; a runner added in Settings, such as an ADK app). */
   efforts: z.array(ModelOption).default([]),
   /** What the CLI runs a task on when its model is left empty (the user's own CLI setting); absent = not known. */
   cliDefaultModel: z.string().optional(),
-  /** Absent = the runner has no login of its own (DAK). */
+  /** Absent = the runner has no login of its own (a runner added in Settings, such as an ADK app). */
   login: RunnerLogin.optional(),
   /** Which login `login: "ok"` is; absent = not known (an older CLI, another runner, or not logged in). `bedrock` = Amazon Bedrock, chosen in the settings or set in the CLI's own settings (`bedrockFrom`). */
   loginKind: LoginKind.optional(),

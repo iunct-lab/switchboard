@@ -582,7 +582,7 @@ test("start runner: a runner in the body starts that one Task on it over the kin
   const task = await (await start(base, 304, { action: "complete", runner: "codex", model: "gpt-x" })).json() as Task;
   expect(task).toMatchObject({ runner: "codex", model: "gpt-x" });
   expect(await settings()).toEqual(before);
-  expect((await start(base, 303, { action: "to-tasks", runner: "dak" })).status).toBe(409);
+  expect((await start(base, 303, { action: "to-tasks", runner: "custom:sample" })).status).toBe(409);
 });
 
 test("autoStart by kind: a kind whose runner is not detected starts on the common values", async () => {
@@ -631,25 +631,25 @@ test("autoStart budget by kind: a button Task and a backlog-next Task get the ki
 });
 
 test("autoStart shadow by kind: a button Task is mirrored to the kind's shadow, off is not mirrored, backlog-next is never mirrored", async () => {
-  const dak: RunnerAdapter = { id: "dak", detect: async () => ({ available: true }), start() { return { send() {}, respondPermission() {}, async abort() {}, async close() {}, exited: new Promise(() => {}) }; } };
-  const base = await boot(fakeGh().gh, [holdingClaude().adapter, dak]);
-  core!.db.setSetting("settings", { shadowRunner: "dak", autoStart: { runner: "claude", byKind: { close: { shadow: "off" }, complete: { shadow: "dak" }, "to-tasks": { shadow: "dak" } } } });
+  const sample: RunnerAdapter = { id: "custom:sample", detect: async () => ({ available: true }), start() { return { send() {}, respondPermission() {}, async abort() {}, async close() {}, exited: new Promise(() => {}) }; } };
+  const base = await boot(fakeGh().gh, [holdingClaude().adapter, sample]);
+  core!.db.setSetting("settings", { shadowRunner: "custom:sample", autoStart: { runner: "claude", byKind: { close: { shadow: "off" }, complete: { shadow: "custom:sample" }, "to-tasks": { shadow: "custom:sample" } } } });
   const mirrored = () => core!.db.listTasks().filter((t) => t.shadowOf !== null).map((t) => t.shadowOf);
   // backlog-next never mirrors, whatever the kinds and the common 並走 say
   closeTried();
   expect((await runSchedule(base, await backlogNextSchedule(base))).status).toBe(201);
   expect(startedTasks()).toHaveLength(2);
   expect(mirrored()).toEqual([]);
-  const close = await (await start(base, 308, { action: "close" })).json() as Task; // the common 並走 is dak, the kind says off
+  const close = await (await start(base, 308, { action: "close" })).json() as Task; // the common 並走 is custom:sample, the kind says off
   expect(mirrored()).toEqual([]);
   const check = await (await start(base, 307, { action: "check" })).json() as Task; // no value of its own: the common one
   expect(mirrored()).toEqual([check.id]);
   expect(close.id).not.toBe(check.id);
   // no common 並走: a button Task follows the kind's own
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", byKind: { check: { shadow: "dak" } } } });
+  core!.db.setSetting("settings", { autoStart: { runner: "claude", byKind: { check: { shadow: "custom:sample" } } } });
   const own = await (await start(base, 305, { action: "check" })).json() as Task;
   expect(mirrored().sort()).toEqual([check.id, own.id].sort());
-  expect(core!.db.listTasks().filter((t) => t.shadowOf === own.id).map((t) => t.runner)).toEqual(["dak"]);
+  expect(core!.db.listTasks().filter((t) => t.shadowOf === own.id).map((t) => t.runner)).toEqual(["custom:sample"]);
 });
 
 test("start: a second start while the first is running is 409 with its id; GET /api/backlog shows it as active", async () => {

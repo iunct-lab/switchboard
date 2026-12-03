@@ -13,7 +13,7 @@ import { startServer } from "./server.ts";
 // Test daemons must not read the developer's real ~/.claude/projects: point the importer at a folder that does not exist.
 const NO_HISTORY = { SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" };
 
-/** A runner that just stays alive (like DAK running in a container) so the task keeps a live session. */
+/** A runner that just stays alive (like an ADK app running in a container) so the task keeps a live session. */
 function idleAdapter(): RunnerAdapter {
   return {
     id: "claude",
@@ -289,7 +289,7 @@ describe("servers a Task gets", () => {
     const docs = { type: "http" as const, url: "http://127.0.0.1:9000/mcp" };
     const policy = { ...DEFAULT_POLICY, servers: { playwright: { ...playwright, workspaces: ["switchboard"] }, docs } };
     expect(mcpServersFor(policy, "switchboard")).toEqual({ playwright, docs });
-    expect(mcpServersFor(policy, "dak")).toEqual({ docs });
+    expect(mcpServersFor(policy, "custom:sample")).toEqual({ docs });
     expect(mcpServersFor(policy, null)).toEqual({ docs });
     expect(mcpServersFor(DEFAULT_POLICY, "switchboard")).toEqual({});
   });

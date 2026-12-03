@@ -21,7 +21,7 @@ fits:
 
 穴: `{{pbis}}` = 利用者が選んだ PBI の番号の並び。`{{reviewer}}` = 主レビュアーの呼び方（アプリのレビューの設定で決まる。別のランナーか、同じランナーの新しいセッション）。
 
-束の止め（定期実行と昇格の止め）と解除は `scripts/bundle.ts`、状態は `GET /api/bundle` が持つ。止める範囲はリポジトリで違う（`docs/design/releases-and-rescue.md`）。
+束の止め（定期実行と昇格の止め）と解除は `scripts/bundle.ts`、状態は `GET /api/bundle` が持つ。止めは workspace ごとに並び、ほかのリポジトリの束が並んで動いていることがある。`release` は自分の Task（アプリが Task に渡す Task の id）の止めだけを解き、ほかの束の止めは残る。止める範囲はリポジトリで違う（`docs/design/releases-and-rescue.md`）。
 
 ## entry bundle
 
@@ -29,7 +29,7 @@ fits:
 
 どの段でも:
 - main の作業ツリーでは作業しない。枝は `sb/bundle-<topic>`、worktree は CLAUDE.md の規則に従う
-- 始めたときの止め（`bun scripts/bundle.ts status` で見える。止めた定期実行の数と、昇格も止めているか。昇格も止める束の戻す先の版は `GET /api/bundle` の `base`）を確かめてから (3) に入る
+- 始めたときの止め（`bun scripts/bundle.ts status` で並んだ止めが見え、自分の Task の行に「この Task:」が付く。止めた定期実行の数と、昇格も止めているか。昇格も止める束の戻す先の版は `GET /api/bundle` の `base`）を確かめてから (3) に入る
 - 使用上限や会話の長さで止まって再開したら、スタックの PR と PBI の決定ログから済んだ段を読んで、続きから進める。段の終わりは各 PBI の決定ログに「YYYY-MM-DD: 束（Task <id>）の（<段の番号>）済み」と書き、(6) は「束（Task <id>）: スタックを入れ切った」（最後の PR をマージした直後）「束（Task <id>）: 止めを解いた」「束（Task <id>）: 昇格した」をそれぞれ書く。読むのは自分の Task の id の行だけ。止めを解くのと昇格は、自分の id の「スタックを入れ切った」がある場合だけ続きから行う（開いている PR が無いことや止めが残っていることからは決めない）
 
 1. **集める**: 各 PBI を `ops-kit backlog view <n> --fresh` で読む。外すもの（`needs-decision`・`on-hold` が付いたもの、外部や利用者の判断が関門のもの）は、理由を各 PBI の決定ログに 1 行書いて束から外す。残すものには「YYYY-MM-DD: 束（Task <id>）に入れた」と書き（<id> は環境変数 `OPS_KIT_TASK_ID`）、並列ガードの `claim` を取る
@@ -37,7 +37,7 @@ fits:
 3. **入れる**: 1 つの worktree・1 本の枝で、まとまりごとにサブエージェントへ並行に実装させる。途中の型検査と一式のテストは求めず、各自は自分のテストファイルだけ回す
 4. **合わせる**: 型検査と関係するテスト（コマンドはリポジトリの CLAUDE.md / AGENTS.md）で食い違いを直す。歯止めの検査（lint・file-size・public-docs・issue-refs など）は緩めず、製品の側を合わせる
 5. **攻める**: {{reviewer}}に main と読み比べさせ、指摘を「main と比べて後退」と「main と同じか良い」に分けさせる。後退だけ直し、残りは要望 Issue にする。安全の印のまとまりは、実装の直後に別のランナーが攻める側から読む
-6. **入れ切る**: まとまりごとの PR をスタックにし（`.claude/skills/stacked-pr-delivery/SKILL.md`）、全部の PR の指摘を処理してから、下から順にマージ判定 `scripts/merge-gate.ts` を通してマージする（`[聞く]` は判定が出す問いをそのまま Task の会話で聞く）。途中の版は昇格させない。最後の PR をマージしたら「スタックを入れ切った」の行を書き、`bun scripts/bundle.ts release` で止めを解く。そのあとの昇格は、リポジトリの CLAUDE.md / AGENTS.md に昇格の決まりがあるときだけ、その決まりのコマンドで行う（決まりが無いリポジトリでは昇格せず、「昇格した」の行も書かない）
+6. **入れ切る**: まとまりごとの PR をスタックにし（`.claude/skills/stacked-pr-delivery/SKILL.md`）、全部の PR の指摘を処理してから、下から順にマージ判定 `scripts/merge-gate.ts` を通してマージする（`[聞く]` は判定が出す問いをそのまま Task の会話で聞く）。途中の版は昇格させない。最後の PR をマージしたら「スタックを入れ切った」の行を書き、`bun scripts/bundle.ts release` で自分の束の止めを解く。そのあとの昇格は、リポジトリの CLAUDE.md / AGENTS.md に昇格の決まりがあるときだけ、その決まりのコマンドで行う（決まりが無いリポジトリでは昇格せず、「昇格した」の行も書かない）
 7. **確かめる**: マージの前に確かめられなかった受け入れ条件を、種類（画面・E2E・実ランナー・日数の観測）ごとに 1 つの要望 Issue にまとめ、各 PBI の結果節に残りとその要望の番号を書く。全部済んだ PBI だけ閉じる。閉じた PBI も残した PBI も、(1) で取った並列ガードの占有を `bun scripts/parallel-guard.ts release <PBI> <理由>` で外す（残す PBI は理由に残りの要望の番号を書く）
 
 返答に、束に入れた PBI と外した PBI（理由つき）、マージした PR、残りの段、聞いていること（あれば）を書いてください。

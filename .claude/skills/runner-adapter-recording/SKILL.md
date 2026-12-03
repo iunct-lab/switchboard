@@ -1,6 +1,6 @@
 ---
 name: runner-adapter-recording
-description: ランナーアダプタ（Claude / Codex / DAK）を書く・直すときの型。実ランナーの録画 fixture を取り、再生テストで AgentEvent への変換を固定し、偽サーバでセッション制御（確認・中断・再接続）を検証する。packages/adapters/* を触るときに読む。
+description: ランナーアダプタ（Claude / Codex / ADK・AG-UI の接続先）を書く・直すときの型。実ランナーの録画 fixture を取り、再生テストで AgentEvent への変換を固定し、偽サーバでセッション制御（確認・中断・再接続）を検証する。packages/adapters/* を触るときに読む。
 ---
 
 # Runner adapter: record, replay, fake server
@@ -19,7 +19,7 @@ permission.ask / permission.resolved / usage / quota / artifact / session.end / 
    どの版で録ったか（CLI バージョン、commit）を fixture 名かテスト冒頭に書く。
    - Claude: `claude -p --input-format stream-json --output-format stream-json`（`docs/design/claude-stream-json.md`）
    - Codex: `codex app-server` stdio JSON-RPC（`docs/design/codex-app-server.md`）
-   - DAK: ADK REST `POST /run_sse`（`docs/design/dak-adapter.md`。`docker compose up` で 127.0.0.1:8000）。DAK の録画は `packages/adapters/dak/fixtures/` のまま
+   - ADK: ADK REST `POST /run_sse`。`adk api_server` か、ADK の app を動かす container。録画は `packages/adapters/adk/fixtures/`（`docs/design/custom-adapter.md`）
    - **保存する前にアカウントの値を伏せる**（録画は枝 `recordings-vault` に送られる。ワイヤにはログインしている人の値が載る）。伏せる場所: Codex は `account/read` の答え（`account.email`・`userId`・`account.workspaceName`）、Claude は `initialize` の `control_response` の `account`（`email`・`organization`）と、`claude auth status` の出力を録るならその `email`・`orgId`・`orgName`。値は固定の置き換え（email は `user@example.invalid`、id は `00000000-0000-0000-0000-000000000000`、名前は `Example Org`）にし、キーと形は変えない（再生テストが読む形のまま）。保存の前に `grep -lE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}' <録画>` で、`example.com` / `example.invalid` / `anthropic.com`（コミットの `noreply`）以外の email が残っていないことを確かめる。アダプタはこれらの値をイベントに載せない（`session.test.ts` の「account of the usage-limit reports」）ので、伏せても再生の結果は変わらない
 2. **再生テスト**: fixture を parse 関数に流し `AgentEvent` の列を assert。`AgentEvent.parse(ev)` で schema 準拠も見る。
 3. **偽サーバ / 偽プロセス**でセッション制御を検証（`packages/adapters/adk/fixtures/fake-adk.ts` の型）: 確認要求 → 応答、途中エラー、
@@ -33,6 +33,6 @@ permission.ask / permission.resolved / usage / quota / artifact / session.end / 
 - 確認要求（permission.ask）が emit された直後に同期的に `respondPermission` されると、ストリーム終端の
   「まだ待ち」判定が外れて `session.end` が二重に出る → ターン内でフラグを立てて判定する。
 - ストリームがエラー終了したら開いている確認要求を deny で閉じる。`close()` は `graceMs` を尊重する。
-- DAK の `mcp_servers[].headers` はピン留めされた DAK 版では `make_mcp_toolset()` で捨てられる。Switchboard の
+- ADK の app の側の版によっては、`mcp_servers[].headers` が MCP の接続に渡されず捨てられる。Switchboard の
   `/mcp/<taskId>` は `?token=` も受けるので URL に入れる。主張はソースを読んで裏取りしてから書く。
-- テストが既定ポートの実サービスに当たると結果が変わる（DAK が 8000 で動いていた）。存在しない app 名や port 0 で隔離する。
+- テストが既定ポートの実サービスに当たると結果が変わる（既定のポートで実サービスが動いていることがある）。存在しない app 名や port 0 で隔離する。

@@ -13,7 +13,7 @@ import { lastAttempt, RETRY_DELAYS_MS, StopReport } from "./stops.ts";
 
 /**
  * Workspace MCP (proposal §3; per-task tokens are its local API auth).
- * The daemon is an MCP server so runners without their own file tools (DAK) — or Claude/Codex via --mcp-config — can
+ * The daemon is an MCP server so runners without their own file tools (such as an ADK app) — or Claude/Codex via --mcp-config — can
  * touch the local repository *through Switchboard's guards*:
  *   fs.list / fs.read / fs.grep   read within the task's scope only (realpath + prefix check, symlinks resolved);
  *                                 fs.read returns images as image content and other binaries as a blob resource

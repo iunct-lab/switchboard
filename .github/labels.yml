@@ -1,5 +1,5 @@
 # ラベル体系（宣言的）。`.github/workflows/labels.yml` が main への push で同期する。
-# 色は 6桁hex（# なし）。DAK の体系を踏襲している。
+# 色は 6桁hex（# なし）。ほかのリポジトリと同じ体系にしている。
 
 # --- 種別 / Type ---
 - name: bug

@@ -18,7 +18,7 @@ const LABELS: Record<LoginRow["id"], string> = { switchboard: "Switchboard", cla
 /**
  * The row of a runner's own login (claude, codex): the kind while logged in, with logout; "ログアウト中" while it ran out
  * or was logged out, with login; a note and no button while the tool is missing or the state is not known. A runner switched
- * to Amazon Bedrock (by the setting here, or by the CLI's own setting, which says where) says so, with neither (its own login is not in use). Runners without such a row (dak) give null.
+ * to Amazon Bedrock (by the setting here, or by the CLI's own setting, which says where) says so, with neither (its own login is not in use). Runners without such a row (one added in Settings) give null.
  * A kind that is not known (an older CLI) is left out, not guessed.
  */
 export function loginRowView(r: Pick<RunnerInfo, "id" | "login" | "loginKind" | "available" | "bedrockFrom">): LoginRow | null {

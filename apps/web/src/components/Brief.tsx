@@ -383,7 +383,7 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
                 {modeErr && <div className="hint warn">{modeErr}</div>}
               </>
             ) : (
-              <span>{t(m.modeDak)}</span>
+              <span>{t(m.modeNone)}</span>
             )}
           </span>
           <span>{t(m.session)}</span>

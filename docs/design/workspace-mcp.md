@@ -1,6 +1,6 @@
 # Workspace MCP — the daemon as an MCP server
 
-Added 2026-09-06 (skeleton) and 2026-09-05 (tokens). Proposal §3 "Workspace MCP". Runners that have no file tools of their own (DAK in a container) — or Claude Code / Codex pointed at it with `--mcp-config` — reach the local repository **through Switchboard's guards**, and every call lands on the task transcript.
+Added 2026-09-06 (skeleton) and 2026-09-05 (tokens). Proposal §3 "Workspace MCP". Runners that have no file tools of their own (an ADK agent in a container) — or Claude Code / Codex pointed at it with `--mcp-config` — reach the local repository **through Switchboard's guards**, and every call lands on the task transcript.
 
 ## Endpoint
 
@@ -12,7 +12,7 @@ POST /mcp/<taskId>?token=<token>  or  Authorization: Bearer <token>             
 - One endpoint per task, one **disposable token** per task (constant-time compared). Issued on demand while the task is running; revoked (401) once the task is over for good — terminal status *and* its runner process gone (exited, released after the idle window, aborted) — and at daemon shutdown. A follow-up on a "done" task whose process still lingers keeps using it.
 - One `McpServer` + `WebStandardStreamableHTTPServerTransport` **per MCP session** (`mcp-session-id`); the endpoint keeps a `Map<sessionId, {server, transport, lastSeen}>`. A session is only created by an `initialize` request (anything else without a session id is 400), at most `sessions.maxPerTask` (429), and expires after `sessions.idleMs` idle.
 - Issuing, copying, and revoking-and-reissuing the token are done from the collapsed `Workspace MCP` card in Settings (pick a task there: one that has not ended, is not archived, and does not run in the cloud). The Brief only lists the MCP servers handed to the task.
-- `SWITCHBOARD_PUBLIC_URL` sets the base URL handed out (e.g. `http://host.docker.internal:47831` for DAK). The daemon still listens where `SWITCHBOARD_HOST` says; see "Local API token".
+- `SWITCHBOARD_PUBLIC_URL` sets the base URL handed out (e.g. `http://host.docker.internal:47831` for an agent in a container). The daemon still listens where `SWITCHBOARD_HOST` says; see "Local API token".
 
 ## Tools
 
@@ -34,7 +34,7 @@ POST /mcp/<taskId>?token=<token>  or  Authorization: Bearer <token>             
 
 ## Staged writes (2026-09-06)
 
-`fs.write` / `fs.patch` store the proposed content together with the file's content at staging time (`staging` table). The Brief lists pending changes with a unified diff; **`適用`** writes the file (after re-checking the task scope and that the file did not change in the meantime → 409 `file changed since it was staged`), **`却下`** marks it rejected. The agent gets `{staged, status: "pending"}` back and is told the file is unchanged until the user decides — so a runner that expects its write to have happened must read the file again or wait. This is what makes unattended DAK runs safe to leave overnight: the morning is a review of diffs, not an audit of what already happened.
+`fs.write` / `fs.patch` store the proposed content together with the file's content at staging time (`staging` table). The Brief lists pending changes with a unified diff; **`適用`** writes the file (after re-checking the task scope and that the file did not change in the meantime → 409 `file changed since it was staged`), **`却下`** marks it rejected. The agent gets `{staged, status: "pending"}` back and is told the file is unchanged until the user decides — so a runner that expects its write to have happened must read the file again or wait. This is what makes unattended runs of such an agent safe to leave overnight: the morning is a review of diffs, not an audit of what already happened.
 
 `POST /api/tasks/:id/mcp/rotate` revokes the current token and issues a new one, for when a URL was handed to a container that should not keep it.
 
@@ -75,12 +75,12 @@ servers:
 - An entry of the wrong shape (a `name:` with no body, a `workspaces` that is not a list) is skipped unread and its name is written to the daemon's log at startup (the other entries and the Task's start are not stopped)
 - `mcp.yaml` is read once at startup. After editing it, restart the daemon; it takes effect from the next `claude -p` that starts (the Brief is computed from the current setting, so the Brief of a Task started before the restart also shows the new list)
 - `--mcp-config` is passed as a JSON argument, so the `env` / `headers` values are visible in `ps` on the same machine. Put secrets in environment variables or files that the MCP server itself reads
-- Not passed to Codex / DAK / Cloud Tasks (Codex's MCP is a separate mechanism; Cloud does not go through `buildArgs`). Workspace MCP (`/mcp/<taskId>` above) is not passed automatically
+- Not passed to Codex / ADK and AG-UI runners / Cloud Tasks (Codex's MCP is a separate mechanism; Cloud does not go through `buildArgs`). Workspace MCP (`/mcp/<taskId>` above) is not passed automatically, with one exception a person turns on: an AG-UI connection saved with its Workspace MCP option on gets the Task's own endpoint and token when its session starts (with passkey login on, only a connection whose URL is loopback; the connections are read when the daemon starts; `docs/design/custom-adapter.md`)
 - The Brief on the Task screen shows the names passed to that Task (`なし` when there are none) under `渡す MCP` in its `Workspace MCP` section. The contents are `mcpServers` in `GET /api/tasks/:id`
 
 ## Not yet
 
-- Staged writes (`fs.write` / `fs.patch` into a review queue) and one-shot endpoints per DAK run: tracked on 2026-09-06.
+- Staged writes (`fs.write` / `fs.patch` into a review queue) and one-shot endpoints per ADK run: tracked on 2026-09-06.
 - Rule-based auto-allow from Knowledge `approval:` frontmatter: tracked on 2026-09-06.
 
 ## Reporting a stop (2026-10-14)

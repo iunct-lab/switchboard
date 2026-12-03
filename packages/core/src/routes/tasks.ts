@@ -6,6 +6,7 @@ import { createdIssuesOf, deferredOf } from "../db.ts";
 import { measureFootprint } from "../footprint.ts";
 import { skillCommandTitle } from "../suggest-title.ts";
 import { evalRequestDraft } from "../evals.ts";
+import { overviewOf, storedBacklogOf } from "../task-overview.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
 import { otherMachineOf } from "../machine.ts";
@@ -207,6 +208,15 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
             : { repository: null, branch: null, dirty: null, unpushed: null, warnings: [cloudTransferNotice, "Cloud の開始には Workspace を明示選択してください。"] }
           : undefined;
         return sc.json({ ...(sc.suggestFor(input) ?? {}), source: sc.routing.source, problems: sc.routing.problems, ...(cloudPreparation ? { cloudPreparation } : {}) });
+      },
+    },
+    // The Task's situation, built from its whole record each time it is asked for (nothing is stored; docs/design/task-overview.md).
+    "/api/tasks/:id/overview": {
+      GET: (req) => {
+        const t = sc.db.getTask(String(req.params.id));
+        if (!t || t.executionMode === "cloud") return sc.bad("not found", 404);
+        const events = sc.db.listEvents(t.id);
+        return sc.json(overviewOf(t, events, storedBacklogOf(sc.db, t, events)));
       },
     },
     // The events: the last `limit` (200 by default; 0 = none, the rest only), or with ?before=<seq> the `limit` just

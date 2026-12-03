@@ -15,8 +15,8 @@ beforeAll(() => {
   const dir = join(root, "Knowledge");
   mkdirSync(join(dir, "rules"), { recursive: true });
   writeFileSync(
-    join(dir, "rules", "dak.md"),
-    `---\ntitle: DAK の規約\ntargets: [claude, codex, agents-md]\nrepo: /repos/dak\napproval: { confirm: ["docker-compose*.yml", ".github/**"] }\ntags: [dak]\n---\n## 規約\n- System ENABLES, Agent DECIDES\n- 変更にはテストを添える\n`,
+    join(dir, "rules", "sample.md"),
+    `---\ntitle: 見本の規約\ntargets: [claude, codex, agents-md]\nrepo: /repos/sample\napproval: { confirm: ["docker-compose*.yml", ".github/**"] }\ntags: [sample]\n---\n## 規約\n- System ENABLES, Agent DECIDES\n- 変更にはテストを添える\n`,
   );
   mkdirSync(join(dir, "notes"), { recursive: true });
   writeFileSync(join(dir, "notes", "2026-09-05-bff-streaming.md"), `# BFF をストリーミング対応にする\n\nADK の /run_sse をそのまま SSE で中継すれば足りるはず\n`);
@@ -36,11 +36,11 @@ describe("knowledge store", () => {
     expect(r.indexed).toBe(3); // README is only generated when the folder did not exist
     expect(r.errors).toEqual([]);
     const docs = store.list();
-    const dak = docs.find((d) => d.path === "rules/dak.md")!;
-    expect(dak.kind).toBe("rules");
-    expect(dak.title).toBe("DAK の規約");
-    expect(dak.frontmatter.targets).toEqual(["claude", "codex", "agents-md"]);
-    expect(dak.frontmatter.approval?.confirm).toEqual(["docker-compose*.yml", ".github/**"]);
+    const sample = docs.find((d) => d.path === "rules/sample.md")!;
+    expect(sample.kind).toBe("rules");
+    expect(sample.title).toBe("見本の規約");
+    expect(sample.frontmatter.targets).toEqual(["claude", "codex", "agents-md"]);
+    expect(sample.frontmatter.approval?.confirm).toEqual(["docker-compose*.yml", ".github/**"]);
     expect(docs.find((d) => d.path === "notes/2026-09-05-bff-streaming.md")?.title).toBe("BFF をストリーミング対応にする");
     expect(docs.find((d) => d.path === "loose.md")).toMatchObject({ kind: "other", title: "loose" });
     // a second scan with nothing changed is a no-op
@@ -52,12 +52,12 @@ describe("knowledge store", () => {
     expect(hits.map((h) => h.path)).toEqual(["notes/2026-09-05-bff-streaming.md"]);
     expect(hits[0]!.snippet).toContain("ストリーミング");
     expect(store.search("DECIDES tests").length).toBe(0); // AND semantics
-    expect(store.search("DECIDES テスト")[0]?.path).toBe("rules/dak.md");
+    expect(store.search("DECIDES テスト")[0]?.path).toBe("rules/sample.md");
     expect(store.search("   ")).toEqual([]);
     expect(toFtsQuery('abc "def* gh')).toEqual({ fts: '"abc" AND "def"', like: ["gh"] });
     // two-kanji words are shorter than a trigram: they still work, as LIKE filters
-    expect(store.search("規約").map((h) => h.path)).toEqual(["rules/dak.md"]);
-    expect(store.search("DECIDES 規約").map((h) => h.path)).toEqual(["rules/dak.md"]);
+    expect(store.search("規約").map((h) => h.path)).toEqual(["rules/sample.md"]);
+    expect(store.search("DECIDES 規約").map((h) => h.path)).toEqual(["rules/sample.md"]);
     expect(store.search("DECIDES 存在しない")).toEqual([]);
   });
 

@@ -10,7 +10,7 @@
 
 - [ ] packages/protocol（AgentEvent / RPC — 変更は互換性に注意）
 - [ ] packages/core
-- [ ] packages/adapters/claude · codex · dak
+- [ ] packages/adapters/claude · codex · adk · agui
 - [ ] apps/web
 - [ ] 文書 / infra (.github, scripts)
 

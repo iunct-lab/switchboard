@@ -138,7 +138,7 @@ the screen go through `add` and its scope.
 
 ## The agent's own registration
 
-A runner registers a report it made by writing one fence in its reply — the same for Claude, Codex and DAK, with no tool
+A runner registers a report it made by writing one fence in its reply — the same for Claude, Codex and an ADK / AG-UI agent, with no tool
 or MCP endpoint:
 
 ````
@@ -188,7 +188,7 @@ Checked by `packages/core/src/backlog-send-artifacts.test.ts` "issue artifacts" 
 
 ## Not done, by decision
 
-Watching the original, embedding a URL, DAK's own `artifact(file)` events (still attachments), reading old formats, a
+Watching the original, embedding a URL, an ADK agent's own `artifact(file)` events (still attachments), reading old formats, a
 Workspace MCP tool for the registration (the fence reaches every runner). Across Tasks: searching inside the artifacts'
 contents (the title, the path and the Task's title come first), folders or tags to arrange them, a header tab of its own
 (the header tabs stay as they are), finding files that were never registered.

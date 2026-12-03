@@ -252,17 +252,8 @@ describe("aws/template.yaml", () => {
     expect(text.match(/Action: sts:AssumeRole\n/g)).toHaveLength(2);
   });
 
-  test("the host may invoke only the DAK function named by DakFunctionArn", () => {
-    expect(text).toContain("  DakFunctionArn:\n    Type: String\n    Default: ''");
-    expect(text).toMatch(/DakFunctionArn:[^]*?AllowedPattern: '\^\$\|\^arn:aws:lambda:/);
-    expect(text).toContain("  HasDakFunction: !Not [!Equals [!Ref DakFunctionArn, '']]");
-    for (const name of ["Boundary", "InstanceRole"]) {
-      const block = resource(name);
-      expect(block).toMatch(/- !If\n +\- HasDakFunction\n +\- (Sid: DakFunction\n +)?Effect: Allow\n +Action: \[lambda:InvokeFunction, lambda:GetFunction\]\n +Resource: !Ref DakFunctionArn\n +\- !Ref AWS::NoValue/);
-      // the only lambda statement, and it names no function by pattern
-      expect(block.match(/lambda:/g)).toHaveLength(2);
-      expect(block.match(/Resource: .*DakFunctionArn.*/g)!.every((l) => !l.includes("*"))).toBe(true);
-    }
+  test("the host may invoke no Lambda function: the boundary and the host policy carry no lambda action", () => {
+    for (const name of ["Boundary", "InstanceRole"]) expect(resource(name)).not.toMatch(/lambda:[A-Za-z*]/i);
   });
 
   test("UpdateStack on the SAM template may create the transforms' change set", () => {
@@ -351,14 +342,14 @@ describe("aws/template.yaml", () => {
     return new Set(texts.flatMap((t) => [...t.matchAll(/\/switchboard\/([a-z0-9-]+)/g)].map((m) => m[1]!)));
   }
 
-  /** Read on the host by a program outside this repository (DAK's agent/ssm_exec.py), not by a script here. */
+  /** Read on the host by a program outside this repository (an agent's launcher), not by a script here. */
   const EXTERNAL_PARAMS = ["anthropic-api-key"];
   /** Read by the daemon itself (packages/core/src/s3.ts), not by a host script; it is here so that UserData does not change. */
   const DAEMON_PARAMS = ["uplink-bucket"];
 
-  test("the names the host's scripts read + the one DAK reads = the instance role's SSM resources", async () => {
+  test("the names the host's scripts read + the one that launcher reads = the instance role's SSM resources", async () => {
     const read = await scriptParams();
-    for (const p of EXTERNAL_PARAMS) expect(read.has(p)).toBe(false); // it is DAK's, not a script's: the list below is the only place it is named
+    for (const p of EXTERNAL_PARAMS) expect(read.has(p)).toBe(false); // it is that launcher's, not a script's: the list below is the only place it is named
     expect([...read, ...EXTERNAL_PARAMS, ...DAEMON_PARAMS].sort()).toEqual([...hostParams()].sort());
   });
 
@@ -379,7 +370,7 @@ describe("aws/template.yaml", () => {
     // hostParams() reads exact names only: look at the statement's text for a pattern (anthropic-*, sw*) that it would skip
     expect(hostSsmStatement()).not.toMatch(/parameter\/switchboard\/[^'\n]*[*?]/);
     expect(resource("InstanceRole")).toContain("parameter/switchboard/anthropic-api-key'");
-    // the key is DAK's alone: neither the Starter nor the deploy role reads it, and nothing here writes it
+    // the key is that launcher's alone: neither the Starter nor the deploy role reads it, and nothing here writes it
     for (const r of ["Starter", "DeployRole", "GitHubOidcRole", "SchedulerRole"]) expect(resource(r)).not.toContain("anthropic-api-key");
   });
 });
@@ -502,7 +493,7 @@ describe("aws/template.yaml memory alarms", () => {
     expect(deploy).not.toMatch(/cloudwatch:\*|sns:\*|PutMetricData/);
     // nothing else in the boundary changed: its statements are the ones before plus OffloadImage and EcrAuthToken, OffloadCi, Countries, AgentMetrics and HostLogs, CostRead and BudgetRead, BedrockMantle
     const sids = resource("Boundary").split("- Sid: ").slice(1).map((x) => x.split("\n")[0]);
-    expect(sids).toEqual(["Parameters", "RegisterCode", "Buckets", "UplinkBucket", "Wake", "ThisInstance", "RootReplacement", "Describe", "Stack", "Bedrock", "BedrockMantle", "CostRead", "BudgetRead", "OwnRoles", "Countries", "AgentMetrics", "OwnLogs", "HostLogs", "Offload", "OffloadImage", "OffloadCi", "EcrAuthToken", "HostAssumeRoles", "DakFunction", "ManagedKeysThroughServices"]);
+    expect(sids).toEqual(["Parameters", "RegisterCode", "Buckets", "UplinkBucket", "Wake", "ThisInstance", "RootReplacement", "Describe", "Stack", "Bedrock", "BedrockMantle", "CostRead", "BudgetRead", "OwnRoles", "Countries", "AgentMetrics", "OwnLogs", "HostLogs", "Offload", "OffloadImage", "OffloadCi", "EcrAuthToken", "HostAssumeRoles", "ManagedKeysThroughServices"]);
   });
 });
 

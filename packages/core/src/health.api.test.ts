@@ -89,13 +89,13 @@ describe("core daemon", () => {
     raw.exec(`CREATE TABLE tasks (id TEXT PRIMARY KEY, workspace_id TEXT, title TEXT NOT NULL, runner TEXT NOT NULL, cwd TEXT NOT NULL, scope TEXT NOT NULL, status TEXT NOT NULL, runner_session_id TEXT, model TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       INSERT INTO tasks VALUES ('task_old', NULL, 'old', 'claude', '/tmp', '[]', 'done', NULL, NULL, 1, 1);`);
     raw.close();
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { efforts: ["low", "high"], starts }), fakeAdapter(SCRIPT, { id: "dak" })], { port: 0 });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { efforts: ["low", "high"], starts }), fakeAdapter(SCRIPT, { id: "custom:sample" })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
     const create = (body: object) => fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, title: "t", prompt: "go", ...body }) });
     try {
-      const [claude, dak] = (await fetch(`${b}/api/health`).then(j)).runners;
+      const [claude, sample] = (await fetch(`${b}/api/health`).then(j)).runners;
       expect(claude.efforts).toEqual([{ value: "low", label: "low" }, { value: "high", label: "high" }]);
-      expect(dak.efforts).toEqual([]); // declares none: the runner decides itself
+      expect(sample.efforts).toEqual([]); // declares none: the runner decides itself
       expect((await fetch(`${b}/api/tasks/task_old`).then(j)).task.effort).toBeNull(); // the old row reads as the CLI default
 
       const high = await create({ effort: "high" }).then(j);
@@ -112,7 +112,7 @@ describe("core daemon", () => {
       const bad = await create({ effort: "ultra" });
       expect(bad.status).toBe(400);
       expect((await j(bad)).error).toContain('unknown effort "ultra"');
-      expect((await create({ runner: "dak", effort: "high" })).status).toBe(400); // DAK has no list at all
+      expect((await create({ runner: "custom:sample", effort: "high" })).status).toBe(400); // a custom runner has no list at all
       expect(starts).toHaveLength(2); // nothing started for the refused ones
     } finally {
       await c.stop();
@@ -162,14 +162,14 @@ describe("core daemon", () => {
   test("health lists each runner's models and what the CLI runs on when the model is left empty", async () => {
     let cliDefault: string | undefined = "haiku";
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-models-"));
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { models: ["big", "small"], cliDefaultModel: () => cliDefault }), fakeAdapter(SCRIPT, { id: "dak" })], { port: 0 });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { models: ["big", "small"], cliDefaultModel: () => cliDefault }), fakeAdapter(SCRIPT, { id: "custom:sample" })], { port: 0 });
     const runners = () => fetch(`http://127.0.0.1:${c.server.port}/api/health`).then(j).then((x) => x.runners);
     try {
-      const [claude, dak] = await runners();
+      const [claude, sample] = await runners();
       expect(claude.models).toEqual([{ value: "big", label: "big" }, { value: "small", label: "small" }]);
       expect(claude.cliDefaultModel).toBe("haiku");
-      expect(dak.models).toEqual([]); // an adapter that declares none: the runner decides itself
-      expect(dak.cliDefaultModel).toBeUndefined();
+      expect(sample.models).toEqual([]); // an adapter that declares none: the runner decides itself
+      expect(sample.cliDefaultModel).toBeUndefined();
       cliDefault = "big"; // changed in the CLI while the daemon runs: read again, not cached at boot
       expect((await runners())[0].cliDefaultModel).toBe("big");
     } finally {
@@ -233,16 +233,16 @@ describe("core daemon", () => {
       { t: "session.end", status: "error", summary: "Not logged in · Please run /login" },
     ];
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-login-"));
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script, { detect }), fakeAdapter(SCRIPT, { id: "dak" })], { port: 0 });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script, { detect }), fakeAdapter(SCRIPT, { id: "custom:sample" })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
     const runners = () => fetch(`${b}/api/health`).then(j).then((x) => x.runners);
     const realNow = Date.now.bind(Date);
     let offset = 0;
     const clock = spyOn(Date, "now").mockImplementation(() => realNow() + offset);
     try {
-      const [claude, dak] = await runners();
+      const [claude, sample] = await runners();
       expect(claude).toMatchObject({ login: "expired", loginHint: "fake login" });
-      expect(dak.login).toBeUndefined(); // a runner without a login of its own
+      expect(sample.login).toBeUndefined(); // a runner without a login of its own
       // logged in again in the terminal tab: within the minute the boot answer stands, after it the command runs again
       login = "ok";
       expect((await runners())[0].login).toBe("expired");
@@ -299,6 +299,6 @@ describe("core daemon", () => {
     expect(isAuthText("codex", "stream error: 429 Too Many Requests")).toBe(false);
     expect(isAuthText("codex", "stream error: unexpected status 401 Unauthorized")).toBe(true);
     expect(isAuthText("codex", "Failed to refresh token: connection timed out")).toBe(false); // the network, not the login
-    expect(isAuthText("dak", "Not logged in")).toBe(false); // DAK has no login of its own
+    expect(isAuthText("custom:sample", "Not logged in")).toBe(false); // a custom runner has no login of its own
   });
 });

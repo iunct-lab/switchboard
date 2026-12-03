@@ -83,8 +83,8 @@ export interface ServerContext {
   readonly runnerLogins: RunnerLogins<RunnerId>;
   readonly githubLogins: RunnerLogins<"gh">;
   readonly ghBin: () => string | null;
-  readonly loginTarget: (id: string, api?: boolean) => { runner: "claude" | "codex" | "dak" | `custom:${string}`; argv: string[]; hosts: string[]; } | null;
-  readonly logoutTarget: (id: string) => { runner: "claude" | "codex" | "dak" | `custom:${string}`; argv: string[]; } | null;
+  readonly loginTarget: (id: string, api?: boolean) => { runner: "claude" | "codex" | `custom:${string}`; argv: string[]; hosts: string[]; } | null;
+  readonly logoutTarget: (id: string) => { runner: "claude" | "codex" | `custom:${string}`; argv: string[]; } | null;
   readonly NOTICES_KEY: "notices";
   readonly settings: () => Settings;
   readonly settingsDefaults: () => Omit<Settings, "hiddenModels"> & { hiddenModels: Record<CatalogRunner, string[]> };
@@ -231,10 +231,10 @@ export interface ServerContext {
   readonly answerWithPolicy: (id: string, answer: AskAnswer, input: PolicyInput) => Promise<{ status: number; body: object; }>;
   readonly answerTask: (id: string, ask: Ask, answer: AskAnswer, by?: AnswerPolicy | null, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
   readonly releaseStatus: () => Promise<RescueStatus | { managed: false; error?: string; }>;
-  readonly bundleHold: () => BundleHold | null;
+  readonly bundleHolds: () => BundleHold[];
   readonly bundlePromotionHold: () => BundleHold | null;
   readonly holdForBundle: (taskId: string, base: string | null, ws: Pick<Workspace, "id" | "kind">) => BundleHold;
-  readonly releaseBundle: () => { released: boolean; restored: string[]; };
+  readonly releaseBundle: (taskId: string) => { released: boolean; restored: string[]; };
   readonly requestPromote: (commit: string, expectSha?: string, ifNoRestart?: boolean) => Promise<{ status: number; body: object; }>;
   readonly busyTasks: () => number;
   readonly drainBusy: () => number;

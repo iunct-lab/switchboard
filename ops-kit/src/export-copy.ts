@@ -21,21 +21,21 @@ export function readPrivateWords(file?: string): string[] {
     .filter((l) => l !== "" && !l.startsWith("#"));
 }
 
-/** Every file under `dir` whose path (from `dir`) or a line holds a word, case-insensitively. */
-export function findPrivateWords(dir: string, words: string[]): string[] {
+/** The hits of one file: its path, and each line of its text, that holds a word, case-insensitively. */
+export function wordHits(name: string, text: string, words: string[]): string[] {
   const lower = words.map((w) => [w, w.toLowerCase()] as const);
   const hits: string[] = [];
-  for (const f of files(dir)) {
-    const name = relative(dir, f);
-    for (const [w, lw] of lower) if (name.toLowerCase().includes(lw)) hits.push(`${name}: ${w}（名前）`);
-    readFileSync(f, "utf8")
-      .split("\n")
-      .forEach((line, i) => {
-        const l = line.toLowerCase();
-        for (const [w, lw] of lower) if (l.includes(lw)) hits.push(`${name}:${i + 1}: ${w}`);
-      });
-  }
+  for (const [w, lw] of lower) if (name.toLowerCase().includes(lw)) hits.push(`${name}: ${w}（名前）`);
+  text.split("\n").forEach((line, i) => {
+    const l = line.toLowerCase();
+    for (const [w, lw] of lower) if (l.includes(lw)) hits.push(`${name}:${i + 1}: ${w}`);
+  });
   return hits;
+}
+
+/** Every file under `dir` whose path (from `dir`) or a line holds a word, case-insensitively. */
+export function findPrivateWords(dir: string, words: string[]): string[] {
+  return files(dir).flatMap((f) => wordHits(relative(dir, f), readFileSync(f, "utf8"), words));
 }
 
 function files(dir: string): string[] {

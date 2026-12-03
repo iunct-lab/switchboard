@@ -107,7 +107,7 @@ describe("core daemon", () => {
       const now = await fetch(`${b}/api/settings`).then(j);
       expect([now.newDefaults.taskRunner, now.judge.runner, now.judgeAndChoice.judgeFallbackRunner, now.routing.llm.runner, now.titles.runner]).toEqual(named);
       // a runner that is neither installed nor the default of that row is refused as before
-      for (const body of [{ judge: { runner: "dak" } }, { titles: { runner: "dak" } }, { routing: { llm: { runner: "dak" } } }, { judgeAndChoice: { judgeFallbackRunner: "dak" } }, { newDefaults: { taskRunner: "dak" } }]) {
+      for (const body of [{ judge: { runner: "custom:sample" } }, { titles: { runner: "custom:sample" } }, { routing: { llm: { runner: "custom:sample" } } }, { judgeAndChoice: { judgeFallbackRunner: "custom:sample" } }, { newDefaults: { taskRunner: "custom:sample" } }]) {
         expect([JSON.stringify(body), (await patch(body)).status]).toEqual([JSON.stringify(body), 400]);
       }
     } finally {
@@ -123,7 +123,7 @@ describe("core daemon", () => {
     const script = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
     // the Claude account's login is expired: the lapse must never turn into Bedrock by itself
     const claude = fakeAdapter(script, { starts, models: ["claude-haiku-5-5"], bedrockModel: claudeBedrockModel, detect: () => ({ login: "expired", loginKind: undefined, loginExpiresAt: 1_800_000_000_000 }) });
-    const cx = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [claude, fakeAdapter(script, { id: "dak" })], { port: 0 });
+    const cx = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [claude, fakeAdapter(script, { id: "custom:sample" })], { port: 0 });
     const b = `http://127.0.0.1:${cx.server.port}`;
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const run = (id: string) => fetch(`${b}/api/health`).then(j).then((x) => x.runners.find((r: { id: string }) => r.id === id));
@@ -136,14 +136,14 @@ describe("core daemon", () => {
       expect((await fetch(`${b}/api/settings`).then(j)).bedrock).toEqual({});
       // only the region is kept; a bad region and a runner without Bedrock models are refused and save nothing
       expect((await patch({ bedrock: { claude: { region: "nowhere" } } })).status).toBe(400);
-      expect((await patch({ bedrock: { dak: { region: "us-east-1" } } })).status).toBe(400);
+      expect((await patch({ bedrock: { "custom:sample": { region: "us-east-1" } } })).status).toBe(400);
       expect((await fetch(`${b}/api/settings`).then(j)).bedrock).toEqual({});
       const saved = await patch({ bedrock: { claude: { region: "ap-northeast-1", accessKey: "x" } } }).then(j);
       expect(saved.bedrock).toEqual({ claude: { region: "ap-northeast-1" } });
       expect(await run("claude")).toMatchObject({ login: "ok", loginKind: "bedrock" });
       expect((await run("claude")).loginExpiresAt).toBeUndefined(); // the Claude account's expiry does not apply on Bedrock
       expect((await run("claude")).models.map((x: { value: string }) => x.value)).toEqual(["global.anthropic.claude-haiku-5-5"]);
-      expect((await run("dak")).bedrockAvailable).toBe(false);
+      expect((await run("custom:sample")).bedrockAvailable).toBe(false);
       await create();
       await Bun.sleep(50);
       expect(starts[0]?.bedrock).toEqual({ region: "ap-northeast-1" });
@@ -404,7 +404,7 @@ describe("core daemon", () => {
     const starts: StartOptions[] = [];
     const script = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-runner-default-model-"));
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script, { id: "codex", starts, models: ["fake-big", "fake-small"], efforts: ["low", "high"] }), fakeAdapter(script, { id: "dak" })], { port: 0 });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script, { id: "codex", starts, models: ["fake-big", "fake-small"], efforts: ["low", "high"] }), fakeAdapter(script, { id: "custom:sample" })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const post = (body: unknown) => fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(j);
@@ -416,7 +416,7 @@ describe("core daemon", () => {
       expect(starts[0]?.model).toBeUndefined();
       expect(starts[0]?.effort).toBeUndefined();
       expect((await patch({ defaultModel: { gone: "x" } })).status).toBe(400);
-      expect((await patch({ defaultModel: { dak: "x" } })).status).toBe(400);
+      expect((await patch({ defaultModel: { "custom:sample": "x" } })).status).toBe(400);
       expect((await patch({ defaultModel: { codex: "" } })).status).toBe(400);
       expect((await patch({ defaultEffort: { codex: "nope" } })).status).toBe(400);
       // (a) saved and shown in settings and in the runner list

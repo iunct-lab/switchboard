@@ -174,9 +174,9 @@ export function underEntry(p: string, entry: string): boolean {
 }
 
 /** git at the repository's top: `raw` gives the exit code, `git` the output (or a throw). */
-type Git = { raw: (args: string[], o?: Parameters<Run>[1]) => ReturnType<Run>; git: (args: string[], o?: Parameters<Run>[1]) => string };
+export type Git = { raw: (args: string[], o?: Parameters<Run>[1]) => ReturnType<Run>; git: (args: string[], o?: Parameters<Run>[1]) => string };
 
-function gitAt(run: Run): Git {
+export function gitAt(run: Run): Git {
   // Every git command runs at the repository's top: a path given to ls-files / update-index / ls-tree is relative to
   // the directory git runs in, while `<rev>:<path>` is not — and `ops-kit` may be started from a subdirectory.
   const top = ok(run(["git", "rev-parse", "--show-toplevel"]), ["git", "rev-parse", "--show-toplevel"]);

@@ -118,18 +118,10 @@ Parameters:
     Description: >-
       Emergency switch: the WAF Web ACL for CloudFront (made by aws/waf.yaml in us-east-1; its WebAclArn output).
       Empty = no WAF (a Web ACL costs money every month)
-  DakFunctionArn:
-    Type: String
-    Default: ''
-    AllowedPattern: '^$|^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]+(:[A-Za-z0-9_$-]+)?$'
-    Description: >-
-      The one Lambda function (DAK's) the host may invoke, as a function ARN (optionally with a version or alias).
-      Empty = the host gets no Lambda permission. The function's own resource-based policy must also allow the host role
 Conditions:
   HasHostAssumeRoles: !Not [!Equals [!Join ['', !Ref HostAssumeRoleArns], '']]
   HasGeo: !Not [!Equals [!Join ['', !Ref AllowedCountries], '']]
   HasWebAcl: !Not [!Equals [!Ref WebAclArn, '']]
-  HasDakFunction: !Not [!Equals [!Ref DakFunctionArn, '']]
   CreateOidcProvider: !Equals [!Ref GitHubOidcProviderArn, '']
   ImmutableSub: !Not [!Equals [!Ref GitHubSubPrefix, '']]
   Spot: !Equals [!Ref Market, spot]
@@ -433,7 +425,7 @@ Resources:
             Action: ecr:GetAuthorizationToken
             Resource: '*'
           # the roles the deployer names in HostAssumeRoleArns (empty = none): the one statement that can reach a role
-          # outside this stack, in any account — whoever deploys decides (the owner's host uses it for the role DAK is
+          # outside this stack, in any account — whoever deploys decides (the owner's host uses it for a role an agent is
           # developed with)
           - !If
             - HasHostAssumeRoles
@@ -441,15 +433,6 @@ Resources:
               Effect: Allow
               Action: sts:AssumeRole
               Resource: !Ref HostAssumeRoleArns
-            - !Ref AWS::NoValue
-          # the one DAK function the deployer names in DakFunctionArn (empty = none). InvokeFunction is also the action
-          # for a streaming invoke. Not a name pattern, and not the AssumeRole above
-          - !If
-            - HasDakFunction
-            - Sid: DakFunction
-              Effect: Allow
-              Action: [lambda:InvokeFunction, lambda:GetFunction]
-              Resource: !Ref DakFunctionArn
             - !Ref AWS::NoValue
           # SecureStrings (aws/ssm) and the encrypted root volume (aws/ebs) use AWS managed keys, whose key policies
           # allow any principal of the account through that service. A key policy's grant to a role is still capped by
@@ -473,7 +456,7 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              # only the names the host's scripts read, plus anthropic-api-key, which DAK's launcher (its agent/ssm_exec.py)
+              # only the names the host's scripts read, plus anthropic-api-key, which an agent's launcher outside this repository
               # reads inside its container and hands to its own process: no script here reads it, and nothing writes
               # it to a file. Not register-code: an agent could use the registration link first.
               # Not session-signing-key: the host verifies the login cookie with the public key and cannot make one
@@ -590,13 +573,6 @@ Resources:
                 - Effect: Allow
                   Action: sts:AssumeRole
                   Resource: !Ref HostAssumeRoleArns
-                - !Ref AWS::NoValue
-              # the one DAK function named by DakFunctionArn (empty = none); same as the boundary's DakFunction
-              - !If
-                - HasDakFunction
-                - Effect: Allow
-                  Action: [lambda:InvokeFunction, lambda:GetFunction]
-                  Resource: !Ref DakFunctionArn
                 - !Ref AWS::NoValue
               # sb-offload: the work tree goes to offload/, one build of the offload project runs it, its log
               # comes back. No other project, and no project edits: the size and the time limit are the template's
@@ -1131,7 +1107,7 @@ Resources:
                 Action: [s3:PutObject, s3:GetObject, s3:ListBucket]
                 Resource: [!GetAtt Data.Arn, !Sub '${Data.Arn}/releases/*', !GetAtt StartPage.Arn, !Sub '${StartPage.Arn}/*']
   # ---------- offload: docker builds and compose stacks too big for the host, one build each ----------
-  # a compose stack (DAK's, for one) can freeze the 4 GiB host; sb-dockerd is capped at 1.5 GiB, so such a check is
+  # a compose stack (an agent's, for one) can freeze the 4 GiB host; sb-dockerd is capped at 1.5 GiB, so such a check is
   # killed there. sb-offload (aws/host/offload.sh) uploads the work tree to offload/, starts one build here with the key
   # and the command, streams the log and exits with the command's code. Each build gets a fresh machine that goes away
   # when it ends; the time limit and how many at once are the project's, not the host's. The size is sb-offload's per build

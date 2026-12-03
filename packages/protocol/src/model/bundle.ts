@@ -1,16 +1,18 @@
 import { z } from "zod";
 
-/** The `settings` key the hold is kept under (cleared by writing null: what reads it takes null as no hold). */
-export const BUNDLE_HOLD_KEY = "bundle.hold";
+/** The `settings` key the holds are kept under: a list of `BundleHold`, one per workspace (an empty list when none stands). */
+export const BUNDLE_HOLDS_KEY = "bundle.holds";
 
 /**
- * The hold a bundle of work puts on the running daemon (`settings` key `bundle.hold`): the recurring schedules it
+ * The hold a bundle of work puts on the running daemon, one per workspace and kept side by side (`settings` key
+ * `bundle.holds`; `workspaceId` is the workspace the bundle's Task runs in): the recurring schedules it
  * stopped (`schedules`, by id, to be turned back on by name and nothing else) and the version that ran when it began
  * (`base`, null when none was managed). While `promotion` is true no promotion is asked for from anywhere; a hold
  * for another workspace than Switchboard's own stops only that workspace's schedules and leaves promotion alone (false).
  */
 export const BundleHold = z.object({
   taskId: z.string(),
+  workspaceId: z.string(),
   since: z.number(),
   schedules: z.array(z.string()),
   base: z.string().nullable(),

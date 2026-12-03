@@ -67,7 +67,7 @@ describe("parseMergeGrants", () => {
 
   test("a sentence may name its repository; without a name the repository is left to the task's", () => {
     expect(parseMergeGrants("o/b の PR #12 を判定の外でマージしてよい")).toEqual([{ kind: "merge", target: 12, repo: "o/b" }]);
-    expect(parseMergeGrants(`A — 許可: ${GONE(5, "iunct-lab/dak.x の ")}。`)).toEqual([]);
+    expect(parseMergeGrants(`A — 許可: ${GONE(5, "iunct-lab/sample.x の ")}。`)).toEqual([]);
     // only the fixed head names a repository: other words before the sentence are not read, as before
     expect(parseMergeGrants("o/b では PR #12 を判定の外でマージしてよい")).toEqual([{ kind: "merge", target: 12, repo: null }]);
     expect(parseMergeGrants("o/b のPR #12 を判定の外でマージしてよい")).toEqual([{ kind: "merge", target: 12, repo: null }]);

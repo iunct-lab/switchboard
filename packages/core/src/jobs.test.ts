@@ -1108,12 +1108,12 @@ describe("jobs", () => {
     });
 
     test("attack for a Task whose runner reviews nothing cannot be decided", () => {
-      db.insertTask({ ...mkTask("t-adk2", join(root, "task")), runner: "dak" });
+      db.insertTask({ ...mkTask("t-adk2", join(root, "task")), runner: "custom:sample" });
       expect(() => ask("other", { runner: "claude", as: "attack" }, "t-adk2")).toThrow("決められません");
     });
 
     test("a Task whose runner reviews nothing must name the reviewer", async () => {
-      db.insertTask({ ...mkTask("t-adk", join(root, "task")), runner: "dak" });
+      db.insertTask({ ...mkTask("t-adk", join(root, "task")), runner: "custom:sample" });
       expect(() => ask("other", {}, "t-adk")).toThrow("主レビュアーを決められません");
       const named = ask("other", { runner: "claude" }, "t-adk");
       expect(named.job.runner).toBe("claude");

@@ -25,6 +25,15 @@ describe("pricing", () => {
     });
   });
 
+  test("a runner added in Settings (custom:sample) is billed by the one default: charged per use, its model unpriced unless the table has it", () => {
+    const u = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    expect(billingOf(table, "custom:sample")).toBe("api");
+    expect(billedUsd(table, "custom:sample", 1.23)).toBe(1.23);
+    // no model of its own is named by the table: unpriced; a model the table has is priced by name
+    expect(priceUsage(table, null, "custom:sample", u)).toMatchObject({ costUsd: 0, priced: false });
+    expect(priceUsage(table, "gemini-3.7-flash", "custom:sample", u)).toMatchObject({ priced: true, costUsd: 0.75 });
+  });
+
   test("the shipped table loads and prices known models per million tokens", () => {
     expect(source).toContain("pricing.json");
     const r = priceUsage(table, "claude-haiku-4-5-20251001", "claude", { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
@@ -42,7 +51,7 @@ describe("pricing", () => {
     expect(priceUsage(table, "claude-sonnet-5", "claude", u).costUsd).toBeCloseTo(2 + 10 + 0.2 + 2.5, 6);
     expect(priceUsage(table, "claude-sonnet-5-5", "claude", u)).toMatchObject({ costUsd: expect.closeTo(2 + 10 + 0.2 + 2.5, 6), model: "claude-sonnet-5-5" });
     // Gemini 3.7 Flash introductory price (through 2026-12-31); no per-token cache write charge
-    expect(priceUsage(table, "gemini-3.7-flash", "dak", u).costUsd).toBeCloseTo(0.75 + 3.75 + 0.075, 6);
+    expect(priceUsage(table, "gemini-3.7-flash", "custom:sample", u).costUsd).toBeCloseTo(0.75 + 3.75 + 0.075, 6);
   });
 
   test("model resolution: exact, alias, date suffix, longest prefix; a named unknown model is unpriced, only a missing name uses the runner default", () => {
@@ -50,7 +59,7 @@ describe("pricing", () => {
     expect(priceUsage(table, undefined, "codex", u)).toMatchObject({ costUsd: 0.1, priced: true, model: "gpt-6-luna" });
     expect(priceUsage(table, "claude-sonnet-5-20260301", "claude", u)).toMatchObject({ costUsd: 2, model: "claude-sonnet-5" });
     expect(priceUsage(table, "claude-opus-5-20260301", "claude", u)).toMatchObject({ costUsd: 5, model: "claude-opus-5" });
-    expect(priceUsage(table, "gemini-3.7-flash@001", "dak", u)).toMatchObject({ costUsd: 0.75 });
+    expect(priceUsage(table, "gemini-3.7-flash@001", "custom:sample", u)).toMatchObject({ costUsd: 0.75 });
     // a context-window tag is not part of the model: every [1m] name prices as its base model
     expect(priceUsage(table, "claude-fable-5-1[1m]", "claude", u)).toMatchObject({ costUsd: 10, model: "claude-fable-5-1" });
     expect(priceUsage(table, "claude-opus-5[1m]", "claude", u)).toMatchObject({ costUsd: 5, model: "claude-opus-5" });
@@ -58,7 +67,7 @@ describe("pricing", () => {
     expect(priceUsage(table, "claude-fable-5-2", "claude", u)).toEqual({ costUsd: 0, priced: false, model: "claude-fable-5-2" });
     expect(priceUsage(table, "claude-fable-5-10-20270101", "claude", u)).toMatchObject({ priced: false });
     expect(priceUsage(table, "claude-opus-4-80", "claude", u)).toMatchObject({ priced: false });
-    expect(priceUsage(table, "mystery-model", "dak", u)).toEqual({ costUsd: 0, priced: false, model: "mystery-model" });
+    expect(priceUsage(table, "mystery-model", "custom:sample", u)).toEqual({ costUsd: 0, priced: false, model: "mystery-model" });
     const empty = loadPricing(["/nonexistent.json"]).table;
     expect(priceUsage(empty, "x", "claude", { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 })).toEqual({ costUsd: 0, priced: false, model: "x" });
   });
@@ -66,7 +75,7 @@ describe("pricing", () => {
   test("billing: subscription runners pay 0, api runners pay the API-equivalent", () => {
     expect(billedUsd(table, "claude", 1.23)).toBe(0);
     expect(billedUsd(table, "codex", 1.23)).toBe(0);
-    expect(billedUsd(table, "dak", 1.23)).toBe(1.23);
+    expect(billedUsd(table, "custom:sample", 1.23)).toBe(1.23);
   });
 
   test("billing kind: a claude usage follows the login it was made on — the Claude account pays 0, the Anthropic Console the API price", () => {
@@ -86,7 +95,7 @@ describe("pricing", () => {
     // claude is `subscription` in the table: read as the Claude account
     expect(ledgerRowFor(table, { id: "t", runner: "claude", model: null }, ev, 0)).toMatchObject({ billing: "claude.ai", billedUsd: 0 });
     expect(ledgerRowFor(table, { id: "t", runner: "codex", model: null }, ev, 0)).toMatchObject({ billing: "subscription", billedUsd: 0 });
-    expect(ledgerRowFor(table, { id: "t", runner: "dak", model: null }, ev, 0)).toMatchObject({ billing: "api", billedUsd: 2 });
+    expect(ledgerRowFor(table, { id: "t", runner: "custom:sample", model: null }, ev, 0)).toMatchObject({ billing: "api", billedUsd: 2 });
     // a table that says claude is pay-as-you-go: read as the Anthropic Console
     expect(billingOf({ ...table, billing: { claude: "api" } }, "claude", "m")).toBe("console");
     // a runner missing from the table counts as pay-as-you-go, and so does everything without a table
@@ -147,28 +156,28 @@ describe("pricing", () => {
 
   test("dated price changes: Gemini 3.7 Flash doubles at 2027-01-01T00:00Z; a table without changes and a call without a time keep the row", () => {
     const u = { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0 };
-    const before = priceUsage(table, "gemini-3.7-flash", "dak", u, Date.parse("2026-12-31T23:59:59Z")).costUsd;
-    const after = priceUsage(table, "gemini-3.7-flash", "dak", u, Date.parse("2027-01-01T00:00:00Z")).costUsd;
+    const before = priceUsage(table, "gemini-3.7-flash", "custom:sample", u, Date.parse("2026-12-31T23:59:59Z")).costUsd;
+    const after = priceUsage(table, "gemini-3.7-flash", "custom:sample", u, Date.parse("2027-01-01T00:00:00Z")).costUsd;
     expect(before).toBeCloseTo(0.75 + 3.75 + 0.075, 6);
     expect(after).toBeCloseTo(1.5 + 7.5 + 0.15, 6);
     expect(after).toBeCloseTo(2 * before, 6);
-    expect(priceUsage(table, "gemini-3.7-flash", "dak", u).costUsd).toBeCloseTo(before, 6);
+    expect(priceUsage(table, "gemini-3.7-flash", "custom:sample", u).costUsd).toBeCloseTo(before, 6);
     // the user's own table in the old shape (no `changes`) still loads and prices the same at any time
     const dir = mkdtempSync(join(tmpdir(), "sb-pricing-old-"));
-    writeFileSync(join(dir, "pricing.json"), JSON.stringify({ version: 1, billing: { dak: "api" }, models: { "gemini-3.7-flash": { input: 0.75, output: 3.75, cacheRead: 0.075 } } }));
+    writeFileSync(join(dir, "pricing.json"), JSON.stringify({ version: 1, billing: { "custom:sample": "api" }, models: { "gemini-3.7-flash": { input: 0.75, output: 3.75, cacheRead: 0.075 } } }));
     const old = loadPricing([join(dir, "pricing.json")]);
     expect(old.problems).toEqual([]);
-    expect(priceUsage(old.table, "gemini-3.7-flash", "dak", u, Date.parse("2027-06-01T00:00:00Z")).costUsd).toBeCloseTo(before, 6);
+    expect(priceUsage(old.table, "gemini-3.7-flash", "custom:sample", u, Date.parse("2027-06-01T00:00:00Z")).costUsd).toBeCloseTo(before, 6);
   });
 
   test("dated price changes: the last change that has started wins, a field left out keeps the row, and the ledger row uses the usage time", () => {
     const t = { version: 1 as const, billing: {}, aliases: {}, models: { m: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, changes: [{ from: "2027-06-01", input: 4 }, { from: "2027-01-01", input: 3 }] } } };
     const u = { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 };
-    expect(priceUsage(t, "m", "dak", u, Date.parse("2026-12-31T00:00:00Z")).costUsd).toBe(3);
-    expect(priceUsage(t, "m", "dak", u, Date.parse("2027-03-01T00:00:00Z")).costUsd).toBe(5);
-    expect(priceUsage(t, "m", "dak", u, Date.parse("2027-06-01T00:00:00Z")).costUsd).toBe(6);
+    expect(priceUsage(t, "m", "custom:sample", u, Date.parse("2026-12-31T00:00:00Z")).costUsd).toBe(3);
+    expect(priceUsage(t, "m", "custom:sample", u, Date.parse("2027-03-01T00:00:00Z")).costUsd).toBe(5);
+    expect(priceUsage(t, "m", "custom:sample", u, Date.parse("2027-06-01T00:00:00Z")).costUsd).toBe(6);
     const ev = { t: "usage" as const, source: "turn" as const, model: "m", ...u };
-    expect(ledgerRowFor(t, { id: "t1", runner: "dak", model: null }, ev, Date.parse("2027-03-01T00:00:00Z")).costUsd).toBe(5);
+    expect(ledgerRowFor(t, { id: "t1", runner: "custom:sample", model: null }, ev, Date.parse("2027-03-01T00:00:00Z")).costUsd).toBe(5);
   });
 
   test("dated price changes: a day that does not exist (2027-02-30, month 13) is reported, not rolled over or ignored", () => {

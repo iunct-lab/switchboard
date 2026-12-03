@@ -28,7 +28,7 @@ export type CgroupReading = {
   /** /proc/pressure/memory avg10 (percent). null when the kernel has no PSI. */
   pressureSomeAvg10: number | null;
   pressureFullAvg10: number | null;
-  /** DAK's docker runs in its own unit (sb-dockerd.service), next to ours: only its total. */
+  /** A compose stack's docker runs in its own unit (sb-dockerd.service), next to ours: only its total. */
   dockerMem: number | null;
 };
 

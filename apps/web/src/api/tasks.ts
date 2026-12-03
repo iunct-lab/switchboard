@@ -1,4 +1,4 @@
-import type { Artifact, Attachment, CheckRun, CloudPreparation, CreatedIssue, CreatedIssueRow, CreateTaskInput, DeviceAuthView, EventEnvelope, Footprint, HumanAnswers, HistorySession, Queue, RoutingSuggestion, StagedChange, StopSummary, SuggestInput, Task, TaskDiffFile, TaskEvals, TaskOutcome, TaskListItem, TaskStopMark, TeleportProgress } from "@switchboard/protocol";
+import type { Artifact, Attachment, CheckRun, CloudPreparation, CreatedIssue, CreatedIssueRow, CreateTaskInput, DeviceAuthView, EventEnvelope, Footprint, HumanAnswers, HistorySession, Queue, RoutingSuggestion, StagedChange, StopSummary, SuggestInput, Task, TaskDiffFile, TaskEvals, TaskOutcome, TaskListItem, TaskOverview, TaskStopMark, TeleportProgress } from "@switchboard/protocol";
 import type { EventsArchive } from "../events-archive.ts";
 import { req } from "./request.ts";
 
@@ -38,6 +38,8 @@ type SuggestExtra = { source: string; problems: string[]; cloudPreparation?: Clo
 export const tasksApi = {
   /** 改善要望にする: the draft the feedback dialog opens with for a task's evaluations. */
   evalsDraft: (id: string) => req<{ text: string }>(`/api/tasks/${id}/evals/draft`),
+  /** The 状況 tab: the Task's situation, built by the daemon from its whole record. */
+  taskOverview: (id: string) => req<TaskOverview>(`/api/tasks/${id}/overview`),
   taskStops: () => req<Record<string, TaskStopMark>>("/api/tasks/stops"),
   tasks: (opts: { archived?: boolean } = {}) => req<TaskListItem[]>(opts.archived ? "/api/tasks?archived=1" : "/api/tasks"),
   // after: only the events past that seq (the catch-up after a dropped WebSocket)

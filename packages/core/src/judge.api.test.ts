@@ -376,7 +376,7 @@ describe("automatic judgement", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]!.opts.settings).toEqual({ enabled: true, runner: "claude", model: "claude-haiku-4-5", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 });
 
-      const missing = await post(`${b}/api/settings`, { judge: { runner: "dak" } }, "PATCH");
+      const missing = await post(`${b}/api/settings`, { judge: { runner: "custom:sample" } }, "PATCH");
       expect(missing.status).toBe(400);
       expect((await fetch(`${b}/api/settings`).then(j)).judge.runner).toBe("claude");
 
@@ -409,17 +409,17 @@ describe("automatic judgement", () => {
         return { send: () => undefined, respondPermission: () => undefined, abort: async () => exit(0), close: async () => exit(0), exited };
       },
     };
-    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [endsAsking, fakeAdapter(ok, { id: "codex", lingers: true }), fakeAdapter(silent, { id: "dak" })], { port: 0, selfdevChecks: false, judge });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [endsAsking, fakeAdapter(ok, { id: "codex", lingers: true }), fakeAdapter(silent, { id: "custom:sample" })], { port: 0, selfdevChecks: false, judge });
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       const get = async (id: string): Promise<Task> => (await fetch(`${b}/api/tasks/${id}`).then(j)).task;
       const asks = (await post(`${b}/api/tasks`, { cwd: h, title: "asks", prompt: "p", runner: "claude" }).then(j)) as Task;
       await waitFor(async () => (await get(asks.id)).status === "done");
       expect((await get(asks.id)).outcome).toBe("needs_action");
-      const quiet = (await post(`${b}/api/tasks`, { cwd: h, title: "quiet", prompt: "p", runner: "dak" }).then(j)) as Task;
+      const quiet = (await post(`${b}/api/tasks`, { cwd: h, title: "quiet", prompt: "p", runner: "custom:sample" }).then(j)) as Task;
       await waitFor(async () => (await get(quiet.id)).status === "done");
-      // the shadow (codex) ends with a reply that would be judged; only the primary (dak, empty reply) counts, and it does not qualify
-      const primary = (await post(`${b}/api/tasks`, { cwd: h, title: "mirrored", prompt: "p", runner: "dak", shadowRunner: "codex" }).then(j)) as Task;
+      // the shadow (codex) ends with a reply that would be judged; only the primary (custom:sample, empty reply) counts, and it does not qualify
+      const primary = (await post(`${b}/api/tasks`, { cwd: h, title: "mirrored", prompt: "p", runner: "custom:sample", shadowRunner: "codex" }).then(j)) as Task;
       await waitFor(async () => (await get(primary.id)).status === "done");
       const shadow = c.db.shadowTaskOf(primary.id)!;
       await waitFor(async () => (await get(shadow.id)).status === "done");

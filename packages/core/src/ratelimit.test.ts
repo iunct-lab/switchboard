@@ -35,7 +35,7 @@ describe("rate limit: recognising the stop and its reset time", () => {
     expect(isLimitText("codex", "You've reached your usage limit. Try again later.")).toBe(true);
     expect(isLimitText("codex", "stream disconnected before completion")).toBe(false);
     expect(isLimitText("codex", "disk quota exceeded")).toBe(false);
-    expect(isLimitText("dak", "rate limit")).toBe(false); // no subscription window to wait for
+    expect(isLimitText("custom:sample", "rate limit")).toBe(false); // no subscription window to wait for
   });
 
   test("banner wall clock: next occurrence in the named zone (daemon's zone otherwise); just passed = that past moment (lifted late), long passed = tomorrow; 12am/12pm; 24 h", () => {
@@ -1633,11 +1633,11 @@ describe("fallbackRunner", () => {
   const cfg = (fallback: RunnerId[], fallbackAt = 0.9) => ({ fallback, fallbackAt });
   test.each<[string, RunnerId, RunnerId[], Partial<Record<RunnerId, Array<[string, number, number]>>>, (r: RunnerId) => boolean, RunnerId, boolean]>([
     ["not at its limit: as it is", "claude", ["codex"], { claude: [["five_hour", 0.89, later]] }, all, "claude", false],
-    ["at its limit: the order's next", "claude", ["claude", "codex", "dak"], { claude: [["five_hour", 0.95, later]] }, all, "codex", true],
-    ["after the last, back to the head", "dak", ["claude", "codex", "dak"], { dak: [["five_hour", 0.95, later]] }, all, "claude", true],
-    ["not in the order: from the head", "claude", ["codex", "dak"], { claude: [["seven_day", 1, later]] }, all, "codex", true],
-    ["the next at its limit too: skipped", "claude", ["claude", "codex", "dak"], { claude: [["five_hour", 0.95, later]], codex: [["seven_day", 0.9, later]] }, all, "dak", true],
-    ["an undetected one: skipped", "claude", ["codex", "dak"], { claude: [["five_hour", 0.95, later]] }, (r) => r !== "codex", "dak", true],
+    ["at its limit: the order's next", "claude", ["claude", "codex", "custom:sample"], { claude: [["five_hour", 0.95, later]] }, all, "codex", true],
+    ["after the last, back to the head", "custom:sample", ["claude", "codex", "custom:sample"], { "custom:sample": [["five_hour", 0.95, later]] }, all, "claude", true],
+    ["not in the order: from the head", "claude", ["codex", "custom:sample"], { claude: [["seven_day", 1, later]] }, all, "codex", true],
+    ["the next at its limit too: skipped", "claude", ["claude", "codex", "custom:sample"], { claude: [["five_hour", 0.95, later]], codex: [["seven_day", 0.9, later]] }, all, "custom:sample", true],
+    ["an undetected one: skipped", "claude", ["codex", "custom:sample"], { claude: [["five_hour", 0.95, later]] }, (r) => r !== "codex", "custom:sample", true],
     ["every one at its limit: the decided one", "claude", ["codex"], { claude: [["five_hour", 0.95, later]], codex: [["five_hour", 0.99, later]] }, all, "claude", false],
     ["an empty order: the decided one", "claude", [], { claude: [["five_hour", 1, later]] }, all, "claude", false],
     ["a window that has reset is not the limit", "claude", ["codex"], { claude: [["five_hour", 1, Math.floor(now / 1000) - 1]] }, all, "claude", false],

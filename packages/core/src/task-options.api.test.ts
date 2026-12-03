@@ -246,7 +246,7 @@ describe("core daemon", () => {
       rmSync(h9, { recursive: true, force: true });
     }
 
-    // A runner without modes (DAK) rejects any mode and records null.
+    // A runner without modes (an ADK app) rejects any mode and records null.
     const h10 = mkdtempSync(join(tmpdir(), "switchboard-test10-"));
     const c10 = await startServer(loadConfig({ SWITCHBOARD_HOME: h10, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script)], { port: 0 });
     const b10 = `http://127.0.0.1:${c10.server.port}`;
@@ -354,7 +354,7 @@ describe("task fork", () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-fork-api-"));
     const starts: StartOptions[] = [];
     let sessionHere = true;
-    const c = await boot(h, [fakeAdapter(turnScript(OK_END), { forks: { min: "2.0.0" }, detect: () => ({ version: "2.1.5" }), starts, hasSession: () => sessionHere }), fakeAdapter(turnScript(OK_END), { id: "dak" }), fakeAdapter(turnScript(OK_END), { id: "codex", forks: { min: "9.0.0" }, detect: () => ({ version: "1.0.0" }) })]);
+    const c = await boot(h, [fakeAdapter(turnScript(OK_END), { forks: { min: "2.0.0" }, detect: () => ({ version: "2.1.5" }), starts, hasSession: () => sessionHere }), fakeAdapter(turnScript(OK_END), { id: "custom:sample" }), fakeAdapter(turnScript(OK_END), { id: "codex", forks: { min: "9.0.0" }, detect: () => ({ version: "1.0.0" }) })]);
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       const create = async (runner: RunnerId): Promise<Task> => {
@@ -368,7 +368,7 @@ describe("task fork", () => {
       const seq = endSeq(parent.id);
 
       const info = ((await fetch(`${b}/api/health`).then(j)).runners as Array<{ id: string; forks: boolean }>);
-      expect(info.map((r) => [r.id, r.forks])).toEqual([["claude", true], ["dak", false], ["codex", false]]);
+      expect(info.map((r) => [r.id, r.forks])).toEqual([["claude", true], ["custom:sample", false], ["codex", false]]);
 
       const r = await post(b, `/api/tasks/${parent.id}/fork`, { seq });
       expect(r.status).toBe(201);
@@ -383,8 +383,8 @@ describe("task fork", () => {
       expect(await refused(parent.id, { seq: 9999 })).toBe(400);
       expect(await refused(parent.id, {})).toBe(400);
       expect(await refused("task_nope", { seq })).toBe(404);
-      const dak = await create("dak");
-      expect(await refused(dak.id, { seq: endSeq(dak.id) })).toBe(400); // the runner cannot fork
+      const sample = await create("custom:sample");
+      expect(await refused(sample.id, { seq: endSeq(sample.id) })).toBe(400); // the runner cannot fork
       const codex = await create("codex");
       expect(await refused(codex.id, { seq: endSeq(codex.id) })).toBe(400); // detected version below forkMinVersion
       sessionHere = false;

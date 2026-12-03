@@ -383,7 +383,7 @@ describe("evals list", () => {
       expect(rows[1]!.rules.toolCalls).toBe(1);
       // filters and limit
       expect((await list("?runner=codex")).map((r) => r.taskId)).toEqual(["idle1"]);
-      expect((await list("?runner=dak")).length).toBe(0);
+      expect((await list("?runner=custom:sample")).length).toBe(0);
       expect((await fetch(`${b}/api/evals?runner=bogus`)).status).toBe(400);
       expect((await list("?limit=1")).map((r) => r.taskId)).toEqual(["idle1"]);
       expect((await list("?limit=2.5")).length).toBe(2); // a fraction is floored, not handed to SQLite

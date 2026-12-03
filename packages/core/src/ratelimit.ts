@@ -100,7 +100,6 @@ const LIMIT_TEXT: Record<RunnerId, RegExp[]> = {
   claude: [/hit your (?:[\w.-]+ ){0,2}limit/i, /\busage limit/i, /\brate[ _-]?limit/i, /too many requests/i],
   // Not recorded yet: matched on wording only (unverified against a recorded message).
   codex: [/\brate[ _-]?limit/i, /\busage limit/i, /too many requests/i, /credits? (?:depleted|exhausted)/i],
-  dak: [],
 };
 
 /** Whether a runner's error text is its usage / rate limit (as opposed to any other failure). */
@@ -207,7 +206,7 @@ export interface FallbackFrom {
 
 /**
  * 上限のときの代わり: the runner a Task that starts by itself starts on. A runner is at its limit while one of its
- * windows is at `fallbackAt` or more and has not reset; a runner with no quota rows (DAK) never is. When `runner` is,
+ * windows is at `fallbackAt` or more and has not reset; a runner with no quota rows never is. When `runner` is,
  * the candidates are the order after it, then before it (from the head when it is not in the order); the first
  * installed one not at its limit wins, with `from` naming why. No such candidate (an empty order too) = `runner` as it
  * is, with `held` naming its window: the caller may hold the start until `held.resetsAt` instead of starting
