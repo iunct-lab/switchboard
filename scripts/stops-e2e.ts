@@ -69,7 +69,7 @@ const j = (r: Response) => r.json() as Promise<any>;
 const meta = ((await fetch(`${base}/api/workspaces`).then(j)) as Array<{ id: string; kind: string }>).find((w) => w.kind === "meta")!;
 const titles: string[] = [];
 async function run(prompt: string): Promise<string> {
-  const title = `#939 実装: PBI: ${prompt} ${titles.length}`; // the series is the `stage` the fake runner sets, not this title
+  const title = `#939 実装: ${prompt} ${titles.length}`; // the series is the `stage` the fake runner sets, not this title; no `PBI: ` in it, the rail lists a stage title without it (listTitle)
   titles.push(title);
   const t = await fetch(`${base}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspaceId: meta.id, title, prompt, runner: "claude" }) }).then(j);
   await until(async () => ["done", "waiting", "error"].includes((await fetch(`${base}/api/tasks/${t.id}`).then(j)).task.status), `${title} stopped`);

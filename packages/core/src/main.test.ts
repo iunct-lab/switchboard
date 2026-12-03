@@ -218,3 +218,39 @@ test("events-archive leaves a database that needs a migration as it is and prepa
     rmSync(home, { recursive: true, force: true });
   }
 }, 40_000);
+
+// main.ts is the one entry that hands the daemon the real `gh`: with a recording `gh` first on PATH, GET /api/github/status reaches it.
+// (A daemon started without `gh` reaches nothing: no-gh-default.api.test.ts.)
+test("main.ts passes the real gh: GET /api/github/status runs `gh auth status`", async () => {
+  const home = mkdtempSync(join(tmpdir(), "switchboard-test-main-"));
+  const bin = join(home, "bin");
+  const log = join(home, "gh-calls.log");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$*" >> "${log}"\nexit 1\n`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const p = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, SWITCHBOARD_HOME: home, SWITCHBOARD_HOST: "127.0.0.1", SWITCHBOARD_PORT: "0", SWITCHBOARD_CANDIDATE: "1", SWITCHBOARD_HISTORY_POLL_MS: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(home, "none"), SWITCHBOARD_SUPERVISED: "" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    let out = "";
+    const reader = p.stdout.getReader();
+    const deadline = Date.now() + 20_000;
+    while (!/switchboard core  http:\/\/127\.0\.0\.1:\d+/.test(out) && Date.now() < deadline) {
+      const r = await reader.read();
+      if (r.done) break;
+      out += new TextDecoder().decode(r.value);
+    }
+    const port = /switchboard core  http:\/\/127\.0\.0\.1:(\d+)/.exec(out)?.[1];
+    expect(port).toBeDefined();
+    expect((await fetch(`http://127.0.0.1:${port}/api/github/status`)).status).toBe(200);
+    const calls = existsSync(log) ? readFileSync(log, "utf8").split("\n") : [];
+    expect(calls.some((l) => l.startsWith("auth status"))).toBe(true);
+  } finally {
+    p.kill();
+    await p.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 40_000);

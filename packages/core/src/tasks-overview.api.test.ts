@@ -19,13 +19,20 @@ let home: string;
 let core: Awaited<ReturnType<typeof startServer>>;
 let base: string;
 const ghCalls: string[][] = [];
+// the summary's answer by hand: what it does and how often it was asked
+const summarize = { mode: "ok" as "ok" | "fail" | "hold", calls: 0, release: () => {} };
 const overview = async (id: string) => (await fetch(`${base}/api/tasks/${id}/overview`)).json() as Promise<TaskOverview>;
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "switchboard-test-"));
   // a gh that fails the test when anything asks it: the overview reads stored values only
   const gh = async (args: string[]) => { ghCalls.push(args); throw new Error(`gh was called: ${args.join(" ")}`); };
-  core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, dryRunRestart: true, gh });
+  core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, dryRunRestart: true, gh, summarize: (async () => {
+    summarize.calls++;
+    if (summarize.mode === "fail") throw new Error("runner is down");
+    if (summarize.mode === "hold") await new Promise<void>((r) => (summarize.release = r));
+    return { now: "いま", next: "つぎ", done: ["済"], changes: [], runner: "codex", model: "m" };
+  }) as never });
   base = `http://127.0.0.1:${core.server.port}`;
   const ws = core.db.upsertWorkspace({ path: join(home, "overview-ws"), name: "overview", kind: "repo" });
   core.db.setWorkspaceBacklogSource(ws.id, SRC);
@@ -110,4 +117,38 @@ test("events 1,000 件（会話の 1 ページ 200 件より多い）の Task: �
   expect(after.now).toMatchObject({ turn: 11, lastTool: { name: "Edit", summary: "edit a.ts" } });
   expect(after.notable.at(-1)!.text).toBe("エラー: boom");
   expect(after.lastSeq).toBe(1002);
+});
+
+test("要約: 作る前は summary が null で sinceSummary は全部の tool 数。POST で作ると最新の seq と一緒に載り、sinceSummary は 0", async () => {
+  summarize.mode = "ok";
+  expect(await overview("tsk_stage")).toMatchObject({ summary: null, sinceSummary: 1 });
+  const res = await fetch(`${base}/api/tasks/tsk_stage/overview/summary`, { method: "POST" });
+  expect(res.status).toBe(200);
+  const o = (await res.json()) as TaskOverview;
+  expect(o.summary).toMatchObject({ summary: { now: "いま", next: "つぎ" }, seq: o.lastSeq, by: { runner: "codex", model: "m" }, error: null });
+  expect(o.sinceSummary).toBe(0);
+  core.db.appendEventAt("tsk_stage", { t: "tool.call", id: "c2", name: "Bash", summary: "ls" }, Date.now());
+  expect((await overview("tsk_stage")).sinceSummary).toBe(1);
+});
+
+test("要約の POST: 失敗は 502 で理由を返し前の要約は残る。走っている間は 409。Cloud と無い Task は 404", async () => {
+  summarize.mode = "fail";
+  core.db.appendEventAt("tsk_stage", { t: "message.delta", role: "assistant", text: "続き" }, Date.now());
+  const failed = await fetch(`${base}/api/tasks/tsk_stage/overview/summary`, { method: "POST" });
+  expect(failed.status).toBe(502);
+  const body = (await failed.json()) as TaskOverview & { error: string };
+  expect(body.error).toBe("runner is down");
+  expect(body.summary).toMatchObject({ summary: { now: "いま" }, error: "runner is down" });
+
+  summarize.mode = "hold";
+  const calls = summarize.calls;
+  const first = fetch(`${base}/api/tasks/tsk_stage/overview/summary`, { method: "POST" });
+  for (let i = 0; i < 200 && summarize.calls === calls; i++) await Bun.sleep(5);
+  expect((await fetch(`${base}/api/tasks/tsk_plain/overview/summary`, { method: "POST" })).status).toBe(409);
+  summarize.release();
+  expect((await first).status).toBe(200);
+  summarize.mode = "ok";
+
+  expect((await fetch(`${base}/api/tasks/tsk_cloud/overview/summary`, { method: "POST" })).status).toBe(404);
+  expect((await fetch(`${base}/api/tasks/nope/overview/summary`, { method: "POST" })).status).toBe(404);
 });

@@ -83,7 +83,7 @@ describe("/api/tasks/:id/device-auth", () => {
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "switchboard-test-deviceauth-"));
     const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(home, "no-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-    core = await startServer(cfg, [lingering(starts)], { port: 0, selfdevChecks: false, dryRunRestart: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined) });
+    core = await startServer(cfg, [lingering(starts)], { port: 0, selfdevChecks: false, dryRunRestart: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), summarize: () => new Promise(() => undefined) });
     base = `http://127.0.0.1:${core.server.port}`;
   });
   afterAll(async () => {

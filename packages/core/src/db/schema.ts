@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS task_evals (
   task_id TEXT NOT NULL, source TEXT NOT NULL, by TEXT NOT NULL, rubric TEXT, json TEXT NOT NULL, ts INTEGER NOT NULL,
   PRIMARY KEY (task_id, source)
 );
+-- the newest summary of a task's situation (one row, no history); seq is the last record it read, error the last failed try
+CREATE TABLE IF NOT EXISTS task_summaries (task_id TEXT PRIMARY KEY, seq INTEGER, at INTEGER, by TEXT, json TEXT, error TEXT, error_at INTEGER);
 -- the copy of a task's diff: one row per task, so a removed worktree can still be shown; kept out of tasks (listTasks reads that often)
 CREATE TABLE IF NOT EXISTS task_diffs (task_id TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ask_answers (id TEXT PRIMARY KEY, at INTEGER NOT NULL, result TEXT, failure TEXT);

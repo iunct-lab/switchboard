@@ -84,7 +84,7 @@ try {
   await until(() => evaluate(`!!${tabButton}`), "the Schedules tab");
   await tap(tabButton);
   await until(() => evaluate(`!!document.querySelector('main.schedules')`), "the Schedules screen");
-  const rowOf = (title: string) => `[...document.querySelectorAll('main.schedules .card .row')].find(r => r.tagName === 'DIV' && r.querySelector('.t')?.textContent.startsWith('${title}') && !!r.querySelector('.mono.hint'))`;
+  const rowOf = (title: string) => `[...document.querySelectorAll('main.schedules div.schedule-row')].find(r => r.querySelector('.schedule-title')?.textContent.startsWith('${title}'))`;
   const editOf = async (title: string) => {
     const button = `[...${rowOf(title)}.querySelectorAll('button')].find(b => b.textContent.trim() === '編集')`;
     await until(() => evaluate(`!!${rowOf(title)} && !!${button}`), `the 編集 button of ${title}`);
@@ -128,8 +128,9 @@ try {
   const shownNext = await evaluate(`${rowOf("編集後")}.textContent`);
   const after = (await get("/api/schedules")).find((s: any) => s.id === made.id);
   assert(after && after.cron === "30 4 * * *" && after.title === "編集後" && after.nextRunAt !== before.nextRunAt, `after: ${JSON.stringify(after)}`);
-  // formatted in Chrome, the locale the screen uses
-  const [afterText, beforeText] = await evaluate(`[${after.nextRunAt}, ${before.nextRunAt}].map((t) => new Date(t).toLocaleString())`);
+  // the screen formats times in JST, whatever the browser's zone (jstDateTime in apps/web/src/time.ts)
+  const jst = (t: number) => new Date(t + 9 * 3600_000).toISOString().slice(0, 19).replace("T", " ").replaceAll("-", "/");
+  const [afterText, beforeText] = [jst(after.nextRunAt), jst(before.nextRunAt)];
   assert(shownNext.includes(afterText) && !shownNext.includes(beforeText), `row 次回: ${shownNext}`);
   const queue = await get("/api/queue");
   assert(queue.scheduled.some((s: any) => s.scheduleId === made.id && s.scheduleTitle === "編集後"), `queue: ${JSON.stringify(queue.scheduled)}`);

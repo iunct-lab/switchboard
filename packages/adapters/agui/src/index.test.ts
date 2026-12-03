@@ -287,8 +287,9 @@ describe("createAguiAdapter against a fake AG-UI server", () => {
 
   test("detect: reachable with a note; unreachable names the label", async () => {
     expect(await adapter().detect()).toMatchObject({ available: true, note: `AG-UI at ${fake.url} (reachable)` });
-    const down = await adapter({ baseUrl: "http://127.0.0.1:9", timeoutMs: 500 }).detect();
+    const down = await adapter({ label: "Sample agent", baseUrl: "http://127.0.0.1:9", timeoutMs: 500 }).detect();
     expect(down.available).toBe(false);
     expect(down.note).toContain("Sample agent not reachable");
+    expect(down.note).not.toContain("agent agent");
   });
 });

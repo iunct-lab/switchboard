@@ -85,7 +85,7 @@ afterEach(async () => {
 async function boot(gh: GhRunner, adapter: RunnerAdapter = holding, pulls: Array<Record<string, unknown>> = []): Promise<string> {
   home = mkdtempSync(join(tmpdir(), "sb-asks-answer-"));
   const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-  core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gitOrigin: FAKE_ORIGIN, gh: importing(gh, () => pulls), backlogAutoImport: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined) });
+  core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gitOrigin: FAKE_ORIGIN, gh: importing(gh, () => pulls), backlogAutoImport: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), summarize: () => new Promise(() => undefined) });
   const base = `http://127.0.0.1:${core.server.port}`;
   for (let n = 0; n < 400; n++) {
     const b = (await (await fetch(`${base}/api/backlog`)).json()) as Backlog;

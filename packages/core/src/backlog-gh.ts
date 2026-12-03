@@ -12,6 +12,9 @@ import { parseIncluded, responseOf, retryAtFromResponse, type GithubFailure, typ
 
 export type GhRunner = (args: string[], cwd: string) => Promise<{ code: number; stdout: string; stderr: string }>;
 
+/** The runner of a daemon that was not given one: every call fails without starting a process, so it never reaches GitHub. */
+export const noGh: GhRunner = async () => ({ code: 1, stdout: "", stderr: "この起動は GitHub を使わない（startServer に gh を渡していない）" });
+
 /** `gh` from PATH. A missing binary answers like a failed command so the caller reports it instead of throwing. */
 export const runGh: GhRunner = async (args, cwd) => {
   try {

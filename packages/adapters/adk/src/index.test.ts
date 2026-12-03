@@ -42,9 +42,10 @@ describe("createAdkAdapter against a fake ADK server", () => {
     const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
     const baseUrl = `http://127.0.0.1:${closed.port}`;
     await closed.stop(true);
-    const d = await adapter({ label: "Orchard", baseUrl, timeoutMs: 500 }).detect();
+    const d = await adapter({ label: "Orchard agent", baseUrl, timeoutMs: 500 }).detect();
     expect(d.available).toBe(false);
     expect(d.note).toContain(`Orchard agent not reachable at ${baseUrl}`);
+    expect(d.note).not.toContain("agent agent");
   });
 
   test("a turn streams under the entry's id and app, and reports usage", async () => {

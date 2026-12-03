@@ -24,6 +24,10 @@ describe("usage", () => {
     const rows = usage([rec(0, "a"), rec(60, "b"), rec(60 * 30, "c")], b, o);
     expect(row(rows, "local-ci")).toMatchObject({ builds: 3, dupBuilds: 1, dupMinutes: 2 });
   });
+  test("a record that shares the earlier record's build (a joined build) is no duplicate and its minutes count once", () => {
+    const rows = usage([rec(0, "a"), rec(5, "a")], new Map([["a", bt(0, 120)]]), o);
+    expect(row(rows, "local-ci")).toMatchObject({ builds: 2, dupBuilds: 0, dupMinutes: 0, minutes: { small: 2, medium: 0, large: 0 } });
+  });
   test("soon counts a different key on the same caller and tree within the gap only", () => {
     const b = new Map([["a", bt(0, 60)], ["b", bt(5, 60)], ["c", bt(6, 60)], ["d", bt(60, 60)]]);
     const same = usage([rec(0, "a", { key: "1" }), rec(5, "b", { key: "2" }), rec(60, "d", { key: "3" })], b, o);
@@ -38,6 +42,10 @@ describe("usage", () => {
     const rows = usage([img(0, "a"), img(1, "b")], new Map([["a", bt(0, 60)], ["b", bt(1, 60)]]), o);
     expect(row(rows, "イメージ作り")).toMatchObject({ builds: 2, dupBuilds: 0, soon: 0 });
     expect(rows.find((r) => r.caller === "local-ci")).toBeUndefined();
+  });
+  test("a record that joined a build first recorded before since is no duplicate and adds no minutes: the build was billed in the range before", () => {
+    const rows = usage([rec(0, "a"), rec(5, "a")], new Map([["a", bt(0, 120)]]), { ...o, since: T0 + 2 * 60_000 });
+    expect(row(rows, "local-ci")).toMatchObject({ builds: 1, dupBuilds: 0, dupMinutes: 0, minutes: { small: 0, medium: 0, large: 0 } });
   });
   test("records before since are not counted but are compared with", () => {
     const b = new Map([["b", bt(60, 60)], ["c", bt(65, 60)]]);

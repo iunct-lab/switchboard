@@ -5,8 +5,8 @@
  * taken before each promotion is for the case where going back is not enough.
  */
 import { Database } from "bun:sqlite";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip, constants } from "node:zlib";
 import { extractTarball, fetchTarball, shaOfTag } from "./github-release.ts";
@@ -200,8 +200,42 @@ export function listSnapshots(home: string): string[] {
 }
 
 /** Replace the database with a snapshot. What is there now is kept as a `pre-restore` snapshot first. */
-export async function restoreDb(ctx: Ctx, snapshot: string): Promise<HistoryEntry> {
+export async function restoreDb(ctx: Ctx, snapshot: string, freeBytes: (dir: string) => number = freeOn): Promise<HistoryEntry> {
   if (snapshot !== basename(snapshot) || !listSnapshots(ctx.home).includes(snapshot)) throw new Error(`no such snapshot: ${snapshot}`);
+  // Before the daemon is stopped or anything is written: the expansion, written next to the database, takes about what the
+  // database holds now (the chosen snapshot is older, so usually smaller), and the snapshot of what is there takes its room
+  // after it. Nothing is pruned for the check. What that snapshot would prune when short (`snapshotDb`) counts as room for
+  // the snapshot only (it is pruned after the expansion is written), so a restore it would have made fit is not refused.
+  if (existsSync(dbPath(ctx.home))) {
+    const live = new Database(dbPath(ctx.home), { readonly: true });
+    let expand: number, keep: number;
+    try {
+      expand = liveBytes(live);
+      keep = snapshotNeeds(live);
+    } finally {
+      live.close();
+    }
+    const short = (need: number, free: number) => new Error(`not enough disk to restore the database: needs ${mb(need)}, ${mb(free)} free`);
+    const at = dirname(dbPath(ctx.home));
+    const snaps = snapshotsDir(ctx.home);
+    const sizeOf = (old: string) => {
+      try {
+        return lstatSync(join(snaps, old)).size; // the entry itself: pruning a link frees the link, not what it points to
+      } catch {
+        return 0; // an entry that cannot be read frees nothing
+      }
+    };
+    const prunable = listSnapshots(ctx.home).slice(KEEP_SNAPSHOTS - 1).filter((old) => old !== snapshot).reduce((sum, old) => sum + sizeOf(old), 0);
+    const free = freeBytes(at);
+    if (free < expand) throw short(expand, free);
+    // on one disk the snapshot gets what the expansion leaves; with the database on another disk each is checked where it is written
+    if (statSync(at).dev === statSync(snaps).dev) {
+      if (free - expand + prunable < keep) throw short(expand + keep, free + prunable);
+    } else {
+      const there = freeBytes(snaps) + prunable;
+      if (there < keep) throw short(keep, there);
+    }
+  }
   await ctx.sup.stop();
   // Nothing is removed until the replacement is complete next to the database: copy first, then keep what is there
   // now (pruning must not take the snapshot being restored), and only then swap by rename.
@@ -209,7 +243,7 @@ export async function restoreDb(ctx: Ctx, snapshot: string): Promise<HistoryEntr
   let kept: string | null;
   try {
     await transform(join(snapshotsDir(ctx.home), snapshot), staged, createGunzip());
-    kept = await snapshotDb(ctx.home, "pre-restore", snapshot);
+    kept = await snapshotDb(ctx.home, "pre-restore", snapshot, freeBytes);
   } catch (e) {
     rmSync(staged, { force: true });
     await ctx.sup.restart(); // the database was not touched

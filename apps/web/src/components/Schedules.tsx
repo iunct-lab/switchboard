@@ -7,11 +7,35 @@ import { EffortSelect } from "./EffortSelect.tsx";
 import { effortLabel } from "../effortOptions.ts";
 import { NIGHTLY_SHOWN, scheduledFacts, scheduleResultLine } from "../scheduleResult.ts";
 import { claudeOnlyAction, SCHEDULE_ACTIONS, scheduleActionLabel } from "../scheduleActions.ts";
-import { scheduleCreateInput, scheduleDraft, sampleFields, scheduleEditPatch, type ScheduleDraft } from "../scheduleEdit.ts";
+import { scheduleCreateInput, scheduleDraft, usesRunner, sampleFields, scheduleEditPatch, type ScheduleDraft } from "../scheduleEdit.ts";
 import { jstDateTime } from "../time.ts";
 import { listedRunners } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
+
+/** What 「バックログを進める」 does, that its stages' Tasks follow Settings, and the way there: shown in place of the runner fields. */
+export function FollowsSettingsNote(props: { onOpenSettings: () => void }) {
+  return (
+    <>
+      <div className="muted backlog-next-hint" style={{ gridColumn: "1 / -1" }}>
+        {t(m.backlogNextHint)}
+      </div>
+      <button className="ghost" onClick={props.onOpenSettings} style={{ gridColumn: "1 / -1" }}>{t(m.openSettings)}</button>
+    </>
+  );
+}
+
+/** A row's model and thinking effort; nothing for a kind that starts no runner. */
+export function ScheduleRunnerFacts(props: { s: Schedule; runners: RunnerInfo[] }) {
+  const { s } = props;
+  if (!usesRunner(s.action)) return null;
+  return (
+    <>
+      <span>{s.model || t(m.cliDefault)}</span>
+      <span>{t(m.effortLine, { effort: effortLabel(s.effort, props.runners.find((r) => r.id === s.runner)) })}</span>
+    </>
+  );
+}
 
 /** Scheduler screen: nightly jobs, and the morning queue of what needs a person. */
 export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[]; runnerOk: Set<RunnerId>; onOpenTask: (id: string) => void; onOpenSettings: () => void; onError: (msg: string) => void }) {
@@ -38,6 +62,7 @@ export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[
   // insights runs Claude Code's own command: the runner is claude whatever the form shows elsewhere
   const insights = action === "insights";
   const onClaude = claudeOnlyAction(action);
+  const runnerFields = usesRunner(action); // the runnerless kinds follow Settings; their form has no runner, model, effort or budget
   const actionRef = useRef(action); // read when the saved defaults arrive: a kind chosen meanwhile must not be overwritten
   actionRef.current = action;
   const savedDefaults = useRef<{ runner: RunnerId; model: string; effort: string } | null>(null); // put back when the kind leaves insights
@@ -138,7 +163,7 @@ export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[
     // nullable() budget check as "no limit" instead of erroring — validate here so a typo can't produce an
     // unbounded-budget schedule with no feedback to the user.
     let budgetUsd: number | undefined;
-    if (budget.trim()) {
+    if (runnerFields && budget.trim()) {
       const n = Number(budget);
       if (!Number.isFinite(n) || n < 0) {
         props.onError(t(m.budgetNonNegative, { budget }));
@@ -311,34 +336,38 @@ export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[
                 ))}
               </select>
             </label>
-            <label>
-              <span>{t(m.runner)}</span>
-              <select
-                value={defaultsReady ? (onClaude ? "claude" : runner) : ""}
-                disabled={!defaultsReady || onClaude}
-                onChange={(e) => {
-                  setRunner(e.target.value as RunnerId);
-                  setModel(""); // a model belongs to one runner
-                  setEffort(""); // so does an effort
-                }}
-              >
-                {!defaultsReady && <option value="">{t(m.loading)}</option>}
-                {listedRunners(props.runners, runner).map((r) => (
-                  <option key={r} value={r} disabled={!props.runnerOk.has(r)}>
-                    {r}
-                    {props.runnerOk.has(r) ? "" : t(m.notInstalled)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="row" style={{ alignItems: "center" }}>
-              <ModelSelect runner={props.runners.find((r) => r.id === runner)} value={model} onChange={setModel} disabled={!defaultsReady} label={t(m.model)} title={t(m.modelTitle)} />
-              <EffortSelect runner={props.runners.find((r) => r.id === runner)} value={effort} onChange={setEffort} disabled={!defaultsReady} label={t(m.effort)} title={t(m.effortTitle)} />
-            </div>
-            <label>
-              <span>{t(m.budgetOptional)}</span>
-              <input value={budget} onChange={(e) => setBudget(e.target.value)} inputMode="decimal" />
-            </label>
+            {runnerFields && (
+              <>
+                <label>
+                  <span>{t(m.runner)}</span>
+                  <select
+                    value={defaultsReady ? (onClaude ? "claude" : runner) : ""}
+                    disabled={!defaultsReady || onClaude}
+                    onChange={(e) => {
+                      setRunner(e.target.value as RunnerId);
+                      setModel(""); // a model belongs to one runner
+                      setEffort(""); // so does an effort
+                    }}
+                  >
+                    {!defaultsReady && <option value="">{t(m.loading)}</option>}
+                    {listedRunners(props.runners, runner).map((r) => (
+                      <option key={r} value={r} disabled={!props.runnerOk.has(r)}>
+                        {r}
+                        {props.runnerOk.has(r) ? "" : t(m.notInstalled)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="row" style={{ alignItems: "center" }}>
+                  <ModelSelect runner={props.runners.find((r) => r.id === runner)} value={model} onChange={setModel} disabled={!defaultsReady} label={t(m.model)} title={t(m.modelTitle)} />
+                  <EffortSelect runner={props.runners.find((r) => r.id === runner)} value={effort} onChange={setEffort} disabled={!defaultsReady} label={t(m.effort)} title={t(m.effortTitle)} />
+                </div>
+                <label>
+                  <span>{t(m.budgetOptional)}</span>
+                  <input value={budget} onChange={(e) => setBudget(e.target.value)} inputMode="decimal" />
+                </label>
+              </>
+            )}
             {insights ? (
               <div className="muted" style={{ gridColumn: "1 / -1" }}>
                 {t(m.insightsBefore)}
@@ -350,12 +379,7 @@ export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[
                 {t(m.secretScanHint)}
               </div>
             ) : action === "backlog-next" ? (
-              <>
-                <div className="muted backlog-next-hint" style={{ gridColumn: "1 / -1" }}>
-                  {t(m.backlogNextHint)}
-                </div>
-                <button className="ghost" onClick={props.onOpenSettings} style={{ gridColumn: "1 / -1" }}>{t(m.openSettings)}</button>
-              </>
+              <FollowsSettingsNote onOpenSettings={props.onOpenSettings} />
             ) : action === "prompt" ? (
               <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} placeholder={t(m.promptPlaceholder)} style={{ gridColumn: "1 / -1" }} />
             ) : null}
@@ -368,15 +392,14 @@ export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[
         {schedules.map((s) => (
           <Fragment key={s.id}>
           <div className="schedule-row" data-schedule={s.id}>
-            <RunnerPill runner={s.runner} />
+            {usesRunner(s.action) && <RunnerPill runner={s.runner} />}
             <span className="schedule-body">
               <span className="schedule-title">{s.title}</span>
               <span className="schedule-facts">
                 {/* outside the title's two-line clip, so a long title does not hide it */}
                 {!s.enabled && <span className="tag warn">{t(m.paused).trim()}</span>}
                 {s.action !== "prompt" && <span className="tag">{scheduleActionLabel(s.action)}</span>}
-                <span>{s.model || t(m.cliDefault)}</span>
-                <span>{t(m.effortLine, { effort: effortLabel(s.effort, props.runners.find((r) => r.id === s.runner)) })}</span>
+                <ScheduleRunnerFacts s={s} runners={props.runners} />
                 <span className="mono">{s.cron}</span>
                 <span>{s.nextRunAt ? t(m.nextRun, { at: jstDateTime(s.nextRunAt) }) : t(m.noNextRun)}</span>
                 {scheduleResultLine(s) && <span>{scheduleResultLine(s)}</span>}
@@ -430,25 +453,30 @@ export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[
                   ))}
                 </select>
               </label>
-              <label>
-                <span>{t(m.runner)}</span>
-                <select value={draft.runner} disabled={claudeOnlyAction(s.action)} title={claudeOnlyAction(s.action) ? t(m.runsOnClaude, { kind: scheduleActionLabel(s.action) }) : undefined} onChange={(e) => setDraft({ ...draft, runner: e.target.value as RunnerId, model: "", effort: "" })}>
-                  {listedRunners(props.runners, s.runner).map((r) => (
-                    <option key={r} value={r} disabled={!props.runnerOk.has(r) && r !== s.runner}>
-                      {r}
-                      {props.runnerOk.has(r) ? "" : t(m.notInstalled)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div className="row" style={{ alignItems: "center" }}>
-                <ModelSelect runner={props.runners.find((r) => r.id === draft.runner)} value={draft.model} onChange={(v) => setDraft({ ...draft, model: v })} label={t(m.model)} title={t(m.modelTitle)} />
-                <EffortSelect runner={props.runners.find((r) => r.id === draft.runner)} value={draft.effort} onChange={(v) => setDraft({ ...draft, effort: v })} label={t(m.effort)} title={t(m.effortTitle)} />
-              </div>
-              <label>
-                <span>{t(m.budgetEmptyNone)}</span>
-                <input value={draft.budget} onChange={(e) => setDraft({ ...draft, budget: e.target.value })} inputMode="decimal" />
-              </label>
+              {usesRunner(s.action) && (
+                <>
+                  <label>
+                    <span>{t(m.runner)}</span>
+                    <select value={draft.runner} disabled={claudeOnlyAction(s.action)} title={claudeOnlyAction(s.action) ? t(m.runsOnClaude, { kind: scheduleActionLabel(s.action) }) : undefined} onChange={(e) => setDraft({ ...draft, runner: e.target.value as RunnerId, model: "", effort: "" })}>
+                      {listedRunners(props.runners, s.runner).map((r) => (
+                        <option key={r} value={r} disabled={!props.runnerOk.has(r) && r !== s.runner}>
+                          {r}
+                          {props.runnerOk.has(r) ? "" : t(m.notInstalled)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="row" style={{ alignItems: "center" }}>
+                    <ModelSelect runner={props.runners.find((r) => r.id === draft.runner)} value={draft.model} onChange={(v) => setDraft({ ...draft, model: v })} label={t(m.model)} title={t(m.modelTitle)} />
+                    <EffortSelect runner={props.runners.find((r) => r.id === draft.runner)} value={draft.effort} onChange={(v) => setDraft({ ...draft, effort: v })} label={t(m.effort)} title={t(m.effortTitle)} />
+                  </div>
+                  <label>
+                    <span>{t(m.budgetEmptyNone)}</span>
+                    <input value={draft.budget} onChange={(e) => setDraft({ ...draft, budget: e.target.value })} inputMode="decimal" />
+                  </label>
+                </>
+              )}
+              {s.action === "backlog-next" && <FollowsSettingsNote onOpenSettings={props.onOpenSettings} />}
               {s.action === "prompt" && <textarea value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} rows={3} placeholder={t(m.promptPlaceholder)} style={{ gridColumn: "1 / -1" }} />}
               <button className="pri" disabled={busy} onClick={() => void save(s)}>
                 {t(m.save)}

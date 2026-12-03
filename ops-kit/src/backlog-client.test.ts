@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeGh } from "./gh.ts";
+import { SPEAKER_MISSING } from "./lint.ts";
 import { appSync, BACKLOG_USAGE, BacklogUnknown, readRecords, runBacklog, syncedRepositories, triageUsage } from "./backlog-client.ts";
 
 // `ops-kit backlog` against a fake app: what it sends, and the exit it gives for each answer. The real app's
@@ -692,6 +693,48 @@ test("withdraw takes back every unknown and failed edit of the Issue, the create
   const err: string[] = [];
   expect(await runBacklog(["withdraw", "3"], { GH_REPO: "acme/app" }, { out: () => {}, err: (s) => err.push(s) }, { gh: {} as never })).toBe(1);
   expect(err).toEqual(["withdraw はアプリの Task の中だけ（BACKLOG_URL が無いので取り下げるものがありません）"]);
+});
+
+const REQUEST_NO_LINE = "## 要望\n整えた文\n\n## 出典\n- いつ: 2026-01-01\n";
+const REQUEST_INLINE = "## 要望\n整えた文\n\n## 出典\n- いつ: 2026-01-01 / 誰の言葉: エージェント（読んで書いた）\n";
+const REQUEST_WITH_LINE = "## 要望\n整えた文\n\n## 出典\n- 誰の言葉: エージェント\n- いつ: 2026-01-01\n";
+
+test("create: a request body without 誰の言葉 is refused before anything is created", async () => {
+  for (const body of [REQUEST_NO_LINE, REQUEST_INLINE]) {
+    // the app's path: no POST
+    const fake = app((m) => ({ body: m === "GET" ? LIST : { localId: "u1", number: 7 } }));
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runBacklog(["create", "--title", "要望: x", "--label", "type:request", "--body-file", "-"], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: "acme/app" }, { out: (s) => out.push(s), err: (s) => err.push(s), stdin: async () => body }, { fetch: fake.fetch });
+    expect(code).toBe(1);
+    expect(fake.calls.filter((c) => c.method === "POST")).toEqual([]);
+    expect(err.join("\n")).toContain(SPEAKER_MISSING);
+    expect(err.join("\n")).toContain("利用者の文を引けなければ エージェント"); // how to fix it
+    // GitHub directly: no gh call
+    const gh = fakeGh([]);
+    const err2: string[] = [];
+    const code2 = await runBacklog(["create", "--title", "要望: x", "--label", "type:request", "--body-file", "-"], { GH_REPO: "acme/app" }, { out: () => {}, err: (s) => err2.push(s), stdin: async () => body }, { gh });
+    expect(code2).toBe(1);
+    expect(gh.calls).toEqual([]);
+    expect(err2.join("\n")).toContain(SPEAKER_MISSING);
+  }
+});
+
+test("create: a request body with 誰の言葉 is created", async () => {
+  const fake = app((m) => ({ body: m === "GET" ? LIST : { localId: "u1", number: 7 } }));
+  const made = async (label: string, body: string) => {
+    const code = await runBacklog(["create", "--title", "x", "--label", label, "--body-file", "-"], { BACKLOG_URL: "http://app/api/backlog", GH_REPO: "acme/app" }, { out: () => {}, err: () => {}, stdin: async () => body }, { fetch: fake.fetch });
+    return code;
+  };
+  expect(await made("type:request", REQUEST_WITH_LINE)).toBe(0);
+  expect(await made("type:pbi", REQUEST_NO_LINE)).toBe(0);
+  // a body with no 出典 section is not this check's to refuse: the lint asks for the line only under that heading, and a
+  // repository's required sections are its own config's (`ops-kit request` checks them)
+  expect(await made("type:request", "## Request\nx\n")).toBe(0);
+  expect(fake.calls.filter((c) => c.method === "POST")).toHaveLength(3);
+  const gh = fakeGh([() => "https://github.com/acme/app/issues/12\n"]);
+  expect(await runBacklog(["create", "--title", "x", "--label", "type:request", "--body-file", "-"], { GH_REPO: "acme/app" }, { out: () => {}, err: () => {}, stdin: async () => REQUEST_WITH_LINE }, { gh })).toBe(0);
+  expect(gh.calls).toHaveLength(1);
 });
 
 test("create --head --base makes a local change; one without the other is refused, nothing sent", async () => {

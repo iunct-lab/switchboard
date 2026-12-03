@@ -61,7 +61,7 @@ const adapter: RunnerAdapter = {
   },
 };
 const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0", SWITCHBOARD_REPO_ROOT: repo, SWITCHBOARD_RESCUE_URL: `http://127.0.0.1:${rescue.port}` });
-let core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true });
+let core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, tagCi: async () => "pass" as const });
 const daemonPort = core.server.port;
 const base = `http://127.0.0.1:${daemonPort}`;
 const assert = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
@@ -135,7 +135,7 @@ try {
   if (process.env.SCREENSHOT) writeFileSync(process.env.SCREENSHOT, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64"));
 
   // (b) no Task is running: one press sends HEAD once
-  assert(!(await evaluate(`document.querySelector('#release').textContent.includes('動いている Task')`)), "no busy-task line with nothing running");
+  assert(!(await evaluate(`document.querySelector('#release').textContent.includes('承認や回答を待っている Task')`)), "no busy-task line with nothing running");
   await press(byText("この版を昇格", "#release button"), "この版を昇格");
   await until(() => promoted.length === 1, "one promotion sent");
   assert(promoted[0] === head, `promoted ${promoted[0]}`);
@@ -145,7 +145,7 @@ try {
   const meta = core.db.listWorkspaces().find((w) => w.kind === "meta")!;
   const task = await (await fetch(`${base}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: meta.path, workspaceId: meta.id, title: "busy task", prompt: "p", runner: "claude" }) })).json() as { id: string };
   await until(() => core.db.listTasksByStatus("waiting").length + core.db.listTasksByStatus("running").length > 0, "the Task runs");
-  await until(async () => (await panelText()).includes("動いている Task 1 件: 昇格するとデーモンが再起動します"), "the busy-task line");
+  await until(async () => (await panelText()).includes("動いている・承認や回答を待っている Task 1 件: いま昇格するとデーモンが再起動し"), "the busy-task line");
 
   // (c') the newest tag waits for the running Task; the daily firing (approval-window) tells it in 判断待ち
   git("tag", "v0.0.1", head);
@@ -163,11 +163,13 @@ try {
   assert(promoted.length === 1, "a held promotion must not send");
   await fire("承認待ち", "approval-window");
   await press(`document.querySelector('.rail-approvals')`, "判断待ち");
+  // 判断待ち shows a notice as a folded row (data-row = ask:<id>): open it, and its card is data-ask
+  await press(`document.querySelector('[data-row^="ask:notice:promotion:"] .ask-row-head')`, "the promotion notice's row");
   const notice = await until(() => evaluate(`document.querySelector('[data-ask^="notice:promotion:"]')?.textContent ?? null`), "the promotion notice in 判断待ち") as string;
   assert(notice.includes("昇格待ち: v0.0.1（0 時間、動いている Task 1 件）— ヘッダーの「新しい版 →」から昇格できる") && notice.includes("待たずに昇格する"), `notice: ${notice}`);
   if (process.env.SCREENSHOT) writeFileSync(process.env.SCREENSHOT.replace(/\.png$/, "") + "-asks.png", Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64"));
   await press(`document.querySelector('.new-version')`, "新しい版 → (from 判断待ち)");
-  await until(async () => (await panelText()).includes("動いている Task 1 件"), "the 動いている版 section again");
+  await until(async () => (await panelText()).includes("動いている・承認や回答を待っている Task 1 件"), "the 動いている版 section again");
   assert(await evaluate(`document.querySelector('#release').open`), "the section is folded (from 判断待ち)");
 
   await press(byText("この版を昇格", "#release button"), "この版を昇格 (busy)");

@@ -283,41 +283,23 @@ test("backlog-next: a firing starts the picked item's stage Task, and the schedu
   expect(prompt).toBe(buildStartPrompt({ number: 304 }, "complete"));
 });
 
-test("backlog-next: a firing starts on the schedule's model and effort, and not on autoStart's (schedule model, schedule effort)", async () => {
-  const claude = holdingClaude();
-  const base = await boot(fakeGh().gh, claude.adapter);
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-auto", effort: "high" } });
-  const id = await backlogNextSchedule(base, undefined, "m-sched", "low");
-  expect((await runSchedule(base, id)).status).toBe(201);
-  for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-  expect(core!.db.listTasks().find((t) => t.scheduleId === id)).toMatchObject({ runner: "claude", model: "m-sched", effort: "low" });
-  expect(claude.starts[0]!.model).toBe("m-sched");
-  expect(claude.starts.map((s) => s.effort)).toEqual(claude.starts.map(() => "low"));
-});
-
-test("backlog-next: a schedule without a model or an effort starts on the CLI default, not on autoStart's (schedule model, schedule effort)", async () => {
-  const claude = holdingClaude();
-  const base = await boot(fakeGh().gh, claude.adapter);
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-auto", effort: "high" } });
-  const id = await backlogNextSchedule(base);
-  expect((await runSchedule(base, id)).status).toBe(201);
-  for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-  expect(claude.starts[0]!.model).toBeUndefined();
-  expect(claude.starts[0]!.effort).toBeUndefined();
-});
-
-test("backlog-next by kind: the schedule's runner and model win over a kind's own runner", async () => {
+test("backlog-next: a firing starts on the settings, not on the schedule row — a kind's own runner and model, else autoStart's", async () => {
   const claude = holdingClaude();
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
   closeTried();
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-auto", byKind: { complete: { runner: "codex", model: "m-impl" } } } });
-  const id = await backlogNextSchedule(base, undefined, "m-sched", "low");
+  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-auto", effort: "high", byKind: { "to-tasks": { runner: "codex", model: "m-kind" } } } });
+  const id = await backlogNextSchedule(base);
+  // a row from before the rule (the API refuses these values now): nothing of it reaches the stage Tasks
+  core!.db.sqlite.query("UPDATE schedules SET runner = 'codex', model = 'm-sched', effort = 'low', budget_usd = 9 WHERE id = ?").run(id);
+  expect(core!.db.getSchedule(id)).toMatchObject({ runner: "codex", model: "m-sched", effort: "low", budgetUsd: 9 });
   expect((await runSchedule(base, id)).status).toBe(201);
   const started = core!.db.listTasks().filter((t) => t.scheduleId === id);
   expect(started.map((t) => t.title.split(":")[0]).sort()).toEqual(["#303 Task に分解", "#304 実装"]);
-  expect(started.find((t) => t.title.startsWith("#304 実装"))).toMatchObject({ runner: "claude", model: "m-sched", effort: "low" });
-  expect(started.find((t) => t.title.startsWith("#303 Task に分解"))).toMatchObject({ runner: "claude", model: "m-sched", effort: "low" });
+  // 実装 has no row of its own in byKind: the common autoStart
+  expect(started.find((t) => t.title.startsWith("#304 実装"))).toMatchObject({ runner: "claude", model: "m-auto", effort: "high", budgetUsd: null });
+  // Task に分解 has one: its runner and model (its effort is empty = the CLI default)
+  expect(started.find((t) => t.title.startsWith("#303 Task に分解"))).toMatchObject({ runner: "codex", model: "m-kind", effort: null, budgetUsd: null });
 });
 
 test("backlog-next: the prompt of a button start names the merge gate only as the request's scope", async () => {
@@ -388,18 +370,22 @@ test("backlog-next slots: Claude usage at 0.8 or more — one stage Task only wh
   expect(startedTasks()).toHaveLength(1);
 });
 
-/** backlog quota: a backlog-next schedule on `runner`, with Claude and Codex both detected and holding. */
+/** The other runner: what the tests below write on the schedule row, which must have no say. */
+const other = (runner: "claude" | "codex") => (runner === "claude" ? "codex" : "claude");
+
+/** backlog quota: 自動で始まる Task の既定 on `runner`, with Claude and Codex both detected and holding; the backlog-next schedule's row names the other one. */
 async function bootTwo(runner: "claude" | "codex") {
   const claude = holdingClaude();
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
   closeTried();
-  const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: metaId(), runner, prompt: "", action: "backlog-next" }) });
+  core!.db.setSetting("settings", { autoStart: { runner } });
+  const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: metaId(), runner: other(runner), prompt: "", action: "backlog-next" }) });
   expect(r.status).toBe(201);
   return { base, id: (await r.json() as { id: string }).id, claude: claude.starts, codex: codex.starts };
 }
 
-test("backlog quota: a codex schedule is not held back by Claude's usage; Codex's own at 0.85 holds it to one", async () => {
+test("backlog quota: with autoStart on codex the sweep is not held back by Claude's usage; Codex's own at 0.85 holds it to one", async () => {
   const later = Math.floor(Date.now() / 1000) + 3600;
   const a = await bootTwo("codex");
   core!.db.upsertQuota("claude", "five_hour", 0.85, later);
@@ -415,11 +401,11 @@ test("backlog quota: a codex schedule is not held back by Claude's usage; Codex'
   expect(await scheduleLogAll(b.base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: codex の使用量 five_hour が 85%`));
 });
 
-test("backlog quota: a claude schedule at Claude's limit with the fallback codex starts on codex and is judged by Codex's usage", async () => {
+test("backlog quota: autoStart on claude at Claude's limit with the fallback codex starts on codex and is judged by Codex's usage", async () => {
   const later = Math.floor(Date.now() / 1000) + 3600;
   const a = await bootTwo("claude");
   core!.db.upsertQuota("claude", "five_hour", 0.95, later);
-  core!.db.setSetting("settings", { autoStart: { fallback: ["codex"] } });
+  core!.db.setSetting("settings", { autoStart: { runner: "claude", fallback: ["codex"] } });
   expect((await runSchedule(a.base, a.id)).status).toBe(201);
   expect(startedTasks().map((t) => t.runner)).toEqual(["codex", "codex"]); // Codex has no usage: as the slots allow
   expect(a.claude).toHaveLength(0);
@@ -428,23 +414,24 @@ test("backlog quota: a claude schedule at Claude's limit with the fallback codex
   const b = await bootTwo("claude");
   core!.db.upsertQuota("claude", "seven_day", 1, later); // at its limit: no longer "start nothing" while codex can take it
   core!.db.upsertQuota("codex", "five_hour", 0.85, later);
-  core!.db.setSetting("settings", { autoStart: { fallback: ["codex"] } });
+  core!.db.setSetting("settings", { autoStart: { runner: "claude", fallback: ["codex"] } });
   expect((await runSchedule(b.base, b.id)).status).toBe(201);
   expect(startedTasks().map((t) => t.runner)).toEqual(["codex"]);
   expect(await scheduleLogAll(b.base)).toContainEqual(expect.stringContaining("codex の使用量 five_hour が 85%（80% 以上）: 全体で 1 件まで"));
 });
 
-test("backlog quota: the schedule's runner is judged, not the kind's own — claude at its limit does not hold 実装 of a codex schedule whose kind default is claude", async () => {
+test("backlog-next: the usage check counts the settings' runner — claude at its limit holds 実装, whose kind's own runner is claude, and not Task に分解 on the common codex", async () => {
   const later = Math.floor(Date.now() / 1000) + 3600;
   const a = await bootTwo("codex");
   core!.db.upsertQuota("claude", "seven_day", 1, later);
-  core!.db.setSetting("settings", { autoStart: { byKind: { complete: { runner: "claude", model: "", effort: "" } } } });
+  core!.db.setSetting("settings", { autoStart: { runner: "codex", byKind: { complete: { runner: "claude", model: "", effort: "" } } } });
   expect((await runSchedule(a.base, a.id)).status).toBe(201);
-  expect(startedTasks().map((t) => [t.title.split(":")[0], t.runner, !!t.scheduleId]).sort()).toEqual([["#303 Task に分解", "codex", true], ["#304 実装", "codex", true]]);
+  expect(startedTasks().map((t) => [t.title.split(":")[0], t.runner, !!t.scheduleId])).toEqual([["#303 Task に分解", "codex", true]]);
   expect(a.claude).toHaveLength(0);
+  expect(await scheduleLogAll(a.base)).toContainEqual(expect.stringContaining("#304 を始めない: claude の使用量 seven_day が 100%"));
 });
 
-/** backlog-next login: a Claude and a Codex that say `login` / `loginExpiresAt` from detect() (read again after a minute); the schedule runs on `runner`. */
+/** backlog-next login: a Claude and a Codex that say `login` / `loginExpiresAt` from detect() (read again after a minute); 自動で始まる Task の既定 is on `runner`, the schedule's row names the other one. */
 type LoginState = { login?: "ok" | "expired" | "unknown"; loginExpiresAt?: number };
 
 async function bootLogin(runner: "claude" | "codex", login: { claude?: LoginState; codex?: LoginState }, bedrock = false) {
@@ -454,7 +441,8 @@ async function bootLogin(runner: "claude" | "codex", login: { claude?: LoginStat
   const withBedrock = bedrock ? { bedrockModel: (m: { value: string; label: string }) => ({ value: `global.anthropic.${m.value}`, label: m.label }) } : {};
   const base = await boot(fakeGh().gh, [{ ...claude.adapter, ...withBedrock, detect: async () => ({ available: true, ...state.claude }) }, { ...codex.adapter, id: "codex", detect: async () => ({ available: true, ...state.codex }) }]);
   closeTried();
-  const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: metaId(), runner, prompt: "", action: "backlog-next" }) });
+  core!.db.setSetting("settings", { autoStart: { runner } });
+  const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: metaId(), runner: other(runner), prompt: "", action: "backlog-next" }) });
   expect(r.status).toBe(201);
   return { base, id: (await r.json() as { id: string }).id, state };
 }
@@ -470,7 +458,7 @@ test("backlog-next login: a runner whose login lapsed (claude) starts no stage T
   expect(await scheduleLog(a.base)).toContain("飛ばした (manual): claude のログインが切れている: 始めない");
 });
 
-test("backlog-next login: codex expired holds a codex schedule the same way, and a claude schedule is not held by it", async () => {
+test("backlog-next login: codex expired holds the sweep the same way with autoStart on codex, and not with autoStart on claude", async () => {
   const a = await bootLogin("codex", { codex: { login: "expired" } });
   expect((await runSchedule(a.base, a.id)).status).toBe(409);
   expect(startedTasks()).toHaveLength(0);
@@ -496,7 +484,7 @@ test("backlog-next login: with 25 hours left both slots start", async () => {
   expect((await scheduleLogAll(a.base)).some((l) => l.includes("のログインが"))).toBe(false);
 });
 
-test("backlog-next login: the expiry hold does not apply to a codex schedule, whatever Claude's expiry", async () => {
+test("backlog-next login: the expiry hold does not apply with autoStart on codex, whatever Claude's expiry", async () => {
   const a = await bootLogin("codex", { claude: { loginExpiresAt: Date.now() + HOUR }, codex: { loginExpiresAt: Date.now() + HOUR } });
   expect((await runSchedule(a.base, a.id)).status).toBe(201);
   expect(startedTasks().map((t) => t.runner)).toEqual(["codex", "codex"]);
@@ -780,7 +768,7 @@ describe("backlog-next auth", () => {
   });
 });
 
-test("backlog-next: the unattended stage Task gets no shadow and carries the schedule's budget", async () => {
+test("backlog-next: the unattended stage Task gets no shadow, and its budget is the settings' default, not the schedule row's", async () => {
   const codexStarts: StartOptions[] = [];
   const codex: RunnerAdapter = { id: "codex", detect: async () => ({ available: true }), start(opts) { codexStarts.push(opts); return { send() {}, respondPermission() {}, async abort() {}, async close() {}, exited: new Promise(() => {}) }; } };
   home = mkdtempSync(join(tmpdir(), "sb-backlog-"));
@@ -788,8 +776,9 @@ test("backlog-next: the unattended stage Task gets no shadow and carries the sch
   core = await startServer(cfg, [holdingClaude().adapter, codex], { port: 0, selfdevChecks: false, dryRunRestart: true, gitOrigin: FAKE_ORIGIN, gh: importing(fakeGh().gh) });
   const base = `http://127.0.0.1:${core.server.port}`;
   // a default shadow is saved: the button path would mirror to it, the unattended sweep must not
-  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ shadowRunner: "codex" }) })).status).toBe(200);
-  const id = await backlogNextSchedule(base, 5);
+  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ shadowRunner: "codex", quotaAndResume: { defaultBudgetUsd: 5 } }) })).status).toBe(200);
+  const id = await backlogNextSchedule(base);
+  core!.db.sqlite.query("UPDATE schedules SET budget_usd = 9 WHERE id = ?").run(id); // a row from before the rule: not read
   expect((await runSchedule(base, id)).status).toBe(201);
   expect(core!.db.listTasks()).toHaveLength(2);
   for (const t of core!.db.listTasks()) expect(t).toMatchObject({ budgetUsd: 5, shadowOf: null });

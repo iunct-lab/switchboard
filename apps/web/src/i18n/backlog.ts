@@ -282,8 +282,8 @@ export const backlog = msgs({
     en: "Scans every registered repository (a repository's working folders once) for values usable as credentials in Issues, PRs, comments and reviews. No runner is used (it reads with the host's gh login). A hit, or a repository it could not scan, goes to Awaiting you (place and kind only). The schedule lives on meta.",
   },
   backlogNextHint: {
-    ja: "登録したリポジトリごとに、実装の枠（Ready → 実装）と計画の枠（分解待ち → 要望）に空きがあれば 1 件ずつ選んで始めます（枠の数は 設定 画面で変える。判断待ち・実行中の項目は飛ばす。Claude の使用量 80% 以上のときは全体で同時に 1 件まで）。スケジュールは meta に置きます。無人で始めた実装は、各 PR を merge-gate が通したときだけマージし、それ以外は判断待ちで止まります。",
-    en: "For each registered repository, when the implementation slot (Ready → implementing) or the planning slot (waiting to split → requests) has room, picks one item for each and starts it (change the slot counts on the Settings screen; items awaiting you or running are skipped; at 80% or more of Claude's usage, one at a time overall). The schedule lives on meta. Work started unattended merges each PR only when merge-gate passes it; otherwise it stops and awaits you.",
+    ja: "登録したリポジトリごとに、実装の枠（Ready → 実装）と計画の枠（分解待ち → 要望）に空きがあれば 1 件ずつ選んで始めます（枠の数は 設定 画面で変える。判断待ち・実行中の項目は飛ばす。Claude の使用量 80% 以上のときは全体で同時に 1 件まで）。スケジュールは meta に置きます。無人で始めた実装は、各 PR を merge-gate が通したときだけマージし、それ以外は判断待ちで止まります。工程の Task のランナー・モデル・思考の深さ・予算は 設定 の「自動で始まる Task の既定」に従います。",
+    en: "For each registered repository, when the implementation slot (Ready → implementing) or the planning slot (waiting to split → requests) has room, picks one item for each and starts it (change the slot counts on the Settings screen; items awaiting you or running are skipped; at 80% or more of Claude's usage, one at a time overall). The schedule lives on meta. Work started unattended merges each PR only when merge-gate passes it; otherwise it stops and awaits you. The runner, model, thinking effort and budget of a stage's Task follow Settings' \"Defaults for auto-started Tasks\".",
   },
   openSettings: { ja: "設定 を開く", en: "Open Settings" },
   promptPlaceholder: { ja: "毎回渡すプロンプト", en: "The prompt given each time" },

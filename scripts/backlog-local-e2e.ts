@@ -185,7 +185,7 @@ try {
   check("after adding, the path and the box are cleared", true);
 
   // (2) a request through the kit → the Backlog lists it under 要望のまま
-  const made = await kit("create", "--title", "要望: ローカルで回す", "--label", "type:request", "--body-file", bodyFile("req.md", "## 要望\nGitHub 無しで回したい\n\n## 出典\nE2E"));
+  const made = await kit("create", "--title", "要望: ローカルで回す", "--label", "type:request", "--body-file", bodyFile("req.md", "## 要望\nGitHub 無しで回したい\n\n## 出典\n- 誰の言葉: エージェント\n- いつ: E2E"));
   check("ops-kit backlog create gives #1", made.startsWith("#1 を作りました"), made);
   await openBacklog();
   await until(() => listed("request", 1), "#1 under 要望のまま");

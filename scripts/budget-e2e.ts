@@ -90,7 +90,7 @@ try {
   const LABEL = "Fable の Task の既定の予算（USD、空 = なし）";
   const openSettings = async () => {
     await call("Page.navigate", { url: `${base}/settings` });
-    await until(() => evaluate(`(() => { const d = [...document.querySelectorAll('.settings details.card')].find((d) => d.querySelector('summary').textContent.trim() === '使用量と自動再開'); if (d) d.open = true; return !!d?.querySelector('input[aria-label=${JSON.stringify(LABEL)}]'); })()`), "the 使用量と自動再開 card");
+    await until(() => evaluate(`(() => { const d = [...document.querySelectorAll('.settings details.card')].find((d) => d.querySelector('summary').textContent.trim() === '予算'); if (d) d.open = true; return !!d?.querySelector('input[aria-label=${JSON.stringify(LABEL)}]'); })()`), "the 予算 card");
   };
   const box = `document.querySelector('input[aria-label=${JSON.stringify(LABEL)}]')`;
   const typeIn = (value: string) => evaluate(`(() => { const i = ${box}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(value)}); i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);

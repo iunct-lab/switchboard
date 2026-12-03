@@ -12,7 +12,7 @@ import { enableGithubSync } from "../backlog-enable.ts";
 import { RUNNER_CONFIG_PATHS, runnerConfigOf } from "../runner-config.ts";
 import { CloneError, parseGithubRepo, registerWorkspace } from "../workspace-clone.ts";
 import { copyDeletable, inspectRemoval } from "../workspace-remove.ts";
-import { localBacklogSource, syncsGithub, BacklogError, runGh } from "../backlog-gh.ts";
+import { localBacklogSource, syncsGithub, BacklogError } from "../backlog-gh.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { otherRepo } from "../server/helpers.ts";
 
@@ -161,7 +161,7 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
           if (v !== null && v !== "" && (typeof v !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v))) return sc.bad("projectVar must be a repository variable name (letters, digits, _) or null");
           const ws = sc.db.getWorkspace(id)!;
           try {
-            const enabling = await enableGithubSync(sc.opts.gh ?? runGh, sc.db, { ...ws, projectVar: source?.service === "switchboard" ? (v as string) || undefined : ws.projectVar }, Date.now());
+            const enabling = await enableGithubSync(sc.opts.gh, sc.db, { ...ws, projectVar: source?.service === "switchboard" ? (v as string) || undefined : ws.projectVar }, Date.now());
             sc.backlog.send(sc.db.getWorkspace(id)!);
             sc.broadcast({ type: "workspaces.updated" });
             return sc.json({ ...sc.db.getWorkspace(id)!, enabling }, 202);

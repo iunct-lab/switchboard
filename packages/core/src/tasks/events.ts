@@ -416,6 +416,14 @@ export abstract class TaskEvents extends TaskManagerState {
         break;
       case "tool.call":
         live.turnCalls.set(ev.id, { name: ev.name, key: `${ev.name}:${JSON.stringify(ev.input ?? null)}`, graphql: usesGraphql(ev.name, ev.input) });
+        // one listener's failure must not skip the others, nor the recording of the next event
+        for (const l of this.toolCallListeners) {
+          try {
+            l(taskId);
+          } catch (e) {
+            console.error(`task ${taskId}: tool-call listener failed:`, e);
+          }
+        }
         break;
       case "tool.result": {
         // a GitHub limit line at the head of a command's result; the same command succeeding later takes it out,

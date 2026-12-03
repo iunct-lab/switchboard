@@ -53,7 +53,7 @@ async function verify() {
     await call("Page.navigate",{url:`${base}/settings`});
     await click(`document.querySelector('#knowledge > summary')`);
     await until(() => evaluate(`document.body.textContent.includes('リポジトリ指定のルールは書き出さない')`), "repo warning");
-    expect(await evaluate(`document.body.textContent.includes('取り込み')`)).toBe(false);
+    expect(await evaluate(`document.querySelector('#knowledge').textContent.includes('取り込み')`)).toBe(false);
     expect(await evaluate(`document.querySelectorAll('.kn-mat')[0].querySelector('select') === null`)).toBe(true);
     await click(`document.querySelectorAll('.kn-mat')[0].querySelector('button.pri')`);
     await until(()=>{try{return readFileSync(join(user,".claude","CLAUDE.md"),"utf8").includes("GLOBAL_TEST");}catch{return false;}},"user apply");

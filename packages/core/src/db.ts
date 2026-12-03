@@ -9,7 +9,7 @@ import { migrate } from "./db/migrate.ts";
 import { SCHEMA } from "./db/schema.ts";
 import { rowToTask } from "./db/tasks.ts";
 import { CliUpdateQueries } from "./db/cli-updates.ts";
-import { ExperimentQueries } from "./db/experiments.ts";
+import { OverviewQueries } from "./db/overview.ts";
 
 export { newId } from "./db/util.ts";
 export { CUSTOM_RUNNERS_KEY } from "./db/core.ts";
@@ -65,14 +65,18 @@ export function needsMigration(path: string): boolean {
   }
 }
 
+/** The bytes of the pages the database holds now (the freelist is not counted): what a plain copy of it takes. */
+export function liveBytes(db: Database): number {
+  const n = (pragma: string) => (db.query(`PRAGMA ${pragma}`).get() as Record<string, number>)[pragma]!;
+  return (n("page_count") - n("freelist_count")) * n("page_size");
+}
 /**
  * What a copy of the database needs on disk, from the pages it holds now: the live pages plus a quarter for the gzip written
  * beside the plain copy. The same formula as sb-rescue's `snapshotNeeds` (that bundle does not import core, so the two are
  * kept in step by hand); the budget is in docs/design/host-disk.md under "ルートディスクの予算".
  */
 export function copyRoom(db: Database): number {
-  const n = (pragma: string) => (db.query(`PRAGMA ${pragma}`).get() as Record<string, number>)[pragma]!;
-  return Math.ceil((n("page_count") - n("freelist_count")) * n("page_size") * 1.25);
+  return Math.ceil(liveBytes(db) * 1.25);
 }
 /** Free bytes for a normal user on the disk holding `dir`. */
 export function freeOn(dir: string): number {
@@ -121,7 +125,7 @@ export async function snapshotBeforeMigrate(path: string, home: string, now = ne
  * class extends the one before it (`DbCore` in `db/core.ts` first, `Db` here last), so a method's `this` and its types are
  * the plain class's, with no cast. A new query goes into the file of its feature and nowhere else.
  */
-export class Db extends ExperimentQueries {}
+export class Db extends OverviewQueries {}
 
 /**
  * Tasks still marked running / waiting when a daemon starts belonged to a daemon that is gone: no process can

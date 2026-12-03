@@ -88,6 +88,19 @@ export function findReusable(log: OffloadLog, key: string, hours: number, now: n
  */
 export const reusableOutput = (output: string): boolean => /^sb-offload: exit \d+$/m.test(output);
 
+/**
+ * 最後まで走って通ったビルドの出力か: 最後の `sb-offload: exit <n>` の行が 0（aws/host/offload.sh が終了コードを読むのと同じ行）で、
+ * 頼んだ `steps` 個のステップが全部終わりの行（`sb-step: <i> exit <n>`）を持ち、始まったステップ（`sb-step: <i> begin`）も全部終わっている。
+ * ステップの途中やステップの間で止まった・時間切れのビルドは、ステップの出力に同じ形の行があっても通ったことにならない
+ * （通ったビルドは、続けて回るステップ（perf）が落ちても全部のステップを回り切る）。タグの CI は落ちたビルドを使い回さない。
+ */
+export const passedOutput = (output: string, steps: number): boolean => {
+  if (output.match(/^sb-offload: exit \d+$/gm)?.at(-1) !== "sb-offload: exit 0") return false;
+  const ended = new Set([...output.matchAll(/^sb-step: (\d+) exit \d+ /gm)].map((m) => m[1]));
+  for (let i = 0; i < steps; i++) if (!ended.has(String(i))) return false;
+  return [...output.matchAll(/^sb-step: (\d+) begin /gm)].every((m) => ended.has(m[1]));
+};
+
 /** 前のビルドの結果を使ったときの 1 行（test-changed が出す）。 */
 export const reusedLine = (r: { build: string; at: string }): string => `外: 前のビルド ${r.build}（${r.at} に開始）の結果を使った。回し直すなら --force`;
 
@@ -112,8 +125,10 @@ function filesUnder(dir: string): string[] {
  * 外のビルドの入力の鍵: sha256 に `script`・大きさ・作業ツリーの各ファイルのパスと内容の hash（一覧は aws/host/offload.sh と同じ
  * 追跡 + 未追跡。消えたファイルとディレクトリは飛ばす）・録画の各ファイルの相対パスと内容の hash を入れる（大きさと mtime では
  * 見分けない: 同じ長さ・同じ時刻で中身だけ違う録画が、前のビルドの結果を使い回させない）。
+ * `input`（作業ツリーに無い入力を名指しする文字列）があれば入れる: タグの CI は、タグのコミット・perf の比べる相手のコミット・別のリポジトリの
+ * ci イメージの元を渡す（比べる相手の tar のバイト列は詰めるたびに変わるので入れない）。
  */
-export async function buildKey(cwd: string, script: string, run: { size: OffloadSize; fixtures?: string }): Promise<string> {
+export async function buildKey(cwd: string, script: string, run: { size: OffloadSize; fixtures?: string; input?: string }): Promise<string> {
   const h = createHash("sha256");
   h.update(`script\0${script}\0size\0${run.size}\0`);
   const listed = [...(await gitOut(cwd, ["ls-files", "-c", "--recurse-submodules", "-z"])).split("\0"), ...(await gitOut(cwd, ["ls-files", "-o", "--exclude-standard", "-z"])).split("\0")];
@@ -132,5 +147,6 @@ export async function buildKey(cwd: string, script: string, run: { size: Offload
     if (of.length !== files.length) throw new Error("recordings could not be hashed");
     files.forEach((f, i) => h.update(`fixture\0${relative(run.fixtures!, f)}\0${of[i]}\0`));
   }
+  if (run.input !== undefined) h.update(`input\0${run.input}\0`);
   return h.digest("hex");
 }

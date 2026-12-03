@@ -1,5 +1,5 @@
 // test-reads: .github/workflows/ci.yml scripts/ci.ts
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -9,7 +9,9 @@ import type { Filed, OpenRequest } from "./file-request";
 import { stepWithIdle } from "./local-ci";
 import { ciSteps } from "./ci";
 import { OffloadStartError, stepsOf, type Offload } from "./local-ci-offload";
-import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, tagCi, tagCiExit, tagResult, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, reuseInput, runTmp, tagCi, tagCiExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import type { OffloadRecord } from "./offload-record";
+import { RECORD_FAILED_EXIT } from "./release-check";
 import { failLines } from "./tag-ci-container.ts";
 
 const ciYml = await Bun.file(new URL("../.github/workflows/ci.yml", import.meta.url)).text();
@@ -17,6 +19,24 @@ const ciTs = await Bun.file(new URL("./ci.ts", import.meta.url)).text();
 // the worktrees and failure logs: never the real ~/.cache
 const CACHE = mkdtempSync(join(tmpdir(), "sb-tag-ci-test-"));
 afterAll(() => rmSync(CACHE, { recursive: true, force: true }));
+
+test("runTmp: a run's TMPDIR is made under the first base that can be written, not under the caller's $TMPDIR; the last base is the fallback", () => {
+  const first = mkdtempSync(join(CACHE, "os-tmp-"));
+  const callers = mkdtempSync(join(CACHE, "callers-tmp-"));
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = callers;
+  try {
+    const made = runTmp("switchboard.tag-ci-v1.0.0-tmp.", [first, tmpdir()]);
+    expect(made.startsWith(join(first, "switchboard.tag-ci-v1.0.0-tmp."))).toBe(true);
+    expect(readdirSync(callers)).toEqual([]);
+    // the OS's temp dir is closed (no such directory stands for a sandbox's refusal): the caller's
+    const fallback = runTmp("switchboard.tag-ci-v1.0.0-tmp.", [join(first, "closed"), tmpdir()]);
+    expect(fallback.startsWith(join(callers, "switchboard.tag-ci-v1.0.0-tmp."))).toBe(true);
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
+});
 
 const shaOf = (tag: string) => tag.replace(/\D/g, "").padEnd(40, "a").slice(0, 40);
 const CHECK = "bun scripts/perf-ratchet.ts check perf-result.json --base perf-base.json || { cat perf-result.json; exit 1; }";
@@ -1447,6 +1467,94 @@ describe("tag-ci: the build off the host", () => {
     }
   });
 
+  describe("reuse: an earlier build of the same input key", () => {
+    /** Two runs of the same tag's content with the real runCheckout / runBuild: the first starts a build whose log ends as `ending` says, the second asks again. */
+    async function twice(ending: string | undefined, o: { hours?: string; ageHours?: number; code?: number; otherBase?: true; between?: true } = {}) {
+      const rows: OffloadRecord[] = [];
+      const run = fakeOffload();
+      const base = run.offload.collect;
+      const collected: string[] = [];
+      run.offload.log = { append: (r) => void rows.push(r), read: (since) => rows.filter((r) => Date.parse(r.at) >= since) };
+      run.offload.collect = async (b) => {
+        collected.push(b);
+        const out = await base(b);
+        // `between`: the build was stopped before its last step began (that step's marks are not in the log)
+        const last = Math.max(...[...out.output.matchAll(/^sb-step: (\d+) /gm)].map((m) => Number(m[1])));
+        const body = o.between ? out.output.split("\n").filter((l) => !l.startsWith(`sb-step: ${last} `)).join("\n") : out.output;
+        return { ...out, ...(o.code !== undefined ? { code: o.code } : {}), output: ending === undefined ? body : `${body}\n${ending}` };
+      };
+      const h = offloaded([{ tag: "v1.0.0", body: "" }], run);
+      const sh = h.d.sh;
+      // the key reads the work tree with git: the fake worktree is made a repository
+      let moved = false;
+      h.d.sh = async (cmd, cwd, input) => {
+        // the second run compares with another commit
+        if (moved && cmd.includes("rev-parse") && cmd.at(-1)!.endsWith("^{commit}")) return `${"f".repeat(40)}\n`;
+        const out = await sh(cmd, cwd, input);
+        if (cmd.includes("worktree") && cmd.includes("add")) await Bun.spawn(["git", "init", "-q", cmd[cmd.indexOf("--detach") + 1]!], { stdout: "ignore", stderr: "ignore" }).exited;
+        return out;
+      };
+      const logs: string[] = [];
+      const d: TagCiDeps = { ...h.d, log: (l) => (logs.push(l), h.d.log(l)) };
+      const before = process.env.SWITCHBOARD_OFFLOAD_REUSE_HOURS;
+      if (o.hours !== undefined) process.env.SWITCHBOARD_OFFLOAD_REUSE_HOURS = o.hours;
+      try {
+        await tagCi(d, "o/r", "/repo", mkdtempSync(join(CACHE, "reuse-")), NO_HOST);
+        const first = rows.length;
+        for (const r of rows) r.at = new Date(Date.parse(r.at) - (o.ageHours ?? 0) * 3_600_000).toISOString();
+        h.f.bodies.set("v1.0.0", "");
+        moved = !!o.otherBase;
+        const again = await tagCi(d, "o/r", "/repo", mkdtempSync(join(CACHE, "reuse-")), NO_HOST);
+        return { run, collected, logs, again, first, body: h.f.bodies.get("v1.0.0")! };
+      } finally {
+        if (before === undefined) delete process.env.SWITCHBOARD_OFFLOAD_REUSE_HOURS;
+        else process.env.SWITCHBOARD_OFFLOAD_REUSE_HOURS = before;
+      }
+    }
+
+    test("reuse: a tag whose input key has a passed build in the window takes that build's output and starts none", async () => {
+      const r = await twice("sb-offload: exit 0");
+      expect(r.first).toBe(1);
+      expect(r.run.started).toHaveLength(1);
+      expect(r.collected).toEqual(["b1", "b1"]);
+      expect(r.again.map((x) => `${x.tag} ${x.result} ${x.ran}`)).toEqual(["v1.0.0 pass true"]);
+      expect(r.body).toContain(`[tag-ci] pass ${shaOf("v1.0.0")}`);
+      expect(r.logs.some((l) => l.includes("前のビルド b1") && l.includes("通った結果を使った"))).toBe(true);
+    });
+
+    test("reuse: a failed, unfinished, out-of-window or zero-width earlier build is not reused by the tag CI", async () => {
+      const cases: Array<[string, Awaited<ReturnType<typeof twice>>]> = [
+        ["exit 1", await twice("sb-offload: exit 1")],
+        ["unfinished", await twice(undefined)],
+        ["out of window", await twice("sb-offload: exit 0", { ageHours: 48 })],
+        ["zero width", await twice("sb-offload: exit 0", { hours: "0" })],
+        ["the collector's exit is not 0", await twice("sb-offload: exit 0", { code: 130 })],
+        ["compared with another commit", await twice("sb-offload: exit 0", { otherBase: true })],
+        ["stopped between steps, the exit line in the log", await twice("sb-offload: exit 0", { between: true })],
+      ];
+      for (const [name, r] of cases) {
+        expect(r.run.started.length, name).toBe(2);
+        expect(r.logs.some((l) => l.includes("通った結果を使った")), name).toBe(false);
+      }
+    });
+  });
+
+  test("reuseInput: the tag's commit, the compared commit and another repository's ci image, by commit and content", () => {
+    const root = mkdtempSync(join(CACHE, "image-"));
+    mkdirSync(join(root, "container"));
+    writeFileSync(join(root, "container/Dockerfile"), "FROM a\n");
+    const own = reuseInput("s", "b1", undefined);
+    expect(reuseInput("s", "b1", undefined)).toBe(own);
+    expect(reuseInput("t", "b1", undefined)).not.toBe(own);
+    expect(reuseInput("s", "b2", undefined)).not.toBe(own);
+    expect(reuseInput("s", undefined, undefined)).not.toBe(own);
+    const image = reuseInput("s", "b1", root);
+    expect(image).not.toBe(own);
+    writeFileSync(join(root, "container/Dockerfile"), "FROM b\n");
+    expect(reuseInput("s", "b1", root)).not.toBe(image);
+    expect(() => reuseInput("s", "b1", join(root, "none"))).toThrow(); // one that cannot be named: the caller reuses nothing
+  });
+
   describe("pending: a build started and its run gone", () => {
     const pendingFiles = (cache: string) => (existsSync(tagPendingDirOf(cache)) ? readdirSync(tagPendingDirOf(cache)) : []);
     const until = async (ok: () => boolean) => {
@@ -1738,5 +1846,80 @@ describe("tag-ci: the build off the host", () => {
       expect(o.execs).toEqual([]);
       expect(w.f.bodies.get("v1.0.0")).toContain("このタグに container/e2e-release.sh が無い");
     });
+  });
+});
+
+describe("release check follow", () => {
+  const sha = (n: number) => String(n).repeat(40);
+  const mark = (verdict: "pass" | "fail", n: number) => `notes\n[release-check] ${verdict} ${sha(n)}\n`;
+  /** The public repository: its Releases as the API lists them, and each tag's commit. */
+  function pub(releases: Array<{ tag_name: string; prerelease: boolean; body: string; draft?: boolean }>, exit = 0) {
+    const ran: string[][] = [];
+    const lines: string[] = [];
+    const asked: string[] = [];
+    const d = {
+      sh: (async (cmd: string[]) => {
+        asked.push(cmd.join(" "));
+        if (cmd.join(" ") === "gh api repos/pub/lic/releases?per_page=10") return JSON.stringify(releases);
+        const commit = /^gh api repos\/pub\/lic\/commits\/v0\.(\d)\.0 -q \.sha$/.exec(cmd.join(" "));
+        if (commit) return `${sha(Number(commit[1]))}\n`;
+        throw new Error(`unexpected ${cmd.join(" ")}`);
+      }) as TagCiDeps["sh"],
+      log: (l: string) => void lines.push(l),
+      run: async (argv: string[]) => {
+        ran.push(argv);
+        return exit;
+      },
+    };
+    return { d, ran, lines, asked };
+  }
+  const latest = { tag_name: "v0.4.0", prerelease: false, body: mark("pass", 4) };
+
+  test("a prerelease newer than Latest with no mark is checked once", async () => {
+    // newest first as the API gives them; v0.3.0 is a prerelease older than Latest and is left alone
+    const p = pub([{ tag_name: "v0.6.0", prerelease: true, body: "notes" }, { tag_name: "v0.5.0", prerelease: true, body: "notes" }, latest, { tag_name: "v0.3.0", prerelease: true, body: "" }]);
+    expect(await releaseCheckFollow(p.d, "pub/lic")).toBe("checked");
+    expect(p.ran).toEqual([[process.execPath, "scripts/release-check.ts", "v0.6.0", "--record"]]);
+    expect(p.lines).toEqual(["公開前の確認: v0.6.0 は pass"]);
+    // a fail is a judged check too: the mark is the check's to write
+    const failed = pub([{ tag_name: "v0.5.0", prerelease: true, body: "notes" }, latest], 1);
+    expect([await releaseCheckFollow(failed.d, "pub/lic"), failed.lines]).toEqual(["checked", ["公開前の確認: v0.5.0 は fail"]]);
+    // no public repository, and nothing newer than Latest: nothing runs
+    expect(await releaseCheckFollow(p.d, null)).toBe("none");
+    const none = pub([latest, { tag_name: "v0.3.0", prerelease: true, body: "" }]);
+    expect([await releaseCheckFollow(none.d, "pub/lic"), none.ran]).toEqual(["none", []]);
+  });
+
+  test("a prerelease with a mark is not checked again", async () => {
+    // v0.6.0 failed its check, v0.5.0 has none yet: the one without a mark is taken; a draft is never taken
+    const p = pub([{ tag_name: "v0.7.0", prerelease: true, body: "", draft: true }, { tag_name: "v0.6.0", prerelease: true, body: mark("fail", 6) }, { tag_name: "v0.5.0", prerelease: true, body: "notes" }, latest]);
+    expect(await releaseCheckFollow(p.d, "pub/lic")).toBe("checked");
+    expect(p.ran.map((a) => a[2])).toEqual(["v0.5.0"]);
+    const marked = pub([{ tag_name: "v0.6.0", prerelease: true, body: mark("fail", 6) }, { tag_name: "v0.5.0", prerelease: true, body: mark("pass", 5) }, latest]);
+    expect([await releaseCheckFollow(marked.d, "pub/lic"), marked.ran, marked.lines]).toEqual(["none", [], []]);
+    // a mark of another commit (the tag was moved) is not this Release's result
+    const moved = pub([{ tag_name: "v0.6.0", prerelease: true, body: mark("pass", 9) }, latest]);
+    expect([await releaseCheckFollow(moved.d, "pub/lic"), moved.ran.map((a) => a[2])]).toEqual(["checked", ["v0.6.0"]]);
+  });
+
+  test("a --sha run and a --repo run never call it", () => {
+    expect(shouldFollowReleaseCheck([], undefined)).toBe(true);
+    expect(shouldFollowReleaseCheck(["--local"], undefined)).toBe(true);
+    expect(shouldFollowReleaseCheck(["--sha", "a".repeat(40)], "a".repeat(40))).toBe(false);
+    expect(shouldFollowReleaseCheck(["--repo", "o/n"], undefined)).toBe(false);
+    expect(shouldFollowReleaseCheck(["--repo", "o/n", "--sha", "a".repeat(40)], "a".repeat(40))).toBe(false);
+  });
+
+  test("a check that could not judge leaves the prerelease unmarked, says why and ends the run with 2", async () => {
+    const p = pub([{ tag_name: "v0.5.0", prerelease: true, body: "notes" }, latest], 2);
+    expect(await releaseCheckFollow(p.d, "pub/lic")).toBe("undecided");
+    expect(p.lines).toEqual(["公開前の確認: 判定できなかった（v0.5.0）"]);
+    // nothing but the two reads and the check itself: the follow writes no mark of its own
+    expect(p.asked).toEqual(["gh api repos/pub/lic/releases?per_page=10", "gh api repos/pub/lic/commits/v0.5.0 -q .sha"]);
+    expect([exitWithCheck(0, "undecided"), exitWithCheck(1, "undecided"), exitWithCheck(2, "undecided")]).toEqual([2, 1, 2]);
+    // a check that judged but could not record its result (release-check's own exit code for it) is not passed over as a fail
+    const unrecorded = pub([{ tag_name: "v0.5.0", prerelease: true, body: "notes" }, latest], RECORD_FAILED_EXIT);
+    expect([await releaseCheckFollow(unrecorded.d, "pub/lic"), unrecorded.lines]).toEqual(["undecided", [`公開前の確認: 結果を記録できなかった（v0.5.0、exit ${RECORD_FAILED_EXIT}）`]]);
+    expect([exitWithCheck(0, "checked"), exitWithCheck(1, "checked"), exitWithCheck(0, "none")]).toEqual([0, 1, 0]);
   });
 });

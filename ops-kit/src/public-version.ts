@@ -4,7 +4,8 @@ import { ok, openSyncPr, releaseBaseline, TREES, type Options, type Run } from "
 
 type Release = { version: string; source: string; tag: string; tree: string; tags: Record<string, string> };
 type State = { completed?: Release & { commit: string }; pending?: Release };
-export type Publication = { version: string; prepare: (tree: string) => void };
+/** `completed`: the last finished publication of the record (the public main's commit and its public version), when there is one. */
+export type Publication = { version: string; completed?: { commit: string; version: string }; prepare: (tree: string) => void };
 const semver = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 /** A strict `vX.Y.Z` name: what an independent sync takes as --source. */
 export const isVersion = (name: string | undefined): name is string => name !== undefined && semver.test(name);
@@ -197,12 +198,15 @@ export function independentSync(opts: Options, run: Run, publish: (publication: 
       if (prevSha !== source || bump < 0) throw new Error("source release interval is incomplete");
     }
     const n = base ? numbers(base.version) : [0, 1, 0];
-    if (base && bump >= 0) { n[bump] = n[bump]! + 1; for (let i = bump + 1; i < 3; i++) n[i] = 0; }
+    // A public major is the user's declaration (--major); a development major is a public minor.
+    const level = opts.major ? 0 : bump === 0 ? 1 : bump;
+    if (!base && opts.major) n.splice(0, 3, 1, 0, 0);
+    if (base && level >= 0) { n[level] = n[level]! + 1; for (let i = level + 1; i < 3; i++) n[i] = 0; }
     const version = pending?.version ?? `v${n.join(".")}`;
     numbers(version);
     let prepared = false;
     let preflight = !opts.dryRun;
-    const publication: Publication = { version, prepare(tree) {
+    const publication: Publication = { version, completed: base && { commit: base.commit, version: base.version }, prepare(tree) {
       if (pending && pending.tree !== tree) throw new Error("pending public tree changed; restore the reviewed publishing code/config");
       if (!pending && source === base?.source) throw new Error("same source produces a changed public tree; use a new development release");
       if (!pending && remote(url, `refs/tags/${version}`, `refs/tags/${version}^{}`)) throw new Error(`public version already exists: ${version}`);
@@ -220,7 +224,10 @@ export function independentSync(opts: Options, run: Run, publish: (publication: 
         throw new Error("publication did not land on the planned public version/tree");
       state = { completed: { ...expected, commit: git(["rev-parse", "refs/public-sync/version-main"]) } }; save();
     }
-    return `${replaced}version: source ${opts.source} (${source}), baseline ${base?.tag ?? "initial"}, bump ${["major", "minor", "patch"][bump] ?? "initial/unchanged"}, public ${version}\n${out}`;
+    const kind = (i: number) => ["major", "minor", "patch"][i] ?? "initial/unchanged";
+    const mark = opts.major ? " (--major)" : bump === 0 ? " (major needs --major)" : "";
+    const shown = pending ? `public ${version} (resumes the pending plan${opts.major && numbers(version)[0]! <= (base ? numbers(base.version)[0]! : 0) ? `; --major ignored: resumes pending ${version}` : ""})` : `bump ${kind(bump)} → public ${kind(level)}${mark}, public ${version}`;
+    return `${replaced}version: source ${opts.source} (${source}), baseline ${base?.tag ?? "initial"}, ${shown}\n${out}`;
   } catch (e) {
     failure = e;
     throw e;

@@ -79,7 +79,7 @@ console.log("Signed in.");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(ghLog)}\ncat >> ${JSON.stringify(ghLog)}\n`);
   chmodSync(join(dir, "gh"), 0o755);
   const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(dir, "no-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-  core = await startServer(cfg, [runner()], { port: 0, selfdevChecks: false, dryRunRestart: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined) });
+  core = await startServer(cfg, [runner()], { port: 0, selfdevChecks: false, dryRunRestart: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), summarize: () => new Promise(() => undefined) });
   base = `http://127.0.0.1:${core.server.port}`;
 });
 afterAll(async () => {

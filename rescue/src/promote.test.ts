@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitFile, daemonSource, freePort, health, makeRepo, until } from "./fixture.ts";
-import { CONFIRM_LIMIT_MS, checkDaemon, checkFeatures, KEEP_SNAPSHOTS, listSnapshots, promote, restoreDb, rollback, snapshotDb, tryCandidate, type Ctx } from "./promote.ts";
+import { CONFIRM_LIMIT_MS, checkDaemon, checkFeatures, KEEP_SNAPSHOTS, listSnapshots, liveBytes, promote, restoreDb, rollback, snapshotDb, snapshotNeeds, tryCandidate, type Ctx } from "./promote.ts";
 import { appendHistory, buildRelease, currentOf, daemonReadsOf, previousOf, readHistory, releasesDir, restartNeeded, run, switchTo } from "./releases.ts";
 import { startRescue } from "./server.ts";
 import { Supervisor } from "./supervisor.ts";
@@ -156,6 +156,40 @@ test("snapshots keep only the newest KEEP_SNAPSHOTS and the one being restored",
   expect(after).toContain(oldest);
   expect(after.some((n) => n.includes("pre-restore"))).toBe(true);
   expect(after.length).toBe(KEEP_SNAPSHOTS + 1); // the newest KEEP_SNAPSHOTS plus the protected one
+}, 30_000);
+
+test("restoring with too little disk", async () => {
+  await snapshotDb(f.home, "room");
+  const snapshot = listSnapshots(f.home)[0]!;
+  const live = new Database(join(f.home, "switchboard.db"), { readonly: true });
+  const liveBytes1 = liveBytes(live);
+  const need = liveBytes1 + snapshotNeeds(live);
+  live.close();
+  const rowsBefore = rows();
+  const snapshotsBefore = listSnapshots(f.home);
+  const pid = ctx.sup.pid;
+  expect(pid).not.toBeNull();
+  // what the pre-restore snapshot would prune when short (the snapshots past the newest two, not the chosen one) counts as room
+  const room = () => listSnapshots(f.home).slice(KEEP_SNAPSHOTS - 1).filter((n) => n !== snapshot).reduce((sum, n) => sum + statSync(join(f.home, "snapshots", n)).size, 0);
+  await expect(restoreDb(ctx, snapshot, () => need - room() - 1)).rejects.toThrow(/not enough disk to restore the database: needs \d+ MB, \d+ MB free/);
+  expect(existsSync(join(f.home, "switchboard.db.restore"))).toBe(false);
+  expect(rows()).toEqual(rowsBefore);
+  expect(listSnapshots(f.home)).toEqual(snapshotsBefore);
+  expect(ctx.sup.pid).toBe(pid); // the daemon was never stopped
+  for (const label of ["a", "b", "c"]) await snapshotDb(f.home, label, snapshot);
+  // the expansion is written before anything is pruned: prunable snapshots, however large, are no room for it
+  const big = join(f.home, "snapshots", "2000-01-01T00-00-00-000Z-big.db.gz");
+  writeFileSync(big, Buffer.alloc(need * 2));
+  await expect(restoreDb(ctx, snapshot, () => liveBytes1 - 1)).rejects.toThrow(/not enough disk to restore the database: needs/);
+  expect(existsSync(join(f.home, "switchboard.db.restore"))).toBe(false);
+  expect(ctx.sup.pid).toBe(pid);
+  expect(existsSync(big)).toBe(true); // and the check pruned nothing
+  rmSync(big);
+  expect(room()).toBeGreaterThan(0);
+  await expect(restoreDb(ctx, snapshot, () => need - room() - 1)).rejects.toThrow(/not enough disk to restore/);
+  expect(ctx.sup.pid).toBe(pid);
+  await restoreDb(ctx, snapshot, () => need - room()); // with the prunable ones counted it is exactly enough: it restores
+  expect((await until(() => health(ctx.port), "daemon up after the restore")).ok).toBe(true);
 }, 30_000);
 
 const unzipped = (name: string) => Bun.gunzipSync(readFileSync(join(f.home, "snapshots", name)));

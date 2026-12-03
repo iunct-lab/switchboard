@@ -12,7 +12,7 @@ import { hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
 import type { Step } from "./ci.ts";
 import { isPerfStep, quote, type StepsSource, type TestSelection } from "./local-ci.ts";
 import { dockerSetupLines, dockerStepLines, dockerStopLines } from "./ci-docker.ts";
-import { buildKey, fileLog, findReusable, offloadRecordPath, reusableOutput, type OffloadCaller, type OffloadLog } from "./offload-record.ts";
+import { buildKey, fileLog, findReusable, offloadRecordPath, passedOutput, reusableOutput, type OffloadCaller, type OffloadLog } from "./offload-record.ts";
 
 /** The size of an off-host build, `sb-offload --size`. */
 export type OffloadSize = "small" | "medium" | "large";
@@ -164,15 +164,17 @@ export const offloadReason = (code: number) => `sb-offload: exit ${code}（${cod
  * `sb-offload` that does not know the flag yet starts nothing.
  * `reuse`: a build of exactly the same input key (the script, the size, every file of the work tree, the recordings) recorded within
  * `hours` is not started again: its result is collected (a running one is waited for) and comes back with `reused`. A build that
- * did not run to its command's end (stopped, timed out, failed before it, a log that is gone) is not reused.
+ * did not run to its command's end (stopped, timed out, failed before it, a log that is gone) is not reused. With `pass` only a build
+ * that also passed (the collector's exit 0 and `passedOutput`: the log's last exit line is 0 and every step asked for ran to its end) is: the tag CI's result is what a promotion counts,
+ * and a failed tag is built again. `input` names what the build takes besides the work tree and goes into the key (`buildKey`).
  */
-export async function runBuild(offload: Offload, steps: Step[], cwd: string, o: { caller: OffloadCaller; repo?: string; size?: OffloadSize; host?: HostAws; perf?: true; baseTree?: string; imageRoot?: string; fileSizeBase?: Record<string, number>; reuse?: { hours: number; now?: number }; started?: (build: string) => void }): Promise<{ code: number; output: string; notStarted?: true; reused?: { build: string; at: string } }> {
+export async function runBuild(offload: Offload, steps: Step[], cwd: string, o: { caller: OffloadCaller; repo?: string; size?: OffloadSize; host?: HostAws; perf?: true; baseTree?: string; imageRoot?: string; fileSizeBase?: Record<string, number>; reuse?: { hours: number; now?: number; pass?: true; input?: string }; started?: (build: string) => void }): Promise<{ code: number; output: string; notStarted?: true; reused?: { build: string; at: string } }> {
   const host = o.host ?? hostAws();
   const hasNames = host.names.length + host.accountIds.length > 0;
   const script = ciScript(steps, { ...(o.repo ? { repo: o.repo } : {}), ...(offload.fixtures ? { fixtures: { required: offload.fixtures.required } } : {}), ...(o.perf ? { perf: true as const } : {}), ...(o.fileSizeBase ? { fileSizeBase: o.fileSizeBase } : {}) });
   const size = o.size ?? "small";
   // the key is read from the work tree as it is when the build starts
-  const key = offload.log ? await buildKey(cwd, script, { size, ...(offload.fixtures ? { fixtures: offload.fixtures.dir } : {}) }).catch(() => undefined) : undefined;
+  const key = offload.log ? await buildKey(cwd, script, { size, ...(offload.fixtures ? { fixtures: offload.fixtures.dir } : {}), ...(o.reuse?.input !== undefined ? { input: o.reuse.input } : {}) }).catch(() => undefined) : undefined;
   if (o.reuse && offload.log && key) {
     // a record that cannot be read is no reason to fail the run: a new build
     const prev = (() => {
@@ -184,7 +186,7 @@ export async function runBuild(offload: Offload, steps: Step[], cwd: string, o: 
     })();
     if (prev) {
       const out = await offload.collect(prev.build);
-      if (reusableOutput(out.output)) return { ...out, reused: { build: prev.build, at: prev.at } };
+      if (reusableOutput(out.output) && (!o.reuse.pass || (out.code === 0 && passedOutput(out.output, steps.length)))) return { ...out, reused: { build: prev.build, at: prev.at } };
     }
   }
   // an sb-offload from before the flag would take it for the command: nothing is started, and it says what is missing

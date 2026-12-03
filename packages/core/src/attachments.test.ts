@@ -105,7 +105,7 @@ const settle = async (id: string) => {
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "switchboard-att-"));
   const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY });
-  core = await startServer(cfg, [fakeAdapter("claude", claudeStarts, claudeSends, { costUsd: 1 }), fakeAdapter("codex", codexStarts, codexSends, { lingers: true })], { port: 0, selfdevChecks: false, dryRunRestart: true, heavyStateDir: join(home, "heavy") });
+  core = await startServer(cfg, [fakeAdapter("claude", claudeStarts, claudeSends, { costUsd: 1 }), fakeAdapter("codex", codexStarts, codexSends, { lingers: true })], { port: 0, selfdevChecks: false, dryRunRestart: true, summarize: () => new Promise(() => undefined), heavyStateDir: join(home, "heavy") });
   base = `http://127.0.0.1:${core.server.port}`;
 });
 

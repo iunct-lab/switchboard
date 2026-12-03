@@ -1,5 +1,5 @@
 import { personWait, PresetExpandInput, PresetInput, type Preset, type PresetExpansion, type PresetList } from "@switchboard/protocol";
-import { backlogRepoOf, runGh } from "../backlog-gh.ts";
+import { backlogRepoOf } from "../backlog-gh.ts";
 import { lastStopMark } from "../stops.ts";
 import { checkPreset, expandPreset, needsTarget, parseTarget, presetUses, readPresets, recordPresetUse, writePresets } from "../presets.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -75,7 +75,7 @@ export function presetsRoutes(sc: Pick<ServerContext, "db" | "json" | "bad" | "o
         if (!target) return sc.bad(`対象の書き方が分かりません: ${raw.slice(0, 100)}（#12 / owner/name#12 / URL）`);
         let repo: string;
         try {
-          repo = (await backlogRepoOf(sc.opts.gh ?? runGh, ws.path)).repo;
+          repo = (await backlogRepoOf(sc.opts.gh, ws.path)).repo;
         } catch (e) {
           return sc.bad(`Workspace ${ws.name} のリポジトリを読めません: ${String((e as Error).message ?? e).slice(0, 200)}`, 424);
         }

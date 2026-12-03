@@ -705,7 +705,9 @@ test("listEventsBefore: a page that starts inside a streamed message reaches bac
   db.sqlite.query("INSERT INTO events (task_id, seq, ts, json) VALUES ('t_hole', 1, 1, ?), ('t_hole', 9000, 2, ?), ('t_hole', 9001, 3, ?)").run(JSON.stringify({ t: "message.delta", role: "assistant", text: "a", messageId: "mh" }), JSON.stringify({ t: "message.delta", role: "assistant", text: "b", messageId: "mh" }), JSON.stringify({ t: "message.delta", role: "assistant", text: "c", messageId: "mh" }));
   expect(seqs(db.listEventsTail("t_hole", 1))).toEqual([1, 9000, 9001]);
   // a message longer than a page is cut at EVENTS_PAGE_MAX
-  for (let i = 0; i < EVENTS_PAGE_MAX + 100; i++) db.appendEvent("t_msg", { t: "message.delta", role: "assistant", text: "c", messageId: "m3" });
+  db.sqlite.transaction(() => {
+    for (let i = 0; i < EVENTS_PAGE_MAX + 100; i++) db.appendEvent("t_msg", { t: "message.delta", role: "assistant", text: "c", messageId: "m3" });
+  })();
   const page = db.listEventsTail("t_msg", 200);
   expect(page).toHaveLength(EVENTS_PAGE_MAX);
   expect(page.at(-1)!.seq).toBe(23 + EVENTS_PAGE_MAX + 100);

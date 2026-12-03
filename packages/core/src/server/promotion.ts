@@ -4,7 +4,7 @@ import { APP_JOB_TASK, type Workspace } from "@switchboard/protocol";
 import { JobError, repoKeyOf, requestJob } from "../jobs.ts";
 import { latestTag, promotionStep, nextDrain, expireDrain, askedExpiry, sawRescueBusy, drainHeld, askedInFlight, tagCiOf, tagCiPlan, type TagCiState, type DrainView, type PromotionDrain, type PromotionStep, type TagCi, reportPromoteFailure, type ReleaseState } from "../promotion.ts";
 import { refusedFiles, type PromotionDecisionKind } from "../promotion-log.ts";
-import { call, runGh } from "../backlog-gh.ts";
+import { call } from "../backlog-gh.ts";
 import { nextWakeFrom } from "../hostidle.ts";
 import type { RescueStatus, ServerContext, ServerContextInit } from "./context.ts";
 
@@ -336,7 +336,7 @@ export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "
   if (step.failed) {
     const subject = await sc.git(["log", "-1", "--format=%s", step.failed.sha]).catch(() => "");
     const source = sc.db.getWorkspaceBacklogSource(meta.id);
-    const pbi = source ? await reportPromoteFailure(sc.db, source, sc.opts.gh ?? runGh, meta.path, { ...step.failed, subject, rescueUrl: sc.cfg.rescuePageUrl }).catch(() => null) : null;
+    const pbi = source ? await reportPromoteFailure(sc.db, source, sc.opts.gh, meta.path, { ...step.failed, subject, rescueUrl: sc.cfg.rescuePageUrl }).catch(() => null) : null;
     if (pbi) sc.backlog.send(meta);
     return `${step.reason}${pbi ? `（判断待ち: #${pbi}）` : ""}`;
   }

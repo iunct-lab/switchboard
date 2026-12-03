@@ -1,4 +1,4 @@
-import { isWorkingStatus, type OverviewChild, type OverviewNotable, type Task, type TaskOverview } from "@switchboard/protocol";
+import { isWorkingStatus, type OverviewChild, type OverviewNotable, type StoredTaskSummary, type Task, type TaskOverview } from "@switchboard/protocol";
 import { fmtDuration } from "./evals.ts";
 import { t } from "./i18n.ts";
 import { task as m } from "./i18n/task.ts";
@@ -8,13 +8,61 @@ import { jstClock } from "./time.ts";
 export const UNCHECKED_SHOWN = 3;
 /** A Task that is working is read again this often while the tab is open. */
 export const RELOAD_MS = 60_000;
+/** After a change of state, the tab keeps reading this long: the summary of a turn that just ended is saved after the change. */
+export const SETTLE_MS = 3 * 60_000;
 
 export type ChildMark = "done" | "now" | "todo";
 
 const markOf = (c: OverviewChild): ChildMark => (c.closed ? "done" : c.current ? "now" : "todo");
 const markWord = (k: ChildMark) => (k === "done" ? t(m.ovDone) : k === "now" ? t(m.ovCurrent) : t(m.ovTodo));
 const pullWord = (p: OverviewChild["pulls"][number]) => t(p.state === "OPEN" ? m.ovPullOpen : p.state === "MERGED" ? m.ovPullMerged : m.ovPullClosed, { n: p.number });
-const kindWord = (k: OverviewNotable["kind"]) => t(k === "stop" ? m.ovKindStop : k === "denied" ? m.ovKindDenied : k === "error" ? m.ovKindError : k === "user" ? m.ovKindUser : m.ovKindToolFailures);
+type NotableKind = OverviewNotable["kind"] | "switch";
+const kindWord = (k: NotableKind) => t(k === "switch" ? m.ovKindSwitch : k === "stop" ? m.ovKindStop : k === "denied" ? m.ovKindDenied : k === "error" ? m.ovKindError : k === "user" ? m.ovKindUser : m.ovKindToolFailures);
+
+const HOUR = 3_600_000;
+/** An "HH:MM" the summary wrote (JST) as the latest such time not after `ref` (a minute of slack); null = not a clock time. */
+export function clockToTs(at: string, ref: number): number | null {
+  const x = /^(\d{1,2}):(\d{2})$/.exec(at.trim());
+  if (!x || Number(x[1]) > 23 || Number(x[2]) > 59) return null;
+  const dayStart = Math.floor((ref + 9 * HOUR) / (24 * HOUR)) * 24 * HOUR - 9 * HOUR;
+  const cand = dayStart + Number(x[1]) * HOUR + Number(x[2]) * 60_000;
+  return cand > ref + 60_000 ? cand - 24 * HOUR : cand;
+}
+
+export type NotableRow = { key: string; time: string; kind: NotableKind; kindWord: string; text: string; from: "record" | "summary"; fromWord: string };
+
+/**
+ * The record's notable lines and the summary's changes of course in one list by time. A change with no time the summary
+ * gave (or one that is not a clock time) goes last, in the order it was written. Each row says where it came from.
+ */
+export function mergedNotable(o: TaskOverview, now: number): NotableRow[] {
+  const rec = o.notable.map((n) => ({ ts: n.ts as number | null, row: { key: `r${n.seq}`, time: jstClock(n.ts, now), kind: n.kind as NotableKind, kindWord: kindWord(n.kind), text: n.text, from: "record" as const, fromWord: t(m.ovFromRecord) } }));
+  const sum = (o.summary?.summary?.changes ?? []).map((c, i) => {
+    const ts = clockToTs(c.at, o.summary!.at);
+    return { ts, row: { key: `s${i}`, time: ts !== null ? jstClock(ts, now) : c.at, kind: "switch" as const, kindWord: kindWord("switch"), text: c.text, from: "summary" as const, fromWord: t(m.ovFromSummary) } };
+  });
+  const timed = [...rec, ...sum.filter((x) => x.ts !== null)].sort((a, b) => a.ts! - b.ts!);
+  return [...timed, ...sum.filter((x) => x.ts === null)].map((x) => x.row);
+}
+
+/** Who wrote the summary and when it read to, and how far the record has gone since. */
+export function summaryStamp(s: StoredTaskSummary, sinceSummary: number, now: number): { by: string; since: string | null } {
+  const time = t(m.ovSummaryAt, { time: jstClock(s.at, now) });
+  return { by: [s.by?.model || s.by?.runner, time].filter(Boolean).join(" · "), since: sinceSummary > 0 ? t(m.ovSummarySince, { n: sinceSummary }) : null };
+}
+
+/** Why the last try failed, in words; null = it did not. */
+export function summaryFailure(s: StoredTaskSummary | null): string | null {
+  return s?.error ? t(m.ovSummaryFailed, { reason: s.error }) : null;
+}
+
+/** What a failed or refused "要約を更新" gives back: the situation when the daemon sent it with the refusal, and the words for the person. */
+export function refreshOutcome(e: unknown): { overview: TaskOverview | null; message: string } {
+  const x = e as { status?: number; message?: string; body?: Partial<TaskOverview> & { error?: string } };
+  if (x.status === 409) return { overview: null, message: t(m.ovSummaryBusy) };
+  const overview = x.body && typeof x.body === "object" && "what" in x.body && "counts" in x.body ? (x.body as TaskOverview) : null;
+  return { overview, message: t(m.ovSummaryFailed, { reason: x.body?.error ?? x.message ?? String(e) }) };
+}
 
 /** The Task's situation as the words and rows the 状況 tab draws: the daemon's numbers, only phrased here. */
 export function overviewRows(o: TaskOverview, now: number) {
@@ -56,7 +104,13 @@ export function overviewRows(o: TaskOverview, now: number) {
       tool: o.now.lastTool ? `${o.now.lastTool.name} ${o.now.lastTool.summary}`.trim() : null,
       said: o.now.lastSaid?.text ?? null,
     },
-    notable: o.notable.map((n) => ({ key: n.seq, time: jstClock(n.ts, now), kind: n.kind, kindWord: kindWord(n.kind), text: n.text })),
+    notable: mergedNotable(o, now),
+    /** The summary's own fields; every text is only text. `body` null = no summary yet (or none made). */
+    summary: {
+      body: o.summary?.summary ?? null,
+      stamp: o.summary?.summary ? summaryStamp(o.summary, o.sinceSummary, now) : null,
+      failure: summaryFailure(o.summary),
+    },
     counts: [
       [t(m.ovCountTurns), String(o.counts.turns)],
       [t(m.ovCountTools), String(o.counts.tools)],
@@ -83,12 +137,12 @@ export interface OverviewRead { at: number; statusAt: number }
 
 /**
  * Read the overview again? Never read yet, or the Task's state changed since (it stopped, started, was answered): at
- * once. A Task that is working: every minute. A Task that is not: only a change.
+ * once. A Task that is working, or whose state changed less than `SETTLE_MS` ago: every minute. Otherwise only a change.
  */
 export function shouldReload(task: Pick<Task, "status" | "statusAt">, last: OverviewRead | null, now: number): boolean {
   if (!last) return true;
   if (task.statusAt !== last.statusAt) return true;
-  return isWorkingStatus(task.status) && now - last.at >= RELOAD_MS;
+  return (isWorkingStatus(task.status) || now - task.statusAt < SETTLE_MS) && now - last.at >= RELOAD_MS;
 }
 
 /**

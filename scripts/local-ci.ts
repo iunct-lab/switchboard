@@ -708,10 +708,11 @@ export async function localCi(pr: number, repoRoot: string, d: Deps, repo: strin
  * `withPerf`: false = the steps without the perf ones (`withoutPerf`): a PR's local CI; the tag CI measures.
  * `baseTree`: off the host only, the tar of the tag the perf steps compare with (`sb-offload --base-tree`).
  * `x.imageRoot`: off the host only, the tree whose container/Dockerfile is the ci image's (`sb-offload --image-root`); none = `dir`.
+ * `x.reuse`: the tag CI's only (`withPerf`), off the host: a build of the same input key within `hours` that ran to its end and passed is read instead of starting one (`runBuild`); `input` is what the build takes besides `dir`.
  * `x.workspace`: the settings Switchboard keeps for the workspace, read when `dir` has no `ops.config.json` (`checkoutCi`); `source` in the result says the steps came from there.
  * `notStarted`: the build off the host could not be started (no step ran: `results` is empty and `ok` false, and the caller writes no result).
  */
-export async function runCheckout(dir: string, env: Record<string, string>, label: string, d: Omit<Deps, "slot"> & { slot?: Deps["slot"] }, cache: string, tests?: string[] | null, repo?: string, withPerf = true, incremental = false, started?: (build: string, steps: Step[], incremental: boolean, source?: StepsSource) => void, baseTree?: string, x: { imageRoot?: string; workspace?: WorkspaceSettings } = {}): Promise<{ steps: Step[]; results: StepResult[]; ok: boolean; perf?: PerfVerdict; outputs: Record<string, string>; bundle: string[]; offloaded: string[]; incremental: boolean; source?: StepsSource; notStarted?: { code: number; output: string; setup?: true } }> {
+export async function runCheckout(dir: string, env: Record<string, string>, label: string, d: Omit<Deps, "slot"> & { slot?: Deps["slot"] }, cache: string, tests?: string[] | null, repo?: string, withPerf = true, incremental = false, started?: (build: string, steps: Step[], incremental: boolean, source?: StepsSource) => void, baseTree?: string, x: { imageRoot?: string; workspace?: WorkspaceSettings; reuse?: { hours: number; input: string } } = {}): Promise<{ steps: Step[]; results: StepResult[]; ok: boolean; perf?: PerfVerdict; outputs: Record<string, string>; bundle: string[]; offloaded: string[]; incremental: boolean; source?: StepsSource; notStarted?: { code: number; output: string; setup?: true } }> {
   const ci = await checkoutCi(dir, env, x.workspace);
   const from = ci.source ? { source: ci.source } : {};
   // a perf step never stops the steps after it, whatever the repository's CI says: perf does not decide the result (docs/design/perf.md)
@@ -736,7 +737,8 @@ export async function runCheckout(dir: string, env: Record<string, string>, labe
     // the build has no base ref: the base's list of scripts/file-size.ts goes with it (none when it cannot be read here: the step
     // then fails off the host, and why it could not be read here is this line of the host's log)
     const base = steps.some((s) => s.run.includes("scripts/file-size.ts")) ? await fileSizeBaseOf(dir, env.FILE_SIZE_BASE_REF || "origin/main", d) : undefined;
-    const r = await runBuild(offload, steps, dir, { caller: withPerf ? "tag-ci" : "local-ci", ...(repo ? { repo } : {}), ...(withPerf ? { perf: true as const } : {}), ...(baseTree ? { baseTree } : {}), ...(x.imageRoot ? { imageRoot: x.imageRoot } : {}), ...(base ? { fileSizeBase: base } : {}), ...(started ? { started: (build) => started(build, steps, !!inc, ci.source) } : {}) });
+    const r = await runBuild(offload, steps, dir, { caller: withPerf ? "tag-ci" : "local-ci", ...(repo ? { repo } : {}), ...(withPerf ? { perf: true as const } : {}), ...(baseTree ? { baseTree } : {}), ...(x.imageRoot ? { imageRoot: x.imageRoot } : {}), ...(base ? { fileSizeBase: base } : {}), ...(withPerf && x.reuse ? { reuse: { ...x.reuse, pass: true as const } } : {}), ...(started ? { started: (build) => started(build, steps, !!inc, ci.source) } : {}) });
+    if (r.reused) d.log(`外: 前のビルド ${r.reused.build}（${r.reused.at} に開始）の通った結果を使った。回し直すなら SWITCHBOARD_OFFLOAD_REUSE_HOURS=0`);
     // not a step's failure: the first step would otherwise carry sb-offload's own exit as if the code had failed
     if (r.notStarted) return { steps, results: [], ok: false, outputs: {}, bundle: [], offloaded: [], incremental: !!inc, ...from, notStarted: { code: r.code, output: r.output } };
     // the build's own setup failed before any step: not the code's failure either

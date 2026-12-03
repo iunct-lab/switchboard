@@ -13,6 +13,9 @@ export type ScanCursors = z.infer<typeof ScanCursors>;
 export const ScheduleResult = z.object({ at: z.number(), repos: z.number(), hits: z.number(), failed: z.number(), lines: z.array(z.string()), cursors: ScanCursors.optional() });
 export type ScheduleResult = z.infer<typeof ScheduleResult>;
 
+/** The kinds of schedule that start no runner: they have no runner, model, thinking effort or budget of their own to choose. */
+export const RUNNERLESS_ACTIONS = ["backlog-next", "secret-scan", "approval-window"] as const;
+
 /** A recurring task: a cron expression that starts a task with this prompt on a workspace. */
 export const Schedule = z.object({
   id: z.string(),
@@ -27,9 +30,12 @@ export const Schedule = z.object({
   prompt: z.string(),
   /**
    * `prompt` = start a task with the prompt; `backlog-next` = move one backlog item to its next stage;
-   * `secret-scan` = check every registered repository for values written on GitHub; those two use no runner.
+   * `secret-scan` = check every registered repository for values written on GitHub.
    * `insights` = run Claude Code's /insights as a Task of its own and keep the report as its artifact (claude, no prompt).
-   * `approval-window` = the SSO / deploy batches still waiting are one notice in 判断待ち, none when there are none (no runner).
+   * `approval-window` = the SSO / deploy batches still waiting are one notice in 判断待ち, none when there are none.
+   * `backlog-next`, `secret-scan` and `approval-window` (RUNNERLESS_ACTIONS) hold no runner, model, thinking effort or
+   * budget: the row's `runner` is not read, and a model, effort or budget sent for one is refused. The stage Tasks a
+   * backlog-next firing starts are decided by the settings' `autoStart`, like the ones a button starts.
    */
   action: z.enum(["prompt", "backlog-next", "secret-scan", "insights", "approval-window"]),
   budgetUsd: z.number().nullable(),

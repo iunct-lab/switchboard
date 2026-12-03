@@ -17,7 +17,8 @@
  * contains `haiku`.
  * `/api/health` of the daemon is read after every step that changes the running release. Each step prints `✓ <step>`;
  * a failure prints `✗ <reason>`; the last line is `[release-check] pass|fail <tag> <sha>`. Exit 0 = pass, 1 = fail,
- * 2 = usage or judged nothing (then no result line). The daemon gets a temporary SWITCHBOARD_HOME, a PATH without git
+ * 2 = usage or judged nothing (then no result line), 3 = judged, but `--record` could not write the result everywhere
+ * (`RECORD_FAILED_EXIT`: the caller must not read it as a recorded pass or fail). The daemon gets a temporary SWITCHBOARD_HOME, a PATH without git
  * and gh, and no GitHub token, so it keeps nothing of this machine's Switchboard and writes nothing to GitHub. HOME
  * stays the user's, so the runner itself (Claude Code) uses the user's login and history there; that is the runner's own use, not the daemon's. The daemon is
  * started with SWITCHBOARD_CANDIDATE=1 (sb-rescue passes its environment on to the daemon it supervises), so it decides
@@ -642,6 +643,9 @@ export const realCheckDeps = (): CheckDeps => ({
   userHome: process.env.HOME ?? "",
 });
 
+/** The exit code of a check that judged but whose `--record` threw: neither a recorded pass (0) nor a recorded fail (1). */
+export const RECORD_FAILED_EXIT = 3;
+
 /** What the command prints after the steps, and its exit code: an undecided check has no result line and exits 2. */
 export function outcomeOf(r: CheckResult): { lines: string[]; code: number } {
   if (r.undecided) return { lines: [`? could not judge: ${r.undecided}`], code: 2 };
@@ -670,7 +674,7 @@ if (import.meta.main) {
     } catch (e) {
       console.log(out.lines[out.lines.length - 1]);
       console.error(`--record: ${(e as Error).message}. Run it again`);
-      process.exit(1);
+      process.exit(RECORD_FAILED_EXIT);
     }
   }
   console.log(out.lines[out.lines.length - 1]);

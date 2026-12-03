@@ -3,7 +3,10 @@
  * repository the way README's "Use it" says, on this machine but as a machine without git would, and see it run:
  * the Release's source tarball is unpacked into a temporary HOME, `bun rescue/install.ts --source <owner/name>` builds
  * it there with a PATH that has no git, sb-rescue is started from it on two free ports, and `/api/health` must answer
- * ok and the rescue page 200. Everything is stopped and removed afterwards. Exit 0 = pass, 1 = fail, 2 = usage.
+ * ok and the rescue page 200. The newest Release is the first of the repository's Releases, a prerelease included (what
+ * a sync just made); the installer reads `releases/latest` as a user's does, from a local stand-in that serves that
+ * Release as Latest (`serveAsLatest`). So the installer's own reads of GitHub (`releases/latest`, the tag's commit, the
+ * tarball's redirect to an allowed origin) are not part of this check: the check reads GitHub itself and hands on what it read. Everything is stopped and removed afterwards. Exit 0 = pass, 1 = fail, 2 = usage.
  * The last line is `[release-smoke] pass|fail <tag> <sha>` (`resultLine`), a mark in the form of the tag CI's.
  * The build and the daemon run inside a heavy slot of this machine.
  *
@@ -23,6 +26,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { startFakeReleases } from "../container/fake-releases.ts";
 import { withHeavySlot } from "../ops-kit/src/heavy.ts";
 import { findSecrets, hostAws } from "../ops-kit/src/secrets.ts";
 import { type Filed, commentRequest, fileRequest, requestText } from "./file-request.ts";
@@ -84,8 +88,18 @@ export function gitlessPath(dir: string, path = process.env.PATH ?? "", without:
 }
 
 /**
- * Install the newest Release of `repo` from the Releases API at `api` into a temporary HOME with no git on PATH, start
- * it under sb-rescue and check `/api/health` and the rescue page. `waitMs`: how long the two may take to answer.
+ * Serve one Release (its tag, commit and tarball file) as the Latest of `repo` on a free local port: the Releases API
+ * the installer is pointed at, so that it installs this Release through the same `releases/latest` a user's reads.
+ */
+export function serveAsLatest(repo: string, tag: string, sha: string, tarball: string): { url: string; stop: () => void } {
+  const f = startFakeReleases({ repo, releases: [{ tag, sha, tarball }] });
+  return { url: f.url, stop: () => void f.stop() };
+}
+
+/**
+ * Install the newest Release of `repo` (a prerelease included) from the Releases API at `api` into a temporary HOME
+ * with no git on PATH, start it under sb-rescue and check `/api/health` and the rescue page. `waitMs`: how long the two
+ * may take to answer.
  */
 export async function smokeRelease(o: { repo: string; api?: string; waitMs?: number; pollMs?: number }, deps: SmokeDeps): Promise<SmokeResult> {
   const steps: string[] = [];
@@ -96,27 +110,27 @@ export async function smokeRelease(o: { repo: string; api?: string; waitMs?: num
   const api = (o.api ?? GITHUB_API).replace(/\/+$/, "");
   const home = deps.tmp();
   let rescue: ReturnType<SmokeDeps["spawn"]> | null = null;
+  let served: ReturnType<typeof serveAsLatest> | null = null;
   try {
     const json = async (url: string) => {
       const r = await deps.fetch(url, { headers: { accept: "application/vnd.github+json", "user-agent": "switchboard-release-smoke" } });
       if (!r.ok) throw new Error(`GET ${url} returned ${r.status}`);
-      return (await r.json()) as Record<string, unknown>;
+      return (await r.json()) as unknown;
     };
-    // Latest, which is also what the installer installs (a user's path). While `publicSync.prerelease` is on, the Release
-    // a sync just made is not Latest until release-check promotes it; the change that turns it on makes this follow it.
-    const latest = (await json(`${api}/repos/${o.repo}/releases/latest`)).tag_name;
-    if (typeof latest !== "string" || !TAG.test(latest)) return fail(`the latest Release of ${o.repo} is not a version tag: ${String(latest)}`);
-    tag = latest;
-    const commit = (await json(`${api}/repos/${o.repo}/commits/${tag}`)).sha;
+    // The first of the Releases, not `releases/latest`: with `publicSync.prerelease` the Release a sync just made is a
+    // prerelease until release-check promotes it, and Latest is still the one before it.
+    const list = await json(`${api}/repos/${o.repo}/releases?per_page=1`);
+    const newest = Array.isArray(list) ? (list[0] as { tag_name?: unknown } | undefined)?.tag_name : undefined;
+    if (typeof newest !== "string" || !TAG.test(newest)) return fail(`the newest Release of ${o.repo} is not a version tag: ${String(newest)}`);
+    tag = newest;
+    const commit = ((await json(`${api}/repos/${o.repo}/commits/${tag}`)) as { sha?: unknown }).sha;
     if (typeof commit !== "string" || !SHA.test(commit)) return fail(`${tag} of ${o.repo} has no commit`);
     sha = commit;
-    steps.push(`latest Release: ${tag} (${sha.slice(0, 7)})`);
+    steps.push(`newest Release: ${tag} (${sha.slice(0, 7)})`);
 
     const path = deps.gitlessPath(join(home, "bin"));
     const git = deps.which("git", path);
     if (git) return fail(`the PATH for the install still has git (${git}): the check would not see a missing git`);
-    // HOME and PATH only: nothing of this machine's Switchboard (its home, its ports, its clone) reaches the install
-    const env: Record<string, string> = { HOME: home, PATH: path, ...(o.api ? { SWITCHBOARD_GITHUB_API: api } : {}) };
 
     // step 1 of "Use it": the Release's source tarball, unpacked
     const src = join(home, "switchboard-src");
@@ -124,6 +138,10 @@ export async function smokeRelease(o: { repo: string; api?: string; waitMs?: num
     const tarball = await deps.fetch(`${api}/repos/${o.repo}/tarball/${tag}`, { headers: { "user-agent": "switchboard-release-smoke" } });
     if (!tarball.ok) return fail(`the tarball of ${tag} returned ${tarball.status}`);
     writeFileSync(join(home, "src.tar.gz"), new Uint8Array(await tarball.arrayBuffer()));
+    // the installer's Releases API: this Release as Latest, whatever GitHub's Latest is
+    served = serveAsLatest(o.repo, tag, sha, join(home, "src.tar.gz"));
+    // HOME, PATH and that API only: nothing of this machine's Switchboard (its home, its ports, its clone) reaches the install
+    const env: Record<string, string> = { HOME: home, PATH: path, SWITCHBOARD_GITHUB_API: served.url };
     const unpack = await deps.run(["tar", "-xzf", join(home, "src.tar.gz"), "-C", src, "--strip-components=1"], { cwd: home, env });
     if (unpack.code !== 0) return fail(`the tarball of ${tag} did not unpack: ${unpack.output.trim().slice(-500)}`);
     steps.push("tarball unpacked");
@@ -156,6 +174,7 @@ export async function smokeRelease(o: { repo: string; api?: string; waitMs?: num
     return fail(String((e as Error).message ?? e));
   } finally {
     if (rescue) await rescue.kill().catch(() => undefined);
+    served?.stop();
     deps.remove(home);
   }
 }

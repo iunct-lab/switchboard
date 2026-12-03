@@ -2,7 +2,6 @@ import { isWorkingStatus, type LoginKind, type RunnerId, type RunnerInfo, type R
 import { LOGIN_FORCED_RECHECK_MS, LOGIN_RECHECK_MS } from "../login.ts";
 import { versionAtLeast } from "../tasks/state.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
-import { runGh } from "../backlog-gh.ts";
 import { RunnerLogins } from "../runnerlogin.ts";
 import { afterGithubLogin } from "../github-login.ts";
 
@@ -131,7 +130,7 @@ export async function setupLogins(sc: Pick<ServerContextInit, "adapterMap" | "de
   sc.githubLogins = new RunnerLogins<"gh">(
     (argv) => Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: sc.runnerCliEnv() }),
     () => {
-      void afterGithubLogin(sc.opts.gh ?? runGh, sc.cfg.repoRoot, sc.opts.gitConfig).then((ok) => {
+      void afterGithubLogin(sc.opts.gh, sc.cfg.repoRoot, sc.opts.gitConfig).then((ok) => {
         if (!ok) console.error("github login: gh auth setup-git failed; git over https may not use the login");
       });
     },

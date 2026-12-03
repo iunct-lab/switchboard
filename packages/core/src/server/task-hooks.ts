@@ -3,7 +3,7 @@ import { githubRepoOfRemote } from "../claude-cloud.ts";
 import { capSnapshot, collectTaskDiff, mergeSnapshot, WRITE_TOOLS } from "../taskdiff.ts";
 import { API, OWNER, changeRepoOf, grantHeadKey, parseMergeGrants, type GrantHeads, type MergeGrant } from "../merge-grants.ts";
 import { ownReposOf, readyConsent } from "./merge-consent.ts";
-import { changeSourceOf, runGh } from "../backlog-gh.ts";
+import { changeSourceOf } from "../backlog-gh.ts";
 import { branchTip } from "../backlog-local.ts";
 import { readStoredIssue } from "../backlog-stored.ts";
 import { GH_READ_TIMEOUT_MS } from "../asks.ts";
@@ -105,7 +105,7 @@ export const grantHeadOf = async (sc: Pick<ServerContext, "db" | "opts">, task: 
   // the head the remote has now, without GitHub's API; one not read there is read with `gh` as before
   const remote = await (sc.opts.remoteHead ?? remoteHeadOf)(repo, target, task.cwd).catch(() => null);
   if (remote) return remote;
-  const read = (sc.opts.gh ?? runGh)(["pr", "view", String(target), "-R", repo, "--json", "headRefOid"], task.cwd).then((r) => (r.code === 0 ? headOf(r.stdout) : ""), () => "");
+  const read = sc.opts.gh(["pr", "view", String(target), "-R", repo, "--json", "headRefOid"], task.cwd).then((r) => (r.code === 0 ? headOf(r.stdout) : ""), () => "");
   const sha = await Promise.race([read, Bun.sleep(GH_READ_TIMEOUT_MS).then(() => "")]);
   return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
 };

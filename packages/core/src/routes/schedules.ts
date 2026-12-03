@@ -40,7 +40,9 @@ export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "
         try {
           return sc.json(sc.scheduler.update(String(req.params.id), parsed.data));
         } catch (e) {
-          return sc.bad(String((e as Error).message ?? e), 404);
+          // only a schedule that is not there is 404: a value the scheduler refuses is the request's own mistake
+          const why = String((e as Error).message ?? e);
+          return sc.bad(why, why === "schedule not found" ? 404 : 400);
         }
       },
       DELETE: (req) => {

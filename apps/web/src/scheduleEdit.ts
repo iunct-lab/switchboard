@@ -1,4 +1,4 @@
-import type { RunnerId, Schedule, ScheduleInput, ScheduleSampleInfo } from "@switchboard/protocol";
+import { RUNNERLESS_ACTIONS, type RunnerId, type Schedule, type ScheduleInput, type ScheduleSampleInfo } from "@switchboard/protocol";
 import { claudeOnlyAction } from "./scheduleActions.ts";
 import { t } from "./i18n.ts";
 import { backlog as m } from "./i18n/backlog.ts";
@@ -17,6 +17,9 @@ export const scheduleDraft = (s: Schedule): ScheduleDraft => ({
   prompt: s.prompt,
 });
 
+/** Whether a kind of schedule starts a runner of its own; the runnerless kinds take their runner, model, effort and budget from Settings. */
+export const usesRunner = (action: string): boolean => !(RUNNERLESS_ACTIONS as readonly string[]).includes(action);
+
 /** Only the fields that changed. A runner change always carries model and effort: the form has already reset them to the CLI default. */
 export function scheduleEditPatch(cur: Schedule, d: ScheduleDraft): { patch: Partial<ScheduleInput> } | { error: string } {
   const patch: Partial<ScheduleInput> = {};
@@ -26,6 +29,7 @@ export function scheduleEditPatch(cur: Schedule, d: ScheduleDraft): { patch: Par
     if (d.workspaceId !== cur.workspaceId) patch.workspaceId = d.workspaceId;
     if (d.prompt.trim() !== cur.prompt.trim()) patch.prompt = d.prompt.trim();
   }
+  if (!usesRunner(cur.action)) return { patch }; // no runner, model, effort or budget fields on the form
   if (d.runner !== cur.runner) {
     patch.runner = d.runner;
     patch.model = d.model;
@@ -54,6 +58,8 @@ export function scheduleEditPatch(cur: Schedule, d: ScheduleDraft): { patch: Par
 export function scheduleCreateInput(f: { title: string; cron: string; wsId: string; metaId: string | undefined; runner: RunnerId; model: string; effort: string; prompt: string; action: Schedule["action"]; budgetUsd?: number }): ScheduleInput {
   const metaOnly = f.action !== "prompt";
   const onClaude = claudeOnlyAction(f.action);
+  // the runner stays (the API still requires one); a runnerless kind sends no model, effort or budget
+  if (!usesRunner(f.action)) return { title: f.title.trim(), cron: f.cron, workspaceId: f.metaId ?? "", runner: f.runner, prompt: "", action: f.action };
   return metaOnly
     ? { title: f.title.trim(), cron: f.cron, workspaceId: f.metaId ?? "", runner: onClaude ? "claude" : f.runner, model: f.model, effort: f.effort, prompt: "", action: f.action, budgetUsd: f.budgetUsd }
     : { title: f.title.trim(), cron: f.cron, workspaceId: f.wsId, runner: f.runner, model: f.model, effort: f.effort, prompt: f.prompt.trim(), action: f.action, budgetUsd: f.budgetUsd };

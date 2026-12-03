@@ -316,6 +316,7 @@ export abstract class TaskManagerState {
   /** Told whenever a task's planned resume is forgotten, or a person starts a turn (a plan still being made must be dropped too). */
   protected planForgottenListeners = new Set<(taskId: string) => void>();
   protected queuedStartListeners = new Set<(taskId: string, r: { ok: true } | { ok: false; message: string }, resume: boolean) => void>();
+  protected toolCallListeners = new Set<(taskId: string) => void>();
   protected stopRecordedListeners = new Set<(taskId: string, stop: StopRecord, prev: StopRecord | undefined) => void>();
 
   constructor(
@@ -447,6 +448,12 @@ export abstract class TaskManagerState {
   onStopRecorded(l: (taskId: string, stop: StopRecord, prev: StopRecord | undefined) => void): () => void {
     this.stopRecordedListeners.add(l);
     return () => this.stopRecordedListeners.delete(l);
+  }
+
+  /** Called after every tool call of a task has been recorded. */
+  onToolCall(l: (taskId: string) => void): () => void {
+    this.toolCallListeners.add(l);
+    return () => this.toolCallListeners.delete(l);
   }
 
   /**

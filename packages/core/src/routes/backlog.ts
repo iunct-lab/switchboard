@@ -14,7 +14,7 @@ import { readProjectFields } from "../backlog-send.ts";
 import { readQueue, saveQueue } from "../backlog-queue.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
-import { changeSourceOf, changesApart, syncsGithub, runGh } from "../backlog-gh.ts";
+import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
 import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, canStartStoredBacklog } from "../backlog-stored.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
@@ -69,7 +69,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
               // now (its own wait, or its own call just now): never on the caller's word, and never for a login or
               // permission failure, which waiting does not mend (forge-outage.ts)
               if (source.service !== "github") return sc.bad("PR の代わりのローカルの変更は GitHub の workspace だけです", 422);
-              const outage = await githubOutage({ gh: sc.opts.gh ?? runGh, waitUntil: sc.backlog.waitUntil({ id: workspaceId }) }, sc.db.getWorkspace(workspaceId)!.path);
+              const outage = await githubOutage({ gh: sc.opts.gh, waitUntil: sc.backlog.waitUntil({ id: workspaceId }) }, sc.db.getWorkspace(workspaceId)!.path);
               if (!outage.unusable) return sc.bad(outageRefusal(outage), 409);
               checkLocalChange(sc.db, kept, sc.db.getWorkspace(workspaceId)!.path, input.change);
               const made = createStoredIssue(sc.db, kept, input, Date.now(), sc.callingTask(req, srv));
@@ -172,7 +172,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         const source = sc.db.getWorkspaceBacklogSource(ws.id);
         if (!changesApart(source)) return sc.json({ apart: false });
         if (source!.service !== "github") return sc.json({ apart: true, unusable: false, reason: "unknown", detail: "GitHub の workspace でない" });
-        return sc.json({ apart: true, ...(await githubOutage({ gh: sc.opts.gh ?? runGh, waitUntil: sc.backlog.waitUntil(ws) }, ws.path)) });
+        return sc.json({ apart: true, ...(await githubOutage({ gh: sc.opts.gh, waitUntil: sc.backlog.waitUntil(ws) }, ws.path)) });
       },
     },
     "/api/backlog/records": {
@@ -278,7 +278,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
             const fixed = edit.fields!;
             // a value that does not fit its field is refused before it is stored; GitHub out of reach (or waited
             // for: nothing is asked of it meanwhile, docs/design/github-api-budget.md) stores it, the send checks last
-            const defs = sc.backlog.waitUntil({ id: workspaceId }) > Date.now() ? null : await readProjectFields(sc.opts.gh ?? runGh, sc.db, sc.db.getWorkspace(workspaceId)!.path, source).catch(() => null);
+            const defs = sc.backlog.waitUntil({ id: workspaceId }) > Date.now() ? null : await readProjectFields(sc.opts.gh, sc.db, sc.db.getWorkspace(workspaceId)!.path, source).catch(() => null);
             if (defs) checkFieldTypes(defs, fixed);
           }
           const ref = sc.issueRef(req.params.number ?? "");

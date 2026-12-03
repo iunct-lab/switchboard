@@ -7,6 +7,7 @@ import { projectOf, type OpsConfig } from "./config.ts";
 import { repoOf, type GhClient } from "./gh.ts";
 import { fieldChoice, setField, UsageError } from "./set.ts";
 import { bodyLoss } from "./lint.ts";
+import { checkRequestText } from "./request.ts";
 import { triage } from "./triage.ts";
 import { findSecrets, hostAws } from "./secrets.ts";
 
@@ -398,6 +399,15 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
         if (body !== undefined && !body.trim() && !allowEmpty) throw new Refused(EMPTY_BODY("create"));
         if (direct && head) throw new Refused("--head / --base（ローカルの変更）はアプリの Task の中だけ（BACKLOG_URL が要る）");
         noSecrets(title, body, milestone, ...labels, ...Object.values(fields).map(String));
+        // a request's 誰の言葉 line is checked as `ops-kit request` checks it (the one check). The required sections are not:
+        // they are this clone's config, and the Issue may be another repository's
+        if (labels.includes("type:request")) {
+          try {
+            checkRequestText(body ?? "");
+          } catch (e) {
+            throw new Refused((e as Error).message);
+          }
+        }
         if (direct) {
           if (Object.keys(fields).length) await config();
           const n = await createOnGithub(direct.gh, config, await githubRepo(), { title, body, labels, milestone, parent: parent ? number(parent) : null, fields: await choose(fields) }, note);

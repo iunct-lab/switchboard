@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { sectionName, type OpsConfig } from "./config.ts";
+import { sectionName, type OpsConfig, type Section } from "./config.ts";
 import { repoOf, type GhClient } from "./gh.ts";
 import { hasSection, SPEAKER_MISSING, speakerOf } from "./lint.ts";
 import { setField, UsageError } from "./set.ts";
@@ -33,7 +33,16 @@ export function checkRequestBody(cfg: OpsConfig, bodyFile: string): void {
   } catch (e) {
     throw new UsageError(`本文のファイルを読めません: ${(e as Error).message}`);
   }
-  const lacking = cfg.sections.request.filter((s) => !hasSection(body, sectionName(s))).map((s) => `## ${sectionName(s)}`);
+  checkRequestText(body, cfg.sections.request);
+}
+
+/**
+ * The one check of a request body, shared by `request` and `backlog create --label type:request`: the required sections
+ * (when given) and, in a body that has `## 出典`, the `- 誰の言葉:` line: the lint's condition, so a repository whose requests
+ * have no such section is not refused (whether the section is required is its own config's to say). Refuses (UsageError); never fills a value in.
+ */
+export function checkRequestText(body: string, sections: Section[] = []): void {
+  const lacking = sections.filter((s) => !hasSection(body, sectionName(s))).map((s) => `## ${sectionName(s)}`);
   if (lacking.length) throw new UsageError(`要望の本文に ${lacking.join("、")} が無いので作りません`);
   if (hasSection(body, "出典") && !speakerOf(body)) throw new UsageError(`${SPEAKER_MISSING}ので作りません。利用者の文を引けなければ エージェント`);
 }

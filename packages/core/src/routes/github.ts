@@ -1,4 +1,3 @@
-import { runGh } from "../backlog-gh.ts";
 import { GITHUB_LOGIN_ARGS, GITHUB_LOGIN_HOSTS, GITHUB_LOGOUT_ARGS, githubStatus } from "../github-login.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 
@@ -6,7 +5,7 @@ import type { Routes, ServerContext } from "../server/context.ts";
 export function githubRoutes(sc: Pick<ServerContext, "json" | "opts" | "cfg" | "githubLogins" | "bad" | "ghBin" | "runnerCliEnv">): Routes {
   return {
     "/api/github/status": {
-      GET: async () => sc.json(await githubStatus(sc.opts.gh ?? runGh, sc.cfg.repoRoot)),
+      GET: async () => sc.json(await githubStatus(sc.opts.gh, sc.cfg.repoRoot)),
     },
     "/api/github/login": {
       GET: () => {

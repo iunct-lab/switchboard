@@ -6,15 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
-import { copyRoom, Db } from "./db.ts";
+import { copyRoom, Db, liveBytes } from "./db.ts";
 import { startServer as startDaemon } from "./server.ts";
 
 /**
  * The judge is on by default and would ask these daemons' fake runners to judge every finished turn, adding
  * sessions the tests count. Here it never answers, unless a test passes its own.
  */
-const startServer: typeof startDaemon = (cfg, adapters, opts = {}) => startDaemon(cfg, adapters, { judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), ...opts });
-import { exportHistory, importHistory, type Manifest, writeTarZst } from "./transfer.ts";
+const startServer: typeof startDaemon = (cfg, adapters, opts = {}) => startDaemon(cfg, adapters, { judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), summarize: () => new Promise(() => undefined), ...opts });
+import { exportHistory, importHistory, type Manifest, sweepExportStages, writeTarZst } from "./transfer.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "sb-transfer-test-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -374,23 +374,60 @@ describe("export stage", () => {
     expect(statSync(join(cfg.home, `export-${process.pid}`)).mode & 0o777).toBe(0o700);
     expect(sbExports()).toBe(before);
     await running;
-    expect(readdirSync(cfg.home).filter((f) => f.startsWith("export-"))).toEqual([]);
+    expect(readdirSync(cfg.home).filter((f) => /^export-\d+$/.test(f))).toEqual([]);
     expect(sbExports()).toBe(before);
   });
+
+  const liveOf = (cfg: { dbPath: string }) => {
+    const probe = new Database(cfg.dbPath, { readonly: true });
+    try {
+      return liveBytes(probe);
+    } finally {
+      probe.close();
+    }
+  };
 
   test("not enough disk for the database copy: it throws needs/free, writes no copy and leaves no export-<pid> or package", async () => {
     const { cfg } = fakeHistory(join(tmp, "nd"));
     const probe = new Database(cfg.dbPath, { readonly: true });
-    const need = copyRoom(probe);
     const pragma = (p: string) => (probe.query(`PRAGMA ${p}`).get() as Record<string, number>)[p]!;
-    expect(need).toBe(Math.ceil((pragma("page_count") - pragma("freelist_count")) * pragma("page_size") * 1.25)); // the formula, not 0
+    const P = liveBytes(probe);
+    expect(P).toBe((pragma("page_count") - pragma("freelist_count")) * pragma("page_size")); // the live pages, not 0
+    expect(copyRoom(probe)).toBe(Math.ceil(P * 1.25));
     probe.close();
     const out = join(tmp, "nd.tar.zst");
-    await expect(exportHistory(cfg, out, { freeBytes: () => need - 1 })).rejects.toThrow(/not enough disk for the database copy in the export: needs \d+ MB, \d+ MB free/);
-    expect(readdirSync(cfg.home).filter((f) => f.startsWith("export-"))).toEqual([]);
+    await expect(exportHistory(cfg, out, { freeBytes: () => 2 * P - 1 })).rejects.toThrow(/not enough disk for the export: needs \d+ MB, \d+ MB free/);
+    expect(readdirSync(cfg.home).filter((f) => /^export-\d+$/.test(f))).toEqual([]);
     expect(existsSync(out)).toBe(false);
-    await exportHistory(cfg, out, { freeBytes: () => need }); // enough: as before
+    await exportHistory(cfg, out, { freeBytes: () => 2 * P }); // enough: as before
     expect(existsSync(out)).toBe(true);
+  });
+
+  test("not enough disk: the last output's size is added to the live pages; without a record the live pages stand in for it", async () => {
+    const { cfg } = fakeHistory(join(tmp, "nd2"));
+    const P = liveOf(cfg);
+    const O = 50 * (1 << 20);
+    writeFileSync(join(cfg.home, "export-last-bytes"), `${O}\n`);
+    const out = join(tmp, "nd2.tar.zst");
+    await expect(exportHistory(cfg, out, { freeBytes: () => P + O - 1 })).rejects.toThrow(/needs \d+ MB, \d+ MB free/);
+    expect(readdirSync(cfg.home).filter((f) => f.startsWith("export-") && f !== "export-last-bytes")).toEqual([]);
+    expect(existsSync(out)).toBe(false);
+    await exportHistory(cfg, out, { freeBytes: () => P + O }); // exactly enough
+    expect(existsSync(out)).toBe(true);
+    rmSync(join(cfg.home, "export-last-bytes"));
+    await expect(exportHistory(cfg, join(tmp, "nd2b.tar.zst"), { freeBytes: () => 2 * P - 1 })).rejects.toThrow(/not enough disk/);
+    expect(existsSync(join(tmp, "nd2b.tar.zst"))).toBe(false);
+  });
+
+  test("not enough disk: a successful export records its size, and the sweep of stale stages keeps the record", async () => {
+    const { cfg } = fakeHistory(join(tmp, "nd3"));
+    const out = join(tmp, "nd3.tar.zst");
+    await exportHistory(cfg, out);
+    const last = join(cfg.home, "export-last-bytes");
+    expect(readFileSync(last, "utf8")).toBe(`${statSync(out).size}\n`);
+    expect(statSync(last).mode & 0o777).toBe(0o600);
+    expect(sweepExportStages(cfg.home)).toEqual([]);
+    expect(readFileSync(last, "utf8")).toBe(`${statSync(out).size}\n`);
   });
 
   test("a stage left by a killed export is removed at the next export", async () => {
@@ -407,7 +444,7 @@ describe("export stage", () => {
 
     await exportHistory(cfg, join(tmp, "ka2.tar.zst"));
     expect(existsSync(stage)).toBe(false);
-    expect(readdirSync(cfg.home).filter((f) => f.startsWith("export-"))).toEqual([]);
+    expect(readdirSync(cfg.home).filter((f) => /^export-\d+$/.test(f))).toEqual([]);
   }, 30_000);
 
   test("a stage whose process is alive is kept", async () => {

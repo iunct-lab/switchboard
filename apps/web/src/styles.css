@@ -108,6 +108,7 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .row.link { background: transparent; border-left: 0; border-right: 0; border-top: 0; border-radius: 0; text-align: left; padding: 7px 0; }
 .row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .m { font-family: var(--mono); font-size: 10.5px; color: var(--ink3); white-space: nowrap; }
+@media (min-width: 768px) { .home-report .m { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; } }
 .row.stuck { background: var(--amber-soft); border-radius: 6px; padding: 6px 8px; margin-bottom: 4px; }
 .row.stuck .t, .main .row.stuck:not(.head) > .t { white-space: normal; display: block; -webkit-line-clamp: unset; overflow-wrap: anywhere; }
 .row.stuck .why { font-size: 12px; color: var(--ink3); }
@@ -341,6 +342,11 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .ov-child.done .ov-text { color: var(--ink3); }
 .ov-crit.checked .ov-text { color: var(--ink3); }
 .ov-notable .tag { flex: none; margin-left: 0; }
+.ov-from { flex: none; font: 400 9.5px/1.4 var(--mono); padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink3); white-space: nowrap; }
+.ov-from.summary { border-color: var(--acc); color: var(--acc); }
+.ov-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.ov-head h3 { margin: 0; }
+.ov-stamp { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; margin-top: 6px; font-size: 11px; }
 .ov-line { overflow-wrap: anywhere; }
 .ov-more { margin-top: 4px; }
 .ov-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin: 0; }
@@ -762,7 +768,10 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .task .task-head > .task-tabs { display: contents; }
   .task .task-head .md-view { flex: none; white-space: nowrap; }
   .task .task-head .md-view button { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
-  .task .task-tabs .subtabs { min-width: 0; max-width: 100%; }
+  /* the tabs share the switch's row when 200px or more is left there, and take the next row otherwise (never a sliver);
+     their narrower padding lets the five of them show beside the switch at 390px */
+  .task .task-tabs .subtabs { flex: 1 1 200px; min-width: 0; max-width: 100%; }
+  .task .task-tabs .subtabs button { padding: 4px; }
   .transcript, .composer, .perm { max-width: 100%; }
   .perm { flex-direction: column; align-items: stretch; }
   .perm .actions button { min-height: 44px; flex: 1; }
@@ -975,6 +984,8 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 }
 /* under the flow limit's field: the PBIs counted and held, one workspace's side a line; long lists wrap */
 .settings .flow-state { margin: 2px 0 6px; padding-left: 1.2em; overflow-wrap: anywhere; }
+/* a folder's path inside a sentence breaks anywhere, so a long one does not push Settings sideways on a phone */
+.settings .hint .mono, .settings .muted .mono { overflow-wrap: anywhere; }
 .settings div.flow-state { padding-left: 0; }
 /* a text of Settings: its name in the first column, the box and what follows it in the second */
 .settings .text-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 6px; align-items: start; padding: 7px 0; }

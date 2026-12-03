@@ -635,10 +635,10 @@ try {
   const setField = (selector: string, value: string) => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error(${JSON.stringify(`no field ${selector}`)}); const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); })()`);
   await until(() => evaluate(`document.querySelector('main.schedules .fields select[aria-label="モデル"]')?.value === "m-e2e"`), "the form's model starts at the saved default");
   await setField(`main.schedules .fields select:has(option[value="backlog-next"])`, "backlog-next");
-  await until(() => evaluate(`!!document.querySelector('.backlog-next-hint') && !document.querySelector('main.schedules .fields textarea')`), "hint instead of the prompt box");
+  await until(() => evaluate(`!!document.querySelector('.backlog-next-hint') && !document.querySelector('main.schedules .fields textarea') && !document.querySelector('main.schedules .fields select[aria-label="モデル"]')`), "hint instead of the prompt box, and no model to choose");
   await setField("main.schedules .fields input", "バックログを進める");
   await click("作成");
-  await until(async () => ((await (await fetch(`${base}/api/schedules`)).json()) as Array<{ model: string }>).some((x) => x.model === "m-e2e"), "the schedule is saved with the default's model");
+  await until(async () => ((await (await fetch(`${base}/api/schedules`)).json()) as Array<{ action: string; model: string }>).some((x) => x.action === "backlog-next" && x.model === ""), "the schedule is saved with no model of its own");
   await until(() => evaluate(`[...document.querySelectorAll('main.schedules .tag')].some(t => t.textContent === 'バックログを進める')`), "schedule row with its tag");
   // `#307` has every Task closed, so backlog-next closes it first and it takes one of the meta's implement slots: the gate
   // holds a start only when it repeats an earlier automatic start with no event since, and this 閉じる (inserted below) was

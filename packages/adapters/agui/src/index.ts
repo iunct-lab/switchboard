@@ -56,7 +56,7 @@ export function createAguiAdapter(options: AguiAdapterOptions): RunnerAdapter {
         if (r.status >= 500) return { available: false, note: `${o.label} at ${o.baseUrl} → HTTP ${r.status}` };
         return { available: true, version: "ag-ui", path: o.baseUrl, note: `AG-UI at ${o.baseUrl} (reachable)` };
       } catch (e) {
-        return { available: false, note: `${o.label} agent not reachable at ${o.baseUrl} (${String((e as Error).message ?? e)})` };
+        return { available: false, note: `${o.label} not reachable at ${o.baseUrl} (${String((e as Error).message ?? e)})` };
       }
     },
     start(opts, emit) {

@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildKey, fileLog, findReusable, recordDays, reusableOutput, reuseHours, type OffloadLog, type OffloadRecord } from "./offload-record.ts";
+import { buildKey, fileLog, findReusable, passedOutput, recordDays, reusableOutput, reuseHours, type OffloadLog, type OffloadRecord } from "./offload-record.ts";
 
 const W = mkdtempSync(join(tmpdir(), "switchboard.offload-record."));
 afterAll(() => rmSync(W, { recursive: true, force: true }));
@@ -42,6 +42,13 @@ describe("buildKey", () => {
     // a tracked file's content
     writeFileSync(join(repo, "a.txt"), "changed\n");
     expect(await key()).not.toBe(withNew);
+  });
+
+  test("named input is in the key: another input is another key, none is another again", async () => {
+    const withInput = (input?: string) => buildKey(repo, "s", { size: "small", ...(input !== undefined ? { input } : {}) });
+    expect(await withInput("tag-ci\0a")).toBe(await withInput("tag-ci\0a"));
+    expect(await withInput("tag-ci\0a")).not.toBe(await withInput("tag-ci\0b"));
+    expect(await withInput("tag-ci\0a")).not.toBe(await withInput());
   });
 
   test("a tracked file deleted from the work tree is skipped", async () => {
@@ -117,6 +124,21 @@ describe("reuse", () => {
     expect(reusableOutput("sb-offload: proj:1 ended FAILED without the command's exit code\n")).toBe(false);
     expect(reusableOutput("sb-offload: no build proj:1\n")).toBe(false);
     expect(reusableOutput("")).toBe(false);
+  });
+
+  test("passedOutput: only a build whose every step ran to its end and that exited 0 — a failed command, a stop inside or between steps and an unfinished log are not", () => {
+    const one = "sb-step: 0 begin 1.0\n\nsb-step: 0 exit 0 2.0\n";
+    expect(passedOutput(`${one}sb-offload: exit 0\n`, 1)).toBe(true);
+    expect(passedOutput("sb-step: 0 begin 1.0\n\nsb-step: 0 exit 1 2.0\nsb-offload: exit 1\n", 1)).toBe(false);
+    expect(passedOutput(`${one}sb-offload: exit 10\n`, 1)).toBe(false);
+    expect(passedOutput(`${one}sb-offload: exit 0\nsb-offload: exit 1\n`, 1)).toBe(false); // a step's own output carried the line: the last one decides
+    expect(passedOutput("sb-offload: proj:1 ended STOPPED without the command's exit code\n", 1)).toBe(false);
+    expect(passedOutput("sb-step: 0 begin 1\n", 1)).toBe(false);
+    expect(passedOutput("", 1)).toBe(false);
+    expect(passedOutput("sb-step: 0 begin 1.0\nsb-offload: exit 0\n", 1)).toBe(false); // cut off inside a step whose own output carried the line
+    expect(passedOutput(`${one}sb-step: 1 begin 2.0\nsb-offload: exit 0\n`, 2)).toBe(false);
+    expect(passedOutput(`${one}sb-offload: exit 0\n`, 2)).toBe(false); // stopped between steps after a step's own output carried the line: the second step never ran
+    expect(passedOutput("sb-step: 0 begin 1.0\n\nsb-step: 0 exit 1 2.0\nsb-step: 1 begin 2.0\n\nsb-step: 1 exit 0 3.0\nsb-offload: exit 0\n", 2)).toBe(true); // a step that keeps going (perf) may fail in a passed build
   });
 
   test("reuseHours: a number of 0 or more from the environment, else 24", () => {
