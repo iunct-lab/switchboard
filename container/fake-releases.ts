@@ -1,7 +1,10 @@
-// A stand-in for the three GitHub answers an install from Releases reads (rescue/src/github-release.ts), for checks
-// that must not reach GitHub: container/e2e-release.sh runs it as a service beside the container, and
-// scripts/release-smoke.test.ts and its own test start it in the test process.
+// A stand-in for the three GitHub answers an install from Releases reads (rescue/src/github-release.ts), and for the
+// list of Releases. For checks that must not reach GitHub: container/e2e-release.sh runs it as a service beside the
+// container, and scripts/release-smoke.test.ts and its own test start it in the test process. Not only tests: the checks
+// of a real Release (scripts/release-smoke.ts, scripts/release-check.ts) start it to serve the Release they fetched from
+// GitHub as Latest to the installer, so what it answers decides what those checks install.
 //   GET /repos/<owner>/<name>/releases/latest -> {tag_name}      the tag switched to last
+//   GET /repos/<owner>/<name>/releases        -> [{tag_name, prerelease}]  newest version first; newer than `latest` = prerelease
 //   GET /repos/<owner>/<name>/commits/<tag>   -> {sha}
 //   GET /repos/<owner>/<name>/tarball/<tag>   -> the tag's tarball, with Content-Length
 //   POST /e2e/latest {tag}                    -> switch what `latest` answers (404 for a tag it does not have)
@@ -49,6 +52,10 @@ export function startFakeReleases(o: { repo: string; releases: FakeRelease[]; po
       if (req.method !== "GET" || !path.startsWith(prefix)) return new Response("not found", { status: 404 });
       const [kind, tag, ...rest] = path.slice(prefix.length).split("/");
       if (kind === "releases" && tag === "latest" && !rest.length) return Response.json({ tag_name: latest });
+      if (kind === "releases" && tag === undefined) {
+        const newestFirst = [...byTag.keys()].sort((a, b) => byVersion(b, a));
+        return Response.json(newestFirst.map((t) => ({ tag_name: t, prerelease: byVersion(t, latest) > 0 })));
+      }
       const release = rest.length ? undefined : byTag.get(tag ?? "");
       if (kind === "commits" && release) return Response.json({ sha: release.sha });
       if (kind === "tarball" && release) {

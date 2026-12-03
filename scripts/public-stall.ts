@@ -1,7 +1,9 @@
 /**
  * The public sync standing still. The sync publishes only the newest tag that passed the tag CI
  * (`bun scripts/tag-ci.ts --latest-pass`), so a tag CI that keeps failing or never judges (recordings missing) stops the
- * public repository without anyone filing anything. tag-ci's scheduled run (Switchboard itself, no --repo) calls
+ * public repository without anyone filing anything. What the sync publishes is a prerelease (`publicSync.prerelease`)
+ * that becomes Latest only when the check before publication passes it (scripts/release-check.ts): a prerelease whose
+ * check failed is named among the reasons. tag-ci's scheduled run (Switchboard itself, no --repo) calls
  * stallFollow after its own report: when a tag newer than the newest pass has stood for more than STALL_HOURS, it files
  * one request (type:request, from a scheduled check) with the reasons it can read, or comments once a day on the open
  * one. When the public repository's newest Release is not the one the request read, it says so once per Release. When
@@ -13,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { derivedPbisOf } from "../packages/core/src/backlog-item.ts";
 import { findSecrets, hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
+import { checkResult } from "./release-check.ts";
 import { failedIn, hidePaths, tagResult, type FollowDeps } from "./tag-ci.ts";
 
 /** The request's fixed title: an open one with it gets comments instead of a second request. */
@@ -31,7 +34,7 @@ export interface StallTag { tag: string; at: number; result: "pass" | "fail" | n
 
 export type Stall =
   | { stalled: false; lastPass: string | null }
-  | { stalled: true; since: number; lastPass: StallTag | null; newer: StallTag[]; publicLatest: { tag: string; at: string } | null };
+  | { stalled: true; since: number; lastPass: StallTag | null; newer: StallTag[]; publicLatest: { tag: string; at: string } | null; /** The public prereleases newer than Latest whose check failed, newest first. */ checkFailed?: string[] };
 
 /**
  * `tags` newest first. The newest pass P is what the sync can publish; the tags newer than P wait for it. A stall is
@@ -54,6 +57,8 @@ export const LAST_PASS_LINE = "タグの CI を通った最新のタグ: ";
 export const PUBLIC_LINE = "公開側の最新のタグ: ";
 /** The first line of the closing comment: a close that failed after it is retried without saying it again. */
 export const CLEARED_LINE = "止まりが解けた: 公開側の最新のタグ ";
+/** The line that names a public prerelease the check before publication failed: Latest waits behind it. */
+export const CHECK_FAILED_LINE = "公開前の確認が落ちた: ";
 
 /** The reason lines: what the sync is waiting on. No host paths; with a value usable for auth, a note instead. */
 export function stallDetail(j: Extract<Stall, { stalled: true }>, host: HostAws = hostAws()): string[] {
@@ -64,7 +69,8 @@ export function stallDetail(j: Extract<Stall, { stalled: true }>, host: HostAws 
     "それより新しいタグ（新しい順）:",
     ...j.newer.map((t) => `  ${t.tag}（${when(t.at)}）: ${t.result === "fail" ? "fail" : "判定なし"}${t.reason ? `（${hidePaths(t.reason)}）` : ""}`),
   ];
-  return [last, ...(findSecrets(detail.join("\n"), host).length === 0 ? detail : ["（タグの理由に認証に使える値が含まれるので書かない。各タグの Release の `## CI` を見る）"]), pub];
+  const check = j.checkFailed?.length ? [`${CHECK_FAILED_LINE}${j.checkFailed.join("、")}（プレリリースのまま。公開側の Latest は上がらない）`] : [];
+  return [last, ...(findSecrets(detail.join("\n"), host).length === 0 ? detail : ["（タグの理由に認証に使える値が含まれるので書かない。各タグの Release の `## CI` を見る）"]), pub, ...check];
 }
 
 /** The reason of a tag tag-ci did not judge for its recordings: runTag gives a note in （） when the list itself could not be read. */
@@ -80,7 +86,7 @@ export function stallRequest(j: Extract<Stall, { stalled: true }>, date = new Da
     ...stallDetail(j, host),
     "````",
     "",
-    "公開の同期はタグの CI を通った最新のタグ（`bun scripts/tag-ci.ts --latest-pass`）だけを公開する。それより新しいタグの結果は各タグの Release の `## CI`（`gh release view <タグ> --json body -q .body`）。判定なしは、タグの CI がまだ回していないか、録画が足りないなどで判定せず印を付けなかったタグ。",
+    "公開の同期はタグの CI を通った最新のタグ（`bun scripts/tag-ci.ts --latest-pass`）を公開し、公開前の確認（`scripts/release-check.ts`）を通ったものだけが Latest になる。それより新しいタグの結果は各タグの Release の `## CI`（`gh release view <タグ> --json body -q .body`）。判定なしは、タグの CI がまだ回していないか、録画が足りないなどで判定せず印を付けなかったタグ。",
     "",
     "## 出典",
     "- 誰の言葉: 定期の検査",
@@ -130,12 +136,55 @@ export function publicTarget(root: string): string | null {
   }
 }
 
-/** The public repository's newest Release, or null when it cannot be read (the body says so). */
+/** The public repository's newest Release that is not a prerelease (its Latest: a prerelease waiting for the check is not it), or null when it cannot be read (the body says so). */
 async function readPublicLatest(target: string | null, sh: FollowDeps["sh"]): Promise<{ tag: string; at: string } | null> {
   if (!target) return null;
   const out = await sh(["gh", "release", "view", "-R", target, "--json", "tagName,publishedAt", "-q", '"\\(.tagName) \\(.publishedAt)"']).catch(() => null);
   const [tag, at] = (out ?? "").trim().split(" ");
   return tag && at ? { tag, at } : null;
+}
+
+const VERSION = /^v(\d+)\.(\d+)\.(\d+)$/;
+const newerFirst = (a: string, b: string): number => {
+  const [x, y] = [VERSION.exec(a)!, VERSION.exec(b)!];
+  for (let i = 1; i <= 3; i++) if (x[i] !== y[i]) return Number(y[i]) - Number(x[i]);
+  return 0;
+};
+
+/** A prerelease of the public repository, with its Release's body. */
+export interface PublicPrerelease { tag: string; body: string }
+
+/**
+ * The public repository's prereleases newer than its Latest, newest first: what the check before publication has not
+ * made Latest. Latest is the newest Release of the ten read that is not a prerelease (none among them: every
+ * prerelease read waits). Drafts and tags that are not versions are left out.
+ */
+export async function prereleasesAfterLatest(target: string, sh: FollowDeps["sh"]): Promise<PublicPrerelease[]> {
+  const list = JSON.parse(await sh(["gh", "api", `repos/${target}/releases?per_page=10`])) as Array<{ tag_name?: unknown; prerelease?: unknown; draft?: unknown; body?: unknown }>;
+  const versions = list.filter((r): r is { tag_name: string; prerelease?: unknown; body?: unknown } => typeof r.tag_name === "string" && VERSION.test(r.tag_name) && r.draft !== true);
+  const latest = versions.filter((r) => r.prerelease !== true).map((r) => r.tag_name).sort(newerFirst)[0];
+  return versions
+    .filter((r) => r.prerelease === true && (latest === undefined || newerFirst(r.tag_name, latest) < 0))
+    .map((r) => ({ tag: r.tag_name, body: typeof r.body === "string" ? r.body : "" }))
+    .sort((a, b) => newerFirst(a.tag, b.tag));
+}
+
+/** The check's mark on a public prerelease (`checkResult` of the tag's commit), or null when it has none. */
+export async function checkMark(target: string, r: PublicPrerelease, sh: FollowDeps["sh"]): Promise<"pass" | "fail" | null> {
+  const sha = (await sh(["gh", "api", `repos/${target}/commits/${r.tag}`, "-q", ".sha"])).trim();
+  return checkResult(r.body, sha);
+}
+
+/** The public prereleases newer than Latest whose check failed, newest first (none also when they cannot be read). */
+async function readCheckFailed(target: string | null, sh: FollowDeps["sh"]): Promise<string[]> {
+  if (!target) return [];
+  try {
+    const failed: string[] = [];
+    for (const r of await prereleasesAfterLatest(target, sh)) if ((await checkMark(target, r, sh)) === "fail") failed.push(r.tag);
+    return failed;
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -181,7 +230,7 @@ export async function stallFollow(
     }
   }
   if (!j.stalled) return;
-  const stall = { ...j, publicLatest };
+  const stall = { ...j, publicLatest, checkFailed: await readCheckFailed(o.target, d.sh) };
   let ref = open;
   if (ref === null) {
     const r = await d.file(stallRequest(stall, date, o.host, o.hours));

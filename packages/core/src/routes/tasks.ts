@@ -1,7 +1,7 @@
 import { readCloudPreparation, cloudTransferNotice } from "../claude-cloud.ts";
 import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { CreateTaskInput, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskSummary, SendTaskInput, SetArchivedInput, SetOutcomeInput, SuggestInput, type Task } from "@switchboard/protocol";
+import { CreateTaskInput, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskSummary, SendTaskInput, SetArchivedInput, SetOutcomeInput, SuggestInput, type Task, type TaskOverview } from "@switchboard/protocol";
 import { createdIssuesOf, deferredOf } from "../db.ts";
 import { measureFootprint } from "../footprint.ts";
 import { skillCommandTitle } from "../suggest-title.ts";
@@ -12,7 +12,6 @@ import { loadProcess } from "../process-defs.ts";
 import { otherMachineOf } from "../machine.ts";
 import { collectTaskDiff, withSnapshot } from "../taskdiff.ts";
 import { privateRootOk } from "../tasks/sessions.ts";
-import { runGh } from "../backlog-gh.ts";
 import { reduceStops, stopMarks, stopRecordsFor, tasksWithStops } from "../stops.ts";
 import { IN_FLIGHT, InvalidTaskOutcomeError, OutcomeNotSettableError } from "../task-status.ts";
 import type { DeviceAuthInput } from "../deviceauth.ts";
@@ -27,8 +26,14 @@ export function afterSeq(raw: string | null): number {
 }
 
 /** The routes under /api/tasks. */
-export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies">): Routes {
+export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow">): Routes {
   /** Under `<home>/releases` (the link the meta workspace is at, and every release directory), followed through links. */
+  // the situation from the whole record, with the stored summary and the tool calls it has not read
+  const overviewNow = (t: Task): TaskOverview => {
+    const events = sc.db.listEvents(t.id);
+    const summary = sc.db.taskSummary(t.id);
+    return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events)), summary, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0) };
+  };
   const inReleaseFolder = (dir: string | undefined): boolean => {
     if (dir === undefined) return false;
     const real = (p: string) => (existsSync(p) ? realpathSync(p) : resolve(p));
@@ -176,7 +181,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           const chosen = parsed.data.cwd === undefined && !named ? await sc.chooseWorkspace(parsed.data) : null;
           const settled = chosen ? { ...parsed.data, workspaceId: chosen.workspace.id, cwd: chosen.workspace.path, workspaceReason: chosen.reason } : { ...parsed.data, cwd: parsed.data.cwd ?? named!.path };
           // A skill command on an Issue (`/pbi-complete 123`) is named by the Issue's title at once; a local backlog's numbers are not GitHub's
-          const issueTitle = settled.title === undefined && (chosen?.workspace ?? named)?.backlog !== "switchboard" ? await skillCommandTitle(settled.prompt, settled.cwd, sc.opts.gh ?? runGh) : null;
+          const issueTitle = settled.title === undefined && (chosen?.workspace ?? named)?.backlog !== "switchboard" ? await skillCommandTitle(settled.prompt, settled.cwd, sc.opts.gh) : null;
           const input = issueTitle ? { ...settled, title: issueTitle } : settled;
           // What the Workspace choice spent belongs to the task it was asked about, under the runner that answered (not
           // the task's own runner): asking costs quota, and the Ledger is where that has to show up — also when the
@@ -210,13 +215,23 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         return sc.json({ ...(sc.suggestFor(input) ?? {}), source: sc.routing.source, problems: sc.routing.problems, ...(cloudPreparation ? { cloudPreparation } : {}) });
       },
     },
-    // The Task's situation, built from its whole record each time it is asked for (nothing is stored; docs/design/task-overview.md).
+    // The Task's situation, built from its whole record each time it is asked for; only the summary is stored (docs/design/task-overview.md).
     "/api/tasks/:id/overview": {
       GET: (req) => {
         const t = sc.db.getTask(String(req.params.id));
         if (!t || t.executionMode === "cloud") return sc.bad("not found", 404);
-        const events = sc.db.listEvents(t.id);
-        return sc.json(overviewOf(t, events, storedBacklogOf(sc.db, t, events)));
+        return sc.json(overviewNow(t));
+      },
+    },
+    // Make the summary now and answer with the situation as it stands: 409 while one is being made, 502 when it could not be made (the reason is kept with the summary before it).
+    "/api/tasks/:id/overview/summary": {
+      POST: async (req) => {
+        const t = sc.db.getTask(String(req.params.id));
+        if (!t || t.executionMode === "cloud") return sc.bad("not found", 404);
+        const run = await sc.summarizeNow(t.id);
+        if (!run.ok && run.busy) return sc.bad("a summary is being made", 409);
+        if (!run.ok) return sc.json({ error: run.error, ...overviewNow(t) }, 502);
+        return sc.json(overviewNow(t));
       },
     },
     // The events: the last `limit` (200 by default; 0 = none, the rest only), or with ?before=<seq> the `limit` just

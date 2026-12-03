@@ -1,14 +1,14 @@
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, constants, closeSync, cpSync, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, constants, closeSync, cpSync, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress, type ZstdCompress } from "node:zlib";
 import type { CoreConfig } from "./config.ts";
-import { copyRoom, freeOn, notEnoughDisk } from "./db.ts";
+import { freeOn, liveBytes, notEnoughDisk } from "./db.ts";
 
 /**
  * Moving the history to another machine: one tar.zst with the database snapshot, Claude Code's and Codex's
@@ -118,9 +118,16 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
       const db = new Database(cfg.dbPath, { readonly: true });
       try {
         db.exec(`PRAGMA busy_timeout = ${SNAPSHOT_BUSY_TIMEOUT_MS}`); // Bun's default is 0: a checkpoint in progress would fail at once
-        const need = copyRoom(db);
-        const free = (opts.freeBytes ?? freeOn)(stage);
-        if (free < need) throw new Error(notEnoughDisk("the database copy in the export", need, free)); // before the copy is written; the stage goes in the finally
+        // Before the copy is written: the copy P and the package O (the last one's size, P when none is recorded) must fit.
+        // On one disk they add up; with <out> on another disk each is checked where it goes. The stage goes in the finally.
+        const free = opts.freeBytes ?? freeOn;
+        const P = liveBytes(db);
+        const O = lastExportBytes(cfg.home) ?? P;
+        const short = statSync(cfg.home).dev === statSync(dirname(out)).dev ? [[P + O, cfg.home]] : [[P, cfg.home], [O, dirname(out)]];
+        for (const [need, dir] of short as Array<[number, string]>) {
+          const has = free(dir);
+          if (has < need) throw new Error(notEnoughDisk("the export", need, has));
+        }
         db.exec(`VACUUM INTO '${join(stage, DB_ENTRY).replace(/'/g, "''")}'`);
       } finally {
         db.close();
@@ -146,6 +153,13 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
     if (exited) {
       const code = await exited;
       if (code !== 0) throw new Error(`age failed (${code}): ${ageErr.trim()}`);
+    }
+    try {
+      const last = join(cfg.home, `${EXPORT_LAST}.tmp`);
+      writeFileSync(last, `${statSync(out).size}\n`, { mode: 0o600 });
+      renameSync(last, join(cfg.home, EXPORT_LAST));
+    } catch (e) {
+      console.error("export: the package's size could not be recorded for the next room check:", e); // the package is whole: not a reason to drop it
     }
     return manifest;
   } catch (e) {
@@ -269,6 +283,17 @@ async function releaseFd(fd: number, sink: Writable | undefined, failed: boolean
 const SNAPSHOT_BUSY_TIMEOUT_MS = 5000;
 
 const CHUNK = 1 << 20;
+
+/** The size of the last successful export, kept beside the database (not in a folder the caller clears): the next export's room check reads it. */
+const EXPORT_LAST = "export-last-bytes";
+function lastExportBytes(home: string): number | null {
+  try {
+    const text = readFileSync(join(home, EXPORT_LAST), "utf8").trim();
+    return /^\d+$/.test(text) ? Number(text) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Remove `export-<pid>` stages under `home` whose process is gone; returns what was removed. */
 export function sweepExportStages(home: string): string[] {

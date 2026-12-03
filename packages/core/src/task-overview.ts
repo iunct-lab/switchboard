@@ -216,6 +216,8 @@ export function overviewOf(task: Task, events: EventEnvelope[], backlog: Overvie
     notable: notable.slice(-caps.notable),
     turns: turns.slice(-caps.turns).map(({ stops: _s, reply: _r, ...t }) => t),
     lastSeq: last?.seq ?? 0,
+    summary: null,
+    sinceSummary: tools,
   }, caps.bytes);
 }
 

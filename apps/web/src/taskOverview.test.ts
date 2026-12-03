@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TaskOverview } from "@switchboard/protocol";
-import { OverviewReader, overviewRows, RELOAD_MS, shouldReload } from "./taskOverview.ts";
+import { clockToTs, OverviewReader, overviewRows, refreshOutcome, RELOAD_MS, SETTLE_MS, shouldReload, summaryFailure, summaryStamp } from "./taskOverview.ts";
 
 const NOW = Date.UTC(2026, 11, 3, 3, 0, 0);
 const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
@@ -10,6 +10,8 @@ const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
   notable: [],
   turns: [],
   lastSeq: 10,
+  summary: null,
+  sinceSummary: 120,
   ...over,
 });
 const crit = (n: number, checked: boolean) => ({ n, checked, text: `${n}. 条件` });
@@ -86,6 +88,10 @@ describe("読み直す時機", () => {
   test("状態が変わったらすぐ読み、働いていない Task は時間では読み直さない", () => {
     expect(shouldReload(idle, { at: NOW - 1, statusAt: 99 }, NOW)).toBe(true);
     expect(shouldReload(idle, { at: NOW - 10 * RELOAD_MS, statusAt: 100 }, NOW)).toBe(false);
+    // a turn that just ended: its summary is saved after the change of state, so the tab keeps reading a while
+    const ended = { ...idle, statusAt: NOW - RELOAD_MS };
+    expect(shouldReload(ended, { at: NOW - RELOAD_MS, statusAt: ended.statusAt }, NOW)).toBe(true);
+    expect(shouldReload({ ...idle, statusAt: NOW - SETTLE_MS }, { at: NOW - RELOAD_MS, statusAt: NOW - SETTLE_MS }, NOW)).toBe(false);
   });
 });
 
@@ -133,4 +139,64 @@ test("受け入れ条件を開くと Issue の順に並ぶ", () => {
   const criteria = [crit(1, true), crit(2, false), crit(3, true), crit(4, false), crit(5, false), crit(6, false), crit(7, true)];
   const r = overviewRows(base({ what: { ...base().what, backlog: { number: 1, kind: "pbi", aim: "", criteria, children: [], fetchedAt: NOW } } }), NOW);
   expect(r.what.criteria!.all.map((x) => x.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});
+
+const stored = (over: Partial<NonNullable<TaskOverview["summary"]>> = {}): NonNullable<TaskOverview["summary"]> => ({
+  summary: { now: "テストを直している", next: "PR を出す", done: ["型を足した"], changes: [{ at: "11:30", text: "案 A をやめて B にした" }, { at: "", text: "時刻なしの切り替え" }] },
+  seq: 10,
+  at: NOW,
+  by: { runner: "claude", model: "claude-haiku-5-5" },
+  error: null,
+  errorAt: null,
+  ...over,
+});
+
+describe("要約の欄と印", () => {
+  test("the summary's fields come through as text, and the changes are mixed into the record's list by time, each with its source", () => {
+    const o = base({ summary: stored(), notable: [{ seq: 5, ts: NOW - 3_600_000, kind: "stop", text: "止まった" }, { seq: 6, ts: NOW - 30 * 60_000, kind: "error", text: "落ちた" }] });
+    const r = overviewRows(o, NOW);
+    expect(r.summary.body).toMatchObject({ now: "テストを直している", next: "PR を出す", done: ["型を足した"] });
+    // the summary is of 12:00 JST (03:00 UTC): its 11:30 comes after the record line of 11:30 (a tie keeps the record first), and the timeless one last
+    expect(r.notable.map((n) => [n.from, n.text])).toEqual([["record", "止まった"], ["record", "落ちた"], ["summary", "案 A をやめて B にした"], ["summary", "時刻なしの切り替え"]]);
+    expect(r.notable[2]).toMatchObject({ kind: "switch", kindWord: "方針の切り替え", fromWord: "要約", time: "11:30" });
+    expect(r.notable[0]!.fromWord).toBe("記録から");
+  });
+  test("no summary: the record's lines stay and the summary body is empty", () => {
+    const r = overviewRows(base({ notable: [{ seq: 1, ts: NOW, kind: "user", text: "返信" }] }), NOW);
+    expect(r.summary).toEqual({ body: null, stamp: null, failure: null });
+    expect(r.notable).toHaveLength(1);
+  });
+  test("an HH:MM resolves to the latest such time not after the summary; a day back when it would be later", () => {
+    expect(clockToTs("12:00", NOW)).toBe(NOW);
+    expect(clockToTs("23:50", NOW)).toBe(NOW - 12 * 3_600_000 - 10 * 60_000);
+    expect(clockToTs("", NOW)).toBeNull();
+    expect(clockToTs("25:00", NOW)).toBeNull();
+  });
+});
+
+describe("古さの表示", () => {
+  test("the model and the time of the summary, and how far the record went since", () => {
+    expect(summaryStamp(stored(), 12, NOW)).toEqual({ by: "claude-haiku-5-5 · 12:00 時点", since: "このあと 12 回進んでいます" });
+    expect(summaryStamp(stored(), 0, NOW).since).toBeNull();
+    expect(overviewRows(base({ summary: stored(), sinceSummary: 3 }), NOW).summary.stamp?.since).toBe("このあと 3 回進んでいます");
+  });
+});
+
+describe("失敗の表示", () => {
+  test("a failure says why and still shows the summary before it", () => {
+    const s = stored({ error: "時間切れ", errorAt: NOW });
+    expect(summaryFailure(s)).toBe("要約を作れませんでした（時間切れ）");
+    expect(summaryFailure(stored())).toBeNull();
+    const r = overviewRows(base({ summary: s }), NOW);
+    expect(r.summary.failure).toBe("要約を作れませんでした（時間切れ）");
+    expect(r.summary.body?.now).toBe("テストを直している");
+  });
+  test("a refused refresh: 409 says one is being made; a 502 hands back the situation it carried", () => {
+    expect(refreshOutcome(Object.assign(new Error("x"), { status: 409 })).message).toContain("作っています");
+    const o = base();
+    const out = refreshOutcome(Object.assign(new Error("x"), { status: 502, body: { ...o, error: "上限" } }));
+    expect(out.overview?.lastSeq).toBe(10);
+    expect(out.message).toBe("要約を作れませんでした（上限）");
+    expect(refreshOutcome(new Error("network")).overview).toBeNull();
+  });
 });

@@ -95,7 +95,7 @@ export function kindPick(own: AutoStartChoice | undefined, shown: { model: strin
   return { model: shown.model, effort, ...change };
 }
 
-export type JobRowId = "manual" | "autoStart" | `kind:${AutoStartKind}` | "review" | "recheck" | `reviewModel:${RunnerId}` | "judge" | "judgeFallback" | "routing" | "titles";
+export type JobRowId = "manual" | "autoStart" | `kind:${AutoStartKind}` | "review" | "recheck" | `reviewModel:${RunnerId}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview";
 /** `runner` "" = the recheck row left unset: it follows the review setting. */
 export type JobRow = { id: JobRowId; label: Msg; runner: RunnerId | "other" | "same" | ""; model: string; effort: string; runnerOnly?: boolean };
 
@@ -121,6 +121,7 @@ export function jobRows(s: Settings, reviewers: RunnerId[]): JobRow[] {
     { id: "judgeFallback", label: settings.jobJudgeFallback, runner: s.judgeAndChoice.judgeFallbackRunner, model: s.judgeAndChoice.judgeFallbackModel, effort: s.judgeAndChoice.judgeFallbackEffort },
     { id: "routing", label: settings.jobRouting, runner: s.routing.llm.runner, model: s.routing.llm.model, effort: s.routing.llm.effort },
     { id: "titles", label: settings.jobTitles, runner: s.titles.runner, model: s.titles.model, effort: s.titles.effort },
+    { id: "overview", label: settings.jobOverview, runner: s.overview.runner, model: s.overview.model, effort: s.overview.effort },
   ];
 }
 
@@ -172,6 +173,8 @@ export function jobPatchOf(id: JobRowId, p: { runner?: RunnerId; model?: string;
       return { routing: { llm: choice } };
     case "titles":
       return { titles: choice };
+    case "overview":
+      return { overview: choice };
     default:
       return { autoStart: choice };
   }

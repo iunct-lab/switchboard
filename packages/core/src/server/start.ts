@@ -16,8 +16,8 @@ import { otherRepo } from "./helpers.ts";
 import type { ServerContext } from "./context.ts";
 
 /**
- * The runner a Task that starts by itself is decided on, before 上限のときの代わり: the caller's (a start request's,
- * or a schedule's) when it is detected, else the kind's own when it is detected, else the saved one; only a saved one that is not detected falls back to
+ * The runner a Task that starts by itself is decided on, before 上限のときの代わり: the caller's (the one a start
+ * request names for that one start) when it is detected, else the kind's own when it is detected, else the saved one; only a saved one that is not detected falls back to
  * claude. null = none to start on. startMetaTask starts on it, and backlog-next reads its usage.
  */
 export const decidedRunner = (sc: Pick<ServerContext, "settings" | "adapterMap">, kind: AutoStartKind, runner?: RunnerId): RunnerId | null => {
@@ -43,19 +43,19 @@ export const autoRunner = (sc: Pick<ServerContext, "settings" | "db" | "adapterM
 
 /**
  * A fixed-prompt Task on the meta workspace (feedback, backlog stage buttons, backlog-next): the saved
- * 自動で始まる Task の既定 (`settings.autoStart`), else claude. A schedule passes its own runner and id. A backlog stage button on another
+ * 自動で始まる Task の既定 (`settings.autoStart`), else claude. backlog-next passes its schedule's id and no runner, model, effort or budget of its own. A backlog stage button on another
  * workspace's Issue, and a request filed for another workspace, pass that workspace (`ws`). The caller's runner
  * wins over the kind's own choice (`autoStart.byKind`), which wins over the saved one, each when its runner is detected.
  * A `prompt` given as a function is written for the runner the Task starts on (known only here, after 上限のときの代わり),
  * and again for its shadow's runner.
  */
-export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "settings" | "adapterMap" | "decidedRunner" | "autoRunner" | "tasks" | "attachments" | "createRouted">, req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; budgetUsd?: number | null; ws?: Workspace; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string }): Promise<{ task: Task } | { error: string; status: number }> => {
+export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "settings" | "adapterMap" | "decidedRunner" | "autoRunner" | "tasks" | "attachments" | "createRouted">, req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string }): Promise<{ task: Task } | { error: string; status: number }> => {
   const meta = req.ws ?? sc.metaWorkspace();
   if (!meta) return { error: "meta workspace がありません", status: 409 };
   if (!existsSync(meta.path)) return { error: "workspace directory does not exist", status: 409 };
   const auto = sc.settings().autoStart;
   const own = auto.byKind[req.kind];
-  // a kind without its own runner follows the caller's / the common one: its model and effort belong to its own runner only
+  // a kind without its own runner follows the caller's (a button's choice for one start) / the common one: its model and effort belong to its own runner only
   if (!(req.runner && sc.adapterMap.has(req.runner)) && own?.runner && sc.adapterMap.has(own.runner)) req = { ...req, runner: own.runner, model: own.model, effort: own.effort };
   const decided = sc.decidedRunner(req.kind, req.runner);
   if (!decided) return { error: "ランナーが検出されていません", status: 409 };
@@ -74,7 +74,7 @@ export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "s
   // skips approvals there, starts on the runner's default
   const mode = own?.permissionMode;
   const permissionMode = mode && !sc.tasks.checkPermissionMode(runner, mode) && !sc.adapterMap.get(runner)?.permissionModes?.find((m) => m.value === mode)?.danger ? mode : "";
-  const budgetUsd = own?.budgetUsd ?? req.budgetUsd;
+  const budgetUsd = own?.budgetUsd;
   const input = {
     workspaceId: meta.id, cwd: meta.path, runner, title: req.title, prompt: typeof req.prompt === "function" ? req.prompt(runner) : req.prompt, ...(typeof req.prompt === "function" ? { promptFor: req.prompt } : {}), attachmentIds: req.attachmentIds, scheduleId: req.scheduleId,
     ...(model ? { model } : {}),
@@ -82,7 +82,7 @@ export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "s
     ...(permissionMode ? { permissionMode } : {}),
     // the unattended sweep (shadowRunner: null) never mirrors; otherwise the kind's own 並走 over the common one
     ...(req.shadowRunner === null || own?.shadow === "off" ? { shadowRunner: null } : own?.shadow ? { shadowRunner: own.shadow } : {}),
-    // the kind's budget, else the caller's (the schedule's), else the settings' default (createRouted)
+    // the kind's budget, else the settings' default (createRouted)
     ...(budgetUsd ? { budgetUsd } : {}),
     ...(req.stage ? { stage: req.stage } : {}),
     ...(req.process ? { process: req.process, processReason: req.processReason } : {}),
@@ -164,7 +164,7 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
    * such: the buttons leave it out, are never held and do not count as the last automatic start.
    */
   auto?: A;
-  extra?: Pick<Parameters<typeof sc.startMetaTask>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner" | "budgetUsd">;
+  extra?: Pick<Parameters<typeof sc.startMetaTask>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner">;
 }): Promise<{ task: Task } | { active: Task } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)> => {
   const { ws, item, action } = input;
   // before the lease, so a held start takes nothing and gives nothing back

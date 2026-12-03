@@ -11,7 +11,6 @@ import { askWithdrawnPrereqs } from "../backlog-waits.ts";
 import { gateHeldIn, notGateHeld, onGateLine, GATE_LINE, plannedResumeIn, claimedIn, checksOnlyIn, checkingIn, flowShareHeldIn, maintenanceHeldIn, plannedResumeLine, checksOnlyLine, claimedLine, checkingLine, pickNext, dueSoonOf, replyWaitingIn, overlapIn, QUOTA_FULL, unchangedIn, heldIn, onHoldIn, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, allocationHeldLines, type AllocationHold, flowStopped, type FlowLimit } from "../backlog-pick.ts";
 import { storedFlowIssues, canStartStoredBacklog } from "../backlog-stored.ts";
 import { overlapLine, overlapHolderLines, overlapLinesUnder, swapOverlapLines } from "../backlog-overlap.ts";
-import { runGh } from "../backlog-gh.ts";
 import { SLOT_OF_ACTION, type Slot } from "../backlog-item.ts";
 import { approvalWindowLine } from "../approval-batch.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
@@ -129,8 +128,8 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
     return tasks;
   };
   // The usage that counts is the one of the runner each stage Task starts on: its kind's as startMetaTask decides
-  // it (the kind's own, else the schedule's), after 上限のときの代わり; read once per firing.
-  const schedule = sc.db.getSchedule(scheduleId);
+  // it (the kind's own, else the saved 自動で始まる Task の既定), after 上限のときの代わり; read once per firing.
+  // The schedule's row has no say: a backlog-next schedule holds no runner, model, effort or budget of its own.
   // every action, 直行で直す too: a request starts in the candidate its own criteria choose
   const sweepActions = BacklogAction.options;
   // the candidates' definitions (the meta checkout's, like startStage's). Unreadable: no request is started on a guess —
@@ -141,7 +140,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   const dueSoonAt = Date.now(); // the registry of each workspace's checkout, read once per firing
   const dueSoonBy = new Map<string, Set<number>>();
   const dueSoon = (ws: Workspace) => dueSoonBy.get(ws.id) ?? (dueSoonBy.set(ws.id, dueSoonOf(ws.path, dueSoonAt)), dueSoonBy.get(ws.id)!);
-  const targetOf = Object.fromEntries(sweepActions.map((a) => [a, ((d) => (d ? sc.autoRunner(d).runner : null))(sc.decidedRunner(a, schedule?.runner))])) as Record<BacklogAction, RunnerId | null>;
+  const targetOf = Object.fromEntries(sweepActions.map((a) => [a, ((d) => (d ? sc.autoRunner(d).runner : null))(sc.decidedRunner(a))])) as Record<BacklogAction, RunnerId | null>;
   // Only a window that has not reset yet counts: a row from before the reset would otherwise hold the sweep for good,
   // since only a turn of that runner writes a new one (resetsAt is in seconds).
   const limit = sc.settings().quotaAndResume.backlogQuotaLimit;
@@ -320,10 +319,10 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
         skipped.push(`${ws.name}: ${SLOT_NAME[slot]}: キューに任せる`);
         break;
       }
-      // Unattended: no shadow (like prompt schedules) and the schedule's budget applies to the stage Task.
+      // Unattended: no shadow (like prompt schedules). The runner, model, effort and budget are the settings', as on a button.
       const t = await sc.startStage({
         ws, meta, item: again.item, action: again.action, resume: again.resume, processReason: again.reason, auto: true,
-        extra: { runner: schedule?.runner, model: schedule?.model, effort: schedule?.effort, scheduleId, shadowRunner: null, budgetUsd: schedule?.budgetUsd },
+        extra: { scheduleId, shadowRunner: null },
       });
       if ("held" in t && !("error" in t)) {
         skipped.push(`${ws.name}: ${SLOT_NAME[slot]}: ${GATE_LINE}: #${next.item.number}（前回 ${t.held.previousTaskId}）`);
@@ -378,7 +377,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
 export const scanSecrets = async (sc: Pick<ServerContext, "metaWorkspace" | "db" | "opts">, s: { id: string; title: string }, cursors: ScanCursors) => {
   const meta = sc.metaWorkspace();
   if (!meta) return { lines: ["meta workspace がない（共通キットの scan-issues を呼べない）"], summary: { repos: 0, hits: 0, failed: 1 } };
-  const r = await scanAllRepos({ workspaces: sc.db.listWorkspaces(), metaPath: meta.path, gh: sc.opts.gh ?? runGh, cursors });
+  const r = await scanAllRepos({ workspaces: sc.db.listWorkspaces(), metaPath: meta.path, gh: sc.opts.gh, cursors });
   return r;
 };
 

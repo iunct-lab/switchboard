@@ -64,6 +64,43 @@ describe("core daemon", () => {
     expect(list.find((x: { id: string }) => x.id === fine.id).stuck).toBeNull();
     for (const id of [stuck.id, fine.id]) await fetch(`${base}/api/schedules/${id}`, { method: "DELETE" });
   });
+
+  test("schedules API: a runnerless schedule refuses a model, an effort and a budget on create and on edit, and says where they are decided; other edits pass, and a prompt schedule turned into one drops its own", async () => {
+    const wsId = (await fetch(`${base}/api/workspaces`).then(j)).find((w: { kind: string }) => w.kind === "meta").id;
+    const send = (method: string, path: string, body: unknown) => fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const made: string[] = [];
+    try {
+      for (const action of ["backlog-next", "secret-scan", "approval-window"]) {
+        const row = { title: action, cron: "@nightly", workspaceId: wsId, runner: "claude", action };
+        for (const extra of [{ model: "x" }, { effort: "low" }, { budgetUsd: 3 }]) {
+          const refused = await send("POST", "/api/schedules", { ...row, ...extra });
+          expect(refused.status).toBe(400);
+          expect((await refused.json() as { error: string }).error).toContain("設定 の「自動で始まる Task の既定」で決めます");
+        }
+        // what the form sends for these kinds: empty values, which are no values
+        const s = await send("POST", "/api/schedules", { ...row, model: "", effort: "", budgetUsd: null, enabled: false });
+        expect(s.status).toBe(201);
+        const { id } = await s.json() as Schedule;
+        made.push(id);
+        for (const patch of [{ model: "x" }, { effort: "low" }, { budgetUsd: 3 }]) {
+          const refused = await send("PATCH", `/api/schedules/${id}`, patch);
+          expect(refused.status).toBe(400);
+          expect((await refused.json() as { error: string }).error).toContain(`${action} はモデル・思考の深さ・予算を持ちません`);
+        }
+        expect(core.db.getSchedule(id)).toMatchObject({ model: "", effort: "", budgetUsd: null });
+        const ok = await send("PATCH", `/api/schedules/${id}`, { cron: "0 4 * * *", model: "", budgetUsd: null });
+        expect(ok.status).toBe(200);
+        expect(await ok.json()).toMatchObject({ cron: "0 4 * * *", model: "", effort: "", budgetUsd: null });
+      }
+      // a prompt schedule keeps taking them, and loses them when it becomes a kind that has none
+      const p = await send("POST", "/api/schedules", { title: "p", cron: "@nightly", workspaceId: wsId, runner: "claude", prompt: "p", model: "m", budgetUsd: 3, enabled: false }).then(j) as Schedule;
+      made.push(p.id);
+      expect(p).toMatchObject({ model: "m", budgetUsd: 3 });
+      expect(await send("PATCH", `/api/schedules/${p.id}`, { action: "backlog-next" }).then(j)).toMatchObject({ action: "backlog-next", model: "", effort: "", budgetUsd: null });
+    } finally {
+      for (const id of made) await fetch(`${base}/api/schedules/${id}`, { method: "DELETE" });
+    }
+  });
 });
 
 describe("schedule samples", () => {
@@ -346,7 +383,7 @@ describe("insights schedule", () => {
       expect(starts.length).toBe(before);
       expect((await fetch(`${b}/api/schedules/log`).then(j)).some((l: string) => l.includes("飛ばした") && l.includes("7 日枠"))).toBe(true);
       // PATCH cannot move it off claude (the route answers every update error as 404)
-      expect((await fetch(`${b}/api/schedules/${s.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ runner: "codex" }) })).status).toBe(404);
+      expect((await fetch(`${b}/api/schedules/${s.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ runner: "codex" }) })).status).toBe(400);
       expect((await fetch(`${b}/api/schedules/${s.id}`).then(j)).runner).toBe("claude");
     } finally {
       await c.stop();

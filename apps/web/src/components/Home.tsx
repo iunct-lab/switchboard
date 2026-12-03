@@ -259,7 +259,7 @@ export function Home(props: {
                 </button>
               </div>
               {latestReport && (
-                <button className="row link" onClick={() => props.onOpenReport(latestReport.id)} title={t(home.openInInsights)}>
+                <button className="row link home-report" onClick={() => props.onOpenReport(latestReport.id)} title={t(home.openInInsights)}>
                   <span className="t">{latestReport.title}</span>
                   <span className="m">{reportMeta(latestReport)}</span>
                 </button>

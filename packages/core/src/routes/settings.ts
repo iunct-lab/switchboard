@@ -211,6 +211,14 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
           const titlesWhy = patch.effort ? sc.tasks.checkEffort(next.titles.runner, patch.effort) : undefined;
           if (titlesWhy) return sc.bad(titlesWhy);
         }
+        if (data.overview) {
+          const patch = data.overview;
+          if (patch.runner !== undefined && !choosable(patch.runner, shipped.overview.runner)) return sc.bad(`runner "${patch.runner}" is not installed`);
+          const overviewRunnerChanged = patch.runner !== undefined && patch.runner !== next.overview.runner;
+          next.overview = { ...next.overview, ...(overviewRunnerChanged ? { model: "", effort: "" } : {}), ...patch };
+          const overviewWhy = patch.effort ? sc.tasks.checkEffort(next.overview.runner, patch.effort) : undefined;
+          if (overviewWhy) return sc.bad(overviewWhy);
+        }
         if (data.evals?.judge?.enabled !== undefined) next.evals = { ...next.evals, judge: { ...next.evals.judge, enabled: data.evals.judge.enabled } };
         // The Tasks that start by themselves: the runner must be detected. A runner change without a model
         // goes back to that runner's CLI default (a model belongs to one runner); so does the effort. A sent

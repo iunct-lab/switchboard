@@ -83,8 +83,9 @@ export type Run = (cmd: string[], opts?: { input?: string; env?: Record<string, 
  * `adopted`: the changes merged only on the public main are already in the private main, so the sync may replace them.
  * `user`: the name of the OS user running the sync, looked for in paths (default `os.userInfo().username`);
  * `serviceUsers`: OS users that are no one's, not looked for. `host`: the host's AWS names and accounts (`hostAws()`), looked for in
- * the change. `adoptBaseline`: with `versioning`, give a published target without a version record its baseline (`releaseBaseline`). */
-export type Options = { host?: HostAws; privateRepo: string; target: string; include?: string[]; exclude?: string[]; rewrite?: string[]; versioning?: "independent"; prerelease?: boolean; source?: string; targetUrl?: string; dryRun?: boolean; adopted?: boolean; adoptBaseline?: boolean; user?: string; serviceUsers?: string[]; allowRefs?: string[] };
+ * the change. `adoptBaseline`: with `versioning`, give a published target without a version record its baseline (`releaseBaseline`). `major`: the user's declaration that the public version's major goes up by one (read only with `versioning`;
+ * without it a development major is a public minor). */
+export type Options = { host?: HostAws; privateRepo: string; target: string; include?: string[]; exclude?: string[]; rewrite?: string[]; versioning?: "independent"; prerelease?: boolean; source?: string; targetUrl?: string; dryRun?: boolean; adopted?: boolean; adoptBaseline?: boolean; major?: boolean; user?: string; serviceUsers?: string[]; allowRefs?: string[] };
 
 /** The first line of a failed command's stderr for its error, withheld when it has a secret's shape; the exit code when it is empty. */
 export function stderrLine(r: { code: number; err?: string }): string {
@@ -534,7 +535,9 @@ function send(opts: Options, run: Run, publication?: Publication): string {
       lastPrivate = recorded(parent);
       if (!lastPrivate) throw new Error(`${opts.target} main after merging sync PR #${open} has no record of its tree in ${opts.privateRepo}`);
     }
-    releaseLast(parent, opts, run, git, log);
+    // Independent versions: the record names the version of the commit it completed; the commit's title may be another
+    // (an adopted baseline, a version corrected in the record). Any other head is a plan's merge, titled with its version.
+    releaseLast(parent, opts, run, git, log, publication?.completed?.commit === parent ? publication.completed.version : undefined);
   }
 
   const built = publicTree(src, opts, g);

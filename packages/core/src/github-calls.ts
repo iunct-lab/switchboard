@@ -7,7 +7,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { GithubCall, GithubCallsSummary, GithubCallsTotal } from "@switchboard/protocol";
 import { callMetric, type GithubCallMetric, type MetricSink } from "../../../ops-kit/src/gh.ts";
-import { runGh, type GhRunner } from "./backlog-gh.ts";
+import { type GhRunner } from "./backlog-gh.ts";
 import type { Db } from "./db.ts";
 import type { ServerContextInit } from "./server/context.ts";
 
@@ -80,7 +80,7 @@ export class GithubCallLog {
 
 /** Makes the log and the measuring runner: `ghRaw` is the runner as given (BacklogSync measures through the sink itself), `opts.gh` the one every other path uses. */
 export function setupGithubCalls(sc: Pick<ServerContextInit, "db" | "opts" | "ghRaw" | "githubCalls">): void {
-  sc.ghRaw = sc.opts.gh ?? runGh;
+  sc.ghRaw = sc.opts.gh;
   sc.githubCalls = new GithubCallLog((rows, keepMs) => sc.db.insertGithubCalls(rows, keepMs));
   sc.githubCalls.start();
   sc.opts = { ...sc.opts, gh: recordingGh(sc.ghRaw, sc.githubCalls.sink) };

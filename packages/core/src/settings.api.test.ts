@@ -617,6 +617,7 @@ describe("core daemon", () => {
       const changes: Record<string, unknown> = {
         outbound: { classifierLog: true, runnerTelemetry: true },
         titles: { auto: !first.defaults.titles.auto },
+        overview: { everyToolCalls: 7 },
         maxRunners: 5,
         reviewRunner: "same",
         developSelf: !first.defaults.developSelf,

@@ -40,6 +40,8 @@ export const tasksApi = {
   evalsDraft: (id: string) => req<{ text: string }>(`/api/tasks/${id}/evals/draft`),
   /** The 状況 tab: the Task's situation, built by the daemon from its whole record. */
   taskOverview: (id: string) => req<TaskOverview>(`/api/tasks/${id}/overview`),
+  /** Make the summary now. Refused (409) while one is being made; a failure (502) carries the situation too. */
+  refreshTaskSummary: (id: string) => req<TaskOverview>(`/api/tasks/${id}/overview/summary`, { method: "POST" }),
   taskStops: () => req<Record<string, TaskStopMark>>("/api/tasks/stops"),
   tasks: (opts: { archived?: boolean } = {}) => req<TaskListItem[]>(opts.archived ? "/api/tasks?archived=1" : "/api/tasks"),
   // after: only the events past that seq (the catch-up after a dropped WebSocket)

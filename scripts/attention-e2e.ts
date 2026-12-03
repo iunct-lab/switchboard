@@ -13,8 +13,8 @@ import type { RunnerAdapter, Task } from "@switchboard/protocol";
 
 const home = mkdtempSync(join(tmpdir(), "sb-attention-e2e-"));
 // prompt `ask` → waits on a permission; `err` → ends in error; `ok` → ends ok; `stop-decision` / `stop-depends` → ends ok
-// reporting a stop (a `switchboard-stop` fence in the reply) on that reason, still waiting
-const stopFence = (reason: string) => "止まりました。\n```switchboard-stop\n" + JSON.stringify({ id: "s1", op: "wait", target: "", reason, safety: "read-only", evidence: reason, state: "waiting" }) + "\n```\n";
+// reporting a stop (a `switchboard-stop` fence in the reply) on that reason, still waiting (a `depends` waits on `pr#939`, a condition the app watches and continues: with none it waits for the person)
+const stopFence = (reason: string) => "止まりました。\n```switchboard-stop\n" + JSON.stringify({ id: "s1", op: "wait", target: "", reason, safety: "read-only", evidence: reason, state: "waiting", conditions: reason === "depends" ? [{ key: "pr#939", value: "open", met: false }] : [] }) + "\n```\n";
 const adapter: RunnerAdapter = {
   id: "claude", detect: async () => ({ available: true }),
   start(opts, emit) {

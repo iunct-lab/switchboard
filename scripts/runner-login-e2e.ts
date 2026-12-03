@@ -65,7 +65,7 @@ try {
   await call("Page.navigate", { url: base });
   await until(() => evaluate(`document.querySelectorAll('.login-expired').length === 2`), "two banners");
   await until(() => clickIn("codex", "ログインする"), "codex ログインする");
-  await until(() => clickIn("claude", "ログインする"), "claude ログインする");
+  await until(() => clickIn("claude", "Claude アカウントでログイン"), "claude Claude アカウントでログイン");
   const codexShown = await until(() => evaluate(`(() => { const b = [...document.querySelectorAll('.login-expired')].find(x => x.textContent.startsWith('codex')); return b && b.querySelector('.device-code')?.textContent === 'Q7RT-4KXPZ' && b.querySelector('a.button')?.href === 'https://auth.example/codex/device'; })()`), "codex code and link");
   const claudeBox = await until(() => evaluate(`(() => { const b = [...document.querySelectorAll('.login-expired')].find(x => x.textContent.startsWith('claude')); return !!b?.querySelector('input') && b.querySelector('a.button')?.href.startsWith('https://claude.example/'); })()`), "claude box and link");
   if (process.env.SCREENSHOT) await Bun.write(process.env.SCREENSHOT, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64"));

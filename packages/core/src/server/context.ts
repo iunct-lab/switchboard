@@ -51,6 +51,8 @@ import type { DockerdIdle } from "../dockerd-idle.ts";
 export type WsData = { ptyKey: string; cwd: string; ofTask: boolean; teleport?: boolean; shell?: string; client?: PtyClient; session?: string } | { ptyKey?: undefined; session?: string } | undefined;
 export type Routes = NonNullable<Parameters<typeof Bun.serve>[0]["routes"]>;
 export type SuggestCtxInput = { workspaceId?: string; cwd?: string; title?: string; prompt: string; scope?: string[]; kind?: string };
+/** What `summarizeNow` did: made and stored one (`ok`; also when there was nothing new to read), found one running (`busy`), or could not (`error`, after storing it). */
+export type SummaryRun = { ok: true } | { ok: false; busy: true } | { ok: false; busy?: false; error: string };
 // On the cloud host (the passkey login is on) a token counts only from this machine: the runners' /mcp calls and
 // sb-rescue's probe. From anywhere else — CloudFront's VPC origin included — only the cookie. Judged by the connection's
 // peer, never a header. A Mac (no public key) is unchanged.
@@ -70,7 +72,7 @@ export type AnyHandler = (req: any, srv: any) => any;
 export interface ServerContext {
   readonly cfg: CoreConfig;
   readonly adapters: RunnerAdapter[];
-  readonly opts: StartServerOptions;
+  readonly opts: StartServerOptions & { gh: GhRunner };
   readonly db: Db;
   readonly webhookOpen: boolean;
   readonly adapterMap: Map<RunnerId, RunnerAdapter>;
@@ -188,7 +190,7 @@ export interface ServerContext {
   readonly evalsFor: (t: Task) => TaskEvals;
   readonly decidedRunner: (kind: AutoStartKind, runner?: RunnerId) => RunnerId | null;
   readonly autoRunner: (decided: RunnerId) => { runner: RunnerId; note?: string; deferUntil?: number; deferNote?: string; };
-  readonly startMetaTask: (req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; budgetUsd?: number | null; ws?: Workspace; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string; }) => Promise<{ task: Task; } | { error: string; status: number; }>;
+  readonly startMetaTask: (req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string; }) => Promise<{ task: Task; } | { error: string; status: number; }>;
   readonly upstreamFor: (ws: Workspace, text: string) => { url: string | null; text: string; };
   readonly startRequestTask: (input: { text: string; screen?: string; attachmentIds?: string[]; workspaceId?: string; source?: FeedbackInput["source"]; auto?: boolean; }) => Promise<{ task: Task; } | { upstream: { url: string | null; text: string; }; } | { error: string; status: number; }>;
   readonly completeTaskModelFor: (runner?: RunnerId) => string;
@@ -196,7 +198,7 @@ export interface ServerContext {
   /** The previous automatic Task a start of this item and stage is held for (stage-start-gate.ts), or null: backlog-next says it before it reads GitHub again. */
   readonly autoHeldOf: (ws: Workspace, item: BacklogItem, action: BacklogAction) => { previousTaskId: string } | null;
   /** `{ held }` comes back only to a start made with `auto`: the button's and the API's never get it. */
-  readonly startStage: <A extends true | undefined = undefined>(input: { ws: Workspace; meta: Workspace; item: BacklogItem; action: BacklogAction; resume?: true; processReason?: string; auto?: A; extra?: Pick<Parameters<ServerContext["startMetaTask"]>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner" | "budgetUsd"> }) => Promise<{ task: Task } | { active: Task } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)>;
+  readonly startStage: <A extends true | undefined = undefined>(input: { ws: Workspace; meta: Workspace; item: BacklogItem; action: BacklogAction; resume?: true; processReason?: string; auto?: A; extra?: Pick<Parameters<ServerContext["startMetaTask"]>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner"> }) => Promise<{ task: Task } | { active: Task } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)>;
   readonly ghLoginRefused: (ws: Workspace) => boolean;
   readonly authStopHeld: (ws: Workspace) => string | null;
   readonly notSettled: (e: unknown) => string;
@@ -327,6 +329,13 @@ export interface ServerContext {
   readonly selfDevOn: (t: { workspaceId: string | null; }) => boolean;
   restarting: boolean;
   readonly judgeStop: AbortController;
+  /** The Task whose summary is being made (at most one in the daemon). */
+  summarizing: string | null;
+  /** Tool calls seen per Task since its summary was last started: the count `overview.everyToolCalls` is measured against. */
+  summaryCalls: Map<string, number>;
+  /** Tasks whose entrance came while another summary ran: each is made once the running one ends. */
+  summaryWaiting: Set<string>;
+  readonly summarizeNow: (taskId: string) => Promise<SummaryRun>;
   lastJudgingAt: number;
   readonly judgeReply: (taskId: string, t: Task, lastReply: string, at: number) => void;
   readonly titling: Set<string>;
@@ -363,7 +372,7 @@ export interface ServerContext {
   readonly refused: (req: Request, srv: Peer, res: Response) => Response;
   readonly limitedGuard: (h: AnyHandler | Record<string, AnyHandler>) => AnyHandler | Record<string, AnyHandler>;
   readonly logOp: (req: Request, srv: Peer, op: string, extra?: { task?: string; detail?: unknown; }, from?: string | undefined) => void;
-  /** The runner for GitHub as given (`opts.gh` or `gh`), without the measuring that `opts.gh` has from setupGithubCalls on: BacklogSync measures through `githubCalls.sink` itself. */
+  /** The runner for GitHub as given (`opts.gh`, which `startServer` fills with `noGh` when it is given none), without the measuring that `opts.gh` has from setupGithubCalls on: BacklogSync measures through `githubCalls.sink` itself. */
   readonly ghRaw: GhRunner;
   readonly githubCalls: GithubCallLog;
   apiRequests: ApiRequestRow[];

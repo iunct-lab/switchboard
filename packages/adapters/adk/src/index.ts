@@ -68,7 +68,7 @@ export function createAdkAdapter(options: AdkAdapterOptions): RunnerAdapter {
         if (!Array.isArray(apps) || !apps.includes(o.app)) return { available: false, note: `ADK server at ${o.baseUrl} does not serve app "${o.app}" (has: ${JSON.stringify(apps)})` };
         return { available: true, version: "adk", path: o.baseUrl, note: `app ${o.app} at ${o.baseUrl}` };
       } catch (e) {
-        return { available: false, note: `${o.label} agent not reachable at ${o.baseUrl} (${String((e as Error).message ?? e)})` };
+        return { available: false, note: `${o.label} not reachable at ${o.baseUrl} (${String((e as Error).message ?? e)})` };
       }
     },
     start(opts, emit) {

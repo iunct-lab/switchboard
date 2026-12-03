@@ -12,12 +12,14 @@ const NOW = Date.parse("2026-11-04T12:00:00Z");
 const shaOf = (tag: string) => tag.replace(/\D/g, "").padEnd(40, "a").slice(0, 40);
 
 /** A fake clone: `tags` newest first, `hoursAgo` = when the tag was made, `body` = its Release (null = none). */
-function clone(tags: Array<{ tag: string; hoursAgo: number; body: string | null }>, publicOut: string | Error = "v0.18.0 2026-11-01T00:00:00Z") {
+function clone(tags: Array<{ tag: string; hoursAgo: number; body: string | null }>, publicOut: string | Error = "v0.18.0 2026-11-01T00:00:00Z", publicReleases?: Array<{ tag_name: string; prerelease: boolean; body: string }>) {
   const viewed: string[] = [];
   const sh: FollowDeps["sh"] = async (cmd) => {
     if (cmd.includes("for-each-ref")) {
       return tags.map((t) => `${t.tag}\t${Math.floor((NOW - t.hoursAgo * H) / 1000)}\t${"f".repeat(40)}\t${shaOf(t.tag)}`).join("\n") + "\n";
     }
+    if (publicReleases && cmd.join(" ") === "gh api repos/pub/lic/releases?per_page=10") return JSON.stringify(publicReleases);
+    if (publicReleases && cmd.join(" ").startsWith("gh api repos/pub/lic/commits/")) return `${shaOf(cmd[2]!.split("/").pop()!)}\n`;
     if (cmd[0] === "gh" && cmd.includes("tagName,publishedAt")) {
       expect(cmd).toContain("pub/lic");
       if (publicOut instanceof Error) throw publicOut;
@@ -155,6 +157,31 @@ describe("stallFollow", () => {
       "- 経路: 公開の同期の見張り（scripts/public-stall.ts）",
       "## 派生 PBI",
     ]) expect(body).toContain(s);
+  });
+
+  test("release-check: a prerelease newer than Latest whose check failed is named in the reasons, in the request and in the next day's comment", async () => {
+    const latest = { tag_name: "v0.18.0", prerelease: false, body: `[release-check] pass ${shaOf("v0.18.0")}` };
+    const waiting = (verdict: string) => [{ tag_name: "v0.19.0", prerelease: true, body: `notes\n[release-check] ${verdict} ${shaOf("v0.19.0")}\n` }, latest];
+    const line = "公開前の確認が落ちた: v0.19.0（プレリリースのまま。公開側の Latest は上がらない）";
+    const q = requests();
+    const c = clone(stalled, undefined, waiting("fail"));
+    await stallFollow("o/r", "/repo", q.d(c.sh), opts);
+    expect(q.bodies[0]).toContain(line);
+    expect(q.bodies[0]).toContain("公開前の確認（`scripts/release-check.ts`）を通ったものだけが Latest になる");
+    await stallFollow("o/r", "/repo", q.d(c.sh), { ...opts, date: "2026-11-05" });
+    expect(q.comments.map((x) => x.body.includes(line))).toEqual([true]);
+    // an older one that failed is still named when a newer one waits unchecked; two that failed are both named
+    for (const [newer, named] of [["notes", "v0.19.0"], [`[release-check] fail ${shaOf("v0.20.0")}`, "v0.20.0、v0.19.0"]] as const) {
+      const r = requests();
+      await stallFollow("o/r", "/repo", r.d(clone(stalled, undefined, [{ tag_name: "v0.20.0", prerelease: true, body: newer }, ...waiting("fail")]).sh), opts);
+      expect(r.bodies[0]).toContain(`公開前の確認が落ちた: ${named}（`);
+    }
+    // a prerelease that passed or was not checked yet, and no prerelease at all, are not a failed check
+    for (const releases of [waiting("pass"), [{ tag_name: "v0.19.0", prerelease: true, body: "notes" }, latest], [latest]]) {
+      const r = requests();
+      await stallFollow("o/r", "/repo", r.d(clone(stalled, undefined, releases).sh), opts);
+      expect(r.bodies[0]).not.toContain("公開前の確認が落ちた");
+    }
   });
 
   test("23 hours files nothing", async () => {

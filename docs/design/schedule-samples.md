@@ -66,8 +66,11 @@ goes where:
 
 When this workspace is the meta workspace the two are the same repository: file one request, not two.
 
-- The body has `## 要望` (the proposals) and `## 出典` (whose words: the agent; the sample's title; the date; how much
-  was read). A sample's section adds its own heading for the figures.
+- The body has `## 要望` (the proposals) and `## 出典` (whose words, the sample's title, the date, how much was read).
+  The whose-words line is `- 誰の言葉: エージェント` when the agent read the material and wrote the proposal, or
+  `- 誰の言葉: 定期の検査` when a script produced the result mechanically (for example `ops-kit deps-check --file-request`);
+  `ops-kit backlog create` refuses a request body whose `## 出典` has no such line and creates nothing. A sample's section adds its own
+  heading for the figures.
 - Before creating, look for an open request with the same title:
   `ops-kit backlog list --workspace <id> --label type:request --search <title>`. When there is one, add a comment to it
   (`ops-kit backlog comment`) and create nothing.

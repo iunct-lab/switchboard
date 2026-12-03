@@ -120,7 +120,8 @@ try {
   const heading = () => evaluate(`document.querySelector('.main.task h2')?.textContent ?? null`) as Promise<string | null>;
   /** A tap on a phone, a click on a PC — at the element's centre, so something drawn over it gets the event instead. */
   const tap = async (expression: string, touch: boolean) => {
-    const measure = () => evaluate(`(() => { const e = ${expression}; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`) as Promise<{ x: number; y: number }>;
+    // scrollIntoView centres the element in the scroller, which on a short screen can be behind the task's sticky head: scroll on until its centre is below it.
+    const measure = () => evaluate(`(() => { const e = ${expression}; e.scrollIntoView({ block: "center" }); const head = document.querySelector('.task-head'); if (head && getComputedStyle(head).position === 'sticky' && !head.contains(e)) { const r0 = e.getBoundingClientRect(); const gap = head.getBoundingClientRect().bottom + 24 - (r0.y + r0.height / 2); if (gap > 0) e.closest('.main')?.scrollBy(0, -gap); } const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`) as Promise<{ x: number; y: number }>;
     // Data that lands after a screen opens (the nightly rows above Schedules' form) moves what is under the finger: tap once two measures agree.
     let point = await measure();
     let still = false;
@@ -253,7 +254,8 @@ try {
     await tap(`document.querySelector('.composer textarea')`, true);
     await call("Input.insertText", { text: reply });
     await tap(`[...document.querySelectorAll('.composer button.pri')].pop()`, true);
-    await until(() => sent.includes(reply), `${label}: the reply reaches the runner`);
+    // A live reply carries the report-language line before the text (a06a84c2d), so the runner gets it ending in what was typed.
+    await until(() => sent.some((s) => s.endsWith(reply)), `${label}: the reply reaches the runner`);
     await until(() => evaluate(`document.querySelectorAll('.perm').length === ${cards + 1}`), `${label}: the runner asks again`); // tap after the layout settles
     const before = answered.length;
     await tap(`document.querySelector('.perm .actions .pri')`, true);

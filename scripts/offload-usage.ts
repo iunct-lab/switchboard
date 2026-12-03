@@ -16,17 +16,20 @@ const billed = (b: BuildTime) => (b.end === undefined ? 0 : Math.ceil((b.end - b
 /**
  * 呼び出し元ごとの行。重複は `kind: "ci"` で、`windowHours` 以内の前の記録に同じ `key` があるもの。
  * `soon` は同じ `caller` と `tree` で、前の記録から `gapMinutes` 以内に始まった、`key` の違うものか `key` の無いもの。
- * ビルドの時刻が読めない記録は件数にだけ入る。`since`（epoch ms）より前の記録は数えず、その後の記録の重複と `soon` の比べる相手にだけ使う。
+ * 同じ build id の記録（走っているビルドへの相乗り）は、重複にも分数にも数えない（課金は 1 回）。
+ * ビルドの時刻が読めない記録は件数にだけ入る。`since`（epoch ms）より前の記録は数えず、その後の記録の重複と `soon` の比べる相手と、相乗りの相手（その build id は数え済み）にだけ使う。
  */
 export function usage(records: OffloadRecord[], builds: Map<string, BuildTime>, o: { windowHours: number; gapMinutes: number; since?: number }): UsageRow[] {
   const rows = new Map<string, UsageRow>();
   const sorted = [...records].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const seenBuilds = new Set<string>();
   const lastKey = new Map<string, number>();
   const lastTree = new Map<string, { at: number; key?: string }>();
   for (const r of sorted) {
     const at = Date.parse(r.at);
     const counted = o.since === undefined || at >= o.since;
     if (!counted) {
+      seenBuilds.add(r.build); // a later record of the same build joined it: billed once, in the range before
       if (r.kind === "ci") {
         if (r.key !== undefined) lastKey.set(r.key, at);
         lastTree.set(`${r.caller}\0${r.tree}`, { at, key: r.key });
@@ -37,16 +40,18 @@ export function usage(records: OffloadRecord[], builds: Map<string, BuildTime>, 
     const row = rows.get(caller) ?? { caller, builds: 0, minutes: { small: 0, medium: 0, large: 0 }, dupBuilds: 0, dupMinutes: 0, soon: 0, running: 0 };
     rows.set(caller, row);
     const b = builds.get(r.build);
+    const joined = seenBuilds.has(r.build);
+    seenBuilds.add(r.build);
     const mins = b ? billed(b) : 0;
     row.builds++;
     if (b) {
       if (b.end === undefined) row.running++;
-      else row.minutes[b.size] += mins;
+      else if (!joined) row.minutes[b.size] += mins;
     }
     if (r.kind === "ci") {
       if (r.key !== undefined) {
         const prev = lastKey.get(r.key);
-        if (prev !== undefined && at - prev <= o.windowHours * 3_600_000) {
+        if (!joined && prev !== undefined && at - prev <= o.windowHours * 3_600_000) {
           row.dupBuilds++;
           row.dupMinutes += mins;
         }

@@ -15,7 +15,7 @@ import { type CatalogRunner } from "./model-catalog.ts";
 import { SelfDev } from "./selfdev.ts";
 import { type S3Store } from "./s3.ts";
 import { warmInterventions } from "./interventions.ts";
-import { runGh, type GhRunner } from "./backlog-gh.ts";
+import { noGh, type GhRunner } from "./backlog-gh.ts";
 import type { HostToolDeps } from "./host-tools.ts";
 import type { RemoteHead } from "./remote-heads.ts";
 import { KnowledgeStore } from "./knowledge.ts";
@@ -86,6 +86,8 @@ import { setupScheduler } from "./server/backlog-next.ts";
 import { setupQueue } from "./server/queue.ts";
 import { setupUplink } from "./server/lease.ts";
 import { setupGithubCalls } from "./github-calls.ts";
+import { summarizeTask } from "./task-summary.ts";
+import { setupOverview } from "./server/overview.ts";
 import { setupTurnEndHooks, setupSnapshots } from "./server/task-hooks.ts";
 
 /**
@@ -148,7 +150,7 @@ export interface StartServerOptions {
   loadPty?: () => Promise<PtyManager | null>;
   /** Overrides how the host's pinned tools are asked for their versions, and the text of aws/host/devtools.sh; tests pass fakes. Unset = the machine. */
   hostTools?: { deps?: HostToolDeps; devtoolsSh?: string };
-  /** Overrides how `gh` is run for GET /api/backlog; tests and the E2E answer from a fixture. Unset = `gh` from PATH. */
+  /** Overrides how `gh` is run for GET /api/backlog; tests and the E2E answer from a fixture. Unset = no `gh`: the daemon does not reach GitHub. The real one (`runGh`) is passed by main.ts only. */
   gh?: GhRunner;
   /** Overrides how a PR's head is read with `git ls-remote` for an answer or a grant; tests answer from a fake. Unset = git. */
   remoteHead?: RemoteHead;
@@ -180,6 +182,8 @@ export interface StartServerOptions {
   gitConfig?: GitConfigRunner;
   /** Overrides the judge asked at the end of a turn; tests answer by hand. Unset = `judgeTurn`, the configured runner's own adapter. */
   judge?: typeof judgeTurn;
+  /** Overrides the summary of a Task's situation; tests answer by hand. Unset = `summarizeTask`. */
+  summarize?: typeof summarizeTask;
   /** Overrides the one that names a task after its first turn; tests answer by hand. Unset = `suggestTitle`. */
   titleSuggester?: typeof suggestTitle;
   /** Overrides the rubric judge the same way; tests answer by hand. */
@@ -216,8 +220,9 @@ export interface StartServerOptions {
 
 export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], opts: StartServerOptions = {}): Promise<CoreServer> {
   // a work machine's daemon never writes to the forge: every `gh` it runs is this one runner, which lets only reads through
-  if (isWorkMachine(cfg)) opts = { ...opts, gh: workMachineGh(opts.gh ?? runGh) };
-  const sc = { cfg, adapters, opts } as ServerContextInit;
+  let gh = opts.gh ?? noGh;
+  if (isWorkMachine(cfg)) gh = workMachineGh(gh);
+  const sc = { cfg, adapters, opts: { ...opts, gh } } as ServerContextInit;
   bindFunctions(sc);
   setupHome(sc);
   setupGithubCalls(sc);
@@ -245,6 +250,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
   setupCliUpdate(sc);
   setupTimers(sc);
   setupTurnEndHooks(sc);
+  setupOverview(sc);
 
   setupRequestLog(sc);
   setupSnapshots(sc);

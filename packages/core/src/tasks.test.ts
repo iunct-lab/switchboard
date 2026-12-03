@@ -1,5 +1,5 @@
 // test-reads: none
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -627,6 +627,19 @@ describe("background jobs of a task whose turn ended", () => {
     expect(db.getTask(t.id)?.status).toBe("running");
     fakes[0]!.emit({ t: "session.end", status: "ok", summary: "待ちます" });
     expect(db.getTask(t.id)?.status).toBe("background");
+  });
+
+  test("onToolCall tells the listeners of every tool call after it is recorded, and a listener that throws does not stop the others", async () => {
+    const t = await finishedTask();
+    const told: Array<[string, number]> = [];
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    tasks.onToolCall(() => { throw new Error("boom"); });
+    tasks.onToolCall((id) => told.push([id, db.listEvents(id).filter((e) => e.ev.t === "tool.call").length]));
+    fakes[0]!.emit({ t: "session.start", runner: "claude", runnerSessionId: "s", cwd: "/" });
+    fakes[0]!.emit({ t: "tool.call", id: "c1", name: "Bash", summary: "ls", input: {} });
+    fakes[0]!.emit({ t: "tool.call", id: "c2", name: "Bash", summary: "pwd", input: {} });
+    quiet.mockRestore();
+    expect(told).toEqual([[t.id, 1], [t.id, 2]]);
   });
 
   test("an abort while waiting on jobs aborts the task and tells the background-empty listeners once", async () => {

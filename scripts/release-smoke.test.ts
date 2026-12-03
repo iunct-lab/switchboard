@@ -24,19 +24,20 @@ afterAll(() => {
 });
 
 /** Fake deps: the Releases API is the real fake server; the installed daemon's two addresses answer what `up` says. */
-function deps(over: { install?: number; health?: () => Response; page?: () => Response; git?: string | null; exits?: number } = {}) {
+function deps(over: { install?: number; health?: () => Response; page?: () => Response; git?: string | null; exits?: number; api?: string; atInstall?: (env: Record<string, string>) => Promise<void> } = {}) {
   const ran: Array<{ argv: string[]; cwd: string; env: Record<string, string> }> = [];
   const spawned: Array<{ argv: string[]; env: Record<string, string>; killed: boolean }> = [];
   const homes: string[] = [];
   const d: SmokeDeps = {
     fetch: async (url, init) => {
-      if (url.startsWith(fake.url)) return fetch(url, init);
+      if (url.startsWith(over.api ?? fake.url)) return fetch(url, init);
       if (url === "http://127.0.0.1:5001/api/health") return (over.health ?? (() => Response.json({ ok: true })))();
       if (url === "http://127.0.0.1:5002/") return (over.page ?? (() => new Response("<html>")))();
       throw new Error(`unexpected fetch: ${url}`);
     },
     run: async (argv, o) => {
       ran.push({ argv, ...o });
+      if (argv[1] === "rescue/install.ts") await over.atInstall?.(o.env);
       return argv[1] === "rescue/install.ts" ? { code: over.install ?? 0, output: over.install ? "install failed: boom" : "installed" } : { code: 0, output: "" };
     },
     spawn: (argv, o) => {
@@ -65,18 +66,49 @@ function deps(over: { install?: number; health?: () => Response; page?: () => Re
 test("pass: the newest Release is unpacked, installed with HOME and PATH of its own, started under sb-rescue and both answers are seen", async () => {
   const { d, ran, spawned, homes } = deps();
   const r = await smokeRelease({ repo: "o/n", api: fake.url }, d);
-  expect(r).toEqual({ ok: true, tag: "v0.4.0", sha, steps: [`latest Release: v0.4.0 (${sha.slice(0, 7)})`, "tarball unpacked", "installed without git", "/api/health ok", "rescue page 200"], reason: null });
+  expect(r).toEqual({ ok: true, tag: "v0.4.0", sha, steps: [`newest Release: v0.4.0 (${sha.slice(0, 7)})`, "tarball unpacked", "installed without git", "/api/health ok", "rescue page 200"], reason: null });
   const home = homes[0]!;
   expect(ran.map((x) => x.argv)).toEqual([
     ["tar", "-xzf", join(home, "src.tar.gz"), "-C", join(home, "switchboard-src"), "--strip-components=1"],
     ["/bin/bun", "rescue/install.ts", "--source", "o/n"],
   ]);
-  // nothing of this machine's Switchboard reaches the install: the environment is these three and no more
-  expect(ran[1]!.env).toEqual({ HOME: home, PATH: join(home, "bin"), SWITCHBOARD_GITHUB_API: fake.url });
+  // nothing of this machine's Switchboard reaches the install: the environment is these three and no more, and the
+  // Releases API is the check's own stand-in, not the one the Release was read from
+  expect(ran[1]!.env).toEqual({ HOME: home, PATH: join(home, "bin"), SWITCHBOARD_GITHUB_API: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/) });
+  expect(ran[1]!.env.SWITCHBOARD_GITHUB_API).not.toBe(fake.url);
   expect(ran[1]!.cwd).toBe(join(home, "switchboard-src"));
   expect(spawned.map((s) => [s.argv, s.env.SWITCHBOARD_PORT, s.env.SWITCHBOARD_RESCUE_PORT, s.env.HOME, s.killed])).toEqual([[["/bin/bun", join(home, ".switchboard", "rescue", "sb-rescue.js")], "5001", "5002", home, true]]);
   expect(existsSync(home)).toBe(false);
   expect(resultLine(r)).toBe(`[release-smoke] pass v0.4.0 ${sha}`);
+});
+
+test("a prerelease newer than Latest is the one installed", async () => {
+  const newer = "b".repeat(40);
+  writeFileSync(join(root, "v0.5.0.tar.gz"), "the tarball of v0.5.0");
+  const two = startFakeReleases({ repo: "o/n", releases: [{ tag: "v0.4.0", sha, tarball: join(root, "v0.4.0.tar.gz") }, { tag: "v0.5.0", sha: newer, tarball: join(root, "v0.5.0.tar.gz") }] });
+  try {
+    // the state a sync leaves with `publicSync.prerelease`: Latest is the one before, the newest is a prerelease
+    expect(await (await fetch(`${two.url}/repos/o/n/releases/latest`)).json()).toEqual({ tag_name: "v0.4.0" });
+    expect(await (await fetch(`${two.url}/repos/o/n/releases?per_page=1`)).json()).toEqual([{ tag_name: "v0.5.0", prerelease: true }, { tag_name: "v0.4.0", prerelease: false }]);
+    // what the installer reads at its API while it runs: Latest, its commit and its tarball
+    let seen: unknown[] = [];
+    let api = "";
+    const { d } = deps({
+      api: two.url,
+      atInstall: async (env) => {
+        api = env.SWITCHBOARD_GITHUB_API!;
+        seen = [await (await fetch(`${api}/repos/o/n/releases/latest`)).json(), await (await fetch(`${api}/repos/o/n/commits/v0.5.0`)).json(), await (await fetch(`${api}/repos/o/n/tarball/v0.5.0`)).text()];
+      },
+    });
+    const r = await smokeRelease({ repo: "o/n", api: two.url }, d);
+    expect([r.ok, r.tag, r.sha, r.steps[0]]).toEqual([true, "v0.5.0", newer, "newest Release: v0.5.0 (bbbbbbb)"]);
+    expect(seen).toEqual([{ tag_name: "v0.5.0" }, { sha: newer }, "the tarball of v0.5.0"]);
+    expect(resultLine(r)).toBe(`[release-smoke] pass v0.5.0 ${newer}`);
+    // the stand-in is gone with the check
+    expect(await fetch(`${api}/repos/o/n/releases/latest`).then(() => "up", () => "down")).toBe("down");
+  } finally {
+    two.stop();
+  }
 });
 
 test("fail: an install that exits non-zero starts nothing, and the mark names the release", async () => {
@@ -115,8 +147,16 @@ test("fail before anything runs: git still on the PATH, a repository with no Rel
   const none = deps();
   const r2 = await smokeRelease({ repo: "o/none", api: fake.url }, none.d);
   expect([r2.ok, r2.tag, none.ran]).toEqual([false, null, []]);
-  expect(r2.reason).toContain("/repos/o/none/releases/latest returned 404");
+  expect(r2.reason).toContain("/repos/o/none/releases?per_page=1 returned 404");
   expect(resultLine(r2)).toBe("[release-smoke] fail - -");
+
+  // a repository that exists and has no Release answers an empty list, and one whose newest is not a version tag
+  for (const [list, said] of [[[], "undefined"], [[{ tag_name: "nightly" }], "nightly"]] as const) {
+    const empty = deps();
+    const fetchList: typeof empty.d.fetch = async (url) => (url.endsWith("/repos/o/n/releases?per_page=1") ? Response.json(list) : Promise.reject(new Error(`unexpected fetch: ${url}`)));
+    const r3 = await smokeRelease({ repo: "o/n", api: fake.url }, { ...empty.d, fetch: fetchList });
+    expect([r3.ok, r3.tag, r3.reason, empty.ran]).toEqual([false, null, `the newest Release of o/n is not a version tag: ${said}`, []]);
+  }
 
   expect((await smokeRelease({ repo: "not a repo" }, deps().d)).reason).toBe("not an owner/name: not a repo");
 });
@@ -177,7 +217,7 @@ function recordDeps(bodies: Record<string, string>, open: Array<{ ref: string; t
 }
 
 const passed = { ok: true, tag: "v0.4.0", sha, steps: [], reason: null };
-const failed = { ok: false, tag: "v0.4.0", sha, steps: ["latest Release: v0.4.0 (aaaaaaa)"], reason: "rescue/install.ts --source o/n exited 1: boom at /home/someone/x" };
+const failed = { ok: false, tag: "v0.4.0", sha, steps: ["newest Release: v0.4.0 (aaaaaaa)"], reason: "rescue/install.ts --source o/n exited 1: boom at /home/someone/x" };
 
 test("record, pass: the development Release gets the line under its own heading, the old body stays, no request", async () => {
   const bodies = { "v9.9.9": "notes\n\n## CI\n[tag-ci] pass " + "b".repeat(40) };

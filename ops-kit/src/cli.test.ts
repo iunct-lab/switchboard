@@ -158,8 +158,9 @@ describe("cli", () => {
 
   test("public-sync: --adopt-baseline needs --source and independent versioning (exit 2)", async () => {
     const help = (await run(["--help"])).out;
-    expect(help).toContain("public-sync [--source <ref>] [--dry-run] [--adopted] [--adopt-baseline] [--target-url <url>]");
+    expect(help).toContain("public-sync [--source <ref>] [--dry-run] [--adopted] [--adopt-baseline] [--major] [--target-url <url>]");
     expect(help).toContain("--adopt-baseline: independent");
+    expect(help).toContain("--major: independent");
     const dir = mkdtempSync(join(tmpdir(), "ops-kit.adopt."));
     const git = (...args: string[]) => Bun.spawnSync(["git", "-C", dir, "-c", "user.name=dev", "-c", "user.email=dev@example.com", ...args]);
     const prev = process.cwd();
@@ -178,6 +179,13 @@ describe("cli", () => {
       expect(plain).toMatchObject({ code: 2 });
       expect(plain.err).toContain("publicSync.versioning: independent");
       expect((await run(["public-sync", "--config", cfg, "--check", "--adopt-baseline"])).code).toBe(2);
+      // --major is a declaration for independent versions only: otherwise the version is the tag's name
+      const majorPlain = await run(["public-sync", "--config", cfg, "--major", "--source", "v1.0.0", "--dry-run"]);
+      expect(majorPlain).toMatchObject({ code: 2 });
+      expect(majorPlain.err).toContain("publicSync.versioning: independent");
+      const both = await run(["public-sync", "--config", cfg, "--major", "--adopt-baseline", "--source", "v1.0.0", "--dry-run"]);
+      expect(both).toMatchObject({ code: 2 });
+      expect(both.err).toContain("--adopt-baseline");
       // the setting is read at origin/main, not at the --source tag published before independent versioning
       writeFileSync(cfg, JSON.stringify({ publicSync: { target: "example/app", versioning: "independent" } }));
       git("commit", "-qam", "independent"); git("push", "-q", "origin", "main");

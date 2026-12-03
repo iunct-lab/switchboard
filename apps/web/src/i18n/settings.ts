@@ -76,8 +76,8 @@ export const settings = msgs({
   clearSavedDefault: { ja: "保存した既定を解除", en: "Clear the saved default" },
   clearSavedDefaultTitle: { ja: "保存した既定を消し、ランナー本来の既定（Terminal と同じ）に戻します", en: "Removes the saved default and goes back to the runner's own default (the same as Terminal)" },
   autoStartHint: {
-    ja: "バックログの工程ボタン・フィードバックボタンで始まる Task と、定期実行の新規作成フォームの初期値のランナー・モデル・思考の深さです。モデル・思考の深さが「CLI 既定」ならランナー自身の設定で動きます。種類ごとに変えられます。変えていない種類は共通の値で始まります（バックログを進めるはスケジュールの値）。",
-    en: "The runner, model and thinking effort for Tasks started by the backlog's stage buttons and the feedback button, and the initial values of the new-schedule form. With \"CLI default\" as the model or thinking effort, the runner's own setting is used. Each kind can be changed; kinds left unchanged start with the common values (Advance the backlog uses the schedule's values).",
+    ja: "バックログの工程ボタン・フィードバックボタンで始まる Task と、定期実行の新規作成フォームの初期値のランナー・モデル・思考の深さです。モデル・思考の深さが「CLI 既定」ならランナー自身の設定で動きます。種類ごとに変えられます。変えていない種類は共通の値で始まります（定期実行「バックログを進める」が始める Task も同じです）。",
+    en: "The runner, model and thinking effort for Tasks started by the backlog's stage buttons and the feedback button, and the initial values of the new-schedule form. With \"CLI default\" as the model or thinking effort, the runner's own setting is used. Each kind can be changed; kinds left unchanged start with the common values (the Tasks that Advance the backlog starts follow the same rule).",
   },
   feedback: { ja: "フィードバック", en: "Feedback" },
   backlogStages: { ja: "バックログの工程", en: "Backlog stages" },
@@ -111,6 +111,7 @@ export const settings = msgs({
   jobJudge: { ja: "ターン終了の判定", en: "Judging at turn end" },
   jobJudgeFallback: { ja: "判定の代わり", en: "Judging fallback" },
   jobRouting: { ja: "ランナーの提案", en: "Runner suggestion" },
+  jobOverview: { ja: "状況の要約", en: "Status summary" },
   jobTitles: { ja: "タスクのタイトル付け", en: "Naming Tasks" },
   jobSameRunner: { ja: "共通と同じ", en: "Same as common" },
   runnerDefaultNamed: { ja: "ランナーの既定（{value}）", en: "Runner default ({value})" },

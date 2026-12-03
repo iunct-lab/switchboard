@@ -47,6 +47,27 @@ export const OverviewTurn = z.object({
 });
 export type OverviewTurn = z.infer<typeof OverviewTurn>;
 
+/** What a cheap model wrote after reading the Task's record: where the work is, what is next, what is done, and when the approach changed. */
+export const OverviewSummary = z.object({
+  now: z.string(),
+  next: z.string(),
+  done: z.array(z.string()).max(5),
+  /** `at` is "HH:MM" as the record shows it, or "" when the model gave none. */
+  changes: z.array(z.object({ at: z.string(), text: z.string() })),
+});
+export type OverviewSummary = z.infer<typeof OverviewSummary>;
+
+/** The newest summary of a Task as stored: `seq` is the last record it read; `error` is why the last try failed (`summary` then stays the one before it). */
+export const StoredTaskSummary = z.object({
+  summary: OverviewSummary.nullable(),
+  seq: z.number().int(),
+  at: z.number(),
+  by: z.object({ runner: RunnerId, model: z.string() }).nullable(),
+  error: z.string().nullable(),
+  errorAt: z.number().nullable(),
+});
+export type StoredTaskSummary = z.infer<typeof StoredTaskSummary>;
+
 /** `GET /api/tasks/:id/overview`: the Task's situation, built from its whole record each time it is asked for. */
 export const TaskOverview = z.object({
   what: z.object({
@@ -77,5 +98,9 @@ export const TaskOverview = z.object({
   turns: z.array(OverviewTurn),
   /** The seq of the last record read. */
   lastSeq: z.number().int(),
+  /** The stored summary; null = none was made yet. */
+  summary: StoredTaskSummary.nullable(),
+  /** Tool calls recorded after the summary's `seq` (all of them when there is no summary). */
+  sinceSummary: z.number().int(),
 });
 export type TaskOverview = z.infer<typeof TaskOverview>;

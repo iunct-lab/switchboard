@@ -195,7 +195,8 @@
     "rewrite": ["SECURITY.md"],
     "serviceUsers": ["switchboard"],
     "allowRefs": ["private/CLAUDE.md", ".github/workflows/project-autoadd.yml", "known-failures.json"],
-    "versioning": "independent"
+    "versioning": "independent",
+    "prerelease": true
   },
   "depsCheck": { "extraConditions": ["typecheck と test を通す。"] }
 }

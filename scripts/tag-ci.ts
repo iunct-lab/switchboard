@@ -48,6 +48,13 @@
  * (scripts/public-stall.ts): a tag newer than the newest pass for more than 24 hours files a request with the reasons
  * (the tags this run did not judge give theirs, e.g. the missing recordings), or comments on the open one. A failure
  * there is written to stderr and leaves the exit code alone.
+ * Then that run, and neither a --repo run nor the --sha job a promotion waits for, runs the check before publication
+ * (`releaseCheckFollow`: scripts/release-check.ts with --record) on the newest prerelease of the public repository that
+ * is newer than its Latest and has no `[release-check]` mark, one per run. A check that could not judge wrote no mark:
+ * the run says `公開前の確認: 判定できなかった（<public tag>）` on stderr and, when the tag CI itself passed, exits 2
+ * (`exitWithCheck`), and the next run takes the same prerelease again. A check whose result could not be recorded
+ * ends the run the same way, with `公開前の確認: 結果を記録できなかった（<public tag>、exit <code>）`. A failure to read or to start it is written to
+ * stderr and leaves the exit code alone.
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -66,6 +73,7 @@ import { imageRootFor, isPerfStep, remoteRepo, runCheckout, selectTests, step, s
 import { BUILD_LOG_KEEP_MS, buildSpoke, hostOffload, type Offload } from "./local-ci-offload.ts";
 import { runContainerE2E } from "./tag-ci-container.ts";
 import { durationOver, notStartedLines, stepSeconds } from "./local-ci-notes.ts";
+import { reuseHours } from "./offload-record.ts";
 import { recordBundle, recordBytes, recordCounts } from "./local-ci-records.ts";
 
 /** A result's line in a Release's body: pass or fail, then the tag's commit. */
@@ -76,6 +84,23 @@ export function tagResult(releaseBody: string, sha: string): "pass" | "fail" | n
   let last: "pass" | "fail" | null = null;
   for (const m of releaseBody.matchAll(new RegExp(TAG_CI_RESULT.source, "gm"))) if (m[2] === sha) last = m[1] as "pass" | "fail";
   return last;
+}
+
+/**
+ * The TMPDIR of a tag's run: made under the OS's temp dir itself, not under the caller's $TMPDIR. A run started from a
+ * Task's shell would otherwise put the tests under the Task's own TMPDIR — on the disk and deep, where a Unix socket's
+ * address goes over its 108 bytes and the tests that write many rows time out — and fail a tag the app's own run passes.
+ * Where the OS's temp dir cannot be written (a sandbox that closes it), the caller's is used.
+ */
+export function runTmp(prefix: string, bases: string[] = ["/tmp", tmpdir()]): string {
+  for (const base of bases.slice(0, -1)) {
+    try {
+      return mkdtempSync(join(base, prefix));
+    } catch {
+      // not writable here: the next one
+    }
+  }
+  return mkdtempSync(join(bases.at(-1)!, prefix));
 }
 
 /** A line without host paths: the given roots (the worktree, its TMPDIR) by name, then any home directory as `~`. */
@@ -301,6 +326,17 @@ export async function baseTreeTar(ref: string, root: string, out: string, sh: Ta
 }
 
 /**
+ * The part of a tag CI build's input key the tag's work tree does not hold: the tag's commit (two tags of one tree are two
+ * builds: each one's measures are its own), the commit the perf steps compare with (`baseSha`, resolved once by the caller
+ * and packed from the same id; none when no tar goes) and, for another repository, the Dockerfile of the ci image
+ * (`imageRoot`). Commits and content, never the packed tar: its bytes change with every packing.
+ */
+export function reuseInput(sha: string, baseSha: string | undefined, imageRoot: string | undefined): string {
+  const image = imageRoot ? createHash("sha256").update(readFileSync(join(imageRoot, "container/Dockerfile"))).digest("hex") : "own";
+  return `tag-ci\0${sha}\0base\0${baseSha ?? "none"}\0image\0${image}`;
+}
+
+/**
  * A build started for a tag and not yet written to its Release: what the result needs, no more (no token, no AWS name: the build's id names the build).
  * One file per tag under `tagPendingDirOf`, written when the build has started and removed once the mark is written, so a run that is gone (the daemon
  * restarted, the host stopped) leaves the result to the next run, which writes the mark from it and starts no build (the way local-ci's pending records go).
@@ -346,7 +382,7 @@ const resumed = (o: Offload, build: string): Offload => ({
 async function runTag(tag: string, before: string | undefined, sha: string, repo: string, root: string, d: TagCiDeps, cache: string) {
   mkdirSync(cache, { recursive: true });
   const dir = mkdtempSync(join(cache, `switchboard.tag-ci-${tag}.`));
-  const tmp = mkdtempSync(join(tmpdir(), `switchboard.tag-ci-${tag}-tmp.`));
+  const tmp = runTmp(`switchboard.tag-ci-${tag}-tmp.`);
   let e2e: Promise<Awaited<ReturnType<typeof runContainerE2E>>> | undefined;
   try {
     await d.sh(["git", "-C", root, "worktree", "add", "-q", "--detach", dir, sha]);
@@ -403,11 +439,22 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
       // (and every step would fail), so the tar goes only where sb-offload names the flag; the check stays for the next new flag
       const knows = d.offload ? (await d.offload.knows?.("--base-tree")) !== false : false;
       if (d.offload && !knows) d.log(`${tag}: sb-offload が --base-tree を知らない（ホストの次の起動で入る）。比べるタグを渡さずに回す`);
-      const baseTree = knows ? await baseTreeTar(before ?? "origin/main", root, join(tmp, "base.tar"), d.sh) : undefined;
+      // the compared commit is resolved once: the tar is packed from that id and the reuse key names the same id (a fetch in between moves neither)
+      const baseSha = knows ? (await d.sh(["git", "-C", root, "rev-parse", "--verify", `${before ?? "origin/main"}^{commit}`])).trim() : undefined;
+      const baseTree = baseSha ? await baseTreeTar(baseSha, root, join(tmp, "base.tar"), d.sh) : undefined;
       // the build's id is written down as soon as it has started: a run cut off then leaves its result to the next run
       const started = d.offload ? (build: string) => writeTagPending(cache, { repo, tag, sha, before: before ?? null, build, at: Date.now() }) : undefined;
       startE2E();
-      run = await timed(() => runCheckout(dir, env, `tag-ci-${repo.replaceAll("/", "_")}`, d, cache, undefined, repo, true, false, started, baseTree, x));
+      // what this build takes besides the tag's tree: the commit itself, the commit it compares with and another repository's ci image.
+      // One that cannot be named is not reused (and its build is no one's to reuse)
+      const input = (() => {
+        try {
+          return reuseInput(sha, baseSha, d.imageRoot);
+        } catch {
+          return undefined;
+        }
+      })();
+      run = await timed(() => runCheckout(dir, env, `tag-ci-${repo.replaceAll("/", "_")}`, d, cache, undefined, repo, true, false, started, baseTree, { ...x, ...(input !== undefined ? { reuse: { hours: reuseHours(process.env), input } } : {}) }));
     }
     // sb-offload could not start the build: no step ran, so there is nothing to record or to judge
     if (run.notStarted) {
@@ -618,6 +665,40 @@ export function writeJobResult(dir: string | undefined, entries: TagCiEntry[], l
 
 /** 0 = the newest tag passed, 1 = it failed, 2 = nothing judged. */
 export const tagCiExit = (entries: TagCiEntry[]): number => (entries[0] === undefined ? 2 : entries[0].result === "pass" ? 0 : 1);
+
+/** What `releaseCheckFollow` did: nothing to check, one check that judged (pass or fail), or one that could not judge. */
+export type CheckFollow = "none" | "checked" | "undecided";
+
+/**
+ * The check before publication (scripts/release-check.ts), once per public tag: the newest prerelease of the public
+ * repository `target` that is newer than its Latest and has no `[release-check]` mark is checked with `--record`, one
+ * per run. The check takes its own heavy slot. Exit 0 and 1 are a pass and a fail that were recorded. Any other exit is
+ * `"undecided"` and the line says which prerelease: 2 = the check could not judge and wrote no mark, so the next run
+ * takes the same prerelease again; another code (release-check's `RECORD_FAILED_EXIT`) = it judged but the result
+ * could not be written everywhere (the mark, Latest, or the request of a fail), which the run must not pass over.
+ */
+export async function releaseCheckFollow(d: { sh: TagCiDeps["sh"]; log: (line: string) => void; run: (argv: string[]) => Promise<number> }, target: string | null): Promise<CheckFollow> {
+  if (!target) return "none";
+  // imported here: public-stall.ts imports this file
+  const { checkMark, prereleasesAfterLatest } = await import("./public-stall.ts");
+  for (const r of await prereleasesAfterLatest(target, d.sh)) {
+    if ((await checkMark(target, r, d.sh)) !== null) continue;
+    const code = await d.run([process.execPath, "scripts/release-check.ts", r.tag, "--record"]);
+    if (code === 0 || code === 1) {
+      d.log(`公開前の確認: ${r.tag} は ${code === 0 ? "pass" : "fail"}`);
+      return "checked";
+    }
+    d.log(code === 2 ? `公開前の確認: 判定できなかった（${r.tag}）` : `公開前の確認: 結果を記録できなかった（${r.tag}、exit ${code}）`);
+    return "undecided";
+  }
+  return "none";
+}
+
+/** Only the scheduled run of this repository itself: not a `--repo` run, and not the `--sha` job a promotion waits for. */
+export const shouldFollowReleaseCheck = (argv: string[], sha: string | undefined): boolean => !argv.includes("--repo") && sha === undefined;
+
+/** The run's exit code with the check's outcome: a tag CI that passed ends with 2 when the check could not judge; a fail (1) and a tag CI that judged nothing (2) stay. */
+export const exitWithCheck = (tagCi: number, follow: CheckFollow): number => (follow === "undecided" && tagCi === 0 ? 2 : tagCi);
 
 /** The start of every tag-CI request's title: a pass comments on the open ones. */
 export const REQUEST_TITLE = "要望: タグの CI が ";
@@ -992,5 +1073,20 @@ if (import.meta.main) {
       console.error(`公開の同期の見張り: 判定か起票ができなかった（${(e as Error).message}）`);
     }
   }
-  process.exit(tagCiExit(entries));
+  let check: CheckFollow = "none";
+  if (shouldFollowReleaseCheck(process.argv, a.sha)) {
+    try {
+      const { publicTarget } = await import("./public-stall.ts");
+      // the check's output goes to stderr: stdout is the JSON only
+      const run = async (argv: string[]) => {
+        const p = Bun.spawn(argv, { cwd: join(import.meta.dir, ".."), stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+        for await (const chunk of p.stdout) process.stderr.write(chunk);
+        return p.exited;
+      };
+      check = await releaseCheckFollow({ sh, log, run }, publicTarget(t.root));
+    } catch (e) {
+      console.error(`公開前の確認: 読めないか呼べなかった（${(e as Error).message}）`);
+    }
+  }
+  process.exit(exitWithCheck(tagCiExit(entries), check));
 }

@@ -33,7 +33,7 @@ bun run --cwd apps/web build
 ops-kit heavy --name "screens-audit" -- bun scripts/screens-audit.ts --screens backlog-queue,schedules --out "$HOME/.cache/switchboard.shots-<PR>"
 ```
 
-- 実データを `~/.cache` の下に写した候補のデーモン（`SWITCHBOARD_CANDIDATE=1`、ランナーなし、gh は答えない）で、スマホ縦 390×844 と PC 1280×900 を、中でスクロールする要素を 1 画面ずつ送って `<width>-<screen>-<n>.png` に撮る。画面の名前は `scripts/screens-audit.ts` の `screens()`
+- 実データを `~/.cache` の下に写した候補のデーモン（`SWITCHBOARD_CANDIDATE=1`、ランナーなし、gh は届かない）で、スマホ縦 390×844 と PC 1280×900 を、中でスクロールする要素を 1 画面ずつ送って `<width>-<screen>-<n>.png` に撮る。画面の名前は `scripts/screens-audit.ts` の `screens()`
 - 画面ごとの 1 行（はみ出しの数・1 字幅の縦書きの数）は目安。0 でも崩れはありうるので、画像を全部開いて見る。スマホ縦を先に見る
 - PBI に画面イメージがあれば、画面イメージを同じ幅で開いて並べる
 - 見た画像は PR の本文に貼る（`feedback-assets` の枝。CLAUDE.md の「画像」）
@@ -87,6 +87,8 @@ const core = await startServer(loadConfig({
 }), [], { port });
 console.log(`http://127.0.0.1:${core.server.port}`);
 ```
+
+この起動は `gh` を呼ばない（`startServer` は `gh` を渡されなければ GitHub に届かない）。GitHub を読む確認が要るときだけ、`import { runGh } from "<checkout>/packages/core/src/backlog-gh.ts"` を足して `{ port, gh: runGh }` を渡す。
 
 `bun run --cwd apps/web build` のあと、`ops-kit heavy --name "fake daemon" -- bun "$W/boot.ts"` で起動する（マシンの重い処理の枠を取ってから始まる。枠が埋まっていれば空くまで待つ。キットの README の「Heavy-process slots」）。出力された URL を headless Chrome（`--remote-debugging-port`、CDP）で開く。確認後は自分のプロセスと `$W` だけを片付ける。デーモンが動いている間は枠を持ち、片付けで止めると枠が空く。
 

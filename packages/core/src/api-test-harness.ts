@@ -33,7 +33,7 @@ import { sendGithubOperations } from "./backlog-send.ts";
  * The judge is on by default and would ask these daemons' fake runners to judge every finished turn, adding
  * sessions the tests count. Here it never answers, unless a test passes its own.
  */
-export const startServer: typeof startDaemon = (cfg, adapters, opts = {}) => startDaemon(cfg, adapters, { judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), titleSuggester: () => new Promise(() => undefined), ...opts });
+export const startServer: typeof startDaemon = (cfg, adapters, opts = {}) => startDaemon(cfg, adapters, { judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), titleSuggester: () => new Promise(() => undefined), summarize: () => new Promise(() => undefined), ...opts });
 
 /** A gh that answers nothing: the ledger summary reads GitHub's budget, which a test must not ask the real GitHub for. */
 export const NO_GH = async () => ({ code: 1, stdout: "", stderr: "no gh in this test" });
@@ -437,9 +437,9 @@ export function overlapReadyGh(files: { 304: string; 309: string; 310: string },
   };
 }
 
-export async function backlogNextSchedule(base: string, budgetUsd?: number, model?: string, effort?: string) {
+export async function backlogNextSchedule(base: string) {
   const meta = backlogState.core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
-  const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: meta.id, runner: "claude", prompt: "", action: "backlog-next", budgetUsd, model, effort }) });
+  const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: meta.id, runner: "claude", prompt: "", action: "backlog-next" }) });
   expect(r.status).toBe(201);
   return (await r.json() as { id: string }).id;
 }

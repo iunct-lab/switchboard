@@ -56,6 +56,26 @@ export const JudgeSettings = z
 export type JudgeSettings = z.infer<typeof JudgeSettings>;
 
 /**
+ * The summary of a Task's situation: one read-only turn of this runner reads the first request, the previous summary
+ * and the record since, as lines. Claude Sonnet 5.5: on ten past Tasks it was the only candidate besides the top model whose
+ * mistakes and misses were both at the top model's level, at about half its cost (docs/design/task-overview.md, "Choosing the
+ * summary model"). `model` "" = the runner's default.
+ */
+export const OverviewSettings = z
+  .object({
+    runner: RunnerId.default("claude"),
+    model: z.string().default("claude-sonnet-5-5"),
+    effort: z.string().default(""),
+    /** A new summary every this many tool calls while a turn runs; 0 = only at the end of a turn. */
+    everyToolCalls: z.number().int().min(0).max(1000).default(40),
+    /** The record lines one turn reads, in characters. */
+    inputChars: z.number().int().positive().default(12_000),
+    timeoutMs: z.number().int().min(1000).max(600_000).default(90_000),
+  })
+  .prefault({});
+export type OverviewSettings = z.infer<typeof OverviewSettings>;
+
+/**
  * Evals: the rubric judge at the end of a `done` turn. On by default, like the two-way judge; the runner and
  * model are the `judge` setting's (one setting, one subscription), so this only switches it off.
  */
@@ -79,8 +99,8 @@ export type AutoStartKind = z.infer<typeof AutoStartKind>;
 
 /**
  * One kind's own runner / model / effort / permission mode; `model` / `effort` empty = that runner's CLI default.
- * No `runner` = the kind follows the common (or the schedule's) runner and changes only the rest; `permissionMode`
- * absent = the runner's default. `budgetUsd` absent = the schedule's / the settings' default; `shadow` absent = the
+ * No `runner` = the kind follows the common runner and changes only the rest; `permissionMode`
+ * absent = the runner's default. `budgetUsd` absent = the settings' default; `shadow` absent = the
  * common 並走, "off" = none, a runner = mirror to it.
  */
 export const AutoStartChoice = z.object({ runner: RunnerId.optional(), model: z.string().default(""), effort: z.string().default(""), permissionMode: z.string().optional(), budgetUsd: z.number().positive().optional(), shadow: z.union([z.literal("off"), RunnerId]).optional() });
@@ -333,6 +353,8 @@ export const Settings = z.object({
   routing: RoutingSettings.prefault({}),
   /** Judge each finished turn as done / needs action. On by default: it spends the runner's quota once per turn. */
   judge: JudgeSettings.prefault({}),
+  /** The summary on a Task's situation tab. */
+  overview: OverviewSettings.prefault({}),
   /** Runner and model of the Tasks that start by themselves. */
   autoStart: AutoStartSettings.prefault({}),
   /** Main reviewer of a PR (`ReviewRunnerChoice` says where it takes effect). */
@@ -477,6 +499,7 @@ export const SettingsPatch = z.object({
   /** `{ evals: { judge: { enabled: false } } }` switches the rubric judge off. */
   evals: z.object({ judge: z.object({ enabled: z.boolean() }).partial().optional() }).partial().nullable().optional(),
   titles: z.object({ auto: z.boolean(), runner: RunnerId, model: z.string(), effort: z.string() }).partial().nullable().optional(),
+  overview: z.object({ runner: RunnerId, model: z.string(), effort: z.string(), everyToolCalls: z.number().int().min(0).max(1000), inputChars: z.number().int().positive(), timeoutMs: z.number().int().min(1000).max(600_000) }).partial().nullable().optional(),
   /** Partial: `{ quotaAndResume: { maxLimitStops: 3 } }` leaves the rest alone; null puts the whole group back to the defaults. */
   quotaAndResume: z.object(quotaAndResumeFields).partial().nullable().optional(),
   kernel: z.object(kernelFields).partial().nullable().optional(),

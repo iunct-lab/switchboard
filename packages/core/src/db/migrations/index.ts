@@ -67,6 +67,8 @@ import { migration as m0066 } from "./0066-github-calls.ts";
 import { migration as m0067 } from "./0067-drop-scope-stops.ts";
 import { migration as m0068 } from "./0068-bundle-holds.ts";
 import { migration as m0069 } from "./0069-runner-ids-custom.ts";
+import { migration as m0070 } from "./0070-task-summaries.ts";
+import { migration as m0071 } from "./0071-runnerless-schedule-values.ts";
 
 /**
  * Every migration, in the order `migrate` runs them: the order they were written in. A new one is a new file with the next
@@ -80,5 +82,5 @@ export const MIGRATIONS: readonly Migration[] = [
   m0037, m0038, m0039, m0040, m0041, m0042, m0043, m0044, m0045, m0046, m0047, m0048,
   m0049, m0050, m0051, m0052, m0053, m0054, m0055, m0056, m0057, m0058, m0059,
   m0060, m0061, m0062, m0064, m0065, m0066,
-  m0067, m0068, m0069,
+  m0067, m0068, m0069, m0070, m0071,
 ];

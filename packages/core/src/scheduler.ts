@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import type { Queue, RunnerId, ScanCursors, Schedule, ScheduleInput, Task } from "@switchboard/protocol";
+import { RUNNERLESS_ACTIONS, type Queue, type RunnerId, type ScanCursors, type Schedule, type ScheduleInput, type Task } from "@switchboard/protocol";
 import { nextRun, parseCron } from "./cron.ts";
 import { type Db, newId } from "./db.ts";
 import type { ScanSummary } from "./secretscan.ts";
@@ -24,6 +24,9 @@ export const INSIGHTS_PROMPT = "/insights";
 
 /** The kind that runs on claude only and fires as a Task of its own on a fixed instruction. */
 const claudeOnly = (action: string): action is "insights" => action === "insights";
+/** The kinds that start no runner: they hold no model, thinking effort or budget, and a sent one is refused rather than dropped. */
+const runnerless = (action: string): boolean => (RUNNERLESS_ACTIONS as readonly string[]).includes(action);
+const runnerlessWhy = (action: string) => `${action} はモデル・思考の深さ・予算を持ちません。自動で始まる Task のランナー・モデル・思考の深さ・予算は 設定 の「自動で始まる Task の既定」で決めます`;
 
 /** Where `missedRuns` stops counting: a schedule years behind is not walked run by run. */
 export const MISSED_RUNS_CAP = 1000;
@@ -89,6 +92,7 @@ export class Scheduler {
     const action = input.action ?? "prompt";
     if (action === "prompt" && !(input.prompt ?? "").trim()) throw new Error("prompt is required");
     if (claudeOnly(action) && input.runner !== "claude") throw new Error(`${action} runs on claude`);
+    if (runnerless(action) && (input.model || input.effort || input.budgetUsd != null)) throw new Error(runnerlessWhy(action));
     const ws = this.db.getWorkspace(input.workspaceId);
     if (!ws) throw new Error("workspace not found");
     if (!existsSync(ws.path)) throw new Error("workspace directory does not exist");
@@ -135,10 +139,13 @@ export class Scheduler {
     // sent effort is checked, so a kept one the runner no longer lists does not block e.g. turning the schedule off.
     const runner = patch.runner ?? cur.runner;
     if (claudeOnly(action) && runner !== "claude") throw new Error(`${action} runs on claude`);
-    const effort = patch.effort ?? (runner !== cur.runner ? "" : cur.effort);
+    // a kind that starts no runner holds none of these: a sent one is refused, and a row turned into such a kind drops its own
+    const bare = runnerless(action);
+    if (bare && (patch.model || patch.effort || patch.budgetUsd != null)) throw new Error(runnerlessWhy(action));
+    const effort = bare ? "" : patch.effort ?? (runner !== cur.runner ? "" : cur.effort);
     const effortWhy = patch.effort ? this.tasks.checkEffort(runner, patch.effort) : undefined;
     if (effortWhy) throw new Error(effortWhy);
-    const next = this.db.updateSchedule(id, { ...patch, effort, budgetUsd: patch.budgetUsd === undefined ? cur.budgetUsd : patch.budgetUsd, nextRunAt: nextRun(cron, new Date(this.now()))?.getTime() ?? null });
+    const next = this.db.updateSchedule(id, { ...patch, ...(bare ? { model: "" } : {}), effort, budgetUsd: bare ? null : patch.budgetUsd === undefined ? cur.budgetUsd : patch.budgetUsd, nextRunAt: nextRun(cron, new Date(this.now()))?.getTime() ?? null });
     return next!;
   }
 

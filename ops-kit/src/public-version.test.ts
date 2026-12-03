@@ -71,7 +71,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test("independent: first v0.1.0, three patches once, two minors once, then major", () => {
+test("independent: first v0.1.0, three patches once, two minors once, then a development major is a public minor", () => {
   expect(sync(opts("v4.2.0"), run)).toContain("v0.1.0");
   expect(git(pub, "rev-list", "--count", "main")).toBe("1");
   for (const v of ["v4.2.1", "v4.2.2", "v4.2.3"]) commit(v);
@@ -80,9 +80,51 @@ test("independent: first v0.1.0, three patches once, two minors once, then major
   for (const v of ["v4.2.4", "v4.2.5", "v4.2.6", "v4.3.0", "v4.4.0"]) commit(v);
   sync(opts("v4.4.0"), run);
   expect(releases.has("v0.2.0")).toBe(true);
-  commit("v5.0.0"); sync(opts("v5.0.0"), run);
-  expect(releases.has("v1.0.0")).toBe(true);
+  commit("v5.0.0");
+  const out = sync(opts("v5.0.0"), run);
+  expect(releases.has("v0.3.0")).toBe(true);
+  expect(releases.has("v1.0.0")).toBe(false);
+  expect(out).toContain("bump major → public minor (major needs --major), public v0.3.0");
   expect(git(pub, "log", "--format=%s")).not.toContain("v4.");
+});
+
+test("independent: --major raises the public major even when the development interval is only a minor", () => {
+  sync(opts("v4.2.0"), run); commit("v4.3.0");
+  const out = sync({ ...opts("v4.3.0"), major: true }, run);
+  expect(releases.has("v1.0.0")).toBe(true);
+  expect(out).toContain("bump minor → public major (--major), public v1.0.0");
+  commit("v4.3.1"); sync(opts("v4.3.1"), run);
+  expect(releases.has("v1.0.1")).toBe(true);
+});
+
+test("independent: --major on the first publication gives v1.0.0", () => {
+  expect(sync({ ...opts("v4.2.0"), major: true }, run)).toContain("public v1.0.0");
+  expect(releases.has("v1.0.0")).toBe(true);
+});
+
+test("independent: --major with an unchanged public tree sends nothing and tags nothing", () => {
+  sync(opts("v4.2.0"), run); commit("v5.0.0", false);
+  expect(sync({ ...opts("v5.0.0"), major: true }, run)).toContain("nothing to sync");
+  expect(releases.size).toBe(1);
+  expect(git(pub, "tag")).toBe("v0.1.0");
+});
+
+test("independent: a stopped --major plan resumes at the same version without --major", () => {
+  sync(opts("v4.2.0"), run); commit("v4.2.1");
+  fail = "pr merge";
+  expect(() => sync({ ...opts("v4.2.1"), major: true }, run)).toThrow();
+  fail = "";
+  const out = sync(opts("v4.2.1"), run);
+  expect(out).toContain("public v1.0.0 (resumes the pending plan)");
+  expect(git(pub, "tag").split("\n")).toEqual(["v0.1.0", "v1.0.0"]);
+});
+
+test("independent: --major on a resumed plan that is not a major says it was ignored", () => {
+  sync(opts("v4.2.0"), run); commit("v4.2.1");
+  fail = "pr merge";
+  expect(() => sync(opts("v4.2.1"), run)).toThrow();
+  fail = "";
+  expect(sync({ ...opts("v4.2.1"), major: true }, run)).toContain("--major ignored: resumes pending v0.1.1");
 });
 
 test("independent: unchanged public tree keeps the original baseline", () => {
@@ -90,7 +132,35 @@ test("independent: unchanged public tree keeps the original baseline", () => {
   expect(sync(opts("v5.0.0"), run)).toContain("nothing to sync");
   expect(releases.size).toBe(1);
   commit("v5.0.1"); sync(opts("v5.0.1"), run);
-  expect(releases.has("v1.0.0")).toBe(true);
+  expect(releases.has("v0.2.0")).toBe(true);
+});
+
+test("independent: the Release of the commit the record completed takes the record's version, not the commit's title", () => {
+  sync(opts("v4.2.0"), run); commit("v4.2.1"); sync(opts("v4.2.1"), run);
+  const head = git(pub, "rev-parse", "main");
+  expect(git(pub, "log", "-1", "--format=%s", "main")).toBe("v0.1.1");
+  // the version is corrected by hand: the tag and Release are put again under v0.1.5 and the record says so; the title stays v0.1.1
+  git(pub, "tag", "-d", "v0.1.1"); releases.delete("v0.1.1");
+  const ref = git(origin, "for-each-ref", "--format=%(refname)", "refs/public-sync/versions/").split("\n").find((r) => r && !r.endsWith("-lock"))!;
+  const state = JSON.parse(git(origin, "show", `${ref}:state.json`));
+  state.completed.version = "v0.1.5";
+  writeFileSync(join(dir, "state.json"), JSON.stringify(state));
+  const blob = git(origin, "hash-object", "-w", join(dir, "state.json"));
+  writeFileSync(join(dir, "tree"), `100644 blob ${blob}\tstate.json\n`);
+  const tree = Bun.spawnSync(["git", "mktree"], { cwd: origin, stdin: Bun.file(join(dir, "tree")) }).stdout.toString().trim();
+  git(origin, "update-ref", ref, git(origin, "commit-tree", tree, "-p", git(origin, "rev-parse", ref), "-m", "public version record"));
+  git(pub, "tag", "v0.1.5", head); releases.add("v0.1.5");
+  calls = [];
+  const out = sync(opts("v4.2.1"), run);
+  expect(out).toContain("public v0.1.5");
+  expect(out).toContain("nothing to sync");
+  expect(calls.some((c) => c[0] === "gh" && c[1] === "release" && c[2] === "create")).toBe(false);
+  expect([...releases].sort()).toEqual(["v0.1.0", "v0.1.5"]);
+  expect(git(pub, "tag", "-l", "v0.1.1")).toBe("");
+  expect(sync(opts("v4.2.1", true), run)).not.toContain("would release");
+  // the next publication counts from the record's version, and the head it leaves is released by its title as before
+  commit("v4.2.2"); sync(opts("v4.2.2"), run);
+  expect([...releases].sort()).toEqual(["v0.1.0", "v0.1.5", "v0.1.6"]);
 });
 
 test("independent: dry-run reports plan, source, tree and baseline without pushing", () => {

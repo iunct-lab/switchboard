@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CliModelCandidates } from "./components/Settings.tsx";
 import { NewDefaultsSettings, Settings, type RunnerInfo } from "@switchboard/protocol";
+import { resetCard } from "./settingsDefaults.ts";
 import { AUTO_START_KINDS, initialChoice, jobPatchOf, jobRows, runnerDefaultLabel, candidatesOf, effectiveDefaultEffort, homeEmptyLabel, kindChoice, kindPick, modelsRowView, resetPatch, runnerRows, showsCliCandidates } from "./runnerSettings.ts";
 
 const opt = (value: string) => ({ value, label: value });
@@ -62,8 +63,12 @@ describe("jobRows", () => {
       expect(typeof r.effort).toBe("string");
     }
   });
+  test("the status summary row shows the saved runner, model and effort", () => {
+    const r = jobRows(Settings.parse({ overview: { runner: "codex", model: "m", effort: "low" } }), []).find((x) => x.id === "overview");
+    expect(r).toMatchObject({ runner: "codex", model: "m", effort: "low" });
+  });
   test("order: manual, common, only the kinds with their own choice, then the rest", () => {
-    expect(rows.map((r) => r.id)).toEqual(["manual", "autoStart", "kind:fix", "kind:complete", "review", "recheck", "reviewModel:claude", "reviewModel:codex", "judge", "judgeFallback", "routing", "titles"]);
+    expect(rows.map((r) => r.id)).toEqual(["manual", "autoStart", "kind:fix", "kind:complete", "review", "recheck", "reviewModel:claude", "reviewModel:codex", "judge", "judgeFallback", "routing", "titles", "overview"]);
     expect(rows.find((r) => r.id === "kind:fix")).toMatchObject({ runner: "codex", model: "m", effort: "e" });
     expect(rows.find((r) => r.id === "kind:complete")?.runner).toBe("same");
     const kinds = AUTO_START_KINDS.map(([k]) => k);
@@ -141,12 +146,13 @@ describe("jobPatchOf", () => {
     expect(jobPatchOf("judgeFallback", c)).toEqual({ judgeAndChoice: { judgeFallbackRunner: "codex", judgeFallbackModel: "m", judgeFallbackEffort: "high" } });
     expect(jobPatchOf("routing", c)).toEqual({ routing: { llm: c } });
     expect(jobPatchOf("titles", c)).toEqual({ titles: c });
+    expect(jobPatchOf("overview", c)).toEqual({ overview: c });
     expect(jobPatchOf("judge", { model: "" })).toEqual({ judge: { model: "" } });
   });
   test("every job row but the kinds', the review's, the recheck's and the review models' (saved by their own controls) has its own setting", () => {
     const ids = jobRows(Settings.parse({}), ["claude"]).map((r) => r.id).filter((id) => !id.startsWith("kind:") && !id.startsWith("reviewModel:") && id !== "review" && id !== "recheck");
     const keys = ids.map((id) => Object.keys(jobPatchOf(id, { model: "x" }))[0]);
-    expect(keys).toEqual(ids.map((id) => ({ manual: "newDefaults", autoStart: "autoStart", judge: "judge", judgeFallback: "judgeAndChoice", routing: "routing", titles: "titles" })[id as string]));
+    expect(keys).toEqual(ids.map((id) => ({ manual: "newDefaults", autoStart: "autoStart", judge: "judge", judgeFallback: "judgeAndChoice", routing: "routing", titles: "titles", overview: "overview" })[id as string]));
   });
 });
 
@@ -217,4 +223,12 @@ describe("CliModelCandidates", () => {
     expect(hiddenList(info({ id: "codex", models: [opt("gpt-6-sol")] }))).toContain("gpt-hidden-by-user");
     expect(hiddenList(info({ id: "codex", models: [], listModels: [opt("gpt-6-sol")], loginKind: "bedrock" }))).toContain("gpt-hidden-by-user");
   });
+});
+
+test("判定と選択の表の既定に戻すは、jobPatchOf で保存する行を全部戻す", () => {
+  const defaults = Settings.parse({});
+  const patch = resetCard("jobsCard", defaults) as Record<string, unknown>;
+  const ids = jobRows(defaults, []).map((r) => r.id).filter((id) => !id.startsWith("kind:") && id !== "review" && id !== "recheck");
+  expect(ids).toContain("overview");
+  expect(ids.filter((id) => !(Object.keys(jobPatchOf(id, { model: "x" }))[0]! in patch))).toEqual([]);
 });

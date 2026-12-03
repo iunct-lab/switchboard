@@ -3,7 +3,7 @@ import type { Backlog, BacklogItem, Task, Workspace } from "@switchboard/protoco
 import { type StoredBacklog, BacklogSync } from "../backlog-sync.ts";
 import { type FlowWorkspace, FlowCache, flowScope, flowView } from "../flow.ts";
 import { enablingOf } from "../backlog-enable.ts";
-import { BacklogError, GithubBudgetCache, runGh } from "../backlog-gh.ts";
+import { BacklogError, GithubBudgetCache } from "../backlog-gh.ts";
 import { isReplyWaiting } from "../backlog-pick.ts";
 import { workspaceSyncOf, withStageTask } from "../backlog-stored.ts";
 import type { ReleaseState } from "../promotion.ts";
@@ -192,11 +192,11 @@ export function setupBacklog(sc: Pick<ServerContextInit, "ghRaw" | "githubCalls"
         return (origin && remoteOf(origin)?.path) || null;
       },
     });
-  sc.clones = new WorkspaceClones(sc.db, sc.opts.gh ?? runGh, sc.cfg.reposDir, () => sc.broadcast({ type: "workspaces.updated" }));
+  sc.clones = new WorkspaceClones(sc.db, sc.opts.gh, sc.cfg.reposDir, () => sc.broadcast({ type: "workspaces.updated" }));
   // GitHub's GraphQL budget: read at most once a minute, for backlog-next, the stage buttons and the ledger
-  sc.githubBudget = new GithubBudgetCache(sc.opts.gh ?? runGh, undefined, undefined, undefined, () => sc.backlog.hostWait());
+  sc.githubBudget = new GithubBudgetCache(sc.opts.gh, undefined, undefined, undefined, () => sc.backlog.hostWait());
   sc.sources = new SourceCache((days, now) => sourceView(sc.db, sc.flowWorkspaces(), days, now), () => flowScope(sc.flowWorkspaces()));
-  sc.flow = new FlowCache((now) => flowView(sc.opts.gh ?? runGh, sc.flowWorkspaces(), sc.db, 30, now), () => flowScope(sc.flowWorkspaces()));
+  sc.flow = new FlowCache((now) => flowView(sc.opts.gh, sc.flowWorkspaces(), sc.db, 30, now), () => flowScope(sc.flowWorkspaces()));
   // a request that was out when the daemon stopped is looked for before it is sent again
   sc.db.recoverBacklogOperations();
   sc.DEVELOP_SELF_OFF = "Switchboard 自体を開発しない設定です（設定画面で切り替え）";

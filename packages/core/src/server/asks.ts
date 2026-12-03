@@ -13,7 +13,6 @@ import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision, setAnswerHeads } from "../backlog-edit.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import { drainNote, promotionNote, tagCiNote } from "../promotion.ts";
-import { runGh } from "../backlog-gh.ts";
 import { reduceStops } from "../stops.ts";
 import { stopsAnswered } from "../stop-answer.ts";
 import { approvalBatches, approvalWindowNote, BatchAnswers } from "../approval-batch.ts";
@@ -335,7 +334,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
   const checked: GrantHeads = {};
   if (ask.place?.pr && !ask.proceeding && (answer.kind === "choice" || answer.kind === "text")) {
     try {
-      const facts = pre?.pr === ask.place.pr ? pre.facts : await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh ?? runGh);
+      const facts = pre?.pr === ask.place.pr ? pre.facts : await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh);
       moved = facts.changes;
       // the head read now is the head at the answer, also when the PR moved since the question (the answer then says so in its text); none read is none
       checked[grantHeadKey(source.repository, ask.place.pr)] = facts.head || null;
@@ -523,7 +522,7 @@ export const applyPolicies = (sc: Pick<ServerContext, "cfg" | "applying" | "judg
       if (ask.place?.pr && (!ws || !source)) continue;
       if (ask.place?.pr && ws && source) {
         try {
-          const facts = await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh ?? runGh);
+          const facts = await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh);
           // no verdict of the app judged the head now: what the question asks about (a security merge check or not) is not known, so it is asked
           if (!facts.judged) continue;
           pre = { pr: ask.place.pr, facts };
@@ -572,7 +571,7 @@ export const answerWithPolicy = async (sc: Pick<ServerContext, "currentAsks" | "
     const source = ws ? sc.db.getWorkspaceBacklogSource(ws.id) : null;
     if (ws && source) {
       try {
-        const facts = await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh ?? runGh);
+        const facts = await readPrFacts(sc, ws, source.repository, ask.place.pr, ask.at, gateRecordsOf(sc.db, source.repository, ask.place.pr, ask.at - STACK_GATE_LOOKBACK_MS), sc.opts.gh);
         // no verdict of the app judged the head now: what the question asks about is not known, so it is not saved as a policy either
         if (!facts.judged) return refuse("この PR の今の head を判定した記録が無いため、方針にできません");
         pre = { pr: ask.place.pr, facts };

@@ -616,15 +616,15 @@ test("autoStart permission by kind: 状況確認 starts with its own mode and �
   expect(await skipping.json()).toMatchObject({ permissionMode: "default" });
 });
 
-test("autoStart budget by kind: a button Task and a backlog-next Task get the kind's budget, else the schedule's", async () => {
+test("autoStart budget by kind: a button Task and a backlog-next Task get the kind's budget, else none while the settings' default is unset", async () => {
   const base = await boot(fakeGh().gh, holdingClaude().adapter);
   core!.db.setSetting("settings", { autoStart: { runner: "claude", byKind: { complete: { budgetUsd: 7 }, check: { budgetUsd: 2 } } } });
-  // backlog-next: 実装 takes its kind's budget over the schedule's; Task に分解 has none, so the schedule's
+  // backlog-next: 実装 takes its kind's budget; Task に分解 has none (the schedule holds no budget and the settings' default is unset)
   closeTried();
-  expect((await runSchedule(base, await backlogNextSchedule(base, 5))).status).toBe(201);
+  expect((await runSchedule(base, await backlogNextSchedule(base))).status).toBe(201);
   const byTitle = (p: string) => core!.db.listTasks().find((t) => t.title.startsWith(p))!;
   expect(byTitle("#304 実装").budgetUsd).toBe(7);
-  expect(byTitle("#303 Task に分解").budgetUsd).toBe(5);
+  expect(byTitle("#303 Task に分解").budgetUsd).toBeNull();
   // a stage button: the kind's budget; a kind without one has none (the settings' default is unset)
   expect(await (await start(base, 307, { action: "check" })).json()).toMatchObject({ budgetUsd: 2 });
   expect((await (await start(base, 308, { action: "close" })).json() as Task).budgetUsd).toBeNull();

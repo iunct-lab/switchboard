@@ -1179,7 +1179,7 @@ function KindRow(props: {
   runnerOptions: (current: RunnerId, label: string) => React.ReactNode;
   listed: RunnerId[];
   runnerOk: Set<RunnerId>;
-  /** what an empty kind budget falls back to on a button Task (バックログを進める: the schedule's first) */
+  /** what an empty kind budget falls back to, on a button Task and on one バックログを進める starts alike */
   defaultBudget: number | null;
   disabled: boolean;
   save: (patch: Parameters<typeof api.updateSettings>[0]) => Promise<void>;
