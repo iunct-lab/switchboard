@@ -22,7 +22,7 @@ const CTX: RoutingContext = {
   scope: ["/tmp/one-repo"],
   kind: "review",
   workspaceKind: "repo",
-  available: new Set<RunnerId>(["claude", "codex", "dak"]),
+  available: new Set<RunnerId>(["claude", "codex", "custom:sample"]),
 };
 
 /** An adapter that replays recorded events instead of spawning a runner. */
@@ -71,7 +71,7 @@ describe("LlmSuggester (recorded Claude replay)", () => {
     expect(out.reason).toContain("Codex");
     // the turn runs read-only, in the daemon's directory (never a repository), with the configured model
     expect(starts[0]).toMatchObject({ cwd: "/tmp/switchboard-home", scope: ["/tmp/switchboard-home"], model: "claude-haiku-4-5", permissionMode: "plan" });
-    expect(starts[0]!.prompt).toContain("候補のランナー: claude, codex, dak");
+    expect(starts[0]!.prompt).toContain("候補のランナー: claude, codex, custom:sample");
     // the session is always released, and what the turn cost is reported so the caller can bill it
     expect(closes).toEqual([0]);
     // the recording carries a per-call `turn` counter as well as the runner's final `reported` figures, one per model
@@ -84,19 +84,19 @@ describe("LlmSuggester (recorded Claude replay)", () => {
 
   test("an answer without JSON, or one naming a runner that is not a candidate, throws (the rule table then stands)", async () => {
     const text = (t: string): AgentEvent[] => [{ t: "message.delta", role: "assistant", text: t }, { t: "session.end", status: "ok" }];
-    const run = (events: AgentEvent[], available: RunnerId[] = ["claude", "codex", "dak"]) =>
+    const run = (events: AgentEvent[], available: RunnerId[] = ["claude", "codex", "custom:sample"]) =>
       new LlmSuggester({ adapter: replayAdapter(events), cwd: "/tmp/h", examples: () => [] }).suggest({ ...CTX, available: new Set(available) }, new AbortController().signal);
     await expect(run(text("わかりません"))).rejects.toThrow(/no JSON object/);
     await expect(run(text('{"runner": "codex"'))).rejects.toThrow(/no JSON object/); // unterminated: not a candidate span
     await expect(run(text('{"runner": "gpt-9", "reason": "x"}'))).rejects.toThrow(/none of which is one of/);
     // a real runner that this daemon does not have is refused too: suggesting it would be useless
-    await expect(run(text('{"runner": "dak", "reason": "x"}'), ["claude", "codex"])).rejects.toThrow(/none of which is one of claude, codex/);
+    await expect(run(text('{"runner": "custom:sample", "reason": "x"}'), ["claude", "codex"])).rejects.toThrow(/none of which is one of claude, codex/);
     await expect(run([{ t: "session.end", status: "ok" }])).rejects.toThrow(/answered nothing/);
     await expect(run([{ t: "error", message: "usage limit reached" }])).rejects.toThrow(/usage limit reached/);
     // a model that echoes the prompt's format line (which contains a placeholder runner) still gets read
     expect(await run(text('形式: {"runner": "<候補のいずれか>", "reason": "…"}\n答え: {"runner": "codex", "reason": "こちら"}'))).toMatchObject({ runner: "codex" });
     // …and an answer nested inside a wrapper object is found, not just the outermost one
-    expect(await run(text('{"thinking": "まよった", "answer": {"runner": "dak", "reason": "ローカル"}}'))).toMatchObject({ runner: "dak", reason: "ローカル" });
+    expect(await run(text('{"thinking": "まよった", "answer": {"runner": "custom:sample", "reason": "ローカル"}}'))).toMatchObject({ runner: "custom:sample", reason: "ローカル" });
     // an answer that already arrived is not voided by a later ask or error (plan mode makes Claude reach for ExitPlanMode)
     expect(await run([{ t: "message.delta", role: "assistant", text: '{"runner": "codex", "reason": "済んだ"}' }, { t: "permission.ask", id: "p1", kind: "other", tool: "ExitPlanMode", detail: "計画を承認" }])).toMatchObject({ runner: "codex" });
   });
@@ -129,7 +129,7 @@ describe("LlmSuggester (recorded Claude replay)", () => {
   });
 
   test("parseSuggestion reads the first object, fenced or after prose", () => {
-    expect(parseSuggestion('```json\n{"runner": "dak", "reason": "ローカルで足りる"}\n```', ["dak"])).toEqual({ runner: "dak", reason: "ローカルで足りる" });
+    expect(parseSuggestion('```json\n{"runner": "custom:sample", "reason": "ローカルで足りる"}\n```', ["custom:sample"])).toEqual({ runner: "custom:sample", reason: "ローカルで足りる" });
     expect(parseSuggestion('考えました。{"runner": "claude", "reason": "対話が要る"} 以上です', ["claude"])).toEqual({ runner: "claude", reason: "対話が要る" });
     expect(parseSuggestion('{"runner": "claude", "reason": "  "}', ["claude"]).reason).toBe("（理由なし）");
     // a leading object that is not a suggestion must not stop the search

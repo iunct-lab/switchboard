@@ -22,7 +22,7 @@
 export const FAKE_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 export const FAKE_REPORT = "# report\nall good\n";
 
-export function startFakeAdk(port = 0, app = "dak_agent") {
+export function startFakeAdk(port = 0, app = "sample_app") {
   const sessions = new Map<string, unknown[]>();
   const received: Array<{ session_id: string; parts: unknown[] }> = [];
   const requests: Array<{ path: string; authorization: string | null }> = [];
@@ -56,7 +56,7 @@ export function startFakeAdk(port = 0, app = "dak_agent") {
         const text = body.new_message.parts[0]?.text ?? "";
         const fr = body.new_message.parts[0]?.functionResponse;
         const enc = new TextEncoder();
-        const base = { invocationId: id, author: "dak_agent", modelVersion: "fake-1", actions: { stateDelta: {}, artifactDelta: {}, requestedAuthConfigs: {}, requestedToolConfirmations: {} } };
+        const base = { invocationId: id, author: "sample_app", modelVersion: "fake-1", actions: { stateDelta: {}, artifactDelta: {}, requestedAuthConfigs: {}, requestedToolConfirmations: {} } };
         const ev = (o: unknown) => enc.encode(`data: ${JSON.stringify({ ...base, ...(o as object) })}\n\n`);
         const stream = new ReadableStream<Uint8Array>({
           async start(c) {

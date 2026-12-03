@@ -5,7 +5,7 @@ import type { RunnerId, Workspace } from "@switchboard/protocol";
 /**
  * The prompt prefix "改善 →" on Home puts in front of a request. It used to be one hard-coded paragraph about Switchboard,
  * so switching the Workspace select left an instruction that still said "you are working in Switchboard" — a request for
- * another repository (DAK, say) could not be phrased. Now the daemon writes it per workspace: the meta workspace keeps its
+ * another repository (an ADK app, say) could not be phrased. Now the daemon writes it per workspace: the meta workspace keeps its
  * architecture map, any other repository gets what can be read off its tree (layout, instruction files, test / run commands).
  * The text ends with the "やってほしいこと:" marker; everything the user types after it is the request itself.
  */

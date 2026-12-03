@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read   # Private リポジトリの checkout に必要（DAK は Public なので不要だった）
+  contents: read   # Private リポジトリの checkout に必要（Public なら不要）
   issues: write
 
 jobs:

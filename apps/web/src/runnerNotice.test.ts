@@ -16,17 +16,21 @@ test("unavailableNotice: without a note (or without the daemon's list), what is 
   expect(unavailableNotice(info("claude", false), "claude")).toContain("インストール");
   expect(unavailableNotice(undefined, "claude")).toContain("claude が PATH にありません");
   expect(unavailableNotice(undefined, "codex")).toContain("curl -fsSL https://chatgpt.com/codex/install.sh | sh");
-  expect(unavailableNotice(undefined, "dak")).toContain("docker compose up");
   // an ADK server added in Settings: its label, else its id
   expect(unavailableNotice({ ...info("custom:sample", false), label: "Sample" }, "custom:sample")).toBe("Sample に到達できません");
   expect(unavailableNotice(undefined, "custom:sample")).toBe("custom:sample に到達できません");
 });
 
+test("unavailableNotice: an unreachable runner added in Settings shows its own note, with its name and URL", () => {
+  const note = 'Cannot reach "Sample agent" at http://127.0.0.1:9';
+  expect(unavailableNotice({ ...info("custom:sample", false, note), label: "Sample agent" }, "custom:sample")).toBe(note);
+});
+
 test("unavailableNotices: the listed runners that cannot be used; none before the daemon listed them", () => {
   expect(unavailableNotices(undefined)).toEqual([]);
-  expect(unavailableNotices([info("claude", true), info("codex", false, "no codex"), info("dak", false)])).toEqual([
+  expect(unavailableNotices([info("claude", true), info("codex", false, "no codex"), info("custom:sample", false)])).toEqual([
     { id: "codex", text: "no codex" },
-    { id: "dak", text: expect.stringContaining("docker compose up") },
+    { id: "custom:sample", text: "custom:sample に到達できません" },
   ]);
 });
 

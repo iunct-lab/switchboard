@@ -269,5 +269,5 @@ test("conditions: an entry that uses mergeGate, which the callers do not know, s
 test("conditions: entryConditions gives runner, review, reviewer, task and backlog, and no runner for one that is not a condition", () => {
   expect(entryConditions({ runner: "claude", review: "other", local: false })).toEqual({ runner: "claude", review: "other", reviewer: "codex", task: "in", backlog: "github" });
   expect(entryConditions({ runner: "codex", review: "same", local: true })).toEqual({ runner: "codex", review: "same", reviewer: "codex", task: "in", backlog: "app" });
-  expect(entryConditions({ runner: "dak", review: "other", local: false })).toEqual({ review: "other", task: "in", backlog: "github" });
+  expect(entryConditions({ runner: "custom:sample", review: "other", local: false })).toEqual({ review: "other", task: "in", backlog: "github" });
 });

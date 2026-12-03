@@ -76,7 +76,7 @@ describe("check-models", () => {
       const db = new Database(path);
       db.exec("CREATE TABLE ledger (runner TEXT NOT NULL, model TEXT, source TEXT NOT NULL)");
       const add = db.prepare("INSERT INTO ledger (runner, model, source) VALUES (?, ?, ?)");
-      for (const row of [["claude", "claude-opus-6[1m]", "unpriced"], ["claude", "claude-opus-6[1m]", "unpriced"], ["codex", "gpt-6-typo", "unpriced"], ["codex", "gpt-6-sol", "reported"], ["dak", "llamacpp", "unpriced"], ["codex", null, "unpriced"]]) add.run(...(row as [string, string | null, string]));
+      for (const row of [["claude", "claude-opus-6[1m]", "unpriced"], ["claude", "claude-opus-6[1m]", "unpriced"], ["codex", "gpt-6-typo", "unpriced"], ["codex", "gpt-6-sol", "reported"], ["sample", "llamacpp", "unpriced"], ["codex", null, "unpriced"]]) add.run(...(row as [string, string | null, string]));
       db.close();
       const names = unpricedLedgerNames(path);
       expect(names).toEqual([{ runner: "claude", model: "claude-opus-6[1m]" }, { runner: "codex", model: "gpt-6-typo" }]);

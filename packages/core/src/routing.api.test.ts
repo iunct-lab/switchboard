@@ -25,7 +25,7 @@ describe("core daemon", () => {
     expect((await post("/api/tasks/suggest", { cwd: dir, title: "typo", prompt: "fix the typo" })).ruleId).toBe("fallback");
     // the client cannot dictate the recorded suggestion: it is recomputed from the prompt ("PR review" → the codex rule is
     // skipped, only claude is registered) and compared with the chosen runner
-    const t = await post("/api/tasks", { cwd: dir, title: "PR review", prompt: "p", runner: "claude", routing: { suggested: "dak", ruleId: "forged", reason: "x" } });
+    const t = await post("/api/tasks", { cwd: dir, title: "PR review", prompt: "p", runner: "claude", routing: { suggested: "custom:sample", ruleId: "forged", reason: "x" } });
     expect(t.routing).toEqual({ suggested: "claude", ruleId: "fallback", reason: expect.any(String), overridden: false, suggestedModel: null, chosenModel: null, llm: null });
     expect((await post("/api/tasks/suggest", { cwd: dir, title: "typo", prompt: "fix the typo" })).ruleId).toBe("previous");
     await waitFor(async () => (await getTask(t.id)).task.status === "waiting");
@@ -187,7 +187,6 @@ describe("core daemon", () => {
     { ruleId: "multi-repo", body: { title: "x", prompt: "y", scopeExtra: true } },
     { ruleId: "design-research", body: { title: "t", prompt: "この設計を比較して" } },
     { ruleId: "self-dev", body: { title: "x", prompt: "y", meta: true } },
-    { ruleId: "maintenance-routine", body: { title: "t", prompt: "nightly の deps トリアージ", kind: "maintenance" } },
     { ruleId: "single-repo-long", body: { title: "PR review", prompt: "p" } },
     { ruleId: "fallback", body: { title: "typo", prompt: "fix the typo" } },
   ];
@@ -528,14 +527,14 @@ describe("core daemon", () => {
 
       expect(c.tasks.attachLlmSuggestion(t.id, { runner: "codex", reason: "1 回目" })).not.toBeNull();
       broadcasts.mockClear();
-      expect(c.tasks.attachLlmSuggestion(t.id, { runner: "dak", reason: "2 回目" })).toBeNull();
+      expect(c.tasks.attachLlmSuggestion(t.id, { runner: "custom:sample", reason: "2 回目" })).toBeNull();
       expect(c.db.getTask(t.id)?.routing?.llm).toEqual({ runner: "codex", reason: "1 回目" });
       expect(c.db.routingLog().filter((r) => r.taskId === t.id).map((r) => r.suggestedBy).sort()).toEqual(["llm", "rule"]);
 
       // a log row already there is not added to, whatever the task's own field says
       const seen = c.db.getTask(t.id)!;
       c.db.sqlite.query("UPDATE tasks SET routing = ? WHERE id = ?").run(JSON.stringify({ ...seen.routing, llm: null }), t.id);
-      expect(c.tasks.attachLlmSuggestion(t.id, { runner: "dak", reason: "3 回目" })).toBeNull();
+      expect(c.tasks.attachLlmSuggestion(t.id, { runner: "custom:sample", reason: "3 回目" })).toBeNull();
       expect(c.db.routingLog().filter((r) => r.taskId === t.id)).toHaveLength(2);
 
       expect(c.tasks.attachLlmSuggestion("task_missing", { runner: "codex", reason: "無い" })).toBeNull();
@@ -576,7 +575,7 @@ describe("core daemon", () => {
       expect(await fetch(`${b}/api/routing/stats`).then(j)).toEqual({ rule: { total: 0, agreed: 0 }, llm: { total: 0, agreed: 0 }, otherTotal: 0, days: 7, byRunner: [] });
       log("task_a", "rule", "claude", "claude", now); // rule agreed
       log("task_b", "rule", "codex", "claude", now); // rule missed
-      log("task_c", "llm", "dak", "dak", now); // llm agreed
+      log("task_c", "llm", "custom:sample", "custom:sample", now); // llm agreed
       log("task_old", "rule", "claude", "claude", now - 40 * 24 * 3600 * 1000); // outside the 30-day window
       expect(await fetch(`${b}/api/routing/stats?days=30`).then(j)).toEqual({
         rule: { total: 2, agreed: 1 },
@@ -595,7 +594,7 @@ describe("core daemon", () => {
       expect(await fetch(`${b}/api/routing/stats?days=365`).then(j)).toMatchObject({ days: 90 });
       for (const q of ["?days=nonsense", "?days=", "?days=0", "?days=-3"]) expect(await fetch(`${b}/api/routing/stats${q}`).then(j)).toMatchObject({ days: 7 });
       // a row from a source this version does not know is counted, not dropped: the card must not claim "no records"
-      c.db.sqlite.query("INSERT INTO routing_log (task_id, workspace_id, cwd, suggested, rule_id, reason, chosen, ts, suggested_by) VALUES ('task_f', NULL, ?, 'dak', 'x', 'y', 'dak', ?, 'oracle')").run(h, now);
+      c.db.sqlite.query("INSERT INTO routing_log (task_id, workspace_id, cwd, suggested, rule_id, reason, chosen, ts, suggested_by) VALUES ('task_f', NULL, ?, 'custom:sample', 'x', 'y', 'custom:sample', ?, 'oracle')").run(h, now);
       expect(await fetch(`${b}/api/routing/stats?days=30`).then(j)).toMatchObject({ otherTotal: 1, llm: { total: 3 } });
     } finally {
       await c.stop();
@@ -614,7 +613,7 @@ describe("core daemon", () => {
       c.db.sqlite.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, origin, shadow_stopped, outcome, created_at, updated_at, status_at) VALUES (?, NULL, ?, ?, ?, '[]', 'done', 'switchboard', 0, ?, ?, ?, ?)").run(id, id, chosen, h, outcome, ts, ts + durationMs, ts + durationMs);
       const row = c.db.sqlite.query("INSERT INTO routing_log (task_id, workspace_id, cwd, suggested, rule_id, reason, chosen, ts, suggested_by) VALUES (?, NULL, ?, ?, 'r', 'why', ?, ?, ?)");
       row.run(id, h, chosen, chosen, ts, "rule");
-      if (llm) row.run(id, h, "dak", chosen, ts, "llm");
+      if (llm) row.run(id, h, "custom:sample", chosen, ts, "llm");
       if (costUsd) c.db.insertLedger({ taskId: id, runner: chosen, model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, source: "reported", ts });
     };
     try {
@@ -623,7 +622,7 @@ describe("core daemon", () => {
       task("task_x3", "codex", "failed", 0.3, 2000);
       task("task_c1", "claude", "needs_action", 0, 1000, now, true); // (a) rule + llm rows: one task
       task("task_c2", "claude", "finished", 1, 4000);
-      task("task_d1", "dak", "finished", 9, 9000, now - 40 * day); // (b) outside the 30-day window
+      task("task_d1", "custom:sample", "finished", 9, 9000, now - 40 * day); // (b) outside the 30-day window
       task("task_c3", "claude", "judged_later", 0, 0, now - 40 * day); // outside too, and a value this version does not know
       task("task_c4", "claude", "toString", 0, 0, now - 40 * day); // not an own key of the counts either
       const stats = (await fetch(`${b}/api/routing/stats?days=30`).then(j)) as RoutingStats;
@@ -632,10 +631,10 @@ describe("core daemon", () => {
         { runner: "codex", total: 3, outcomes: { finished: 2, needs_action: 0, waits: 0, failed: 1, unknown: 0 }, medianCostUsd: 0.3, medianDurationMs: 2000 },
         // an even count the mean of the middle two
         { runner: "claude", total: 2, outcomes: { finished: 1, needs_action: 1, waits: 0, failed: 0, unknown: 0 }, medianCostUsd: 0.5, medianDurationMs: 2500 },
-      ]); // (d) dak has no record in the window, so no entry; most tasks first
+      ]); // (d) custom:sample has no record in the window, so no entry; most tasks first
       expect(stats.llm.total).toBe(1); // the LLM row still counts for agreement
       const wide = (await fetch(`${b}/api/routing/stats?days=90`).then(j)) as RoutingStats;
-      expect(wide.byRunner.map((r) => [r.runner, r.total])).toEqual([["claude", 4], ["codex", 3], ["dak", 1]]); // ties by name
+      expect(wide.byRunner.map((r) => [r.runner, r.total])).toEqual([["claude", 4], ["codex", 3], ["custom:sample", 1]]); // ties by name
       expect(wide.byRunner[0]!.outcomes).toEqual({ finished: 1, needs_action: 1, waits: 0, failed: 0, unknown: 2 });
     } finally {
       await c.stop();

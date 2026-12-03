@@ -34,8 +34,8 @@ test("changeMarks: none / the pass of the head and base now / a base moved since
   expect(changeMarks([...marked, { body: `[local-ci] fail ${H} base=${B}`, createdAt: at(4) }], refs).localCi).toBe("fail");
   // a fail of an older base is a fail, as merge-gate says it
   expect(changeMarks([{ body: `[local-ci] fail ${H} base=${B2}`, createdAt: at(4) }], refs).localCi).toBe("fail");
-  // a [dak] review is not a main review
-  expect(changeMarks([{ body: "[dak] review", createdAt: at(1) }], refs).review).toBeNull();
+  // a [sample] review is not a main review
+  expect(changeMarks([{ body: "[sample] review", createdAt: at(1) }], refs).review).toBeNull();
 });
 
 test("changeMarks reads a gate-support recheck pass of the head, and not one of another head", () => {

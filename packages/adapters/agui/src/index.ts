@@ -48,7 +48,7 @@ export function createAguiAdapter(options: AguiAdapterOptions): RunnerAdapter {
     permissionModes: [],
     // AG-UI has no way to ask for a server's state. Reachability only: any HTTP answer means something listens (a POST-only
     // route answers GET with 405, an authenticated one with 401). The note is always set: the runner list reads a runner
-    // with no note as DAK (apps/web/src/components/Home.tsx).
+    // with no note as a built-in runner (apps/web/src/components/Home.tsx).
     async detect(): Promise<RunnerDetection> {
       try {
         const r = await fetch(o.baseUrl, { method: "GET", headers: authHeaders(o), signal: AbortSignal.timeout(o.timeoutMs) });

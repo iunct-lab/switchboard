@@ -22,7 +22,7 @@ export const NAV_EN = ["Switchboard", "Home", "Task", "Knowledge", "Ledger", "In
 
 /** Names kept as they are inside any string: products, runners, external services, protocols and units. Longest first when matched. */
 export const PROPER_NOUNS = [
-  "Switchboard", "Claude Code", "Claude", "Codex", "DAK", "GitHub", "GitHub Actions", "Actions", "Project", "Issue", "PR", "Milestone",
+  "Switchboard", "Claude Code", "Claude", "Codex", "GitHub", "GitHub Actions", "Actions", "Project", "Issue", "PR", "Milestone",
   "MCP", "Workspace MCP", "CLI", "API", "URL", "JSON", "SSE", "CDP", "SQLite", "Bun", "AWS", "EC2", "S3", "CloudFront", "SSO",
   "LLM", "VS Code", "Cursor", "FTS5", "Git", "git", "CPU", "RSS", "PNG", "HTML", "CSS", "Markdown",
   // git's names for a PR's two refs

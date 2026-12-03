@@ -41,7 +41,7 @@ describe("pr push-rebased", () => {
       expect(pushRebased(f.git)).toEqual({ ok: false, message: `既定の枝 ${head} は書き直しません` });
       expect(f.pushes()).toEqual([]);
     }
-    const f = fakeGit({ head: "dak/12-x" });
+    const f = fakeGit({ head: "sample/12-x" });
     expect(pushRebased(f.git).ok).toBe(true);
   });
 

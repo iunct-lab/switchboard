@@ -38,7 +38,7 @@ function madeUpPbi(marks = true): RawPbi {
       { number: 12, createdAt: at("09:59"), closedAt: at("11:18"), comments: [...m(c("10:20", "着手（/pbi-complete #10）")), c("10:26", "PR: #22")],
         pullRequests: [pr(22, "10:25", "11:17", [...m(c("10:27", "[codex] review"), c("10:35", "[codex] review（見直し）")), c("10:45", "## レビュー対応")])] },
       { number: 13, createdAt: at("10:00"), closedAt: at("11:49"), comments: [...m(c("10:40", "<!-- parallel-guard:task-claim -->")), c("10:46", "PR: #23")],
-        pullRequests: [pr(23, "10:45", "11:48", [...m(c("10:48", "[dak] review"), c("11:00", "[claude] review（見直し）"), c("11:10", "[claude] review（見直し）")), c("11:12", "## レビュー対応")])] },
+        pullRequests: [pr(23, "10:45", "11:48", [...m(c("10:48", "[sample] review"), c("11:00", "[claude] review（見直し）"), c("11:10", "[claude] review（見直し）")), c("11:12", "## レビュー対応")])] },
     ],
   };
 }
@@ -103,6 +103,25 @@ describe("flow", () => {
     // an answer with no name closes every ask before it, as before: 10:00–10:30, then nothing is left for 11:00
     raw.comments = [comment("10:00", "## 判断待ち"), comment("10:10", "## 判断待ち"), comment("10:30", "## 回答"), comment("11:00", "## 回答")];
     expect(flowOfPbi(raw, null).userWaitMs).toBe(30 * MIN);
+  });
+
+  test("a review mark of a name not in any list (sample) is counted, and the counts of [codex] and [claude] marks do not change", () => {
+    const raw = madeUpPbi();
+    const f = flowOfPbi(raw, null);
+    // PR 21: [claude] x2; PR 22: [codex] x2; PR 23: [sample] + [claude] x2
+    expect(f.reviewRounds).toEqual([2, 2, 3]);
+    const marks = raw.subIssues.flatMap((t) => t.pullRequests.flatMap((p) => p.comments.map((x) => x.body)));
+    expect(marks.filter((b) => b.startsWith("[claude] review")).length).toBe(4);
+    expect(marks.filter((b) => b.startsWith("[codex] review")).length).toBe(2);
+    expect(marks.filter((b) => b.startsWith("[sample] review")).length).toBe(1);
+  });
+
+  test("a [subagent] review, the kit's mark for a review that is not counted, is no round", () => {
+    const raw = madeUpPbi();
+    const before = flowOfPbi(raw, null).reviewRounds;
+    const pr = raw.subIssues[0]!.pullRequests[0]!;
+    pr.comments = [...pr.comments, { ...pr.comments[0]!, body: "[subagent] review" }];
+    expect(flowOfPbi(raw, null).reviewRounds).toEqual(before);
   });
 
   test("a PR that closes several Tasks counts once", () => {

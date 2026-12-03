@@ -15,9 +15,9 @@ describe("task outcome", () => {
   const ok = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
   const failing: AgentEvent[] = [...ok.filter((e) => e.t !== "session.end"), { t: "session.end", status: "error", summary: "boom" }];
   const post = (url: string, body?: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }).then(j);
-  /** claude asks for a permission, codex ends in error, dak ends ok (lingering, so a reply reuses the process). */
+  /** claude asks for a permission, codex ends in error, custom:sample ends ok (lingering, so a reply reuses the process). */
   const daemon = (h: string) =>
-    startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { lingers: true }), fakeAdapter(failing, { id: "codex" }), fakeAdapter(ok, { id: "dak", lingers: true })], { port: 0, selfdevChecks: false });
+    startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { lingers: true }), fakeAdapter(failing, { id: "codex" }), fakeAdapter(ok, { id: "custom:sample", lingers: true })], { port: 0, selfdevChecks: false });
 
   test("the rule sets the outcome on a status change; it reaches GET /api/tasks/:id and task.updated; a new turn clears 確認済み", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-outcome-"));
@@ -57,7 +57,7 @@ describe("task outcome", () => {
       expect((await get(x.id)).outcome).toBe("failed");
 
       // (d) a turn that ends ok → unknown (the judge reads the reply)
-      const d = await create("dak", "ok");
+      const d = await create("custom:sample", "ok");
       await waitFor(async () => (await get(d.id)).status === "done");
       expect(await get(d.id)).toMatchObject({ outcome: "unknown", reviewedAt: null });
 
@@ -114,7 +114,7 @@ describe("task outcome", () => {
         if (msg.type === "task.updated") updates.push(msg.task);
       };
       const get = async (id: string): Promise<Task> => (await fetch(`${b}/api/tasks/${id}`).then(j)).task;
-      const t = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "dak" });
+      const t = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "custom:sample" });
       await waitFor(async () => (await get(t.id)).status === "done");
       const before = await get(t.id);
       const set = (body: unknown) => fetch(`${b}/api/tasks/${t.id}/outcome`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -166,7 +166,7 @@ describe("task outcome", () => {
     const c = await daemon(h);
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
-      const t = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "dak" });
+      const t = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "custom:sample" });
       await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "done");
       const keys = Object.keys(TaskSummary.shape).sort();
       const listed = (await fetch(`${b}/api/tasks`).then(j)) as Array<Record<string, unknown>>;
@@ -194,7 +194,7 @@ describe("task outcome", () => {
     try {
       const get = async (id: string): Promise<Task> => (await fetch(`${b}/api/tasks/${id}`).then(j)).task;
       const ids = async (q = "") => ((await fetch(`${b}/api/tasks${q}`).then(j)) as TaskSummary[]).map((t) => t.id);
-      const t = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "dak" });
+      const t = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "custom:sample" });
       await waitFor(async () => (await get(t.id)).status === "done");
       const before = await get(t.id);
       expect(before.archivedAt).toBeNull();
@@ -247,7 +247,7 @@ describe("task outcome", () => {
       }
       expect((await set(e.id, { reviewed: true })).status).toBe(200);
       expect(await get(e.id)).toMatchObject({ outcome: "failed" });
-      const d = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "dak" });
+      const d = await post(`${b}/api/tasks`, { cwd: h, title: "ok", prompt: "p", runner: "custom:sample" });
       await waitFor(async () => (await get(d.id)).status === "done");
       expect((await set(d.id, { outcome: "finished" })).status).toBe(200);
       // a status that stores only unknown (idle: a reply waits for a run slot) refuses a person's outcome too
@@ -336,14 +336,14 @@ describe("task status transitions", () => {
 
   test("abort: a waiting task becomes aborted / failed; a done task stays done", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-abort-"));
-    const c = await boot(h, [fakeAdapter(SCRIPT, { lingers: true }), fakeAdapter(ok, { id: "dak", lingers: true })]);
+    const c = await boot(h, [fakeAdapter(SCRIPT, { lingers: true }), fakeAdapter(ok, { id: "custom:sample", lingers: true })]);
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       const w = await post(`${b}/api/tasks`, { cwd: h, title: "w", prompt: "p", runner: "claude" }).then(j);
       await waitFor(async () => c.db.getTask(w.id)?.status === "waiting");
       await post(`${b}/api/tasks/${w.id}/abort`);
       expect(c.db.getTask(w.id)).toMatchObject({ status: "aborted", outcome: "failed" });
-      const d = await post(`${b}/api/tasks`, { cwd: h, title: "d", prompt: "p", runner: "dak" }).then(j);
+      const d = await post(`${b}/api/tasks`, { cwd: h, title: "d", prompt: "p", runner: "custom:sample" }).then(j);
       await waitFor(async () => c.db.getTask(d.id)?.status === "done");
       await post(`${b}/api/tasks/${d.id}/abort`);
       expect(c.db.getTask(d.id)).toMatchObject({ status: "done", outcome: "unknown" });
@@ -355,10 +355,10 @@ describe("task status transitions", () => {
 
   test("a reply to a done task starts a new turn: running / unknown, then done", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-reply-"));
-    const c = await boot(h, [fakeAdapter(ok, { id: "dak", lingers: true })]);
+    const c = await boot(h, [fakeAdapter(ok, { id: "custom:sample", lingers: true })]);
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
-      const t = await post(`${b}/api/tasks`, { cwd: h, title: "t", prompt: "p", runner: "dak" }).then(j);
+      const t = await post(`${b}/api/tasks`, { cwd: h, title: "t", prompt: "p", runner: "custom:sample" }).then(j);
       await waitFor(async () => c.db.getTask(t.id)?.status === "done");
       c.db.updateTask(t.id, { outcome: "finished" });
       const sent = await post(`${b}/api/tasks/${t.id}/send`, { text: "again" });
@@ -453,19 +453,19 @@ describe("task status transitions", () => {
 
   test("an adapter whose start() throws leaves error / failed, for a new task and for a reply to a done one", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-start-fail-"));
-    const inner = fakeAdapter(ok, { id: "dak" });
+    const inner = fakeAdapter(ok, { id: "custom:sample" });
     let fail = false;
     const flaky: RunnerAdapter = { ...inner, start: (o, emit) => { if (fail) throw new Error("boom"); return inner.start(o, emit); } };
     const c = await boot(h, [flaky]);
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
-      const t = await post(`${b}/api/tasks`, { cwd: h, title: "t", prompt: "p", runner: "dak" }).then(j);
+      const t = await post(`${b}/api/tasks`, { cwd: h, title: "t", prompt: "p", runner: "custom:sample" }).then(j);
       await waitFor(async () => c.db.getTask(t.id)?.status === "done");
       fail = true;
       const sent = await post(`${b}/api/tasks/${t.id}/send`, { text: "again" });
       expect(sent.status).toBeGreaterThanOrEqual(400);
       expect(c.db.getTask(t.id)).toMatchObject({ status: "error", outcome: "failed" });
-      const n = await post(`${b}/api/tasks`, { cwd: h, title: "n", prompt: "p", runner: "dak" });
+      const n = await post(`${b}/api/tasks`, { cwd: h, title: "n", prompt: "p", runner: "custom:sample" });
       expect(n.status).toBeGreaterThanOrEqual(400);
       const rows = c.db.listTasks().filter((x) => x.title === "n");
       expect(rows.map((x) => [x.status, x.outcome])).toEqual([["error", "failed"]]);

@@ -34,7 +34,7 @@ const SITE = /import\.meta\.(dir|dirname|url|path|file|filename)|findRepoRoot\(|
  */
 export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> = {
   // the template's choices for a workspace without its own file; the `cwd = process.cwd()` defaults find the nearest ops.config.json, the release root's when a caller passes none
-  "ops-kit/src/config.ts": { sites: 14, reads: ["ops-kit/template/ops.config.json", "ops.config.json"] },
+  "ops-kit/src/config.ts": { sites: 15, reads: ["ops-kit/template/ops.config.json", "ops.config.json"] },
   // `cwd` only names the folder git asks for the origin remote in (git's own data, no file of the tree)
   "ops-kit/src/gh.ts": { sites: 1, reads: [] },
   // the working folder is written into the slot holder's record, nothing is read from it

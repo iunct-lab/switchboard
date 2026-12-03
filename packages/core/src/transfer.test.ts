@@ -472,7 +472,7 @@ describe("import", () => {
     expect(readdirSync(b.home)).toEqual([]);
   });
 
-  test("import round-trips file names with dakuten as they are (NFC), which macOS tar would have written as NFD", async () => {
+  test("import round-trips file names with voiced kana as they are (NFC), which macOS tar would have written as NFD", async () => {
     const { cfg } = fakeHistory(join(tmp, "na"));
     const name = "タスクに添付ができない.md".normalize("NFC");
     mkdirSync(join(cfg.knowledgeDir, "notes"));

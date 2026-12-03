@@ -50,6 +50,28 @@ function section(body: string, name: string): string {
   return out.join("\n");
 }
 
+/**
+ * What an Issue says it is for, in its own words (not a summary): a PBI's `## ユーザーストーリー` and a Task's `## やること`,
+ * their first paragraph; a request's `## 要望` without the lines that open or close a fence. Cut at `max` characters; "" = no such section.
+ */
+export function aimOf(body: string, kind: "pbi" | "task" | "request", max = 400): string {
+  const text = body.replace(/\r\n/g, "\n");
+  let words: string;
+  if (kind === "request") {
+    let fence: string | null = null;
+    const kept: string[] = [];
+    for (const line of section(text, "要望").split("\n")) {
+      const before: string | null = fence;
+      fence = fenceAfter(fence, line);
+      if (before === fence) kept.push(line);
+    }
+    words = kept.join("\n").trim();
+  } else {
+    words = section(text, kind === "pbi" ? "ユーザーストーリー" : "やること").trim().split(/\n\s*\n/)[0]!.trim();
+  }
+  return words.length > max ? `${words.slice(0, max)}…` : words;
+}
+
 /** The Issue a PBI came from: the first `#N` in its `## 元要望` section (null when it says "なし"). */
 export function requestOf(body: string): number | null {
   const origin = /^## 元要望\s*\n([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(body)?.[1] ?? "";

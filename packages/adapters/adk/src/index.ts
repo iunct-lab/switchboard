@@ -5,7 +5,7 @@ import { attachmentParts, confirmationMessage, createAdkParserState, createSsePa
 export * from "./parse.ts";
 
 /**
- * A runner for one ADK server (`adk api_server`, or DAK's agent container): one adapter per configured endpoint.
+ * A runner for one ADK server (`adk api_server`, or an ADK app in a container): one adapter per configured endpoint.
  * Switchboard talks to `POST /run_sse` over SSE and to the session endpoints; it never runs the agent itself.
  * Nothing here is any one agent's: its id, name, app and artifact filter come from the endpoint
  * (docs/design/custom-adapter.md). No A2A.
@@ -34,7 +34,7 @@ export interface AdkAdapterOptions {
    * Idle timeout for the `/run_sse` stream: how long it may go without a single byte before the turn is treated as
    * dead (Bun's fetch `timeout` resets on every byte). Default 2 h. A healthy turn can be silent for many minutes, so
    * this must not be short; it stays finite so a server that died without closing the connection (paused
-   * container, sleeping host, half-open TCP) still ends the turn. Above DAK's own LiteLLM `request_timeout` (6000 s),
+   * container, sleeping host, half-open TCP) still ends the turn. Above the agent's own model-call `request_timeout` (6000 s),
    * so a stalled model call surfaces as the server's error first.
    */
   streamIdleTimeoutMs?: number;

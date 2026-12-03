@@ -6,7 +6,7 @@ import { basename, extname, join } from "node:path";
  * names in `actions.artifactDelta` ({ name: version }), fetched from ADK's REST API. Each is written into the task's
  * attachment directory under a name that is not taken yet (a file there is never overwritten) and returned by path;
  * the adapter emits `artifact(file)` and the daemon registers it as an attachment. Only the version the event names
- * is fetched (no history, no streaming). A name starting with `skipPrefix` is the agent's own (DAK's `tool_output_*` spill of a long
+ * is fetched (no history, no streaming). A name starting with `skipPrefix` is the agent's own (e.g. a `tool_output_*` spill of a long
  * tool output: no tool hands one to the person), so it is not fetched. Without `attachmentDir` nothing is written. One file that cannot be had
  * (fetch refused, no bytes in the reply, the write failed) is an `error` entry; the others still come. `signal` (the
  * turn's abort) stops a fetch in flight.

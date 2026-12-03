@@ -84,7 +84,6 @@ export const home = msgs({
   shadow: { ja: "並走: {runner}", en: "Parallel run: {runner}" },
   shadowLabel: { ja: "並走", en: "Parallel run" },
   defaultTag: { ja: "既定", en: "default" },
-  dakUnreachable: { ja: "DAK の agent（http://127.0.0.1:8000、SWITCHBOARD_DAK_URL で変更）に到達できません。DAK リポジトリで docker compose up", en: "Cannot reach DAK's agent (http://127.0.0.1:8000, changed with SWITCHBOARD_DAK_URL). Run docker compose up in the DAK repository" },
   shadowSame: { ja: "主と同じランナーなので並走しません", en: "Same runner as the primary, so no parallel run" },
   shadowUnread: { ja: "保存した既定を読めなかったため並走しません", en: "Could not read the saved default, so no parallel run" },
   shadowMissing: { ja: "{runner} は未検出のため並走しません", en: "{runner} is not detected, so no parallel run" },

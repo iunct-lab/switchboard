@@ -3,7 +3,7 @@ import { z } from "zod";
 /** The id of a connection the person added in Settings (an ADK server): `custom:<name>`. */
 export const CustomRunnerId = z.templateLiteral(["custom:", z.string()]).refine((id) => /^custom:[a-z0-9][a-z0-9-]{0,31}$/.test(id), "custom:<name> with a-z, 0-9 and -");
 /** Which runner produced a session. Adapters are plugins; any subset may be installed. */
-export const RunnerId = z.union([z.enum(["claude", "codex", "dak"]), CustomRunnerId]);
+export const RunnerId = z.union([z.enum(["claude", "codex"]), CustomRunnerId]);
 export type RunnerId = z.infer<typeof RunnerId>;
 
 export const PermissionKind = z.enum(["exec", "write", "network", "other"]);
@@ -15,7 +15,7 @@ export type PermissionDecision = z.infer<typeof PermissionDecision>;
 
 /** Which Knowledge approval rule matched a permission.ask. */
 export const ApprovalRuleMatch = z.object({
-  /** Knowledge path of the document, e.g. rules/dak.md */
+  /** Knowledge path of the document, e.g. rules/sample.md */
   source: z.string(),
   pattern: z.string(),
   mode: z.enum(["confirm", "allow"]),
@@ -197,7 +197,7 @@ export const AgentEvent = z.discriminatedUnion("t", [
   }),
   /**
    * A file of the task's: one the person attached to the turn that follows, or one the runner made
-   * (DAK's artifacts — recorded after the runner's `artifact(file)`). Always recorded by the daemon, never emitted by an
+   * (an ADK runner's artifacts — recorded after the runner's `artifact(file)`). Always recorded by the daemon, never emitted by an
    * adapter. Bytes: GET /api/attachments/:id.
    */
   z.object({

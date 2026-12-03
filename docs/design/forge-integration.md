@@ -1,6 +1,6 @@
 # Operations on the service that hosts the repository
 
-Importing the backlog, sending edits, and reporting local CI results are split into "what to do" (the common operations) and "how to do it on that service" (the service implementations). The services are GitHub and GitLab (see "GitLab" below). The place to add one is named in "Adding a second service" below. We build no generic provider hierarchy, no registration-type plugins, and no per-runner (Claude / Codex / DAK) branching. PRs and reviews use each service's standard tools (GitHub uses gh; GitLab uses the kit's `mr`, see "MRs and reviews" below).
+Importing the backlog, sending edits, and reporting local CI results are split into "what to do" (the common operations) and "how to do it on that service" (the service implementations). The services are GitHub and GitLab (see "GitLab" below). The place to add one is named in "Adding a second service" below. We build no generic provider hierarchy, no registration-type plugins, and no per-runner (Claude / Codex / an ADK agent) branching. PRs and reviews use each service's standard tools (GitHub uses gh; GitLab uses the kit's `mr`, see "MRs and reviews" below).
 
 ## Target (`ForgeTarget`)
 

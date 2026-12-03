@@ -9,32 +9,36 @@ import { CompositeSuggester, keywordHit, loadRoutingTable, MAX_LLM_REASON, RuleS
 const { table, source } = loadRoutingTable([join(import.meta.dir, "..", "config", "routing.yaml")]);
 /** The suggestion for a context where at least one runner is available (the all-available `base` or a narrower set). */
 const must = (ctx: RoutingContext): RoutingSuggestion => suggestRunner(table, ctx)!;
-const base: RoutingContext = { title: "", prompt: "", scope: ["/repo"], available: new Set(["claude", "codex", "dak"]) };
+const base: RoutingContext = { title: "", prompt: "", scope: ["/repo"], available: new Set(["claude", "codex"]) };
 
 describe("routing rule table", () => {
   test("the shipped routing.yaml parses and has the proposal's rules", () => {
     expect(source).toContain("routing.yaml");
-    expect(table.rules.map((r) => r.id)).toEqual(["status-question", "multi-repo", "design-research", "self-dev", "maintenance-routine", "single-repo-long"]);
+    expect(table.rules.map((r) => r.id)).toEqual(["status-question", "multi-repo", "design-research", "self-dev", "single-repo-long"]);
+  });
+
+  test("the shipped routing.yaml names only the built-in runners", () => {
+    const runners = [...table.rules.map((r) => r.runner), table.fallback.runner];
+    expect(runners.length).toBeGreaterThan(1);
+    for (const r of runners) expect(["claude", "codex"]).toContain(r);
   });
 
   test("multi-repo scope → claude, first match wins even if other rules also match", () => {
-    const s = must({ ...base, scope: ["/a", "/b"], prompt: "依存のトリアージ" });
+    const s = must({ ...base, scope: ["/a", "/b"], prompt: "一括でリファクタ" });
     expect(s.runner).toBe("claude");
     expect(s.ruleId).toBe("multi-repo");
-    expect(s.alternatives.map((a) => a.runner)).toEqual(["dak"]);
+    expect(s.alternatives.map((a) => a.runner)).toEqual(["codex"]);
   });
 
   test("keywords are case-insensitive and searched in title and prompt", () => {
     expect(must({ ...base, title: "PR Review", prompt: "" }).runner).toBe("codex");
     expect(must({ ...base, prompt: "この設計を比較して" }).runner).toBe("claude");
-    expect(must({ ...base, prompt: "nightly の deps トリアージ" }).runner).toBe("dak");
   });
 
   test("an explicit kind qualifies without keywords and is authoritative over keywords", () => {
-    expect(must({ ...base, kind: "maintenance", prompt: "x" }).ruleId).toBe("maintenance-routine");
     expect(must({ ...base, kind: "review", prompt: "x" }).runner).toBe("codex");
-    // the user said "review": the dependency keywords must not re-route to dak
-    expect(must({ ...base, kind: "review", prompt: "依存のトリアージ" }).ruleId).toBe("single-repo-long");
+    // the user said "review": the design keywords must not match the design rule
+    expect(must({ ...base, kind: "review", prompt: "この設計を比較して" }).ruleId).toBe("single-repo-long");
   });
 
   test("ASCII keywords match on word boundaries; CJK keywords match as substrings", () => {
@@ -86,7 +90,7 @@ describe("routing rule table", () => {
       { kind: "review", prompt: "x" },
       { prompt: "typo を直して" },
     ];
-    for (const available of [new Set<RunnerId>(["claude"]), new Set<RunnerId>(["claude", "dak"])]) {
+    for (const available of [new Set<RunnerId>(["claude"]), new Set<RunnerId>(["claude", "codex"])]) {
       for (const input of inputs) {
         const s = must({ ...base, ...input, available });
         expect(available.has(s.runner)).toBe(true);
@@ -117,7 +121,7 @@ describe("routing rule table", () => {
     expect(loadRoutingTable(["/nonexistent/routing.yaml"]).table.rules).toEqual([]);
     const dir = mkdtempSync(join(tmpdir(), "sb-routing-"));
     const bad = join(dir, "routing.yaml");
-    writeFileSync(bad, "version: 1\nrules:\n  - id: typo\n    when: { keyword: [x] }\n    runner: dak\n    reason: r\n");
+    writeFileSync(bad, "version: 1\nrules:\n  - id: typo\n    when: { keyword: [x] }\n    runner: codex\n    reason: r\n");
     const logs: string[] = [];
     const r = loadRoutingTable([bad, join(import.meta.dir, "..", "config", "routing.yaml")], (m) => logs.push(m));
     expect(r.source).toContain("config");
@@ -134,7 +138,7 @@ describe("routing rule table", () => {
 
 describe("CompositeSuggester", () => {
   const rule = new RuleSuggester(() => table);
-  const ctx: RoutingContext = { ...base, title: "PR review", prompt: "" };
+  const ctx: RoutingContext = { ...base, title: "PR review", prompt: "", available: new Set<RunnerId>(["claude", "codex", "custom:sample"]) };
   const never = new AbortController().signal;
   const composite = (primary: Suggester, timeoutMs = 30) => new CompositeSuggester(primary, rule, timeoutMs, () => undefined);
   const answering = (answer: unknown, delayMs = 0): Suggester => ({
@@ -145,8 +149,8 @@ describe("CompositeSuggester", () => {
   });
 
   test("the rule table decides and the primary's answer only rides along", async () => {
-    const out = await composite(answering({ runner: "dak", reason: " ローカルで足りる " })).suggest(ctx, never);
-    expect(out).toMatchObject({ runner: "codex", ruleId: "single-repo-long", llm: { runner: "dak", reason: "ローカルで足りる" } });
+    const out = await composite(answering({ runner: "custom:sample", reason: " ローカルで足りる " })).suggest(ctx, never);
+    expect(out).toMatchObject({ runner: "codex", ruleId: "single-repo-long", llm: { runner: "custom:sample", reason: "ローカルで足りる" } });
   });
 
   test("a primary that is late, throws, or throws synchronously falls back without an unhandled rejection", async () => {
@@ -154,13 +158,13 @@ describe("CompositeSuggester", () => {
     const onUnhandled = (e: Event) => (e.preventDefault(), rejections.push((e as Event & { reason: unknown }).reason));
     addEventListener("unhandledrejection", onUnhandled);
     try {
-      expect((await composite(answering({ runner: "dak", reason: "遅い" }, 300), 30).suggest(ctx, never))!.llm).toBeNull();
+      expect((await composite(answering({ runner: "custom:sample", reason: "遅い" }, 300), 30).suggest(ctx, never))!.llm).toBeNull();
       expect((await composite({ suggest: () => Promise.reject(new Error("runner said no")) }).suggest(ctx, never))!.llm).toBeNull();
       // a non-async implementation can throw before it ever returns a promise (a missing binary: Bun.spawn ENOENT)
       const throwsSync: Suggester = { suggest: () => { throw new Error("ENOENT"); } };
       expect((await composite(throwsSync).suggest(ctx, never))!.llm).toBeNull();
       // a primary that wins the race still leaves the internal deadline promise rejected
-      expect((await composite(answering({ runner: "dak", reason: "速い" })).suggest(ctx, never))!.llm).not.toBeNull();
+      expect((await composite(answering({ runner: "custom:sample", reason: "速い" })).suggest(ctx, never))!.llm).not.toBeNull();
       await new Promise((r) => setTimeout(r, 50));
       expect(rejections).toEqual([]);
     } finally {
@@ -174,10 +178,10 @@ describe("CompositeSuggester", () => {
   });
 
   test("an answer that is not a usable suggestion is dropped instead of reaching the task", async () => {
-    for (const bad of [{ runner: "dak" }, { runner: "dak", reason: "   " }, { runner: "gpt-9", reason: "x" }, { runner: null, reason: "x" }, {}, null]) {
+    for (const bad of [{ runner: "custom:sample" }, { runner: "custom:sample", reason: "   " }, { runner: "gpt-9", reason: "x" }, { runner: null, reason: "x" }, {}, null]) {
       expect((await composite(answering(bad)).suggest(ctx, never))!.llm).toBeNull();
     }
-    const long = await composite(answering({ runner: "dak", reason: "あ".repeat(5000) })).suggest(ctx, never);
+    const long = await composite(answering({ runner: "custom:sample", reason: "あ".repeat(5000) })).suggest(ctx, never);
     expect(long!.llm!.reason).toHaveLength(MAX_LLM_REASON + 1); // truncated, with the ellipsis
   });
 
@@ -188,7 +192,8 @@ describe("CompositeSuggester", () => {
       async suggest(_c, signal) {
         signal.addEventListener("abort", () => (told = true));
         await new Promise((r) => setTimeout(r, 500));
-        return { runner: "dak", reason: "遅い" } as RoutingSuggestion;
+        const late: Pick<RoutingSuggestion, "runner" | "reason"> = { runner: "custom:sample", reason: "遅い" };
+        return late as RoutingSuggestion;
       },
     };
     const p = composite(slow, 10_000).suggest(ctx, ac.signal);

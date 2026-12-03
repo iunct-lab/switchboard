@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * The stages of a PBI's way from the request to its close, each cut by marks the skills always leave (Issue / PR
- * times, the Task's claim comment, the `[codex|claude|dak] review` comment) — not by the Project's Status, whose changes
+ * times, the Task's claim comment, the `[<name>] review` comment) — not by the Project's Status, whose changes
  * through the API leave no event. docs/design/flow-metrics.md.
  */
 export const FlowStage = z.enum(["request", "split", "wait", "build", "review-wait", "review", "close"]);
@@ -23,7 +23,7 @@ export const FlowPbi = z.object({
   stages: z.partialRecord(FlowStage, z.number().nullable()),
   /** Sum of `## 判断待ち` → the next `## 回答` on the PBI and its Tasks (ms). */
   userWaitMs: z.number(),
-  /** Per PR: how many `[codex|claude|dak] review` comments it got. */
+  /** Per PR: how many `[<name>] review` comments it got. */
   reviewRounds: z.array(z.number()),
   /** How many Task Issues (sub-issues) the PBI has; fewer when the list was cut. */
   taskIssues: z.number(),

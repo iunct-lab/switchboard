@@ -13,7 +13,7 @@ import { listedRunners } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 
-/** Scheduler screen: DAK-style nightly jobs, and the morning queue of what needs a person. */
+/** Scheduler screen: nightly jobs, and the morning queue of what needs a person. */
 export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[]; runnerOk: Set<RunnerId>; onOpenTask: (id: string) => void; onOpenSettings: () => void; onError: (msg: string) => void }) {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [queue, setQueue] = useState<Queue | null>(null);

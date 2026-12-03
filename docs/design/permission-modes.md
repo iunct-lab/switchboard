@@ -26,7 +26,7 @@ are not counted (shown as unknown, not 0). The values are in [claude-otel.md](cl
 |---|---|---|---|
 | Claude | `auto` · `acceptEdits` · `default` · `plan` · `dontAsk` · `bypassPermissions` (danger) | `auto` (what an interactive `claude` starts in on Pro / Max / Team) | yes — `set_permission_mode` control request, takes effect immediately (`claude-stream-json.md`) |
 | Codex | `auto` · `on-request` (manual boundary review) · `read-only` · `untrusted` · `full-access` (danger) | `auto` = workspace-write + on-request + auto_review | from the next turn — `turn/start` overrides approvalPolicy / sandboxPolicy / approvalsReviewer (`codex-app-server.md`) |
-| DAK | none (`permissionModes: []`) | — | — (DAK's `require_confirmation` and `mcp.yaml` decide; same as `adk web`) |
+| ADK / AG-UI runners | none (`permissionModes: []`) | — | — (the agent server decides when to ask. ADK: the agent's `require_confirmation` and `mcp.yaml`, the same as `adk web`. AG-UI: the server raises an interrupt and is responsible for honoring the answer) |
 
 Saved answer policies (`回答の方針`, since 2026-10-17) are checked after the Knowledge `confirm` rules and before `allow`; the runner's approval mode and the runner's own refusals are not changed by them.
 

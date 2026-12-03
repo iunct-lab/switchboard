@@ -6,7 +6,7 @@ import { countLabel, fmtMedianDuration, runnerRows } from "../runnerStats.ts";
 import { fmtUsd, OriginTag, pct, RunnerPill } from "./ui.tsx";
 import { jstDay } from "../time.ts";
 import { billingChoices, billingLabel, billingRows, ledgerReadKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
-import { ledgerRunners, listedRunners } from "../runners.ts";
+import { ledgerRunners, listedRunners, runnerClass } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { insights as m } from "../i18n/insights.ts";
 
@@ -216,7 +216,7 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
                 <div className="bar">
                   {RUNNERS.map((r) => {
                     const v = cell(day, r)?.costUsd ?? 0;
-                    return v > 0 ? <i key={r} className={r} style={{ height: `${(v / max) * 100}%` }} title={`${r} ${fmtUsd(v)}`} /> : null;
+                    return v > 0 ? <i key={r} className={runnerClass(r)} style={{ height: `${(v / max) * 100}%` }} title={`${r} ${fmtUsd(v)}`} /> : null;
                   })}
                 </div>
                 <div className="lbl">{day.slice(5).replace("-", "/")}</div>
@@ -227,7 +227,7 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
         <div className="legend">
           {RUNNERS.map((r) => (
             <span key={r}>
-              <i className={r} /> {r}
+              <i className={runnerClass(r)} /> {r}
             </span>
           ))}
         </div>

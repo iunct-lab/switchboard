@@ -1,0 +1,136 @@
+import { describe, expect, test } from "bun:test";
+import type { TaskOverview } from "@switchboard/protocol";
+import { OverviewReader, overviewRows, RELOAD_MS, shouldReload } from "./taskOverview.ts";
+
+const NOW = Date.UTC(2026, 11, 3, 3, 0, 0);
+const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
+  what: { firstRequest: "最初の依頼", stage: null, runner: "claude", model: null, backlog: null, backlogMissing: false },
+  now: null,
+  counts: { turns: 3, tools: 120, toolFailures: 4, elapsedMs: 3_725_000, waitedMs: 90_000, stops: 2, denials: 1 },
+  notable: [],
+  turns: [],
+  lastSeq: 10,
+  ...over,
+});
+const crit = (n: number, checked: boolean) => ({ n, checked, text: `${n}. 条件` });
+
+describe("何の Task か", () => {
+  const withBacklog = (children: TaskOverview["what"]["backlog"] extends infer B ? NonNullable<B>["children"] : never, criteria = [crit(1, true), crit(2, false)]) =>
+    base({ what: { ...base().what, stage: "pbi", backlog: { number: 7131, kind: "pbi", aim: "ねらいの文", criteria, children, fetchedAt: NOW } } });
+  const child = (number: number, over: object = {}) => ({ number, title: `子 ${number}`, closed: false, pulls: [], firstAt: null, lastAt: null, current: false, ...over });
+
+  test("子 Task は 済 / 今 / 未 の印と PR と触れた時刻、触れていないものはそう出る", () => {
+    const r = overviewRows(withBacklog([
+      child(1, { closed: true, pulls: [{ number: 9, state: "MERGED" }], firstAt: NOW - 3600_000, lastAt: NOW - 60_000 }),
+      child(2, { current: true, firstAt: NOW - 600_000, lastAt: NOW }),
+      child(3),
+    ]), NOW);
+    expect(r.what.children.map((c) => [c.number, c.mark, c.markWord])).toEqual([[1, "done", "済"], [2, "now", "今"], [3, "todo", "未"]]);
+    expect(r.what.children[0]!.pulls).toEqual(["PR #9 マージ済み"]);
+    expect(r.what.children[0]!.touched).toContain("11:59");
+    expect(r.what.children[2]!.touched).toBe("まだ触れていない");
+  });
+
+  test("受け入れ条件は n / m、チェック済みと未チェックの頭 3 行を出し、残りは畳む", () => {
+    const criteria = [crit(1, true), crit(2, false), crit(3, true), ...[4, 5, 6, 7, 8].map((n) => crit(n, false))];
+    const c = overviewRows(withBacklog([], criteria), NOW).what.criteria!;
+    expect(c.label).toBe("受け入れ条件 2 / 8");
+    expect(c.shown.map((x) => x.n)).toEqual([1, 2, 3, 4, 5]);
+    expect(c.rest.map((x) => x.n)).toEqual([6, 7, 8]);
+  });
+
+  test("保存値が無いときは最初の依頼の頭と 1 行の説明、題は出さない", () => {
+    const r = overviewRows(base({ what: { ...base().what, stage: "pbi", backlogMissing: true } }), NOW);
+    expect(r.what.aim).toBe("最初の依頼");
+    expect(r.what.note).toBe("Backlog の保存値がありません。最初の依頼の頭を出しています");
+    expect(r.what.criteria).toBeNull();
+    expect(overviewRows(base(), NOW).what.note).toBeNull();
+  });
+});
+
+describe("数字・切り替え・ターン", () => {
+  test("数字は経過と待ちを時間の書式で、数はそのまま", () => {
+    const r = overviewRows(base(), NOW);
+    expect(Object.fromEntries(r.counts)).toMatchObject({ ツール: "120", ツールの失敗: "4", 経過: "1 時間 2 分", 待ち: "1 分 30 秒", 止まり: "2", 拒否: "1" });
+  });
+  test("切り替えは種類の名前つきで、空なら notable は空（「ありません」は画面）", () => {
+    const n = (seq: number, kind: TaskOverview["notable"][number]["kind"]) => ({ ts: NOW, seq, kind, text: kind });
+    const r = overviewRows(base({ notable: (["stop", "denied", "error", "user", "tool-failures"] as const).map((k, i) => n(i, k)) }), NOW);
+    expect(r.notable.map((x) => x.kindWord)).toEqual(["止まり", "拒否", "エラー", "利用者の返信", "失敗"]);
+    expect(overviewRows(base(), NOW).notable).toEqual([]);
+  });
+  test("走っているターンは「実行中」、言葉の無いエラー終了は理由を言う", () => {
+    const turn = (n: number, endedAt: number | null, endedBy: "ok" | "error" | null, result = "") => ({ n, startedAt: NOW - 1000, endedAt, tools: 2, request: "依頼", result, endedBy });
+    const r = overviewRows(base({ turns: [turn(1, NOW, "error"), turn(2, null, null)] }), NOW);
+    expect(r.turns[0]!.result).toBe("エラーで終了");
+    expect(r.turns[1]!.running).toBe(true);
+    expect(r.turns[1]!.span).toContain("実行中");
+  });
+  test("今は走っている Task だけ、最後のツールは名前と要約", () => {
+    expect(overviewRows(base(), NOW).now).toBeNull();
+    const r = overviewRows(base({ now: { turn: 3, lastTool: { name: "Bash", summary: "ls", ts: NOW }, lastSaid: { text: "続けます", ts: NOW } } }), NOW);
+    expect(r.now).toEqual({ turn: "ターン 3", tool: "Bash ls", said: "続けます" });
+  });
+});
+
+describe("読み直す時機", () => {
+  const working = { status: "running", statusAt: 100 } as const;
+  const idle = { status: "done", statusAt: 100 } as const;
+  test("まだ読んでいなければすぐ読む", () => {
+    expect(shouldReload(idle, null, NOW)).toBe(true);
+  });
+  test("働いている Task は 60 秒ごと、それまでは読まない", () => {
+    expect(shouldReload(working, { at: NOW - RELOAD_MS + 1, statusAt: 100 }, NOW)).toBe(false);
+    expect(shouldReload(working, { at: NOW - RELOAD_MS, statusAt: 100 }, NOW)).toBe(true);
+  });
+  test("状態が変わったらすぐ読み、働いていない Task は時間では読み直さない", () => {
+    expect(shouldReload(idle, { at: NOW - 1, statusAt: 99 }, NOW)).toBe(true);
+    expect(shouldReload(idle, { at: NOW - 10 * RELOAD_MS, statusAt: 100 }, NOW)).toBe(false);
+  });
+});
+
+describe("読み直す時機（読み込みの数え方）", () => {
+  const done = { status: "done" as const, statusAt: 1 };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const fake = () => {
+    const calls: Array<{ resolve: (o: TaskOverview) => void; reject: (e: unknown) => void }> = [];
+    const reader = new OverviewReader(() => new Promise((resolve, reject) => calls.push({ resolve, reject })));
+    return { calls, reader };
+  };
+
+  test("タブを隠して捨てた読み込みは数えず、戻ったときに読み直す", async () => {
+    const { calls, reader } = fake();
+    const took: TaskOverview[] = [];
+    reader.read(done, NOW, (o) => took.push(o), () => {});
+    reader.drop();
+    calls[0]!.resolve(base());
+    await flush();
+    expect(took).toEqual([]);
+    reader.read(done, NOW + 1, (o) => took.push(o), () => {});
+    expect(calls).toHaveLength(2);
+    calls[1]!.resolve(base());
+    await flush();
+    expect(took).toHaveLength(1);
+    reader.read(done, NOW + 2, (o) => took.push(o), () => {});
+    expect(calls).toHaveLength(2);
+  });
+
+  test("失敗した読み込みは数えず、次の呼び出しで読み直す。読んでいる間は重ねない", async () => {
+    const { calls, reader } = fake();
+    const failed: unknown[] = [];
+    reader.read(done, NOW, () => {}, (e) => failed.push(e));
+    reader.read(done, NOW, () => {}, (e) => failed.push(e));
+    expect(calls).toHaveLength(1);
+    calls[0]!.reject(new Error("down"));
+    await flush();
+    expect(failed).toHaveLength(1);
+    reader.read(done, NOW + 1, () => {}, () => {});
+    expect(calls).toHaveLength(2);
+  });
+});
+
+test("受け入れ条件を開くと Issue の順に並ぶ", () => {
+  const criteria = [crit(1, true), crit(2, false), crit(3, true), crit(4, false), crit(5, false), crit(6, false), crit(7, true)];
+  const r = overviewRows(base({ what: { ...base().what, backlog: { number: 1, kind: "pbi", aim: "", criteria, children: [], fetchedAt: NOW } } }), NOW);
+  expect(r.what.criteria!.all.map((x) => x.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});

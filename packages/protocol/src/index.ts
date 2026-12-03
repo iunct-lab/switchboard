@@ -20,6 +20,7 @@ export * from "./model/job.ts";
 export * from "./model/knowledge.ts";
 export * from "./model/ledger.ts";
 export * from "./model/ops.ts";
+export * from "./model/overview.ts";
 export * from "./model/perf.ts";
 export * from "./model/policy.ts";
 export * from "./model/preset.ts";

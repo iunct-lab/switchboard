@@ -15,7 +15,7 @@ const second = mkdtempSync(join(tmpdir(), "sb-second-"));
 const task: Task = { id: "t", workspaceId: "ws", title: "", runner: "claude", cwd: root, scope: [root, second], status: "running", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt: 0 };
 const ask = (over: Partial<Extract<AgentEvent, { t: "permission.ask" }>>): Extract<AgentEvent, { t: "permission.ask" }> => ({ t: "permission.ask", id: "p", kind: "write", tool: "Write", input: {}, detail: "", ...over });
 const exec = (command: string) => ask({ kind: "exec", tool: "Bash", input: { command }, detail: command });
-const rules: ApprovalRuleSet[] = [{ source: "rules/dak.md", confirm: ["docker-compose*.yml", ".github/**"], allow: ["*.md", "docs/**", "bun test*", "git status"] }];
+const rules: ApprovalRuleSet[] = [{ source: "rules/sample.md", confirm: ["docker-compose*.yml", ".github/**"], allow: ["*.md", "docs/**", "bun test*", "git status"] }];
 
 describe("approval rules", () => {
   test("glob semantics: *, **, ?, {a,b}, [!x], basename fallback for path patterns; command patterns need cmd: or a space", () => {
@@ -60,7 +60,7 @@ describe("approval rules", () => {
   });
 
   test("confirm beats allow (even for blocked subjects); allow only inside the scope and without shell syntax; no match → ask", () => {
-    expect(evaluate(rules, ask({ input: { file_path: join(root, "docs", "x.md") } }), task)).toMatchObject({ decision: "allow", match: { source: "rules/dak.md", pattern: "*.md", mode: "allow", subject: "docs/x.md" } });
+    expect(evaluate(rules, ask({ input: { file_path: join(root, "docs", "x.md") } }), task)).toMatchObject({ decision: "allow", match: { source: "rules/sample.md", pattern: "*.md", mode: "allow", subject: "docs/x.md" } });
     expect(evaluate(rules, ask({ input: { file_path: join(root, "docker-compose.test.yml") } }), task)).toMatchObject({ decision: "ask", match: { mode: "confirm", pattern: "docker-compose*.yml" } });
     expect(evaluate(rules, ask({ input: { file_path: join(root, ".github", "workflows", "ci.yml") } }), task)).toMatchObject({ decision: "ask", match: { mode: "confirm" } });
     expect(evaluate(rules, ask({ input: { file_path: join(root, "src", "main.ts") } }), task)).toEqual({ decision: "ask" });

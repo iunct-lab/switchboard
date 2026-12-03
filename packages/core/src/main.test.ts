@@ -106,13 +106,11 @@ test("SIGTERM takes the runners' children with the daemon", async () => {
   }
 }, 40_000);
 
-// DAK is opt-in. The URL that points at it is also the switch that registers it.
 type HealthRunner = { id: string; label?: string; available: boolean; note?: string };
 async function bootAndRead(extraEnv: Record<string, string>, seed?: (home: string) => void, check?: (home: string) => void): Promise<{ out: string; runners: string[]; info: HealthRunner[] }> {
   const home = mkdtempSync(join(tmpdir(), "switchboard-test-main-"));
   seed?.(home);
   const env: Record<string, string | undefined> = { ...process.env, SWITCHBOARD_HOME: home, SWITCHBOARD_HOST: "127.0.0.1", SWITCHBOARD_PORT: "0", SWITCHBOARD_CANDIDATE: "1", SWITCHBOARD_HISTORY_POLL_MS: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(home, "none"), SWITCHBOARD_SUPERVISED: "" };
-  delete env.SWITCHBOARD_DAK_URL;
   const p = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], { env: { ...env, ...extraEnv }, stdout: "pipe", stderr: "pipe" });
   try {
     let out = "";
@@ -120,7 +118,7 @@ async function bootAndRead(extraEnv: Record<string, string>, seed?: (home: strin
     const deadline = Date.now() + 20_000;
     let pending = reader.read();
     let seenCodexAt = 0;
-    // the banner lists the runners in order (claude, codex, dak) in one synchronous burst; a short grace lets a dak line follow the codex one
+    // the banner lists the runners in order (claude, codex, then the saved servers) in one synchronous burst; a short grace lets a later line follow the codex one
     while ((!seenCodexAt || Date.now() - seenCodexAt < 300) && Date.now() < deadline) {
       const r = await Promise.race([pending, Bun.sleep(300).then(() => null)]);
       if (!r) continue;
@@ -142,8 +140,8 @@ async function bootAndRead(extraEnv: Record<string, string>, seed?: (home: strin
 }
 
 // A promotion candidate runs on a throwaway copy in a tmpfs home: the migration runs, the copy before it is not taken.
-// The same boot shows the DAK rule: with no SWITCHBOARD_DAK_URL, no dak runner is listed.
-test("main.ts lists no DAK runner unless SWITCHBOARD_DAK_URL is set, and as a candidate migrates an older database without taking the snapshot before it", async () => {
+// The same boot lists the built-in runners only: nothing is registered without a saved entry.
+test("main.ts lists claude and codex only with nothing saved, and as a candidate migrates an older database without taking the snapshot before it", async () => {
   const dbPath = (home: string) => join(home, "switchboard.db");
   const { out, runners } = await bootAndRead({}, (home) => {
     new Db(dbPath(home)).close();
@@ -156,30 +154,22 @@ test("main.ts lists no DAK runner unless SWITCHBOARD_DAK_URL is set, and as a ca
     expect(needsMigration(dbPath(home))).toBe(false);
   });
   expect(out).toMatch(/runner claude/);
-  expect(out).not.toMatch(/runner dak/);
-  expect(runners).not.toContain("dak");
   expect(runners.every((r) => r === "claude" || r === "codex")).toBe(true);
 }, 40_000);
 
-test("main.ts lists DAK when SWITCHBOARD_DAK_URL is set", async () => {
-  const { out, runners } = await bootAndRead({ SWITCHBOARD_DAK_URL: "http://127.0.0.1:1" });
-  expect(out).toMatch(/runner dak\s+unavailable/);
-  expect(runners).toContain("dak");
-}, 40_000);
-
-// the ADK servers saved in Settings are read at start and run as `custom:<name>` with their label, next to the
-// DAK of SWITCHBOARD_DAK_URL; a server that does not answer is listed as unavailable with the reason.
-test("main.ts registers the saved ADK servers as custom:<name> and DAK from SWITCHBOARD_DAK_URL", async () => {
-  const adk = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (new URL(req.url).pathname === "/list-apps" ? Response.json(["x_app", "dak_agent"]) : new Response("no", { status: 404 })) });
+// the ADK servers saved in Settings are read at start and run as `custom:<name>` with their label; a server that does
+// not answer is listed as unavailable with the reason.
+test("a saved ADK entry of any name, with its app and artifact prefix to skip, is listed as custom:<name>", async () => {
+  const adk = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (new URL(req.url).pathname === "/list-apps" ? Response.json(["x_app", "sample_agent"]) : new Response("no", { status: 404 })) });
   try {
     const base = `http://127.0.0.1:${adk.port}`;
-    const { info } = await bootAndRead({ SWITCHBOARD_DAK_URL: base }, (home) => {
+    const { info } = await bootAndRead({}, (home) => {
       const db = new Db(join(home, "switchboard.db"));
       db.setCustomRunners([
         { port: "adk", name: "x", label: "Agent X", url: base, app: "x_app" },
         { port: "adk", name: "gone", label: "Gone", url: "http://127.0.0.1:1", app: "y" },
         { port: "agui", name: "ag", label: "AG agent", url: `${base}/agui`, sendWorkspaceMcp: false },
-        { port: "adk", name: "dak", label: "Saved DAK", url: base, app: "dak_agent" },
+        { port: "adk", name: "plain", label: "Plain agent", url: base, app: "sample_agent", artifactSkipPrefix: "tool_output_" },
       ]);
       db.close();
     });
@@ -188,8 +178,8 @@ test("main.ts registers the saved ADK servers as custom:<name> and DAK from SWIT
     expect(by("custom:ag")).toMatchObject({ label: "AG agent", available: true }); // AG-UI: any HTTP answer is reachable
     expect(by("custom:gone")).toMatchObject({ label: "Gone", available: false });
     expect(by("custom:gone")?.note).toContain("not reachable");
-    expect(by("dak")).toMatchObject({ label: "DAK", available: true });
-    expect(by("custom:dak")).toBeUndefined(); // the variable is DAK's only record
+    expect(by("custom:plain")).toMatchObject({ label: "Plain agent", available: true });
+    expect(by("plain")).toBeUndefined(); // no runner of the bare name
   } finally {
     await adk.stop(true);
   }

@@ -94,7 +94,7 @@ export async function runSuggestionTurn(opts: SuggestionTurnOptions, prompt: str
  * The runner's own read-only mode for a suggestion turn. `undefined` from an adapter that *has* modes would mean
  * "the adapter's default" (Claude `auto`, Codex workspace-write), not "no constraint needed" — so the caller must
  * treat that as "cannot ask this runner safely" rather than as a green light. An adapter with no modes at all
- * (DAK) has no such knob: its own configuration governs what it may do.
+ * (an ADK app, say) has no such knob: its own configuration governs what it may do.
  */
 export function readOnlyMode(adapter: RunnerAdapter): { mode?: string; unconstrained: boolean } {
   const preferred: Record<string, string> = { claude: "plan", codex: "read-only" };

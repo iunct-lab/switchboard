@@ -74,7 +74,7 @@ export abstract class TaskSending extends TaskAdmission {
   /**
    * Follow-up turn. A turn sent to a primary task is copied to its shadow once the primary took it; a turn sent
    * to the shadow itself stays there. A shadow the user stopped (`shadowStopped`, set by abort()) is left alone;
-   * so is one waiting on an approval (a turn pushed into it would end the open confirmation as denied on DAK) — that
+   * so is one waiting on an approval (a turn pushed into it would end the open confirmation as denied on an ADK app) — that
    * is noted on both sides, and the person can send the text to the shadow by hand after answering. Anything else
    * — done, errored, aborted by a daemon restart, mid-turn (queued by the adapter) — gets the copy. A copy that
    * fails (a budget the user put on the shadow, a runner that will not resume) is noted on both transcripts, since
@@ -259,7 +259,7 @@ export abstract class TaskSending extends TaskAdmission {
 
   /**
    * Hand the text to the runner: the live process, or a restart with --resume. `auto` = a turn nobody asked for (a resume, a daemon turn): if it waits in the queue it is marked so. `atts` = the turn's attachments: the
-   * scope must cover their folders, and the adapter gets them with the text (DAK sends the contents).
+   * scope must cover their folders, and the adapter gets them with the text (an ADK app sends the contents).
    */
   private async dispatch(taskId: string, text: string, atts: Attachment[], auto: boolean, going?: () => string | void, held?: Omit<HeldReply, "text" | "going">): Promise<{ task: Task; held: boolean }> {
     // the last check right before each hand-over below; a check that returns a text hands that one over (flushHeldReplies: the replies that passed)

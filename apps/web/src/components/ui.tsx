@@ -3,13 +3,13 @@ import type { GithubBudget, RunnerId, Task, TeleportProgress } from "@switchboar
 import { copyText } from "../clipboard.ts";
 import { jstClock } from "../time.ts";
 import { waitTag } from "../waits.ts";
-import { runnerLabel } from "../runners.ts";
+import { runnerClass, runnerLabel } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { task as m } from "../i18n/task.ts";
 
 export function RunnerPill(props: { runner: RunnerId }) {
   // a runner only a newer daemon knows still shows its id rather than an empty pill
-  return <span className={`pill ${props.runner}`}>{runnerLabel(props.runner)}</span>;
+  return <span className={`pill ${runnerClass(props.runner)}`}>{runnerLabel(props.runner)}</span>;
 }
 
 /** The Workspace a row belongs to; nothing when `name` is null (a single Workspace). */

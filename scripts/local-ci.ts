@@ -480,7 +480,7 @@ export async function incrementalBase(pr: number, repo: string, repoRoot: string
 }
 
 /** The checks of the whole tree that cost seconds and that the added commits can break as easily as the first ones: an incremental run keeps each one the CI has. */
-export const INCREMENTAL_ALSO = ["bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun run licenses:check", "bun scripts/public-docs.ts check"];
+export const INCREMENTAL_ALSO = ["bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun run licenses:check", "bun scripts/public-docs.ts check", "bun ops-kit/src/cli.ts word-check"];
 
 /**
  * The steps of an incremental run: the install, the type check and `bun test` given `files` (none when the CI lacks one

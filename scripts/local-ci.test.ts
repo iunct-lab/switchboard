@@ -252,7 +252,7 @@ describe("local-ci", () => {
     };
     const names = (ran: string[]) => ran.map((r) => (r.startsWith("bun test") ? "bun test" : r));
     // the CI's order: the tree checks an added commit can break (issue numbers in comments, file sizes, the public docs) stay in
-    const INCREMENTAL_RUNS = ["bun install --frozen-lockfile", "bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun run licenses:check", "bun run typecheck", "bun scripts/public-docs.ts check", "bun test './a.test.ts'"];
+    const INCREMENTAL_RUNS = ["bun install --frozen-lockfile", "bun ops-kit/src/cli.ts issue-refs", "bun ops-kit/src/cli.ts word-check", "bun scripts/file-size.ts", "bun run licenses:check", "bun run typecheck", "bun scripts/public-docs.ts check", "bun test './a.test.ts'"];
 
     test("a commit added after the pass: the tests are chosen from its files only, and only install, type check and that bun test run", async () => {
       const { d, ran, calls } = incDeps("selected: 1\na.test.ts  a.ts → a.test.ts");

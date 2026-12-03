@@ -324,7 +324,7 @@ function walk(source: string, entry: string, skip: { dev: number; ino: number })
 /**
  * The ustar header for a regular file (0644; import restores modes from the manifest). A name over 100 bytes or
  * outside ASCII goes in a PAX extended header before it, as UTF-8 exactly as given — Bun.Archive (and /usr/bin/tar,
- * not used: macOS writes names with dakuten as NFD) read it back as is. A size past the 11 octal digits does too.
+ * not used: macOS writes names with voiced kana as NFD) read it back as is. A size past the 11 octal digits does too.
  */
 function tarHeader(name: string, size: number): Uint8Array {
   const pax = paxOf(name, size);

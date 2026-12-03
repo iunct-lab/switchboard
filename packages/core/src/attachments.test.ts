@@ -29,7 +29,7 @@ function fakeAdapter(id: RunnerId, starts: StartOptions[], sends: string[], opts
           if (first) emit({ t: "session.start", runner: id, runnerSessionId: `${id}-sess-${starts.length}`, cwd: startOpts.cwd });
           emit({ t: "message.delta", role: "user", text });
           emit({ t: "message.delta", role: "assistant", text: "ok" });
-          // "make-file": the runner hands back a file it made (DAK's artifacts) — and one it points at elsewhere
+          // "make-file": the runner hands back a file it made (an ADK app's artifacts) — and one it points at elsewhere
           if (text.startsWith("make-file") && startOpts.attachmentDir) {
             mkdirSync(startOpts.attachmentDir, { recursive: true });
             writeFileSync(join(startOpts.attachmentDir, "made.md"), "# made\n");

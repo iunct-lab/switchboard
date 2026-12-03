@@ -781,14 +781,14 @@ describe("backlog-next auth", () => {
 });
 
 test("backlog-next: the unattended stage Task gets no shadow and carries the schedule's budget", async () => {
-  const dakStarts: StartOptions[] = [];
-  const dak: RunnerAdapter = { id: "dak", detect: async () => ({ available: true }), start(opts) { dakStarts.push(opts); return { send() {}, respondPermission() {}, async abort() {}, async close() {}, exited: new Promise(() => {}) }; } };
+  const codexStarts: StartOptions[] = [];
+  const codex: RunnerAdapter = { id: "codex", detect: async () => ({ available: true }), start(opts) { codexStarts.push(opts); return { send() {}, respondPermission() {}, async abort() {}, async close() {}, exited: new Promise(() => {}) }; } };
   home = mkdtempSync(join(tmpdir(), "sb-backlog-"));
   const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-  core = await startServer(cfg, [holdingClaude().adapter, dak], { port: 0, selfdevChecks: false, dryRunRestart: true, gitOrigin: FAKE_ORIGIN, gh: importing(fakeGh().gh) });
+  core = await startServer(cfg, [holdingClaude().adapter, codex], { port: 0, selfdevChecks: false, dryRunRestart: true, gitOrigin: FAKE_ORIGIN, gh: importing(fakeGh().gh) });
   const base = `http://127.0.0.1:${core.server.port}`;
   // a default shadow is saved: the button path would mirror to it, the unattended sweep must not
-  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ shadowRunner: "dak" }) })).status).toBe(200);
+  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ shadowRunner: "codex" }) })).status).toBe(200);
   const id = await backlogNextSchedule(base, 5);
   expect((await runSchedule(base, id)).status).toBe(201);
   expect(core!.db.listTasks()).toHaveLength(2);

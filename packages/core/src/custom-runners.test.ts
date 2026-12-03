@@ -12,9 +12,9 @@ import { startServer, type CoreServer } from "./server.ts";
 const SAMPLE: CustomRunner = { port: "adk", name: "sample", label: "Sample agent", url: "http://127.0.0.1:8100", app: "sample_agent", tokenEnv: "SAMPLE_AGENT_TOKEN" };
 
 describe("custom:<name> ids and the list's shape", () => {
-  test("RunnerId takes the three built-ins and custom:<name>, nothing else", () => {
-    for (const ok of ["claude", "codex", "dak", "custom:sample", "custom:a", "custom:my-agent-2"]) expect(RunnerId.safeParse(ok).success).toBe(true);
-    for (const bad of ["custom:", "custom:Sample", "custom:-x", `custom:${"a".repeat(33)}`, "custom:a b", "gemini", "dak2"]) expect(RunnerId.safeParse(bad).success).toBe(false);
+  test("RunnerId takes the two built-ins and custom:<name>, nothing else", () => {
+    for (const ok of ["claude", "codex", "custom:sample", "custom:a", "custom:my-agent-2"]) expect(RunnerId.safeParse(ok).success).toBe(true);
+    for (const bad of ["custom:", "custom:Sample", "custom:-x", `custom:${"a".repeat(33)}`, "custom:a b", "gemini", "gemini2"]) expect(RunnerId.safeParse(bad).success).toBe(false);
   });
 
   test("an entry has no field for a token's value, and the env name is an env name", () => {
@@ -56,6 +56,15 @@ describe("port: adk | agui", () => {
     const rows = core!.db.sqlite.query("SELECT json FROM settings").all() as Array<{ json: string }>;
     expect(rows.some((r) => r.json.includes("secret-value"))).toBe(false);
     expect(rows.some((r) => r.json.includes("AG_TOKEN"))).toBe(true);
+  });
+
+  test("PUT saves an ADK entry with its artifact prefix to skip, and GET reads it back", async () => {
+    const b = await boot([fake("claude", [])]);
+    const entry: CustomRunner = { port: "adk", name: "kept", label: "Kept agent", url: "http://127.0.0.1:8100", app: "sample_agent", artifactSkipPrefix: "tool_output_" };
+    const put = await send(b, "PUT", "/api/custom-runners", [entry]);
+    expect(put.status).toBe(200);
+    expect(await j(put)).toEqual([entry]);
+    expect(await send(b, "GET", "/api/custom-runners").then(j)).toEqual([entry]);
   });
 });
 
@@ -193,10 +202,10 @@ const send = (base: string, method: string, path: string, body?: unknown) => fet
 const j = (r: Response) => r.json() as Promise<any>;
 
 describe("/api/custom-runners", () => {
-  test("PUT replaces the list, GET reads it; a token, a bad entry and a name used twice are refused", async () => {
+  test("PUT replaces the list, GET reads it, an ADK entry with its artifact prefix; a token, a bad entry and a name used twice are refused", async () => {
     const b = await boot([fake("claude", [])]);
     expect(await send(b, "GET", "/api/custom-runners").then(j)).toEqual([]);
-    const second = { port: "adk", name: "other", label: "Other", url: "https://agents.example.com/adk", app: "other_agent" };
+    const second = { port: "adk", name: "other", label: "Other", url: "https://agents.example.com/adk", app: "other_agent", artifactSkipPrefix: "tool_output_" };
     const put = await send(b, "PUT", "/api/custom-runners", [SAMPLE, second]);
     expect(put.status).toBe(200);
     expect(await send(b, "GET", "/api/custom-runners").then(j)).toEqual([SAMPLE, second]);
@@ -228,52 +237,43 @@ describe("/api/custom-runners", () => {
 });
 
 describe("parallel run and custom:<name>", () => {
-  test("a custom runner is refused as the parallel run default and as a kind's parallel run; the saved values stay", async () => {
+  test("a connection added in Settings is saved as the parallel run default and as a kind's parallel run, like any detected runner", async () => {
     const b = await boot([fake("claude", []), fake("codex", []), fake("custom:sample", [])]);
-    expect((await send(b, "PATCH", "/api/settings", { shadowRunner: "codex" })).status).toBe(200);
-    expect((await send(b, "PATCH", "/api/settings", { autoStart: { byKind: { complete: { shadow: "codex" } } } })).status).toBe(200);
-    const refusedDefault = await send(b, "PATCH", "/api/settings", { shadowRunner: "custom:sample" });
-    expect(refusedDefault.status).toBe(400);
-    expect(((await refusedDefault.json()) as { error: string }).error).toBe(`runner "custom:sample" cannot be a parallel run default`);
-    const refusedKind = await send(b, "PATCH", "/api/settings", { autoStart: { byKind: { complete: { shadow: "custom:sample" } } } });
-    expect(refusedKind.status).toBe(400);
-    expect(((await refusedKind.json()) as { error: string }).error).toBe(`runner "custom:sample" cannot be a parallel run default`);
+    expect((await send(b, "PATCH", "/api/settings", { shadowRunner: "custom:sample" })).status).toBe(200);
+    expect((await send(b, "PATCH", "/api/settings", { autoStart: { byKind: { complete: { shadow: "custom:sample" } } } })).status).toBe(200);
     const saved = await send(b, "GET", "/api/settings").then(j);
-    expect(saved.shadowRunner).toBe("codex");
-    expect(saved.autoStart.byKind.complete.shadow).toBe("codex");
-  });
-
-  test("parallel run: a kind that already holds a custom parallel run keeps it through a PATCH of another field, and still cannot be given one", async () => {
-    const b = await boot([fake("claude", []), fake("codex", []), fake("custom:sample", [])]);
-    core!.db.setSetting("settings", { autoStart: { runner: "claude", byKind: { complete: { shadow: "custom:sample" } } } }); // saved before the refusal existed
-    expect((await send(b, "PATCH", "/api/settings", { autoStart: { byKind: { complete: { budgetUsd: 3 } } } })).status).toBe(200);
-    expect((await send(b, "GET", "/api/settings").then(j)).autoStart.byKind.complete).toMatchObject({ shadow: "custom:sample", budgetUsd: 3 });
-    expect((await send(b, "PATCH", "/api/settings", { autoStart: { byKind: { check: { shadow: "custom:sample" } } } })).status).toBe(400);
-    expect((await send(b, "PATCH", "/api/settings", { autoStart: { byKind: { complete: { shadow: "custom:sample" } } } })).status).toBe(400); // sent again = chosen now
+    expect(saved.shadowRunner).toBe("custom:sample");
+    expect(saved.autoStart.byKind.complete.shadow).toBe("custom:sample");
+    // one that is not detected is refused, as for every runner
+    const refused = await send(b, "PATCH", "/api/settings", { shadowRunner: "custom:absent" });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toBe(`runner "custom:absent" is not installed`);
+    expect((await send(b, "GET", "/api/settings").then(j)).shadowRunner).toBe("custom:sample");
   });
 });
 
-describe("Tasks on dak and custom:<name>", () => {
-  test("the past dak Task, schedule and ledger rows read as before", async () => {
-    const b = await boot([fake("claude", []), fake("dak", [])]);
-    const t = (await send(b, "POST", "/api/tasks", { cwd: home, title: "on dak", prompt: "p", runner: "dak" }).then(j)) as Task;
-    expect(t.runner).toBe("dak");
+describe("Tasks on custom:<name>", () => {
+  test("the past Task, schedule and ledger rows of custom:sample read as before", async () => {
+    const b = await boot([fake("claude", []), fake("custom:sample", [])]);
+    const t = (await send(b, "POST", "/api/tasks", { cwd: home, title: "on sample", prompt: "p", runner: "custom:sample" }).then(j)) as Task;
+    expect(t.runner).toBe("custom:sample");
     const meta = ((await send(b, "GET", "/api/workspaces").then(j)) as Array<{ id: string; kind: string }>).find((w) => w.kind === "meta")!;
-    const s = await send(b, "POST", "/api/schedules", { title: "nightly", cron: "@nightly", workspaceId: meta.id, runner: "dak", prompt: "night" }).then(j);
-    expect(s.runner).toBe("dak");
-    expect((await send(b, "GET", `/api/tasks/${t.id}`).then(j)).task.runner).toBe("dak");
-    expect(((await send(b, "GET", "/api/schedules").then(j)) as Array<{ id: string; runner: string }>).find((x) => x.id === s.id)?.runner).toBe("dak");
+    const s = await send(b, "POST", "/api/schedules", { title: "nightly", cron: "@nightly", workspaceId: meta.id, runner: "custom:sample", prompt: "night" }).then(j);
+    expect(s.runner).toBe("custom:sample");
+    expect((await send(b, "GET", `/api/tasks/${t.id}`).then(j)).task.runner).toBe("custom:sample");
+    expect(((await send(b, "GET", "/api/schedules").then(j)) as Array<{ id: string; runner: string }>).find((x) => x.id === s.id)?.runner).toBe("custom:sample");
     expect((await send(b, "GET", "/api/ledger/tasks")).status).toBe(200);
   });
 
-  test("the saved shadow default is not put on a Task whose runner is custom:<name>; an explicit one still is", async () => {
+  test("the saved shadow default is put on a Task whose runner is custom:<name> as on any other, and a Task on claude gets the custom default", async () => {
     const claudeStarts: string[] = [];
     const b = await boot([fake("claude", claudeStarts), fake("custom:sample", [])]);
     expect((await send(b, "PATCH", "/api/settings", { shadowRunner: "claude" }).then(j)).shadowRunner).toBe("claude");
     const t = (await send(b, "POST", "/api/tasks", { cwd: home, title: "custom", prompt: "p", runner: "custom:sample" }).then(j)) as Task;
     expect(t.runner).toBe("custom:sample");
-    expect(core!.db.shadowTaskOf(t.id)).toBeNull();
-    const t2 = (await send(b, "POST", "/api/tasks", { cwd: home, title: "custom2", prompt: "q", runner: "custom:sample", shadowRunner: "claude" }).then(j)) as Task;
-    expect(core!.db.shadowTaskOf(t2.id)).toMatchObject({ runner: "claude" });
+    expect(core!.db.shadowTaskOf(t.id)).toMatchObject({ runner: "claude" });
+    expect((await send(b, "PATCH", "/api/settings", { shadowRunner: "custom:sample" }).then(j)).shadowRunner).toBe("custom:sample");
+    const t2 = (await send(b, "POST", "/api/tasks", { cwd: home, title: "on claude", prompt: "q", runner: "claude" }).then(j)) as Task;
+    expect(core!.db.shadowTaskOf(t2.id)).toMatchObject({ runner: "custom:sample" });
   });
 });

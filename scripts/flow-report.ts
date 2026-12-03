@@ -21,6 +21,7 @@ import { runGh } from "../packages/core/src/backlog-gh.ts";
 import { actualsByStoryPoints, backlogGrowth, byProcess, fetchFlow, fetchRevertedPrs, FlowError, launchShare, type Spread, prRepoOf, summarize, weekStartOf, withSwitchboardTasks } from "../packages/core/src/flow.ts";
 import { bundleTasks, deferredTasksSince } from "../packages/core/src/db.ts";
 import { readRecords, type StoredRecords } from "../ops-kit/src/backlog-client.ts";
+import { extraReviewerOf } from "../ops-kit/src/config.ts";
 import { formatSince, spawnRun } from "./merge-audit.ts";
 import { format as formatRounds, formatCandidates, readTable, reviewCandidates, type Candidate, type TableRow } from "./review-rounds.ts";
 
@@ -105,7 +106,7 @@ async function main(): Promise<number> {
     let reviews: { rows: TableRow[]; candidates: Candidate[] } | null = null;
     try {
       if (!repo) throw new Error("GitHub のリポジトリが無い");
-      const { rows, since } = await readTable(days, repo, now, spawnRun);
+      const { rows, since } = await readTable(days, repo, now, spawnRun, {}, arg("--repo") === undefined ? extraReviewerOf(cwd) : null);
       reviews = { rows, candidates: reviewCandidates(rows) };
       console.log(`\n${formatSince(since)}`);
       for (const line of formatRounds(rows)) console.log(line);

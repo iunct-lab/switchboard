@@ -381,7 +381,7 @@ export abstract class TaskManagerState {
 
   /**
    * Why `mode` cannot be used with `runner` (undefined = fine). Adapters list what they accept; a runner without a
-   * list (DAK) has no knob at all. Used by the API for 400s before anything is created or changed.
+   * list (an ADK app, say) has no knob at all. Used by the API for 400s before anything is created or changed.
    */
   checkPermissionMode(runner: RunnerId, mode: string): string | undefined {
     const adapter = this.adapters.get(runner);

@@ -7,14 +7,14 @@ import { t } from "../i18n.ts";
 import { bundle as m } from "../i18n/bundle.ts";
 
 /**
- * The hold a bundle has put on the daemon: null = none, undefined = not read yet, UNREAD = the last read failed (the
- * hold can change on another screen, so an older value is not kept). The caller reads it with `readHold`, where it
- * reads the list; only the latest read sets the value.
+ * The holds bundles have put on the daemon, one per workspace: an empty list = none, undefined = not read yet, UNREAD =
+ * the last read failed (a hold can change on another screen, so an older value is not kept). The caller reads them
+ * with `readHolds`, where it reads the list; only the latest read sets the value.
  */
-export function useBundleHold(): [BundleHold | null | undefined | typeof UNREAD, (h: BundleHold | null) => void, () => Promise<void>] {
-  const [hold, setHold] = useState<BundleHold | null | undefined | typeof UNREAD>(undefined);
-  const [readHold] = useState(() => latestRead(() => api.bundleHold(), setHold));
-  return [hold, setHold, readHold];
+export function useBundleHolds(): [BundleHold[] | undefined | typeof UNREAD, () => Promise<void>] {
+  const [holds, setHolds] = useState<BundleHold[] | undefined | typeof UNREAD>(undefined);
+  const [readHolds] = useState(() => latestRead(() => api.bundleHolds(), setHolds));
+  return [holds, readHolds];
 }
 
 /** The button in the selection bar that opens the confirmation; disabled unless the gate is ok, and then the reason is a line under it. */
@@ -39,14 +39,14 @@ export function BundleButton(props: { gate: BundleGate; reason: string; onOpen: 
  * selection or the gate changes under it (a reload took a row away, a hold appeared), it closes instead of starting
  * something other than what was read.
  */
-export function BundleDoor(props: { chosen: BacklogItem[]; gate: BundleGate; metaId: string | null; hold: BundleHold | null | undefined | typeof UNREAD; onStarted: (task: Task) => void; onChanged: () => void; onError: (msg: string) => void }) {
+export function BundleDoor(props: { chosen: BacklogItem[]; gate: BundleGate; metaId: string | null; holds: BundleHold[] | undefined | typeof UNREAD; onStarted: (task: Task) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const [shown, setShown] = useState<BacklogItem[] | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
   const stale = shown !== null && (!props.gate.ok || !sameRows(shown, props.chosen));
   useEffect(() => {
     if (!stale) return;
     setShown(null);
-    setClosed(bundleClosedReason(props.hold));
+    setClosed(bundleClosedReason(props.holds, shown?.[0]?.workspaceId));
   }, [stale]);
   return (
     <>
@@ -125,23 +125,22 @@ export function BundleConfirm(props: { items: BacklogItem[]; warning: string; on
   );
 }
 
-/** Shown only while a hold stands, and not folded: schedules are stopped (and promotion, for Switchboard's own bundle). Releasing asks once. */
-export function BundleHoldLine(props: { hold: BundleHold | null | undefined | typeof UNREAD; now: number; onOpenTask: (id: string) => void; onReleased: () => void; onError: (msg: string) => void }) {
+/** One hold, shown while it stands and not folded: schedules are stopped (and promotion, for Switchboard's own bundle). Releasing asks once and frees this hold only. */
+export function BundleHoldLine(props: { hold: BundleHold; workspaceName: string; now: number; onOpenTask: (id: string) => void; onReleased: () => void; onError: (msg: string) => void }) {
   const [busy, setBusy] = useState(false);
-  if (!props.hold || props.hold === UNREAD) return null;
   const hold = props.hold;
   const release = () => {
     if (!window.confirm(releaseConfirmText(hold))) return;
     setBusy(true);
     api
-      .releaseBundle()
+      .releaseBundle(hold.taskId)
       .then(props.onReleased)
       .catch((e) => props.onError(t(m.releaseFailed, { error: String(e.message ?? e) })))
       .finally(() => setBusy(false));
   };
   return (
     <div className="hint backlog-hold" data-bundle-hold>
-      {holdLine(hold, props.now)}{" "}
+      {holdLine(hold, props.now, props.workspaceName)}{" "}
       {!unreadableHold(hold) && (
         <button className="ghost link" onClick={() => props.onOpenTask(hold.taskId)}>
           {t(m.openTask)}

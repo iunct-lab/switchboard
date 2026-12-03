@@ -1,11 +1,11 @@
 // test-reads: none
 import { recordingText, skipRecordings, assertRecordings } from "../../../../scripts/recordings.ts";
 import { describe, expect, spyOn, test } from "bun:test";
-import { AgentEvent, type RunnerSession } from "@switchboard/protocol";
+import { AgentEvent, type CustomRunner, type RunnerId, type RunnerSession } from "@switchboard/protocol";
 import { confirmationMessage, createAdkParserState, createSseParser, endOfStream, kindOf, mapAdkEvent } from "./parse.ts";
 
 async function replay(name: string) {
-  const raw = recordingText(`packages/adapters/dak/fixtures/${name}.sse`);
+  const raw = recordingText(`packages/adapters/adk/fixtures/adk-app-${name}.sse`);
   const sse = createSseParser();
   const state = createAdkParserState();
   const events: AgentEvent[] = [];
@@ -15,7 +15,7 @@ async function replay(name: string) {
 }
 const text = (evs: AgentEvent[]) => evs.filter((e) => e.t === "message.delta" && e.role === "assistant").map((e) => (e.t === "message.delta" ? e.text : "")).join("");
 
-describe("ADK /run_sse → AgentEvent (recorded against DAK @ e966c05, google-adk 2.x)", () => {
+describe("ADK /run_sse → AgentEvent (recorded against an ADK app in a container, google-adk 2.x)", () => {
   test("SSE framing: data lines per blank-line-separated event, CRLF tolerated, multi-line data joined", () => {
     const p = createSseParser();
     expect(p.feed('data: {"a":1}\n\ndata: {"b":\ndata: 2}\r\n\r\n')).toEqual(['{"a":1}', '{"b":\n2}']);
@@ -24,8 +24,8 @@ describe("ADK /run_sse → AgentEvent (recorded against DAK @ e966c05, google-ad
     expect(p.flush()).toEqual([]);
   });
 
-  test.skipIf(skipRecordings("packages/adapters/dak/fixtures/text-reply.sse"))("text reply: thoughts become status, streamed deltas win over the final full text, usage per model call and summed", async () => {
-    assertRecordings("packages/adapters/dak/fixtures/text-reply.sse");
+  test.skipIf(skipRecordings("packages/adapters/adk/fixtures/adk-app-text-reply.sse"))("text reply: thoughts become status, streamed deltas win over the final full text, usage per model call and summed", async () => {
+    assertRecordings("packages/adapters/adk/fixtures/adk-app-text-reply.sse");
     const { events } = await replay("text-reply");
     for (const ev of events) expect(() => AgentEvent.parse(ev)).not.toThrow();
     expect(text(events)).toBe("pong");
@@ -43,8 +43,8 @@ describe("ADK /run_sse → AgentEvent (recorded against DAK @ e966c05, google-ad
     expect(end).toMatchObject({ t: "session.end", status: "ok", summary: "pong" });
   });
 
-  test.skipIf(skipRecordings("packages/adapters/dak/fixtures/tool-calls.sse"))("tool calls: functionCall → tool.call, functionResponse → tool.result, MCP content extracted; several model calls sum into one reported usage", async () => {
-    assertRecordings("packages/adapters/dak/fixtures/tool-calls.sse");
+  test.skipIf(skipRecordings("packages/adapters/adk/fixtures/adk-app-tool-calls.sse"))("tool calls: functionCall → tool.call, functionResponse → tool.result, MCP content extracted; several model calls sum into one reported usage", async () => {
+    assertRecordings("packages/adapters/adk/fixtures/adk-app-tool-calls.sse");
     const { events } = await replay("tool-calls");
     for (const ev of events) expect(() => AgentEvent.parse(ev)).not.toThrow();
     const calls = events.filter((e) => e.t === "tool.call");
@@ -65,8 +65,8 @@ describe("ADK /run_sse → AgentEvent (recorded against DAK @ e966c05, google-ad
     expect(events.at(-1)?.t).toBe("session.end");
   });
 
-  test.skipIf(skipRecordings("packages/adapters/dak/fixtures/attachment-image.sse"))("a turn with an image attachment: DAK answers about it; nothing is an artifact (recorded against ADK with DAK's fake LLM, which received the image as image_url)", async () => {
-    assertRecordings("packages/adapters/dak/fixtures/attachment-image.sse");
+  test.skipIf(skipRecordings("packages/adapters/adk/fixtures/adk-app-attachment-image.sse"))("a turn with an image attachment: the agent answers about it; nothing is an artifact (recorded against ADK with a fake LLM, which received the image as image_url)", async () => {
+    assertRecordings("packages/adapters/adk/fixtures/adk-app-attachment-image.sse");
     const { events } = await replay("attachment-image");
     for (const ev of events) expect(() => AgentEvent.parse(ev)).not.toThrow();
     expect(text(events)).toBe("The image is a small solid red square.");
@@ -74,25 +74,25 @@ describe("ADK /run_sse → AgentEvent (recorded against DAK @ e966c05, google-ad
     expect(events.at(-1)).toMatchObject({ t: "session.end", status: "ok" });
   });
 
-  test.skipIf(skipRecordings("packages/adapters/dak/fixtures/artifact-spill.sse"))("a long tool output: DAK saves it as a tool_output_* artifact, which is DAK's own spill, so no file is fetched or made", async () => {
-    assertRecordings("packages/adapters/dak/fixtures/artifact-spill.sse");
+  test.skipIf(skipRecordings("packages/adapters/adk/fixtures/adk-app-artifact-spill.sse"))("a long tool output: the agent saves it as a tool_output_* artifact, which is its own spill, so no file is fetched or made", async () => {
+    assertRecordings("packages/adapters/adk/fixtures/adk-app-artifact-spill.sse");
     const { events } = await replay("artifact-spill");
     for (const ev of events) expect(() => AgentEvent.parse(ev)).not.toThrow();
     expect(events.filter((e) => e.t === "tool.call").map((e) => (e.t === "tool.call" ? e.name : ""))).toEqual(["read_original_request"]);
     expect(text(events)).toBe("I read the request back.");
     // the real event that names the artifact: collectArtifacts takes nothing from it (a fetch to this closed port would show up as an error entry)
-    const raw = recordingText("packages/adapters/dak/fixtures/artifact-spill.sse");
+    const raw = recordingText("packages/adapters/adk/fixtures/adk-app-artifact-spill.sse");
     const sse = createSseParser();
     const named = [...sse.feed(raw), ...sse.flush()].map((d) => JSON.parse(d)).filter((ev) => Object.keys(ev.actions?.artifactDelta ?? {}).length > 0);
     expect(named).toHaveLength(1);
     expect(Object.keys(named[0].actions.artifactDelta)[0]).toStartWith("tool_output_");
-    expect(await collectArtifacts(named[0], { sessionUrl: "http://127.0.0.1:9/apps/dak_agent/users/switchboard/sessions/x", attachmentDir: "/nonexistent-dir-for-the-test", timeoutMs: 500, skipPrefix: "tool_output_" })).toEqual([]);
+    expect(await collectArtifacts(named[0], { sessionUrl: "http://127.0.0.1:9/apps/sample_app/users/switchboard/sessions/x", attachmentDir: "/nonexistent-dir-for-the-test", timeoutMs: 500, skipPrefix: ENTRY.artifactSkipPrefix })).toEqual([]);
   });
 
-  test("confirmations: DAK's adk_request_confirmation and ADK-native requestedToolConfirmations both become permission.ask, never tool.call", () => {
+  test("confirmations: the container's adk_request_confirmation and ADK-native requestedToolConfirmations both become permission.ask, never tool.call", () => {
     const s = createAdkParserState();
-    const dak = mapAdkEvent({ invocationId: "inv1", content: { parts: [{ functionCall: { id: "fc_1", name: "adk_request_confirmation", args: { originalFunctionCall: { id: "orig_1", name: "send_sol_payment", args: { to: "addr", amount: 0.01 } } } } }] }, partial: false }, s);
-    expect(dak).toEqual([{ t: "permission.ask", id: "fc_1", kind: "write", tool: "send_sol_payment", input: { to: "addr", amount: 0.01 }, detail: "send_sol_payment(to=addr, …)", toolUseId: "orig_1" }]);
+    const asked = mapAdkEvent({ invocationId: "inv1", content: { parts: [{ functionCall: { id: "fc_1", name: "adk_request_confirmation", args: { originalFunctionCall: { id: "orig_1", name: "send_sol_payment", args: { to: "addr", amount: 0.01 } } } } }] }, partial: false }, s);
+    expect(asked).toEqual([{ t: "permission.ask", id: "fc_1", kind: "write", tool: "send_sol_payment", input: { to: "addr", amount: 0.01 }, detail: "send_sol_payment(to=addr, …)", toolUseId: "orig_1" }]);
     const native = mapAdkEvent({ invocationId: "inv2", content: { parts: [{ functionCall: { id: "fc_2", name: "run_shell", args: { cmd: "ls" } } }] }, actions: { requestedToolConfirmations: { fc_2: { hint: "Run ls?", confirmed: null, payload: {} } } }, partial: false }, s);
     expect(native).toEqual([{ t: "permission.ask", id: "fc_2", kind: "exec", tool: "run_shell", input: { cmd: "ls" }, detail: "Run ls?", toolUseId: "fc_2" }]);
     expect(s.confirmations.size).toBe(2);
@@ -105,8 +105,8 @@ describe("ADK /run_sse → AgentEvent (recorded against DAK @ e966c05, google-ad
     expect(endOfStream(s).at(-1)).toMatchObject({ t: "session.end", status: "error", summary: "MALFORMED: bad" });
   });
 
-  test("outbound: confirmation answers follow DAK's CLI shape; kinds are guessed from tool names", () => {
-    expect(confirmationMessage("dak_agent", "sb", "s1", "fc_1", true, "inv1")).toEqual({ app_name: "dak_agent", user_id: "sb", session_id: "s1", invocation_id: "inv1", new_message: { role: "user", parts: [{ functionResponse: { id: "fc_1", name: "adk_request_confirmation", response: { confirmed: true } } }] }, streaming: true });
+  test("outbound: confirmation answers follow the ADK CLI's shape; kinds are guessed from tool names", () => {
+    expect(confirmationMessage("sample_app", "sb", "s1", "fc_1", true, "inv1")).toEqual({ app_name: "sample_app", user_id: "sb", session_id: "s1", invocation_id: "inv1", new_message: { role: "user", parts: [{ functionResponse: { id: "fc_1", name: "adk_request_confirmation", response: { confirmed: true } } }] }, streaming: true });
     expect(kindOf("run_shell_command")).toBe("exec");
     expect(kindOf("write_file")).toBe("write");
     expect(kindOf("web_search")).toBe("network");
@@ -124,7 +124,9 @@ import { FAKE_PNG, FAKE_REPORT, startFakeAdk } from "../fixtures/fake-adk.ts";
 import { collectArtifacts } from "./artifacts.ts";
 import { createAdkAdapter } from "./index.ts";
 
-const DAK = { id: "dak", label: "DAK", app: "dak_agent", artifactSkipPrefix: "tool_output_" } as const;
+/** The values of a connection come from its saved entry, as the daemon passes them to the adapter. */
+const ENTRY = { port: "adk", name: "sample", label: "Sample agent", url: "http://127.0.0.1:8100", app: "sample_app", artifactSkipPrefix: "tool_output_" } satisfies CustomRunner;
+const FROM_ENTRY = { id: `custom:${ENTRY.name}` as RunnerId, label: ENTRY.label, app: ENTRY.app, artifactSkipPrefix: ENTRY.artifactSkipPrefix };
 
 function collect() {
   const events: AgentEvent[] = [];
@@ -146,17 +148,19 @@ function collect() {
 
 describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
   const fake = startFakeAdk();
-  const adapter = () => createAdkAdapter({ ...DAK, baseUrl: fake.url });
+  const adapter = () => createAdkAdapter({ ...FROM_ENTRY, baseUrl: fake.url });
   const opts = (prompt: string): StartOptions => ({ cwd: "/tmp", scope: ["/tmp"], prompt });
 
   test("detect: reachable server with the app → available; unreachable → note names the runner", async () => {
     expect(await adapter().detect()).toMatchObject({ available: true, path: fake.url });
-    expect((await createAdkAdapter({ ...DAK, baseUrl: "http://127.0.0.1:9", timeoutMs: 500 }).detect()).note).toContain("DAK agent not reachable at http://127.0.0.1:9");
+    const down = await createAdkAdapter({ ...FROM_ENTRY, baseUrl: "http://127.0.0.1:9", timeoutMs: 500 }).detect();
+    expect(down.note).toContain(ENTRY.label);
+    expect(down.note).toContain("not reachable at http://127.0.0.1:9");
   });
 
   test("an explicitly undefined option (e.g. an unset env var passed straight through) does not shadow the default", async () => {
     // Plain object spread keeps a key whose value is `undefined`, and AbortSignal.timeout(undefined) throws.
-    expect(await createAdkAdapter({ ...DAK, baseUrl: fake.url, timeoutMs: undefined }).detect()).toMatchObject({ available: true });
+    expect(await createAdkAdapter({ ...FROM_ENTRY, baseUrl: fake.url, timeoutMs: undefined }).detect()).toMatchObject({ available: true });
   });
 
   test("a turn: session created, session.start, streamed text, usage reported, session.end; a follow-up is a second turn on the same session", async () => {
@@ -164,7 +168,7 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
     const s = adapter().start(opts("hello"), (e) => c.events.push(e));
     await c.waitFor(() => c.ends().length === 1);
     const start = c.events.find((e) => e.t === "session.start");
-    expect(start).toMatchObject({ runner: "dak", runnerSessionId: "sess-1", cwd: "/tmp" });
+    expect(start).toMatchObject({ runner: "custom:sample", runnerSessionId: "sess-1", cwd: "/tmp" });
     expect(text(c.events)).toBe("echo:hello");
     expect(c.events.filter((e) => e.t === "usage" && e.source === "reported")).toHaveLength(1);
     s.send("again");
@@ -176,7 +180,7 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
   });
 
   test("attachments: images and other binaries go as inline_data, text files as a named text part, on the first turn and on send()", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "dak-att-"));
+    const dir = mkdtempSync(join(tmpdir(), "adk-att-"));
     const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
     writeFileSync(join(dir, "a.png"), png);
     writeFileSync(join(dir, "a.json"), '{"k":1}');
@@ -204,7 +208,7 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
   });
 
   test("artifact: an inlineData part and an artifactDelta are saved into attachmentDir (never over a file there) and emitted as artifact(file)", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "dak-art-"));
+    const dir = mkdtempSync(join(tmpdir(), "adk-art-"));
     writeFileSync(join(dir, "report.txt"), "the person's own upload");
     const c = collect();
     const s = adapter().start({ ...opts("artifact please"), attachmentDir: dir }, (e) => c.events.push(e));
@@ -235,31 +239,31 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
   }, 30_000); // three HTTP turns under a loaded full suite: over the 5 s default (docs/design/perf.md "Test flakiness")
 
   test("artifact: one that cannot be fetched is an error entry and the others still come; a name cannot leave the directory", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "dak-art-"));
+    const dir = mkdtempSync(join(tmpdir(), "adk-art-"));
     const c = collect();
     const s = adapter().start(opts("hello"), (e) => c.events.push(e));
     await c.waitFor(() => c.ends().length === 1);
     const sid = c.events.find((e) => e.t === "session.start")?.runnerSessionId;
     const out = await collectArtifacts(
       { actions: { artifactDelta: { "missing.txt": 1, "../../escape.txt": 1, "user:notes.md": 1 } } },
-      { sessionUrl: `${fake.url}/apps/dak_agent/users/switchboard/sessions/${sid}`, attachmentDir: dir, timeoutMs: 2000 },
+      { sessionUrl: `${fake.url}/apps/sample_app/users/switchboard/sessions/${sid}`, attachmentDir: dir, timeoutMs: 2000 },
     );
     expect(out).toEqual([{ error: "missing.txt: HTTP 404" }, { path: join(dir, "escape.txt") }, { path: join(dir, "notes.md") }]);
-    // DAK's own spill of a long tool output is not a file for the person: not fetched, not an error, the others still come
-    expect(await collectArtifacts({ actions: { artifactDelta: { "tool_output_fs.read_call_1.txt": 0, "report.txt": 1 } } }, { sessionUrl: `${fake.url}/apps/dak_agent/users/switchboard/sessions/${sid}`, attachmentDir: dir, timeoutMs: 2000, skipPrefix: "tool_output_" })).toEqual([{ path: join(dir, "report.txt") }]);
+    // the agent's own spill of a long tool output is not a file for the person: not fetched, not an error, the others still come
+    expect(await collectArtifacts({ actions: { artifactDelta: { "tool_output_fs.read_call_1.txt": 0, "report.txt": 1 } } }, { sessionUrl: `${fake.url}/apps/sample_app/users/switchboard/sessions/${sid}`, attachmentDir: dir, timeoutMs: 2000, skipPrefix: ENTRY.artifactSkipPrefix })).toEqual([{ path: join(dir, "report.txt") }]);
     // a directory that cannot be written: each file is an error entry, inline parts and fetched artifacts alike
     const notADir = join(dir, "a-file");
     writeFileSync(notADir, "");
     const failed = await collectArtifacts(
       { content: { parts: [{ inlineData: { mimeType: "image/png", data: "iVBORw==" } }] }, actions: { artifactDelta: { "report.txt": 1 } } },
-      { sessionUrl: `${fake.url}/apps/dak_agent/users/switchboard/sessions/${sid}`, attachmentDir: notADir, timeoutMs: 2000 },
+      { sessionUrl: `${fake.url}/apps/sample_app/users/switchboard/sessions/${sid}`, attachmentDir: notADir, timeoutMs: 2000 },
     );
     expect(failed).toHaveLength(2);
     expect(failed.map((f) => ("error" in f ? f.error.split(":")[0] : f.path))).toEqual(["inline.png", "report.txt"]);
     // the turn's abort stops a fetch in flight
     const aborted = new AbortController();
     aborted.abort();
-    expect(await collectArtifacts({ actions: { artifactDelta: { "report.txt": 1 } } }, { sessionUrl: `${fake.url}/apps/dak_agent/users/switchboard/sessions/${sid}`, attachmentDir: dir, timeoutMs: 2000, signal: aborted.signal })).toEqual([
+    expect(await collectArtifacts({ actions: { artifactDelta: { "report.txt": 1 } } }, { sessionUrl: `${fake.url}/apps/sample_app/users/switchboard/sessions/${sid}`, attachmentDir: dir, timeoutMs: 2000, signal: aborted.signal })).toEqual([
       { error: expect.stringContaining("report.txt: ") },
     ]);
     await s.close();
@@ -351,7 +355,7 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
       for (const [options, expected] of [[{}, 2 * 60 * 60_000], [{ streamIdleTimeoutMs: 1234 }, 1234]] as const) {
         seen.length = 0;
         const c = collect();
-        const s = createAdkAdapter({ ...DAK, baseUrl: fake.url, ...options }).start(opts("hi"), (e) => c.events.push(e));
+        const s = createAdkAdapter({ ...FROM_ENTRY, baseUrl: fake.url, ...options }).start(opts("hi"), (e) => c.events.push(e));
         await c.waitFor(() => c.ends().length === 1);
         const run = seen.find((x) => x.url.endsWith("/run_sse"));
         expect(run?.init?.timeout).toBe(expected);
@@ -363,7 +367,7 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
     }
   });
 
-  test("a DAK side that goes silent without closing ends the turn after the idle timeout; a hung session endpoint fails after timeoutMs", async () => {
+  test("a server that goes silent without closing ends the turn after the idle timeout; a hung session endpoint fails after timeoutMs", async () => {
     // Dead peer (paused container, sleeping host): headers and one event arrive, then nothing, and the socket stays
     // open. The turn must end in error rather than stay running forever with every send() queued behind it.
     // Bun checks fetch idle timeouts on a coarse tick: any value up to a few seconds fires after ~8 s (measured on
@@ -379,7 +383,7 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
           return Response.json({ id: "s-silent" });
         }
         if (url.pathname === "/run_sse") {
-          const first = new TextEncoder().encode(`data: ${JSON.stringify({ invocationId: "e-1", author: "dak_agent", content: { parts: [{ text: "th", thought: true }] }, partial: true })}\n\n`);
+          const first = new TextEncoder().encode(`data: ${JSON.stringify({ invocationId: "e-1", author: "sample_app", content: { parts: [{ text: "th", thought: true }] }, partial: true })}\n\n`);
           return new Response(new ReadableStream({ start: (ctl) => ctl.enqueue(first) }), { headers: { "content-type": "text/event-stream" } });
         }
         return new Response("not found", { status: 404 });
@@ -389,7 +393,7 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
       const base = `http://127.0.0.1:${silent.port}`;
       const c = collect();
       const t0 = Date.now();
-      const s = createAdkAdapter({ ...DAK, baseUrl: base, streamIdleTimeoutMs: 300 }).start(opts("hi"), (e) => c.events.push(e));
+      const s = createAdkAdapter({ ...FROM_ENTRY, baseUrl: base, streamIdleTimeoutMs: 300 }).start(opts("hi"), (e) => c.events.push(e));
       await c.waitFor(() => c.ends().length === 1, 20_000);
       expect(c.ends()[0]).toMatchObject({ status: "error" });
       expect(c.events.find((e) => e.t === "error")).toMatchObject({ message: expect.stringContaining("/run_sse failed") });
@@ -397,9 +401,9 @@ describe("AdkSession over HTTP/SSE (fake ADK server)", () => {
       await s.close();
 
       const c2 = collect();
-      const s2 = createAdkAdapter({ ...DAK, baseUrl: base, user: "hang", timeoutMs: 300 }).start(opts("hi"), (e) => c2.events.push(e));
+      const s2 = createAdkAdapter({ ...FROM_ENTRY, baseUrl: base, user: "hang", timeoutMs: 300 }).start(opts("hi"), (e) => c2.events.push(e));
       await c2.waitFor(() => c2.events.some((e) => e.t === "error"), 5_000);
-      expect(c2.events.find((e) => e.t === "error")).toMatchObject({ message: expect.stringContaining("DAK session failed") });
+      expect(c2.events.find((e) => e.t === "error")).toMatchObject({ message: expect.stringContaining("Sample agent session failed") });
       await s2.close();
     } finally {
       silent.stop(true);

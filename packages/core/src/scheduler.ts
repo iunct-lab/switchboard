@@ -9,7 +9,7 @@ import { isWorking, workPhase } from "./task-status.ts";
 import { stuckSchedule } from "./stops.ts";
 
 /**
- * Scheduler: DAK-style nightly jobs started from Switchboard. A schedule is a cron expression plus everything a
+ * Scheduler: nightly jobs started from Switchboard. A schedule is a cron expression plus everything a
  * task needs; each firing creates an ordinary task (same approvals, same ledger, same budget). A schedule never
  * overlaps itself: while its last task is still running or waiting, a due firing is skipped and noted.
  * The queue (`/api/queue`) is the morning view: tasks waiting for an approval, staged writes to apply, and what the

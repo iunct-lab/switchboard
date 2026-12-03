@@ -25,11 +25,11 @@ Switchboard の正本フォルダ。Markdown + frontmatter だけを置く。sql
 frontmatter 例:
 \`\`\`
 ---
-title: DAK の規約
+title: 見本リポジトリの規約
 targets: [claude, codex, agents-md]
 repo: /path/to/repo
 approval: { confirm: ["docker-compose*.yml", ".github/**"], allow: ["*.md"] }
-tags: [dak]
+tags: [sample]
 ---
 \`\`\`
 `;

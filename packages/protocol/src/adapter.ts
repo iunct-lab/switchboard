@@ -82,12 +82,12 @@ export interface StartOptions {
   privateTmp?: string;
   /**
    * Files attached to the first prompt. Their paths are already in `prompt`; an adapter whose runner cannot
-   * reach the paths (DAK in its container) sends the contents along. Others ignore it.
+   * reach the paths (an ADK app in its container) sends the contents along. Others ignore it.
    */
   attachments?: Attachment[];
   /**
    * Where files the runner makes may be written: the task's attachment directory. An adapter whose runner
-   * hands files back (DAK's artifacts) writes them here and emits `artifact(file)`; the daemon registers each as an
+   * hands files back (an ADK app's artifacts) writes them here and emits `artifact(file)`; the daemon registers each as an
    * attachment. Unset = the daemon has no attachment store.
    */
   attachmentDir?: string;
@@ -130,7 +130,7 @@ export interface RunnerDetection {
   note?: string;
   /**
    * Whether the runner's own login is usable, judged from the runner's own status command. Switchboard never
-   * reads the credential files. Absent = the runner has no such login (DAK).
+   * reads the credential files. Absent = the runner has no such login (a runner added in Settings, such as an ADK app).
    */
   login?: RunnerLogin;
   /** Which login it is while `login` is `ok`. */
@@ -151,20 +151,20 @@ export interface RunnerAdapter {
   readonly id: RunnerId;
   /** The name to show when it is not the id's own (a custom runner's label, docs/design/custom-adapter.md). */
   readonly label?: string;
-  /** Permission modes this runner offers, in display order. Omit / empty when the runner has no such knob (DAK). */
+  /** Permission modes this runner offers, in display order. Omit / empty when the runner has no such knob (a runner added in Settings, such as an ADK app). */
   readonly permissionModes?: PermissionModeOption[];
   /** Mode used when StartOptions.permissionMode is unset — the same one the runner's own terminal starts in. */
   readonly defaultPermissionMode?: string;
-  /** Models this runner offers, in display order. Omit / empty when the runner picks its model itself (DAK). */
+  /** Models this runner offers, in display order. Omit / empty when the runner picks its model itself (a runner added in Settings, such as an ADK app). */
   readonly models?: ModelOption[];
   /**
    * One model by its Amazon Bedrock id, or null when it has none there. Having this = the runner can be switched to
    * Bedrock. The daemon maps the model list it shows (saved, else `models`) through it while on Bedrock.
    */
   readonly bedrockModel?: (m: ModelOption) => ModelOption | null;
-  /** Thinking efforts this runner offers, in display order. Omit / empty when the runner decides itself (DAK). */
+  /** Thinking efforts this runner offers, in display order. Omit / empty when the runner decides itself (a runner added in Settings, such as an ADK app). */
   readonly efforts?: ModelOption[];
-  /** The runner can start from a past turn (`StartOptions.fork`). Omit when it cannot (DAK). */
+  /** The runner can start from a past turn (`StartOptions.fork`). Omit when it cannot (a runner added in Settings, such as an ADK app). */
   readonly forks?: boolean;
   /** The oldest CLI version `forks` was recorded on: compare with `RunnerDetection.version`. */
   readonly forkMinVersion?: string;
@@ -178,7 +178,7 @@ export interface RunnerAdapter {
   /**
    * Whether the runner's own record of a session is on this machine, so `resumeSessionId` can continue it. False =
    * the task came from another machine without it; the daemon then starts a new session with a recap. Omit when
-   * the runner keeps its sessions elsewhere (DAK).
+   * the runner keeps its sessions elsewhere (a runner added in Settings, such as an ADK app).
    */
   hasSession?(sessionId: string): boolean;
   /**
@@ -189,7 +189,7 @@ export interface RunnerAdapter {
   listCommands?(cwd: string): Promise<RunnerCommand[]>;
   /**
    * The runner's own login command, after its executable: the daemon runs it and relays the URL / device code
-   * it prints to the screen, so nobody opens a terminal. Omit when the runner has no login of its own (DAK).
+   * it prints to the screen, so nobody opens a terminal. Omit when the runner has no login of its own (a runner added in Settings, such as an ADK app).
    */
   readonly loginArgs?: string[];
   /** The same login with an Anthropic Console account instead of a Claude account (claude: `--console`); the screen offers it as a second button. */

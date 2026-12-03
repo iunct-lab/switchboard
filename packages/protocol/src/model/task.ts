@@ -41,7 +41,7 @@ export const Task = z.object({
    * Runner-native permission mode the task runs in: Claude `auto | acceptEdits | default | plan | dontAsk |
    * bypassPermissions`, Codex preset `auto | read-only | untrusted | full-access`. Resolved at creation (explicit →
    * saved runner default → adapter default) so the record says what the task actually ran with; null = the runner
-   * has no such knob (DAK).
+   * has no such knob (a runner added in Settings, such as an ADK app).
    */
   permissionMode: z.string().nullable(),
   /** Runner-native thinking effort fixed at creation; null = the CLI's own default. */
@@ -295,7 +295,7 @@ export type ForkTaskInput = z.infer<typeof ForkTaskInput>;
 
 /**
  * A file the person attached to a turn. Uploaded into the daemon's data directory, then moved under the task
- * it was sent with; the runner gets its absolute `path` in the prompt (DAK, which cannot reach the path, also gets the
+ * it was sent with; the runner gets its absolute `path` in the prompt (a runner that cannot reach the path, such as an ADK app, also gets the
  * contents in the message). `taskId` null = uploaded
  * but not sent yet (swept after a day).
  */

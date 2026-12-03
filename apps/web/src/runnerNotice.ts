@@ -3,10 +3,9 @@ import { t } from "./i18n.ts";
 import { home } from "./i18n/home.ts";
 
 /** What is missing when the daemon gave no note (or no runner list): the words Home showed on hover before the notice became text read without hovering. */
-const MISSING: Record<"claude" | "codex" | "dak", string> = {
+const MISSING: Record<"claude" | "codex", string> = {
   claude: t(home.missingClaude),
   codex: t(home.missingCodex),
-  dak: t(home.dakUnreachable),
 };
 
 /** Why runner `id` cannot be picked and what to do, as text read without hovering; null when it can be picked. */

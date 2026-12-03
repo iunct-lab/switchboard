@@ -10,7 +10,7 @@ The web UI mixed the two languages without a rule: the header had English tabs f
 | A screen's name where a tab opens it (its heading, `screen.ts`'s `screenLabel`) | The tab's word | `Backlog`, `Settings` (not `設定`), `Schedules` (not `定期タスク`) |
 | The rail's group headings | `Running · Waiting` and `Tasks` as they are (English); the rest by the row below | `Running · Waiting`, `Tasks`, `Workspace`, `要対応 · N` |
 | Every other heading, buttons, labels, body text, `placeholder` / `title` / `aria-label` / `alt` | Japanese; proper nouns mixed in as they are | `新しいタスク`, `Terminal の履歴（Claude Code）` |
-| Proper nouns: products, runners, external services, protocols | As they are | Switchboard, Claude Code, Codex, DAK, GitHub, MCP, Workspace MCP, URL, JSON |
+| Proper nouns: products, runners, external services, protocols | As they are | Switchboard, Claude Code, Codex, GitHub, MCP, Workspace MCP, URL, JSON |
 | GitHub's names for its parts: `Project`, `Issue`, `PR`, `Milestone`, `Actions`, and git's `head` / `base` of a PR | As they are | `Issue を作る`, `PR #N`, `head 1a2b3c4 · base 5d6e7f8` |
 | Values from data: Issue titles, Project field options, model ids, runner ids, paths, commands | As they are (not listed) | `claude-opus-…`, `~/.claude/projects`, `bun run dev` |
 

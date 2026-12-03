@@ -3,7 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP_JOB_TASK, BUNDLE_HOLD_KEY, type BacklogSource, type Job } from "@switchboard/protocol";
+import { APP_JOB_TASK, BUNDLE_HOLDS_KEY, type BacklogSource, type Job } from "@switchboard/protocol";
 import { type CoreServer } from "./server.ts";
 import { localBacklogSource, type GhRunner } from "./backlog-gh.ts";
 import { tagCi } from "./server/promotion.ts";
@@ -1272,6 +1272,8 @@ describe("release settings: the interval of the check and how far a new version 
   }, 30_000);
 });
 
+const hold = (taskId: string, workspaceId: string, promotion: boolean) => ({ taskId, workspaceId, since: Date.now(), schedules: [] as string[], base: "old", promotion });
+
 describe("a bundle's hold on promotion", () => {
   test("promotionStep waits on a hold, as a wait that no Task's end lifts", () => {
     const held = { action: "wait", reason: "束の作業中（Task tsk_9）", bundle: true } as const;
@@ -1295,7 +1297,7 @@ describe("a bundle's hold on promotion", () => {
       // the newest tag waits on the running Task, and new starts are held for it
       for (const t0 = Date.now(); (await health(base)) === null && Date.now() - t0 < 20_000; ) await Bun.sleep(10);
       expect(await health(base)).toMatchObject({ tag: "v0.2.0", tasks: 1 });
-      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: true });
+      core!.db.setSetting(BUNDLE_HOLDS_KEY, [{ ...hold("tsk_9", "ws_meta", true) }]);
       // no promotion can come while the hold stands, so the next check does not keep new starts held
       for (const t0 = Date.now(); (await health(base)) !== null && Date.now() - t0 < 20_000; ) await Bun.sleep(10);
       expect(await health(base)).toBeNull();
@@ -1313,7 +1315,7 @@ describe("a bundle's hold on promotion", () => {
     const promote = (base: string, body: object) => fetch(`${base}/api/daemon/promote`, { method: "POST", body: JSON.stringify(body) });
     try {
       const base = await boot(fakeGh().gh, claude.adapter, r.env, undefined, undefined, { ...CHECK, promotionIdleRetryMs: 50 });
-      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: true });
+      core!.db.setSetting(BUNDLE_HOLDS_KEY, [hold("tsk_8", "ws_other", false), hold("tsk_9", "ws_meta", true)]);
       // backlog-next, the interval check (50 ms: it runs several times in the wait below) and a Task's end
       expect((await start(base, 304, { action: "complete" })).status).toBe(201);
       await claude.started(1);
@@ -1330,8 +1332,8 @@ describe("a bundle's hold on promotion", () => {
       }
       expect(r.asks).toEqual([]);
       expect(await releaseHold(base)).toMatchObject({ tag: "v0.2.0", failed: false, tasks: false, reason: "束の作業中（Task tsk_9）" });
-      // the hold released: the same check asks
-      core!.db.setSetting(BUNDLE_HOLD_KEY, null);
+      // the other workspace's hold stands alone: it does not hold promotion, so the same check asks
+      core!.db.setSetting(BUNDLE_HOLDS_KEY, [hold("tsk_8", "ws_other", false)]);
       await settle(() => r.asks.length > 0);
       expect(r.promoted).toEqual([r.sha]);
     } finally {
@@ -1343,7 +1345,7 @@ describe("a bundle's hold on promotion", () => {
     const r = await releasedDaemon();
     try {
       const base = await boot(fakeGh().gh, endableClaude().adapter, r.env);
-      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: false });
+      core!.db.setSetting(BUNDLE_HOLDS_KEY, [hold("tsk_8", "ws_other", false), hold("tsk_7", "ws_third", false)]);
       // by hand: sb-rescue is asked
       const res = await fetch(`${base}/api/daemon/promote`, { method: "POST", body: JSON.stringify({ commit: r.sha }) });
       expect(res.status).toBe(202);
@@ -1358,7 +1360,7 @@ describe("a bundle's hold on promotion", () => {
     const r = await releasedDaemon();
     try {
       await boot(fakeGh().gh, endableClaude().adapter, r.env, undefined, undefined, CHECK);
-      core!.db.setSetting(BUNDLE_HOLD_KEY, { taskId: "tsk_9", since: Date.now(), schedules: [], base: "old", promotion: false });
+      core!.db.setSetting(BUNDLE_HOLDS_KEY, [hold("tsk_8", "ws_other", false), hold("tsk_7", "ws_third", false)]);
       await settle(() => r.asks.length > 0);
       expect(r.promoted).toEqual([r.sha]);
     } finally {

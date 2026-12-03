@@ -14,6 +14,7 @@ import { CreatedIssues } from "./CreatedIssues.tsx";
 import { activeLabel, judgementNote, outcomeIsDerived, outcomeIsSettable, outcomeLabel, outcomeOptions } from "../attention.ts";
 import { SINCE, taskTimes } from "../inProgress.ts";
 import { Artifacts } from "./Artifacts.tsx";
+import { TaskOverview } from "./TaskOverview.tsx";
 import { artifactsLabel } from "../artifacts.ts";
 import { AttachButton, AttachmentBar, AttachmentGallery, useAttachments, useDropZone } from "./Attachments.tsx";
 import { PresetPicker } from "./PresetPicker.tsx";
@@ -211,7 +212,9 @@ export function TaskView(props: {
     setOutcomeErr(null);
     api.setOutcome(props.task.id, body).catch((e) => setOutcomeErr(String((e as Error).message ?? e)));
   };
-  const [tab, setTab] = useState<"chat" | "diff" | "terminal" | "artifacts">("chat");
+  const [tab, setTab] = useState<"chat" | "overview" | "diff" | "terminal" | "artifacts">("chat");
+  // The 状況 tab reads nothing until it is first opened, then stays mounted (hidden) so a switch back is instant.
+  const [overviewOpened, setOverviewOpened] = useState(false);
   // The 成果物 tab's count, known before the tab is opened; the tab itself reports changes, and an agent's own
   // registration (an artifact.saved row in the conversation) reads it again so the label keeps up with the row.
   const [artifactCount, setArtifactCount] = useState(0);
@@ -279,7 +282,7 @@ export function TaskView(props: {
     setDiff(null);
     setOpenFile(null);
     setImportDetail(null);
-    setTab("chat"); setTerminalOpened(false);
+    setTab("chat"); setTerminalOpened(false); setOverviewOpened(false);
   }, [props.task.id]);
   // The artifact to show on the 成果物 tab: from Insights' report list (the effect below) or a row of the
   // conversation. The sequence makes the same artifact open again on a second press, after another one was picked on the tab.
@@ -381,6 +384,9 @@ export function TaskView(props: {
             <button className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")}>
               {t(m.tabChat)}
             </button>
+            {!cloud && <button className={tab === "overview" ? "on" : ""} onClick={() => { setOverviewOpened(true); setTab("overview"); }}>
+              {t(m.tabOverview)}
+            </button>}
             {!cloud && <button className={tab === "diff" ? "on" : ""} onClick={() => setTab("diff")}>
               {t(m.tabDiff)}{diffCount > 0 ? t(m.diffFiles, { count: diffCount }) : ""}
             </button>}
@@ -419,6 +425,8 @@ export function TaskView(props: {
           ))}
         </div>
       )}
+
+      {!cloud && overviewOpened && <TaskOverview task={props.task} hidden={tab !== "overview"} />}
 
       {artifactsOpened && <Artifacts taskId={props.task.id} openId={artifactOpen?.id} openSeq={artifactOpen?.seq} hidden={tab !== "artifacts"} onCount={setArtifactCount} />}
 

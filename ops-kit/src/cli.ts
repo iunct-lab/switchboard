@@ -6,7 +6,7 @@ import { JOB_USAGE, runJob } from "./job-client.ts";
 import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
 import { runTask, TASK_USAGE } from "./task-client.ts";
 import { bootstrap } from "./bootstrap.ts";
-import { defaultConfig, findConfig, loadConfig, loadPublicSync, mergeGateOf, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, type OpsConfig } from "./config.ts";
+import { defaultConfig, findConfig, loadConfig, loadPublicSync, mergeGateOf, wordCheckOf, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, type OpsConfig } from "./config.ts";
 import { postGithubCall } from "./gh-calls.ts";
 import { realGh, repoOf, type GhClient } from "./gh.ts";
 import { exportCopy } from "./export-copy.ts";
@@ -32,6 +32,7 @@ import { gitIn, pushRebased } from "./push-rebased.ts";
 import { depsCheck } from "./deps-check.ts";
 import { realDepsCheckDeps } from "./deps-check-io.ts";
 import { check, spawnRun, sync, withStaleNote } from "./public-sync.ts";
+import { wordCheck } from "./word-check.ts";
 import { checkRequestBody, createRequest } from "./request.ts";
 import { scanIssues } from "./scan.ts";
 import { findSecrets, hostAws } from "./secrets.ts";
@@ -47,6 +48,11 @@ const ISSUE_REFS_USAGE = `  issue-refs [<path>...]
       コードのコメント（//・/* */・SQL の --・シェルや YAML の #・HTML の <!-- -->）とテストの名前（test / it / describe の第 1 引数。test.skipIf(x)(…)・test.each(rows)(…) のような修飾子の後ろの呼び出しなら、その呼び出しの第 1 引数）にある Issue 番号 #N を出す。文字列のデータ・色コード・URL の # は見ない。*.md と画像などは見ない
       <path>（リポジトリの top からのファイルかディレクトリ）を渡せばその下の git のファイル、渡さなければ設定の publicSync の include / exclude が選ぶファイル
       出力は <path>:<行>: <行の文>、最後に hits: <当たり> / files: <読んだファイル>。exit 0 = 無い、1 = ある、2 = 読めなかった（設定・git の失敗）`;
+
+const WORD_CHECK_USAGE = `  word-check [--source <ref> | --worktree]
+      公開に出すツリー（public-sync と同じ関数で作る）に、設定の wordCheck.wordsFile の語（export-copy と同じ関数で、大文字小文字を区別せず、パスと行。部分一致なので <語>Listed も ws_<語> も当たり。lockfile の integrity の値（sha512- と続く 88 字）は数えない。本文は UTF-8、先頭の印があれば UTF-16 で読み、ほかに NUL を含むファイルはパスだけ）がいくつあるかを数え、wordCheck.baseline と比べる。何も書き換えない
+      baseline より多ければ当たり（<path>:<行>: <語>）を全部出して exit 1。少なければ baseline を下げる設定の直し方を出して exit 0。同じなら exit 0
+      設定（ops.config.json）が無い・wordCheck が無い・語のファイルが無い（公開側の写しなど）ときは何も検査せず exit 0。--source の既定は HEAD（publicSync もそのコミットのものを読む）、--worktree は未コミットの変更を含む作業ツリー。ファイルは git のオブジェクトから読む（export-ignore のファイルも数え、リンクは辿らない）。exit 2 = 設定が読めない・JSON でない、語のファイルがリポジトリの中のファイルでない、git の失敗`;
 
 const DEPS_CHECK_USAGE = `  deps-check [--file-request]
       依存の脆弱性（bun audit / pip-audit）・major の遅れ・現在の版の公開から 90 日以上（bun outdated・bun info / uv lock --upgrade --dry-run・PyPI）を検査して表にする。bun.lock のあるリポジトリと、uv.lock のあるディレクトリ（root に限らない）向け。両方あれば表は 1 つで、場所の列で分ける
@@ -101,6 +107,7 @@ ${TASK_USAGE}
       BACKLOG_URL がある（アプリの Task の中）なら GitHub を読み書きせず exit 1（--dry-run も）。Task の中で反映するなら env -u BACKLOG_URL ops-kit sync-labels
 ${SCAN_TEXT_USAGE}
 ${ISSUE_REFS_USAGE}
+${WORD_CHECK_USAGE}
   scan-issues [<owner/name>] [--since <ISO 8601>] [--recheck <URL>]...
       リポジトリの Issue・PR の題と本文、コメント、PR のレビューコメントとレビュー本文を全部、同じ検査に通す。出力は <URL>: <種類>（<行> 行目）と、最後に hits: <当たり> / scanned: <読んだ文の数>
       --since はその時刻より後に更新されたものだけを読む。--recheck は前回の当たりの場所（URL）を差分の外でも読み直す（何回でも）
@@ -764,6 +771,29 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       return hits > 0 ? 1 : 0;
     } catch (e) {
       err(`issue-refs: ${(e as Error).message}`);
+      return 2;
+    }
+  }
+  if (command === "word-check") {
+    if (rest[0] === "--help" || rest[0] === "-h") {
+      out(WORD_CHECK_USAGE);
+      return 0;
+    }
+    const source = rest.indexOf("--source");
+    const worktree = rest.includes("--worktree");
+    const known = rest.filter((a, i) => a !== "--worktree" && !(a === "--source" || (source >= 0 && i === source + 1)));
+    if (known.length || (source >= 0 && (!rest[source + 1] || rest[source + 1]!.startsWith("-") || worktree || rest.lastIndexOf("--source") !== source))) return usage(err, "word-check [--source <ref> | --worktree]", 2);
+    try {
+      const found = wordCheckOf(undefined, configPath);
+      if (!found) {
+        out("word-check: skipped (no wordCheck in the settings)");
+        return 0;
+      }
+      const r = wordCheck({ wordsFile: join(found.root, found.wordCheck.wordsFile), root: found.root, baseline: found.wordCheck.baseline, source: source >= 0 ? rest[source + 1] : undefined, worktree, tree: (at) => { const cfg = loadPublicSync(configPath, undefined, at); return { target: cfg.target, include: cfg.include, exclude: cfg.exclude, rewrite: cfg.rewrite }; }, privateRepo: () => checkedRepo(env) }, spawnRun);
+      for (const l of r.lines) out(l);
+      return r.code;
+    } catch (e) {
+      err(`word-check: ${(e as Error).message}`);
       return 2;
     }
   }

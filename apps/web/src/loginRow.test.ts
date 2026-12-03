@@ -25,7 +25,7 @@ test("a missing tool or an unknown state says so with no button; a runner with n
   expect(loginRowView({ id: "claude", available: false })).toMatchObject({ text: expect.stringContaining("道具がありません"), action: null });
   expect(loginRowView({ id: "codex", available: false, login: "ok" })).toMatchObject({ text: expect.stringContaining("道具がありません"), action: null });
   expect(loginRowView({ id: "codex", available: true, login: "unknown" })).toMatchObject({ text: "状態を確かめられません", action: null });
-  expect(loginRowView({ id: "dak", available: true })).toBeNull();
+  expect(loginRowView({ id: "custom:sample", label: "Sample agent", available: true })).toBeNull();
 });
 
 test("on Amazon Bedrock the row says so, with neither logout nor login (claude and codex)", () => {

@@ -294,7 +294,7 @@ export abstract class TaskEvents extends TaskManagerState {
     if (ev.t === "cloud.session.created") return;
     // the adapters echo what they were sent as the person's message: the line Switchboard put before it is not the person's
     if (ev.t === "message.delta" && ev.role === "user" && ev.text.startsWith(`${REPORT_LANGUAGE_LINE}\n\n`)) ev = { ...ev, text: ev.text.slice(REPORT_LANGUAGE_LINE.length + 2) };
-    // a DAK turn sends thousands of them in a row and buries the reply under the transcript's tail
+    // an ADK turn sends thousands of them in a row and buries the reply under the transcript's tail
     const thinking = ev.t === "status" && ev.text === "thinking";
     if (thinking && live.thinkingRecorded) return;
     // Approval rules run before the ask is persisted so the recorded event carries the matched rule.

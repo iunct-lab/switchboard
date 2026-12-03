@@ -13,7 +13,7 @@ import { type KnowledgeStore } from "./knowledge.ts";
  *   commands   → ~/.claude/commands/<path under commands/>.md   (docs under commands/ default to this)
  * Generated text lives inside managed blocks; anything outside the blocks is the user's and is preserved verbatim.
  *
- *   <!-- switchboard:managed rules/dak.md @ 9f2c1a -->
+ *   <!-- switchboard:managed rules/sample.md @ 9f2c1a -->
  *   …body…
  *   <!-- /switchboard:managed -->
  *
@@ -137,7 +137,7 @@ export function targetsOf(doc: KnowledgeDoc): Array<{ target: KnowledgeTarget; r
     if (t === "claude") out.set(".claude/CLAUDE.md", { target: t, relPath: ".claude/CLAUDE.md" });
     else if (t === "agents-md" || t === "codex") out.set(".codex/AGENTS.md", { target: "agents-md", relPath: ".codex/AGENTS.md" });
     else if (t === "commands") {
-      // commands/review.md → .claude/commands/review.md; commands/dak/triage.md → .claude/commands/dak/triage.md (namespaced)
+      // commands/review.md → .claude/commands/review.md; commands/sample/triage.md → .claude/commands/sample/triage.md (namespaced)
       const under = doc.path.startsWith("commands/") ? doc.path.slice("commands/".length) : doc.path.split("/").pop()!;
       const rel = `.claude/commands/${under}`;
       out.set(rel, { target: t, relPath: rel });

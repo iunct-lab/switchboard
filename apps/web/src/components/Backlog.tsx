@@ -12,7 +12,7 @@ import { Mockups } from "./Approvals.tsx";
 import { RunnerLogin } from "./RunnerLogin.tsx";
 import { Stops } from "./Stops.tsx";
 import { DriveDoor } from "./DriveDoor.tsx";
-import { BundleDoor, BundleHoldLine, useBundleHold } from "./BundleSection.tsx";
+import { BundleDoor, BundleHoldLine, useBundleHolds } from "./BundleSection.tsx";
 import { QueueOutside, SelectBar, SelectBox, Selection } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask, Overlap } from "./BacklogOwner.tsx";
 import { jstDateTime } from "../time.ts";
@@ -1173,7 +1173,7 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
   // the rows chosen, in the order chosen: the one place the choice lives (the queue, the bundle and the drive read it); not kept past this screen
   const [selected, setSelected] = useState<BacklogQueueEntry[]>([]);
-  const [hold, setHold, readHold] = useBundleHold();
+  const [holds, readHolds] = useBundleHolds();
   const [workspacesUnread, setWorkspacesUnread] = useState(false);
   // whether backlog-next resumes a row whose waits closed: an enabled バックログを進める and an implement slot
   const [auto, setAuto] = useState<Record<string, boolean>>({});
@@ -1245,7 +1245,7 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
   };
   const load = (refresh: boolean) => {
     setBusy(refresh ? "refresh" : "open");
-    readHold();
+    readHolds();
     const workspacesRead = api.workspaces();
     workspacesRead.then((ws) => (setWorkspaces(ws), setWorkspacesUnread(false))).catch(() => setWorkspacesUnread(true));
     // read with the list (opened, 再読込): backlog-next may have been turned on or off meanwhile
@@ -1294,7 +1294,7 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
 
   const keptHere = (workspaceId: string) => workspaces?.find((w) => w.id === workspaceId)?.backlog === "switchboard";
   const chosen = rowsOf(selected, data?.items ?? []);
-  const gate = bundleGate(chosen, workspaces ? metaId : workspacesUnread ? UNREAD : null, hold);
+  const gate = bundleGate(chosen, workspaces ? metaId : workspacesUnread ? UNREAD : null, holds);
   return (
     <KeptHere.Provider value={keptHere}>
     <Selection.Provider value={{ selected, toggle: (e) => setSelected((s) => toggleSelected(s, e)) }}>
@@ -1386,17 +1386,16 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
             </details>
           );
         })()}
-        <BundleHoldLine
-          hold={hold}
-          now={now}
-          onOpenTask={props.onOpenTask}
-          onReleased={() => {
-            setHold(null);
-            // the promotion line and the schedules' state change with the hold
-            load(false);
-          }}
-          onError={props.onError}
-        />
+        {holds && holds !== UNREAD && holds.map((hold, i) => (
+          <BundleHoldLine
+            key={`${hold.taskId}:${i}`}
+            hold={hold}
+            workspaceName={workspaces?.find((w) => w.id === hold.workspaceId)?.name ?? hold.workspaceId}
+            now={now} onOpenTask={props.onOpenTask}
+            onReleased={() => load(false) /* the holds, the promotion line and the schedules' state change with the hold */}
+            onError={props.onError}
+          />
+        ))}
       </section>
 
       {data && <Changes changes={data.changes.filter((c) => inView(c.workspaceId))} />}
@@ -1490,8 +1489,8 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
       >
         <BundleDoor
           chosen={chosen}
-          gate={gate} metaId={metaId} hold={hold}
-          onChanged={readHold}
+          gate={gate} metaId={metaId} holds={holds}
+          onChanged={readHolds}
           onStarted={(task) => { setSelected([]); props.onStarted(task); }}
           onError={props.onError}
         />

@@ -27,8 +27,11 @@ export type RawPbi = {
   subIssues: RawTask[];
 };
 
-/** The same shape as merge-gate's review mark, plus DAK (the extra reviewer). */
-const REVIEW = /^\[(codex|claude|dak)\] review/;
+/**
+ * A review mark: `[<name>] review`, the name by its shape (lowercase letters, digits, `-`), not a list of names.
+ * `[subagent]` is the kit's own mark for a review that is not counted (the skill review-with-subagent), so it is no round here either.
+ */
+const REVIEW = /^\[(?!subagent\])[a-z0-9][a-z0-9-]*\] review/;
 const CLAIM = /^(<!-- parallel-guard:task-claim -->|着手)/m; // a line of its own, not only the comment's first
 const CLAIM_TOKEN = /^<!-- parallel-guard:task-claim (\S+) -->/m;
 const WITHDRAW = /<!-- parallel-guard:withdraw (\S+) -->/; // a Task that yielded takes its claim back: it had not started

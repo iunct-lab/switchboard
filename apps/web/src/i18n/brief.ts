@@ -41,7 +41,7 @@ export const brief = msgs({
   modeNextTurn: { ja: "変更は次のターンから反映", en: "A change applies from the next turn" },
   modeReported: { ja: " · ランナー報告: {mode}", en: " · Runner reports: {mode}" },
   modeRules: { ja: "。Knowledge の rules に approval があれば allow / confirm も適用", en: ". If Knowledge's rules have approval, allow / confirm apply too" },
-  modeDak: { ja: "DAK 側の設定（require_confirmation / mcp.yaml）で決まる。Knowledge の rules に approval があれば allow / confirm を適用", en: "Decided by DAK's settings (require_confirmation / mcp.yaml). If Knowledge's rules have approval, allow / confirm apply" },
+  modeNone: { ja: "このランナーは承認モードを持たず、接続先の側の設定で決まる。Knowledge の rules に approval があれば allow / confirm を適用", en: "This runner has no approval mode; the connection's own settings decide. If Knowledge's rules have approval, allow / confirm apply" },
   session: { ja: "セッション", en: "Session" },
   unconfirmed: { ja: "未確認", en: "Unconfirmed" },
   origin: { ja: "実行導線", en: "Started from" },

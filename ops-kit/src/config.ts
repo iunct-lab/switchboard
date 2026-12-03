@@ -39,6 +39,17 @@ export const PublicSync = z
   });
 export type PublicSync = z.infer<typeof PublicSync>;
 
+/** `ops-kit word-check`: words that must not appear in the tree that goes public, counted against a baseline that only goes down. */
+export const WordCheck = z
+  .object({
+    /** The list of words (path from the repository root; one per line, `#` starts a comment). Keep it outside the public tree: a repository without the file checks nothing. */
+    wordsFile: TreePath,
+    /** How many hits (a word in a path, or on a line) the tree already has. More fails; fewer asks for the baseline to be lowered. */
+    baseline: z.number().int().min(0),
+  })
+  .strict();
+export type WordCheck = z.infer<typeof WordCheck>;
+
 /**
  * Where a repository lives: read by `forgeOf` / `forgeTargetOf` in `forge.ts`. Separate from a workspace's runner
  * settings. GitLab names its host and project (`group/name`, subgroups too): nothing finds them the way `gh`
@@ -125,6 +136,7 @@ export const OpsConfig = z
     /** Accepted and not used: the kit owns the scale (`STORY_POINTS`). Kept so a config that still has it (in any shape) does not fail `.strict()`. */
     storyPoints: z.unknown().optional(),
     publicSync: PublicSync.optional(),
+    wordCheck: WordCheck.optional(),
     /** The service the repository lives on (`forge.ts`); omitted = GitHub. */
     forge: ForgeConfig.optional(),
     /** The local CI's steps; omitted = `.github/workflows/ci.yml`'s. */
@@ -288,6 +300,31 @@ export function publicCopyOf(cwd = process.cwd()): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * `wordCheck` of the nearest `ops.config.json` (read through its own schema, so a mistake elsewhere in the file does not
+ * stop it); null when no file is found going up from `cwd`, or the file has no such key. Throws when a file named with
+ * `path` is missing, the file cannot be read or is not JSON, or the key is malformed: none of those is "nothing to check".
+ */
+export function wordCheckOf(cwd = process.cwd(), path?: string): { wordCheck: WordCheck; root: string } | null {
+  let file: string;
+  try {
+    file = findConfig(path, cwd, "");
+  } catch {
+    return null;
+  }
+  let json: { wordCheck?: unknown } | null;
+  try {
+    json = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error(`${file} を読めません: ${(e as Error).message}`);
+  }
+  if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error(`${file} が不正です: オブジェクトではありません`);
+  if (json.wordCheck === undefined) return null;
+  const r = WordCheck.safeParse(json.wordCheck);
+  if (!r.success) throw new Error(`${file} が不正です:\n${r.error.issues.map((i) => `  wordCheck.${i.path.join(".") || "(root)"}: ${i.message}`).join("\n")}`);
+  return { wordCheck: r.data, root: dirname(file) };
 }
 
 /** `mergeGate` of the nearest `ops.config.json` (only that string is read, as publicCopyOf does); null when there is none. */

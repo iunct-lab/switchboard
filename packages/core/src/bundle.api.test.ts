@@ -67,13 +67,13 @@ async function boot(opts: { runner?: boolean; cfg?: ReturnType<typeof loadConfig
     const r = await fetch(`${base}/api/bundle`, { method: "POST", body: JSON.stringify(body && { workspaceId: meta.id, ...body }) });
     return { status: r.status, body: (await r.json()) as Task & { error?: string } };
   };
-  const hold = async () => (await (await fetch(`${base}/api/bundle`)).json()) as BundleHold | null;
-  const release = async () => (await (await fetch(`${base}/api/bundle`, { method: "DELETE" })).json()) as { released: boolean; restored: string[] };
+  const holds = async () => (await (await fetch(`${base}/api/bundle`)).json()) as BundleHold[];
+  const release = async (taskId: string) => (await (await fetch(`${base}/api/bundle?taskId=${taskId}`, { method: "DELETE" })).json()) as { released: boolean; restored: string[] };
   const schedules = async () => (await (await fetch(`${base}/api/schedules`)).json()) as Schedule[];
   const schedule = async (title: string, enabled: boolean, workspaceId = meta.id) => (await (await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title, cron: "0 3 * * *", workspaceId, runner: "claude", prompt: "go", enabled }) })).json()) as Schedule;
   const enable = (id: string, enabled: boolean) => fetch(`${base}/api/schedules/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
   const remove = (id: string) => fetch(`${base}/api/schedules/${id}`, { method: "DELETE" });
-  return { base, root, meta, elsewhere, post, hold, release, schedules, schedule, enable, remove };
+  return { base, root, meta, elsewhere, post, holds, release, schedules, schedule, enable, remove };
 }
 
 test("starts one Task under p3-bundle", async () => {
@@ -87,7 +87,7 @@ test("starts one Task under p3-bundle", async () => {
   for (let i = 0; !started.length && i < 100; i++) await Bun.sleep(10);
   expect(started[0]!.prompt).toContain("#11, #12");
   expect(core!.db.listTasks()).toHaveLength(1);
-  expect((await b.hold())?.taskId).toBe(r.body.id);
+  expect((await b.holds()).map((h) => [h.taskId, h.workspaceId])).toEqual([[r.body.id, b.meta.id]]);
 });
 
 test("provenance issues: the PBIs a bundle was started with stay on its Task, sorted; another entrance leaves null", async () => {
@@ -109,7 +109,7 @@ test("refuses fewer than two PBIs", async () => {
   // the number that is not an open PBI is named
   expect((await b.post({ pbis: [11, 13] })).body.error).toContain("#13");
   expect(core!.db.listTasks()).toHaveLength(0);
-  expect(await b.hold()).toBeNull();
+  expect(await b.holds()).toEqual([]);
 });
 
 test("holds every enabled schedule and keeps the hold across a restart", async () => {
@@ -123,12 +123,12 @@ test("holds every enabled schedule and keeps the hold across a restart", async (
   expect(enabled).not.toContain(off.id);
   const r = await b.post({ pbis: [11, 12] });
   expect(r.status).toBe(201);
-  const held = await b.hold();
-  expect([...held!.schedules].sort()).toEqual(enabled);
+  const held = (await b.holds())[0]!;
+  expect([...held.schedules].sort()).toEqual(enabled);
   expect((await b.schedules()).every((s) => !s.enabled)).toBe(true);
   await core!.stop();
   const b2 = await boot({ reuse: { root: b.root } });
-  expect(await b2.hold()).toEqual(held!);
+  expect(await b2.holds()).toEqual([held]);
   expect((await b2.schedules()).find((s) => s.id === off.id)?.enabled).toBe(false);
 });
 
@@ -164,7 +164,7 @@ test("a start still under way refuses a second, and the hold keeps the running v
   answer({ managed: true, current: "abc123" });
   expect((await first).status).toBe(201);
   expect(tasks).toBe(1);
-  expect(await b.hold()).toMatchObject({ taskId: "tsk_1", base: "abc123" });
+  expect(await b.holds()).toMatchObject([{ taskId: "tsk_1", base: "abc123" }]);
 });
 
 test("no hold when the Task does not start", async () => {
@@ -173,7 +173,7 @@ test("no hold when the Task does not start", async () => {
   const r = await b.post({ pbis: [11, 12] });
   expect(r.status).toBeGreaterThanOrEqual(400);
   expect(core!.db.listTasks()).toHaveLength(0);
-  expect(await b.hold()).toBeNull();
+  expect(await b.holds()).toEqual([]);
   expect((await b.schedules()).find((x) => x.id === s.id)?.enabled).toBe(true);
 });
 
@@ -187,7 +187,7 @@ test("release restores only the held schedules", async () => {
   // meanwhile the person turns one on that the hold did not stop, and deletes one it did
   await b.enable(other.id, true);
   await b.remove(gone.id);
-  const done = await b.release();
+  const done = await b.release((await b.holds())[0]!.taskId);
   expect(done.released).toBe(true);
   expect([...done.restored].sort()).toEqual(enabledBefore.filter((id) => id !== gone.id).sort());
   expect(done.restored).toContain(a.id);
@@ -196,17 +196,17 @@ test("release restores only the held schedules", async () => {
   const now = await b.schedules();
   expect(now.find((s) => s.id === other.id)?.enabled).toBe(true);
   expect(now.some((s) => s.id === gone.id)).toBe(false);
-  expect(await b.hold()).toBeNull();
+  expect(await b.holds()).toEqual([]);
 });
 
 test("a second release does nothing", async () => {
   const b = await boot();
   const a = await b.schedule("a", true);
-  await b.post({ pbis: [11, 12] });
-  expect((await b.release()).released).toBe(true);
+  const t = (await b.post({ pbis: [11, 12] })).body.id;
+  expect((await b.release(t)).released).toBe(true);
   // the person turns it off afterwards: a release without a hold leaves it so
   await b.enable(a.id, false);
-  expect(await b.release()).toEqual({ released: false, restored: [] });
+  expect(await b.release(t)).toEqual({ released: false, restored: [] });
   expect((await b.schedules()).find((s) => s.id === a.id)?.enabled).toBe(false);
   // and a bundle can begin again
   expect((await b.post({ pbis: [11, 12] })).status).toBe(201);
@@ -226,8 +226,8 @@ test("another workspace's PBIs start the bundle there, and its hold does not hol
   expect(started[0]!.prompt).not.toContain("scripts/promote.ts");
   expect(core!.db.listTasks().filter((t) => t.workspaceId === b.meta.id)).toHaveLength(0);
   // the hold: no promotion, no version to go back to, only that workspace's enabled schedules stopped
-  const held = await b.hold();
-  expect(held).toMatchObject({ taskId: r.body.id, promotion: false, base: null, schedules: [theirs.id] });
+  const held = (await b.holds())[0];
+  expect(held).toMatchObject({ taskId: r.body.id, workspaceId: b.elsewhere.id, promotion: false, base: null, schedules: [theirs.id] });
   const now = await b.schedules();
   expect(now.find((s) => s.id === theirs.id)?.enabled).toBe(false);
   expect(now.find((s) => s.id === theirsOff.id)?.enabled).toBe(false);
@@ -237,11 +237,11 @@ test("another workspace's PBIs start the bundle there, and its hold does not hol
   const through = { askRescue: async (path: string) => (asked.push(path), Response.json({ ok: true }, { status: 202 })), bundlePromotionHold: () => bundlePromotionHold({ db: core!.db }) };
   expect((await requestPromote(through, "abc123")).status).toBe(202);
   expect(asked).toEqual(["/api/promote"]);
-  expect(await b.release()).toEqual({ released: true, restored: [theirs.id] });
+  expect(await b.release(r.body.id)).toEqual({ released: true, restored: [theirs.id] });
   expect((await b.schedules()).find((s) => s.id === theirs.id)?.enabled).toBe(true);
   // Switchboard's own bundle holds promotion through the same entrance
   expect((await b.post({ pbis: [11, 12] })).status).toBe(201);
-  expect((await b.hold())?.promotion).toBe(true);
+  expect((await b.holds())[0]?.promotion).toBe(true);
   const refused = await requestPromote(through, "abc123");
   expect([refused.status, JSON.stringify(refused.body)]).toEqual([409, expect.stringContaining("束の作業中")]);
   expect(asked).toHaveLength(1);
@@ -256,7 +256,7 @@ test("numbers are matched in the chosen workspace only", async () => {
   const m = await b.post({ pbis: [11, 21] });
   expect([m.status, m.body.error]).toEqual([400, `#21 は ${b.meta.name} の開いている PBI ではありません`]);
   expect(core!.db.listTasks()).toHaveLength(0);
-  expect(await b.hold()).toBeNull();
+  expect(await b.holds()).toEqual([]);
 });
 
 test("a missing or unknown workspace starts nothing", async () => {
@@ -266,5 +266,44 @@ test("a missing or unknown workspace starts nothing", async () => {
   const unknown = await b.post({ workspaceId: "ws_nope", pbis: [11, 12] });
   expect([unknown.status, unknown.body.error]).toEqual([404, "workspace not found"]);
   expect(core!.db.listTasks()).toHaveLength(0);
-  expect(await b.hold()).toBeNull();
+  expect(await b.holds()).toEqual([]);
+});
+
+test("bundles of different workspaces stand side by side; the same workspace's second is refused with the Task named", async () => {
+  const b = await boot();
+  const mine = await b.schedule("meta's", true);
+  const theirs = await b.schedule("theirs", true, b.elsewhere.id);
+  const a = await b.post({ workspaceId: b.elsewhere.id, pbis: [11, 12] });
+  expect(a.status).toBe(201);
+  // while the other workspace's bundle stands, Switchboard's own begins
+  const m = await b.post({ pbis: [11, 12] });
+  expect(m.status).toBe(201);
+  const held = await b.holds();
+  expect(held.map((h) => [h.taskId, h.workspaceId, h.promotion])).toEqual([[a.body.id, b.elsewhere.id, false], [m.body.id, b.meta.id, true]]);
+  // a second in either workspace is refused, and the reason names the Task that holds
+  const again = await b.post({ workspaceId: b.elsewhere.id, pbis: [11, 12] });
+  expect([again.status, again.body.error]).toEqual([409, `other-app の束の作業中です（Task ${a.body.id}）。止めを解いてから始める`]);
+  const againMeta = await b.post({ pbis: [11, 12] });
+  expect(againMeta.status).toBe(409);
+  expect(againMeta.body.error).toContain(m.body.id);
+  expect(core!.db.listTasks()).toHaveLength(2);
+  // releasing one Task's hold leaves the other: the schedule both stopped stays off until the second is released
+  expect(held[1]!.schedules).toEqual(expect.arrayContaining([mine.id, theirs.id]));
+  expect(await b.release(m.body.id)).toEqual({ released: true, restored: expect.arrayContaining([mine.id]) });
+  expect((await b.holds()).map((h) => h.taskId)).toEqual([a.body.id]);
+  expect((await b.schedules()).find((s) => s.id === theirs.id)?.enabled).toBe(false);
+  expect((await b.schedules()).find((s) => s.id === mine.id)?.enabled).toBe(true);
+  expect(await b.release(a.body.id)).toEqual({ released: true, restored: [theirs.id] });
+  expect(await b.holds()).toEqual([]);
+});
+
+test("release names the Task: without taskId it is refused, an unknown one releases nothing, and the other holds stay", async () => {
+  const b = await boot();
+  const a = await b.post({ workspaceId: b.elsewhere.id, pbis: [11, 12] });
+  const m = await b.post({ pbis: [11, 12] });
+  expect((await fetch(`${b.base}/api/bundle`, { method: "DELETE" })).status).toBe(400);
+  expect(await b.release("tsk_nope")).toEqual({ released: false, restored: [] });
+  expect(await b.holds()).toHaveLength(2);
+  expect((await b.release(a.body.id)).released).toBe(true);
+  expect((await b.holds()).map((h) => h.taskId)).toEqual([m.body.id]);
 });

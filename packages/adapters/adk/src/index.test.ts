@@ -3,14 +3,15 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, RunnerId, RunnerSession, StartOptions } from "@switchboard/protocol";
+import type { AgentEvent, CustomRunner, RunnerId, RunnerSession, StartOptions } from "@switchboard/protocol";
 import { FAKE_PNG, FAKE_REPORT, startFakeAdk } from "../fixtures/fake-adk.ts";
 import { createAdkAdapter } from "./index.ts";
 
-/** An endpoint that is not DAK: nothing in the adapter may fall back to DAK's values. */
-const fake = startFakeAdk(0, "sample_agent");
+/** The values of a connection come from its saved entry; nothing in the adapter may fall back to a built-in agent's values. */
+const ENTRY = { port: "adk", name: "sample", label: "Sample agent", url: "http://127.0.0.1:8100", app: "sample_app", artifactSkipPrefix: "spill_" } satisfies CustomRunner;
+const fake = startFakeAdk(0, ENTRY.app);
 afterAll(() => fake.stop());
-const adapter = (extra: Partial<Parameters<typeof createAdkAdapter>[0]> = {}) => createAdkAdapter({ id: "custom:sample" as RunnerId, label: "Sample", baseUrl: fake.url, app: "sample_agent", ...extra });
+const adapter = (extra: Partial<Parameters<typeof createAdkAdapter>[0]> = {}) => createAdkAdapter({ id: `custom:${ENTRY.name}` as RunnerId, label: ENTRY.label, baseUrl: fake.url, app: ENTRY.app, ...extra });
 const opts = (prompt: string, extra: Partial<StartOptions> = {}): StartOptions => ({ cwd: "/tmp", scope: ["/tmp"], prompt, ...extra });
 
 function run(start: (emit: (e: AgentEvent) => void) => RunnerSession) {
@@ -30,11 +31,20 @@ const text = (events: AgentEvent[]) => events.flatMap((e) => (e.t === "message.d
 
 describe("createAdkAdapter against a fake ADK server", () => {
   test("detect looks for the endpoint's app and names the label when unreachable", async () => {
-    expect(await adapter().detect()).toMatchObject({ available: true, note: `app sample_agent at ${fake.url}` });
+    expect(await adapter().detect()).toMatchObject({ available: true, note: `app ${ENTRY.app} at ${fake.url}` });
     expect((await adapter({ app: "other" }).detect()).available).toBe(false);
     const down = await adapter({ baseUrl: "http://127.0.0.1:9", timeoutMs: 500 }).detect();
-    expect(down.note).toContain("Sample agent not reachable");
+    expect(down.note).toContain(ENTRY.label);
     expect(down.note).not.toContain("docker");
+  });
+
+  test("detect() on an unreachable server says the label and the URL", async () => {
+    const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+    const baseUrl = `http://127.0.0.1:${closed.port}`;
+    await closed.stop(true);
+    const d = await adapter({ label: "Orchard", baseUrl, timeoutMs: 500 }).detect();
+    expect(d.available).toBe(false);
+    expect(d.note).toContain(`Orchard agent not reachable at ${baseUrl}`);
   });
 
   test("a turn streams under the entry's id and app, and reports usage", async () => {
@@ -44,7 +54,7 @@ describe("createAdkAdapter against a fake ADK server", () => {
     expect(c.events.find((e) => e.t === "session.start")).toMatchObject({ runner: "custom:sample" });
     expect(text(c.events)).toBe("echo:hello");
     expect(c.events.find((e) => e.t === "usage" && e.source === "reported")).toMatchObject({ inputTokens: 60, outputTokens: 10, cacheReadTokens: 40 });
-    expect(fake.requests.some((r) => r.path === "/apps/sample_agent/users/switchboard/sessions")).toBe(true);
+    expect(fake.requests.some((r) => r.path === "/apps/sample_app/users/switchboard/sessions")).toBe(true);
   });
 
   test.each([
@@ -84,7 +94,7 @@ describe("createAdkAdapter against a fake ADK server", () => {
 
   test("artifactDelta is fetched; artifactSkipPrefix leaves the agent's own, and without it nothing is left out", async () => {
     const attachmentDir = mkdtempSync(join(tmpdir(), "adk-art-"));
-    const c = run((emit) => adapter({ artifactSkipPrefix: "spill_" }).start(opts("artifact-spill", { attachmentDir }), emit));
+    const c = run((emit) => adapter({ artifactSkipPrefix: ENTRY.artifactSkipPrefix }).start(opts("artifact-spill", { attachmentDir }), emit));
     await c.ended();
     const paths = c.events.flatMap((e) => (e.t === "artifact" && e.kind === "file" ? [e.path] : []));
     expect(paths).toEqual([join(attachmentDir, "report.txt")]);

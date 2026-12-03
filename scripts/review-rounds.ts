@@ -14,6 +14,7 @@ import { writeFileSync } from "node:fs";
 import { mergeHistory, type MergeHistory, type MergeHistoryJob } from "../ops-kit/src/merge-records.ts";
 import { auditRows, formatSince, mergeCommitsOf, prViewsOf, revertsSince, spawnRun, tally, type PrRecord, type Revert, type Run } from "./merge-audit";
 import { arbiterPassOf, COMMAND_RECHECKS, commandPassOf, HISTORICAL_RECHECK_KINDS } from "./merge-gate-records.ts";
+import { extraReviewerOf } from "../ops-kit/src/config.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
 import { currentRepo } from "./repo.ts";
 
@@ -93,17 +94,19 @@ export interface TriageRow { pr: number; rule: string; at: string; fixed: number
  * is the main review, `codex（recheck responsibility、2 回目）` is that kind (a cell of several kinds counts each in full).
  * The columns are 件数・修正・Issue 化・対処不要・回答.
  */
-export function parseTriage(comments: PrComment[]): TriageRow[] {
+export function parseTriage(comments: PrComment[], extraReviewer: string | null = null): TriageRow[] {
   const rows: TriageRow[] = [];
   for (const c of comments) {
     if (!c.body.startsWith("## レビュー対応")) continue;
     for (const line of c.body.split("\n").filter((l) => l.startsWith("|"))) {
       const cells = line.split("|").slice(1, -1).map((x) => x.trim());
-      const who = /^(?:codex|claude|dak)(?:（(.*)）)?$/.exec(cells[0] ?? "");
+      const who = /^([a-z0-9][a-z0-9-]*)(?:（(.*)）)?$/.exec(cells[0] ?? "");
       if (cells.length !== 6 || !who || !cells.slice(1).every((x) => /^\d+$/.test(x))) continue;
-      const kinds = /recheck ([a-z: -]+)/.exec(who[1] ?? "");
-      // a reviewer cell without a recheck is the main review, by the same runners as the main review (a DAK cell is not)
-      const rules = kinds ? kinds[1]!.trim().split(" ").filter((w) => (HISTORICAL_RECHECK_KINDS as readonly string[]).includes(w)) : cells[0]!.startsWith("dak") ? [] : ["review"];
+      const kinds = /recheck ([a-z: -]+)/.exec(who[2] ?? "");
+      // a reviewer cell without a recheck is the main review, whatever its name, unless it is the extra reviewer of ops.config.json
+      // or the kit's `subagent` (a review that is not counted: flow.ts leaves its mark out the same way)
+      const uncounted = who[1] === "subagent" || (extraReviewer !== null && who[1] === extraReviewer);
+      const rules = kinds ? kinds[1]!.trim().split(" ").filter((w) => (HISTORICAL_RECHECK_KINDS as readonly string[]).includes(w)) : uncounted ? [] : ["review"];
       const [, , fixed, issued, notNeeded, answered] = cells.map(Number) as [number, number, number, number, number, number];
       for (const rule of rules) rows.push({ pr: c.pr, rule, at: c.created_at, fixed, issued, notNeeded, answered });
     }
@@ -246,7 +249,7 @@ export type AppReach = { env?: Record<string, string | undefined>; fetch?: Param
  * Reads the app's records of the period (one call) and main's reverts, and builds the table. `since` is when the records begin
  * (null: none): a period before it is not in the table, and the caller says so. Nothing is asked of GitHub for this repository.
  */
-export async function readTable(days: number, repo: string, now: number, run: Run, app: AppReach = {}): Promise<{ period: Period; rows: TableRow[]; since: number | null; reverts: Revert[] }> {
+export async function readTable(days: number, repo: string, now: number, run: Run, app: AppReach = {}, extraReviewer: string | null = null): Promise<{ period: Period; rows: TableRow[]; since: number | null; reverts: Revert[] }> {
   const period = periodOf(days, now);
   // earlier than the period: a round that began before it has its findings and first rounds there
   const h: MergeHistory = await mergeHistory(mergeRecordsEnv(app.env ?? process.env), { repo, sinceMs: Date.parse(period.since) - LOOKBACK_DAYS * DAY }, app.fetch);
@@ -254,7 +257,7 @@ export async function readTable(days: number, repo: string, now: number, run: Ru
   const prs = views.filter((v) => v.marks.length > 0);
   const reverts = await revertsSince(period.since, run, repo, mergeCommitsOf(views));
   const comments = h.comments.map((c): PrComment => ({ pr: c.issue, body: c.body, created_at: githubTime(Date.parse(c.createdAt)) }));
-  return { period, since: h.since, reverts, rows: tableRows(afterMergeRows(prs, reverts, period), roundRows(roundsOf(h.jobs), parseTriage(comments), passesOf(h.jobs), period)) };
+  return { period, since: h.since, reverts, rows: tableRows(afterMergeRows(prs, reverts, period), roundRows(roundsOf(h.jobs), parseTriage(comments, extraReviewer), passesOf(h.jobs), period)) };
 }
 
 // ---- Candidates for review: a rule whose rounds do not pay ----
@@ -297,7 +300,7 @@ export async function main(args: string[], now = Date.now(), run: Run = spawnRun
     const repo = arg("--repo") ?? currentRepo();
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("--repo は owner/name");
     const json = arg("--json");
-    const { period, rows, since } = await readTable(days, repo, now, run, app);
+    const { period, rows, since } = await readTable(days, repo, now, run, app, arg("--repo") === undefined ? extraReviewerOf(process.cwd()) : null);
     console.log(formatSince(since));
     for (const line of format(rows)) console.log(line);
     if (json) writeFileSync(json, JSON.stringify({ period, since, rows }, null, 2));
