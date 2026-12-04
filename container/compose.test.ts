@@ -52,8 +52,49 @@ test("up.sh skips the port check when this stack's own container is running, so 
   expect(run[own]).toStartWith('if [ -z "$(');
   expect(own).toBeLessThan(check);
   // the same compose file for the question and for the start
-  expect(run.find((l) => l.startsWith("DC=("))).toBe("DC=(docker compose -f container/compose.yaml)");
-  expect(run.at(-1)).toContain('"${DC[@]}" up -d --build');
+  expect(run.find((l) => l.startsWith("DC=("))).toStartWith("DC=(docker compose -f container/compose.yaml");
+  expect(run.findLast((l) => l.includes('"${DC[@]}"'))).toContain('"${DC[@]}" up -d --build');
+});
+
+test("up.sh --import reads the file from standard input in a throwaway container after the port check, and stops before compose up when that fails", () => {
+  const run = commands(up);
+  const check = run.findIndex((l) => l.includes("/dev/tcp/127.0.0.1/"));
+  const move = run.findIndex((l) => l.includes("main.ts move-in - < "));
+  const compose_up = run.findIndex((l) => l.includes(" up -d --build"));
+  expect(check).toBeLessThan(move);
+  expect(move).toBeLessThan(compose_up);
+  expect(run.slice(move - 2, move + 1).join(" ")).toContain("run --build --rm --no-deps -T --entrypoint bun switchboard");
+  expect(run.slice(move, compose_up)).toContain("exit 1");
+});
+
+test("up.sh --import with no readable file, or any other argument, prints the usage and exits 2 without calling docker", () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchboard.up-args."));
+  try {
+    writeFileSync(join(dir, "docker"), `#!/bin/sh\necho called >> "${dir}/log"\n`, { mode: 0o755 });
+    for (const args of [["--import"], ["--import", join(dir, "missing")], ["--import", dir], ["--bogus"]]) {
+      const r = spawnSync("bash", [join(import.meta.dir, "up.sh"), ...args], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8" });
+      expect({ args, status: r.status, usage: r.stderr.includes("usage: bash container/up.sh") }).toEqual({ args, status: 2, usage: true });
+    }
+    expect(() => readFileSync(join(dir, "log"))).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("up.sh --import takes a path relative to the caller's folder, and says to start without --import when only the start fails", () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchboard.up-rel."));
+  try {
+    // a fake docker: this stack's container counts as running (so the machine's ports are not asked), the throwaway
+    // container keeps what it reads, and the start fails
+    writeFileSync(join(dir, "docker"), `#!/bin/sh\ncase "$*" in *" ps "*) echo own ;; *" run "*) cat > "${dir}/read" ;; *" up "*) exit 1 ;; esac\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "history.tar.zst"), "the caller's package");
+    const r = spawnSync("bash", [join(import.meta.dir, "up.sh"), "--import", "history.tar.zst"], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8" });
+    expect(readFileSync(join(dir, "read"), "utf8")).toBe("the caller's package");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("without --import");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the role is sb-rescue's own: a clone when SWITCHBOARD_REPO_ROOT is passed through, else the public repository's Releases", () => {

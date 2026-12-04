@@ -7,6 +7,7 @@ import { seedNewHome, startServer } from "./server.ts";
 import { runGh } from "./backlog-gh.ts";
 import { spawnCollectPending } from "./jobs.ts";
 import type { Suggester } from "./routing.ts";
+import { moveIn } from "./move-in.ts";
 import { relocate } from "./relocate.ts";
 import { shutdownOnce } from "./selfdev.ts";
 import { exportHistory, importHistory } from "./transfer.ts";
@@ -99,6 +100,30 @@ if (cmd === "relocate") {
     process.exit(0);
   } catch (e) {
     console.error(`relocate failed: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
+// `main.ts move-in <file | ->`: import an export package and rewrite its old paths in one go, with the daemon stopped.
+// The paths come from the package (its HOME, the workspaces' folders) and this machine's HOME; nothing is typed in.
+if (cmd === "move-in") {
+  const file = args.length === 1 && (args[0] === "-" || !args[0]?.startsWith("--")) ? args[0] : undefined;
+  if (!file) {
+    console.error("usage: bun packages/core/src/main.ts move-in <file | ->  (- reads the package from standard input)");
+    process.exit(2);
+  }
+  try {
+    const r = await moveIn(cfg, file);
+    console.log(`imported ${file} (from ${r.manifest.host}, HOME ${r.manifest.home})`);
+    if (r.relocated.length === 0) console.log("paths: already the same, nothing to rewrite");
+    for (const { from, to, report } of r.relocated) {
+      console.log(`relocated ${from} → ${to}`);
+      for (const [k, v] of Object.entries(report.rows)) console.log(`  ${k.padEnd(21)} ${v}`);
+      console.log(`  ${"claude folders".padEnd(21)} ${report.folders}`);
+    }
+    console.log(file === "-" ? "done" : `done: ${file} can be deleted now`);
+    process.exit(0);
+  } catch (e) {
+    console.error(`move-in failed: ${(e as Error).message}`);
     process.exit(1);
   }
 }
