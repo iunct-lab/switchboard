@@ -5,8 +5,8 @@
 #     127.0.0.1 only (the daemon and sb-rescue, with nothing on a docker bridge able to reach them), leave v0.2.0 alone when the check of its diff says `concern`,
 #     go up to v0.3.0 when the check says `ok`, and still run v0.3.0 after the container is recreated and rebuilt.
 #   Move: before that, the history of another environment (HOME /home/old, a fake runner's finished Task, a conversation
-#     file and a Knowledge note) is exported with main.ts, imported and relocated into the new volumes with the
-#     commands of docs/design/local-container.md ("Moving from an install without Docker"), and the use-only checks
+#     file and a Knowledge note) is exported with main.ts (the file handed to the user running this, mode 600) and moved into the new
+#     volumes by `bash container/up.sh --import <file>` (docs/design/local-container.md, "Moving from an install without Docker"), which also starts the container; a second --import on those volumes must stop with a non-zero exit and start nothing. The use-only checks
 #     below then run on that moved home. The Task, its conversation file under the new path and the note must be there
 #     after the first start, after down and up, and after the rebuild at the end.
 #   Develop: with SWITCHBOARD_REPO_ROOT on a clone in the sb-repos volume it must build the clone's HEAD, go up to a
@@ -148,6 +148,7 @@ recreated() { # <release> <description>: the version comes from the volume, not 
 migrated() { # <description>
   curl -fsS "$BASE/api/tasks" | jq -e --arg id "$TASK" 'map(.id) | index($id) != null' >/dev/null || fail "$1: the moved Task $TASK is not in GET /api/tasks"
   [ "$(curl -fsS "$BASE/api/tasks/$TASK" | jq -r .task.cwd)" = /home/switchboard/repos/proj ] || fail "$1: the Task's folder was not relocated"
+  curl -fsS "$BASE/api/workspaces" | jq -e 'any(.[]; .path == "/home/switchboard/repos/proj")' >/dev/null || fail "$1: the workspace's path was not relocated"
   dc exec -T switchboard grep -q e2e-mark /home/switchboard/.claude/projects/-home-switchboard-repos-proj/e2e-session-1.jsonl || fail "$1: the conversation file is not under the new path"
   [ -z "$(dc exec -T switchboard sh -c 'ls -d "$HOME"/.claude/projects/-home-old-*' 2>/dev/null)" ] || fail "$1: a conversation folder under the old path is left"
   [ "$(dc exec -T switchboard cat /home/switchboard/Knowledge/note.md | tr -d '\r\n')" = "a note" ] || fail "$1: the Knowledge note is gone"
@@ -180,32 +181,42 @@ dc build switchboard || fail "image build"
 
 # --- move: another environment's history into the new volumes (docs/design/local-container.md, "Moving from an install without Docker")
 # the old environment: a throwaway container of the same image with HOME=/home/old in a volume of its own (a new volume is
-# root's, so its owner is set first), running the fake daemon of container/boot-fake.ts
+# root's, so its owner is set first), running the fake daemon of container/boot-fake.ts. Its repository is directly in
+# the HOME (/home/old/proj) and registered as a workspace, so the move has to find both paths itself.
 IMAGE=sb-e2e-release
 IN=$W/in
 mkdir -p "$IN"
-chmod 777 "$IN"
 docker volume create "$OLD" >/dev/null
 docker run --rm --user root -v "$OLD:/home/old" --entrypoint chown "$IMAGE" switchboard:switchboard /home/old || fail "own the old HOME"
 docker run -d --name "$OLD" --network host -e HOME=/home/old -v "$OLD:/home/old" --entrypoint bun "$IMAGE" /opt/switchboard/container/boot-fake.ts >/dev/null || fail "start the old environment"
 wait_for 90 "the old environment's daemon" healthy
-docker exec "$OLD" mkdir -p /home/old/repos/proj /home/old/Knowledge || fail "folders in the old HOME"
+docker exec "$OLD" mkdir -p /home/old/proj /home/old/Knowledge || fail "folders in the old HOME"
 docker exec "$OLD" sh -c 'echo "a note" > /home/old/Knowledge/note.md' || fail "the Knowledge note"
+curl -fsS -X POST -H 'content-type: application/json' -d '{"path":"/home/old/proj","backlog":"switchboard"}' "$BASE/api/workspaces" >/dev/null || fail "POST /api/workspaces in the old environment"
 TASK=$(curl -fsS -X POST -H 'content-type: application/json' \
-  -d '{"cwd":"/home/old/repos/proj","title":"moved","prompt":"p","runner":"claude"}' "$BASE/api/tasks" | jq -r .id) || fail "POST /api/tasks in the old environment"
+  -d '{"cwd":"/home/old/proj","title":"moved","prompt":"p","runner":"claude"}' "$BASE/api/tasks" | jq -r .id) || fail "POST /api/tasks in the old environment"
 [ -n "$TASK" ] && [ "$TASK" != null ] || fail "no task id from the old environment"
 wait_for 60 "the old Task $TASK done" sh -c "[ \"\$(curl -fsS $BASE/api/tasks/$TASK | jq -r .task.status)\" = done ]"
 # stop it, then export (the same command as on an install from a Release, there under ~/.switchboard/releases/current)
 docker stop "$OLD" >/dev/null || fail "stop the old environment"
 docker rm "$OLD" >/dev/null || fail "remove the old container"
-docker run --rm -e HOME=/home/old -v "$OLD:/home/old" -v "$IN:/out" --entrypoint bun "$IMAGE" /opt/switchboard/packages/core/src/main.ts export /out/history.tar.zst || fail "export"
+# the file is handed to the user running this, readable by that user only: the container's uid 1000 cannot read it
+# (unless this user is uid 1000), and up.sh --import must not need it to
+docker run --rm --user root -e HOME=/home/old -v "$OLD:/home/old" -v "$IN:/out" --entrypoint bash "$IMAGE" -c "bun /opt/switchboard/packages/core/src/main.ts export /out/history.tar.zst && chown $(id -u):$(id -g) /out/history.tar.zst && chmod 600 /out/history.tar.zst" || fail "export"
 [ -s "$IN/history.tar.zst" ] || fail "export wrote no file"
-# into the new volumes, before the container is started: the command of the document (-T: no terminal here)
-dc run --rm --no-deps -T -v "$IN:/in:ro" --entrypoint bash switchboard -c 'bun /opt/switchboard/packages/core/src/main.ts import /in/history.tar.zst && bun /opt/switchboard/packages/core/src/main.ts relocate --from /home/old/repos --to /home/switchboard/repos && bun /opt/switchboard/packages/core/src/main.ts relocate --from /home/old --to /home/switchboard' || fail "import and relocate"
-echo "move: imported and relocated /home/old into the new volumes"
-dc up -d || fail "compose up"
+[ "$(stat -c %a:%u "$IN/history.tar.zst")" = "600:$(id -u)" ] || fail "the export file is not mode 600 owned by the user running this"
+# the one line of the document: the project and the override file are the E2E's own (up.sh reads them from the environment), the ports are free (the old environment is stopped)
+up_import() { COMPOSE_PROJECT_NAME="$PROJECT" SWITCHBOARD_UP_OVERRIDE="$OVERRIDE" bash container/up.sh --import "$1"; }
+up_import "$IN/history.tar.zst" || fail "up.sh --import"
+echo "move: up.sh --import moved /home/old into the new volumes and started the container"
 wait_for 900 "the first release built on the moved home and the daemon healthy" healthy
 migrated "after the first start"
+# volumes that already hold a Task: --import stops, says why, and starts no new container (the running one is left as it is)
+started=$(dc ps -q --status running switchboard)
+if up_import "$IN/history.tar.zst" >"$W/again.out" 2>&1; then fail "up.sh --import on volumes that have a Task exited 0"; fi
+grep -q 'the container was not started' "$W/again.out" || fail "up.sh --import on volumes that have a Task did not say it did not start the container: $(cat "$W/again.out")"
+[ "$(dc ps -q --status running switchboard)" = "$started" ] || fail "up.sh --import on volumes that have a Task started another container"
+echo "move: a second --import on volumes with a Task exits non-zero and starts nothing"
 dc down || fail "compose down (moved)"
 dc up -d || fail "compose up after down (moved)"
 recreated "$SHA1" "down and up (moved)"

@@ -408,7 +408,7 @@ export function tarPad(size: number): number {
  * every sha256 and count in the manifest, and that this HOME has no history of its own (a migration goes into an
  * empty HOME; nothing is merged or overwritten). On any mismatch the staging folder is removed and nothing is written.
  */
-export async function importHistory(cfg: CoreConfig, file: string, opts: { identity?: string } = {}): Promise<Manifest> {
+export async function importHistory(cfg: CoreConfig, file: string, opts: { identity?: string; /** Called with the verified, still staged database (only when the package has one) before anything is placed; a throw leaves nothing written. */ check?: (stagedDbPath: string, manifest: Manifest) => void } = {}): Promise<Manifest> {
   const dirs = packageDirs(cfg);
   if (existsSync(cfg.dbPath) && countTasks(cfg.dbPath) > 0) throw new Error(`${cfg.dbPath} already has tasks; import goes into an empty HOME`);
   for (const { source } of Object.values(dirs)) {
@@ -446,6 +446,8 @@ export async function importHistory(cfg: CoreConfig, file: string, opts: { ident
       if (!at.startsWith(stage + sep)) throw new Error(`manifest mismatch: empty folder ${d} is outside the package`);
       mkdirSync(at, { recursive: true });
     }
+
+    if (existsSync(join(stage, DB_ENTRY))) opts.check?.(join(stage, DB_ENTRY), manifest);
 
     if (existsSync(join(stage, DB_ENTRY))) {
       // Same as sb-rescue's restore: a stale -wal / -shm next to the new file would be replayed onto it.
