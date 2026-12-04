@@ -8,6 +8,7 @@
  *   read again: another value then → `conflict` (someone wrote between the read and the write; what they wrote may
  *   have been overwritten — GitHub has no conditional write, so this cannot be prevented; for the fields with an edit
  *   history (the Issue's fields and a Project item's Status) the read after the write finds their edit as `overwritten`).
+ *   The `set`s of one Issue that follow each other are read together before and after their writes, each still decided on its own (backlog-send-batch.ts).
  * - A `create` / `comment` carries an invisible marker with the operation's id (not a secret: it signs nothing in).
  *   Its answer lost (an outage after the request went out, a restart while `sending`) → `unknown`: before anything is
  *   posted again, every Issue / comment written since the operation was made is read for the marker. Found → done with
@@ -31,8 +32,9 @@ import type { BacklogArtifactPayload, BacklogOperation, BacklogOperationStatus, 
 import { artifactName, type BacklogCreatePayload } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { backlogFieldValue, sameBacklogValue } from "./backlog-merge.ts";
+import { batchOf, createdQuery, fieldWrite, linkMutation, movedBefore, readAliased, rereadSet, sendSets, writeFields, type IssueNow, type Outcome, type SetsHost } from "./backlog-send-batch.ts";
 import { parseIncluded, responseOf, retryAtFromResponse, type GithubResponse } from "../../../ops-kit/src/gh.ts";
-import { fieldValue, type Field } from "../../../ops-kit/src/set.ts";
+import { type Field } from "../../../ops-kit/src/set.ts";
 import { checkForgeOperation, ForgeRefused, ForgeUnsupported, textsOf, type ForgeImpl, type ForgeKind, type ForgeOperation, type ForgeTarget } from "../../../ops-kit/src/forge.ts";
 import { createGitlabIssue, findGitlabMarked, GitlabError, gitlabId, gitlabMilestoneId, glabApi, postGitlabNote, projectPath, readGitlabIssue, runGlab, statusOf, updateGitlabIssue, type Sh } from "../../../ops-kit/src/forge-gitlab.ts";
 
@@ -101,12 +103,13 @@ class CallError extends Error {
   }
 }
 
-type Outcome = { status: BacklogOperationStatus; error?: string | null; retryAt?: number | null; remoteId?: string | null; overwritten?: BacklogOverwritten | null; record?: { externalId: string; remote: unknown } };
-
 /** A call's answer with the time GitHub answered it (its `date` header; null when the answer carried none). */
-async function callWith(gh: GhRunner, cwd: string, args: string[]): Promise<{ data: any; date: string | null }> {
+async function callWith(gh: GhRunner, cwd: string, args: string[], aliased = false): Promise<{ data: any; date: string | null; refused?: Map<string, CallError> }> {
   const r = await gh(["api", ...args.slice(0, 1), "--include", ...args.slice(1)], cwd);
   const { body, headers } = parseIncluded(r.stdout);
+  // a mutation of aliased writes GitHub carried out in part (gh exits 1 on any error): its data, and each refused alias's error (with the answer's headers: a limit's time is read from them)
+  const part = aliased ? readAliased(body) : null;
+  if (part) return { data: part.data, date: headers.date ?? null, refused: new Map([...part.errors].map(([alias, x]) => [alias, new CallError(`gh api graphql: ${x.message.slice(0, 200)}`, { status: 200, headers, errors: [x], message: x.message })])) };
   if (r.code !== 0) throw new CallError(`gh api ${args[0]}: ${(r.stderr.trim() || `exit ${r.code}`).slice(0, 200)}`, responseOf(r.stdout, r.stderr));
   const data = body.trim() ? JSON.parse(body) : null;
   // GitHub answered (200) and refused the request in its errors: an input / not found, or a limit (RATE_LIMITED) —
@@ -124,18 +127,6 @@ const graphql = async (gh: GhRunner, cwd: string, query: string, v: Record<strin
 
 const ISSUE_Q = "query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ issue(number:$n){ id title body state stateReason milestone{ title } parent{ id number } labels(first:100){ nodes{ name } } } } }";
 const PROJECT_Q = "query($o:String!,$p:Int!){ repositoryOwner(login:$o){ ... on ProjectV2Owner{ projectV2(number:$p){ id fields(first:50){ nodes{ ... on ProjectV2FieldCommon{ id name dataType } ... on ProjectV2SingleSelectField{ options{ id name } } } } } } } }";
-const ITEM_Q = "query($i:ID!,$f:String!){ node(id:$i){ ... on ProjectV2Item{ fieldValueByName(name:$f){ ... on ProjectV2ItemFieldSingleSelectValue{ name } ... on ProjectV2ItemFieldNumberValue{ number } ... on ProjectV2ItemFieldTextValue{ text } ... on ProjectV2ItemFieldDateValue{ date } } } } }";
-/**
- * The read after a write: the field's value now, and what the edit history holds since the check read — the
- * timeline events of the fields a `set` can write and, for the body, the content edits — with the login the reads are
- * made under, so another login's edit the write replaced can be told from one's own. One call, as the read after the
- * write was before.
- */
-const HISTORY_F = "timelineItems(since:$s, first:100, itemTypes:[RENAMED_TITLE_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, PARENT_ISSUE_ADDED_EVENT, PARENT_ISSUE_REMOVED_EVENT, PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]){ pageInfo{ hasNextPage } nodes{ __typename ... on RenamedTitleEvent{ actor{ login } createdAt currentTitle } ... on ClosedEvent{ actor{ login } createdAt stateReason } ... on ReopenedEvent{ actor{ login } createdAt } ... on LabeledEvent{ actor{ login } createdAt label{ name } } ... on UnlabeledEvent{ actor{ login } createdAt label{ name } } ... on MilestonedEvent{ actor{ login } createdAt milestoneTitle } ... on DemilestonedEvent{ actor{ login } createdAt } ... on ParentIssueAddedEvent{ actor{ login } createdAt parent{ number } } ... on ParentIssueRemovedEvent{ actor{ login } createdAt } ... on ProjectV2ItemStatusChangedEvent{ actor{ login } createdAt status project{ id } } } }";
-const EDITS_F = "userContentEdits(first:50){ pageInfo{ hasNextPage } nodes{ editedAt editor{ login } diff deletedAt } }";
-const AFTER_ISSUE_Q = `query($o:String!,$r:String!,$n:Int!,$s:DateTime!){ viewer{ login } repository(owner:$o,name:$r){ issue(number:$n){ id title body state stateReason milestone{ title } parent{ id number } labels(first:100){ nodes{ name } } ${HISTORY_F} } } }`;
-const AFTER_BODY_Q = AFTER_ISSUE_Q.replace(`${HISTORY_F} }`, `${HISTORY_F} ${EDITS_F} }`);
-const AFTER_ITEM_Q = `query($o:String!,$r:String!,$n:Int!,$s:DateTime!,$i:ID!,$f:String!){ viewer{ login } node(id:$i){ ... on ProjectV2Item{ fieldValueByName(name:$f){ ... on ProjectV2ItemFieldSingleSelectValue{ name } ... on ProjectV2ItemFieldNumberValue{ number } ... on ProjectV2ItemFieldTextValue{ text } ... on ProjectV2ItemFieldDateValue{ date } } } } repository(owner:$o,name:$r){ issue(number:$n){ ${HISTORY_F} } } }`;
 
 /** The Status events of an Issue, and when it closed: read only when a Status moved off an edit's base (a conflict's question). */
 const STATUS_EVENTS_Q = "query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ issue(number:$n){ state closedAt timelineItems(last:20, itemTypes:[PROJECT_V2_ITEM_STATUS_CHANGED_EVENT]){ nodes{ ... on ProjectV2ItemStatusChangedEvent{ actor{ login } createdAt status project{ id } } } } } } }";
@@ -198,7 +189,6 @@ function waitOf(e: CallError, at: number): Limit | null {
   return null;
 }
 
-const SETTLED = "後の編集の値に GitHub が既になっています";
 const ALREADY = "GitHub に断られましたが、読み直すと GitHub は既に送る値でした";
 
 /**
@@ -247,7 +237,6 @@ function overwrote(op: BacklogOperation, theirs: BacklogOverwritten): Outcome {
       : `書く直前に ${who} ${op.field} を編集していましたが、その版の内容は履歴から消されています（送った値で上書きしました）`,
   };
 }
-const CLOSED_BY_GITHUB = "Issue が GitHub で閉じ、Project の自動化が Status を動かしたので送りません";
 
 /** What one run sends with: the repository, the Issue numbers of the records, the Project (read once). */
 class Sender {
@@ -271,7 +260,7 @@ class Sender {
   private async issue(n: number) {
     const i = (await graphql(this.gh, this.cwd, ISSUE_Q, { o: this.o, r: this.r, n })).repository?.issue;
     if (!i) throw new CallError(`#${n} が GitHub にありません`, { status: 404 });
-    return i as { id: string; title: string; body: string; state: string; milestone: { title: string } | null; parent: { id: string; number: number } | null; labels: { nodes: Array<{ name: string }> } };
+    return i as IssueNow;
   }
 
   private async projectOf() {
@@ -299,15 +288,6 @@ class Sender {
     if (parent !== null && child.parent?.number !== parent) await graphql(this.gh, this.cwd, "mutation($p:ID!,$c:ID!){ addSubIssue(input:{ issueId:$p, subIssueId:$c }){ issue{ id } } }", { p: (await this.issue(parent)).id, c: child.id });
   }
 
-  private async setField(item: string, name: string, value: unknown) {
-    const p = await this.projectOf();
-    const field = p.fields.find((f) => f.name === name);
-    if (!field) throw new CallError(`フィールド「${name}」が Project にありません`, { status: 422 });
-    if (value === null) return graphql(this.gh, this.cwd, "mutation($p:ID!,$i:ID!,$f:ID!){ clearProjectV2ItemFieldValue(input:{ projectId:$p, itemId:$i, fieldId:$f }){ projectV2Item{ id } } }", { p: p.id, i: item, f: field.id });
-    const v = fieldValue(name, field, String(value));
-    await graphql(this.gh, this.cwd, `mutation($p:ID!,$i:ID!,$f:ID!,$value:${v.type}){ updateProjectV2ItemFieldValue(input:{ projectId:$p, itemId:$i, fieldId:$f, value:${v.input} }){ projectV2Item{ id } } }`, { p: p.id, i: item, f: field.id, value: v.value });
-  }
-
   /**
    * The Issue's item in the Project, added when it is not there. One already there (the Project's own auto-add, or an
    * add whose answer was lost) is refused by GitHub with "Content already exists in this project": that item is it.
@@ -317,89 +297,119 @@ class Sender {
     try {
       return (await graphql(this.gh, this.cwd, "mutation($p:ID!,$c:ID!){ addProjectV2ItemById(input:{ projectId:$p, contentId:$c }){ item{ id } } }", { p: p.id, c: contentId })).addProjectV2ItemById.item.id;
     } catch (e) {
-      if (!(e instanceof CallError && /already exists in this project/i.test(`${e.message} ${e.response.errors?.map((x) => x.message).join(" ") ?? ""}`))) throw e;
-      const items = (await graphql(this.gh, this.cwd, "query($c:ID!){ node(id:$c){ ... on Issue{ projectItems(first:100){ nodes{ id project{ id } } } } } }", { c: contentId })).node?.projectItems?.nodes ?? [];
-      const item = items.find((i: { project: { id: string } }) => i.project.id === p.id);
-      if (!item) throw e;
-      return item.id;
+      return this.itemThere(contentId, p.id, e);
     }
   }
 
-  private static issueField(op: BacklogOperation, i: { title: string; body: string; state: string; stateReason?: string | null; milestone: { title: string } | null; parent: { id: string; number: number } | null; labels: { nodes: Array<{ name: string }> } }): unknown {
-    return backlogFieldValue("issue", { title: i.title, body: i.body, state: i.state, stateReason: i.stateReason ?? null, milestone: i.milestone?.title ?? null, parent: i.parent?.number ?? null, labels: i.labels.nodes.map((l) => l.name) }, op.field!);
-  }
-  private static itemField(v: any): unknown {
-    return v ? (v.name ?? v.number ?? v.text ?? v.date ?? null) : null;
-  }
-
-  /** A field's value on GitHub now, as the operation's `field` reads it, and when GitHub answered (its clock, for the history read after a write). */
-  private async current(op: BacklogOperation, n: number): Promise<{ value: unknown; at: string }> {
-    const since = (date: string | null) => new Date(date && !Number.isNaN(Date.parse(date)) ? Date.parse(date) : this.now() - 60_000).toISOString();
-    if (op.targetKind === "project-item") {
-      if (op.field === "member") return { value: !op.target.startsWith("local:"), at: since(null) };
-      const r = await graphqlWith(this.gh, this.cwd, ITEM_Q, { i: op.target, f: op.field!.slice("field:".length) });
-      return { value: Sender.itemField(r.data.node?.fieldValueByName), at: since(r.date) };
-    }
-    const r = await graphqlWith(this.gh, this.cwd, ISSUE_Q, { o: this.o, r: this.r, n });
-    const i = r.data.repository?.issue;
-    if (!i) throw new CallError(`#${n} が GitHub にありません`, { status: 404 });
-    return { value: Sender.issueField(op, i), at: since(r.date) };
+  /** The item an add was refused for as already there; any other refusal (`e`) is thrown as it is. */
+  private async itemThere(contentId: string, project: string, e: unknown): Promise<string> {
+    if (!(e instanceof CallError && /already exists in this project/i.test(`${e.message} ${e.response.errors?.map((x) => x.message).join(" ") ?? ""}`))) throw e;
+    const items = (await graphql(this.gh, this.cwd, "query($c:ID!){ node(id:$c){ ... on Issue{ projectItems(first:100){ nodes{ id project{ id } } } } } }", { c: contentId })).node?.projectItems?.nodes ?? [];
+    const item = items.find((i: { project: { id: string } }) => i.project.id === project);
+    if (!item) throw e;
+    return item.id;
   }
 
-  /** Whether the field's history is read after a write: an Issue's fields and a Project item's Status (the other Project fields have none). */
-  private static withHistory(op: BacklogOperation): boolean {
-    return op.targetKind === "issue" || op.field === "field:Status";
-  }
-
-  /** The read after a write: the value now and the history since the check. */
-  private async after(op: BacklogOperation, n: number, since: string): Promise<{ value: unknown; answer: AfterAnswer; complete: boolean }> {
-    const item = op.targetKind === "project-item";
-    const d = await graphql(this.gh, this.cwd, item ? AFTER_ITEM_Q : op.field === "body" ? AFTER_BODY_Q : AFTER_ISSUE_Q, { o: this.o, r: this.r, n, s: since, ...(item ? { i: op.target, f: op.field!.slice("field:".length) } : {}) });
-    const i = d.repository?.issue;
-    if (!i) throw new CallError(`#${n} が GitHub にありません`, { status: 404 });
-    const value = item ? Sender.itemField(d.node?.fieldValueByName) : Sender.issueField(op, i);
-    const edits = op.field === "body" ? i.userContentEdits : null;
-    // the content edits have no `since`: the newest page is whole for the window when it reaches back before the check
-    // read (its oldest edit is older than `since`), however many edits the body had in its life
-    const editNodes: ContentEdit[] = edits?.nodes ?? [];
-    const editsWhole = !edits?.pageInfo?.hasNextPage || (editNodes.length > 0 && editNodes[editNodes.length - 1]!.editedAt < since);
-    return {
-      value,
-      answer: { events: i.timelineItems?.nodes ?? [], edits: editNodes, viewer: d.viewer?.login ?? "" },
-      complete: !i.timelineItems?.pageInfo?.hasNextPage && editsWhole,
+  /**
+   * A new Issue's steps after it is made — under its parent, in the Project, the item's fields — with one read and
+   * two mutations. The read tells which steps are already made: a send made again writes only the ones missing, so
+   * neither the parent nor the item is put twice. A step GitHub refuses is the create's failure (the other step of
+   * the same mutation is carried out, and skipped by the next send).
+   */
+  private async link(id: string, p: BacklogCreatePayload): Promise<void> {
+    const project = p.project ? await this.projectOf() : null;
+    const now = await graphql(this.gh, this.cwd, createdQuery(p.parent !== null), { c: id, ...(p.parent !== null ? { o: this.o, r: this.r, n: p.parent } : {}) });
+    const child = now.node as { parent: { id: string; number: number } | null; projectItems: { nodes: Array<{ id: string; project: { id: string } }> } } | null;
+    if (!child) throw new CallError("作った Issue が GitHub にありません", { status: 404 });
+    const parent = p.parent !== null && child.parent?.number !== p.parent ? (now.repository?.issue?.id as string | undefined) : undefined;
+    if (p.parent !== null && !now.repository?.issue) throw new CallError(`#${p.parent} が GitHub にありません`, { status: 404 });
+    let item = project ? child.projectItems.nodes.find((i) => i.project.id === project.id)?.id : undefined;
+    type To = { parent?: string; project?: string };
+    const refusal = (e: unknown) => e instanceof CallError && !waitOf(e, this.now()) && this.answered(e);
+    // one step alone that GitHub answered and refused whole is that step's refusal, as under its alias
+    const write = async (to: To) => {
+      const m = linkMutation(id, to);
+      try {
+        const r = await callWith(this.gh, this.cwd, ["graphql", "-f", `query=${m.query}`, ...vars(m.vars)], true);
+        return { data: r.data ?? {}, refused: r.refused ?? new Map<string, CallError>() };
+      } catch (e) {
+        if (!refusal(e) || (to.parent && to.project)) throw e;
+        return { data: {} as any, refused: new Map([[to.parent ? "parent" : "item", e as CallError]]) };
+      }
     };
+    // under another parent (put there on GitHub since): moved as a `set` of the parent moves it
+    const to: To = { ...(parent && !child.parent ? { parent } : {}), ...(project && !item ? { project: project.id } : {}) };
+    if (parent && child.parent) await this.setParent({ id, parent: child.parent }, p.parent);
+    if (to.parent || to.project) {
+      const r = await write(to).catch(async (e) => {
+        // the two steps refused as a whole: each is sent by itself, which tells the one refused from the other
+        if (!refusal(e)) throw e;
+        const [a, b] = [await write({ parent: to.parent }), await write({ project: to.project })];
+        return { data: { ...a.data, ...b.data }, refused: new Map([...a.refused, ...b.refused]) };
+      });
+      // an item put there in between (the Project's own auto-add) is the item
+      if (to.project) item = r.refused.has("item") ? await this.itemThere(id, project!.id, r.refused.get("item")) : (r.data.item?.item?.id as string | undefined);
+      if (r.refused.has("parent")) throw r.refused.get("parent");
+      if (to.project && !item) throw new Error("GitHub の答えに Project の項目の id がありません");
+    }
+    const fields = Object.entries(p.project?.fields ?? {});
+    if (!project || !fields.length) return;
+    // a field that cannot be written (not in the Project, a value that does not fit, refused by GitHub) is the
+    // create's failure, and the other fields still go in — as when each was its own call
+    let failure: unknown = null;
+    const writes: Array<ReturnType<typeof fieldWrite>> = [];
+    for (const [name, v] of fields) {
+      try {
+        if (!project.fields.some((f) => f.name === name)) throw new CallError(`フィールド「${name}」が Project にありません`, { status: 422 });
+        writes.push(fieldWrite(project.fields, name, v));
+      } catch (e) {
+        failure ??= e;
+      }
+    }
+    if (writes.length) {
+      const r = await writeFields(this.host(), project.id, item!, writes);
+      if (r.wait) throw r.wait;
+      failure ??= [...r.errors.values()][0] ?? null;
+    }
+    if (failure) throw failure;
   }
 
-  private async write(op: BacklogOperation, n: number): Promise<Outcome> {
-    const out = await this.writeField(op, n);
-    this.onWrite();
-    return out;
-  }
-
-  private async writeField(op: BacklogOperation, n: number): Promise<Outcome> {
+  /** One field of an Issue written: one call a field (REST; the parent by its mutation). `child` = the Issue as its batch read it. */
+  private async writeIssue(op: BacklogOperation, n: number, child: IssueNow): Promise<void> {
     const f = op.field!;
     const v = op.payload;
-    if (op.targetKind === "project-item") {
-      if (f === "member" && v) {
-        const item = await this.addToProject((await this.issue(n)).id);
-        return { status: "done", remoteId: item, record: { externalId: item, remote: { issue: n, owner: this.source.project.owner, project: this.source.project.number, fields: {} } } };
-      }
-      // an item GitHub has already taken out is out
-      if (f === "member")
-        await graphql(this.gh, this.cwd, "mutation($p:ID!,$i:ID!){ deleteProjectV2Item(input:{ projectId:$p, itemId:$i }){ deletedItemId } }", { p: (await this.projectOf()).id, i: op.target }).catch((e) => {
-          if (!(e instanceof CallError && e.response.errors?.some((x) => x.type === "NOT_FOUND"))) throw e;
-        });
-      else await this.setField(op.target, f.slice("field:".length), v);
-    } else if (f.startsWith("label:")) {
+    if (f.startsWith("label:")) {
       const name = f.slice("label:".length);
       if (v) await call(this.gh, this.cwd, [this.repo(`/issues/${n}/labels`), "-X", "POST", "-f", `labels[]=${name}`]);
       else await call(this.gh, this.cwd, [this.repo(`/issues/${n}/labels/${encodeURIComponent(name)}`), "-X", "DELETE"]);
-    } else if (f === "parent") await this.setParent(await this.issue(n), v as number | null);
+    } else if (f === "parent") await this.setParent(child, v as number | null);
     else if (f === "milestone") await call(this.gh, this.cwd, [this.repo(`/issues/${n}`), "-X", "PATCH", "-F", `milestone=${(await this.milestone(v as string | null)) ?? "null"}`]);
     // the reason of a close: GitHub takes it with the state, closed / not_planned
     else if (f === "stateReason") await call(this.gh, this.cwd, [this.repo(`/issues/${n}`), "-X", "PATCH", "-f", "state=closed", "-f", `state_reason=${String(v).toLowerCase()}`]);
     else await call(this.gh, this.cwd, [this.repo(`/issues/${n}`), "-X", "PATCH", "-f", `${f}=${f === "state" ? String(v).toLowerCase() : v}`]);
-    return { status: "done" };
+  }
+
+  /**
+   * An Issue put in the Project or taken out of it (`member`): nothing is read — the item's id tells whether it is in —
+   * and nothing is read after. Every other `set` goes with its batch (`sets`).
+   */
+  private async member(op: BacklogOperation): Promise<Outcome> {
+    const n = this.numberOf(op.issue);
+    const now = !op.target.startsWith("local:");
+    const same = (a: unknown, b: unknown) => sameBacklogValue(op.field!, a, b);
+    if (same(now, op.payload) ? !op.payload : !same(now, op.base)) return same(now, op.payload) ? { status: "done" } : movedBefore(op.field!, now);
+    let out: Outcome = { status: "done" };
+    if (op.payload) {
+      const item = await this.addToProject((await this.issue(n)).id);
+      out = { status: "done", remoteId: item, record: { externalId: item, remote: { issue: n, owner: this.source.project.owner, project: this.source.project.number, fields: {} } } };
+    } else {
+      // an item GitHub has already taken out is out
+      await graphql(this.gh, this.cwd, "mutation($p:ID!,$i:ID!){ deleteProjectV2Item(input:{ projectId:$p, itemId:$i }){ deletedItemId } }", { p: (await this.projectOf()).id, i: op.target }).catch((e) => {
+        if (!(e instanceof CallError && e.response.errors?.some((x) => x.type === "NOT_FOUND"))) throw e;
+      });
+    }
+    this.onWrite();
+    return out;
   }
 
   /**
@@ -427,50 +437,42 @@ class Sender {
     return { onClose: i.state === "CLOSED" && !!i.closedAt && last.createdAt >= i.closedAt };
   }
 
-  /** A `set`: checked against its base, then that field only. Asks GitHub again after an unknown answer, as it does first. */
-  private async set(op: BacklogOperation): Promise<Outcome> {
-    const n = this.numberOf(op.issue);
-    const { value: now, at: since } = await this.current(op, n);
-    const same = (a: unknown, b: unknown) => sameBacklogValue(op.field!, a, b);
-    if (same(now, op.payload)) return op.targetKind === "project-item" && op.field === "member" && op.payload ? this.write(op, n) : { status: "done" };
-    // GitHub already at the last value of the field still to send: nothing to write, whatever this one's base
-    if (this.settled(op, now)) return { status: "done", error: SETTLED };
-    if (!same(now, op.base)) {
-      const moved = op.field === "field:Status" ? await this.automated(n, now) : null;
-      if (!moved) return { status: "conflict", error: `GitHub の値が編集の元から変わっています（${op.field}: GitHub は ${JSON.stringify(now)}）` };
-      // the closing's own move (a merged PR → Done): an edit that was waiting no longer applies. Any other move, a
-      // closed Issue's too (a Project without the close workflow): the value made here goes over the automation's
-      if (moved.onClose) return { status: "done", error: CLOSED_BY_GITHUB };
-    }
-    const out = await this.write(op, n);
-    if (op.field === "member") return out;
-    // read again right after (方式 A): another value there now was written by someone between the read and the write
-    if (!Sender.withHistory(op)) {
-      const { value: after } = await this.current(op, n);
-      // what GitHub had is kept with it (and the import after the run reads it in)
-      return same(after, op.payload) ? out : { status: "conflict", error: `送った直後の GitHub の値が送った値と違います（${op.field}: GitHub は ${JSON.stringify(after)}）。ほかの編集と重なりました` };
-    }
-    // the same read carries the history since the check: an edit of another login in between was replaced by
-    // this write — held with what it was, so nothing is lost without a word. The history not read whole, or not at
-    // all, holds the write as unverified: never pending (a re-send's check would read this value back and call it done)
-    let read: Awaited<ReturnType<Sender["after"]>>;
-    try {
-      read = await this.after(op, n, since);
-    } catch (e) {
-      const why = String((e as Error)?.message ?? e).slice(0, 200);
-      // a limit, or GitHub not reached: the host's wait is kept as for any call (the run stops after this outcome is stored)
-      if (e instanceof CallError) {
-        const at = this.now();
-        const c = retryAtFromResponse(e.response, at);
-        if (unreached(e.response)) this.stopAfter = new Limit(at + 60_000, "offline");
-        else if (c?.kind === "primary" || c?.kind === "secondary") this.stopAfter = new Limit(c.at ?? at + 60_000, "limit", e.response);
-      }
-      return { status: "conflict", overwritten: { editor: null, at: null, unreadable: why, since }, error: `書いた後に GitHub の編集履歴を読めませんでした（${why}）。ほかの編集を上書きしたか確かめられていません` };
-    }
-    if (!same(read.value, op.payload)) return { status: "conflict", error: `送った直後の GitHub の値が送った値と違います（${op.field}: GitHub は ${JSON.stringify(read.value)}）。ほかの編集と重なりました` };
-    if (!read.complete) return { status: "conflict", overwritten: { editor: null, at: null, unreadable: "履歴が 1 ページに収まらず、読み切れませんでした", since }, error: "書いた後に GitHub の編集履歴を読み切れませんでした。ほかの編集を上書きしたか確かめられていません" };
-    const theirs = theirEdit(op.field!, read.answer, since, op.targetKind === "project-item" ? (await this.projectOf()).id : "", op.payload);
-    return theirs ? overwrote(op, theirs) : out;
+  /** Whether GitHub answered and refused a write (409 / 412 for the state it is in, any other 4xx for the input) — not an outage. */
+  private answered(e: unknown): boolean {
+    if (!(e instanceof CallError)) return false;
+    const c = retryAtFromResponse(e.response, this.now());
+    return c?.kind === "auth" || (c === null && e.response.status !== undefined && e.response.status < 500);
+  }
+
+  /** How a field of a batch whose call failed is left — the catch of `send`, for a `set`; `now` = the field's value read after the failure (undefined = not read). */
+  private failedSet(op: BacklogOperation, e: unknown, now: unknown): Outcome {
+    if (!(e instanceof CallError)) return { status: "failed", error: String((e as Error)?.message ?? e).slice(0, 300) };
+    if (e.response.status === 409 || e.response.status === 412) return { status: "conflict", error: `GitHub が書き込みを拒みました（${e.response.status}）。GitHub は ${now === undefined ? "読めませんでした" : JSON.stringify(now)}。照合し直してください` };
+    if (this.answered(e)) return now !== undefined && sameBacklogValue(op.field!, now, op.payload) ? { status: "done", error: ALREADY } : { status: "failed", error: e.message };
+    if (op.attempt + 1 >= MAX_ATTEMPTS) return { status: "failed", error: `${MAX_ATTEMPTS} 回送れませんでした: ${e.message}` };
+    return { status: "pending", retryAt: this.now() + 60_000 * 2 ** op.attempt, error: e.message };
+  }
+
+  /** What a batch of `set`s is sent with (backlog-send-batch.ts): the calls, and the rules shared with the other operations. */
+  private host(): SetsHost<Limit> {
+    return {
+      now: this.now, owner: this.o, name: this.r, numberOf: (issue) => this.numberOf(issue), project: () => this.projectOf(), onWrite: () => this.onWrite(),
+      read: (query, v) => graphqlWith(this.gh, this.cwd, query, v),
+      write: async (query, v) => (await callWith(this.gh, this.cwd, ["graphql", "-f", `query=${withCost(query)}`, ...vars(v)], true)).refused ?? new Map(),
+      writeIssue: (op, n, issue) => this.writeIssue(op, n, issue), missing: (n) => new CallError(`#${n} が GitHub にありません`, { status: 404 }),
+      settled: (op, now) => this.settled(op, now), automated: (n, now) => this.automated(n, now),
+      waitOf: (e) => (e instanceof Limit ? e : e instanceof CallError ? waitOf(e, this.now()) : null),
+      answered: (e) => this.answered(e), failed: (op, e, now) => this.failedSet(op, e, now),
+      overwritten: (op, answer, since, project) => {
+        const theirs = theirEdit(op.field!, answer, since, project, op.payload);
+        return theirs ? overwrote(op, theirs) : null;
+      },
+    };
+  }
+
+  /** The `set`s of one Issue that follow each other, sent together: one read, the writes, one read. */
+  sets(ops: BacklogOperation[]) {
+    return sendSets(this.host(), ops);
   }
 
   /**
@@ -483,8 +485,8 @@ class Sender {
   async recheck(op: BacklogOperation): Promise<Outcome | null> {
     const since = op.overwritten!.since!;
     try {
-      const read = await this.after(op, this.numberOf(op.issue), since);
-      if (!sameBacklogValue(op.field!, read.value, op.payload) || !read.complete) return null;
+      const read = await rereadSet(this.host(), op, since);
+      if (!sameBacklogValue(op.field!, read.value, op.payload) || !read.answer || !read.complete) return null;
       // the Project's id is read here too (an item's Status): its failure is the read's
       const theirs = theirEdit(op.field!, read.answer, since, op.targetKind === "project-item" ? (await this.projectOf()).id : "", op.payload);
       return theirs ? overwrote(op, theirs) : { status: "done", overwritten: null, error: VERIFIED };
@@ -577,11 +579,7 @@ class Sender {
     // a duplicate's cleanup met a limit: the steps after it wait for GitHub's time, from the Issue kept
     if (this.stopAfter && (p.state === "CLOSED" || p.parent !== null || p.project)) throw this.stopAfter;
     if (p.state === "CLOSED") await call(this.gh, this.cwd, [this.repo(`/issues/${n}`), "-X", "PATCH", "-f", "state=closed"]);
-    if (p.parent !== null) await this.setParent(await this.issue(n), p.parent);
-    if (p.project) {
-      const item = await this.addToProject(made.node_id);
-      for (const [name, v] of Object.entries(p.project.fields)) await this.setField(item, name, v);
-    }
+    if (p.parent !== null || p.project) await this.link(made.node_id, p);
     return { status: "done", remoteId: made.node_id, record: { externalId: made.node_id, remote } };
   }
 
@@ -625,7 +623,7 @@ class Sender {
   async send(op: BacklogOperation): Promise<Outcome> {
     const posting = { on: false };
     try {
-      return op.kind === "artifact" ? await this.artifact(op, posting) : op.kind === "set" ? await this.set(op) : op.kind === "comment" ? await this.comment(op, posting) : await this.create(op, posting);
+      return op.kind === "artifact" ? await this.artifact(op, posting) : op.kind === "set" ? await this.member(op) : op.kind === "comment" ? await this.comment(op, posting) : await this.create(op, posting);
     } catch (e) {
       // the sync turned off before a write went out: the operation waits as it was
       if (e instanceof Limit && (e.kind === "off" || e === this.stopAfter)) throw e;
@@ -637,28 +635,10 @@ class Sender {
       if (!(e instanceof CallError)) return { status: unsure ? "unknown" : "failed", error: unsure ? firstError(op, message) : message };
       const wait = waitOf(e, at);
       if (wait) throw wait;
-      const c = retryAtFromResponse(e.response, at);
-      // a write GitHub refused for the state it is in (409 / 412): checked again, held — never failed, nothing was lost
-      if (op.kind === "set" && (e.response.status === 409 || e.response.status === 412)) {
-        const { value } = await this.current(op, this.numberOf(op.issue)).catch(() => ({ value: undefined, at: "" }));
-        return { status: "conflict", error: `GitHub が書き込みを拒みました（${e.response.status}）。GitHub は ${value === undefined ? "読めませんでした" : JSON.stringify(value)}。照合し直してください` };
-      }
+      // the item's adding or taking out GitHub refused for the state it is in (409 / 412): held — never failed, nothing was lost
+      if (op.kind === "set" && (e.response.status === 409 || e.response.status === 412)) return { status: "conflict", error: `GitHub が書き込みを拒みました（${e.response.status}）。GitHub は ${JSON.stringify(!op.target.startsWith("local:"))}。照合し直してください` };
       // GitHub answered and refused the input (4xx): nothing was made, a post included
-      const refused = c?.kind === "auth" || (c === null && e.response.status !== undefined && e.response.status < 500);
-      // a set refused while GitHub got to the value another way (the Project's Auto-close closed the Issue
-      // between the read and the PATCH, which GitHub answers 422): nothing is left to send. A read that meets a limit,
-      // does not reach GitHub or finds the login refused waits as any call does (sent again after it); otherwise: failed
-      if (refused && op.kind === "set" && !(op.targetKind === "project-item" && op.field === "member")) {
-        const now = await this.current(op, this.numberOf(op.issue)).then(
-          (r) => r.value,
-          (r) => {
-            const wait = r instanceof CallError ? waitOf(r, at) : null;
-            if (wait) throw wait;
-            return undefined;
-          },
-        );
-        if (now !== undefined && sameBacklogValue(op.field!, now, op.payload)) return { status: "done", error: ALREADY };
-      }
+      const refused = this.answered(e);
       if (refused && (posting.on || !unsure)) return { status: "failed", error: e.message };
       if (unsure) return { status: "unknown", error: firstError(op, e.message) };
       if (op.attempt + 1 >= MAX_ATTEMPTS) return { status: "failed", error: `${MAX_ATTEMPTS} 回送れませんでした: ${e.message}` };
@@ -857,8 +837,26 @@ export async function sendGithubOperations(gh: GhRunner, db: Db, cwd: string, so
   // the services an operation can be sent to (docs/design/forge-integration.md); GitLab has no Project (`project` is not supported)
   const services: Record<string, ForgeImpl<BacklogOperation, Outcome>> = { github: { write: send, create: send, comment: send, project: send, artifact: send }, gitlab: { write: sendLab, create: sendLab, comment: sendLab } };
   const held = new Set<string>();
+  // sent with an operation before them (a batch of one item's fields)
+  const batched = new Set<string>();
   let done = 0;
-  for (const listed of db.listPendingBacklogOperations(source)) {
+  const pending = db.listPendingBacklogOperations(source);
+  // through the forge operation of the repository's service: one it does not support, or a value that signs
+  // in, is held as failed with why — never sent (null)
+  const checked = (op: BacklogOperation, texts: string[] = []) => {
+    const forged: ForgeOperation<BacklogOperation> = { kind: forgeKind(op), target: { service: source.service, host: source.host, repository: source.repository }, texts: [...textsOf(op.payload), ...texts], payload: op };
+    try {
+      const run = checkForgeOperation(forged, services);
+      return () => run(forged);
+    } catch (e) {
+      if (!(e instanceof ForgeUnsupported || e instanceof ForgeRefused)) throw e;
+      db.setBacklogOperationResult(op.id, { status: "failed", error: e.message }, now());
+      if (op.kind !== "artifact") held.add(op.issue);
+      return null;
+    }
+  };
+  for (const [at, listed] of pending.entries()) {
+    if (batched.has(listed.id)) continue;
     if (!on()) break;
     // the operation as it is now: one done before it may have given its Issue an id
     let op = db.getBacklogOperation(listed.id)!;
@@ -895,18 +893,33 @@ export async function sendGithubOperations(gh: GhRunner, db: Db, cwd: string, so
       db.setBacklogOperationResult(op.id, { status: "done", error: "Project から外したので送りません" }, now());
       continue;
     }
-    // through the forge operation of the repository's service: one it does not support, or a value that signs
-    // in, is held as failed with why — never sent
     // a report's copy is what goes out: its text is checked with its name and URL
     const copied = report ? artifactCopy(db, artifactsDir, op.payload as BacklogArtifactPayload) : null;
-    const forged: ForgeOperation<BacklogOperation> = { kind: forgeKind(op), target: { service: source.service, host: source.host, repository: source.repository }, texts: [...textsOf(op.payload), ...(copied ? [copied.text] : [])], payload: op };
-    let run: (op: ForgeOperation<BacklogOperation>) => Promise<Outcome>;
-    try {
-      run = checkForgeOperation(forged, services);
-    } catch (e) {
-      if (!(e instanceof ForgeUnsupported || e instanceof ForgeRefused)) throw e;
-      db.setBacklogOperationResult(op.id, { status: "failed", error: e.message }, now());
-      if (!report) held.add(op.issue);
+    const run = checked(op, copied ? [copied.text] : []);
+    if (!run) continue;
+    // a Project field goes with the fields of its item that follow it: each through the same check, the batch ending
+    // before one refused. Read, written and read again together, each stored as its own outcome
+    const batch = source.service === "github" ? batchOf(op, pending.slice(at + 1).filter((l) => l.issue === op.issue).map((l) => db.getBacklogOperation(l.id)!), now(), waits) : [];
+    if (batch.length) {
+      const refusedAt = batch.findIndex((o, k) => k > 0 && !checked(o));
+      const ops = refusedAt < 0 ? batch : batch.slice(0, refusedAt);
+      for (const o of ops) {
+        batched.add(o.id);
+        db.setBacklogOperationResult(o.id, { status: "sending", attempt: o.attempt + (o.status === "pending" ? 1 : 0) }, now());
+      }
+      const { outcomes, stop } = await sender.sets(ops);
+      ops.forEach((o, k) => {
+        const out = outcomes[k];
+        // refused or never sent: not a try
+        if (!out) return void db.setBacklogOperationResult(o.id, { status: "pending", attempt: o.attempt, retryAt: stop?.kind === "limit" ? stop.until : null, error: stop?.message ?? null }, now());
+        db.setBacklogOperationResult(o.id, { retryAt: null, error: null, ...out }, now());
+        if (out.status === "done") done++;
+        else held.add(o.issue);
+      });
+      // what is stored of the item is read again when one of its fields was sent (not for the Issue's own fields)
+      const item = ops.some((o) => o.targetKind === "project-item") ? sender.numberOf(op.issue) : 0;
+      if (item) onItem(item);
+      if (stop) throw stop;
       continue;
     }
     if (op.status === "pending") db.setBacklogOperationResult(op.id, { status: "sending", attempt: op.attempt + 1 }, now());
@@ -914,7 +927,7 @@ export async function sendGithubOperations(gh: GhRunner, db: Db, cwd: string, so
     else if (op.status === "unknown") db.setBacklogOperationResult(op.id, { status: "sending" }, now());
     let out: Outcome;
     try {
-      out = await run(forged);
+      out = await run();
     } catch (e) {
       // refused or never sent: not a try
       if (e instanceof Limit) db.setBacklogOperationResult(op.id, { status: op.status === "unknown" && op.kind !== "set" ? "unknown" : "pending", attempt: op.attempt, retryAt: e.kind === "limit" ? e.until : null, error: firstError(op, e.message) }, now());

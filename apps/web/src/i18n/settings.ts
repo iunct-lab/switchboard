@@ -525,7 +525,7 @@ export const settings = msgs({
   // CliUpdateSettings.tsx: ランナーの群の「CLI の更新」
   cliUpdate: { ja: "CLI の更新", en: "CLI updates" },
   cliUpdateHint: { ja: "ホストの Claude Code と Codex は、配布元の checksum・署名と動作確認を通った版だけが入ります。いつ何が入ったか（入れなかった理由も）は下の記録に残ります", en: "The host's Claude Code and Codex take in only versions that pass the distributor's checksum and signature and a smoke test. What went in and when (and why one did not) stays in the record below" },
-  cliUpdateOff: { ja: "このインスタンスでは CLI の更新を動かしません（候補のデーモンか、作業場のマシン）", en: "This instance does not run the CLI update (a candidate daemon or a work machine)" },
+  cliUpdateOff: { ja: "このインスタンスでは CLI の更新を動かしません（候補のデーモン、作業場のマシン、またはデーモンの入口以外からの起動）", en: "This instance does not run the CLI update (a candidate daemon, a work machine, or a start that is not the daemon's own entry)" },
   cliUpdateLoading: { ja: "CLI の版を読み込み中…", en: "Reading the CLI versions…" },
   cliUpdateUnreadable: { ja: "CLI の更新の状態を読めませんでした: {error}", en: "Could not read the CLI update state: {error}" },
   cliCurrentUnknown: { ja: "版を読めません", en: "version unknown" },

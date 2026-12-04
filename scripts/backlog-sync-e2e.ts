@@ -88,23 +88,33 @@ const gh: GhRunner = async (args, cwd) => {
     // the open pull requests the import reads too: none
     if (q.includes("pullRequests(first:50")) return answer({ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } });
     // the sends'
-    if (q.includes("issue(number:$n){ id title")) {
-      const i = github.get(v.n)!;
-      return answer({ data: { repository: { issue: { id: i.id, title: i.title, body: i.body, state: i.state, milestone: null, parent: i.parent && { id: github.get(i.parent)!.id, number: i.parent }, labels: { nodes: i.labels.map((name) => ({ name })) } } } } });
-    }
     if (q.includes("projectV2(number:$p)")) return answer({ data: { repositoryOwner: { projectV2: { id: "P_1", fields: { nodes: [{ id: "F_s", name: "Status", dataType: "SINGLE_SELECT", options: ["Backlog", "Ready", "In progress"].map((name) => ({ id: name, name })) }] } } } } });
-    if (q.includes("fieldValueByName")) {
-      const node = { fieldValueByName: byId(v.i).item?.fields[v.f] ? { name: byId(v.i).item!.fields[v.f] } : null };
-      // the read after a write (AFTER_ITEM_Q) also asks for the history: an empty one
-      const after = q.includes("timelineItems") ? { repository: { issue: { timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] } } } } : {};
-      return answer({ data: { viewer: { login: "me" }, node, ...after } });
+    // what a new Issue's steps are read from (its parent and item now, the id of the Issue to put it under), and the
+    // steps missing in one mutation (`parent: addSubIssue`, `item: addProjectV2ItemById`)
+    if (q.includes("... on Issue{ parent{ id number } projectItems")) {
+      const i = byId(v.c);
+      return answer({ data: { node: { parent: i.parent ? { id: github.get(i.parent)!.id, number: i.parent } : null, projectItems: { nodes: i.item ? [{ id: i.item.id, project: { id: "P_1" } }] : [] } }, ...(v.n === undefined ? {} : { repository: { issue: github.get(v.n) ? { id: github.get(v.n)!.id } : null } }) } });
+    }
+    if (q.includes("parent: addSubIssue") || q.includes("item: addProjectV2ItemById")) {
+      const i = byId(v.c);
+      if (q.includes("parent: addSubIssue")) i.parent = byId(v.pa).number;
+      if (q.includes("item: addProjectV2ItemById")) i.item ??= { id: `PVTI_${i.number}`, fields: {} };
+      return answer({ data: { ...(q.includes("parent: addSubIssue") ? { parent: { issue: { id: v.pa } } } : {}), ...(q.includes("item: addProjectV2ItemById") ? { item: { item: { id: i.item!.id } } } : {}) } });
+    }
+    // a batch's read: the Issue's fields, its item's fields one alias each (`f<k>: fieldValueByName(name:$n<k>)`), and — after a write — an empty history
+    if (q.includes("issue(number:$n){") || q.includes("fieldValueByName")) {
+      const i = q.includes("issue(number:$n){") ? github.get(v.n)! : null;
+      const issue = i && { id: i.id, title: i.title, body: i.body, state: i.state, milestone: null, parent: i.parent && { id: github.get(i.parent)!.id, number: i.parent }, labels: { nodes: i.labels.map((name) => ({ name })) }, timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] } };
+      const node = q.includes("fieldValueByName") ? Object.fromEntries([...q.matchAll(/(f\d+): fieldValueByName\(name:\$(n\d+)\)/g)].map(([, alias, name]) => [alias, byId(v.i).item?.fields[v[name!]] ? { name: byId(v.i).item!.fields[v[name!]] } : null])) : undefined;
+      return answer({ data: { viewer: { login: "me" }, ...(issue ? { repository: { issue } } : {}), ...(node ? { node } : {}) } });
     }
     if (q.includes("addProjectV2ItemById")) {
       const i = byId(v.c);
       i.item ??= { id: `PVTI_${i.number}`, fields: {} };
       return answer({ data: { addProjectV2ItemById: { item: { id: i.item.id } } } });
     }
-    if (q.includes("updateProjectV2ItemFieldValue")) return (byId(v.i).item!.fields.Status = v.value), answer({ data: {} });
+    // the fields of an item in one mutation (`w0: …`, its option in `$v0`)
+    if (q.includes("updateProjectV2ItemFieldValue")) return (byId(v.i).item!.fields.Status = v.v0), answer({ data: { w0: { projectV2Item: { id: v.i } } } });
     if (q.includes("... on Issue{ node_id")) return answer({ data: { node: rest(byId(v.i)) } });
     return { code: 1, stdout: "", stderr: `unexpected query ${q.slice(0, 80)}` };
   }

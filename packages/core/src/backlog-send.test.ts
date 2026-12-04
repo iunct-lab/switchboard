@@ -8,6 +8,7 @@ import { commentStoredIssue as commentWindowed, cancelStoredOperation, createSto
 import { readStoredIssue } from "./backlog-stored.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { Limit, sendGithubOperations, theirEdit } from "./backlog-send.ts";
+import { batchOf } from "./backlog-send-batch.ts";
 import { backlogFieldValue, conflictRevision } from "./backlog-merge.ts";
 import { S, answerStoredDecision, clock, commentStoredIssue, fakeGithub, importsToo, later, makeSync, seed, send, useSendDb } from "./api-test-harness.ts";
 
@@ -1052,8 +1053,9 @@ test("a create failed before by the auto-add's item is sent again when the datab
   const g = fakeGithub();
   g.state.autoAdd = true;
   const { localId } = createStoredIssue(db, S, { title: "Task: 前に失敗", body: "", labels: [], milestone: null, parent: null, fields: { Status: "Ready" } });
-  // what the sender before the fix left: the Issue made, the add refused, the operation failed
-  g.fail.push({ match: (a) => a.some((x) => x.includes("addProjectV2ItemById")), status: 200 });
+  // what the sender before the fix left: the Issue made, a step after it refused, the operation failed (the add itself
+  // is no longer sent for an item the read finds, so the step refused here is the one after it)
+  g.fail.push({ match: (a) => a.some((x) => x.includes("updateProjectV2ItemFieldValue")), status: 200 });
   expect(await send(g.gh)).toBe(0);
   db.sqlite.query("UPDATE backlog_operations SET error = 'gh api graphql: gh: Content already exists in this project' WHERE id = ?").run(localId);
   expect(db.getBacklogOperation(localId)).toMatchObject({ status: "failed" });
@@ -1082,6 +1084,95 @@ test("an add to the Project failed before as already there is sent again and tak
   await send(g.gh);
   expect(db.getBacklogOperation(member.id)).toMatchObject({ status: "done", remoteId: "PVTI_I_3" });
   expect([...g.issues.values()].filter((i) => i.title === "作れていない")).toHaveLength(0);
+});
+
+test("a new Issue with a parent, the Project and two fields: four GraphQL calls after the Issue is made — one read, the Project, the two steps in one mutation, the fields in one", async () => {
+  const g = fakeGithub();
+  const { gh, calls } = counted(g);
+  createStoredIssue(db, S, { title: "Task: まとめて", body: "", labels: [], milestone: null, parent: 12, fields: { Status: "Ready", "Story Points": 3 } });
+  expect(await send(gh)).toBe(1);
+  expect(calls).toEqual(["project", "read", "write", "write"]);
+  const made = [...g.issues.values()].find((i) => i.title === "Task: まとめて")!;
+  expect(made.parent).toBe(12);
+  expect(g.items.get(`PVTI_${made.node_id}`)!.fields).toEqual({ Status: "Ready", "Story Points": 3 });
+});
+
+test("a new Issue whose fields were refused once, sent again: the Issue, its parent and its item are not made twice, and the fields go in", async () => {
+  const g = fakeGithub();
+  createStoredIssue(db, S, { title: "Task: 送り直し", body: "", labels: [], milestone: null, parent: 12, fields: { Status: "Ready", "Story Points": 3 } });
+  g.fail.push({ match: (a) => a.some((x) => x.includes("updateProjectV2ItemFieldValue")), status: 502 });
+  expect(await send(g.gh)).toBe(0);
+  t += 3_600_000;
+  expect(await send(g.gh)).toBe(1);
+  const made = [...g.issues.values()].filter((i) => i.title === "Task: 送り直し");
+  expect(made).toHaveLength(1);
+  expect(g.writes.filter((w) => w === "addSubIssue" || w === "addProjectV2ItemById")).toEqual(["addSubIssue", "addProjectV2ItemById"]);
+  expect(made[0]!.parent).toBe(12);
+  expect(g.items.get(`PVTI_${made[0]!.node_id}`)!.fields).toEqual({ Status: "Ready", "Story Points": 3 });
+});
+
+test("a new Issue the Project's auto-add puts in after the read: the add refused as already there takes that item, and its parent is still set", async () => {
+  const g = fakeGithub();
+  g.state.autoAdd = true;
+  // the read before the steps does not see the item yet
+  const gh: GhRunner = async (args, cwd) => {
+    const r = await g.gh(args, cwd);
+    if (!args.some((a) => a.includes("parent{ id number } projectItems"))) return r;
+    const [head, body] = r.stdout.split("\n\n");
+    const data = JSON.parse(body!).data;
+    return { ...r, stdout: `${head}\n\n${JSON.stringify({ data: { ...data, node: { ...data.node, projectItems: { nodes: [] } } } })}` };
+  };
+  const { localId } = createStoredIssue(db, S, { title: "Task: 後から自動で入る", body: "", labels: [], milestone: null, parent: 12, fields: { Status: "Ready" } });
+  expect(await send(gh)).toBe(1);
+  const made = [...g.issues.values()].find((i) => i.title === "Task: 後から自動で入る")!;
+  expect(db.getBacklogOperation(localId)).toMatchObject({ status: "done" });
+  expect(made.parent).toBe(12);
+  expect([...g.items.values()].filter((i) => i.issue === made.node_id)).toEqual([{ issue: made.node_id, fields: { Status: "Ready" } }]);
+});
+
+test("a new Issue whose two steps GitHub refuses as one request: each is sent by itself, and the create is done", async () => {
+  const g = fakeGithub();
+  g.fail.push({ match: (a) => a.some((x) => x.includes("parent: addSubIssue") && x.includes("item: addProjectV2ItemById")), status: 422 });
+  const { localId } = createStoredIssue(db, S, { title: "Task: 分けて送る", body: "", labels: [], milestone: null, parent: 12, fields: { Status: "Ready" } });
+  expect(await send(g.gh)).toBe(1);
+  const made = [...g.issues.values()].find((i) => i.title === "Task: 分けて送る")!;
+  expect(db.getBacklogOperation(localId)).toMatchObject({ status: "done" });
+  expect(made.parent).toBe(12);
+  expect(g.items.get(`PVTI_${made.node_id}`)!.fields).toEqual({ Status: "Ready" });
+});
+
+test("a new Issue with one field value that does not fit its field: the create is failed and the other field still goes in", async () => {
+  const g = fakeGithub();
+  const { localId } = createStoredIssue(db, S, { title: "Task: 合わない値", body: "", labels: [], milestone: null, parent: null, fields: { "Story Points": "abc", Status: "Ready" } });
+  await send(g.gh);
+  expect(db.getBacklogOperation(localId)).toMatchObject({ status: "failed" });
+  const made = [...g.issues.values()].find((i) => i.title === "Task: 合わない値")!;
+  expect(g.items.get(`PVTI_${made.node_id}`)!.fields).toEqual({ Status: "Ready" });
+});
+
+test("a new Issue with one field value GitHub refuses as a whole request: each field is sent by itself, the other goes in and the create is failed", async () => {
+  const g = fakeGithub();
+  const bad = (a: string[]) => a.some((x) => x.includes("updateProjectV2ItemFieldValue")) && a.some((x) => /^v\d=3$/.test(x));
+  g.fail.push({ match: bad, status: 422 }, { match: bad, status: 422 });
+  const { localId } = createStoredIssue(db, S, { title: "Task: 一つ拒否", body: "", labels: [], milestone: null, parent: null, fields: { Status: "Ready", "Story Points": 3 } });
+  await send(g.gh);
+  expect(db.getBacklogOperation(localId)).toMatchObject({ status: "failed" });
+  const made = [...g.issues.values()].find((i) => i.title === "Task: 一つ拒否")!;
+  expect(g.items.get(`PVTI_${made.node_id}`)!.fields).toEqual({ Status: "Ready" });
+});
+
+test("a new Issue found under another parent when sent again: moved under its own as a set of the parent moves it, not put by the steps' mutation", async () => {
+  const g = fakeGithub();
+  createStoredIssue(db, S, { title: "Task: 別の親", body: "", labels: [], milestone: null, parent: 12, fields: { Status: "Ready" } });
+  g.fail.push({ match: (a) => a.some((x) => x.includes("updateProjectV2ItemFieldValue")), status: 502 });
+  expect(await send(g.gh)).toBe(0);
+  const made = [...g.issues.values()].find((i) => i.title === "Task: 別の親")!;
+  made.parent = 3;
+  g.writes.length = 0;
+  t += 3_600_000;
+  expect(await send(g.gh)).toBe(1);
+  expect(made.parent).toBe(12);
+  expect(g.writes.filter((w) => /SubIssue|addProjectV2ItemById/.test(w)).map((w) => w.replace(/^.*\{ /, ""))).toEqual(["removeSubIssue", "addSubIssue"]);
 });
 
 test("a run stops before the next operation once the sync is turned off; the rest waits as it is", async () => {
@@ -1189,4 +1280,315 @@ test("a comment past its window, sent, or not a comment is not taken back: 409; 
   const [title] = editStoredIssue(db, S, 12, { title: "題" }).operations;
   expect(() => cancelStoredOperation(db, S, 12, title!, t)).toThrow(expect.objectContaining({ status: 409 }));
   expect(() => db.cancelBacklogOperation(S, "no-such", t)).toThrow(expect.objectContaining({ status: 404 }));
+});
+
+// One Issue's Project fields go together: one read, one mutation, one read — each field still decided on its own.
+
+const TEXTS = ["評価A", "評価B", "評価C", "評価D", "評価E", "評価F"];
+/** A fake GitHub whose Project has eight fields, the edit of all eight of Issue 12 stored, and its GraphQL calls by kind. */
+function eightFields() {
+  const g = fakeGithub();
+  g.fields.push(...TEXTS.map((name, k) => ({ id: `F_t${k}`, name, dataType: "TEXT" })));
+  editStoredIssue(db, S, 12, { fields: { Status: "Ready", "Story Points": 5, ...Object.fromEntries(TEXTS.map((name) => [name, `${name} の値`])) } });
+  const calls: string[] = [];
+  const gh: GhRunner = (args, cwd) => {
+    const q = args.find((a) => a.startsWith("query="))?.slice("query=".length);
+    if (args[1] === "graphql") calls.push(q!.startsWith("mutation") ? "write" : q!.includes("projectV2(number:$p)") ? "project" : "read");
+    return g.gh(args, cwd);
+  };
+  return { g, gh, calls };
+}
+const byField = () => Object.fromEntries(db.listBacklogOperations(S).filter((o) => o.kind === "set").map((o) => [o.field!.replace("field:", ""), o.status]));
+
+test("eight Project fields of one Issue are sent with one read, one mutation and one read, not three calls a field", async () => {
+  const { g, gh, calls } = eightFields();
+  expect(db.listPendingBacklogOperations(S).length).toBe(8);
+  expect(await send(gh)).toBe(8);
+  expect(calls).toEqual(["read", "project", "write", "read"]);
+  expect(g.items.get("PVTI_I_12")!.fields).toEqual({ Status: "Ready", "Story Points": 5, ...Object.fromEntries(TEXTS.map((name) => [name, `${name} の値`])) });
+  expect(db.listPendingBacklogOperations(S)).toEqual([]);
+});
+
+test("batchOf: the sets of one Issue that follow each other; cut at a second edit of a field, a comment, one waiting, the reason behind its close — and nothing taken from behind the cut", () => {
+  eightFields();
+  commentStoredIssue(db, S, 12, "後ろのコメント");
+  editStoredIssue(db, S, 3, { title: "ほかの Issue" });
+  const all = db.listPendingBacklogOperations(S);
+  const [first, ...later] = all;
+  const fields = (ops: typeof all) => ops.map((o) => o.field!.replace("field:", ""));
+  // the eight, not the comment nor the other Issue's edit
+  expect(fields(batchOf(first!, later, t))).toEqual(["Status", "Story Points", ...TEXTS]);
+  // a second edit of a field already in the batch: made on the first one's value, sent after it
+  expect(fields(batchOf(first!, [later[0]!, { ...later[1]!, field: "field:Status" }, ...later.slice(2)], t))).toEqual(["Status", "Story Points"]);
+  // one waiting for its time, or held back by the caller: the batch ends before it, the ones behind it wait too
+  expect(fields(batchOf(first!, [later[0]!, { ...later[1]!, retryAt: t + 1 }, ...later.slice(2)], t))).toEqual(["Status", "Story Points"]);
+  expect(fields(batchOf(first!, later, t, (o) => o.id === later[2]!.id))).toEqual(["Status", "Story Points", "評価A"]);
+  // another Issue's operation between them is passed over (each Issue has its own order); a comment of this one cuts
+  expect(fields(batchOf(first!, [all.at(-1)!, later[0]!, all.at(-2)!, later[1]!], t))).toEqual(["Status", "Story Points"]);
+  // a comment: no batch
+  expect(batchOf(all.at(-2)!, [], t)).toEqual([]);
+  // the state and the reason of a close, either behind the other: the second is made on what the first leaves
+  const issue = { ...first!, targetKind: "issue" as const };
+  for (const [a, b] of [["state", "stateReason"], ["stateReason", "state"]]) expect(fields(batchOf({ ...issue, field: a! }, [{ ...issue, id: "x", field: b! }], t))).toEqual([a!]);
+});
+
+test("one of the eight changed on GitHub: that field alone is held and not written, the seven are written, and the comment behind them waits", async () => {
+  const { g, gh } = eightFields();
+  commentStoredIssue(db, S, 12, "フィールドの後のコメント");
+  g.items.get("PVTI_I_12")!.fields["評価B"] = "GitHub で書いた値";
+  expect(await send(gh)).toBe(7);
+  expect(byField()).toEqual({ Status: "done", "Story Points": "done", ...Object.fromEntries(TEXTS.map((name) => [name, name === "評価B" ? "conflict" : "done"])) });
+  expect(g.items.get("PVTI_I_12")!.fields["評価B"]).toBe("GitHub で書いた値");
+  expect(g.writes.length).toBe(7);
+  expect(g.writes).not.toContain("updateProjectV2ItemFieldValue 評価B");
+  // the Issue's order: what is behind a field not done is not sent
+  expect(g.issues.get(12)!.comments).toEqual([]);
+  expect(statuses()).toEqual([["set", "field:評価B", "conflict"], ["comment", null, "pending"]]);
+});
+
+test("GitHub refuses one of the eight in the mutation: the seven are done, that one is failed, and sending it again writes it alone", async () => {
+  const { g, gh, calls } = eightFields();
+  g.fail.push({ match: (a) => a.some((x) => x.startsWith("query=mutation")), status: 200, field: "評価C" });
+  expect(await send(gh)).toBe(7);
+  expect(calls).toEqual(["read", "project", "write", "read"]);
+  expect(byField()).toEqual({ Status: "done", "Story Points": "done", ...Object.fromEntries(TEXTS.map((name) => [name, name === "評価C" ? "failed" : "done"])) });
+  const failed = db.listPendingBacklogOperations(S)[0]!;
+  expect(failed).toMatchObject({ field: "field:評価C", status: "failed", error: expect.stringContaining("評価C cannot be written") });
+  expect(g.writes.length).toBe(7);
+  // not sent again by itself; sent again by the user, the seven GitHub took are not written twice
+  expect(await send(gh)).toBe(0);
+  retryStoredOperation(db, S, 12, failed.id);
+  expect(await send(gh)).toBe(1);
+  expect(g.writes.slice(7)).toEqual(["updateProjectV2ItemFieldValue 評価C"]);
+  expect(g.items.get("PVTI_I_12")!.fields["評価C"]).toBe("評価C の値");
+});
+
+test("a batch with the Status: another login's Status edit in the window holds the Status alone; its history not read holds it as unverified, never pending", async () => {
+  const { g, gh } = eightFields();
+  g.history.push({ issue: 12, by: "them", at: later(), field: "field:Status", value: "In progress" });
+  expect(await send(gh)).toBe(7);
+  expect(db.listPendingBacklogOperations(S)).toMatchObject([{ field: "field:Status", status: "conflict", overwritten: { value: "In progress", editor: "them" } }]);
+
+  // the read after the write fails: the Status, written, is not put back to pending (a re-send would read its own value and call it done)
+  db.sqlite.query("DELETE FROM backlog_operations").run();
+  editStoredIssue(db, S, 12, { fields: { Status: "Done", "Story Points": 13 } });
+  // (an outage of both reads: the one with the history, and the one of the values alone made after it)
+  let wrote = false;
+  const out: GhRunner = async (args, cwd) => {
+    if (wrote && args[1] === "graphql") return { code: 1, stdout: "HTTP/2.0 502 X\ncontent-type: application/json\n\n{}", stderr: "HTTP 502" };
+    const r = await gh(args, cwd);
+    if (args.some((x) => x.startsWith("query=mutation"))) wrote = true;
+    return r;
+  };
+  expect(await send(out)).toBe(0);
+  expect(g.items.get("PVTI_I_12")!.fields).toMatchObject({ Status: "Done", "Story Points": 13 });
+  const [status, points] = db.listPendingBacklogOperations(S);
+  expect(status).toMatchObject({ field: "field:Status", status: "conflict", overwritten: { unreadable: expect.stringContaining("502") } });
+  // the field with no history waits and is read again: GitHub has its value, so nothing is written twice
+  expect(points).toMatchObject({ field: "field:Story Points", status: "pending" });
+});
+
+test("a batch whose read was out when the sync was turned off sends no mutation; its fields wait as they were", async () => {
+  const { g, gh, calls } = eightFields();
+  let on = true;
+  const off: GhRunner = async (args, cwd) => {
+    const r = await gh(args, cwd);
+    if (calls.at(-1) === "read") on = false;
+    return r;
+  };
+  await expect(sendGithubOperations(off, db, dir, S, clock, undefined, () => on)).rejects.toMatchObject({ kind: "off" });
+  expect(calls).toEqual(["read", "project"]);
+  expect(g.writes).toEqual([]);
+  expect(db.listPendingBacklogOperations(S).map((o) => [o.status, o.attempt])).toEqual(Array(8).fill(["pending", 0]));
+});
+
+test("a batch whose history read is refused (403) after the write: the field with no history is still checked by its value and done; the Status is held as unverified", async () => {
+  const g = fakeGithub();
+  editStoredIssue(db, S, 12, { fields: { Status: "Ready", "Story Points": 5 } });
+  // only a read asking for the Issue's history is refused
+  g.fail.push({ match: (a) => a.some((x) => x.includes("timelineItems")), status: 403, stderr: "gh: Resource not accessible by personal access token (HTTP 403)" });
+  expect(await send(g.gh)).toBe(1);
+  expect(g.items.get("PVTI_I_12")!.fields).toMatchObject({ Status: "Ready", "Story Points": 5 });
+  expect(db.listBacklogOperations(S).map((o) => [o.field, o.status])).toEqual([["field:Status", "conflict"], ["field:Story Points", "done"]]);
+  expect(db.listPendingBacklogOperations(S)[0]!.overwritten).toMatchObject({ unreadable: expect.stringContaining("403") });
+});
+
+test("one value GitHub refuses for the whole mutation (a date that does not exist): each field is sent by itself, the others are written and only that one is failed", async () => {
+  const g = fakeGithub();
+  g.fields.push({ id: "F_d", name: "Due", dataType: "DATE" });
+  editStoredIssue(db, S, 12, { fields: { Status: "Ready", "Story Points": 5, Due: "2026-02-30" } });
+  // a GraphQL request error (a variable that does not coerce): no `data`, no `path`, nothing of the request carried out
+  const gh: GhRunner = async (args, cwd) => {
+    if (args.some((a) => a.startsWith("query=mutation")) && args.some((a) => a.endsWith("=2026-02-30"))) {
+      const message = "Variable $v of type Date! was provided invalid value";
+      return { code: 1, stdout: `HTTP/2.0 200 OK\ncontent-type: application/json\n\n${JSON.stringify({ errors: [{ message }] })}`, stderr: `gh: ${message}` };
+    }
+    return g.gh(args, cwd);
+  };
+  expect(await send(gh)).toBe(2);
+  expect(db.listBacklogOperations(S).map((o) => [o.field, o.status])).toEqual([["field:Status", "done"], ["field:Story Points", "done"], ["field:Due", "failed"]]);
+  expect(g.items.get("PVTI_I_12")!.fields).toEqual({ Status: "Ready", "Story Points": 5 });
+  expect(g.writes).toEqual(["updateProjectV2ItemFieldValue Status", "updateProjectV2ItemFieldValue Story Points"]);
+});
+
+test("the history read refused, then the read of the values alone fails too: the field with no history takes that failure — an outage waits for a resend, a limit stops the run", async () => {
+  /** The history read is refused (403); the read of the values alone made after it gets `second`. */
+  const runner = (g: ReturnType<typeof fakeGithub>, second: { code: number; stdout: string; stderr: string }): GhRunner => {
+    let wrote = false;
+    return async (args, cwd) => {
+      if (wrote && args[1] === "graphql") {
+        if (args.some((a) => a.includes("timelineItems"))) return { code: 1, stdout: "HTTP/2.0 403 X\ncontent-type: application/json\n\n{}", stderr: "gh: Resource not accessible by personal access token (HTTP 403)" };
+        return second;
+      }
+      const r = await g.gh(args, cwd);
+      if (args.some((x) => x.startsWith("query=mutation"))) wrote = true;
+      return r;
+    };
+  };
+  const points = () => db.listBacklogOperations(S).find((o) => o.field === "field:Story Points")!;
+  const g = fakeGithub();
+  editStoredIssue(db, S, 12, { fields: { Status: "Ready", "Story Points": 5 } });
+  expect(await send(runner(g, { code: 1, stdout: "HTTP/2.0 502 X\ncontent-type: application/json\n\n{}", stderr: "HTTP 502" }))).toBe(0);
+  expect(points()).toMatchObject({ status: "pending", error: expect.stringContaining("502"), retryAt: t + 60_000 });
+  // the Status, written and not verified, is held either way
+  expect(db.listBacklogOperations(S).find((o) => o.field === "field:Status")).toMatchObject({ status: "conflict", overwritten: { unreadable: expect.stringContaining("403") } });
+
+  db.sqlite.query("DELETE FROM backlog_operations").run();
+  editStoredIssue(db, S, 12, { fields: { Status: "In progress", "Story Points": 8 } });
+  await expect(send(runner(g, { code: 1, stdout: "HTTP/2.0 429 X\nretry-after: 120\ncontent-type: application/json\n\n{}", stderr: "gh: API rate limit exceeded (HTTP 429)" }))).rejects.toMatchObject({ kind: "limit" });
+  expect(points()).toMatchObject({ status: "pending", attempt: 0 });
+});
+
+// An Issue's own fields are read with its item's: the two reads are shared, each field's write stays its own call.
+
+/** The GraphQL calls a gh runner passes on, by kind. */
+function counted(g: ReturnType<typeof fakeGithub>) {
+  const calls: string[] = [];
+  const gh: GhRunner = (args, cwd) => {
+    const q = args.find((a) => a.startsWith("query="))?.slice("query=".length);
+    if (args[1] === "graphql") calls.push(q!.startsWith("mutation") ? "write" : q!.includes("projectV2(number:$p)") ? "project" : "read");
+    return g.gh(args, cwd);
+  };
+  return { gh, calls };
+}
+
+test("a title, a label, the Status and the Story Points of one Issue: four GraphQL calls, the Issue's fields written by REST one each", async () => {
+  const g = fakeGithub();
+  const { gh, calls } = counted(g);
+  editStoredIssue(db, S, 12, { title: "新しい題", labels: { add: ["ready"], remove: [] }, fields: { Status: "Ready", "Story Points": 3 } });
+  expect(db.listPendingBacklogOperations(S).length).toBe(4);
+  expect(await send(gh)).toBe(4);
+  expect(calls).toEqual(["read", "project", "write", "read"]);
+  expect(g.issues.get(12)).toMatchObject({ title: "新しい題", labels: ["type:pbi", "needs-decision", "ready"] });
+  expect(g.items.get("PVTI_I_12")!.fields).toEqual({ Status: "Ready", "Story Points": 3 });
+  expect(g.writes).toEqual(["PATCH repos/acme/app/issues/12", "POST repos/acme/app/issues/12/labels", "updateProjectV2ItemFieldValue Status", "updateProjectV2ItemFieldValue Story Points"]);
+  // the reason of a close is not read with its close: it is made on the state the close leaves
+  editStoredIssue(db, S, 12, { state: "CLOSED", stateReason: "NOT_PLANNED" });
+  const [close, reason] = db.listPendingBacklogOperations(S);
+  expect([close!.field, reason!.field]).toEqual(["state", "stateReason"]);
+  expect(batchOf(close!, [reason!], t).map((o) => o.field)).toEqual(["state"]);
+});
+
+test("a title and a body sent together: another login's title edit in the window holds the title alone, the body is done", async () => {
+  const g = fakeGithub();
+  const { gh, calls } = counted(g);
+  editStoredIssue(db, S, 12, { title: "手元の題", body: "手元の本文" });
+  g.history.push({ issue: 12, by: "them", at: later(), field: "title", value: "相手の題" });
+  expect(await send(gh)).toBe(1);
+  // no Project field: the Project is not read
+  expect(calls).toEqual(["read", "read"]);
+  expect(g.issues.get(12)).toMatchObject({ title: "手元の題", body: "手元の本文" });
+  expect(db.listPendingBacklogOperations(S)).toMatchObject([{ field: "title", status: "conflict", overwritten: { value: "相手の題", editor: "them" } }]);
+  expect(db.listBacklogOperations(S).map((o) => [o.field, o.status])).toEqual([["title", "conflict"], ["body", "done"]]);
+});
+
+test("an item GitHub no longer has: the Issue's title is still sent, only the item's field fails", async () => {
+  const g = fakeGithub();
+  // as GitHub answers a node id it cannot resolve: the other parts have data, `node` is null with an error, gh exits 1
+  const gh: GhRunner = async (args, cwd) => {
+    const r = await g.gh(args, cwd);
+    if (!args.some((a) => a.startsWith("query=query") && a.includes("fieldValueByName"))) return r;
+    const [head, body] = r.stdout.split("\n\n");
+    const data = { ...JSON.parse(body!).data, node: null };
+    return { code: 1, stdout: `${head}\n\n${JSON.stringify({ data, errors: [{ type: "NOT_FOUND", path: ["node"], message: "Could not resolve to a node with the global id of 'PVTI_I_12'" }] })}`, stderr: "gh: Could not resolve to a node with the global id of 'PVTI_I_12'" };
+  };
+  editStoredIssue(db, S, 12, { title: "新しい題", fields: { Status: "Ready" } });
+  expect(await send(gh)).toBe(1);
+  expect(g.issues.get(12)!.title).toBe("新しい題");
+  expect(db.listBacklogOperations(S).map((o) => [o.field, o.status])).toEqual([["title", "done"], ["field:Status", "failed"]]);
+  expect(g.writes.some((w) => w.startsWith("updateProjectV2ItemFieldValue"))).toBe(false);
+});
+
+test("a close reason changed, then the Issue reopened, both waiting: sent one after the other, both are done", async () => {
+  const g = fakeGithub();
+  const rec = db.getBacklogRecord({ ...S, objectKind: "issue", externalId: "I_12" })!;
+  db.putBacklogSnapshot(S, { records: [{ objectKind: "issue", externalId: "I_12", remote: { ...(rec.remote as BacklogIssueData), state: "CLOSED", stateReason: "COMPLETED" }, fetchState: "fetched" }], cursor: null, syncedAt: 2 });
+  Object.assign(g.issues.get(12)!, { state: "CLOSED", stateReason: "COMPLETED" });
+  editStoredIssue(db, S, 12, { stateReason: "NOT_PLANNED" });
+  editStoredIssue(db, S, 12, { state: "OPEN" });
+  expect(await send(g.gh)).toBe(2);
+  expect(db.listBacklogOperations(S).map((o) => [o.field, o.status])).toEqual([["stateReason", "done"], ["state", "done"]]);
+  expect(g.issues.get(12)!.state).toBe("OPEN");
+});
+
+test("an Issue's field GitHub refuses by REST in a batch with item fields: that field alone is failed, the others are done", async () => {
+  const g = fakeGithub();
+  g.fail.push({ match: (a) => a.includes("PATCH") && a.some((x) => x.startsWith("title=")), status: 422 });
+  editStoredIssue(db, S, 12, { title: "新しい題", labels: { add: ["ready"], remove: [] }, fields: { Status: "Ready" } });
+  await send(g.gh);
+  const by = Object.fromEntries(db.listBacklogOperations(S).map((o) => [o.field, o.status]));
+  expect(by).toMatchObject({ title: "failed", "field:Status": "done" });
+  expect(Object.values(by).filter((x) => x === "done").length).toBe(Object.keys(by).length - 1);
+  expect(g.issues.get(12)!.title).not.toBe("新しい題");
+});
+
+test("a limit on the second REST write of a batch: the first write's result is kept, the rest waits without a try counted, the run stops", async () => {
+  const g = fakeGithub();
+  let patches = 0;
+  g.fail.push({ match: (a) => a.includes("PATCH") && ++patches === 2, status: 429, headers: "retry-after: 120\n", stderr: "gh: API rate limit exceeded (HTTP 429)" });
+  editStoredIssue(db, S, 12, { title: "新しい題", body: "新しい本文", fields: { Status: "Ready" } });
+  await expect(send(g.gh)).rejects.toMatchObject({ kind: "limit" });
+  const ops = db.listBacklogOperations(S);
+  expect(ops.map((o) => [o.field, o.status, o.attempt])).toEqual([["title", "done", 1], ["body", "pending", 0], ["field:Status", "pending", 0]]);
+  expect(g.writes.some((w) => w.startsWith("updateProjectV2ItemFieldValue"))).toBe(false);
+});
+
+test("500 waiting operations of 100 Issues, as the last week's were (Project fields, labels, bodies, comments, creates): sent with fewer than 500 GraphQL calls", async () => {
+  const g = fakeGithub();
+  const { gh, calls } = counted(g);
+  const numbers = Array.from({ length: 100 }, (_, k) => 200 + k);
+  const base: BacklogIssueData = { number: 0, title: "", url: "", state: "OPEN", stateReason: null, body: "本文", labels: ["type:task"], milestone: null, parent: null, subIssues: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", closedAt: null };
+  db.putBacklogSnapshot(S, { records: numbers.flatMap((n) => [
+    { objectKind: "issue" as const, externalId: `I_${n}`, remote: { ...base, number: n, title: `Task ${n}` }, fetchState: "fetched" as const },
+    { objectKind: "project-item" as const, externalId: `PVTI_I_${n}`, remote: { issue: n, owner: "acme", project: 1, fields: { Status: "Backlog" } }, fetchState: "fetched" as const },
+  ]), cursor: null, syncedAt: 1 });
+  for (const n of numbers) {
+    g.issues.set(n, { node_id: `I_${n}`, number: n, title: `Task ${n}`, body: "本文", state: "OPEN", labels: ["type:task"], parent: null, comments: [] });
+    g.items.set(`PVTI_I_${n}`, { issue: `I_${n}`, fields: { Status: "Backlog" } });
+  }
+  // of 500: 125 Project fields (25 %), 165 fields of the Issue (33 %: 100 labels, 65 bodies), 185 comments (37 %), 25 creates (5 %)
+  numbers.forEach((n, k) => {
+    const fields = { Status: "Ready", ...(k < 25 ? { "Story Points": 3 } : {}) };
+    const own = { labels: { add: ["ready"], remove: [] }, ...(k < 65 ? { body: `直した本文 ${n}` } : {}) };
+    // a quarter of the Issues were edited twice with a comment in between: two batches
+    if (k % 4 === 0) {
+      editStoredIssue(db, S, n, own);
+      commentStoredIssue(db, S, n, "途中のコメント");
+      editStoredIssue(db, S, n, { fields });
+    } else {
+      editStoredIssue(db, S, n, { ...own, fields });
+      commentStoredIssue(db, S, n, "結果のコメント");
+    }
+    // 85 of them got a second comment
+    if (k % 4 !== 0 || k < 40) commentStoredIssue(db, S, n, "もう 1 つのコメント");
+  });
+  for (let k = 0; k < 25; k++) createStoredIssue(db, S, { title: `新しい Task ${k}`, body: "", labels: ["type:task"], milestone: null, parent: null, fields: { Status: "Backlog" } });
+  const waiting = db.listPendingBacklogOperations(S);
+  const kinds = (f: (o: (typeof waiting)[number]) => boolean) => waiting.filter(f).length;
+  expect([waiting.length, kinds((o) => o.kind === "set" && o.targetKind === "project-item" && o.field !== "member"), kinds((o) => o.kind === "set" && o.targetKind === "issue"), kinds((o) => o.kind === "comment"), kinds((o) => o.kind === "create")]).toEqual([500, 125, 165, 185, 25]);
+  expect(await send(gh)).toBe(500);
+  expect(db.listPendingBacklogOperations(S)).toEqual([]);
+  // 100 Issues × (read, mutation, read), 25 of them twice (one batch has no Project field: two reads), the Project once, a create's item and its field
+  expect(calls.length).toBeLessThanOrEqual(500);
+  expect(calls.length).toBe(1 + 75 * 3 + 25 * (2 + 3) + 25 * 2);
 });

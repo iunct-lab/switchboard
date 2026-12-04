@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { realCliSourceDeps, type CliSourceDeps } from "./cli-update-source.ts";
+import { checkCliUpdates } from "./server/cli-update.ts";
 import { placesOf } from "./cli-update-install.ts";
 import { NO_GH, NO_HISTORY, SCRIPT, fakeAdapter, holdingClaude, j, startServer, until } from "./api-test-harness.ts";
 
@@ -385,5 +386,30 @@ describe("host CLI updates through the daemon", () => {
     expect(bare.dist.fetched).toEqual([]);
     expect((await bare.state()).runners[0]).toMatchObject({ runner: "claude", current: null, note: expect.stringContaining("symlink が無い") });
     expect(existsSync(bare.p.link)).toBe(false);
+  });
+  test("a daemon started without cliUpdate does not run the update, and the rollback is refused", async () => {
+    // the home is a temp folder, so even a broken guard finds no installer link of this host to move
+    const dir = mkdtempSync(join(tmpdir(), "switchboard.cli-update-off."));
+    const home = process.env.HOME;
+    process.env.HOME = dir;
+    try {
+      const cfg = loadConfig({ SWITCHBOARD_HOME: join(dir, "data"), SWITCHBOARD_PORT: "0", ...NO_HISTORY });
+      const core = await startServer(cfg, [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: NO_GH });
+      cleanup.push(async () => {
+        await core.stop();
+        rmSync(dir, { recursive: true, force: true });
+      });
+      // every other part of the context throws when read, so a check that goes past the guard fails here instead of reading a distributor
+      const sc = new Proxy({ cfg, opts: {} }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : (() => { throw new Error(`read ${String(k)} past the guard`); })()) });
+      await checkCliUpdates(sc as unknown as Parameters<typeof checkCliUpdates>[0]);
+      const base = `http://127.0.0.1:${core.server.port}`;
+      expect(((await fetch(`${base}/api/runners/updates`).then(j)) as { enabled: boolean }).enabled).toBe(false);
+      const back = await fetch(`${base}/api/runners/claude/rollback`, { method: "POST" });
+      expect(back.status).toBe(409);
+      expect(((await back.json()) as { reason: string }).reason).toContain("この起動では CLI の更新を動かさない"); // the guard's refusal, not the missing link's
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
   });
 });

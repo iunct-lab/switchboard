@@ -2,7 +2,8 @@
  * The daemon's side of bringing the host's Claude Code and Codex CLIs up to date: it reads the distributors on an
  * interval, checks and tries a new version when it is due, and moves the link only when no Task runs. The checks and
  * the move are cli-update-source.ts and cli-update-install.ts; this is when they run and what the API shows. Not run by
- * a daemon that decides nothing (a candidate on a copy of the database, a work machine), which must not move the host's CLI.
+ * a daemon that decides nothing (a candidate on a copy of the database, a work machine), nor by a start that did not ask
+ * for it (`opts.cliUpdate`: only the daemon's own entry does), which must not move the host's CLI.
  */
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -37,6 +38,9 @@ export interface CliUpdateRuntime {
 }
 
 type Sc = Pick<ServerContext, "cfg" | "opts" | "db" | "settings" | "cliUpdate" | "drainBusy" | "stopped">;
+
+/** Off unless the daemon's own entry asked for the update (`opts.cliUpdate`), and on a candidate or a work machine. */
+const off = (sc: Pick<ServerContext, "cfg" | "opts">): boolean => decidesNothing(sc.cfg) || !sc.opts.cliUpdate;
 
 const installDeps = (sc: Pick<ServerContext, "opts" | "db">): InstallDeps => ({ ...hostInstallDeps(sc.db), ...sc.opts.cliUpdate?.install });
 const sourceDeps = async (sc: Pick<ServerContext, "opts" | "cliUpdate">): Promise<CliSourceDeps> => (sc.cliUpdate.source ??= sc.opts.cliUpdate?.source ?? (await realCliSourceDeps()));
@@ -247,7 +251,7 @@ async function settleOnce(sc: Sc): Promise<void> {
 
 /** Reads the distributors, and tries what is new and due. A distributor that does not answer is tried again at the next firing. */
 export const checkCliUpdates = async (sc: Sc): Promise<void> => {
-  if (decidesNothing(sc.cfg) || sc.cliUpdate.checking) return;
+  if (off(sc) || sc.cliUpdate.checking) return;
   sc.cliUpdate.checking = true;
   try {
     await serial(sc, async () => {
@@ -270,12 +274,12 @@ export const checkCliUpdates = async (sc: Sc): Promise<void> => {
 
 /** Called when a Task's turn or the Task ends: what is ready goes in once nothing runs. */
 export const swapWhenIdle = (sc: Sc): void => {
-  if (decidesNothing(sc.cfg) || sc.cliUpdate.ready.size + sc.cliUpdate.rollbackWanted.size === 0) return;
+  if (off(sc) || sc.cliUpdate.ready.size + sc.cliUpdate.rollbackWanted.size === 0) return;
   void serial(sc, () => settle(sc)).catch((e) => console.warn(`cli-update: ${(e as Error).message}`));
 };
 
 export const armCliUpdateCheck = (sc: Pick<ServerContext, "cfg" | "opts" | "settings" | "cliUpdate" | "armCliUpdateCheck" | "checkCliUpdates" | "stopped">): void => {
-  if (decidesNothing(sc.cfg)) return;
+  if (off(sc)) return;
   const rt = sc.cliUpdate;
   if (rt.timer) clearTimeout(rt.timer);
   rt.timer = setTimeout(() => {
@@ -290,7 +294,7 @@ export const cliUpdateState = (sc: Sc): CliUpdateState => {
   const inst = installDeps(sc);
   const rt = sc.cliUpdate;
   return {
-    enabled: !decidesNothing(sc.cfg),
+    enabled: !off(sc),
     runners: RUNNERS.map((runner) => {
       const current = currentVersion(runner, inst);
       const ready = rt.ready.get(runner);
@@ -313,7 +317,7 @@ export const cliUpdateState = (sc: Sc): CliUpdateState => {
 /** Puts the CLI back to the version before the last install: now when no Task runs, else once none does. */
 export const requestCliRollback = async (sc: Sc, runner: CliUpdateRunner): Promise<{ status: number; body: CliRollbackResult }> => {
   const no = (reason: string, to: string | null = null) => ({ status: 409, body: { ok: false, waiting: false, to, reason } });
-  if (decidesNothing(sc.cfg)) return no("この Switchboard では CLI の更新を動かさない（候補のデーモン・作業場のマシン）");
+  if (off(sc)) return no("この起動では CLI の更新を動かさない（候補のデーモン・作業場のマシン・本物のデーモンの入口でない起動）");
   const inst = installDeps(sc);
   if (currentVersion(runner, inst) === null) return no(NOT_OURS);
   const target = rollbackTarget(runner, inst);
@@ -339,7 +343,7 @@ export const requestCliRollback = async (sc: Sc, runner: CliUpdateRunner): Promi
 
 export function setupCliUpdate(sc: Pick<ServerContextInit, "cfg" | "opts" | "tasks" | "cliUpdate" | "swapWhenIdle" | "armCliUpdateCheck" | "checkCliUpdates" | "stopped">): void {
   sc.cliUpdate = { timer: null, ready: new Map(), held: new Map(), refused: new Map(), checkedAt: new Map(), rollbackWanted: new Set(), rollbackFailed: new Map(), checking: false, chain: Promise.resolve(), source: null };
-  if (decidesNothing(sc.cfg)) return;
+  if (off(sc)) return;
   sc.armCliUpdateCheck();
   // the daemon restarts on every promotion, so the first read does not wait for a whole interval
   const first = setTimeout(() => { if (!sc.stopped) void sc.checkCliUpdates(); }, sc.opts.cliUpdate?.checkMs ?? 30_000);

@@ -201,7 +201,7 @@ export interface StartServerOptions {
   promotionAskedPollMs?: number;
   /** How soon the ask at the first moment no Task would be cut is tried again when it could not decide; tests shorten it. Unset = 10 s. */
   promotionIdleRetryMs?: number;
-  /** The host CLIs' update: the distributors and the install steps it runs against (tests give a fake distributor and the home to put versions in) and how soon the first and each next read of the distributors comes. Unset = the real ones and `settings.cliUpdate.checkMinutes`. */
+  /** The host CLIs' update. Unset = it does not run: only the daemon's own entry passes it (`{}` = the real distributors, this host's home and `settings.cliUpdate.checkMinutes`). Tests give a fake distributor and the home to put versions in, and how soon the first and each next read of the distributors comes. */
   cliUpdate?: { source?: import("./cli-update-source.ts").CliSourceDeps; install?: Partial<import("./cli-update-install.ts").InstallDeps>; checkMs?: number };
   /** Overrides how the tag CI's result of a tag is read (the app's tag CI job records, and the job it starts when there is none); tests answer by hand. */
   tagCi?: (tag: string, sha: string) => Promise<"pass" | "fail" | "none" | { waiting: string }>;

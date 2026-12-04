@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterTime, appBoard, claim, ghBoard, ghMaterial, holder, judge, lastClaim, overlap, readOthers, release, releaseArgs, releaseBody, STALE_HOURS, storedMaterial, turnsAhead, waitConditions, waitsOnlyForCheck, type Work } from "./parallel-guard";
+import { afterTime, appBoard, claim, ghBoard, ghMaterial, holder, judge, lastClaim, overlap, prereqVerdict, readOthers, release, releaseArgs, releaseBody, STALE_HOURS, storedMaterial, turnsAhead, waitConditions, waitsOnlyForCheck, type Work } from "./parallel-guard";
 import { linkedIssues } from "./task-paths";
 import { pathsIn } from "../ops-kit/src/task-paths";
 import type { StoredRecords } from "../ops-kit/src/backlog-client";
@@ -477,13 +477,69 @@ describe("parallel-guard prereqs", () => {
   const task = (prereq: string, more: Partial<Parameters<typeof github>[0]> = {}) =>
     github({ bodies: { 52: `${db}\n\n${prereq}` }, parents: { 52: { number: 50, subs: [52, 53] } }, ...more });
 
-  test("another PBI's open Task waits; the same PBI's open Task is the stack's order and goes", async () => {
+  const stackPr = { number: 60, headRefName: "sb/53-x", body: "Closes #53", files: ["packages/core/src/other.ts"] };
+
+  test("another PBI's open Task waits; the same PBI's open Task waits too unless it has an open PR", async () => {
     const other = await overlap(ghBoard(REPO, task("**前提**: #61", { targets: { 61: { state: "open" } } }).run), 52, false, now);
     expect(other).toMatchObject({ verdict: "wait", prereqs: [{ ref: "#61", state: "pending", sibling: false }] });
-    const sibling = await overlap(ghBoard(REPO, task("**前提**: #53", { targets: { 53: { state: "open" } } }).run), 52, false, now);
-    expect(sibling).toMatchObject({ verdict: "go", prereqs: [{ ref: "#53", state: "pending", sibling: true }] });
     const done = await overlap(ghBoard(REPO, task("**前提**: #61", { targets: { 61: { state: "closed", state_reason: "completed" } } }).run), 52, false, now);
     expect(done).toMatchObject({ verdict: "go", prereqs: [{ ref: "#61", state: "met" }] });
+  });
+
+  test("a same-PBI prerequisite with no open PR waits, names the fix, and writes no wait key", async () => {
+    const out = await overlap(ghBoard(REPO, task("**前提**: #53", { targets: { 53: { state: "open" } } }).run), 52, false, now);
+    expect(out).toMatchObject({ verdict: "wait", prereqs: [{ ref: "#53", state: "pending", sibling: true, fix: expect.stringContaining("先にこの Task を積む") }] });
+    expect(out.prereqs![0]).not.toHaveProperty("stacked");
+    expect(out.conditions ?? []).toEqual([]);
+  });
+
+  test("a same-PBI prerequisite with an open PR is the stack's order and goes", async () => {
+    const out = await overlap(ghBoard(REPO, task("**前提**: #53", { targets: { 53: { state: "open" } }, prs: [stackPr] }).run), 52, false, now);
+    expect(out).toMatchObject({ verdict: "go", prereqs: [{ ref: "#53", state: "pending", sibling: true, stacked: true }] });
+    expect(out.prereqs![0]).not.toHaveProperty("fix");
+  });
+
+  test("a same-PBI prerequisite whose PR is merged while the Task stays open does not hold the next Task", async () => {
+    const merged = { number: 60, state: "MERGED", headRefName: "sb/53-x", body: "Refs #53" };
+    const gh = await overlap(ghBoard(REPO, task("**前提**: #53", { targets: { 53: { state: "open" } }, timeline: { 53: [merged] } }).run), 52, false, now);
+    expect(gh).toMatchObject({ verdict: "go", prereqs: [{ ref: "#53", state: "pending", sibling: true, stacked: true }] });
+    // a second PR of that Task still open is the stack's; one only closed unmerged leaves it waiting
+    const closed = await overlap(ghBoard(REPO, task("**前提**: #53", { targets: { 53: { state: "open" } }, timeline: { 53: [{ ...merged, state: "CLOSED" }] } }).run), 52, false, now);
+    expect(closed.verdict).toBe("wait");
+    const issue = (number: number, body: string, parent: number | null, subIssues: number[] = []) => ({
+      number, title: `#${number}`, url: "", state: "OPEN" as const, stateReason: null, body, labels: [parent === null ? "type:pbi" : "type:task"],
+      parent, subIssues, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", closedAt: null, fields: null,
+    });
+    const records = (state: "MERGED" | "CLOSED"): StoredRecords => ({
+      workspaceId: "w", service: "github", repository: "example/development", project: { owner: "example", number: 1 }, fetchedAt: 0,
+      top: [{ name: "packages", dir: true }],
+      issues: [issue(50, "", null, [52, 53]), issue(52, `${db}\n\n**前提**: #53`, 50), issue(53, "", 50)],
+      comments: [], unread: [],
+      pulls: [{ number: 60, state, isDraft: false, labels: [], closes: [53], mergeCommit: state === "MERGED" ? "abc" : null, updatedAt: "2026-10-02T00:00:00Z", files: ["packages/core/src/other.ts"] }],
+    });
+    const stored = (state: "MERGED" | "CLOSED") => overlap({ material: async (n: number) => storedMaterial(records(state), n) } as unknown as Parameters<typeof overlap>[0], 52, false, now);
+    expect(await stored("MERGED")).toMatchObject({ verdict: "go", prereqs: [{ ref: "#53", stacked: true }] });
+    expect((await stored("CLOSED")).verdict).toBe("wait");
+  });
+
+  test("a PBI's third Task waits for its first Task until that Task has an open PR", async () => {
+    const third = (more: Partial<Parameters<typeof github>[0]> = {}) => github({
+      bodies: { 5628: `${db}\n\n**前提**: #5625` }, parents: { 5628: { number: 5623, subs: [5625, 5627, 5628] } },
+      targets: { 5625: { state: "open" }, 5627: { state: "closed", state_reason: "completed" } }, ...more,
+    });
+    const waiting = await overlap(ghBoard(REPO, third().run), 5628, false, now);
+    expect(waiting).toMatchObject({ verdict: "wait", prereqs: [{ ref: "#5625", state: "pending", sibling: true }] });
+    const stacked = await overlap(ghBoard(REPO, third({ prs: [{ number: 70, headRefName: "sb/5625-x", body: "Closes #5625", files: [] }] }).run), 5628, false, now);
+    expect(stacked).toMatchObject({ verdict: "go", prereqs: [{ ref: "#5625", sibling: true, stacked: true }] });
+  });
+
+  test("prereqVerdict and waitConditions: a same-PBI pending waits unless stacked, and never becomes a key", () => {
+    const loose = { ref: "#53", state: "pending", sibling: true } as const;
+    const stacked = { ...loose, stacked: true } as const;
+    expect(prereqVerdict([loose])).toBe("wait");
+    expect(prereqVerdict([stacked])).toBeNull();
+    expect(waitConditions({ verdict: "wait", blocking: [], prereqs: [loose] })).toEqual([]);
+    expect(waitConditions({ verdict: "go", blocking: [], prereqs: [stacked] })).toEqual([]);
   });
 
   test("a PR closed unmerged, a 404, a closed-as-not-planned Issue or a release stop", async () => {

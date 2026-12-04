@@ -82,6 +82,8 @@ const KEPT_CONFIG = {
 };
 const PRIORITY_OPTIONS = KEPT_CONFIG.fields.priority.map((name, n) => ({ id: `pr${n}`, name }));
 const github = kept ? fakeGithub(() => Date.now()) : null;
+// the fields of an item go in one mutation, one alias each: the fake GitHub carries it out, so it knows the Priority too
+github?.fields.push({ id: "F_p", name: "Priority", dataType: "SINGLE_SELECT", options: PRIORITY_OPTIONS });
 // what the daemon asked of the Project and of the Issue, as the fake GitHub saw it
 const seen = { projects: [] as string[], itemAdds: 0, priority: [] as string[], created: [] as string[], events: [] as string[] };
 const keptGh: GhRunner = async (args, cwd) => {
@@ -107,14 +109,9 @@ const keptGh: GhRunner = async (args, cwd) => {
     const ok = { data: { repositoryOwner: { projectV2: { id: "P_1", fields: { nodes: [{ id: "F_s", name: "Status", dataType: "SINGLE_SELECT", options: ["Backlog", "Ready", "In progress", "In review", "Done"].map((name, n) => ({ id: `o${n + 1}`, name })) }, { id: "F_p", name: "Priority", dataType: "SINGLE_SELECT", options: PRIORITY_OPTIONS }] } } } } };
     return { code: 0, stdout: `HTTP/2.0 200 OK\ncontent-type: application/json\n\n${JSON.stringify(ok)}`, stderr: "" };
   }
-  if (q.includes("updateProjectV2ItemFieldValue") && field("f") === "F_p") {
-    seen.events.push(`item field edit: Priority`);
-    const name = PRIORITY_OPTIONS.find((o) => o.id === field("value"))?.name ?? field("value");
-    seen.priority.push(name);
-    const item = github!.items.get(field("i"));
-    if (item) item.fields.Priority = name; // kept, so the daemon's read back after the edit finds what it sent
-    return { code: 0, stdout: `HTTP/2.0 200 OK\ncontent-type: application/json\n\n${JSON.stringify({ data: {} })}`, stderr: "" };
-  }
+  // the Priority among the fields of an item written together (`w<k>`: its field in `$f<k>`, its option in `$v<k>`)
+  for (const [, k] of q.matchAll(/w(\d+): updateProjectV2ItemFieldValue/g))
+    if (field(`f${k}`) === "F_p") (seen.events.push("item field edit: Priority"), seen.priority.push(PRIORITY_OPTIONS.find((o) => o.id === field(`v${k}`))?.name ?? field(`v${k}`)));
   if (q.includes("addProjectV2ItemById")) (seen.itemAdds++, seen.events.push(`item add: ${field("p")}`));
   if (args[1] === `repos/${REPO}/issues` && args.includes("POST")) (seen.created.push(field("title")), seen.events.push(`issue create: ${field("title")}`));
   return github!.gh(args, cwd);
@@ -165,7 +162,7 @@ const adapter: RunnerAdapter = {
 };
 
 const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_REPO_ROOT: repoRoot, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0", ...(kept ? {} : { SWITCHBOARD_CANDIDATE: "1" }) }); // the copy of the daemon sends nothing to GitHub; --kept-settings needs the send, to the fake GitHub only
-const core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: kept ? keptGh : gh, ...(kept ? { cliUpdate: { checkMs: 3_600_000 } } : {}) }); // not a candidate: the host CLI's update check would come after 30 s, so it is put past the run
+const core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: kept ? keptGh : gh }); // no cliUpdate: the host CLI's update stays off even when this is not a candidate
 const base = `http://127.0.0.1:${core.server.port}`;
 const send = async <T = any>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
   const r = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });

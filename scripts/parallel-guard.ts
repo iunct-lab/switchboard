@@ -9,8 +9,8 @@ import { currentRepo } from "./repo.ts";
  *             release, and a Task with no PBI counts). Work left untouched for STALE_HOURS is reported but does not block.
  *             After setting In progress, `--claimed` leaves a claim comment on the Task; of two In progress Tasks on the
  *             same file the one whose claim came first (smaller comment order) goes on. It also judges the
- *             prerequisites the Task and its PBI name (`**前提**:`) as the daemon does (prereqState): one of
- *             another PBI not done yet waits (`wait`), one withdrawn / not found / not judged stops (`stop`). A merged
+ *             prerequisites the Task and its PBI name (`**前提**:`) as the daemon does (prereqState): one not done
+ *             yet waits (`wait`) unless it is a Task of the same PBI with a PR open or merged, one withdrawn / not found / not judged stops (`stop`). A merged
  *             （リリース） one goes: whether it runs is the daemon's to judge before it starts the PBI.
  *   shared  — the files many PBIs touch (`sharedFiles` of ops.config.json) hold no one back: an overlap only on them is
  *             reported (`shared`) and goes on; the merge gate asks for a local CI on the base once one moved there.
@@ -99,14 +99,14 @@ export function turnsAhead(turns: Turn[], pbi: number | null): Work[] {
     .filter((t) => t.pbi !== pbi && !(pbi !== null && t.yieldsTo?.includes(pbi)) && (!mine || t.since < mine.since || (t.since === mine.since && t.pbi < mine.pbi)))
     .map((t) => ({ ref: `Task #${t.task}`, task: t.task, paths: t.paths, updatedAt: t.since, turn: t.pbi }));
 }
-/** A prerequisite: `sibling` = a Task of the same PBI (its order is the stack's, so it does not wait). */
-export interface Prereq { ref: string; state: ReturnType<typeof prereqState>; sibling: boolean; fix?: string;
+/** A prerequisite: `sibling` = a Task of the same PBI; `stacked` = that Task has a PR open (below in the stack) or merged (on the base), so it does not wait. */
+export interface Prereq { ref: string; state: ReturnType<typeof prereqState>; sibling: boolean; stacked?: true; fix?: string;
   /** `met` because only the person's own checks are left (`prereqOf`, the app's own rule). */ confirming?: boolean }
 
-/** The prerequisites' verdict: `stop` (a person has to fix the body), `wait` (another PBI's, not done yet) or null. */
+/** The prerequisites' verdict: `stop` (a person has to fix the body), `wait` (not done yet, and not a same-PBI Task already in the stack) or null. */
 export function prereqVerdict(prereqs: Prereq[]): "wait" | "stop" | null {
   if (prereqs.some((p) => p.state !== "met" && p.state !== "pending")) return "stop";
-  return prereqs.some((p) => p.state === "pending" && !p.sibling) ? "wait" : null;
+  return prereqs.some((p) => p.state === "pending" && !(p.sibling && p.stacked)) ? "wait" : null;
 }
 
 /** A wait key of a stop record (`conditions`): the daemon reads `pr#N` / `issue#N` and resumes the Task once all are closed. */
@@ -367,6 +367,8 @@ export interface Material {
   shared: string[];
   /** The places of the PBIs that yielded, as the app keeps them; none when read from GitHub. */
   turns: Turn[];
+  /** The same PBI's prerequisite Tasks whose PR is merged with none open (`waitsOnlyForCheck`): their code is on the base. */
+  landed: number[];
 }
 
 /**
@@ -425,7 +427,10 @@ export async function ghMaterial(repo: string, task: number, run: Run = gh): Pro
     if (holder(await comments(repo, n, run)) !== null) held.add(n);
   }
   const unlinked = inProgress.filter((t) => (!t.parent || held.has(t.parent.number)) && !prs.some((pr) => linkedIssues(pr).includes(t.number)));
-  const checking = new Set<number>(await waitingForCheck(owner!, name!, unlinked.map((t) => t.number), run));
+  // the same PBI's prerequisites with no open PR are asked in the same call: one whose PR is merged is on the base
+  const subs: number[] = issue.parent?.subIssues.nodes.map((n: { number: number }) => n.number) ?? [];
+  const named = [issue.body, issue.parent?.body ?? ""].flatMap(prereqsOf).map((q) => q.number).filter((n) => subs.includes(n) && !prs.some((pr) => linkedIssues(pr).includes(n)));
+  const checking = new Set<number>(await waitingForCheck(owner!, name!, [...new Set([...unlinked.map((t) => t.number), ...named])], run));
   return {
     top,
     issue: { body: issue.body, parent: issue.parent && { number: issue.parent.number, body: issue.parent.body, subIssues: issue.parent.subIssues.nodes.map((n: { number: number }) => n.number) } },
@@ -434,6 +439,7 @@ export async function ghMaterial(repo: string, task: number, run: Run = gh): Pro
     working: inProgress.filter((t) => (!t.parent || held.has(t.parent.number)) && !checking.has(t.number)),
     shared: [],
     turns: [],
+    landed: named.filter((n) => checking.has(n)),
     target: async (n) => {
       try {
         const r = JSON.parse(await run(["api", `repos/${repo}/issues/${n}`, "-q", "{state, state_reason, merged: (.pull_request.merged_at != null), pr: (.pull_request != null), body, labels: [.labels[].name], sub: .sub_issues_summary}"])) as { state: string; state_reason: string | null; merged: boolean; pr: boolean; body: string | null; labels: string[]; sub: { total: number; completed: number } | null };
@@ -470,6 +476,7 @@ export function storedMaterial(r: StoredRecords, task: number, now = Date.now())
     working: r.issues.filter((t) => t.state === "OPEN" && t.labels.includes("type:task") && !t.labels.includes("needs-decision") && t.fields?.Status === "In progress" && !(t.parent !== null && waitsForDate(r.comments.filter((c) => c.issue === t.parent), now)) && (t.parent === null || r.unread.includes(t.parent) || (!r.unheld?.includes(t.parent) && holder(r.comments.filter((c) => c.issue === t.parent).map((c, k) => ({ id: k, body: c.body }))) !== null)) && !waitsOnlyForCheck(t.number, linked)),
     shared: r.shared ?? [],
     turns: r.turns ?? [],
+    landed: (parent?.subIssues ?? []).filter((n) => waitsOnlyForCheck(n, linked)),
     // an Issue first, as the app reads a number stored as both (a workspace kept only here numbers its own)
     target: async (n) => {
       const i = storedIssueTarget(n, issues, (m) => r.unread.includes(m), (m) => issues.get(m)?.waitingSubIssues ?? []);
@@ -542,7 +549,7 @@ export async function readOthers(task: number, m: Material): Promise<{ paths: st
   if (unknown.length) throw new Error(NO_FILES(unknown[0]!));
   others.push(...turnsAhead(m.turns, issue.parent?.number ?? null).filter((w) => !own.has(w.task!)));
   const siblings = new Set<number>(issue.parent?.subIssues ?? []);
-  return { paths: [...new Set(paths)], turnPaths: [...new Set(turnPaths)], others, prereqs: await readPrereqs([issue.body, issue.parent?.body ?? ""], siblings, m.target), shared: m.shared };
+  return { paths: [...new Set(paths)], turnPaths: [...new Set(turnPaths)], others, prereqs: await readPrereqs([issue.body, issue.parent?.body ?? ""], siblings, new Set([...m.prs.flatMap((pr) => pr.linked), ...m.landed]), m.target), shared: m.shared };
 }
 
 /**
@@ -550,7 +557,7 @@ export async function readOthers(task: number, m: Material): Promise<{ paths: st
  * found). A release is not judged here: the daemon knows what runs and starts the PBI only once it is in, so a merged
  * PR is met (stopping on it would stop what the daemon just started, every firing); an Issue named as a release stays unknown.
  */
-async function readPrereqs(bodies: string[], siblings: Set<number>, target: Material["target"]): Promise<Prereq[]> {
+async function readPrereqs(bodies: string[], siblings: Set<number>, inStack: Set<number>, target: Material["target"]): Promise<Prereq[]> {
   const named = new Map<number, boolean>();
   for (const p of bodies.flatMap(prereqsOf)) named.set(p.number, !!named.get(p.number) || p.release);
   const out: Prereq[] = [];
@@ -558,8 +565,11 @@ async function readPrereqs(bodies: string[], siblings: Set<number>, target: Mate
     const t = await target(n);
     // a PR's （リリース） is judged as merged here (see above)
     const { state, confirming } = prereqOf(t, t?.kind === "pr" ? "merged" : release ? "release" : "done", () => null);
-    const fix = t?.kind === "issue" && release && state === "unknown" ? "Issue に（リリース）が付いている。この Issue を閉じた PR の番号に書き直す" : undefined;
-    out.push({ ref: `${t?.kind === "pr" ? "PR " : ""}#${n}`, state, sibling: siblings.has(n), ...(fix ? { fix } : {}), ...(confirming ? { confirming } : {}) });
+    const issueFix = t?.kind === "issue" && release && state === "unknown" ? "Issue に（リリース）が付いている。この Issue を閉じた PR の番号に書き直す" : undefined;
+    const sibling = siblings.has(n);
+    const stacked = sibling && inStack.has(n);
+    const fix = issueFix ?? (sibling && !stacked && state === "pending" ? "同じ PBI の Task。先にこの Task を積む（release の --waits に書かない）" : undefined);
+    out.push({ ref: `${t?.kind === "pr" ? "PR " : ""}#${n}`, state, sibling, ...(stacked ? { stacked: true as const } : {}), ...(fix ? { fix } : {}), ...(confirming ? { confirming } : {}) });
   }
   return out;
 }

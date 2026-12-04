@@ -137,6 +137,8 @@ test("BacklogSync: a limit is kept for the repository and the host and nothing i
   // the write is read back: an import is asked for (it begins with the repository)
   expect(calls.some((a) => a[0] === "repo")).toBe(true);
 
+  // the import the write asked for ends first (this fake GitHub does not answer it): what is looked at below is the send's failure
+  for (let i = 0; i < 200 && sync.read(ws).syncing; i++) await Bun.sleep(2);
   editStoredIssue(db, S, 12, { title: "期限切れ" });
   g.fail.push({ match: (a) => a.includes("PATCH"), status: 401 });
   await sync.send(ws);
