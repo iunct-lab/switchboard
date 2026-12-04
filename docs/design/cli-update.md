@@ -28,7 +28,7 @@ The link (`~/.local/bin/claude`, `~/.codex/packages/standalone/current`) is move
 
 Two versions are kept: the one in use and the one a rollback goes to. The rollback target is the version installed here before the one in use, leaving out any version a person went back from. A rollback (`POST /api/runners/:id/rollback`) waits, like an install, until no Task runs. A version a person went back from is not brought in again by itself; a newer one is.
 
-A machine without the installers' link, a candidate daemon and a work machine change nothing.
+A machine without the installers' link, a candidate daemon and a work machine change nothing. Only the real daemon's entry (`main.ts`) turns the update on, and not when its data directory is under a temp folder (a daemon a test spawned); a `startServer` called directly (tests, E2E, benchmarks) does not run it unless it passes `cliUpdate` with its own distributor and home.
 
 ## What this does not guard
 
