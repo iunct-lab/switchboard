@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, RunnerAdapter, RunnerSession, StopRecord } from "@switchboard/protocol";
+import { personWait, type AgentEvent, type RunnerAdapter, type RunnerSession, type StopRecord } from "@switchboard/protocol";
 import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { Db } from "./db.ts";
 import { DISK_CHECK_MS, DISK_FREE_MIN_BYTES, diskFreeBytes, diskFullHit } from "./diskfull.ts";
@@ -262,6 +262,133 @@ describe("a turn that says the disk is full", () => {
     await tasks.send(id, "続けて", { mirror: false });
     await settle();
     expect(db.getTask(id)!.resumeReason).toBeNull();
+  });
+});
+
+describe("a disk-full stop the Task reports itself", () => {
+  let home: string;
+  let db: Db;
+  let tasks: TaskManager;
+  let sends: string[];
+  let free: number;
+  let reads: number[] = [];
+  let autoResume = true;
+  let now: number;
+  let resumer: RateLimitResumer;
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const fence = (state: string, id = "full") => "```switchboard-stop\n" + JSON.stringify({ id, op: "disk.write", target: "", reason: "disk-full", evidence: "空きが足りないので止まります", safety: "unknown", conditions: [], actions: [], state }) + "\n```";
+  const said = (...fences: string[]): AgentEvent[] => [start, ...fences.map((f, i): AgentEvent => ({ t: "message.delta", role: "assistant", text: `止まります。\n${f}\n`, messageId: `m${i}` })), ...end()];
+  const run = async (turns: AgentEvent[][]) => {
+    tasks = new TaskManager(db, new Map([["claude", fakeAdapter(turns, sends)]]), () => undefined, { idleMs: -1 });
+    resumer = new RateLimitResumer(db, tasks, { enabled: () => autoResume, now: () => now, diskFree: () => reads.shift() ?? free });
+    resumer.start(3_600_000);
+    const t = tasks.create({ title: "t", prompt: "go", runner: "claude", cwd: home });
+    await settle();
+    return t.id;
+  };
+  const stopsOf = (id: string) => db.listEvents(id).map((e) => e.ev).filter((e): e is Extract<AgentEvent, { t: "stop.record" }> => e.t === "stop.record").map((e) => e.stop as StopRecord);
+  const last = (id: string, rid: string) => stopsOf(id).filter((s) => s.id === `${id}/${rid}`).at(-1);
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "sb-diskfull-"));
+    db = new Db(join(home, "db.sqlite"));
+    sends = [];
+    free = GIB / 2;
+    reads = [];
+    now = NOW;
+    autoResume = true;
+  });
+  afterEach(async () => {
+    resumer.stop();
+    await tasks.shutdown();
+    stopArmedQueues();
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test("below the floor: the app waits for space, takes the report over, and sends the follow-up once the space is back", async () => {
+    const id = await run([said(fence("waiting")), OK_TURN]);
+    const t = db.getTask(id)!;
+    expect(t.resumeReason).toBe("disk");
+    expect(t.resumeAt).toBe(NOW + DISK_CHECK_MS);
+    expect(last(id, "full")).toMatchObject({ state: "resolved" });
+    expect(last(id, "full")!.actions.at(-1)).toMatchObject({ what: "アプリの空き待ちに引き継いだ", ok: true });
+    expect(last(id, "disk-full")).toMatchObject({ state: "waiting", conditions: [{ key: "diskFree", value: "0.5 GiB", met: false }] });
+    expect(t.outcome).toBe("waits");
+
+    free = GIB * 2;
+    now += DISK_CHECK_MS;
+    expect(await resumer.tick()).toEqual([id]);
+    await settle();
+    expect(sends).toEqual([DISK_RESUME_PROMPT]);
+    now += DISK_CHECK_MS;
+    expect(await resumer.tick()).toEqual([]);
+    expect(sends).toHaveLength(1);
+  });
+
+  test("at or above the floor: the Task's own reason stands, asked of the person, no wait", async () => {
+    free = GIB * 4;
+    const id = await run([said(fence("waiting"))]);
+    const t = db.getTask(id)!;
+    expect(t.resumeAt).toBeNull();
+    expect(last(id, "full")).toMatchObject({ state: "waiting" });
+    expect(last(id, "disk-full")).toBeUndefined();
+    expect(t.outcome).toBe("needs_action");
+  });
+
+  test("a Task that stops on a full disk after every resume is resumed maxLimitStops times, then exhausted", async () => {
+    const id = await run([said(fence("waiting"))]);
+    let n = 0;
+    while (db.getTask(id)!.resumeAt !== null && n++ < 30) {
+      reads = [GIB * 2]; // the tick sees room; the turn it starts reports the full disk again
+      now += DISK_CHECK_MS;
+      await resumer.tick();
+      await settle();
+    }
+    expect(sends.length).toBe(MAX_CONSECUTIVE_STOPS);
+    expect(last(id, "disk-full")).toMatchObject({ state: "exhausted", conditions: [] });
+    expect(last(id, "full")).toMatchObject({ state: "resolved" });
+    expect(db.getTask(id)!.resumeAt).toBeNull();
+    // the report was taken over, so the exhausted stop is the one that asks the person
+    expect(db.getTask(id)!.outcome).toBe("needs_action");
+  });
+
+  test("auto-resume off at the turn end: the wait is planned but the report is not taken over, so the Task stays asked of the person after the space is back", async () => {
+    autoResume = false;
+    const id = await run([said(fence("waiting"))]);
+    // the wait is planned as for a failed command (a reply or 今すぐ再開 ends it); only the hand-over is left out
+    expect(db.getTask(id)!.resumeReason).toBe("disk");
+    expect(last(id, "full")).toMatchObject({ state: "waiting" });
+    expect(last(id, "disk-full")).toMatchObject({ state: "waiting" });
+    expect(db.getTask(id)!.outcome).toBe("needs_action");
+    free = GIB * 2;
+    now += DISK_CHECK_MS;
+    expect(await resumer.tick()).toEqual([]);
+    const t = db.getTask(id)!;
+    expect({ outcome: t.outcome, wait: personWait(t), sends }).toEqual({ outcome: "needs_action", wait: "needs", sends: [] });
+  });
+
+  test("auto-resume off and the report is named like the app's stop: the app does not overwrite it, and the Task stays asked of the person", async () => {
+    autoResume = false;
+    const id = await run([said(fence("waiting", "disk-full"))]);
+    expect(db.getTask(id)!.resumeAt).toBeNull();
+    expect(last(id, "disk-full")).toMatchObject({ state: "waiting", conditions: [] });
+    free = GIB * 2;
+    now += DISK_CHECK_MS;
+    expect(await resumer.tick()).toEqual([]);
+    const t = db.getTask(id)!;
+    expect({ outcome: t.outcome, wait: personWait(t) }).toEqual({ outcome: "needs_action", wait: "needs" });
+  });
+
+  test("a report that is resolved, or waiting and then resolved in the same turn, reserves nothing", async () => {
+    const a = await run([said(fence("resolved"))]);
+    expect(db.getTask(a)!.resumeAt).toBeNull();
+    expect(last(a, "disk-full")).toBeUndefined();
+    resumer.stop();
+    await tasks.shutdown();
+    const b = await run([said(fence("waiting"), fence("resolved"))]);
+    expect(db.getTask(b)!.resumeAt).toBeNull();
+    expect(last(b, "disk-full")).toBeUndefined();
   });
 });
 

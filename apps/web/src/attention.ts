@@ -1,6 +1,8 @@
-import { personWait, type PersonWait, type StopCondition, type StopReasonCode, type StopState, type Task, type TaskOutcome, type TaskListItem, type TaskStopMark, type TaskStatus, type TaskSummary, type TerminalStatus } from "@switchboard/protocol";
+import { personWait, taskLane, type StopCondition, type StopReasonCode, type StopState, type Task, type TaskOutcome, type TaskListItem, type TaskStopMark, type TaskStatus, type TaskSummary, type TerminalStatus } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { task as m } from "./i18n/task.ts";
+import { home } from "./i18n/home.ts";
+import { TASK_STATUS } from "./inProgress.ts";
 
 /**
  * The Tasks whose stop record `/api/tasks/stops` is read for: the ones not 確認済み that are stopped (`personWait` is not
@@ -33,7 +35,7 @@ export function marksFromList(list: TaskListItem[]): Record<string, TaskStopMark
 }
 
 /**
- * What a Task that holds or waits for a run slot is called: 実行中 / 承認待ち, and 実行枠待ち for an idle Task in the
+ * What a Task that holds or waits for a run slot is called: 実行中 / 承認待ち, and 開始前 for an idle Task in the
  * daemon's queue (`queuedAt`). A Task running in the background keeps its own word. Home, the Task screen's head and the
  * Schedules queue say it with this one function.
  */
@@ -44,8 +46,21 @@ export function activeLabel(x: TaskSummary): string | null {
   return x.status === "idle" && x.queuedAt !== null ? t(m.statusQueued) : null;
 }
 
-export function isActive(x: TaskSummary): boolean {
-  return activeLabel(x) !== null;
+/** A Task's place in the run-slot queue, from 1: the Tasks with a `queuedAt`, oldest first, the one made first on a tie (the daemon's order). Null when it is not queued. */
+export function queuePosition(x: TaskSummary, tasks: TaskSummary[]): number | null {
+  if (x.queuedAt === null) return null;
+  const at = x.queuedAt;
+  return 1 + tasks.filter((o) => o.queuedAt !== null && (o.queuedAt < at || (o.queuedAt === at && o.createdAt < x.createdAt))).length;
+}
+
+/** What a row of 要対応 says: 承認 for an open approval, else the outcome (要対応 / 失敗). */
+export function needsLabel(x: TaskSummary): string {
+  return x.status === "waiting" ? t(home.needsApproval) : outcomeLabel(x.outcome);
+}
+
+/** What a row of 終了 says: the state in the screen's words (完了 / 失敗 / 中断 / 未開始), never the stored value. */
+export function endedLabel(x: TaskSummary): string {
+  return TASK_STATUS[x.status];
 }
 
 /** Whether the Task's outcome follows from its status (an open approval, a failure, an abort) and so cannot be set by hand: the same statuses the daemon refuses an outcome write for. */
@@ -75,28 +90,26 @@ export type AttentionGroup = { key: string; tasks: TaskSummary[]; count: number;
 /** A Task that needs nothing from the person for now (the folded 待ち section): its outcome is `waits`. The reason and conditions come from its last stop mark, null while that is not read or there is none. */
 export type WaitingRow = { task: TaskSummary; key: string; reason: StopReasonCode | null; state: StopState | null; conditions: StopCondition[] };
 
-/** 要対応 → 失敗 → 未判定 by the outcome, newest first within each; an open approval (status waiting, `personWait` needs) ranks as 要対応. */
-function sortedByWait(tasks: TaskSummary[], keep: (w: PersonWait) => boolean): TaskSummary[] {
-  const rank = (t: TaskSummary) => (personWait(t) === "needs" ? 0 : RANK[t.outcome]);
-  return tasks.filter((t) => keep(personWait(t))).sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+/** The Tasks of one lane: 要対応 (an open approval, then 要対応, then 失敗) or 待機中, newest first within each. */
+function sortedByLane(tasks: TaskSummary[], lane: "needs" | "waits"): TaskSummary[] {
+  const rank = (t: TaskSummary) => (t.status === "waiting" ? 0 : RANK[t.outcome]);
+  return tasks.filter((t) => taskLane(t) === lane).sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
 }
 
 /**
- * Splits the Tasks into 要対応 — what `personWait` says waits on the person: needs them, failed, or not judged yet,
- * grouped by stop series — and the folded 待ち, the Tasks whose outcome is `waits`. The split reads the outcome
- * only; the stop mark gives a row its series key (要対応) or its reason and conditions (待ち). Separate from whether the
- * runner is running — a task waiting on an approval is in both lists. Home and the rail read both here, below 実行中, and
- * count the rows of `needs`. Marks not loaded yet (`marks` null) hide nothing.
+ * Splits the Tasks into 要対応 — the Tasks whose `taskLane` is `needs` (an open approval, 要対応, failed), grouped by
+ * stop series — and the folded 待機中, the Tasks whose lane is `waits`. A Task not judged yet, aborted, or with a resume
+ * time is in neither. The stop mark gives a row its series key (要対応) or its reason and conditions (待機中). Home and
+ * the rail read both here and count the rows of `needs`. Marks not loaded yet (`marks` null) hide nothing.
  */
 export function attentionGroups(tasks: TaskSummary[], marks: Record<string, TaskStopMark> | null): { needs: AttentionGroup[]; waiting: WaitingRow[] } {
   const byKey = new Map<string, AttentionGroup>();
-  const waiting: WaitingRow[] = [];
-  for (const task of sortedByWait(tasks, (w) => w !== "none")) {
+  const waiting: WaitingRow[] = sortedByLane(tasks, "waits").map((task) => {
     const mark = marks?.[task.id];
-    if (personWait(task) === "waits") {
-      waiting.push({ task, key: mark?.key ?? `task:${task.id}`, reason: mark?.reason ?? null, state: mark?.state ?? null, conditions: mark?.conditions ?? [] });
-      continue;
-    }
+    return { task, key: mark?.key ?? `task:${task.id}`, reason: mark?.reason ?? null, state: mark?.state ?? null, conditions: mark?.conditions ?? [] };
+  });
+  for (const task of sortedByLane(tasks, "needs")) {
+    const mark = marks?.[task.id];
     const key = mark?.key ?? `task:${task.id}`;
     const g = byKey.get(key);
     if (g) {
@@ -104,7 +117,7 @@ export function attentionGroups(tasks: TaskSummary[], marks: Record<string, Task
       g.count++;
     } else byKey.set(key, { key, tasks: [task], count: 1, reason: mark?.reason ?? null, state: mark?.state ?? null });
   }
-  // sortedByWait is sorted (要対応 → 失敗 → 未判定, newest first), so a group sits where its first Task does
+  // sortedByLane is sorted (承認・要対応 → 失敗, newest first), so a group sits where its first Task does
   return { needs: [...byKey.values()], waiting };
 }
 

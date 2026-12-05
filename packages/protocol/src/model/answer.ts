@@ -8,7 +8,7 @@ const answerText = z.string().trim().max(20_000);
 export const AskAnswer = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("choice"), choice: z.string().min(1), note: answerText.optional() }),
   z.object({ kind: z.literal("text"), text: answerText.min(1) }),
-  z.object({ kind: z.literal("hold"), text: answerText.optional() }),
+  z.object({ kind: z.literal("hold"), text: answerText.optional(), /** A confirmation put off by `hold`: take it back. */ release: z.boolean().optional() }),
   z.object({ kind: z.literal("allow") }),
   z.object({ kind: z.literal("deny") }),
   z.object({ kind: z.literal("confirm"), ok: z.boolean(), text: answerText.optional() }),

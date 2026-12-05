@@ -28,14 +28,18 @@ SCRIPTS="sb-stop.sh:sb-stop sb-env.sh:sb-env archive.sh:sb-archive runner-sync.s
 # Security updates: 作り直す runs UserData's bootstrap, but that comes from the stack's GitHubRepo, which can lag
 # behind (a renamed repository keeps its old name until an instance-replacing deploy), and the pinned AMI brings its
 # own packages back. So every start also applies AL2023's latest security updates, in a unit of its own: the start does
-# not wait for it (systemd gives the whole start 90 s), and a run still going is left alone. A new kernel is used from
-# the next boot: /_auth/'s 停止する → 起動する (aws/README.md, Start, stop, rebuild).
+# not wait for it (systemd gives the whole start 90 s), and a run still going is left alone. The installed kernel series
+# (kernel6.*) is also brought to its newest whatever the advisory type: AL2023 often releases a kernel without the
+# security mark, which --security never installs. A new kernel is used from the next boot, which the host's idle stop and
+# the next start give without a person's step (aws/README.md, Start, stop, rebuild).
 # --refresh: fetch the metadata again even inside the cache's expiry, or a stale cache reads as no updates.
 # skip_if_unavailable off for the AL2023 repository only: dnf's default skips it and exits 0 when its metadata cannot be
 # fetched, the same silent pass; another repository being down does not hold the security updates back.
 security_updates() {
-  systemd-run --unit=sb-security-update --no-block --collect --quiet -- \
-    dnf --releasever=latest upgrade -y -q --security --refresh --setopt=amazonlinux.skip_if_unavailable=False \
+  local o="--releasever=latest -y -q --setopt=amazonlinux.skip_if_unavailable=False"
+  # the kernel from the AL2023 repository only; the unit fails when either run fails
+  systemd-run --unit=sb-security-update --no-block --collect --quiet -- sh -c \
+    "dnf $o upgrade --security --refresh; s=\$?; dnf $o --repo=amazonlinux upgrade 'kernel6.*' && exit \$s" \
     || echo "sb-host-update: security updates not started (exit $?)" >&2
 }
 

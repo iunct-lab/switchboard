@@ -66,21 +66,24 @@ const advisoryRows = (s: State, keep: (a: Advisory) => boolean) => s.advisories.
 const pinRow = (p: Outdated) => `- ${p.name} ${p.pinned} → ${p.latest}${p.security ? "（security）" : ""}`;
 const source = (date: string) => ["## 出典", "- 誰の言葉: 定期の検査", `\`bun scripts/check-host-security.ts --file-request\`（定期実行） / ${date}`];
 
-/** What cannot wait for the week: updates rated Critical / Important or not understood, a pending reboot, a pinned tool behind a security release. */
+/**
+ * What cannot wait for the week: updates rated Critical / Important or not understood, a pinned tool behind a security
+ * release. A pending kernel is not filed: every start installs the newest kernel and the host's idle stop and next start
+ * boot it, with no one's step; it stays on the report line.
+ */
 export function urgentRequest(s: State, date: string): { title: string; body: string } | null {
   const pins = s.pins.filter((p) => p.security);
   const advisories = ids(s.advisories, urgentAdvisory);
-  if (advisories.length === 0 && !s.kernel.pending && pins.length === 0) return null;
-  const parts = [...(advisories.length ? [advisories.join(",")] : []), ...(s.kernel.pending ? ["再起動待ち"] : []), ...(pins.length ? [pins.map((p) => p.name).sort().join(",")] : [])];
+  if (advisories.length === 0 && pins.length === 0) return null;
+  const parts = [...(advisories.length ? [advisories.join(",")] : []), ...(pins.length ? [pins.map((p) => p.name).sort().join(",")] : [])];
   const body = [
     "## 要望",
     "ホストに対応の判断が要る更新があります。ネットワークから届くかの判定と根拠は、定期実行が `## 判断待ち` に書きます。",
     "",
     ...advisoryRows(s, urgentAdvisory),
-    ...(s.kernel.pending ? [`- 再起動待ち: ${s.kernel.why}`] : []),
     ...pins.map(pinRow),
     "",
-    "当て方は aws/README.md の「Start, stop, rebuild」（起動のたびにセキュリティ更新が当たり、新しいカーネルは停止→起動で使われる）。再起動・停止は人が判断する。",
+    "当て方は aws/README.md の「Start, stop, rebuild」（起動のたびにセキュリティ更新と最新のカーネルが入り、新しいカーネルは次の停止→起動で使われる）。再起動・停止は人が判断する。",
     "",
     ...source(date),
   ].join("\n");

@@ -1,0 +1,50 @@
+import { expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { TaskSummary } from "@switchboard/protocol";
+import { Home } from "./components/Home.tsx";
+
+// Home's Task card, drawn once: which heading a row is under, its dot and its words.
+const task = (id: string, over: Partial<TaskSummary>): TaskSummary =>
+  ({ id, workspaceId: null, title: id, runner: "claude", status: "done", outcome: "finished", reviewedAt: null, queuedAt: null, resumeAt: null, resumeReason: null, resumePlannedAt: null, shadowOf: null, shadowStopped: false, origin: "switchboard", executionMode: "local", updatedAt: 1, createdAt: 1, statusAt: 1, archivedAt: null, ...over }) as TaskSummary;
+const noop = () => undefined;
+function rows(tasks: TaskSummary[]): Record<string, { heading: string; html: string }> {
+  Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: noop, removeItem: noop } });
+  const html = renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks, ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks: null, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop } as never));
+  const out: Record<string, { heading: string; html: string }> = {};
+  let heading = "";
+  for (const part of html.split(/(?=<h5|<button|<summary)/)) {
+    const h = part.match(/^<(?:h5|summary)[^>]*>([^<]*)/);
+    if (h) heading = h[1]!;
+    const id = tasks.find((x) => part.startsWith("<button") && part.includes(`<span class="t">${x.id}</span>`))?.id;
+    if (id) out[id] = { heading, html: part };
+  }
+  return out;
+}
+
+test("Home: each Task is under its lane's heading — an approval only under 要対応, a queued or resume-planned Task under 実行中", () => {
+  const r = rows([
+    task("run", { status: "running", outcome: "unknown" }),
+    task("ask", { status: "waiting", outcome: "needs_action" }),
+    task("queued", { status: "idle", outcome: "unknown", queuedAt: 5 }),
+    task("limit", { status: "error", outcome: "failed", resumeAt: Date.now() + 3_600_000, resumeReason: "limit" }),
+    task("hold", { outcome: "waits" }),
+    task("fin", {}),
+  ]);
+  expect(Object.fromEntries(Object.entries(r).map(([id, x]) => [id, x.heading.split(" · ")[0]!.split("（")[0]]))).toEqual({ ask: "要対応", run: "実行中", queued: "実行中", limit: "実行中", hold: "待機中", fin: "終了" });
+  expect(r.ask!.html).toContain("承認");
+  expect(r.queued!.html).toContain("開始前（1 番目）");
+});
+
+test("Home: a stopped Task with a planned resume is under 実行中 with its own dot and state word, not the running dot", () => {
+  const { limit, run } = rows([task("limit", { status: "error", outcome: "failed", resumeAt: Date.now() + 3_600_000, resumeReason: "limit" }), task("run", { status: "running", outcome: "unknown" })]);
+  expect(run!.html).toContain("dot run");
+  expect(limit!.html).toContain("dot err");
+  expect(limit!.html).not.toContain("dot run");
+  expect(limit!.html).toContain('<span class="m">失敗</span>');
+});
+
+test("Home: the 終了 rows say the state in the screen's words, never the stored value", () => {
+  const r = rows([task("fin", {}), task("stopped", { status: "aborted", outcome: "unknown" }), task("bad", { status: "error", outcome: "failed", reviewedAt: 3 })]);
+  expect([r.fin!.html, r.stopped!.html, r.bad!.html].map((h) => h.match(/<span class="m">([^<]*)<\/span>/)?.[1])).toEqual(["完了", "中断", "失敗"]);
+});

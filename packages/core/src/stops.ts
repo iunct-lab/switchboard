@@ -600,21 +600,21 @@ export function stopRecoveryPrompt(open: StopSummary[], cond: PreambleConditions
   const lines = [
     "[Switchboard: 止まったときの報告]",
     ...(cond.workspaceMcp
-      ? [`${how}Workspace MCP の task.note の引数 stop に書きます（根拠は短く。秘密やコマンドの生の出力は書かない）。`]
+      ? [`${how}Workspace MCP の task.note の引数 stop に書きます（根拠は短く。秘密や生の出力は書かない）。`]
       : [
-          `${how}返答の中に次のフェンスで書きます（根拠は短く。秘密やコマンドの生の出力は書かない）:`,
+          `${how}返答の中に次のフェンスで書きます（根拠は短く。秘密や生の出力は書かない）:`,
           "```switchboard-stop",
           '{"id":"<この停止の短い名前>","op":"<操作>","target":"<対象>","reason":"usage-limit|github-limit|transient|auth|permission|input|decision|depends|disk-full|unknown","safety":"read-only|before-effect|unknown","evidence":"<根拠>","state":"waiting|retrying|exhausted|resolved","conditions":[{"key":"pr#12","value":"open","met":false}],"actions":[{"attempt":1,"what":"<したこと>","ok":null}]}',
           "```",
         ]),
     `再実行してよいのは、一時障害（通信の切断・タイムアウト・HTTP 502/503/504）で、読み取り専用か何かする前に失敗したと確かめられる操作だけ。同じ操作を最大 ${RETRY_DELAYS_MS.length} 回（${RETRY_DELAYS_MS.map((d) => `${d / 1000} 秒後`).join("、")}）まで。再実行の前に state "retrying" と試行番号を報告し、承認はいつもどおり毎回受ける。成功したら "resolved"、使い切ったら "exhausted" を報告して止まる。認証・権限・入力のエラー、ディスクの空き切れや、何かしたか分からない操作は再実行しない。${cond.workspaceMcp ? "Workspace MCP の exec.run は自分で再試行するので、その失敗は再実行しない。" : ""}`,
-    `依存の待ち（depends）は待っている PR・Issue・デーモンに頼んだ仕事を conditions に pr#N / issue#N / job#N で、昇格を待つ（depends）は conditions に promoted#<sha>（動いている版がその sha を含めば片づく）で、使用上限（usage-limit）は止めたランナーを runner#<ランナー>（value は戻る時刻を ISO 8601 のタイムゾーンつきで、分からなければ unknown）で書く。日数の経過を待つ（depends）は conditions に {"key":"after","value":"<ISO 8601 のタイムゾーンつき日時>"}（pr#N などと一緒でもよく、全部が済んでから続く。待てるのは 7 日まで）。${
+    `依存の待ち（depends）は待つ PR・Issue・頼んだ仕事を conditions に pr#N / issue#N / job#N で、昇格を待つ（depends）は conditions に promoted#<sha>（動いている版がその sha を含めば片づく）で、使用上限（usage-limit）は止めたランナーを runner#<ランナー>（value は戻る時刻を ISO 8601 のタイムゾーンつきで、分からなければ unknown）で書く。時刻の経過を待つ（depends）は conditions に {"key":"after","value":"<ISO 8601 のタイムゾーンつき日時>"}（pr#N などと一緒でもよい。全部が済んでから続く。7 日まで）。${
       cond.stage
         ? "7 日を超えるなら PBI の工程 Task は占有の解放の --after で引き渡す（ほかの停止は conditions を省く）。並列ガードの overlap が重なり（defer）で進めないと言ったら、その出力の conditions をそのまま写す（前提の待ちを定期実行に引き渡すときの書き方は、手順にあればそれに従う）。"
         : "7 日を超えるなら conditions を省く。"
-    }サブエージェント・背景の実行・別リポジトリの待ちのように、どの鍵でも書けない待ちはアプリが再開できないので、利用者の要対応に出る。`,
-    "何かが済むのを待つときは `ops-kit wait --for \"<何を待つか>\" --timeout <秒> --on-timeout <fail|proceed> [--key <pr#N|issue#N|job#N>]… -- <判定コマンド>` を使い、until / while と sleep の繰り返しでは待たない。待つ相手が PR・Issue・頼んだ仕事なら `--key` にその鍵を付ける。fail で切れたら（exit 124）同じ待ちに入り直さず、切れた理由を報告して止まる。報告の reason は、鍵つきは depends（conditions に鍵。相手が済めば再開、済まなければ待ちの上限で利用者に出る）、鍵が無く人の答えを待つのでない待ちは transient（上限で利用者に出る）、鍵が無く人の答えを待つ待ち（--for に回答・承認・確認・レビュー・マージ・昇格など）は decision（判断待ち）。",
-    'ランナーの自動承認や権限に拒まれて止まった（reason "permission"）なら、拒まれた操作だけを名指しした許可文を "grant" に書く（値や秘密は書かない）。同じ作業で要る許可（スタックの PR ごとの聞く理由の解除・判定の外のマージなど）は 1 行 1 文で全部並べ、行をまとめたり省いたりしない。聞く理由の文を書く grant には決まった文でない行（条件・説明・自由な形の許可文）を混ぜない（1 行でも混じると聞く理由の文は読まれない。判定の外のマージの決まった文は並べてよい）。マージ判定の外のマージ・聞く理由の解除は、拒んだ側の出力が示す決まった文（聞く理由は「PR #<n> をマージしてよい」、判定の外のマージは「PR #<n> を判定の外でマージしてよい」）をそのまま grant に書く。利用者が選べば、その許可文が利用者の返信として 1 回だけ届く。',
+    }サブエージェント・背景の実行・別リポジトリの待ちは、鍵も after も書けなければアプリが再開できず、利用者の要対応に出る。`,
+    "何かが済むのを待つときは `ops-kit wait --for \"<何を待つか>\" --timeout <秒> --on-timeout <fail|proceed> [--key <pr#N|issue#N|job#N>]… -- <判定コマンド>` を使い、until / while と sleep の繰り返しでは待たない。相手が PR・Issue・頼んだ仕事なら --key に鍵を付ける。fail で切れたら（exit 124）同じ待ちに入り直さず、切れた理由を報告して止まる。reason は、鍵つきは depends（conditions に鍵。済めば再開、済まなければ待ちの上限で利用者に出る）、鍵が無い待ちは、人の答えを待つもの（--for に回答・承認・確認・レビュー・マージ・昇格など）が decision、相手が進行中なら depends の conditions に after（10 分後など）で 1 回だけ止まり（その時刻に再開。また切れたら人に出る）、他は transient（上限で利用者に出る）。",
+    'ランナーの自動承認や権限に拒まれて止まった（reason "permission"）なら、拒まれた操作だけを名指しした許可文を "grant" に書く（値や秘密は書かない）。同じ作業で要る許可（スタックの PR ごとの聞く理由の解除・判定の外のマージなど）は 1 行 1 文で全部並べ、行をまとめたり省いたりしない。聞く理由の文を書く grant には決まった文でない行（条件・説明・自由な形の許可文）を混ぜない（1 行でも混じると聞く理由の文は読まれない。判定の外のマージの決まった文は並べてよい）。マージ判定の外のマージ・聞く理由の解除は、拒んだ側の出力が示す決まった文（聞く理由は「PR #<n> をマージしてよい」、判定の外のマージは「PR #<n> を判定の外でマージしてよい」）をそのまま grant に書く。利用者が選べば、その許可文が返信として 1 回だけ届く。',
     `依頼の範囲外の書き込み（${cond.planMode ? "計画モードでの commit・push・マージ、" : ""}リポジトリの CLAUDE.md が認めていない昇格、依頼に無い Issue を閉じる）はしない。要るなら判断待ちで聞く。`,
   ];
   const stops = openStopsPrompt(open);

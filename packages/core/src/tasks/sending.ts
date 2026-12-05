@@ -6,6 +6,7 @@ import { REPLY_HELD, REPLY_QUEUED } from "@switchboard/protocol";
 import { withAttachments } from "../attachments.ts";
 import { IN_FLIGHT } from "../task-status.ts";
 import { answerableStops, isSlashCommand, REPORT_LANGUAGE_LINE } from "../stops.ts";
+import { wokenCutStops } from "../waits.ts";
 import { type HeldReply, type LiveSession, ResumeSupersededError } from "./state.ts";
 import { TaskAdmission } from "./admission.ts";
 import type { TaskManager } from "./manager.ts";
@@ -163,8 +164,13 @@ export abstract class TaskSending extends TaskAdmission {
     // a reply put in the queue echoes no message yet (it is sent when the Task starts): the status line that says so is the answer
     const added = this.db.listEvents(taskId, before - 1);
     const said = added.find((e) => e.ev.t === "message.delta" && e.ev.role === "user") ?? added.find((e) => e.ev.t === "status" && e.ev.text.startsWith(REPLY_QUEUED));
-    // only the stops the reply is an answer to (`answers`): one that came while the reply was sent, or that says another grant, stays open
-    if (said) this.moveOpenStops(taskId, (s) => (answers && !answers(s) ? null : { ...s, answer: { ref: `seq:${said.seq}`, at: said.ts } }), answerableStops);
+    // only the stops the reply is an answer to (`answers`): one that came while the reply was sent, or that says another grant, stays open.
+    // The cut stop the daemon closed when it woke the Task is answered the same way (the same wait cut after it is a first
+    // cut again); it is closed, so the callers that list the stops that were there add it (`wokenCutStops`). Its time stays
+    if (!said) return;
+    const answer = { ref: `seq:${said.seq}`, at: said.ts };
+    this.moveOpenStops(taskId, (s) => (answers && !answers(s) ? null : { ...s, answer }), answerableStops);
+    for (const s of wokenCutStops(this.db.listStopRecords([taskId]))) if (!answers || answers(s)) this.recordStopEvent(taskId, { ...s, answer });
   }
 
   /**
@@ -287,7 +293,8 @@ export abstract class TaskSending extends TaskAdmission {
         // the stops open now, each with the grant it shows now (as `stopsAnswered` compares them): a stop that comes, or is
         // reported again with another grant, while it waits is not one the person saw when they wrote it
         const seen = (r: StopRecord) => `${r.id}\n${r.grant ?? ""}`;
-        const open = new Set(answerableStops(this.db.listStopRecords([taskId])).map(seen));
+        const records = this.db.listStopRecords([taskId]);
+        const open = new Set([...answerableStops(records), ...wokenCutStops(records)].map(seen));
         const answers = held?.answers;
         (live.heldReplies ??= []).push({ text, ...(going ? { going: () => void going() } : {}), ...held, ...(answers ? { answers: (s: StopRecord) => open.has(seen(s)) && answers(s) } : {}) });
         // the input box is cleared: this line is where the text stays in the log until the Task is queued

@@ -202,7 +202,7 @@ try {
   marks.push(await until(() => evaluate(`${railMark}.startsWith('端末: 作業中') && ${railMark}`), "rail: working") as string);
   marks.push(await until(() => evaluate(`${railMark}.startsWith('端末: 返事待ち') && ${railMark}`), "rail: waiting") as string);
   const waitingInActive = await evaluate(inActive);
-  assert(waitingInActive, "the waiting Task is under Running · Waiting");
+  assert(waitingInActive, "the waiting Task is under Running");
   await until(async () => (await terminalNotices()).length === 1, "the terminal notice");
   const terminalNotice = (await terminalNotices())[0]!;
   assert(terminalNotice.title === "notify-a", `terminal notice: ${JSON.stringify(terminalNotice)}`);
@@ -216,7 +216,7 @@ try {
   await Bun.sleep(500);
   const afterTerminalReload = (await terminalNotices()).length;
   assert(afterTerminalReload === 0, `terminal notices after reload: ${afterTerminalReload}`);
-  // answered in the terminal: the turn is done (no mark, not under Running · Waiting), then the next one works
+  // answered in the terminal: the turn is done (no mark, not under Running), then the next one works
   const again = new WebSocket(`ws://127.0.0.1:${core.server.port}/ws/pty?task=${a}`);
   await new Promise<void>((resolve, reject) => { again.onopen = () => resolve(); again.onerror = () => reject(new Error("terminal socket failed")); });
   again.send(JSON.stringify({ type: "input", data: "y\n" }));

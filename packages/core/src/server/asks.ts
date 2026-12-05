@@ -1,7 +1,7 @@
 import { isWorkMachine, otherMachineOf } from "../machine.ts";
 import { existsSync } from "node:fs";
 import { configAsks } from "./workspace-config.ts";
-import { personWait, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
+import { personWait, taskLane, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
 import { subjectsOf } from "../approval.ts";
 import { unusableWorkspaces } from "../workspace-clone.ts";
 import { grantHeadKey, parseMergeGrants, type GrantHeads } from "../merge-grants.ts";
@@ -13,14 +13,16 @@ import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision, setAnswerHeads } from "../backlog-edit.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import { drainNote, promotionNote, tagCiNote } from "../promotion.ts";
-import { reduceStops } from "../stops.ts";
+import { lastStopMark, reduceStops } from "../stops.ts";
+import { replyAsks } from "../asks-reply.ts";
 import { stopsAnswered } from "../stop-answer.ts";
 import { approvalBatches, approvalWindowNote, BatchAnswers } from "../approval-batch.ts";
 import { ASK_HISTORY_MS, ON_HOLD_RESUME, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts } from "../asks.ts";
+import { LATER_KEY, setLater, withDeferred, type Later } from "../asks-deferred.ts";
 import { readPrFacts } from "../remote-heads.ts";
 import { gateRecordsOf, STACK_GATE_LOOKBACK_MS } from "../gate-records.ts";
 import { closedHits, noticeAsks, type NoticeRecord } from "../asks-notices.ts";
-import { boundsOf, readWaitFiles, refreshTaskWaits, stoppedWait, stopsOfWait, WAIT_KEPT_ACTION, WAIT_STOP_CHOICE, WAIT_STOPPED_ACTION, waitAnswerAction, waitOfAskId, waitsDirOf } from "../waits.ts";
+import { boundsOf, readWaitFiles, refreshTaskWaits, stoppedWait, stopsOfWait, WAIT_KEPT_ACTION, WAIT_STOP_CHOICE, WAIT_STOPPED_ACTION, waitAnswerAction, waitOfAskId, waitsDirOf, wokenCutStops } from "../waits.ts";
 import { checkPolicy, matchPolicies, readPolicies, recordUse, subjectChanges, writePolicies } from "../policies.ts";
 import { listRefusedDeltas } from "../uplink-s3.ts";
 import { listRefused } from "../backlog-upbox.ts";
@@ -159,7 +161,7 @@ const queueStallNotice = (sc: Pick<ServerContext, "db" | "settings" | "queueRunn
 export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" | "policyEnv" | "tasks" | "failed" | "mockupsOf" | "approvalPendingOf" | "tieAnswers" | "headMisses" | "batchAnswers" | "currentNotices" | "settings" | "queueRunning">): Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[] }> => {
   const now = Date.now();
   const b = await sc.readBacklog(false);
-  const live = new Map([...sc.db.listTasksUpdatedSince(now - ASK_HISTORY_MS), ...sc.db.listTasksWithResume(), ...sc.db.listTasksByStatus("waiting"), ...sc.db.listTasksByStatus("running"), ...sc.db.listTasksWithWaits()].map((t) => [t.id, t]));
+  const live = new Map([...sc.db.listTasksUpdatedSince(now - ASK_HISTORY_MS), ...sc.db.listTasksWithResume(), ...sc.db.listTasksByStatus("waiting"), ...sc.db.listTasksByStatus("running"), ...sc.db.listTasksWithWaits(), ...sc.db.listTasksNeedingPerson()].map((t) => [t.id, t]));
   const policy = sc.policyEnv(b);
   // each Task's stop records are read and reduced once in this call: asksFromTasks asks for a Task's stops several times, and the batches below read the same records
   const recorded = new Map<string, ReturnType<typeof sc.db.listStopRecords>>();
@@ -193,14 +195,22 @@ export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" |
     },
     laterRunDone: (id) => sc.db.laterScheduleTaskDone(id),
   };
-  const all = rankAsks(dedupeAsks([...proceedingAsks(b.proceeding ?? [], now, { mockups: sc.mockupsOf }), ...withGone([...asksFromBacklog(b.items, now, { approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now)]), b.items);
+  const built = withGone([...asksFromBacklog(b.items, now, { approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now);
+  // a Task that needs the person and has no question of its own is a line of its own; a stage Task's newest sibling is read too, as it may have taken the work over
+  const siblings = [...live.values()].flatMap((t) => (taskLane(t) === "needs" && t.workspaceId && t.stage?.issue != null ? (sc.db.lastStageTask(t.workspaceId, t.stage.issue) ?? []) : []));
+  const later = sc.db.getSetting<Later>(LATER_KEY, {});
+  const replies = withGone(replyAsks({ tasks: [...new Map([...live.values(), ...siblings].map((t) => [t.id, t])).values()], asks: withDeferred(built, later), markKey: (t) => lastStopMark(recordsOf(t.id))?.key ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null }), gone, now);
+  // the confirmations the person put off: read once for both rankings below
+  const unfolded = [...proceedingAsks(b.proceeding ?? [], now, { mockups: sc.mockupsOf }), ...built, ...replies];
+  const all = rankAsks(withDeferred(dedupeAsks(unfolded), later, unfolded), b.items);
   sc.tieAnswers(all);
   for (const id of sc.headMisses.keys()) if (!all.some((a) => a.id === id && (a.state === "open" || a.state === "held"))) sc.headMisses.delete(id);
   const asks = all.map((a) => (sc.headMisses.has(a.id) ? { ...a, policy: { ...a.policy, previous: sc.headMisses.get(a.id)! } } : a));
   // the same stop records as above, each Task's own
   const batches = sc.batchAnswers.decorate(approvalBatches([...live.values()].map((t) => ({ task: t, records: recordsOf(t.id) })), asks));
   // the daemon's notices last: one of them reads the batches
-  return { backlog: b, asks: rankAsks(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now), ...configAsks(sc, now)]), b.items), batches };
+  // the second pass folds nothing new of a Task's (it adds notices), so the grants are still read from before the first fold
+  return { backlog: b, asks: rankAsks(withDeferred(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now), ...configAsks(sc, now)]), later, unfolded), b.items), batches };
 };
 
 /** A stage Task's permission stop with a tool approval waiting is answered by that approval, not refused. */
@@ -309,6 +319,13 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
     sc.db.setSetting(sc.NOTICES_KEY, { ...record, [key]: { ...record[key]!, dismissed: closedHits(record[key]!), closed: true, resolvedAt: Date.now() } });
     // the question as it is after the answer: closed, so the screen keeps no button on it
     return { status: 200, body: { ask: { ...ask, state: "resolved", changedAt: Date.now(), answers: [] }, already: false, changes: [] } satisfies AskAnswerResult };
+  }
+  // a confirmation put off ("あとで") or taken back: kept in a setting, nothing is written to the Issue; it stays the same id
+  if (ask.kind === "confirmation" && answer.kind === "hold") {
+    const release = answer.release === true;
+    const present = new Set(asks.filter((a) => a.kind === "confirmation").map((a) => a.id));
+    sc.db.setSetting(LATER_KEY, setLater(sc.db.getSetting<Later>(LATER_KEY, {}), ask, release, Date.now(), present));
+    return { status: 200, body: { ask: { ...ask, state: release ? "open" : "held", deferred: release ? null : "later" }, already: false, changes: [] } satisfies AskAnswerResult };
   }
   // a wait past its limit is answered on the stops that make the wait, with no reply to the Task
   if (ask.kind === "wait") return answerWait(sc, ask, answer);
@@ -624,7 +641,9 @@ export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorde
   };
   // the stops that are there as the answer comes in: words answer these and no stop that comes while the reply is sent
   // (not one resolved by then: reported again as a new question while the reply is sent, it was not on the card)
-  const there = new Set([...new Map(sc.db.listStopRecords([taskId]).map((r) => [r.id, r] as const)).values()].filter((r) => r.state !== "resolved").map((r) => r.id));
+  // — but for the cut stop the daemon closed when it woke the Task: the person's words answer that one too
+  const stopsNow = sc.db.listStopRecords([taskId]);
+  const there = new Set([...[...new Map(stopsNow.map((r) => [r.id, r] as const)).values()].filter((r) => r.state !== "resolved"), ...wokenCutStops(stopsNow)].map((r) => r.id));
   // a grant for a question that no longer takes one: the stop moved on (its grant is gone), the question is read again
   if (answer.kind === "grant" && !ask.answers.includes("grant")) return renewed();
   if (!ask.answers.includes(answer.kind) || (answer.kind === "choice" && !ask.choices.includes(answer.choice))) return changed("選択肢が変わりました", ["選択肢が変わりました"]);

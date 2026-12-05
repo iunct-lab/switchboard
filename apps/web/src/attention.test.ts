@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { StopReasonCode, StopState, Task, TaskOutcome, TaskStatus, TaskStopMark } from "@switchboard/protocol";
-import { activeLabel, attentionGroups, isActive, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, outcomeOptions, marksFromList, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
+import { activeLabel, attentionGroups, endedLabel, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, needsLabel, outcomeOptions, marksFromList, queuePosition, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
 
 const task = (id: string, status: TaskStatus, outcome: TaskOutcome, reviewedAt: number | null = null, updatedAt = 1): Task => ({ id, workspaceId: null, title: id, runner: "claude", cwd: "/w", scope: ["/w"], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome, reviewedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt, queuedAt: null });
 
@@ -8,15 +8,18 @@ const mark = (reason: StopReasonCode, state: StopState, key = "k", conditions: T
 // what 要対応 shows of one Task, and the order of its Tasks: Home and the rail read attentionGroups
 const needsAttention = (x: Task, m?: TaskStopMark) => attentionGroups([x], m ? { [x.id]: m } : null).needs.length > 0;
 const attentionList = (xs: Task[], marks: Record<string, TaskStopMark> | null) => attentionGroups(xs, marks).needs.flatMap((g) => g.tasks);
-test("needsAttention: by outcome — a stopped task not reviewed yet whose outcome is 要対応 / 失敗 / 未判定; an open approval always; never 完了 or 待ち, a running or idle one", () => {
-  for (const status of ["done", "error", "aborted"] as const) {
+test("needsAttention: by lane — a done / error Task not reviewed yet whose outcome is 要対応 / 失敗; an open approval always; never 完了, 待ち, 未判定, an aborted, a running or idle one", () => {
+  for (const status of ["done", "error"] as const) {
     expect(needsAttention(task("t", status, "finished")), `${status} finished`).toBe(false);
     expect(needsAttention(task("t", status, "waits")), `${status} waits`).toBe(false);
-    for (const outcome of ["needs_action", "failed", "unknown"] as const) {
+    expect(needsAttention(task("t", status, "unknown")), `${status} unknown`).toBe(false);
+    for (const outcome of ["needs_action", "failed"] as const) {
       expect(needsAttention(task("t", status, outcome)), `${status} ${outcome}`).toBe(true);
       expect(needsAttention(task("t", status, outcome, 5)), `${status} ${outcome} reviewed`).toBe(false);
     }
   }
+  // an aborted Task ends whatever its outcome says
+  for (const outcome of ["finished", "needs_action", "waits", "failed", "unknown"] as const) expect(needsAttention(task("t", "aborted", outcome)), `aborted ${outcome}`).toBe(false);
   // an open approval needs the person whatever the judge guessed
   expect(needsAttention(task("t", "waiting", "finished"))).toBe(true);
   // the stop mark decides nothing: 完了 stays out whatever the mark says, 要対応 stays in
@@ -71,7 +74,7 @@ test("marksFromList: only the items with a stop become marks, by Task id", () =>
   expect(marksFromList([b])).toEqual({});
 });
 
-test("attentionList: 要対応 → 失敗 → 未判定, newest first within each; 完了, 待ち, reviewed and running ones left out, whatever their stop mark says", () => {
+test("attentionList: 要対応 → 失敗, newest first within each; 完了, 未判定, 待ち, reviewed and running ones left out, whatever their stop mark says", () => {
   const list = attentionList([
     task("done-old", "done", "finished", null, 1),
     task("unknown-new", "done", "unknown", null, 9),
@@ -83,7 +86,7 @@ test("attentionList: 要対応 → 失敗 → 未判定, newest first within eac
     task("reviewed", "done", "needs_action", 7, 10),
     task("running", "running", "unknown", null, 11),
   ], { "stopped-done": mark("decision", "waiting") });
-  expect(list.map((t) => t.id)).toEqual(["ask-new", "ask-old", "failed", "unknown-new"]);
+  expect(list.map((t) => t.id)).toEqual(["ask-new", "ask-old", "failed"]);
 });
 
 test("labels and dots per outcome", () => {
@@ -109,18 +112,32 @@ test("terminalMark: working / waiting show a mark, done and none do not", () => 
   expect(terminalMark(undefined)).toBeNull();
 });
 
-test("activeLabel: running / waiting / background / an idle Task in the run-slot queue; nothing else", () => {
+test("activeLabel: running / waiting / background / an idle Task in the run-slot queue (開始前); nothing else", () => {
   const q = (status: TaskStatus, queuedAt: number | null) => ({ ...task("t", status, "unknown"), queuedAt });
   expect(activeLabel(q("running", null))).toBe("実行中");
   expect(activeLabel(q("waiting", null))).toBe("承認待ち");
   expect(activeLabel(q("background", null))).toBe("裏で実行中");
-  expect(activeLabel(q("idle", 5))).toBe("実行枠待ち");
-  for (const status of ["idle", "done", "error", "aborted"] as const) {
-    expect(activeLabel(q(status, null)), status).toBeNull();
-    expect(isActive(q(status, null)), status).toBe(false);
-  }
-  expect(isActive(q("idle", 5))).toBe(true);
-  expect(isActive(q("running", null))).toBe(true);
+  expect(activeLabel(q("idle", 5))).toBe("開始前");
+  for (const status of ["idle", "done", "error", "aborted"] as const) expect(activeLabel(q(status, null)), status).toBeNull();
+});
+
+test("queuePosition: oldest queuedAt first from 1; null for a Task not queued", () => {
+  const q = (id: string, queuedAt: number | null) => ({ ...task(id, "idle", "unknown"), queuedAt });
+  const all = [q("b", 20), q("a", 10), q("c", 30), q("n", null)];
+  expect(all.map((x) => queuePosition(x, all))).toEqual([2, 1, 3, null]);
+});
+
+test("needsLabel: an open approval is 承認, the others say their outcome", () => {
+  expect(needsLabel(task("t", "waiting", "finished"))).toBe("承認");
+  expect(needsLabel(task("t", "done", "needs_action"))).toBe("要対応");
+  expect(needsLabel(task("t", "error", "failed"))).toBe("失敗");
+});
+
+test("endedLabel: the state in the screen's words, no stored value in ja", () => {
+  expect(endedLabel(task("t", "done", "finished"))).toBe("完了");
+  expect(endedLabel(task("t", "error", "failed"))).toBe("失敗");
+  expect(endedLabel(task("t", "aborted", "finished"))).toBe("中断");
+  for (const status of ["idle", "running", "waiting", "background", "done", "error", "aborted"] as const) expect(endedLabel(task("t", status, "finished")), status).not.toMatch(/^[a-z]+$/);
 });
 
 const split = (outcome: TaskOutcome, m?: TaskStopMark) => {
@@ -128,10 +145,11 @@ const split = (outcome: TaskOutcome, m?: TaskStopMark) => {
   return r.needs.length === 1 && r.waiting.length === 0 ? "needs" : r.waiting.length === 1 && r.needs.length === 0 ? "waiting" : r.needs.length + r.waiting.length === 0 ? "none" : "?";
 };
 
-test("attentionGroups: split by outcome alone — 要対応 / 失敗 / 未判定 under needs, 待ち folded, 完了 in neither; the stop mark changes none of it", () => {
+test("attentionGroups: split by lane — 要対応 / 失敗 under needs, 待ち folded, 完了 and 未判定 in neither; the stop mark changes none of it", () => {
   const marks = [undefined, mark("decision", "waiting"), mark("depends", "waiting"), mark("decision", "resolved"), mark("transient", "retrying")];
   for (const m of marks) {
-    for (const outcome of ["needs_action", "failed", "unknown"] as const) expect(split(outcome, m), `${outcome} ${m?.reason}/${m?.state}`).toBe("needs");
+    for (const outcome of ["needs_action", "failed"] as const) expect(split(outcome, m), `${outcome} ${m?.reason}/${m?.state}`).toBe("needs");
+    expect(split("unknown", m), `unknown ${m?.reason}/${m?.state}`).toBe("none");
     expect(split("waits", m), `waits ${m?.reason}/${m?.state}`).toBe("waiting");
     expect(split("finished", m), `finished ${m?.reason}/${m?.state}`).toBe("none");
   }
@@ -150,7 +168,7 @@ test("attentionGroups: the stop mark only gives a 待ち row its reason and cond
 });
 
 test("attentionGroups: Home's heading counts the rows (groups) and the rail's the same list — three Tasks of one key are one row, count 3", () => {
-  const ts = [task("a", "done", "needs_action", null, 5), task("b", "done", "failed", null, 7), task("c", "done", "unknown", null, 6)];
+  const ts = [task("a", "done", "needs_action", null, 5), task("b", "done", "failed", null, 7), task("c", "error", "failed", null, 6)];
   const { needs } = attentionGroups(ts, { a: mark("decision", "waiting", "same"), b: mark("decision", "waiting", "same"), c: mark("decision", "waiting", "same") });
   expect(needs.length).toBe(1);
   expect(needs[0]!.count).toBe(3);
@@ -178,4 +196,10 @@ test("the outcome select offers the three a person can pick, and shows a failed 
   expect(outcomeOptions("finished")).toEqual(picks);
   expect(outcomeOptions("waits")).toEqual([...picks, { value: "waits", disabled: true }]);
   expect(outcomeOptions("failed")).toEqual([...picks, { value: "failed", disabled: true }]);
+});
+
+test("attentionGroups: a Task with a resume time is in neither 要対応 nor 待ち (it is running)", () => {
+  const r = attentionGroups([{ ...task("a", "done", "waits"), resumeAt: 9 }, { ...task("b", "idle", "unknown"), resumeAt: 9 }], null);
+  expect(r.needs).toEqual([]);
+  expect(r.waiting).toEqual([]);
 });

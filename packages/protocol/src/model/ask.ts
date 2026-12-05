@@ -85,6 +85,12 @@ export const Ask = z.object({
   source: z.object({ label: z.string(), url: z.string().nullable(), taskId: z.string().nullable() }),
   route: z.enum(["approval", "backlog", "task", "issue", "none"]),
   conditions: z.array(StopCondition),
+  /**
+   * Why a question that is the person's (`needs: "person"`) cannot be answered now, so it is not in the 要対応 group: later = the
+   * person put a confirmation off (`hold`, taken back by `hold` with `release`), blocked = a PR / Issue or a condition an answer does not
+   * take away still stands in the way, due = a confirmation before its 期日. null = it can be answered now.
+   */
+  deferred: z.enum(["later", "blocked", "due"]).nullable().default(null),
   /** The kinds of answer it takes; empty = not answered from the screen (automatic, or the runner refused). */
   answers: z.array(AskAnswerKind),
   /** Where the work stopped (`**止めた場所**:`), with the first `PR #n` it names (a merge check is about that PR's head). */

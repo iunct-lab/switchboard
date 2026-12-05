@@ -32,7 +32,7 @@ export const PROPER_NOUNS = [
 ];
 
 /** The rail's group headings stay as they are (the owner's answer, 2026-10-23): English ones are ok as written. */
-export const RAIL_HEADINGS = ["Running · Waiting", "Tasks"];
+export const RAIL_HEADINGS = ["Running", "Tasks"];
 
 const ATTRS = new Set(["title", "placeholder", "aria-label", "alt", "label"]);
 /** Children of these are code, paths or commands the user copies: data, not wording. */

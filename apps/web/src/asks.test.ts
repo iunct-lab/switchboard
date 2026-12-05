@@ -1,15 +1,15 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { Ask, AskBatch } from "@switchboard/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { confirmable, settledCount } from "./asks.ts";
+import { alwaysShown, asksReadKey, deferredLine, deferredRows, confirmable, notResumed, isReplyAsk, needsCount, needsItems, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
-  id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], grants: [], grant: null, recommendation: null, next: null,
+  id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null,
   source: { label: "記録", url: null, taskId: null }, route: "none", conditions: [], answers: [], place: null, blockers: [], resume: null, subject: null, policy: { scopes: [], note: null, defaults: null, applied: null, previous: null }, unblocks: [], waiting: [], priority: null, ...over,
 });
 
@@ -696,4 +696,121 @@ test("cardState: a wait answered from its card (keep or stop) shows answered, no
   expect(cardState(wait, "stop")).toBe("answered");
   expect(cardState(wait, undefined)).toBe("open");
   expect(cardState(ask({ kind: "wait", state: "held" }), undefined)).toBe("held");
+});
+
+describe("needsItems: the lines the person has to answer", () => {
+  const ws = { id: "w1", name: "alpha" };
+  const waitAsk = (id: string, task: string) => ask({ id, kind: "wait", workspace: ws, task: { id: task, title: task }, wait: { kind: "depends" } as Ask["wait"], answers: ["choice"], choices: ["待ち続ける", "止める"] });
+
+  test("a PBI's decision and stop are one line; a Task's check and its reply-waiting line are one line; another Task is another line", () => {
+    const items = needsItems([
+      ask({ id: "d", kind: "decision", workspace: ws, pbi: { number: 5, title: "p", url: "u" } }),
+      ask({ id: "check:tk:1", kind: "check", workspace: ws, task: { id: "tk", title: "t" } }),
+      ask({ id: "s", kind: "stop", workspace: ws, pbi: { number: 5, title: "p", url: "u" } }),
+      ask({ id: "reply:tk@2", kind: "check", workspace: ws, task: { id: "tk", title: "t" } }),
+      ask({ id: "reply:tk2@2", kind: "check", workspace: ws, task: { id: "tk2", title: "u" } }),
+    ]);
+    expect(items.map((i) => [i.kind, i.asks.map((a) => a.id)])).toEqual([["row", ["d", "s"]], ["row", ["check:tk:1", "reply:tk@2"]], ["row", ["reply:tk2@2"]]]);
+  });
+
+  test("tool approvals are a line each, and so is a wait past its limit that is answered here", () => {
+    const items = needsItems([ask({ id: "ap1", kind: "approval", task: { id: "tk", title: "t" } }), ask({ id: "ap2", kind: "approval", task: { id: "tk", title: "t" } }), waitAsk("w1", "x"), waitAsk("w2", "x")]);
+    expect(items.map((i) => [i.kind, i.asks.map((a) => a.id)])).toEqual([["approval", ["ap1"]], ["approval", ["ap2"]], ["wait", ["w1"]], ["wait", ["w2"]]]);
+  });
+
+  test("an automatic one, a deferred one and an answered one are not lines; the items keep the order given", () => {
+    const items = needsItems([
+      ask({ id: "z", kind: "decision", workspace: ws, pbi: { number: 9, title: "p", url: "u" } }),
+      ask({ id: "auto", kind: "stop", needs: "auto", workspace: ws, pbi: { number: 1, title: "p", url: "u" } }),
+      ask({ id: "later", kind: "confirmation", state: "held", deferred: "later", workspace: ws, pbi: { number: 2, title: "p", url: "u" } }),
+      ask({ id: "due", kind: "confirmation", deferred: "due", workspace: ws, pbi: { number: 3, title: "p", url: "u" } }),
+      ask({ id: "done", kind: "check", state: "answered", workspace: ws, task: { id: "d", title: "d" } }),
+      ask({ id: "a", kind: "decision", state: "held", workspace: ws, pbi: { number: 4, title: "p", url: "u" } }),
+    ]);
+    expect(items.map((i) => i.key)).toEqual(["w1:pbi:9", "w1:pbi:4"]);
+  });
+
+  test("needsCount is what the Workspace buttons add up to, and a live approval the list does not have is counted besides", () => {
+    const asks = [ask({ id: "ap", kind: "approval", workspace: ws }), ask({ id: "d", workspace: ws, pbi: { number: 5, title: "p", url: "u" } }), ask({ id: "n" }), waitAsk("w", "x")];
+    expect(needsCount(asks)).toBe(4);
+    expect(workspaceChips(asks).reduce((n, c) => n + c.count, 0)).toBe(needsCount(asks));
+    const live = [{ taskId: "tk", id: "p1" }, { taskId: "x", id: "ap" }] as never;
+    expect(unlistedApprovals([ask({ id: "approval:tk:p1" })], live).map((a) => a.id)).toEqual(["ap"]);
+  });
+
+  test("alwaysShown: a tool approval, a stop's grant and a choice with a grant are never folded; a plain decision is", () => {
+    const one = (a: Ask) => needsItems([a])[0]!;
+    expect(alwaysShown(one(ask({ id: "ap", kind: "approval" })))).toBe(true);
+    expect(alwaysShown(one(ask({ id: "g", kind: "stop", grant: "git push だけ許可します", answers: ["grant"] })))).toBe(true);
+    expect(alwaysShown(one(ask({ id: "c", kind: "check", choices: ["A", "B — 許可: x"], grants: [null, "x"], answers: ["choice"] })))).toBe(true);
+    expect(alwaysShown(one(ask({ id: "d", kind: "decision", choices: ["A"], answers: ["choice"] })))).toBe(false);
+    // a question tool's option says its grant in its description
+    const q = (description: string) => [{ question: "どれ", header: "h", multiSelect: false, options: [{ label: "A", description: "止める" }, { label: "B", description }] }] as Ask["questions"];
+    expect(alwaysShown(one(ask({ id: "q", kind: "check", questions: q("進める — 許可: git push だけ許可します"), answers: ["questions"] })))).toBe(true);
+    expect(alwaysShown(one(ask({ id: "q2", kind: "check", questions: q("進める"), answers: ["questions"] })))).toBe(false);
+  });
+
+  test("asksReadKey moves when a Task is judged or marked 確認済み, and not on an event that only moves updatedAt", () => {
+    const tk = { id: "a", statusAt: 1, outcome: "unknown", reviewedAt: null, updatedAt: 1 };
+    expect(asksReadKey([tk])).toBe(asksReadKey([{ ...tk, updatedAt: 2 }] as never));
+    expect(asksReadKey([tk])).not.toBe(asksReadKey([{ ...tk, outcome: "needs_action" }]));
+    expect(asksReadKey([tk])).not.toBe(asksReadKey([{ ...tk, reviewedAt: 5 }]));
+    expect(asksReadKey([tk])).not.toBe(asksReadKey([{ ...tk, statusAt: 2 }]));
+  });
+
+  test("notResumed: an answer taken while the Task did not go on says why; one that went on, or resumes nothing, says nothing", () => {
+    expect(notResumed({ ask: ask({ resume: { state: "failed", reason: "予算を超えています", taskId: "tk" } as Ask["resume"] }) })).toContain("予算を超えています");
+    expect(notResumed({ ask: ask({ resume: { state: "running", reason: null, taskId: "tk" } as Ask["resume"] }) })).toBeNull();
+    expect(notResumed({ ask: ask({}) })).toBeNull();
+    expect(notResumed({ ask: null })).toBeNull();
+  });
+});
+
+test("a reply-waiting line is answered in words from the Task's own box, so the Task's screen does not list it twice", () => {
+  const t = { id: "tk", title: "t" };
+  const reply = ask({ id: "reply:tk@2", kind: "check", task: t, question: "返事待ち", answers: ["text"] });
+  expect(isReplyAsk(reply)).toBe(true);
+  expect(taskAsks([reply, ask({ id: "check:tk:1", kind: "check", task: t })], "tk").map((a) => a.id)).toEqual(["check:tk:1"]);
+  // a check with no question and no choice that takes words is a reply; a question tool's check, and one with a choice, is not
+  expect(takesReply(reply)).toBe(true);
+  expect(takesReply(ask({ kind: "check", answers: ["text"], choices: ["A"] }))).toBe(false);
+  expect(takesReply(ask({ kind: "stop", answers: ["text"] }))).toBe(true);
+  expect(takesReply(ask({ kind: "decision", answers: ["text"] }))).toBe(false);
+});
+
+test("AnswerArea compact: no 「次回も使う」 form and no choice's impact line; the grant line stays", () => {
+  const policy = { scopes: ["once" as const, "repo" as const], note: null, defaults: { target: "PR #12", when: [], expiresAt: NOW + 86_400_000 }, applied: null, previous: null };
+  const B = "B: 登録する — 影響: 毎日 PR が出る — 許可: 定期実行 sch_x を登録することだけ許可します";
+  const x = ask({ id: "c", kind: "check", answers: ["choice"], choices: ["A: 登録しない", B], task: { id: "tk", title: "t" }, policy: policy as Ask["policy"] });
+  const full = renderToStaticMarkup(createElement(AnswerArea, { ask: x, busy: false, onAnswer: () => undefined }));
+  expect(full).toContain("次回も使う");
+  expect(full).toContain("影響: 毎日 PR が出る");
+  const compact = renderToStaticMarkup(createElement(AnswerArea, { ask: x, busy: false, compact: true, onAnswer: () => undefined }));
+  expect(compact).not.toContain("次回も使う");
+  expect(compact).not.toContain("影響: 毎日 PR が出る");
+  expect(compact).toContain("許可: 定期実行 sch_x を登録することだけ許可します");
+  expect(compact).toContain("B: 登録する");
+});
+
+test("a question that cannot be answered now (deferred) is in the auto group and is not counted; its reason is one line", () => {
+  const later = ask({ id: "l", kind: "confirmation", state: "held", deferred: "later", answers: ["confirm", "hold"] });
+  const blocked = ask({ id: "b", kind: "stop", deferred: "blocked", blockers: [{ kind: "depends", detail: "PR #5 のマージ" }] as Ask["blockers"] });
+  const due = ask({ id: "d", kind: "confirmation", deferred: "due", conditions: [{ key: "after", value: "2026-12-10", met: false }] });
+  const open = ask({ id: "o", kind: "confirmation", answers: ["confirm", "hold"] });
+  const all = [later, blocked, due, open];
+  expect(groupAsks(all).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["o"]], ["auto", ["l", "b", "d"]]]);
+  expect(needsCount(all)).toBe(1);
+  expect(deferredRows(all).flatMap((r) => r.asks.map((a) => a.id)).sort()).toEqual(["b", "d", "l"]);
+  expect(deferredLine(later)).toBe("あとでにした利用者確認");
+  expect(deferredLine(blocked)).toBe("回答だけでは解除されません: PR #5 のマージ");
+  expect(deferredLine(due)).toBe("期日 2026-12-10 まで");
+});
+
+test("answerButtons: a confirmation's hold is あとで, a later one's is 要対応に戻す; a decision's stays 保留; an approval or a stop has none", () => {
+  const confirm = ask({ kind: "confirmation", answers: ["confirm", "hold"] });
+  expect(answerButtons(confirm).map((b) => [b.label, b.answer])).toEqual([["確認した", { kind: "confirm", ok: true }], ["あとで", { kind: "hold" }]]);
+  expect(answerButtons({ ...confirm, state: "held", deferred: "later" }).map((b) => [b.label, b.answer]).at(-1)).toEqual(["要対応に戻す", { kind: "hold", release: true }]);
+  expect(answerButtons(ask({ kind: "decision", answers: ["text", "hold"] })).map((b) => b.label)).toEqual(["保留"]);
+  const none = [ask({ kind: "approval", answers: ["allow", "deny"] }), ask({ kind: "stop", answers: ["text"] })].flatMap(answerButtons);
+  expect(none.map((b) => b.label)).not.toContain("あとで");
 });

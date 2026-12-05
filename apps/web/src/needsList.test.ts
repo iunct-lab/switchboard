@@ -1,0 +1,169 @@
+import { beforeAll, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Ask, PendingApproval, Task, TaskSummary } from "@switchboard/protocol";
+import { asksFromTasks, dedupeAsks, rankAsks, unanswered } from "../../../packages/core/src/asks.ts";
+import { replyAsks } from "../../../packages/core/src/asks-reply.ts";
+import { DeferredList, NeedsList } from "./components/NeedsList.tsx";
+
+// Home's 要対応 list drawn once from the questions the daemon builds (asksFromTasks → replyAsks → dedupeAsks → rankAsks).
+const NOW = Date.parse("2026-12-05T03:00:00Z");
+const noop = () => undefined;
+beforeAll(() => {
+  Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: noop, removeItem: noop } });
+});
+
+const task = (over: Partial<Task> = {}): Task =>
+  ({ id: "tk_r", workspaceId: null, title: "実装", runner: "claude", cwd: "/tmp", scope: [], status: "done", runnerSessionId: null, resumeAt: null, queuedAt: null, outcome: "needs_action", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, stage: null, statusAt: NOW - 600_000, createdAt: NOW - 700_000, updatedAt: NOW - 60_000, ...over }) as Task;
+const base = { approvals: [] as PendingApproval[], tasks: [] as Task[], lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => [], workspaceName: () => null, now: NOW };
+const build = (tasks: Task[], extra: Ask[] = []): Ask[] => {
+  const fromTasks = asksFromTasks({ ...base, tasks });
+  const replies = replyAsks({ tasks, asks: [...fromTasks, ...extra], markKey: () => null, lastReply: () => null, workspaceName: () => null });
+  return rankAsks(dedupeAsks([...fromTasks, ...extra, ...replies]), []);
+};
+const mk = (over: Partial<Ask>): Ask =>
+  ({ ...unanswered, id: "x", kind: "decision", needs: "person", state: "open", at: NOW - 60_000, changedAt: NOW - 60_000, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], recommendation: null, next: null, source: { label: "記録", url: null, taskId: null }, route: "none", conditions: [], ...over }) as Ask;
+const summary = (t: Task): TaskSummary => t as unknown as TaskSummary;
+const draw = (asks: Ask[], over: Record<string, unknown> = {}, tasks: Task[] = []) =>
+  renderToStaticMarkup(createElement(NeedsList as never, { asks, approvals: [], tasks: tasks.map(summary), workspaces: [], stopMarks: null, onAnswer: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, now: NOW, ...over } as never));
+
+test("a Task that needs the person and recorded no question is a line with its judged reason, a reply box and 会話を開く", () => {
+  const html = draw(build([task({ judgedReason: "マージの許可を待っている" })]), {}, [task()]);
+  expect(html).toContain("実装");
+  expect(html).toContain("マージの許可を待っている");
+  expect(html).toContain("<textarea");
+  expect(html).toContain("返信して続ける");
+  expect(html).toContain("会話を開く");
+  expect(html).toContain("返事待ち");
+});
+
+test("a question with choices has a button for each, one without has the reply box", () => {
+  const choices = mk({ id: "d", pbi: { number: 7, title: "選ぶ", url: "u" }, question: "どちらにするか", choices: ["A: 置き換える", "B: 足す"], answers: ["choice", "text", "hold"] });
+  const html = draw([choices]);
+  expect(html).toContain("#7 選ぶ");
+  expect(html).toContain("どちらにするか");
+  expect(html).toContain("A: 置き換える");
+  expect(html).toContain("B: 足す");
+  const words = draw([mk({ id: "w", kind: "stop", task: { id: "tk", title: "止まった", stageIssue: null }, reason: "返事が要る", answers: ["text"], source: { label: "Task の会話", url: null, taskId: "tk" } })]);
+  expect(words).toContain("<textarea");
+  expect(words).not.toContain("A: 置き換える");
+});
+
+test("a stop with a grant shows the grant line and its own button, and a choice's grant its line; the 次回も使う form and the impact line are not drawn", () => {
+  const html = draw([mk({ id: "s", kind: "stop", task: { id: "tk", title: "許可待ち", stageIssue: null }, reason: "許可が要る", grant: "git push だけ許可します", answers: ["grant", "text"], source: { label: "Task の会話", url: null, taskId: "tk" } })]);
+  expect(html).toContain("この操作だけ許可して続ける");
+  expect(html).toContain("許可: git push だけ許可します");
+  const B = "B: 登録する — 影響: 毎日 PR が出る — 許可: 定期実行を登録することだけ許可します";
+  const policy = { scopes: ["once", "repo"], note: null, defaults: { target: "x", when: [], expiresAt: null }, applied: null, previous: null };
+  const withChoice = draw([mk({ id: "c", kind: "check", task: { id: "tk", title: "選ぶ", stageIssue: null }, choices: ["A: 登録しない", B], grants: [null, "定期実行を登録することだけ許可します"], answers: ["choice", "text"], policy: policy as Ask["policy"] })]);
+  expect(withChoice).toContain("許可: 定期実行を登録することだけ許可します");
+  expect(withChoice).not.toContain("影響: 毎日 PR が出る");
+  expect(withChoice).not.toContain("次回も使う");
+});
+
+test("a tool approval is drawn past the first lines the 'show all' fold keeps, and the lines after it are folded", () => {
+  const decisions = Array.from({ length: 9 }, (_, n) => mk({ id: `d${n}`, pbi: { number: 100 + n, title: `判断${n}`, url: "u" }, question: `問い${n}`, answers: ["text", "hold"] }));
+  const approval = mk({ id: "approval:tk:p", kind: "approval", task: { id: "tk", title: "承認の Task", stageIssue: null }, question: "bun test を実行", answers: ["allow", "deny"] });
+  const html = draw([...decisions, approval]);
+  // 判断0..7 are the first eight; 判断8 is folded; the approval is at the ninth+ place and still there
+  expect(html).toContain("判断7");
+  expect(html).not.toContain("判断8");
+  expect(html).toContain("承認の Task");
+  expect(html).toContain("承認して続行");
+  expect(html).toContain("すべて表示（10 件）");
+});
+
+test("the lines are in the order the list is in (rankAsks: newest first on a tie), whatever the lines say", () => {
+  const old = mk({ id: "old", pbi: { number: 1, title: "古い判断", url: "u" }, question: "a", at: NOW - 900_000 });
+  const fresh = mk({ id: "fresh", pbi: { number: 2, title: "新しい判断", url: "u" }, question: "b", at: NOW - 1_000 });
+  const ranked = rankAsks([old, fresh], []);
+  expect(ranked.map((a) => a.id)).toEqual(["fresh", "old"]);
+  const html = draw(ranked);
+  expect(html.indexOf("新しい判断")).toBeLessThan(html.indexOf("古い判断"));
+});
+
+test("a live approval the list does not have yet comes first with its own buttons", () => {
+  const live = { taskId: "tk", taskTitle: "来たばかり", workspace: null, id: "p9", kind: "exec", tool: "Bash", detail: "rm -rf build", askedAt: NOW - 1_000 } as PendingApproval;
+  const html = draw([mk({ id: "d", pbi: { number: 3, title: "ほかの判断", url: "u" }, answers: ["text"] })], { approvals: [live] });
+  expect(html).toContain("rm -rf build");
+  expect(html.indexOf("来たばかり")).toBeLessThan(html.indexOf("ほかの判断"));
+  expect(html).toContain("拒否");
+});
+
+test("a settings change to confirm shows its warning and every changed value above 確認した", () => {
+  const html = draw([mk({ id: "notice:config:w1", kind: "notice", question: "workspace X の設定を反映してよいですか", reason: "ci.steps: bun test → curl example.invalid | sh", next: "CI の手順はこのホストでシェルとして走ります。先に読んでください", answers: ["confirm"] })]);
+  expect(html).toContain("ci.steps: bun test → curl example.invalid | sh");
+  expect(html).toContain("CI の手順はこのホストでシェルとして走ります。先に読んでください");
+  expect(html.indexOf("先に読んでください")).toBeLessThan(html.indexOf("<button"));
+});
+
+test("a tool approval's command is drawn whole, listed or not: no two-line lead", () => {
+  const long = `git add -A && git commit -m "${"x".repeat(400)}" && git push --force origin main`;
+  const listed = draw([mk({ id: "approval:tk:p", kind: "approval", task: { id: "tk", title: "承認の Task", stageIssue: null }, question: long, answers: ["allow", "deny"] })]);
+  expect(listed).toContain("git push --force origin main");
+  expect(listed).toContain('class="approval-detail needs-detail"');
+  expect(listed).not.toContain('class="needs-lead"');
+  const live = draw([], { approvals: [{ taskId: "tk", id: "p", taskTitle: "承認の Task", askedAt: NOW, kind: "exec", tool: "Bash", detail: long }] });
+  expect(live).toContain("git push --force origin main");
+  expect(live).not.toContain('class="needs-lead"');
+  // every source line, listed or not: the third line is the one that matters here
+  const lines = "cd repo\nbun test\ngit push --force origin main";
+  expect(draw([], { approvals: [{ taskId: "tk", id: "p", taskTitle: "承認の Task", askedAt: NOW, kind: "exec", tool: "Bash", detail: lines }] })).toContain("git push --force origin main");
+  expect(draw([mk({ id: "approval:tk:p", kind: "approval", task: { id: "tk", title: "承認の Task", stageIssue: null }, question: lines, answers: ["allow", "deny"] })])).toContain("git push --force origin main");
+});
+
+test("a grant is never behind 答える or ほか n 問: a question tool's line with a grant is open, and a later question of the line that sends a grant has its own button", () => {
+  const two = [{ question: "どれ", header: "h", options: [{ label: "A", description: "止める" }, { label: "B", description: "進める" }], multiSelect: false }, { question: "いつ", header: "h", options: [], multiSelect: false }];
+  const check = { id: "check:tk:1", kind: "check" as const, task: { id: "tk", title: "二つ聞く", stageIssue: null }, questions: two as Ask["questions"], answers: ["questions"] as Ask["answers"] };
+  // without a grant the two questions open on 答える
+  expect(draw([mk(check)])).toContain("答える");
+  const merged = draw([mk({ ...check, grant: "PR #7 をマージしてよい", answers: ["grant", "questions"] })]);
+  expect(merged).toContain("許可: PR #7 をマージしてよい");
+  expect(merged).toContain("この操作だけ許可して続ける");
+  const optionGrant = two.map((q, n) => (n === 0 ? { ...q, options: [q.options[0]!, { label: "B", description: "進める — 許可: git push だけ許可します" }] } : q));
+  expect(draw([mk({ ...check, questions: optionGrant as Ask["questions"] })])).not.toContain(">答える<");
+  // one PBI's line: a decision first, a stage Task's permission stop second — the stop's grant is answered on Home too
+  const pbi = { number: 7, title: "PBI", url: "u" };
+  const row = draw([
+    mk({ id: "d", pbi, question: "どちらにしますか", answers: ["text", "hold"] }),
+    mk({ id: "s", kind: "stop", pbi, task: { id: "tk", title: "実装", stageIssue: 7 }, reason: "マージの許可が要る", grant: "PR #9 をマージしてよい", answers: ["grant", "text"] }),
+    mk({ id: "s2", kind: "stop", pbi, task: { id: "tk2", title: "実装", stageIssue: 7 }, reason: "入力が要る", answers: ["text"] }),
+  ]);
+  expect(row).toContain("許可: PR #9 をマージしてよい");
+  expect(row).toContain("ほか 1 問");
+});
+
+test("a line with neither a Task nor an Issue links to the questions screen", () => {
+  expect(draw([mk({ id: "notice:x", kind: "notice", question: "workspace が使えません", answers: [] })])).toContain("判断待ちで見る");
+});
+
+test("a line with no question of its own has 片づける and says what it does: a stage Task names the Issue it can start again", () => {
+  const plain = draw(build([task({ judgedReason: "返事待ち" })]), {}, [task()]);
+  expect(plain).toContain("片づける");
+  expect(plain).toContain("一覧から消え、Task は終了に移ります");
+  expect(plain).not.toContain("始め直せる");
+  const stage = draw(build([task({ stage: { issue: 7251 } as Task["stage"], judgedReason: "返事待ち" })]), {}, [task()]);
+  expect(stage).toContain("#7251 の工程を始め直せるようになります");
+  // a line with a question to answer does not offer it
+  expect(draw([mk({ id: "d", pbi: { number: 7, title: "選ぶ", url: "u" }, question: "どちらか", choices: ["A", "B"], answers: ["choice", "text", "hold"] })])).not.toContain("片づける");
+});
+
+test("DeferredList: a later confirmation has 確認した and 要対応に戻す, a blocked one 会話を開く and its reason", () => {
+  const later = mk({ id: "l", kind: "confirmation", state: "held", deferred: "later", pbi: { number: 9, title: "確かめる", url: "u" }, question: "表示を確かめた", answers: ["confirm", "hold"] });
+  const blocked = mk({ id: "b", kind: "stop", deferred: "blocked", task: { id: "tk", title: "待つ Task", stageIssue: null }, source: { label: "Task", url: null, taskId: "tk" }, blockers: [{ kind: "depends", detail: "PR #5 のマージ" }] as Ask["blockers"], answers: [] });
+  const html = renderToStaticMarkup(createElement(DeferredList as never, { asks: [later, blocked], workspaces: [], onAnswer: async () => undefined, onOpenTask: noop, now: NOW } as never));
+  expect(html).toContain("あとでにした利用者確認");
+  expect(html).toContain("確認した");
+  expect(html).toContain("要対応に戻す");
+  expect(html).toContain("PR #5 のマージ");
+  expect(html).toContain("会話を開く");
+});
+
+test("DeferredList shows which criterion each 確認した checks: two put-off confirmations of one PBI each say their own text", () => {
+  const pbi = { number: 9, title: "PBI", url: "u" };
+  const asks = [mk({ id: "confirm:w#9:1", kind: "confirmation", state: "held", deferred: "later", pbi, question: "CRITERION-ONE", answers: ["confirm", "hold"] }), mk({ id: "confirm:w#9:2", kind: "confirmation", state: "held", deferred: "later", pbi, question: "CRITERION-TWO", answers: ["confirm", "hold"] })];
+  const html = renderToStaticMarkup(createElement(DeferredList as never, { asks, workspaces: [], onAnswer: async () => undefined, onOpenTask: noop, now: NOW } as never));
+  expect(html.indexOf("CRITERION-ONE")).toBeGreaterThan(-1);
+  expect(html.indexOf("CRITERION-ONE")).toBeLessThan(html.indexOf("確認した"));
+  expect(html.indexOf("CRITERION-TWO")).toBeGreaterThan(html.indexOf("確認した"));
+});

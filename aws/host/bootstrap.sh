@@ -70,6 +70,9 @@ mkdir -p "$SB_REPOS_DIR" && chown "$SB_HOST_USER:" "$SB_REPOS_DIR"
 # release. A failure is logged and skipped, as devtools: the host still serves, and 作り直す can try again
 echo latest > /etc/dnf/vars/releasever
 dnf upgrade -y -q --security || echo "bootstrap: security updates failed (exit $?); the host starts on the packages it has" >&2
+# the kernel whatever the advisory type, as sb-host-update does at each start: a kernel without the security mark is
+# otherwise never installed. From the AL2023 repository only
+dnf upgrade -y -q --repo=amazonlinux 'kernel6.*' || echo "bootstrap: kernel update failed (exit $?); the host starts on the kernel it has" >&2
 
 # --- tools ---
 dnf install -y -q git jq tar gzip unzip 'dnf-command(config-manager)'

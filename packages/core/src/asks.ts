@@ -149,8 +149,8 @@ export function resumeOfTask(input: { task: Task; repliedAt: number | null; fail
  * The kinds of answer a question takes on screen. Only an open or held one is answered; an automatic one takes
  * none, and neither does a check or a stop with something an answer does not take away (a reply would set the Task going).
  * A check with a question tool's questions takes their answers together when any of them has options; one whose
- * questions all lack options, or with neither choices nor questions, takes none on the card — it is answered from the
- * Task's own send box.
+ * questions all lack options takes none on the card — it is answered from the Task's own send box. One with neither
+ * choices nor questions (a Task that needs the person with nothing recorded, `asks-reply.ts`) takes a text.
  */
 export function answersOf(a: Pick<Ask, "kind" | "needs" | "state" | "choices" | "questions" | "blockers" | "grant" | "proceeding">): AskAnswerKind[] {
   if (a.state !== "open" && a.state !== "held") return [];
@@ -164,9 +164,9 @@ export function answersOf(a: Pick<Ask, "kind" | "needs" | "state" | "choices" | 
       return a.proceeding ? ["confirm", ...choice, "text"] : [...choice, "text", "hold"];
     case "check":
       // questions none of which has options take no answer on the card either: the send box answers them
-      return a.questions.some((q) => q.options.length) ? ["questions"] : a.questions.length ? [] : a.choices.length ? ["choice", "text"] : [];
+      return a.questions.some((q) => q.options.length) ? ["questions"] : a.questions.length ? [] : a.choices.length ? ["choice", "text"] : ["text"];
     case "confirmation":
-      return ["confirm"];
+      return ["confirm", "hold"];
     case "stop":
       return a.needs === "person" ? (a.grant ? ["grant", "text"] : ["text"]) : [];
     case "wait":
@@ -366,14 +366,14 @@ const withPolicy = (a: Ask, subject: PolicySubject | null, confirmHit: ApprovalR
 
 /** The answer fields of a built question: what it takes, and nothing in the way or going on yet. */
 const noPolicy: AskPolicy = { scopes: [], note: null, defaults: null, applied: null, previous: null };
-export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grant: null, answers: [] as AskAnswerKind[], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, stall: null };
+export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, stall: null };
 /** Fills `answers` once the rest is known. */
 const withAnswers = (a: Ask): Ask => ({ ...a, answers: answersOf(a) });
 
 const issueUrl = (i: BacklogItem, n: number) => i.url.replace(/\d+$/, String(n));
 
 /** The fields every question of a backlog item shares. */
-const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grant" | "recommendation" | "conditions" | "answers" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "stall"> => ({
+const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "stall"> => ({
   ...unanswered,
   workspace: { id: i.workspaceId, name: i.workspaceName },
   pbi: { number: i.number, title: i.title, url: i.url },
@@ -500,8 +500,8 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
         });
     }
     for (const c of i.confirmations) {
-      // before its 期日 the line is not asked; the very time is past, as `afterTime` readers count it
-      if (c.after && afterTime(c.after) > now) continue;
+      // before its 期日 the line is listed but not answerable; the very time is past, as `afterTime` readers count it
+      const due = c.after && afterTime(c.after) > now ? c.after : null;
       const at = Date.parse(i.updatedAt);
       asks.push({
         ...shared,
@@ -513,6 +513,7 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
         changedAt: at,
         reason: "受け入れ条件の利用者確認",
         question: c.text,
+        ...(due ? { deferred: "due" as const, conditions: [{ key: "after", value: due, met: false }] } : {}),
         next: `PBI #${i.number} の受け入れ条件 ${c.n} のチェック`,
         source: { label: `#${i.number} の受け入れ条件 ${c.n}`, url: i.url, taskId: null },
         route: "backlog",
@@ -878,7 +879,8 @@ export const stopReasonOf = (a: Ask) => (a.kind === "stop" ? (a.reason?.split(":
 
 const GROUP: Record<string, number> = { "person/open": 0, "auto/open": 1 };
 // a held one is still the person's to answer
-const groupOf = (a: Ask) => (a.state === "open" ? GROUP[`${a.needs}/open`]! : a.state === "held" ? 0 : a.state === "answered" ? 2 : 3);
+// one that cannot be answered now (`deferred`) is with the automatic ones
+const groupOf = (a: Ask) => (a.deferred ? 1 : a.state === "open" ? GROUP[`${a.needs}/open`]! : a.state === "held" ? 0 : a.state === "answered" ? 2 : 3);
 
 /** Which of a Task's open questions is kept when they ask the same thing: lower first. */
 const RANK: Partial<Record<Ask["kind"], number>> = { check: 1, stop: 2 };
@@ -977,7 +979,7 @@ export function rankAsks(asks: Ask[], items: BacklogItem[]): Ask[] {
     const own = [...ns].map((n) => items.find((i) => i.workspaceId === ws && i.number === n)).find((i) => i !== undefined);
     const pbi = a.pbi ? items.find((i) => i.workspaceId === ws && i.number === a.pbi!.number) : undefined;
     const line = a.kind === "confirmation" ? Number(/:(\d+)$/.exec(a.id)?.[1]) : NaN;
-    const closes = !!pbi && pbi.progress.closesOnAnswer === line;
+    const closes = !!pbi && pbi.progress.closesOnAnswer === line && a.deferred !== "due";
     return { ...a, unblocks: closes ? list : none, waiting: closes ? none : list, priority: own?.priority ?? null };
   });
   const person = ranked.filter((a) => groupOf(a) === 0).sort((a, b) => b.unblocks.length - a.unblocks.length || priorityRank(a.priority) - priorityRank(b.priority) || b.at - a.at);

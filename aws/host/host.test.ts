@@ -2543,6 +2543,14 @@ describe("aws/host bootstrap security updates", () => {
     expect(r.exitCode).toBe(0);
     expect(r.stdout.toString()).toContain("after");
     expect(r.stderr.toString()).toContain("bootstrap: security updates failed (exit 5)");
+    // the kernel whatever its advisory type, from AL2023 only, before the reboot check; a failure does not stop the bootstrap
+    const ker = lines.find((l) => l.startsWith("dnf upgrade -y -q --repo=amazonlinux 'kernel6.*'"))!;
+    expect(ker).toMatch(/\|\| echo "bootstrap: kernel update failed/);
+    expect(s.indexOf(up)).toBeLessThan(s.indexOf(ker));
+    expect(s.indexOf(ker)).toBeLessThan(s.indexOf("dnf needs-restarting -r"));
+    const k = Bun.spawnSync(["bash", "-c", `set -euo pipefail; ${ker.replace("dnf upgrade -y -q --repo=amazonlinux 'kernel6.*'", "(exit 4)")}; echo after`], { stderr: "pipe" });
+    expect(k.stdout.toString()).toContain("after");
+    expect(k.stderr.toString()).toContain("bootstrap: kernel update failed (exit 4)");
   });
 
   test("with no reboot due, the units start now and the host does not reboot", () => {
@@ -2892,8 +2900,28 @@ describe("aws/host sb-host-update security updates", () => {
   test("every start hands AL2023's latest security updates to a unit of their own, without waiting", () => {
     const r = run("host-update.sh", [], { SB_BIN_DIR: join(dir, "nobin"), SB_HOST_CLONE: join(dir, "noclone") }); // no clone: the fetch is skipped
     expect(r.code).toBe(0);
-    expect(calls()).toContain("systemd-run --unit=sb-security-update --no-block --collect --quiet -- dnf --releasever=latest upgrade -y -q --security --refresh --setopt=amazonlinux.skip_if_unavailable=False");
+    const o = "--releasever=latest -y -q --setopt=amazonlinux.skip_if_unavailable=False";
+    expect(calls()).toContain(`systemd-run --unit=sb-security-update --no-block --collect --quiet -- sh -c dnf ${o} upgrade --security --refresh; s=$?; dnf ${o} --repo=amazonlinux upgrade 'kernel6.*' && exit $s`);
     expect(r.err).toContain("skipped"); // the updates are started before the fetch's early returns
+  });
+
+  test.each([
+    ["both pass", 0, 0, 0],
+    ["the security run fails", 1, 0, 1],
+    ["the kernel run fails", 0, 3, 3],
+  ])("the unit runs the security updates, then the installed kernel series from AL2023 whatever its advisory type; it fails when either does: %s", (_, sec, ker, want) => {
+    // a systemd-run that runs the unit's command at once, so the unit's own script and exit are seen
+    fake("systemd-run", `while [ "$1" != -- ]; do shift; done; shift; "$@"; echo "unit exit $?" >> "${log}"`);
+    fake("dnf", `echo "dnf $*" >> "${log}"; case "$*" in *--security*) exit ${sec};; *kernel6*) exit ${ker};; esac`);
+    const r = run("host-update.sh", [], { SB_BIN_DIR: join(dir, "nobin"), SB_HOST_CLONE: join(dir, "noclone") });
+    fake("systemd-run", `echo "systemd-run $*" >> "${log}"`);
+    rmSync(join(dir, "bin", "dnf"));
+    expect(r.code).toBe(0);
+    const dnf = calls().filter((l) => l.startsWith("dnf "));
+    expect(dnf[0]).toContain("upgrade --security --refresh");
+    expect(dnf[1]).toContain("--repo=amazonlinux upgrade kernel6.*");
+    expect(dnf[1]).not.toContain("--security"); // a kernel without the security mark is installed too
+    expect(calls()).toContain(`unit exit ${want}`);
   });
 
   test("the start does not wait for dnf, whose failure stays in its own unit, and goes on", () => {
@@ -2908,6 +2936,7 @@ describe("aws/host sb-host-update security updates", () => {
     const line = calls().find((l) => l.includes("--unit=sb-security-update"));
     expect(line).toContain("--no-block");
     expect(line).toContain("--refresh");
+    expect(line).toContain("--repo=amazonlinux upgrade 'kernel6.*'");
     expect(line).toContain("--setopt=amazonlinux.skip_if_unavailable=False"); // or dnf skips the repository and exits 0
     expect(calls().some((l) => l.startsWith("dnf "))).toBe(false); // handed to the unit, not run in the start
     expect(r.err).toContain("skipped"); // update_scripts was reached

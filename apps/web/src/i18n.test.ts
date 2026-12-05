@@ -1,6 +1,9 @@
 // test-reads: apps/web/src/i18n/
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
+import { common } from "./i18n/common.ts";
+import { home } from "./i18n/home.ts";
+import { STATUS_FILTERS } from "./taskList.ts";
 import { browserLang, LANG_KEY, missingText, readLang, t, type Msg } from "./i18n.ts";
 
 const dir = new URL("./i18n/", import.meta.url);
@@ -56,5 +59,20 @@ describe("t", () => {
   test("a placeholder without a value stays as it is", () => {
     expect(t(m, { n: 1 }, "en")).toBe("1 items / {name}");
     expect(t({ ja: "保存", en: "Save" }, undefined, "en")).toBe("Save");
+  });
+});
+
+describe("the four lanes in Home and the rail", () => {
+  const word = { needs: common.laneNeeds, active: common.laneActive, waits: common.laneWaits, ended: common.laneEnded };
+  const heads = { needs: home.attentionHeading, active: home.activeHeading, waits: home.waitingFolded, ended: home.recentHeading };
+  test("each heading is made of its lane's word, in both languages", () => {
+    for (const l of ["ja", "en"] as const) {
+      for (const k of Object.keys(word) as Array<keyof typeof word>) expect(t(heads[k], { lane: t(word[k], undefined, l), count: 2, n: 2 }, l), `${k} ${l}`).toContain(word[k][l]);
+      expect(home.railAttention[l]).toContain("{lane}");
+    }
+  });
+  test("in ja no heading or filter says 待ち: waiting is only what the Task itself waits on", () => {
+    const shown = [...Object.keys(word).map((k) => t(heads[k as keyof typeof heads], { lane: t(word[k as keyof typeof word], undefined, "ja"), count: 2, n: 2 }, "ja")), ...STATUS_FILTERS.map((f) => f.label)];
+    for (const s of shown) expect(s, s).not.toContain("待ち");
   });
 });
