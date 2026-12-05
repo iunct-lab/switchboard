@@ -219,6 +219,8 @@ export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "
   // an update source (sb-rescue builds from tarballs, no git): the newest release comes from it, and it is a public copy by being the source
   const source = (status as ReleaseState).source ?? null;
   const latest = source ? await sc.latestOfSource(source) : await latestTag(sc.git).catch(() => null);
+  // a newest release that cannot be read this time says nothing new about a tag held for room: its hold and notice stay
+  if (!latest && sc.promotionHold?.disk) return null;
   const current = (status as ReleaseState).current;
   // exit 0 = the tag's commit is an ancestor of what runs (git throws on any other exit). From a source (no history) sb-rescue
   // compares the tags: one that is not above what runs counts as in it, so nothing goes down a version by itself
@@ -299,7 +301,7 @@ export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "
   // the drain after this decision (a restart that was asked for has set its own above); no await since the last count
   if (step.action === "pick") settle(null, "done");
   else if (step.action === "review") settle(latest!.tag, "off");
-  else if (step.action === "wait") settle(latest!.tag, step.drain ? "drain" : step.failed ? "done" : step.review || step.ci || step.ciWait || step.bundle ? "off" : "keep");
+  else if (step.action === "wait") settle(latest!.tag, step.drain ? "drain" : step.failed ? "done" : step.review || step.ci || step.ciWait || step.bundle || step.diskShort ? "off" : "keep");
   else if (step.ifNoRestart) settle(latest!.tag, accepted ? "done" : "keep");
   let reviewNote: string | null = null;
   if (step.action === "review") {
@@ -319,11 +321,12 @@ export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "
   const heldTag = step.action === "wait" ? (step.failed?.tag ?? latest!.tag) : step.action === "review" ? latest!.tag : null;
   if (heldTag === null) sc.heldSince = null;
   else if (sc.heldSince?.tag !== heldTag) sc.heldSince = { tag: heldTag, at: Date.now() };
-  sc.promotionHold = step.action === "wait" ? { tag: heldTag!, failed: !!step.failed, tasks: !!step.drain, ...(step.ci ? { ci: true } : {}), ...(step.ciWait ? { ciWait: true } : {}), reason: step.reason, since: sc.heldSince!.at } : step.action === "review" ? { tag: heldTag!, failed: false, tasks: false, reason: reviewNote ?? `${latest!.tag} の差分を確認中`, since: sc.heldSince!.at } : null;
+  sc.promotionHold = step.action === "wait" ? { tag: heldTag!, failed: !!step.failed, tasks: !!step.drain, ...(step.ci ? { ci: true } : {}), ...(step.ciWait ? { ciWait: true } : {}), ...(step.diskShort ? { disk: true, ...(step.diskShort.retry ? {} : { diskManual: true }) } : {}), reason: step.reason, since: sc.heldSince!.at } : step.action === "review" ? { tag: heldTag!, failed: false, tasks: false, reason: reviewNote ?? `${latest!.tag} の差分を確認中`, since: sc.heldSince!.at } : null;
   if (step.action === "pick") return null;
   // a check started, running, or not ok is not a failure of the version: the backlog goes on while it holds (hold.reason shows it)
+  // nor is a tag held for room on the disk: the same tag goes in once it is back (told by `diskNote`)
   // nor is a tag CI that failed or has no result yet: what runs is the version before it (the hold is told in 判断待ち: `tagCiNote`)
-  if (step.action === "review" || (step.action === "wait" && (step.review || step.ci || step.ciWait))) return null;
+  if (step.action === "review" || (step.action === "wait" && (step.review || step.ci || step.ciWait || step.diskShort))) return null;
   if (step.action === "promote") {
     const asked = { tag: step.tag, sha: step.sha, at: Date.now(), by };
     if (accepted) { sc.promotionAsked = asked; return `${step.tag} の昇格を依頼${step.ifNoRestart ? "（Task を切らない切り替え）" : ""}`; }
@@ -363,7 +366,8 @@ export const askPromotion = (sc: Pick<ServerContext, "promotionAsking" | "promot
  * no later turn's end would come to try it.
  */
 export const promoteWhenIdle = (sc: Pick<ServerContext, "promotionHold" | "drainBusy" | "metaWorkspace" | "askPromotion" | "scheduler" | "promotionDrain" | "idleRetry" | "opts" | "stopped" | "promoteWhenIdle">) => {
-  if (!sc.promotionHold || sc.promotionHold.failed || sc.drainBusy() > 0) return;
+  // a hold for room on the disk is not one a Task ending changes: the interval check asks once the room is back
+  if (!sc.promotionHold || sc.promotionHold.failed || sc.promotionHold.disk || sc.drainBusy() > 0) return;
   if (!sc.metaWorkspace()) return;
   const was = sc.promotionHold;
   sc.promotionHold = null; // before the await: a second Task ending meanwhile does not ask again

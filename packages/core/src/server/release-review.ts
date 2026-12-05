@@ -87,7 +87,8 @@ export const releaseReviewEnded = (sc: Pick<ServerContext, "db" | "removeReviewT
     if (sc.db.getTask(id)?.resumeAt !== null) return;
     return sc.removeReviewTree(task.title.slice(RELEASE_REVIEW_TITLE.length + 1)).then(() => {
     if (!sc.metaWorkspace()) return;
-      sc.promotionHold = null;
+      // a hold for room on the disk stays until a decision that read the newest release says otherwise
+      if (!sc.promotionHold?.disk) sc.promotionHold = null;
       return sc.askPromotion("idle");
     });
   }).catch(() => undefined);

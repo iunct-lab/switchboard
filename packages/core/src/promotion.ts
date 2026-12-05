@@ -28,7 +28,10 @@ export interface ReleaseState {
    * Task), so it is not asked that way while a Task would be cut.
    */
   promoteKeepsTasks?: boolean;
-  history: Array<{ action: string; from: string | null; to: string | null; ok: boolean; reason: string }>;
+  /** The root disk as sb-rescue measures it: the free bytes, the bytes a promotion needs (null = not known) and the biggest place it could reclaim. */
+  disk?: { freeBytes: number; needBytes: number | null; largest: { place: string; mb: number; day: string } | null };
+  /** `disk` on a rejected row: sb-rescue refused the promotion for lack of room, with the amounts it measured then (the version itself is not at fault). */
+  history: Array<{ action: string; from: string | null; to: string | null; ok: boolean; reason: string; disk?: { needBytes: number; freeBytes: number } }>;
 }
 
 /** The newest `v*` tag (semver order) and its commit; the remote's tags are fetched first when it answers. */
@@ -86,13 +89,14 @@ export type PromotionStep =
   | { action: "promote"; tag: string; sha: string; ifNoRestart?: true }
   | { action: "review" }
   /** `drain`: it waits for the Tasks a restart would cut, and nothing new starts meanwhile (the caller holds new starts). `ci`: held by the tag CI's result (a fail, or no result under `pass`), not by Tasks. `ciWait`: waiting for the app's own tag CI job, which is the usual state of a new tag and no stop (not told in 判断待ち). */
-  | { action: "wait"; reason: string; failed?: { tag: string; sha: string; reason: string }; review?: ReleaseReview; drain?: true; ci?: true; ciWait?: true; bundle?: true };
+  | { action: "wait"; reason: string; failed?: { tag: string; sha: string; reason: string }; review?: ReleaseReview; drain?: true; ci?: true; ciWait?: true; bundle?: true; /** Held for lack of room on the disk (a rejection that carries `disk`): not a failed version, the same tag goes in once the room is back. */ diskShort?: { tag: string; needBytes: number | null; freeBytes: number; largest: { place: string; mb: number; day: string } | null; /** true = `auto` is `promote`: the same tag is asked for again once the room is back; false = under `off` or `review` the person asks again. */ retry: boolean } };
 
 /**
  * The one decision about the newest tag, for the interval check, a backlog-next firing and a turn's end alike: bring
  * the running app up to it. Only under sb-rescue.
  * A tag whose promotion was rejected or that rolled back by itself is never asked for again, and while it is the newest
- * tag nothing new is started — the next merges would be built on a version that does not run. A rollback chosen by hand
+ * tag nothing new is started (a rejection for lack of room on the disk, a row with `disk`, is not one: it waits for the room without holding the backlog,
+ * and once sb-rescue measures the room it needs, the same tag is asked for again under `auto` `promote`; under `off` and `review` the person asks again. A bundle's hold and a promotion in flight decide first, and the row no longer counts once the tag went in after it) — the next merges would be built on a version that does not run. A rollback chosen by hand
  * is the person's call, not a failure of the version. `latestInCurrent`: the tag's commit is already part of what runs
  * (a newer commit was promoted by hand) — going back to the tag would undo that.
  * `pressed`: the update the person pressed; for the newest tag it counts as `auto` `promote` (the check of the diff first, and only a version found ok goes in). `auto` (default `promote`): `off` leaves a new tag alone and `review` stops after the check of its diff; neither holds
@@ -112,12 +116,34 @@ export function promotionStep(s: { status: ReleaseState; latest: { tag: string; 
   const failure = status.history.find((h) =>
     (h.to === latest.sha && !h.ok && h.action === "rejected") ||
     (h.from === latest.sha && h.action === "auto-rollback"));
-  if (failure) return { action: "wait", reason: `昇格に失敗した版のまま: ${latest.tag}`, failed: { tag: latest.tag, sha: latest.sha, reason: failure.reason } };
+  // refused for lack of room: not a failed version (the rejected row carries the amounts sb-rescue measured)
+  const roomRow = failure?.action === "rejected" && failure.disk ? failure : null;
+  if (failure && !roomRow) return { action: "wait", reason: `昇格に失敗した版のまま: ${latest.tag}`, failed: { tag: latest.tag, sha: latest.sha, reason: failure.reason } };
   // a bundle of work is under way: nothing is brought in (nor a diff check started) until its hold is released, whatever
   // `auto` says, and no Task ending releases it (the backlog stays held: nothing outside the bundle starts)
   if (s.bundle) return { action: "wait", reason: `束の作業中（Task ${s.bundle.taskId}）`, bundle: true };
+  // a room rejection counts only until the same tag went in after it (the history is newest first)
+  const wentIn = status.history.findIndex((h) => h.to === latest.sha && h.ok);
+  const roomShort = roomRow?.disk && !(wentIn >= 0 && wentIn < status.history.indexOf(roomRow)) ? roomRow.disk : null;
   // the update the person pressed for this very tag goes the way `promote` does (its check first), whatever `auto` says
   const auto = s.pressed && s.pressed.tag === latest.tag && s.pressed.sha === latest.sha ? "promote" : s.auto ?? "promote";
+  if (roomShort) {
+    // held until the tag goes in or a newer tag takes its place (like a hold by the tag CI): the hold and its one notice stay
+    // through anything else the decision sees, and it never holds the backlog
+    const d = status.disk;
+    const mb = (b: number) => `${Math.ceil(b / 1_048_576)} MB`;
+    const big = d?.largest ? `一番大きい置き場所 ${d.largest.place} ${d.largest.mb} MB（${d.largest.day} の記録）` : "一番大きい置き場所は分からない";
+    const known = !!d && Number.isFinite(d.freeBytes) && Number.isFinite(d.needBytes);
+    // the amounts shown come from one place: sb-rescue now when it knows both, else the refusal's
+    const [need, free, when] = known ? [d!.needBytes as number, d!.freeBytes, ""] : [roomShort.needBytes, roomShort.freeBytes, "（却下の時の値）"];
+    const amounts = `必要 ${mb(need)}・空き ${mb(free)}${when}・${big}`;
+    const hold = (reason: string, retry: boolean) => ({ action: "wait" as const, reason, diskShort: { tag: latest.tag, needBytes: need, freeBytes: free, largest: d?.largest ?? null, retry } });
+    // a promotion in flight decides first (its own snapshot lowers the free space while it runs); another operation says nothing about the room
+    if (status.busy) return hold(`sb-rescue が ${status.busy} の最中なので ${latest.tag} の昇格を待つ（空き不足で却下された版: ${amounts}）`, auto === "promote");
+    if (!(known && free >= need)) return hold(`空き不足で昇格を待つ: ${latest.tag}（${amounts}）`, auto === "promote");
+    // the room is back: `promote` asks for the tag again below; under `off` and `review` the setting decides and the person asks
+    if (auto !== "promote") return hold(`空きは戻った: ${latest.tag}（${amounts}）。自動の昇格の設定が ${auto} なので自動では頼まない`, false);
+  }
   if (auto === "off") return { action: "pick" };
   // a public copy's clone (the caller passed `review`): the tag is asked for only once its diff was checked and found ok
   if (s.review === "start") return { action: "review" };
@@ -236,7 +262,7 @@ export function drainNote(d: PromotionDrain, holding: Array<{ title: string; sta
 }
 
 /** Why a promotionFirst held the newest tag, and since when it has held that tag. */
-export type PromotionHold = { tag: string; failed: boolean; reason: string; since: number; /** false = held by something that is not a Task (the diff's check, the tag CI, sb-rescue busy): no Task ending brings it in. */ tasks?: boolean; /** Held by the tag CI's result (a fail, or no result under `pass`): told in 判断待ち. */ ci?: boolean; /** Waiting for the app's own tag CI job (the usual state of a new tag; shown as the hold's reason, not told as a stop). */ ciWait?: boolean };
+export type PromotionHold = { tag: string; failed: boolean; reason: string; since: number; /** false = held by something that is not a Task (the diff's check, the tag CI, sb-rescue busy): no Task ending brings it in. */ tasks?: boolean; /** Held by the tag CI's result (a fail, or no result under `pass`): told in 判断待ち. */ ci?: boolean; /** Waiting for the app's own tag CI job (the usual state of a new tag; shown as the hold's reason, not told as a stop). */ ciWait?: boolean; /** Held for lack of room on the disk (told by `diskNote`). */ disk?: boolean; /** With `disk`: `auto` is not `promote`, so the room coming back asks nothing by itself. */ diskManual?: boolean };
 
 /**
  * The notice of a tag the tag CI holds back: told from the first check that held it, whatever the schedules, because
@@ -249,6 +275,17 @@ export function tagCiNote(hold: PromotionHold | null): { tag: string; title: str
     tag: hold.tag,
     title: `昇格を止めている: ${hold.tag}（タグの CI）`,
     body: `${hold.reason}。動いているのは 1 つ前の版のままで、バックログは進む`,
+    at: hold.since,
+  };
+}
+
+/** The notice of a tag held for lack of room on the disk, one per tag like `tagCiNote`: gone once the tag went in or a newer tag took its place. null = not held for room. */
+export function diskNote(hold: PromotionHold | null): { tag: string; title: string; body: string; at: number } | null {
+  if (!hold || !hold.disk) return null;
+  return {
+    tag: hold.tag,
+    title: `昇格を止めている: ${hold.tag}（ディスクの空き不足）`,
+    body: `${hold.reason}。${hold.diskManual ? "自動の昇格の設定が off か review なので、空きが必要量に戻ったら設定の「動いている版」の昇格のボタンで頼む" : "空きが必要量に戻れば自動で昇格する"}。動いているのは 1 つ前の版のままで、バックログは進む。この版が入るか新しいタグに替われば解消済み`,
     at: hold.since,
   };
 }
