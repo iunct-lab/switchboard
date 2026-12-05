@@ -1,4 +1,4 @@
-import type { Ask, AskAnswer, AskBatch, PolicyInput, PolicyScope, WaitKind } from "@switchboard/protocol";
+import type { Ask, AskAnswer, AskBatch, PendingApproval, PolicyInput, PolicyScope, WaitKind } from "@switchboard/protocol";
 import { choiceKey, isRecommendedChoice } from "@switchboard/protocol";
 import { issueHref } from "./backlogSync.ts";
 import { jstClock, jstDay } from "./time.ts";
@@ -33,8 +33,9 @@ const GROUPS: Array<{ key: GroupKey; label: string }> = [
   { key: "done", label: t(m.groupDone) },
 ];
 
-// a held one is still the person's to answer; one the work went on from with its recommendation is looked at later, in a group of its own
-const groupKeyOf = (a: Ask): GroupKey => (a.state === "open" ? (a.proceeding ? "proceeding" : a.needs) : a.state === "held" ? "person" : "done");
+// a held one is still the person's to answer; one the work went on from with its recommendation is looked at later, in a group of its own;
+// one that cannot be answered now (`deferred`) waits with the automatic ones, not among what the person is asked
+const groupKeyOf = (a: Ask): GroupKey => ((a.state === "open" || a.state === "held") && a.deferred ? "auto" : a.state === "open" ? (a.proceeding ? "proceeding" : a.needs) : a.state === "held" ? "person" : "done");
 
 /** How many of the done ones are questions whose PBI closed with the recommendation standing (推奨で確定した). */
 export const settledCount = (asks: Ask[]): number => asks.filter((a) => a.proceeding && a.state === "resolved").length;
@@ -70,15 +71,54 @@ export function workspaceSections(asks: Ask[]): Array<{ key: string; name: strin
 
 /**
  * The filter's buttons: every Workspace of the questions, in the headings' order, with how many are the person's to
- * answer — the rows (a PBI's, else a Task's questions are one) plus the tool approvals, which stay a card each.
+ * answer — `needsCount` of each Workspace's questions.
  */
-export const workspaceChips = (asks: Ask[]) =>
-  workspaceSections(asks).map((s) => {
-    const mine = s.asks.filter((a) => groupKeyOf(a) === "person");
-    // a wait past its limit that is answered here is a card of its own under its kind's heading, not part of a row
-    const waits = new Set(waitGroups(mine).flatMap((g) => g.asks));
-    return { key: s.key, name: s.name, count: askRows(mine.filter((a) => !waits.has(a))).filter((r) => r.open).length + mine.filter((a) => a.kind === "approval").length + waits.size };
-  });
+export const workspaceChips = (asks: Ask[]) => workspaceSections(asks).map((s) => ({ key: s.key, name: s.name, count: needsCount(s.asks) }));
+
+/**
+ * One line of 要対応 (Home's list and the 判断待ち heading's count): a tool approval, a wait past its limit that is answered
+ * here (each a card of its own), or a row — the person's questions that wait on the same PBI (else the same Task).
+ */
+export type NeedsItem = { key: string; kind: "approval" | "wait" | "row"; asks: Ask[]; row: AskRow | null };
+
+/** The person's to answer, in the order given (each item at its first question): approvals and waits past their limit one by one, the rest as `askRows` make them. */
+export function needsItems(asks: Ask[]): NeedsItem[] {
+  const mine = asks.filter((a) => groupKeyOf(a) === "person");
+  // a wait past its limit that is answered here is a card of its own under its kind's heading, not part of a row
+  const waits = new Set(waitGroups(mine).flatMap((g) => g.asks));
+  const rows = new Map(askRows(mine.filter((a) => a.kind !== "approval" && !waits.has(a))).map((r) => [r.key, r]));
+  const items: NeedsItem[] = [];
+  for (const a of mine) {
+    if (a.kind === "approval") items.push({ key: a.id, kind: "approval", asks: [a], row: null });
+    else if (waits.has(a)) items.push({ key: a.id, kind: "wait", asks: [a], row: null });
+    else {
+      const r = rows.get(rowKey(a));
+      if (r) items.push({ key: r.key, kind: "row", asks: r.asks, row: r });
+      rows.delete(rowKey(a));
+    }
+  }
+  return items;
+}
+
+/**
+ * What of the Tasks moves Home's read of the questions: each Task's status, its judged outcome and 確認済み. Not `updatedAt`
+ * (it moves on every event), and not `statusAt` alone: a judgement and 確認済み change which Tasks need the person without it.
+ */
+export const asksReadKey = (tasks: Array<{ id: string; statusAt: number; outcome?: string | null; reviewedAt?: number | null }>): string =>
+  tasks.map((x) => `${x.id}:${x.statusAt}:${x.outcome ?? ""}:${x.reviewedAt ?? ""}`).sort().join(" ");
+
+/** How many lines the person has to answer: Home's heading and the 判断待ち heading count with this one function. */
+export const needsCount = (asks: Ask[]): number => needsItems(asks).length;
+
+/** The live tool approvals the list does not have yet (it is loading, failed, or older): still answered with one tap, and counted besides the list's. */
+export const unlistedApprovals = (asks: Ask[], live: PendingApproval[]): PendingApproval[] => live.filter((a) => !asks.some((x) => x.id === `approval:${a.taskId}:${a.id}`));
+
+/** A question that sends a grant: a stop's own, a choice's ` — 許可: `, or the same in the description of a question tool's option. */
+export const carriesGrant = (a: Pick<Ask, "grant" | "grants" | "choices" | "questions">): boolean =>
+  a.grant !== null || a.grants.some((g) => g !== null) || a.choices.some((c) => grantOf(c) !== null) || a.questions.some((q) => q.options.some((o) => grantOf(o.description ?? "") !== null));
+
+/** A line that is never folded away: a tool approval, or one with a grant in it (`carriesGrant`). */
+export const alwaysShown = (i: NeedsItem): boolean => i.asks.some((a) => a.kind === "approval" || carriesGrant(a));
 
 /** The headings the waits past their limit are put under, in the screen's order: what each kind of wait is called. A kind not here has no heading (a running Task's wait is not answered here). */
 export const WAIT_KIND_LABEL: Partial<Record<WaitKind, string>> = {
@@ -301,7 +341,15 @@ export function answerButtons(a: Ask): AnswerButton[] {
   }
   if (takes.has("confirm")) out.push({ label: t(m.btnConfirm), answer: { kind: "confirm", ok: true }, send: `受け入れ条件「${a.question ?? ""}」を確認しました` /* sent to the daemon */, grant: null, target, next, sub: null, primary: true });
   if (takes.has("dismiss")) out.push({ label: t(m.btnDismiss), answer: { kind: "dismiss" }, send: "誤検知として閉じる" /* sent to the daemon */, grant: null, target, next: t(m.dismissNext), sub: t(m.dismissNext), primary: false });
-  if (takes.has("hold")) out.push({ label: t(m.btnHold), answer: { kind: "hold" }, send: "## 保留 を書く。判断待ちのまま" /* sent to the daemon */, grant: null, target, next: t(m.holdNext), sub: t(m.holdNext), primary: false });
+  if (takes.has("hold")) {
+    // a confirmation is put off in the app's setting (nothing is written on its Issue), and taken back the same way; a decision's hold is written on its Issue
+    if (a.kind === "confirmation") {
+      const back = a.deferred === "later";
+      // ui-strings: value "要対応に戻す" "あとで" — part of the answer sent to the daemon
+      const sent = back ? "要対応に戻す" : "あとで";
+      out.push({ label: t(back ? m.btnLaterBack : m.btnLater), answer: back ? { kind: "hold", release: true } : { kind: "hold" }, send: sent, grant: null, target, next: t(back ? m.laterBackNext : m.laterNext), sub: t(back ? m.laterBackNext : m.laterNext), primary: false });
+    } else out.push({ label: t(m.btnHold), answer: { kind: "hold" }, send: "## 保留 を書く。判断待ちのまま" /* sent to the daemon */, grant: null, target, next: t(m.holdNext), sub: t(m.holdNext), primary: false });
+  }
   return out;
 }
 
@@ -312,8 +360,37 @@ export function answerButtons(a: Ask): AnswerButton[] {
  */
 export const isQuick = (a: Ask) => groupKeyOf(a) === "person" && a.blockers.length === 0 && answerButtons(a).some((b) => b.primary && b.grant === null);
 
+/** The one line of a question that cannot be answered now (`deferred`): why it waits. */
+export function deferredLine(a: Pick<Ask, "deferred" | "blockers" | "conditions">): string {
+  if (a.deferred === "later") return t(m.deferredLater);
+  if (a.deferred === "due") return t(m.deferredDue, { when: a.conditions.find((c) => c.key === "after")?.value ?? UNKNOWN });
+  return blockerLines(a)[0] ?? t(m.deferredBlocked);
+}
+
+/** The rows of the questions that cannot be answered now (`deferred`): Home draws them under 待機中. */
+export const deferredRows = (asks: Ask[]): AskRow[] => askRows(asks.filter((a) => (a.state === "open" || a.state === "held") && !!a.deferred && a.kind !== "approval"));
+
+/**
+ * Whether a Task's person's question has a choice, a question tool's option or a grant to press: then a one-press reply is
+ * not offered beside it. The Task's questions are those on its id and, when the caller knows the Issue a stage Task works
+ * on (`stage`), those of that Issue in the same Workspace: a stage Task's question written as its Issue's ## 判断待ち is
+ * listed on the Issue, with no Task on it The match is the one `dedupeAsks` folds by (the question's Issue and its PBI), so a child Task's ## 判断待ち counts for its PBI's stage Task: the stage Task's own question may have been folded into it, and hiding a one-press reply loses nothing (the box takes any reply). `asks` is the whole list, not a screen's part of it (a wait past its limit has
+ * choices too). A Task row of the Task list does not carry its stage, so there only the Task's id is read.
+ */
+export const hasChoices = (asks: Ask[], taskId: string, stage: { workspaceId: string | null; issue: number } | null = null): boolean =>
+  asks.some(
+    (a) =>
+      (a.task?.id === taskId || a.source.taskId === taskId || (stage !== null && (a.workspace?.id ?? null) === stage.workspaceId && [a.pbi?.number, a.issue?.number, a.task?.stageIssue].includes(stage.issue))) &&
+      (a.state === "open" || a.state === "held") &&
+      a.needs === "person" &&
+      (a.answers.includes("choice") || a.answers.includes("grant") || a.questions.some((q) => q.options.length > 0)),
+  );
+
 /** The questions of one Task its screen answers: its open operational checks and stops a person answers. */
-export const taskAsks = (list: Ask[], taskId: string) => list.filter((a) => a.task?.id === taskId && (a.kind === "check" || a.kind === "stop") && a.state === "open" && a.needs === "person");
+export const taskAsks = (list: Ask[], taskId: string) => list.filter((a) => a.task?.id === taskId && (a.kind === "check" || a.kind === "stop") && a.state === "open" && a.needs === "person" && !isReplyAsk(a));
+
+/** The line made for a Task that needs the person and has no question of its own (`reply:<taskId>@<statusAt>`): the Task's screen has the box for it. */
+export const isReplyAsk = (a: Pick<Ask, "id">): boolean => a.id.startsWith("reply:");
 
 /** How the work goes on after the answer, as the card's badge; null while nothing is answered. */
 export function resumeLabel(a: Pick<Ask, "state" | "resume">): { text: string; tone: "ok" | "wait" | "bad" } | null {
@@ -324,6 +401,9 @@ export function resumeLabel(a: Pick<Ask, "state" | "resume">): { text: string; t
   if (r.state === "failed") return { text: r.reason ? t(m.resumeFailedWhy, { reason: r.reason }) : t(m.resumeFailed), tone: "bad" };
   return { text: t(m.stateAnswered), tone: "ok" };
 }
+
+/** An answer that was taken while the Task did not go on (a refused send): why, for a screen that draws no resume state on the row; null = it went on or nothing resumes. */
+export const notResumed = (r: { ask: Pick<Ask, "state" | "resume"> | null }): string | null => (r.ask?.resume?.state === "failed" ? resumeLabel(r.ask)!.text : null);
 
 /** The Issues an Ask unblocks, each with its link — null when the Issue has no url (a workspace without GitHub sync). */
 export const unblockLinks = (unblocks: Ask["unblocks"]): Array<{ number: number; title: string; href: string | null }> => unblocks.map((u) => ({ number: u.number, title: u.title, href: issueHref(u.url) }));
@@ -547,5 +627,5 @@ export function replyPreview(text: string): { head: string; more: boolean } {
 /** The line that says a stop's reply reaches the Task (its title, else its id) and the Task goes on. */
 export const replyTarget = (a: Pick<Ask, "task">): string => t(pm.replyTarget, { title: a.task?.title ?? a.task?.id ?? "Task" });
 
-/** A stop the person answers in words: the reply is sent to its Task. */
-export const takesReply = (a: Pick<Ask, "kind" | "answers">) => a.kind === "stop" && a.answers.includes("text");
+/** A stop the person answers in words, and a check with no question and no choice that takes words (a reply-waiting line): the reply is sent to its Task. */
+export const takesReply = (a: Pick<Ask, "kind" | "answers" | "questions" | "choices">) => a.answers.includes("text") && (a.kind === "stop" || (a.kind === "check" && a.questions.length === 0 && a.choices.length === 0));

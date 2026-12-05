@@ -80,6 +80,8 @@ export interface LiveSession {
   turnGithub: Map<string, { line: string; at: number }>;
   /** The disk-full words a failed command of the turn met; the resumer looks at the disk itself before it waits. */
   turnDisk?: string;
+  /** The open `disk-full` stop the Task itself reported this turn (its id and evidence): a third source of the disk-full words, after a command's result and an error. */
+  turnDiskStop?: { id: string; evidence: string };
   /** The last quota report of the turn in flight — the runner's own view of the window that stopped it. */
   turnQuota?: Extract<AgentEvent, { t: "quota" }>;
   /** The turn in flight asked the person through the runner's question tool: its ok end leaves the Task 要対応. */
@@ -101,6 +103,8 @@ export interface TurnEnd {
   githubLimitAt?: number;
   /** The disk-full words a command or an error of the turn carried. */
   diskFull?: string;
+  /** The id of the `disk-full` stop the Task reported itself this turn; the resumer closes it when it takes the wait over. */
+  diskStop?: string;
 }
 
 /** `send(…, { asResume: true })` found the task moved on meanwhile (a reply, 中断, a cancel): nothing was sent. */

@@ -82,21 +82,21 @@ export function stallRecheckIn(q: { enabled: boolean; stall: { since: number } |
 }
 
 /**
- * Home's read of the stall: the notice when the queue is stalled and it is listed, and otherwise how long until the
- * queue is read again (`stallRecheckIn`). The limit (Settings) is read only then; a failed limit read only leaves no
- * clock, the card is still cleared. `at` is the time before the read.
+ * Home's read of the stall, from the questions it has just read (`asks`): the notice when the queue is stalled and it is
+ * listed, and otherwise how long until the queue is read again (`stallRecheckIn`). The limit (Settings) is read only then;
+ * a failed limit read only leaves no clock, the card is still cleared. `at` is the time before the questions were read.
  */
 export async function readStall(
   api: {
     backlogQueue(): Promise<{ enabled: boolean; stall: { since: number } | null }>;
-    asks(): Promise<{ asks: Ask[] }>;
     settings(): Promise<{ quotaAndResume: { queueStallMs: number } }>;
   },
   at: number,
+  asks: Ask[],
 ): Promise<{ ask: Ask | null; wait: number | null }> {
   const q = await api.backlogQueue();
   if (!q.enabled || !q.stall) return { ask: null, wait: null };
-  const ask = stallAskOf((await api.asks()).asks);
+  const ask = stallAskOf(asks);
   if (ask) return { ask, wait: null };
   const limit = await api.settings().then((s) => s.quotaAndResume.queueStallMs, () => null);
   return { ask: null, wait: limit === null ? null : stallRecheckIn(q, limit, at) };

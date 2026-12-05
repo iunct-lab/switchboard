@@ -8,6 +8,7 @@ import { Db, type BacklogSnapshotEntry } from "./db.ts";
 import { answeredFromRecords, decisionIssueWaits, dependsResumePrompt, dependsWaits, jobResumePrompt, meetJobConditions, resumeDepends, resumeDueAfters, resumeJobsOnTurnEnd, stateFromRecords, waitsClosed, type WaitState } from "./depends-resume.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { blockersOf } from "./asks.ts";
+import { WAIT_WOKEN_ACTION } from "./waits.ts";
 import { lastStopMark, reduceStops, REPORT_LANGUAGE_LINE, type StopReport } from "./stops.ts";
 import { TaskManager } from "./tasks/manager.ts";
 import { releasedOf } from "./server/backlog-read.ts";
@@ -613,6 +614,83 @@ describe("resumeDepends", () => {
       await settle();
       expect(sends).toEqual([dependsResumePrompt([], [DUE_TEXT]), dependsResumePrompt([], [DUE_TEXT])]);
       expect(await resumeDueAfters({ db, tasks, now: DUE + 1000 })).toEqual([]); // once
+    });
+
+    // the minutes a cut wait's other side may still need
+    const SOON = Math.floor((Date.now() + 10 * 60_000) / 60_000) * 60_000;
+    const SOON_TEXT = new Date(SOON).toISOString();
+    const stageAfter = async (conditions: { key: string; value: string; met: boolean }[]) => {
+      const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app", stage: { issue: 50, action: "complete" } });
+      await settle();
+      expect(tasks.recordStop(t.id, waitAfter(conditions)).ok).toBe(true);
+      return t;
+    };
+
+    test("after: a date 10 minutes ahead is not closed at 9 minutes and is sent once at 10", async () => {
+      const t = await startAfter([{ key: "after", value: SOON_TEXT, met: false }]);
+      expect(await resumeDueAfters({ db, tasks, now: SOON - 60_000 })).toEqual([]);
+      expect(stopOf(t.id).state).toBe("waiting");
+      expect(await resumeDueAfters({ db, tasks, now: SOON })).toEqual([t.id]);
+      await settle();
+      expect(sends).toEqual([dependsResumePrompt([], [SOON_TEXT])]);
+      expect(stopOf(t.id).state).toBe("resolved");
+      expect(await resumeDueAfters({ db, tasks, now: SOON + 60_000 })).toEqual([]);
+    });
+
+    test("after: a stage Task's stop on a date only gets one turn at the date, in the same Task", async () => {
+      const t = await stageAfter([{ key: "after", value: SOON_TEXT, met: false }]);
+      expect(await resumeDueAfters({ db, tasks, now: SOON - 1 })).toEqual([]);
+      expect(await resumeDueAfters({ db, tasks, now: SOON })).toEqual([t.id]);
+      await settle();
+      expect(sends).toEqual([dependsResumePrompt([], [SOON_TEXT])]);
+      expect(stopOf(t.id).state).toBe("resolved");
+      expect(await resumeDueAfters({ db, tasks, now: SOON + 60_000 })).toEqual([]);
+    });
+
+    test("after: a stage Task a newer stage Task of its Issue took over gets no turn at the date", async () => {
+      const older = await stageAfter([{ key: "after", value: SOON_TEXT, met: false }]);
+      await Bun.sleep(5);
+      const newer = await stageAfter([]);
+      expect(db.lastStageTask("ws_app", 50)!.id).toBe(newer.id);
+      expect(await resumeDueAfters({ db, tasks, now: SOON })).toEqual([]);
+      await settle();
+      expect(sends).toEqual([]);
+      expect(stopOf(older.id).state).toBe("resolved"); // recorded, as a PR stop is: no turn
+    });
+
+    test("after: a stage Task's stop on a PR and a date is only resolved: backlog-next starts what comes next", async () => {
+      const t = await stageAfter([{ key: "pr#12", value: "open", met: false }, { key: "after", value: SOON_TEXT, met: false }]);
+      store([pr(12, "MERGED")]);
+      expect(await at(SOON)).toEqual([]);
+      await settle();
+      expect(sends).toEqual([]);
+      expect(stopOf(t.id).state).toBe("resolved");
+    });
+
+    test("after: a person's decision with a date written on it is not sent", async () => {
+      const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app" });
+      await settle();
+      for (const reason of ["decision", "permission", "input", "auth"] as const) {
+        expect(tasks.recordStop(t.id, { ...WAIT, id: reason, reason, conditions: [{ key: "after", value: SOON_TEXT, met: false }] }).ok).toBe(true);
+      }
+      expect(await resumeDueAfters({ db, tasks, now: SOON })).toEqual([]);
+      for (const reason of ["decision", "permission", "input", "auth"]) expect(stopOf(t.id, reason).state).toBe("waiting");
+      await settle();
+      expect(sends).toEqual([]);
+    });
+
+    test("after: the turn closes the Task's open cut-wait stop with the woken mark; one that could not be sent stays open", async () => {
+      const t = await startAfter([{ key: "after", value: SOON_TEXT, met: false }]);
+      const CUT = { ...WAIT, id: "wait/4242-1700000000000", op: "wait", target: "タグの作成", reason: "transient" as const, conditions: [] };
+      expect(tasks.recordStop(t.id, CUT).ok).toBe(true);
+      ctl.failSend = true;
+      expect(await resumeDueAfters({ db, tasks, now: SOON })).toEqual([]);
+      expect(stopOf(t.id, CUT.id)).toMatchObject({ state: "waiting" });
+      ctl.failSend = false;
+      expect(await resumeDueAfters({ db, tasks, now: SOON })).toEqual([t.id]);
+      await settle();
+      expect(stopOf(t.id, CUT.id)).toMatchObject({ state: "resolved", reason: "transient" });
+      expect(stopOf(t.id, CUT.id).actions.at(-1)).toMatchObject({ what: WAIT_WOKEN_ACTION, ok: true });
     });
   });
 

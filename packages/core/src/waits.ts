@@ -256,7 +256,23 @@ export const DEPENDS_LIMIT_MS = 3 * 86_400_000;
 /** The op of the stop a cut `ops-kit wait` is recorded as (its reason: `cutWaitReason`). */
 export const WAIT_OP = "wait";
 /** The id the look gives the stop of a cut wait (`<task>/wait/<pid>-<cut at>`), apart from a stop the Task reported itself. */
-const CUT_STOP_ID = new RegExp(`/${WAIT_OP}/\\d+-\\d+$`);
+export const CUT_STOP_ID = new RegExp(`/${WAIT_OP}/\\d+-\\d+$`);
+/** The note an open cut-wait stop gets when the app resumes its Task at the date the Task stopped on (`resumeDepends`): the second cut of that wait is then the person's. */
+export const WAIT_WOKEN_ACTION = "期日で起こした";
+/**
+ * The cut-wait stops the daemon closed when it woke the Task at its time and no reply has answered yet: a person's
+ * reply answers these as it answers open stops (a reply that is nobody's answer does not), and the same wait cut after
+ * it is a first cut.
+ */
+export function wokenCutStops(records: StopRecord[]): StopRecord[] {
+  const latest = new Map<string, StopRecord>();
+  for (const r of records) latest.set(r.id, r);
+  // "not answered yet" is since the wake: a cut record can carry a copy of an older reply's answer from the start
+  return [...latest.values()].filter((r) => {
+    const woke = r.actions.at(-1);
+    return r.state === "resolved" && r.op === WAIT_OP && CUT_STOP_ID.test(r.id) && !!woke?.what.startsWith(WAIT_WOKEN_ACTION) && !(r.answer && r.answer.at >= (woke.at ?? 0));
+  });
+}
 /** The note left on a Task whose turn was stopped at the second cut of the same wait. */
 export const WAIT_REPEATED_NOTE = "同じ待ちが 2 回切れたので止めました（返信すると続けます）";
 
@@ -313,13 +329,17 @@ export async function checkWaits(deps: WaitWatchDeps, now: number): Promise<void
     // reported itself about the same wait — unless the person answered it since: then this is a first cut again. A
     // resolved stop is a first cut again, but for one the daemon resolved (no 止める) because its keys ended, when this
     // same Task waits again on nothing but those ended keys: that wait can only be cut again, and the daemon would
-    // resume it again. A reply of the person marks no resolved stop, so that one stays the second cut after a reply too
+    // resume it again. A reply of the person marks no stop resolved that way, so that one stays the second cut after a reply
+    // too; it does mark the stop the daemon closed when it woke the Task (wokenCutStops)
     const prior = stopRecordsFor(db, task).filter((r) => r.op === WAIT_OP && r.target === file.label && CUT_STOP_ID.test(r.id));
-    const last = prior.at(-1);
+    // the newest cut by when it first came: a reply that marks an older one writes it again, after the newer
+    const newest = [...new Set(prior.map((r) => r.id))].at(-1);
+    const last = prior.filter((r) => r.id === newest).at(-1);
     const lastCame = last ? prior.find((r) => r.id === last.id)!.at : 0;
     const answered = !!last?.answer?.ref.startsWith("seq:") && last.answer.at >= lastCame;
     const ended = !!last && last.state === "resolved" && last.reason === "depends" && last.work.taskId === task.id && !last.actions.some((a) => a.what.startsWith(WAIT_STOPPED_ACTION)) && file.keys.length > 0 && file.keys.every((k) => last.conditions.some((c) => c.key === k && c.met));
-    const repeated = !!last && !answered && (last.state !== "resolved" || ended);
+    const woken = !!last && last.state === "resolved" && last.actions.some((a) => a.what.startsWith(WAIT_WOKEN_ACTION));
+    const repeated = !!last && !answered && (last.state !== "resolved" || ended || woken);
     // the second cut is the person's to decide whatever the wait was for, as it always was: a depends or transient stop
     // would wait on its own and leave the person unasked
     const reason = repeated ? "decision" : cutWaitReason(file);

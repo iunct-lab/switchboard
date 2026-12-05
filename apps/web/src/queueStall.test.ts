@@ -99,16 +99,15 @@ test("Home reads the queue again when the stall reaches the limit", () => {
 
 test("Home's read clears the card and sets a clock only while the notice is not there", async () => {
   const MIN = 60_000;
-  const api = (o: { asks?: Ask[]; settings?: "fail" }) => ({
+  const api = (o: { settings?: "fail" }) => ({
     backlogQueue: async () => ({ enabled: true, stall: { since: 0 } }),
-    asks: async () => ({ asks: o.asks ?? [] }),
     settings: async () => {
       if (o.settings === "fail") throw new Error("network");
       return { quotaAndResume: { queueStallMs: 60 * MIN } };
     },
   });
-  expect(await readStall(api({ asks: [stalled] }), 10 * MIN)).toEqual({ ask: stalled, wait: null });
-  expect(await readStall(api({}), 10 * MIN)).toEqual({ ask: null, wait: 50 * MIN + 1000 });
+  expect(await readStall(api({}), 10 * MIN, [stalled])).toEqual({ ask: stalled, wait: null });
+  expect(await readStall(api({}), 10 * MIN, [])).toEqual({ ask: null, wait: 50 * MIN + 1000 });
   // the limit cannot be read: no clock, and the card that was shown is still cleared
-  expect(await readStall(api({ settings: "fail" }), 10 * MIN)).toEqual({ ask: null, wait: null });
+  expect(await readStall(api({ settings: "fail" }), 10 * MIN, [])).toEqual({ ask: null, wait: null });
 });

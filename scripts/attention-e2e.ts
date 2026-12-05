@@ -1,8 +1,8 @@
 /**
  * Run after `bun run --cwd apps/web build`: bun scripts/attention-e2e.ts. Requires Chrome (CHROME_BIN overrides).
  * 要対応 in and out, in one go: a fake runner stops three tasks as 要対応 / 失敗 / 未判定; Home and the rail list
- * them; 確認済み on the Task screen moves one to Home's 最近, taking it back returns it, and setting its outcome to
- * 要対応 moves it to the top, and to 完了 moves it out to 最近. 実行中 sits above 要対応 on both. Then (f): a Task whose turn ended on a decision stop is under 要対応 with the 要対応 label (never 完了), one whose turn ended on a dependency stop is in the folded 待ち and not in the rail, and Home's and the rail's headings show the same count, the rows. SCREENSHOT=<file.png> saves Home with the three; SCREENSHOT_TASK=<file.png> the Task screen.
+ * the first two, and the 未判定 one is in Home's 最近; 確認済み on the Task screen moves the 失敗 one to 最近, taking it
+ * back returns it, and setting the 未判定 one's outcome to 要対応 moves it to the top, and to 完了 moves it out to 最近. An open approval is under 要対応 only (the rail shows no Running group for it); on Home 要対応 is first. Then (f): a Task whose turn ended on a decision stop is under 要対応 with the 要対応 label (never 完了), one whose turn ended on a dependency stop is in the folded 待ち and not in the rail, and Home's and the rail's headings show the same count, the rows. SCREENSHOT=<file.png> saves Home with the three; SCREENSHOT_TASK=<file.png> the Task screen.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,7 +74,7 @@ try {
   };
   const shot = async (file: string | undefined) => { if (file) await Bun.write(file, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64")); };
   // The rows of a group: rail = the `.it` rows after the 要対応 heading up to the next heading; Home = the card's rows
-  // between its 要対応 and 最近 headings, and those after 最近. Titles only. `order` = the headings, top to bottom.
+  // after its 要対応 heading up to the next one, and those after 終了 (the text calls them 最近: the heading reads 終了（最近 N 件）). Titles only. `order` = the headings, top to bottom.
   const lists = `(() => {
     const after = (nodes, isStart, isEnd) => { const out = []; let on = false; for (const n of nodes) { if (isStart(n)) { on = true; continue; } if (on && isEnd(n)) break; if (on) out.push(n.querySelector('.t')?.textContent ?? ''); } return out.filter(Boolean); };
     const rail = [...document.querySelectorAll('.rail-list > *')];
@@ -83,7 +83,7 @@ try {
     return {
       rail: after(rail, (n) => n.classList.contains('grp') && n.textContent.startsWith('要対応'), (n) => n.classList.contains('grp')),
       home: after(kids, (n) => n.tagName === 'H5' && n.textContent.startsWith('要対応'), (n) => n.tagName === 'H5'),
-      recent: after(kids, (n) => n.tagName === 'H5' && n.textContent === '最近', (n) => n.tagName === 'H5'),
+      recent: after(kids, (n) => n.tagName === 'H5' && n.textContent.startsWith('終了'), (n) => n.tagName === 'H5'),
       onHome: !!card,
       order: { rail: rail.filter((n) => n.classList.contains('grp')).map((n) => n.textContent.split(' · ')[0]), home: kids.filter((n) => n.tagName === 'H5').map((n) => n.textContent.split(' · ')[0]) },
     };
@@ -100,30 +100,31 @@ try {
   await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await call("Page.navigate", { url: `${base}/` });
 
-  // (a) the three under 要対応, in outcome order, on Home and in the rail; 最近 empty
-  const a = await until(async () => { const s = await state(); return s.home.length === 3 && s.rail.length === 3 ? s : null; }, "three under 要対応");
-  assert(same(a.home, ["task-ask", "task-err", "task-ok"]) && same(a.rail, a.home) && a.recent.length === 0, `(a) ${JSON.stringify(a)}`);
-  assert(same(a.order.rail.slice(0, 2), ["Running", "要対応"]) && same(a.order.home.slice(0, 2), ["実行中", "要対応"]), `(a) order ${JSON.stringify(a.order)}`);
+  // (a) the two a person can move under 要対応, in outcome order, on Home and in the rail; the 未判定 one in 最近
+  const a = await until(async () => { const s = await state(); return s.home.length === 2 && s.rail.length === 2 ? s : null; }, "two under 要対応");
+  assert(same(a.home, ["task-ask", "task-err"]) && same(a.rail, a.home) && same(a.recent, ["task-ok"]), `(a) ${JSON.stringify(a)}`);
+  // the open approval is under 要対応 only: with nothing running the rail has no Running group
+  assert(a.order.rail[0] === "要対応" && !a.order.rail.includes("Running") && same(a.order.home.slice(0, 2), ["要対応", "実行中"]), `(a) order ${JSON.stringify(a.order)}`);
   await shot(process.env.SCREENSHOT);
 
-  // (b) open task-ok, 確認済みにする → out of 要対応, into Home's 最近
-  await openFromRail("task-ok");
+  // (b) open task-err, 確認済みにする → out of 要対応, into Home's 最近
+  await openFromRail("task-err");
   await click(`[...document.querySelectorAll('.task-head button.review-toggle')].find((b) => b.textContent === '確認済みにする')`, "確認済みにする");
   await until(() => evaluate(`document.querySelector('.task-head button.review-toggle')?.textContent === '確認済みを取り消す'`), "button flips");
   await shot(process.env.SCREENSHOT_TASK);
-  const bRail = await until(async () => { const s = await state(); return s.rail.length === 2 ? s : null; }, "rail drops task-ok");
+  const bRail = await until(async () => { const s = await state(); return s.rail.length === 1 ? s : null; }, "rail drops task-err");
   await goHome();
-  const b = await until(async () => { const s = await state(); return s.onHome && s.home.length === 2 ? s : null; }, "Home drops task-ok");
-  assert(same(bRail.rail, ["task-ask", "task-err"]) && same(b.home, ["task-ask", "task-err"]) && b.recent.includes("task-ok"), `(b) ${JSON.stringify({ ...b, rail: bRail.rail })}`);
-  assert((await tasks()).find((t) => t.title === "task-ok")!.reviewedAt !== null, "(b) reviewedAt stored");
+  const b = await until(async () => { const s = await state(); return s.onHome && s.home.length === 1 ? s : null; }, "Home drops task-err");
+  assert(same(bRail.rail, ["task-ask"]) && same(b.home, ["task-ask"]) && b.recent.includes("task-err"), `(b) ${JSON.stringify({ ...b, rail: bRail.rail })}`);
+  assert((await tasks()).find((t) => t.title === "task-err")!.reviewedAt !== null, "(b) reviewedAt stored");
 
   // (c) take it back → under 要対応 again, gone from 最近
-  await openFromRail("task-ok");
+  await openFromRail("task-err");
   await click(`[...document.querySelectorAll('.task-head button.review-toggle')].find((b) => b.textContent === '確認済みを取り消す')`, "確認済みを取り消す");
-  await until(async () => (await state()).rail.length === 3, "rail has task-ok again");
+  await until(async () => (await state()).rail.length === 2, "rail has task-err again");
   await goHome();
-  const c = await until(async () => { const s = await state(); return s.onHome && s.home.length === 3 ? s : null; }, "Home has task-ok again");
-  assert(same(c.home, ["task-ask", "task-err", "task-ok"]) && !c.recent.includes("task-ok"), `(c) ${JSON.stringify(c)}`);
+  const c = await until(async () => { const s = await state(); return s.onHome && s.home.length === 2 ? s : null; }, "Home has task-err again");
+  assert(same(c.home, ["task-ask", "task-err"]) && !c.recent.includes("task-err"), `(c) ${JSON.stringify(c)}`);
 
   // (d) set task-ok's outcome to 要対応 → first under 要対応 (newest of the 要対応 ones)
   await openFromRail("task-ok");

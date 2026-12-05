@@ -13,6 +13,7 @@ import { ANSWER_HEADING } from "./backlog-comments.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import { AFTER_KEY, isAfterWait, issueAnsweredAction, issueOf, JOB_KEY, openStops, PROMOTED_KEY, resumableDepends, WAIT_KEY, type StopReport } from "./stops.ts";
+import { CUT_STOP_ID, WAIT_OP, WAIT_WOKEN_ACTION } from "./waits.ts";
 import { ResumeSupersededError } from "./tasks/state.ts";
 import type { TaskManager } from "./tasks/manager.ts";
 import { isWorking } from "./task-status.ts";
@@ -151,8 +152,10 @@ export function jobResumePrompt(jobs: Job[], others: string[] = [], afters: stri
  * waits (a runner that stopped twice has two stops; one still open holds the turn back) — except a job's result, which
  * does not wait for PR / Issue stops and is held only while another job of the Task still runs. A stage Task (one for an Issue) gets none: what comes next
  * is backlog-next's, which starts the PBI's next stage Task — sending here too would run two on one PBI. A stage Task's
- * wait on a promotion (`promoted#<sha>`, with no PR / Issue in the same stop) is the exception: backlog-next does not
- * start anything on it. The turn goes once every wait of the Task closed, and only to its Issue's latest stage Task. `promotedOf` answers whether the running version contains a sha; each sha is asked once in the
+ * wait on a promotion (`promoted#<sha>`) or on a date only (`after`, since 2026-12-05: a cut wait whose other side is
+ * still going), each with no PR / Issue in the same stop, is the exception: backlog-next does not start anything on
+ * it. A turn sent for a date only also closes the Task's open cut-wait stop (`wait/<pid>-<at>`, `transient`), marked
+ * `WAIT_WOKEN_ACTION`: the same wait cut again is then the second cut (`checkWaits`). The turn goes once every wait of the Task closed, and only to its Issue's latest stage Task. `promotedOf` answers whether the running version contains a sha; each sha is asked once in the
  * pass, before the Tasks are looked at (without it, a promotion is not read and its stop stays waiting).
  * Left as it is: a stop with a wait still open or not read, and a Task with no runner session, one running or waiting,
  * or one with a resume planned (that resume continues it). The record is written before the turn, so the next import
@@ -209,16 +212,16 @@ export async function resumeDepends(deps: { db: Db; tasks: Pick<TaskManager, "se
     // last job's turn carries every result. A PR / Issue wait does not hold a job's result back
     if (jobKeys.length && waits.some((w) => w.jobs.some((id) => jobStateOf(id) === "open"))) continue;
     // a stage Task gets no turn here for a PR / Issue — that is backlog-next's — but does for its own jobs and for a
-    // promotion it asked for (backlog-next does not start anything on a promotion): a stop on promotions with no PR /
+    // promotion or a date it asked for (backlog-next does not start anything on those): a stop on promotions or a date with no PR /
     // Issue, once every wait of the Task closed (that stop is left as it is while another is open, so the turn comes
     // whichever closes last), and only while it is still its Issue's latest stage Task (`superseded` in `waits.ts`)
     const issue = issueOf(task);
-    const promotionStop = (w: (typeof waits)[number]) => w.promoted.length > 0 && w.numbers.length === 0;
-    const promotion = issue !== null && closed.some(promotionStop);
-    // only the promotion stops are held: a closed PR / Issue stop of the stage Task is recorded at once as before
-    const hold = promotion && !jobKeys.length && closed.length < waits.length;
+    const ownWaitStop = (w: (typeof waits)[number]) => w.numbers.length === 0 && (w.promoted.length > 0 || w.after !== undefined);
+    const ownWait = issue !== null && closed.some(ownWaitStop);
+    // only those stops are held: a closed PR / Issue stop of the stage Task is recorded at once as before
+    const hold = ownWait && !jobKeys.length && closed.length < waits.length;
     const latest = issue !== null && workspaceId !== null && db.lastStageTask(workspaceId, issue)?.id === task.id;
-    const turn = issue === null || jobKeys.length > 0 || (promotion && !hold && latest);
+    const turn = issue === null || jobKeys.length > 0 || (ownWait && !hold && latest);
     if (turn && (!task.runnerSessionId || isWorking(task, "dedupe"))) continue;
     const report = (w: (typeof waits)[number], state: StopRecord["state"], what: string, ok: boolean): StopReport => ({
       id: w.stop.id.slice(task.id.length + 1),
@@ -232,7 +235,7 @@ export async function resumeDepends(deps: { db: Db; tasks: Pick<TaskManager, "se
       state,
       ...(w.stop.grant !== undefined ? { grant: w.stop.grant } : {}),
     });
-    for (const w of closed) if (!(hold && promotionStop(w))) tasks.recordStop(task.id, report(w, "resolved", `待ちが片づいた: ${w.stop.conditions.map((c) => c.key).join(", ")}`, true));
+    for (const w of closed) if (!(hold && ownWaitStop(w))) tasks.recordStop(task.id, report(w, "resolved", `待ちが片づいた: ${w.stop.conditions.map((c) => c.key).join(", ")}`, true));
     // one turn for the Task, once none of its waits is open any more (a runner that stopped twice has two stops); a job's
     // result is sent without waiting for the PR / Issue waits
     if (!turn || (!jobKeys.length && closed.length < waits.length)) continue;
@@ -240,6 +243,23 @@ export async function resumeDepends(deps: { db: Db; tasks: Pick<TaskManager, "se
     const afters = [...new Set(closed.flatMap((w) => w.stop.conditions.filter((c) => c.key === AFTER_KEY).map((c) => c.value)))];
     const ended = [...new Set(jobKeys)].map((k) => db.getJob(Number(JOB_KEY.exec(k)![1]))).filter((j): j is Job => j !== null);
     const prompt = jobKeys.length ? jobResumePrompt(ended, keys.filter((k) => !JOB_KEY.test(k)), afters) : dependsResumePrompt(keys, afters);
+    // a stop on a date only is how a Task waits on after a cut wait: the Task's open cut-wait stop closes with this turn,
+    // and the same wait cut again is the second cut
+    const dateOnly = closed.some((w) => w.after !== undefined && w.numbers.length === 0 && w.jobs.length === 0 && w.promoted.length === 0);
+    const cut = dateOnly ? openStops(db.listStopRecords([task.id])).filter((r) => r.op === WAIT_OP && r.reason === "transient" && r.state === "waiting" && r.work.taskId === task.id && CUT_STOP_ID.test(r.id)) : [];
+    const cutReport = (r: (typeof cut)[number], state: StopRecord["state"], what: string, ok: boolean): StopReport => ({
+      id: r.id.slice(task.id.length + 1),
+      op: r.op,
+      target: r.target,
+      reason: r.reason,
+      evidence: r.evidence,
+      safety: r.safety,
+      conditions: r.conditions,
+      actions: [...r.actions, { attempt: r.actions.length + 1, at: now, what, ok }].slice(-20),
+      state,
+      ...(r.grant !== undefined ? { grant: r.grant } : {}),
+    });
+    for (const r of cut) tasks.recordStop(task.id, cutReport(r, "resolved", WAIT_WOKEN_ACTION, true));
     try {
       await tasks.send(task.id, prompt, { daemon: true });
       sent.push(task.id);
@@ -247,6 +267,7 @@ export async function resumeDepends(deps: { db: Db; tasks: Pick<TaskManager, "se
       // someone else's turn came first (a reply, a planned resume): it goes on without this one
       if (e instanceof ResumeSupersededError) continue;
       for (const w of closed) tasks.recordStop(task.id, report(w, "waiting", `続きを送れなかった: ${String((e as Error)?.message ?? e).slice(0, 150)}`, false));
+      for (const r of cut) tasks.recordStop(task.id, cutReport(r, "waiting", `続きを送れなかった: ${String((e as Error)?.message ?? e).slice(0, 150)}`, false));
     }
   }
   return sent;

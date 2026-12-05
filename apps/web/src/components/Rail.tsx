@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { isWorkingStatus, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
+import { taskLane, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
 import { MachineTag, OriginTag, BackgroundTag, ResumeTag, ShadowTag, WaitTag } from "./ui.tsx";
-import { attentionGroups, outcomeDotClass, outcomeLabel, terminalMark } from "../attention.ts";
+import { attentionGroups, needsLabel, outcomeDotClass, outcomeLabel, terminalMark } from "../attention.ts";
 import { taskTimes } from "../inProgress.ts";
 import { shownWorkspaces } from "../workspaceList.ts";
 import { dotClass, filterTasks, PAGE, STATUS_FILTERS, taskDot, waitTitle, type StatusFilter } from "../taskList.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
+import { common } from "../i18n/common.ts";
 import { listTitle } from "../taskTitle.ts";
 
 /** The tooltip's line of when a Task started and since when it is in its status, JST; the row itself has no room. */
@@ -44,7 +45,7 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
     const k = t.workspaceId;
     byWs.set(k, [...(byWs.get(k) ?? []), t]);
   }
-  const active = live.filter((t) => isWorkingStatus(t.status) || props.terminals[t.id] === "waiting");
+  const active = live.filter((t) => taskLane(t) === "active" || props.terminals[t.id] === "waiting");
   const attention = attentionGroups(live, props.stopMarks).needs;
   return (
     <aside className={`rail ${props.listOpen ? "open" : ""}`}>
@@ -59,7 +60,7 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
       <div className="rail-list">
       {active.length > 0 && (
         <>
-          <div className="grp">Running · Waiting</div>
+          <div className="grp">Running</div>
           {active.map((t) => (
             <button key={t.id} className={`it ${props.currentTaskId === t.id ? "on" : ""}`} onClick={() => props.onOpenTask(t.id)} title={`${t.title}\n${timesLine(t)}`}>
               <span className="t">{listTitle(t.title)}</span>
@@ -72,13 +73,13 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
       )}
       {attention.length > 0 && (
         <>
-          <div className="grp">{t(home.railAttention, { count: attention.length })}</div>
+          <div className="grp">{t(home.railAttention, { lane: t(common.laneNeeds), count: attention.length })}</div>
           {attention.map((g) => {
             const t = g.tasks[0]!;
             return (
-              <button key={g.key} className={`it ${g.tasks.some((x) => x.id === props.currentTaskId) ? "on" : ""}`} onClick={() => props.onOpenTask(t.id)} title={`${t.title}\n${outcomeLabel(t.outcome)}\n${timesLine(t)}`}>
+              <button key={g.key} className={`it ${g.tasks.some((x) => x.id === props.currentTaskId) ? "on" : ""}`} onClick={() => props.onOpenTask(t.id)} title={`${t.title}\n${needsLabel(t)}\n${timesLine(t)}`}>
                 <span className="t">{listTitle(t.title)}</span>
-                <span className="m">{g.count > 1 ? `${outcomeLabel(t.outcome)} ×${g.count}` : outcomeLabel(t.outcome)}</span>
+                <span className="m">{g.count > 1 ? `${needsLabel(t)} ×${g.count}` : needsLabel(t)}</span>
                 <span className={`dot ${outcomeDotClass(t.outcome)}`} />
               </button>
             );

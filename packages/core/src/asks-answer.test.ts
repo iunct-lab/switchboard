@@ -844,7 +844,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
   test("confirmation: ok checks the line and, the PBI not closable yet, starts nothing; a no without a reason is 400", async () => {
     const base = await boot(fakeGh().gh);
     const c = (await asks(base)).find((a) => a.kind === "confirmation" && a.pbi?.number === 308)!;
-    expect(c.answers).toEqual(["confirm"]);
+    expect(c.answers).toEqual(["confirm", "hold"]);
     expect((await answer(base, c.id, { kind: "confirm", ok: false })).status).toBe(400);
     const r = await answer(base, c.id, { kind: "confirm", ok: true });
     expect(r.status).toBe(200);

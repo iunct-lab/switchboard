@@ -12,7 +12,7 @@ import { stallRows } from "../queueStall.ts";
 import { WorkspaceTag } from "./ui.tsx";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
-import { answerButtons, answeredHere, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
+import { answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
 /** The 「次回も使う」 form of a card: the range, target, conditions and expiry, and what would be saved. */
 function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setForm: Dispatch<SetStateAction<PolicyForm | null>>; policy: PolicyInput | undefined; answerText: string }) {
@@ -109,7 +109,7 @@ function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswe
  * being sent, so a second tap sends nothing. A grant is on a line of its own. Also the Task screen's (TaskView).
  * A question tool's questions are answered together by QuestionFields, with no free-text box of the card's own.
  */
-export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void }) {
+export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void; compact?: boolean }) {
   const { ask: x, busy } = props;
   // a grant the check folded in is shown and pressed here too: the options' answer is sent with it as the grant seen
   const grants = x.answers.includes("questions") ? answerButtons(x).filter((b) => b.answer.kind === "grant") : [];
@@ -140,10 +140,11 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
   return <AnswerButtons {...props} />;
 }
 
-function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void }) {
-  const { ask: x, busy } = props;
+function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void; compact?: boolean }) {
+  const { ask: x, busy, compact } = props;
   const [text, setText] = useState("");
-  const [form, setForm] = useState<PolicyForm | null>(() => initialPolicyForm(x));
+  // compact (Home's row): no 「次回も使う」 form (nor its note), and no choice's impact line or 保留's under its button
+  const [form, setForm] = useState<PolicyForm | null>(() => (compact ? null : initialPolicyForm(x)));
   const policy = policyInput(form);
   const answer = (a: AskAnswer) => props.onAnswer(a, a.kind === "hold" || a.kind === "deny" || a.kind === "confirm" ? undefined : policy);
   const buttons = answerButtons(x);
@@ -161,14 +162,14 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
       ))}
       {(buttons.length > 0 || takesText) && form && <PolicyDetails ask={x} busy={busy} form={form} setForm={setForm} policy={policy} answerText={buttons[0]?.send ?? t(m.typedText)} />}
       {/* a grant's note (not saved as a policy) is the API's refusal only: the card is as its mockup */}
-      {x.policy.note && !form && !x.grant && !x.grants.some(Boolean) && <div className="hint ask-policy-note">{x.policy.note}</div>}
+      {x.policy.note && !form && !compact && !x.grant && !x.grants.some(Boolean) && <div className="hint ask-policy-note">{x.policy.note}</div>}
       {buttons.length > 0 && (
         <div className="ask-buttons">
           {buttons.map((b) => (
             <div key={b.label} className="ask-button">
               <button className={b.primary ? "pri" : undefined} disabled={busy} onClick={() => answer(b.answer)}>
                 {b.label}
-                {b.sub && <span className="ask-button-sub">{b.sub}</span>}
+                {b.sub && !(compact && (b.answer.kind === "choice" || b.answer.kind === "hold")) && <span className="ask-button-sub">{b.sub}</span>}
               </button>
               {b.grant && <div className="ask-grant">{t(m.grant, { grant: b.grant })}</div>}
             </div>
@@ -545,7 +546,7 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
   const anySending = sending !== null || confirming !== null || waitSending;
   const live = (x: Ask) => (x.kind === "approval" && x.state === "open" ? props.approvals.find((a) => x.id === askId(a)) : undefined);
   // the live approvals the list does not have yet (it is loading, failed, or older): still answered with one tap
-  const unlisted = props.approvals.filter((a) => !list?.asks.some((x) => x.id === askId(a)));
+  const unlisted = unlistedApprovals(list?.asks ?? [], props.approvals);
   // `buttons` false: the card's answer buttons answer it; the title and the command stay
   const approvalHead = (a: PendingApproval, buttons = true) => (
     <>
@@ -603,7 +604,7 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
   const isOpenAsk = (a: Ask) => a.state === "open" || a.state === "held";
   const personOpen = toolApprovals.filter(isOpenAsk).length + personSections.reduce((n, s) => n + s.rows.filter((r) => r.open).length, 0) + waitCount;
   // the live approvals not in the list yet have no Workspace: shown (and counted) whatever the filter
-  const open = (narrowed === null ? chips.reduce((n, c) => n + c.count, 0) : (chips.find((c) => c.key === narrowed)?.count ?? 0)) + unlisted.length;
+  const open = (narrowed === null ? needsCount(all) : (chips.find((c) => c.key === narrowed)?.count ?? 0)) + unlisted.length;
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); if (!n.delete(key)) n.add(key); return n; });
   const card = (x: Ask, standalone: boolean) => {
     const a = live(x);
@@ -710,7 +711,7 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
           </>
         ) : (
           <>
-            {g.key === "auto" && <div className="hint">{t(m.autoHint)}</div>}
+            {g.key === "auto" && g.asks.some((a) => !a.deferred) && <div className="hint">{t(m.autoHint)}</div>}
             {g.key === "proceeding" && <div className="hint">{t(m.proceedingHint)}</div>}
             {workspaceSections(g.asks).map((ws) => (
               <div key={ws.key} className="ask-workspace" data-workspace={ws.key}>
@@ -728,6 +729,7 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
                   return (
                     <div key={x.id}>
                       {card(x, true)}
+                      {x.deferred && <div className="hint ask-deferred">{deferredLine(x)}</div>}
                       {!live(x) && <AskLinks asks={[x]} onOpenTask={props.onOpenTask} />}
                     </div>
                   );

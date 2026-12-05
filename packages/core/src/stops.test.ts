@@ -303,10 +303,10 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     const plain = stopRecoveryPrompt([], NONE);
     for (const w of ["Workspace MCP", "task.note", "exec.run", "占有の解放", "並列ガード", "計画モード"]) expect(plain).not.toContain(w);
     expect(plain).toContain("```switchboard-stop");
-    expect(plain).toContain("待てるのは 7 日まで）。7 日を超えるなら conditions を省く。");
+    expect(plain).toContain("7 日まで）。7 日を超えるなら conditions を省く。");
     expect(plain).toContain("pr#N / issue#N / job#N");
     expect(plain).toContain("昇格を待つ（depends）は conditions に promoted#<sha>（動いている版がその sha を含めば片づく）");
-    expect(plain).toContain("どの鍵でも書けない待ちはアプリが再開できないので、利用者の要対応に出る。");
+    expect(plain).toContain("鍵も after も書けなければアプリが再開できず、利用者の要対応に出る。");
     expect(plain).toContain("依頼の範囲外の書き込み（リポジトリの CLAUDE.md が認めていない昇格、依頼に無い Issue を閉じる）はしない。");
     // the wait rule names the kit's command with the flags it requires and the exit of a cut wait
     expect(plain).toContain("until / while と sleep の繰り返しでは待たない");
@@ -314,9 +314,11 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     for (const flag of ["--for", "--timeout", "--on-timeout <fail|proceed>", "--key <pr#N|issue#N|job#N>"]) expect({ flag, prompt: plain.includes(`ops-kit wait`) && plain.includes(flag), kit: WAIT_USAGE.includes(flag) }).toEqual({ flag, prompt: true, kit: true });
 
     // what a cut wait becomes, by its key and by whether it waits for the person's answer
-    expect(plain).toContain("報告の reason は、鍵つきは depends（conditions に鍵。");
-    expect(plain).toContain("鍵が無く人の答えを待つのでない待ちは transient");
-    expect(plain).toContain("鍵が無く人の答えを待つ待ち（--for に回答・承認・確認・レビュー・マージ・昇格など）は decision");
+    expect(plain).toContain("reason は、鍵つきは depends（conditions に鍵。");
+    expect(plain).toContain("他は transient（上限で利用者に出る）");
+    expect(plain).toContain("鍵が無い待ちは、人の答えを待つもの（--for に回答・承認・確認・レビュー・マージ・昇格など）が decision");
+    // a cut wait whose other side is still going: one stop on a time (`after`), the app resumes it once
+    expect(plain).toContain("相手が進行中なら depends の conditions に after（10 分後など）で 1 回だけ止まり（その時刻に再開。また切れたら人に出る）");
     // what the app does with a cut wait by itself (the same split, a second cut becoming a decision) is the app's: not told
     expect(plain).not.toContain("アプリも切れた待ち");
     expect(plain).not.toContain("2 回切れたら");
@@ -335,6 +337,12 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     const plan = stopRecoveryPrompt([], { ...NONE, planMode: true });
     expect(plan).toContain("依頼の範囲外の書き込み（計画モードでの commit・push・マージ、リポジトリの CLAUDE.md が認めていない昇格");
     expect(plan).not.toContain("並列ガード");
+  });
+
+  test("stopRecoveryPrompt is no longer than it was before the cut-wait sentence was reworded", () => {
+    // bytes of the prompt before the sentence on an `after` stop for a cut wait: the words were reworded, not added
+    expect(Buffer.byteLength(stopRecoveryPrompt([], NONE))).toBeLessThanOrEqual(4333);
+    expect(Buffer.byteLength(stopRecoveryPrompt([], { ...NONE, stage: true }))).toBeLessThanOrEqual(4664);
   });
 
   test("stopRecoveryPrompt says the two operations with a fixed sentence take the refusing side's sentence as the grant", () => {

@@ -424,7 +424,7 @@ export class RateLimitResumer {
     const windows = (): QuotaWindow[] => (q ? Object.entries(q.windows).map(([window, v]) => ({ window, ...v })) : this.db.quotaFor(task.runner));
     const stop = turn.end.status === "error" ? detectLimitStop(task.runner, [turn.end.summary, ...turn.errors], windows(), now, q?.limitType) : undefined;
     if (!stop) {
-      if (turn.end.status !== "aborted" && turn.diskFull && this.planDisk(taskId, task, turn.diskFull, ours)) return;
+      if (turn.end.status !== "aborted" && turn.diskFull && this.planDisk(taskId, task, turn.diskFull, ours, turn.diskStop)) return;
       // a turn the runner's limit did not stop (it ended by itself, or on another error) but whose commands met
       // GitHub's limit waits for GitHub's time; a cut turn (aborted) is the person's, left alone
       if (turn.end.status !== "aborted" && turn.githubLimit) {
@@ -590,13 +590,21 @@ export class RateLimitResumer {
    * A turn that said the disk is full waits for space. The words alone do not stop it: a command that printed
    * them from a log or a source file, or a full `/tmp` on a healthy disk, is not a wait space on this disk would end.
    */
-  private planDisk(taskId: string, task: Task, words: string, ours: boolean): boolean {
+  private planDisk(taskId: string, task: Task, words: string, ours: boolean, reported?: string): boolean {
     const free = this.diskFree();
     if (free >= DISK_FREE_MIN_BYTES) return false;
+    // the stop the Task reported itself is handed over: left open (no condition, so asked of the person) it would show while the app waits for space.
+    // With auto-resume off nothing would wake the Task, so the report stays open beside the app's wait (one named like the app's stop would be overwritten: no wait then)
+    if (reported === DISK_STOP && !this.opts.enabled(task.runner)) return false;
+    const prev = reported && reported !== DISK_STOP && this.opts.enabled(task.runner) ? this.tasks.stopOf(taskId, reported) : undefined;
+    if (prev && prev.state !== "resolved") {
+      const { work: _w, at: _a, answer: _n, ...rest } = prev;
+      this.tasks.recordStop(taskId, { ...rest, id: reported!, state: "resolved", actions: [...prev.actions, { attempt: prev.actions.length + 1, at: this.now(), what: "アプリの空き待ちに引き継いだ", ok: true }].slice(-20) });
+    }
     const count = ours ? (this.stops.get(taskId) ?? 0) + 1 : 1;
     this.stops.set(taskId, count);
     if (count > this.tunables().maxLimitStops) {
-      this.tasks.recordStop(taskId, diskStop({ evidence: words, state: "exhausted", conditions: [{ key: "diskFree", value: fmtFree(free), met: false }] }));
+      this.tasks.recordStop(taskId, diskStop({ evidence: words, state: "exhausted", conditions: reported ? [] : [{ key: "diskFree", value: fmtFree(free), met: false }] }));
       this.tasks.record(taskId, { t: "status", text: `${DISK_NOTE}: ${words}。自動再開の後 ${count - 1} 回続けて止まったので、これ以上は再開しません。返信すると再開します` });
       return true;
     }

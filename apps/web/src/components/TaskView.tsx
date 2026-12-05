@@ -27,7 +27,7 @@ import { continuationPrompt, overBudget } from "../budgetChoice.ts";
 import { AnswerArea } from "./Approvals.tsx";
 import { Markdown, MdViewToggle } from "./Markdown.tsx";
 import { useMdView } from "../mdView.ts";
-import { KIND_LABEL, STATE_LABEL, taskAsks } from "../asks.ts";
+import { hasChoices, KIND_LABEL, STATE_LABEL, taskAsks } from "../asks.ts";
 import { diffRows, diffTag } from "../diffView.ts";
 import { abortNote } from "../runners.ts";
 import { canFork } from "../fork.ts";
@@ -77,6 +77,8 @@ export function TaskView(props: {
   const readOnly = readOnlyReason(props.task);
   const runnerInfo = props.runners?.find((r) => r.id === props.task.runner);
   const [forking, setForking] = useState(false);
+  // null = the questions are not read yet: no one-press reply is offered until it is known there is no choice to press
+  const [taskChoices, setTaskChoices] = useState<boolean | null>(null);
   const fork = (seq: number) => {
     setForking(true);
     api.forkTask(props.task.id, seq).then(
@@ -473,9 +475,9 @@ export function TaskView(props: {
       <CreatedIssues rows={props.detail?.createdRows ?? []} onStarted={props.onStarted} onOpenTask={(id) => props.onOpenTask?.(id)} onError={props.onError} />
       {props.detail?.stopSummary && props.detail.stopSummary.length > 0 && <Stops stops={props.detail.stopSummary} issue={props.task.id} />}
       {!cloud && <DeviceAuth auth={props.deviceAuth} onError={props.onError} />}
-      {!cloud && <TaskAsks task={props.task} stops={props.detail?.stopSummary ?? []} onError={props.onError} />}
+      {!cloud && <TaskAsks task={props.task} stops={props.detail?.stopSummary ?? []} onError={props.onError} onChoices={setTaskChoices} />}
       {/* onSend shows its own error, so the buttons do not show it a second time */}
-      {!cloud && <PresetReplies taskId={props.task.id} replies={repliesFor(props.task.status, props.stopMark)} onSend={(text) => props.onSend(text).catch(() => undefined)} onError={props.onError} />}
+      {!cloud && <PresetReplies taskId={props.task.id} replies={repliesFor(props.task.status, props.stopMark, taskChoices ?? true)} onSend={(text) => props.onSend(text).catch(() => undefined)} onError={props.onError} />}
       {transcript.pending.map((p) => {
         return (
           <div key={p.id} className="perm" role="alertdialog">
@@ -659,7 +661,7 @@ function permLabel(k: "exec" | "write" | "network" | "other") {
  * or a grant goes as the person's reply, as it does there. Read again whenever the Task changes and after an answer —
  * only while it can have one (stopped 要対応, or a stop a person decides), so an ordinary Task's screen asks nothing more.
  */
-function TaskAsks(props: { task: Task; stops: StopSummary[]; onError: (msg: string) => void }) {
+function TaskAsks(props: { task: Task; stops: StopSummary[]; onError: (msg: string) => void; onChoices: (has: boolean | null) => void }) {
   const [asks, setAsks] = useState<Ask[]>([]);
   const [busy, setBusy] = useState(false);
   const id = props.task.id;
@@ -668,10 +670,25 @@ function TaskAsks(props: { task: Task; stops: StopSummary[]; onError: (msg: stri
   const load = () => {
     const n = ++reads.current;
     api.asks().then(
-      (l) => n === reads.current && setAsks(taskAsks(l.asks, id)),
-      () => {},
+      (l) => {
+        if (n !== reads.current) return;
+        setAsks(taskAsks(l.asks, id));
+        readOnce.current = true;
+        // the Task's screen draws its one-press replies beside this: told whether a question of this Task (in the whole
+        // list: a wait past its limit, its Issue's ## 判断待ち) has choices or a grant to press
+        props.onChoices(hasChoices(l.asks, id, props.task.stage ? { workspaceId: props.task.workspaceId, issue: props.task.stage.issue } : null));
+      },
+      // not read: what an earlier read of this Task said stands (its cards are still on screen); with none, the replies
+      // are offered as before (the Task's own box still takes any reply)
+      () => n === reads.current && !readOnce.current && props.onChoices(false),
     );
   };
+  // another Task's answer does not stand for this one's
+  const readOnce = useRef(false);
+  useEffect(() => {
+    readOnce.current = false;
+    props.onChoices(null);
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = props.task;
   const may = (cur.outcome === "needs_action" && (cur.status === "waiting" || !isWorkingStatus(cur.status)) && cur.status !== "idle") || props.stops.some((s) => s.next === "decide");
   useEffect(() => {
@@ -679,6 +696,7 @@ function TaskAsks(props: { task: Task; stops: StopSummary[]; onError: (msg: stri
     else {
       reads.current++;
       setAsks([]);
+      props.onChoices(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, cur.updatedAt, cur.status, may]);

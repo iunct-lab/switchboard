@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { overWaits, QuotaAndResumeSettings, silentSince, type AgentEvent, type RunnerAdapter, type RunnerSession, type ServerMessage, type StopRecord, type Task, type WaitRecord } from "@switchboard/protocol";
 import { parseWaitArgs, runWait, waitFileName, type WaitFile } from "../../../ops-kit/src/wait.ts";
 import { asksFromTasks } from "./asks.ts";
+import { answerTask } from "./server/asks.ts";
 import { loadConfig } from "./config.ts";
 import { abortOrphanedTasks, Db, type BacklogSnapshotEntry } from "./db.ts";
 import { startServer } from "./server.ts";
 import { reduceStops } from "./stops.ts";
 import { TaskManager } from "./tasks/manager.ts";
-import { boundsOf, checkWaits, DEPENDS_LIMIT_MS, readWaitFiles, shownWaits, SILENT_AFTER_MS, stopsOfWait, WAIT_ANSWER_NEXT, WAIT_KEPT_ACTION, WAIT_LIMIT_MS, WAIT_REPEATED_NOTE, WAIT_STOPPED_ACTION, waitsDirOf, waitsOf, type WaitBounds, type WaitFacts } from "./waits.ts";
-import { resumeDepends } from "./depends-resume.ts";
+import { boundsOf, checkWaits, DEPENDS_LIMIT_MS, readWaitFiles, shownWaits, SILENT_AFTER_MS, stopsOfWait, WAIT_ANSWER_NEXT, WAIT_KEPT_ACTION, WAIT_LIMIT_MS, WAIT_REPEATED_NOTE, WAIT_STOPPED_ACTION, WAIT_WOKEN_ACTION, waitsDirOf, waitsOf, type WaitBounds, type WaitFacts } from "./waits.ts";
+import { resumeDepends, resumeDueAfters } from "./depends-resume.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -533,6 +534,159 @@ describe("checkWaits: the one look at every wait", () => {
     await realCut(t.id, ["--for", "タグの作成", "--key", "pr#12"], at + 3000, 45_002);
     await look(at + 4000);
     expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "decision", state: "exhausted" });
+  });
+
+  // a keyless wait cut while the other side still goes: the Task stops on a date (`after`), the app wakes it there once
+  const stopOnDate = (taskId: string, due: number) =>
+    tasks.recordStop(taskId, { id: "after", op: "wait", target: "タグの作成", reason: "depends", evidence: "相手がまだ進んでいる", safety: "read-only", conditions: [{ key: "after", value: new Date(due).toISOString(), met: false }], actions: [], state: "waiting" });
+
+  test("cut wait: a keyless wait cut, then a stop on a date: the app wakes the Task once at the date, and the same wait cut again is the second cut the person decides", async () => {
+    const t = await endedTask();
+    const at = Date.now();
+    const due = Math.floor((at + 10 * MIN) / MIN) * MIN;
+    await realCut(t.id, ["--for", "タグの作成"], at, 49_001);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(stopsOf(t.id)).toMatchObject([{ reason: "transient", state: "waiting", conditions: [] }]);
+    expect(stopOnDate(t.id, due).ok).toBe(true);
+    // not before the date
+    expect(await resumeDueAfters({ db, tasks, now: due - 1 })).toEqual([]);
+    // at it: one turn, and the first cut's open stop is closed with the mark
+    expect(await resumeDueAfters({ db, tasks, now: due })).toEqual([t.id]);
+    await settle();
+    expect(stopsOf(t.id).filter((s) => s.reason === "transient").at(-1)).toMatchObject({ state: "resolved", actions: [{ what: WAIT_WOKEN_ACTION }] });
+    expect(await resumeDueAfters({ db, tasks, now: due + MIN })).toEqual([]);
+    // the same wait is cut again: no third wait, the person is asked and the turn is stopped
+    await realCut(t.id, ["--for", "タグの作成"], due + 2 * MIN, 49_002);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(due + 3 * MIN);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "decision", state: "exhausted" });
+    expect(db.getTask(t.id)!.outcome).toBe("needs_action");
+    expect(asks(due + 3 * MIN).filter((a) => a.kind === "stop" && a.state === "open")).toMatchObject([{ needs: "person", reason: expect.stringContaining("decision") }]);
+  });
+
+  test("cut wait: after the app woke the Task, the person's reply makes the same wait cut again a first cut", async () => {
+    const t = await endedTask();
+    const at = Date.now();
+    const due = Math.floor((at + 10 * MIN) / MIN) * MIN;
+    await realCut(t.id, ["--for", "タグの作成"], at, 49_005);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(stopOnDate(t.id, due).ok).toBe(true);
+    expect(await resumeDueAfters({ db, tasks, now: due })).toEqual([t.id]);
+    await settle();
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await tasks.send(t.id, "もう一度タグを待ってよい");
+    await settle();
+    await realCut(t.id, ["--for", "タグの作成"], due + 2 * MIN, 49_006);
+    await look(due + 3 * MIN);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "transient", state: "waiting" });
+  });
+
+  /** A Task whose first cut the app closed by waking it at `due`; the woken turn is still going. */
+  const wokenTask = async (pid: number) => {
+    const t = await endedTask();
+    const at = Date.now();
+    const due = Math.floor((at + 10 * MIN) / MIN) * MIN;
+    await realCut(t.id, ["--for", "タグの作成"], at, pid);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(stopOnDate(t.id, due).ok).toBe(true);
+    expect(await resumeDueAfters({ db, tasks, now: due })).toEqual([t.id]);
+    await settle();
+    return { t, due };
+  };
+
+  test("cut wait: after the app woke the Task, the person's words from the asks screen to the Task's question make the same wait cut again a first cut, and the closed cut keeps its time", async () => {
+    const { t, due } = await wokenTask(49_007);
+    tasks.recordStop(t.id, { id: "ask", op: "wait", target: "タグの作成", reason: "decision", evidence: "まだ待つか", safety: "read-only", conditions: [], actions: [], state: "waiting" });
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    const wokenAt = stopsOf(t.id).filter((s) => s.reason === "transient").at(-1)!.at;
+    const ask = asks(due + MIN).find((a) => a.kind === "stop" && a.state === "open")!;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sc: any = { db, tasks, currentAsks: async () => ({ asks: [ask], batches: [] }), policyGone: () => null, basisLine: () => "", taskGrantHeads: async () => ({}), grantRecorder: () => () => undefined };
+    expect((await answerTask(sc, ask.id, ask, { kind: "text", text: "もう一度待ってよい" })).status).toBe(200);
+    await settle();
+    expect(stopsOf(t.id).filter((s) => s.reason === "transient").at(-1)).toMatchObject({ state: "resolved", at: wokenAt, answer: { ref: expect.stringMatching(/^seq:/) } });
+    await realCut(t.id, ["--for", "タグの作成"], due + 2 * MIN, 49_008);
+    await look(due + 3 * MIN);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "transient", state: "waiting" });
+  });
+
+  test("cut wait: after the app woke the Task, a reply that is nobody's answer (another Task's) leaves the same wait cut again the second cut — and a third cut after an unanswered second one too", async () => {
+    const { t, due } = await wokenTask(49_009);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await tasks.send(t.id, "（ほかの Task からの返信）", { answers: () => false });
+    await settle();
+    await realCut(t.id, ["--for", "タグの作成"], due + 2 * MIN, 49_010);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(due + 3 * MIN);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "decision", state: "exhausted" });
+    await tasks.send(t.id, "（ほかの Task からの返信）", { answers: () => false });
+    await settle();
+    await realCut(t.id, ["--for", "タグの作成"], due + 4 * MIN, 49_011);
+    await look(due + 5 * MIN);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "decision", state: "exhausted" });
+    // a reply that marks only the older, closed cut writes it after the newer ones: the newest cut is still the last cut
+    await tasks.send(t.id, "（閉じた切れだけに答える返信）", { answers: (r) => r.state === "resolved" });
+    await settle();
+    await realCut(t.id, ["--for", "タグの作成"], due + 6 * MIN, 49_012);
+    await look(due + 7 * MIN);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "decision", state: "exhausted" });
+  });
+
+  test("cut wait: a woken cut that carries a copy of an older reply's answer is still answered by the person's reply after the wake", async () => {
+    const t = await endedTask();
+    // cut 1, the person replies; cut 2 is a first cut again and starts with a copy of that answer
+    await realCut(t.id, ["--for", "タグの作成"], Date.now(), 49_013);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(Date.now());
+    await tasks.send(t.id, "もう一度タグを待ってよい");
+    await settle();
+    await realCut(t.id, ["--for", "タグの作成"], Date.now(), 49_014);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(Date.now());
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "transient", state: "waiting", answer: { ref: expect.stringMatching(/^seq:/) } });
+    const due = Math.floor((Date.now() + 10 * MIN) / MIN) * MIN;
+    expect(stopOnDate(t.id, due).ok).toBe(true);
+    expect(await resumeDueAfters({ db, tasks, now: due })).toEqual([t.id]);
+    await settle();
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await tasks.send(t.id, "もう一度タグを待ってよい");
+    await settle();
+    await realCut(t.id, ["--for", "タグの作成"], due + 2 * MIN, 49_015);
+    await look(due + 3 * MIN);
+    expect(stopsOf(t.id).at(-1)).toMatchObject({ reason: "transient", state: "waiting" });
+  });
+
+  test("cut wait: after the app woke the Task and the wait is not cut again, nothing of the Task stays open for the limit to ask about", async () => {
+    const t = await endedTask();
+    const at = Date.now();
+    const due = Math.floor((at + 10 * MIN) / MIN) * MIN;
+    await realCut(t.id, ["--for", "タグの作成"], at, 49_003);
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    await look(at + 1000);
+    expect(stopOnDate(t.id, due).ok).toBe(true);
+    expect(await resumeDueAfters({ db, tasks, now: due })).toEqual([t.id]);
+    await settle();
+    emit({ t: "session.end", status: "ok", summary: "done" });
+    await settle();
+    const later = at + BOUNDS.othersMs + HOUR;
+    await look(later);
+    expect(db.getTask(t.id)!.outcome).not.toBe("waits");
+    expect(asks(later).filter((a) => a.id.startsWith("waitover:"))).toEqual([]);
   });
 
   test("cut wait: after the daemon resolved a keyed cut on its end, a wait on another key is a first cut — in the same Task and in a later stage Task", async () => {

@@ -1,25 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
-import { type Ask, type CreateTaskInput, type LedgerSummary, type ReportRow, type RunnerId, type Schedule, type Task, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
+import { type Ask, type AskAnswer, type AskChanged, type CreateTaskInput, type PendingApproval, type LedgerSummary, type ReportRow, type RunnerId, type Schedule, taskLane, type Task, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { fmtUsd, OriginTag, pct, ResumeTag, RunnerPill, ShadowTag, WorkspaceTag } from "./ui.tsx";
-import { workspaceTag } from "../taskList.ts";
-import { activeLabel, attentionGroups, isActive, type AttentionGroup, outcomeDotClass, outcomeLabel } from "../attention.ts";
+import { dotClass, workspaceTag } from "../taskList.ts";
+import { activeLabel, attentionGroups, endedLabel, needsLabel, queuePosition, type AttentionGroup, outcomeDotClass, outcomeLabel } from "../attention.ts";
 import { reportMeta } from "../reports.ts";
 import { accountMark, quotaAsOf, quotaStale, resetLabel, windowLabel } from "../quota.ts";
 import { PresetReplies } from "./PresetReplies.tsx";
 import { repliesFor } from "../presetReplies.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
+import { common } from "../i18n/common.ts";
+import { backlog } from "../i18n/backlog.ts";
 import { ago } from "../inProgress.ts";
 import { REASON_LABEL } from "../interventions.ts";
 import { stuckLine, stuckSchedules } from "../stuck.ts";
-import { readStall, STALL_PERSON_SHOWN } from "../queueStall.ts";
+import { readStall, STALL_PERSON_SHOWN, stallAskOf } from "../queueStall.ts";
 import { StallRows } from "./Approvals.tsx";
+import { ATTENTION_SHOWN, DeferredList, NeedsList, type SameCause } from "./NeedsList.tsx";
+import { asksReadKey, deferredRows, hasChoices, needsCount, notResumed, unlistedApprovals } from "../asks.ts";
+import { panels as pm } from "../i18n/panels.ts";
 import { Compose } from "./Compose.tsx";
-
-/** How many 要対応 rows (groups) show before すべて. */
-const ATTENTION_SHOWN = 8;
 
 export function Home(props: {
   health: Health | null;
@@ -31,6 +33,10 @@ export function Home(props: {
   onOpenTask: (id: string) => void;
   onOpenAsks: () => void;
   onError: (msg: string) => void;
+  /** The live tool approvals; a change of them reads the questions again. */
+  approvals: PendingApproval[];
+  /** A live tool approval was answered from a row (it leaves the list the app keeps). */
+  onApprovalAnswered: (a: PendingApproval) => void;
   /** Moves on each stop record: the stuck schedules are read again. */
   stopRev: number;
   /** The last stop of each Task; null until read. Home draws the marks from it. */
@@ -59,7 +65,7 @@ export function Home(props: {
       alive = false;
     };
   }, []);
-  const active = useMemo(() => props.tasks.filter(isActive), [props.tasks]);
+  const active = useMemo(() => props.tasks.filter((x) => taskLane(x) === "active"), [props.tasks]);
   const sendReply = (id: string) => async (text: string) => { await api.send(id, text); };
   const { needs, waiting } = useMemo(() => attentionGroups(props.tasks, props.stopMarks), [props.tasks, props.stopMarks]);
   // 確認済み of a group: the existing setOutcome for each Task, not a new API; the rows leave with the tasks' events
@@ -69,41 +75,81 @@ export function Home(props: {
     } catch (e) {
       props.onError(String((e as Error).message ?? e));
     }
+    setAsksRev((n) => n + 1);
   };
   // Schedules whose Tasks stopped the same way in a row: read on arriving, when any Task's row changed (a reply, the
-  // next Task ending), on each stop record (a stop or one resolved within a turn moves no row) and when a stall reaches its
-  // limit, not on other events; on the same signals, the backlog queue: only while it is stalled are the questions read,
-  // for its one notice, and only while that notice is not there yet is the limit read
+  // next Task ending) and on each stop record (a stop or one resolved within a turn moves no row), not on other events
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [stall, setStall] = useState<Ask | null>(null);
   const tasksAt = useMemo(() => props.tasks.reduce((m, x) => Math.max(m, x.updatedAt), 0), [props.tasks]);
-  // a stall that reaches its limit (Settings) while Home stays open raises its notice with no event, so the queue is read
-  // again at that time (`stallTick` moves the effect); the limit is read only then, so a changed limit is seen
+  useEffect(() => {
+    let alive = true;
+    api.schedules().then((r) => alive && setSchedules(r), () => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [tasksAt, props.tasks.length, props.stopRev]);
+  // The questions (`GET /api/asks`) 要対応 is drawn from, and the stalled queue's one notice among them. Read on arriving, when a
+  // tool approval comes or goes, on each stop record, when a Task's state changes (its status, its judged outcome, 確認済み — not
+  // each `updatedAt`), after an answer or 確認済み from here, and when a stall reaches its limit (Settings): that raises its notice with no event, so the queue is read again at
+  // that time (`stallTick` moves the effect; the limit is read only then, so a changed limit is seen)
+  const [asksList, setAsksList] = useState<Ask[] | null>(null);
   const [stallTick, setStallTick] = useState(0);
+  const [asksRev, setAsksRev] = useState(0);
+  const statesKey = useMemo(() => asksReadKey(props.tasks), [props.tasks]);
+  const approvalKeys = props.approvals.map((a) => `${a.taskId}/${a.id}`).join(" ");
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    api.schedules().then((r) => alive && setSchedules(r), () => undefined);
-    // the time before the requests: the daemon judges the notice when it takes them, so a read that crosses the limit
-    // on its way back still sets a clock
+    // the time before the request: the daemon judges the notice when it takes it, so a read that crosses the limit on its
+    // way back still sets a clock
     const at = Date.now();
-    readStall(api, at).then(({ ask, wait }) => {
-      if (!alive) return;
-      if (wait !== null) timer = setTimeout(() => setStallTick((n) => n + 1), wait);
-      setStall(ask);
-    }, () => undefined);
+    api.asks().then(
+      (l) => {
+        if (!alive) return;
+        setAsksList(l.asks);
+        readStall(api, at, l.asks).then(({ wait }) => {
+          if (alive && wait !== null) timer = setTimeout(() => setStallTick((n) => n + 1), wait);
+        }, () => undefined);
+      },
+      // a read that failed leaves no older list in view (it would lack what changed): back to the Tasks' own rows
+      () => alive && setAsksList(null),
+    );
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [tasksAt, props.tasks.length, props.stopRev, stallTick]);
+  }, [statesKey, approvalKeys, props.stopRev, stallTick, asksRev]);
+  // the answer of a row: the same call the 判断待ち screen makes; a 409 (the question changed) sends nothing and reads again
+  const answerAsk = async (ask: Ask, answer: AskAnswer) => {
+    try {
+      const done = await api.answerAsk(ask.id, answer);
+      // taken, but the Task did not go on (a refused send): said here, as the row is drawn again without it
+      const why = notResumed(done);
+      if (why !== null) props.onError(t(pm.answerNotResumed, { why }));
+      const pending = props.approvals.find((a) => ask.id === `approval:${a.taskId}:${a.id}`);
+      if (pending) props.onApprovalAnswered(pending);
+    } catch (e) {
+      const err = e as Error & { status?: number; body?: AskChanged };
+      props.onError(err.status === 409 && err.body?.changes ? t(pm.answerChanged, { error: err.body.error, changes: err.body.changes.join(" / ") }) : t(pm.answerFailed, { error: String(err.message ?? err) }));
+    }
+    setAsksRev((n) => n + 1);
+  };
+  const stall = useMemo(() => (asksList ? stallAskOf(asksList) : null), [asksList]);
+  const rowAsks = useMemo(() => (asksList ?? []).filter((a) => a !== stall), [asksList, stall]);
+  const needsTotal = asksList ? needsCount(asksList) + unlistedApprovals(asksList, props.approvals).length : needs.length;
+  const deferredCount = useMemo(() => deferredRows(rowAsks).length, [rowAsks]);
+  const sameCause = useMemo(() => {
+    const out: Record<string, SameCause> = {};
+    for (const g of needs) if (g.count > 1) for (const x of g.tasks) out[x.id] = { n: g.count, onReview: () => void reviewGroup(g) };
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needs]);
   const stuck = useMemo(() => stuckSchedules(schedules), [schedules]);
   // the first ones: 60 rows pushed the cost and the reports five screens down on a phone
   const [allAttention, setAllAttention] = useState(false);
   const recent = useMemo(() => {
-    const listed = new Set([...needs.flatMap((g) => g.tasks), ...waiting.map((w) => w.task)].map((t) => t.id));
-    return props.tasks.filter((t) => !isActive(t) && !listed.has(t.id)).slice(0, 6);
-  }, [props.tasks, needs, waiting]);
+    return props.tasks.filter((x) => taskLane(x) === "ended").slice(0, 6);
+  }, [props.tasks]);
 
   return (
     <main className="main home">
@@ -136,19 +182,7 @@ export function Home(props: {
 
       <div className="grid2">
         <section className="card">
-          <h5>{t(home.activeHeading)}</h5>
-          {active.length === 0 && <div className="muted">{t(home.none)}</div>}
-          {active.map((x) => (
-            <button key={x.id} className="row link" onClick={() => props.onOpenTask(x.id)}>
-              <span className={`dot ${x.status === "waiting" ? "wait" : x.status === "idle" ? "idle" : "run"}`} />
-              <span className="t">{x.title}</span>
-              <WorkspaceTag name={workspaceTag(props.workspaces, x.workspaceId)} />
-              <RunnerPill runner={x.runner} />
-              <ShadowTag task={x} />
-              <span className="m">{activeLabel(x)}</span>
-            </button>
-          ))}
-          <h5 style={{ marginTop: 14 }}>{t(home.attentionHeading, { count: needs.length + (stall ? 1 : 0) })}</h5>
+          <h5>{t(home.attentionHeading, { lane: t(common.laneNeeds), count: needsTotal })}</h5>
           {stall && (
             <div className="stall-card" data-ask={stall.id}>
               <div className="stall-q">⚠ {stall.question}</div>
@@ -156,41 +190,67 @@ export function Home(props: {
               <StallRows ask={stall} onOpenTask={props.onOpenTask} shown={STALL_PERSON_SHOWN} onOpenAsks={props.onOpenAsks} />
             </div>
           )}
-          {needs.length === 0 && !stall && <div className="muted">{t(home.none)}</div>}
-          {(allAttention ? needs : needs.slice(0, ATTENTION_SHOWN)).map((g) => {
-            const x = g.tasks[0]!;
-            return (
-              <div key={g.key} className="attn-group">
-                <button className="row link" onClick={() => props.onOpenTask(x.id)}>
-                  <span className={`dot ${outcomeDotClass(x.outcome)}`} />
-                  <span className="t">{x.title}</span>
-                  <WorkspaceTag name={workspaceTag(props.workspaces, x.workspaceId)} />
-                  <RunnerPill runner={x.runner} />
-                  <OriginTag origin={x.origin} />
-                  <ShadowTag task={x} />
-                  {/* when it last moved: two Tasks of the same stage of one PBI have the same title */}
-                  <span className="m">
-                    {outcomeLabel(x.outcome)} · {ago(x.updatedAt, Date.now())}
-                  </span>
-                </button>
-                <PresetReplies taskId={x.id} replies={repliesFor(x.status, props.stopMarks?.[x.id])} onSend={sendReply(x.id)} onError={props.onError} />
-                {g.count > 1 && (
-                  <div className="row sub same-cause">
-                    <span className="m">{t(home.sameCause, { n: g.count })}</span>
-                    <button onClick={() => void reviewGroup(g)}>{t(home.reviewGroup, { n: g.count })}</button>
+          {asksList ? (
+            <>
+              {needsTotal === 0 && !stall && <div className="muted">{t(home.none)}</div>}
+              <NeedsList asks={rowAsks} approvals={props.approvals} tasks={props.tasks} workspaces={props.workspaces} stopMarks={props.stopMarks} onAnswer={answerAsk} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} onError={props.onError} onApprovalAnswered={props.onApprovalAnswered} sameCause={sameCause} />
+            </>
+          ) : (
+            // the questions are not read yet or cannot be: the Tasks' own rows, so 要対応 is never shown empty
+            <>
+              {needs.length === 0 && <div className="muted">{t(home.none)}</div>}
+              {(allAttention ? needs : needs.slice(0, ATTENTION_SHOWN)).map((g) => {
+                const x = g.tasks[0]!;
+                return (
+                  <div key={g.key} className="attn-group">
+                    <button className="row link" onClick={() => props.onOpenTask(x.id)}>
+                      <span className={`dot ${outcomeDotClass(x.outcome)}`} />
+                      <span className="t">{x.title}</span>
+                      <WorkspaceTag name={workspaceTag(props.workspaces, x.workspaceId)} />
+                      <RunnerPill runner={x.runner} />
+                      <OriginTag origin={x.origin} />
+                      <ShadowTag task={x} />
+                      {/* when it last moved: two Tasks of the same stage of one PBI have the same title */}
+                      <span className="m">
+                        {needsLabel(x)} · {ago(x.updatedAt, Date.now())}
+                      </span>
+                    </button>
+                    <PresetReplies taskId={x.id} replies={repliesFor(x.status, props.stopMarks?.[x.id], hasChoices(asksList ?? [], x.id))} onSend={sendReply(x.id)} onError={props.onError} />
+                    {g.count > 1 && (
+                      <div className="row sub same-cause">
+                        <span className="m">{t(home.sameCause, { n: g.count })}</span>
+                        <button onClick={() => void reviewGroup(g)}>{t(home.reviewGroup, { n: g.count })}</button>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })}
+              {needs.length > ATTENTION_SHOWN && (
+                <button className="ghost link" onClick={() => setAllAttention(!allAttention)}>
+                  {allAttention ? t(home.attentionFewer) : t(home.attentionAll, { n: needs.length })}
+                </button>
+              )}
+            </>
+          )}
+          <h5 style={{ marginTop: 14 }}>{t(home.activeHeading, { lane: t(common.laneActive), count: active.length })}</h5>
+          {active.length === 0 && <div className="muted">{t(home.none)}</div>}
+          {active.map((x) => {
+            const place = queuePosition(x, props.tasks);
+            return (
+              <button key={x.id} className="row link" onClick={() => props.onOpenTask(x.id)}>
+                <span className={`dot ${dotClass(x.status)}`} />
+                <span className="t">{x.title}</span>
+                <WorkspaceTag name={workspaceTag(props.workspaces, x.workspaceId)} />
+                <RunnerPill runner={x.runner} />
+                <ResumeTag resumeAt={x.resumeAt} reason={x.resumeReason} plannedAt={x.resumePlannedAt} />
+                <ShadowTag task={x} />
+                <span className="m">{place !== null ? t(backlog.queuedPosition, { n: place }) : (activeLabel(x) ?? endedLabel(x))}</span>
+              </button>
             );
           })}
-          {needs.length > ATTENTION_SHOWN && (
-            <button className="ghost link" onClick={() => setAllAttention(!allAttention)}>
-              {allAttention ? t(home.attentionFewer) : t(home.attentionAll, { n: needs.length })}
-            </button>
-          )}
-          {waiting.length > 0 && (
+          {waiting.length + deferredCount > 0 && (
             <details className="waiting-folded">
-              <summary>{t(home.waitingFolded, { n: waiting.length })}</summary>
+              <summary>{t(home.waitingFolded, { lane: t(common.laneWaits), n: waiting.length + deferredCount })}</summary>
               {waiting.map((w) => (
                 <div key={w.task.id}>
                   <button className="row link" onClick={() => props.onOpenTask(w.task.id)}>
@@ -202,12 +262,13 @@ export function Home(props: {
                       {w.reason === "depends" && w.conditions.length > 0 ? w.conditions.map((c) => `${c.key}:${c.value}`).join(" ") : w.reason ? REASON_LABEL[w.reason] : outcomeLabel(w.task.outcome)} · {ago(w.task.updatedAt, Date.now())}
                     </span>
                   </button>
-                  <PresetReplies taskId={w.task.id} replies={repliesFor(w.task.status, props.stopMarks?.[w.task.id])} onSend={sendReply(w.task.id)} onError={props.onError} />
+                  <PresetReplies taskId={w.task.id} replies={repliesFor(w.task.status, props.stopMarks?.[w.task.id], hasChoices(asksList ?? [], w.task.id))} onSend={sendReply(w.task.id)} onError={props.onError} />
                 </div>
               ))}
+              <DeferredList asks={rowAsks} workspaces={props.workspaces} onAnswer={answerAsk} onOpenTask={props.onOpenTask} />
             </details>
           )}
-          {recent.length > 0 && <h5 style={{ marginTop: 14 }}>{t(home.recentHeading)}</h5>}
+          {recent.length > 0 && <h5 style={{ marginTop: 14 }}>{t(home.recentHeading, { lane: t(common.laneEnded), n: recent.length })}</h5>}
           {recent.map((x) => (
             <button key={x.id} className="row link" onClick={() => props.onOpenTask(x.id)}>
               <span className={`dot ${x.status === "error" ? "err" : "idle"}`} />
@@ -217,7 +278,7 @@ export function Home(props: {
               <OriginTag origin={x.origin} />
               <ResumeTag resumeAt={x.resumeAt} reason={x.resumeReason} plannedAt={x.resumePlannedAt} />
               <ShadowTag task={x} />
-              <span className="m">{x.executionMode === "cloud" ? t(home.cloudUnchecked) : x.status}</span>
+              <span className="m">{x.executionMode === "cloud" ? t(home.cloudUnchecked) : endedLabel(x)}</span>
             </button>
           ))}
         </section>

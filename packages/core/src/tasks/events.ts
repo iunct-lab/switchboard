@@ -106,6 +106,13 @@ export abstract class TaskEvents extends TaskManagerState {
       }
       if (lastAttempt(stop) !== r.attempt) return { ok: false, why: `再試行 ${r.attempt - 1} 回目は予約済みです（次は ${r.attempt} 回目）` };
     }
+    if (by === "runner") {
+      const live = this.live.get(taskId);
+      if (live) {
+        if (report.reason === "disk-full" && report.state === "waiting") live.turnDiskStop = { id: report.id, evidence: report.evidence };
+        else if (live.turnDiskStop?.id === report.id) live.turnDiskStop = undefined;
+      }
+    }
     const same = (s: StopRecord) => JSON.stringify({ ...s, at: 0, work: 0 });
     if (prev && same(prev) === same(stop)) {
       for (const l of this.stopRecordedListeners) l(taskId, prev, prev);
@@ -460,10 +467,11 @@ export abstract class TaskEvents extends TaskManagerState {
         if (IN_FLIGHT.has(task.status)) {
           const after = this.db.getTask(taskId);
           const github = [...live.turnGithub.values()].at(-1);
-          const turn: TurnEnd = { end: ev, errors: live.turnErrors, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [ev.status === "error" ? ev.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) };
+          const turn: TurnEnd = { end: ev, errors: live.turnErrors, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [ev.status === "error" ? ev.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) ?? (live.turnDiskStop && (live.turnDiskStop.evidence || "ディスクの空き切れ（Task の報告）")), diskStop: live.turnDiskStop?.id };
           live.turnCalls.clear();
           live.turnGithub.clear();
           live.turnDisk = undefined;
+          live.turnDiskStop = undefined;
           live.turnErrors = [];
           live.turnQuota = undefined;
           live.turnQuestion = undefined;

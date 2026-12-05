@@ -26,7 +26,7 @@ const APP = `export function App() {
       <h5>Backlog</h5>
       <h5>Task Brief</h5>
       <h5>Workspace MCP</h5>
-      <div className="grp">Running · Waiting</div>
+      <div className="grp">Running</div>
       <div>Context footprint</div>
       <p>Terminal の履歴（Claude Code）</p>
       <input placeholder="owner/name#12" title="Workspaces" />
@@ -68,7 +68,7 @@ describe("ui-strings", () => {
 
   test("English body text is a violation; so is Japanese, with or without a proper noun mixed in (untranslated)", () => {
     expect(find("Context footprint")[0]).toMatchObject({ kind: "text", lang: "en", verdict: "violation" });
-    expect(find("Running · Waiting")[0]).toMatchObject({ kind: "rail", lang: "en", verdict: "ok" });
+    expect(find("Running")[0]).toMatchObject({ kind: "rail", lang: "en", verdict: "ok" });
     expect(find("Tasks")).toEqual([]); // only in a test file
     expect(find("Workspaces")[0]).toMatchObject({ kind: "attr", verdict: "violation" });
     expect(find("Terminal の履歴（Claude Code）")[0]).toMatchObject({ lang: "mixed", verdict: "violation", reason: "untranslated" });

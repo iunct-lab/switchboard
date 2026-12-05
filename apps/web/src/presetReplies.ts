@@ -2,10 +2,10 @@ import { isWorkingStatus, type PresetReply, type TaskStatus, type TaskStopMark }
 
 /**
  * The one-press replies to show for a Task: its mark's `replies` while the Task waits on the person's reply — none
- * while it works or waits on a write approval (許可 / 拒否 stays the answer there), and none once the stop is answered.
+ * while it works or waits on a write approval (許可 / 拒否 stays the answer there), and none once the stop is answered, and none while one of its questions has choices or a grant to press (`hasChoices`).
  */
-export function repliesFor(status: TaskStatus, mark: TaskStopMark | null | undefined): PresetReply[] {
-  if (!mark || mark.answered || isWorkingStatus(status)) return [];
+export function repliesFor(status: TaskStatus, mark: TaskStopMark | null | undefined, hasChoices: boolean): PresetReply[] {
+  if (!mark || mark.answered || isWorkingStatus(status) || hasChoices) return [];
   return mark.replies;
 }
 

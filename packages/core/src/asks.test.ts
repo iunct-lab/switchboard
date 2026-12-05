@@ -187,8 +187,8 @@ describe("answers", () => {
     expect(a({ kind: "approval" })).toEqual(["allow", "deny"]);
     expect(a({ kind: "decision", choices: ["A", "B"] })).toEqual(["choice", "text", "hold"]);
     expect(a({ kind: "decision", state: "held" })).toEqual(["text", "hold"]);
-    // a check without choices is answered from the Task's send box; one with a question tool's questions takes their answers
-    expect(a({ kind: "check" })).toEqual([]);
+    // a check with neither choices nor questions (a Task that needs the person with nothing recorded) is answered in text; one with a question tool's questions takes their answers
+    expect(a({ kind: "check" })).toEqual(["text"]);
     const free = { header: null, question: "q", options: [], multiSelect: false };
     const picked = { ...free, options: [{ label: "A", description: null }] };
     expect(a({ kind: "check", questions: [picked, free] })).toEqual(["questions"]);
@@ -196,7 +196,7 @@ describe("answers", () => {
     expect(a({ kind: "check", questions: [free] })).toEqual([]);
     expect(a({ kind: "check", questions: [free, free], choices: ["A"] })).toEqual([]);
     expect(a({ kind: "check", choices: ["A"] })).toEqual(["choice", "text"]);
-    expect(a({ kind: "confirmation" })).toEqual(["confirm"]);
+    expect(a({ kind: "confirmation" })).toEqual(["confirm", "hold"]);
     expect(a({ kind: "stop" })).toEqual(["text"]);
     expect(a({ kind: "stop", blockers: [{ kind: "runner", detail: "x" }] })).toEqual([]);
     expect(a({ kind: "stop", needs: "auto" })).toEqual([]);
@@ -336,16 +336,15 @@ describe("grants", () => {
 });
 
 describe("asksFromBacklog", () => {
-  test("利用者確認: a line with a 期日 is not asked before it, and is from the time itself on", () => {
+  test("利用者確認: a line with a 期日 is listed as due (not answerable) before it, and is open from the time itself on", () => {
     const line = (n: number, after: string | null) => ({ n, text: `${n}. 出ない（利用者確認: 期日 ${after} 以降 — 確認）`, after });
-    const ids = (now: number) =>
+    const at = (now: number) =>
       asksFromBacklog([item({ number: 4, stage: "in-progress", confirmations: [line(1, "2026-10-07T12:00:00Z"), line(2, "2026-10-07T21:00:01+09:00"), { n: 3, text: "3. 画面（利用者確認: 画面）", after: null }] })], now)
-        .filter((a) => a.kind === "confirmation").map((a) => a.id);
-    expect(ids(NOW - 1)).toEqual(["confirm:ws_meta#4:3"]);
-    expect(ids(NOW)).toEqual(["confirm:ws_meta#4:1", "confirm:ws_meta#4:3"]);
-    expect(ids(NOW + 3_600_000)).toEqual(["confirm:ws_meta#4:1", "confirm:ws_meta#4:2", "confirm:ws_meta#4:3"]);
+        .filter((a) => a.kind === "confirmation").map((a) => [a.id, a.deferred, a.conditions.map((c) => `${c.key}=${c.value}`).join()]);
+    expect(at(NOW - 1)).toEqual([["confirm:ws_meta#4:1", "due", "after=2026-10-07T12:00:00Z"], ["confirm:ws_meta#4:2", "due", "after=2026-10-07T21:00:01+09:00"], ["confirm:ws_meta#4:3", null, ""]]);
+    expect(at(NOW)).toEqual([["confirm:ws_meta#4:1", null, ""], ["confirm:ws_meta#4:2", "due", "after=2026-10-07T21:00:01+09:00"], ["confirm:ws_meta#4:3", null, ""]]);
+    expect(at(NOW + 3_600_000).map((x) => x[1])).toEqual([null, null, null]);
   });
-
 
   test("from backlog: a decision, two confirmations, an open wait, a decide stop and a usage-limit stop", () => {
     const asks = asksFromBacklog(

@@ -668,6 +668,8 @@ export function App() {
             onOpenTask={openTask}
             onOpenAsks={() => setView({ name: "approvals" })}
             onError={setError}
+            approvals={approvals.map((a) => ({ ...a, taskTitle: live.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
+            onApprovalAnswered={(a) => setApprovals((prev) => prev.filter((x) => !(x.taskId === a.taskId && x.id === a.id)))}
             stopRev={stopRev}
             stopMarks={stopMarks}
             onOpenSettings={() => setView({ name: "settings" })}

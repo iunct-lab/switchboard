@@ -53,12 +53,11 @@ describe("main", () => {
     expect(lines.at(-1)).toContain("要望: 起票 #1");
   });
 
-  test("only a pending reboot", async () => {
+  test("only a pending reboot: on the report line, nothing filed (the next start installs and boots it)", async () => {
     const { d, lines, filed } = deps({ kernel: REBOOT });
     expect(await main(["--file-request"], d)).toBe(1);
     expect(lines[1]).toBe(`kernel: 再起動待ち（${REBOOT.why}）`);
-    expect(filed.map((f) => f.title)).toEqual(["ホストの更新待ち: 再起動待ち"]);
-    expect(filed[0]!.body).toContain(REBOOT.why);
+    expect(filed).toEqual([]);
   });
 
   test("an update Amazon's severity could not be read for is urgent", async () => {
@@ -145,7 +144,7 @@ describe("main", () => {
 describe("urgentRequest", () => {
   test("the title lists the ids in order, each once", () => {
     const a = [{ ...important, id: "ALAS2023-2026-9" }, { ...important, id: "ALAS2023-2026-1" }, { ...important, id: "ALAS2023-2026-1", pkg: "other" }];
-    expect(urgentRequest({ advisories: a, kernel: REBOOT, pins: [nodeSecurity] }, "2026-11-02")!.title).toBe("ホストの更新待ち: ALAS2023-2026-1,ALAS2023-2026-9 / 再起動待ち / NODE_VERSION");
+    expect(urgentRequest({ advisories: a, kernel: REBOOT, pins: [nodeSecurity] }, "2026-11-02")!.title).toBe("ホストの更新待ち: ALAS2023-2026-1,ALAS2023-2026-9 / NODE_VERSION");
   });
   test("a very long title fits GitHub's limit and stays the same", () => {
     const many = Array.from({ length: 40 }, (_, i) => ({ ...important, id: `ALAS2023-2026-${1000 + i}` }));

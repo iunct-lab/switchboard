@@ -103,10 +103,10 @@ try {
   const b = await rowsAre(10, "(b) search");
   assert(b.every((t) => t.startsWith("task-07")), `(b) ${b}`);
   if (process.env.SCREENSHOT) await Bun.write(process.env.SCREENSHOT, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64"));
-  // (c) the state filter: エラー・中断 → task-001〜010
+  // (c) the state filter: 要対応 → task-001〜010 (the ones that ended in error)
   await search("");
-  await status("stopped");
-  const c = await rowsAre(10, "(c) エラー・中断");
+  await status("needs");
+  const c = await rowsAre(10, "(c) 要対応");
   assert(c.every((t) => Number(t.slice(5)) <= 10), `(c) ${c}`);
   await status("all");
   await search("task-005");

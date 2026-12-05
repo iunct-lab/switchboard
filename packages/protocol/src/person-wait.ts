@@ -27,3 +27,29 @@ export function personWait(t: Pick<Task, "status" | "reviewedAt" | "outcome">): 
     default: return "none";
   }
 }
+
+/** Statuses of a Task that is at work now: the turn runs, or a background process is left. */
+const RUNNING: ReadonlySet<TaskStatus> = new Set(["running", "background"]);
+
+/** The four states a list shows a Task in: the person's to act on, running, on hold for something else, ended. */
+export type TaskLane = "needs" | "active" | "waits" | "ended";
+
+/**
+ * The one lane a Task is shown in, decided top-down: working > an open approval > a run slot or a resume/start time
+ * pending > reviewed > aborted or not started > the outcome (`needs_action` / `failed` need the person, `waits` is on hold,
+ * `finished` / `unknown` have ended). Unlike `personWait`, which core reads to claim and settle Tasks, this is the screen's
+ * classification: a Task not judged yet is ended, and a Task with a resume time is still active.
+ */
+export function taskLane(t: Pick<Task, "status" | "reviewedAt" | "outcome" | "queuedAt" | "resumeAt">): TaskLane {
+  if (RUNNING.has(t.status)) return "active";
+  if (t.status === "waiting") return "needs";
+  if (t.queuedAt !== null || t.resumeAt !== null) return "active";
+  if (t.reviewedAt !== null) return "ended";
+  if (t.status === "aborted" || t.status === "idle") return "ended";
+  switch (t.outcome) {
+    case "needs_action":
+    case "failed": return "needs";
+    case "waits": return "waits";
+    default: return "ended";
+  }
+}
