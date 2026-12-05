@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isWorkingStatus, type RunnerInfo, type TaskStopMark, type Ask, AskAnswer, DeviceAuthView, PolicyInput, StopSummary, EventEnvelope, Task, StoredOutcome, TaskDiffFile, TaskSummary, TeleportProgress } from "@switchboard/protocol";
+import { isWorkingStatus, type RunnerInfo, type TaskStopMark, DeviceAuthView, EventEnvelope, Task, StoredOutcome, TaskDiffFile, TaskSummary, TeleportProgress } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { OLDER_PAGE, type TaskDetail } from "../api/tasks.ts";
 import { journeyCancel, journeyEnd, journeyStart } from "../perf.ts";
@@ -24,10 +24,12 @@ import { repliesFor } from "../presetReplies.ts";
 import { jstDateTime, jstTime } from "../time.ts";
 import { titleToSave } from "../taskTitle.ts";
 import { continuationPrompt, overBudget } from "../budgetChoice.ts";
-import { AnswerArea } from "./Approvals.tsx";
+import { TaskAsks } from "./TaskAsks.tsx";
+import { TaskNow } from "./TaskNow.tsx";
+import { firstTab } from "../taskNow.ts";
 import { Markdown, MdViewToggle } from "./Markdown.tsx";
 import { useMdView } from "../mdView.ts";
-import { hasChoices, KIND_LABEL, STATE_LABEL, taskAsks } from "../asks.ts";
+import { taskAsks } from "../asks.ts";
 import { diffRows, diffTag } from "../diffView.ts";
 import { abortNote } from "../runners.ts";
 import { canFork } from "../fork.ts";
@@ -124,7 +126,10 @@ export function TaskView(props: {
 
   // Follows the newest event, not the row count: an older page added above must not jump to the end
   const lastSeq = props.detail?.events.at(-1)?.seq;
+  // a hidden conversation (the Task opened on 「いま」) cannot scroll: it goes to its end when 会話 is shown
+  const endOwed = useRef(false);
   useEffect(() => {
+    if (tab !== "chat") endOwed.current = true;
     endRef.current?.scrollIntoView({ block: "end" });
     checkEnd();
     if (props.detail && transcript.items.length) {
@@ -214,7 +219,11 @@ export function TaskView(props: {
     setOutcomeErr(null);
     api.setOutcome(props.task.id, body).catch((e) => setOutcomeErr(String((e as Error).message ?? e)));
   };
-  const [tab, setTab] = useState<"chat" | "overview" | "diff" | "terminal" | "artifacts">("chat");
+  const [tab, setTab] = useState<"now" | "chat" | "overview" | "diff" | "terminal" | "artifacts">(firstTab(props.task));
+  // The Task went on (answered, resumed): 「いま」 is gone from the tabs, so the conversation takes its place
+  useEffect(() => {
+    if (tab === "now" && firstTab(props.task) !== "now") setTab("chat");
+  }, [tab, props.task.status, props.task.outcome, props.task.queuedAt, props.task.resumeAt, props.task.reviewedAt]);
   // The 状況 tab reads nothing until it is first opened, then stays mounted (hidden) so a switch back is instant.
   const [overviewOpened, setOverviewOpened] = useState(false);
   // The 成果物 tab's count, known before the tab is opened; the tab itself reports changes, and an agent's own
@@ -232,7 +241,10 @@ export function TaskView(props: {
   }, [props.task.id, savedRows]);
   // A hidden conversation measures as "at the end"; back on 会話, measure it again (found in review).
   useEffect(() => {
-    if (tab === "chat") checkEnd();
+    if (tab !== "chat") return;
+    if (endOwed.current) endRef.current?.scrollIntoView({ block: "end" });
+    endOwed.current = false;
+    checkEnd();
   }, [tab]);
   // The shell starts when the tab is first opened, not for every task looked at; after that it stays mounted (hidden).
   const [terminalOpened, setTerminalOpened] = useState(false);
@@ -284,7 +296,7 @@ export function TaskView(props: {
     setDiff(null);
     setOpenFile(null);
     setImportDetail(null);
-    setTab("chat"); setTerminalOpened(false); setOverviewOpened(false);
+    setTab(firstTab(props.task)); setTerminalOpened(false); setOverviewOpened(false);
   }, [props.task.id]);
   // The artifact to show on the 成果物 tab: from Insights' report list (the effect below) or a row of the
   // conversation. The sequence makes the same artifact open again on a second press, after another one was picked on the tab.
@@ -383,6 +395,9 @@ export function TaskView(props: {
         <div className="task-tabs">
           {tab === "chat" && <MdViewToggle />}
           <nav className="subtabs">
+            {firstTab(props.task) === "now" && <button className={tab === "now" ? "on" : ""} onClick={() => setTab("now")}>
+              {t(m.tabNow)}
+            </button>}
             <button className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")}>
               {t(m.tabChat)}
             </button>
@@ -427,6 +442,8 @@ export function TaskView(props: {
           ))}
         </div>
       )}
+
+      {firstTab(props.task) === "now" && <TaskNow task={props.task} stops={props.detail?.stopSummary ?? []} stopMark={props.stopMark} hidden={tab !== "now"} onError={props.onError} onChoices={setTaskChoices} onOpenTask={props.onOpenTask} />}
 
       {!cloud && overviewOpened && <TaskOverview task={props.task} hidden={tab !== "overview"} />}
 
@@ -475,10 +492,11 @@ export function TaskView(props: {
       <CreatedIssues rows={props.detail?.createdRows ?? []} onStarted={props.onStarted} onOpenTask={(id) => props.onOpenTask?.(id)} onError={props.onError} />
       {props.detail?.stopSummary && props.detail.stopSummary.length > 0 && <Stops stops={props.detail.stopSummary} issue={props.task.id} />}
       {!cloud && <DeviceAuth auth={props.deviceAuth} onError={props.onError} />}
-      {!cloud && <TaskAsks task={props.task} stops={props.detail?.stopSummary ?? []} onError={props.onError} onChoices={setTaskChoices} />}
+      {!cloud && <TaskAsks task={props.task} stops={props.detail?.stopSummary ?? []} pick={taskAsks} hidden={tab === "now"} onError={props.onError} onChoices={setTaskChoices} />}
       {/* onSend shows its own error, so the buttons do not show it a second time */}
       {!cloud && <PresetReplies taskId={props.task.id} replies={repliesFor(props.task.status, props.stopMark, taskChoices ?? true)} onSend={(text) => props.onSend(text).catch(() => undefined)} onError={props.onError} />}
-      {transcript.pending.map((p) => {
+      {/* on 「いま」 an approval is answered with the 判断待ち screen's card there, not with a second control */}
+      {tab !== "now" && transcript.pending.map((p) => {
         return (
           <div key={p.id} className="perm" role="alertdialog">
             <div>
@@ -654,78 +672,4 @@ function TranscriptItem(props: {
 
 function permLabel(k: "exec" | "write" | "network" | "other") {
   return { exec: t(m.permExec), write: t(m.permWrite), network: t(m.permNetwork), other: t(m.permOther) }[k];
-}
-
-/**
- * The Task's open operational checks and the stops a person answers, with the 判断待ち screen's buttons: a choice
- * or a grant goes as the person's reply, as it does there. Read again whenever the Task changes and after an answer —
- * only while it can have one (stopped 要対応, or a stop a person decides), so an ordinary Task's screen asks nothing more.
- */
-function TaskAsks(props: { task: Task; stops: StopSummary[]; onError: (msg: string) => void; onChoices: (has: boolean | null) => void }) {
-  const [asks, setAsks] = useState<Ask[]>([]);
-  const [busy, setBusy] = useState(false);
-  const id = props.task.id;
-  // only the newest read is shown: an older one answering late would bring back a list from before the Task changed
-  const reads = useRef(0);
-  const load = () => {
-    const n = ++reads.current;
-    api.asks().then(
-      (l) => {
-        if (n !== reads.current) return;
-        setAsks(taskAsks(l.asks, id));
-        readOnce.current = true;
-        // the Task's screen draws its one-press replies beside this: told whether a question of this Task (in the whole
-        // list: a wait past its limit, its Issue's ## 判断待ち) has choices or a grant to press
-        props.onChoices(hasChoices(l.asks, id, props.task.stage ? { workspaceId: props.task.workspaceId, issue: props.task.stage.issue } : null));
-      },
-      // not read: what an earlier read of this Task said stands (its cards are still on screen); with none, the replies
-      // are offered as before (the Task's own box still takes any reply)
-      () => n === reads.current && !readOnce.current && props.onChoices(false),
-    );
-  };
-  // another Task's answer does not stand for this one's
-  const readOnce = useRef(false);
-  useEffect(() => {
-    readOnce.current = false;
-    props.onChoices(null);
-  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const cur = props.task;
-  const may = (cur.outcome === "needs_action" && (cur.status === "waiting" || !isWorkingStatus(cur.status)) && cur.status !== "idle") || props.stops.some((s) => s.next === "decide");
-  useEffect(() => {
-    if (may) load();
-    else {
-      reads.current++;
-      setAsks([]);
-      props.onChoices(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, cur.updatedAt, cur.status, may]);
-  const answer = (x: Ask, a: AskAnswer, policy?: PolicyInput) => {
-    if (busy) return;
-    setBusy(true);
-    api
-      .answerAsk(x.id, a, policy)
-      // a reply the Task refused (its budget) is a 200 whose resume failed: said, as the 判断待ち screen's badge says it
-      .then((r) => r.ask?.resume?.state === "failed" && props.onError(r.ask.resume.reason ? t(m.resumeFailedWhy, { reason: r.ask.resume.reason }) : t(m.resumeFailed)))
-      .catch((e) => props.onError(String((e as Error).message ?? e)))
-      .finally(() => {
-        setBusy(false);
-        load();
-      });
-  };
-  if (!asks.length) return null;
-  return (
-    <div className="task-asks">
-      {asks.map((x) => (
-        <section key={x.id} className="card ask" data-ask={x.id}>
-          <div className="ask-tags">
-            <span className={`badge ask-kind ask-kind-${x.kind}`}>{KIND_LABEL[x.kind]}</span>
-            <span className={`badge ask-state ask-state-${x.state}`}>{STATE_LABEL[x.state]}</span>
-          </div>
-          <b>{x.question ?? x.reason}</b>
-          <AnswerArea key={x.id} ask={x} busy={busy} onAnswer={(a, policy) => answer(x, a, policy)} />
-        </section>
-      ))}
-    </div>
-  );
 }

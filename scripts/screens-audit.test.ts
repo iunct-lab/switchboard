@@ -67,6 +67,10 @@ describe("screens-audit", () => {
   test("screens: every header tab and the Backlog's three layouts; the Task only when there is one", () => {
     expect(screens("task_1").map((s) => s.name)).toEqual(["home", "task", "task-overview", "ledger", "insights", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "resources", "schedules", "approvals", "settings"]);
     expect(screens(null).map((s) => s.name)).not.toContain("task");
+    // 「いま」 is pictured on the Task that waits, and found by the name 状況 so the extra tab does not move it
+    expect(screens("task_1", "task_2").map((s) => s.name).slice(0, 4)).toEqual(["home", "task", "task-overview", "task-now"]);
+    expect(screens("task_1", "task_2").find((s) => s.name === "task-now")!.path).toBe("/task/task_2");
+    expect(screens("task_1").map((s) => s.name)).not.toContain("task-now");
     expect(screens(null).find((s) => s.name === "backlog-queue")).toEqual({ name: "backlog-queue", path: "/backlog", layout: "queue" });
     // the selected states open on the layout they select in, and only they have something to run before the measuring
     const prepared = screens(null).filter((s) => s.prepare);

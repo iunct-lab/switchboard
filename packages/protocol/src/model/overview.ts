@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { RunnerId } from "../events.ts";
+import { WaitKind } from "./waits.ts";
+import { JobKind, JobStatus } from "./job.ts";
 
 /** One child Task of the Issue a Task runs, with the stored pull requests that name it and when this Task's record first and last named it. */
 export const OverviewChild = z.object({
@@ -68,6 +70,28 @@ export const StoredTaskSummary = z.object({
 });
 export type StoredTaskSummary = z.infer<typeof StoredTaskSummary>;
 
+/**
+ * One step of the way from a Task's wait to what holds it, as the record gives it (core's wait-chain.ts): a kind and values,
+ * never a sentence (the screen words it). `task` = a Task on the way, in the list's four states; `wait` = what the Task waits
+ * for (`url` = the PR / Issue, null = none stored); `job` = a job it asked for (`position` = its place among the runs waiting
+ * for a heavy slot, from 1; null = not waiting for one); `holder` = a run using a slot (`taskId` null = no Task named); `ask` =
+ * the person is asked: open the Task that holds the question, or the Issue when no Task does; `end` = nothing more is known
+ * (`unknown`), the way came back to a Task already on it (`loop`), or the steps' limit was reached (`depth`).
+ */
+export const ChainStep = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("task"), taskId: z.string(), title: z.string(), state: z.enum(["needs", "active", "waits", "ended"]) }),
+  z.object({ kind: z.literal("wait"), wait: z.object({ kind: WaitKind, key: z.string(), label: z.string(), since: z.number() }), url: z.string().nullable() }),
+  z.object({ kind: z.literal("job"), id: z.number().int(), jobKind: JobKind, pr: z.number().int(), status: JobStatus, position: z.number().int().nullable(), since: z.number() }),
+  z.object({ kind: z.literal("holder"), name: z.string(), taskId: z.string().nullable(), title: z.string().nullable(), since: z.number() }),
+  z.object({ kind: z.literal("ask"), taskId: z.string().nullable(), url: z.string().nullable() }),
+  z.object({ kind: z.literal("end"), why: z.enum(["unknown", "loop", "depth"]) }),
+]);
+export type ChainStep = z.infer<typeof ChainStep>;
+
+/** The way from one wait of a Task (`key`: the wait's key) to what holds it, the Task's own wait first. */
+export const WaitChain = z.object({ key: z.string(), steps: z.array(ChainStep) });
+export type WaitChain = z.infer<typeof WaitChain>;
+
 /** `GET /api/tasks/:id/overview`: the Task's situation, built from its whole record each time it is asked for. */
 export const TaskOverview = z.object({
   what: z.object({
@@ -102,5 +126,7 @@ export const TaskOverview = z.object({
   summary: StoredTaskSummary.nullable(),
   /** Tool calls recorded after the summary's `seq` (all of them when there is no summary). */
   sinceSummary: z.number().int(),
+  /** The way from each of the Task's waits for a PR, an Issue, a job, a date or a stop to what holds it; made from the record only, never from the summary. */
+  chains: z.array(WaitChain),
 });
 export type TaskOverview = z.infer<typeof TaskOverview>;

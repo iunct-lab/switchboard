@@ -1,5 +1,5 @@
-import type { Ask, AskAnswer, AskBatch, PendingApproval, PolicyInput, PolicyScope, WaitKind } from "@switchboard/protocol";
-import { choiceKey, isRecommendedChoice } from "@switchboard/protocol";
+import type { Ask, AskAnswer, AskBatch, PendingApproval, PolicyInput, PolicyScope, StopSummary, Task, WaitKind } from "@switchboard/protocol";
+import { choiceKey, isRecommendedChoice, isWorkingStatus } from "@switchboard/protocol";
 import { issueHref } from "./backlogSync.ts";
 import { jstClock, jstDay } from "./time.ts";
 import { t } from "./i18n.ts";
@@ -409,6 +409,17 @@ export const hasChoices = (asks: Ask[], taskId: string, stage: { workspaceId: st
 
 /** The questions of one Task its screen answers: its open operational checks and stops a person answers. */
 export const taskAsks = (list: Ask[], taskId: string) => list.filter((a) => a.task?.id === taskId && (a.kind === "check" || a.kind === "stop") && a.state === "open" && a.needs === "person" && !isReplyAsk(a));
+
+/**
+ * Whether a Task's screen reads the open questions for it: the 「いま」 tab (`always`: drawn only for a 要対応 or 待機中
+ * Task, whose approvals and waits past their limit are not told by the stored outcome or a stop) always does; the
+ * conversation only while the Task can have one (stopped 要対応, or a stop a person decides).
+ */
+export const readsTaskAsks = (task: Pick<Task, "outcome" | "status">, stops: Pick<StopSummary, "next">[], always: boolean): boolean =>
+  always || (task.outcome === "needs_action" && (task.status === "waiting" || !isWorkingStatus(task.status)) && task.status !== "idle") || stops.some((s) => s.next === "decide");
+
+/** The questions the 「いま」 tab of a Task answers: its open approvals, checks, stops and waits past their limit that a person answers (`taskAsks` and the approvals the conversation draws as its own cards). */
+export const nowAsks = (list: Ask[], taskId: string) => list.filter((a) => a.task?.id === taskId && (a.kind === "approval" || a.kind === "check" || a.kind === "stop" || a.kind === "wait") && a.state === "open" && a.needs === "person" && !isReplyAsk(a));
 
 /** The line made for a Task that needs the person and has no question of its own (`reply:<taskId>@<statusAt>`): the Task's screen has the box for it. */
 export const isReplyAsk = (a: Pick<Ask, "id">): boolean => a.id.startsWith("reply:");

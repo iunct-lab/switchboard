@@ -7,6 +7,7 @@ import { measureFootprint } from "../footprint.ts";
 import { skillCommandTitle } from "../suggest-title.ts";
 import { evalRequestDraft } from "../evals.ts";
 import { overviewOf, storedBacklogOf } from "../task-overview.ts";
+import { chainFactsOf, waitChains } from "../wait-chain.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
 import { otherMachineOf } from "../machine.ts";
@@ -33,7 +34,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
   const overviewNow = (t: Task): TaskOverview => {
     const events = sc.db.listEvents(t.id);
     const summary = sc.db.taskSummary(t.id);
-    return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events)), summary, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0) };
+    return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events)), summary, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: waitChains(t, chainFactsOf(sc.db)) };
   };
   const inReleaseFolder = (dir: string | undefined): boolean => {
     if (dir === undefined) return false;

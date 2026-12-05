@@ -1,0 +1,193 @@
+import { describe, expect, test } from "bun:test";
+import type { Ask, ChainStep, WaitRecord, Task, TaskOutcome, TaskOverview, TaskStatus, WaitChain } from "@switchboard/protocol";
+import { chainRows, firstTab, nowRows, oddWaits } from "./taskNow.ts";
+import { waitsOf } from "../../../packages/core/src/waits.ts";
+
+const NOW = Date.UTC(2026, 11, 3, 3, 0, 0);
+const task = (status: TaskStatus, outcome: TaskOutcome, over: Partial<Task> = {}) => ({ status, outcome, reviewedAt: null, queuedAt: null, resumeAt: null, executionMode: "local" as const, ...over });
+const overview = (summary: TaskOverview["summary"], sinceSummary = 0): TaskOverview => ({
+  what: { firstRequest: "最初の依頼", stage: null, runner: "claude", model: null, backlog: null, backlogMissing: false },
+  now: null,
+  counts: { turns: 3, tools: 120, toolFailures: 4, elapsedMs: 3_725_000, waitedMs: 90_000, stops: 2, denials: 1 },
+  notable: [],
+  turns: [],
+  lastSeq: 10,
+  summary,
+  sinceSummary,
+  chains: [],
+});
+const stored = (over: Partial<NonNullable<TaskOverview["summary"]>> = {}): NonNullable<TaskOverview["summary"]> => ({
+  summary: { now: "レビューの返事を待っている", next: "返事が来たら直す", done: ["型を足した", "テストを書いた"], changes: [] },
+  seq: 10,
+  at: NOW,
+  by: { runner: "claude", model: "claude-haiku-5-5" },
+  error: null,
+  errorAt: null,
+  ...over,
+});
+
+describe("最初のタブ", () => {
+  test("a Task that needs the person or is on hold opens on 「いま」; one that runs or has ended opens on the conversation", () => {
+    expect(firstTab(task("done", "needs_action"))).toBe("now"); // 要対応
+    expect(firstTab(task("waiting", "finished"))).toBe("now"); // an open approval
+    expect(firstTab(task("done", "failed"))).toBe("now");
+    expect(firstTab(task("done", "waits"))).toBe("now"); // 待機中
+    expect(firstTab(task("running", "needs_action"))).toBe("chat"); // 実行中
+    expect(firstTab(task("done", "finished"))).toBe("chat"); // 終了
+    expect(firstTab(task("done", "needs_action", { reviewedAt: 5 }))).toBe("chat"); // 確認済み = 終了
+    expect(firstTab(task("aborted", "needs_action"))).toBe("chat");
+  });
+
+  test("a Cloud Task has no records to make the situation from: the conversation", () => {
+    expect(firstTab(task("done", "needs_action", { executionMode: "cloud" }))).toBe("chat");
+  });
+});
+
+describe("「いま」の行", () => {
+  test("the state's word, and the summary's conclusion, what is done, what comes next, who wrote it and how far the record went since", () => {
+    const r = nowRows(task("done", "waits"), overview(stored(), 7), NOW);
+    expect(r.state).toBe("待機中");
+    expect(r.headline).toBe("レビューの返事を待っている");
+    expect(r.done).toEqual(["型を足した", "テストを書いた"]);
+    expect(r.next).toBe("返事が来たら直す");
+    expect(r.stamp).toEqual({ by: "claude-haiku-5-5 · 12:00 時点", since: "このあと 7 回進んでいます" });
+    expect(r.failure).toBeNull();
+    expect(nowRows(task("done", "needs_action"), overview(stored()), NOW).state).toBe("要対応");
+  });
+
+  test("with no summary — not read yet, none made — only the state's word stands and nothing throws", () => {
+    for (const o of [null, overview(null)]) {
+      expect(nowRows(task("done", "needs_action"), o, NOW)).toEqual({ state: "要対応", headline: null, done: [], next: null, stamp: null, failure: null });
+    }
+  });
+
+  test("a summary that failed says why, and a failed first try (no sentences) still gives the state", () => {
+    const failed = nowRows(task("done", "waits"), overview(stored({ error: "時間切れ", errorAt: NOW })), NOW);
+    expect(failed.failure).toBe("要約を作れませんでした（時間切れ）");
+    expect(failed.headline).toBe("レビューの返事を待っている");
+    const none = nowRows(task("done", "waits"), overview({ ...stored({ error: "時間切れ", errorAt: NOW }), summary: null }), NOW);
+    expect(none).toMatchObject({ state: "待機中", headline: null, done: [], next: null, failure: "要約を作れませんでした（時間切れ）" });
+  });
+});
+
+test("a Task whose wait is past its limit is 要対応 in the lists, and 「いま」 says the same", () => {
+  const now = 1_000_000;
+  const t = { status: "done" as const, outcome: "waits" as const, reviewedAt: null, queuedAt: null, resumeAt: null, waits: [{ kind: "depends" as const, key: "pr#1", label: "PR #1", since: 0, until: now - 1 }] };
+  expect(nowRows(t, null, now).state).toBe("要対応");
+});
+
+const HOUR = 3_600_000;
+const wait = (key: string, label = key, url: string | null = null): ChainStep => ({ kind: "wait", wait: { kind: "depends", key, label, since: NOW - 2 * HOUR }, url });
+const chain = (key: string, steps: ChainStep[]): WaitChain => ({ key, steps });
+const peer = (taskId: string, title: string, state: "needs" | "active" | "waits" | "ended" = "waits"): ChainStep => ({ kind: "task", taskId, title, state });
+
+describe("止めている元までの道筋", () => {
+  test("the source is on top and the Task itself is the line under them; a question opens the Task that holds it", () => {
+    const [b] = chainRows([chain("pr#9", [wait("pr#9", "PR #9", "https://example.test/pull/9"), peer("t2", "別の実装", "needs"), { kind: "ask", taskId: "t2", url: null }])], NOW);
+    expect(b!.rows.map((r) => r.text)).toEqual(["利用者への問い", "Task「別の実装」（要対応）", "PR #9 のマージ · 2 時間 待っている"]);
+    expect(b!.rows[0]).toMatchObject({ link: { taskId: "t2" }, linkLabel: "問いへ移る" });
+    expect(b!.rows[2]).toMatchObject({ link: { url: "https://example.test/pull/9" }, linkLabel: "開く" });
+    expect(b!.self).toBe("この Task — PR #9 のマージ を待って止まっている");
+  });
+
+  test("a Task that is running is a line that opens its screen", () => {
+    const [b] = chainRows([chain("pr#9", [wait("pr#9"), peer("t2", "動いている実装", "active")])], NOW);
+    expect(b!.rows[0]).toMatchObject({ text: "Task「動いている実装」（実行中）", link: { taskId: "t2" } });
+  });
+
+  test("a job in line says its place, and the runs using the slots follow: one in line + two running = three lines", () => {
+    const [b] = chainRows([
+      chain("job#3", [
+        { kind: "job", id: 3, jobKind: "review", pr: 12, status: "running", position: 2, since: NOW - HOUR },
+        { kind: "holder", name: "local-ci", taskId: "t5", title: "CI を回す Task", since: NOW - HOUR },
+        { kind: "holder", name: "typecheck", taskId: null, title: null, since: NOW - HOUR },
+      ]),
+    ], NOW);
+    expect(b!.rows.map((r) => r.text)).toEqual(["使っている: typecheck", "使っている: local-ci（CI を回す Task）", "頼んだ仕事（見直し PR #12） · 順番待ち（2 番目）"]);
+    expect(b!.rows[1]!.link).toEqual({ taskId: "t5" });
+    expect(b!.rows[0]!.link).toBeNull();
+  });
+
+  test("a job not in line says what it is doing", () => {
+    const row = (status: "running" | "pass" | "fail" | "aborted") => chainRows([chain("job#3", [{ kind: "job", id: 3, jobKind: "local-ci", pr: 1, status, position: null, since: NOW }])], NOW)[0]!.rows[0]!.text;
+    expect(row("running")).toContain("動いている");
+    expect(row("fail")).toContain("失敗で終わっている");
+  });
+
+  test("no owner, a circle and the steps' limit end in their own words, and open nowhere", () => {
+    const end = (why: "unknown" | "loop" | "depth") => chainRows([chain("pr#9", [wait("pr#9"), { kind: "end", why }])], NOW)[0]!.rows[0]!;
+    expect(end("unknown")).toMatchObject({ text: "ここから先は分からない", link: null });
+    expect(end("loop").text).toBe("待ちが輪になっている");
+    expect(end("depth").text).toBe("ここから先は辿っていない");
+  });
+
+  test("a way of four Tasks is four lines under its end, source first; a wait's address that is not a web address opens nowhere", () => {
+    const [b] = chainRows([chain("issue#1", [wait("issue#1", "Issue #1", "javascript:alert(1)"), peer("a", "A"), peer("b", "B"), peer("c", "C"), peer("d", "D"), { kind: "end", why: "depth" }])], NOW);
+    expect(b!.rows.map((r) => r.text)).toEqual(["ここから先は辿っていない", "Task「D」（待機中）", "Task「C」（待機中）", "Task「B」（待機中）", "Task「A」（待機中）", "Issue #1 が閉じる · 2 時間 待っている"]);
+    expect(b!.rows[5]!.link).toBeNull();
+  });
+
+  test("a date and a promotion are worded as the list words them", () => {
+    const [d, p] = chainRows([chain("after:2026-12-06T00:00:00Z", [wait("after:2026-12-06T00:00:00Z")]), chain("stop1:promoted#abc", [wait("stop1:promoted#abc")])], NOW);
+    expect(d!.self).toContain("まで を待って");
+    expect(p!.self).toBe("この Task — 昇格 を待って止まっている");
+  });
+});
+
+describe("想定外の印", () => {
+  const ask = (id: string, over: Partial<Ask> = {}) => ({ id, kind: "wait", state: "open", needs: "person", task: { id: "t1", title: "T" }, ...over }) as unknown as Ask;
+  const odd = (cause: string, key = "job#3") => ask(`waitodd:t1:${key}@1`, { wait: { kind: "job", key, unexpected: { cause, word: "見直し" } } });
+  const t1 = { id: "t1", waits: [{ kind: "job" as const, key: "job#3", label: "頼んだ仕事", since: NOW - 3 * HOUR, until: NOW + HOUR }] };
+  const usual = { usual: [{ key: "job#3", medianMs: 30 * 60_000, slowAt: NOW - 1, n: 20 }] };
+  const chains = [chain("job#3", [{ kind: "job", id: 3, jobKind: "review", pr: 4, status: "running", position: 1, since: NOW }, { kind: "holder", name: "x", taskId: "t9", title: null, since: NOW }])];
+
+  test("each mark has its words, what holds it, how long it has waited and how long it usually takes, and where the source is", () => {
+    const slow = oddWaits([odd("slow")], t1, NOW, usual, chains)[0]!;
+    expect(slow).toMatchObject({ mark: "想定外の待ち", cause: "いつもより長い", source: "見直し", time: "3 時間 待っている（ふつうは 30 分）", origin: { link: { taskId: "t9" } } });
+    expect(oddWaits([odd("idle-other")], t1, NOW, null)[0]!.cause).toBe("相手が動いていない");
+    expect(oddWaits([odd("lost")], t1, NOW, null)[0]).toMatchObject({ cause: "通知が来ない", time: "3 時間 待っている", origin: null });
+  });
+
+  test("a wait past its limit and a wait whose conditions are met have their own marks, with no cause", () => {
+    expect(oddWaits([ask("waitover:t1:job#3@1", { wait: { kind: "job", key: "job#3" } })], t1, NOW)[0]).toMatchObject({ mark: "上限を過ぎた", cause: null, source: null });
+    // a met wait's question names its conditions, not a wait: the Task's record of the wait those conditions name gives the time
+    expect(oddWaits([ask("waitmet:t1:k@1", { conditions: [{ key: "job#3", value: "done", met: true }] })], t1, NOW)[0]).toMatchObject({ mark: "条件は済んだのに再開していない", time: "3 時間 待っている", what: expect.stringContaining("頼んだ仕事") });
+    // as the daemon keeps it: a stop whose conditions all met has one wait keyed by the stop's id, which the question does not name
+    const metTask = { id: "t1", waits: [{ kind: "stop" as const, key: "s1", label: "s1", since: NOW - 5 * HOUR, until: NOW + HOUR }] };
+    expect(oddWaits([ask("waitmet:t1:k@1", { at: NOW - HOUR, conditions: [{ key: "pr#1", value: "merged", met: true }] })], metTask, NOW)[0]).toMatchObject({ time: "1 時間 待っている", what: expect.stringContaining("PR #1"), origin: null });
+  });
+
+  test("each marked wait has its own line, naming its wait; the source never opens the Task being viewed", () => {
+    const two = { id: "t1", waits: [...t1.waits, { kind: "depends" as const, key: "pr#5", label: "PR #5", since: NOW - HOUR, until: NOW - 1 }] };
+    const self = [chain("pr#5", [wait("pr#5", "PR #5"), peer("t1", "T"), { kind: "end", why: "loop" }])];
+    const lines = oddWaits([odd("slow"), ask("waitover:t1:pr#5@1", { wait: { kind: "depends", key: "pr#5" } })], two, NOW, null, self);
+    expect(lines.map((x) => x.mark)).toEqual(["想定外の待ち", "上限を過ぎた"]);
+    expect(lines.map((x) => x.time)).toEqual(["3 時間 待っている", "1 時間 待っている"]);
+    expect(lines[1]!.what).toContain("PR #5");
+    expect(lines[1]!.origin?.link).not.toEqual({ taskId: "t1" });
+  });
+
+  test("no mark when the Task's questions are not such a wait: another Task's, an answered one, an ordinary question", () => {
+    expect(oddWaits([], t1, NOW)).toEqual([]);
+    expect(oddWaits([ask("stop:x", { kind: "stop" })], t1, NOW)).toEqual([]);
+    expect(oddWaits([{ ...odd("slow"), state: "answered" } as Ask], t1, NOW)).toEqual([]);
+    expect(oddWaits([{ ...odd("slow"), task: { id: "t2", title: "U" } } as Ask], t1, NOW)).toEqual([]);
+  });
+});
+
+// the wait the daemon keeps for a stop whose conditions all met, read with the daemon's own waitsOf
+test("conditions met, nothing resumed: the Task still records the wait, so 「いま」 says how long it has waited", () => {
+  const tk = { id: "t1", status: "done", outcome: "waits", reviewedAt: null, resumeAt: null, queuedAt: null, executionMode: "local", statusAt: NOW - 5 * HOUR, updatedAt: NOW - 5 * HOUR };
+  const stop = { id: "s1", reason: "depends", op: "merge", target: "#1", state: "waiting", at: NOW - 5 * HOUR, actions: [], work: { taskId: "t1" }, conditions: [{ key: "pr#1", value: "merged", met: true }] };
+  const waits: WaitRecord[] = waitsOf({ task: tk as never, stops: [stop as never], files: [], lastEventAt: null, superseded: false, queue: null, now: NOW, bounds: { silentMs: HOUR, ownMs: 24 * HOUR, othersMs: 72 * HOUR, graceMs: HOUR } as never });
+  // the record the daemon keeps for this stop: one wait, keyed by the stop's id (a met condition makes no wait)
+  expect(waits.map((w) => w.key)).toEqual(["s1"]);
+  const ask = { id: `waitmet:t1:k@${NOW - HOUR}`, kind: "wait", state: "open", needs: "person", task: { id: "t1", title: "T" }, at: NOW - HOUR, conditions: stop.conditions };
+  expect(oddWaits([ask as unknown as Ask], { id: "t1", waits }, NOW)[0]!.time).not.toBeNull();
+});
+
+test("a met date wait is named with its date", () => {
+  const ask = { id: `waitmet:t1:k@${NOW - HOUR}`, kind: "wait", state: "open", needs: "person", task: { id: "t1", title: "T" }, at: NOW - HOUR, conditions: [{ key: "after", value: "2026-12-04T00:00:00Z", met: true }] };
+  const [line] = oddWaits([ask as unknown as Ask], { id: "t1", waits: [{ kind: "stop", key: "s1", label: "s1", since: NOW - 2 * HOUR, until: NOW }] }, NOW);
+  expect(line!.what).toMatch(/12\D+0?4/);
+});

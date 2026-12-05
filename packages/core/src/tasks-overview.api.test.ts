@@ -152,3 +152,22 @@ test("要約の POST: 失敗は 502 で理由を返し前の要約は残る。�
   expect((await fetch(`${base}/api/tasks/tsk_cloud/overview/summary`, { method: "POST" })).status).toBe(404);
   expect((await fetch(`${base}/api/tasks/nope/overview/summary`, { method: "POST" })).status).toBe(404);
 });
+
+test("chains: PR を待つ Task の応答に、持ち主の Task と問いまでの道筋が載り、読んでも要約は呼ばれない", async () => {
+  const ws = core.db.getTask("tsk_stage")!.workspaceId;
+  core.db.insertTask(mkTask("tsk_waiter", ws, null));
+  core.db.insertTask(mkTask("tsk_owner", ws, { issue: 7133, action: "direct" }));
+  core.db.sqlite.query("UPDATE tasks SET status = 'waiting', outcome = 'needs_action' WHERE id = ?").run("tsk_owner");
+  core.db.setTaskWaits("tsk_waiter", [{ kind: "depends", key: "pr#9001", label: "PR #9001", since: 1000, until: 2000 }, { kind: "person", key: "person", label: "利用者の対応", since: 1000, until: 2000 }]);
+  const calls = summarize.calls, gh = ghCalls.length;
+  for (let i = 0; i < 3; i++) await overview("tsk_waiter");
+  const o = await overview("tsk_waiter");
+  expect(o.chains).toEqual([{ key: "pr#9001", steps: [
+    { kind: "wait", wait: { kind: "depends", key: "pr#9001", label: "PR #9001", since: 1000 }, url: "https://github.com/acme/overview/pull/9001" },
+    { kind: "task", taskId: "tsk_owner", title: "t", state: "needs" },
+    { kind: "ask", taskId: "tsk_owner", url: null },
+  ] }]);
+  expect(summarize.calls).toBe(calls);
+  expect(ghCalls.length).toBe(gh);
+  expect((await overview("tsk_plain")).chains).toEqual([]);
+});

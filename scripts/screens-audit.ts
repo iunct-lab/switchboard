@@ -16,6 +16,7 @@
  */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { taskLane } from "../packages/protocol/src/index.ts";
 import { join, resolve } from "node:path";
 
 export type Width = "phone" | "pc";
@@ -46,14 +47,15 @@ const SELECT_ONE = afterRows("[data-select]", "document.querySelector('[data-sel
 /** The first row ticked, then the PR-after-daemon button, which opens its confirmation; 「始める」 is not pressed. */
 const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...document.querySelectorAll('[data-select]')]) { b.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelector('[data-select-drive]:not([disabled])')) break; b.click(); } document.querySelector('[data-select-drive]:not([disabled])')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('dialog[data-drive-confirm][open]')) throw new Error('the drive confirmation did not open (no PBI with exactly one Task in this data)');`);
 
-/** The Task screen's 状況 tab, opened (the tab is the one after 会話). */
-const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')][1]; tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
+/** The Task screen's 状況 tab, opened (found by its name: a Task that waits has 「いま」 before 会話). */
+const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')].find((b) => b.textContent.trim() === '状況'); tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
 
-/** The header's screens and the Backlog's three layouts; `task` opens the newest stage Task (`taskId`). */
-export function screens(taskId: string | null): Screen[] {
+/** The header's screens and the Backlog's three layouts; `task` opens the newest stage Task (`taskId`), `task-now` the newest Task that waits on the person or is on hold (`nowTaskId`; it opens on 「いま」). */
+export function screens(taskId: string | null, nowTaskId: string | null = null): Screen[] {
   return [
     { name: "home", path: "/" },
     ...(taskId ? [{ name: "task", path: `/task/${taskId}` }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
+    ...(nowTaskId ? [{ name: "task-now", path: `/task/${nowTaskId}` }] : []),
     { name: "ledger", path: "/ledger" },
     { name: "insights", path: "/insights" },
     { name: "backlog-list", path: "/backlog", layout: "list" as const },
@@ -321,7 +323,8 @@ async function main() {
     );
     const base = `http://127.0.0.1:${core.server.port}`;
     const task = core.db.listTasks().filter((t) => t.stage).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
-    const list = screens(task).filter((s) => !args.screens || args.screens.includes(s.name));
+    const nowTask = core.db.listTasks().filter((t) => t.executionMode !== "cloud" && ["needs", "waits"].includes(taskLane(t))).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
+    const list = screens(task, nowTask).filter((s) => !args.screens || args.screens.includes(s.name));
     chrome = Bun.spawn([chromeBin, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
     const until = async <T>(f: () => T | Promise<T>, label: string): Promise<NonNullable<T>> => {
       for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
