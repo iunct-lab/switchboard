@@ -276,7 +276,7 @@ export function scanTmp(root: string, judge: TmpJudge, now = Date.now(), mode: T
 }
 
 /** Gives this user's folders under `path` the rights rmSync needs. Symbolic links are not followed; what cannot be changed is left for rmSync to fail on. */
-function makeWritable(path: string, rootDev: number, devOf: NonNullable<TmpJudge["dev"]>) {
+export function makeWritable(path: string, rootDev: number, devOf: NonNullable<TmpJudge["dev"]>) {
   const dirs = [path];
   while (dirs.length) {
     const dir = dirs.pop()!;
@@ -338,4 +338,32 @@ export function cleanTmp(root: string, names: string[], judge: TmpJudge, now = D
 export function sweepTmp(root: string, judge: TmpJudge, now = Date.now()): TmpSweep {
   const r = cleanTmp(root, scanTmp(root, judge, now).cleanable.names, judge, now);
   return { at: now, removed: r.removed.length, freedBytes: r.freedBytes, skipped: r.skipped.length };
+}
+
+/** The columns of a line of `disk-history.tsv`, in the order `aws/host/archive.sh` writes them. */
+export const DISK_RECORD_COLUMNS = ["date", "used", "free", "db", "snapshots", "switchboard", "transcripts", "cache", "os", "swap", "docker", "runner", "repos", "other", "tasktmp"] as const;
+const NOT_PLACES = new Set(["date", "used", "free", "os", "swap"]);
+
+/**
+ * The biggest place the root disk's daily record names, from its last line (MB): the one place a person can act on. Not measured
+ * here (`du` on every status would be a walk of the disk). A line from before the last columns were added reads them as empty.
+ * Null when there is no record.
+ */
+export function largestPlace(sbHome: string): { place: string; mb: number; day: string } | null {
+  let text: string;
+  try {
+    text = readFileSync(join(sbHome, "disk-history.tsv"), "utf8");
+  } catch {
+    return null;
+  }
+  const last = text.split("\n").filter((l) => l.trim()).at(-1);
+  if (!last) return null;
+  const cells = last.split("\t");
+  let best: { place: string; mb: number; day: string } | null = null;
+  DISK_RECORD_COLUMNS.forEach((place, i) => {
+    const n = Number(cells[i]);
+    if (NOT_PLACES.has(place) || !Number.isFinite(n) || cells[i] === "" || cells[i] === undefined) return;
+    if (!best || n > best.mb) best = { place, mb: n, day: cells[0]! };
+  });
+  return best;
 }

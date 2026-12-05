@@ -5,6 +5,7 @@ import { jstClock, jstDay } from "./time.ts";
 import { t } from "./i18n.ts";
 import { panels as pm } from "./i18n/panels.ts";
 import { task as m } from "./i18n/task.ts";
+import { common } from "./i18n/common.ts";
 
 /** 判断待ち: what each kind of question is called on screen. */
 export const KIND_LABEL: Record<Ask["kind"], string> = {
@@ -25,17 +26,27 @@ export function cardState(x: Ask, waitAnswer: "stop" | "keep" | undefined): Ask[
   return waitAnswer ? "answered" : x.state;
 }
 
-type GroupKey = "person" | "proceeding" | "auto" | "done";
+type GroupKey = "person" | "proceeding" | "waiting" | "auto" | "done";
 const GROUPS: Array<{ key: GroupKey; label: string }> = [
   { key: "person", label: t(m.groupPerson) },
   { key: "proceeding", label: t(m.groupProceeding) },
-  { key: "auto", label: t(m.groupAuto) },
+  { key: "waiting", label: t(common.laneWaits) },
+  { key: "auto", label: t(common.laneActive) },
   { key: "done", label: t(m.groupDone) },
 ];
 
 // a held one is still the person's to answer; one the work went on from with its recommendation is looked at later, in a group of its own;
-// one that cannot be answered now (`deferred`) waits with the automatic ones, not among what the person is asked
-const groupKeyOf = (a: Ask): GroupKey => ((a.state === "open" || a.state === "held") && a.deferred ? "auto" : a.state === "open" ? (a.proceeding ? "proceeding" : a.needs) : a.state === "held" ? "person" : "done");
+// one that cannot be answered now (`deferred`) and one that waits on a PR, an Issue or a job by itself (`isWaitAsk`) are 待機中,
+// not among what the person is asked; the other ones that go on by themselves (a usage limit's resume, a retry) are 実行中
+const groupKeyOf = (a: Ask): GroupKey =>
+  (a.state === "open" || a.state === "held") && a.deferred ? "waiting" : a.state === "open" ? (a.proceeding ? "proceeding" : a.needs === "auto" && isWaitAsk(a) ? "waiting" : a.needs) : a.state === "held" ? "person" : "done";
+
+/**
+ * A question about a wait on something else — a PBI's wait on a PR or an Issue, a `depends` stop — rather than a run that
+ * goes on by itself (a usage limit, a retry): it is 待機中, as a Task stopped on the same wait is. A stop question's reason
+ * starts with its stop reason (core's `stopAsk`).
+ */
+export const isWaitAsk = (a: Pick<Ask, "kind" | "reason">): boolean => a.kind === "wait" || (a.kind === "stop" && (a.reason ?? "").startsWith("depends:"));
 
 /** How many of the done ones are questions whose PBI closed with the recommendation standing (推奨で確定した). */
 export const settledCount = (asks: Ask[]): number => asks.filter((a) => a.proceeding && a.state === "resolved").length;
@@ -369,6 +380,16 @@ export function deferredLine(a: Pick<Ask, "deferred" | "blockers" | "conditions"
 
 /** The rows of the questions that cannot be answered now (`deferred`): Home draws them under 待機中. */
 export const deferredRows = (asks: Ask[]): AskRow[] => askRows(asks.filter((a) => (a.state === "open" || a.state === "held") && !!a.deferred && a.kind !== "approval"));
+
+/**
+ * The question rows 待機中 lists besides its Tasks: the ones that cannot be answered now (`deferredRows`) and the open waits
+ * that go on by themselves (`isWaitAsk`, needs auto) — leaving out the stop of a Task the screen lists by itself (`taskIds`,
+ * `listedTaskIds`): that Task's row says it, under 待機中 while it waits and under 要対応 once its wait is past its limit.
+ */
+export function waitingAskRows(asks: Ask[], taskIds: ReadonlySet<string>): AskRow[] {
+  const ownWait = (a: Ask) => a.state === "open" && a.needs === "auto" && !a.proceeding && isWaitAsk(a) && !taskIds.has(a.source.taskId ?? a.task?.id ?? "");
+  return askRows(asks.filter((a) => a.kind !== "approval" && (((a.state === "open" || a.state === "held") && !!a.deferred) || ownWait(a))));
+}
 
 /**
  * Whether a Task's person's question has a choice, a question tool's option or a grant to press: then a one-press reply is

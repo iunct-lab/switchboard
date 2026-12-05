@@ -24,3 +24,10 @@ export function proceedLine(body: string): { said: "recommended" | "wait" } | nu
   }
   return null;
 }
+
+/**
+ * The words `ops-kit backlog view` puts on a `## 回答` the app has its own record of writing (the screen's, a saved
+ * policy's, one a Task recorded from its conversation), and a stage's first instruction names: the answers to go on
+ * from. A `## 回答` without them is a comment on the service — material to read, never what decides.
+ */
+export const ANSWER_ON_RECORD = "アプリの記録にある回答";

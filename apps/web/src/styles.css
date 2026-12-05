@@ -76,6 +76,7 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .rail .grp { margin: 12px 6px 4px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ink3); }
 .rail .it { width: 100%; text-align: left; display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 8px; border: 0; background: transparent; border-radius: 4px; color: var(--ink2); }
 .rail .it.on { background: var(--sel); color: var(--ink); }
+.rail a.it { text-decoration: none; }
 /* two lines: one line left the title at `#2305 実装: PBI: …`, the same for every row */
 .rail .it .t { flex: 1; min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .rail .it .m { font-family: var(--mono); font-size: 10px; color: var(--ink3); }
@@ -108,6 +109,8 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .row.link { background: transparent; border-left: 0; border-right: 0; border-top: 0; border-radius: 0; text-align: left; padding: 7px 0; }
 .row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .m { font-family: var(--mono); font-size: 10.5px; color: var(--ink3); white-space: nowrap; }
+/* a 待機中 row's waits: several conditions wrap rather than push the title out */
+.row .m.wait-what { white-space: normal; flex: 0 1 auto; min-width: 0; max-width: 50%; overflow-wrap: anywhere; }
 @media (min-width: 768px) { .home-report .m { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; } }
 .row.stuck { background: var(--amber-soft); border-radius: 6px; padding: 6px 8px; margin-bottom: 4px; }
 .row.stuck .t, .main .row.stuck:not(.head) > .t { white-space: normal; display: block; -webkit-line-clamp: unset; overflow-wrap: anywhere; }
@@ -1096,3 +1099,8 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
   .settings .cli-record .cli-rec-reason { flex-basis: 100%; }
 }
 .settings .cli-update > .hint { margin: 6px 0; }
+.waiting-folded .wait-info { padding: 0 0 4px 22px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wait-owner { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; overflow-wrap: anywhere; }
+.wait-owner .ghost.link { padding: 0; }
+.needs-unexpected { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
+.tag.unexpected { margin-left: 0; border-color: var(--amber); color: var(--amber); white-space: nowrap; }

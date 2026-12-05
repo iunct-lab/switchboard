@@ -623,7 +623,7 @@ describe("stopMarks", () => {
       // an archived Task is not on the list, and its records are not read either
       expect([...db.listStopRecordsOfStopped().keys()].sort()).toEqual(["a", "dn", "w"]);
       expect(marks.w).toMatchObject({ reason: "transient", state: "waiting" });
-      expect(marks.a).toEqual({ key: expect.any(String), reason: "decision", state: "waiting", conditions: [{ key: "pr#7", value: "open", met: false }], count: 1, answered: false, replies: [] });
+      expect(marks.a).toEqual({ key: expect.any(String), reason: "decision", state: "waiting", conditions: [{ key: "pr#7", value: "open", met: false }], count: 1, answered: false, usual: [], replies: [] });
       // the Tasks passed in decide too, by personWait: one reviewed or back at work since the read has no mark
       expect(stopMarks(db, [{ ...a, reviewedAt: 9 }, { ...done, status: "running" }], NOW)).toEqual({});
     } finally {

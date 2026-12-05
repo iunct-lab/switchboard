@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import type { StopReasonCode, StopState, Task, TaskOutcome, TaskStatus, TaskStopMark } from "@switchboard/protocol";
-import { activeLabel, attentionGroups, endedLabel, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, needsLabel, outcomeOptions, marksFromList, queuePosition, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
+import type { Ask, StopReasonCode, StopState, Task, TaskOutcome, TaskStatus, TaskStopMark } from "@switchboard/protocol";
+import { activeLabel, attentionGroups, heldKey, listedTaskIds, waitingCount, waitOwnerLine, endedLabel, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, needsLabel, outcomeOptions, marksFromList, queuePosition, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
 
+const NOW = 1_000_000;
 const task = (id: string, status: TaskStatus, outcome: TaskOutcome, reviewedAt: number | null = null, updatedAt = 1): Task => ({ id, workspaceId: null, title: id, runner: "claude", cwd: "/w", scope: ["/w"], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome, reviewedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt, queuedAt: null });
 
 const mark = (reason: StopReasonCode, state: StopState, key = "k", conditions: TaskStopMark["conditions"] = []): TaskStopMark => ({ key, reason, state, conditions, count: 1, answered: false });
 // what 要対応 shows of one Task, and the order of its Tasks: Home and the rail read attentionGroups
-const needsAttention = (x: Task, m?: TaskStopMark) => attentionGroups([x], m ? { [x.id]: m } : null).needs.length > 0;
-const attentionList = (xs: Task[], marks: Record<string, TaskStopMark> | null) => attentionGroups(xs, marks).needs.flatMap((g) => g.tasks);
+const needsAttention = (x: Task, m?: TaskStopMark) => attentionGroups([x], m ? { [x.id]: m } : null, NOW).needs.length > 0;
+const attentionList = (xs: Task[], marks: Record<string, TaskStopMark> | null) => attentionGroups(xs, marks, NOW).needs.flatMap((g) => g.tasks);
 test("needsAttention: by lane — a done / error Task not reviewed yet whose outcome is 要対応 / 失敗; an open approval always; never 完了, 待ち, 未判定, an aborted, a running or idle one", () => {
   for (const status of ["done", "error"] as const) {
     expect(needsAttention(task("t", status, "finished")), `${status} finished`).toBe(false);
@@ -141,7 +142,7 @@ test("endedLabel: the state in the screen's words, no stored value in ja", () =>
 });
 
 const split = (outcome: TaskOutcome, m?: TaskStopMark) => {
-  const r = attentionGroups([task("t", "done", outcome)], m ? { t: m } : null);
+  const r = attentionGroups([task("t", "done", outcome)], m ? { t: m } : null, NOW);
   return r.needs.length === 1 && r.waiting.length === 0 ? "needs" : r.waiting.length === 1 && r.needs.length === 0 ? "waiting" : r.needs.length + r.waiting.length === 0 ? "none" : "?";
 };
 
@@ -160,16 +161,16 @@ test("attentionGroups: split by lane — 要対応 / 失敗 under needs, 待ち 
 
 test("attentionGroups: the stop mark only gives a 待ち row its reason and conditions (none when there is no mark), and a 要対応 row its key", () => {
   const conditions = [{ key: "pr#12", value: "open", met: false }];
-  const r = attentionGroups([task("t", "done", "waits"), task("u", "done", "waits")], { t: mark("depends", "waiting", "k", conditions) });
+  const r = attentionGroups([task("t", "done", "waits"), task("u", "done", "waits")], { t: mark("depends", "waiting", "k", conditions) }, NOW);
   expect(r.needs).toEqual([]);
   expect(r.waiting.map((w) => [w.task.id, w.reason, w.conditions])).toEqual([["t", "depends", conditions], ["u", null, []]]);
-  const n = attentionGroups([task("a", "done", "needs_action")], { a: mark("decision", "waiting", "series") }).needs;
+  const n = attentionGroups([task("a", "done", "needs_action")], { a: mark("decision", "waiting", "series") }, NOW).needs;
   expect(n.map((g) => [g.key, g.reason])).toEqual([["series", "decision"]]);
 });
 
 test("attentionGroups: Home's heading counts the rows (groups) and the rail's the same list — three Tasks of one key are one row, count 3", () => {
   const ts = [task("a", "done", "needs_action", null, 5), task("b", "done", "failed", null, 7), task("c", "error", "failed", null, 6)];
-  const { needs } = attentionGroups(ts, { a: mark("decision", "waiting", "same"), b: mark("decision", "waiting", "same"), c: mark("decision", "waiting", "same") });
+  const { needs } = attentionGroups(ts, { a: mark("decision", "waiting", "same"), b: mark("decision", "waiting", "same"), c: mark("decision", "waiting", "same") }, NOW);
   expect(needs.length).toBe(1);
   expect(needs[0]!.count).toBe(3);
 });
@@ -177,7 +178,7 @@ test("attentionGroups: Home's heading counts the rows (groups) and the rail's th
 test("attentionGroups: Tasks of the same key are one group with the count, placed at the newest; order as attentionList", () => {
   const ts = [task("a", "done", "needs_action", null, 5), task("f", "error", "failed", null, 9), task("b", "done", "needs_action", null, 7), task("c", "done", "needs_action", null, 6), task("n", "done", "needs_action", null, 8)];
   const marks = { a: mark("decision", "waiting", "same"), b: mark("decision", "waiting", "same"), c: mark("decision", "waiting", "same"), n: mark("input", "waiting", "other") };
-  const { needs } = attentionGroups(ts, marks);
+  const { needs } = attentionGroups(ts, marks, NOW);
   expect(needs.map((g) => [g.key, g.count, g.tasks.map((x) => x.id)])).toEqual([["other", 1, ["n"]], ["same", 3, ["b", "c", "a"]], ["task:f", 1, ["f"]]]);
 });
 
@@ -199,7 +200,87 @@ test("the outcome select offers the three a person can pick, and shows a failed 
 });
 
 test("attentionGroups: a Task with a resume time is in neither 要対応 nor 待ち (it is running)", () => {
-  const r = attentionGroups([{ ...task("a", "done", "waits"), resumeAt: 9 }, { ...task("b", "idle", "unknown"), resumeAt: 9 }], null);
+  const r = attentionGroups([{ ...task("a", "done", "waits"), resumeAt: 9 }, { ...task("b", "idle", "unknown"), resumeAt: 9 }], null, NOW);
   expect(r.needs).toEqual([]);
   expect(r.waiting).toEqual([]);
+});
+
+const over = (x: Task, until = NOW - 1): Task => ({ ...x, waits: [{ kind: "depends", key: "pr#5", label: "PR #5 のマージ", since: 0, until }] });
+const heldAsk = (id: string, taskId: string, deferred: Ask["deferred"] = "later"): Ask => ({ id, kind: "confirmation", needs: "person", state: "open", deferred, task: { id: taskId, title: taskId }, pbi: null, workspace: null, source: { label: "", url: null, taskId }, unblocks: [], waiting: [], questions: [], choices: [], answers: ["confirm", "hold"], conditions: [], blockers: [], grants: [] } as unknown as Ask);
+
+test("attentionGroups: a waits Task past its limit is in 要対応, one within it stays under 待機中", () => {
+  const r = attentionGroups([over(task("over", "done", "waits")), over(task("within", "done", "waits"), NOW + 1), task("plain", "done", "waits")], null, NOW);
+  expect(r.needs.flatMap((g) => g.tasks.map((x) => x.id))).toEqual(["over"]);
+  expect(r.waiting.map((w) => w.task.id).sort()).toEqual(["plain", "within"]);
+  // the same Task before its limit is folded, and moves up with the time alone
+  expect(attentionGroups([over(task("t", "done", "waits"), NOW + 5)], null, NOW).waiting).toHaveLength(1);
+  expect(attentionGroups([over(task("t", "done", "waits"), NOW + 5)], null, NOW + 5).needs).toHaveLength(1);
+});
+
+test("waitingCount: the waiting Tasks and the rows of questions that cannot be answered now, a Task's questions counted once, one past its limit not at all", () => {
+  const tasks = [task("plain", "done", "waits"), over(task("over", "done", "waits")), task("ok", "done", "finished")];
+  expect(waitingCount(tasks, null, [], NOW)).toBe(1);
+  // two deferred questions of one Task are one row; another Task's is another
+  expect(waitingCount(tasks, null, [heldAsk("a", "x"), heldAsk("b", "x"), heldAsk("c", "y")], NOW)).toBe(3);
+});
+
+test("waitingCount: a PBI's wait on a PR is a row of its own, a listed Task's own depends stop is not counted again (waiting or past its limit)", () => {
+  const tasks = [task("t1", "done", "waits"), over(task("t2", "done", "waits"))];
+  const pbiWait = { ...heldAsk("w", ""), deferred: undefined, kind: "wait", needs: "auto", task: null, source: { label: "", url: null, taskId: null }, pbi: { number: 304, title: "p", url: "" }, reason: "PR #779 の完了待ち" } as unknown as Ask;
+  const depends = { ...heldAsk("s", "t1"), deferred: undefined, kind: "stop", needs: "auto", reason: "depends: PR #5" } as unknown as Ask;
+  const overStop = { ...depends, id: "s2", task: { id: "t2", title: "t2" }, source: { label: "", url: null, taskId: "t2" } } as Ask;
+  expect(waitingCount(tasks, null, [pbiWait, depends, overStop], NOW)).toBe(2);
+});
+
+test("heldKey: the Tasks whose wait is past its limit at that time, so a screen reads its questions again as time passes", () => {
+  const tasks = [over(task("a", "done", "waits"), NOW + 5), over(task("b", "done", "waits"), NOW - 1), task("c", "done", "waits")];
+  expect(heldKey(tasks, null, NOW)).toBe("b");
+  expect(heldKey(tasks, null, NOW + 5)).toBe("a b");
+});
+
+test("waitingCount: an open depends question of a Task that is ended or running is a row of 待機中 (its Task is not listed with its wait)", () => {
+  const depends = (id: string, taskId: string) => ({ ...heldAsk(id, taskId), deferred: undefined, kind: "stop", needs: "auto", reason: "depends: PR #5" }) as unknown as Ask;
+  const tasks = [task("aborted", "aborted", "waits"), task("reviewed", "done", "waits", 5), task("waiting", "done", "waits")];
+  expect([...listedTaskIds(tasks, null, NOW)]).toEqual(["waiting"]);
+  // the waiting Task's row, and the two ended Tasks' questions
+  expect(waitingCount(tasks, null, [depends("a", "aborted"), depends("r", "reviewed"), depends("w", "waiting")], NOW)).toBe(3);
+});
+
+// who moves what a stop's PR / Issue condition waits on: the mark's owner and what the screen holds
+const ownerCond = (over: Record<string, unknown> = {}) => ({ key: "pr#7", value: "open", met: false, owner: { pbi: { number: 40, title: "実装" }, taskId: "stage" }, ...over }) as never;
+const stageTask = (status: TaskStatus) => [task("stage", status, "unknown")] as never;
+const personAsk = (over: Partial<Ask>): Ask => ({ id: "decision:1", kind: "decision", needs: "person", state: "open", deferred: null, task: null, pbi: null, issue: null, source: { label: "", url: null, taskId: null }, ...over }) as Ask;
+
+test("waitOwnerLine: the owner's stage Task is running", () => {
+  expect(waitOwnerLine(ownerCond(), stageTask("running"), [], null)).toEqual({ kind: "running", text: "持ち主: #40 の工程 Task が動いている", askId: null });
+});
+
+test("waitOwnerLine: the owner's stage Task is stopped", () => {
+  expect(waitOwnerLine(ownerCond(), stageTask("done"), [], null)).toEqual({ kind: "stopped", text: "持ち主: #40 の工程 Task は止まっている", askId: null });
+});
+
+test("waitOwnerLine: the owner has a question the person can answer (by its Task or its PBI): it links to that row; one put off does not", () => {
+  const byTask = personAsk({ id: "stop:stage", task: { id: "stage", title: null } });
+  const byPbi = personAsk({ id: "decision:40", pbi: { number: 40, title: "実装", url: "" }, workspace: { id: "ws", name: "ws" } });
+  expect(waitOwnerLine(ownerCond(), stageTask("running"), [byTask], null)).toMatchObject({ kind: "ask", askId: "stop:stage" });
+  expect(waitOwnerLine(ownerCond(), [], [byPbi], "ws")).toMatchObject({ kind: "ask", askId: "decision:40" });
+  expect(waitOwnerLine(ownerCond(), stageTask("done"), [{ ...byPbi, deferred: "later" }], "ws")).toMatchObject({ kind: "stopped" });
+});
+
+test("waitOwnerLine: no owner on the mark, or its Task not in the list, is 分からない; a condition with no owner to name has no line", () => {
+  expect(waitOwnerLine(ownerCond({ owner: undefined }), stageTask("running"), [], null)).toEqual({ kind: "unknown", text: "持ち主: 分からない", askId: null });
+  expect(waitOwnerLine(ownerCond(), [], [], null)).toMatchObject({ kind: "unknown" });
+  expect(waitOwnerLine(ownerCond({ key: "job#3" }), [], [], null)).toBeNull();
+});
+
+test("waitOwnerLine: another Workspace's question on a PBI of the same number is not the owner's", () => {
+  const other = personAsk({ id: "decision:other", pbi: { number: 40, title: "y", url: "" }, workspace: { id: "ws_other", name: "other" } });
+  const stage = [{ ...task("stage", "running", "unknown"), workspaceId: "ws_mine" }] as never;
+  expect(waitOwnerLine(ownerCond(), stage, [other], "ws_mine")).toMatchObject({ kind: "running" });
+  expect(waitOwnerLine(ownerCond(), stage, [{ ...other, workspace: { id: "ws_mine", name: "mine" } }], "ws_mine")).toMatchObject({ kind: "ask" });
+});
+
+test("waitOwnerLine: a stage Task queued for a run slot or a planned resume is running (実行中), not stopped", () => {
+  expect(waitOwnerLine(ownerCond(), [{ ...task("stage", "idle", "unknown"), queuedAt: 5 }] as never, [], null)).toMatchObject({ kind: "running" });
+  expect(waitOwnerLine(ownerCond(), [{ ...task("stage", "done", "unknown"), resumeAt: 5 }] as never, [], null)).toMatchObject({ kind: "running" });
 });

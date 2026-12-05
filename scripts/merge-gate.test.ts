@@ -324,7 +324,7 @@ describe("attack review", () => {
 });
 
 describe("open findings of the newest review round", () => {
-  const open = (path = "a.ts", line = 4) => [{ severity: "should-fix" as const, path, line, repeat: false }];
+  const open = (path = "a.ts", line = 4) => [{ severity: "should-fix" as const, path, line }];
   const reasonsOf = (j: ReturnType<typeof judge>) => j.reasons.filter((r) => r.includes("blocker・should-fix"));
 
   test("a main review round that left a should-fix stops the PR, with its place", () => {
@@ -335,7 +335,7 @@ describe("open findings of the newest review round", () => {
   });
 
   test("a blocker of the attacking review's newest round stops the PR; a finding with no place says so", () => {
-    const j = judge(base({ attackOpen: [{ severity: "blocker", path: "", line: 0, repeat: false }] }), off);
+    const j = judge(base({ attackOpen: [{ severity: "blocker", path: "", line: 0 }] }), off);
     expect(j.verdict).toBe("stop");
     expect(reasonsOf(j)).toEqual([expect.stringContaining("攻める側のレビューの最後の回")]);
     expect(reasonsOf(j)[0]).toContain("（場所なし）");
@@ -350,7 +350,7 @@ describe("open findings of the newest review round", () => {
   // jobs as the app records them, one after another (each starts after the one before it ended), their results made by the app's own readers
   const NEXT = "e".repeat(40);
   const at = (text: string, id: number, over: Partial<MergeRecordJob> = {}) => ({ id, kind: "review", taskId: "t", pr: 1, runner: "claude", status: "pass", exitCode: 0, startedAt: id * 10, endedAt: id * 10 + 5, repo: "o/r", head: HEAD, base: null, as: null, kinds: [], result: { review: reviewResult(text) }, ...over }) as MergeRecordJob;
-  const arbiter = (id: number) => ({ ...at("", id, { as: "arbiter" }), result: { review: arbiterResult("### Rulings\n- none\n\n### Viewpoints\n- none\n") } }) as MergeRecordJob;
+  const arbiter = (id: number, rows = "- none") => ({ ...at("", id, { as: "arbiter" }), result: { review: arbiterResult(`### Rulings\n${rows}\n\n### Viewpoints\n- none\n`) } }) as MergeRecordJob;
   const facts = async (jobs: MergeRecordJob[], head = HEAD, over: Partial<PrFacts> = {}) => {
     const reviewOpen = await openFindingsOf(jobs, (h) => h === head, "main");
     return base({ reviewed: true, ...over, ...(reviewOpen.length ? { reviewOpen } : {}) });
@@ -363,17 +363,19 @@ describe("open findings of the newest review round", () => {
     expect(judge(await facts([dirty, clean]), off).verdict).toBe("merge");
   });
 
-  test("a finding the review raised again (Repeat of:) is lifted by the arbiter's pass after the round, and stops without one", async () => {
-    const split = at("[claude] review\n\n### Findings\n- [should-fix] `a.ts:4` — still. Repeat of: a.ts:4\n", 1);
+  test("a finding the arbiter closed is lifted by its record after the round, and stops without one", async () => {
+    const split = at("[claude] review\n\n### Findings\n- [should-fix] `a.ts:4` — still.\n", 1);
+    const closes = "- [implementer] `a.ts:4` — rule: README Design rules";
     expect(judge(await facts([split]), off).verdict).toBe("stop");
-    expect(judge(await facts([split, arbiter(2)]), off).verdict).toBe("merge");
+    expect(judge(await facts([split, arbiter(2, closes)]), off).verdict).toBe("merge");
     // an arbiter asked before the round ended did not read it
-    expect(judge(await facts([{ ...split, endedAt: 50 }, arbiter(2)]), off).verdict).toBe("stop");
+    expect(judge(await facts([{ ...split, endedAt: 50 }, arbiter(2, closes)]), off).verdict).toBe("stop");
   });
 
-  test("a finding that is not split stays open after the arbiter's pass", async () => {
+  test("a finding the arbiter did not close, or ruled for the reviewer, stays open after its record", async () => {
     const plain = at("[claude] review\n\n### Findings\n- [should-fix] `a.ts:4` — still.\n", 1);
     expect(judge(await facts([plain, arbiter(2)]), off).verdict).toBe("stop");
+    expect(judge(await facts([plain, arbiter(2, "- [reviewer] `a.ts:4` — rule: README Design rules")]), off).verdict).toBe("stop");
   });
 
   test("a clean round at a head that is not the PR's does not lift the blocker of the round at the head", async () => {
@@ -1284,7 +1286,7 @@ describe("merge-gate readPr", () => {
     const dirty = { review: { findings: [{ severity: "should-fix", path: "a.ts", line: 4 }], firstLine: "[claude] review" } };
     const read = (jobs: MergeRecordJob[]) => readPr(1, run, REPO, { root: process.cwd(), url: "unused" }, undefined, async () => jobs);
     const f = await read([reviewJob(HEAD, { result: dirty }), reviewJob(HEAD, { as: "attack", result: dirty })]);
-    expect([f.reviewOpen, f.attackOpen]).toEqual([[{ severity: "should-fix", path: "a.ts", line: 4, repeat: false }], [{ severity: "should-fix", path: "a.ts", line: 4, repeat: false }]]);
+    expect([f.reviewOpen, f.attackOpen]).toEqual([[{ severity: "should-fix", path: "a.ts", line: 4 }], [{ severity: "should-fix", path: "a.ts", line: 4 }]]);
     expect(await read([reviewJob(HEAD)])).not.toHaveProperty("reviewOpen");
   });
 
@@ -1994,8 +1996,10 @@ describe("merge-gate readPr", () => {
     // the arbiter's job lifts every kind
     const arbitrated = [...(await read([command("migration"), arbiterJob(HEAD)])).rechecks!].sort();
     expect(arbitrated).toEqual([...RECHECK_KINDS].sort());
-    // a pass with a ruling for the reviewer, a missing viewpoint or no rulings, lifts nothing
-    for (const j of [arbiterJob(HEAD, { reviewerSide: ["a.ts:1 x"] }), arbiterJob(HEAD, { missing: ["responsibility"] }), arbiterJob(HEAD, { unreadable: ["?"] }), arbiterJob(HEAD, {}, { result: reviewOutput() })]) {
+    // a ruling for the reviewer lifts them too (that finding stays open for a main review to read the fix)
+    expect([...(await read([arbiterJob(HEAD, { reviewerSide: ["a.ts:1 x"] })])).rechecks!].sort()).toEqual([...RECHECK_KINDS].sort());
+    // a pass with a missing viewpoint, a line it could not read or no rulings lifts nothing
+    for (const j of [arbiterJob(HEAD, { missing: ["responsibility"] }), arbiterJob(HEAD, { unreadable: ["?"] }), arbiterJob(HEAD, {}, { result: reviewOutput() })]) {
       expect([JSON.stringify(j.result), (await read([j])).rechecks]).toEqual([JSON.stringify(j.result), undefined]);
     }
     // an arbiter's comment on the PR is for people to read: the gate reads the job's record only

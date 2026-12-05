@@ -346,8 +346,12 @@ const MAX_FINDINGS = 200;
 const MAX_FIRST_LINE = 200;
 const FINDING_LINE = /^\s*-\s*\[(blocker|should-fix|nit|question)\]/;
 const FINDING_PLACE = /^\s*`([^`]+?):(\d+)(?:-\d+)?`/;
-/** The mark of a split finding: the line ends with `Repeat of: <path:line>` (the place may be in backticks, a closing period is allowed); a sentence that only mentions the words is not split. */
-const FINDING_REPEAT = /\sRepeat of:\s*`?[^\s`]+:\d+(?:-\d+)?`?[.)]?\s*$/;
+/** The mark a line ends with: `<mark> <path:line>` (the place may be in backticks, a closing period is allowed); a sentence that only mentions the words is not marked. */
+const endMark = (mark: string) => new RegExp(String.raw`\s${mark}:\s*\`?[^\s\`]+:\d+(?:-\d+)?\`?[.)]?\s*$`);
+/** A finding the implementer's answer and the reviewer split on. */
+const FINDING_DISPUTES = endMark("Disputes");
+/** A finding the implementer says is fixed and the code still has. */
+const FINDING_NOT_FIXED = endMark("Not fixed");
 /** Inside the Findings section, a line the record could not keep that names a blocking weight in any shape (another bullet, none, bold, backticks, another case, the weight after the place): the section holds only finding lines, so it is counted (a table row, the status of earlier findings, is not). */
 const BLOCKING_WORD = /\b(?:blocker|should[- ]?fix)\b/i;
 /** After the section (under a heading the reviewer put inside it), a line that opens with a blocking weight in brackets or parentheses, near its start; prose such as a verdict's sentence is not counted. */
@@ -356,7 +360,7 @@ const BLOCKING_AFTER = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\S{0,40}?[[(]\s*(?:blocker|
 /**
  * What a review's output says, as the job's record keeps it: the severity, path and line of each finding line (`- [blocker|should-fix|nit|question] `path:line` …`)
  * of its `### Findings` section (a weighted line whose `path:line` cannot be read is kept with an empty path and line 0), and the output's first line. The words are the four the review's instructions define; their weight is not decided here. Null when there is no `### Findings` section.
- * A finding ending its line with `Repeat of: <path:line>` is kept with `repeat`. Blocker and should-fix lines it cannot keep are counted in `unreadable`, so an output off the format does not read as a clean round: in the section any line naming a blocking weight (not a table row), after it a line with a bracketed weight near its start, past the cap, or a section with neither a finding nor `- none`. A blocking line after the section in another shape is not counted.
+ * A finding ending its line with `Disputes: <path:line>` is kept with `disputed`, one ending with `Not fixed: <path:line>` with `notFixed`. Blocker and should-fix lines it cannot keep are counted in `unreadable`, so an output off the format does not read as a clean round: in the section any line naming a blocking weight (not a table row), after it a line with a bracketed weight near its start, past the cap, or a section with neither a finding nor `- none`. A blocking line after the section in another shape is not counted.
  */
 export function reviewResult(text: string): JobResult["review"] | null {
   const lines = text.split("\n");
@@ -376,7 +380,7 @@ export function reviewResult(text: string): JobResult["review"] | null {
     if (findings.length >= MAX_FINDINGS) { if (m[1] === "blocker" || m[1] === "should-fix") unreadable++; continue; }
     // a line with a weight and no place that can be read is still a finding: it is kept with no path and line 0, so it is not taken for `- none`
     const at = FINDING_PLACE.exec(l.slice(m[0].length));
-    findings.push({ severity: m[1] as NonNullable<JobResult["review"]>["findings"][number]["severity"], path: at?.[1] ?? "", line: at ? Number(at[2]) : 0, ...(FINDING_REPEAT.test(l) ? { repeat: true } : {}) });
+    findings.push({ severity: m[1] as NonNullable<JobResult["review"]>["findings"][number]["severity"], path: at?.[1] ?? "", line: at ? Number(at[2]) : 0, ...(FINDING_DISPUTES.test(l) ? { disputed: true } : {}), ...(FINDING_NOT_FIXED.test(l) ? { notFixed: true } : {}) });
   }
   // a blocking line after the section (under a heading the reviewer put inside it) is not kept either; the verdict must not read the round as clean
   for (const l of lines.slice(end)) if (BLOCKING_AFTER.test(l)) unreadable++;
@@ -400,7 +404,7 @@ export const auditResult = (text: string): JobResult["review"] | null => {
 export const arbiterResult = (text: string): NonNullable<JobResult["review"]> => {
   const r = checkRulings(text);
   const cap = (l: string[]) => l.slice(0, MAX_FINDINGS).map((x) => x.slice(0, MAX_FIRST_LINE));
-  return { findings: [], firstLine: (text.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, MAX_FIRST_LINE), rulings: { reviewerSide: cap(r.reviewerSide), missing: cap(r.missing), unreadable: cap(r.unreadable) } };
+  return { findings: [], firstLine: (text.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, MAX_FIRST_LINE), rulings: { reviewerSide: cap(r.reviewerSide), closed: cap(r.closed), missing: cap(r.missing), unreadable: cap(r.unreadable) } };
 };
 
 /**
@@ -627,7 +631,7 @@ const LIMIT_UTILIZATION = 0.9;
 /**
  * Why a review asked of a runner that is not the main reviewer is refused, or null when the record backs the reason it names
  * (`as`): a fallback needs the main reviewer's usage-limit window at its limit now, or a main review job of this PR that ended at
- * the limit; a recheck needs a main review job of this PR (one asked with no reason, or its stand-in) that has ended; an audit needs the PR stored as merged. An attack names its
+ * the limit; a recheck, an arbiter and an exhaust round need a main review job of this PR (one asked with no reason, or its stand-in) that has ended; an audit needs the PR stored as merged. An attack names its
  * own runner and is not checked here.
  */
 export function reviewPurposeRefusal(deps: JobDeps, cwd: string, req: JobRequest, primary: "codex" | "claude"): string | null {
@@ -643,7 +647,7 @@ export function reviewPurposeRefusal(deps: JobDeps, cwd: string, req: JobRequest
     if (mine().some((j) => j.runner === primary && j.status !== "pass" && isLimitText(primary, j.summary ?? undefined))) return null;
     return `fallback（主レビュアー ${primary} が使用上限）は、${primary} の使用上限の枠が ${LIMIT_UTILIZATION} 以上で戻っていない記録か、この PR の ${primary} のレビューが使用上限で終わった記録があるときだけ受けます。どちらの記録もありません。主レビューは --runner ${primary} で頼んでください`;
   }
-  if (req.as === "recheck" || req.as === "arbiter") {
+  if (req.as === "recheck" || req.as === "arbiter" || req.as === "exhaust") {
     if (mine().some((j) => (j.as === null || j.as === "fallback") && j.endedAt !== null)) return null;
     return `${req.as} は、この PR の review の仕事が終わった後に頼みます。終わった review の記録がありません。先に主レビュー（--runner ${primary}）を頼んでください`;
   }
@@ -657,7 +661,7 @@ export function reviewPurposeRefusal(deps: JobDeps, cwd: string, req: JobRequest
  *
  * A review's runner is the app's to decide: the main reviewer follows from the review setting as it is now and the Task's
  * runner (`primaryReviewer`). A request that names another runner is refused unless it says why (`as`: a usage-limit
- * fallback, an audit). A recheck (`as: "recheck"`) and an arbiter (`as: "arbiter"`, which takes no kinds) are read by the runner the recheck setting names (`recheckReviewer`): the app
+ * fallback, an audit). An exhaust round (`as: "exhaust"`) is the main reviewer's: it takes no kinds, the app picks the main reviewer when it names none, and another runner is refused. A recheck (`as: "recheck"`) and an arbiter (`as: "arbiter"`, which takes no kinds) are read by the runner the recheck setting names (`recheckReviewer`): the app
  * picks it when the request names none, and refuses another one. The attacking-side review (`as: "attack"`) names its runner: `attackReviewer`'s, or the other one standing in when that one is at its usage limit (the caller's reason; the limit is not checked). It is refused for a Task whose runner reviews nothing, where `attackReviewer` names none.
  */
 export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } = {}): Job {
@@ -678,10 +682,12 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
     const setting = deps.reviewRunner?.() ?? "other";
     const primary = primaryReviewer(taskRunner, setting);
     if (!req.runner && !primary) throw new JobError(`この Task のランナー（${taskRunner}）からは主レビュアーを決められません。--runner codex|claude で名指ししてください`, 400);
-    if (req.as && req.as !== "recheck" && req.as !== "arbiter" && !req.runner) throw new JobError("as（主レビューでない回の理由）は runner の名指しが要ります", 400);
+    if (req.as && req.as !== "recheck" && req.as !== "arbiter" && req.as !== "exhaust" && !req.runner) throw new JobError("as（主レビューでない回の理由）は runner の名指しが要ります", 400);
     if (req.runner && primary && req.runner !== primary && !req.as) {
-      throw new JobError(`設定（レビューのランナー: ${setting}）では、この Task（${taskRunner}）の主レビュアーは ${primary} です。主レビューは --runner ${primary} で頼んでください。主レビュアーでないランナーに頼むのは、理由を --as で名指ししたときだけです（fallback = 主レビュアーが使用上限、recheck = 再チェック、audit = マージ後の監査、attack = 攻める側のレビュー、arbiter = 監督者の裁定）`, 400);
+      throw new JobError(`設定（レビューのランナー: ${setting}）では、この Task（${taskRunner}）の主レビュアーは ${primary} です。主レビューは --runner ${primary} で頼んでください。主レビュアーでないランナーに頼むのは、理由を --as で名指ししたときだけです（fallback = 主レビュアーが使用上限、recheck = 再チェック、audit = マージ後の監査、attack = 攻める側のレビュー、arbiter = 監督者の裁定、exhaust = 同じ論点の出し切り）`, 400);
     }
+    // an exhaust round is the main reviewer's: --runner may be left out, and another runner is refused
+    if (req.as === "exhaust" && req.runner && primary && req.runner !== primary) throw new JobError(`exhaust（同じ論点の出し切り）は主レビュアー（${primary}）が読みます。--runner を省けばアプリが選びます`, 400);
     if (req.as === "attack") {
       const attacker = attackReviewer(taskRunner, setting);
       // either runner: the other one stands in when attackReviewer's is at its usage limit (runner is required above)
@@ -699,7 +705,7 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
       if (bad.length) throw new JobError(`kinds に再チェックの種類でない語があります: 知らない種類 ${bad.join(", ")}（${RECHECK_KINDS.join(" / ")}）`, 400);
     } else if (req.kinds?.length) throw new JobError("kinds は as: recheck のときだけ渡します", 400);
     // the runner that will read it (a recheck without one is the recheck setting's): any other than the main reviewer must have its reason backed by the record
-    if (req.as && primary && (req.runner ?? rechecker) !== primary) {
+    if (req.as && primary && ((req.runner ?? rechecker) !== primary || req.as === "exhaust")) {
       const refusal = reviewPurposeRefusal(deps, cwd, req, primary);
       if (refusal) throw new JobError(refusal, 400);
     }

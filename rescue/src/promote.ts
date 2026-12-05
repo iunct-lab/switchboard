@@ -26,6 +26,10 @@ export interface Ctx {
    * (`ifNoRestart`) builds and starts its candidate inside one (`holdHeavy`).
    */
   heavy?: string[] | null;
+  /** Frees room (the 30-minute sweeps' `reclaim`) once when the database snapshot does not fit, before the promotion is refused. */
+  reclaim?: () => Promise<unknown>;
+  /** Free bytes on the disk of a folder; the real one when absent (a seam for tests, which cannot fill a disk). */
+  freeBytes?: (dir: string) => number;
 }
 
 /** A heavy-process slot held for a promotion; `release` gives it back (also when sb-rescue ends: the holder reads its end of a pipe). */
@@ -90,7 +94,7 @@ export interface PromoteTimes {
 /** Older states come back from Litestream (point in time) or the daily archive in S3 (docs/design/releases-and-rescue.md, Promotion). */
 export const KEEP_SNAPSHOTS = 3;
 /** The database the daemon uses: sb-rescue hands its environment on, so SWITCHBOARD_DB moves both or neither. */
-const dbPath = (home: string) => process.env.SWITCHBOARD_DB ?? join(home, "switchboard.db");
+export const dbPath = (home: string) => process.env.SWITCHBOARD_DB ?? join(home, "switchboard.db");
 const snapshotsDir = (home: string) => join(home, "snapshots");
 
 /** Stream, not in memory: a database is hundreds of MB on a small host. The output appears under its name only when it is whole. */
@@ -154,11 +158,21 @@ const freeOn = (dir: string) => {
 };
 const mb = (bytes: number) => `${Math.round(bytes / 1048576)} MB`;
 
+/** The snapshot does not fit; the amounts are values, so the history row and callers do not read the sentence. */
+export class DiskShortError extends Error {
+  constructor(readonly needBytes: number, readonly freeBytes: number) {
+    super(`not enough disk for the database snapshot: needs ${mb(needBytes)}, ${mb(freeBytes)} free`);
+  }
+}
+
+/** How long a promotion short of room waits for its reclaim before it measures again: a docker that does not answer must not hold the promotion (and `busy`) for ever. */
+export const SNAPSHOT_RECLAIM_WAIT_MS = 10 * 60 * 1000;
+
 /**
  * A consistent copy of the live database (VACUUM INTO reads through the WAL), gzipped: a database compresses to about a
  * quarter, and three of them were most of what grew on the disk. Null when there is no database yet.
  */
-export async function snapshotDb(home: string, label: string, protect?: string, freeBytes: (dir: string) => number = freeOn): Promise<string | null> {
+export async function snapshotDb(home: string, label: string, protect?: string, freeBytes: (dir: string) => number = freeOn, reclaimFn?: () => Promise<unknown>, reclaimWaitMs = SNAPSHOT_RECLAIM_WAIT_MS): Promise<string | null> {
   if (!existsSync(dbPath(home))) return null;
   mkdirSync(snapshotsDir(home), { recursive: true });
   // what a run killed halfway left: never finished, nothing reads it
@@ -171,8 +185,21 @@ export async function snapshotDb(home: string, label: string, protect?: string, 
     if (freeBytes(snapshotsDir(home)) < need) {
       // what a success would delete anyway goes first, so the newest ones are not touched
       for (const old of listSnapshots(home).slice(KEEP_SNAPSHOTS - 1)) if (old !== protect) rmSync(join(snapshotsDir(home), old), { force: true });
-      const free = freeBytes(snapshotsDir(home));
-      if (free < need) throw new Error(`not enough disk for the database snapshot: needs ${mb(need)}, ${mb(free)} free`);
+      let free = freeBytes(snapshotsDir(home));
+      if (free < need && reclaimFn) {
+        // once: the sweeps free what the daemon's Tasks no longer use; a second pass would find the same
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          // what it freed by then counts; a reclaim still running goes on by itself
+          await Promise.race([reclaimFn(), new Promise((_, no) => (timer = setTimeout(() => no(new Error(`no answer within ${reclaimWaitMs} ms`)), reclaimWaitMs)))]);
+        } catch (e) {
+          console.error("snapshot: reclaiming room failed:", e);
+        } finally {
+          clearTimeout(timer);
+        }
+        free = freeBytes(snapshotsDir(home));
+      }
+      if (free < need) throw new DiskShortError(need, free);
     }
     db.exec(`VACUUM INTO '${copy.replace(/'/g, "''")}'`);
     renameSync(copy, join(snapshotsDir(home), name));
@@ -582,9 +609,9 @@ async function promoteHeld(ctx: Ctx, rev: string, times: Required<Omit<PromoteTi
   if (sha === from) return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: "this release is already current" });
   let snapshot: string | null;
   try {
-    snapshot = await snapshotDb(ctx.home, `before-${sha.slice(0, 7)}`);
+    snapshot = await snapshotDb(ctx.home, `before-${sha.slice(0, 7)}`, undefined, ctx.freeBytes, ctx.reclaim);
   } catch (e) {
-    return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: `could not take the database snapshot: ${String((e as Error).message ?? e)}` });
+    return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: `could not take the database snapshot: ${String((e as Error).message ?? e)}`, ...(e instanceof DiskShortError ? { disk: { needBytes: e.needBytes, freeBytes: e.freeBytes } } : {}) });
   }
   let refused: string | null;
   try {

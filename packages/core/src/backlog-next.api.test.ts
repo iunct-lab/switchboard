@@ -14,7 +14,7 @@ import { pickNext, onHoldIn, GATE_LINE } from "./backlog-pick.ts";
 import { leftLines } from "./server/backlog-next.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import type { RawBacklogIssue } from "./backlog-item.ts";
-import { DECOMPOSED_READY, overlapReadyGh, FAKE_ORIGIN, backlogNextSchedule, boot, budgetGh, closeTried, resumeTried, commentingGh, decisions, decomposedGh, fakeGh, fixtureStage, holdingClaude, item, metaId, metaName, moreReadyGh, pages, refreshed, runSchedule, scheduleLog, scheduleLogAll, shutdown, start, startedTasks, subTask, sweepAll, taskDecisionGh, threeWorkspaces, useBacklogDaemon } from "./api-test-harness.ts";
+import { DECOMPOSED_READY, overlapReadyGh, FAKE_ORIGIN, appAnswered, backlogNextSchedule, boot, budgetGh, closeTried, resumeTried, commentingGh, decisions, decomposedGh, fakeGh, fixtureStage, holdingClaude, item, metaId, metaName, moreReadyGh, pages, refreshed, runSchedule, scheduleLog, scheduleLogAll, shutdown, start, startedTasks, subTask, sweepAll, taskDecisionGh, threeWorkspaces, useBacklogDaemon } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -1034,6 +1034,7 @@ describe("the gate line is the start's answer", () => {
   test("an answered closable PBI the gate holds for 実装 is named on the gate line", async () => {
     const now = Date.now();
     const base = await boot(taskDecisionGh({ i305: [], i307: [] }, answered(now)).gh, holdingClaude().adapter);
+    appAnswered();
     insert("tsk_auto307", 307, "complete", now - 2000);
     const log = await fire(base);
     expect(startedTasks().filter((t) => t.stage?.issue === 307).map((t) => t.id)).toEqual(["tsk_auto307"]);
@@ -1043,6 +1044,7 @@ describe("the gate line is the start's answer", () => {
   test("an item the firing starts is not called held", async () => {
     const now = Date.now();
     const base = await boot(taskDecisionGh({ i305: [], i307: [subTask(320, "CLOSED", ["type:task"], [])] }, answered(now)).gh, holdingClaude().adapter);
+    appAnswered();
     insert("tsk_old_complete", 307, "complete", 1000); // events came after it: 実装 may start
     insert("tsk_new_close", 307, "close", now - 2000); // nothing since: 閉じる would be held
     const log = await fire(base);

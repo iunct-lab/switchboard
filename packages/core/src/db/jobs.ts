@@ -71,6 +71,12 @@ export class JobQueries extends ScheduleQueries {
     return r ? rowToJob(r) : null;
   }
 
+  /** How long the newest `limit` jobs of `kind` that ended (pass or fail) at or after `sinceMs` ran, newest first: what `usualWaits` compares a wait with. */
+  recentJobSpans(kind: JobKind, sinceMs: number, limit: number): number[] {
+    const rows = this.sqlite.query("SELECT ended_at - started_at AS ms FROM jobs WHERE kind = ? AND status IN ('pass', 'fail') AND ended_at >= ? ORDER BY ended_at DESC LIMIT ?").all(kind, sinceMs, limit) as Array<{ ms: number }>;
+    return rows.map((r) => r.ms).filter((ms) => ms >= 0);
+  }
+
   getJob(id: number): Job | null {
     const r = this.sqlite.query("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | null;
     return r ? rowToJob(r) : null;

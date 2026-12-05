@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanTmp, inUse, scanTmp, sweepTmp } from "./tmp.ts";
+import { cleanTmp, inUse, largestPlace, scanTmp, sweepTmp } from "./tmp.ts";
 
 let root: string;
 let outside: string;
@@ -415,4 +415,14 @@ test("a mount point a folder without permissions hid is neither entered nor chan
   } finally {
     chmodSync(mount, 0o755);
   }
+});
+
+test("largestPlace reads the last line of the daily record, without os, swap, used and free; a short old line and a missing file are read", () => {
+  expect(largestPlace(root)).toBeNull();
+  const t = (...c: Array<string | number>) => c.join("\t");
+  // date used free db snapshots switchboard transcripts cache os swap docker runner repos other tasktmp
+  writeFileSync(join(root, "disk-history.tsv"), `${t("2026-12-01", 9000, 100, 1, 2, 3, 4, 5, 8000, 100, 6, 7, 8, 9, 10)}\n${t("2026-12-02", 9000, 100, 1, 2, 3, 4, 5, 8000, 100, 6, 7, 8, 9)}\n${t("2026-12-03", 9000, 100, 1, 2, 30, 4, 5, 8000, 100, 6, 7, 8, 9, 50)}\n`);
+  expect(largestPlace(root)).toEqual({ place: "tasktmp", mb: 50, day: "2026-12-03" });
+  writeFileSync(join(root, "disk-history.tsv"), `${t("2026-12-01", 9000, 100, 1, 2, 3, 4, 5, 8000, 100, 6, 7, 8, 9, 10)}\n${t("2026-12-02", 9000, 100, 1, 2, 3, 4, 5, 8000, 100, 6, 7, 8, 9)}\n`);
+  expect(largestPlace(root)).toEqual({ place: "other", mb: 9, day: "2026-12-02" }); // the line before tasktmp existed
 });

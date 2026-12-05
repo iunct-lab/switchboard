@@ -13,11 +13,11 @@ export const JOB_USAGE = `  job request local-ci <PR> [--cwd <dir>] [--fixtures 
       --local は外のビルドを使えるホストでも全手順をこのマシンで回す（既定は外。外のビルドが無ければ指定せずにここで回る）
       --fixtures は録画庫（絶対パス）。仕事の環境に録画庫として渡り（変数の名前はアプリが決める）、録画の不足を失敗にする
       --change は <PR> がアプリが持つ変更（GitHub の PR でないローカルの変更）の番号のとき
-  job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
+  job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter|exhaust] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
       アプリにレビュー（cross-runner-review の codex exec / claude -p）を仕事として頼む。--prompt を読み --out に書く（どちらも --cwd の中）
       --runner を省くとアプリが設定と Task のランナーから主レビュアーを決める。主レビュアーでないランナーの名指しは断られる。
-      主レビュアーでないランナーに頼むのは、理由を --as で言うときだけ（fallback = 主レビュアーが使用上限、recheck = 再チェック、arbiter = 監督者の裁定、audit = マージ後の監査、attack = 攻める側のレビュー。attack は主レビュアーのランナーで頼み、そのランナーが使用上限ならもう一方で代替する。アプリは上限を確かめず、どちらのランナーも通す）
-      --as recheck・--as arbiter は --runner を省くとアプリが設定（再チェックのランナー）から選ぶ。設定と違うランナーの名指しは断られる。ほかの --as は --runner が要る
+      主レビュアーでないランナーに頼むのは、理由を --as で言うときだけ（fallback = 主レビュアーが使用上限、recheck = 再チェック、arbiter = 監督者の裁定、exhaust = 同じ論点の 2 回目の「直っていない」の後に残りのケースを出し切る回（主レビュアーが読む）、audit = マージ後の監査、attack = 攻める側のレビュー。attack は主レビュアーのランナーで頼み、そのランナーが使用上限ならもう一方で代替する。アプリは上限を確かめず、どちらのランナーも通す）
+      --as recheck・--as arbiter は --runner を省くとアプリが設定（再チェックのランナー）から選ぶ。設定と違うランナーの名指しは断られる。--as exhaust は --runner を省くと主レビュアーで、ほかのランナーの名指しは断られる。ほかの --as は --runner が要る
       --kinds は --as recheck の記録に付ける種類の印（security:docs など。カンマ区切り）。マージ判定は --as recheck のレビューでは種類を外さない（レビューで見る種類は --as arbiter の監督者の裁定で外れる）。--change は <PR> がアプリが持つ変更の番号のとき
       アプリは --prompt の指示の後ろに、レビューするランナーの動き方（読み取り専用のサンドボックス / plan モード）の文を足して渡す
       request は仕事の id を job#<id> の 1 行で出し、続けて止まりの記録（アプリが Task に渡す止まりの報告の書式）に書く JSON の例を出す。待たずにそれを書いてターンを終えると、
@@ -90,8 +90,8 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
       } else if (kind === "review") {
         if (fixtures !== undefined || local) throw new Usage("review は --fixtures / --local を取りません");
         if ((runner !== undefined && runner !== "codex" && runner !== "claude") || !prompt || !outFile) throw new Usage("review は --prompt <file> と --out <file> が要ります（--runner は codex|claude）");
-        if (why !== undefined && !["fallback", "recheck", "audit", "attack", "arbiter"].includes(why)) throw new Usage(`--as は fallback / recheck / audit / attack / arbiter のどれかです: ${why}`);
-        if (why && why !== "recheck" && why !== "arbiter" && !runner) throw new Usage("--as（主レビューでない回の理由）は --runner codex|claude と一緒に渡してください（--as recheck と --as arbiter は省けばアプリが選ぶ）");
+        if (why !== undefined && !["fallback", "recheck", "audit", "attack", "arbiter", "exhaust"].includes(why)) throw new Usage(`--as は fallback / recheck / audit / attack / arbiter / exhaust のどれかです: ${why}`);
+        if (why && why !== "recheck" && why !== "arbiter" && why !== "exhaust" && !runner) throw new Usage("--as（主レビューでない回の理由）は --runner codex|claude と一緒に渡してください（--as recheck・--as arbiter・--as exhaust は省けばアプリが選ぶ）");
         const kinds = kindsArg === undefined ? [] : kindsArg.split(",").map((k) => k.trim());
         if (kinds.some((k) => !k)) throw new Usage("--kinds は再チェックの種類をカンマ区切りで渡してください");
         if (why !== "recheck" && kindsArg !== undefined) throw new Usage("--kinds は --as recheck のときだけ渡します");

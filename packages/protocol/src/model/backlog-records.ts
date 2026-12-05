@@ -188,8 +188,11 @@ export const BacklogIssueDetail = z.object({
    * `seq`: the sequence number of the operation that wrote a comment here, the same before and after it is sent; null for
    * one only imported from GitHub. The order the parallel guard decides who came first by.
    * `screen`: true on a `## 回答` the person gave on the app's screen, as given (givenOnScreen); absent on any other.
+   * `recorded`: true on a `## 回答` the app has its own record of writing (the screen's, a saved policy's, one a Task
+   * recorded): the answers that count, with the words the app was given as `body` (not the service's copy, which
+   * can be rewritten there). Absent on a `## 回答` that is only a comment on the service, and on any other comment.
    */
-  comments: z.array(BacklogCommentData.extend({ id: z.string(), seq: z.number().nullable().default(null), screen: z.literal(true).optional() })),
+  comments: z.array(BacklogCommentData.extend({ id: z.string(), seq: z.number().nullable().default(null), screen: z.literal(true).optional(), recorded: z.literal(true).optional() })),
   fields: z.record(z.string(), z.union([z.string(), z.number(), z.null()])).nullable(),
   /** The fields of the Project a value can be written to: what the edit form offers; `fields` is checked against them. */
   projectFields: z.array(BacklogProjectField).default([]),

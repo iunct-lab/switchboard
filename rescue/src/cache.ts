@@ -3,13 +3,15 @@
  * before its `finally`, and its failure logs, one per PR; and the review clones the kit leaves under ~/.cache/ops-kit/review (a clone goes only
  * once `gh` says its PR is closed); and the screens audit's work directory, and on a machine of Switchboard's own any `mktemp`-named directory
  * a Task named by hand (`CACHE_WORK_OWNED`). Judged like /tmp (`inspect` / `inUse` in tmp.ts) and swept on the same timer.
- * Only `node:` here: sb-rescue shares no code with Switchboard.
+ * Only `node:` here (and `bun:sqlite`, to read the Task rows read-only): sb-rescue shares no code with Switchboard.
  */
+import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { run } from "./releases.ts";
-import { inspect, inUse, type TmpEntry, type TmpJudge, type TmpSweep } from "./tmp.ts";
+import { dbPath } from "./promote.ts";
+import { inspect, inUse, makeWritable, type TmpEntry, type TmpJudge, type TmpSweep } from "./tmp.ts";
 
 /** A working directory under ~/.cache has to be left alone this long (itself and everything in it) before it goes. */
 export const CACHE_WORK_STALE_MS = 24 * 60 * 60 * 1000;
@@ -143,6 +145,52 @@ export async function sweepCacheWork(
   for (const gitDir of gitDirs) {
     if (!existsSync(gitDir)) continue;
     await run(["git", "--git-dir", gitDir, "worktree", "prune"], cacheDir).catch((e) => console.error("cache sweep: worktree prune failed:", e));
+  }
+  return sweep;
+}
+
+/** A Task's folder under `<sbHome>/tmp` has to be left alone this long (itself and everything in it) before the reclaim takes it. Same value as a worktree's `WORKTREE_STALE_MS`. */
+export const TASK_TMP_STALE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Removes the Task folders under `<sbHome>/tmp` that have no continuation: the Task's row is `done`, `error` or `aborted` with no `resume_at` and no
+ * `waits`, and nothing in the folder was touched within `staleMs` or is in use. A Task the database does not know, and any database that cannot be
+ * read, leave the folder alone. The daemon's own sweep at its start waits 3 days; this one is for the disk being short. Works whether or not
+ * `judge.owned`: the folders are Switchboard's own and the Task's row is their owner.
+ */
+export function sweepTaskTmps(sbHome: string, judge: TmpJudge, now = Date.now(), staleMs = TASK_TMP_STALE_MS): TmpSweep {
+  const sweep: TmpSweep = { at: now, removed: 0, freedBytes: 0, skipped: 0 };
+  const root = join(sbHome, "tmp");
+  if (!existsSync(root)) return sweep;
+  let db: Database | null = null;
+  try {
+    db = new Database(dbPath(sbHome), { readonly: true }); // the database the daemon reads (`SWITCHBOARD_DB` too), not a stale file at the default path
+    const row = db.query("SELECT status, resume_at, waits FROM tasks WHERE id = ?");
+    const busy = inUse(root, judge.proc, true);
+    for (const name of readdirSync(root).filter((n) => /^[\w-]+$/.test(n))) {
+      try {
+        const t = row.get(name) as { status: string; resume_at: number | null; waits: string | null } | null;
+        if (!t || !["done", "error", "aborted"].includes(t.status) || t.resume_at !== null) continue;
+        if (t.waits !== null && t.waits !== "" && t.waits !== "[]") continue;
+        if (!inspect(root, name, now, busy, [/^[\w-]+$/], staleMs, judge.uid, judge.dev).removable) continue;
+        makeWritable(join(root, name), lstatSync(root).dev, judge.dev ?? ((_, d) => d)); // a read-only folder inside (a module cache) would stop rmSync, as in cleanTmp
+        const entry = inspect(root, name, now, busy, [/^[\w-]+$/], staleMs, judge.uid, judge.dev); // judged again: what a locked folder held counts now
+        if (!entry.removable) continue;
+        rmSync(join(root, name), { recursive: true, force: true });
+        sweep.removed++;
+        sweep.freedBytes += entry.bytes;
+      } catch (e) {
+        if (existsSync(join(root, name))) {
+          sweep.skipped++;
+          console.error(`task tmp sweep: ${name}:`, e);
+        }
+      }
+    }
+  } catch (e) {
+    sweep.skipped++; // the database cannot be opened or read: nothing is judged, nothing goes
+    console.error("task tmp sweep: the database cannot be read:", e);
+  } finally {
+    db?.close();
   }
   return sweep;
 }
@@ -313,7 +361,7 @@ export async function sweepDocker(judge: TmpJudge, sh: (argv: string[]) => Promi
 export const RECLAIM_STALE_MS = 60 * 60 * 1000;
 
 /**
- * What the disk being short asks for: what the caches and docker can make again, without waiting for their ages (cache
+ * What the disk being short asks for: the Task folders with no continuation (`sweepTaskTmps`), what the caches and docker can make again, without waiting for their ages (cache
  * entries only RECLAIM_STALE_MS; the review clones of a closed PR and the containers stopped over a day ago keep their
  * condition: the PR closed, the stop a day old). What is in use stays (`inUse` with the command lines and mapped files too
  * for the caches and the review clones, docker itself for the images). Only where the machine is Switchboard's alone, like the sweeps. One kind's
@@ -326,10 +374,12 @@ export async function reclaim(
   sh?: (argv: string[]) => Promise<string>,
   now = Date.now(),
   prState?: (repo: string, n: number) => Promise<string | null>,
+  sbHome?: string,
 ): Promise<TmpSweep> {
   const total: TmpSweep = { at: now, removed: 0, freedBytes: 0, skipped: 0 };
   const add = (s: TmpSweep) => ((total.removed += s.removed), (total.freedBytes += s.freedBytes), (total.skipped += s.skipped));
   const kinds: Array<[string, () => TmpSweep | Promise<TmpSweep>]> = [
+    ["task tmps", () => (sbHome ? sweepTaskTmps(sbHome, judge, now) : { at: now, removed: 0, freedBytes: 0, skipped: 0 })],
     ["caches", () => sweepCaches(home, judge, now, RECLAIM_STALE_MS, true)],
     ["npm", () => sweepNpm(home, judge, now, RECLAIM_STALE_MS, true)],
     ["review clones", () => (judge.owned ? sweepCacheWork(cacheDir, judge, now, prState, 0) : { at: now, removed: 0, freedBytes: 0, skipped: 0 })],

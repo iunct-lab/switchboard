@@ -558,36 +558,60 @@ describe("jobs", () => {
     expect(reviewResult("x\n### Findings\n- none")!.findings).toEqual([]);
   });
 
-  test("reviewResult: a finding line with Repeat of: is recorded with repeat: true, wherever it follows Evidence: or Test:", () => {
+  test("reviewResult: Disputes: and Not fixed: are two marks, recorded as disputed and notFixed, wherever they follow Evidence: or Test:; a line with neither has neither", () => {
     const out = [
       "x",
       "### Findings",
-      "- [should-fix] `a.ts:4` — split. Repeat of: a.ts:4",
-      "- [blocker] `b.ts:9` — y. Evidence: foo. Repeat of: b.ts:9",
-      "- [nit] `c.ts:1` — z. Test: bar. Repeat of: c.ts:1",
+      "- [should-fix] `a.ts:4` — split. Disputes: a.ts:4",
+      "- [blocker] `b.ts:9` — y. Evidence: foo. Not fixed: b.ts:9",
+      "- [nit] `c.ts:1` — z. Test: bar. Disputes: c.ts:1",
       "- [nit] `d.ts:2` — plain",
+      "- [should-fix] `e.ts:5` — not a mark of the old kind. Repeat of: e.ts:5",
     ].join("\n");
     expect(reviewResult(out)!.findings).toEqual([
-      { severity: "should-fix", path: "a.ts", line: 4, repeat: true },
-      { severity: "blocker", path: "b.ts", line: 9, repeat: true },
-      { severity: "nit", path: "c.ts", line: 1, repeat: true },
+      { severity: "should-fix", path: "a.ts", line: 4, disputed: true },
+      { severity: "blocker", path: "b.ts", line: 9, notFixed: true },
+      { severity: "nit", path: "c.ts", line: 1, disputed: true },
       { severity: "nit", path: "d.ts", line: 2 },
+      { severity: "should-fix", path: "e.ts", line: 5 },
     ]);
   });
 
-  test("reviewResult: a sentence that only mentions Repeat of: is not split; the mark is read at the end of the line, its place in backticks too", () => {
+  test("reviewResult: a sentence that only mentions Disputes: or Not fixed: is not marked; the mark is read at the end of the line, its place in backticks too", () => {
     const out = [
       "x",
       "### Findings",
-      "- [should-fix] `a.ts:4` — the parser drops the Repeat of: suffix. Scenario: x. Evidence: y",
-      "- [blocker] `b.ts:9` — any line with ` Repeat of:` is taken as split. Scenario: x. Evidence: y",
-      "- [should-fix] `c.ts:2` — z. Evidence: y. Repeat of: `c.ts:2`",
+      "- [should-fix] `a.ts:4` — the parser drops the Disputes: suffix. Scenario: x. Evidence: y",
+      "- [blocker] `b.ts:9` — any line with ` Not fixed:` is taken as marked. Scenario: x. Evidence: y",
+      "- [should-fix] `c.ts:2` — z. Evidence: y. Disputes: `c.ts:2`",
+      "- [should-fix] `d.ts:3` — z. Evidence: y. Not fixed: `d.ts:3`.",
     ].join("\n");
     expect(reviewResult(out)!.findings).toEqual([
       { severity: "should-fix", path: "a.ts", line: 4 },
       { severity: "blocker", path: "b.ts", line: 9 },
-      { severity: "should-fix", path: "c.ts", line: 2, repeat: true },
+      { severity: "should-fix", path: "c.ts", line: 2, disputed: true },
+      { severity: "should-fix", path: "d.ts", line: 3, notFixed: true },
     ]);
+  });
+
+  test("arbiterResult: the places of the implementer-side and out rulings are closed, the reviewer and in rulings stand for the reviewer", () => {
+    const r = arbiterResult([
+      "### Rulings",
+      "- [implementer] `a.ts:1` — rule: none",
+      "- [reviewer] `b.ts:2-5` — rule: README.md:40",
+      "- [out] `c.ts:3` — rule: none",
+      "- [in] `d.ts:4` — rule: PBI acceptance criterion 2",
+      "- [in] `e.ts:5` — rule: none",
+      "",
+      "### Viewpoints",
+      "- none",
+    ].join("\n")).rulings;
+    expect(r).toEqual({
+      closed: ["a.ts:1", "c.ts:3", "e.ts:5"],
+      reviewerSide: ["- [reviewer] `b.ts:2-5` — rule: README.md:40", "- [in] `d.ts:4` — rule: PBI acceptance criterion 2"],
+      missing: [],
+      unreadable: [],
+    });
   });
 
   test("reviewResult: blocking lines the record cannot keep are counted as unreadable, so the round is not read as clean", () => {
@@ -1533,6 +1557,38 @@ describe("/api/jobs", () => {
     }
   });
 
+  test("an exhaust job is the main reviewer's: the runner may be left out, another one is refused, and it needs a finished main review of the PR", async () => {
+    const home = join(root, "home-exhaust");
+    const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
+    const core = await startServer(cfg, [fakeAdapter([], { id: "claude", models: [], efforts: [] })], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["sh", "-c", "printf '[codex] review\\n\\n### Findings\\n- none\\n' > \"$JOB_OUT\""], tail: "" }) });
+    try {
+      core.db.insertTask(mkTask("t9", join(root, "task")));
+      writeFileSync(join(repo, "prompt.md"), "exhaust");
+      const base = `http://127.0.0.1:${core.server.port}`;
+      const settings = await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ reviewRunner: "other" }) });
+      expect(settings.status).toBe(200);
+      const ask = (extra: Record<string, unknown> = {}) => fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify({ kind: "review", taskId: "t9", pr: 78, cwd: repo, promptFile: "prompt.md", outFile: "out-exhaust.md", as: "exhaust", ...extra }) });
+      // no main review of the PR has ended
+      const early = await ask();
+      expect([early.status, ((await early.json()) as { error: string }).error]).toEqual([400, expect.stringContaining("主レビュー")]);
+      // named with the main reviewer's own runner is refused as well while the record is missing
+      expect((await ask({ runner: "codex" })).status).toBe(400);
+      const main = core.db.insertJob({ kind: "review", taskId: "t9", pr: 78, runner: "codex", cwd: repo, startedAt: Date.now(), repo: "acme/app", head: null, as: null, kinds: [] });
+      core.db.finishJob(main.id, { status: "pass", exitCode: 0, summary: "", endedAt: Date.now() });
+      // the runner left out is the main reviewer (codex for a claude Task under `other`)
+      const ok = await ask();
+      expect(ok.status).toBe(202);
+      expect(await ok.json()).toMatchObject({ runner: "codex", as: "exhaust", kinds: [] });
+      // the main reviewer named is the same; another runner is refused; kinds belong to a recheck only
+      expect((await ask({ runner: "codex" })).status).toBe(202);
+      const wrong = await ask({ runner: "claude" });
+      expect([wrong.status, ((await wrong.json()) as { error: string }).error]).toEqual([400, expect.stringContaining("主レビュアー（codex）")]);
+      expect((await ask({ kinds: ["size"] })).status).toBe(400);
+    } finally {
+      await core.stop();
+    }
+  });
+
   test("an arbiter job runs on the recheck runner of the setting and records its rulings and viewpoints", async () => {
     const home = join(root, "home-arbiter");
     const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
@@ -1600,11 +1656,11 @@ describe("/api/jobs", () => {
       await core.stop();
     }
     // an output that cannot be read is on record as unreadable, so it is not taken for a ruling that found nothing
-    expect(arbiterResult("looks fine").rulings).toEqual({ reviewerSide: [], missing: [], unreadable: ["no `### Rulings` section", "no `### Viewpoints` section"] });
+    expect(arbiterResult("looks fine").rulings).toEqual({ reviewerSide: [], closed: [], missing: [], unreadable: ["no `### Rulings` section", "no `### Viewpoints` section"] });
     // notes after the rows do not make the record unreadable, and a ruling written after a note still reaches the record: for the reviewer, or as a line that cannot be read
-    const noted = (ruling: string, viewpoint: string) => arbiterResult(`### Rulings\n- [implementer] \`a.ts:1\` — rule: none\n\nNotes on the rulings:\n- **Scope:** the findings marked \`Repeat of:\`.\n${ruling}\n### Viewpoints\n- none\n\nNotes for the record:\n- **Missing material:** \`_review/tests/\` was not there.\n${viewpoint}`).rulings;
-    expect(noted("", "")).toEqual({ reviewerSide: [], missing: [], unreadable: [] });
-    expect(noted("- [reviewer] `b.ts:2` — rule: README.md:40\n- [maybe] `c.ts:3` — rule: x\n", "- d — missing\n- [reviewer] `e.ts:5` — rule: README.md:41\n")).toEqual({ reviewerSide: ["- [reviewer] `b.ts:2` — rule: README.md:40"], missing: ["- d — missing"], unreadable: ["- [maybe] `c.ts:3` — rule: x", "- [reviewer] `e.ts:5` — rule: README.md:41"] });
+    const noted = (ruling: string, viewpoint: string) => arbiterResult(`### Rulings\n- [implementer] \`a.ts:1\` — rule: none\n\nNotes on the rulings:\n- **Scope:** the findings marked \`Disputes:\`.\n${ruling}\n### Viewpoints\n- none\n\nNotes for the record:\n- **Missing material:** \`_review/tests/\` was not there.\n${viewpoint}`).rulings;
+    expect(noted("", "")).toEqual({ reviewerSide: [], closed: ["a.ts:1"], missing: [], unreadable: [] });
+    expect(noted("- [reviewer] `b.ts:2` — rule: README.md:40\n- [maybe] `c.ts:3` — rule: x\n", "- d — missing\n- [reviewer] `e.ts:5` — rule: README.md:41\n")).toEqual({ reviewerSide: ["- [reviewer] `b.ts:2` — rule: README.md:40"], missing: ["- d — missing"], unreadable: ["- [maybe] `c.ts:3` — rule: x", "- [reviewer] `e.ts:5` — rule: README.md:41"], closed: ["a.ts:1"] });
   });
 
   test("POST with a relative fixtures folder answers 400", async () => {

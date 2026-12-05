@@ -39,7 +39,7 @@ describe("handledFindings", () => {
     expect(rest).toContain("- `src/b.ts:7`");
   });
 
-  test("every reply is quoted the same way; the rule makes the implementer's answer a judgement, with one Repeat of: to object", () => {
+  test("every reply is quoted the same way; the rule makes the implementer's answer a judgement, with one Disputes: to object", () => {
     const blocker: InlineComment = { id: 5, path: "src/c.ts", line: 3, body: "[codex] - [blocker] `src/c.ts:3` — the grant is taken without the head." };
     const thread = (reply: string) => handledFindings([blocker, { id: 6, in_reply_to_id: 5, path: "src/c.ts", line: 3, body: reply }], [], "review");
     for (const reply of ["修正: abc1234 では未修正", "修正: 直した — abc1234", "修正:", "回答: 3 件", "Issue 化: #12（この PR の外）", "対処不要：根拠は docs/a.md", "了解"]) {
@@ -52,7 +52,9 @@ describe("handledFindings", () => {
     const rule = REVIEW_RULES.split("\n").find((l) => l.startsWith("Earlier findings."))!;
     for (const part of [
       "is the implementer's judgement.",
-      "raise it once more, ending its line with ` Repeat of: <path:line of the earlier finding>`",
+      "raise it once more, ending its line with ` Disputes: <path:line of the earlier finding>`",
+      "raise it again, ending its line with ` Not fixed: <path:line of the earlier finding>`, when it is not",
+      "A `Not fixed:` finding is not ruled on by the arbiter",
       "the arbiter rules on it by the written rules",
       "is not raised again; one the arbiter ruled for the reviewer (`## Rulings for the reviewer (standing)`) stands until it is fixed",
       "Do not repeat a finding you have verified as resolved.",
@@ -61,27 +63,22 @@ describe("handledFindings", () => {
     for (const gone of ["a reply never settles a finding by itself", "raise it again whenever the code still has the problem", "new grounds"]) expect(REVIEW_RULES).not.toContain(gone);
   });
 
-  test("rulings: an arbiter comment's implementer-side and fixed rows come in as closed findings, a reviewer-side row as standing; other comments' rows and other sections do not", () => {
-    const arbiter = ["[claude] arbiter", "", "### Rulings", "- [implementer] `src/a.ts:12` — rule: none", "- [reviewer] `src/b.ts:3` — rule: README.md:40", "- [reviewer] `src/c.ts:5` — rule: none", "- [fixed] `src/d.ts:7` — rule: README.md:41", "", "### Viewpoints", "- security — covered"].join("\n");
+  test("rulings: an arbiter comment's closed rows (implementer, out, none rules) come in as closed findings, reviewer and in rows with a rule as standing; other comments' rows and other sections do not", () => {
+    const arbiter = ["[claude] arbiter", "", "### Rulings", "- [implementer] `src/a.ts:12` — rule: none", "- [reviewer] `src/b.ts:3` — rule: README.md:40", "- [reviewer] `src/c.ts:5` — rule: none", "- [out] `src/d.ts:7` — rule: none", "- [in] `src/e.ts:9` — rule: PBI acceptance criterion 2", "- [in] `src/f.ts:2` — rule: none", "", "### Viewpoints", "- security — covered"].join("\n");
     const text = handledFindings([], [arbiter, "[codex] review\n\n### Rulings\n- [implementer] `src/z.ts:1` — rule: none"], "review");
-    expect(text).toContain("## Rulings (closed)\n- [implementer] `src/a.ts:12` — rule: none\n- [reviewer] `src/c.ts:5` — rule: none\n- [fixed] `src/d.ts:7` — rule: README.md:41\n");
-    expect(text).toContain("## Rulings for the reviewer (standing)\n- [reviewer] `src/b.ts:3` — rule: README.md:40");
+    expect(text).toContain("## Rulings (closed)\n- [implementer] `src/a.ts:12` — rule: none\n- [reviewer] `src/c.ts:5` — rule: none\n- [out] `src/d.ts:7` — rule: none\n- [in] `src/f.ts:2` — rule: none\n");
+    expect(text).toContain("## Rulings for the reviewer (standing)\n- [reviewer] `src/b.ts:3` — rule: README.md:40\n- [in] `src/e.ts:9` — rule: PBI acceptance criterion 2");
     expect(text).not.toContain("src/z.ts");
     expect(text).not.toContain("security");
     expect(text).toContain("A finding under `## Rulings (closed)` is closed");
-    // a follow-up round's [fixed] row closes the earlier reviewer-side row for the same place
-    const later = handledFindings([], [arbiter, "[claude] arbiter\n\n### Rulings\n- [fixed] `src/b.ts:3` — rule: README.md:40\n"], "review");
-    expect(later).not.toContain("\n## Rulings for the reviewer (standing)");
-    expect(later).toContain("## Rulings (closed)\n- [implementer] `src/a.ts:12` — rule: none\n- [reviewer] `src/b.ts:3` — rule: README.md:40\n");
-    expect(later).toContain("- [fixed] `src/b.ts:3` — rule: README.md:40");
-    // a place written as a range of lines is a ruling's place too, and its [fixed] row closes it
+    // there is no later row that closes a standing one: a `[fixed]` row is no ruling
+    expect(handledFindings([], [arbiter, "[claude] arbiter\n\n### Rulings\n- [fixed] `src/b.ts:3` — rule: README.md:40\n"], "review")).toContain("- [reviewer] `src/b.ts:3` — rule: README.md:40");
+    // a place written as a range of lines is a ruling's place too
     const range = handledFindings([], ["[claude] arbiter\n\n### Rulings\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42\n"], "review");
     expect(range).toContain("## Rulings for the reviewer (standing)\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42");
-    const closed = handledFindings([], ["[claude] arbiter\n\n### Rulings\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42\n", "[claude] arbiter\n\n### Rulings\n- [fixed] `src/e.ts:10-20` — rule: README.md:42\n"], "review");
-    expect(closed).toContain("## Rulings (closed)\n- [reviewer] `src/e.ts:10-20` — rule: README.md:42\n- [fixed] `src/e.ts:10-20` — rule: README.md:42");
-    expect(closed).not.toContain("\n## Rulings for the reviewer (standing)");
     // a ruling alone is material; an arbiter comment without readable rows is not
     expect(handledFindings([], ["[claude] arbiter\n\n### Rulings\n- none"], "review")).toBe("");
+    expect(handledFindings([], ["[claude] arbiter\n\n### Rulings\n- [fixed] `src/b.ts:3` — rule: README.md:40"], "review")).toBe("");
   });
 
   test("nothing handled → empty; a recheck gets it only once an earlier recheck's summary is on the PR", () => {
@@ -271,7 +268,8 @@ describe("what every review is told", () => {
     expect(REVIEW_RULES).not.toContain("in its description is a should-fix");
     expect(REVIEW_RULES).not.toContain("item in its description");
     expect(REVIEW_RULES).not.toContain("a list of departures");
-    expect(REVIEW_RULES).toContain("Repeat of: <path:line of the earlier finding>");
+    expect(REVIEW_RULES).toContain("Not fixed: <path:line of the earlier finding>");
+    expect(REVIEW_RULES).not.toContain("Repeat of:");
     expect(REVIEW_RULES).toContain("`_review/old-paths.md`");
     expect(REVIEW_RULES).toContain("### Read outside the diff");
     // the comparison round's result is used by every review, whichever runner and however it is started

@@ -10,7 +10,7 @@ import { fmtTime } from "./ratelimit.ts";
 import { buildStartPrompt } from "./backlog-prompt.ts";
 import { pickNext, dueSoonIssues, dueSoonOf, unchangedIn, gateHeldIn, heldIn, awaitingReply, isAnswered, plannedResumeLine, checksOnlyLine, checkingLine, isReplyWaiting, replyWaitingIn, stopHeld } from "./backlog-pick.ts";
 import { toItem, requestTextChars, chooseProcess, type RawBacklogIssue } from "./backlog-item.ts";
-import { STOPPED, backlogNextSchedule, boot, fixtureStage, holdingClaude, item, metaId, raw, runSchedule, scheduleLogAll, subTask, taskDecisionGh, useBacklogDaemon, wait } from "./api-test-harness.ts";
+import { STOPPED, appAnswered, backlogNextSchedule, boot, fixtureStage, holdingClaude, item, metaId, raw, runSchedule, scheduleLogAll, subTask, taskDecisionGh, useBacklogDaemon, wait } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -117,7 +117,7 @@ test("pickNext: a request goes to 直行で直す or PBI にする by chooseProc
 
 test("buildStartPrompt: to-tasks on a PBI that already has Tasks asks to make it Ready without decomposing again", () => {
   const decomposed = buildStartPrompt({ number: 7, tasks: { total: 2, done: 0, doneAt: null } }, "to-tasks");
-  for (const s of ["分解済み", "作り直さず", "最新の `## 回答` を PBI と Task に反映", "受け入れ条件の被覆", "PBI #7 を Ready にしてください"]) expect(decomposed).toContain(s);
+  for (const s of ["分解済み", "作り直さず", "受け入れ条件の被覆", "PBI #7 を Ready にしてください"]) expect(decomposed).toContain(s);
   expect(decomposed).not.toContain("Task に分解して Ready にしてください");
   for (const item of [{ number: 7, tasks: { total: 0, done: 0, doneAt: null } }, { number: 7, tasks: null }, { number: 7 }]) {
     const p = buildStartPrompt(item, "to-tasks");
@@ -171,6 +171,8 @@ test("pickNext answered: backlog-next starts 実装 on an in-progress PBI whose 
   const claude = holdingClaude();
   const fake = taskDecisionGh({ i305: [subTask(321, "OPEN", [], [["## 回答\n\nB で", new Date(Date.now() + 60_000).toISOString()]])], i307: [] });
   const base = await boot(fake.gh, claude.adapter);
+  await fetch(`${base}/api/backlog`); // the Tasks' comments are stored by the first read
+  appAnswered();
   // Issue 305's last stage Task stopped on the question before it was answered
   const now = Date.now();
   core!.db.insertTask({ id: "tsk_last305", workspaceId: metaId(), title: "#305 実装: PBI: 実装中の PBI", runner: "claude", cwd: home!, scope: [home!], status: "done", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: fixtureStage("#305 実装: PBI: 実装中の PBI"), statusAt: now, createdAt: now, updatedAt: now });
@@ -180,9 +182,12 @@ test("pickNext answered: backlog-next starts 実装 on an in-progress PBI whose 
   expect(titles).toContainEqual(expect.stringMatching(/^#305 実装: /));
   expect(titles.some((t) => t.startsWith("#304 "))).toBe(false); // the implement slot went to Issue 305, before Ready Issue 304
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining("#305 を complete で開始"));
-  // the answer may be on a Task: the prompt points there too
+  // the answer may be on a Task: the prompt has the Tasks read too, and says which ## 回答 to go on from (the app's)
   for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-  expect(claude.starts.find((x) => x.prompt.includes("/pbi-complete 305"))!.prompt).toContain("`## 回答` コメント（sub-issue の Task のものも）を読み");
+  const prompt = claude.starts.find((x) => x.prompt.includes("/pbi-complete 305"))!.prompt;
+  expect(prompt).toContain("アプリの記録にある回答");
+  expect(prompt).toContain("（sub-issue の Task のものも）を読んでください");
+  expect(prompt).not.toContain("最新の `## 回答`");
 });
 
 test("pickNext waiting: an in-progress PBI whose waits all closed goes on with complete, after an answered one and before Ready; an open wait holds Ready and in-progress alike", () => {

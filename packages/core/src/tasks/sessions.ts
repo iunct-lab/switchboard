@@ -96,7 +96,8 @@ export const tryPrivateTmp = (root: string, taskId: string): string | undefined 
 
 /**
  * Removes the directories of tasks the database lets go. A `done` task is not over (a follow-up resumes the same
- * thread and its files), so those wait for this sweep at the daemon's start: older than `maxAgeMs` by their mtime.
+ * thread and its files), so those wait for this sweep at the daemon's start: older than `maxAgeMs` by their mtime. When the disk falls
+ * short of its target, sb-rescue's `reclaim` takes the ones with no wait and no resume planned that nothing touched for 24 hours, without waiting for this age.
  */
 export function sweepPrivateTmps(root: string, maxAgeMs: number, removable: (taskId: string) => boolean, now = Date.now()): number {
   let n = 0;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RunnerId } from "../events.ts";
+import { RunnerId, StopCondition } from "../events.ts";
 import { PresetReply } from "./preset.ts";
 import { TaskRouting } from "./routing.ts";
 import { BacklogAction, ExecutionMode, StoredOutcome, TaskOrigin, TaskOutcome, TaskStatus } from "./shared.ts";
@@ -374,7 +374,33 @@ export type Queue = z.infer<typeof Queue>;
  * The last stop of a Task, for the 要対応 list: the newest series' key, reason, state, conditions, how many
  * times it stopped, whether the person answered it and up to 3 presets answered to that reason before (`replies`). Read from the `stop.record` events by `GET /api/tasks/stops`; it is not on `Task`.
  */
-export const TaskStopMark = StopSummary.pick({ key: true, reason: true, state: true, conditions: true, count: true, answered: true }).extend({ replies: z.array(PresetReply).default([]) });
+/** A condition of a stop mark: the PBI that moves what it waits for and that PBI's last stage Task (`taskId`), when the daemon could tell. */
+export const StopMarkCondition = StopCondition.extend({
+  owner: z.object({ pbi: z.object({ number: z.number(), title: z.string() }), taskId: z.string().nullable() }).optional(),
+  /** When the person last answered 待ち続ける to this wait (absent = never): the other Task being stopped is asked again only if it stopped after this. */
+  keptAt: z.number().optional(),
+});
+export type StopMarkCondition = z.infer<typeof StopMarkCondition>;
+
+export const TaskStopMark = StopSummary.pick({ key: true, reason: true, state: true, count: true, answered: true }).extend({
+  conditions: z.array(StopMarkCondition),
+  /**
+   * How long each kind of wait usually takes, by condition key (`medianMs`, from `n` recent ones); absent for a kind with
+   * too few records to compare. `slowAt` is when the wait passes 3 times the 90th percentile of its kind, `word` what it
+   * waits on in one word, `keptAt` when the person last answered 待ち続ける to it (absent = never).
+   */
+  usual: z.array(z.object({ key: z.string(), medianMs: z.number(), since: z.number().optional(), slowAt: z.number(), n: z.number(), word: z.string().optional(), keptAt: z.number().optional() })).optional(),
+  /**
+   * The jobs the Task waits on (`job#N`) that are not going well, by condition key: `queued` = waiting for a place in the
+   * host's queue since `since`, `failed` = ended without passing. `oddAt` is when it counts as one the person is asked
+   * about (a queued job once it passes half the wait limit, a failed one when it ended), `word` the job's kind in one
+   * word, `keptAt` when the person last answered 待ち続ける to it.
+   */
+  jobs: z.array(z.object({ key: z.string(), state: z.enum(["queued", "running", "failed"]), since: z.number(), oddAt: z.number(), word: z.string(), keptAt: z.number().optional() })).optional(),
+  /** When the daemon started again after the turn ended waiting for background runs that were lost with it and no end was recorded; null / absent = it did not, or the person answered 待ち続ける after it. */
+  lostSince: z.number().nullable().optional(),
+  replies: z.array(PresetReply).default([]),
+});
 export type TaskStopMark = z.infer<typeof TaskStopMark>;
 
 /** One entry of `GET /api/tasks`: the summary plus the Task's last stop (`stop`), left off when it has none. */

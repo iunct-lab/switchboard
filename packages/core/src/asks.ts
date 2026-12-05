@@ -1,6 +1,6 @@
-import type { AnswerPolicy, Artifact, Ask, AskAnswerKind, AskQuestion, AskBlocker, AskResume, AskPolicy, ApprovalRuleMatch, BacklogItem, EventEnvelope, PendingApproval, PolicySubject, ProceedingQuestion, StopSummary, Task } from "@switchboard/protocol";
+import type { AnswerPolicy, Artifact, Ask, AskAnswerKind, AskQuestion, AskBlocker, AskResume, AskPolicy, ApprovalRuleMatch, BacklogItem, EventEnvelope, PendingApproval, PolicySubject, ProceedingQuestion, StopSummary, Task, TaskStopMark, WaitPeers } from "@switchboard/protocol";
 import { CONSENT_CHARS } from "./merge-consent.ts";
-import { overWaits, personWait } from "@switchboard/protocol";
+import { overWaits, personWait, taskLane, waitHeld } from "@switchboard/protocol";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import { ASK_HISTORY_MS, PROCEED_CONFIRMED } from "./backlog-comments.ts";
 import { isAnswered, isUnblocked, priorityRank } from "./backlog-pick.ts";
@@ -9,7 +9,8 @@ import type { GateRecord } from "./gate-records.ts";
 import { matchPolicies, POLICY_DEFAULT_DAYS, subjectChanges } from "./policies.ts";
 import { issueOf, NEEDS_PERSON, resumableDepends, spanText, WAIT_KEY } from "./stops.ts";
 import { IN_FLIGHT, TURN_ENDED } from "./task-status.ts";
-import { answerableWait, siblingWaitLabels, stopsMakingWait, WAIT_KEEP_CHOICE, WAIT_RETRYING_NEXT, WAIT_STOP_CHOICE, waitAnswerNext } from "./waits.ts";
+import { unexpectedWaitAsk } from "./wait-owner.ts";
+import { answerableWait, siblingWaitLabels, stopsMakingWait, WAIT_KEEP_CHOICE, WAIT_RETRYING_NEXT, WAIT_STOP_CHOICE, waitAnswerNext, waitMetAskId, waitMetWords } from "./waits.ts";
 
 /**
  * The questions waiting on the user, built from the records each time they are read — the
@@ -689,6 +690,9 @@ export interface TaskAskInput {
   /** The permission.ask / permission.resolved events of these Tasks, oldest first. */
   permissionEvents: (taskIds: string[]) => EventEnvelope[];
   stops: (task: Task) => StopSummary[];
+  /** The Task's last stop mark (`lastStopMark`): the stop `waitHeld` reads for a wait whose conditions all met, and `laterStage` = a later stage Task of its Issue exists, read from all Tasks (not only the ones read here); absent or null = none. */
+  stopMark?: (task: Task) => (Pick<TaskStopMark, "key" | "state" | "conditions" | "usual" | "jobs" | "lostSince"> & { laterStage?: boolean }) | null;
+  peer?: WaitPeers; // another Task by id from all Tasks, not only the ones read here: the owner of what a wait is on (`waitHeld`)
   workspaceName: (id: string) => string | null;
   now: number;
   /** A send that failed after the person's answer, by the question's id. */
@@ -850,6 +854,15 @@ export function asksFromTasks(input: TaskAskInput): Ask[] {
         route: "task",
         wait: { kind: w.kind, key: w.key },
       });
+    }
+    // every condition of the Task's stop met and nothing resumed it: the person is asked whether to go on or clear it
+    const mark = t.outcome === "waits" ? (input.stopMark?.(t) ?? undefined) : undefined;
+    const held = mark && taskLane(t, mark, now, input.peer) === "needs" ? waitHeld(t, mark, now, input.peer) : null;
+    const oddAsk = mark && held ? unexpectedWaitAsk(shared(t, t.id, t.title), t, mark, held, input.peer, input.stops(t), asksPersonOnStop, now) : null; if (oddAsk) asks.push(oddAsk);
+    const metStop = held?.kind === "met" ? input.stops(t).find((s) => s.key === mark!.key) : undefined;
+    if (metStop) {
+      const words = waitMetWords(metStop, superseded || !!mark?.laterStage);
+      asks.push({ ...shared(t, t.id, t.title), blockers: [], id: waitMetAskId(t.id, metStop), kind: "wait", needs: "person", state: "open", at: metStop.lastAt, changedAt: metStop.lastAt, reason: words.reason, question: null, choices: words.choices, next: words.next, source: { label: "停止記録", url: null, taskId: t.id }, route: "task", conditions: metStop.conditions });
     }
     if (issueOf(t) === null)
       for (const s of input.stops(t)) {

@@ -13,6 +13,7 @@ import type { Turn } from "../../../scripts/parallel-guard.ts";
 import { readdirSync } from "node:fs";
 import type { StoredRecords } from "../../../ops-kit/src/backlog-client.ts";
 import { machineOfOperation } from "./backlog-upbox.ts";
+import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
 import { type BacklogWorkspace, localBacklogSource, syncsGithub, changesApart } from "./backlog-gh.ts";
 import { type RawBacklogIssue, FLOW_LABEL, toItem, derivedPbisOf } from "./backlog-item.ts";
 import { holder } from "../../../scripts/parallel-guard.ts";
@@ -168,7 +169,16 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
     if (t) targets.set(n, t);
   }
   for (const c of comments.values()) c.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const commentsOf = (n: number) => comments.get(n) ?? [];
+  // who answered what is read from the app's own record of the answers it wrote, not from the stored `## 回答` comments
+  // (judgedComments): every reader below gets the same list. `commentedAt` alone reads the comments as stored
+  const numbers = new Map([...ids].map(([n, id]) => [id, n] as const));
+  const sentAt = new Map(records.flatMap((r) => (r.objectKind === "comment" && r.remote ? [[r.externalId, r.remote.createdAt] as const] : [])));
+  const answers = recordedAnswers(db.listBacklogAnswerOperations(source, ANSWER_HEADING), (id) => numbers.get(id), (id) => sentAt.get(id));
+  const judged = new Map<number, Comment[]>();
+  const commentsOf = (n: number) => {
+    if (!judged.has(n)) judged.set(n, judgedComments(comments.get(n) ?? [], answers.get(n) ?? []));
+    return judged.get(n)!;
+  };
 
   const items: BacklogItem[] = [];
   for (const i of issues.values()) {
@@ -187,7 +197,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
     const item = toItem(raw, source.project.number, ws);
     if (!item) continue;
     // as times: GitHub's `…:00Z` and a written `…:00.500Z` do not sort as text
-    item.commentedAt = commentsOf(i.number).reduce<string | null>((a, c) => (a === null || Date.parse(c.createdAt) > Date.parse(a) ? c.createdAt : a), null);
+    item.commentedAt = (comments.get(i.number) ?? []).reduce<string | null>((a, c) => (a === null || Date.parse(c.createdAt) > Date.parse(a) ? c.createdAt : a), null);
     const read = readOf.get(i.number);
     const family = familyOf(read?.externalId, i.subIssues, ids);
     item.sync = syncOf(db, ops.filter((o) => family.has(o.issue)), { lastSuccessfulSync: freshAt(repoSync?.lastSuccessfulSync ?? null, read), retryAt: repoSync?.retryAt ?? null, fetchState: read?.fetchState, importFailed: opts.importFailed, now });
@@ -440,7 +450,15 @@ export function readStoredIssue(db: Db, ws: Pick<BacklogWorkspace, "id">, ref: n
   // Oldest last: one sent again when GitHub is turned on (backlog-enable.ts) keeps the seq it was written with
   const ops = db.listBacklogOperations(source);
   const written = new Map([...ops].reverse().flatMap((o) => (o.kind === "comment" ? [[o.target, o.seq] as const, ...(o.remoteId ? [[o.remoteId, o.seq] as const] : [])] : [])));
-  const comments = issue.number ? records.flatMap((r) => (r.objectKind === "comment" && r.remote?.issue === issue.number ? [{ ...r.remote, id: r.externalId, seq: written.get(r.externalId) ?? null, ...(r.remote.body.trimStart().startsWith(ANSWER_HEADING) && givenOnScreen(ops, r.externalId, r.remote.body) ? { screen: true as const } : {}) }] : [])) : [];
+  // the answers the app wrote, by their comment (before it is sent and after), as every reader of who answered counts them
+  // An answer on record is shown with the words the app was given, whatever the service's copy says now (rewritten
+  // there, it would otherwise carry the mark over words the app never took), and whatever that copy starts with
+  const answered = new Map(ops.filter(isRecordedAnswer).flatMap((o) => [o.target, ...(o.remoteId ? [o.remoteId] : [])].map((id) => [id, (o.payload as { body: string }).body] as const)));
+  const marks = (id: string, body: string) => {
+    const mine = answered.get(id);
+    return { ...(body.trimStart().startsWith(ANSWER_HEADING) && givenOnScreen(ops, id, body) ? { screen: true as const } : {}), ...(mine !== undefined ? { body: mine, recorded: true as const } : {}) };
+  };
+  const comments = issue.number ? records.flatMap((r) => (r.objectKind === "comment" && r.remote?.issue === issue.number ? [{ ...r.remote, id: r.externalId, seq: written.get(r.externalId) ?? null, ...marks(r.externalId, r.remote.body) }] : [])) : [];
   const item = issue.number ? projectItemOf(records, source, issue.number) : undefined;
   const all = db.listPendingBacklogOperations(source);
   const pending = all.filter((o) => o.issue === rec.externalId);

@@ -13,6 +13,7 @@ import { otherMachineOf } from "../machine.ts";
 import { collectTaskDiff, withSnapshot } from "../taskdiff.ts";
 import { privateRootOk } from "../tasks/sessions.ts";
 import { reduceStops, stopMarks, stopRecordsFor, tasksWithStops } from "../stops.ts";
+import { waitMarkEnv } from "../wait-owner.ts";
 import { IN_FLIGHT, InvalidTaskOutcomeError, OutcomeNotSettableError } from "../task-status.ts";
 import type { DeviceAuthInput } from "../deviceauth.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -26,7 +27,7 @@ export function afterSeq(raw: string | null): number {
 }
 
 /** The routes under /api/tasks. */
-export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow">): Routes {
+export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings">): Routes {
   /** Under `<home>/releases` (the link the meta workspace is at, and every release directory), followed through links. */
   // the situation from the whole record, with the stored summary and the tool calls it has not read
   const overviewNow = (t: Task): TaskOverview => {
@@ -121,7 +122,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     "/api/tasks": {
       GET: (req) => {
         const archived = new URL(req.url).searchParams.get("archived") === "1";
-        return sc.json(archived ? sc.db.listTasks(true).map(taskSummary) : tasksWithStops(sc.db, sc.db.listTasks(false)));
+        return sc.json(archived ? sc.db.listTasks(true).map(taskSummary) : tasksWithStops(sc.db, sc.db.listTasks(false), waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs)));
       },
       POST: async (req, srv) => {
         const parsed = CreateTaskInput.safeParse(await req.json().catch(() => ({})));
@@ -200,7 +201,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       },
     },
     // The last stop of each Task that may need the person. Before `/api/tasks/:id`, which would read "stops" as an id.
-    "/api/tasks/stops": { GET: () => sc.json(stopMarks(sc.db, sc.db.listTasks(), Date.now())) },
+    "/api/tasks/stops": { GET: () => sc.json(stopMarks(sc.db, sc.db.listTasks(), Date.now(), waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs))) },
     "/api/tasks/suggest": {
       POST: async (req) => {
         const parsed = SuggestInput.safeParse(await req.json().catch(() => ({})));

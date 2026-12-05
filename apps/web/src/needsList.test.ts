@@ -167,3 +167,15 @@ test("DeferredList shows which criterion each 確認した checks: two put-off c
   expect(html.indexOf("CRITERION-ONE")).toBeLessThan(html.indexOf("確認した"));
   expect(html.indexOf("CRITERION-TWO")).toBeGreaterThan(html.indexOf("確認した"));
 });
+
+test("a wait the daemon calls unexpected shows the mark, its one-sentence reason and the one-word source; an ordinary wait past its limit shows none", () => {
+  const wait = (id: string, unexpected?: { cause: string; word: string }) => mk({ id, kind: "wait", task: { id: "tk", title: "待つ Task", stageIssue: null }, reason: "想定外の待ち: 頼んだ見直しが 3 時間 順番待ちのまま", wait: { kind: "job", key: "job#3", ...(unexpected ? { unexpected } : {}) }, answers: ["choice"], choices: ["止める", "待ち続ける"], source: { label: "Task の会話", url: null, taskId: "tk" } });
+  const odd = draw([wait("waitodd:tk:job#3@1", { cause: "idle-other", word: "見直し" })]);
+  expect(odd).toContain("想定外の待ち</span>");
+  expect(odd).toContain("止めている元: 見直し");
+  expect(odd).toContain("頼んだ見直しが 3 時間 順番待ちのまま");
+  expect(odd).toContain('data-ask="waitodd:tk:job#3@1"');
+  const plain = draw([wait("waitover:tk:job#3@1")]);
+  expect(plain).not.toContain("止めている元");
+  expect(plain).not.toContain('class="tag unexpected"');
+});

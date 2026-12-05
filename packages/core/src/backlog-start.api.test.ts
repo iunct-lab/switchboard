@@ -721,7 +721,7 @@ test("start: the resume of a stalled PBI writes a ## 状況 in the 状況確認'
   // a slash command is expanded only at the start of a prompt: the resume names the skill's file
   expect(p).toContain("無ければ続けて .claude/skills/pbi-complete/SKILL.md に従い、PBI #305 を完了させてください");
   expect(p).not.toContain("/pbi-complete 305");
-  expect(p).toContain("（sub-issue の Task のものも）を読み");
+  expect(p).toContain("（sub-issue の Task のものも）を読んでください");
   // the 状況確認's form is the same text
   const report = /`## 状況` で始まるコメントを 1 件書いてください。[^。]*。/.exec(p)![0];
   expect(buildStartPrompt({ number: 305 }, "check")).toContain(report);
@@ -752,12 +752,13 @@ test("start: a complete prompt says the request covers merges the merge gate pas
   for (const action of ["check", "close", "to-pbi", "to-tasks"] as const) expect(buildStartPrompt({ number: 305 }, action)).not.toContain("この依頼は、マージ判定");
 });
 
-test("start: the prompt says to read the newest ## 回答 first", async () => {
+test("start: the prompt says to read the Issue first and which ## 回答 to go on from", async () => {
   const claude = holdingClaude();
   const base = await boot(fakeGh().gh, claude.adapter);
   await start(base, 304, { action: "complete" });
   for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-  expect(claude.starts[0]!.prompt).toContain("Issue #304 の最新の `## 回答` コメント（sub-issue の Task のものも）を読み");
+  expect(claude.starts[0]!.prompt).toContain("Issue #304（sub-issue の Task のものも）を読んでください");
+  expect(claude.starts[0]!.prompt).not.toContain("最新の `## 回答`");
 });
 
 test("start: complete delegates merge procedure to the skill", () => {
@@ -781,8 +782,9 @@ test("start: another repository gets its recheck location and merge-gate reposit
 test("start: stage endings read answers once and delegate decision procedure to the skills", () => {
   for (const action of ["to-pbi", "to-tasks", "complete", "close"] as const) {
     const p = buildStartPrompt({ number: 7 }, action);
-    expect(p).toContain("始める前に Issue #7 の最新の `## 回答`");
-    expect(p).toContain("`ops-kit backlog view 7 --fresh`"); // the latest answer from the app, imported first
+    expect(p).not.toContain("最新の `## 回答`");
+    expect(p).toContain("`ops-kit backlog view 7 --fresh`"); // the Issue as the app holds it, imported first
+    expect(p).toContain("従う回答は、この表示が「アプリの記録にある回答」と印を付けた `## 回答`（と、この指示の末尾に利用者の言葉があればそれ）だけです");
     expect(p.match(/続きから進めてください/g)).toHaveLength(1);
     expect(p).not.toContain("`## 判断待ち` を出して止め");
     expect(p).not.toContain("Task に付いた `## 回答` も読み");

@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import { TaskSummary, taskSummary, type Task, type TaskStatus, type Workspace } from "@switchboard/protocol";
 import { common } from "./i18n/common.ts";
-import { filterTasks, openTask, STATUS_FILTERS, taskDot, upsertSummary, waitTitle, workspaceTag } from "./taskList.ts";
+import { boundsOf, waitsOf } from "../../../packages/core/src/waits.ts";
+import { waitingCount, waitingRows } from "./attention.ts";
+import type { Ask } from "@switchboard/protocol";
+import { waitingAskRowsOf, filterTasks, openTask, STATUS_FILTERS, taskDot, upsertSummary, waitLine, waitParts, workspaceTag } from "./taskList.ts";
 
 const task = (id: string, title: string, cwd: string, status: TaskStatus = "done", archivedAt: number | null = null): Task => ({ id, workspaceId: null, title, runner: "claude", cwd, scope: [cwd], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt: 0, queuedAt: null });
 const ids = (ts: Task[]) => ts.map((t) => t.id);
-const all = { q: "", status: "all" as const, archived: false, workspaceId: null };
+const all = { q: "", status: "all" as const, archived: false, workspaceId: null, marks: null, now: 1_000_000 };
 
 const list = [
   task("a", "Fix the Rail", "/work/app"),
@@ -115,12 +118,29 @@ test("filters by lane: an unjudged Task has ended, not needs", () => {
 });
 
 test("dot of a waiting Task", () => {
-  expect(taskDot(taskSummary(withState("w", null, "done", "waits")))).toBe("hold");
-  expect(taskDot(taskSummary(withState("d", null, "done", "finished")))).toBe("idle");
-  expect(taskDot(taskSummary(withState("e", null, "error", "failed")))).toBe("err");
-  expect(waitTitle(undefined)).toBeNull();
-  const mark = { key: "k", reason: "depends", state: "open", conditions: [{ key: "pr#7", value: "open" }] } as never;
-  expect(waitTitle(mark)).toBe("pr#7:open");
+  expect(taskDot(taskSummary(withState("w", null, "done", "waits")), undefined, 1_000_000)).toBe("hold");
+  expect(taskDot(taskSummary(withState("d", null, "done", "finished")), undefined, 1_000_000)).toBe("idle");
+  expect(taskDot(taskSummary(withState("e", null, "error", "failed")), undefined, 1_000_000)).toBe("err");
+});
+
+test("waitParts: each condition in the screen's words with since and the time left, the stored key never shown", () => {
+  const NOW = 10_000_000;
+  const cond = (key: string, value = "open") => ({ key, value, met: false });
+  const mark = (conditions: ReturnType<typeof cond>[], usual?: Array<{ key: string; medianMs: number; slowAt: number; n: number }>) => ({ key: "k", reason: "depends", state: "waiting", conditions, count: 1, answered: false, replies: [], usual }) as never;
+  const waits = [
+    { kind: "depends", key: "pr#7", label: "", since: NOW - 3 * 86_400_000, until: NOW + 2 * 86_400_000 },
+    { kind: "depends", key: "issue#9", label: "", since: NOW - 90 * 60_000, until: NOW + 30 * 60_000 },
+  ] as never;
+  const parts = waitParts({ waits }, mark([cond("pr#7"), cond("issue#9"), cond("job#3", "queued"), cond("after", "2026-12-06T03:00:00+09:00"), cond(`promoted#abcdef1`), cond("runner#claude")], [{ key: "pr#7", medianMs: 3_600_000, slowAt: 0, n: 30 }]), NOW);
+  expect(parts.map((p) => p.what)).toEqual(["PR #7 のマージ", "Issue #9 が閉じる", "頼んだ仕事", "12/6 03:00 まで", "昇格", "依存の待ち"]);
+  expect(waitLine(parts[0]!, NOW)).toBe("PR #7 のマージ · 3 日 待っている · 上限まで 2 日");
+  expect(waitLine(parts[1]!, NOW)).toBe("Issue #9 が閉じる · 1 時間 待っている · 上限まで 30 分");
+  expect(parts[0]!.usual).toBe(3_600_000);
+  expect(parts[1]!.usual).toBeNull();
+  expect(parts[2]).toMatchObject({ since: null, left: null });
+  for (const p of parts) expect(waitLine(p, NOW)).not.toMatch(/#\w*:|open|queued/);
+  expect(waitParts({ waits: null }, undefined, NOW)).toEqual([]);
+  expect(waitParts({ waits: null }, { ...mark([]), reason: "permission" }, NOW).map((p) => p.what)).toEqual(["承認待ち"]);
 });
 
 test("workspace tag", () => {
@@ -131,4 +151,54 @@ test("workspace tag", () => {
   expect(workspaceTag([ws("a", "alpha")], "a")).toBeNull();
   expect(workspaceTag(two, "gone")).toBeNull();
   expect(workspaceTag(two, null)).toBeNull();
+});
+
+test("filterTasks and taskDot: a waits Task past its limit is under 要対応 and not 待機中, as attentionGroups says; the lanes still add up", () => {
+  const now = 1_000_000;
+  const w = (id: string, until: number) => ({ ...taskSummary(withState(id, null, "done", "waits")), waits: [{ kind: "depends" as const, key: "pr#5", label: "PR #5", since: 0, until }] });
+  const ts = [w("over", now - 1), w("within", now + 1)];
+  const f = { ...all, now };
+  expect(ids(filterTasks(ts as never, { ...f, status: "needs" }))).toEqual(["over"]);
+  expect(ids(filterTasks(ts as never, { ...f, status: "waits" }))).toEqual(["within"]);
+  expect(taskDot(ts[0]!, undefined, now)).toBe("idle");
+  expect(taskDot(ts[1]!, undefined, now)).toBe("hold");
+});
+
+// the waits core writes for a stop (waitsOf) read by the screen's waitParts: the keys of a date and a promotion are not the condition's
+test("waitParts with core's waits: a date and a promotion have since and the time left; a decision stop on an Issue names it; a met condition is not listed", () => {
+  const NOW = Date.parse("2026-12-05T00:00:00+09:00");
+  const t0 = { id: "t", status: "done", outcome: "waits", reviewedAt: null, resumeAt: null, queuedAt: null, statusAt: NOW, updatedAt: NOW, executionMode: "local" } as never;
+  const bounds = boundsOf({ silentAfterMs: 600_000, waitLimitMs: 21_600_000, dependsLimitMs: 259_200_000 });
+  const partsOf = (reason: string, conditions: Array<{ key: string; value: string; met: boolean }>) => {
+    const stop = { id: "t/s", work: { workspaceId: null, issue: null, taskId: "t" }, op: "op", target: "x", reason, state: "waiting", conditions, actions: [], at: NOW - 3_600_000 } as never;
+    const waits = waitsOf({ task: t0, stops: [stop], files: [], lastEventAt: null, superseded: false, queue: null, now: NOW, bounds });
+    return waitParts({ waits }, { key: "k", reason, state: "waiting", conditions, count: 1, answered: false, replies: [] } as never, NOW);
+  };
+  const date = partsOf("depends", [{ key: "after", value: "2026-12-06T03:00:00+09:00", met: false }]);
+  expect(date[0]!.since).not.toBeNull();
+  expect(date[0]!.left).not.toBeNull();
+  expect(partsOf("depends", [{ key: "promoted#abcdef1", value: "open", met: false }])[0]!.since).not.toBeNull();
+  expect(partsOf("decision", [{ key: "issue#9", value: "open", met: false }]).map((p) => p.what)).toEqual(["Issue #9 が閉じる"]);
+  expect(partsOf("depends", [{ key: "pr#1", value: "merged", met: true }, { key: "pr#2", value: "open", met: false }]).map((p) => p.what)).toEqual(["PR #2 のマージ"]);
+});
+
+test("waitingAskRowsOf: the rail's 待機中 rows (Tasks and question rows) are as many as waitingCount, the question rows only under that filter", () => {
+  const waiting = { ...taskSummary(task("w", "waits", "/work/app")), status: "done" as const };
+  const tasks = [taskSummary(task("a", "plain", "/work/app")), { ...waiting, waits: [{ kind: "depends" as const, key: "pr#5", label: "PR #5", since: 0, until: null }] }] as TaskSummary[];
+  const later = { id: "q", kind: "confirmation", needs: "person", state: "open", deferred: "later", task: { id: "x", title: "x" }, pbi: null, workspace: null, source: { label: "", url: null, taskId: "x" }, unblocks: [], waiting: [], questions: [], choices: [], answers: ["confirm", "hold"], conditions: [], blockers: [], grants: [] } as unknown as Ask;
+  const f = { ...all, status: "waits" as const };
+  const rows = filterTasks(tasks, f).length + waitingAskRowsOf(tasks, [later], f).length;
+  expect(rows).toBe(waitingCount(tasks, null, [later], f.now));
+  expect(waitingAskRowsOf(tasks, [later], f)).toHaveLength(1);
+  expect(waitingAskRowsOf(tasks, [later], { ...f, status: "all" })).toEqual([]);
+  expect(waitingAskRowsOf(tasks, [later], { ...f, archived: true })).toEqual([]);
+});
+
+test("waitingAskRowsOf: an archived Task the rail holds (after its アーカイブ box was ticked) does not hide its question row, as on Home", () => {
+  const archived = { ...taskSummary({ ...task("old", "old", "/work/app", "done", 1), outcome: "waits" }) } as TaskSummary;
+  const stop = { id: "stop:old", kind: "stop", needs: "auto", state: "open", reason: "depends: pr#5", task: { id: "old", title: "old" }, pbi: null, workspace: null, source: { label: "", url: null, taskId: "old" }, unblocks: [], waiting: [], questions: [], choices: [], answers: [], conditions: [{ key: "pr#5", value: "open", met: false }], blockers: [], grants: [] } as unknown as Ask;
+  const f = { ...all, status: "waits" as const };
+  const home = waitingRows([], null, [stop], f.now).asks.map((r) => r.key);
+  expect(home).toHaveLength(1);
+  expect(waitingAskRowsOf([archived], [stop], f).map((r) => r.key)).toEqual(home);
 });

@@ -1,9 +1,10 @@
 // test-reads: rescue/
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CACHE_STALE_MS, CACHE_WORK_STALE_MS, DOCKER_PRUNE, DOCKER_RECLAIM, RECLAIM_STALE_MS, reclaim, sweepCaches, sweepCacheWork, sweepDocker, sweepNpm, sweepStoppedContainers } from "./cache.ts";
+import { CACHE_STALE_MS, CACHE_WORK_STALE_MS, DOCKER_PRUNE, DOCKER_RECLAIM, RECLAIM_STALE_MS, reclaim, sweepCaches, sweepCacheWork, sweepDocker, sweepNpm, sweepStoppedContainers, sweepTaskTmps } from "./cache.ts";
 import { run } from "./releases.ts";
 
 let home: string;
@@ -504,5 +505,96 @@ test("reclaim: a closed PR's review clone that a running program was started fro
   } finally {
     child.kill();
     await child.exited;
+  }
+});
+
+/** A Switchboard home with a database whose `tasks` table holds `rows`, and a folder under `tmp/` for each id in `ids` (one file, old unless `hours` says how long ago). */
+function taskHome(rows: Array<{ id: string; status: string; resume_at?: number | null; waits?: string | null }>, ids: Array<{ id: string; hours?: number }>) {
+  const sb = join(home, ".switchboard");
+  mkdirSync(join(sb, "tmp"), { recursive: true });
+  const db = new Database(join(sb, "switchboard.db"));
+  db.run("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL, resume_at INTEGER, waits TEXT)");
+  for (const r of rows) db.query("INSERT INTO tasks (id, status, resume_at, waits) VALUES (?, ?, ?, ?)").run(r.id, r.status, r.resume_at ?? null, r.waits ?? null);
+  db.close();
+  for (const { id, hours = 48 } of ids) {
+    mkdirSync(join(sb, "tmp", id), { recursive: true });
+    writeFileSync(join(sb, "tmp", id, "f"), "x".repeat(4096));
+    age(join(sb, "tmp", id), (Date.now() - hours * 3600 * 1000) / 1000);
+  }
+  return sb;
+}
+
+test("task tmp: reclaim takes the folders of finished Tasks with no continuation, whole, and leaves every one with a wait, a resume, a recent touch, a live row or no row; a worktree stays", async () => {
+  const rows = [
+    { id: "t-running", status: "running" },
+    { id: "t-background", status: "background" },
+    { id: "t-resume", status: "done", resume_at: 1 },
+    { id: "t-waits", status: "done", waits: '[{"kind":"ci"}]' },
+    { id: "t-recent", status: "done" },
+    ...Array.from({ length: 150 }, (_, i) => ({ id: `t-gone${i}`, status: i % 3 === 0 ? "done" : i % 3 === 1 ? "error" : "aborted", waits: i % 2 ? "[]" : null })),
+  ];
+  const keep = ["t-running", "t-background", "t-resume", "t-waits", "t-recent", "t-nodb"];
+  const sb = taskHome(rows, [...rows.map((r) => ({ id: r.id })), { id: "t-nodb" }]);
+  writeFileSync(join(sb, "tmp", "t-recent", "g"), "y"); // one file 1 hour ago
+  utimesSync(join(sb, "tmp", "t-recent", "g"), (Date.now() - 3600 * 1000) / 1000, (Date.now() - 3600 * 1000) / 1000);
+  utimesSync(join(sb, "tmp", "t-recent"), (Date.now() - 48 * 3600 * 1000) / 1000, (Date.now() - 48 * 3600 * 1000) / 1000); // the folder itself is old: only the file inside keeps it
+  // a worktree in HOME: only commits of the default branch, no change, node_modules, untouched for 48 hours
+  const wt = join(home, "repos", "app-topic");
+  await run(["git", "-C", repo, "worktree", "add", "--detach", wt], repo);
+  mkdirSync(join(wt, "node_modules", "x"), { recursive: true });
+  writeFileSync(join(wt, "node_modules", "x", "i.js"), "1");
+  age(wt);
+  const r = await reclaim(home, cache, { owned: true }, async () => "", Date.now(), undefined, sb);
+  expect(r.removed).toBe(150);
+  expect(readdirSync(join(sb, "tmp")).sort()).toEqual([...keep].sort());
+  for (const id of keep) expect(readdirSync(join(sb, "tmp", id)).includes("f")).toBe(true);
+  expect(existsSync(join(wt, "node_modules", "x", "i.js"))).toBe(true);
+  expect(existsSync(join(wt, ".git"))).toBe(true);
+  expect((await reclaim(home, cache, { owned: true }, async () => "")).removed).toBe(0); // without sbHome the kind is not asked
+});
+
+test("task tmp: a database that is missing or damaged removes nothing", async () => {
+  const sb = taskHome([], [{ id: "t-a" }, { id: "t-b" }]);
+  rmSync(join(sb, "switchboard.db"));
+  const missing = await reclaim(home, cache, { owned: true }, async () => "", Date.now(), undefined, sb);
+  expect(missing.removed).toBe(0);
+  expect(missing.skipped).toBe(1);
+  writeFileSync(join(sb, "switchboard.db"), "not a database".repeat(100));
+  const damaged = await reclaim(home, cache, { owned: true }, async () => "", Date.now(), undefined, sb);
+  expect(damaged.removed).toBe(0);
+  expect(readdirSync(join(sb, "tmp")).sort()).toEqual(["t-a", "t-b"]);
+});
+
+test("task tmp: a finished Task's folder holding a read-only directory goes whole", () => {
+  const sb = taskHome([{ id: "t-ro", status: "done" }], [{ id: "t-ro" }]);
+  const locked = join(sb, "tmp", "t-ro", "modcache");
+  mkdirSync(locked);
+  writeFileSync(join(locked, "f"), "x");
+  age(join(sb, "tmp", "t-ro"), (Date.now() - 48 * 3600 * 1000) / 1000);
+  chmodSync(locked, 0o500);
+  try {
+    const r = sweepTaskTmps(sb, { owned: true });
+    expect({ removed: r.removed, skipped: r.skipped, exists: existsSync(join(sb, "tmp", "t-ro")) }).toEqual({ removed: 1, skipped: 0, exists: false });
+  } finally {
+    if (existsSync(locked)) chmodSync(locked, 0o700);
+  }
+});
+
+test("task tmp: the Task rows come from the database SWITCHBOARD_DB names, as the daemon reads them", () => {
+  const sb = taskHome([{ id: "t-x", status: "done" }], [{ id: "t-x" }]); // a stale row at the default path
+  const live = join(mkdtempSync(join(tmpdir(), "sb-live-")), "live.db");
+  const d = new Database(live);
+  d.run("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL, resume_at INTEGER, waits TEXT)");
+  d.run("INSERT INTO tasks (id, status) VALUES ('t-x', 'running')");
+  d.close();
+  const before = process.env.SWITCHBOARD_DB;
+  process.env.SWITCHBOARD_DB = live;
+  try {
+    expect(sweepTaskTmps(sb, { owned: true }).removed).toBe(0);
+    expect(existsSync(join(sb, "tmp", "t-x", "f"))).toBe(true);
+  } finally {
+    if (before === undefined) delete process.env.SWITCHBOARD_DB;
+    else process.env.SWITCHBOARD_DB = before;
+    rmSync(join(live, ".."), { recursive: true, force: true });
   }
 });

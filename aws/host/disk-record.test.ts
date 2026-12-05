@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DISK_RECORD_COLUMNS } from "../../rescue/src/tmp.ts";
 
 /**
  * The daily record (`disk-history.tsv`): one column per place of the budget in docs/design/host-disk.md, measured after
@@ -56,13 +57,14 @@ beforeAll(() => {
   put(".local/share/claude/f", 9);
   put(".bun/f", 10);
   put("repos/other/f", 11);
+  put(".switchboard/tmp/task-1/f", 12); // a Task's tmp folder: its own column, and not in `switchboard`
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 // docs/design/host-disk.md is left out of the public tree (publicSync.exclude): a public clone skips the count against it
 test.skipIf(!existsSync(join(HERE, "../../docs/design/host-disk.md")))("the daily record has a column for every place of the budget, and the transcripts column is the size after the move", () => {
   const places = budgetPlaces();
-  expect(places).toEqual(["os", "swap", "docker", "runner", "db", "snapshots", "switchboard", "transcripts", "cache", "repos", "other", "free"]);
+  expect(places).toEqual(["os", "swap", "docker", "runner", "db", "snapshots", "tasktmp", "switchboard", "transcripts", "cache", "repos", "other", "free"]);
   const r = Bun.spawnSync(["bash", join(HERE, "archive.sh")], {
     env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, SB_HOST_ENV: join(dir, "host.env"), HOME: home, SB_RUNNER_KEEP_MB: "1" },
     stderr: "pipe", stdout: "pipe",
@@ -76,7 +78,7 @@ test.skipIf(!existsSync(join(HERE, "../../docs/design/host-disk.md")))("the dail
   // date, used, and one column per place (the place `free` is the df free column)
   const cols = lines[0]!.split("\t");
   expect(cols).toHaveLength(places.length + 2);
-  const [date, used, free, db, snapshots, sb, transcripts, cache, os, swap, docker, runner, repos, other] = cols;
+  const [date, used, free, db, snapshots, sb, transcripts, cache, os, swap, docker, runner, repos, other, tasktmp] = cols;
   expect(date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   expect([used, free]).toEqual(["17000", "3000"]);
   expect(Number(transcripts)).toBe(1); // after the move: 1 of the 5 MiB
@@ -84,14 +86,15 @@ test.skipIf(!existsSync(join(HERE, "../../docs/design/host-disk.md")))("the dail
   expect(Number(snapshots)).toBe(3);
   // releases (4) and the small status files, rounded up: not the database (2), the snapshots (3), nor the archive's work folder
   expect(Number(sb)).toBeGreaterThanOrEqual(4);
-  expect(Number(sb)).toBeLessThanOrEqual(5);
+  expect(Number(sb)).toBeLessThanOrEqual(5); // the 12 MiB of tmp is not in it
+  expect(Number(tasktmp)).toBe(12);
   expect(Number(cache)).toBe(6); // ms-playwright counts as runner
   expect(Number(docker)).toBe(8);
   expect(Number(runner)).toBe(26); // claude 9 + bun 10 + ms-playwright 7
   expect(Number(repos)).toBe(11);
   expect(Number(os)).toBeGreaterThan(0);
   expect(Number(swap)).toBeGreaterThanOrEqual(0); // the real /swapfile (2048 here), none elsewhere
-  expect(Number(other)).toBe(Math.max(0, 17000 - Number(os) - Number(swap) - Number(docker) - Number(runner) - 2 - 3 - Number(sb) - 1 - 6 - 11));
+  expect(Number(other)).toBe(Math.max(0, 17000 - Number(os) - Number(swap) - Number(docker) - Number(runner) - 2 - 3 - 12 - Number(sb) - 1 - 6 - 11));
 });
 
 // What the record leaves out and when it is written: a fake `df` whose used grows with the test HOME, a fake `du` that walks
@@ -144,6 +147,15 @@ test("used / other do not count the archive's own temporary output", () => {
   const [, used] = t.cols();
   // nothing but a few status files is left on the disk after the run
   expect(Number(used)).toBeLessThan(10);
+});
+
+test("the line has the columns rescue reads (DISK_RECORD_COLUMNS), in that order", () => {
+  const t = scene("columns");
+  t.put(".switchboard/tmp/task-1/f", 6);
+  expect(t.run().exitCode).toBe(0);
+  const c = t.cols();
+  expect(c.length).toBe(DISK_RECORD_COLUMNS.length);
+  expect(Number(c[DISK_RECORD_COLUMNS.indexOf("tasktmp")])).toBe(6);
 });
 
 test("a failed export still leaves the day's disk line", () => {

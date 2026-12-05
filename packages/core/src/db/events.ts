@@ -50,6 +50,15 @@ export class EventQueries extends TaskQueries {
   }
 
   /**
+   * The `stop.record` events at or after `sinceMs` that name a promotion (`promoted#<sha>`) in a condition, oldest first.
+   * The WHERE of the events_stop index narrows to the stop records, so the text compare reads only those.
+   */
+  listPromotionStopRecords(sinceMs: number): StopRecord[] {
+    const rows = this.sqlite.query(`SELECT ts, seq, json FROM events WHERE substr(json, 1, 19) = '{"t":"stop.record",' AND ts >= ? AND json LIKE '%"key":"promoted#%'`).all(sinceMs) as Array<{ ts: number; seq: number; json: string }>;
+    return rows.sort((a, b) => a.ts - b.ts || a.seq - b.seq).map((r) => (JSON.parse(r.json) as { stop: StopRecord }).stop);
+  }
+
+  /**
    * The `stop.record` events of every stopped Task (waiting / done / error / aborted) that is not reviewed (確認済み) nor archived, by Task id,
    * oldest first, in one query (not one per Task). The same prefix compare as listStopRecords.
    */

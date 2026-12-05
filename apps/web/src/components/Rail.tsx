@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { taskLane, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
+import { peersOf, taskLane, type Ask, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
 import { MachineTag, OriginTag, BackgroundTag, ResumeTag, ShadowTag, WaitTag } from "./ui.tsx";
-import { attentionGroups, needsLabel, outcomeDotClass, outcomeLabel, terminalMark } from "../attention.ts";
+import { api } from "../api/index.ts";
+import { asksReadKey } from "../asks.ts";
+import { attentionGroups, heldKey, needsLabel, outcomeDotClass, outcomeLabel, terminalMark, waitOwnerLine } from "../attention.ts";
 import { taskTimes } from "../inProgress.ts";
 import { shownWorkspaces } from "../workspaceList.ts";
-import { dotClass, filterTasks, PAGE, STATUS_FILTERS, taskDot, waitTitle, type StatusFilter } from "../taskList.ts";
+import { dotClass, filterTasks, PAGE, STATUS_FILTERS, taskDot, waitingAskRowsOf, waitLine, waitParts, waitSpan, type StatusFilter, type WaitPart } from "../taskList.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { common } from "../i18n/common.ts";
@@ -22,7 +24,7 @@ function TerminalMark(props: { status: TerminalStatus | undefined }) {
   return mark && <span className={mark.className}>{mark.text}</span>;
 }
 
-export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; tasks: TaskSummary[]; currentTaskId?: string; approvals: number; approvalsOpen: boolean; onApprovals: () => void; listOpen: boolean; onToggleList: () => void; onOpenTask: (id: string) => void; onHome: () => void; onFeedback: () => void; onShowArchived: () => void; /** opens that Workspace's shell with no Task; absent = this daemon cannot open a shell */ onOpenTerminal?: (workspaceId: string) => void; terminalWorkspaceId?: string; terminals: Record<string, TerminalStatus>; stopMarks: Record<string, TaskStopMark> | null }) {
+export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; tasks: TaskSummary[]; currentTaskId?: string; approvals: number; approvalsOpen: boolean; onApprovals: () => void; listOpen: boolean; onToggleList: () => void; onOpenTask: (id: string) => void; onHome: () => void; onFeedback: () => void; onShowArchived: () => void; /** opens that Workspace's shell with no Task; absent = this daemon cannot open a shell */ onOpenTerminal?: (workspaceId: string) => void; terminalWorkspaceId?: string; terminals: Record<string, TerminalStatus>; stopMarks: Record<string, TaskStopMark> | null; /** moves on each stop record (`App`) */ stopRev?: number }) {
   // the Tasks group: searched and filtered in what the page holds, drawn PAGE rows at a time
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -30,14 +32,40 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
   const [wsFilter, setWsFilter] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
   useEffect(() => setShown(PAGE), [q, status, archived, wsFilter]);
+  // The questions (`GET /api/asks`) are read only while the 待機中 filter is chosen: its question rows are Home's (`waitingRows`).
+  // Read again when the Tasks' states change, a wait passes its limit, or a stop is recorded, as Home does; an answer given on
+  // another screen sends no event, so the rows are also read again each minute while the filter is chosen.
+  const [asks, setAsks] = useState<Ask[]>([]);
+  const statesKey = asksReadKey(props.tasks);
+  const held = heldKey(props.tasks, props.stopMarks, Date.now());
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (status !== "waits") return;
+    const id = setInterval(() => setTick((n) => n + 1), 60_000);
+    return () => clearInterval(id);
+  }, [status]);
+  useEffect(() => {
+    if (status !== "waits") return;
+    let alive = true;
+    api.asks().then((l) => alive && setAsks(l.asks), () => alive && setAsks([]));
+    return () => {
+      alive = false;
+    };
+  }, [status, statesKey, held, props.approvals, props.stopRev, tick]);
+  // a wait past its limit moves its Task from 待機中 to 要対応 as time passes, so the lanes are read at each draw
+  const now = Date.now();
+  const peers = peersOf(props.tasks);
   const wsName = new Map(props.workspaces.map((w) => [w.id, w.name]));
   const rowTitle = (x: TaskSummary) => {
-    const wait = taskDot(x) === "hold" ? (waitTitle(props.stopMarks?.[x.id]) ?? outcomeLabel(x.outcome)) : null;
+    // each part with its owner and what such a wait usually takes, as Home's 待機中 row (the rail holds no questions: the owner's is Home's link)
+    const partLine = (p: WaitPart) => [waitLine(p, now), p.condition ? waitOwnerLine(p.condition, props.tasks, [], x.workspaceId)?.text : null, p.usual !== null ? t(home.waitUsual, { span: waitSpan(p.usual) }) : null].filter(Boolean).join(" · ");
+    const wait = taskDot(x, props.stopMarks?.[x.id], now, peers) === "hold" ? (waitParts(x, props.stopMarks?.[x.id], now).map(partLine).join("\n") || outcomeLabel(x.outcome)) : null;
     return [x.title, wsName.get(x.workspaceId ?? ""), wait, timesLine(x), x.cwd, x.origin === "terminal" ? t(home.terminalImported) : null].filter(Boolean).join("\n");
   };
   // a filter on a Workspace that was removed since shows everything again
   const wsId = props.workspaces.some((w) => w.id === wsFilter) ? wsFilter : null;
-  const rows = filterTasks(props.tasks, { q, status, archived, workspaceId: wsId });
+  const rows = filterTasks(props.tasks, { q, status, archived, workspaceId: wsId, marks: props.stopMarks, now });
+  const askRows = waitingAskRowsOf(props.tasks, asks, { q, status, archived, workspaceId: wsId, marks: props.stopMarks, now });
   // the groups above and the counts leave the archived ones out
   const live = props.tasks.filter((t) => t.archivedAt === null);
   const byWs = new Map<string | null, TaskSummary[]>();
@@ -46,7 +74,7 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
     byWs.set(k, [...(byWs.get(k) ?? []), t]);
   }
   const active = live.filter((t) => taskLane(t) === "active" || props.terminals[t.id] === "waiting");
-  const attention = attentionGroups(live, props.stopMarks).needs;
+  const attention = attentionGroups(live, props.stopMarks, now).needs;
   return (
     <aside className={`rail ${props.listOpen ? "open" : ""}`}>
       <button className={`it rail-approvals ${props.approvalsOpen ? "on" : ""}`} onClick={props.onApprovals} title={t(home.approvalsTitle)}>
@@ -125,7 +153,7 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
         </label>
       </div>
       {props.tasks.length === 0 && <div className="it muted">{t(home.noTasks)}</div>}
-      {props.tasks.length > 0 && rows.length === 0 && <div className="it muted">{t(home.noMatch)}</div>}
+      {props.tasks.length > 0 && rows.length === 0 && askRows.length === 0 && <div className="it muted">{t(home.noMatch)}</div>}
       {rows.slice(0, shown).map((x) => (
         <button key={x.id} className={`it ${props.currentTaskId === x.id ? "on" : ""}`} onClick={() => props.onOpenTask(x.id)} title={rowTitle(x)}>
           <span className="t">{listTitle(x.title)}</span>
@@ -137,9 +165,26 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
           <WaitTag task={x} compact />
           {x.resumeAt === null && <ShadowTag task={x} />}
           <TerminalMark status={props.terminals[x.id]} />
-          <span className={`dot ${taskDot(x)}`} />
+          <span className={`dot ${taskDot(x, props.stopMarks?.[x.id], now, peers)}`} />
         </button>
       ))}
+      {/* the question rows of 待機中, as Home's: the Task's row if it has one, else the PBI's link */}
+      {askRows.map((r) => {
+        const taskId = r.asks[0]!.source.taskId ?? r.asks[0]!.task?.id ?? null;
+        const body = (
+          <>
+            <span className="t">{listTitle(r.title.text)}</span>
+            <span className="dot hold" />
+          </>
+        );
+        return taskId ? (
+          <button key={r.key} className={`it ${props.currentTaskId === taskId ? "on" : ""}`} onClick={() => props.onOpenTask(taskId)} title={r.title.text}>{body}</button>
+        ) : r.title.href ? (
+          <a key={r.key} className="it" href={r.title.href} target="_blank" rel="noreferrer" title={r.title.text}>{body}</a>
+        ) : (
+          <div key={r.key} className="it" title={r.title.text}>{body}</div>
+        );
+      })}
       {rows.length > shown && (
         <button className="ghost rail-more" onClick={() => setShown((n) => n + PAGE)}>
           {t(home.more, { count: rows.length - shown })}

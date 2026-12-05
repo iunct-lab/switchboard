@@ -10,7 +10,7 @@ import { buildStartPrompt } from "./backlog-prompt.ts";
 import { confirmationsOf, confirmAfterOf, confirmDecisionsOf, toItem } from "./backlog-item.ts";
 import { pickNext } from "./backlog-pick.ts";
 import type { GhRunner } from "./backlog-gh.ts";
-import { boot, fakeGh, fixtureStage, holdingClaude, metaId, start, openTaskAndConfirmationGh, pages, queued, raw, refreshed, subTask, taskDecisionGh, useBacklogDaemon, waitsGh, waitsOfItem } from "./api-test-harness.ts";
+import { appAnswered, boot, fakeGh, fixtureStage, holdingClaude, metaId, start, openTaskAndConfirmationGh, pages, queued, raw, refreshed, subTask, taskDecisionGh, useBacklogDaemon, waitsGh, waitsOfItem } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -421,7 +421,11 @@ test("task decision: answeredAt is the newest ## 回答 on an in-progress PBI or
     { i305: [subTask(321, "CLOSED", [], [["## 回答\n\nA", "2026-09-28T06:00:00Z"]])], i307: [subTask(330, "OPEN", [], [["## 回答\n\nA", "2026-09-26T00:00:00Z"], ["ふつうのコメント", "2026-09-29T00:00:00Z"]])] },
     { i305: [{ body: "## 回答\n\nB", createdAt: "2026-09-27T07:00:00Z" }], i307: [{ body: "## 回答\n\nC", createdAt: "2026-09-27T00:00:00Z" }] },
   );
-  const items = (await (await fetch(`${await boot(fake.gh)}/api/backlog`)).json() as Backlog).items;
+  const base = await boot(fake.gh);
+  // written on the service only: nobody answered as far as the app goes
+  expect((await (await fetch(`${base}/api/backlog`)).json() as Backlog).items.every((i) => i.answeredAt === null)).toBe(true);
+  appAnswered();
+  const items = (await (await fetch(`${base}/api/backlog`)).json() as Backlog).items;
   expect(items.find((i) => i.number === 305)!.answeredAt).toBe("2026-09-28T06:00:00Z"); // a closed Task's answer counts
   expect(items.find((i) => i.number === 307)!.answeredAt).toBe("2026-09-27T00:00:00Z"); // the PBI's, newer than the Task's
   // the needs-decision PBI 306 has a ## 回答 among its comments, but it is not in progress
@@ -553,6 +557,8 @@ test("an answered decision stop shows in neither the asks nor replyWaiting", asy
   // Issue 307's stage Task A stopped asking on two other Issues; the person answered on 304 after it, nothing came on 305
   const fake = waitsGh({ i304: [["## 回答\n\nA で", "2099-01-01T00:00:00Z"]] });
   const base = await boot(fake.gh, holdingClaude().adapter);
+  await fetch(`${base}/api/backlog`); // the comments are stored by the first read
+  appAnswered();
   const now = Date.now();
   const task = (id: string, at: number) => core!.db.insertTask({ id, workspaceId: metaId(), title: "#307 実装: PBI: 実装中の PBI", runner: "claude", cwd: home!, scope: [home!], status: "done", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: fixtureStage("#307 実装: PBI: 実装中の PBI"), statusAt: at, createdAt: at, updatedAt: at });
   task("tsk_a", now - 60_000);

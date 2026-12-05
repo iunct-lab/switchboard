@@ -3,8 +3,8 @@ import { type Ask, type AskAnswer, type AskChanged, type CreateTaskInput, type P
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { fmtUsd, OriginTag, pct, ResumeTag, RunnerPill, ShadowTag, WorkspaceTag } from "./ui.tsx";
-import { dotClass, workspaceTag } from "../taskList.ts";
-import { activeLabel, attentionGroups, endedLabel, needsLabel, queuePosition, type AttentionGroup, outcomeDotClass, outcomeLabel } from "../attention.ts";
+import { dotClass, waitLine, waitParts, workspaceTag } from "../taskList.ts";
+import { activeLabel, attentionGroups, heldKey, listedTaskIds, waitingCount, endedLabel, needsLabel, queuePosition, type AttentionGroup, outcomeDotClass, outcomeLabel } from "../attention.ts";
 import { reportMeta } from "../reports.ts";
 import { accountMark, quotaAsOf, quotaStale, resetLabel, windowLabel } from "../quota.ts";
 import { PresetReplies } from "./PresetReplies.tsx";
@@ -14,12 +14,12 @@ import { home } from "../i18n/home.ts";
 import { common } from "../i18n/common.ts";
 import { backlog } from "../i18n/backlog.ts";
 import { ago } from "../inProgress.ts";
-import { REASON_LABEL } from "../interventions.ts";
 import { stuckLine, stuckSchedules } from "../stuck.ts";
 import { readStall, STALL_PERSON_SHOWN, stallAskOf } from "../queueStall.ts";
 import { StallRows } from "./Approvals.tsx";
 import { ATTENTION_SHOWN, DeferredList, NeedsList, type SameCause } from "./NeedsList.tsx";
-import { asksReadKey, deferredRows, hasChoices, needsCount, notResumed, unlistedApprovals } from "../asks.ts";
+import { WaitInfo } from "./WaitInfo.tsx";
+import { asksReadKey, hasChoices, needsCount, notResumed, unlistedApprovals } from "../asks.ts";
 import { panels as pm } from "../i18n/panels.ts";
 import { Compose } from "./Compose.tsx";
 
@@ -67,7 +67,9 @@ export function Home(props: {
   }, []);
   const active = useMemo(() => props.tasks.filter((x) => taskLane(x) === "active"), [props.tasks]);
   const sendReply = (id: string) => async (text: string) => { await api.send(id, text); };
-  const { needs, waiting } = useMemo(() => attentionGroups(props.tasks, props.stopMarks), [props.tasks, props.stopMarks]);
+  // a wait past its limit moves to 要対応 as time passes: the lanes are read again each minute a draw happens in
+  const minute = Math.floor(Date.now() / 60_000);
+  const { needs, waiting } = useMemo(() => attentionGroups(props.tasks, props.stopMarks, minute * 60_000), [props.tasks, props.stopMarks, minute]);
   // 確認済み of a group: the existing setOutcome for each Task, not a new API; the rows leave with the tasks' events
   const reviewGroup = async (g: AttentionGroup) => {
     try {
@@ -97,6 +99,8 @@ export function Home(props: {
   const [asksRev, setAsksRev] = useState(0);
   const statesKey = useMemo(() => asksReadKey(props.tasks), [props.tasks]);
   const approvalKeys = props.approvals.map((a) => `${a.taskId}/${a.id}`).join(" ");
+  // a wait passing its limit sends no event: its question is read when the Tasks past their limit change
+  const held = heldKey(props.tasks, props.stopMarks, minute * 60_000);
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -118,7 +122,7 @@ export function Home(props: {
       alive = false;
       clearTimeout(timer);
     };
-  }, [statesKey, approvalKeys, props.stopRev, stallTick, asksRev]);
+  }, [statesKey, approvalKeys, props.stopRev, stallTick, asksRev, held]);
   // the answer of a row: the same call the 判断待ち screen makes; a 409 (the question changed) sends nothing and reads again
   const answerAsk = async (ask: Ask, answer: AskAnswer) => {
     try {
@@ -137,7 +141,7 @@ export function Home(props: {
   const stall = useMemo(() => (asksList ? stallAskOf(asksList) : null), [asksList]);
   const rowAsks = useMemo(() => (asksList ?? []).filter((a) => a !== stall), [asksList, stall]);
   const needsTotal = asksList ? needsCount(asksList) + unlistedApprovals(asksList, props.approvals).length : needs.length;
-  const deferredCount = useMemo(() => deferredRows(rowAsks).length, [rowAsks]);
+  const waitingTotal = useMemo(() => waitingCount(props.tasks, props.stopMarks, rowAsks, minute * 60_000), [props.tasks, props.stopMarks, rowAsks, minute]);
   const sameCause = useMemo(() => {
     const out: Record<string, SameCause> = {};
     for (const g of needs) if (g.count > 1) for (const x of g.tasks) out[x.id] = { n: g.count, onReview: () => void reviewGroup(g) };
@@ -248,9 +252,9 @@ export function Home(props: {
               </button>
             );
           })}
-          {waiting.length + deferredCount > 0 && (
+          {waitingTotal > 0 && (
             <details className="waiting-folded">
-              <summary>{t(home.waitingFolded, { lane: t(common.laneWaits), n: waiting.length + deferredCount })}</summary>
+              <summary>{t(home.waitingFolded, { lane: t(common.laneWaits), n: waitingTotal })}</summary>
               {waiting.map((w) => (
                 <div key={w.task.id}>
                   <button className="row link" onClick={() => props.onOpenTask(w.task.id)}>
@@ -258,14 +262,15 @@ export function Home(props: {
                     <span className="t">{w.task.title}</span>
                     <WorkspaceTag name={workspaceTag(props.workspaces, w.task.workspaceId)} />
                     <RunnerPill runner={w.task.runner} />
-                    <span className="m">
-                      {w.reason === "depends" && w.conditions.length > 0 ? w.conditions.map((c) => `${c.key}:${c.value}`).join(" ") : w.reason ? REASON_LABEL[w.reason] : outcomeLabel(w.task.outcome)} · {ago(w.task.updatedAt, Date.now())}
+                    <span className="m wait-what">
+                      {waitParts(w.task, props.stopMarks?.[w.task.id], minute * 60_000).map((p) => waitLine(p, minute * 60_000)).join(" / ") || outcomeLabel(w.task.outcome)} · {ago(w.task.updatedAt, Date.now())}
                     </span>
                   </button>
+                  <WaitInfo task={w.task} mark={props.stopMarks?.[w.task.id]} tasks={props.tasks} asks={asksList ?? []} now={minute * 60_000} />
                   <PresetReplies taskId={w.task.id} replies={repliesFor(w.task.status, props.stopMarks?.[w.task.id], hasChoices(asksList ?? [], w.task.id))} onSend={sendReply(w.task.id)} onError={props.onError} />
                 </div>
               ))}
-              <DeferredList asks={rowAsks} workspaces={props.workspaces} onAnswer={answerAsk} onOpenTask={props.onOpenTask} />
+              <DeferredList asks={rowAsks} taskIds={listedTaskIds(props.tasks, props.stopMarks, minute * 60_000)} workspaces={props.workspaces} onAnswer={answerAsk} onOpenTask={props.onOpenTask} />
             </details>
           )}
           {recent.length > 0 && <h5 style={{ marginTop: 14 }}>{t(home.recentHeading, { lane: t(common.laneEnded), n: recent.length })}</h5>}
