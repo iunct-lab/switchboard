@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, asksReadKey, deferredLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
-import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
+import { alwaysShown, readsTaskAsks, asksReadKey, deferredLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
   id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null,
@@ -338,6 +338,24 @@ test("choice grant line: a choice's ` — 許可: ` is its grant, sent with the 
 test("taskAsks: a Task's screen takes its open checks and the stops a person answers, not another Task's or automatic ones", () => {
   const t = { id: "tk", title: "t" };
   const list = [ask({ id: "c", kind: "check", task: t }), ask({ id: "s", kind: "stop", task: t }), ask({ id: "auto", kind: "stop", needs: "auto", task: t }), ask({ id: "done", kind: "check", state: "answered", task: t }), ask({ id: "other", kind: "check", task: { id: "tk2", title: "u" } }), ask({ id: "ap", kind: "approval", task: t })];
+  expect(taskAsks(list, "tk").map((a) => a.id)).toEqual(["c", "s"]);
+});
+
+test("nowAsks: the 「いま」 tab takes the Task's open approvals, checks, stops and waits a person answers — more than the conversation — and not another Task's, answered or automatic ones", () => {
+  const t = { id: "tk", title: "t" };
+  const list = [
+    ask({ id: "ap", kind: "approval", task: t }),
+    ask({ id: "c", kind: "check", task: t }),
+    ask({ id: "s", kind: "stop", task: t }),
+    ask({ id: "w", kind: "wait", task: t }),
+    ask({ id: "auto", kind: "wait", needs: "auto", task: t }),
+    ask({ id: "done", kind: "check", state: "answered", task: t }),
+    ask({ id: "other", kind: "approval", task: { id: "tk2", title: "u" } }),
+    ask({ id: "reply:tk@1", kind: "check", task: t }),
+    ask({ id: "dec", kind: "decision", task: t }),
+  ];
+  expect(nowAsks(list, "tk").map((a) => a.id)).toEqual(["ap", "c", "s", "w"]);
+  // the conversation keeps its own, narrower list
   expect(taskAsks(list, "tk").map((a) => a.id)).toEqual(["c", "s"]);
 });
 
@@ -838,4 +856,22 @@ test("a wait whose conditions all met is a row of its own with 続ける and 片
   expect(waitChoices(met)).toBeNull();
   expect(waitGroups([met])).toEqual([]);
   expect(needsItems([met]).map((i) => [i.kind, i.asks.map((a) => a.id)])).toEqual([["row", ["waitmet:t1:k|x@9"]]]);
+});
+
+describe("readsTaskAsks", () => {
+  // as the stored records give them: an open approval leaves the outcome unknown, a held wait keeps waits with no deciding stop
+  const cases = [
+    { name: "stopped 要対応", task: { status: "done", outcome: "needs_action" }, conv: true },
+    { name: "an open approval", task: { status: "waiting", outcome: "unknown" }, conv: false },
+    { name: "a wait past its limit", task: { status: "done", outcome: "waits" }, conv: false },
+  ] as const;
+  for (const c of cases) {
+    test(`「いま」 reads the questions for ${c.name}; the conversation ${c.conv ? "does too" : "does not"}`, () => {
+      expect(readsTaskAsks(c.task as never, [], true)).toBe(true);
+      expect(readsTaskAsks(c.task as never, [], false)).toBe(c.conv);
+    });
+  }
+  test("a stop a person decides is read on the conversation too", () => {
+    expect(readsTaskAsks({ status: "done", outcome: "waits" } as never, [{ next: "decide" }] as never, false)).toBe(true);
+  });
 });

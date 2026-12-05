@@ -35,6 +35,8 @@ export interface CodexAdapterOptions {
   codexHome?: string;
   /** How old a session's last question about the account may be before it asks again at a usage-limit report. Default `ACCOUNT_REREAD_MS`. */
   accountRereadMs?: number;
+  /** Tests: how long a report waits for the account to be read again (`ACCOUNT_WAIT_MS`). */
+  accountWaitMs?: number;
 }
 
 /** The task's own temp directory is the runner's TMPDIR. */
@@ -240,6 +242,9 @@ export function accountOf(result: unknown): string | undefined {
 /** A session asks app-server for the account again when its last answer is older than this (at a usage-limit report). */
 export const ACCOUNT_REREAD_MS = 60_000;
 
+/** How long a usage-limit report waits for the account to be read again before it goes out unnamed. */
+export const ACCOUNT_WAIT_MS = 2_000;
+
 /** What to type in a terminal tab when the login has run out. Device flow: works on a machine without a browser. */
 export const CODEX_LOGIN_HINT = "codex login --device-auth";
 
@@ -410,6 +415,8 @@ class CodexSession implements RunnerSession {
   /** The logged-in account as `accountOf` names it, once app-server has answered: the account as last read, see `readAccount`. */
   private account?: string;
   private accountAskedAt = 0;
+  /** A usage-limit report that waits for the account to be read again and the parsed events after it; null when none waits. */
+  private held: { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> } | null = null;
   private ready: Promise<void>;
   /** Turns are serialized: the next turn/start or turn/steer is decided only after the previous request answered. */
   private turnChain: Promise<void> = Promise.resolve();
@@ -434,39 +441,83 @@ class CodexSession implements RunnerSession {
       this.killGroup("SIGKILL");
       for (const resolve of this.pending.values()) resolve({ error: { message: "codex exited" } });
       this.pending.clear();
+      this.release(false);
       // Non-zero exit that we did not ask for: record stderr in the transcript. The daemon's exit handler owns the
       // status (session.end) so this is informational and safe to emit even after session.start.
       if (code !== 0 && !this.aborting && !this.closing) {
-        this.emit({ t: "error", message: this.stderrTail.trim() || `codex exited with code ${code}` });
+        this.direct({ t: "error", message: this.stderrTail.trim() || `codex exited with code ${code}` });
       }
       return code;
     });
-    this.emit({ t: "message.delta", role: "user", text: opts.prompt });
+    this.direct({ t: "message.delta", role: "user", text: opts.prompt });
     this.ready = this.handshake().catch((e) => {
-      this.emit({ t: "error", message: `codex handshake failed: ${String((e as Error).message ?? e)}` });
+      this.direct({ t: "error", message: `codex handshake failed: ${String((e as Error).message ?? e)}` });
       void this.close();
     });
   }
 
   /**
-   * Asks app-server which account the usage-limit reports of this session are about. Not waited for; no answer keeps
-   * the last name (none yet = the reports go unnamed). Asked at the start and again at a report when the last question
-   * is older than `accountRereadMs`: a session can outlive a login. What is left: a report that arrives before the
-   * answer, or within that time of the last question, still carries the earlier account's name.
+   * Asks app-server which account the usage-limit reports of this session are about; resolves once the answer is
+   * kept. An answer that names no account clears the name (the reports go unnamed rather than under the earlier
+   * account). Asked at the start, not waited for there, and again at a report when the last question is older than
+   * `accountRereadMs` (a session can outlive a login): that report waits for the answer, see `deliver`. What is left:
+   * a login changed within that time of the last question, whose reports still carry the earlier account's name.
    */
-  private readAccount() {
+  private readAccount(): Promise<void> {
     this.accountAskedAt = Date.now();
-    void this.request("account/read", { refreshToken: false }).then((r) => {
-      const account = accountOf(r.result);
-      if (account !== undefined) this.account = account;
+    return this.request("account/read", { refreshToken: false }).then((r) => {
+      this.account = accountOf(r.result);
     });
+  }
+
+  /**
+   * Passes the parsed events on in order. A usage-limit report whose account was read longer than `accountRereadMs`
+   * ago waits for the account to be read again, and the parsed events after it wait behind it, so the report stays in
+   * its turn (core reads a turn's report at the turn's end). The wait ends at the answer, at `ACCOUNT_WAIT_MS`, or
+   * before any event the adapter sends itself (`direct`: a reply, an approval, an abort, an exit); without the answer
+   * the report goes out unnamed.
+   */
+  private deliver(ev: AgentEvent) {
+    if (this.held) {
+      this.held.events.push(ev);
+      return;
+    }
+    if (ev.t === "quota" && !this.closed && Date.now() - this.accountAskedAt >= (this.o.accountRereadMs ?? ACCOUNT_REREAD_MS)) {
+      this.held = { events: [ev], timer: setTimeout(() => this.release(false), this.o.accountWaitMs ?? ACCOUNT_WAIT_MS) };
+      void this.readAccount().then(() => this.release(true));
+      return;
+    }
+    this.named(ev);
+  }
+
+  /**
+   * Sends what waits for the account: named when the answer came, unnamed when it did not. Without the answer the
+   * name is forgotten too, so the reports after it go unnamed until a late answer names the account again.
+   */
+  private release(answered: boolean) {
+    const held = this.held;
+    if (!held) return;
+    this.held = null;
+    clearTimeout(held.timer);
+    if (!answered) this.account = undefined;
+    for (const e of held.events) (answered ? this.named(e) : this.emit(e));
+  }
+
+  /** An event the adapter makes itself: whatever waits for the account goes first, so nothing overtakes it. */
+  private direct(ev: AgentEvent) {
+    this.release(false);
+    this.emit(ev);
+  }
+
+  private named(ev: AgentEvent) {
+    this.emit(ev.t === "quota" && this.account !== undefined ? { ...ev, account: this.account } : ev);
   }
 
   private async handshake() {
     const init = await this.request("initialize", { clientInfo: CLIENT_INFO, capabilities: null });
     if (init.error) throw new Error(init.error.message ?? "initialize failed");
     this.write(jsonRpcNotification("initialized"));
-    this.readAccount();
+    void this.readAccount();
     const resume = this.opts.resumeSessionId;
     const fork = this.opts.fork;
     const method = resume && fork ? "thread/fork" : resume ? "thread/resume" : "thread/start";
@@ -483,7 +534,7 @@ class CodexSession implements RunnerSession {
     // on Bedrock a usage without a model would be billed as the subscription: fall back to the model app-server runs
     const model = this.opts.model ?? defaultModelFromConfig(this.o.codexHome);
     this.parser.state.model = bedrockModelName(this.opts, model ?? (this.opts.bedrock ? started?.model : undefined));
-    for (const ev of this.parser.threadStarted(thread)) this.emit(ev);
+    for (const ev of this.parser.threadStarted(thread)) this.direct(ev);
     this.enqueueTurn(this.opts.preamble ? `${this.opts.preamble}\n\n${this.opts.prompt}` : this.opts.prompt);
     for (const text of this.queue.splice(0)) this.enqueueTurn(text);
   }
@@ -507,12 +558,12 @@ class CodexSession implements RunnerSession {
       // The response precedes the turn/started notification; record the id now so a quick follow-up steers instead of colliding.
       if (turn && !this.parser.state.activeTurnId) this.parser.state.activeTurnId = turn.id;
     }
-    if (res.error) this.emit({ t: "error", message: res.error.message ?? "turn/start failed" });
+    if (res.error) this.direct({ t: "error", message: res.error.message ?? "turn/start failed" });
   }
 
   send(text: string): void {
     if (this.closed || this.closing) throw new Error("runner process has exited; resume the task instead");
-    this.emit({ t: "message.delta", role: "user", text });
+    this.direct({ t: "message.delta", role: "user", text });
     if (!this.threadId) {
       this.queue.push(text);
       return;
@@ -525,7 +576,7 @@ class CodexSession implements RunnerSession {
     if (open === undefined) throw new Error(`no pending approval ${id}`);
     this.openApprovals.delete(id);
     this.write(jsonRpcResult(open.raw, open.reply === "elicitation" ? elicitationAnswer(decision) : approvalDecision(decision)));
-    this.emit({ t: "permission.resolved", id, decision, by });
+    this.direct({ t: "permission.resolved", id, decision, by });
   }
 
   /** Applies from the next `turn/start` (its approvalPolicy / sandboxPolicy override the thread's); a turn in flight keeps its policy. The daemon notes the change in the transcript. */
@@ -557,7 +608,7 @@ class CodexSession implements RunnerSession {
     }
     await this.close();
     // turn/completed(interrupted) already produced session.end(aborted); synthesize only if it never arrived.
-    if (turnId && !interrupted) this.emit({ t: "session.end", status: "aborted", summary: "aborted by user" });
+    if (turnId && !interrupted) this.direct({ t: "session.end", status: "aborted", summary: "aborted by user" });
   }
 
   /** app-server has no graceful shutdown request; ending stdin makes it exit, kill after `graceMs` as a fallback. */
@@ -619,7 +670,7 @@ class CodexSession implements RunnerSession {
       stdin.flush();
     } catch (e) {
       // EPIPE: app-server died before reading. Pending requests are resolved by the exit handler.
-      if (!this.closed) this.emit({ t: "status", text: `stdin write failed: ${String((e as Error).message ?? e)}` });
+      if (!this.closed) this.direct({ t: "status", text: `stdin write failed: ${String((e as Error).message ?? e)}` });
     }
   }
 
@@ -643,7 +694,7 @@ class CodexSession implements RunnerSession {
       }
       if (buf.trim()) this.handleLine(buf);
     } catch (e) {
-      this.emit({ t: "error", message: `stdout pump failed: ${String(e)}` });
+      this.direct({ t: "error", message: `stdout pump failed: ${String(e)}` });
     }
   }
 
@@ -654,7 +705,7 @@ class CodexSession implements RunnerSession {
     try {
       m = JSON.parse(line);
     } catch {
-      this.emit({ t: "status", text: `unparsed: ${line.slice(0, 200)}` });
+      this.direct({ t: "status", text: `unparsed: ${line.slice(0, 200)}` });
       return;
     }
     if (!m || typeof m !== "object") return;
@@ -676,13 +727,10 @@ class CodexSession implements RunnerSession {
       // the question tool is answered at once with the deferred reply: the turn ends, the answers come as the next turn
       else if (events.some((e) => e.t === "question.ask")) this.write(jsonRpcResult(m.id as RpcId, deferredUserInput(m.params)));
       else this.write(jsonRpcError(m.id as RpcId, `Switchboard does not support ${m.method}`));
-      for (const ev of events) this.emit(ev);
+      for (const ev of events) this.deliver(ev);
       return;
     }
-    for (const ev of this.parser.feed(line)) {
-      this.emit(ev.t === "quota" && this.account !== undefined ? { ...ev, account: this.account } : ev);
-      if (ev.t === "quota" && !this.closed && Date.now() - this.accountAskedAt >= (this.o.accountRereadMs ?? ACCOUNT_REREAD_MS)) this.readAccount();
-    }
+    for (const ev of this.parser.feed(line)) this.deliver(ev);
   }
 
   private async pumpStderr(): Promise<void> {

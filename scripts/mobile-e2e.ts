@@ -235,7 +235,10 @@ try {
     await tap(`document.querySelector('.rail-tasks')`, true);
     await until(() => visible(".rail-list"), `${label}: the list opens`);
     await tap(railTask("mobile-long"), true);
-    await until(async () => (await heading()) === "mobile-long" && (await visible(".perm")), `${label}: the question shows`);
+    await until(async () => (await heading()) === "mobile-long", `${label}: mobile-long opens`);
+    // a Task waiting for an approval opens on 「いま」; the conversation's approval card is on 会話
+    await evaluate(`[...document.querySelectorAll('.task-head .subtabs button')].find((b) => b.textContent.trim() === '会話')?.click()`);
+    await until(() => visible(".perm"), `${label}: the question shows`);
     // The Read's detail, with the long line in it (the last row is the question's, whose detail is empty).
     await tap(`[...document.querySelectorAll('.tool .tool-row')].find(r => r.textContent.startsWith('Read'))`, true);
     await until(() => evaluate(`[...document.querySelectorAll('.tool-detail pre')].some(p => p.checkVisibility() && p.textContent.includes('index.html'))`), `${label}: the Read's detail opens`);

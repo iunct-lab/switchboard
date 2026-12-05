@@ -459,18 +459,19 @@ describe("account of the usage-limit reports", () => {
   const nameOf = (id: string) => new Bun.CryptoHasher("sha256").update(`codex:${id}`).digest("hex").slice(0, 16);
 
   /** A session on the fake whose `account/read` answers with what `file` holds; every console line it causes is collected. */
-  async function withAccount(first: string, accountRereadMs: number | undefined, body: (c: { file: string; events: AgentEvent[]; printed: string[]; turn: (text?: string) => Promise<void> }) => Promise<void>) {
+  async function withAccount(first: string, accountRereadMs: number | undefined, body: (c: { file: string; events: AgentEvent[]; printed: string[]; turn: (text?: string) => Promise<void>; send: (text: string) => void }) => Promise<void>, extra: { answers?: number; accountWaitMs?: number } = {}) {
     const home = mkdtempSync(join(tmpdir(), "sb-codex-account-"));
     const file = join(home, "account.json");
     writeFileSync(file, first);
     const before = process.env.FAKE_CODEX_ACCOUNT_FILE;
     process.env.FAKE_CODEX_ACCOUNT_FILE = file;
+    if (extra.answers !== undefined) process.env.FAKE_CODEX_ACCOUNT_ANSWERS = String(extra.answers);
     const printed: string[] = [];
     const methods = ["log", "info", "warn", "error", "debug"] as const;
     const real = methods.map((m) => console[m]);
     for (const m of methods) console[m] = (...a: unknown[]) => void printed.push(a.map(String).join(" "));
     const events: AgentEvent[] = [];
-    const s = createCodexAdapter({ bin: FAKE, codexHome: home, ...(accountRereadMs === undefined ? {} : { accountRereadMs }) }).start({ cwd: home, scope: [home], prompt: "limits: 1", permissionMode: "auto" }, (e) => events.push(e));
+    const s = createCodexAdapter({ bin: FAKE, codexHome: home, ...(accountRereadMs === undefined ? {} : { accountRereadMs }), ...(extra.accountWaitMs === undefined ? {} : { accountWaitMs: extra.accountWaitMs }) }).start({ cwd: home, scope: [home], prompt: "limits: 1", permissionMode: "auto" }, (e) => events.push(e));
     let turns = 0;
     const ended = async () => {
       turns++;
@@ -487,10 +488,12 @@ describe("account of the usage-limit reports", () => {
           s.send(text);
           await ended();
         },
+        send: (text) => s.send(text),
       });
     } finally {
       await s.close();
       methods.forEach((m, i) => (console[m] = real[i]!));
+      delete process.env.FAKE_CODEX_ACCOUNT_ANSWERS;
       if (before === undefined) delete process.env.FAKE_CODEX_ACCOUNT_FILE;
       else process.env.FAKE_CODEX_ACCOUNT_FILE = before;
       rmSync(home, { recursive: true, force: true });
@@ -508,13 +511,15 @@ describe("account of the usage-limit reports", () => {
     }
   });
 
-  test("a login that changed under a running session: the report after the change asks again, and the next one carries the new account's name", async () => {
+  test("a login that changed under a running session: the first report after the change already carries the new account's name", async () => {
     await withAccount(answer("user-first"), 0, async ({ file, events, turn }) => {
       writeFileSync(file, answer("user-second"));
-      await turn(); // carries the name read before the change, and asks again
-      await Bun.sleep(100);
+      await turn(); // waits for the account to be read again
       await turn();
-      expect(accounts(events)).toEqual([nameOf("user-first"), nameOf("user-first"), nameOf("user-second")]);
+      expect(accounts(events)).toEqual([nameOf("user-first"), nameOf("user-second"), nameOf("user-second")]);
+      // the report waited, and what came after it waited behind it: the order is app-server's
+      const order = events.map((e) => e.t).filter((t) => t === "quota" || t === "session.end");
+      expect(order).toEqual(["quota", "session.end", "quota", "session.end", "quota", "session.end"]);
     });
     // within the minute of the last question nothing is asked again
     await withAccount(answer("user-first"), undefined, async ({ file, events, turn }) => {
@@ -523,6 +528,47 @@ describe("account of the usage-limit reports", () => {
       await Bun.sleep(100);
       await turn();
       expect(accounts(events)).toEqual([nameOf("user-first"), nameOf("user-first"), nameOf("user-first")]);
+    });
+  });
+
+  test("a question about the account that is never answered holds the report only for the wait: it goes out unnamed with its turn's end", async () => {
+    // the questions at the start and at the first report are answered; the one at the second report never is
+    await withAccount(answer("user-first"), 0, async ({ events, turn }) => {
+      await turn();
+      expect(accounts(events)).toEqual([nameOf("user-first"), undefined]);
+      expect(events.map((e) => e.t).filter((t) => t === "quota" || t === "session.end")).toEqual(["quota", "session.end", "quota", "session.end"]);
+    }, { answers: 2, accountWaitMs: 200 });
+  });
+
+  test("after a report went out unnamed for want of an answer, the next reports are not named after the earlier account", async () => {
+    // only the start's question is answered; the re-read at the second report never is
+    await withAccount(answer("user-first"), 1500, async ({ events, turn }) => {
+      await Bun.sleep(1600);
+      await turn(); // asks again, waits 100 ms, goes out unnamed
+      await turn(); // within the re-read time: not asked again
+      expect(accounts(events)).toEqual([nameOf("user-first"), undefined, undefined]);
+    }, { answers: 1, accountWaitMs: 100 });
+  });
+
+  test("a reply sent while a report waits for the account comes after the report and its turn's end, not ahead of them", async () => {
+    await withAccount(answer("user-first"), 0, async ({ events, send }) => {
+      const order = () => events.flatMap((e) => (e.t === "quota" || e.t === "session.end" ? [e.t] : e.t === "message.delta" && e.role === "user" ? ["reply"] : []));
+      // the second turn's report waits for a question never answered, longer than the test: only the next reply ends the wait
+      send("limits: next");
+      await Bun.sleep(500);
+      expect(order()).toEqual(["reply", "quota", "session.end", "reply"]);
+      send("limits: again");
+      for (const deadline = Date.now() + 5000; events.filter((e) => e.t === "session.end").length < 2 && Date.now() < deadline; ) await Bun.sleep(20);
+      expect(order().slice(0, 7)).toEqual(["reply", "quota", "session.end", "reply", "quota", "session.end", "reply"]);
+      expect(accounts(events).slice(0, 2)).toEqual([nameOf("user-first"), undefined]);
+    }, { answers: 2, accountWaitMs: 60_000 });
+  });
+
+  test("a report whose account cannot be read again goes out unnamed, not under the earlier account", async () => {
+    await withAccount(answer("user-first"), 0, async ({ file, events, turn }) => {
+      writeFileSync(file, "null");
+      await turn();
+      expect(accounts(events)).toEqual([nameOf("user-first"), undefined]);
     });
   });
 });

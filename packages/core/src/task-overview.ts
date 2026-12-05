@@ -218,6 +218,7 @@ export function overviewOf(task: Task, events: EventEnvelope[], backlog: Overvie
     lastSeq: last?.seq ?? 0,
     summary: null,
     sinceSummary: tools,
+    chains: [],
   }, caps.bytes);
 }
 

@@ -1,0 +1,142 @@
+import { useEffect, useMemo, useState } from "react";
+import { taskLane, type Ask, type StopSummary, type Task, type TaskOverview, type TaskStopMark } from "@switchboard/protocol";
+import { api } from "../api/index.ts";
+import { nowAsks } from "../asks.ts";
+import { t } from "../i18n.ts";
+import { home } from "../i18n/home.ts";
+import { task as m } from "../i18n/task.ts";
+import { OverviewReader, refreshOutcome } from "../taskOverview.ts";
+import { chainRows, nowRows, oddWaits, type ChainRow } from "../taskNow.ts";
+import { TaskAsks } from "./TaskAsks.tsx";
+
+/** One step's open button: a Task of the app opens on its own screen, a page outside in a new tab; none when the step opens nowhere. */
+function OpenLink(props: { row: ChainRow; onOpenTask?: (id: string) => void }) {
+  const { link, linkLabel } = props.row;
+  if (!link || !linkLabel) return null;
+  return "taskId" in link ? (
+    <button className="ghost link" onClick={() => props.onOpenTask?.(link.taskId)}>{linkLabel}</button>
+  ) : (
+    <a className="link" href={link.url} target="_blank" rel="noreferrer noopener">{linkLabel}</a>
+  );
+}
+
+/**
+ * The 「いま」 tab of a Task that waits on the person or is on hold: the questions it can be answered with (the 判断待ち
+ * screen's own cards), the state, and the summary's conclusion, what is done and what comes next with who wrote it and
+ * how far the record has gone since. Only the questions and the state are the app's; the sentences are the summary's.
+ */
+export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: TaskStopMark | null; hidden: boolean; onError: (msg: string) => void; onChoices?: (has: boolean | null) => void; onOpenTask?: (id: string) => void }) {
+  const [o, setO] = useState<TaskOverview | null>(null);
+  const [tick, setTick] = useState(0);
+  const [asks, setAsks] = useState<Ask[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
+  const { id, status, statusAt } = props.task;
+  const reader = useMemo(() => new OverviewReader(() => api.taskOverview(id)), [id]);
+
+  // a new Task starts empty: the sentences of the one before are not shown under this one's name
+  useEffect(() => {
+    setO(null);
+    setRefreshing(false);
+    setRefreshMsg(null);
+  }, [id]);
+  const summaryAt = o?.summary?.at;
+  useEffect(() => setRefreshMsg(null), [summaryAt]);
+
+  // read while the tab is shown (at once, and again when the Task's state changes); a hidden tab reads nothing. A read that fails leaves the state and the questions, which do not come from it
+  useEffect(() => {
+    if (props.hidden) return;
+    const read = () => reader.read({ status, statusAt }, Date.now(), setO, () => {});
+    read();
+    const timer = setInterval(() => {
+      read();
+      setTick((n) => n + 1);
+    }, 10_000);
+    return () => {
+      reader.drop();
+      clearInterval(timer);
+    };
+  }, [reader, status, statusAt, props.hidden]);
+
+  const refresh = () => {
+    setRefreshing(true);
+    setRefreshMsg(null);
+    api.refreshTaskSummary(id).then(
+      (next) => (setO(next), setRefreshing(false)),
+      (e) => {
+        const out = refreshOutcome(e);
+        if (out.overview) setO(out.overview);
+        setRefreshMsg(out.message);
+        setRefreshing(false);
+      },
+    );
+  };
+
+  void tick;
+  const now = Date.now();
+  const rows = nowRows(props.task, o, now, props.stopMark);
+  const odds = oddWaits(asks, props.task, now, props.stopMark, o?.chains);
+  // the way to what holds it: for a Task on hold, and for one the person is asked about for a wait that did not go as it should
+  const chains = taskLane(props.task, props.stopMark ?? undefined, now) === "waits" || odds.length > 0 ? chainRows(o?.chains ?? [], now) : [];
+  return (
+    <div className="task-now" hidden={props.hidden}>
+      {/* the shown one of the two tells the screen whether its one-press replies stand beside a question's choices */}
+      <TaskAsks task={props.task} stops={props.stops} pick={nowAsks} always hidden={props.hidden} onError={props.onError} onChoices={props.onChoices} onRead={setAsks} />
+      {odds.map((odd) => (
+        <div key={odd.askId} className="now-odd">
+          {odd.what && <span>{odd.what}</span>}
+          {odd.cause && <span>{odd.cause}</span>}
+          {odd.source && <span className="m">{t(home.waitSource, { word: odd.source })}</span>}
+          {odd.time && <span className="m">{odd.time}</span>}
+          {odd.origin && <OpenLink row={{ ...odd.origin, linkLabel: t(m.oddGoSource) }} onOpenTask={props.onOpenTask} />}
+        </div>
+      ))}
+      <section className="ov-card now-card">
+        <div className="ov-head">
+          <span className="now-state">{rows.state}</span>
+          {[...new Set(odds.map((x) => x.mark))].map((w) => <span key={w} className="tag unexpected">{w}</span>)}
+          {rows.headline && <span className="ov-from summary">{t(m.ovFromSummary)}</span>}
+        </div>
+        {rows.headline ? <p className="now-headline">{rows.headline}</p> : <p className="muted">{o ? t(m.nowNoSummary) : t(m.nowLoading)}</p>}
+        {(refreshMsg ?? rows.failure) && <p className="warn">{refreshMsg ?? rows.failure}</p>}
+        {chains.length > 0 && (
+          <div className="ov-block now-chain" aria-label={t(m.chainLabel)}>
+            <h4>{t(m.chainHeading)}</h4>
+            {chains.map((c) => (
+              <ol key={c.key} className="chain-list">
+                {c.rows.map((r) => (
+                  <li key={r.key} className="chain-row">
+                    <span className="chain-text">{r.text}</span>
+                    <OpenLink row={r} onOpenTask={props.onOpenTask} />
+                  </li>
+                ))}
+                <li className="chain-row chain-self"><span className="chain-text">{c.self}</span></li>
+              </ol>
+            ))}
+          </div>
+        )}
+        {rows.done.length > 0 && (
+          <div className="ov-block">
+            <h4>{t(m.nowDone)}</h4>
+            <ul className="ov-list">
+              {rows.done.map((d, i) => (
+                <li key={i}><span className="ov-mark">・</span><span className="ov-text">{d}</span></li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {rows.next && (
+          <div className="ov-block">
+            <h4>{t(m.nowNext)}</h4>
+            <p>{rows.next}</p>
+          </div>
+        )}
+        <div className="ov-stamp muted">
+          {rows.stamp && <span>{rows.stamp.by}</span>}
+          {rows.stamp?.since && <span>{rows.stamp.since}</span>}
+          <button className="link" disabled={refreshing} onClick={refresh}>{refreshing ? t(m.nowRemaking) : t(m.nowRemake)}</button>
+        </div>
+      </section>
+    </div>
+  );
+}

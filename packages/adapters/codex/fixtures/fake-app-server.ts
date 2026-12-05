@@ -17,6 +17,7 @@
  * A prompt starting with "limits:" reports the usage limits (account/rateLimits/updated) and ends the turn.
  * `account/read` answers with the JSON in the file FAKE_CODEX_ACCOUNT_FILE names, read at each request (a login that
  * changes under a running app-server); without the variable the method is unknown, as on an app-server without it.
+ * With FAKE_CODEX_ACCOUNT_ANSWERS=<n> only the first n questions are answered; the later ones never are.
  * `skills/list` answers three skills (two enabled, one not). With FAKE_CODEX_SKILLS_HANG set it never answers, and
  * FAKE_CODEX_PID_FILE names a file the process writes its pid to at start, so a test can see it did not stay.
  * Prompts containing "crash" make the process exit 3 without a result; "sleep" keeps the turn open until interrupted.
@@ -31,6 +32,7 @@ if (wireLog) appendFileSync(wireLog, `${JSON.stringify({ argv: process.argv.slic
 if (process.env.FAKE_CODEX_PID_FILE) writeFileSync(process.env.FAKE_CODEX_PID_FILE, String(process.pid));
 const enc = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
 let turnSeq = 0;
+let accountReads = 0;
 let active: { id: string; threadId: string; sleeping: boolean } | null = null;
 let approvalSeq = 0;
 const waiting = new Map<number, (d: string) => void>();
@@ -160,6 +162,7 @@ for await (const chunk of Bun.stdin.stream()) {
         ] }] } });
         break;
       case "account/read":
+        if (++accountReads > Number(process.env.FAKE_CODEX_ACCOUNT_ANSWERS ?? Infinity)) break;
         if (process.env.FAKE_CODEX_ACCOUNT_FILE) enc({ id: m.id, result: JSON.parse(readFileSync(process.env.FAKE_CODEX_ACCOUNT_FILE, "utf8")) });
         else enc({ id: m.id, error: { code: -32601, message: `unknown ${m.method}` } });
         break;

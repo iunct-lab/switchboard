@@ -218,7 +218,8 @@ try {
   assert(received[0] === box.text, `the runner got the request box's text: ${received[0]}`);
 
   // 4. 承認は従来どおり (acceptance 4): the write waits with 許可 / 拒否, nothing answered it
-  await until(() => evaluate(`!!document.querySelector('.perm')`), "the approval in the Task");
+  // the Task may open on 「いま」 (its approval already open when the screen mounts), where the conversation's card is not drawn: 会話 is pressed while waiting
+  await until(() => evaluate(`([...document.querySelectorAll('.task-head .subtabs button')].find((b) => b.textContent.trim() === '会話' && !b.classList.contains('on'))?.click(), !!document.querySelector('.perm'))`), "the approval in the Task");
   const perm = await evaluate(`({ buttons: [...document.querySelectorAll('.perm .actions button')].map((b) => b.textContent.trim()), detail: document.querySelector('.perm code').textContent })`);
   assert(JSON.stringify(perm.buttons) === JSON.stringify(["許可", "拒否"]), `approval buttons: ${JSON.stringify(perm)}`);
   const detail = (await (await fetch(`${base}/api/tasks/${task.id}`)).json()) as { task: Task; events: Array<{ ev: { t: string; role?: string; text?: string } }> };
@@ -411,6 +412,9 @@ try {
   const sideways = () => evaluate(`document.documentElement.scrollWidth`) as Promise<number>;
   const approvalBy = async (id: string) => {
     await openTask(id);
+    // a Task waiting for an approval opens on 「いま」, where the conversation's approval card is not drawn
+    await until(() => evaluate(`!!document.querySelector('.task-head .subtabs button')`), "the Task's tabs");
+    await evaluate(`[...document.querySelectorAll('.task-head .subtabs button')].find((b) => b.textContent.trim() === '会話')?.click()`);
     await until(() => evaluate(`!!document.querySelector('.perm')`), "the write approval of the Task");
     const buttons = await evaluate(`[...document.querySelectorAll('.perm .actions button')].map((b) => b.textContent.trim())`);
     assert(JSON.stringify(buttons) === JSON.stringify(["許可", "拒否"]), `the write still waits for 許可 / 拒否: ${JSON.stringify(buttons)}`);

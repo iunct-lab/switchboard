@@ -12,6 +12,7 @@ const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
   lastSeq: 10,
   summary: null,
   sinceSummary: 120,
+  chains: [],
   ...over,
 });
 const crit = (n: number, checked: boolean) => ({ n, checked, text: `${n}. 条件` });

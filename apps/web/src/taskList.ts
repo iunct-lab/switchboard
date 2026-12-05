@@ -57,7 +57,8 @@ export const dotClass = (s: TaskSummary["status"]) => (s === "running" || s === 
 /** One thing a waiting Task waits on, in the screen's words: `what`, since when (`since`, null = not recorded), ms left to its limit (`left`, 0 = at it) and what such a wait usually takes (`usual`, null = too few records to say). */
 export type WaitPart = { key: string; what: string; since: number | null; left: number | null; usual: number | null; condition: StopMarkCondition | null };
 
-function waitWhat(c: StopMarkCondition, fallback: string): string {
+/** What a wait is on, in the screen's words (`PR #n のマージ` …); `fallback` for a key with no word of its own. */
+export function waitWhat(c: Pick<StopMarkCondition, "key" | "value">, fallback: string): string {
   const pr = c.key.match(/^pr#(\d+)$/);
   if (pr) return t(home.waitPr, { n: pr[1]! });
   const issue = c.key.match(/^issue#(\d+)$/);
