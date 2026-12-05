@@ -4,6 +4,8 @@
  * バックログに積む files a request (the agent turns it into a PBI), there is no switch to choose between them, 要望にしてすぐ直す
  * is in 詳細 while developSelf is on and absent for Switchboard itself when it is off (another repository keeps it and its Task starts there), 詳細 also holds 自分で書いて保存 (an Issue saved as written,
  * no Task), and a draft kept for 自分で書いて保存 opens it. Prints how many controls the box shows unfolded.
+ * Also: a repository outside App's list (opened from the Backlog narrowed to it) is where 今すぐ始める and バックログに積む send, the text stops at the API's limit,
+ * and the Home box and the dialog over it have separate runner radio groups.
  * SHOTS=<dir> picks where the pictures of the opened 詳細 at 390 and 1280 wide go; the directory is printed at the end.
  */
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -165,6 +167,7 @@ try {
 
   // 6199 (a): 詳細 holds the per-runner model / budget fields, 要望にしてすぐ直す (developSelf on) and 自分で書いて保存
   await openDetails();
+  await until(() => evaluate(`!!document.querySelector('${BOX} details.compose-details details.compose-save[data-compose-save]')`), "自分で書いて保存 drawn in 詳細");
   const parts = await evaluate(`(() => { const d = document.querySelector('${BOX} details.compose-details'); return { runners: !!d.querySelector('.runners select, .runners input.model'), fix: !!d.querySelector('[data-compose-fix]'), save: !!d.querySelector('details.compose-save[data-compose-save]') }; })()`) as { runners: boolean; fix: boolean; save: boolean };
   assert(parts.runners && parts.fix && parts.save, `詳細: ${JSON.stringify(parts)}`);
 
@@ -208,12 +211,32 @@ try {
   // 6199 (c): a draft kept under the key the form reads opens 自分で書いて保存 with its kind, title and body
   const draft = JSON.stringify({ title: "下書きの題", body: "下書きの本文", kind: "type:pbi" });
   await openHome();
-  await evaluate(`for (const id of ${JSON.stringify([metaId, libId])}) localStorage.setItem('switchboard.backlog.text.new:' + id, ${JSON.stringify(draft)})`);
+  // only under the first repository listed (what 自動 is): a read of any other key finds nothing
+  const firstId = ((await (await fetch(`${base}/api/workspaces`)).json()) as Array<{ id: string }>)[0]!.id;
+  const otherId = [metaId, libId].find((id) => id !== firstId)!;
+  await evaluate(`localStorage.setItem('switchboard.backlog.text.new:' + ${JSON.stringify(firstId)}, ${JSON.stringify(draft)})`);
   await openHome();
   await openDetails();
   const drafted = await until(() => evaluate(`(() => { const f = document.querySelector('${BOX} details.compose-save'); if (!f || !f.open) return null; return { kind: f.querySelectorAll('select')[1]?.value, title: f.querySelector('input')?.value, body: f.querySelector('textarea')?.value }; })()`), "自分で書いて保存 opens on the draft") as { kind: string; title: string; body: string };
   assert(drafted.kind === "type:pbi" && drafted.title === "下書きの題" && drafted.body === "下書きの本文", `draft: ${JSON.stringify(drafted)}`);
   result.draft = drafted;
+
+  // 自動 is the first repository listed: choosing another gives an empty form (its own draft), and going back to 自動 returns to the
+  // first one, where the form's select and the key 詳細 reads to say a draft is kept both are
+  const saveForm = `(() => { const f = document.querySelector('${BOX} details.compose-save'); return { repo: f.querySelectorAll('select')[0]?.value, title: f.querySelector('input')?.value, body: f.querySelector('textarea')?.value }; })()`;
+  type SaveForm = { repo: string; title: string; body: string };
+  const savedMark = `!!document.querySelector('${BOX} [data-compose-saved-draft]')`;
+  await setField(`${BOX} .fields select`, otherId);
+  const other = await until(async () => { const f = await evaluate(saveForm) as SaveForm; return f.repo === otherId ? f : null; }, "自分で書いて保存 follows the other repository") as SaveForm;
+  assert(other.title === "" && other.body === "", `another repository has no draft: ${JSON.stringify(other)}`);
+  await clickEl(`${BOX} details.compose-details > summary`);
+  await until(() => evaluate(`!document.querySelector('${BOX} details.compose-details').open`), "詳細 closed");
+  assert(!(await evaluate(savedMark)), "another repository: 詳細 does not say a draft is kept");
+  await setField(`${BOX} .fields select`, "");
+  const auto = await until(async () => { const f = await evaluate(saveForm) as SaveForm; return f.repo === firstId ? f : null; }, "自動 goes back to the first repository") as SaveForm;
+  assert(auto.title === "下書きの題" && auto.body === "下書きの本文", `自動: ${JSON.stringify(auto)}`);
+  assert(await evaluate(savedMark), "自動: 詳細 says the first repository's draft is kept");
+  await openDetails();
 
   // the dialog opened over Home writes the same stored draft: Home's form, drawn before, shows what the dialog wrote
   // (it does not keep its older copy and write that back over it)
@@ -223,12 +246,68 @@ try {
   await evaluate(`(() => { const d = document.querySelector('${D} details.compose-details'); if (!d.open) d.querySelector('summary').click(); })()`);
   await until(() => evaluate(`document.querySelector('${D} details.compose-save input')?.value === "下書きの題"`), "the dialog's 自分で書いて保存 on the same draft");
   await setField(`${D} details.compose-save input`, "ダイアログで直した題");
-  const both = await until(() => evaluate(`(() => { const t = document.querySelector('${BOX} details.compose-save input')?.value; return t === "ダイアログで直した題" ? { home: t, body: document.querySelector('${BOX} details.compose-save textarea')?.value, stored: ${JSON.stringify([metaId, libId])}.map((id) => JSON.parse(localStorage.getItem('switchboard.backlog.text.new:' + id))) } : null; })()`), "Home's form follows the draft the dialog wrote") as { home: string; body: string; stored: Array<{ title: string; body: string }> };
+  const both = await until(() => evaluate(`(() => { const t = document.querySelector('${BOX} details.compose-save input')?.value; return t === "ダイアログで直した題" ? { home: t, body: document.querySelector('${BOX} details.compose-save textarea')?.value, stored: ${JSON.stringify([metaId, libId])}.map((id) => JSON.parse(localStorage.getItem('switchboard.backlog.text.new:' + id))) } : null; })()`), "Home's form follows the draft the dialog wrote") as { home: string; body: string; stored: Array<{ title: string; body: string } | null> };
   // the two forms are on the same workspace (the first one); its stored draft has the new title and still the body
-  assert(both.body === "下書きの本文" && both.stored.filter((d) => d.title === "ダイアログで直した題" && d.body === "下書きの本文").length === 1, `the shared draft: ${JSON.stringify(both)}`);
+  assert(both.body === "下書きの本文" && both.stored.filter((d) => d?.title === "ダイアログで直した題" && d?.body === "下書きの本文").length === 1, `the shared draft: ${JSON.stringify(both)}`);
   await evaluate(`document.querySelector('${D} [data-compose-cancel]').click()`);
   await until(() => evaluate(`!document.querySelector('dialog[open]')`), "the dialog closes");
   result.sharedDraft = both.home;
+
+  // a save under way in the dialog does not clear what Home's form is given meanwhile: the POST is held (CDP Fetch) while Home is typed in
+  const held: string[] = [];
+  ws.addEventListener("message", (event) => {
+    const m = JSON.parse(String(event.data));
+    if (m.method !== "Fetch.requestPaused") return;
+    const { requestId, request } = m.params as { requestId: string; request: { method: string; url: string } };
+    if (request.method === "POST" && new URL(request.url).pathname === "/api/backlog") held.push(requestId);
+    else void call("Fetch.continueRequest", { requestId });
+  });
+  await call("Fetch.enable", { patterns: [{ urlPattern: "*/api/backlog*", requestStage: "Request" }] });
+  await evaluate(`document.querySelector('.rail-feedback').click()`);
+  await until(() => evaluate(`!!document.querySelector('${D} details.compose-details')`), "the dialog over Home, again");
+  await evaluate(`(() => { const d = document.querySelector('${D} details.compose-details'); if (!d.open) d.querySelector('summary').click(); })()`);
+  await until(() => evaluate(`document.querySelector('${D} details.compose-save input')?.value === "ダイアログで直した題"`), "the dialog shows the draft");
+  await clickText("手元に保存", `${D} details.compose-save`);
+  await until(() => held.length === 1, "the dialog's POST is held");
+  const typed = { title: "保存中に打った題", body: "保存中に打った本文" };
+  await setField(`${BOX} details.compose-save input`, typed.title);
+  await setField(`${BOX} details.compose-save textarea`, typed.body);
+  await call("Fetch.continueRequest", { requestId: held[0]! });
+  await until(() => evaluate(`document.querySelector('${D} details.compose-save').textContent.includes('手元に保存しました')`), "the held save answered");
+  const after = await evaluate(`(() => ({ home: { title: document.querySelector('${BOX} details.compose-save input').value, body: document.querySelector('${BOX} details.compose-save textarea').value }, dialog: { title: document.querySelector('${D} details.compose-save input').value, body: document.querySelector('${D} details.compose-save textarea').value }, stored: JSON.parse(localStorage.getItem('switchboard.backlog.text.new:' + ${JSON.stringify(firstId)})) }))()`) as { home: typeof typed; dialog: typeof typed; stored: typeof typed };
+  assert(after.home.title === typed.title && after.home.body === typed.body, `Home keeps what was typed during the save: ${JSON.stringify(after)}`);
+  assert(after.stored?.title === typed.title && after.stored?.body === typed.body, `the stored draft is what was typed during the save: ${JSON.stringify(after)}`);
+  assert(after.dialog.title === typed.title && after.dialog.body === typed.body, `the dialog shows that draft too: ${JSON.stringify(after)}`);
+  // a save that fails: the dialog takes in what Home was given meanwhile, so typing in it afterwards does not write its older text back
+  const saveFields = (sel: string) => `(() => { const f = document.querySelector('${sel} details.compose-save'); return { repo: f.querySelectorAll('select')[0]?.value, title: f.querySelector('input').value, body: f.querySelector('textarea').value, saving: f.querySelector('input').disabled }; })()`;
+  type Fields = { repo: string; title: string; body: string; saving: boolean };
+  await setField(`${D} details.compose-save input`, "失敗する保存");
+  await clickText("手元に保存", `${D} details.compose-save`);
+  await until(() => held.length === 2, "the dialog's second POST is held");
+  const typedOnFail = { title: "失敗の間に打った題", body: "失敗の間に打った本文" };
+  await setField(`${BOX} details.compose-save input`, typedOnFail.title);
+  await setField(`${BOX} details.compose-save textarea`, typedOnFail.body);
+  await call("Fetch.failRequest", { requestId: held[1]!, errorReason: "Failed" });
+  const failed = await until(async () => { const f = await evaluate(saveFields(D)) as Fields; return f.saving ? null : f; }, "the failed save ends") as Fields;
+  assert(failed.title === typedOnFail.title && failed.body === typedOnFail.body, `after a failed save the dialog shows what Home was given: ${JSON.stringify(failed)}`);
+  await setField(`${D} details.compose-save input`, `${failed.title}!`);
+  const afterFail = await until(async () => { const f = await evaluate(saveFields(BOX)) as Fields; return f.title === `${typedOnFail.title}!` ? f : null; }, "Home follows the dialog's next keystroke") as Fields;
+  assert(afterFail.body === typedOnFail.body, `Home's body survives the failed save: ${JSON.stringify(afterFail)}`);
+
+  // the instruction select goes back to 自動 while a save is under way: afterwards 自分で書いて保存 is on the first repository
+  await setField(`${D} .fields select`, otherId);
+  await until(async () => (await evaluate(saveFields(D)) as Fields).repo === otherId, "the dialog's 自分で書いて保存 follows the other repository");
+  await setField(`${D} details.compose-save input`, "別のリポジトリに保存");
+  await clickText("手元に保存", `${D} details.compose-save`);
+  await until(() => held.length === 3, "the dialog's third POST is held");
+  await setField(`${D} .fields select`, "");
+  await call("Fetch.continueRequest", { requestId: held[2]! });
+  const moved = await until(async () => { const f = await evaluate(saveFields(D)) as Fields; return f.saving ? null : f; }, "the third save ends") as Fields;
+  assert(moved.repo === firstId, `自動 chosen during the save: 自分で書いて保存 is on ${moved.repo}, not ${firstId}`);
+  await call("Fetch.disable");
+  await evaluate(`document.querySelector('${D} [data-compose-cancel]').click()`);
+  await until(() => evaluate(`!document.querySelector('dialog[open]')`), "the dialog closes, again");
+  result.savedWhileTyped = after.stored;
 
   // the opened 詳細 (自分で書いて保存 open) at 390 and 1280: nothing runs sideways; the pictures go to SHOTS
   for (const width of [390, 1280]) {
@@ -265,6 +344,59 @@ try {
   assert(libFix.title.startsWith("直す: ") && libFix.workspaceId === libId, `fix on another repository: ${libFix.title} in ${libFix.workspaceId}`);
   await until(() => starts.find((s) => s.prompt.includes("E2E lib をすぐ直して")), "the runner's prompt of the fix on another repository");
   result.fixOtherRepo = libFix.title;
+
+  // the instruction text stops at the API's limit, and the Home box and the dialog over it do not share one radio group
+  await openHome();
+  const maxLength = await evaluate(`document.querySelector('${BOX} textarea').maxLength`) as number;
+  assert(maxLength === 20000, `textarea.maxLength is ${maxLength}`);
+  await evaluate(`document.querySelector('.rail-feedback').click()`);
+  await until(() => evaluate(`!!document.querySelector('${D} input[type=radio]')`), "the dialog's runner radios");
+  const radioNames = await evaluate(`({ home: [...document.querySelectorAll('${BOX} input[type=radio]')].map(r => r.name), dialog: [...document.querySelectorAll('${D} input[type=radio]')].map(r => r.name) })`) as { home: string[]; dialog: string[] };
+  assert(radioNames.home.length > 0 && radioNames.dialog.length > 0 && new Set(radioNames.home).size === 1 && new Set(radioNames.dialog).size === 1 && radioNames.home[0] !== radioNames.dialog[0], `radio names: ${JSON.stringify(radioNames)}`);
+  await evaluate(`document.querySelector('${D} [data-compose-cancel]').click()`);
+  await until(() => evaluate(`!document.querySelector('dialog[open]')`), "the dialog closes");
+  result.radioNames = radioNames;
+
+  // a repository registered after App read its list (the Backlog reads its own): the dialog opened from the Backlog narrowed to it shows it,
+  // and 今すぐ始める / バックログに積む send that repository, not 自動. The page's re-read of the list is held, so the list stays without it.
+  const extraDir = join(home, "extra");
+  mkdirSync(extraDir);
+  await openHome();
+  await evaluate(`(() => { window.__holdWs = true; const real = window.fetch; window.fetch = (input, init) => (window.__holdWs && /\\/api\\/workspaces(\\?|$)/.test(String(input instanceof Request ? input.url : input)) && (init?.method ?? 'GET') === 'GET') ? new Promise(() => {}) : real(input, init); })()`);
+  const added = await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: extraDir, name: "extra" }) });
+  assert(added.status === 200 || added.status === 201, `POST /api/workspaces: ${added.status}`);
+  const extraId = (await added.json() as { id: string }).id;
+  const openFromBacklog = async () => {
+    await evaluate(`window.__holdWs = false`); // the Backlog reads its own list; App's stays as it was
+    await clickText("Backlog", "nav");
+    await until(() => evaluate(`!![...document.querySelectorAll('nav.backlog-ws button')].find(b => b.textContent.trim().startsWith('extra'))`), "the Backlog lists the new repository");
+    await pressAt(await evaluate(`(() => { const b = [...document.querySelectorAll('nav.backlog-ws button')].find(b => b.textContent.trim().startsWith('extra')); const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`), "the narrow to the new repository");
+    await until(() => evaluate(`[...document.querySelectorAll('nav.backlog-ws button.on')].some(b => b.textContent.trim().startsWith('extra'))`), "narrowed to the new repository");
+    await evaluate(`window.__holdWs = true`);
+    await evaluate(`document.querySelector('.rail-feedback').click()`);
+    await until(() => evaluate(`document.querySelector('${D} .fields select')?.value === ${JSON.stringify(extraId)}`), "the dialog shows the new repository");
+    const listed = await evaluate(`[...document.querySelectorAll('${D} .fields select option')].filter(o => o.value === ${JSON.stringify(extraId)}).length`) as number;
+    assert(listed === 1, `the new repository is offered once: ${listed}`);
+    // the entry the form adds for a repository outside the list names it without a path; a listed one reads "name — path"
+    const label = await evaluate(`document.querySelector('${D} .fields select option[value=${JSON.stringify(extraId)}]').textContent`) as string;
+    assert(label === "extra", `the new repository is outside App's list: ${label}`);
+  };
+  known = await knownIds();
+  await openFromBacklog();
+  await setField(`${D} textarea`, "E2E 一覧の外から始める");
+  await until(() => evaluate(`!document.querySelector('${D} [data-compose-start]').disabled`), "start enabled in the dialog");
+  await clickEl(`${D} [data-compose-start]`);
+  const startedExtra = await tasksAfter(known);
+  assert(startedExtra.workspaceId === extraId, `今すぐ始める from a repository outside the list went to ${startedExtra.workspaceId}, not ${extraId}`);
+  result.startExtra = startedExtra.workspaceId;
+  known = await knownIds();
+  await openFromBacklog();
+  await setField(`${D} textarea`, "E2E 一覧の外に積む");
+  await until(() => evaluate(`!document.querySelector('${D} [data-compose-backlog]').disabled`), "backlog button enabled in the dialog");
+  await clickEl(`${D} [data-compose-backlog]`);
+  const filedExtra = await tasksAfter(known);
+  assert(filedExtra.title.startsWith("要望: ") && filedExtra.workspaceId === extraId, `バックログに積む from a repository outside the list: ${filedExtra.title} in ${filedExtra.workspaceId}`);
+  result.backlogExtra = filedExtra.workspaceId;
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
   console.log(JSON.stringify({ ...result, consoleErrors: errors.length }));

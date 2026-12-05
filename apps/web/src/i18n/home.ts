@@ -60,6 +60,7 @@ export const home = msgs({
   addToBacklog: { ja: "バックログに積む", en: "Add to backlog" },
   sendingRequest: { ja: "送信中…", en: "Sending…" },
   composeHint: { ja: "今すぐ始める: Task がすぐ動きます。バックログに積む: {target} の要望として登録し、エージェントが PBI にします。", en: "Start now: a Task runs at once. Add to backlog: filed as a request in {target}, which the agent turns into a PBI." },
+  composeHintUpstream: { ja: "今すぐ始める: Task がすぐ動きます。バックログに積む: Switchboard への要望はこの環境では Task にせず、取得元（origin）の要望フォームを本文入りで開くリンクを出します。", en: "Start now: a Task runs at once. Add to backlog: a request for Switchboard is not made into a Task here; you get a link that opens the request form of its origin with your text filled in." },
   targetFallback: { ja: "登録先", en: "the target" },
   fixNow: { ja: "要望にしてすぐ直す", en: "File and fix now" },
   saveIssue: { ja: "自分で書いて保存", en: "Write and save it myself" },

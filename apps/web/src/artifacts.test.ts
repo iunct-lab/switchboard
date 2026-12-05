@@ -28,6 +28,13 @@ test("pickArtifact: the requested one when present, else the current one, else t
   expect(pickArtifact([], undefined, "a")).toEqual({ id: null, gone: false });
 });
 
+test("a folder with no page to open is listed in the frame, with nothing to copy and not read as Markdown", () => {
+  const dir = { kind: "dir" as const, mime: "inode/directory" };
+  expect(viewOf(dir)).toBe("frame");
+  expect(copyKind(dir)).toBeNull();
+  expect(isMarkdown(dir)).toBe(false);
+});
+
 test("isMarkdown: only markdown files", () => {
   expect(isMarkdown({ kind: "file", mime: "text/markdown" })).toBe(true);
   expect(isMarkdown({ kind: "dir", mime: "text/markdown" })).toBe(true);

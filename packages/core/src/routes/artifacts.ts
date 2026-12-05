@@ -1,7 +1,16 @@
-import { artifactMime, checkViewKey, localDate, withCharset, VIEW_KEY_MS, viewKey } from "../artifacts.ts";
+import { artifactMime, checkViewKey, listingPage, localDate, servedMime, withCharset, VIEW_KEY_MS, viewKey } from "../artifacts.ts";
 import { otherMachineOf, ranElsewhereLine } from "../machine.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { acrossQuery } from "./shared.ts";
+
+/** What a page of a report is served under, whether it is a file of the copy or the listing built from it. */
+const PAGE_HEADERS = {
+  "content-disposition": "inline",
+  "content-security-policy": "sandbox allow-scripts; frame-ancestors 'self'",
+  "x-content-type-options": "nosniff",
+  "cache-control": "private, max-age=300",
+  "referrer-policy": "no-referrer",
+};
 
 /** The routes under /api/artifacts. */
 export function artifactsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | "artifactResult" | "artifacts" | "startRequestTask" | "refused">): Routes {
@@ -46,8 +55,9 @@ export function artifactsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | 
         sc.artifactResult(() => {
           const a = sc.artifacts.get(String(req.params.id));
           if (!a || a.removedAt !== null) return sc.bad("not found", 404);
-          if (a.kind === "url" || !a.entry) return sc.bad("a URL has nothing to view here; open it in a new tab", 400);
-          return sc.json({ url: `/artifacts/${viewKey(a.id, Date.now() + VIEW_KEY_MS)}/${a.entry.split("/").map(encodeURIComponent).join("/")}` });
+          if (a.kind === "url") return sc.bad("a URL has nothing to view here; open it in a new tab", 400);
+          // a folder without a page (no entry) opens at its own address, which answers with the listing
+          return sc.json({ url: `/artifacts/${viewKey(a.id, Date.now() + VIEW_KEY_MS)}/${(a.entry ?? "").split("/").map(encodeURIComponent).join("/")}` });
         }),
     },
     // The report's own files. Outside /api: the key in the path is the authorization (the Host and edge checks still
@@ -60,18 +70,16 @@ export function artifactsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | 
         if (!k.ok) return sc.refused(req, srv, sc.bad(k.status === 410 ? "this link expired; open the report again" : "forbidden", k.status));
         const a = sc.artifacts.get(k.id);
         if (!a || a.removedAt !== null) return sc.bad("not found", 404);
-        const file = sc.artifacts.fileOf(a, rest.join("/"));
+        const path = rest.join("/");
+        if (a.kind === "dir" && a.entry === null && path === "") {
+          const files = sc.artifacts.listing(a);
+          if (!files) return sc.bad("not found", 404);
+          return new Response(listingPage(a.title, files), { headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8" } });
+        }
+        const file = sc.artifacts.fileOf(a, path);
         if (!file) return sc.bad("not found", 404);
-        return new Response(Bun.file(file), {
-          headers: {
-            "content-type": withCharset(artifactMime(file)),
-            "content-disposition": "inline",
-            "content-security-policy": "sandbox allow-scripts; frame-ancestors 'self'",
-            "x-content-type-options": "nosniff",
-            "cache-control": "private, max-age=300",
-            "referrer-policy": "no-referrer",
-          },
-        });
+        // inside a folder a type nobody knows but that reads as text is shown as text; a lone file keeps its own type
+        return new Response(Bun.file(file), { headers: { ...PAGE_HEADERS, "content-type": withCharset(a.kind === "dir" ? servedMime(file) : artifactMime(file)) } });
       },
     },
     "/api/artifacts/:id/refresh": {

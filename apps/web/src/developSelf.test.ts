@@ -39,7 +39,7 @@ test("Compose: before the setting is read the form is drawn as the default (on) 
   expect(html).toContain("data-compose-backlog");
   expect(html).toContain("data-compose-start");
   expect(html).toContain("data-compose-fix");
-  expect(html).not.toContain("Issue は自動では作らず");
+  expect(html).not.toContain("取得元（origin）の要望フォーム");
   expect(html).not.toContain("data-compose-save");
 });
 
@@ -71,12 +71,14 @@ test("Feedback: the upstream answer is a form link on GitHub, else the text with
 
 test("Compose: the first draw uses the last value read in this browser, so an instance with it off gets its final form at once", () => {
   const stored = (value: string | null) => ({ getItem: (k: string) => (k === "switchboard.compose.developSelf" ? value : null), setItem: noop }) as unknown as Storage;
-  const form = (html: string) => ({ fix: html.includes("data-compose-fix"), upstream: html.includes("Issue は自動では作らず"), improveSelf: html.includes("このアプリを改善") });
+  const form = (html: string) => ({ fix: html.includes("data-compose-fix"), upstream: html.includes("取得元（origin）の要望フォーム"), improveSelf: html.includes("このアプリを改善") });
   const meta = [ws("ws_meta", "meta")];
   try {
     globalThis.localStorage = stored("off");
     // what the answered form offers for the setting off (`feedbackModes`): no fix for Switchboard itself, the upstream hint instead
     expect(form(compose(meta))).toEqual({ fix: false, upstream: true, improveSelf: false });
+    expect(compose(meta).match(/data-compose-hint/g)).toHaveLength(1); // one explanation, not the local line and a paragraph beside it
+    expect(compose(meta)).not.toContain("の要望として登録し"); // and it is the upstream wording, not the local line with it drawn elsewhere
     globalThis.localStorage = stored("on");
     expect(form(compose(meta)).fix).toBe(true);
     // nothing kept (the first visit) or a value that is not one of ours: the setting's default (on)

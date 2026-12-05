@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Artifact, Task } from "@switchboard/protocol";
 import { z } from "zod";
@@ -109,6 +109,16 @@ export class ArtifactStore {
   }
 
   /**
+   * What a folder without a page lists: every file of its copy, by name, with the type it is served as. The same walk as
+   * the copy's (a symlink is skipped, never followed), read each time the folder is opened; nothing of it is stored.
+   */
+  listing(a: Artifact): Array<{ rel: string; size: number; mime: string }> | null {
+    const root = this.folderOf(a);
+    if (!existsSync(root)) return null; // the copy is gone: not found, as a file of it would be
+    return walkFiles(root).map((f) => ({ rel: f.rel, size: f.size, mime: servedMime(f.from) }));
+  }
+
+  /**
    * The daemon's own copy of one file it knows the path of (the insights report) — outside the task's scope,
    * so without the scope check; the deny list, the store itself and the size limits apply as always.
    */
@@ -138,7 +148,7 @@ export class ArtifactStore {
       kind: copied.kind,
       source: path,
       entry: copied.entry,
-      mime: artifactMime(copied.entry),
+      mime: dirMime(copied.entry),
       size: copied.size,
       removedAt: null,
       createdAt: same?.createdAt ?? now,
@@ -218,7 +228,7 @@ export class ArtifactStore {
     const src = this.resolveSource(task, a.source, true);
     if (src.kind === "url") throw new ArtifactError("a URL has no copy to refresh", 400);
     const copied = this.copyInto(a, src.path);
-    const next: Artifact = { ...a, kind: copied.kind, entry: copied.entry, mime: artifactMime(copied.entry), size: copied.size, updatedAt: Date.now() };
+    const next: Artifact = { ...a, kind: copied.kind, entry: copied.entry, mime: dirMime(copied.entry), size: copied.size, updatedAt: Date.now() };
     this.db.updateArtifact(next);
     return next;
   }
@@ -298,7 +308,7 @@ export class ArtifactStore {
    * Copy the file / folder at `path` to the artifact's folder: into a sibling temp folder first and renamed over, so a
    * refusal (too big, no entry page) or a crash leaves the previous copy, or nothing, and never half of one.
    */
-  private copyInto(a: Pick<Artifact, "id" | "taskId">, path: string): { kind: "file" | "dir"; entry: string; size: number } {
+  private copyInto(a: Pick<Artifact, "id" | "taskId">, path: string): { kind: "file" | "dir"; entry: string | null; size: number } {
     const real = realpathSync(path);
     const st = statSync(real);
     const final = this.folderOf(a);
@@ -341,31 +351,37 @@ export class ArtifactStore {
     return { files: [{ from, rel: name, size }], entry: name };
   }
 
-  private planDir(root: string): { files: Array<{ from: string; rel: string; size: number }>; entry: string } {
+  private planDir(root: string): { files: Array<{ from: string; rel: string; size: number }>; entry: string | null } {
     const files: Array<{ from: string; rel: string; size: number }> = [];
     let total = 0;
-    const walk = (d: string) => {
-      for (const e of readdirSync(d, { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1))) {
-        const p = join(d, e.name);
-        const st = lstatSync(p);
-        if (st.isSymbolicLink()) continue; // never followed, never copied: it could point anywhere
-        if (st.isDirectory()) walk(p);
-        else if (st.isFile()) {
-          if (st.size > MAX_ARTIFACT_FILE_BYTES) throw new ArtifactError(`${relative(root, p)} is ${st.size} bytes; max ${MAX_ARTIFACT_FILE_BYTES} per file`, 413);
-          total += st.size;
-          if (files.length + 1 > MAX_ARTIFACT_DIR_FILES) throw new ArtifactError(`the folder has more than ${MAX_ARTIFACT_DIR_FILES} files`, 413);
-          if (total > MAX_ARTIFACT_DIR_BYTES) throw new ArtifactError(`the folder is over ${MAX_ARTIFACT_DIR_BYTES} bytes`, 413);
-          files.push({ from: p, rel: relative(root, p), size: st.size });
-        }
-      }
-    };
-    walk(root);
+    for (const f of walkFiles(root)) {
+      if (f.size > MAX_ARTIFACT_FILE_BYTES) throw new ArtifactError(`${f.rel} is ${f.size} bytes; max ${MAX_ARTIFACT_FILE_BYTES} per file`, 413);
+      total += f.size;
+      if (files.length + 1 > MAX_ARTIFACT_DIR_FILES) throw new ArtifactError(`the folder has more than ${MAX_ARTIFACT_DIR_FILES} files`, 413);
+      if (total > MAX_ARTIFACT_DIR_BYTES) throw new ArtifactError(`the folder is over ${MAX_ARTIFACT_DIR_BYTES} bytes`, 413);
+      files.push(f);
+    }
+    // No page that is clearly the one (an index.html, or the only .html at the top): the folder opens as a listing of its files.
     const top = files.map((f) => f.rel).filter((r) => !r.includes(sep));
     const htmls = top.filter((r) => /\.html?$/i.test(extname(r)));
-    const entry = top.includes("index.html") ? "index.html" : htmls.length === 1 ? htmls[0]! : undefined;
-    if (!entry) throw new ArtifactError(htmls.length ? `which page opens? the folder has several: ${htmls.join(", ")} (rename one to index.html)` : "the folder has no index.html and no single .html file at its top", 400);
-    return { files, entry };
+    return { files, entry: top.includes("index.html") ? "index.html" : htmls.length === 1 ? htmls[0]! : null };
   }
+}
+
+/** The files of a folder in name order, symlinks left out (never followed: one could point anywhere). */
+function walkFiles(root: string): Array<{ from: string; rel: string; size: number }> {
+  const out: Array<{ from: string; rel: string; size: number }> = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1))) {
+      const p = join(d, e.name);
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile()) out.push({ from: p, rel: relative(root, p), size: st.size });
+    }
+  };
+  walk(root);
+  return out;
 }
 
 /** What a report is made of: the attachment types plus the web ones (a page and what it loads). */
@@ -396,6 +412,65 @@ const WEB_TYPES: Record<string, string> = {
 
 export function artifactMime(name: string): string {
   return WEB_TYPES[extname(name).toLowerCase().slice(1)] ?? mimeFor(name);
+}
+
+/** A folder's `mime`: its page's type, or `inode/directory` when it has none (and so is a listing, not a report). */
+function dirMime(entry: string | null): string {
+  return entry === null ? "inode/directory" : artifactMime(entry);
+}
+
+/** Types a browser shows in the frame as they are, or a page loads. */
+const SHOWN_AS_IS = /^(text|image|audio|video|font)\/|^application\/(json|xml|xhtml\+xml|pdf)$/;
+
+/**
+ * What a file inside a folder artifact is served as: any other type (one nobody knows, or one a browser would save
+ * rather than show, such as YAML) with no NUL in its start is text, so a script or a config reads in the frame.
+ */
+export function servedMime(file: string): string {
+  const mime = artifactMime(file);
+  if (SHOWN_AS_IS.test(mime)) return mime;
+  const buf = Buffer.alloc(4096);
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, n).includes(0) ? mime : "text/plain";
+  } catch {
+    return mime;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+const sizeLabel = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+/**
+ * The page a folder without an entry opens as: a row per file (a link, and its size) and the images below. One
+ * self-contained HTML document with no script; a name is only ever text or an encoded path. A file whose type is
+ * unknown and is not text has no link: the frame cannot download it, so it is named with its size.
+ */
+export function listingPage(title: string, files: Array<{ rel: string; size: number; mime: string }>): string {
+  const href = (rel: string) => rel.split("/").map(encodeURIComponent).join("/");
+  const total = files.reduce((n, f) => n + f.size, 0);
+  const rows = files.map((f) => {
+    const name = escapeHtml(f.rel);
+    return f.mime === "application/octet-stream" ? `<li><span>${name}</span> <small>${sizeLabel(f.size)}</small></li>` : `<li><a href="${escapeHtml(href(f.rel))}">${name}</a> <small>${sizeLabel(f.size)}</small></li>`;
+  });
+  const images = files.filter((f) => f.mime.startsWith("image/")).map((f) => `<a href="${escapeHtml(href(f.rel))}"><img loading="lazy" src="${escapeHtml(href(f.rel))}" alt="${escapeHtml(f.rel)}"></a>`);
+  return [
+    "<!doctype html>",
+    '<html lang="ja"><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<title>${escapeHtml(title)}</title>`,
+    "<style>body{font:14px/1.5 system-ui,sans-serif;margin:16px;color:#222}li{margin:2px 0;word-break:break-all}small{color:#666;white-space:nowrap}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:16px}.grid img{max-width:100%;display:block}</style>",
+    "</head><body>",
+    `<p>${files.length} ファイル · ${sizeLabel(total)}</p>`,
+    `<ul>${rows.join("")}</ul>`,
+    images.length ? `<div class="grid">${images.join("")}</div>` : "",
+    "</body></html>",
+  ].join("\n");
 }
 
 /** A page with no charset of its own is read as Latin-1 by a browser: reports are written in UTF-8, so say so for text types. */
@@ -448,7 +523,7 @@ export const SCRATCH_APPS_DOC = join(import.meta.dir, "../../../docs/design/scra
 export function artifactPrompt(scratchDoc = SCRATCH_APPS_DOC): string {
   return [
     "[Switchboard: 成果物の登録]",
-    "レポートや図など利用者に見せたいファイルを作ったら、返答の中に次のフェンスを書いてください。Switchboard がその Task の成果物として写し、画面で開けるようにします（パスは絶対パスか作業ディレクトリからの相対パス。題は任意。HTML が画像や CSS を相対パスで参照するならフォルダを登録する。同じパスをもう一度登録すると中身が新しくなる）:",
+    "レポートや図など利用者に見せたいファイルを作ったら、返答の中に次のフェンスを書いてください。Switchboard がその Task の成果物として写し、画面で開けるようにします（パスは絶対パスか作業ディレクトリからの相対パスで、Task の作業フォルダ・範囲・一時フォルダの中のものだけ登録できる。題は任意。フォルダも登録でき、index.html が無ければ中のファイルの一覧が開く。HTML が画像や CSS を相対パスで参照するならフォルダを登録する。同じパスをもう一度登録すると中身が新しくなる）:",
     "```switchboard-artifact",
     '{"path":"<ファイルかフォルダ>","title":"<題>"}',
     "```",

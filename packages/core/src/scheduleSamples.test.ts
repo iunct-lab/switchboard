@@ -99,14 +99,34 @@ test("samples: the section a prompt names is a heading of the samples' document,
   expect(doc).not.toMatch(/ws_[0-9a-f]{6}|iunct-lab|47831/);
 });
 
+function sectionOf(doc: string, title: string): string {
+  const start = doc.indexOf(`\n### ${title}\n`);
+  expect(start).toBeGreaterThan(-1);
+  const next = doc.slice(start + 1).search(/\n#{2,3} /);
+  return doc.slice(start, next === -1 ? undefined : start + 1 + next);
+}
+
+test("samples: the backlog inventory first carries out the answered questions of earlier runs, leaves the ones it cannot read as an option, and reports both", () => {
+  const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
+  const inventory = sectionOf(doc, "Backlog inventory");
+  expect(inventory).not.toContain("does not close, merge or edit");
+  const carry = inventory.indexOf("**Carry out the answers first**");
+  expect(carry).toBeGreaterThan(-1);
+  expect(carry).toBeLessThan(inventory.indexOf("**Read**"));
+  for (const word of ["## 回答", "## 結果", "--state closed", "--remove-label needs-decision", "Priority", "止めた場所"]) expect(inventory).toContain(word);
+  // Only the carry-out bullet: the Proposals bullet below also says "split again" and "draft answer".
+  const carryOut = inventory.slice(carry, inventory.indexOf("**Read**"));
+  for (const word of ["only when the answer reads as one of the question's option letters", "cannot be read as an option letter", "keep as is", "split again", "draft answer"]) expect(carryOut).toContain(word);
+  // An answer to another question on the same Issue is not the inventory question's answer.
+  for (const word of ["— 問い <time>", "the newest `## 判断待ち` before", "is not an answer to the inventory question"]) expect(carryOut).toContain(word);
+  const report = inventory.slice(inventory.indexOf("**Report**"));
+  expect(report).toContain("answers carried out");
+  expect(report).toContain("not carried out");
+});
+
 test("samples: the weekly eval report opens on the outcome conditions and the effect of the hands put in, and the three filing samples point to the one place that says how an already-handled cluster is left out", () => {
   const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
-  const section = (title: string): string => {
-    const start = doc.indexOf(`\n### ${title}\n`);
-    expect(start).toBeGreaterThan(-1);
-    const next = doc.slice(start + 1).search(/\n#{2,3} /);
-    return doc.slice(start, next === -1 ? undefined : start + 1 + next);
-  };
+  const section = (title: string): string => sectionOf(doc, title);
   const weekly = section("Weekly eval report");
   for (const word of ["成果の条件", "入れた手の効き目", "kernel-report", "--baseline", "byProcess"]) expect(weekly).toContain(word);
   expect(weekly.indexOf("成果の条件")).toBeLessThan(weekly.indexOf("入れた手の効き目"));

@@ -1,5 +1,29 @@
-import type { Workspace } from "@switchboard/protocol";
+import { FeedbackInput, type Workspace } from "@switchboard/protocol";
 import type { FeedbackSource } from "./api/feedback.ts";
+import type { FeedbackTarget } from "./feedbackTarget.ts";
+
+/** The longest instruction the API takes: read from its schema (as `RULES_MAX` is), so the screen and the API cannot drift apart. */
+export const PROMPT_MAX = FeedbackInput.shape.text.maxLength ?? 0;
+
+/**
+ * What 今すぐ始める names as the repository, from what the select shows: "" is 自動 (nothing is sent, the daemon chooses), a listed one
+ * is sent with its path, and `extra` (the repository the form was opened for, not in the list yet) is sent by id alone: the daemon looks it up.
+ */
+export function startTarget(workspaces: Workspace[], extra: FeedbackTarget | null, wsId: string): { workspaceId?: string; cwd?: string } {
+  if (!wsId) return {};
+  const listed = workspaces.find((w) => w.id === wsId);
+  if (listed) return { workspaceId: listed.id, cwd: listed.path };
+  return extra?.id === wsId ? { workspaceId: extra.id } : {};
+}
+
+/**
+ * Where 自分で書いて保存 keeps and saves an Issue, from what the instruction form's repository select shows: "" is 自動, which is the
+ * first one listed, so the draft the form reads and the draft 詳細 says is kept are under the same key. "" when none is listed.
+ */
+export const saveTarget = (workspaces: Workspace[], current: string): string => current || workspaces[0]?.id || "";
+
+/** The attachments 「バックログに積む」 / 「要望にしてすぐ直す」 send: none for cloud, which has no attachment bar to show them in. */
+export const fileAttachmentIds = (cloud: boolean, ids: string[]): string[] => (cloud ? [] : ids);
 
 /** What the instruction form hands `api.feedback`, in the order it takes them. */
 export type FeedbackArgs = [text: string, attachmentIds: string[], screen: string, mode: "request" | "fix", workspaceId: string | undefined, source: FeedbackSource | undefined];
@@ -25,3 +49,9 @@ export function backlogTargetName(workspaces: Workspace[], wsId: string): string
 export function selectValue(touched: boolean, picked: string, initial: string): string {
   return touched ? picked : initial;
 }
+
+/**
+ * The one line under the buttons that says what 今すぐ始める and バックログに積む do. When the request for Switchboard itself goes
+ * upstream (`feedbackModes(...).upstream`) it says so in the same line, instead of a second paragraph beside a line that names `target`.
+ */
+export const composeHint = (upstream: boolean, target: string): { kind: "local"; target: string } | { kind: "upstream" } => (upstream ? { kind: "upstream" } : { kind: "local", target });

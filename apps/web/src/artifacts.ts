@@ -7,6 +7,7 @@ export type ArtifactView = "frame" | "image" | "text" | "external";
 
 export function viewOf(a: Pick<Artifact, "kind" | "mime">): ArtifactView {
   if (a.kind === "url") return "external";
+  if (a.kind === "dir") return "frame";
   const mime = a.mime.toLowerCase();
   if (mime === "text/html" || mime === "application/xhtml+xml" || mime === "image/svg+xml") return "frame";
   if (mime.startsWith("image/")) return "image";
