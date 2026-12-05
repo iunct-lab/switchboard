@@ -92,7 +92,7 @@ export function FeedbackDialog({ open, screen, health, workspaces, runnerOk, wor
   const attach = useAttachments(onError);
   // a send or a capture under way: Esc does not close the dialog meanwhile
   const locked = useRef(false);
-  // whether the text came from a prefill, so a close without sending clears it
+  // whether the text came from a prefill, so a close without sending clears it (an answer that only says where to file it keeps it)
   const prefilled = useRef(false);
   useEffect(() => {
     if (open) {
@@ -135,6 +135,7 @@ export function FeedbackDialog({ open, screen, health, workspaces, runnerOk, wor
           onOpenSettings={onOpenSettings}
           screen={screen}
           onSent={(task) => { prefilled.current = false; onClose(); onSent(task); }}
+          onUpstream={() => { prefilled.current = false; }}
           initialWorkspace={workspace}
           prefill={prefill}
           draft={{ text, onText: setText }}

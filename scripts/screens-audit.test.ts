@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { extraRows, frameCount, headerPlan, judge, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, type Box } from "./screens-audit.ts";
+import { evaluateValue, extraRows, frameCount, headerPlan, judge, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, type Box } from "./screens-audit.ts";
 
 const box = (over: Partial<Box>): Box => ({ left: 0, right: 100, width: 100, contentWidth: 100, height: 20, textLines: 1, fontSize: 13, text: "", inHeaderTabs: false, hidden: false, inSideScroller: false, ...over });
 
@@ -130,5 +130,14 @@ describe("screens-audit", () => {
     expect(headerPlan(all, ["phone home"], "phone", "http://x")!.screen).toBe(all[1]!);
     expect(headerPlan(all, ["phone home"], "pc", "http://x")!.screen).toBe(all[0]!);
     expect(headerPlan(all, all.map((s) => `phone ${s.name}`), "phone", "http://x")).toBeNull();
+  });
+
+  test("evaluateValue fails on an answer with no error and no result, and reads the value of one with a result", () => {
+    expect(() => evaluateValue({})).toThrow("Chrome: no result for the expression");
+    expect(() => evaluateValue({ error: { message: "gone" } })).toThrow("Chrome: gone");
+    expect(() => evaluateValue({ result: { exceptionDetails: { exception: { description: "boom" } } } })).toThrow("in the page: boom");
+    expect(evaluateValue<number>({ result: { result: { value: 1 } } })).toBe(1);
+    // an expression that returns undefined still has a result (Chrome sends no value)
+    expect(evaluateValue({ result: { result: {} } })).toBeUndefined();
   });
 });

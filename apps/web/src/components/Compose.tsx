@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { NewDefaultsSettings, Settings, type CloudPreparation, type ExecutionMode, type CreateTaskInput, type RoutingSuggestion, type RunnerId, type Task, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
@@ -15,7 +15,7 @@ import { PresetPicker } from "./PresetPicker.tsx";
 import { SlashPicker } from "./SlashPicker.tsx";
 import { titleToSend } from "../taskTitle.ts";
 import { detailsSummary, loadDetailsOpen, loadDevelopSelf, saveDetailsOpen, saveDevelopSelf } from "../composeDetails.ts";
-import { backlogTargetName, feedbackArgs, selectValue } from "../compose.ts";
+import { backlogTargetName, composeHint, feedbackArgs, fileAttachmentIds, PROMPT_MAX, saveTarget, selectValue, startTarget } from "../compose.ts";
 import { loadNewIssueDraft, newIssueDraftKey } from "../backlogSync.ts";
 import { SaveIssue } from "./SaveIssue.tsx";
 import { feedbackModes, startWorkspace, type FeedbackTarget } from "../feedbackTarget.ts";
@@ -48,6 +48,8 @@ export function Compose(props: {
   screen: string;
   /** A Task that 「バックログに積む」 or 「要望にしてすぐ直す」 started. */
   onSent: (task: Task) => void;
+  /** Told when the answer is where to file it (no Task): the text stays in the box to be copied there. */
+  onUpstream?: () => void;
   /** The repository the form starts on when it is opened for one (the Backlog's narrowed repository); listed even when `workspaces` has not caught up with it. */
   initialWorkspace?: FeedbackTarget;
   /** A draft with where it came from (改善要望にする, 要望にする): its `source` goes with 「バックログに積む」; its text starts the form unless `draft` holds the text. */
@@ -65,6 +67,7 @@ export function Compose(props: {
   /** Where it was opened from, one line under the hints. */
   note?: ReactNode;
 }) {
+  const radioName = useId();
   const start = startWorkspace(props.workspaces, props.initialWorkspace);
   const [wsId, setWsId] = useState<string>(start.initial);
   const [title, setTitle] = useState("");
@@ -107,11 +110,9 @@ export function Compose(props: {
   /** The keep-as-Issue form inside 詳細 is mounted once 詳細 has been open (from the first draw when it was left open), and stays; it reads its draft from storage when it mounts. */
   const [everOpen, setEverOpen] = useState(detailsOpen);
   // What a SaveIssue mounted when the Workspace list arrived would have started with, handed to one mounted later (when 詳細 is first
-  // opened): the Workspace the form had then (it decides whether the draft section starts expanded) and the last one chosen.
+  // opened): the Workspace the form had then (it decides whether the draft section starts expanded).
   const [firstWs, setFirstWs] = useState<string | undefined>(undefined);
-  const [rememberedWs, setRememberedWs] = useState<string | undefined>(undefined);
   if (firstWs === undefined && props.workspaces.length > 0) setFirstWs(wsId || props.workspaces[0]!.id);
-  if (wsId && wsId !== rememberedWs) setRememberedWs(wsId);
   const [busy, setBusy] = useState(false);
   const [suggestion, setSuggestion] = useState<RoutingSuggestion | null>(null);
   const [brief, setBrief] = useState<Brief | null>(null);
@@ -147,11 +148,13 @@ export function Compose(props: {
   runnerOkRef.current = props.runnerOk;
   const suggestSeq = useRef(0);
 
-  // "" = 自動, the default: the daemon asks the LLM to pick a registered Workspace when 開始 is pressed.
+  // "" = 自動, the default: the daemon asks the LLM to pick a registered Workspace when 今すぐ始める is pressed.
   const ws = props.workspaces.find((w) => w.id === wsId);
+  // Where 今すぐ始める sends: the select's value, including a repository App's list does not have yet (`start.extra`).
+  const target = startTarget(props.workspaces, start.extra, wsId);
   const stale = staleDraft(draft, { workspaceId: ws?.id ?? null, text: prompt });
   const wsSelect = useRef<HTMLSelectElement>(null);
-  const [choosing, setChoosing] = useState(false); // 開始 under 自動: the daemon is asking which Workspace (a runner turn, several seconds)
+  const [choosing, setChoosing] = useState(false); // 今すぐ始める under 自動: the daemon is asking which Workspace (a runner turn, several seconds)
 
   // Ask the rule table for a recommendation as the user types (debounced). The user can always override with one click.
   useEffect(() => {
@@ -160,7 +163,7 @@ export function Compose(props: {
     setCloudPreparationError(null);
     const h = setTimeout(() => {
       api
-        .suggest({ executionMode: cloud ? "cloud" : "local", workspaceId: ws?.id, cwd: ws?.path, title, prompt })
+        .suggest({ executionMode: cloud ? "cloud" : "local", workspaceId: target.workspaceId, cwd: target.cwd, title, prompt })
         .then((s) => {
           if (seq !== suggestSeq.current) return;
           if (cloud) { setCloudPreparation(s.cloudPreparation ?? null); return; }
@@ -173,7 +176,7 @@ export function Compose(props: {
         .catch(() => { if (seq === suggestSeq.current && cloud) setCloudPreparationError(t(home.gitStateUnknown)); });
     }, 250);
     return () => clearTimeout(h);
-  }, [ws, title, prompt, executionMode, cloud]);
+  }, [target.workspaceId, target.cwd, title, prompt, executionMode, cloud]);
 
   // A new workspace means a new conversation about which runner fits; forget the manual override.
   useEffect(() => {
@@ -266,7 +269,7 @@ export function Compose(props: {
   // runners not listed yet (loading, unreachable, no token): no runner reason is given, the button stays disabled as before
   const offRunners = unavailableNotices(props.health?.runners);
   const runnersKnown = !!props.health?.runners;
-  const blocked = startBlockedReason({ prompt, stale, attachBusy: attach.busy, runnerOk: !runnersKnown || props.runnerOk.has(runner), cloud, ws: !!ws, anyRunnerOk: !runnersKnown || props.runnerOk.size > 0 });
+  const blocked = startBlockedReason({ prompt, stale, attachBusy: attach.busy, runnerOk: !runnersKnown || props.runnerOk.has(runner), cloud, ws: !!target.workspaceId, anyRunnerOk: !runnersKnown || props.runnerOk.size > 0 });
   // the setting is read with the other defaults above; unread, it holds the last value read in this browser (else the default)
   const offer = feedbackModes(developSelf, wsId ? { id: wsId, name: ws?.name ?? "" } : undefined, props.workspaces);
   const locked = busy || sending !== null || capturing;
@@ -275,8 +278,9 @@ export function Compose(props: {
     return () => props.onBusy?.(false);
   }, [locked]);
   const targetName = backlogTargetName(props.workspaces, wsId) || t(home.targetFallback);
+  const hint = composeHint(offer.upstream, targetName);
   // 自分で書いて保存 keeps its draft in this browser: a closed 詳細 says one waits (the repository the form would save to)
-  const savedDraft = props.workspaces.length > 0 && loadNewIssueDraft(localStorage, newIssueDraftKey(wsId || props.workspaces[0]!.id)) !== null;
+  const savedDraft = props.workspaces.length > 0 && loadNewIssueDraft(localStorage, newIssueDraftKey(saveTarget(props.workspaces, wsId))) !== null;
   const canFile = !!prompt.trim() && !attach.busy && !stale && !locked;
   const textarea = useRef<HTMLTextAreaElement>(null);
   /** 「バックログに積む」 (`request`: filed in the chosen repository) and 「要望にしてすぐ直す」 (`fix`): the same call the feedback dialog made. */
@@ -285,11 +289,12 @@ export function Compose(props: {
     setSending(how);
     setMessage(null);
     try {
-      const sent = await api.feedback(...feedbackArgs(how, { text: prompt, attachmentIds: attach.ids, screen: props.screen, workspaceId: wsId || null, source: props.prefill?.source }));
-      attach.clear();
+      const sent = await api.feedback(...feedbackArgs(how, { text: prompt, attachmentIds: fileAttachmentIds(cloud, attach.ids), screen: props.screen, workspaceId: wsId || null, source: props.prefill?.source }));
+      if (!cloud) attach.clear(); // cloud sent none: what was attached stays for a local send
       if ("upstream" in sent) {
         // no Task: the text stays to be copied, with where to file it
         setUpstream(sent.upstream);
+        props.onUpstream?.();
         return;
       }
       setTitle("");
@@ -322,18 +327,17 @@ export function Compose(props: {
   };
   const submit = async () => {
     if (!prompt.trim() || (!cloud && attach.busy) || stale || sending !== null || capturing) return;
-    if (cloud && !ws) { props.onError(t(home.cloudNeedsWorkspace)); wsSelect.current?.focus(); return; }
+    if (cloud && !target.workspaceId) { props.onError(t(home.cloudNeedsWorkspace)); wsSelect.current?.focus(); return; }
     if (!cloud && budget.trim() && !(Number(budget) > 0)) {
       props.onError(t(home.budgetInvalid));
       return;
     }
     setBusy(true);
-    setChoosing(!ws);
+    setChoosing(!target.workspaceId);
     try {
       await props.onCreate({
         executionMode: cloud ? "cloud" : "local",
-        workspaceId: ws?.id, // neither = 自動: the daemon chooses, or answers 409 and the person picks
-        cwd: ws?.path,
+        ...target, // no id = 自動: the daemon chooses, or answers 409 and the person picks
         // empty, or only the inserted prefix: no title, so the daemon names the task
         title: titleToSend(title, brief?.title),
         prompt: prompt.trim(),
@@ -358,7 +362,7 @@ export function Compose(props: {
       setShadow(null); // the click was for that task; the next one starts from the saved default again
     } catch (e) {
       props.onError(String((e as Error).message ?? e));
-      if (!ws && (e as { status?: number }).status === 409) wsSelect.current?.focus(); // 自動 could not choose: the next step is this select
+      if (!target.workspaceId && (e as { status?: number }).status === 409) wsSelect.current?.focus(); // 自動 could not choose: the next step is this select
     } finally {
       setChoosing(false);
       setBusy(false);
@@ -445,6 +449,7 @@ export function Compose(props: {
                 }
               }}
               rows={6}
+              maxLength={PROMPT_MAX}
               placeholder={`${t(home.presetHint)}${cloud ? t(home.promptCloud) : t(home.promptLocal)}`}
             />
           </SlashPicker>
@@ -463,7 +468,7 @@ export function Compose(props: {
               <label key={r} className={`runner-opt ${!ok ? "off" : ""} ${runner === r ? "sel" : ""}`} title={!ok ? offTitle : expired ? t(home.loginExpiredTitle, { command: info.loginHint ?? r }) : ((info && runnerLoginLabel(info, Date.now())?.title) ?? info?.note ?? "")}>
                 <input
                   type="radio"
-                  name={props.onCancel ? "runner-dialog" : "runner"} // the dialog can open over Home: two forms on one page must not share one radio group
+                  name={radioName} // the dialog can open over Home: two forms on one page must not share one radio group
                   value={r}
                   disabled={!ok}
                   checked={runner === r}
@@ -508,17 +513,16 @@ export function Compose(props: {
         <button data-compose-backlog disabled={!canFile} onClick={() => void file("request")} title={attach.busy ? t(home.waitUpload) : ""}>
           {sending === "request" ? t(home.sendingRequest) : t(home.addToBacklog)}
         </button>
-        <button className="pri" data-compose-start disabled={locked || stale || (!cloud && attach.busy) || !prompt.trim() || !props.runnerOk.has(runner) || (cloud && !ws)} onClick={() => void submit()} title={!cloud && attach.busy ? t(home.waitUpload) : ""}>
+        <button className="pri" data-compose-start disabled={locked || stale || (!cloud && attach.busy) || !prompt.trim() || !props.runnerOk.has(runner) || (cloud && !target.workspaceId)} onClick={() => void submit()} title={!cloud && attach.busy ? t(home.waitUpload) : ""}>
           {choosing ? t(home.choosingWorkspace) : busy ? t(home.starting) : !cloud && attach.busy ? t(home.uploading) : t(home.start)}
         </button>
       </div>
-      <div className="hint compose-hint" data-compose-hint>{t(home.composeHint, { target: targetName })}</div>
-      {offer.upstream && <div className="hint">{t(feedbackText.requestHintUpstream)}</div>}
+      <div className="hint compose-hint" data-compose-hint>{hint.kind === "upstream" ? t(home.composeHintUpstream) : t(home.composeHint, { target: hint.target })}</div>
       {props.note && <div className="hint feedback-screen">{props.note}</div>}
       {upstream && <FeedbackUpstreamBox upstream={upstream} onCopyError={setMessage} />}
       {capturing && <p role="status">{t(feedbackText.capturing)}</p>}
       {message && <p className="error" role="alert">{message}</p>}
-      {/* why a runner or 開始 cannot be used, read without hovering; an empty prompt needs no words, a stale one is said above */}
+      {/* why a runner or 今すぐ始める cannot be used, read without hovering; an empty prompt needs no words, a stale one is said above */}
       {offRunners.length > 0 && (
         <div className="hint">
           {offRunners.map((n, i) => (
@@ -575,7 +579,7 @@ export function Compose(props: {
             <span className="hint">{t(feedbackText.fixHint, { target: targetName })}</span>
           </div>
         )}
-        {everOpen && props.workspaces.length > 0 && <SaveIssue workspaces={props.workspaces} current={wsId} first={firstWs} remembered={rememberedWs} />}
+        {everOpen && props.workspaces.length > 0 && <SaveIssue workspaces={props.workspaces} current={wsId} first={firstWs} />}
       </details>
       {cloud && <div className="cloud-preparation card" role="note">
         <p>{t(home.cloudConsent)}</p>
@@ -588,7 +592,7 @@ export function Compose(props: {
         </div>
         {cloudPreparation?.warnings.slice(1).map(w => <p className="hint" key={w}>{w}</p>)}
         {cloudPreparationError && <p className="hint warn">{cloudPreparationError}</p>}
-        {!ws && <p className="hint warn">{t(home.cloudChooseWorkspace)}</p>}
+        {!target.workspaceId && <p className="hint warn">{t(home.cloudChooseWorkspace)}</p>}
       </div>}
       <div className="row sub">
         <span className="hint suggestion" title={suggestion ? t(home.rule, { rule: suggestion.ruleId }) : ""}>

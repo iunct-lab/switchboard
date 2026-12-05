@@ -46,6 +46,7 @@ async function scenario(capture: boolean) {
   const profile = join(home, capture ? "capture" : "denied");
   const chrome = Bun.spawn([process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1200,900", ...(capture ? ["--auto-select-tab-capture-source-by-title=Switchboard", "--enable-usermedia-screen-capturing"] : []), "about:blank"], { stdout: "ignore", stderr: "ignore" });
   let ws: WebSocket | undefined;
+  let fakeUpstream = false;
   try {
     const port = await until(() => { try { return readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { return null; } }, "Chrome port");
     const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{ type: string; webSocketDebuggerUrl: string }>;
@@ -67,12 +68,16 @@ async function scenario(capture: boolean) {
       ws.onmessage = (event) => {
         handler.call(ws!, event);
         const m = JSON.parse(String(event.data));
-        if (m.method === "Fetch.requestPaused") void call("Fetch.continueResponse", {
+        // the request stage: answer POST /api/feedback with where to file it (no Task) while a scenario asks for it
+        if (m.method === "Fetch.requestPaused" && m.params.responseStatusCode === undefined) {
+          const body = fakeUpstream ? JSON.stringify({ upstream: { text: "E2E 下書き", url: null } }) : null;
+          void (body === null ? call("Fetch.continueRequest", { requestId: m.params.requestId }) : call("Fetch.fulfillRequest", { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "application/json" }], body: Buffer.from(body).toString("base64") }));
+        } else if (m.method === "Fetch.requestPaused") void call("Fetch.continueResponse", {
           requestId: m.params.requestId, responseCode: m.params.responseStatusCode,
           responseHeaders: [...m.params.responseHeaders, { name: "Permissions-Policy", value: "display-capture=()" }],
         });
       };
-      await call("Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }] });
+      await call("Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Response" }, { urlPattern: "*/api/feedback", requestStage: "Request" }] });
     }
     const evaluate = async (expression: string) => {
       const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
@@ -307,6 +312,27 @@ async function scenario(capture: boolean) {
       const sourced = await until(() => starts.find((s) => s.prompt.includes("E2E 下書き"))?.prompt, "draft prompt");
       assert(sourced.includes(`評価から: Task ${task!.id}`), `the source is sent as before: ${sourced.slice(-300)}`);
       shot = { ...shot, draftSource: true };
+      // an answer that only says where to file it makes no Task: closing and reopening keeps the draft
+      fakeUpstream = true;
+      await evaluate(`window.dispatchEvent(new CustomEvent('switchboard:open-feedback', { detail: { text: 'E2E 下書き', source: { kind: 'eval', taskId: ${JSON.stringify(task!.id)} } } }))`);
+      await until(() => evaluate(`!!document.querySelector('${DIALOG} [data-compose]')`), "dialog opened with a draft for upstream");
+      const before = (await tasks()).length;
+      await clickEl(`${DIALOG} [data-compose-backlog]`);
+      await until(() => evaluate(`!!document.querySelector('${DIALOG} .feedback-upstream')`), "the upstream answer shows");
+      await closeDialog();
+      assert((await tasks()).length === before, "an upstream answer makes no Task");
+      await openDialog();
+      assert(await evaluate(`document.querySelector('${DIALOG} textarea').value === 'E2E 下書き'`), "the draft is kept after an upstream answer");
+      await closeDialog();
+      // another draft, sent with a Task made as a success: closed, the text is gone
+      fakeUpstream = false;
+      await evaluate(`window.dispatchEvent(new CustomEvent('switchboard:open-feedback', { detail: { text: 'E2E 下書き 2', source: { kind: 'eval', taskId: ${JSON.stringify(task!.id)} } } }))`);
+      await until(() => evaluate(`!!document.querySelector('${DIALOG} [data-compose]')`), "dialog opened with a second draft");
+      await clickEl(`${DIALOG} [data-compose-backlog]`);
+      await until(() => evaluate(`!document.querySelector('dialog[open]')`), "second draft sent");
+      await openDialog();
+      assert(await evaluate(`document.querySelector('${DIALOG} textarea').value === ''`), "a success leaves the box empty");
+      await closeDialog();
     }
     assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
     console.log(JSON.stringify({ scenario: capture ? "capture" : "denied/paste/drop", meta: true, ...shot, consoleErrors: errors.length }));

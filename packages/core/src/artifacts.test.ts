@@ -2,9 +2,9 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Artifact, RunnerAdapter, Task } from "@switchboard/protocol";
-import { ArtifactStore, artifactPrompt, checkViewKey, localDate, SCRATCH_APPS_DOC, MAX_ARTIFACT_DIR_FILES, MAX_ARTIFACT_FILE_BYTES, viewKey } from "./artifacts.ts";
+import { ArtifactStore, artifactPrompt, checkViewKey, listingPage, localDate, SCRATCH_APPS_DOC, MAX_ARTIFACT_DIR_FILES, MAX_ARTIFACT_FILE_BYTES, servedMime, viewKey, withCharset } from "./artifacts.ts";
 import { loadConfig } from "./config.ts";
 import { startServer } from "./server.ts";
 
@@ -76,7 +76,7 @@ describe("artifacts", () => {
     expect((await j(r)).size).toBe("# v2 longer".length);
   });
 
-  test("a folder is copied whole (symlinks left out) and its page is index.html, else the only .html, else 400 naming the candidates", async () => {
+  test("a folder is copied whole (symlinks left out) and its page is index.html, else the only .html, else none (a listing)", async () => {
     const d = join(work, "site");
     mkdirSync(join(d, "img"), { recursive: true });
     writeFileSync(join(d, "index.html"), '<img src="img/a.png">');
@@ -96,9 +96,50 @@ describe("artifacts", () => {
     mkdirSync(two);
     writeFileSync(join(two, "a.html"), "x");
     writeFileSync(join(two, "b.html"), "x");
-    const bad = await add(two);
-    expect(bad.status).toBe(400);
-    expect((await j(bad)).error).toContain("a.html, b.html");
+    const several = await add(two);
+    expect(several.status).toBe(201);
+    expect(await j(several)).toMatchObject({ kind: "dir", entry: null, mime: "inode/directory" });
+  });
+
+  test("a folder with no page is registered whatever it holds: a note and a script, three screenshots, two notes, nothing at all", async () => {
+    const shapes: Record<string, Record<string, string>> = {
+      "shape-script": { "報告.md": "# 報告", "scripts/dist.py": "print(1)" },
+      "shape-images": { "a.png": "1", "b.png": "2", "c.png": "3" },
+      "shape-notes": { "one.md": "1", "two.md": "2" },
+      "shape-empty": {},
+    };
+    for (const [name, files] of Object.entries(shapes)) {
+      const d = join(work, name);
+      mkdirSync(d);
+      for (const [rel, body] of Object.entries(files)) {
+        mkdirSync(dirname(join(d, rel)), { recursive: true });
+        writeFileSync(join(d, rel), body);
+      }
+      const r = await add(d);
+      expect(r.status, name).toBe(201);
+      const a: Artifact = await j(r);
+      expect(a, name).toMatchObject({ kind: "dir", entry: null, mime: "inode/directory", title: name });
+      for (const [rel, body] of Object.entries(files)) expect(readFileSync(join(storeOf(a.id), rel), "utf8")).toBe(body);
+    }
+  });
+
+  test("registering and taking again write nothing into the original folder; an index.html added to it later becomes the page on the next refresh", async () => {
+    const d = join(work, "untouched");
+    mkdirSync(join(d, "sub"), { recursive: true });
+    writeFileSync(join(d, "a.md"), "a");
+    writeFileSync(join(d, "sub", "b.md"), "b");
+    const before = readdirSync(d, { recursive: true }).map(String).sort();
+    const a: Artifact = await j(await add(d));
+    const again: Artifact = await j(await post(`/api/artifacts/${a.id}/refresh`));
+    expect(readdirSync(d, { recursive: true }).map(String).sort()).toEqual(before);
+    expect(again).toMatchObject({ id: a.id, entry: null, mime: "inode/directory" });
+    writeFileSync(join(d, "index.html"), "<p>now a page</p>");
+    const page: Artifact = await j(await post(`/api/artifacts/${a.id}/refresh`));
+    expect(page).toMatchObject({ entry: "index.html", mime: "text/html" });
+    const url: string = (await j(await post(`/api/artifacts/${a.id}/view`))).url;
+    expect(url).toEndWith("/index.html");
+    rmSync(join(d, "index.html"));
+    expect((await j(await post(`/api/artifacts/${a.id}/refresh`))).entry).toBeNull();
   });
 
   test("outside the scope, `..`, and a symlink pointing out are 403; a URL is kept as is; other schemes are 400", async () => {
@@ -297,6 +338,109 @@ describe("serving a report", () => {
     expect((await post(`/api/artifacts/${u.id}/view`)).status).toBe(400);
   });
 
+  describe("a folder with no page opens as a listing built from its copy", () => {
+    const CSP = "sandbox allow-scripts; frame-ancestors 'self'";
+    let a: Artifact;
+    let url: string;
+    let key: string;
+
+    beforeAll(async () => {
+      const d = join(work, "listed");
+      mkdirSync(join(d, "scripts"), { recursive: true });
+      mkdirSync(join(d, "shots 1"), { recursive: true });
+      writeFileSync(join(d, "報告.md"), "# 報告\n日本語の本文です。\n");
+      writeFileSync(join(d, "scripts", "dist.py"), "print('hi')\n");
+      writeFileSync(join(d, "shots 1", "a b.png"), "png-bytes");
+      writeFileSync(join(d, "blob.dat"), Buffer.from([1, 0, 2, 0, 3]));
+      writeFileSync(join(d, "<b>x.md"), "x");
+      a = await j(await add(d));
+      url = await view(a.id);
+      key = url.split("/")[2]!;
+      // placed in the copy after registering: the listing reads what is there and must not follow it out
+      symlinkSync("/etc/hostname", join(storeOf(a.id), "leak.txt"));
+      symlinkSync("/etc", join(storeOf(a.id), "etcdir"));
+    });
+
+    test("the view url is the folder's own, and the listing is UTF-8 HTML under the same headers as a page", async () => {
+      expect(a).toMatchObject({ kind: "dir", entry: null, mime: "inode/directory" });
+      expect(url).toEndWith("/");
+      const r = await get(url);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(r.headers.get("content-security-policy")).toBe(CSP);
+      expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(r.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(r.headers.get("content-disposition")).toBe("inline");
+      const html = await r.text();
+      expect(html).toContain('<meta charset="utf-8">');
+      expect(html).toContain("5 ファイル");
+      expect(html).not.toContain("<script");
+    });
+
+    test("every file has a row whose link answers 200: Markdown with its Japanese text, a script as text, a PNG shown as an image", async () => {
+      const html = await (await get(url)).text();
+      for (const rel of ["報告.md", "scripts/dist.py", "shots 1/a b.png", "blob.dat", "&lt;b&gt;x.md"]) expect(html, rel).toContain(rel);
+      const md = await get(new URL("%E5%A0%B1%E5%91%8A.md", `${base}${url}`).pathname);
+      expect(md.status).toBe(200);
+      expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+      expect(await md.text()).toBe("# 報告\n日本語の本文です。\n");
+      const py = await get(new URL("scripts/dist.py", `${base}${url}`).pathname);
+      expect(py.status).toBe(200);
+      expect(py.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(await py.text()).toBe("print('hi')\n");
+      const href = /<img [^>]*src="([^"]+)"/.exec(html)![1]!;
+      expect(href).toBe("shots%201/a%20b.png");
+      expect(html).toContain('loading="lazy"');
+      const img = await get(new URL(href, `${base}${url}`).pathname);
+      expect(img.status).toBe(200);
+      expect(img.headers.get("content-type")).toBe("image/png");
+      // every href in the page opens
+      for (const h of [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map((m) => m[1]!)) expect((await get(new URL(h, `${base}${url}`).pathname)).status, h).toBe(200);
+    });
+
+    test("a name is escaped as HTML, a file that is neither a known type nor text is a name and a size without a link, a symlink is not listed", async () => {
+      const html = await (await get(url)).text();
+      expect(html).toContain("&lt;b&gt;x.md");
+      expect(html).not.toContain("<b>x.md");
+      expect(html).toContain("blob.dat");
+      expect(html).not.toContain('href="blob.dat"');
+      expect(html).not.toContain("leak.txt");
+      expect(html).not.toContain("etcdir");
+      expect((await get(`/artifacts/${key}/leak.txt`)).status).toBe(404);
+      expect((await get(`/artifacts/${key}/etcdir/hostname`)).status).toBe(404);
+    });
+
+    test("an empty folder lists as empty, and `..` from the listing's root is still not served", async () => {
+      const e: Artifact = await j(await add(join(work, "shape-empty")));
+      const html = await (await get(await view(e.id))).text();
+      expect(html).toContain("0 ファイル");
+      expect((await rawGet(`/artifacts/${key}/..`)).status).not.toBe(200);
+      expect((await rawGet(`/artifacts/${key}/../`)).text).not.toContain("<ul");
+    });
+
+    test("a text file of a type the frame would not show (YAML) is linked and served as UTF-8 text", () => {
+      const f = join(work, "config.yml");
+      writeFileSync(f, "title: 日本語\n");
+      const mime = servedMime(f);
+      expect(listingPage("t", [{ rel: "config.yml", size: 1, mime }])).toContain('href="config.yml"');
+      expect(withCharset(mime)).toBe("text/plain; charset=utf-8");
+    });
+
+    test("a listing whose copy is gone answers 404, as a file whose copy is gone does", async () => {
+      const d = join(work, "gone");
+      mkdirSync(d, { recursive: true });
+      const g: Artifact = await j(await add(d));
+      const at = await view(g.id);
+      rmSync(storeOf(g.id), { recursive: true });
+      expect((await get(at)).status).toBe(404);
+    });
+
+    test("the folder is out of the reports and in every artifact", async () => {
+      expect(((await j(await get("/api/reports?limit=100"))) as Artifact[]).some((r) => r.id === a.id)).toBe(false);
+      expect(((await j(await get("/api/artifacts?limit=100"))) as Artifact[]).some((r) => r.id === a.id)).toBe(true);
+    });
+  });
+
   test("a page that runs in the sandbox sends `Origin: null`, and /api and /ws refuse it", async () => {
     expect((await get("/api/tasks", { headers: { origin: "null" } })).status).toBe(403);
     expect((await get("/api/tasks/tsk_art/artifacts", { headers: { origin: "null" } })).status).toBe(403);
@@ -459,6 +603,13 @@ describe("artifactPrompt", () => {
     expect(artifactPrompt("/x/docs/design/scratch-apps.md")).toContain("/x/docs/design/scratch-apps.md");
     expect(artifactPrompt()).toContain(SCRATCH_APPS_DOC);
     expect(existsSync(SCRATCH_APPS_DOC)).toBe(true);
+  });
+
+  test("says where a registered path may be, and that a folder without index.html is listed", () => {
+    const p = artifactPrompt();
+    expect(p).toContain("Task の作業フォルダ・範囲・一時フォルダの中のものだけ登録できる");
+    expect(p).toContain("index.html が無ければ中のファイルの一覧が開く");
+    expect(p).not.toContain("HTML が無い");
   });
 });
 

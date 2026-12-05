@@ -12,7 +12,8 @@ given in words.
 Rules for every sample:
 
 - The Task changes no file of a repository and no schedule. What it produces is a report, a request, or a comment.
-  The one exception is "Checking PBIs in one pass", which also writes the PBIs it checks (see its section).
+  The exceptions are "Checking PBIs in one pass", which also writes the PBIs it checks, and "Backlog inventory",
+  which carries out the answers to its own earlier questions (see their sections).
 - Work files go under `W=$(mktemp -d)`.
 - No secret, no value that can be used to authenticate (token, key, account id, a link's secret, the name of a profile
   or a login session) and no raw output of a Task's conversation goes into a report, an Issue or a comment.
@@ -345,8 +346,30 @@ Counts why Tasks stopped in the last 7 days, over every workspace.
 ### Backlog inventory
 
 Goes through the backlog of every workspace and writes each proposal as a question on the item it concerns. It files
-no request, and it does not close, merge or edit an Issue or change a Status or priority: the person's answer decides.
+no request, and it never closes, merges or edits an Issue or changes a Status or priority without an answer: a
+question that has been answered is carried out by the next run, exactly as answered.
 
+- **Carry out the answers first**: before reading the backlog, carry out what the person already answered. Per
+  workspace, save `/api/backlog/records?workspaceId=<id>` to a file (as "Where a sample files its request" says) and
+  pick with `jq` from `.comments` those whose body starts with `## 判断待ち` and has a `**止めた場所**: 定期実行「バックログの棚卸し」`
+  line, whose Issue is open in `.issues`, which have a later comment starting with `## 回答`, and after which no
+  comment starting with `## 結果` follows. Read each with `ops-kit backlog view <n> --workspace <id> --fresh`.
+  - The answer must be the answer to the inventory question itself: a `## 回答` whose first line names a question
+    (`— 問い <time>`) belongs to the question it names; one that names none belongs to the newest `## 判断待ち` before
+    it. A `## 回答` that belongs to another question on the same Issue (another Task's question, a confirmation of a
+    recommendation) is not an answer to the inventory question, whatever letter it carries.
+  - Carry out, only when the answer reads as one of the question's option letters and that option is one of these:
+    close (`ops-kit backlog edit <n> --workspace <id> --state closed --reason <completed|not-planned>`: `completed`
+    when every derived item is done, `not-planned` for a duplicate or work not to be done); merge (first copy to the
+    Issue that stays the proposals and counts only the closing one has, with `ops-kit backlog comment`, then close the
+    other as `not-planned`); lower the priority (`ops-kit backlog set <n> Priority <the value the question names> --workspace <id>`).
+  - After carrying out, remove the label (`ops-kit backlog edit <n> --workspace <id> --remove-label needs-decision`)
+    and write a comment starting with `## 結果` on every Issue touched (for a merge, both): the operation done, and
+    the time and a quote of the answer. That comment is the mark that the answer has been carried out.
+  - Do not carry out: an answer that cannot be read as an option letter; the "keep as is" option; split again; a
+    draft answer to an open question. Change nothing on those and name their numbers in the report. An operation that
+    fails is not retried in the same run: name its number and the reason in the report. It has no `## 結果`, so the
+    next run picks it again; before copying for a merge, check that the Issue that stays does not already carry the copy.
 - **Read**: per workspace of `GET /api/workspaces`, `ops-kit backlog list --workspace <id>` and
   `ops-kit backlog view <n> --workspace <id> --fresh`.
 - **Candidates**: a request or backlog item not updated for 30 days; one waiting for a decision for 14 days or more;
@@ -373,7 +396,8 @@ no request, and it does not close, merge or edit an Issue or change a Status or 
 - **Do not stack**: write nothing on an Issue that has `needs-decision` or an unanswered `## 判断待ち` (for one waiting
   14 days or more, write the draft answer only). An item whose earlier inventory question was answered with "keep" is
   not raised again unless it changed since.
-- **Report** per workspace: items seen / questions written, with numbers / numbers skipped for not stacking.
+- **Report** per workspace: answers carried out, with numbers / answers not carried out (not readable as an option,
+  keep, split again, a draft answer, or failed), with numbers / items seen / questions written, with numbers / numbers skipped for not stacking.
 
 ### Schedule review
 

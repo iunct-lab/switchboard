@@ -71,6 +71,19 @@ export function screens(taskId: string | null): Screen[] {
   ];
 }
 
+/** What Chrome answers to `Runtime.evaluate`: `error` when it could not run the expression at all, `result.exceptionDetails` when the page threw. */
+export type EvaluateAnswer = { result?: { result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } }; error?: { message?: string } };
+
+/** The value of an evaluated expression. An answer with neither an error nor a result is a failure, not an `undefined` value. */
+export function evaluateValue<T>(answer: EvaluateAnswer): T {
+  // Chrome could not run it at all (the page's context went away): not an empty result
+  if (answer.error) throw new Error(`Chrome: ${answer.error.message ?? "the expression was not evaluated"}`);
+  const r = answer.result;
+  if (!r) throw new Error("Chrome: no result for the expression");
+  if (r.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? "an exception"}`);
+  return r.result?.value as T;
+}
+
 /** One move in opening a screen: go to a page, run an expression in it, or run the screen's `prepare` (whose failure means the screen cannot be pictured). Each waits `settle` ms after. */
 export type Step = { navigate: string; settle: number } | { evaluate: string; settle: number } | { prepare: string; settle: number };
 
@@ -331,16 +344,9 @@ async function main() {
       else if (m.method === "Fetch.requestPaused")
         ws!.send(JSON.stringify({ id: ++seq, method: "Fetch.fulfillRequest", params: { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "application/json" }], body: Buffer.from(JSON.stringify(release)).toString("base64") } }));
     };
-    const call = (method: string, params: object = {}) => new Promise<{ result?: { result?: { value?: unknown }; data?: string }; error?: { message?: string } }>((r) => { const id = ++seq; pending.set(id, r); ws!.send(JSON.stringify({ id, method, params })); });
+    const call = (method: string, params: object = {}) => new Promise<EvaluateAnswer & { result?: { data?: string } }>((r) => { const id = ++seq; pending.set(id, r); ws!.send(JSON.stringify({ id, method, params })); });
     // an expression that throws is an error here, not an empty result (a prepared screen's is caught by `openScreen` below, which returns its first line; the screen loop and the header each print that line and leave the picture out; any other ends the audit)
-    const evaluate = async <T>(expression: string) => {
-      const answer = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-      // Chrome could not run it at all (the page's context went away): not an empty result
-      if (answer.error) throw new Error(`Chrome: ${answer.error.message ?? "the expression was not evaluated"}`);
-      const r = answer.result as { result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } } | undefined;
-      if (r?.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? "an exception"}`);
-      return r?.result?.value as T;
-    };
+    const evaluate = async <T>(expression: string) => evaluateValue<T>(await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }));
     // opens a screen by its steps; a `prepare` that throws is a state that cannot come up on this data (a bundle hold standing, too few PBIs): its first line comes back and nothing is measured as if it had
     const openScreen = async (steps: Step[]): Promise<string | null> => {
       for (const st of steps) {

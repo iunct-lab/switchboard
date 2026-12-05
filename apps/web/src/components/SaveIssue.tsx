@@ -3,6 +3,7 @@ import type { BacklogIssueDetail, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { BACKLOG_CHANGED_EVENT, createWord, loadNewIssueDraft, NEW_ISSUE_DRAFT_EVENT, newIssueDraftKey, savedWords, type NewIssueDraft } from "../backlogSync.ts";
 import { IssueLink } from "./BacklogOwner.tsx";
+import { saveTarget } from "../compose.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { home } from "../i18n/home.ts";
@@ -40,12 +41,12 @@ function Made(props: { workspaceId: string; localId: string; title: string; kept
  * labels the Backlog lists by), its localId is followed to the number; what is typed stays until it is kept. It sits in the
  * instruction form's 詳細; an open Backlog reads its list again when one is saved.
  */
-export function SaveIssue(props: { workspaces: Workspace[]; current: string; first?: string; remembered?: string }) {
+export function SaveIssue(props: { workspaces: Workspace[]; current: string; first?: string }) {
   const keptHere = (workspaceId: string) => props.workspaces.find((w) => w.id === workspaceId)?.backlog === "switchboard";
-  const [ws, setWs] = useState(props.current || props.remembered || props.first || props.workspaces[0]?.id || "");
-  // `first` / `remembered` are for a mount later than the Workspace list: `first` is what the form had when the list arrived (it
-  // decides, once, whether this starts expanded), `remembered` the last one chosen (kept after the select goes back to 自動); both
-  // as a mount at that time would have had them. Without them this starts from `current`.
+  const [ws, setWs] = useState(saveTarget(props.workspaces, props.current));
+  // `first` is for a mount later than the Workspace list: what the form had when the list arrived (it decides, once, whether this
+  // starts expanded), as a mount at that time would have had it. Without it this starts from `current`. 自動 is the first one listed
+  // (`saveTarget`), the key 詳細 reads to say a draft is kept.
   const [saved] = useState(() => loadNewIssueDraft(localStorage, newIssueDraftKey(props.first || ws)));
   const [initialDraft] = useState(() => (!props.first || props.first === ws ? saved : loadNewIssueDraft(localStorage, newIssueDraftKey(ws))));
   const [kind, setKind] = useState<NewIssueDraft["kind"]>(initialDraft?.kind ?? "type:request");
@@ -73,10 +74,12 @@ export function SaveIssue(props: { workspaces: Workspace[]; current: string; fir
   }, [ws, saving]);
   // the workspace chosen above is where a new Issue goes: follow it when it changes (the first value is the initial one)
   const shown = useRef(props.current);
+  const latest = useRef(props);
+  latest.current = props;
   useEffect(() => {
     if (shown.current === props.current) return;
     shown.current = props.current;
-    if (props.current && !saving) switchTo(props.current);
+    if (!saving) switchTo(saveTarget(props.workspaces, props.current));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.current]);
   // each workspace has its own draft: switching shows that one's, and typing does not overwrite it with another's; not
@@ -89,20 +92,32 @@ export function SaveIssue(props: { workspaces: Workspace[]; current: string; fir
     setKind(d?.kind ?? "type:request");
   };
   const create = () => {
+    const sent = { title, body, kind };
+    const from = props.current;
     setSaving(true);
     api
       .createBacklog(ws, { title, body, labels: [kind] })
       .then((r) => {
         setMade((list) => [...list, { workspaceId: ws, localId: r.localId, title }]);
-        localStorage.removeItem(newIssueDraftKey(ws));
-        tell(newIssueDraftKey(ws));
-        setTitle("");
-        setBody("");
+        // what is stored now is what was sent unless the other form wrote to it while this was saving: then it is kept
+        const stored = loadNewIssueDraft(localStorage, newIssueDraftKey(ws));
+        if (!stored || (stored.title === sent.title && stored.body === sent.body && stored.kind === sent.kind)) {
+          localStorage.removeItem(newIssueDraftKey(ws));
+          tell(newIssueDraftKey(ws));
+        }
         setNote(savedWords(keptHere(ws)).created);
         dispatchEvent(new Event(BACKLOG_CHANGED_EVENT));
       })
       .catch((e) => setNote(t(m.createFailed, { error: String(e.message ?? e) })))
-      .finally(() => setSaving(false));
+      // saved or not, the form shows what is stored now: what the other form wrote, and a move of the instruction select, were
+      // not taken in while this was saving (with no move it stays on the Workspace it saved to, which its own select may have chosen)
+      .finally(() => {
+        setSaving(false);
+        const now = latest.current;
+        const to = now.current === from ? ws : saveTarget(now.workspaces, now.current);
+        if (to === ws && !loadNewIssueDraft(localStorage, newIssueDraftKey(ws))) (setTitle(""), setBody("")); // saved and cleared: the kind stays for the next one
+        else switchTo(to);
+      });
   };
   return (
     <details className="compose-save" data-compose-save open={saved !== null || undefined}>

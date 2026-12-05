@@ -16,8 +16,9 @@ the Task (`会話` / `差分` / `成果物` / `ターミナル`).
 - `~/.switchboard/artifacts/<taskId>/<artifactId>/` — the copy. A file: `<name>`; a folder: its contents as they were
   (symlinks are not copied). In the EC2 setup `sb-runner-sync` keeps the copies in S3 with the runners' records, and
   a rebuild brings them back (`aws/host/runner-sync.sh`). The row holds `kind` (`file` / `dir` / `url`), `source` (the path as registered, or the URL),
-  `entry` (the page to open; a folder's is `index.html`, else its only top-level `.html`, else 400 naming the candidates),
-  `mime`, `size`, `removedAt`.
+  `entry` (the page to open; a folder's is `index.html`, else its only top-level `.html`, else NULL: a folder with no page
+  opens as a listing that `/artifacts/<key>/` builds from the copy each time, and nothing of it is stored or written into the original),
+  `mime` (a folder with no page is `inode/directory`, not `text/html`, so it is not counted as a report), `size`, `removedAt`.
 - Register copies into a temp folder next to the target and renames it into place, so a refusal or a crash never leaves
   half a copy. A replacement sets the old copy aside as `<artifactId>.old`; boot puts it back if the new one never arrived
   and deletes unfinished `.tmp-*` folders.
@@ -31,7 +32,8 @@ the Task (`会話` / `差分` / `成果物` / `ターミナル`).
 Only a path that, after `realpath`, is inside the task's cwd / scope, `os.tmpdir()` or the task's private temp directory (only while that directory is a real one of this user's, in a temp area that only this user writes in),
 and is not the daemon's token file or the artifacts store itself. Outside, `..`, and a symlink that leaves the area are 403.
 A relative path is read from the task's working directory. Limits (constants in `packages/core/src/artifacts.ts`): 20 MB per
-file, 50 MB and 1000 files per folder; over is 413 and nothing is kept.
+file, 50 MB and 1000 files per folder; over is 413 and nothing is kept. Any folder can be registered: one without a page
+(only Markdown, scripts, screenshots, or nothing at all) is not refused.
 
 ## API
 
@@ -42,7 +44,7 @@ file, 50 MB and 1000 files per folder; over is 413 and nothing is kept.
 | `DELETE /api/artifacts/:id` | remove (undoable) |
 | `POST /api/artifacts/:id/restore` | undo a removal |
 | `POST /api/artifacts/:id/refresh` | copy the original again (410 if gone, 400 for a URL) |
-| `POST /api/artifacts/:id/view` | `{url: "/artifacts/<key>/<entry>"}` (400 for a URL) |
+| `POST /api/artifacts/:id/view` | `{url: "/artifacts/<key>/<entry>"}`, or `/artifacts/<key>/` for a folder with no `entry` (400 for a URL) |
 | `GET /artifacts/:key/*` | the copy's files, outside `/api` (below) |
 | `GET /api/reports?q=&before=&limit=` | every task's HTML artifacts, newest first (Across Tasks, below) |
 | `GET /api/artifacts?q=&before=&limit=` | every task's artifacts of every kind, newest first (Across Tasks, below) |
@@ -54,7 +56,17 @@ file, 50 MB and 1000 files per folder; over is 413 and nothing is kept.
 | `text/html`, XHTML, SVG | a frame: `<iframe sandbox="allow-scripts">`, scripts run |
 | `image/*` | `<img>` |
 | `text/*`, JSON, YAML, XML | text, fetched and shown in `<pre>`. `text/markdown` also gets a `プレビュー` / `テキスト` switch (`isMarkdown`; the same value as the conversation tab's, kept in the browser): the preview renders it as React elements — raw HTML stays text, images become links, only http(s) and mailto links are clickable |
+| a folder with no page (`entry` NULL) | the listing page (below), served at `/artifacts/<key>/` |
 | a URL, PDF, anything else | a new browser tab (a URL) / a new tab and a download link |
+
+The listing of a folder with no page is one HTML document built by `listingPage` in `packages/core/src/artifacts.ts` when
+`GET /artifacts/<key>/` is asked, from the files of the copy (`ArtifactStore.listing`: name order, symlinks skipped, as the copy was
+made). Its head says `N ファイル · <total size>`; each file is a row with a link (each path segment percent-encoded) and its size,
+and images are also shown below in a grid of lazy `<img>`. Names and the title are escaped as HTML and the page has no script. A file
+inside a folder is served as its own type when a browser shows that type in the frame (text, images, media, fonts, JSON, XML, PDF);
+a file of another type (one nobody knows, or YAML) whose first 4096 bytes hold no NUL is `text/plain; charset=utf-8`
+(`servedMime`), so a script or a config reads in the frame. A file that is neither a known type nor text is a name and a size without a link:
+the frame's `sandbox` does not allow downloads and that is not widened. A lone file artifact keeps its type as before.
 
 A frame, an image or text also has `全画面` (added 2026-10-18): the same content over the whole screen (`position: fixed`, same
 `sandbox`), with a bar on top — ← `戻る`, the title, `新しいタブ`. Three ways back to the Task screen: `戻る`, Esc (while the focus is not inside the report — its keys stay in its opaque frame), and the
@@ -73,7 +85,7 @@ The daemon's UI origin can call the whole local API (loopback asks no token), so
   valid one hour, the secret made at each daemon start and kept in memory. A forged key is 403, an expired one 410; a key opens
   its own artifact only, and a removed artifact is 404. The Host check (DNS rebinding) and the CDN header still apply; refusals
   count toward the failure limit; the access log writes `/artifacts/<key>` for the key.
-- Files are confined to the artifact's folder: the path is decoded once and then `..` (also as `%2e%2e`), a backslash, NUL, an absolute path and a symlink out are 404; an encoded `/` is just a `/` inside the folder.
+- Files, and the listing, are confined to the artifact's copy (the listing is built from the copy only, and carries the same headers as a page): the path is decoded once and then `..` (also as `%2e%2e`), a backslash, NUL, an absolute path and a symlink out are 404; an encoded `/` is just a `/` inside the folder.
 - A script inside the page that calls `/api` or `/ws` sends `Origin: null`; `sameOrigin` (`auth.ts`) refuses it (403).
 
 The page can still read and, once confirmed, write the API through the screen that shows it (the artifact bridge, `scratch-apps.md`): the frame
@@ -195,7 +207,9 @@ contents (the title, the path and the Task's title come first), folders or tags 
 
 ## Verified
 
-- Tests: `packages/core/src/artifacts.test.ts` (register / copy / refresh / folder entry / scope / limits / undo / sweep /
+- Tests: `packages/core/src/artifacts.test.ts` (register / copy / refresh / folder entry, and a folder with no page: three shapes and
+  an empty one registered, the original untouched by register and refresh, a later `index.html` taken as the page, the listing's rows
+  and links, escaping, no symlink listed, kept out of the reports / scope / limits / undo / sweep /
   cut-off replacement / serving / key / confinement / `Origin: null`; `reports across tasks`: HTML only, newest first,
   removed until restored, `limit` 0 / 101 / 1.5 / abc / blank / 1e1 → 400, the schedule's title), `apps/web/src/artifacts.test.ts`,
   `apps/web/src/reports.test.ts` (`reportMeta`),
