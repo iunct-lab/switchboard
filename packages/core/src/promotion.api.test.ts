@@ -10,7 +10,7 @@ import { tagCi } from "./server/promotion.ts";
 import { Db } from "./db.ts";
 import { loadConfig } from "./config.ts";
 import { JobError, jobCommand, requestJob, type JobDeps } from "./jobs.ts";
-import { promotionStep, nextDrain, expireDrain, drainHeld, askedInFlight, sawRescueBusy, askedExpiry, drainNote, tagCiOf, tagCiPlan, TAG_CI_ATTEMPTS, TAG_CI_RETRY_MS, reportPromoteFailure, type PromotionDrain, type ReleaseState } from "./promotion.ts";
+import { promotionStep, diskNote, nextDrain, expireDrain, drainHeld, askedInFlight, sawRescueBusy, askedExpiry, drainNote, tagCiOf, tagCiPlan, TAG_CI_ATTEMPTS, TAG_CI_RETRY_MS, reportPromoteFailure, type PromotionDrain, type ReleaseState } from "./promotion.ts";
 import { CHECK, STOPPED, backlogNextSchedule, boot, endableClaude, fakeGh, holdingClaude, metaId, refreshed, releaseBody, releaseHold, releasedDaemon, runSchedule, scheduleLog, scheduleLogAll, settle, start, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
@@ -1805,6 +1805,81 @@ describe("a pressed update: the check first, then the promotion, for the tag pre
       expect(r.promoted).toEqual([r.sha]);
     } finally {
       stop(r);
+    }
+  }, 30_000);
+});
+
+describe("a promotion rejected for lack of room on the disk (disk)", () => {
+  const MB = 1_048_576;
+  const rejected = { action: "rejected", from: "aaa", to: "bbb", ok: false, reason: "not enough room for the database snapshot", disk: { needBytes: 500 * MB, freeBytes: 100 * MB } };
+  const largest = { place: "tmp/old-task", mb: 900, day: "2026-12-04" };
+  const short = { freeBytes: 100 * MB, needBytes: 500 * MB, largest };
+  const back = { freeBytes: 600 * MB, needBytes: 500 * MB, largest };
+
+  test("disk: waits while the room is short (no failed), asks the same tag once it is back, and a rejection without disk still fails", () => {
+    const wait = promotionStep({ status: released({ history: [rejected], disk: short }), latest: v2, busyTasks: 0 });
+    expect(wait).toMatchObject({ action: "wait", diskShort: { tag: "v0.2.0", needBytes: 500 * MB, freeBytes: 100 * MB, largest } });
+    expect(wait).not.toHaveProperty("failed");
+    expect((wait as { reason: string }).reason).toBe("空き不足で昇格を待つ: v0.2.0（必要 500 MB・空き 100 MB・一番大きい置き場所 tmp/old-task 900 MB（2026-12-04 の記録））");
+    // the need is not known (null): still short, with the amounts of the rejection
+    expect(promotionStep({ status: released({ history: [rejected], disk: { ...short, needBytes: null } }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", diskShort: { needBytes: 500 * MB } });
+    // no disk in the status at all (an older sb-rescue): still waits, never a failed version
+    expect(promotionStep({ status: released({ history: [rejected] }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", diskShort: {} });
+    // the room is back: the same tag and sha, and the usual rules for running Tasks
+    expect(promotionStep({ status: released({ history: [rejected], disk: back }), latest: v2, busyTasks: 0 })).toEqual({ action: "promote", tag: "v0.2.0", sha: "bbb" });
+    expect(promotionStep({ status: released({ history: [rejected], disk: back, promoteKeepsTasks: true }), latest: v2, busyTasks: 2 })).toEqual({ action: "promote", tag: "v0.2.0", sha: "bbb", ifNoRestart: true });
+    expect(promotionStep({ status: released({ history: [rejected], disk: back }), latest: v2, busyTasks: 2 })).toMatchObject({ action: "wait", drain: true });
+    // a rejection without `disk` is a failed version whatever the disk says
+    const { disk: _, ...plain } = rejected;
+    expect(promotionStep({ status: released({ history: [plain], disk: back }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", failed: { tag: "v0.2.0", sha: "bbb" } });
+    // a bundle's hold and a promotion in flight decide before the room does
+    expect(promotionStep({ status: released({ history: [rejected], disk: short }), latest: v2, busyTasks: 0, bundle: { taskId: "tsk_9" } })).toMatchObject({ action: "wait", bundle: true });
+    expect(promotionStep({ status: released({ history: [rejected], disk: short, busy: "promote" }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", reason: expect.stringContaining("sb-rescue が promote の最中") });
+    // the setting decides: only `promote` asks again by itself; under off and review the hold says so and the room coming back asks nothing
+    expect(promotionStep({ status: released({ history: [rejected], disk: short }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", diskShort: { retry: true } });
+    for (const auto of ["off", "review"] as const) {
+      expect(promotionStep({ status: released({ history: [rejected], disk: short }), latest: v2, busyTasks: 0, auto })).toMatchObject({ action: "wait", diskShort: { retry: false } });
+      expect(promotionStep({ status: released({ history: [rejected], disk: back }), latest: v2, busyTasks: 0, auto })).toMatchObject({ action: "wait", reason: expect.stringContaining("空きは戻った"), diskShort: { retry: false } });
+    }
+    // a room rejection the same tag went in after (then rolled back by hand) no longer holds anything
+    const after = [{ action: "rollback", from: "bbb", to: "aaa", ok: true, reason: "back" }, { action: "promote", from: "aaa", to: "bbb", ok: true, reason: "confirmed" }, rejected];
+    expect(promotionStep({ status: released({ history: after, disk: short }), latest: v2, busyTasks: 0, auto: "off" })).toEqual({ action: "pick" });
+    expect(diskNote({ tag: "v0.2.0", failed: false, disk: true, reason: "r", since: 1 })!.body).toContain("自動で昇格する");
+    expect(diskNote({ tag: "v0.2.0", failed: false, disk: true, diskManual: true, reason: "r", since: 1 })!.body).toContain("昇格のボタンで頼む");
+    // amounts that are not two numbers count as short
+    expect(promotionStep({ status: released({ history: [rejected], disk: { needBytes: 500 * MB, largest } as unknown as ReleaseState["disk"] }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", diskShort: {} });
+  });
+
+  test("disk: while the room is short nothing is asked of sb-rescue and one notice is told; once it is back the same tag is asked once and no 判断待ち is written", async () => {
+    const r = await releasedDaemon([{ ...rejected, to: "SHA", from: "old" }]);
+    r.state.disk = short;
+    const notices = async (base: string) => ((await (await fetch(`${base}/api/asks`)).json()) as { asks: Array<{ id: string; state: string; reason: string | null }> }).asks.filter((a) => a.id.startsWith("notice:promotion-disk:"));
+    try {
+      const g = fakeGh();
+      const base = await boot(g.gh, holdingClaude().adapter, r.env, undefined, undefined, { tagCi: async () => "pass" });
+      const id = await backlogNextSchedule(base);
+      for (let i = 0; i < 2; i++) {
+        await runSchedule(base, id);
+        for (const t of core!.db.listTasks()) await fetch(`${base}/api/tasks/${t.id}/abort`, { method: "POST" });
+        await settle(() => core!.db.listWorkingTasks("gate").length === 0);
+      }
+      await Bun.sleep(200);
+      expect(r.promoted).toEqual([]);
+      expect(await releaseHold(base)).toMatchObject({ tag: "v0.2.0", failed: false, disk: true });
+      const told = await notices(base);
+      expect(told).toEqual([expect.objectContaining({ id: "notice:promotion-disk:v0.2.0", state: "open" })]);
+      expect(told[0]!.reason).toContain("空き不足で昇格を待つ: v0.2.0");
+      // the room is back: the next decision asks for the same commit, once, and the notice resolves
+      r.state.disk = back;
+      await runSchedule(base, id);
+      await settle(() => r.promoted.length > 0);
+      expect(r.promoted).toEqual([r.sha]);
+      expect((await notices(base)).map((a) => a.state)).toEqual(["resolved"]);
+      // nothing was written to the PBI behind the version: no issue comment or edit went out
+      expect(g.calls.filter((a) => a[0] === "issue" && (a[1] === "comment" || a[1] === "edit"))).toEqual([]);
+    } finally {
+      r.rescue.stop(true);
+      rmSync(r.repo, { recursive: true, force: true });
     }
   }, 30_000);
 });
