@@ -68,6 +68,8 @@ test("status shows version, state, history and the log; the page is one self-con
   const s = await status();
   expect(s).toMatchObject({ current: v2, previous: f.v1, state: "running", unhealthy: null, busy: null });
   expect(s.releases.find((r) => r.sha === v2)?.subject).toBe("second version");
+  expect(Object.keys((s as unknown as { disk: object }).disk).sort()).toEqual(["freeBytes", "largest", "needBytes"]); // what the daemon reads before it asks again
+  expect(typeof (s as unknown as { disk: { freeBytes: number } }).disk.freeBytes).toBe("number");
   expect(s.log.some((l) => l.includes("fixture daemon v2"))).toBe(true);
   const page = await fetch(`${base}/`);
   expect(page.headers.get("content-type")).toContain("text/html");

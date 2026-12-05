@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogIssueData, BacklogSource } from "@switchboard/protocol";
-import { commentStoredIssue } from "./backlog-edit.ts";
+import { answerStoredDecision, commentStoredIssue } from "./backlog-edit.ts";
 import { buildBacklogExport, exportKey, ExportError, readBacklogExport, writeBacklogExports } from "./backlog-export.ts";
 import { dropBacklogCopy, importBacklogExport } from "./backlog-replica.ts";
 import { readStoredBacklog, readStoredIssue } from "./backlog-stored.ts";
@@ -324,5 +324,56 @@ describe("after each intake of the uplink round", () => {
     ec2.putBacklogSnapshot(APP, { records: [{ objectKind: "issue", externalId: "I_12", remote: issue(12, { title: "直った題" }), fetchState: "fetched" }], cursor: null, syncedAt: 999 });
     await uplinkRound(sc(MACHINES));
     expect(text(s3.objects.get("backlog-export/pc1/acme/app.json.zst")!.body)).toMatchObject({ importedAt: 999 });
+  });
+});
+
+describe("the answers the instance wrote go with the export", () => {
+  test("a work machine's copy reads the instance's answer as the instance does, a ## 回答 that is only a comment counts on neither, and each copy replaces the answers of the one before", () => {
+    const inst = new Db(join(dir, "i.db"));
+    const work = new Db(join(dir, "w.db"));
+    try {
+      const pbi = (n: number) => [
+        { objectKind: "issue" as const, externalId: `I_${n}`, fetchState: "fetched" as const, remote: issue(n) },
+        { objectKind: "project-item" as const, externalId: `P_${n}`, fetchState: "fetched" as const, remote: { issue: n, owner: "acme", project: 1, fields: { Status: "Ready" } } },
+        { objectKind: "comment" as const, externalId: `q${n}`, fetchState: "fetched" as const, remote: { issue: n, body: "## 判断待ち\n**問い**: x", createdAt: "2026-10-03T00:00:00Z" } },
+      ];
+      // Issue 7 is answered on the instance; Issue 8 has a ## 回答 somebody wrote on the service
+      const written = { objectKind: "comment" as const, externalId: "c8", fetchState: "fetched" as const, remote: { issue: 8, body: "## 回答\n\nB", createdAt: "2026-10-04T00:00:00Z" } };
+      const ws = inst.upsertWorkspace({ name: "app", path: "/w/app", kind: "repo" });
+      inst.putBacklogSnapshot(APP, { records: [...pbi(7), ...pbi(8), written], cursor: null, syncedAt: 5000 });
+      inst.setWorkspaceBacklogSource(ws.id, APP);
+      const op = answerStoredDecision(inst, APP, 7, "A", Date.parse("2026-10-04T00:00:00Z"), { question: { at: "2026-10-03T00:00:00Z" } });
+      inst.setBacklogOperationResult(op, { status: "done", remoteId: "IC_a", record: { externalId: "IC_a", remote: { issue: 7, body: "## 回答\n\nA", createdAt: "2026-10-04T00:00:00Z" } } });
+      const mine = work.upsertWorkspace({ name: "app", path: "/m/app", kind: "repo" });
+      const answered = (db: Db, w: { id: string }) => Object.fromEntries(readStoredBacklog(db, w as never).items.map((i) => [i.number, i.answeredAt]));
+      const onInstance = answered(inst, ws);
+      expect(onInstance[7]).not.toBeNull();
+      expect(onInstance[8]).toBeNull();
+      const exported = buildBacklogExport(inst, "m1", "acme/app")!;
+      expect(exported.answers).toEqual([{ issue: "I_7", comment: "IC_a", body: "## 回答\n\nA", at: Date.parse("2026-10-04T00:00:00Z") }]);
+      importBacklogExport(work, exported, { workspaceId: mine.id });
+      expect(answered(work, mine)).toEqual(onInstance);
+      // what the copy brought is not this machine's to send
+      expect(work.listPendingBacklogOperations(APP)).toEqual([]);
+      // taken in again it is there once; an export from before the answers were carried reads as no answers
+      importBacklogExport(work, exported, { workspaceId: mine.id });
+      expect(work.listBacklogAnswerOperations(APP, "## 回答")).toHaveLength(1);
+      importBacklogExport(work, { ...exported, answers: undefined }, { workspaceId: mine.id });
+      expect(answered(work, mine)[7]).toBeNull();
+      importBacklogExport(work, exported, { workspaceId: mine.id });
+      expect(answered(work, mine)[7]).toBe(onInstance[7]!);
+      // withdrawn on the instance: the next copy no longer has it
+      inst.setBacklogOperationResult(op, { status: "done", error: "取り下げた" });
+      expect(buildBacklogExport(inst, "m1", "acme/app")!.answers).toEqual([]);
+      importBacklogExport(work, buildBacklogExport(inst, "m1", "acme/app")!, { workspaceId: mine.id });
+      expect(answered(work, mine)[7]).toBeNull();
+      // and a copy dropped leaves none behind
+      importBacklogExport(work, exported, { workspaceId: mine.id });
+      dropBacklogCopy(work, mine.id, "acme/app");
+      expect(work.listBacklogAnswerOperations(APP, "## 回答")).toEqual([]);
+    } finally {
+      inst.close();
+      work.close();
+    }
   });
 });

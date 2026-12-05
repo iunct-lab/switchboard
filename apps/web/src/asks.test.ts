@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, asksReadKey, deferredLine, deferredRows, confirmable, notResumed, isReplyAsk, needsCount, needsItems, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, asksReadKey, deferredLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
@@ -27,11 +27,25 @@ test("groupAsks: the six kinds open, and answered / resolved ones, fall into the
   const groups = groupAsks(asks);
   expect(groups.map((g) => [g.key, g.label, g.asks.map((a) => a.id)])).toEqual([
     ["person", "あなたの判断待ち", ["approval", "decision", "check", "confirmation"]],
-    ["auto", "自動で待っている（操作不要）", ["stop", "wait"]],
+    ["waiting", "待機中", ["wait"]],
+    ["auto", "実行中", ["stop"]],
     ["done", "済んだもの", ["answered", "resolved-auto"]],
   ]);
   expect(groupAsks([ask({})]).map((g) => g.key)).toEqual(["person"]);
   expect(Object.keys(KIND_LABEL).sort()).toEqual(["approval", "check", "confirmation", "decision", "notice", "stop", "wait"]);
+});
+
+test("groupAsks: a wait on a PR / Issue or a depends stop is 待機中, a usage limit's or a retry's stop 実行中; waitingAskRows leaves out a waiting Task's own wait", () => {
+  const pbiWait = ask({ id: "pbi-wait", kind: "wait", needs: "auto", reason: "PR #779 の完了待ち" });
+  const depends = ask({ id: "depends", kind: "stop", needs: "auto", reason: "depends: job#5 を頼んだ", source: { label: "停止記録", url: null, taskId: "t1" } });
+  const limit = ask({ id: "limit", kind: "stop", needs: "auto", reason: "usage-limit: 5 時間の枠" });
+  const retry = ask({ id: "retry", kind: "stop", needs: "auto", reason: "transient: 502" });
+  expect(groupAsks([pbiWait, depends, limit, retry]).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["waiting", ["pbi-wait", "depends"]], ["auto", ["limit", "retry"]]]);
+  expect(isWaitAsk(pbiWait) && isWaitAsk(depends) && !isWaitAsk(limit) && !isWaitAsk(retry)).toBe(true);
+  const ids = (rows: ReturnType<typeof waitingAskRows>) => rows.flatMap((r) => r.asks.map((a) => a.id)).sort();
+  expect(ids(waitingAskRows([pbiWait, depends, limit, retry], new Set()))).toEqual(["depends", "pbi-wait"]);
+  // the Task t1 is listed by itself: its own stop is that Task's row, not a row again
+  expect(ids(waitingAskRows([pbiWait, depends, limit, retry], new Set(["t1"])))).toEqual(["pbi-wait"]);
 });
 
 test("unblocksLine: none waiting is null; two say 答えると 2 件が進められる", () => {
@@ -623,7 +637,7 @@ test("proceeding: a question the work went on from is in its own group after the
   const w = { id: "w", name: "alpha" };
   const going = (over: Partial<Ask>) => ask({ kind: "decision", needs: "auto", proceeding: true, workspace: w, pbi: { number: 7, title: "PBI", url: "u" }, issue: { number: 7, url: "u" }, choices: ["A: 置き換える — 影響: URL はそのまま", "B: 足す"], recommendation: { choice: "A", why: "戻せる" }, answers: ["confirm", "choice", "text"], ...over });
   const asks = [ask({ id: "mine", workspace: w }), going({ id: "go" }), going({ id: "settled", state: "resolved", answers: [] }), going({ id: "said", state: "answered", answers: [] }), ask({ id: "auto", kind: "wait", needs: "auto", workspace: w })];
-  expect(groupAsks(asks).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["mine"]], ["proceeding", ["go"]], ["auto", ["auto"]], ["done", ["settled", "said"]]]);
+  expect(groupAsks(asks).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["mine"]], ["proceeding", ["go"]], ["waiting", ["auto"]], ["done", ["settled", "said"]]]);
   expect(groupAsks(asks)[1]!.label).toBe("推奨で進行中（あとで確かめる）");
   expect(workspaceChips(asks)).toEqual([{ key: "w", name: "alpha", count: 1 }]);
   expect(isQuick(going({}))).toBe(false);
@@ -792,14 +806,17 @@ test("AnswerArea compact: no 「次回も使う」 form and no choice's impact l
   expect(compact).toContain("B: 登録する");
 });
 
-test("a question that cannot be answered now (deferred) is in the auto group and is not counted; its reason is one line", () => {
+test("a question that cannot be answered now (deferred) is in the 待機中 group (apart from the ones that go on by themselves) and is not counted; its reason is one line", () => {
   const later = ask({ id: "l", kind: "confirmation", state: "held", deferred: "later", answers: ["confirm", "hold"] });
   const blocked = ask({ id: "b", kind: "stop", deferred: "blocked", blockers: [{ kind: "depends", detail: "PR #5 のマージ" }] as Ask["blockers"] });
   const due = ask({ id: "d", kind: "confirmation", deferred: "due", conditions: [{ key: "after", value: "2026-12-10", met: false }] });
   const open = ask({ id: "o", kind: "confirmation", answers: ["confirm", "hold"] });
   const all = [later, blocked, due, open];
-  expect(groupAsks(all).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["o"]], ["auto", ["l", "b", "d"]]]);
+  expect(groupAsks(all).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["o"]], ["waiting", ["l", "b", "d"]]]);
   expect(needsCount(all)).toBe(1);
+  // beside a stop that goes on by itself: 待機中 and 実行中 are two groups, in that order
+  const auto = ask({ id: "u", kind: "stop", needs: "auto" });
+  expect(groupAsks([auto, ...all]).map((g) => [g.key, g.label, g.asks.map((a) => a.id)])).toEqual([["person", "あなたの判断待ち", ["o"]], ["waiting", "待機中", ["l", "b", "d"]], ["auto", "実行中", ["u"]]]);
   expect(deferredRows(all).flatMap((r) => r.asks.map((a) => a.id)).sort()).toEqual(["b", "d", "l"]);
   expect(deferredLine(later)).toBe("あとでにした利用者確認");
   expect(deferredLine(blocked)).toBe("回答だけでは解除されません: PR #5 のマージ");
@@ -813,4 +830,12 @@ test("answerButtons: a confirmation's hold is あとで, a later one's is 要対
   expect(answerButtons(ask({ kind: "decision", answers: ["text", "hold"] })).map((b) => b.label)).toEqual(["保留"]);
   const none = [ask({ kind: "approval", answers: ["allow", "deny"] }), ask({ kind: "stop", answers: ["text"] })].flatMap(answerButtons);
   expect(none.map((b) => b.label)).not.toContain("あとで");
+});
+
+test("a wait whose conditions all met is a row of its own with 続ける and 片づける sending the question's choices; it is under no wait heading", () => {
+  const met = ask({ id: "waitmet:t1:k|x@9", kind: "wait", task: { id: "t1", title: "Task t1" }, reason: "条件が済んだ: Issue #5 が 2026-11-20 03:00 UTC に済んだが再開していない", choices: ["続ける", "片づける"], answers: ["choice"], route: "task", source: { label: "停止記録", url: null, taskId: "t1" } });
+  expect(answerButtons(met).map((b) => [b.label, b.answer])).toEqual([["続ける", { kind: "choice", choice: "続ける" }], ["片づける", { kind: "choice", choice: "片づける" }]]);
+  expect(waitChoices(met)).toBeNull();
+  expect(waitGroups([met])).toEqual([]);
+  expect(needsItems([met]).map((i) => [i.kind, i.asks.map((a) => a.id)])).toEqual([["row", ["waitmet:t1:k|x@9"]]]);
 });

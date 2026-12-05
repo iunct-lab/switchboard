@@ -481,6 +481,14 @@ export function App() {
     const seq = ++stopsSeq.current;
     api.taskStops().then((marks) => seq === stopsSeq.current && setStopMarks(marks)).catch(() => undefined);
   }, [authorized, live, stopRev]);
+  // Whether a job a stop waits on sits in the host's queue changes with no record and no status: while a stop waits on a
+  // job, the marks (and the questions with them) are read again each minute, so the lane follows the queue as core's asks do
+  const waitsOnJob = useMemo(() => Object.values(stopMarks ?? {}).some((m) => m.state === "waiting" && m.conditions.some((c) => !c.met && c.key.startsWith("job#"))), [stopMarks]);
+  useEffect(() => {
+    if (!authorized || !waitsOnJob) return;
+    const id = setInterval(() => setStopRev((n) => n + 1), 60_000);
+    return () => clearInterval(id);
+  }, [authorized, waitsOnJob]);
   const showArchived = useCallback(() => {
     archivedShown.current = true;
     api.tasks({ archived: true }).then((list) => setTasks((prev) => list.reduce((acc, s) => {
@@ -655,7 +663,7 @@ export function App() {
       <div className="body">
         {authorized && (
           <>
-        <Rail releaseOnly={health?.releaseOnly} onFeedback={() => openFeedback(view.name === "backlog" ? backlogNarrow : undefined)} workspaces={workspaces} tasks={tasks} currentTaskId={view.name === "task" ? view.id : undefined} approvals={approvals.length} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} onOpenTerminal={health?.features?.pty === false ? undefined : (workspaceId) => setView({ name: "terminal", workspaceId })} terminalWorkspaceId={view.name === "terminal" ? view.workspaceId : undefined} terminals={terminals} stopMarks={stopMarks} />
+        <Rail releaseOnly={health?.releaseOnly} onFeedback={() => openFeedback(view.name === "backlog" ? backlogNarrow : undefined)} workspaces={workspaces} tasks={tasks} currentTaskId={view.name === "task" ? view.id : undefined} approvals={approvals.length} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} onOpenTerminal={health?.features?.pty === false ? undefined : (workspaceId) => setView({ name: "terminal", workspaceId })} terminalWorkspaceId={view.name === "terminal" ? view.workspaceId : undefined} terminals={terminals} stopMarks={stopMarks} stopRev={stopRev} />
 
         {view.name === "home" && (
           <Home
@@ -747,6 +755,8 @@ export function App() {
         {view.name === "backlog" && <Backlog onNarrow={setBacklogNarrow} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} />}
         {view.name === "approvals" && (
           <Approvals
+            tasks={live}
+            stopMarks={stopMarks}
             approvals={approvals.map((a) => ({ ...a, taskTitle: tasks.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
             onAnswered={(a) => setApprovals((prev) => prev.filter((x) => !(x.taskId === a.taskId && x.id === a.id)))}
             onOpenTask={openTask}

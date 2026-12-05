@@ -24,7 +24,7 @@ fits:
 
 ## entry to-tasks-ready
 
-PBI #{{n}} は Task（sub-issue {{subIssues}} 件）に分解済みですが、Project の Status が Ready になっていません。.claude/skills/pbi-to-tasks/SKILL.md に従い、既にある Task を作り直さずに、最新の `## 回答` を PBI と Task に反映し、受け入れ条件の被覆と Task の粒度を確かめ、足りなければ Task を足して、PBI #{{n}} を Ready にしてください。
+PBI #{{n}} は Task（sub-issue {{subIssues}} 件）に分解済みですが、Project の Status が Ready になっていません。.claude/skills/pbi-to-tasks/SKILL.md に従い、既にある Task を作り直さずに、受け入れ条件の被覆と Task の粒度を確かめ、足りなければ Task を足して、PBI #{{n}} を Ready にしてください。
 
 ## entry complete
 

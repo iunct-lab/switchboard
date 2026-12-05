@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StopRecord, type AgentEvent, type BacklogRecord, type RunnerAdapter, type RunnerSession } from "@switchboard/protocol";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
+import { appAnswered } from "./answers-harness.ts";
+import { storedAnswers } from "./backlog-answers.ts";
 import { answeredFromRecords, decisionIssueWaits, dependsResumePrompt, dependsWaits, jobResumePrompt, meetJobConditions, resumeDepends, resumeDueAfters, resumeJobsOnTurnEnd, stateFromRecords, waitsClosed, type WaitState } from "./depends-resume.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { blockersOf } from "./asks.ts";
@@ -269,10 +271,15 @@ describe("resumeDepends", () => {
     store([issue(34, "OPEN", [])]);
     expect(await resume()).toEqual([]);
     store([issue(34, "OPEN", []), comment("C_1", "## 回答\n\nA", asked - 60_000), comment("C_2", "進めます", asked + 60_000)]);
+    appAnswered(db, KEY);
     expect(await resume()).toEqual([]);
     expect(open().conditions[0]!.met).toBe(false);
     // an answer after the stop: met, still waiting, nothing sent
     store([issue(34, "OPEN", []), comment("C_3", "## 回答\n\nB", asked + 60_000)]);
+    // written on the service only: the stop still waits
+    expect(await resume()).toEqual([]);
+    expect(open().conditions[0]!.met).toBe(false);
+    appAnswered(db, KEY);
     expect(await resume()).toEqual([]);
     expect(open()).toMatchObject({ state: "waiting", reason: "decision", conditions: [{ key: "issue#34", met: true }] });
     expect(open().actions.at(-1)).toMatchObject({ what: "回答か Issue の終わりを見た: issue#34", ok: true });
@@ -301,7 +308,12 @@ describe("resumeDepends", () => {
     expect(open()).toMatchObject({ state: "waiting", conditions: [{ key: "issue#34", met: true }] });
     expect(sends).toEqual([]);
     // an Issue not read gives no answer
-    expect(answeredFromRecords([{ ...issue(34, "CLOSED", []), fetchState: "unavailable" } as BacklogRecord])(34, 0)).toBe(false);
+    const unread = [{ ...issue(34, "CLOSED", []), fetchState: "unavailable" } as BacklogRecord];
+    expect(answeredFromRecords(unread, new Map())(34, 0)).toBe(false);
+    // and an answer the app wrote to it is not read while the Issue is not: read again, it is there
+    db.applyBacklogEdit(KEY, { records: [], operations: [{ issue: "I_34", targetKind: "comment", target: "c_unread", kind: "comment", payload: { body: "## 回答\n\nA" } }] });
+    expect(storedAnswers(db, KEY, [issue(34, "OPEN", [])]).has(34)).toBe(true);
+    expect(storedAnswers(db, KEY, unread).size).toBe(0);
   });
 
   describe("promoted", () => {

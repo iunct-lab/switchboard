@@ -353,6 +353,11 @@ export class TaskQueries extends GrantQueries {
     return this.sqlite.query("SELECT * FROM tasks WHERE machine IS NULL AND archived_at IS NULL AND reviewed_at IS NULL AND (status = 'waiting' OR outcome IN ('needs_action', 'failed'))").all().map(rowToTask);
   }
 
+  /** This machine's own Tasks that wait on something else, however long ago they stopped: not reviewed, not archived, the stored outcome `waits`. A wait whose conditions all met has no wait stored, and is still asked about. */
+  listTasksOnWaits(): Task[] {
+    return this.sqlite.query("SELECT * FROM tasks WHERE machine IS NULL AND archived_at IS NULL AND reviewed_at IS NULL AND outcome = 'waits'").all().map(rowToTask);
+  }
+
   /** This machine's own Tasks with a wait stored (another machine's waits are that machine's to watch). */
   listTasksWithWaits(): Task[] {
     return this.sqlite.query("SELECT * FROM tasks WHERE waits IS NOT NULL AND machine IS NULL").all().map(rowToTask);

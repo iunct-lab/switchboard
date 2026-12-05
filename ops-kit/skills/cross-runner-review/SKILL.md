@@ -184,7 +184,7 @@ Judge the PR on these, in this order:
 Output exactly this Markdown, nothing else:
 
 ### Findings
-- [blocker|should-fix|nit|question] `path/from/repo/root.ts:LINE` — one sentence. Scenario: what input/state leads to what wrong result. Evidence: a test that shows the break, or the written rule relied on (`path:line` or section) — on blocker and should-fix lines only. Test: _review/tests/<file> — when you wrote a test that shows the break, leave it there and name it (before any `Repeat of:`); the implementer runs it before fixing.
+- [blocker|should-fix|nit|question] `path/from/repo/root.ts:LINE` — one sentence. Scenario: what input/state leads to what wrong result. Evidence: a test that shows the break, or the written rule relied on (`path:line` or section) — on blocker and should-fix lines only. Test: _review/tests/<file> — when you wrote a test that shows the break, leave it there and name it (before any `Disputes:` or `Not fixed:`); the implementer runs it before fixing.
 (one line per finding; LINE is a line in the new file; write `- none` if there are no findings)
 ### Intent and design
 (3–8 sentences: what the PR is for, whether it stays inside the Task, contradictions found or "none")
@@ -204,7 +204,7 @@ Output exactly this Markdown, nothing else:
 PROMPT
 ````
 
-指摘の重さの定義、`handled.md` の使い方、`Repeat of:` は `prompt.md` に書かず、起動のときに足される文（`ops-kit review-note <runner>`）が持つ。
+指摘の重さの定義、`handled.md` の使い方、`Disputes:` / `Not fixed:` の付け方は `prompt.md` に書かず、起動のときに足される文（`ops-kit review-note <runner>`）が持つ。
 
 ## 2. 走らせる
 
@@ -287,7 +287,7 @@ PR を出した直後、主レビューを頼むのと同じ時点で `bun scrip
 <!-- end when -->
 - 出力に `### Findings` が無ければ転記せず、2 と同じく一度だけやり直す
 - 転記は 3 の `post_review` を、1 行目だけ `[<runner>] attack` にして（関数の写しは作らず、変数 `POST_MARK=attack` を前に付ける）: `POST_MARK=attack post_review $N <runner> "$M/attack.md" '' <攻める側の仕事の id>`。代替なら 4 つ目の引数に `（<上限のランナー> が利用上限のため代替）`。`[<runner>] review` では転記しない。ローカルの変更では転記先は変更へのコメントで、1 行目は同じ `[<runner>] attack`
-- 4 の修正後の見直しと同じく、修正を積んだら修正の差分（`fix.range-diff`）で攻める側の見直しを頼み直す。4 のブロックで `prompt.md`→`attack-prompt.md`、`prompt-fix.md`→`attack-prompt-fix.md`、`PREV=_review/attack.md`、出力 `attack-fix.md`、`--as attack`、`POST_MARK=attack post_review` に替える。follow-up の文（Follow-up rounds）は 4 のまま
+- 4 の修正後の見直しと同じく、修正を積んだら修正の差分（`fix.range-diff`）で攻める側の見直しを頼み直す。4 のブロックで `prompt.md`→`attack-prompt.md`、`prompt-fix.md`→`attack-prompt-fix.md`、`PREV=_review/attack.md`、出力 `attack-fix.md`、`--as attack`、`POST_MARK=attack post_review` に替える。follow-up の文（Follow-up rounds）は 4 のまま。コミットを積まずに閉じた攻める側の指摘は見直さず、6 の監督者を頼む
 
 ## 3. PR に転記する
 
@@ -318,7 +318,7 @@ post_review $N <extra> "$M/<extra>.md"   # 仕事ではないので JOB を付�
 
 レビューのあとに修正コミットを積んだら、**マージ前に主レビュアーに見直させる**。
 <!-- when mergeGate=on -->
-コミットを積まずに blocker・should-fix を閉じたとき（対処不要・Issue 化）も同じ head で見直しを頼む（`OLD` = `NEW`。材料は `pr.md`・`handled.md`・前回のレビュー）。攻める側の指摘なら 2b の見直しを。挙げ直されたら 6（監督者の後でも）。
+コミットを積まずに blocker・should-fix を閉じたとき（対処不要・Issue 化）は、見直しを頼まず、6 の監督者を頼む。直した指摘に `Not fixed:` が付いたら、ふつうの指摘として直してもう一度ここへ戻る。
 <!-- end when -->
 材料は**この PR の修正コミットだけ**の差分、前回のレビュー、作り直した `handled.md`。出力形式は 1 と同じ:
 
@@ -354,10 +354,12 @@ exit 124 の扱いは 2 と同じ。**`### Findings` の無い出力は転記し
 
 ## 6. 監督者（割れた論点を裁く。`[再チェック <kind>]` を外す）
 
-使いどころは、`review-triage-and-merge` の 2 の「収束しないとき」と 3 の「同じ論点が続いたら」と、マージ判定の `[再チェック <kind>]`（`pbi-complete` の 5）。PR を読み直す回ではない。監督者は新しいサブエージェントで、これまでの回の材料だけを読み、割れた指摘ごとに、書かれたルール（README の Design rules、PBI の受け入れ条件・スコープ外・決定ログ、指摘の場所の `docs/design/*.md`）で実装者とレビュアーのどちらの側かを決める（拠れるルールが無ければ実装者の側）。観点があれば、それが見られたかも答える。**PR ごとに 1 回**で、直しを積んだら `--follow-up` の 1 回だけ。利用者の確認は挟まない（`## 判断待ち` も Task の会話の確認も出さない）。
-<!-- when mergeGate=on -->
-例外: 監督者の後の新しい `Repeat of:` には、もう一度頼む。
-<!-- end when -->
+使いどころは、`review-triage-and-merge` の 2 の「収束しないとき」と 3 の「同じ論点が続いたら」と、マージ判定の `[再チェック <kind>]`（`pbi-complete` の 5）。PR を読み直す回ではない。監督者は新しいサブエージェントで、これまでの回の材料だけを読み、次の指摘ごとに、書かれたルール（README の Design rules、PBI の受け入れ条件・スコープ外・決定ログ、指摘の場所の `docs/design/*.md`）で裁く（拠れるルールが無ければ実装者の側）。観点があれば、それが見られたかも答える。
+- `Disputes:` が付いた指摘（実装者の答えにレビュアーが従わなかったもの）と、実装者がコミットを積まずに閉じた blocker・should-fix（対処不要・Issue 化）: 実装者とレビュアーのどちらの側か（`[implementer|reviewer]`）
+- 出し切りの回（下）の指摘: 受け入れ条件か守る条件の内か外か（`[in|out]`）
+- `Not fixed:` が付いた指摘は、実装者が直すなら裁かない（ふつうの指摘として直す）。コミットを積まずに閉じたときだけ、上の 1 つ目として裁く
+
+**同じ head の主レビュー・攻める側の仕事が終わってから頼む**。終わる前に始めた裁定は、その回の指摘を外せない。利用者の確認は挟まない（`## 判断待ち` も Task の会話の確認も出さない）。
 
 材料は 1 の clone の `_review/`（`handled.md`・各回のレビューの出力・`tests/`・`pbi.md`・`design-rules.md`）と関係する `docs/design`。
 <!-- when mergeGate=on -->
@@ -408,5 +410,26 @@ ops-kit review-arbiter check "$M/arbiter.md"; echo $?
 
 振り分けは `review-triage-and-merge` の 2。`missing` の観点は、名指しした主レビュアーの見直し（4）の後に監督者を頼み直す。
 
-レビュアー側の裁定を直して push したら、`--follow-up` で 1 回だけ頼み直す。監督者は `_review/fix.range-diff`（4 と同じ作り方）と裁定した指摘だけを読み、直ったものを `[fixed]` にする。指示と出力だけを替え（`arbiter-prompt-fix.md`・`arbiter-fix.md`、`ops-kit review-arbiter prompt --follow-up`）、転記も同じ形。2 回目でも `[reviewer]` が残る指摘は、3 の「同じ論点が続いたら」の 1・2 で直し、もう一度 `--follow-up`。
+レビュアーの側の裁定（`[reviewer]`、内の `[in]`）は、直して push し、4 の見直しが確かめる（指摘を閉じるために監督者は頼み直さない）。直っていなければ見直しがふつうの指摘として挙げ直し、`Not fixed:` の流れになる。ただし、マージ判定が `[再チェック <kind>]` を出す PR は、修正で差分が変わると前の監督者の記録が新しい head を覆わないので、見直しの後に新しい head で監督者を頼み直す（再チェックを外すため）。
 
+### 出し切りの回（同じ論点に 2 回目の `Not fixed:` が付いたとき）
+
+`review-triage-and-merge` の 3「同じ論点が続いたら」から来る。次の修正を積む前に、その論点の場所だけについて、残りの壊れるケースを 1 つの新しいセッションに全部出させる（落ちるテストつき。PR 全体は読み直させない）。指示は道具で作る。`<path:line>` は論点の場所、`<前の指摘のファイル>` は前の回のその論点の指摘の行を書いたファイル:
+
+```bash
+ops-kit review-exhaust prompt <path:line> <前の指摘のファイル> > "$M/exhaust-prompt.md" && [ -s "$M/exhaust-prompt.md" ]   # 失敗か空なら止まって報告する
+rm -f "$M/exhaust.md"
+```
+
+<!-- when task=in -->
+アプリに仕事として頼む（2 と同じ。`job#<id>` で止まる）。`--runner` は付けない（主レビュアーのランナーが既定）:
+
+```bash
+ops-kit job request review $N --as exhaust --cwd "$R" --prompt "$M/exhaust-prompt.md" --out "$M/exhaust.md"
+```
+<!-- end when -->
+<!-- when task=out -->
+アプリの Task の外では 2 と同じ直接の実行で、`$M/prompt.md` を `$M/exhaust-prompt.md` に、出力を `$M/exhaust.md` に替える。
+<!-- end when -->
+
+出力に `### Findings` が無ければ転記せず、2 と同じく一度だけやり直す。転記は 3 の `post_review` で、4 つ目の引数に `（出し切りの回）` を付ける（`post_review $N <runner> "$M/exhaust.md" '（出し切りの回）' <仕事の id>`）。出た指摘は主レビューの 1 回の指摘と同じに振り分ける。出力 `_review/exhaust.md` は 6 の監督者の材料になり、監督者がこの回の指摘を 1 回で内か外かに裁く（内は全部直してから修正を 1 コミットで積む。外は Issue にして閉じる）。出し切りの回は主レビューの代わりにならず、修正の後の見直し（4）は別に回る。

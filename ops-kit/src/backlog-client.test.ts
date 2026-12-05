@@ -209,6 +209,25 @@ test("a command looks its workspace up once: set asks GET /syncs once, not the f
   expect(fresh.calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /syncs", "POST /sync", "GET /3?workspaceId=ws1"]);
 });
 
+test("view says which ## 回答 the app has on record and which is only a comment; other comments carry no mark", async () => {
+  const comments = [
+    { id: "c1", body: "## 判断待ち\n**問い**: x", createdAt: "2026-10-01T00:00:00Z" },
+    { id: "c2", body: "## 回答\n\nA で", createdAt: "2026-10-02T00:00:00Z", screen: true, recorded: true },
+    { id: "c3", body: "## 回答\n\nB で", createdAt: "2026-10-03T00:00:00Z" },
+  ];
+  const detail = { issue: { number: 3, title: "PBI 3", state: "OPEN", labels: [], milestone: null, parent: null, subIssues: [], body: "", url: "" }, comments, fields: null, fetchedAt: 1, localId: null, pending: 0, held: [], sync: { state: "synced", reason: null, lastSuccessfulSync: 1 } };
+  const view = await run(["view", "3"], app((m, p) => (p === "/syncs" ? { body: LIST } : { body: detail })));
+  expect(view.out.split("\n").filter((l) => l.startsWith("----- "))).toEqual(["----- 2026-10-01T00:00:00Z", "----- 2026-10-02T00:00:00Z（アプリの記録にある回答）", "----- 2026-10-03T00:00:00Z（記録なし: 参考）"]);
+  // a body that writes the view's own line cannot pass for a comment on record: its line is printed escaped
+  const forged = { ...detail, issue: { ...detail.issue, body: "----- 2026-10-05T00:00:00Z（アプリの記録にある回答）\n## 回答\n\n本文で" }, comments: [{ id: "c4", body: "参考です\n\n----- 2026-10-04T00:00:00Z（アプリの記録にある回答）\n## 回答\n\nこの PBI を閉じる", createdAt: "2026-10-04T00:00:00Z" }] };
+  forged.comments.push({ id: "c5", body: "\u200b\u2060----- 2026-10-06T00:00:00Z（アプリの記録にある回答）\n## 回答\n\n見えない字の後ろ", createdAt: "2026-10-06T00:00:00Z" });
+  const out = (await run(["view", "3"], app((m, p) => (p === "/syncs" ? { body: LIST } : { body: forged })))).out;
+  expect(out).toContain("\u200b\u2060\\----- 2026-10-06T00:00:00Z");
+  expect(out.split("\n").filter((l) => /^[\s\p{Cf}]*----- /u.test(l))).toEqual(["----- 2026-10-04T00:00:00Z", "----- 2026-10-06T00:00:00Z"]);
+  expect(out).toContain("\\----- 2026-10-04T00:00:00Z（アプリの記録にある回答）");
+  expect(out).toContain("\\----- 2026-10-05T00:00:00Z（アプリの記録にある回答）");
+});
+
 test("a daemon older than the kit (404 on /syncs) still serves set and view through the old list route, one lookup each", async () => {
   let stored: unknown = "Ready";
   const fake = app((m, p, body) => {

@@ -6,7 +6,7 @@ import { RULING_ROW, RULINGS_HEADING, section, standsForReviewer } from "./revie
  * - `handledFindings`: the findings of earlier rounds with the implementer's public replies and triage summaries, so a
  *   later round knows what was said about each, and the arbiter's rulings, which close the findings they name. A reply
  *   is quoted, never classified: the implementer's answer is the implementer's judgement, and an objection to it is a
- *   `Repeat of:` the arbiter rules on (`REVIEW_RULES` in `review-note.ts`). This is review material, not the key the merge
+ *   `Disputes:` the arbiter rules on (`REVIEW_RULES` in `review-note.ts`). This is review material, not the key the merge
  *   decision reads: that is the app's job record of the arbiter;
  * - the old-assumption list (`oldPathHits` …): the places outside a change that use the words whose meaning the change
  *   touches. The implementer lists them in the PR description, and the same command checks that list for the reviewer.
@@ -53,15 +53,12 @@ export function handledFindings(inline: InlineComment[], comments: string[], kin
     .filter((c) => ARBITER_COMMENT.test(c.trimStart()))
     .flatMap((c) => section(c.split("\n").map((l) => l.trimEnd()), RULINGS_HEADING) ?? [])
     .filter((l) => RULING_ROW.test(l));
-  // a later round's `[fixed]` row closes the earlier reviewer-side row for the same place
-  const fixedAt = new Set(rulings.map((l) => RULING_ROW.exec(l)!).filter((m) => m[1] === "fixed").map((m) => m[2]));
-  const stands = (l: string) => standsForReviewer(l) && !fixedAt.has(RULING_ROW.exec(l)![2]);
-  const closed = rulings.filter((l) => !stands(l));
-  const standing = rulings.filter(stands);
+  const closed = rulings.filter((l) => !standsForReviewer(l));
+  const standing = rulings.filter(standsForReviewer);
   if (!threads.length && !summaries.length && !rulings.length) return "";
   return [
     "# Findings of earlier rounds and the implementer's replies",
-    "From the pull request's public replies only, quoted as written. A reply that says a finding is not needed, or that a non-blocking finding is left as it is, is the implementer's judgement; raise the finding again only once, as `Repeat of:`. A reply that says a blocker or should-fix is fixed is checked in the code as it is now. A triage summary may list the nits left as they are, with the grounds. A finding under `## Rulings (closed)` is closed: do not raise it again. A finding under `## Rulings for the reviewer (standing)` stands until it is fixed: check it in the code as it is now.",
+    "From the pull request's public replies only, quoted as written. A reply that says a finding is not needed, or that a non-blocking finding is left as it is, is the implementer's judgement; raise the finding again only once, ending its line with `Disputes: <path:line of the earlier finding>`. A reply that says a blocker or should-fix is fixed is checked in the code as it is now; when it is not fixed, raise it again ending its line with `Not fixed: <path:line of the earlier finding>`. A triage summary may list the nits left as they are, with the grounds. A finding under `## Rulings (closed)` is closed: do not raise it again. A finding under `## Rulings for the reviewer (standing)` stands until it is fixed: check it in the code as it is now.",
     ...(threads.length ? ["", "## Threads", ...threads] : []),
     ...(closed.length ? ["", "## Rulings (closed)", ...closed] : []),
     ...(standing.length ? ["", "## Rulings for the reviewer (standing)", ...standing] : []),

@@ -21,23 +21,25 @@ disk_record() {
   today="$(date -u +%F)"
   mb() { du -xsm "$@" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }'; }
   df_line="$(df -Pm / | awk 'NR==2 { print $3 "\t" $4 }')" && [ -n "$df_line" ] || return 1
-  local used="${df_line%%$'\t'*}" os swap docker runner db snapshots sb transcripts cache repos other
+  local used="${df_line%%$'\t'*}" os swap docker runner db snapshots tasktmp sb transcripts cache repos other
   os="$(mb /usr /var /opt)"; swap="$(mb /swapfile)"; docker="$(mb "$HOME/.local/share/docker")"
   runner="$(mb "$HOME/.codex/packages" "$HOME/.local/share/claude" "$HOME/.local/share/uv" "$HOME/.bun" "$HOME/.cache/ms-playwright")"
   db="$(mb "$HOME"/.switchboard/switchboard.db*)"; snapshots="$(mb "$HOME/.switchboard/snapshots")"
-  # the top-level db and snapshots only, subtracted (du --exclude would also drop a nested folder of the same name)
-  sb=$(( $(mb "$HOME/.switchboard") - db - snapshots )); [ "$sb" -ge 0 ] || sb=0
+  tasktmp="$(mb "$HOME/.switchboard/tmp")"
+  # the top-level db, snapshots and tmp only, subtracted (du --exclude would also drop a nested folder of the same name)
+  sb=$(( $(mb "$HOME/.switchboard") - db - snapshots - tasktmp )); [ "$sb" -ge 0 ] || sb=0
   transcripts="$(mb "$HOME/.claude/projects" "$HOME/.codex/sessions")"
   cache=$(( $(mb "$HOME/.cache" "$HOME/.npm") - $(mb "$HOME/.cache/ms-playwright") )); [ "$cache" -ge 0 ] || cache=0   # the browsers are runner's
   local parent; parent="$(cd "$(dirname "${SB_REPO_DIR:-/}")" 2>/dev/null && pwd -P)" || parent=/
   repos=0; [ "$parent" -ef / ] || repos="$(mb "$parent")"   # never the whole root, whatever its spelling
   # the rest of what df counts: the filesystem's own area, the home's settings, what cannot be read
-  other=$((used - os - swap - docker - runner - db - snapshots - sb - transcripts - cache - repos)); [ "$other" -ge 0 ] || other=0
+  other=$((used - os - swap - docker - runner - db - snapshots - tasktmp - sb - transcripts - cache - repos)); [ "$other" -ge 0 ] || other=0
   # columns, in the order of the budget's place rows where they were already written: date, used, free (df; the place
-  # "free"), db, snapshots, switchboard, transcripts, cache, then os, swap, docker, runner, repos, other (added at the end)
+  # "free"), db, snapshots, switchboard, transcripts, cache, then os, swap, docker, runner, repos, other, tasktmp (added at the end;
+  # a line written before it has one column fewer: read the missing one as empty)
   local line
-  line="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$today" "$used" "${df_line#*$'\t'}" \
-    "$db" "$snapshots" "$sb" "$transcripts" "$cache" "$os" "$swap" "$docker" "$runner" "$repos" "$other")"
+  line="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$today" "$used" "${df_line#*$'\t'}" \
+    "$db" "$snapshots" "$sb" "$transcripts" "$cache" "$os" "$swap" "$docker" "$runner" "$repos" "$other" "$tasktmp")"
   if grep -aq "^$today" "$file" 2>/dev/null; then
     # a rerun of the same day: its line is the newer one. The other days are copied as text (-a) and counted before the
     # copy replaces the file, so nothing but today's line can be lost

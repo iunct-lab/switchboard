@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, AnswerPolicy, ApprovalRuleMatch, Artifact, AskList, AskQuestion, PolicySubject, Backlog, BacklogItem, EventEnvelope, PendingApproval, RunnerAdapter, RunnerId, RunnerSession, StopRecord, StopSummary, Task, WaitRecord } from "@switchboard/protocol";
+import type { AgentEvent, AnswerPolicy, ApprovalRuleMatch, Artifact, AskList, AskQuestion, PolicySubject, Backlog, BacklogItem, EventEnvelope, PendingApproval, RunnerAdapter, RunnerId, RunnerSession, StopRecord, StopSummary, Task, TaskStopMark, WaitRecord } from "@switchboard/protocol";
 import { importing } from "../fixtures/github-import.ts";
 import type { Ask, ProceedingQuestion } from "@switchboard/protocol";
 import { PROCEED_SETTLED, proceedingAsks, withGone, type GoneFacts } from "./asks.ts";
@@ -17,8 +17,11 @@ import { closedHits, noticeAsks } from "./asks-notices.ts";
 import { approvalBatches } from "./approval-batch.ts";
 import { heldSince } from "./backlog-comments.ts";
 import type { GhRunner } from "./backlog-gh.ts";
-import { reduceStops } from "./stops.ts";
+import { reduceStops, stopMarks } from "./stops.ts";
+import { taskLane, waitHeld } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
+import { Db, type BacklogSnapshotEntry } from "./db.ts";
+import { peersOf } from "@switchboard/protocol";
 import { startServer, type CoreServer } from "./server.ts";
 
 const NOW = Date.parse("2026-10-07T12:00:00Z");
@@ -824,6 +827,92 @@ describe("asksFromTasks", () => {
     expect(doneAsked([stop({ reason: "decision", lastAt: NOW + 1_000, answered: true, lastAnswer: { ref: "seq:9", at: NOW } })])).toBe(false);
   });
 
+  // a Task whose newest stop waits with every condition met and nothing resumed it
+  describe("a stop whose conditions all met", () => {
+    const AT = NOW - 15 * 86_400_000;
+    const conditions = [{ key: "issue#5439", value: "closed", met: true }];
+    const metStop = (over: Partial<StopSummary> = {}) => taskStop("tk_m", { reason: "decision", state: "waiting", conditions, lastAt: AT, ...over });
+    const asksOf = (tasks: Task[], stops: StopSummary[], mark: Partial<{ state: StopSummary["state"]; conditions: StopSummary["conditions"] }> | null = {}) =>
+      asksFromTasks({ approvals: [], tasks, lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => stops, stopMark: () => (mark === null ? null : { key: stops[0]?.key ?? "", state: "waiting", conditions, ...mark }), workspaceName: () => null, now: NOW });
+    const waits = (over: Partial<Task> = {}) => task({ id: "tk_m", status: "done", outcome: "waits", waits: null, queuedAt: null, updatedAt: AT, ...over });
+    const metAsks = (list: Ask[]) => list.filter((a) => a.id.startsWith("waitmet:"));
+
+    test("is one question for the person: 続ける / 片づける, the reason names the key and when it met", () => {
+      const [a, ...rest] = metAsks(asksOf([waits()], [metStop()]));
+      expect(rest).toEqual([]);
+      expect(a).toMatchObject({ id: `waitmet:tk_m:task:tk_m|op||decision|@${AT}`, kind: "wait", needs: "person", state: "open", choices: ["続ける", "片づける"], answers: ["choice"], at: AT, task: { id: "tk_m" } });
+      expect(a!.reason).toBe("条件が済んだ: Issue #5439 が 2026-09-22 12:00 UTC に済んだが再開していない");
+      expect(a!.wait).toBeUndefined();
+    });
+
+    test("a later stage Task of the same Issue started: only 片づける", () => {
+      const stage = { issue: 7, action: "complete" } as Task["stage"];
+      const mine = waits({ workspaceId: "ws_meta", stage });
+      const later = task({ id: "tk_later", workspaceId: "ws_meta", stage, status: "running", createdAt: AT + 3_600_000 });
+      expect(metAsks(asksOf([mine], [metStop()])).map((a) => a.choices)).toEqual([["続ける", "片づける"]]);
+      expect(metAsks(asksOf([mine, later], [metStop()])).map((a) => a.choices)).toEqual([["片づける"]]);
+    });
+
+    test("asks nothing for a stop with an unmet condition, one not waiting, no mark, a Task that is not `waits`, reviewed, or with a resume time", () => {
+      const unmet = [...conditions, { key: "pr#9", value: "open", met: false }];
+      expect(metAsks(asksOf([waits()], [metStop({ conditions: unmet })], { conditions: unmet }))).toEqual([]);
+      expect(metAsks(asksOf([waits()], [metStop()], { state: "resolved" }))).toEqual([]);
+      expect(metAsks(asksOf([waits()], [metStop()], null))).toEqual([]);
+      expect(metAsks(asksOf([waits({ outcome: "needs_action" })], [metStop()]))).toEqual([]);
+      expect(metAsks(asksOf([waits({ outcome: "finished" })], [metStop()]))).toEqual([]);
+      expect(metAsks(asksOf([waits({ reviewedAt: NOW })], [metStop()]))).toEqual([]);
+      expect(metAsks(asksOf([waits({ resumeAt: NOW + 1000 })], [metStop()]))).toEqual([]);
+    });
+
+    test("a wait past its limit of the same Task is asked as that: the two questions do not stand together", () => {
+      const over = { kind: "depends", key: "pr#12", label: "PR #12", since: NOW - 4 * 86_400_000, until: NOW - 3_600_000 } as WaitRecord;
+      const open = (list: Ask[]) => list.filter((a) => a.kind === "wait" && a.state === "open").map((a) => a.id.split(":")[0]);
+      expect(open(asksOf([waits({ waits: [over] })], [metStop()]))).toEqual(["waitover"]);
+      // the wait's other side ended: that question is over (withGone), and the met one stands once the Task's waits are worked out again
+      const ended: GoneFacts = { endOf: (_w, n) => (n === 12 ? { kind: "pr", state: "MERGED", at: NOW - 1000 } : null), newerStageDone: () => null, jobEnded: () => null, laterRunDone: () => null };
+      expect(open(withGone(asksOf([waits({ workspaceId: "ws_meta", waits: [over] })], [metStop()]), ended, NOW))).toEqual([]);
+      expect(open(withGone(asksOf([waits({ workspaceId: "ws_meta", waits: null })], [metStop()]), ended, NOW))).toEqual(["waitmet"]);
+    });
+  });
+
+  // a wait of a job or a promotion that is longer than usual for its kind (`wait-usual.ts`), asked like a wait past its limit
+  describe("a wait longer than usual", () => {
+    const SLOW_AT = NOW - 3_600_000;
+    const conditions = [{ key: "job#7", value: "open", met: false }];
+    const usual = (over: Partial<NonNullable<TaskStopMark["usual"]>[number]> = {}) => ({ key: "job#7", medianMs: 10 * 60_000, slowAt: SLOW_AT, n: 30, word: "見直し", ...over });
+    const jobWait = { kind: "job", key: "job#7", label: "頼んだ仕事 job#7", since: NOW - 4 * 3_600_000, until: NOW + 86_400_000 } as WaitRecord;
+    const waiting = (over: Partial<Task> = {}) => task({ id: "tk_o", status: "done", outcome: "waits", queuedAt: null, updatedAt: NOW - 4 * 3_600_000, waits: [jobWait], ...over });
+    const asksOf = (t: Task, usualOf: NonNullable<TaskStopMark["usual"]> | null = [usual()]) => {
+      const stops = [taskStop("tk_o", { id: "tk_o/s1", reason: "depends", state: "waiting", conditions })];
+      return asksFromTasks({ approvals: [], tasks: [t], lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => stops, stopMark: () => ({ key: stops[0]!.key, state: "waiting", conditions, ...(usualOf ? { usual: usualOf } : {}) }), workspaceName: () => null, now: NOW });
+    };
+    const oddOf = (list: Ask[]) => list.filter((a) => a.id.startsWith("waitodd:"));
+
+    test("past slowAt it is a question for the person with the two answers, naming the wait, the usual time and how many records it comes from", () => {
+      const [a, ...rest] = oddOf(asksOf(waiting()));
+      expect(rest).toEqual([]);
+      // the id names the wait record's start, not slowAt (which moves with the 90th percentile)
+      expect(a).toMatchObject({ id: `waitodd:tk_o:job#7@${jobWait.since}`, kind: "wait", needs: "person", state: "open", at: SLOW_AT, choices: ["止める", "待ち続ける"], answers: ["choice"], wait: { kind: "job", key: "job#7", unexpected: { cause: "slow", word: "見直し" } }, task: { id: "tk_o" } });
+      expect(a!.reason).toBe("想定外の待ち: 頼んだ仕事 job#7 を 4 時間 待っている（ふつうは 10 分、直近 30 件）");
+    });
+
+    test("asks nothing before slowAt, with no usual for the wait, after the person kept waiting past slowAt, or for a Task that is not `waits`", () => {
+      expect(oddOf(asksOf(waiting(), [usual({ slowAt: NOW + 1 })]))).toEqual([]);
+      expect(oddOf(asksOf(waiting(), []))).toEqual([]);
+      expect(oddOf(asksOf(waiting(), null))).toEqual([]);
+      expect(oddOf(asksOf(waiting(), [usual({ keptAt: SLOW_AT + 1 })]))).toEqual([]);
+      expect(oddOf(asksOf(waiting({ outcome: "finished" })))).toHaveLength(0);
+      expect(oddOf(asksOf(waiting({ reviewedAt: NOW })))).toHaveLength(0);
+      // a 待ち続ける from before slowAt is not an answer to this wait
+      expect(oddOf(asksOf(waiting(), [usual({ keptAt: SLOW_AT - 1 })]))).toHaveLength(1);
+    });
+
+    test("a wait past its limit is asked as that, not twice", () => {
+      const over = waiting({ waits: [{ ...jobWait, until: NOW - 1 }] });
+      expect(asksOf(over).filter((a) => a.kind === "wait").map((a) => a.id.split(":")[0])).toEqual(["waitover"]);
+    });
+  });
+
   test("a resumeAt in the past is the resume after an interruption, its condition met", () => {
     const at = NOW - 1_000;
     expect(build([task({ resumeAt: at })])).toMatchObject([{ kind: "stop", needs: "auto", reason: "transient: 中断からの自動再開待ち", conditions: [{ key: "resumeAt", met: true }] }]);
@@ -1531,5 +1620,132 @@ describe("questionsChosen", () => {
   });
   test("an answer that does not fit the questions is none", () => {
     expect(questionsChosen(qs, [])).toBeNull();
+  });
+});
+
+describe("a wait longer than usual, answered on a daemon", () => {
+  const DAY = 86_400_000;
+  const never = () => new Promise<never>(() => undefined);
+
+  test("待ち続ける through POST /api/asks/answer: the question is gone, the stop mark carries the answer, and the Task is held no more until a later slowAt", async () => {
+    const home = mkdtempSync(join(tmpdir(), "sb-asks-odd-"));
+    const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
+    const core = await startServer(cfg, [runner("claude", [{ t: "session.end", status: "ok", summary: "done" }]), runner("codex", [])], { port: 0, waitCheckMs: 20, judge: never, rubricJudge: never, titleSuggester: never, gh: async () => ({ code: 1, stdout: "", stderr: "no gh in this test" }) });
+    try {
+      const base = `http://127.0.0.1:${core.server.port}`;
+      const oddAsks = async () => ((await fetch(`${base}/api/asks`).then((r) => r.json())) as AskList).asks.filter((a) => a.id.startsWith("waitodd:") && a.state === "open");
+      const until = async (ok: () => Promise<boolean>) => {
+        for (let n = 0; n < 150 && !(await ok()); n++) await Bun.sleep(20);
+        expect(await ok()).toBe(true);
+      };
+      core.db.upsertWorkspace({ id: "ws_app", name: "app", path: home, kind: "repo" });
+      const t = core.tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app" });
+      await until(async () => core.db.getTask(t.id)!.status === "done");
+      // 25 review jobs that ran a minute: 3 times the 90th percentile is 3 minutes; the one this Task waits on began 2 hours ago
+      const now = Date.now();
+      for (let i = 0; i < 25; i++) {
+        const j = core.db.insertJob({ kind: "review", taskId: "other", pr: 1, runner: null, cwd: "/w", startedAt: now - DAY - i * 120_000, repo: "o/r", head: null, as: null, kinds: [] });
+        core.db.finishJob(j.id, { status: "pass", exitCode: 0, summary: "", endedAt: now - DAY - i * 120_000 + 60_000 });
+      }
+      const waited = core.db.insertJob({ kind: "review", taskId: t.id, pr: 2, runner: null, cwd: "/w", startedAt: now - 2 * 3_600_000, repo: "o/r", head: null, as: null, kinds: [] });
+      const key = `job#${waited.id}`;
+      core.db.appendEvent(t.id, { t: "stop.record", stop: { id: `${t.id}/s1`, work: { workspaceId: "ws_app", issue: null, taskId: t.id }, op: "wait", target: "", reason: "depends", evidence: "", safety: "unknown", conditions: [{ key, value: "open", met: false }], answer: null, actions: [], state: "waiting", at: now - 2 * 3_600_000 } });
+      core.db.sqlite.query("UPDATE tasks SET outcome = 'waits' WHERE id = ?").run(t.id);
+      await until(async () => (await oddAsks()).length === 1);
+      const [ask] = await oddAsks();
+      expect(ask).toMatchObject({ wait: { kind: "job", key, unexpected: { cause: "slow", word: "見直し" } }, choices: ["止める", "待ち続ける"], task: { id: t.id } });
+      const heldNow = () => waitHeld(core.db.getTask(t.id)!, stopMarks(core.db, [core.db.getTask(t.id)!], Date.now())[t.id], Date.now());
+      expect(heldNow()).toEqual({ kind: "slow", key });
+
+      const r = await fetch(`${base}/api/asks/answer`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: ask!.id, answer: { kind: "choice", choice: "待ち続ける" } }) });
+      expect(r.status).toBe(200);
+      expect(await oddAsks()).toEqual([]);
+      const mark = stopMarks(core.db, [core.db.getTask(t.id)!], Date.now())[t.id]!;
+      expect(mark.usual).toMatchObject([{ key, n: 25 }]);
+      expect(mark.usual![0]!.keptAt).toBeGreaterThanOrEqual(mark.usual![0]!.slowAt);
+      expect(heldNow()).toBeNull();
+      expect(taskLane(core.db.getTask(t.id)!, mark, Date.now())).toBe("waits");
+    } finally {
+      await core.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// the other side of a wait does not move: a stopped owner Task, a job that failed or queued, a lost background run. Real stop
+// marks (from the records of a database) and the real question builder, joined as the daemon joins them
+describe("an unexpected wait: the other side does not move", () => {
+  const HOUR = 3_600_000;
+  const SOURCE = { service: "github", host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } } as const;
+  let dir: string;
+  let db: Db;
+  let wsId: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "switchboard.asks-other."));
+    db = new Db(join(dir, "t.db"));
+    wsId = db.upsertWorkspace({ name: "app", path: "/w/app", kind: "repo" }).id;
+    const issue = (n: number, labels: string[], over: object = {}): BacklogSnapshotEntry => ({ objectKind: "issue", externalId: `I_${n}`, fetchState: "fetched", remote: { number: n, title: `題 ${n}`, url: "", state: "OPEN", stateReason: null, body: "", labels, milestone: null, parent: null, subIssues: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z", closedAt: null, ...over } });
+    db.putBacklogSnapshot(SOURCE, { records: [issue(40, ["type:pbi"])], cursor: null, syncedAt: 5000 });
+    db.setWorkspaceBacklogSource(wsId, SOURCE);
+  });
+  afterEach(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const mk = (id: string, over: Partial<Task> = {}): Task =>
+    ({ id, workspaceId: wsId, title: id, runner: "claude", cwd: "/w", scope: [], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "waits", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: NOW - 3 * HOUR, createdAt: NOW - 9 * HOUR, updatedAt: NOW - 3 * HOUR, ...over }) as Task;
+  /** The waiting Task `tk_w` waits on `key`, a stop 5 hours old; its wait record is in its `waits`. Returns the questions about unexpected waits. */
+  const oddAsks = (key: string, env: { queued?: (j: { taskId: string; cwd: string }) => boolean } = {}): Ask[] => {
+    const w = mk("tk_w", { waits: [{ kind: key.startsWith("job") ? "job" : "depends", key, label: key.startsWith("job") ? `頼んだ仕事 ${key}` : "PR #9", since: NOW - 5 * HOUR, until: NOW + 24 * HOUR }] });
+    db.sqlite.query("DELETE FROM tasks WHERE id = 'tk_w'").run();
+    db.insertTask(w);
+    const stop: StopRecord = { id: "tk_w/s1", work: { workspaceId: wsId, issue: null, taskId: "tk_w" }, op: "wait", target: "", reason: "depends", evidence: "", safety: "unknown", conditions: [{ key, value: "open", met: false }], answer: null, actions: [], state: "waiting", at: NOW - 5 * HOUR };
+    db.appendEvent("tk_w", { t: "stop.record", stop });
+    const marks = stopMarks(db, [w], NOW, { waitLimitMs: 6 * HOUR, ...env });
+    const stops = reduceStops([stop]);
+    const all = db.listTasks();
+    return asksFromTasks({ approvals: [], tasks: [w], lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => stops, stopMark: (t) => marks[t.id] ?? null, peer: peersOf(all), workspaceName: () => null, now: NOW }).filter((a) => a.id.startsWith("waitodd:"));
+  };
+
+  test("the owner's last stage Task has stopped: asked as 想定外の待ち naming the owner PBI, with the two answers; at work, still waiting itself, or unknown, nothing is asked", () => {
+    db.insertTask(mk("t_owner", { stage: { issue: 40, action: "complete" }, outcome: "needs_action" }));
+    db.putBacklogSnapshot(SOURCE, { records: [{ objectKind: "pull-request", externalId: "PR_9", fetchState: "fetched", remote: { number: 9, state: "OPEN", isDraft: false, labels: [], closes: [40], mergeCommit: null, updatedAt: "", files: [], closedAt: null, mergedAt: null, head: null, headRefName: null, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null } }, ...db.listBacklogRecords(SOURCE).map((r) => ({ objectKind: r.objectKind, externalId: r.externalId, fetchState: r.fetchState, remote: r.remote }) as BacklogSnapshotEntry)], cursor: null, syncedAt: 6000 });
+    const [a, ...rest] = oddAsks("pr#9");
+    expect(rest).toEqual([]);
+    expect(a).toMatchObject({ id: `waitodd:tk_w:pr#9@${NOW - 3 * HOUR}`, kind: "wait", needs: "person", choices: ["止める", "待ち続ける"], wait: { kind: "depends", key: "pr#9", unexpected: { cause: "idle-other", word: "#40" } }, reason: "想定外の待ち: PR #9 の持ち主の #40 の Task が止まっている" });
+    for (const status of ["running", "background"] as const) {
+      db.updateTask("t_owner", { status, outcome: "unknown" });
+      expect(oddAsks("pr#9")).toEqual([]);
+    }
+    db.sqlite.query("DELETE FROM tasks WHERE id = 't_owner'").run();
+    expect(oddAsks("pr#9")).toEqual([]);
+  });
+
+  test("a job that failed is asked at once, one in the queue past half the limit, and one that runs, or waits in the queue for less, is not", () => {
+    const failed = db.insertJob({ kind: "review", taskId: "tk_w", pr: 1, runner: null, cwd: "/w/a", startedAt: NOW - 4 * HOUR, repo: "acme/app", head: null, as: null, kinds: [] });
+    db.finishJob(failed.id, { status: "fail", exitCode: 1, summary: "", endedAt: NOW - 3 * HOUR });
+    const [a] = oddAsks(`job#${failed.id}`);
+    expect(a).toMatchObject({ id: `waitodd:tk_w:job#${failed.id}@${NOW - 3 * HOUR}`, wait: { kind: "job", unexpected: { cause: "idle-other", word: "見直し" } }, reason: "想定外の待ち: 頼んだ見直しが失敗で終わっている" });
+    const run = db.insertJob({ kind: "review", taskId: "tk_w", pr: 1, runner: null, cwd: "/w/b", startedAt: NOW - 5 * HOUR, repo: "acme/app", head: null, as: null, kinds: [] });
+    expect(oddAsks(`job#${run.id}`)).toEqual([]);
+    expect(oddAsks(`job#${run.id}`, { queued: () => true })[0]!.reason).toBe("想定外の待ち: 頼んだ見直しが 5 時間 順番待ちのまま");
+    db.sqlite.query("UPDATE jobs SET started_at = ? WHERE id = ?").run(NOW - 2 * HOUR, run.id);
+    expect(oddAsks(`job#${run.id}`, { queued: () => true })).toEqual([]);
+  });
+
+  test("background runs lost with a daemon restart: asked once the daemon started after the stop and wrote it; not before it started", () => {
+    const lost = () => db.appendEvent("tk_w", { t: "status", text: "裏で実行中の処理が前回のデーモンの終了で失われました: sleep 600" });
+    db.insertTask(mk("tk_w"));
+    lost();
+    db.sqlite.query("UPDATE events SET ts = ?").run(NOW - 4 * HOUR);
+    expect(oddAsks("pr#9")).toEqual([]);
+    db.sqlite.query("INSERT INTO daemon_runs (started_at) VALUES (?)").run(NOW - 4 * HOUR);
+    const [a] = oddAsks("pr#9");
+    expect(a).toMatchObject({ id: `waitodd:tk_w:pr#9@${NOW - 4 * HOUR}`, wait: { unexpected: { cause: "lost", word: "裏の実行" } }, reason: "想定外の待ち: 裏の実行を待って終わったターンの後にデーモンが起動し直し、終わりの通知が来ていない" });
+  });
+
+  test("a wait none of the three marks fits stays a wait that asks nothing", () => {
+    expect(oddAsks("pr#9")).toEqual([]);
+    expect(oddAsks("issue#40")).toEqual([]);
   });
 });

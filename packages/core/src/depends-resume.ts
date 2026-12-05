@@ -9,7 +9,7 @@
  */
 import type { BacklogIssueData, BacklogPullRequestData, BacklogRecord, BacklogSource, Job, StopRecord } from "@switchboard/protocol";
 import type { Db } from "./db.ts";
-import { ANSWER_HEADING } from "./backlog-comments.ts";
+import { storedAnswers } from "./backlog-answers.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import { AFTER_KEY, isAfterWait, issueAnsweredAction, issueOf, JOB_KEY, openStops, PROMOTED_KEY, resumableDepends, WAIT_KEY, type StopReport } from "./stops.ts";
@@ -91,23 +91,19 @@ export function stateFromRecords(records: BacklogRecord[], project: BacklogSourc
 }
 
 /**
- * Whether an Issue was answered since a time, from the stored records: the Issue is closed, or has a comment that starts
- * with the answer heading (`## 回答`) created at `since` (ms) or after. Not stored, or not read, is not answered.
+ * Whether an Issue was answered since a time: the Issue is closed in the stored records, or the app wrote an answer
+ * (`## 回答`) to it at `since` (ms) or after — `answers` = the app's own record of the answers it wrote
+ * (`recordedAnswers`), never the stored comments: a `## 回答` written on the service resumes nothing. Not stored, or not
+ * read, is not answered.
  */
-export function answeredFromRecords(records: BacklogRecord[]): (n: number, since: number) => boolean {
+export function answeredFromRecords(records: BacklogRecord[], answers: ReadonlyMap<number, ReadonlyArray<{ createdAt: string }>>): (n: number, since: number) => boolean {
   const closed = new Set<number>();
-  const answers = new Map<number, number>();
   for (const r of records) {
     if (r.fetchState !== "fetched" || !r.remote) continue;
-    if (r.objectKind === "issue" && !r.externalId.startsWith("sb:")) {
-      if ((r.local ?? r.remote).state === "CLOSED") closed.add(r.remote.number);
-    } else if (r.objectKind === "comment") {
-      const c = r.local ?? r.remote;
-      const at = Date.parse(c.createdAt);
-      if (c.body.trimStart().startsWith(ANSWER_HEADING) && !Number.isNaN(at)) answers.set(c.issue, Math.max(answers.get(c.issue) ?? -Infinity, at));
-    }
+    if (r.objectKind === "issue" && !r.externalId.startsWith("sb:") && (r.local ?? r.remote).state === "CLOSED") closed.add(r.remote.number);
   }
-  return (n, since) => closed.has(n) || (answers.get(n) ?? -Infinity) >= since;
+  const last = (n: number) => Math.max(-Infinity, ...(answers.get(n) ?? []).map((a) => Date.parse(a.createdAt)).filter((t) => !Number.isNaN(t)));
+  return (n, since) => closed.has(n) || last(n) >= since;
 }
 
 /**
@@ -171,7 +167,7 @@ export async function resumeDepends(deps: { db: Db; tasks: Pick<TaskManager, "se
   const source = workspaceId === null ? null : db.getWorkspaceBacklogSource(workspaceId);
   const stored = source ? db.listBacklogRecords(source) : [];
   const stateOf: (n: number) => WaitState = source ? stateFromRecords(stored, source.project) : () => "unknown";
-  const answered = answeredFromRecords(stored);
+  const answered = answeredFromRecords(stored, source ? storedAnswers(db, source, stored) : new Map());
   const jobStateOf = jobWaitState(db);
   const sent: string[] = [];
   // every sha the Tasks' stops wait on is asked once in this pass, before any Task's stops are read for its turn: no

@@ -32,6 +32,7 @@ import { Limit, sendGithubOperations } from "./backlog-send.ts";
 import { applyLocalOperations } from "./backlog-local.ts";
 import { advanceEnabling, enablingWaits } from "./backlog-enable.ts";
 import { stopWaitNumbers } from "./depends-resume.ts";
+import { storedAnswers } from "./backlog-answers.ts";
 import { forgeTargetOf, ForgeUnsupported, originOf, remoteOf, runForgeOperation, type ForgeTarget } from "../../../ops-kit/src/forge.ts";
 import { GitlabError, readGitlabIssue, readGitlabIssues, readGitlabNotes, runGlab, type GitlabIssue, type Sh } from "../../../ops-kit/src/forge-gitlab.ts";
 import { githubTrigger, outsideTrigger, withTrigger } from "./github-calls.ts";
@@ -140,7 +141,7 @@ export async function importGithubSnapshot(gh: GhRunner, db: Db, ws: Pick<Backlo
     // the Project's guard (started above) and the read go at once; nothing is stored unless the guard passed too
     const stored = db.listBacklogRecords(key);
     const recent = recentOf(stored);
-    const reading = fetchGithubSnapshot(gh, ws.path, { owner, name }, stored, db.getBacklogRepository(key)?.cursor ?? null, only ? false : full, [...items, ...recent], stopWaitNumbers(db, ws.id, now), !only);
+    const reading = fetchGithubSnapshot(gh, ws.path, { owner, name }, stored, db.getBacklogRepository(key)?.cursor ?? null, only ? false : full, [...items, ...recent], stopWaitNumbers(db, ws.id, now), !only, storedAnswers(db, key, stored));
     reading.catch(() => {});
     // one failed read stops the others: no page is asked after the import failed, and it ends once those under way have
     const [readable, snap] = await Promise.all([guard, reading]).catch(async (e: unknown) => {

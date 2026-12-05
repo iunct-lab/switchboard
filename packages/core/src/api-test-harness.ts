@@ -26,6 +26,7 @@ import type { Issue } from "./backlog-fake-github.ts";
 import { answerStoredDecision as answerWindowed, commentStoredIssue as commentWindowed } from "./backlog-edit.ts";
 import { BacklogSync } from "./backlog-sync.ts";
 import { sendGithubOperations } from "./backlog-send.ts";
+import { appAnswered as storedAnswersAreTheApps } from "./answers-harness.ts";
 
 /* ---------- The daemon's API with a scripted runner: the tests of `*.api.test.ts` that start `startServer` on a fake adapter. ---------- */
 
@@ -691,3 +692,6 @@ export const send = (gh: GhRunner) => sendGithubOperations(gh, sendState.db, sen
 // The read after a write carries the history: what another login wrote in the window is held, not lost.
 
 export const later = () => new Date(sendState.t + 1000).toISOString();
+
+/** `appAnswered` (answers-harness.ts) on the booted daemon's meta workspace. */
+export const appAnswered = (): void => storedAnswersAreTheApps(backlogState.core!.db, backlogState.core!.db.getWorkspaceBacklogSource(metaId())!);

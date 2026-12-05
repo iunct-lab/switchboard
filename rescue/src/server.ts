@@ -20,7 +20,7 @@ import page from "./page.html" with { type: "text" };
 import { diffTrees, extractTarball, fetchTarball, latestRelease, shaOfTag } from "./github-release.ts";
 import { checkDaemon, diskReserve, holdHeavy, listSnapshots, promote, restoreDb, rollback, switchesWithoutRestart, tasksThatStop, type Ctx, type HeavyHold } from "./promote.ts";
 import { reclaim, sweepCaches, sweepCacheWork, sweepDocker, sweepNpm, sweepStoppedContainers } from "./cache.ts";
-import { cleanTmp, diskTarget, diskUsage, scanTmp, STALE_CHOICES_MS, STALE_MS, SWEEP_MS, sweepTmp, type TmpJudge, type TmpSweep } from "./tmp.ts";
+import { cleanTmp, diskTarget, diskUsage, largestPlace, scanTmp, STALE_CHOICES_MS, STALE_MS, SWEEP_MS, sweepTmp, type TmpJudge, type TmpSweep } from "./tmp.ts";
 import { appendHistory, currentOf, listReleases, previousOf, readHistory, releasesDir, resolveCommit, run } from "./releases.ts";
 
 /** The tag a release was built from, or null (built from a checkout, or the file is unreadable). */
@@ -278,6 +278,8 @@ export function startRescue(ctx: Ctx, o: RescueOptions) {
   const home = o.home ?? homedir();
   const lastSweeps: Record<"tmp" | "work" | "cache" | "docker" | "reclaim", TmpSweep | null> = { tmp: null, work: null, cache: null, docker: null, reclaim: null };
   const diskFree = o.diskFree ?? (() => { const f = statfsSync("/"); return f.bavail * f.bsize; });
+  // a promotion short of room for its database snapshot frees what it can once (after its build, so not while a build fills the caches)
+  ctx.reclaim = async () => (lastSweeps.reclaim = await reclaim(home, cacheDir, tmpJudge, o.dockerSh, Date.now(), undefined, ctx.home));
   const sweepTimer = setInterval(async () => {
     try {
       lastSweeps.tmp = sweepTmp(tmpDir, tmpJudge);
@@ -312,7 +314,7 @@ export function startRescue(ctx: Ctx, o: RescueOptions) {
       // short of the reserve (what a database snapshot needs) and the floor: take back what can be made again, not waiting for its age
       const target = diskTarget(diskReserve(ctx.home));
       // not under a promotion: its build installs into the caches
-      if (target !== null && !busy && diskFree() < target) lastSweeps.reclaim = await reclaim(home, cacheDir, tmpJudge, o.dockerSh);
+      if (target !== null && !busy && diskFree() < target) lastSweeps.reclaim = await reclaim(home, cacheDir, tmpJudge, o.dockerSh, Date.now(), undefined, ctx.home);
     } catch (e) {
       console.error("disk reclaim failed:", e);
     }
@@ -402,6 +404,8 @@ export function startRescue(ctx: Ctx, o: RescueOptions) {
       /** When the root volume last came up new: the last `install` (the first release after a rebuild or a new machine). null = none in the history. */
       lastRebuild: history.filter((e) => e.action === "install").at(-1)?.ts ?? null,
       snapshots: listSnapshots(ctx.home),
+      /** Room for the next database snapshot: free now, needed (null = no readable database), and the biggest place of the last daily record. */
+      disk: { freeBytes: diskFree(), needBytes: diskReserve(ctx.home), largest: largestPlace(ctx.home) },
       log: ctx.sup.logTail(200),
       agent: agent.status(),
       rebuild: !!o.starter,

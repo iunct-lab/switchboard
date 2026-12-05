@@ -122,7 +122,7 @@ export const Ask = z.object({
    */
   proceeding: z.boolean().optional(),
   /** Only a question for a wait past its limit (`waitover:`): which wait of the Task it is — its kind and its key (`pr#12`, `job#3`, …). */
-  wait: z.object({ kind: WaitKind, key: z.string() }).optional(),
+  wait: z.object({ kind: WaitKind, key: z.string(), unexpected: z.object({ cause: z.string(), word: z.string() }).optional() }).optional(),
   /**
    * Only the notice of a stalled backlog queue (`notice:queue-stall@<since>`): since when it started nothing (ms), the
    * holders holding the most queued PBIs (top 3: `held` = how many, `working` null = a place waited for), and the

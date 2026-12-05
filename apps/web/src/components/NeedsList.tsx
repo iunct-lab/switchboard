@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Ask, AskAnswer, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
-import { alwaysShown, answerButtons, askCardParts, carriesGrant, deferredLine, deferredRows, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, type NeedsItem } from "../asks.ts";
+import { alwaysShown, answerButtons, askCardParts, carriesGrant, deferredLine, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, type NeedsItem } from "../asks.ts";
 import { ago } from "../inProgress.ts";
 import { repliesFor } from "../presetReplies.ts";
 import { workspaceTag } from "../taskList.ts";
@@ -15,6 +15,9 @@ import { WorkspaceTag } from "./ui.tsx";
 
 /** How many lines show before すべて: a line with a tool approval or a grant in it is never folded into it (`alwaysShown`). */
 export const ATTENTION_SHOWN = 8;
+
+/** The window event that unfolds 要対応's rows past ATTENTION_SHOWN (a link to one of them). */
+export const SHOW_ALL_NEEDS = "switchboard:show-all-needs";
 
 /** The same-cause line under a Task's row (`Home` makes it from the Tasks that stopped the same way): how many, and what 片づける does. */
 export type SameCause = { n: number; onReview: () => void };
@@ -51,6 +54,12 @@ export function NeedsList(props: Props) {
   const items = useMemo(() => needsItems(props.asks), [props.asks]);
   const unlisted = unlistedApprovals(props.asks, props.approvals);
   const [all, setAll] = useState(false);
+  // a link to a row folded under すべて (a 待機中 row's owner) shows all first
+  useEffect(() => {
+    const show = () => setAll(true);
+    window.addEventListener(SHOW_ALL_NEEDS, show);
+    return () => window.removeEventListener(SHOW_ALL_NEEDS, show);
+  }, []);
   const shown = items.filter((i, n) => all || n < ATTENTION_SHOWN || alwaysShown(i));
   const folded = items.length - shown.length;
   return (
@@ -114,8 +123,14 @@ function NeedsRow(props: Props & { item: NeedsItem }) {
     }
   };
   return (
-    <div className="needs-row" data-needs={item.key}>
+    <div className="needs-row" data-needs={item.key} data-ask={item.asks.map((x) => x.id).join(" ")}>
       <div className="needs-title">{title}</div>
+      {a.wait?.unexpected && (
+        <div className="needs-unexpected">
+          <span className="tag unexpected">{t(home.waitUnexpected)}</span>
+          <span className="m">{t(home.waitSource, { word: a.wait.unexpected.word })}</span>
+        </div>
+      )}
       {mcp && <span className="tag mcp-mark">{mcp}</span>}
       {/* what a tool approval allows is read whole (never cut to two lines); another question's lead is its first lines */}
       {lead && (a.kind === "approval" ? <pre className="approval-detail needs-detail">{lead}</pre> : <div className="needs-lead">{questionHead(lead).head}</div>)}
@@ -225,11 +240,12 @@ function UnlistedApproval(props: { approval: PendingApproval; onOpenTask: (id: s
 }
 
 /**
- * The questions that cannot be answered now (`Ask.deferred`), under 待機中: a line each with its title and why it waits. A confirmation
+ * The question rows of 待機中 (`waitingAskRows`): the ones that cannot be answered now (`Ask.deferred`) and the waits that go on
+ * by themselves, a line each with its title and why it waits. A confirmation
  * put off for later can be checked or taken back to 要対応; one that waits on another (blocked) opens its Task's conversation.
  */
-export function DeferredList(props: { asks: Ask[]; workspaces: Workspace[]; onAnswer: (ask: Ask, a: AskAnswer) => Promise<void>; onOpenTask: (id: string) => void; now?: number }) {
-  const rows = deferredRows(props.asks);
+export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen lists by themselves: their own waits are not a row again (`waitingAskRows`). */ taskIds?: ReadonlySet<string>; workspaces: Workspace[]; onAnswer: (ask: Ask, a: AskAnswer) => Promise<void>; onOpenTask: (id: string) => void; now?: number }) {
+  const rows = waitingAskRows(props.asks, props.taskIds ?? new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const press = async (a: Ask, ans: AskAnswer) => {
     setBusy(a.id);
@@ -251,7 +267,8 @@ export function DeferredList(props: { asks: Ask[]; workspaces: Workspace[]; onAn
                 {/* what the buttons below answer: a put-off confirmation is checked on its Issue, so its text is read first */}
                 {/* a put-off confirmation is checked from here, so its text is whole; another question's is its first lines */}
                 {(askCardParts(a).question ?? a.reason) && (a.deferred === "later" ? <div className="needs-whole">{askCardParts(a).question ?? a.reason}</div> : <div className="needs-lead">{questionHead(askCardParts(a).question ?? a.reason ?? "").head}</div>)}
-                <div className="needs-why m">{deferredLine(a)}</div>
+                {/* a wait that goes on by itself says why in its lead (its reason) */}
+                {a.deferred && <div className="needs-why m">{deferredLine(a)}</div>}
                 <div className="ask-buttons">
                   {a.deferred === "later" &&
                     answerButtons(a)

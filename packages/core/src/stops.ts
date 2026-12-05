@@ -2,6 +2,8 @@ import { HUMAN_STOP_REASONS, personWait, RunnerId, StopRecord, taskSummary, type
 import { z } from "zod";
 import type { Db } from "./db.ts";
 import { presetReplies } from "./presets.ts";
+import { markUsual, usualWaits } from "./wait-usual.ts";
+import { type MarkEnv, markWaitFacts } from "./wait-owner.ts";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 
 /**
@@ -350,10 +352,12 @@ export function stopRecordsFor(db: Db, task: Task): StopRecord[] {
  * schedule (their newer stop is not this Task's last stop). A Task with no stop record of its own, or that waits on no one (`personWait`), is left out. The mark
  * only carries what the stop was; whether the person is wanted is the Task's outcome.
  */
-export function stopMarks(db: Db, tasks: Task[], now: number): Record<string, TaskStopMark> {
+export function stopMarks(db: Db, tasks: Task[], now: number, env: MarkEnv = {}): Record<string, TaskStopMark> {
   const out: Record<string, TaskStopMark> = {};
   const replies = presetReplies(db, now);
   const records = db.listStopRecordsOfStopped();
+  // what each kind of wait usually takes is read once for the call, and only when a wait of a job or a promotion is among them
+  let stats: ReturnType<typeof usualWaits> | undefined;
   for (const t of tasks) {
     const own = records.get(t.id);
     // a Task that waits on no one (reviewed, at work, or an outcome that needs nothing) has no mark; the mark is for showing
@@ -361,14 +365,14 @@ export function stopMarks(db: Db, tasks: Task[], now: number): Record<string, Ta
     // listStopRecordsOfStopped narrows in SQL (for speed); this decides again by the Tasks passed in.
     if (!own || personWait(t) === "none") continue;
     const mark = lastStopMark(own);
-    if (mark) out[t.id] = { ...mark, replies: replies.get(mark.reason) ?? [] };
+    if (mark) out[t.id] = { ...mark, ...markWaitFacts(db, t, mark, own, now, env), usual: markUsual(db, () => (stats ??= usualWaits(db, now)), mark.conditions, own), replies: replies.get(mark.reason) ?? [] };
   }
   return out;
 }
 
 /** The Tasks as `GET /api/tasks` lists them: each summary with its `stop` from `stopMarks`; a Task with no mark gets no `stop` field. */
-export function tasksWithStops(db: Db, tasks: Task[]): TaskListItem[] {
-  const marks = stopMarks(db, tasks, Date.now());
+export function tasksWithStops(db: Db, tasks: Task[], env?: MarkEnv): TaskListItem[] {
+  const marks = stopMarks(db, tasks, Date.now(), env);
   return tasks.map((t) => {
     const stop = marks[t.id];
     return stop ? { ...taskSummary(t), stop } : taskSummary(t);

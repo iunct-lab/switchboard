@@ -9,12 +9,12 @@
 import { otherMachineOf } from "./machine.ts";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { personWait, waitOver, type QuotaAndResumeSettings, type StopRecord, type Task, type WaitRecord } from "@switchboard/protocol";
+import { personWait, waitOver, type QuotaAndResumeSettings, type StopRecord, type StopSummary, type Task, type WaitRecord } from "@switchboard/protocol";
 import { WaitFile, waitsOnPerson } from "../../../ops-kit/src/wait.ts";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import type { Db } from "./db.ts";
 import { AFTER_CHECK_MS, STOP_WAITS_MS } from "./depends-resume.ts";
-import { AFTER_KEY, issueOf, openStops, RUNNER_LIMIT_KEY, spanText, stopRecordsFor, WAIT_KEY } from "./stops.ts";
+import { AFTER_KEY, issueOf, openStops, RUNNER_LIMIT_KEY, spanText, stopKey, stopRecordsFor, WAIT_KEY } from "./stops.ts";
 import { isWorking } from "./task-status.ts";
 import type { TaskManager } from "./tasks/manager.ts";
 
@@ -86,7 +86,55 @@ export const waitAnswerNext = (others: string[]): string => (others.length ? `${
 /** What the question says when only a stop that is retrying makes the wait: it goes on by itself, so the one answer is to stop it. */
 export const WAIT_RETRYING_NEXT = `${WAIT_STOP_NEXT}（再試行中なので、待ち続けるならこのまま何もしない）`;
 /** The action an answer leaves on each stop of the wait `key`, cut as a stop's action is stored. */
-export const waitAnswerAction = (action: typeof WAIT_STOPPED_ACTION | typeof WAIT_KEPT_ACTION, key: string): string => `${action}: ${key}`.slice(0, 200);
+export const waitAnswerAction = (action: typeof WAIT_STOPPED_ACTION | typeof WAIT_KEPT_ACTION | typeof WAIT_CONTINUED_ACTION, key: string): string => `${action}: ${key}`.slice(0, 200);
+
+/**
+ * A wait whose conditions all met but that nothing resumed (`waitmet:<task>:<stop key>@<when>`): the two answers, and what
+ * each leaves in the stop's actions. 片づける is 止める (`WAIT_STOPPED_ACTION`): the stop is resolved and nothing resumes it.
+ */
+export const WAIT_CONTINUE_CHOICE = "続ける";
+export const WAIT_CLEAR_CHOICE = "片づける";
+export const WAIT_CONTINUED_ACTION = "利用者が続けると答えた";
+const WAIT_MET_CONTINUE_NEXT = `${WAIT_CONTINUE_CHOICE}: 済んだ条件を伝えて、中断した箇所から 1 回だけ続けさせる`;
+const WAIT_MET_CLEAR_NEXT = `${WAIT_CLEAR_CHOICE}: この停止を片づけ、再開しない`;
+
+/** A condition's key in the screen's words: a pull request, an Issue or the job asked for, as the screen words them; any other key as it is. */
+const conditionWord = (key: string): string => {
+  const m = WAIT_KEY.exec(key);
+  return m ? (m[1] === "job" ? `頼んだ仕事 ${key}` : `${m[1] === "pr" ? "PR" : "Issue"} #${m[2]}`) : key;
+};
+
+/** The id of the question for a stop whose conditions all met: its series key (the NUL that joins its parts shown as `|`) and when it last changed. */
+export const waitMetAskId = (taskId: string, stop: Pick<StopSummary, "key" | "lastAt">): string => `waitmet:${taskId}:${stop.key.replaceAll("\u0000", "|")}@${stop.lastAt}`;
+
+/** The Task and the stop series a `waitmet:` id names (the series key as the id writes it). */
+export const waitMetOfAskId = (id: string): { taskId: string; key: string } | null => {
+  if (!id.startsWith("waitmet:")) return null;
+  const rest = id.slice("waitmet:".length);
+  const colon = rest.indexOf(":");
+  const at = rest.lastIndexOf("@");
+  return colon > 0 && at > colon + 1 ? { taskId: rest.slice(0, colon), key: rest.slice(colon + 1, at) } : null;
+};
+
+/** The Task's open stop of the series `key` (as a `waitmet:` id writes it) that waits on conditions that are all met: what 続ける / 片づける act on. null when it is not one any more. */
+export const metStopOf = (records: StopRecord[], taskId: string, key: string): StopRecord | null =>
+  openStops(records).find((s) => s.work.taskId === taskId && s.state === "waiting" && stopKey(s).replaceAll("\u0000", "|") === key && s.conditions.length > 0 && s.conditions.every((c) => c.met)) ?? null;
+
+/** Every open stop of the Task that waits on conditions that are all met (several series, or several ids of one series): what one answer to a `waitmet:` question settles. */
+export const metStopsOf = (records: StopRecord[], taskId: string): StopRecord[] =>
+  openStops(records).filter((s) => s.work.taskId === taskId && s.state === "waiting" && s.conditions.length > 0 && s.conditions.every((c) => c.met));
+
+/** The words of the question for a stop whose conditions all met. `superseded`: a later stage Task of its Issue started, which 続ける would not belong to, so only 片づける is offered. */
+export function waitMetWords(stop: Pick<StopSummary, "conditions" | "lastAt">, superseded: boolean): { reason: string; choices: string[]; next: string } {
+  const met = stop.conditions.filter((c) => c.met && c.key !== AFTER_KEY).map((c) => conditionWord(c.key));
+  const word = met.length ? met.join("、") : stop.conditions.map((c) => conditionWord(c.key)).join("、");
+  const at = new Date(stop.lastAt).toISOString().slice(0, 16).replace("T", " ");
+  return {
+    reason: `条件が済んだ: ${word} が ${at} UTC に済んだが再開していない`,
+    choices: superseded ? [WAIT_CLEAR_CHOICE] : [WAIT_CONTINUE_CHOICE, WAIT_CLEAR_CHOICE],
+    next: superseded ? WAIT_MET_CLEAR_NEXT : `${WAIT_MET_CONTINUE_NEXT} / ${WAIT_MET_CLEAR_NEXT}`,
+  };
+}
 
 /** One wait an open stop makes, before its times: `until` gives the limit from when the wait began. */
 type StopWait = Pick<WaitRecord, "kind" | "key" | "label"> & { until: (since: number, b: WaitBounds) => number };
@@ -141,10 +189,11 @@ export const stoppedWait = (stops: StopRecord[], taskId: string, key: string): b
   return [...latest.values()].some((s) => s.state === "resolved" && s.work.taskId === taskId && stopWaits(s).some((w) => w.key === key) && s.actions.some((a) => a.what.startsWith(WAIT_STOPPED_ACTION)));
 };
 
-/** The Task and the wait's key a wait question's id names (`waitover:<task>:<key>@<until>`): the key may hold `:`, never ends in `@<until>`. */
+/** The Task and the wait's key a wait question's id names (`waitover:<task>:<key>@<until>`, or `waitodd:` for a wait longer than usual): the key may hold `:`, never ends in `@<until>`. */
 export const waitOfAskId = (id: string): { taskId: string; key: string } | null => {
-  if (!id.startsWith("waitover:")) return null;
-  const rest = id.slice("waitover:".length);
+  const prefix = /^wait(?:over|odd):/.exec(id)?.[0];
+  if (!prefix) return null;
+  const rest = id.slice(prefix.length);
   const colon = rest.indexOf(":");
   const at = rest.lastIndexOf("@");
   return colon > 0 && at > colon + 1 ? { taskId: rest.slice(0, colon), key: rest.slice(colon + 1, at) } : null;

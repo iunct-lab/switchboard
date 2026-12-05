@@ -1,7 +1,7 @@
 import { isWorkMachine, otherMachineOf } from "../machine.ts";
 import { existsSync } from "node:fs";
 import { configAsks } from "./workspace-config.ts";
-import { personWait, taskLane, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
+import { personWait, taskLane, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, type Task, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
 import { subjectsOf } from "../approval.ts";
 import { unusableWorkspaces } from "../workspace-clone.ts";
 import { grantHeadKey, parseMergeGrants, type GrantHeads } from "../merge-grants.ts";
@@ -13,7 +13,11 @@ import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision, setAnswerHeads } from "../backlog-edit.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import { drainNote, promotionNote, tagCiNote } from "../promotion.ts";
-import { lastStopMark, reduceStops } from "../stops.ts";
+import { AFTER_KEY, lastStopMark, reduceStops } from "../stops.ts";
+import { markUsual, usualWaits } from "../wait-usual.ts";
+import { dbPeers, markWaitFacts, waitMarkEnv } from "../wait-owner.ts";
+import { dependsResumePrompt } from "../depends-resume.ts";
+import { ResumeSupersededError } from "../tasks/state.ts";
 import { replyAsks } from "../asks-reply.ts";
 import { stopsAnswered } from "../stop-answer.ts";
 import { approvalBatches, approvalWindowNote, BatchAnswers } from "../approval-batch.ts";
@@ -22,7 +26,7 @@ import { LATER_KEY, setLater, withDeferred, type Later } from "../asks-deferred.
 import { readPrFacts } from "../remote-heads.ts";
 import { gateRecordsOf, STACK_GATE_LOOKBACK_MS } from "../gate-records.ts";
 import { closedHits, noticeAsks, type NoticeRecord } from "../asks-notices.ts";
-import { boundsOf, readWaitFiles, refreshTaskWaits, stoppedWait, stopsOfWait, WAIT_KEPT_ACTION, WAIT_STOP_CHOICE, WAIT_STOPPED_ACTION, waitAnswerAction, waitOfAskId, waitsDirOf, wokenCutStops } from "../waits.ts";
+import { boundsOf, metStopOf, metStopsOf, readWaitFiles, refreshTaskWaits, stoppedWait, stopsOfWait, WAIT_CLEAR_CHOICE, WAIT_CONTINUE_CHOICE, WAIT_CONTINUED_ACTION, WAIT_KEPT_ACTION, WAIT_STOP_CHOICE, WAIT_STOPPED_ACTION, waitAnswerAction, waitMetOfAskId, waitOfAskId, waitsDirOf, wokenCutStops } from "../waits.ts";
 import { checkPolicy, matchPolicies, readPolicies, recordUse, subjectChanges, writePolicies } from "../policies.ts";
 import { listRefusedDeltas } from "../uplink-s3.ts";
 import { listRefused } from "../backlog-upbox.ts";
@@ -161,20 +165,27 @@ const queueStallNotice = (sc: Pick<ServerContext, "db" | "settings" | "queueRunn
 export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" | "policyEnv" | "tasks" | "failed" | "mockupsOf" | "approvalPendingOf" | "tieAnswers" | "headMisses" | "batchAnswers" | "currentNotices" | "settings" | "queueRunning">): Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[] }> => {
   const now = Date.now();
   const b = await sc.readBacklog(false);
-  const live = new Map([...sc.db.listTasksUpdatedSince(now - ASK_HISTORY_MS), ...sc.db.listTasksWithResume(), ...sc.db.listTasksByStatus("waiting"), ...sc.db.listTasksByStatus("running"), ...sc.db.listTasksWithWaits(), ...sc.db.listTasksNeedingPerson()].map((t) => [t.id, t]));
+  const live = new Map([...sc.db.listTasksUpdatedSince(now - ASK_HISTORY_MS), ...sc.db.listTasksWithResume(), ...sc.db.listTasksByStatus("waiting"), ...sc.db.listTasksByStatus("running"), ...sc.db.listTasksWithWaits(), ...sc.db.listTasksNeedingPerson(), ...sc.db.listTasksOnWaits()].map((t) => [t.id, t]));
   const policy = sc.policyEnv(b);
   // each Task's stop records are read and reduced once in this call: asksFromTasks asks for a Task's stops several times, and the batches below read the same records
   const recorded = new Map<string, ReturnType<typeof sc.db.listStopRecords>>();
   const recordsOf = (id: string) => recorded.get(id) ?? recorded.set(id, sc.db.listStopRecords([id])).get(id)!;
   const reduced = new Map<string, ReturnType<typeof reduceStops>>();
+  let usual: ReturnType<typeof usualWaits> | undefined;
+  let markEnv: ReturnType<typeof waitMarkEnv> | undefined;
   const fromTasks = asksFromTasks({
     approvals: sc.tasks.pendingApprovals(),
     tasks: [...live.values()],
     lastTurnQuestions: (id) => sc.db.lastTurnQuestions(id),
     permissionEvents: (ids) => sc.db.listPermissionEvents(ids),
     stops: (t) => reduced.get(t.id) ?? reduced.set(t.id, reduceStops(recordsOf(t.id))).get(t.id)!,
+    stopMark: (t) => {
+      const mark = lastStopMark(recordsOf(t.id));
+      return mark && { ...mark, ...markWaitFacts(sc.db, t, mark, recordsOf(t.id), now, (markEnv ??= waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs))), laterStage: laterStageOf(sc.db, t), usual: markUsual(sc.db, () => (usual ??= usualWaits(sc.db, now)), mark.conditions, recordsOf(t.id)) };
+    },
     workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null,
     now,
+    peer: dbPeers(sc.db),
     resumeFailures: sc.failed,
     policy,
     mockups: sc.mockupsOf,
@@ -262,6 +273,59 @@ const answerWait = (sc: Pick<ServerContext, "db" | "tasks" | "settings" | "broad
   return { status: 200, body: { ask: { ...ask, state: "answered", changedAt: now, answers: [] }, already: false, changes: [] } satisfies AskAnswerResult };
 };
 
+/** Whether a later stage Task of the Task's Issue exists (`Db.lastStageTask` reads every Task, however old): 続ける would not belong to this one. */
+const laterStageOf = (db: ServerContext["db"], t: Pick<Task, "id" | "workspaceId" | "stage">): boolean => t.stage?.issue != null && t.workspaceId !== null && (db.lastStageTask(t.workspaceId, t.stage.issue)?.id ?? t.id) !== t.id;
+
+
+/**
+ * Answers the question for a stop whose conditions all met (`waitmet:`), on every open stop of the Task whose conditions
+ * all met, read again here and not taken from the question (the question names only the newest series): 片づける is 止める
+ * (the stops are resolved, nothing resumes them); 続ける records them resolved first, as `resumeDepends` does, and only then
+ * sends the one turn that says what was met, so a second answer, or the next `resumeDepends`, finds no open stop and sends
+ * nothing. A turn that cannot be sent puts the stops back to waiting with the reason. 続ける is refused once a later stage
+ * Task of the Task's Issue exists. Nothing is written when the choice or the stop is no longer there (409).
+ */
+const answerWaitMet = async (sc: Pick<ServerContext, "db" | "tasks">, ask: Ask, answer: AskAnswer): Promise<{ status: number; body: object }> => {
+  const changed = (error: string, current: Ask | null) => ({ status: 409, body: { error, changes: [error], current } satisfies AskChanged });
+  if (answer.kind !== "choice" || !ask.answers.includes("choice") || !ask.choices.includes(answer.choice)) return changed("選択肢が変わりました", ask);
+  const named = waitMetOfAskId(ask.id);
+  const task = named ? sc.db.getTask(named.taskId) : null;
+  const records = task && named && !otherMachineOf(task) ? sc.db.listStopRecords([task.id]) : [];
+  // the stop the question names, and every other open stop of the Task whose conditions all met: one answer settles them
+  // all, so none is left waiting unasked (the question names only the newest series) and no older id of a series stays open
+  const stops = task && named && metStopOf(records, task.id, named.key) ? metStopsOf(records, task.id) : [];
+  if (!task || !stops.length) return changed("問いがもうありません", null);
+  const now = Date.now();
+  const report = (stop: StopRecord, state: "resolved" | "waiting", what: string, ok: boolean) => {
+    const { id, work: _work, at: _at, answer: _answer, ...rest } = stop;
+    return { ...rest, id: id.slice(task.id.length + 1), state, actions: [...stop.actions, { attempt: stop.actions.length + 1, at: now, what, ok }].slice(-20) };
+  };
+  const recordAll = (state: "resolved" | "waiting", what: string, ok: boolean) => stops.forEach((s) => sc.tasks.recordStop(task.id, report(s, state, what, ok)));
+  const done = { ask: { ...ask, state: "answered" as const, changedAt: now, answers: [] }, already: false, changes: [] } satisfies AskAnswerResult;
+  if (answer.choice === WAIT_CLEAR_CHOICE) {
+    recordAll("resolved", waitAnswerAction(WAIT_STOPPED_ACTION, ask.id), true);
+    return { status: 200, body: done };
+  }
+  if (answer.choice !== WAIT_CONTINUE_CHOICE) return changed("選択肢が変わりました", ask);
+  // a later stage Task took the work over since the question was read: 続ける is not this Task's any more
+  if (laterStageOf(sc.db, task)) return changed("同じ Issue の後の工程 Task が始まっています。片づけるで答えてください", ask);
+  const conditions = stops.flatMap((s) => s.conditions);
+  const keys = [...new Set(conditions.map((c) => c.key).filter((k) => k !== AFTER_KEY))];
+  const afters = [...new Set(conditions.filter((c) => c.key === AFTER_KEY).map((c) => c.value))];
+  recordAll("resolved", waitAnswerAction(WAIT_CONTINUED_ACTION, ask.id), true);
+  try {
+    await sc.tasks.send(task.id, dependsResumePrompt(keys, afters), { daemon: true });
+  } catch (e) {
+    // a turn that came first (a reply, a planned resume) goes on without this one; any other failure puts the stop back
+    if (!(e instanceof ResumeSupersededError)) {
+      const why = String((e as Error)?.message ?? e).slice(0, 150);
+      recordAll("waiting", `続きを送れなかった: ${why}`, false);
+      return { status: 409, body: { error: `続きを送れませんでした: ${why}`, changes: [], current: ask } satisfies AskChanged };
+    }
+  }
+  return { status: 200, body: done };
+};
+
 /**
  * The person's own input in an answer to an Issue's question, apart from the lines the app puts in front of it: the chosen
  * option's own line (before its ` — 許可: `), its sentence and the memo, or the text; each a message of its own.
@@ -328,7 +392,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
     return { status: 200, body: { ask: { ...ask, state: release ? "open" : "held", deferred: release ? null : "later" }, already: false, changes: [] } satisfies AskAnswerResult };
   }
   // a wait past its limit is answered on the stops that make the wait, with no reply to the Task
-  if (ask.kind === "wait") return answerWait(sc, ask, answer);
+  if (ask.kind === "wait") return ask.id.startsWith("waitmet:") ? answerWaitMet(sc, ask, answer) : answerWait(sc, ask, answer);
   // a stop of a Task, with an Issue or without, is answered as a reply to that Task, in words or by its grant
   if (ask.task && (ask.kind === "stop" || (!ask.issue && (ask.kind === "approval" || ask.kind === "check")))) return sc.answerTask(id, ask, answer, by, via);
   if (ask.kind !== "decision" && ask.kind !== "confirmation") return { status: 422, body: { error: `${ask.kind} の問いにはここから答えられません` } };

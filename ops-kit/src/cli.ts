@@ -20,6 +20,7 @@ import { parseWaitArgs, runWait, WAIT_USAGE } from "./wait.ts";
 import { checkCompared, comparePrompt, leftoverRequests, parseCompared } from "./review-compare.ts";
 import { attackPrompt } from "./review-attack.ts";
 import { arbiterPrompt, checkRulings } from "./review-arbiter.ts";
+import { exhaustPrompt, isPlace } from "./review-exhaust.ts";
 import { isReviewer, REVIEW_RULES, REVIEWER_NOTE, type Reviewer } from "./review-note.ts";
 import { addedLines, handledFindings, oldPathHits, oldPathsItem, oldPathsReport, type Hit, type InlineComment } from "./review-material.ts";
 import { prepareReview, type PrepIo } from "./review-prep.ts";
@@ -162,11 +163,13 @@ ${DEPS_CHECK_USAGE}
   review-attack prompt
       攻める側のレビュー（実装したのとは別のランナーが、差分が変えた入口ごとに認証・認可・宛先・形式・利用者の承認のどの検査が無いかを読む）の指示を出す。
       攻撃の手順（シナリオの列・ペイロード・コマンドの全文）は書かせず、無い検査・入れる場所・既存の防御を書かせる。出力は ### Findings / ### Entries read / ### Verdict。設定ファイルは要らない。exit 2 = 使い方の誤り
-  review-arbiter prompt [--follow-up]
+  review-arbiter prompt
   review-arbiter check <ファイル>
-      対立した指摘を 1 回で裁定する監督者のサブエージェントのための道具。prompt は指示（材料 _review/ だけを読み PR を読み直さない・観点が見られたか・指摘ごとに書かれたルールで裁定・拠れるルールが無ければ実装者の側）を出し、
-      --follow-up は裁定の後の修正の差分と裁定した指摘だけを見る 2 回目の指示を出す。出力は ### Rulings（- [implementer|reviewer] path:line — rule: <path:line か節の名前|none>）と ### Viewpoints（観点ごとに covered|missing）。
-      check は出力を読み、rule が none の reviewer の行は implementer として読む。reviewer の側の行か missing の観点があればその行を出して exit 1、無ければ exit 0、節が無い・読めない行があれば exit 2（使い方の誤りも 2）。設定ファイルは要らない
+      割れた指摘・実装者がコミットを積まずに閉じた blocker・should-fix・出し切りの回の指摘を 1 回で裁定する監督者のサブエージェントのための道具。prompt は指示（材料 _review/ だけを読み PR を読み直さない・観点が見られたか・指摘ごとに書かれたルールで裁定・拠れるルールが無ければ実装者の側。Not fixed: の指摘は、実装者が直すなら裁かず、コミットを積まずに閉じたなら裁く）を出す（引数は取らない）。
+      出力は ### Rulings（- [implementer|reviewer|in|out] path:line — rule: <path:line か節の名前|none>。in・out は出し切りの回の指摘で、受け入れ条件・守る条件の内か外か）と ### Viewpoints（観点ごとに covered|missing）。
+      check は出力を読み、rule が none の reviewer・in の行と、implementer・out の行は閉じた側として読む。reviewer・in の側の行か missing の観点があればその行を出して exit 1、無ければ exit 0、節が無い・読めない行があれば exit 2（使い方の誤りも 2）。設定ファイルは要らない
+  review-exhaust prompt <path:line> <前の指摘のファイル>
+      同じ論点に「直っていない」が 2 回目に付いたとき、その論点だけの残りの壊れるケースを全部（落ちるテストつきで）出させる回（ops-kit job request review --as exhaust）の指示を出す。<path:line> は論点の場所、ファイルは前の回のその論点の指摘の行（指示にそのまま載せる）。PR 全体は読み直させない。出力は主レビューと同じ ### Findings（Disputes: / Not fixed: は付けない）。設定ファイルは要らない。exit 2 = 場所の形が違う・ファイルが読めない・使い方の誤り
   review-compare prompt
   review-compare check <ファイル>
   review-compare leftovers <ファイル> --source <経路> --out <ディレクトリ>
@@ -410,13 +413,26 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
     out(attackPrompt());
     return 0;
   }
+  if (command === "review-exhaust") {
+    const [sub, place, file, ...extra] = rest;
+    if (sub !== "prompt" || !place || !file || extra.length > 0 || !isPlace(place)) return usage(err, "review-exhaust prompt <path:line> <前の指摘のファイル>", 2);
+    let earlier: string;
+    try {
+      earlier = readFileSync(file, "utf8");
+    } catch (e) {
+      err((e as Error).message);
+      return 2;
+    }
+    out(exhaustPrompt(place, earlier));
+    return 0;
+  }
   if (command === "review-arbiter") {
     const [sub, ...args] = rest;
-    if (sub === "prompt" && (args.length === 0 || (args.length === 1 && args[0] === "--follow-up"))) {
-      out(arbiterPrompt(args.length === 1));
+    if (sub === "prompt" && args.length === 0) {
+      out(arbiterPrompt());
       return 0;
     }
-    if (sub !== "check" || args.length !== 1) return usage(err, "review-arbiter prompt [--follow-up] | review-arbiter check <ファイル>", 2);
+    if (sub !== "check" || args.length !== 1) return usage(err, "review-arbiter prompt | review-arbiter check <ファイル>", 2);
     let text: string;
     try {
       text = readFileSync(args[0]!, "utf8");

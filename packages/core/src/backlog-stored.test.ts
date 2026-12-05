@@ -14,6 +14,7 @@ import { asksFromBacklog } from "./asks.ts";
 import { overlapLine, turnWorks } from "./backlog-overlap.ts";
 import { readOthers, storedMaterial } from "../../../scripts/parallel-guard.ts";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
+import { appAnswered } from "./answers-harness.ts";
 
 // The backlog read from what the last import stored: no GitHub involved — readStoredBacklog takes no gh at all.
 
@@ -135,6 +136,9 @@ test("questions, reports and answers are read from every stored comment, a Task'
     issue(12, ["type:pbi"], { subIssues: [120] }), item(12, { Status: "In progress" }), issue(120, ["type:task", "needs-decision"]),
     comment(120, "c5", "## 判断待ち\nTask の問い", "2026-10-05T00:00:00Z"),
   ]);
+  // the Task's ## 回答 is only a comment on the service until the app has its own record of writing it
+  expect(byNumber(ws)[11]!.answeredAt).toBeNull();
+  appAnswered(db, SOURCE);
   const items = byNumber(ws);
   expect(items[10]).toMatchObject({ stage: "needs-decision", decision: { body: "## 判断待ち\n今の問い", at: "2026-10-03T00:00:00Z", issue: 10 } });
   expect(items[11]).toMatchObject({ stage: "in-progress", report: { body: "## 状況\n動いている" }, answeredAt: "2026-10-04T00:00:00Z", decision: null });
@@ -1143,6 +1147,8 @@ describe("questions the work goes on from with their recommendation", () => {
     expect(proceedingAnswer(hand, { at: q2 })?.body).toBe("## 回答\nB で");
 
     const ws = imported([issue(7, ["type:pbi"], { subIssues: [901, 902] }), item(7, { Status: "Ready" }), comment(7, "c1", GO, q1), comment(7, "c2", confirm, "2026-10-05T12:00:00Z")]);
+    expect(read(ws).proceeding).toMatchObject([{ issue: { number: 7 }, answer: null }]);
+    appAnswered(db, SOURCE);
     const b = read(ws);
     expect(b.items[0]).toMatchObject({ number: 7, answeredAt: null });
     expect(b.proceeding).toMatchObject([{ issue: { number: 7 }, answer: { at: "2026-10-05T12:00:00Z" } }]);

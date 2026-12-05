@@ -12,7 +12,7 @@ import { prereqState, type WaitTarget, waitsOf } from "./backlog-waits.ts";
 import { pickNext, heldIn, isUnblocked } from "./backlog-pick.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { withOverlap, overlapHolderLines, overlapLine, isOverlapLine, isOverlapped, swapOverlapLines, overlapLinesUnder } from "./backlog-overlap.ts";
-import { FAKE_ORIGIN, STOPPED, backlogNextSchedule, boot, fixtureStage, getQueue, holdingClaude, item, metaId, metaName, putQueue, refreshed, releaseBody, resumeTried, runSchedule, scheduleLogAll, start, startedTasks, subTask, sweepAll, until, useBacklogDaemon, wait, waitsGh, waitsOfItem, withProcesses } from "./api-test-harness.ts";
+import { FAKE_ORIGIN, STOPPED, appAnswered, backlogNextSchedule, boot, fixtureStage, getQueue, holdingClaude, item, metaId, metaName, putQueue, refreshed, releaseBody, resumeTried, runSchedule, scheduleLogAll, start, startedTasks, subTask, sweepAll, until, useBacklogDaemon, wait, waitsGh, waitsOfItem, withProcesses } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -86,12 +86,30 @@ describe("backlog waiting", () => {
   test("waiting: a later ## 回答 clears the wait", async () => {
     const fake = waitsGh({ i307: [[releaseBody("後回し", [778]), STOPPED], ["## 回答\n\nA で", LATER]] }, openPrMerged);
     const base = await boot(fake.gh);
+    // a ## 回答 written on the service clears nothing; one the app wrote does
+    expect((await waitsOfItem(base, 307)).waits).not.toEqual([]);
+    appAnswered();
     expect((await waitsOfItem(base, 307)).waits).toEqual([]);
+  });
+
+  test("waiting: a ## 回答 that is only a comment on the service leaves the wait, its target's state and what the import asks for as they were", async () => {
+    const read = async (answer: boolean) => {
+      const fake = waitsGh({ i307: [[releaseBody("後回し", [778]), STOPPED], ...(answer ? [["## 回答\n\nA で", LATER] as [string, string]] : [])] }, { w778: { __typename: "PullRequest", state: "MERGED" } });
+      const it = await waitsOfItem(await boot(fake.gh), 307);
+      const out = { waits: it.waits, events: it.events.map((e) => e.key).filter((k) => k.startsWith("wait-closed")), asked: fake.waitsCalls.length };
+      await core!.stop(); core = undefined;
+      rmSync(home!, { recursive: true, force: true });
+      return out;
+    };
+    const without = await read(false);
+    expect(without.asked).toBeGreaterThan(0);
+    expect(await read(true)).toEqual(without);
   });
 
   test("waiting: a Ready PBI carries its waits too, and its newest ## 回答 (what lets 返事待ち go), and nothing else from its comments", async () => {
     const fake = waitsGh({ i304: [["## 状況\n### 済んだこと", "2026-09-29T00:00:00Z"], ["## 回答\n\nA", "2026-09-29T01:00:00Z"], [releaseBody("後回し", [778]), STOPPED]] }, openPrMerged);
     const base = await boot(fake.gh);
+    appAnswered();
     expect(await waitsOfItem(base, 304)).toMatchObject({ stage: "ready", waits: [wait(778, "pr", false)], report: null, decision: null, answeredAt: "2026-09-29T01:00:00Z" });
   });
 

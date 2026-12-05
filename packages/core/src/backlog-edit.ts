@@ -12,6 +12,7 @@ import { fieldValue, UsageError, type Field } from "../../../ops-kit/src/set.ts"
 import { syncsGithub } from "./backlog-gh.ts";
 import { criteria, confirmationsOf } from "./backlog-item.ts";
 import { DECISION_HEADING, ANSWER_HEADING, HOLD_HEADING, proceedingAnswer, type Comment } from "./backlog-comments.ts";
+import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
 import { shown, projectItemOf, issueRecord, shownRecords, givenOnScreen } from "./backlog-stored.ts";
 import { grantHeadsOf, type GrantHeads } from "./merge-grants.ts";
 
@@ -289,14 +290,21 @@ function comment(issue: BacklogRecord, n: number, body: string, now: number, ext
   return { record: { objectKind: "comment", externalId: id, local }, op: { issue: issue.externalId, targetKind: "comment", target: id, kind: "comment", payload: { body, ...extra } } };
 }
 
-/** Issue n's comments as shown (one written here and not sent yet too), oldest first: what its questions and answers are read from. */
+/**
+ * Issue n's comments as the app judges by them (one written here and not sent yet too), oldest first: what its questions
+ * and answers are read from. The answers are the ones the app wrote (judgedComments): a `## 回答` that is only a comment
+ * on the service does not close a question, so the person can still answer it here.
+ */
 function shownComments(db: Db, source: BacklogSource, n: number): Comment[] {
-  return shownRecords(db, source)
-    .flatMap((r) => {
-      const c = r.objectKind === "comment" ? (r.remote as BacklogCommentData | null) : null;
-      return c && c.issue === n ? [{ body: c.body, createdAt: c.createdAt }] : [];
-    })
-    .sort((x, y) => Date.parse(x.createdAt) - Date.parse(y.createdAt));
+  const records = shownRecords(db, source);
+  const own = issueRecord(db, source, n)?.externalId;
+  const sentAt = new Map(records.flatMap((r) => (r.objectKind === "comment" && r.remote ? [[r.externalId, (r.remote as BacklogCommentData).createdAt] as const] : [])));
+  const answers = recordedAnswers(db.listBacklogAnswerOperations(source, ANSWER_HEADING), (id) => (id === own ? n : undefined), (id) => sentAt.get(id)).get(n) ?? [];
+  const stored = records.flatMap((r) => {
+    const c = r.objectKind === "comment" ? (r.remote as BacklogCommentData | null) : null;
+    return c && c.issue === n ? [{ body: c.body, createdAt: c.createdAt }] : [];
+  });
+  return judgedComments(stored, answers);
 }
 
 /**
@@ -370,10 +378,13 @@ export function screenAnswer(db: Db, source: BacklogSource, n: number): { issue:
   const records = shownRecords(db, source);
   const item = records.find((r) => r.objectKind === "issue" && (r.remote as BacklogIssueData | null)?.number === n)?.remote as BacklogIssueData | undefined;
   const want = new Set([n, ...(item?.subIssues ?? [])]);
+  // the newest among the answers the app wrote: a `## 回答` that is only a comment on the service is not an answer, so
+  // one written there after the person's does not stand in front of it
+  const wrote = new Set(db.listBacklogAnswerOperations(source, ANSWER_HEADING).filter(isRecordedAnswer).map((o) => o.target));
   const last = records
     .flatMap((r) => {
       const c = r.objectKind === "comment" ? (r.remote as BacklogCommentData | null) : null;
-      return c && want.has(c.issue) && c.body.trimStart().startsWith(ANSWER_HEADING) ? [{ id: r.externalId, ...c }] : [];
+      return c && want.has(c.issue) && c.body.trimStart().startsWith(ANSWER_HEADING) && wrote.has(r.externalId) ? [{ id: r.externalId, ...c }] : [];
     })
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .at(-1);

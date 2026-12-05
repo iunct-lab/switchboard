@@ -9,7 +9,7 @@ import { HISTORICAL_RECHECK_KINDS } from "./merge-gate-records.ts";
 import fx from "./review-rounds.fixture.json";
 import { currentRepo } from "./repo.ts";
 import {
-  afterMergeRows, CANDIDATE_MAX_FIXES_PER_ROUND, CANDIDATE_MIN_PRS, CANDIDATE_MIN_ROUNDS, format, formatCandidates, githubTime, main, passesOf, parseTriage, readTable, repeatPaths, reviewCandidates, roundRows, roundsOf, tableRows, type PrComment, type RoundRow,
+  afterMergeRows, CANDIDATE_MAX_FIXES_PER_ROUND, CANDIDATE_MIN_PRS, CANDIDATE_MIN_ROUNDS, format, formatCandidates, formatLoopCounts, githubTime, loopCounts, main, passesOf, parseTriage, readTable, repeatPaths, reviewCandidates, roundRows, roundsOf, tableRows, type PrComment, type RoundRow,
 } from "./review-rounds";
 
 const SHA = (n: number) => String(n).padStart(40, "0");
@@ -87,8 +87,8 @@ const job = (id: number, pr: number, over: Partial<MergeHistory["jobs"][number]>
   repo: "o/r", head: SHA(1), base: null, as: null, kinds: [], taskRunner: "claude", result: findings ? { review: { findings, firstLine: "[claude] review" } } : null, ...over,
 });
 /** An arbiter job as the app records it at its end: no findings, the rulings it left (none on the reviewer's side by default: a pass). */
-const arbiter = (id: number, pr: number, over: Partial<MergeHistory["jobs"][number]> = {}, rulings: { reviewerSide?: string[]; missing?: string[] } = {}) =>
-  job(id, pr, { as: "arbiter", result: { review: { findings: [], firstLine: "[claude] arbiter", rulings: { reviewerSide: [], missing: [], unreadable: [], ...rulings } } }, ...over });
+const arbiter = (id: number, pr: number, over: Partial<MergeHistory["jobs"][number]> = {}, rulings: { missing?: string[]; unreadable?: string[] } = {}) =>
+  job(id, pr, { as: "arbiter", result: { review: { findings: [], firstLine: "[claude] arbiter", rulings: { reviewerSide: [], closed: [], missing: [], unreadable: [], ...rulings } } }, ...over });
 const finding = (path: string, severity = "nit") => ({ severity, path, line: 1 });
 
 describe("roundsOf (the review jobs of two merged PRs, from their real review comments)", () => {
@@ -127,8 +127,12 @@ describe("roundsOf (shapes)", () => {
       .toEqual([["review", 1], ["review", 0]]);
   });
 
+  test("an exhaust round is a round of the rule `review`, with its own findings", () => {
+    expect(rule([job(1, 1, {}, [finding("a.ts")]), job(2, 1, { as: "exhaust" }, [finding("a.ts"), finding("b.ts")])])).toEqual([["review", 1], ["review", 2]]);
+  });
+
   test("an arbiter job is one round of the rule `arbiter`, with no findings; the rule `recheck` rounds of jobs already recorded stay", () => {
-    expect(rule([arbiter(1, 1), arbiter(2, 1, {}, { reviewerSide: ["a.ts:1 x"] })])).toEqual([["arbiter", 0], ["arbiter", 0]]);
+    expect(rule([arbiter(1, 1), arbiter(2, 1, {}, { missing: ["size"] })])).toEqual([["arbiter", 0], ["arbiter", 0]]);
     expect(rule([job(3, 1, { as: "recheck", kinds: ["size"] }, [finding("a.ts", "blocker")])])).toEqual([["size", 1]]);
   });
 
@@ -147,13 +151,13 @@ describe("roundsOf (shapes)", () => {
 });
 
 describe("passesOf", () => {
-  test("a passing recheck command, and the arbiter's pass; not a failed one, a review run as recheck, a ruling for the reviewer, a missing viewpoint or an arbiter with no rulings", () => {
+  test("a passing recheck command, and the arbiter's pass; not a failed one, a review run as recheck, a line it could not read, a missing viewpoint or an arbiter with no rulings", () => {
     const passes = passesOf([
       job(1, 1, { kind: "recheck", kinds: ["migration"] }, null),
       arbiter(2, 1),
       job(3, 2, { as: "recheck", kinds: ["rescue"] }, []),
       job(4, 1, { kind: "recheck", kinds: ["security:lockfile"], status: "fail" }, null),
-      arbiter(5, 3, {}, { reviewerSide: ["a.ts:1 x"] }),
+      arbiter(5, 3, {}, { unreadable: ["?"] }),
       arbiter(6, 4, {}, { missing: ["size"] }),
       job(7, 5, { as: "arbiter" }),
       job(8, 6, { kinds: ["size"] }),
@@ -232,7 +236,7 @@ describe("repeatPaths and roundRows", () => {
 
   test("minutes until the pass: the arbiter from its first round's start to its pass; the main review to its last round", () => {
     const js = [
-      arbiter(1, 7, { startedAt: at("00:00:00"), endedAt: at("00:10:00") }, { reviewerSide: ["a.ts:1 x"] }),
+      arbiter(1, 7, { startedAt: at("00:00:00"), endedAt: at("00:10:00") }, { unreadable: ["?"] }),
       arbiter(2, 7, { startedAt: at("00:20:00"), endedAt: at("00:30:00") }, { missing: ["size"] }),
       arbiter(3, 7, { startedAt: at("00:40:00"), endedAt: at("01:00:00") }),
       job(4, 7, { startedAt: at("02:00:00"), endedAt: at("02:20:00") }, [finding("a.ts")]), job(5, 7, { startedAt: at("02:30:00"), endedAt: at("03:30:00") }),
@@ -245,7 +249,7 @@ describe("repeatPaths and roundRows", () => {
   test("the time until the pass ends inside the period: a later round or pass does not move it", () => {
     const js = [
       job(1, 8, { startedAt: at("23:00:00"), endedAt: at("23:30:00") }), job(2, 8, { startedAt: Date.parse("2026-11-02T04:00:00Z"), endedAt: Date.parse("2026-11-02T05:00:00Z") }),
-      arbiter(3, 8, { startedAt: at("23:00:00"), endedAt: at("23:10:00") }, { reviewerSide: ["a.ts:1 x"] }),
+      arbiter(3, 8, { startedAt: at("23:00:00"), endedAt: at("23:10:00") }, { unreadable: ["?"] }),
       arbiter(4, 8, { startedAt: Date.parse("2026-11-02T00:30:00Z"), endedAt: Date.parse("2026-11-02T01:00:00Z") }),
     ];
     const r = roundRows(roundsOf(js), [], passesOf(js), day);
@@ -332,6 +336,49 @@ const noGh = async (cmd: string[]) => {
   return "";
 };
 
+describe("loopCounts", () => {
+  const T = (min: number) => Date.parse("2026-11-10T00:00:00Z") + min * 60_000;
+  const period = { since: "2026-11-10T00:00:00Z", until: "2026-11-11T00:00:00Z" };
+  const at = (id: number, pr: number, start: number, end: number | null, over: Partial<MergeHistory["jobs"][number]> = {}) =>
+    job(id, pr, { startedAt: T(start), endedAt: end === null ? null : T(end), ...over });
+  const arb = (id: number, pr: number, start: number, end: number, over: Partial<MergeHistory["jobs"][number]> = {}) => at(id, pr, start, end, { as: "arbiter", ...over });
+
+  test("arbiterThreePlus counts the PRs with 3 arbiter jobs, not 2, and a PR of another repo apart", () => {
+    const jobs = [arb(1, 5, 0, 1), arb(2, 5, 10, 11), arb(3, 5, 20, 21), arb(4, 6, 0, 1), arb(5, 6, 10, 11), arb(6, 7, 0, 1, { repo: "o/x" }), arb(7, 7, 10, 11), arb(8, 7, 20, 21, { repo: "o/x" })];
+    expect(loopCounts(jobs, period).arbiterThreePlus).toBe(1);
+  });
+
+  test("arbiterWhileReview counts an arbiter begun before the main review or the attack of the same head ended", () => {
+    const jobs = [
+      at(1, 5, 0, 30), arb(2, 5, 10, 11), // main review still running: counted
+      at(3, 6, 0, 30, { as: "attack" }), arb(4, 6, 10, 11), // attack still running: counted
+      at(5, 7, 0, null, { as: "fallback" }), arb(6, 7, 10, 11), // not ended at all: counted
+      at(7, 8, 0, 5), arb(8, 8, 10, 11), // ended before: not counted
+      at(9, 9, 0, 30, { head: SHA(2) }), arb(10, 9, 10, 11), // another head: not counted
+      at(11, 10, 20, 30), arb(12, 10, 10, 11), // began after the arbiter: not counted
+    ];
+    expect(loopCounts(jobs, period).arbiterWhileReview).toBe(3);
+  });
+
+  test("reviewSameHead counts a main review on the head of an earlier passing main review, not another head or a failed one", () => {
+    const jobs = [
+      at(1, 5, 0, 5), at(2, 5, 10, 15), // same head after a pass: the 2nd counts
+      at(3, 6, 0, 5), at(4, 6, 10, 15, { head: SHA(2) }), // another head
+      at(5, 7, 0, 5, { status: "fail" }), at(6, 7, 10, 15), // the earlier one failed
+      at(7, 8, 0, 5, { as: "attack" }), at(8, 8, 10, 15), // the earlier one is not a main review
+      at(9, 9, 0, 5, { result: null }), at(10, 9, 10, 15), // the earlier one left no Findings section: it read nothing
+    ];
+    expect(loopCounts(jobs, period).reviewSameHead).toBe(1);
+  });
+
+  test("a job begun outside the period is not counted, and the lines say the numbers", () => {
+    const late = (j: MergeHistory["jobs"][number]) => ({ ...j, startedAt: j.startedAt + 2 * 86_400_000 });
+    const jobs = [at(1, 5, 0, 5), late(at(2, 5, 10, 15))];
+    expect(loopCounts(jobs, period).reviewSameHead).toBe(0);
+    expect(formatLoopCounts({ arbiterThreePlus: 1, arbiterWhileReview: 2, reviewSameHead: 3 }).map((l) => l.split("\t")[1])).toEqual(["1", "2", "3"]);
+  });
+});
+
 describe("readTable and main", () => {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "switchboard.rr.test."));
   writeFileSync(join(dir, "key"), "k\n");
@@ -365,6 +412,22 @@ describe("readTable and main", () => {
     };
     const { reverts } = await readTable(3, currentRepo(), now, git, records({ pulls: [pull] }));
     expect(reverts.map((r) => [r.sha, r.reverted])).toEqual([[R, [41]]]);
+  });
+
+  test("main prints the three loop lines under the table and writes them to --json as loops", async () => {
+    const out: string[] = [];
+    const log = console.log;
+    console.log = (l: string) => void out.push(l);
+    const file = join(dir, "loops.json");
+    const t = Date.parse("2026-11-19T00:00:00Z");
+    const jobs = [job(1, 5, { startedAt: t, endedAt: t + 60_000 }), job(2, 5, { startedAt: t + 120_000, endedAt: t + 180_000 })];
+    try {
+      expect(await main(["--days", "3", "--json", file], now, noGh, records({ jobs, since: Date.parse("2026-11-01T00:00:00Z") }))).toBe(0);
+    } finally {
+      console.log = log;
+    }
+    expect(out.slice(-3).map((l) => l.split("\t")[1])).toEqual(["0", "0", "1"]);
+    expect(JSON.parse(readFileSync(file, "utf8")).loops).toEqual({ arbiterThreePlus: 0, arbiterWhileReview: 0, reviewSameHead: 1 });
   });
 
   test("bad arguments exit 2", async () => {

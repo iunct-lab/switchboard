@@ -34,18 +34,18 @@ export const JobResult = z.object({
   /** What a tag CI run records: whether the tag's commit (the job's `head`) passed. Only a run that judged it leaves this; a run that was cut, or did not judge the commit, leaves none. */
   tagCi: z.object({ ok: z.boolean() }).optional(),
   review: z.object({
-    /** `repeat`: the output's line ends with `Repeat of: <path:line>` (a finding the implementer's answer and the reviewer split on; the supervisor rules on it). No `repeat` = not split. */
-    findings: z.array(z.object({ severity: FindingSeverity, path: z.string(), line: z.number(), repeat: z.boolean().optional() })),
+    /** `disputed`: the output's line ends with `Disputes: <path:line>` (a finding the implementer's answer and the reviewer split on; the supervisor rules on it). `notFixed`: it ends with `Not fixed: <path:line>` (the implementer says it fixed the earlier finding and the code still has it; no one rules on it while the implementer fixes it as any finding; the supervisor rules on it when the implementer closes it without a commit). Neither = an ordinary finding. */
+    findings: z.array(z.object({ severity: FindingSeverity, path: z.string(), line: z.number(), disputed: z.boolean().optional(), notFixed: z.boolean().optional() })),
     /** How many blocker or should-fix lines the output has that the record could not keep as findings: off the line shape (any line of the Findings section naming a blocking weight), after the section with a bracketed weight, or past the cap; 1 also for a Findings section with neither a finding nor `- none`. Absent = 0. Meant for the merge verdict to stop on a round with any (`openFindingsOf`). */
     unreadable: z.number().optional(),
     firstLine: z.string(),
-    /** An arbiter's output (`as: "arbiter"`): the reviewer-side rulings (a `reviewer` ruling that names a rule), the viewpoints no round looked at, and the lines that could not be read. The merge verdict reads the arbiter's ruling here and nowhere else. */
-    rulings: z.object({ reviewerSide: z.array(z.string()), missing: z.array(z.string()), unreadable: z.array(z.string()) }).optional(),
+    /** An arbiter's output (`as: "arbiter"`): the reviewer-side rulings (`reviewer`, or `in` with a rule that is not `none`), the places of the findings it closed (`closed`: `path:line`; the implementer's side, out of scope; absent = none closed), the viewpoints no round looked at, and the lines that could not be read. The merge verdict reads the arbiter's ruling here and nowhere else. */
+    rulings: z.object({ reviewerSide: z.array(z.string()), closed: z.array(z.string()).optional(), missing: z.array(z.string()), unreadable: z.array(z.string()) }).optional(),
   }).optional(),
 });
 export type JobResult = z.infer<typeof JobResult>;
-/** Why a review is not the plain main review (`JobRequest`'s `as`): another runner for `fallback` / `audit`; `recheck` is read by the runner the recheck setting names; `attack` is a second review, by the runner `attackReviewer` names or by the other one when that one is at its usage limit; `arbiter` is the single ruling on findings the implementer disputed, read by the runner the recheck setting names, like a recheck. */
-export const ReviewAs = z.enum(["fallback", "recheck", "audit", "attack", "arbiter"]);
+/** Why a review is not the plain main review (`JobRequest`'s `as`): another runner for `fallback` / `audit`; `recheck` is read by the runner the recheck setting names; `attack` is a second review, by the runner `attackReviewer` names or by the other one when that one is at its usage limit; `arbiter` is the single ruling on findings the implementer disputed, read by the runner the recheck setting names, like a recheck; `exhaust` is the round after a finding's second `Not fixed:`, which lists the rest of the cases that break at that one place: the main reviewer reads it, and its findings stand as the main review's without replacing an earlier round. */
+export const ReviewAs = z.enum(["fallback", "recheck", "audit", "attack", "arbiter", "exhaust"]);
 export type ReviewAs = z.infer<typeof ReviewAs>;
 
 /** A job the daemon runs as its own child, not the Task's. Times are epoch ms. `summary`: status, exit code, the log's last lines and its path. */
@@ -101,7 +101,7 @@ export const JobRequest = z.discriminatedUnion("kind", [
     runner: z.enum(["codex", "claude"]).optional(),
     /**
      * Why this is not the plain main review: it stands in for one at its usage limit (`fallback`), it is the second
-     * reader of a recheck (`recheck`), it reads a merged PR again (`audit`), or it is the attacking-side review, by the runner `attackReviewer` names or the other one at that one's usage limit (`attack`). Without it, only the main reviewer runs.
+     * reader of a recheck (`recheck`), it reads a merged PR again (`audit`), or it is the attacking-side review, by the runner `attackReviewer` names or the other one at that one's usage limit (`attack`), or it is the round that lists the rest of the cases at one place (`exhaust`, the main reviewer's). Without it, only the main reviewer runs.
      */
     as: ReviewAs.optional(),
     /** The kinds a recheck reads (`as: "recheck"`, each one a recheck kind). Without them the review is recorded with none, and satisfies no kind's recheck. */

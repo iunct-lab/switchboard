@@ -1,7 +1,7 @@
 /**
  * The arbiter's single ruling on a review that did not settle by itself: a supervising sub-agent reads the material of the
- * earlier rounds (not the PR again) and, for each finding the implementer's answer was disputed on, says whose side the written
- * rules take. The instruction (`arbiterPrompt`) and the reader of its output (`checkRulings`) are here, in one file, so the shape
+ * earlier rounds (not the PR again) and, for each finding the implementer's answer was disputed on or the implementer closed without a fix
+ * and for each finding of the exhaust round, says whose side the written rules take (or whether it is in scope). The instruction (`arbiterPrompt`) and the reader of its output (`checkRulings`) are here, in one file, so the shape
  * of a line is written once. Printed by `ops-kit review-arbiter prompt`; checked by `ops-kit review-arbiter check <file>`.
  */
 export const RULINGS_HEADING = "### Rulings";
@@ -9,27 +9,29 @@ export const VIEWPOINTS_HEADING = "### Viewpoints";
 const NOTES_HEADING = "### Notes";
 
 const MATERIAL =
-  "Material, in `_review/`: `handled.md` (earlier findings with the implementer's replies), the output of each round of the review, `viewpoints.md` (the viewpoints the review was to look at), `tests/` (the tests the change added), `pbi.md` (the PBI: acceptance criteria, out of scope, decision log), `design-rules.md` (the repository's design rules) and the `docs/design` files that concern the places the findings point at.";
+  "Material, in `_review/`: `handled.md` (earlier findings with the implementer's replies), the output of each round of the review, `viewpoints.md` (the viewpoints the review was to look at), `tests/` (the tests the change added), `exhaust.md` (the output of the exhaust round, when there is one), `pbi.md` (the PBI: acceptance criteria, out of scope, decision log), `design-rules.md` (the repository's design rules) and the `docs/design` files that concern the places the findings point at.";
 
-export function arbiterPrompt(followUp: boolean): string {
+export function arbiterPrompt(): string {
   return [
-    followUp
-      ? "You gave a ruling on this review before, and the implementer has pushed fixes after it. This is the second and last round: read only the diff of those fixes (`_review/fix.range-diff`) and the findings you ruled on (`handled.md` and your earlier output). Do not read the pull request again from the start, and do not open findings you did not rule on."
-      : "You are the arbiter of a review whose findings the implementer disputed. Rule once. Do not hold a debate, and do not review the pull request again: do not read the whole diff and do not look for new findings.",
+    "You are the arbiter of a review. Rule once. Do not hold a debate, and do not review the pull request again: do not read the whole diff and do not look for new findings.",
     "",
     MATERIAL,
     "",
     "Read only that material; if a point needs the code, read the lines a finding names and no more.",
     "",
-    followUp
-      ? "For each finding you ruled for the reviewer, read the fix and say whether it does what the ruling asked: write the line as `[fixed]` when it does and keep it `[reviewer]` when it does not. A finding you ruled for the implementer stays that way and gets no line. Copy the `### Viewpoints` section of your earlier output unchanged (this round does not judge viewpoints again)."
-      : "1. Viewpoints: for each viewpoint in `viewpoints.md`, say whether the earlier rounds looked at it (`covered`) or not (`missing`). A viewpoint is `covered` only when a round's output names it or a finding or a test shows it was read.",
-    followUp ? "" : "2. Rulings: for each finding the implementer's reply disputed (one marked `Repeat of:` in `handled.md`, or one the reviewer raised again), decide by a rule that is written down, never by which side argued better: the README's Design rules, the PBI's acceptance criteria, out of scope and decision log, or a `docs/design` file at the place of the finding. Name the rule as `path:line` or the name of its section. If no written rule supports the reviewer, rule for the implementer and write `none`.",
+    "1. Viewpoints: for each viewpoint in `viewpoints.md`, say whether the earlier rounds looked at it (`covered`) or not (`missing`). A viewpoint is `covered` only when a round's output names it or a finding or a test shows it was read.",
+    "2. Rulings: rule on these findings, and no others:",
+    "   - a finding marked `Disputes:` (the reviewer raised it again against the implementer's answer);",
+    "   - a blocker or should-fix the implementer closed without pushing a commit (`handled.md`: the reply says not needed, or says it becomes an Issue);",
+    "   - a finding of the exhaust round (`_review/exhaust.md`, when there is one).",
+    "   A finding marked `Not fixed:` that the implementer fixes is not ruled on and gets no line: it is an ordinary finding. One the implementer closed without pushing a commit is the second kind above, and is ruled on.",
+    "   Decide each by a rule that is written down, never by which side argued better: the README's Design rules, the PBI's acceptance criteria, out of scope and decision log, or a `docs/design` file at the place of the finding. Name the rule as `path:line` or the name of its section. If no written rule supports the reviewer, rule for the implementer and write `none`.",
+    "   The side of the first two kinds is `implementer` or `reviewer`. The side of a finding of the exhaust round is `in` (inside an acceptance criterion or a condition to keep: name that criterion or condition as the rule) or `out` (outside both: write `none`).",
     "",
     "Output, and nothing before the first line of the first section:",
     RULINGS_HEADING,
-    "One line per finding (write `- none` when no finding was disputed):",
-    followUp ? "- [fixed|reviewer] `path:line` — rule: <the rule of your earlier ruling>" : "- [implementer|reviewer] `path:line` — rule: <path:line or the name of the section|none>",
+    "One line per finding (write `- none` when no finding was to be ruled on):",
+    "- [implementer|reviewer|in|out] `path:line` — rule: <path:line or the name of the section|none>",
     "",
     VIEWPOINTS_HEADING,
     "One line per viewpoint (write `- none` when `viewpoints.md` is empty):",
@@ -38,23 +40,28 @@ export function arbiterPrompt(followUp: boolean): string {
     `Anything else you want on record (what you read, what was not there, what you ran) goes after the two sections, under a \`${NOTES_HEADING}\` heading — never inside them.`,
     "",
     "This ruling is for the record the app keeps of the job; a comment copied to the pull request is for display only.",
-  ]
-    .filter((l, i, a) => !(l === "" && a[i - 1] === ""))
-    .join("\n");
+  ].join("\n");
 }
 
 /** The place is the finding's, as a review writes it: `path:line` or `path:line-line`. */
-export const RULING_ROW = /^- \[(implementer|reviewer|fixed)\] `([^`\t]+?:\d+(?:-\d+)?)` — rule: (.+)$/;
-/** A ruling row for the reviewer that names a rule: the finding stands until a follow-up round writes it `[fixed]`. */
+export const RULING_ROW = /^- \[(implementer|reviewer|in|out)\] `([^`\t]+?:\d+(?:-\d+)?)` — rule: (.+)$/;
+const ruleIsNone = (rule: string) => rule.trim().replace(/^`(.*)`$/, "$1").toLowerCase() === "none";
+/** A ruling row that stands for the reviewer: `reviewer`, or `in` (inside an acceptance criterion or a condition to keep), with a rule that is not `none`. */
 export function standsForReviewer(row: string): boolean {
   const m = RULING_ROW.exec(row);
-  return !!m && m[1] === "reviewer" && m[3]!.trim().replace(/^`(.*)`$/, "$1").toLowerCase() !== "none";
+  return !!m && (m[1] === "reviewer" || m[1] === "in") && !ruleIsNone(m[3]!);
+}
+/** The place of a ruling row's finding as `path:line` (a range `path:a-b` is `path:a`), for a row that closes the finding: the implementer's side, out of scope, or a `reviewer` / `in` row with no rule. */
+export function closedPlace(row: string): string | null {
+  const m = RULING_ROW.exec(row);
+  if (!m || standsForReviewer(row)) return null;
+  return m[2]!.replace(/-\d+$/, "");
 }
 
 const VIEWPOINT = /^- (.+?) — (covered|missing)$/;
 // A line of the notes that is still read as a row, whatever its marker (a bullet, a number, a table bar, none). The list
 // is the limit of what the notes are searched for; a ruling worded in any other way inside the notes is not read:
-// - it opens with a bracket, or with a side (`implementer`, `reviewer`, `fixed`), or has a side in brackets or in a table cell;
+// - it opens with a bracket, or with a side (`implementer`, `reviewer`), or has a side in brackets (`in` and `out` only as the whole of a bracket) or in a table cell;
 // - it has `rule:`;
 // - it has a verdict (`covered`, `missing`) after a dash (`—`, `–`, or a `-` with a space before it inside the line), after a colon, or in a table cell.
 // A side or a verdict may be in emphasis (`**`, `__`, backticks).
@@ -63,13 +70,15 @@ const MARKER = String.raw`^\s*(?:[-*+]|\d+[.)]|\|)?\s*`;
 const EMPHASIS = String.raw`[\s\`*_]*`;
 /** The word with no letter on either side (`\b` would not end a word at the `_` of an emphasis). */
 const word = (w: string) => `(?<![a-z])(?:${w})(?![a-z])`;
-const SIDE = word("implementer|reviewer|fixed");
+const SIDE = word("implementer|reviewer");
 const VERDICT = word("covered|missing");
 /** One alternative per shape of the list above; the test has a line for each that no other alternative matches. */
 export const NOTE_ROW_SHAPES = {
   "opens with a bracket": String.raw`${MARKER}\[`,
   "opens with a side": `${MARKER}${EMPHASIS}${SIDE}`,
   "a side in brackets": String.raw`\[[^\]]*${SIDE}[^\]]*\]`,
+  // `in` and `out` are common words: they are read as a side only when they are the whole of a bracket
+  "in or out in brackets": String.raw`\[${EMPHASIS}(?:in|out)${EMPHASIS}\]`,
   "a side or a verdict after a table bar": String.raw`\|${EMPHASIS}(?:${SIDE}|${VERDICT})`,
   "a side or a verdict before a table bar": String.raw`(?:${SIDE}|${VERDICT})${EMPHASIS}\|`,
   "rule:": "(?<![a-z])rule:",
@@ -114,12 +123,13 @@ export function section(lines: string[], heading: string): string[] | null {
 }
 
 /**
- * reviewerSide: rulings for the reviewer that name a rule (a `none` rule, in any case or in backticks, reads as the implementer's
- * side; `fixed` is a reviewer-side ruling the follow-up round found fixed);
+ * reviewerSide: rulings that stand for the reviewer (`standsForReviewer`; a `none` rule, in any case or in backticks, reads as the implementer's side);
+ * closed: the places of the findings the arbiter closed (`closedPlace`);
  * missing: viewpoints no round looked at; unreadable: a missing section or a row (`rowsOf`) that does not parse.
  */
-export function checkRulings(text: string): { reviewerSide: string[]; missing: string[]; unreadable: string[] } {
+export function checkRulings(text: string): { closed: string[]; reviewerSide: string[]; missing: string[]; unreadable: string[] } {
   const lines = text.split("\n").map((l) => l.trimEnd());
+  const closed: string[] = [];
   const reviewerSide: string[] = [];
   const missing: string[] = [];
   const unreadable: string[] = [];
@@ -129,9 +139,9 @@ export function checkRulings(text: string): { reviewerSide: string[]; missing: s
   if (!viewpoints) unreadable.push(`no \`${VIEWPOINTS_HEADING}\` section`);
   for (const l of rowsOf(rulings ?? [], RULING_ROW)) {
     if (l.trim() === "" || l === "- none") continue;
-    const m = RULING_ROW.exec(l);
-    if (!m) unreadable.push(l);
+    if (!RULING_ROW.test(l)) unreadable.push(l);
     else if (standsForReviewer(l)) reviewerSide.push(l);
+    else closed.push(closedPlace(l)!);
   }
   for (const l of rowsOf(viewpoints ?? [], VIEWPOINT)) {
     if (l.trim() === "" || l === "- none") continue;
@@ -139,5 +149,5 @@ export function checkRulings(text: string): { reviewerSide: string[]; missing: s
     if (!m) unreadable.push(l);
     else if (m[2] === "missing") missing.push(l);
   }
-  return { reviewerSide, missing, unreadable };
+  return { closed, reviewerSide, missing, unreadable };
 }

@@ -326,12 +326,14 @@ try {
   const before = await until(async () => { const g = await groups(); return g.person?.length === 6 ? g : null; }, "six of the person's", groups);
   // a row per target: the two approvals (a card each), `#308`'s two criteria (one row), `#306`, `#303` and the Task that asks (one row each)
   assert(same(before.person, ["ツール承認", "ツール承認", "利用者確認", "実装の判断", "実装の判断", "質問"]), `person: ${JSON.stringify(before.person)}`);
-  assert(same(before.auto, ["依存待ち", "停止"]), `auto: ${JSON.stringify(before.auto)}`);
+  // the PBI's wait on a PR is 待機中, the stop that goes on by itself 実行中
+  assert(same(before.waiting, ["依存待ち"]), `waiting: ${JSON.stringify(before.waiting)}`);
+  assert(same(before.auto, ["停止"]), `auto: ${JSON.stringify(before.auto)}`);
   assert(same(before.done, ["停止"]), `done: ${JSON.stringify(before.done)}`);
   // the two groups nothing is to be done in are folded into one line with their count: closed on opening, their cards not on the screen, no state kept
   const folds = () => evaluate(`[...document.querySelectorAll('details.ask-fold')].map(d => ({ key: d.className.match(/ask-group-(\\w+)/)[1], open: d.open, head: d.querySelector('summary').textContent.trim(), h: d.querySelector('summary').getBoundingClientRect().height, shown: [...d.querySelectorAll('.card.ask')].filter(c => c.checkVisibility()).length }))`) as Promise<Array<{ key: string; open: boolean; head: string; h: number; shown: number }>>;
   const closed = await folds();
-  assert(same(closed.map((f) => f.key), ["auto", "done"]) && closed.every((f) => !f.open && f.shown === 0 && f.h >= 44) && closed[0]!.head === "自動で待っている（操作不要） 2" && closed[1]!.head === "済んだもの 1", `the folded groups: ${JSON.stringify(closed)}`);
+  assert(same(closed.map((f) => f.key), ["waiting", "auto", "done"]) && closed.every((f) => !f.open && f.shown === 0 && f.h >= 44) && closed[0]!.head === "待機中 1" && closed[1]!.head === "実行中 1" && closed[2]!.head === "済んだもの 1", `the folded groups: ${JSON.stringify(closed)}`);
   assert(await evaluate(`!document.querySelector('.ask-group-person details.ask-fold') && !document.querySelector('.ask-group-person summary.ask-fold-head')`), "the person's group is not folded");
   // a Workspace that could not be read is told in one card after every group, not above the rows
   const errs = await evaluate(`(() => { const e = document.querySelector('.ask-errors'); const p = document.querySelector('.ask-group-person'); return { text: e?.textContent ?? null, after: !!e && !!p && !!(p.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING), last: !!e && e === document.querySelector('main').lastElementChild, inHead: !!document.querySelector('main > section.card')?.textContent?.includes('second:') }; })()`) as { text: string | null; after: boolean; last: boolean; inHead: boolean };

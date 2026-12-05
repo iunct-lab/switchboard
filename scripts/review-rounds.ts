@@ -7,7 +7,9 @@
  * round already named, and the minutes until the pass. Read-only, nothing is stored. All of it comes from the app's records
  * (`GET /api/merge-records/history`, one call: the review jobs and their findings, the stored comments of the PRs) and main's
  * commits (this clone's `git log`): GitHub is not asked for this repository's PRs. The first line says when the records begin.
- * Tab-separated. The kinds only a user's answer lifts have no row (no recheck runs for them).
+ * After the table, three lines count how the loop runs: the PRs that asked for the arbiter 3 times or more, the arbiter runs that began
+ * while a main review or an attack on the same head was still running, and the main reviews that ran on the head of an earlier passing
+ * main review of the same PR that recorded its findings (`loopCounts`; `--json` has them as `loops`). Tab-separated. The kinds only a user's answer lifts have no row (no recheck runs for them).
  * Exit 0 = printed / 2 = could not read or bad arguments.
  */
 import { writeFileSync } from "node:fs";
@@ -69,7 +71,7 @@ const reviewOf = (j: MergeHistoryJob): JobReview | undefined => {
 
 /**
  * The rounds of every PR in the jobs. A review job that passed and left its findings is one round: of the rule `review` when it
- * is the main review (`as` none, or `fallback` at a usage limit: the jobs merge-gate counts), of each recheck kind it names when
+ * is the main review (`as` none, `fallback` at a usage limit, or `exhaust`, the round that lists the rest of the cases at one place), of each recheck kind it names when
  * it ran as `recheck` (a job of several kinds is one round of each kind, counting all its findings; the gate no longer reads these, they stay
  * for the rounds already recorded), and of the rule `arbiter` when it ran as `arbiter` (it has no findings: a round to count the supervisor's turns by);
  * an audit or an attacking review is not a round. A finding whose place could not be read (no path) is not counted.
@@ -79,7 +81,7 @@ export function roundsOf(jobs: MergeHistoryJob[]): Round[] {
   for (const j of jobs) {
     const r = reviewOf(j);
     if (j.kind !== "review" || j.status !== "pass" || !r || j.endedAt === null) continue;
-    const rules = j.as === null || j.as === "fallback" ? ["review"] : j.as === "recheck" ? kindsOf(j) : j.as === "arbiter" ? ["arbiter"] : [];
+    const rules = j.as === null || j.as === "fallback" || j.as === "exhaust" ? ["review"] : j.as === "recheck" ? kindsOf(j) : j.as === "arbiter" ? ["arbiter"] : [];
     const findings = r.findings.filter((f) => f.path !== "").map((f) => ({ severity: f.severity, path: f.path }));
     for (const rule of rules) rounds.push({ pr: j.pr, runner: j.runner ?? "", rule, at: githubTime(j.endedAt), from: githubTime(j.startedAt), findings });
   }
@@ -197,6 +199,39 @@ export function roundRows(rounds: Round[], triage: TriageRow[], passes: Pass[], 
   });
 }
 
+const isMainReview = (j: MergeHistoryJob) => j.kind === "review" && (j.as === null || j.as === "fallback");
+const isArbiter = (j: MergeHistoryJob) => j.kind === "review" && j.as === "arbiter";
+
+export interface LoopCounts { arbiterThreePlus: number; arbiterWhileReview: number; reviewSameHead: number }
+
+/**
+ * Three counts of how the review loop ran, over the jobs begun in the period (a PR is `repo` and `pr`):
+ * `arbiterThreePlus` the PRs with 3 or more arbiter jobs; `arbiterWhileReview` the arbiter jobs that began while a main review (`as` none or
+ * `fallback`) or an attack of the same PR and head, begun earlier, had not ended; `reviewSameHead` the main reviews whose PR had an earlier
+ * main review that ended with a pass on the same head and recorded its findings (a round with no commit between; a pass with no Findings
+ * section read nothing, and a run again on its head is no repeat).
+ */
+export function loopCounts(jobs: MergeHistoryJob[], period: Period): LoopCounts {
+  const inPeriod = (j: MergeHistoryJob) => githubTime(j.startedAt) >= period.since && githubTime(j.startedAt) < period.until;
+  const prKey = (j: MergeHistoryJob) => `${j.repo}#${j.pr}`;
+  const mine = jobs.filter((j) => j.kind === "review" && inPeriod(j));
+  const arbiters = mine.filter(isArbiter);
+  const arbiterThreePlus = [...groupBy(arbiters, prKey).values()].filter((xs) => xs.length >= 3).length;
+  const arbiterWhileReview = arbiters.filter((a) => a.head !== null && jobs.some((r) =>
+    r.kind === "review" && (isMainReview(r) || r.as === "attack") && prKey(r) === prKey(a) && r.head === a.head
+    && r.startedAt < a.startedAt && (r.endedAt === null || r.endedAt > a.startedAt))).length;
+  const reviewSameHead = mine.filter((j) => isMainReview(j) && j.head !== null && jobs.some((p) =>
+    isMainReview(p) && p.status === "pass" && reviewOf(p) !== undefined && prKey(p) === prKey(j) && p.head === j.head && p.endedAt !== null && p.endedAt <= j.startedAt)).length;
+  return { arbiterThreePlus, arbiterWhileReview, reviewSameHead };
+}
+
+/** The three lines under the table. */
+export const formatLoopCounts = (c: LoopCounts): string[] => [
+  `裁定を 3 回以上頼んだ PR\t${c.arbiterThreePlus}`,
+  `主レビュー・攻める側の回が走っている間に始まった裁定\t${c.arbiterWhileReview}`,
+  `コミットなしで回った主レビュー\t${c.reviewSameHead}`,
+];
+
 /** The records are read from this many days before the period, so that a PR whose rounds began just before it keeps its first rounds. */
 export const LOOKBACK_DAYS = 7;
 
@@ -249,7 +284,7 @@ export type AppReach = { env?: Record<string, string | undefined>; fetch?: Param
  * Reads the app's records of the period (one call) and main's reverts, and builds the table. `since` is when the records begin
  * (null: none): a period before it is not in the table, and the caller says so. Nothing is asked of GitHub for this repository.
  */
-export async function readTable(days: number, repo: string, now: number, run: Run, app: AppReach = {}, extraReviewer: string | null = null): Promise<{ period: Period; rows: TableRow[]; since: number | null; reverts: Revert[] }> {
+export async function readTable(days: number, repo: string, now: number, run: Run, app: AppReach = {}, extraReviewer: string | null = null): Promise<{ period: Period; rows: TableRow[]; since: number | null; reverts: Revert[]; jobs: MergeHistoryJob[] }> {
   const period = periodOf(days, now);
   // earlier than the period: a round that began before it has its findings and first rounds there
   const h: MergeHistory = await mergeHistory(mergeRecordsEnv(app.env ?? process.env), { repo, sinceMs: Date.parse(period.since) - LOOKBACK_DAYS * DAY }, app.fetch);
@@ -257,7 +292,7 @@ export async function readTable(days: number, repo: string, now: number, run: Ru
   const prs = views.filter((v) => v.marks.length > 0);
   const reverts = await revertsSince(period.since, run, repo, mergeCommitsOf(views));
   const comments = h.comments.map((c): PrComment => ({ pr: c.issue, body: c.body, created_at: githubTime(Date.parse(c.createdAt)) }));
-  return { period, since: h.since, reverts, rows: tableRows(afterMergeRows(prs, reverts, period), roundRows(roundsOf(h.jobs), parseTriage(comments, extraReviewer), passesOf(h.jobs), period)) };
+  return { period, since: h.since, reverts, jobs: h.jobs, rows: tableRows(afterMergeRows(prs, reverts, period), roundRows(roundsOf(h.jobs), parseTriage(comments, extraReviewer), passesOf(h.jobs), period)) };
 }
 
 // ---- Candidates for review: a rule whose rounds do not pay ----
@@ -300,10 +335,12 @@ export async function main(args: string[], now = Date.now(), run: Run = spawnRun
     const repo = arg("--repo") ?? currentRepo();
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("--repo は owner/name");
     const json = arg("--json");
-    const { period, rows, since } = await readTable(days, repo, now, run, app, arg("--repo") === undefined ? extraReviewerOf(process.cwd()) : null);
+    const { period, rows, since, jobs } = await readTable(days, repo, now, run, app, arg("--repo") === undefined ? extraReviewerOf(process.cwd()) : null);
     console.log(formatSince(since));
     for (const line of format(rows)) console.log(line);
-    if (json) writeFileSync(json, JSON.stringify({ period, since, rows }, null, 2));
+    const loops = loopCounts(jobs, period);
+    for (const line of formatLoopCounts(loops)) console.log(line);
+    if (json) writeFileSync(json, JSON.stringify({ period, since, rows, loops }, null, 2));
   } catch (e) {
     console.error(`読めなかった: ${(e as Error).message}`);
     return 2;

@@ -8,6 +8,8 @@ import type { BacklogSnapshotEntry } from "./db.ts";
 import { BacklogError, GH_LOGIN_REFUSED, type GhRunner } from "./backlog-gh.ts";
 import { confirmationsOf, confirmDecisionsOf, prereqsOf } from "./backlog-item.ts";
 import { waitsOf } from "./backlog-waits.ts";
+import { judgedComments } from "./backlog-answers.ts";
+import type { Comment } from "./backlog-comments.ts";
 import { linkedIssues } from "../../../scripts/task-paths.ts";
 import { parseIncluded, responseOf } from "../../../ops-kit/src/gh.ts";
 
@@ -167,9 +169,10 @@ export async function issuesEtag(gh: GhRunner, cwd: string, repository: string, 
  * is full all the same). `items` names the Issues whose Project items are read all the same, unless a list has them.
  * `lists` = false reads none of the three lists: only what is asked by number (`items`, the waits, the prerequisites,
  * the Tasks' stops); the cursor stays `since`, and the stored open PRs count as listed, so none is asked again for being absent.
+ * `answers` = the answers the app wrote, per Issue number (`storedAnswers`): what clears a PBI's wait, as everywhere else.
  * Throws BacklogError on any failure.
  */
-export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { owner: string; name: string }, stored: BacklogRecord[], since: string | null, full = true, items: number[] = [], stopWaits: number[] = [], lists = true): Promise<{ records: BacklogSnapshotEntry[]; cursor: string | null }> {
+export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { owner: string; name: string }, stored: BacklogRecord[], since: string | null, full = true, items: number[] = [], stopWaits: number[] = [], lists = true, answers: ReadonlyMap<number, readonly Comment[]> = new Map()): Promise<{ records: BacklogSnapshotEntry[]; cursor: string | null }> {
   const vars: Vars = { o: repo.owner, r: repo.name };
   const out = new Map<string, BacklogSnapshotEntry>();
   const put = (e: BacklogSnapshotEntry) => out.set(`${e.objectKind}:${e.externalId}`, e);
@@ -289,7 +292,8 @@ export async function fetchGithubSnapshot(gh: GhRunner, cwd: string, repo: { own
       .filter((r) => r.remote.state === "OPEN" && r.remote.labels.includes("type:pbi"))
       .flatMap((pbi) => {
         const comments = [...known.values()].filter((c) => c.kind === "comment" && c.state === "fetched" && (c.remote as BacklogCommentData | null)?.issue === pbi.remote.number).map((c) => c.remote as BacklogCommentData);
-        return waitsOf(comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt)))?.numbers ?? [];
+        // as the app judges by them: a `## 回答` that is only a comment on the service clears no wait here either
+        return waitsOf(judgedComments(comments, answers.get(pbi.remote.number) ?? []))?.numbers ?? [];
       });
     // the prerequisites an open PBI / Task names are asked like the waits
     const prereqs = issues.filter((r) => r.remote.state === "OPEN" && (r.remote.labels.includes("type:pbi") || r.remote.labels.includes("type:task"))).flatMap((r) => prereqsOf(r.remote.body).map((p) => p.number));

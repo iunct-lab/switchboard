@@ -46,7 +46,6 @@ export const task = msgs({
   stateResolved: { ja: "解消済み", en: "Resolved" },
   groupPerson: { ja: "あなたの判断待ち", en: "Awaiting your decision" },
   groupDone: { ja: "済んだもの", en: "Done" },
-  groupAuto: { ja: "自動で待っている（操作不要）", en: "Waiting on its own (nothing to do)" },
   groupProceeding: { ja: "推奨で進行中（あとで確かめる）", en: "Going on with the recommendation (check later)" },
   btnKeep: { ja: "{choice} のまま", en: "Keep {choice}" },
   btnSwitch: { ja: "{choice} にする", en: "Switch to {choice}" },

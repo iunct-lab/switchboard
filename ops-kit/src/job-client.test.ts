@@ -80,6 +80,16 @@ describe("ops-kit job", () => {
     expect((await run(["request", "review", "12", "--as", "arbiter", "--kinds", "size", ...files], () => job())).code).toBe(1);
   });
 
+  test("request review --as exhaust leaves the runner to the app and takes no kinds", async () => {
+    const files = ["--prompt", "p.md", "--out", "o.md", "--cwd", "/tmp/clone"];
+    const sent = await run(["request", "review", "12", "--as", "exhaust", ...files], () => job({ kind: "review", runner: "claude" }));
+    expect(sent.code).toBe(0);
+    expect(sent.calls[0]!.body).toEqual({ kind: "review", taskId: "task_1", pr: 12, as: "exhaust", cwd: "/tmp/clone", promptFile: "/tmp/clone/p.md", outFile: "/tmp/clone/o.md" });
+    expect((await run(["request", "review", "12", "--as", "exhaust", "--kinds", "size", ...files], () => job())).code).toBe(1);
+    const unknown = await run(["request", "review", "12", "--as", "exhausted", ...files], () => job());
+    expect([unknown.code, unknown.err]).toEqual([1, expect.stringContaining("exhaust")]);
+  });
+
   test("request review --as attack sends as in the body and needs --runner", async () => {
     const files = ["--prompt", "p.md", "--out", "o.md", "--cwd", "/tmp/clone"];
     const sent = await run(["request", "review", "12", "--runner", "codex", "--as", "attack", ...files], () => job({ kind: "review", runner: "codex" }));

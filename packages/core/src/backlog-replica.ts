@@ -14,7 +14,13 @@ import type { S3Store } from "./s3.ts";
  * The copy also brings back what came of the edits the work machine put in the uplink bucket (backlog-upbox.ts): an
  * operation the instance sent is done here too and its record takes the number the service gave; one the instance
  * could not send shows its state and reason here.
+ *
+ * And it brings the answers the instance wrote (`answers`): kept here as operations already done, in the table every
+ * reader of who answered what reads (backlog-answers.ts), so a copy's `## 回答` counts here exactly when it counts on the
+ * instance. They are the copy's, replaced whole with it, never sent and never this machine's own (their ids begin `inst:`).
  */
+
+const COPIED_ANSWER = "inst:";
 
 const REPLICA_KEY = "backlog.replica";
 
@@ -99,10 +105,18 @@ export function importBacklogExport(db: Db, exported: BacklogExport, at: { works
       }
       settled++;
     }
+    // the answers the instance wrote, in place of the ones the copy before brought
+    dropCopiedAnswers(db, mine);
+    const put = db.sqlite.query(`INSERT INTO backlog_operations (id, service, host, repository, issue, target_kind, target, kind, payload, status, remote_id, created_at, updated_at)
+                                 VALUES (?, ?, ?, ?, ?, 'comment', ?, 'comment', ?, 'done', ?, ?, ?)`);
+    for (const a of exported.answers ?? []) put.run(`${COPIED_ANSWER}${crypto.randomUUID()}`, ...key, a.issue, a.comment, JSON.stringify({ body: a.body }), a.comment, a.at, a.at);
     db.setSetting(REPLICA_KEY, { ...db.getSetting<Record<string, number>>(REPLICA_KEY, {}), [key.join("/")]: now });
   })();
   return { records: rows.length, replicaSyncedAt: exported.importedAt, settled };
 }
+
+const dropCopiedAnswers = (db: Db, source: Pick<BacklogSource, "service" | "host" | "repository">) =>
+  db.sqlite.query("DELETE FROM backlog_operations WHERE service = ? AND host = ? AND repository = ? AND substr(id, 1, ?) = ?").run(source.service, source.host, source.repository, COPIED_ANSWER.length, COPIED_ANSWER);
 
 /** Forgets what was copied of `repository` when the workspace reads it: the records the service has, when the copy was taken and when the instance imported it. Edits and drafts made here stay. */
 export function dropBacklogCopy(db: Db, workspaceId: string, repository: string): void {
@@ -111,6 +125,7 @@ export function dropBacklogCopy(db: Db, workspaceId: string, repository: string)
   if (!source || source.repository.toLowerCase() !== repository.toLowerCase()) return;
   db.sqlite.transaction(() => {
     for (const r of db.listBacklogRecords(source)) if (!r.local && !madeHere(r)) db.deleteBacklogRecord({ ...source, objectKind: r.objectKind, externalId: r.externalId });
+    dropCopiedAnswers(db, source);
     const taken = db.getSetting<Record<string, number>>(REPLICA_KEY, {});
     delete taken[`${source.service}/${source.host}/${source.repository}`];
     db.setSetting(REPLICA_KEY, taken);

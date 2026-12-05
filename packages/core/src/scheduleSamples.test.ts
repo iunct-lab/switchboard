@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ANSWER_ON_RECORD } from "../../../ops-kit/src/ask-line.ts";
 import { findSecrets } from "../../../ops-kit/src/secrets.ts";
 import { Db, SAMPLES_BEFORE_THE_LIST } from "./db.ts";
 import { addSamples, ensureSecretScan, PROVISIONED_KEY, SAMPLE_TITLE_PREFIX, SAMPLES_DOC, SAMPLES_KEY, SCHEDULE_SAMPLES, type ScheduleSample } from "./scheduleSamples.ts";
@@ -119,6 +120,8 @@ test("samples: the backlog inventory first carries out the answered questions of
   for (const word of ["only when the answer reads as one of the question's option letters", "cannot be read as an option letter", "keep as is", "split again", "draft answer"]) expect(carryOut).toContain(word);
   // An answer to another question on the same Issue is not the inventory question's answer.
   for (const word of ["— 問い <time>", "the newest `## 判断待ち` before", "is not an answer to the inventory question"]) expect(carryOut).toContain(word);
+  // Only an answer the app has on record is carried out; one that is only a comment on the service is reported.
+  for (const word of [`（${ANSWER_ON_RECORD}）`, "（記録なし: 参考）", "it is not carried out, whatever it says", "not recorded by the app"]) expect(carryOut).toContain(word);
   const report = inventory.slice(inventory.indexOf("**Report**"));
   expect(report).toContain("answers carried out");
   expect(report).toContain("not carried out");

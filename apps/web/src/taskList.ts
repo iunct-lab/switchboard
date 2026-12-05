@@ -1,7 +1,11 @@
-import { taskLane, taskSummary, type Task, type TaskLane, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
+import { peersOf, type Ask, taskLane, taskSummary, type StopMarkCondition, type Task, type TaskLane, type TaskStopMark, type TaskSummary, type WaitPeers, type Workspace } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { common } from "./i18n/common.ts";
+import { home } from "./i18n/home.ts";
 import { REASON_LABEL } from "./interventions.ts";
+import { jstStamp } from "./time.ts";
+import { waitingRows } from "./attention.ts";
+import type { AskRow } from "./asks.ts";
 
 /** The rail's state filter: fixed choices, not saved. */
 export type StatusFilter = "all" | TaskLane;
@@ -17,29 +21,88 @@ export const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
 /** Rows the rail draws at once, and how many more each 「さらに表示」 adds. */
 export const PAGE = 50;
 
-const inStatus = (t: TaskSummary, s: StatusFilter) => s === "all" || taskLane(t) === s;
+const inStatus = (t: TaskSummary, s: StatusFilter, mark: TaskStopMark | undefined, now: number, peers?: WaitPeers) => s === "all" || taskLane(t, mark, now, peers) === s;
 
 /**
  * The rail's Task list: the archived ones or the others, of the chosen Workspace (null = all), in the chosen state, whose title or cwd holds `q`
  * (case-insensitive). Searched in what the page already holds: the list follows task.updated, so nothing is asked again.
  */
-export function filterTasks(tasks: TaskSummary[], f: { q: string; status: StatusFilter; archived: boolean; workspaceId: string | null }): TaskSummary[] {
+export function filterTasks(tasks: TaskSummary[], f: { q: string; status: StatusFilter; archived: boolean; workspaceId: string | null; marks: Record<string, TaskStopMark> | null; now: number }): TaskSummary[] {
   const q = f.q.trim().toLowerCase();
-  return tasks.filter((t) => (t.archivedAt !== null) === f.archived && (f.workspaceId === null || t.workspaceId === f.workspaceId) && inStatus(t, f.status) && (!q || t.title.toLowerCase().includes(q) || t.cwd.toLowerCase().includes(q)));
+  const peers = peersOf(tasks);
+  return tasks.filter((t) => (t.archivedAt !== null) === f.archived && (f.workspaceId === null || t.workspaceId === f.workspaceId) && inStatus(t, f.status, f.marks?.[t.id], f.now, peers) && (!q || t.title.toLowerCase().includes(q) || t.cwd.toLowerCase().includes(q)));
+}
+
+/**
+ * The question rows the rail's 待機中 filter lists besides its Tasks: the very rows Home's and the 判断待ち screen's 待機中 hold
+ * (`waitingRows`), narrowed by the rail's own search and Workspace the way its Tasks are. Never with the archived ones, and none
+ * for another state. Unnarrowed, Tasks and these rows are `waitingCount` of them.
+ */
+export function waitingAskRowsOf(tasks: TaskSummary[], asks: Ask[], f: { q: string; status: StatusFilter; archived: boolean; workspaceId: string | null; marks: Record<string, TaskStopMark> | null; now: number }): AskRow[] {
+  if (f.status !== "waits" || f.archived) return [];
+  const q = f.q.trim().toLowerCase();
+  // the Tasks not archived, as Home and the 判断待ち screen pass them: an archived Task the rail holds once its アーカイブ box
+  // was ticked is listed nowhere, so it must not hide its question row
+  return waitingRows(tasks.filter((t) => t.archivedAt === null), f.marks, asks, f.now).asks.filter((r) => (f.workspaceId === null || r.asks.some((a) => (a.workspace?.id ?? null) === f.workspaceId)) && (!q || r.title.text.toLowerCase().includes(q)));
 }
 
 /** The rail dot of a Task: a Task that only waits on something else (lane `waits`) is `hold`, not the idle grey of a finished one. */
-export function taskDot(t: TaskSummary): string {
-  return taskLane(t) === "waits" ? "hold" : dotClass(t.status);
+export function taskDot(t: TaskSummary, mark: TaskStopMark | undefined, now: number, peers?: WaitPeers): string {
+  return taskLane(t, mark, now, peers) === "waits" ? "hold" : dotClass(t.status);
 }
 
 /** The rail dot of a state alone (the rows of the rail's Running group, Home's 実行中 rows). */
 export const dotClass = (s: TaskSummary["status"]) => (s === "running" || s === "background" ? "run" : s === "waiting" ? "wait" : s === "error" ? "err" : "idle");
 
-/** What a waiting Task waits on, as Home's folded 待ち row says it: the conditions (`pr#N:open`), else the reason's label; null when there is no stop record (the caller then says the outcome, as Home does). */
-export function waitTitle(mark: TaskStopMark | undefined): string | null {
-  if (!mark?.reason) return null;
-  return mark.reason === "depends" && mark.conditions.length > 0 ? mark.conditions.map((c) => `${c.key}:${c.value}`).join(" ") : REASON_LABEL[mark.reason];
+/** One thing a waiting Task waits on, in the screen's words: `what`, since when (`since`, null = not recorded), ms left to its limit (`left`, 0 = at it) and what such a wait usually takes (`usual`, null = too few records to say). */
+export type WaitPart = { key: string; what: string; since: number | null; left: number | null; usual: number | null; condition: StopMarkCondition | null };
+
+function waitWhat(c: StopMarkCondition, fallback: string): string {
+  const pr = c.key.match(/^pr#(\d+)$/);
+  if (pr) return t(home.waitPr, { n: pr[1]! });
+  const issue = c.key.match(/^issue#(\d+)$/);
+  if (issue) return t(home.waitIssue, { n: issue[1]! });
+  if (/^job#/.test(c.key)) return t(home.waitJob);
+  if (c.key === "after") return t(home.waitUntil, { at: Number.isNaN(Date.parse(c.value)) ? c.value : jstStamp(Date.parse(c.value)) });
+  if (c.key.startsWith("promoted#")) return t(home.waitPromote);
+  return fallback;
+}
+
+/**
+ * What a waiting Task waits on, as Home's 待機中 row says it: one part for each unmet condition of its stop, whatever the
+ * stop's reason (a PR, an Issue, a job, a date, a promotion; any other key says the reason), else the stop's reason. Each part has since when
+ * (the Task's own `waits` entry of that key) and the time left to its limit. No key is shown as it is stored. Empty when
+ * there is no stop record (the caller then says the outcome, as Home does).
+ */
+export function waitParts(task: Pick<Task, "waits">, mark: TaskStopMark | undefined, now: number): WaitPart[] {
+  if (!mark?.reason) return [];
+  const label = REASON_LABEL[mark.reason];
+  // a condition already met is not waited on any more (core's waits are the unmet ones)
+  const unmet = mark.conditions.filter((c) => !c.met);
+  if (unmet.length === 0) return [{ key: mark.key, what: label, since: null, left: null, usual: null, condition: null }];
+  return unmet.map((c) => {
+    const w = task.waits?.find((x) => waitKeyOf(x.key, c));
+    return { key: c.key, what: waitWhat(c, label), since: w?.since ?? null, left: w ? Math.max(0, w.until - now) : null, usual: mark.usual?.find((u) => u.key === c.key)?.medianMs ?? null, condition: c };
+  });
+}
+
+/**
+ * Whether the Task's wait `key` is the one the condition makes: core keys a PR, an Issue, a job or a runner's limit by the
+ * condition's key, a date by `after:<value>`, and anything else (a promotion) by `<stop id>:<condition key>`.
+ */
+const waitKeyOf = (key: string, c: StopMarkCondition): boolean => key === c.key || (c.key === "after" && key === `after:${c.value}`) || key.endsWith(`:${c.key}`);
+
+/** A length of time in the largest whole unit: N 分 / N 時間 / N 日. */
+export function waitSpan(ms: number): string {
+  const min = Math.max(0, Math.floor(ms / 60_000));
+  if (min < 60) return t(home.spanMin, { n: min });
+  if (min < 24 * 60) return t(home.spanHour, { n: Math.floor(min / 60) });
+  return t(home.spanDay, { n: Math.floor(min / (24 * 60)) });
+}
+
+/** One part as a line: what it waits on, how long so far and how long to its limit. */
+export function waitLine(p: WaitPart, now: number): string {
+  return [p.what, p.since !== null ? t(home.waitSince, { span: waitSpan(now - p.since) }) : null, p.left !== null ? t(home.waitLeft, { span: waitSpan(p.left) }) : null].filter(Boolean).join(" · ");
 }
 
 /** A Task as the daemon sent it (socket, a request's response) into the list: replaces the row with the same id, else goes first. Only the list's fields are kept. */

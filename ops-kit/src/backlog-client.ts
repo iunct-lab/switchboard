@@ -6,6 +6,7 @@ import { commentOnGithub, createOnGithub, editOnGithub, formatPull, listFromGith
 import { projectOf, type OpsConfig } from "./config.ts";
 import { repoOf, type GhClient } from "./gh.ts";
 import { fieldChoice, setField, UsageError } from "./set.ts";
+import { ANSWER_ON_RECORD } from "./ask-line.ts";
 import { bodyLoss } from "./lint.ts";
 import { checkRequestText } from "./request.ts";
 import { triage } from "./triage.ts";
@@ -847,7 +848,8 @@ export interface Detail {
   issue: { number: number; title: string; state: string; stateReason?: string | null; labels: string[]; milestone: string | null; parent: number | null; subIssues: number[]; body: string; url: string; change?: { head: string; base: string; mergeCommit: string | null; mergedAt: string | null; reviewedHead: string | null; pr?: number | null; reportedAt?: string | null } };
   /** A local change's branch tips now; absent / null otherwise. */
   changeRefs?: { head: string | null; base: string | null } | null;
-  comments: Array<{ id: string; body: string; createdAt: string; screen?: true }>;
+  /** `recorded`: a `## 回答` the app has its own record of writing; absent in GitHub's own (without BACKLOG_URL), where nothing is on record. */
+  comments: Array<{ id: string; body: string; createdAt: string; screen?: true; recorded?: true }>;
   fields: Record<string, string | number | null> | null;
   fetchedAt: number | null;
   localId: string | null;
@@ -863,6 +865,17 @@ const REASON = { NOT_PLANNED: " not planned", DUPLICATE: " duplicate" } as const
 const HELD = { conflict: "競合", failed: "失敗", unknown: "結果不明" } as const;
 const HELD_KIND = { create: "新規作成", comment: "コメント", artifact: "成果物" } as const;
 
+/**
+ * What a `## 回答` is, said on its time line: one the app has on record is an answer to go on from; any other is a
+ * comment somebody wrote on the service — read as material, it decides nothing.
+ */
+const answerMark = (c: { body: string; recorded?: true }) => (c.recorded ? `（${ANSWER_ON_RECORD}）` : c.body.trimStart().startsWith("## 回答") ? "（記録なし: 参考）" : "");
+/**
+ * A body as the view prints it: a line of it that begins like the line the view puts before each comment (`----- `) is
+ * printed with a `\\` in front, also behind spaces or characters that do not show, so nothing written in a body can pass for a comment's time line or its mark.
+ */
+const printed = (body: string) => body.replace(/^([\s\p{Cf}]*)-----/gmu, "$1\\-----");
+
 export function formatDetail(d: Detail): string {
   const i = d.issue;
   const at = d.sync.lastSuccessfulSync === null ? "未取得" : new Date(d.sync.lastSuccessfulSync).toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }) + " JST";
@@ -875,8 +888,8 @@ export function formatDetail(d: Detail): string {
     ...(d.waitingSubIssues ?? []).map((w) => `送信待ち ${w.number ? `#${w.number}` : w.localId} ${w.title}`),
     ...(d.held ?? []).map((h) => `保留: ${h.kind === "set" ? h.field : HELD_KIND[h.kind]} ${HELD[h.status]}${h.reason ? `（${h.reason}）` : ""}`),
     "",
-    i.body,
-    ...d.comments.flatMap((c) => ["", `----- ${c.createdAt}`, c.body]),
+    printed(i.body),
+    ...d.comments.flatMap((c) => ["", `----- ${c.createdAt}${answerMark(c)}`, printed(c.body)]),
   ].join("\n");
 }
 

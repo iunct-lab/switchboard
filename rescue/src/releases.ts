@@ -15,6 +15,8 @@ export interface HistoryEntry {
   to: string | null;
   ok: boolean;
   reason: string;
+  /** A promotion refused for room: what the snapshot needed and what was free (values, so nobody reads the sentence). */
+  disk?: { needBytes: number; freeBytes: number };
 }
 
 export const releasesDir = (home: string) => join(home, "releases");

@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { type Dirent, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { ANSWER_ON_RECORD } from "./ask-line.ts";
 import { checkConditions, CONDITION_KEYS, parseConditions, renderConditions, unmarkedConditions } from "./conditions.ts";
 import { REVIEW_RULES, REVIEWER_ISOLATION, REVIEWER_NOTE, reviewPrompt } from "./review-note.ts";
 import { TRIAGE_HEADING } from "./review-material.ts";
@@ -282,7 +283,7 @@ test("arbiter: the skills hand a split finding and the model-read rechecks to th
     // section 6 exists, the comparison round (5) and its command are gone, and the instruction and the check are the kit's commands
     expect(copy).toContain("## 6. 監督者");
     expect(copy).not.toContain("## 5. main との比較");
-    for (const word of ["ops-kit review-arbiter prompt >", "ops-kit review-arbiter prompt --follow-up", "ops-kit review-arbiter check", "`[<runner>] arbiter`"]) expect({ word, has: copy.includes(word) }).toEqual({ word, has: true });
+    for (const word of ["ops-kit review-arbiter prompt >", "ops-kit review-arbiter check", "`[<runner>] arbiter`"]) expect({ word, has: copy.includes(word) }).toEqual({ word, has: true });
     for (const word of ["review-compare", "[<runner>] compare"]) expect({ word, has: copy.includes(word) }).toEqual({ word, has: false });
     // a review run as recheck lifts nothing now: no request line asks for one
     expect(copy.split("\n").filter((l) => l.includes("ops-kit job request review") && l.includes("--as recheck"))).toEqual([]);
@@ -294,7 +295,7 @@ test("arbiter: the skills hand a split finding and the model-read rechecks to th
   const again = triage.slice(triage.indexOf("### 同じ論点が続いたら（直す前に）"), triage.indexOf("### 修正する"));
   const converge = triage.slice(triage.indexOf("### 収束しないとき"), triage.indexOf("## 3. 直す"));
   // a point raised again goes to the supervisor and not to the user: no 判断待ち, no question in the conversation
-  expect(again).toContain("監督者に裁定を頼む（`cross-runner-review` の 6）");
+  expect(again).toContain("出たケースを監督者が 1 回、内か外かで裁く（`cross-runner-review` の 6）");
   expect(again).not.toContain("判断待ち` を出して止める");
   expect(converge).toContain("`cross-runner-review` の 6 の監督者を頼む");
   expect(converge).not.toContain("review-compare");
@@ -1163,17 +1164,18 @@ test("skills: what keeps a review from going round — the conditions decided wh
   for (const cmd of ['ops-kit review-handled $N --kind review > "$M/handled.md"']) expect(review).toContain(cmd);
   expect(review).toContain("ops-kit review-prep");
   expect(review).toContain("### Read outside the diff");
-  for (const rule of ["- blocker:", "the arbiter rules on it by the written rules", "Repeat of:"]) {
+  for (const rule of ["- blocker:", "the arbiter rules on it by the written rules"]) {
     expect(REVIEW_RULES).toContain(rule);
-    expect({ rule, inSkill: review.includes(rule) }).toEqual({ rule, inSkill: rule === "Repeat of:" });
+    expect({ rule, inSkill: review.includes(rule) }).toEqual({ rule, inSkill: false });
   }
+  for (const mark of ["Disputes:", "Not fixed:"]) expect(REVIEW_RULES).toContain(mark);
   expect(read("pbi-to-tasks")).toContain("ops-kit old-paths list");
   expect(read("task-to-pr")).toContain("受け取る Task の本文に書く");
   expect(read("task-to-pr")).toContain("その環境・道に入っていることをテストの中で断言する");
   // a point raised again after its fix: back to the policy before the next fix, reachable from the unattended flow
   const triage = read("review-triage-and-merge");
   const again = triage.slice(triage.indexOf("### 同じ論点が続いたら（直す前に）"), triage.indexOf("### 修正する"));
-  for (const word of ["同じ形にできるならそうする", "PBI の決定ログに書く", "Task の手順を方針（裁定が `[reviewer]` ならその裁定）に合わせて直す", "1 件ずつ直す", "`Repeat of:`"]) expect(again).toContain(word);
+  for (const word of ["同じ形にできるならそうする", "PBI の決定ログに書く", "Task の手順を方針（内のケースを全部入れたもの）に合わせて直す", "1 件ずつ直す", "2 回目の `Not fixed:`", "ops-kit review-exhaust prompt", "--as exhaust"]) expect(again).toContain(word);
   expect(read("pbi-complete").split("「同じ論点が続いたら」").length - 1).toBe(1);
   expect(again).not.toContain("`## 判断待ち` を出して止める");
   // nits left as they are: one table in the summary the handled list picks up by its heading
@@ -1255,10 +1257,10 @@ test("review-triage-and-merge and cross-runner-review: the PR description is bro
 });
 
 test("review-triage-and-merge and cross-runner-review: same head — a repository with a merge gate asks a same-head recheck for findings closed without a commit; one without it does not", () => {
-  // each skill's lines a merge gate brings: the same-head recheck (the attacking side's too), resolve not being the key, and a second arbiter for a split after the first
+  // each skill's lines a merge gate brings: the same-head recheck (the attacking side's too), resolve not being the key, and the supervisor in place of a same-head review
   const lines: Record<string, string[]> = {
     "review-triage-and-merge": ["コミットを積まずに閉じた blocker・should-fix"],
-    "cross-runner-review": ["コミットを積まずに blocker・should-fix を閉じたとき", "攻める側の指摘なら 2b の見直し", "例外: 監督者の後の新しい `Repeat of:` には、もう一度頼む"],
+    "cross-runner-review": ["コミットを積まずに blocker・should-fix を閉じたとき", "見直しを頼まず、6 の監督者を頼む"],
   };
   for (const [name, want] of Object.entries(lines)) {
     const text = readFileSync(join(skills, name, "SKILL.md"), "utf8");
@@ -1288,4 +1290,18 @@ test("skills: the owner's own rules, the tool-read labels and the stop condition
     ...has("pbi-to-tasks", ["`古い前提を持つ既存の箇所:` の行"]),
   ];
   expect(wanted.filter((w) => !w.says)).toEqual([]);
+});
+
+test("skills: for a Task of the app an answer is a ## 回答 the app has on record and a comment is material; outside the app, where the view reads the service and marks nothing, a written ## 回答 still answers; no skill or stage entry says to follow the newest ## 回答 comment", () => {
+  const path = join(skills, "issue-workflow", "SKILL.md");
+  const rules = readFileSync(path, "utf8");
+  const as = (task: "in" | "out") => renderConditions(rules, { task, backlog: "github", runner: "claude", review: "other", recheck: "other", reviewer: "codex", mergeGate: "off", extra: "off" }, path);
+  const marked = `回答は、\`ops-kit backlog view\` が「${ANSWER_ON_RECORD}」と印を付けた \`## 回答\` と、アプリが指示に入れた利用者の言葉だけ。`;
+  expect(as("in")).toContain(marked);
+  expect(as("in")).toContain("それを根拠に操作を決めない");
+  expect(as("in")).not.toContain("回答は `## 回答` で始まるコメントで来る");
+  expect(as("out")).not.toContain(marked);
+  expect(as("out")).toContain("回答は `## 回答` で始まるコメントで来る。");
+  const read = (dir: string) => readdirSync(join(import.meta.dir, "..", dir), { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).map((e) => readFileSync(join(e.parentPath, e.name), "utf8"));
+  for (const text of [...read("skills"), ...read("processes")]) expect(text).not.toContain("最新の `## 回答`");
 });

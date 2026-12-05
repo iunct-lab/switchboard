@@ -8,9 +8,9 @@ import { Home } from "./components/Home.tsx";
 const task = (id: string, over: Partial<TaskSummary>): TaskSummary =>
   ({ id, workspaceId: null, title: id, runner: "claude", status: "done", outcome: "finished", reviewedAt: null, queuedAt: null, resumeAt: null, resumeReason: null, resumePlannedAt: null, shadowOf: null, shadowStopped: false, origin: "switchboard", executionMode: "local", updatedAt: 1, createdAt: 1, statusAt: 1, archivedAt: null, ...over }) as TaskSummary;
 const noop = () => undefined;
-function rows(tasks: TaskSummary[]): Record<string, { heading: string; html: string }> {
+function rows(tasks: TaskSummary[], stopMarks: unknown = null): Record<string, { heading: string; html: string }> {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: noop, removeItem: noop } });
-  const html = renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks, ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks: null, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop } as never));
+  const html = renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks, ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop } as never));
   const out: Record<string, { heading: string; html: string }> = {};
   let heading = "";
   for (const part of html.split(/(?=<h5|<button|<summary)/)) {
@@ -47,4 +47,16 @@ test("Home: a stopped Task with a planned resume is under 実行中 with its own
 test("Home: the 終了 rows say the state in the screen's words, never the stored value", () => {
   const r = rows([task("fin", {}), task("stopped", { status: "aborted", outcome: "unknown" }), task("bad", { status: "error", outcome: "failed", reviewedAt: 3 })]);
   expect([r.fin!.html, r.stopped!.html, r.bad!.html].map((h) => h.match(/<span class="m">([^<]*)<\/span>/)?.[1])).toEqual(["完了", "中断", "失敗"]);
+});
+
+test("Home: a 待機中 row says what it waits on in the screen's words with since, the time left, its owner and the usual time, never the stored key", () => {
+  const now = Date.now();
+  const waiting = { ...task("hold", { outcome: "waits" }), waits: [{ kind: "depends", key: "pr#7174", label: "", since: now - 2 * 86_400_000 - 3_600_000, until: now + 86_400_000 + 3_600_000 }] } as TaskSummary;
+  const stage = task("stage", { status: "running", outcome: "unknown" });
+  const mark = { key: "k", reason: "depends", state: "waiting", count: 1, answered: false, replies: [], usual: [{ key: "pr#7174", medianMs: 7_200_000, slowAt: now, n: 30 }], conditions: [{ key: "pr#7174", value: "open", met: false, owner: { pbi: { number: 7172, title: "PBI" }, taskId: "stage" } }] };
+  const html = rows([waiting, stage], { hold: mark }).hold!.html;
+  expect(html).toContain("PR #7174 のマージ · 2 日 待っている · 上限まで 1 日");
+  expect(html).toContain("持ち主: #7172 の工程 Task が動いている");
+  expect(html).toContain("ふつう 2 時間");
+  expect(html).not.toContain("pr#7174");
 });

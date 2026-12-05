@@ -92,6 +92,8 @@ At the very bottom of the Backlog screen there is a section `流れ（直近 30 
 
 `bun scripts/review-rounds.ts [--days 30] [--repo <owner/name>] [--json <file>]` prints a first line saying when the app's records begin (`記録は <date> から`; `記録はまだ無い` when there are none: a period before it is not in the table, and no earlier period is filled from the comments), then one tab-separated row per rule: each recheck kind of the merge gate (the kinds only a user's answer lifts have no row, since no recheck runs for them), `review` (the main review route) and `direct` (merged with no main review). Nothing is stored; every number is counted from the app's records (the review jobs with their findings, the stored PR comments; `GET /api/merge-records/history`), not from the PR's comments on GitHub. Exit 0 = printed, 2 = could not read or bad arguments. `--json` holds all rows, each with its `afterMerge` and `rounds` parts (`null` when the rule has none).
 
+Under the table, three more lines (`--json` has them as `loops`) count the loops a review can fall into, by the jobs that began in the period: the PRs that asked for the arbiter three times or more; the arbiter jobs that began while a main or attacking review of the same PR and head was still running; and the main reviews that began on the head of an earlier passing main review of the same PR that recorded its findings (a run with no new commit).
+
 The columns are in two groups.
 
 **`拾った問題` (problems caught)** has what is known after the merge and what the reviews found:
@@ -108,7 +110,7 @@ For a recheck kind the after-merge PRs are only those merged in the period, whil
 
 - **`PR`**: PRs with a round of the rule in the period. **`往復の中央値` / `往復の最大`**: the rounds per such PR
 - **`同じ場所への再指摘`**: findings of the 2nd round or later on a `path` that an earlier round of the same PR and rule already named
-- **`合格までの分の中央値`**: minutes from the start of the PR's first round of the rule to the pass. For a recheck, the pass follows merge-gate's rule for the kind (`rechecksOf`): a kind passes with a passing arbiter job (an `as: arbiter` review job with no ruling for the reviewer, no missing viewpoint and no unreadable line); a PR with none yet is left out. For `review`, it is the end of the last round
+- **`合格までの分の中央値`**: minutes from the start of the PR's first round of the rule to the pass. For a recheck, the pass follows merge-gate's rule for the kind (`rechecksOf`): a kind passes with a passing arbiter job (an `as: arbiter` review job with no missing viewpoint and no unreadable line; a ruling for the reviewer does not stop it); a PR with none yet is left out. For `review`, it is the end of the last round
 
 A rule with no rounds in the period shows `0` for the round counts and `-` for the medians. The triage columns (`修正` and the others) count the triage tables posted in the period on their own, so a round summarized before the period and triaged inside it adds to them while its rule shows `PR 0`. The time until the pass also ends inside the period: for a recheck, a pass after its end is not used and such a PR has no time in that period; for `review`, the last round before its end closes the time.
 

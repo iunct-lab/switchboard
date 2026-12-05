@@ -8,43 +8,38 @@ import { arbiterPrompt, checkRulings, NOTE_ROW_SHAPES, RULINGS_HEADING, VIEWPOIN
 const ok = `${RULINGS_HEADING}\n- [implementer] \`a.ts:1\` — rule: README Design rules\n\n${VIEWPOINTS_HEADING}\n- error paths — covered\n`;
 
 describe("review-arbiter prompt", () => {
-  test("first round: material only, viewpoints, rule-based ruling, implementer when no rule, the two sections", () => {
-    const p = arbiterPrompt(false);
-    for (const f of ["handled.md", "viewpoints.md", "tests/", "pbi.md", "design-rules.md", "docs/design"]) expect(p).toContain(f);
+  test("one round: material only, viewpoints, rule-based ruling, implementer when no rule, the two sections, the sides, and Not fixed: is not ruled on", () => {
+    const p = arbiterPrompt();
+    for (const f of ["handled.md", "viewpoints.md", "tests/", "pbi.md", "design-rules.md", "docs/design", "_review/exhaust.md"]) expect(p).toContain(f);
     expect(p).toContain("do not read the whole diff");
     expect(p).toContain("rule for the implementer and write `none`");
     expect(p).toContain("covered");
-    expect(p).toContain("- [implementer|reviewer] `path:line` — rule: ");
+    expect(p).toContain("- [implementer|reviewer|in|out] `path:line` — rule: ");
+    expect(p).toContain("A finding marked `Not fixed:` that the implementer fixes is not ruled on and gets no line");
+    // a Not fixed: finding the implementer closed without a commit is still ruled on (it is the second kind)
+    expect(p).toContain("One the implementer closed without pushing a commit is the second kind above, and is ruled on.");
+    expect(p).toContain("`exhaust.md` (the output of the exhaust round");
+    expect(p).toContain("`Disputes:`");
     expect(p).toContain(RULINGS_HEADING);
     expect(p).toContain(VIEWPOINTS_HEADING);
     expect(p).toContain("for display only");
-  });
-
-  test("follow-up: only the fixes and the findings ruled on; the first round's steps are not asked again", () => {
-    const p = arbiterPrompt(true);
-    expect(p).toContain("only the diff of those fixes");
-    expect(p).toContain("do not open findings you did not rule on");
-    expect(p).not.toContain("1. Viewpoints");
-    expect(p).toContain(RULINGS_HEADING);
-    expect(p).toContain("_review/fix.range-diff");
-    expect(p).toContain("- [fixed|reviewer] `path:line`");
-    expect(p).toContain("Copy the `### Viewpoints` section of your earlier output unchanged");
+    // there is no second round
+    for (const gone of ["fix.range-diff", "[fixed", "second and last round"]) expect({ gone, found: p.includes(gone) }).toEqual({ gone, found: false });
   });
 });
 
 describe("review-arbiter check", () => {
   test("a reviewer row whose rule is none reads as the implementer's side; one with a rule is the reviewer's", () => {
-    expect(checkRulings(`${RULINGS_HEADING}\n- [reviewer] \`a.ts:1\` — rule: none\n\n${VIEWPOINTS_HEADING}\n- none\n`)).toEqual({ reviewerSide: [], missing: [], unreadable: [] });
+    expect(checkRulings(`${RULINGS_HEADING}\n- [reviewer] \`a.ts:1\` — rule: none\n\n${VIEWPOINTS_HEADING}\n- none\n`)).toEqual({ closed: ["a.ts:1"], reviewerSide: [], missing: [], unreadable: [] });
     const row = "- [reviewer] `a.ts:1` — rule: README.md:40";
-    expect(checkRulings(`${RULINGS_HEADING}\n${row}\n\n${VIEWPOINTS_HEADING}\n- none\n`).reviewerSide).toEqual([row]);
+    expect(checkRulings(`${RULINGS_HEADING}\n${row}\n\n${VIEWPOINTS_HEADING}\n- none\n`)).toMatchObject({ reviewerSide: [row], closed: [] });
     for (const none of ["`none`", "None"]) expect(checkRulings(`${RULINGS_HEADING}\n- [reviewer] \`a.ts:1\` — rule: ${none}\n${VIEWPOINTS_HEADING}\n- none\n`).reviewerSide).toEqual([]);
   });
 
-  test("follow-up: a reviewer-side ruling the fix closed is written fixed and no longer counts; one still open does", () => {
-    const fixed = checkRulings(`${RULINGS_HEADING}\n- [fixed] \`a.ts:1\` — rule: README.md:40\n\n${VIEWPOINTS_HEADING}\n- error paths — covered\n`);
-    expect(fixed).toEqual({ reviewerSide: [], missing: [], unreadable: [] });
-    const open = "- [reviewer] `a.ts:1` — rule: README.md:40";
-    expect(checkRulings(`${RULINGS_HEADING}\n${open}\n\n${VIEWPOINTS_HEADING}\n- error paths — covered\n`).reviewerSide).toEqual([open]);
+  test("in and out: a rule that is not none keeps an in finding for the reviewer, an out finding and an in finding with rule none are closed, and fixed is no side any more", () => {
+    const rows = ["- [in] `a.ts:1` — rule: PBI acceptance criterion 2", "- [in] `b.ts:2` — rule: none", "- [out] `c.ts:3-9` — rule: none", "- [out] `d.ts:4` — rule: README.md:40", "- [implementer] `e.ts:5` — rule: README.md:41"];
+    expect(checkRulings(`${RULINGS_HEADING}\n${rows.join("\n")}\n\n${VIEWPOINTS_HEADING}\n- none\n`)).toEqual({ closed: ["b.ts:2", "c.ts:3", "d.ts:4", "e.ts:5"], reviewerSide: [rows[0]!], missing: [], unreadable: [] });
+    expect(checkRulings(`${RULINGS_HEADING}\n- [fixed] \`a.ts:1\` — rule: README.md:40\n\n${VIEWPOINTS_HEADING}\n- none\n`).unreadable).toHaveLength(1);
   });
 
   test("a missing viewpoint is reported; a section missing or a row that does not parse is unreadable", () => {
@@ -56,18 +51,18 @@ describe("review-arbiter check", () => {
   });
 
   // the shape of the two outputs of 2026-11-27 and 2026-11-28 that could not be read: correct rows, then notes with no heading of their own
-  const notes = ["", "Notes for the record:", "- **Scope of the rulings:** the findings marked `Repeat of:`.", "- **Missing material:** `_review/viewpoints.md` was not there, so I wrote `- none`.", "  | Test file | Passed |", "  |---|---|"].join("\n");
+  const notes = ["", "Notes for the record:", "- **Scope of the rulings:** the findings marked `Disputes:`.", "- **Missing material:** `_review/viewpoints.md` was not there, so I wrote `- none`.", "  | Test file | Passed |", "  |---|---|"].join("\n");
 
   test("notes after the rows, with no heading, do not make the output unreadable; the rows before them count as written", () => {
-    expect(checkRulings(`${RULINGS_HEADING}\n- [implementer] \`a.ts:1\` — rule: none\n\n${VIEWPOINTS_HEADING}\n- none\n${notes}\n`)).toEqual({ reviewerSide: [], missing: [], unreadable: [] });
+    expect(checkRulings(`${RULINGS_HEADING}\n- [implementer] \`a.ts:1\` — rule: none\n\n${VIEWPOINTS_HEADING}\n- none\n${notes}\n`)).toEqual({ closed: ["a.ts:1"], reviewerSide: [], missing: [], unreadable: [] });
     const row = "- [reviewer] `a.ts:1` — rule: README.md:40";
-    expect(checkRulings(`${RULINGS_HEADING}\n${row}\n${notes}\n\n${VIEWPOINTS_HEADING}\n- a — missing\n${notes}\n`)).toEqual({ reviewerSide: [row], missing: ["- a — missing"], unreadable: [] });
+    expect(checkRulings(`${RULINGS_HEADING}\n${row}\n${notes}\n\n${VIEWPOINTS_HEADING}\n- a — missing\n${notes}\n`)).toEqual({ closed: [], reviewerSide: [row], missing: ["- a — missing"], unreadable: [] });
   });
 
   test("a row written after a note is not dropped: it counts when it parses and is unreadable when it does not", () => {
     const late = "- [reviewer] `b.ts:2` — rule: README.md:41";
     const r = checkRulings(`${RULINGS_HEADING}\n- none\n${notes}\n${late}\n- [maybe] \`c.ts:3\` — rule: x\n* [reviewer] \`d.ts:4\` — rule: y\n\n${VIEWPOINTS_HEADING}\n- a — covered\n${notes}\n- b — missing\n- c - missing.\n`);
-    expect(r).toEqual({ reviewerSide: [late], missing: ["- b — missing"], unreadable: ["- [maybe] `c.ts:3` — rule: x", "* [reviewer] `d.ts:4` — rule: y", "- c - missing."] });
+    expect(r).toEqual({ closed: [], reviewerSide: [late], missing: ["- b — missing"], unreadable: ["- [maybe] `c.ts:3` — rule: x", "* [reviewer] `d.ts:4` — rule: y", "- c - missing."] });
   });
 
   test("before any note, a list item off the format is still unreadable", () => {
@@ -107,6 +102,7 @@ describe("review-arbiter check", () => {
       "opens with a bracket": ["1. [x] `b.ts:2` README.md:40"],
       "opens with a side": ["- reviewer `b.ts:2` — README.md:40", "- __reviewer__ `b.ts:2` — README.md:40"],
       "a side in brackets": ["for `b.ts:2` I keep [the reviewer] side"],
+      "in or out in brackets": ["for `b.ts:2` the call is [out]", "for `b.ts:2` the call is [ **in** ]"],
       "a side or a verdict after a table bar": ["security | missing", "| security | missing"],
       "a side or a verdict before a table bar": ["`b.ts:2` reviewer | README.md:40"],
       "rule:": ["for `b.ts:2` the rule: README.md:40 holds"],
@@ -120,17 +116,17 @@ describe("review-arbiter check", () => {
       }
     }
     // a note that says none of them is not a row
-    for (const line of ["- **Missing material:** `_review/tests/` was not there.", "- the implementer replied \"fixed\" to each; a well-covered path", "  | Test file | Passed |"]) expect({ line, row: Object.values(NOTE_ROW_SHAPES).some((re) => new RegExp(re, "i").test(line)) }).toEqual({ line, row: false });
+    for (const line of ["- **Missing material:** `_review/tests/` was not there.", "- the implementer replied \"fixed\" to each; a well-covered path", "  | Test file | Passed |", "- the finding is [in scope] of the PBI", "- see [out of scope] in the PBI"]) expect({ line, row: Object.values(NOTE_ROW_SHAPES).some((re) => new RegExp(re, "i").test(line)) }).toEqual({ line, row: false });
   });
 
   test("the prompt names a place for notes, and an output that uses it reads", () => {
-    for (const followUp of [false, true]) expect(arbiterPrompt(followUp)).toContain("under a `### Notes` heading");
-    expect(checkRulings(`${ok}\n### Notes\n- [x] read \`handled.md\`\nviewpoints.md — missing\n`)).toEqual({ reviewerSide: [], missing: [], unreadable: [] });
+    expect(arbiterPrompt()).toContain("under a `### Notes` heading");
+    expect(checkRulings(`${ok}\n### Notes\n- [x] read \`handled.md\`\nviewpoints.md — missing\n`)).toEqual({ closed: ["a.ts:1"], reviewerSide: [], missing: [], unreadable: [] });
   });
 
   test("a place that is a range of lines, as a review may write a finding's, reads", () => {
     const row = "- [reviewer] `a.ts:10-20` — rule: README.md:40";
-    expect(checkRulings(`${RULINGS_HEADING}\n${row}\n- [implementer] \`b.ts:3-4\` — rule: none\n${VIEWPOINTS_HEADING}\n- none\n`)).toEqual({ reviewerSide: [row], missing: [], unreadable: [] });
+    expect(checkRulings(`${RULINGS_HEADING}\n${row}\n- [implementer] \`b.ts:3-4\` — rule: none\n${VIEWPOINTS_HEADING}\n- none\n`)).toEqual({ closed: ["b.ts:3"], reviewerSide: [row], missing: [], unreadable: [] });
   });
 
   test("the command: exit 0 / 1 (reviewer side, missing) / 2 (no section, no file, bad args)", async () => {
@@ -154,8 +150,10 @@ describe("review-arbiter check", () => {
       expect(await main(["review-arbiter", "check", join(dir, "none.md")], undefined, () => {}, () => {})).toBe(2);
       expect(await main(["review-arbiter", "check"], undefined, () => {}, () => {})).toBe(2);
       const p: string[] = [];
-      expect(await main(["review-arbiter", "prompt", "--follow-up"], undefined, (s) => p.push(s))).toBe(0);
-      expect(p.join("")).toContain("only the diff of those fixes");
+      expect(await main(["review-arbiter", "prompt"], undefined, (s) => p.push(s))).toBe(0);
+      expect(p.join("")).toContain("Not fixed:");
+      // the second round is gone: the flag is a usage error
+      expect(await main(["review-arbiter", "prompt", "--follow-up"], undefined, () => {}, () => {})).toBe(2);
       expect(await main(["review-arbiter", "prompt", "x"], undefined, () => {}, () => {})).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });

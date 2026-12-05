@@ -19,7 +19,7 @@ the job runs, so the session closes at the timeout like any other finished turn.
 
 ```bash
 ops-kit job request local-ci <PR> [--cwd <dir>] [--fixtures <dir>] [--local] [--change]
-ops-kit job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
+ops-kit job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter|exhaust] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
 ops-kit job list [--json]
 ```
 
@@ -37,7 +37,7 @@ setting (`recheckRunner`, the `再チェック・マージ後の監査` (`Rechec
 review setting's value) and the main reviewer — the main reviewer's own
 runner in a new session for `same`, the other one for `other` — and a `--runner` that names another one is refused with a
 message that names it. Every review job runs with the saved review model and effort of its runner (`reviewModel` /
-`reviewEffort`), and with the runner's Task defaults where those are empty. The choice of the main reviewer does not depend on what the Task read. `attack` (the attacking-side review, its instruction printed by `ops-kit review-attack prompt`) names its runner like `fallback`: first the one `attackReviewer` names, the main reviewer's runner (another runner than the implementer under `other`, the implementer's own new session under `same`), and the other runner when that one is at its usage limit, so the attacking-side review does not wait on one runner. Either runner is accepted: the app does not check the usage limit, as for `fallback`. A Task whose runner reviews nothing (not
+`reviewEffort`), and with the runner's Task defaults where those are empty. The choice of the main reviewer does not depend on what the Task read. `attack` (the attacking-side review, its instruction printed by `ops-kit review-attack prompt`) names its runner like `fallback`: first the one `attackReviewer` names, the main reviewer's runner (another runner than the implementer under `other`, the implementer's own new session under `same`), and the other runner when that one is at its usage limit, so the attacking-side review does not wait on one runner. Either runner is accepted: the app does not check the usage limit, as for `fallback`. `exhaust` (the round that lists the remaining failing cases at one place, its instruction printed by `ops-kit review-exhaust prompt`) is read by the main reviewer: without `--runner` the app picks it, and a `--runner` that names another one is refused. It is accepted only after a main-review job of the PR has ended. Its findings stand on the main review's side of the merge verdict, but it replaces no earlier round: only a later main review does. A Task whose runner reviews nothing (not
 Claude Code or Codex) must name the runner, and cannot ask for `attack` at all (no runner can be named for it).
 
 With `--fixtures <dir>` (an absolute path, local CI only) the folder becomes the job's `SWITCHBOARD_FIXTURES`, so missing
@@ -145,9 +145,9 @@ finding's weight (blocker / should-fix / nit / question, decided by what breaks 
 finding — blocker or should-fix — carries `Evidence:`, a test that shows the break or the written rule it rests on, and one
 without it is a nit; the implementer decides whether to take a non-blocking one — nit or question), taking
 the implementer's answer to a finding in `_review/handled.md` (not needed, a non-blocking finding left as it is) as the
-implementer's judgement, to which the reviewer objects at most once, as `Repeat of:` (the arbiter rules on it; a finding under
+implementer's judgement, to which the reviewer objects at most once, as `Disputes:` (the arbiter rules on it; a finding under
 `## Rulings (closed)` is not raised again; one ruled for the reviewer stands until fixed), checking in the code a blocker or should-fix said to be fixed, marking a point raised again
-after its fix (`Repeat of:`), keeping a follow-up round to the fix, what the description now says about it and the readers of what it changed, checking the places `_review/old-paths.md` lists, and using a comparison with main
+after its fix (`Not fixed:`, which the arbiter does not rule on unless the implementer closes it without a commit), keeping a follow-up round to the fix, what the description now says about it and the readers of what it changed, checking the places `_review/old-paths.md` lists, and using a comparison with main
 (`_review/compared.md`, the output of a comparison round asked for with `ops-kit review-compare prompt`): a `REGRESSION` row is raised again until the code closes it, and the
 other rows are not raised again unless the change makes them worse than main. A branch that carries anything under `_review` does not
 get its classes used; that is a blocker. These rules are here and not in each

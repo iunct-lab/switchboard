@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, PendingApproval, PolicyInput } from "@switchboard/protocol";
+import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, PendingApproval, PolicyInput, TaskStopMark, TaskSummary } from "@switchboard/protocol";
+import { heldKey, outcomeLabel, waitingRows } from "../attention.ts";
+import { REASON_LABEL } from "../interventions.ts";
+import { common } from "../i18n/common.ts";
 import { api } from "../api/index.ts";
 import { ArtifactBody } from "./Artifacts.tsx";
 import { DeviceAuth } from "./DeviceAuth.tsx";
@@ -421,7 +424,7 @@ function AskLinks(props: { asks: Ask[]; onOpenTask: (id: string) => void }) {
  * are a line per target (a PBI, else a Task) that opens in place to the questions and their answers; a tool approval stays
  * a card of its own, answered with one tap, and goes first. Elsewhere is a link (the Task's conversation, the Issue).
  */
-export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a: PendingApproval) => void; onOpenTask: (id: string) => void; onError: (msg: string) => void }) {
+export function Approvals(props: { approvals: PendingApproval[]; /** The Tasks and their stop marks: 待機中's count is Home's (`waitingCount`). */ tasks: TaskSummary[]; stopMarks: Record<string, TaskStopMark> | null; onAnswered: (a: PendingApproval) => void; onOpenTask: (id: string) => void; onError: (msg: string) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [list, setList] = useState<AskList | null>(null);
   const [failed, setFailed] = useState(false);
@@ -465,7 +468,9 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
   }, [onError]);
   // on open, and when an approval comes or goes (the live list moves first; the rest is read again with it)
   const approvalKeys = props.approvals.map((a) => `${a.taskId}/${a.id}`).join(" ");
-  useEffect(load, [load, approvalKeys]);
+  // a wait passing its limit sends no event: its question is read when the Tasks past their limit change
+  const held = heldKey(props.tasks, props.stopMarks, Date.now());
+  useEffect(load, [load, approvalKeys, held]);
   // while a Task logs in for an SSO batch: its device code, and the rest going on after it, are read again
   const loggingIn = list?.batches.some((b) => b.loggingIn) ?? false;
   useEffect(() => {
@@ -582,7 +587,16 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
   // a question answered here stays in the person's row, with what the answer did, until the screen is opened again (a tool approval is a card of its own: it goes where the list has it)
   // one that went on by its recommendation was never the person's: answered here, it goes where the list has it
   const stays = (a: Ask) => { const was = answered.get(a.id); return a.kind !== "approval" && !a.proceeding && (!!was && !was.changed || answeredInRow(a, answeredRows)); };
-  const others = groupAsks(visible.filter((a) => !stays(a)));
+  // 待機中 is what Home lists under it (`waitingRows`): the Tasks that wait, and the question rows whose Task is not one of them
+  const waitRows = waitingRows(props.tasks, props.stopMarks, all, Date.now());
+  const visibleIds = new Set(visible.map((a) => a.id));
+  const waitTasksShown = waitRows.tasks.filter((w) => narrowed === null || (w.task.workspaceId ?? "") === narrowed);
+  const waitAskRowsShown = waitRows.asks.filter((r) => r.asks.some((a) => visibleIds.has(a.id)));
+  const waitingTotal = waitTasksShown.length + waitAskRowsShown.length;
+  const waitingGroup = { key: "waiting" as const, label: t(common.laneWaits), asks: waitAskRowsShown.flatMap((r) => r.asks).filter((a) => visibleIds.has(a.id)) };
+  const grouped = groupAsks(visible.filter((a) => !stays(a))).filter((g) => g.key !== "waiting");
+  // in the groups' order: after the person's and the ones going on by their recommendation
+  const others = waitingTotal === 0 ? grouped : [...grouped.filter((g) => g.key === "person" || g.key === "proceeding"), waitingGroup, ...grouped.filter((g) => g.key !== "person" && g.key !== "proceeding")];
   const personBase = others.find((g) => g.key === "person");
   const personAsks = visible.filter((a) => stays(a) || personBase?.asks.includes(a)).map(cardOf);
   const person = personAsks.length > 0 ? { key: "person" as const, label: personBase?.label ?? t(tm.groupPerson), asks: personAsks } : null;
@@ -711,7 +725,15 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
           </>
         ) : (
           <>
-            {g.key === "auto" && g.asks.some((a) => !a.deferred) && <div className="hint">{t(m.autoHint)}</div>}
+            {g.key === "auto" && <div className="hint">{t(m.autoHint)}</div>}
+            {g.key === "waiting" &&
+              waitTasksShown.map((w) => (
+                <button key={w.task.id} className="row link ask-waiting-task" data-task={w.task.id} onClick={() => props.onOpenTask(w.task.id)}>
+                  <span className="dot idle" />
+                  <span className="t">{w.task.title}</span>
+                  <span className="m">{w.reason ? REASON_LABEL[w.reason] : outcomeLabel(w.task.outcome)}</span>
+                </button>
+              ))}
             {g.key === "proceeding" && <div className="hint">{t(m.proceedingHint)}</div>}
             {workspaceSections(g.asks).map((ws) => (
               <div key={ws.key} className="ask-workspace" data-workspace={ws.key}>
@@ -743,7 +765,7 @@ export function Approvals(props: { approvals: PendingApproval[]; onAnswered: (a:
           return (
             <details key={g.key} className={`ask-group ask-fold ask-group-${g.key}`}>
               <summary className="ask-fold-head">
-                {g.label} <span className="hint">{g.asks.length}</span>
+                {g.label} <span className="hint">{g.key === "waiting" ? waitingTotal : g.asks.length}</span>
                 {g.key === "done" && settledCount(g.asks) > 0 && <span className="hint ask-settled">{t(m.settledCount, { count: settledCount(g.asks) })}</span>}
               </summary>
               {body}

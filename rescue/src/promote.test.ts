@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitFile, daemonSource, freePort, health, makeRepo, until } from "./fixture.ts";
-import { CONFIRM_LIMIT_MS, checkDaemon, checkFeatures, KEEP_SNAPSHOTS, listSnapshots, liveBytes, promote, restoreDb, rollback, snapshotDb, snapshotNeeds, tryCandidate, type Ctx } from "./promote.ts";
+import { CONFIRM_LIMIT_MS, DiskShortError, checkDaemon, checkFeatures, KEEP_SNAPSHOTS, listSnapshots, liveBytes, promote, restoreDb, rollback, snapshotDb, snapshotNeeds, tryCandidate, type Ctx } from "./promote.ts";
 import { appendHistory, buildRelease, currentOf, daemonReadsOf, previousOf, readHistory, releasesDir, restartNeeded, run, switchTo } from "./releases.ts";
 import { startRescue } from "./server.ts";
 import { Supervisor } from "./supervisor.ts";
@@ -255,6 +255,51 @@ test("a snapshot that does not fit first drops the snapshots beyond the kept one
   expect(readdirSync(dir).filter((n) => n.includes("no-room"))).toEqual([]);
   expect(readdirSync(dir).every((n) => before.includes(n))).toBe(true);
 });
+
+test("disk: short of room the snapshot reclaims once and measures again; room after it goes on, none after it stops with the amounts and leaves no partial file", async () => {
+  const dir = join(f.home, "snapshots");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const partial = () => readdirSync(dir).filter((n) => n.endsWith(".tmp") || n.endsWith("-journal") || n.endsWith(".part") || (n.endsWith(".db") && !n.endsWith(".db.gz")));
+  // (a) the reclaim makes room: the snapshot is taken after it
+  let room = false, calls = 0;
+  const name = await snapshotDb(f.home, "after-reclaim", undefined, () => (room ? Number.MAX_SAFE_INTEGER : 0), async () => { calls++; room = true; });
+  expect(name).toEndWith(".db.gz");
+  expect(calls).toBe(1);
+  // (b) still short after it: refused with values, once, nothing partial
+  calls = 0;
+  const short = await snapshotDb(f.home, "no-room", undefined, () => 5, async () => { calls++; }).catch((e) => e);
+  expect(short).toBeInstanceOf(DiskShortError);
+  expect([short.needBytes > 5, short.freeBytes, short.message]).toEqual([true, 5, expect.stringMatching(/^not enough disk for the database snapshot: needs \d+ MB, 0 MB free$/)]);
+  expect(calls).toBe(1);
+  expect(partial()).toEqual([]);
+  // (c) a reclaim that throws is the same as (b)
+  const thrown = await snapshotDb(f.home, "no-room", undefined, () => 5, async () => { throw new Error("sweep broke"); }).catch((e) => e);
+  expect(thrown).toBeInstanceOf(DiskShortError);
+  expect(partial()).toEqual([]);
+  // (d) a reclaim that never settles (docker does not answer) is waited for only so long, then the same as (b)
+  const hung = await snapshotDb(f.home, "no-room", undefined, () => 5, () => new Promise(() => {}), 50).catch((e) => e);
+  expect(hung).toBeInstanceOf(DiskShortError);
+  expect(partial()).toEqual([]);
+  // the promotion: refused with the same sentence, and the history row carries the amounts as values
+  const good = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v-disk", ""), "good but no room");
+  const cur = currentOf(f.home);
+  let asked = 0;
+  const r = await promote({ ...ctx, freeBytes: () => 7, reclaim: async () => { asked++; } }, good, FAST);
+  expect(r).toMatchObject({ action: "rejected", ok: false, to: good, from: cur });
+  expect(r.reason).toMatch(/^could not take the database snapshot: not enough disk for the database snapshot: needs \d+ MB, 0 MB free$/);
+  expect(r.disk).toEqual({ needBytes: short.needBytes, freeBytes: 7 });
+  expect(asked).toBe(1);
+  expect(readHistory(f.home).at(-1)).toEqual(r);
+  expect(currentOf(f.home)).toBe(cur);
+  expect(partial()).toEqual([]);
+  // the promotion goes on when the reclaim makes room
+  let made = false;
+  const on = await promote({ ...ctx, freeBytes: () => (made ? Number.MAX_SAFE_INTEGER : 0), reclaim: async () => { made = true; } }, good, FAST);
+  expect(made).toBe(true);
+  expect(on).toMatchObject({ ok: true, to: good });
+  expect(on.disk).toBeUndefined();
+}, 60_000);
 
 test("a snapshot that does not unpack leaves the database alone and the daemon running", async () => {
   const name = (await snapshotDb(f.home, "broken"))!;

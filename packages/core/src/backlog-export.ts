@@ -2,6 +2,8 @@ import { BacklogCommentData, BacklogFetchState, BacklogIssueData, BacklogProject
 import { z } from "zod";
 import type { UplinkConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { isRecordedAnswer } from "./backlog-answers.ts";
+import { ANSWER_HEADING } from "./backlog-comments.ts";
 import { importedId } from "./backlog-upbox.ts";
 import { isMachineName } from "./machine.ts";
 import type { S3Store } from "./s3.ts";
@@ -13,7 +15,8 @@ import type { S3Store } from "./s3.ts";
  * reads only the keys under its own name (`readBacklogExport`) and takes it in as a copy of the backlog
  * (backlog-replica.ts). The object holds only what a work machine shows: the repository's records as the service has
  * them (not the instance's own waiting drafts), which repository the instance's workspace reads, when the instance last
- * imported it, and what came of the operations that machine put. Nothing else of the instance's database is in it, and
+ * imported it, what came of the operations that machine put, and the answers the instance wrote (the app's own record of
+ * them, which the comments do not carry: backlog-answers.ts). Nothing else of the instance's database is in it, and
  * a machine's credentials reach no other prefix, so a leaked work-machine credential reads its own repositories only.
  */
 const PREFIX = "backlog-export/";
@@ -47,6 +50,13 @@ const Exported = z.object({
   records: z.array(ExportedRecord),
   /** What came of the operations the machine put: the row under the id the instance keeps it by, as the instance has it now. */
   operations: z.array(z.object({ id: z.string(), status: z.string(), remoteId: z.string().nullable(), error: z.string().nullable(), updatedAt: z.number() })),
+  /**
+   * The answers the instance wrote to the exported Issues and has sent (`isRecordedAnswer`; one still waiting can be
+   * taken back, and its comment is not in the records yet), the machine's own left out (it has its record of those):
+   * the Issue's record id, the comment's (the service's once sent), the words the app was given and
+   * when. An export written before this had none: read as no answers, so nothing starts for it.
+   */
+  answers: z.array(z.object({ issue: z.string(), comment: z.string(), body: z.string(), at: z.number() })).optional(),
 });
 export type BacklogExport = Omit<z.infer<typeof Exported>, "v" | "kind"> & { kind: "backlog-export"; v: number };
 
@@ -81,6 +91,11 @@ export function buildBacklogExport(db: Db, machine: string, repository: string):
   const rows = db.sqlite.query("SELECT object_kind, external_id, remote, fetch_state FROM backlog_records WHERE service = ? AND host = ? AND repository = ? AND remote IS NOT NULL AND substr(external_id, 1, 3) != 'sb:' ORDER BY object_kind, external_id").all(...key) as Array<{ object_kind: BacklogExport["records"][number]["objectKind"]; external_id: string; remote: string; fetch_state: BacklogExport["records"][number]["fetchState"] }>;
   const mine = importedId(machine, "");
   const ops = db.sqlite.query("SELECT id, status, remote_id, error, updated_at FROM backlog_operations WHERE substr(id, 1, ?) = ? AND service = ? AND host = ? AND lower(repository) = lower(?) ORDER BY id").all(mine.length, mine, source.service, source.host, source.repository) as Array<{ id: string; status: string; remote_id: string | null; error: string | null; updated_at: number }>;
+  const issues = new Set(rows.filter((r) => r.object_kind === "issue").map((r) => r.external_id));
+  const answers = db
+    .listBacklogAnswerOperations(source, ANSWER_HEADING)
+    .filter((o) => isRecordedAnswer(o) && o.status === "done" && issues.has(o.issue) && !o.id.startsWith(mine))
+    .map((o) => ({ issue: o.issue, comment: o.remoteId ?? o.target, body: (o.payload as { body: string }).body, at: o.createdAt }));
   return {
     kind: "backlog-export",
     v: EXPORT_VERSION,
@@ -89,6 +104,7 @@ export function buildBacklogExport(db: Db, machine: string, repository: string):
     importedAt: sync.lastSuccessfulSync,
     records: rows.map((r) => ({ objectKind: r.object_kind, externalId: r.external_id, remote: JSON.parse(r.remote), fetchState: r.fetch_state }) as BacklogExport["records"][number]),
     operations: ops.map((o) => ({ id: o.id, status: o.status, remoteId: o.remote_id, error: o.error, updatedAt: o.updated_at })),
+    answers,
   };
 }
 
