@@ -15,6 +15,7 @@ const overview = (summary: TaskOverview["summary"], sinceSummary = 0): TaskOverv
   summary,
   sinceSummary,
   chains: [],
+  stopUnread: null,
 });
 const stored = (over: Partial<NonNullable<TaskOverview["summary"]>> = {}): NonNullable<TaskOverview["summary"]> => ({
   summary: { now: "レビューの返事を待っている", next: "返事が来たら直す", done: ["型を足した", "テストを書いた"], changes: [] },
@@ -57,7 +58,7 @@ describe("「いま」の行", () => {
 
   test("with no summary — not read yet, none made — only the state's word stands and nothing throws", () => {
     for (const o of [null, overview(null)]) {
-      expect(nowRows(task("done", "needs_action"), o, NOW)).toEqual({ state: "要対応", headline: null, done: [], next: null, stamp: null, failure: null });
+      expect(nowRows(task("done", "needs_action"), o, NOW)).toEqual({ state: "要対応", headline: null, done: [], next: null, stamp: null, failure: null, stopUnread: null });
     }
   });
 
@@ -190,4 +191,13 @@ test("a met date wait is named with its date", () => {
   const ask = { id: `waitmet:t1:k@${NOW - HOUR}`, kind: "wait", state: "open", needs: "person", task: { id: "t1", title: "T" }, at: NOW - HOUR, conditions: [{ key: "after", value: "2026-12-04T00:00:00Z", met: true }] };
   const [line] = oddWaits([ask as unknown as Ask], { id: "t1", waits: [{ kind: "stop", key: "s1", label: "s1", since: NOW - 2 * HOUR, until: NOW }] }, NOW);
   expect(line!.what).toMatch(/12\D+0?4/);
+});
+
+describe("停止の報告を読めなかった行", () => {
+  test("says why while the overview keeps a stop report that could not be read; none when it was read", () => {
+    const o = { ...overview(stored()), stopUnread: { at: NOW, why: "JSON として読めません" } };
+    expect(nowRows(task("done", "needs_action"), o, NOW).stopUnread).toBe("停止の報告を読めませんでした（JSON として読めません）");
+    expect(nowRows(task("done", "needs_action"), overview(stored()), NOW).stopUnread).toBeNull();
+    expect(nowRows(task("done", "needs_action"), null, NOW).stopUnread).toBeNull();
+  });
 });

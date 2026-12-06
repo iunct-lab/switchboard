@@ -127,6 +127,19 @@ describe("parseJudgement", () => {
     expect(parseJudgement('形式: {"result": "finished|needs_action", "reason": "…"}\n{"result": "finished", "reason": ""}')).toEqual({ result: "finished", reason: "（理由なし）" });
   });
 
+  test("a needs_action answer carries the question and up to 4 choices: both, the question alone, neither, and JSON that is broken", () => {
+    const both = '{"result": "needs_action", "reason": "聞いている", "question": "どちらで進めますか", "choices": ["A で進める", "", 3, "B で進める", "C", "D", "E"]}';
+    expect(parseJudgement(both)).toEqual({ result: "needs_action", reason: "聞いている", question: "どちらで進めますか", choices: ["A で進める", "B で進める", "C", "D"] });
+    expect(parseJudgement('{"result": "needs_action", "reason": "聞いている", "question": "進めてよいか", "choices": []}')).toEqual({ result: "needs_action", reason: "聞いている", question: "進めてよいか" });
+    expect(parseJudgement('{"result": "needs_action", "reason": "聞いている"}')).toEqual({ result: "needs_action", reason: "聞いている" });
+    expect(parseJudgement('{"result": "needs_action", "reason": "壊れ", "question": "x", "choices": ["a"\n{"result": "needs_action", "reason": "次の候補"}')).toEqual({ result: "needs_action", reason: "次の候補" });
+    expect(parseJudgement(`{"result": "needs_action", "reason": "r", "question": "${"問".repeat(500)}", "choices": ["${"選".repeat(500)}"]}`)).toMatchObject({ question: "問".repeat(200), choices: ["選".repeat(200)] });
+  });
+
+  test("a finished answer drops the question and choices", () => {
+    expect(parseJudgement('{"result": "finished", "reason": "済み", "question": "何か", "choices": ["a"]}')).toEqual({ result: "finished", reason: "済み" });
+  });
+
   test("a reason longer than asked is cut at 200 characters", () => {
     expect(parseJudgement(`{"result": "finished", "reason": "${"ゑ".repeat(500)}"}`).reason).toHaveLength(200);
   });
@@ -170,7 +183,7 @@ describe("buildJudgePrompt", () => {
     const one = buildJudgePrompt({ title: "t", prompt: "README を直して", lastReply: "直しました" });
     expect(one).toBe([
       "あなたはエージェントのタスクが「完了」か「要対応」かを、最後の返答から判定します。JSON だけを返してください。",
-      'ほかの文章・コードブロック・前置きは書かないこと。形式: {"result": "finished|needs_action", "reason": "<日本語で 60 字以内の理由>"}',
+      'ほかの文章・コードブロック・前置きは書かないこと。形式: {"result": "finished|needs_action", "reason": "<日本語で 60 字以内の理由>", "question": "<最後の返答が利用者に答え・選択・確認・作業をはっきり求めている文があるときだけ、その問いを 1 文。待っている・判断は要らない・後で聞くと書いた返答では省く>", "choices": ["<最後の返答が挙げた選択肢を、そのまま返信として送れる文で 0〜4 個>"]}',
       "- finished（完了）: 依頼された作業を終えて、その結果を報告している",
       "- needs_action（要対応）: 利用者に質問・選択・確認・作業を求めて止まっている",
       "",

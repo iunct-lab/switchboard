@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
@@ -798,6 +798,23 @@ describe("needsItems: the lines the person has to answer", () => {
     expect(asksReadKey([tk])).not.toBe(asksReadKey([{ ...tk, statusAt: 2 }]));
   });
 
+  test("asksReadKey: a Task that starts running adds no read; one that stops or resumes moves it", () => {
+    const stopped = { id: "a", status: "idle", statusAt: 1, outcome: "needs_action", reviewedAt: null };
+    const started = { id: "b", status: "running", statusAt: 3, outcome: null, reviewedAt: null };
+    expect(asksReadKey([stopped, started])).toBe(asksReadKey([stopped]));
+    expect(asksReadKey([stopped, { ...started, status: "idle", statusAt: 4 }])).not.toBe(asksReadKey([stopped]));
+    expect(asksReadKey([{ ...stopped, status: "running", statusAt: 5 }])).not.toBe(asksReadKey([stopped]));
+  });
+
+  test("asksReadOnView: the approvals screen's arrival and leaving and the return to Home read; opening a Task from Home and the first screen do not", () => {
+    expect(asksReadOnView("home", "task")).toBe(false);
+    expect(asksReadOnView("", "home")).toBe(false);
+    expect(asksReadOnView("home", "home")).toBe(false);
+    expect(asksReadOnView("task", "home")).toBe(true);
+    expect(asksReadOnView("home", "approvals")).toBe(true);
+    expect(asksReadOnView("approvals", "task")).toBe(true);
+  });
+
   test("notResumed: an answer taken while the Task did not go on says why; one that went on, or resumes nothing, says nothing", () => {
     expect(notResumed({ ask: ask({ resume: { state: "failed", reason: "予算を超えています", taskId: "tk" } as Ask["resume"] }) })).toContain("予算を超えています");
     expect(notResumed({ ask: ask({ resume: { state: "running", reason: null, taskId: "tk" } as Ask["resume"] }) })).toBeNull();
@@ -901,4 +918,13 @@ describe("fixWaitRows: the confirmations answered 違う that wait to be fixed",
     // no resume recorded yet: no line (not 「回答済み」)
     expect(fixWaitLine({ ...rejected, resume: null })).toBeNull();
   });
+});
+
+test("askCardParts: a question from a last reply has its source as `from`, and 元の記録 is not among the facts again", () => {
+  const gate = askCardParts(ask({ question: "マージしてよいか", source: { label: "マージ判定の記録", url: null, taskId: "tk" } }));
+  expect(gate.from).toBe("出所: マージ判定の記録");
+  expect(gate.facts.map((f) => f.label)).not.toContain("元の記録");
+  const plain = askCardParts(ask({ question: "どちらか", source: { label: "Task の会話", url: null, taskId: "tk" } }));
+  expect(plain.from).toBeNull();
+  expect(plain.facts.map((f) => f.label)).toContain("元の記録");
 });

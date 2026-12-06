@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Ask } from "@switchboard/protocol";
-import { STALL_RECHECK_GRACE_MS, readStall, stallAskOf, stallRecheckIn, stallRows } from "./queueStall.ts";
+import { STALL_RECHECK_GRACE_MS, readStall, stallAskOf, stallReused, STALL_REUSE_MS, stallRecheckIn, stallRows } from "./queueStall.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
   id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null,
@@ -110,4 +110,13 @@ test("Home's read clears the card and sets a clock only while the notice is not 
   expect(await readStall(api({}), 10 * MIN, [])).toEqual({ ask: null, wait: 50 * MIN + 1000 });
   // the limit cannot be read: no clock, and the card that was shown is still cleared
   expect(await readStall(api({ settings: "fail" }), 10 * MIN, [])).toEqual({ ask: null, wait: null });
+});
+
+test("stallReused: a read of the queue stands for 30 s with its clock, and is made again when none, old, or run out", () => {
+  expect(stallReused(null, 1000)).toBeNull();
+  // no stall was found: a stall that begins inside the 30 s is found by a read when they end, not left with no clock
+  expect(stallReused({ at: 1000, due: null }, 20_000)).toEqual({ wait: 1000 + STALL_REUSE_MS - 20_000 });
+  expect(stallReused({ at: 1000, due: 100_000 }, 20_000)).toEqual({ wait: 80_000 });
+  expect(stallReused({ at: 1000, due: null }, 31_000)).toBeNull();
+  expect(stallReused({ at: 1000, due: 10_000 }, 20_000)).toBeNull();
 });

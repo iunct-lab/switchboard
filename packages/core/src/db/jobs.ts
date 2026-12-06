@@ -37,6 +37,14 @@ export class JobQueries extends ScheduleQueries {
     return (this.sqlite.query("SELECT * FROM jobs WHERE kind = 'review' AND pr = ? ORDER BY id DESC").all(pr) as JobRow[]).map(rowToJob);
   }
 
+  /** The newest merge verdict (a gate job that recorded a result) of each of these Tasks, by Task id; a Task with none is not in it. One read, by the (task_id, kind) index. */
+  lastGateJobs(taskIds: string[]): Map<string, Job> {
+    if (!taskIds.length) return new Map();
+    const marks = taskIds.map(() => "?").join(",");
+    const rows = this.sqlite.query(`SELECT * FROM jobs WHERE id IN (SELECT MAX(id) FROM jobs WHERE kind = 'gate' AND result IS NOT NULL AND task_id IN (${marks}) GROUP BY task_id)`).all(...taskIds) as JobRow[];
+    return new Map(rows.map((r) => [r.task_id, rowToJob(r)]));
+  }
+
   /** The tag CI jobs of a repository (`repo` as recorded) asked for a tag's commit (`head`), oldest first. */
   tagCiJobsOf(repo: string, sha: string): Job[] {
     return (this.sqlite.query("SELECT * FROM jobs WHERE kind = 'tag-ci' AND repo = ? AND head = ? ORDER BY id").all(repo, sha) as JobRow[]).map(rowToJob);

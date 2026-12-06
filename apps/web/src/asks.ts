@@ -115,9 +115,18 @@ export function needsItems(asks: Ask[]): NeedsItem[] {
 /**
  * What of the Tasks moves Home's read of the questions: each Task's status, its judged outcome and 確認済み. Not `updatedAt`
  * (it moves on every event), and not `statusAt` alone: a judgement and 確認済み change which Tasks need the person without it.
+ * A running Task is left out: it has no question of its own (a tool approval is `approvals`' key), so one that starts adds no read,
+ * and one that stops or resumes moves the key by entering or leaving it.
  */
-export const asksReadKey = (tasks: Array<{ id: string; statusAt: number; outcome?: string | null; reviewedAt?: number | null }>): string =>
-  tasks.map((x) => `${x.id}:${x.statusAt}:${x.outcome ?? ""}:${x.reviewedAt ?? ""}`).sort().join(" ");
+export const asksReadKey = (tasks: Array<{ id: string; status?: string; statusAt: number; outcome?: string | null; reviewedAt?: number | null }>): string =>
+  tasks.filter((x) => x.status !== "running").map((x) => `${x.id}:${x.statusAt}:${x.outcome ?? ""}:${x.reviewedAt ?? ""}`).sort().join(" ");
+
+/**
+ * Whether going from one screen to another reads the questions again. An answer given on the approvals screen sends no event
+ * the app sees, so the screen's arrival and its leaving read; Home reads on arriving. Opening a Task from Home does not: what
+ * changed since came as events, which read on their own. Nothing is read for the first screen (the launch read is its own).
+ */
+export const asksReadOnView = (from: string, to: string): boolean => from !== "" && to !== "" && from !== to && (from === "approvals" || to === "approvals" || to === "home");
 
 /** How many lines the person has to answer: Home's heading and the 判断待ち heading count with this one function. */
 export const needsCount = (asks: Ask[]): number => needsItems(asks).length;
@@ -627,6 +636,9 @@ export function hiddenByBatches(asks: Ask[], batches: AskBatch[]): Ask[] {
   return asks.filter((a) => !ids.has(a.id) && !(a.task && loggingIn.has(a.task.id) && a.state === "open" && (a.kind === "stop" || a.kind === "check")));
 }
 
+/** The sources whose line is read under the question: a question taken out of a last reply, and the merge gate's record. */
+const FROM_SOURCES = ["最後の返答から", "マージ判定の記録"];
+
 /**
  * A question card's parts in the order a phone reads them: what it is about (the PBI, else the Task, else
  * nothing), the question itself (above the answer buttons), the facts that are known, and the labels of the ones the
@@ -635,17 +647,20 @@ export function hiddenByBatches(asks: Ask[], batches: AskBatch[]): Ask[] {
  * content and what confirming does — shown above the answer buttons and never among the folded facts: a safety
  * confirmation's substance is not behind a closed section while its button is in view (README, Design rules).
  */
-export function askCardParts(a: Ask): { title: { text: string; href?: string } | null; question: string | null; confirm: Array<{ label: string; value: string }>; facts: Array<{ label: string; value: string; href?: string }>; unknown: string[] } {
+export function askCardParts(a: Ask): { title: { text: string; href?: string } | null; question: string | null; from: string | null; confirm: Array<{ label: string; value: string }>; facts: Array<{ label: string; value: string; href?: string }>; unknown: string[] } {
   const all = askFacts(a);
   const questionLabel = a.kind === "notice" ? t(m.kindNotice) : t(m.factQuestion);
   const q = all.find((f) => f.label === questionLabel);
   const unfolded = a.kind === "notice" && a.answers.includes("confirm") ? [t(m.factTodo), t(m.factContent)] : [];
   const confirm = unfolded.flatMap((label) => all.filter((f) => f.label === label && f.value !== UNKNOWN));
-  const rest = all.filter((f) => f !== q && !confirm.includes(f));
+  // a question taken out of a last reply, and the merge gate's: the source is read right under the question, so it is not a fact again
+  const from = FROM_SOURCES.includes(a.source.label) ? t(m.askFrom, { label: a.source.label }) : null;
+  const rest = all.filter((f) => f !== q && !confirm.includes(f) && !(from && f.label === t(m.factRecord)));
   const title = a.kind === "notice" ? null : a.pbi ? { text: `#${a.pbi.number} ${a.pbi.title}`, href: a.pbi.url } : a.task ? { text: a.task.title ?? a.task.id } : null;
   return {
     title,
     question: q && q.value !== UNKNOWN ? q.value : null,
+    from,
     confirm,
     facts: rest.filter((f) => f.value !== UNKNOWN),
     unknown: [...(q && q.value === UNKNOWN ? [q.label] : []), ...rest.filter((f) => f.value === UNKNOWN).map((f) => f.label)],

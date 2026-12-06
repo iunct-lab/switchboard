@@ -34,6 +34,8 @@ export function nowRows(task: Pick<Task, "status" | "reviewedAt" | "outcome" | "
     next: s?.body?.next || null,
     stamp: s?.stamp ?? null,
     failure: s?.failure ?? null,
+    /** The line that says the Task's stop report could not be read; null = it was read, or a later turn started. */
+    stopUnread: o?.stopUnread ? t(m.nowStopUnread, { why: o.stopUnread.why }) : null,
   };
 }
 

@@ -128,5 +128,7 @@ export const TaskOverview = z.object({
   sinceSummary: z.number().int(),
   /** The way from each of the Task's waits for a PR, an Issue, a job, a date or a stop to what holds it; made from the record only, never from the summary. */
   chains: z.array(WaitChain),
+  /** A stop report the Task wrote in its last turn that could not be read (`at` ms); null = none. */
+  stopUnread: z.object({ at: z.number(), why: z.string() }).nullable(),
 });
 export type TaskOverview = z.infer<typeof TaskOverview>;

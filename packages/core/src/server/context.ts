@@ -337,7 +337,7 @@ export interface ServerContext {
   summaryWaiting: Set<string>;
   readonly summarizeNow: (taskId: string) => Promise<SummaryRun>;
   lastJudgingAt: number;
-  readonly judgeReply: (taskId: string, t: Task, lastReply: string, at: number) => void;
+  readonly judgeReply: (taskId: string, t: Task, lastReply: string, at: number, opts?: { askOnly?: boolean }) => void;
   readonly titling: Set<string>;
   readonly rubric: { id: string; version: number; criteria: { id: string; title: string; anchors: { "1": string; "3": string; "5": string; }; }[]; };
   /** The kit's skills as read when the daemon started (`loadTrustedSkills`): what the rubric judge is shown of a skill a request names. */

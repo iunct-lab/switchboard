@@ -530,9 +530,24 @@ export class FenceReader<T> {
 }
 
 /** The stop reports: `switchboard-stop` fences checked against StopReport. */
-export class StopFenceReader extends FenceReader<StopReport> {
+export class StopFenceReader extends FenceReader<StopFence> {
   constructor() {
-    super("switchboard-stop", parseStopReport);
+    super("switchboard-stop", readStopFence);
+  }
+}
+
+/** One fence read: the report, or why its body is not one — a broken fence is told on the Task, not dropped. */
+export type StopFence = { ok: true; report: StopReport } | { ok: false; why: string };
+
+export function readStopFence(json: string): StopFence {
+  const r = parseStopReport(json);
+  if (r) return { ok: true, report: r };
+  try {
+    const bad = StopReport.safeParse(JSON.parse(json));
+    const first = bad.success ? undefined : bad.error.issues[0];
+    return { ok: false, why: first ? `形に合いません（${first.path.join(".") || "本文"}）` : "形に合いません" };
+  } catch {
+    return { ok: false, why: "JSON として読めません" };
   }
 }
 

@@ -98,7 +98,7 @@ describe("automatic judgement", () => {
     }
   });
 
-  test("judge: a turn that ends on a decision stop it reported is needs_action at done, and the judge is not asked", async () => {
+  test("judge: a turn that ends on a decision stop it reported is needs_action at done, and the judge is asked once, for the question only", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-judge-fence-"));
     const { calls, judge } = handJudge();
     const fence = "\n```switchboard-stop\n" + JSON.stringify({ id: "ask", op: "ask", target: "方針", reason: "decision", evidence: "どちらにするか" }) + "\n```\n";
@@ -109,8 +109,11 @@ describe("automatic judgement", () => {
       const t = (await post(`${b}/api/tasks`, { cwd: h, title: "decision fence", prompt: "依頼文", runner: "claude" }).then(j)) as Task;
       await waitFor(async () => c.db.getTask(t.id)!.status === "done");
       await new Promise((r) => setTimeout(r, 100));
-      expect(c.db.getTask(t.id)).toMatchObject({ status: "done", outcome: "needs_action", judgingAt: null });
-      expect(calls.length).toBe(0);
+      expect(calls.length).toBe(1);
+      // the outcome is the stop's; the call is for the question and choices, so the judgement itself is not written
+      calls[0]!.answer("needs_action");
+      await waitFor(async () => c.db.getTask(t.id)!.judgingAt === null);
+      expect(c.db.getTask(t.id)).toMatchObject({ status: "done", outcome: "needs_action", judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

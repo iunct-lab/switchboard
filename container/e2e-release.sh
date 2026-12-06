@@ -4,10 +4,13 @@
 #     of this tree. It must build v0.1.0 into the sb-home volume with no .git anywhere, listen on the machine's
 #     127.0.0.1 only (the daemon and sb-rescue, with nothing on a docker bridge able to reach them), leave v0.2.0 alone when the check of its diff says `concern`,
 #     go up to v0.3.0 when the check says `ok`, and still run v0.3.0 after the container is recreated and rebuilt.
-#   Move: before that, the history of another environment (HOME /home/old, a fake runner's finished Task, a conversation
-#     file and a Knowledge note) is exported with main.ts (the file handed to the user running this, mode 600) and moved into the new
+#   Move: before that, the history of another environment (HOME /home/old, three workspaces that are repositories (one
+#     whose folder name differs from its origin's repository name, one with no remote, one registered with a backlog), a
+#     linked worktree with a commit and staged, unstaged and untracked changes, a fake runner's finished Task in that
+#     worktree, a conversation file and a Knowledge note) is exported with main.ts (the file handed to the user running this, mode 600) and moved into the new
 #     volumes by `bash container/up.sh --import <file>` (docs/design/local-container.md, "Moving from an install without Docker"), which also starts the container; a second --import on those volumes must stop with a non-zero exit and start nothing. The use-only checks
-#     below then run on that moved home. The Task, its conversation file under the new path and the note must be there
+#     below then run on that moved home. The repositories (HEAD, branch, status and the branch's history), the workspace ids, the Task, its folder, its
+#     diff, a reply to it, its conversation file under the new path and the note must be as they were
 #     after the first start, after down and up, and after the rebuild at the end.
 #   Develop: with SWITCHBOARD_REPO_ROOT on a clone in the sb-repos volume it must build the clone's HEAD, go up to a
 #     new tag with no check of the diff, and still run it after a recreate.
@@ -143,16 +146,39 @@ recreated() { # <release> <description>: the version comes from the volume, not 
   echo "after $2: still $1"
 }
 
-# what the move brought: the Task by its id (with its folder under the new HOME), its conversation file under the new
+# what the move brought: the repositories as they were (the values read in the old environment), the workspaces by id, the
+# Task by its id (with its folder under the new HOME, its diff and a reply that starts), its conversation file under the new
 # path and not the old one, and the Knowledge note, all in the new volumes
+REPOS=/home/switchboard/repos
+# one line of facts per folder; the same text is read in the old environment and in the new one
+SNAP='for d in proj-dev solo proj solo-wt; do echo "== $d"; git -C "$ROOT/$d" rev-parse HEAD; git -C "$ROOT/$d" symbolic-ref -q HEAD; git -C "$ROOT/$d" status --porcelain; done; git -C "$ROOT/solo" log --format=%H feat'
+# the workspaces' ids. In the old environment all of them; in the new one all but its meta workspace (the release the
+# daemon runs from, which it registers on start and which turns the old environment's meta row (its tree) into a repository)
+workspace_ids() { curl -fsS "$BASE/api/workspaces" | jq -c 'map(.id) | sort'; }
+moved_workspace_ids() { curl -fsS "$BASE/api/workspaces" | jq -c 'map(select(.kind != "meta") | .id) | sort'; }
 migrated() { # <description>
   curl -fsS "$BASE/api/tasks" | jq -e --arg id "$TASK" 'map(.id) | index($id) != null' >/dev/null || fail "$1: the moved Task $TASK is not in GET /api/tasks"
-  [ "$(curl -fsS "$BASE/api/tasks/$TASK" | jq -r .task.cwd)" = /home/switchboard/repos/proj ] || fail "$1: the Task's folder was not relocated"
-  curl -fsS "$BASE/api/workspaces" | jq -e 'any(.[]; .path == "/home/switchboard/repos/proj")' >/dev/null || fail "$1: the workspace's path was not relocated"
-  dc exec -T switchboard grep -q e2e-mark /home/switchboard/.claude/projects/-home-switchboard-repos-proj/e2e-session-1.jsonl || fail "$1: the conversation file is not under the new path"
+  [ "$(curl -fsS "$BASE/api/tasks/$TASK" | jq -r .task.cwd)" = "$REPOS/solo-wt" ] || fail "$1: the Task's folder was not relocated"
+  for name in proj-dev solo proj; do
+    curl -fsS "$BASE/api/workspaces" | jq -e --arg p "$REPOS/$name" 'any(.[]; .path == $p)' >/dev/null || fail "$1: the workspace's path $REPOS/$name was not relocated"
+  done
+  [ "$(moved_workspace_ids)" = "$IDS_OLD" ] || fail "$1: the workspaces' ids changed: $IDS_OLD became $(moved_workspace_ids)"
+  [ "$(dc exec -T -e ROOT=$REPOS switchboard sh -c "$SNAP" | tr -d '\r')" = "$SNAP_OLD" ] || fail "$1: the repositories are not as they were: $(dc exec -T -e ROOT=$REPOS switchboard sh -c "$SNAP" | tr -d '\r' | diff - "$W/snap.old" | head -20)"
+  [ -z "$(dc exec -T switchboard git -C "$REPOS/solo" worktree list --porcelain | grep -v "^\(worktree $REPOS/\|HEAD \|branch \|$\)")" ] || fail "$1: the worktree list of solo names something else"
+  curl -fsS "$BASE/api/tasks/$TASK/diff" | jq -e 'length > 0' >/dev/null || fail "$1: the Task's diff is empty"
+  dc exec -T switchboard grep -q e2e-mark /home/switchboard/.claude/projects/-home-switchboard-repos-solo-wt/e2e-session-1.jsonl || fail "$1: the conversation file is not under the new path"
   [ -z "$(dc exec -T switchboard sh -c 'ls -d "$HOME"/.claude/projects/-home-old-*' 2>/dev/null)" ] || fail "$1: a conversation folder under the old path is left"
   [ "$(dc exec -T switchboard cat /home/switchboard/Knowledge/note.md | tr -d '\r\n')" = "a note" ] || fail "$1: the Knowledge note is gone"
-  echo "$1: the moved Task, its conversation file and the Knowledge note are there"
+  echo "$1: the repositories, the workspaces, the moved Task with its diff, its conversation file and the Knowledge note are there"
+}
+# a reply to the moved Task starts it in its worktree: no stop about the working folder
+reply_starts() { # <description>
+  local before after
+  before=$(curl -fsS "$BASE/api/tasks/$TASK?limit=0" | jq -r '.task.status')
+  curl -fsS -X POST -H 'content-type: application/json' -d '{"text":"again"}' "$BASE/api/tasks/$TASK/send" >/dev/null || fail "$1: POST /api/tasks/$TASK/send was refused"
+  wait_for 60 "$1: the Task $TASK done after a reply" sh -c "[ \"\$(curl -fsS $BASE/api/tasks/$TASK | jq -r .task.status)\" = done ]"
+  curl -fsS "$BASE/api/tasks/$TASK?limit=200" | jq -e '[.events[] | select((.text // "") | contains("作業フォルダ"))] | length == 0' >/dev/null || fail "$1: the Task stopped on its working folder after a reply (was $before)"
+  echo "$1: a reply to the moved Task started it in its worktree"
 }
 
 # --- the releases: this tree at HEAD, started by release-boot-fake.ts, one marker file apart
@@ -190,19 +216,54 @@ docker volume create "$OLD" >/dev/null
 docker run --rm --user root -v "$OLD:/home/old" --entrypoint chown "$IMAGE" switchboard:switchboard /home/old || fail "own the old HOME"
 docker run -d --name "$OLD" --network host -e HOME=/home/old -v "$OLD:/home/old" --entrypoint bun "$IMAGE" /opt/switchboard/container/boot-fake.ts >/dev/null || fail "start the old environment"
 wait_for 90 "the old environment's daemon" healthy
-docker exec "$OLD" mkdir -p /home/old/proj /home/old/Knowledge || fail "folders in the old HOME"
+docker exec "$OLD" mkdir -p /home/old/Knowledge || fail "folders in the old HOME"
 docker exec "$OLD" sh -c 'echo "a note" > /home/old/Knowledge/note.md' || fail "the Knowledge note"
-curl -fsS -X POST -H 'content-type: application/json' -d '{"path":"/home/old/proj","backlog":"switchboard"}' "$BASE/api/workspaces" >/dev/null || fail "POST /api/workspaces in the old environment"
+# three repositories (git is told who it is by the environment, so no config is written): proj-dev's origin names a repository
+# that is not its folder's name (never fetched: a workspace is registered by its path alone), solo has no remote, proj is
+# registered with a backlog. solo has a linked worktree on the branch feat with a commit and every kind of unsaved change.
+docker exec "$OLD" bash -ec '
+export GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.com GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.com
+cd /home/old
+for d in proj-dev solo proj; do
+  git init -q -b main "$d"
+  echo "$d" > "$d/README"
+  git -C "$d" add README
+  git -C "$d" commit -q -m "first of $d"
+done
+git -C proj-dev remote add origin https://github.com/example/proj.git
+git -C solo worktree add -q /home/old/solo-wt -b feat
+echo committed > solo-wt/committed.txt
+git -C solo-wt add committed.txt
+git -C solo-wt commit -q -m "on feat"
+echo staged > solo-wt/staged.txt
+git -C solo-wt add staged.txt
+echo changed >> solo-wt/README
+echo untracked > solo-wt/untracked.txt
+' || fail "the repositories in the old environment"
+for spec in '{"path":"/home/old/proj-dev"}' '{"path":"/home/old/solo"}' '{"path":"/home/old/proj","backlog":"switchboard"}'; do
+  curl -fsS -X POST -H 'content-type: application/json' -d "$spec" "$BASE/api/workspaces" >/dev/null || fail "POST /api/workspaces $spec in the old environment"
+done
 TASK=$(curl -fsS -X POST -H 'content-type: application/json' \
-  -d '{"cwd":"/home/old/proj","title":"moved","prompt":"p","runner":"claude"}' "$BASE/api/tasks" | jq -r .id) || fail "POST /api/tasks in the old environment"
+  -d '{"cwd":"/home/old/solo-wt","title":"moved","prompt":"p","runner":"claude"}' "$BASE/api/tasks" | jq -r .id) || fail "POST /api/tasks in the old environment"
 [ -n "$TASK" ] && [ "$TASK" != null ] || fail "no task id from the old environment"
 wait_for 60 "the old Task $TASK done" sh -c "[ \"\$(curl -fsS $BASE/api/tasks/$TASK | jq -r .task.status)\" = done ]"
+# what the move has to keep, read here (the folders are the old ones) and read again after the move
+IDS_OLD=$(workspace_ids)
+[ "$(echo "$IDS_OLD" | jq length)" -ge 3 ] || fail "the old environment lists fewer than 3 workspaces: $IDS_OLD"
+docker exec -e ROOT=/home/old "$OLD" sh -c "$SNAP" | tr -d '\r' > "$W/snap.old" || fail "read the old repositories"
+SNAP_OLD=$(cat "$W/snap.old")
+grep -q '^?? untracked.txt$' "$W/snap.old" && grep -q '^A  staged.txt$' "$W/snap.old" && grep -q '^ M README$' "$W/snap.old" || fail "the old worktree does not have its staged, unstaged and untracked changes: $SNAP_OLD"
 # stop it, then export (the same command as on an install from a Release, there under ~/.switchboard/releases/current)
 docker stop "$OLD" >/dev/null || fail "stop the old environment"
 docker rm "$OLD" >/dev/null || fail "remove the old container"
 # the file is handed to the user running this, readable by that user only: the container's uid 1000 cannot read it
-# (unless this user is uid 1000), and up.sh --import must not need it to
-docker run --rm --user root -e HOME=/home/old -v "$OLD:/home/old" -v "$IN:/out" --entrypoint bash "$IMAGE" -c "bun /opt/switchboard/packages/core/src/main.ts export /out/history.tar.zst && chown $(id -u):$(id -g) /out/history.tar.zst && chmod 600 /out/history.tar.zst" || fail "export"
+# (unless this user is uid 1000), and up.sh --import must not need it to. The export itself runs as the uid 1000 that
+# owns the repositories (as a real export is run by the user who owns them; git refuses another owner's repository), and
+# root only hands the file over
+chmod 777 "$IN" # the uid 1000 writes the file here; the next run hands it over
+docker run --rm --user switchboard -e HOME=/home/old -v "$OLD:/home/old" -v "$IN:/out" --entrypoint bun "$IMAGE" /opt/switchboard/packages/core/src/main.ts export /out/history.tar.zst || fail "export"
+docker run --rm --user root -v "$IN:/out" --entrypoint bash "$IMAGE" -c "chown $(id -u):$(id -g) /out/history.tar.zst && chmod 600 /out/history.tar.zst" || fail "hand over the export file"
+chmod 700 "$IN"
 [ -s "$IN/history.tar.zst" ] || fail "export wrote no file"
 [ "$(stat -c %a:%u "$IN/history.tar.zst")" = "600:$(id -u)" ] || fail "the export file is not mode 600 owned by the user running this"
 # the one line of the document: the project and the override file are the E2E's own (up.sh reads them from the environment), the ports are free (the old environment is stopped)
@@ -211,6 +272,7 @@ up_import "$IN/history.tar.zst" || fail "up.sh --import"
 echo "move: up.sh --import moved /home/old into the new volumes and started the container"
 wait_for 900 "the first release built on the moved home and the daemon healthy" healthy
 migrated "after the first start"
+reply_starts "after the first start"
 # volumes that already hold a Task: --import stops, says why, and starts no new container (the running one is left as it is)
 started=$(dc ps -q --status running switchboard)
 if up_import "$IN/history.tar.zst" >"$W/again.out" 2>&1; then fail "up.sh --import on volumes that have a Task exited 0"; fi

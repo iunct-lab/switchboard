@@ -91,6 +91,7 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
           {odd.origin && <OpenLink row={{ ...odd.origin, linkLabel: t(m.oddGoSource) }} onOpenTask={props.onOpenTask} />}
         </div>
       ))}
+      {rows.stopUnread && <div className="hint warn now-stop-unread">{rows.stopUnread}</div>}
       <section className="ov-card now-card">
         <div className="ov-head">
           <span className="now-state">{rows.state}</span>

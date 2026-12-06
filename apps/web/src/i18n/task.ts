@@ -65,6 +65,8 @@ export const task = msgs({
   factAfter: { ja: "回答後", en: "After the answer" },
   factConditions: { ja: "条件", en: "Conditions" },
   conditionMet: { ja: "（済み）", en: " (met)" },
+  nowStopUnread: { ja: "停止の報告を読めませんでした（{why}）", en: "The stop report could not be read ({why})" },
+  askFrom: { ja: "出所: {label}", en: "From: {label}" },
   factRecord: { ja: "元の記録", en: "Original record" },
   taskTarget: { ja: "Task「{title}」", en: "Task \"{title}\"" },
 

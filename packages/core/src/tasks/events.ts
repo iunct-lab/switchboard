@@ -475,7 +475,7 @@ export abstract class TaskEvents extends TaskManagerState {
         if (IN_FLIGHT.has(task.status)) {
           const after = this.db.getTask(taskId);
           const github = [...live.turnGithub.values()].at(-1);
-          const turn: TurnEnd = { end: ev, errors: live.turnErrors, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [ev.status === "error" ? ev.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) ?? (live.turnDiskStop && (live.turnDiskStop.evidence || "ディスクの空き切れ（Task の報告）")), diskStop: live.turnDiskStop?.id };
+          const turn: TurnEnd = { end: ev, errors: live.turnErrors, questioned: !!live.turnQuestion, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [ev.status === "error" ? ev.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) ?? (live.turnDiskStop && (live.turnDiskStop.evidence || "ディスクの空き切れ（Task の報告）")), diskStop: live.turnDiskStop?.id };
           live.turnCalls.clear();
           live.turnGithub.clear();
           live.turnDisk = undefined;
@@ -548,7 +548,13 @@ export abstract class TaskEvents extends TaskManagerState {
   private readFences(taskId: string, live: LiveSession, ev: AgentEvent) {
     const text = ev.t === "message.delta" && ev.role === "assistant" ? ev : null;
     const reports = text ? live.stopReader.feed(text.text, text.messageId) : live.stopReader.end();
-    for (const r of reports) this.recordStop(taskId, r, "runner");
+    for (const r of reports) {
+      if (r.ok) this.recordStop(taskId, r.report, "runner");
+      else {
+        this.record(taskId, { t: "status", text: `停止の報告を読めませんでした（${r.why}）` });
+        this.db.setStopUnread(taskId, { at: Date.now(), why: r.why });
+      }
+    }
     const found = text ? live.artifactReader.feed(text.text, text.messageId) : live.artifactReader.end();
     for (const a of found) this.saveArtifact(taskId, a);
   }

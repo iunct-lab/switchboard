@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, constants, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, constants, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { createZstdCompress, createZstdDecompress, type ZstdCompress } from "node:zlib";
 import type { CoreConfig } from "./config.ts";
 import { freeOn, liveBytes, notEnoughDisk } from "./db.ts";
+import { type NotCarried, packRepo, type RepoPack } from "./move-repos.ts";
 import { readTarStream } from "./tar-stream.ts";
 
 /**
@@ -17,18 +18,22 @@ import { readTarStream } from "./tar-stream.ts";
  * matches them to the target's HOME and repository folder after the import (docs/design/cloud-hosting.md §5).
  */
 export interface Manifest {
-  version: 1;
+  version: 2;
   host: string;
   home: string;
   createdAt: string;
   /** Tasks in the snapshot; for the folders, files under them. Null when the source did not exist and was skipped. */
-  counts: { tasks: number | null; claudeSessions: number | null; codexSessions: number | null; attachments: number | null; knowledge: number | null };
+  counts: { tasks: number | null; claudeSessions: number | null; codexSessions: number | null; attachments: number | null; knowledge: number | null; /** Repositories (and plain folders) of the workspaces that are in the package. */ repos: number };
   /** Every regular file in the package except manifest.json, by path relative to the package root. */
   files: Record<string, string>;
   /** Permission bits of each file in `files` (the archive stores every entry as 0644; transcripts may be 0600, hooks 0755). */
   modes: Record<string, number>;
   /** Folders with nothing in them (the archive holds files only; an empty `.git/refs` still makes a repository). */
   emptyDirs: string[];
+  /** The workspaces' folders: a git repository as a bundle with its pack, or any other folder as files, under `entry` (`repos/<n>`). */
+  repos: Array<{ entry: string; kind: "git"; pack: RepoPack } | { entry: string; kind: "files"; from: string }>;
+  /** What the export left out, by absolute path in the original, and why. */
+  notCarried: NotCarried[];
 }
 
 /** Package layout: the database, then folder → where it comes from. */
@@ -48,7 +53,7 @@ function packageDirs(cfg: CoreConfig) {
  * snapshot is staged, and no more than one read chunk is held at once, so the history never sits in memory or in a
  * copy as a whole (a 3.8 GB host was oom-killed doing that).
  */
-export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryptTo?: string; /** tests: called before each file is opened */ beforePack?: (path: string) => void; /** tests: free bytes on the disk holding a folder */ freeBytes?: (dir: string) => number } = {}): Promise<Manifest> {
+export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryptTo?: string; /** the history only, without the workspaces' folders (the daily archive, whose import places no repositories) */ withoutRepos?: boolean; /** tests: called before each file is opened */ beforePack?: (path: string) => void; /** tests: free bytes on the disk holding a folder */ freeBytes?: (dir: string) => number; /** tests: the HOME written in the manifest, whose data folder the workspaces' folders are told apart from (this machine's by default) */ home?: string } = {}): Promise<Manifest> {
   const ageBin = opts.encryptTo ? ageBinary() : null;
   // wx: never overwrite (a mistyped <out> must not replace the database or a previous export); 0600: transcripts are private.
   const fd = openSync(out, "wx", 0o600);
@@ -74,7 +79,7 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
     const write = async (b: Uint8Array) => {
       if (!z.write(b)) await Promise.race([once(z, "drain"), done]);
     };
-    const counts: Manifest["counts"] = { tasks: null, claudeSessions: null, codexSessions: null, attachments: null, knowledge: null };
+    const counts: Manifest["counts"] = { tasks: null, claudeSessions: null, codexSessions: null, attachments: null, knowledge: null, repos: 0 };
     const files: Manifest["files"] = {};
     const modes: Manifest["modes"] = {};
     const emptyDirs: string[] = [];
@@ -144,7 +149,57 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
       emptyDirs.push(...found.emptyDirs);
       counts[key] = packed;
     }
-    const manifest: Manifest = { version: 1, host: hostname(), home: homedir(), createdAt: new Date().toISOString(), counts, files, modes, emptyDirs };
+    // The workspaces' folders, one at a time: a repository is packed into its own stage folder, written into the
+    // package and removed, so the stage never holds more than one repository.
+    const repos: Manifest["repos"] = [];
+    const notCarried: NotCarried[] = [];
+    if (!opts.withoutRepos && existsSync(join(stage, DB_ENTRY))) {
+      const covered = new Set<string>(); // folders already carried (a workspace may be a linked worktree of another one)
+      for (const path of workspaceRepoPaths(join(stage, DB_ENTRY), opts.home ?? homedir())) {
+        if (covered.has(path)) continue;
+        const kind = folderKind(path, cfg.home);
+        if ("why" in kind) {
+          notCarried.push({ path, why: kind.why });
+          continue;
+        }
+        const entry = `repos/${repos.length}`;
+        if (kind.git) {
+          const dir = join(stage, `repo-${repos.length}`);
+          try {
+            let r: ReturnType<typeof packRepo>;
+            try {
+              r = packRepo(path, dir);
+            } catch (e) {
+              notCarried.push({ path, why: `the repository could not be packed: ${(e as Error).message}` });
+              continue;
+            }
+            notCarried.push(...r.notCarried);
+            if (r.pack.worktrees.length === 0) continue; // packRepo named the whole repository
+            if (r.bundle !== "" && !(await pack(`${entry}/repo.bundle`, r.bundle))) throw new Error(`${r.bundle} is gone`);
+            for (const rel of r.pack.files) if (!(await pack(`${entry}/files/${rel}`, join(dir, "files", rel)))) throw new Error(`${rel} of ${path} is gone`);
+            repos.push({ entry, kind: "git", pack: r.pack });
+            covered.add(path);
+            for (const wt of r.pack.worktrees) covered.add(wt.from);
+          } finally {
+            rmSync(dir, { recursive: true, force: true });
+          }
+        } else {
+          let found: ReturnType<typeof walk>;
+          try {
+            found = walk(path, `${entry}/files`, written);
+          } catch (e) {
+            notCarried.push({ path, why: `the folder could not be read: ${(e as Error).message}` });
+            continue;
+          }
+          for (const [name, file] of found.files) await pack(name, file);
+          emptyDirs.push(...found.emptyDirs);
+          repos.push({ entry, kind: "files", from: path });
+          covered.add(path);
+        }
+      }
+    }
+    counts.repos = repos.length;
+    const manifest: Manifest = { version: 2, host: hostname(), home: opts.home ?? homedir(), createdAt: new Date().toISOString(), counts, files, modes, emptyDirs, repos, notCarried };
     const json = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
     await write(tarHeader("manifest.json", json.length));
     await write(json);
@@ -182,6 +237,45 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
       rmSync(stage, { recursive: true, force: true });
     }
   }
+}
+
+const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+
+/**
+ * The folders of the database's workspaces that are repositories (or plain folders) to carry: not one inside the
+ * data folder, and not the meta workspace of an install from a Release (releases/current) when the data folder is
+ * somewhere else. Both follow the HOME rewrite with the rest of it. Used by the export and by `planMoveIn`.
+ */
+export function workspaceRepoPaths(dbPath: string, oldHome: string): string[] {
+  const db = new Database(dbPath, { readonly: true });
+  let rows: Array<{ path: string; meta: boolean }>;
+  try {
+    // the meta workspace is told apart from a repository by its kind
+    rows = (db.query("SELECT path, kind = 'meta' AS meta FROM workspaces").all() as Array<{ path: string; meta: number }>)
+      .map((r) => ({ path: trimSlash(r.path), meta: r.meta === 1 }))
+      .filter((r) => r.path.startsWith("/"));
+  } finally {
+    db.close();
+  }
+  const data = `${trimSlash(oldHome)}/.switchboard`;
+  const inData = (p: string) => p === data || p.startsWith(`${data}/`);
+  return [...new Set(rows.filter((r) => !inData(r.path) && !(r.meta && r.path.endsWith("/releases/current"))).map((r) => r.path))];
+}
+
+/** How a workspace's folder is carried: a repository (its top), any other folder as files, or not at all and why. */
+function folderKind(path: string, dataHome: string): { git: boolean } | { why: string } {
+  const st = statSync(path, { throwIfNoEntry: false });
+  if (!st) return { why: "the folder does not exist on this machine" };
+  if (!st.isDirectory()) return { why: "the path is not a folder" };
+  const inside = relative(realpathSync(path), realpathSync(dataHome));
+  if (!inside.startsWith("..") && !isAbsolute(inside)) return { why: "the folder holds this machine's data folder" };
+  const r = spawnSync("git", ["-C", path, "rev-parse", "--show-toplevel"], { env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+  if (r.status === 0) {
+    const top = r.stdout.trim();
+    return realpathSync(top) === realpathSync(path) ? { git: true } : { why: `the folder is inside the repository ${top}, not the top of one` };
+  }
+  if (/not a git repository/i.test(r.stderr)) return { git: false };
+  return { why: `git could not read the folder: ${r.stderr.trim()}` };
 }
 
 /** One entry of `writeTarZst`: bytes held in memory, or a file read from `path` as it is written. */
@@ -409,7 +503,7 @@ export function tarPad(size: number): number {
  * every sha256 and count in the manifest, and that this HOME has no history of its own (a migration goes into an
  * empty HOME; nothing is merged or overwritten). On any mismatch the staging folder is removed and nothing is written.
  */
-export async function importHistory(cfg: CoreConfig, file: string, opts: { identity?: string; /** Called with the verified, still staged database (only when the package has one) before anything is placed; a throw leaves nothing written. */ check?: (stagedDbPath: string, manifest: Manifest) => void } = {}): Promise<Manifest> {
+export async function importHistory(cfg: CoreConfig, file: string, opts: { identity?: string; /** Called with the verified, still staged database (only when the package has one) before anything is placed; a throw leaves nothing written. */ check?: (stagedDbPath: string, manifest: Manifest) => void; /** Called after the history is placed, before the stage is removed: the repositories in it are still there to place. */ place?: (stage: string, manifest: Manifest) => Promise<void> } = {}): Promise<Manifest> {
   const dirs = packageDirs(cfg);
   if (existsSync(cfg.dbPath) && countTasks(cfg.dbPath) > 0) throw new Error(`${cfg.dbPath} already has tasks; import goes into an empty HOME`);
   for (const { source } of Object.values(dirs)) {
@@ -498,6 +592,7 @@ export async function importHistory(cfg: CoreConfig, file: string, opts: { ident
       mkdirSync(source, { recursive: true });
       for (const name of readdirSync(join(stage, entry))) move(join(stage, entry, name), join(source, name));
     }
+    await opts.place?.(stage, manifest);
     return manifest;
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -514,8 +609,13 @@ function verify(stage: string, dirs: ReturnType<typeof packageDirs>): Manifest {
   } catch {
     throw mismatch("manifest.json is not JSON");
   }
-  if (m.version !== 1) throw mismatch(`version ${String(m.version)}`);
+  if (m.version !== 2) throw mismatch(`version ${String(m.version)}`);
   if (typeof m.modes !== "object" || m.modes === null || !Array.isArray(m.emptyDirs)) throw mismatch("no modes / emptyDirs");
+  if (!Array.isArray(m.repos) || !Array.isArray(m.notCarried)) throw mismatch("no repos / notCarried");
+  if (m.counts.repos !== m.repos.length) throw mismatch(`repos ${m.repos.length} ≠ ${String(m.counts.repos)}`);
+  m.repos.forEach((r, i) => {
+    if (r.entry !== `repos/${i}` || (r.kind !== "git" && r.kind !== "files")) throw mismatch(`repository ${i} is not one an export writes`);
+  });
   let present: string[];
   try {
     present = listFiles(stage).map((f) => relative(stage, f)).filter((f) => f !== "manifest.json");
@@ -538,7 +638,7 @@ function verify(stage: string, dirs: ReturnType<typeof packageDirs>): Manifest {
 }
 
 /** rename, or copy + remove when the target is on another filesystem. */
-function move(from: string, to: string) {
+export function move(from: string, to: string) {
   mkdirSync(dirname(to), { recursive: true });
   try {
     renameSync(from, to);

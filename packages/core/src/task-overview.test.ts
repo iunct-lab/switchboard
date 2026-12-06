@@ -227,4 +227,12 @@ describe("レビューの指摘の回帰", () => {
     expect(o.turns[1]!.endedBy).toBe("ok");
     expect(o.turns[2]!.endedBy).toBe("stop");
   });
+
+  test("読めなかった停止の報告は最後のターンの中だけ出る（利用者の次の発言で始まるターンでは出ない）", () => {
+    const unread = { at: 50, why: "JSON として読めません" };
+    const events = [user(1, "a"), said(40, "止まります"), end(60)];
+    expect(overviewOf(task(), events, null, {}, unread).stopUnread).toEqual(unread);
+    expect(overviewOf(task(), events, null).stopUnread).toBeNull();
+    expect(overviewOf(task(), [...events, user(100, "続けて"), end(120)], null, {}, unread).stopUnread).toBeNull();
+  });
 });

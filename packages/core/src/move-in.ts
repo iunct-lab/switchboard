@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { createWriteStream, mkdtempSync, rmSync } from "node:fs";
+import { createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { Readable } from "node:stream";
@@ -7,7 +7,8 @@ import { pipeline } from "node:stream/promises";
 import type { CoreConfig } from "./config.ts";
 import { claudeProjectDirName } from "@switchboard/adapter-claude";
 import { relocate, type RelocateReport } from "./relocate.ts";
-import { importHistory, type Manifest } from "./transfer.ts";
+import { restoreRepo, type NotCarried } from "./move-repos.ts";
+import { importHistory, type Manifest, move, workspaceRepoPaths } from "./transfer.ts";
 
 /**
  * Moving in: import an export package, then rewrite its old absolute paths, with nothing typed in. The old HOME is
@@ -28,34 +29,22 @@ const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
  * `<newHome>/repos/<name>`, the deeper folders first (relocate maps by prefix, so a folder inside another one has to
  * go before the one around it), then `oldHome → newHome` for everything else (omitted when equal).
  */
-export function planMoveIn(dbPath: string, oldHome: string, newHome: string): MovePair[] {
-  const db = new Database(dbPath, { readonly: true });
-  let rows: Array<{ path: string; meta: boolean }>;
-  try {
-    // the meta workspace is told apart from a repository by its kind
-    rows = (db.query("SELECT path, kind = 'meta' AS meta FROM workspaces").all() as Array<{ path: string; meta: number }>)
-      .map((r) => ({ path: trimSlash(r.path), meta: r.meta === 1 }))
-      .filter((r) => r.path.startsWith("/"));
-  } finally {
-    db.close();
-  }
+export function planMoveIn(dbPath: string, oldHome: string, newHome: string, worktrees: string[]): MovePair[] {
   const reposDir = `${trimSlash(newHome)}/repos`;
-  // A workspace inside the old data folder is not a repository: it follows the HOME rewrite with the rest of it. So
-  // does the meta workspace of an install from a Release (releases/current) when the data folder is somewhere else;
-  // a repository whose path happens to end the same way still moves to repos.
-  const data = `${trimSlash(oldHome)}/.switchboard`;
-  const inData = (p: string) => p === data || p.startsWith(`${data}/`);
-  const repos = [...new Set(rows.filter((r) => !inData(r.path) && !(r.meta && r.path.endsWith("/releases/current"))).map((r) => r.path))];
+  const repos = workspaceRepoPaths(dbPath, oldHome);
+  // A carried worktree outside every workspace's folder gets a place of its own; one inside follows its workspace.
+  const loose = [...new Set(worktrees.map(trimSlash))].filter((w) => !repos.some((r) => w === r || w.startsWith(`${r}/`)));
+  const folders = [...repos, ...loose];
   // Two folders clash when they get the same place, or the same Claude session folder name there (my.app and my-app).
   const byName = new Map<string, string[]>();
-  for (const p of repos) {
+  for (const p of folders) {
     const key = claudeProjectDirName(`${reposDir}/${basename(p)}`);
     byName.set(key, [...(byName.get(key) ?? []), p]);
   }
   for (const same of byName.values()) {
     if (same.length > 1) throw new Error(`workspaces would share one folder under ${reposDir} (${same.join(", ")}); nothing was changed`);
   }
-  const pairs = repos
+  const pairs = folders
     .map((from) => ({ from, to: `${reposDir}/${basename(from)}` }))
     .filter((p) => p.from !== p.to)
     .sort((a, b) => b.from.length - a.from.length);
@@ -63,9 +52,37 @@ export function planMoveIn(dbPath: string, oldHome: string, newHome: string): Mo
   return pairs;
 }
 
+/** Where `path` ends up when the rewrites run in order, as `relocate` maps it. */
+function mapped(pairs: MovePair[], path: string): string {
+  let v = path;
+  for (const { from, to } of pairs) if (v === from || v.startsWith(`${from}/`)) v = to + v.slice(from.length);
+  return v;
+}
+
+/** The folders a package's repositories are placed at, by manifest entry: the main work tree first, then the linked ones. */
+function destinations(pairs: MovePair[], m: Manifest): string[][] {
+  return m.repos.map((r) => (r.kind === "git" ? r.pack.worktrees.map((w) => mapped(pairs, w.from)) : [mapped(pairs, r.from)]));
+}
+
+/** Every destination is missing or an empty folder (one inside another destination of the package is made with it). */
+function checkDestinations(dests: string[][]): void {
+  const all = dests.flat();
+  for (const d of all) {
+    if (all.some((o) => o !== d && d.startsWith(`${o}/`))) continue;
+    const st = lstatSync(d, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (!st.isDirectory()) throw new Error(`${d} exists and is not a folder; nothing was changed`);
+    if (readdirSync(d).length > 0) throw new Error(`${d} exists and is not empty; nothing was changed`);
+  }
+}
+
 export interface MoveInResult {
   manifest: Manifest;
   relocated: Array<MovePair & { report: RelocateReport }>;
+  /** The main folder of each repository (or plain folder) placed on this machine. */
+  repos: string[];
+  /** What was left out: the export's own list, a repository that could not be rebuilt, and the folders Tasks point at that this machine does not have. */
+  notCarried: NotCarried[];
 }
 
 /**
@@ -82,26 +99,62 @@ export async function moveIn(cfg: CoreConfig, file: string, opts: { newHome?: st
       // straight to the file, a chunk at a time: the package is not held in memory
       await pipeline(Readable.fromWeb((opts.stdin ?? Bun.stdin.stream()) as import("node:stream/web").ReadableStream<Uint8Array>), createWriteStream(join(temp, "package"), { mode: 0o600 }));
     }
-    // Planned against the staged database, before anything is placed: a name clash leaves the HOME as it was.
+    // Planned against the staged database, before anything is placed: a name clash, or a destination that is not
+    // empty, leaves the HOME as it was.
+    const relocated: MoveInResult["relocated"] = [];
+    const placed: string[] = [];
+    const left: NotCarried[] = [];
     const manifest = await importHistory(cfg, temp ? join(temp, "package") : file, {
       check: (dbPath, m) => {
-        plan = planMoveIn(dbPath, m.home, newHome);
+        plan = planMoveIn(dbPath, m.home, newHome, m.repos.flatMap((r) => (r.kind === "git" ? r.pack.worktrees.map((w) => w.from) : [])));
+        checkDestinations(destinations(plan, m));
+      },
+      place: async (stage, m) => {
+        // A package with no database has no workspaces: only the HOME moves.
+        const pairs = plan ?? (m.home === newHome ? [] : [{ from: trimSlash(m.home), to: trimSlash(newHome) }]);
+        for (const [i, pair] of pairs.entries()) {
+          try {
+            relocated.push({ ...pair, report: await relocate(cfg, pair.from, pair.to) });
+          } catch (e) {
+            // The HOME now has Tasks, so move-in cannot run again: name every rewrite still to run, in order.
+            const rest = pairs.slice(i).map((p) => `  main.ts relocate --from ${shellQuote(p.from)} --to ${shellQuote(p.to)}`).join("\n");
+            throw new Error(`the package was imported, but rewriting ${pair.from} → ${pair.to} failed: ${(e as Error).message}\nrun these in order once the cause is fixed:\n${rest}\nthe repositories in the package were not placed`);
+          }
+        }
+        for (const r of m.repos) {
+          const at = join(stage, r.entry);
+          try {
+            if (r.kind === "git") {
+              left.push(...restoreRepo(r.pack, join(at, "repo.bundle"), join(at, "files"), (p) => mapped(pairs, p)));
+              placed.push(mapped(pairs, r.pack.worktrees[0]?.from ?? r.pack.from));
+            } else {
+              const dest = mapped(pairs, r.from);
+              mkdirSync(dest, { recursive: true });
+              for (const name of existsSync(join(at, "files")) ? readdirSync(join(at, "files")) : []) move(join(at, "files", name), join(dest, name));
+              placed.push(dest);
+            }
+          } catch (e) {
+            left.push({ path: r.kind === "git" ? r.pack.from : r.from, why: `it could not be placed on this machine: ${(e as Error).message}; the folder may be partly made` });
+          }
+        }
       },
     });
-    // A package with no database has no workspaces: only the HOME moves.
-    const pairs = plan ?? (manifest.home === newHome ? [] : [{ from: trimSlash(manifest.home), to: trimSlash(newHome) }]);
-    const relocated: MoveInResult["relocated"] = [];
-    for (const [i, pair] of pairs.entries()) {
-      try {
-        relocated.push({ ...pair, report: await relocate(cfg, pair.from, pair.to) });
-      } catch (e) {
-        // The HOME now has Tasks, so move-in cannot run again: name every rewrite still to run, in order.
-        const rest = pairs.slice(i).map((p) => `  main.ts relocate --from ${shellQuote(p.from)} --to ${shellQuote(p.to)}`).join("\n");
-        throw new Error(`the package was imported, but rewriting ${pair.from} → ${pair.to} failed: ${(e as Error).message}\nrun these in order once the cause is fixed:\n${rest}`);
-      }
-    }
-    return { manifest, relocated };
+    left.unshift(...manifest.notCarried);
+    left.push(...missingTaskFolders(cfg.dbPath));
+    return { manifest, relocated, repos: placed, notCarried: left };
   } finally {
     if (temp) rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+/** The folders Tasks point at (after the rewrite) that this machine does not have, with how many Tasks each. */
+function missingTaskFolders(dbPath: string): NotCarried[] {
+  if (!existsSync(dbPath)) return [];
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const rows = db.query("SELECT cwd, count(*) AS n FROM tasks GROUP BY cwd ORDER BY cwd").all() as Array<{ cwd: string; n: number }>;
+    return rows.filter((r) => r.cwd.startsWith("/") && !existsSync(r.cwd)).map((r) => ({ path: r.cwd, why: `${r.n} Task${r.n === 1 ? "" : "s"} work${r.n === 1 ? "s" : ""} here and the folder is not on this machine` }));
+  } finally {
+    db.close();
   }
 }

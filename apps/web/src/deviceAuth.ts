@@ -24,3 +24,12 @@ export function hostOf(url: string): string {
     return url;
   }
 }
+
+/**
+ * Whether a send from this page needs no read of the Task's approval wait: the turn it starts is the first thing that can
+ * make a wait, the open WebSocket brings it (`task.deviceAuth`), and a Task already running or waiting may hold one the page
+ * has not been told of. A closed socket reads, as a reconnect does.
+ */
+export function sendStartsWithoutWait(status: string, connected: boolean): boolean {
+  return connected && status !== "running" && status !== "waiting";
+}

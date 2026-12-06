@@ -66,10 +66,10 @@ export const StopRecord = z.object({
   actions: z.array(z.object({ attempt: z.number().int(), at: z.number().default(0), what: clip(200), ok: z.boolean().nullable() })).transform((a) => a.slice(-20)).default([]),
   state: StopState.catch("waiting").default("waiting"),
   /**
-   * A permission stop's grant: one or more sentences, one to a line, each allowing only a refused operation — every grant
+   * A permission stop's grant: one or more sentences, one to a line (a list of strings is read as the lines of one), each allowing only a refused operation — every grant
    * the same work needs (each PR of a stack), listed in full. Sent as the person's reply, as one message, when they choose to. Never a secret.
    */
-  grant: clip(2000).nullable().optional(),
+  grant: z.preprocess((v) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join("\n") : v), clip(2000).nullable().optional()),
   at: z.number(),
 });
 export type StopRecord = z.infer<typeof StopRecord>;
