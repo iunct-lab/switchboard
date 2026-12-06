@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { taskSummary, type Task, type TaskStopMark, type TaskSummary } from "@switchboard/protocol";
+import { Rail } from "./components/Rail.tsx";
+import { attentionGroups, waitText } from "./attention.ts";
+import { needsTotal } from "./asks.ts";
+
+const needy = (id: string): TaskSummary => taskSummary({ id, workspaceId: null, title: `title-${id}`, runner: "claude", cwd: "/w", scope: ["/w"], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "needs_action", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt: 0, queuedAt: null } as Task);
+
+const draw = (tasks: TaskSummary[], needs: number, stopMarks: Record<string, TaskStopMark> | null = null) =>
+  renderToStaticMarkup(createElement(Rail, { workspaces: [], tasks, approvalsOpen: false, needs, asks: null, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stopMarks }));
+
+test("rail: 19 Tasks needing the person are one 要対応 line with Home's count, not a row each", () => {
+  const tasks = Array.from({ length: 19 }, (_, i) => needy(`n${i}`));
+  // the count is Home's (`needsTotal`: the question list and the approvals it lacks, not the Tasks): the list read empty, 3 live approvals
+  const approvals = [1, 2, 3].map((n) => ({ taskId: "x", id: `p${n}` })) as never;
+  const total = needsTotal([], approvals, attentionGroups(tasks, null, Date.now()).needs.length);
+  expect(total).toBe(3);
+  // the "needs" lane's Tasks are listed by the Tasks group (status filter 全部) only, so count the rows above it
+  const html = draw(tasks, total);
+  expect(html.match(/rail-approvals/g)?.length).toBe(1);
+  expect(html).toMatch(new RegExp(`rail-approvals[^>]*>.*?要対応</span><span class="badge">${total}</span>`));
+  const head = html.slice(0, html.indexOf(">Tasks<"));
+  expect(head).not.toContain("title-n0");
+  expect(head).not.toContain("×");
+});
+
+test("rail: no badge at 0", () => {
+  expect(draw([], 0)).not.toContain('class="badge"');
+});
+
+// a Task of 待機中: its outcome is waits and its stop says what it waits on; `at` is the unmet PR
+const waiter = (id: string, pr: number): [TaskSummary, TaskStopMark] => [{ ...needy(id), outcome: "waits" }, { key: `k${id}`, reason: "depends", state: "waiting", conditions: [{ key: `pr#${pr}`, value: "open", met: false }], count: 1, answered: false, replies: [] }];
+
+test("rail: 9 Tasks of 待機中 are 5 rows with 「ほか 4 件」, each with what it waits on as Home says it, between Running and Tasks", () => {
+  const rows = Array.from({ length: 9 }, (_, i) => waiter(`w${i}`, 100 + i));
+  const marks = Object.fromEntries(rows.map(([x, m]) => [x.id, m]));
+  const html = draw(rows.map(([x]) => x), 0, marks);
+  const section = html.slice(html.indexOf(">待機中 · 9<"), html.indexOf(">Tasks<"));
+  expect(section.match(/class="sub"/g)?.length).toBe(5);
+  expect(section).toContain("ほか 4 件");
+  // the second line is waitText's, the waits joined in one line
+  const first = rows[0]![0];
+  expect(section).toContain(`<span class="sub">${waitText(first, marks[first.id], Date.now())}</span>`);
+  expect(waitText(first, marks[first.id], Date.now())).toContain("PR #100");
+  // order: 要対応 → 待機中 → Tasks → Workspace
+  const at = (s: string) => html.indexOf(s);
+  expect(at("rail-approvals")).toBeLessThan(at(">待機中 · 9<"));
+  expect(at(">待機中 · 9<")).toBeLessThan(at(">Tasks<"));
+  expect(at(">Tasks<")).toBeLessThan(at(">Workspace<"));
+});
+
+test("rail: a wait past its limit is 要対応, not a row of 待機中", () => {
+  const [x, m] = waiter("late", 7);
+  const late = { ...x, waits: [{ key: "pr#7", since: 0, until: 1 }] } as TaskSummary;
+  const html = draw([late], 0, { late: m });
+  expect(html).not.toContain(">待機中 ·");
+});
+
+test("rail: no 待機中 section when nothing waits", () => {
+  expect(draw([needy("n")], 0)).not.toContain(">待機中 ·");
+});

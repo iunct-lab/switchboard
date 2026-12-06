@@ -142,7 +142,9 @@ class AdkSession implements RunnerSession {
     }
     this.sessionId = id;
     this.emit({ t: "session.start", runner: this.o.id, runnerSessionId: id, cwd: this.opts.cwd, model: this.opts.model, runnerVersion: "adk" });
-    await this.turn(userMessage(app, user, id, this.opts.prompt, attachmentParts(this.opts.attachments)));
+    // the daemon's preamble goes ahead of the first prompt, as with the other runners; the echo above stays the prompt alone
+    const first = this.opts.preamble ? `${this.opts.preamble}\n\n${this.opts.prompt}` : this.opts.prompt;
+    await this.turn(userMessage(app, user, id, first, attachmentParts(this.opts.attachments)));
   }
 
   /** One /run_sse request → one turn. Serialized: a send() during a turn is queued and runs after it. */

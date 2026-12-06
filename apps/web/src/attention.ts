@@ -4,6 +4,7 @@ import { task as m } from "./i18n/task.ts";
 import { home } from "./i18n/home.ts";
 import { TASK_STATUS } from "./inProgress.ts";
 import { waitingAskRows, type AskRow } from "./asks.ts";
+import { waitLine, waitParts } from "./taskList.ts";
 
 /**
  * The Tasks whose stop record `/api/tasks/stops` is read for: the ones not 確認済み that are stopped (`personWait` is not
@@ -186,6 +187,11 @@ export function waitOwnerLine(cond: StopMarkCondition, tasks: TaskSummary[], ask
 }
 
 const LABEL: Record<TaskOutcome, string> = { needs_action: t(m.outcomeNeedsAction), failed: t(m.statusFailed), finished: t(m.statusDone), waits: t(m.outcomeWaits), unknown: t(m.outcomeUnknown) };
+
+/** What a 待機中 Task waits on, a part each, for the rail's second line (Home's rows and the rail's title draw one line per wait with `waitPartLine`). A wait with no part says its outcome. */
+export function waitText(task: TaskSummary, mark: TaskStopMark | undefined, now: number): string {
+  return waitParts(task, mark, now).map((p) => waitLine(p, now)).join(" / ") || outcomeLabel(task.outcome);
+}
 
 export function outcomeLabel(o: TaskOutcome): string {
   return LABEL[o];

@@ -47,6 +47,9 @@ const SELECT_ONE = afterRows("[data-select]", "document.querySelector('[data-sel
 /** The first row ticked, then the PR-after-daemon button, which opens its confirmation; 「始める」 is not pressed. */
 const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...document.querySelectorAll('[data-select]')]) { b.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelector('[data-select-drive]:not([disabled])')) break; b.click(); } document.querySelector('[data-select-drive]:not([disabled])')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('dialog[data-drive-confirm][open]')) throw new Error('the drive confirmation did not open (no PBI with exactly one Task in this data)');`);
 
+/** The Tasks list: on a phone it is behind the 一覧 button (the rail opens), on a PC the column is already there. */
+const OPEN_LIST = afterRows(".rail-tasks", "const b = document.querySelector('.rail-tasks'); if (getComputedStyle(b).display !== 'none') { b.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('.rail.open')) throw new Error('the list did not open'); }");
+
 /** The Task screen's 状況 tab, opened (found by its name: a Task that waits has 「いま」 before 会話). */
 const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')].find((b) => b.textContent.trim() === '状況'); tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
 
@@ -54,6 +57,7 @@ const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.que
 export function screens(taskId: string | null, nowTaskId: string | null = null): Screen[] {
   return [
     { name: "home", path: "/" },
+    { name: "rail", path: "/", prepare: OPEN_LIST },
     ...(taskId ? [{ name: "task", path: `/task/${taskId}` }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
     ...(nowTaskId ? [{ name: "task-now", path: `/task/${nowTaskId}` }] : []),
     { name: "ledger", path: "/ledger" },

@@ -7,6 +7,8 @@ import { applyApprovalEvent, mergeFetched } from "./approvals.ts";
 import { mergeEvents, taskReader } from "./catchup.ts";
 import { openTask as openTaskShown, upsertSummary } from "./taskList.ts";
 import { noticesFor, showNotice } from "./notify.ts";
+import { useAsksRead } from "./asksRead.ts";
+import { needsTotal } from "./asks.ts";
 import { Approvals } from "./components/Approvals.tsx";
 import { api } from "./api/index.ts";
 import { connectEvents } from "./api/events.ts";
@@ -14,7 +16,7 @@ import { getToken, setToken } from "./api/request.ts";
 import { type Health } from "./api/daemon.ts";
 import { type TaskDetail } from "./api/tasks.ts";
 import { type WorkspaceClone } from "./api/workspaces.ts";
-import { marksFromList, stopsToRead, type StopsSeen } from "./attention.ts";
+import { attentionGroups, marksFromList, stopsToRead, type StopsSeen } from "./attention.ts";
 import { journeyCancel, journeyEnd, journeyStart } from "./perf.ts";
 import { loginRoute, runnerLoginLabel, sessionLabel, sessionRefreshDelay, STUCK_MESSAGE, STUCK_LOGIN, STUCK_RESCUE, withoutFromAuth } from "./login.ts";
 import { drainBanner, newVersionLink, rebuildLink, releaseRereadMs, rescueLink, type ReleaseStatus } from "./release.ts";
@@ -489,6 +491,8 @@ export function App() {
     const id = setInterval(() => setStopRev((n) => n + 1), 60_000);
     return () => clearInterval(id);
   }, [authorized, waitsOnJob]);
+  // the questions Home and the rail share: read once here; before the login the read fails, so the login is part of the key
+  const { asks, stall, reread } = useAsksRead({ tasks: live, approvals, stopMarks, stopRev, view: authorized ? view.name : "" });
   const showArchived = useCallback(() => {
     archivedShown.current = true;
     api.tasks({ archived: true }).then((list) => setTasks((prev) => list.reduce((acc, s) => {
@@ -663,7 +667,7 @@ export function App() {
       <div className="body">
         {authorized && (
           <>
-        <Rail releaseOnly={health?.releaseOnly} onFeedback={() => openFeedback(view.name === "backlog" ? backlogNarrow : undefined)} workspaces={workspaces} tasks={tasks} currentTaskId={view.name === "task" ? view.id : undefined} approvals={approvals.length} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} onOpenTerminal={health?.features?.pty === false ? undefined : (workspaceId) => setView({ name: "terminal", workspaceId })} terminalWorkspaceId={view.name === "terminal" ? view.workspaceId : undefined} terminals={terminals} stopMarks={stopMarks} stopRev={stopRev} />
+        <Rail releaseOnly={health?.releaseOnly} onFeedback={() => openFeedback(view.name === "backlog" ? backlogNarrow : undefined)} workspaces={workspaces} tasks={tasks} currentTaskId={view.name === "task" ? view.id : undefined} needs={needsTotal(asks, approvals, attentionGroups(live, stopMarks, Date.now()).needs.length)} asks={asks} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} onOpenTerminal={health?.features?.pty === false ? undefined : (workspaceId) => setView({ name: "terminal", workspaceId })} terminalWorkspaceId={view.name === "terminal" ? view.workspaceId : undefined} terminals={terminals} stopMarks={stopMarks} stopRev={stopRev} />
 
         {view.name === "home" && (
           <Home
@@ -676,6 +680,9 @@ export function App() {
             onOpenTask={openTask}
             onOpenAsks={() => setView({ name: "approvals" })}
             onError={setError}
+            asks={asks}
+            stall={stall}
+            onAsksChanged={reread}
             approvals={approvals.map((a) => ({ ...a, taskTitle: live.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
             onApprovalAnswered={(a) => setApprovals((prev) => prev.filter((x) => !(x.taskId === a.taskId && x.id === a.id)))}
             stopRev={stopRev}

@@ -107,6 +107,16 @@ describe("postReview", () => {
     expect(writes(gh).map((c) => c.kind)).toEqual(["run"]);
   });
 
+  test("an output without Intent and design (an attack review) still carries its Read outside the diff lines into the summary", async () => {
+    const file = join(dir, "attack-outside.md");
+    const line = "- `a.ts:3` — the route has no caller check (the same on the base).";
+    writeFileSync(file, ["### Findings", "- none", "", "### Entries read", "- `a.ts:3` route", "", "### Verdict", "no missing checks found: x", "", "### Read outside the diff", line, ""].join("\n"));
+    let summary = "";
+    const gh = fakeGh([() => ({ head: { sha: "abc" } }), (c: FakeCall) => { summary = readFileSync((c as Extract<FakeCall, { kind: "run" }>).args[4]!, "utf8"); return ""; }]);
+    await postReview(gh, { ...base, file, mark: "attack" });
+    expect(summary).toContain(`### Read outside the diff\n${line}`);
+  });
+
   test("no finding at all: the files are not read, one summary", async () => {
     const gh = fakeGh([() => ({ head: { sha: "abc" } }), () => ""]);
     await postReview(gh, { ...base, file: output(0, 0) });

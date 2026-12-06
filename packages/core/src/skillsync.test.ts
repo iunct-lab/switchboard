@@ -867,7 +867,8 @@ describe("the kit's skills as a Task reads them", () => {
     // (where a Task's Priority is read) had been cut only to reach it. The owner said on 2026-12-02 that the number itself is
     // not the goal; the line is back, and the ceiling leaves room for a sentence without paying for it elsewhere. It still
     // stops the copy from growing back towards what it was.
-    expect(bytes).toBeLessThanOrEqual(205_000);
+    // Raised to 205_300 (+300 bytes; the copy measures 205,138): the review prompt says that a change an earlier round asked for is not a mix-in, and has a line for a problem the change did not make under `### Read outside the diff`.
+    expect(bytes).toBeLessThanOrEqual(205_300);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

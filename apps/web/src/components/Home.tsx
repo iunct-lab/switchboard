@@ -3,8 +3,8 @@ import { type Ask, type AskAnswer, type AskChanged, type CreateTaskInput, type P
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { fmtUsd, OriginTag, pct, ResumeTag, RunnerPill, ShadowTag, WorkspaceTag } from "./ui.tsx";
-import { dotClass, waitLine, waitParts, workspaceTag } from "../taskList.ts";
-import { activeLabel, attentionGroups, heldKey, listedTaskIds, waitingCount, endedLabel, needsLabel, queuePosition, type AttentionGroup, outcomeDotClass, outcomeLabel } from "../attention.ts";
+import { dotClass, waitParts, workspaceTag } from "../taskList.ts";
+import { activeLabel, attentionGroups, listedTaskIds, waitingCount, endedLabel, outcomeLabel, needsLabel, queuePosition, type AttentionGroup, outcomeDotClass } from "../attention.ts";
 import { reportMeta } from "../reports.ts";
 import { accountMark, quotaAsOf, quotaStale, resetLabel, windowLabel } from "../quota.ts";
 import { PresetReplies } from "./PresetReplies.tsx";
@@ -15,11 +15,11 @@ import { common } from "../i18n/common.ts";
 import { backlog } from "../i18n/backlog.ts";
 import { ago } from "../inProgress.ts";
 import { stuckLine, stuckSchedules } from "../stuck.ts";
-import { readStall, STALL_PERSON_SHOWN, stallAskOf } from "../queueStall.ts";
+import { STALL_PERSON_SHOWN } from "../queueStall.ts";
 import { StallRows } from "./Approvals.tsx";
 import { ATTENTION_SHOWN, DeferredList, NeedsList, type SameCause } from "./NeedsList.tsx";
 import { WaitInfo } from "./WaitInfo.tsx";
-import { asksReadKey, hasChoices, needsCount, notResumed, unlistedApprovals } from "../asks.ts";
+import { hasChoices, needsTotal as needsTotalOf, notResumed } from "../asks.ts";
 import { panels as pm } from "../i18n/panels.ts";
 import { Compose } from "./Compose.tsx";
 
@@ -33,7 +33,13 @@ export function Home(props: {
   onOpenTask: (id: string) => void;
   onOpenAsks: () => void;
   onError: (msg: string) => void;
-  /** The live tool approvals; a change of them reads the questions again. */
+  /** The questions `GET /api/asks` gave (`useAsksRead`, read once by the app); null until read or when the read failed. */
+  asks: Ask[] | null;
+  /** The stalled queue's one notice among them. */
+  stall: Ask | null;
+  /** An answer or 確認済み was given from here: the questions are read again. */
+  onAsksChanged: () => void;
+  /** The live tool approvals. */
   approvals: PendingApproval[];
   /** A live tool approval was answered from a row (it leaves the list the app keeps). */
   onApprovalAnswered: (a: PendingApproval) => void;
@@ -77,7 +83,7 @@ export function Home(props: {
     } catch (e) {
       props.onError(String((e as Error).message ?? e));
     }
-    setAsksRev((n) => n + 1);
+    props.onAsksChanged();
   };
   // Schedules whose Tasks stopped the same way in a row: read on arriving, when any Task's row changed (a reply, the
   // next Task ending) and on each stop record (a stop or one resolved within a turn moves no row), not on other events
@@ -90,39 +96,6 @@ export function Home(props: {
       alive = false;
     };
   }, [tasksAt, props.tasks.length, props.stopRev]);
-  // The questions (`GET /api/asks`) 要対応 is drawn from, and the stalled queue's one notice among them. Read on arriving, when a
-  // tool approval comes or goes, on each stop record, when a Task's state changes (its status, its judged outcome, 確認済み — not
-  // each `updatedAt`), after an answer or 確認済み from here, and when a stall reaches its limit (Settings): that raises its notice with no event, so the queue is read again at
-  // that time (`stallTick` moves the effect; the limit is read only then, so a changed limit is seen)
-  const [asksList, setAsksList] = useState<Ask[] | null>(null);
-  const [stallTick, setStallTick] = useState(0);
-  const [asksRev, setAsksRev] = useState(0);
-  const statesKey = useMemo(() => asksReadKey(props.tasks), [props.tasks]);
-  const approvalKeys = props.approvals.map((a) => `${a.taskId}/${a.id}`).join(" ");
-  // a wait passing its limit sends no event: its question is read when the Tasks past their limit change
-  const held = heldKey(props.tasks, props.stopMarks, minute * 60_000);
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // the time before the request: the daemon judges the notice when it takes it, so a read that crosses the limit on its
-    // way back still sets a clock
-    const at = Date.now();
-    api.asks().then(
-      (l) => {
-        if (!alive) return;
-        setAsksList(l.asks);
-        readStall(api, at, l.asks).then(({ wait }) => {
-          if (alive && wait !== null) timer = setTimeout(() => setStallTick((n) => n + 1), wait);
-        }, () => undefined);
-      },
-      // a read that failed leaves no older list in view (it would lack what changed): back to the Tasks' own rows
-      () => alive && setAsksList(null),
-    );
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [statesKey, approvalKeys, props.stopRev, stallTick, asksRev, held]);
   // the answer of a row: the same call the 判断待ち screen makes; a 409 (the question changed) sends nothing and reads again
   const answerAsk = async (ask: Ask, answer: AskAnswer) => {
     try {
@@ -136,11 +109,11 @@ export function Home(props: {
       const err = e as Error & { status?: number; body?: AskChanged };
       props.onError(err.status === 409 && err.body?.changes ? t(pm.answerChanged, { error: err.body.error, changes: err.body.changes.join(" / ") }) : t(pm.answerFailed, { error: String(err.message ?? err) }));
     }
-    setAsksRev((n) => n + 1);
+    props.onAsksChanged();
   };
-  const stall = useMemo(() => (asksList ? stallAskOf(asksList) : null), [asksList]);
+  const { asks: asksList, stall } = props;
   const rowAsks = useMemo(() => (asksList ?? []).filter((a) => a !== stall), [asksList, stall]);
-  const needsTotal = asksList ? needsCount(asksList) + unlistedApprovals(asksList, props.approvals).length : needs.length;
+  const needsTotal = needsTotalOf(asksList, props.approvals, needs.length);
   const waitingTotal = useMemo(() => waitingCount(props.tasks, props.stopMarks, rowAsks, minute * 60_000), [props.tasks, props.stopMarks, rowAsks, minute]);
   const sameCause = useMemo(() => {
     const out: Record<string, SameCause> = {};
@@ -256,14 +229,15 @@ export function Home(props: {
             <details className="waiting-folded">
               <summary>{t(home.waitingFolded, { lane: t(common.laneWaits), n: waitingTotal })}</summary>
               {waiting.map((w) => (
-                <div key={w.task.id}>
+                <div key={w.task.id} className="waiting-group">
                   <button className="row link" onClick={() => props.onOpenTask(w.task.id)}>
                     <span className="dot idle" />
                     <span className="t">{w.task.title}</span>
                     <WorkspaceTag name={workspaceTag(props.workspaces, w.task.workspaceId)} />
                     <RunnerPill runner={w.task.runner} />
-                    <span className="m wait-what">
-                      {waitParts(w.task, props.stopMarks?.[w.task.id], minute * 60_000).map((p) => waitLine(p, minute * 60_000)).join(" / ") || outcomeLabel(w.task.outcome)} · {ago(w.task.updatedAt, Date.now())}
+                    <span className="m">
+                      {waitParts(w.task, props.stopMarks?.[w.task.id], minute * 60_000).length === 0 && <>{outcomeLabel(w.task.outcome)} · </>}
+                      {ago(w.task.updatedAt, Date.now())}
                     </span>
                   </button>
                   <WaitInfo task={w.task} mark={props.stopMarks?.[w.task.id]} tasks={props.tasks} asks={asksList ?? []} now={minute * 60_000} />

@@ -30,7 +30,7 @@ description: Switchboard の変更を「動く」と言う前に、実際に動�
 
 ```bash
 bun run --cwd apps/web build
-ops-kit heavy --name "screens-audit" -- bun scripts/screens-audit.ts --screens backlog-queue,schedules --out "$HOME/.cache/switchboard.shots-<PR>"
+ops-kit heavy --name "screens-audit" -- bun scripts/screens-audit.ts --screens backlog-queue,schedules --out "$(mktemp -d "${TMPDIR:-/tmp}/switchboard.shots-<PR>.XXXXXX")"
 ```
 
 - 実データを `~/.cache` の下に写した候補のデーモン（`SWITCHBOARD_CANDIDATE=1`、ランナーなし、gh は届かない）で、スマホ縦 390×844 と PC 1280×900 を、中でスクロールする要素を 1 画面ずつ送って `<width>-<screen>-<n>.png` に撮る。画面の名前は `scripts/screens-audit.ts` の `screens()`

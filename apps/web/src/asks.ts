@@ -124,6 +124,9 @@ export const needsCount = (asks: Ask[]): number => needsItems(asks).length;
 /** The live tool approvals the list does not have yet (it is loading, failed, or older): still answered with one tap, and counted besides the list's. */
 export const unlistedApprovals = (asks: Ask[], live: PendingApproval[]): PendingApproval[] => live.filter((a) => !asks.some((x) => x.id === `approval:${a.taskId}:${a.id}`));
 
+/** The count of 要対応 (Home's heading and the rail's line): the questions' and the approvals' not among them, else the Tasks' own `fallback` when they could not be read. */
+export const needsTotal = (asks: Ask[] | null, approvals: PendingApproval[], fallback: number): number => (asks ? needsCount(asks) + unlistedApprovals(asks, approvals).length : fallback);
+
 /** A question that sends a grant: a stop's own, a choice's ` — 許可: `, or the same in the description of a question tool's option. */
 export const carriesGrant = (a: Pick<Ask, "grant" | "grants" | "choices" | "questions">): boolean =>
   a.grant !== null || a.grants.some((g) => g !== null) || a.choices.some((c) => grantOf(c) !== null) || a.questions.some((q) => q.options.some((o) => grantOf(o.description ?? "") !== null));
@@ -377,6 +380,14 @@ export function deferredLine(a: Pick<Ask, "deferred" | "blockers" | "conditions"
   if (a.deferred === "due") return t(m.deferredDue, { when: a.conditions.find((c) => c.key === "after")?.value ?? UNKNOWN });
   return blockerLines(a)[0] ?? t(m.deferredBlocked);
 }
+
+/** The second line of a 待機中 question row: why it waits (`deferredLine`), else the head of its question. The rail says it with this; Home's folded list draws the same two parts (`deferredLine`, `askHead`) in their own places. */
+export function deferredRowLine(a: Ask): string {
+  return a.deferred ? deferredLine(a) : askHead(a);
+}
+
+/** The first lines of a question (its reason when it has no question text). */
+export const askHead = (a: Ask): string => questionHead(askCardParts(a).question ?? a.reason ?? "").head;
 
 /** The rows of the questions that cannot be answered now (`deferred`): Home draws them under 待機中. */
 export const deferredRows = (asks: Ask[]): AskRow[] => askRows(asks.filter((a) => (a.state === "open" || a.state === "held") && !!a.deferred && a.kind !== "approval"));

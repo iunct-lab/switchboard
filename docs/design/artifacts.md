@@ -29,7 +29,7 @@ the Task (`会話` / `差分` / `成果物` / `ターミナル`).
 
 ## What can be registered, and the limits
 
-Only a path that, after `realpath`, is inside the task's cwd / scope, `os.tmpdir()` or the task's private temp directory (only while that directory is a real one of this user's, in a temp area that only this user writes in),
+Only a path that, after `realpath`, is inside the task's cwd / scope, `os.tmpdir()` or the task's private temp directory, and that of each task it was forked from, followed up through the forks (only while that directory is a real one of this user's, in a temp area that only this user writes in),
 and is not the daemon's token file or the artifacts store itself. Outside, `..`, and a symlink that leaves the area are 403.
 A relative path is read from the task's working directory. Limits (constants in `packages/core/src/artifacts.ts`): 20 MB per
 file, 50 MB and 1000 files per folder; over is 413 and nothing is kept. Any folder can be registered: one without a page
@@ -160,7 +160,7 @@ or MCP endpoint:
 ````
 
 - The preamble of a new session carries one paragraph saying so (`artifactPrompt()` in `packages/core/src/artifacts.ts`, after the
-  stop report's paragraph of `stopRecoveryPrompt`). A process started again on the same session is not told again, and the
+  stop report's paragraph of `stopRecoveryPrompt`). It names the real path of the task's own temp directory (also `$TMPDIR`), so a fork can tell it apart from the paths carried over from its parent. A process started again on the same session is not told again, and the
   insights Task gets no preamble at all.
 - The daemon reads the fence as it reads `switchboard-stop` (`FenceReader<T>` in `stops.ts`, one reader per kind on the
   live session): only a fence opened at the start of a line and outside any other fence — a quoted example in a code
@@ -174,6 +174,14 @@ or MCP endpoint:
   temp directories), the same limits, and the same path registered again replaces that artifact's copy (same id, the newer
   content). A registration is recorded as the daemon-only event `artifact.saved {id, title}`; a refusal (outside the scope,
   too big, missing) as one status line `成果物を登録できませんでした（<reason>）` — never a stop.
+- Each refusal (an unreadable fence included) is also kept for the task in `tasks.artifact_refusals` (JSON `[{path, why}]`, at
+  most 5, the newest; the same path and reason is kept once), so the agent, which does not read status lines, learns of it. The next
+  turn starts with one section, `[Switchboard: 登録できなかった成果物]`: a line `- <path>: <why>` per refusal and the places
+  that can be registered (the task's temp directory, its working folder, its scope). It goes once, where the turn is handed
+  over: the preamble of a process started or resumed (cleared after `adapter.start` returned; a start that throws keeps it) and
+  the text sent to a live process. An answer to the runner's question, a slash command (live or resumed) and a bare command go
+  as written and keep it for the next turn. Only the refusals that went out are cleared; one refused meanwhile waits. The echo of the person's words drops the section. A fork starts with none; the
+  daemon restarting keeps it, since it is a column. It is a fact and the places, not a rule or a stop.
 - The conversation shows `artifact.saved` as a row `成果物: <title>　開く` after the reply that carried the fence (the reply
   stays one bubble when it goes on after the fence: the fold continues it past the row), and the tab's count is read again
   for each such row, so the label keeps up without a press; `開く` switches to the `成果物` tab with that artifact

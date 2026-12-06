@@ -141,3 +141,29 @@ describe("a tag refused for room keeps its hold and notice until it goes in", ()
     }
   }, 30_000);
 });
+
+describe("a room-refused tag whose check of the diff stopped on a usage limit", () => {
+  // auto-resume is off by default: nothing goes on with the check, so the notice must not say the tag goes in by itself
+  test("with auto-resume off, the disk notice does not promise an automatic promotion", async () => {
+    const r = await releasedDaemon([{ ...rejected(), from: "x" }], false, { origin: "https://github.com/o/pub.git" });
+    r.state.disk = short;
+    const claude = endableClaude([{ value: "plan", label: "plan", description: "" }]);
+    try {
+      const base = await boot(fakeGh().gh, claude.adapter, r.env);
+      expect((await fetch(`${base}/api/daemon/release/review`, { method: "POST", body: "{}" })).status).toBe(202);
+      const reviews = () => core!.db.listTasks().filter((t) => t.origin === "release-review");
+      await settle(() => reviews().length === 1 && claude.count() >= 1);
+      claude.emit(claude.count() - 1, { t: "session.end", status: "error", summary: "You've hit your session limit · resets 4:10am (Asia/Tokyo)" });
+      await settle(() => core!.db.getTask(reviews()[0]!.id)?.resumeAt != null);
+      await runSchedule(base, await backlogNextSchedule(base));
+      await Bun.sleep(500);
+      const notice = (await asks(base)).find((a) => a.id.startsWith("notice:promotion-disk:"));
+      expect(notice).toBeDefined();
+      expect(JSON.stringify(notice)).not.toContain("空きが必要量に戻れば自動で昇格する");
+      expect(JSON.stringify(notice)).toContain("差分を確かめられなかったので");
+    } finally {
+      r.rescue.stop(true);
+      rmSync(r.repo, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

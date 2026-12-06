@@ -401,6 +401,8 @@ export function startRescue(ctx: Ctx, o: RescueOptions) {
       busy,
       lastError,
       history: history.slice(-20).reverse(),
+      /** Every automatic rollback of the whole history, newest first: a release that rolled back by itself is never asked for again by the daemon, past the 20 lines it lists. */
+      autoRollbacks: history.filter((e) => e.action === "auto-rollback").reverse(),
       /** When the root volume last came up new: the last `install` (the first release after a rebuild or a new machine). null = none in the history. */
       lastRebuild: history.filter((e) => e.action === "install").at(-1)?.ts ?? null,
       snapshots: listSnapshots(ctx.home),

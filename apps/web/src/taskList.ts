@@ -57,13 +57,13 @@ export const dotClass = (s: TaskSummary["status"]) => (s === "running" || s === 
 /** One thing a waiting Task waits on, in the screen's words: `what`, since when (`since`, null = not recorded), ms left to its limit (`left`, 0 = at it) and what such a wait usually takes (`usual`, null = too few records to say). */
 export type WaitPart = { key: string; what: string; since: number | null; left: number | null; usual: number | null; condition: StopMarkCondition | null };
 
-/** What a wait is on, in the screen's words (`PR #n のマージ` …); `fallback` for a key with no word of its own. */
-export function waitWhat(c: Pick<StopMarkCondition, "key" | "value">, fallback: string): string {
+/** What a wait is on, in the screen's words (`PR #n のマージ` …); `fallback` for a key with no word of its own. `jobWord` is the kind of a job (`見直し`): the job reads `見直し job#8618`, else `頼んだ仕事 job#8618`. */
+export function waitWhat(c: Pick<StopMarkCondition, "key" | "value">, fallback: string, jobWord?: string): string {
   const pr = c.key.match(/^pr#(\d+)$/);
   if (pr) return t(home.waitPr, { n: pr[1]! });
   const issue = c.key.match(/^issue#(\d+)$/);
   if (issue) return t(home.waitIssue, { n: issue[1]! });
-  if (/^job#/.test(c.key)) return t(home.waitJob);
+  if (/^job#/.test(c.key)) return jobWord ? t(home.waitJobKind, { kind: jobWord, key: c.key }) : t(home.waitJob, { key: c.key });
   if (c.key === "after") return t(home.waitUntil, { at: Number.isNaN(Date.parse(c.value)) ? c.value : jstStamp(Date.parse(c.value)) });
   if (c.key.startsWith("promoted#")) return t(home.waitPromote);
   return fallback;
@@ -83,7 +83,7 @@ export function waitParts(task: Pick<Task, "waits">, mark: TaskStopMark | undefi
   if (unmet.length === 0) return [{ key: mark.key, what: label, since: null, left: null, usual: null, condition: null }];
   return unmet.map((c) => {
     const w = task.waits?.find((x) => waitKeyOf(x.key, c));
-    return { key: c.key, what: waitWhat(c, label), since: w?.since ?? null, left: w ? Math.max(0, w.until - now) : null, usual: mark.usual?.find((u) => u.key === c.key)?.medianMs ?? null, condition: c };
+    return { key: c.key, what: waitWhat(c, label, mark.jobs?.find((j) => j.key === c.key)?.word), since: w?.since ?? null, left: w ? Math.max(0, w.until - now) : null, usual: mark.usual?.find((u) => u.key === c.key)?.medianMs ?? null, condition: c };
   });
 }
 
@@ -104,6 +104,11 @@ export function waitSpan(ms: number): string {
 /** One part as a line: what it waits on, how long so far and how long to its limit. */
 export function waitLine(p: WaitPart, now: number): string {
   return [p.what, p.since !== null ? t(home.waitSince, { span: waitSpan(now - p.since) }) : null, p.left !== null ? t(home.waitLeft, { span: waitSpan(p.left) }) : null].filter(Boolean).join(" · ");
+}
+
+/** One wait as the rail's title and Home's 待機中 row say it: `what · since · left · owner · usually` (the owner's line, null = none). The only place that joins a wait's line. */
+export function waitPartLine(p: WaitPart, now: number, owner: string | null): string {
+  return [waitLine(p, now), owner, p.usual !== null ? t(home.waitUsual, { span: waitSpan(p.usual) }) : null].filter(Boolean).join(" · ");
 }
 
 /** A Task as the daemon sent it (socket, a request's response) into the list: replaces the row with the same id, else goes first. Only the list's fields are kept. */

@@ -85,6 +85,16 @@ describe("createAdkAdapter against a fake ADK server", () => {
     expect(c.events.find((e) => e.t === "session.start")).toMatchObject({ runnerSessionId: expect.stringMatching(/^sess-/) });
   });
 
+  test("a preamble goes ahead of the first prompt; the echo is the prompt alone, and without one the prompt goes as written", async () => {
+    const c = run((emit) => adapter().start(opts("hello", { preamble: "[Switchboard: 前置き]" }), emit));
+    await c.ended();
+    expect(fake.received.at(-1)?.parts[0]).toEqual({ text: "[Switchboard: 前置き]\n\nhello" });
+    expect(c.events.filter((e) => e.t === "message.delta" && e.role === "user").map((e) => (e as { text: string }).text)).toEqual(["hello"]);
+    const d = run((emit) => adapter().start(opts("hello"), emit));
+    await d.ended();
+    expect(fake.received.at(-1)?.parts[0]).toEqual({ text: "hello" });
+  });
+
   test("an attachment goes out inline", async () => {
     const path = join(mkdtempSync(join(tmpdir(), "adk-att-")), "a.png");
     writeFileSync(path, FAKE_PNG);

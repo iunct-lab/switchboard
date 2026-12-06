@@ -1,6 +1,9 @@
 /** The TaskManager's part that takes a prompt or a reply to a Task (see `TaskSending`). */
 import { WORK_MACHINE_OFF } from "../machine.ts";
+import { tmpdir } from "node:os";
 import { dirname } from "node:path";
+import { artifactRefusalPrompt } from "../artifacts.ts";
+import { trustedPrivateTmp } from "./sessions.ts";
 import type { Attachment, StopRecord, Task } from "@switchboard/protocol";
 import { REPLY_HELD, REPLY_QUEUED } from "@switchboard/protocol";
 import { withAttachments } from "../attachments.ts";
@@ -328,7 +331,10 @@ export abstract class TaskSending extends TaskAdmission {
       live.turnQuota = undefined;
       live.turnQuestion = undefined;
       live.lastEventAt = Date.now();
-      live.session.send(plain ? text : `${REPORT_LANGUAGE_LINE}\n\n${text}`, atts);
+      const refused = plain ? [] : this.db.artifactRefusals(taskId);
+      const refusals = artifactRefusalPrompt(refused, { tmp: (this.privateTmpRoot && trustedPrivateTmp(this.privateTmpRoot, taskId)) || tmpdir(), cwd: task.cwd });
+      live.session.send(plain ? text : `${REPORT_LANGUAGE_LINE}\n\n${refusals ? `${refusals}\n\n` : ""}${text}`, atts);
+      if (refused.length) this.db.clearArtifactRefusals(taskId, refused);
       return { task: this.setStatus(taskId, "running"), held: false };
     }
     if (widened && live) this.record(taskId, { t: "status", text: "添付ディレクトリを scope に加えたので、プロセスを再開します（--resume）" });
