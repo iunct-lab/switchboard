@@ -311,7 +311,7 @@ export const Attachment = z.object({
 export type Attachment = z.infer<typeof Attachment>;
 
 /** One answer of the judge: `finished` = the work asked for is finished and reported, `needs_action` = it stopped for the person. */
-export const TaskJudgement = z.object({ result: z.enum(["finished", "needs_action"]), reason: z.string(), question: z.string().optional(), choices: z.array(z.string()).optional() });
+export const TaskJudgement = z.object({ result: z.enum(["finished", "needs_action"]), reason: z.string() });
 export type TaskJudgement = z.infer<typeof TaskJudgement>;
 
 /** A write the agent asked for through Workspace MCP; lives here until the user applies or rejects it. */

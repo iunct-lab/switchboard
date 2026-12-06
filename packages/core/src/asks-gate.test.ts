@@ -24,7 +24,7 @@ describe("gateAsks: a Task whose merge verdict stopped to ask", () => {
     expect(rest).toEqual([]);
     expect(a).toMatchObject({ id: "gate:tk_g@8699", kind: "check", needs: "person", choices: ["マージしてよい — 許可: PR #7335 をマージしてよい"], grants: ["PR #7335 をマージしてよい"], place: { pr: 7335 }, route: "task", answers: ["choice", "text"], source: { label: "マージ判定の記録", taskId: "tk_g" } });
     expect(a!.question).toContain("[聞く] セキュリティ（security:host）");
-    const replies = replyAsks({ tasks: [task()], asks: [a!], markKey: () => null, lastReply: () => null, workspaceName: () => "ws", judgedAsk: () => null });
+    const replies = replyAsks({ tasks: [task()], asks: [a!], markKey: () => null, lastReply: () => null, workspaceName: () => "ws" });
     expect(replies).toEqual([]);
   });
 

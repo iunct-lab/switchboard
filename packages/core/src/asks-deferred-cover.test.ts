@@ -15,7 +15,7 @@ const failed = { id: "tk_5", title: "実装 #5", workspaceId: "ws_meta", stage: 
 // the server marks the questions before it asks which Tasks have none (`currentAsks`)
 const lines = (i: BacklogItem) => (later: Record<string, number>) => {
   const built = withDeferred(asksFromBacklog([i], NOW), later);
-  const replies = replyAsks({ tasks: [failed], asks: built, markKey: () => null, lastReply: () => null, workspaceName: () => "switchboard", judgedAsk: () => null });
+  const replies = replyAsks({ tasks: [failed], asks: built, markKey: () => null, lastReply: () => null, workspaceName: () => "switchboard" });
   return rankAsks(withDeferred(dedupeAsks([...built, ...replies]), later), [i]);
 };
 

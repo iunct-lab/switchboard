@@ -23,7 +23,7 @@ import { askedVerdict, GATE_PREFIX, gateAsks } from "../asks-gate.ts";
 import { REPLY_PREFIX, replyAsks } from "../asks-reply.ts";
 import { stopsAnswered } from "../stop-answer.ts";
 import { approvalBatches, approvalWindowNote, BatchAnswers } from "../approval-batch.ts";
-import { ASK_HISTORY_MS, ON_HOLD_RESUME, REPLY_SOURCE_LABEL, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts } from "../asks.ts";
+import { ASK_HISTORY_MS, ON_HOLD_RESUME, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts } from "../asks.ts";
 import { LATER_KEY, setLater, withDeferred, type Later } from "../asks-deferred.ts";
 import { readPrFacts } from "../remote-heads.ts";
 import { gateRecordsOf, STACK_GATE_LOOKBACK_MS } from "../gate-records.ts";
@@ -202,7 +202,6 @@ export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" |
     policy,
     mockups: sc.mockupsOf,
     lastReply: (id) => sc.db.lastReply(id)?.text ?? null,
-    judgedAsk: (id) => sc.db.judgedAsk(id),
   });
   // a question whose target is gone (its Issue closed, its PR ended, a newer stage Task of the Issue done) is over; each workspace's records are read when one is asked about
   const ends = new Map<string, ReturnType<typeof storedEnds>>();
@@ -219,14 +218,14 @@ export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" |
     },
     laterRunDone: (id) => sc.db.laterScheduleTaskDone(id),
   };
-  const built = withGone([...asksFromBacklog(b.items, now, { approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, judgedAsk: (id) => sc.db.judgedAsk(id), taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now);
+  const built = withGone([...asksFromBacklog(b.items, now, { approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now);
   // a Task that needs the person and has no question of its own is a line of its own; a stage Task's newest sibling is read too, as it may have taken the work over
   const siblings = [...live.values()].flatMap((t) => (taskLane(t) === "needs" && t.workspaceId && t.stage?.issue != null ? (sc.db.lastStageTask(t.workspaceId, t.stage.issue) ?? []) : []));
   const later = sc.db.getSetting<Later>(LATER_KEY, {});
   const allTasks = [...new Map([...live.values(), ...siblings].map((t) => [t.id, t])).values()];
   // a Task whose merge verdict stopped to ask has the question of that verdict in place of the "返事待ち" line: the head stored of the PR has to be the one the verdict judged
   const gated = withGone(gateAsks({ tasks: allTasks, asks: withDeferred(built, later), lastGate: (ids) => sc.db.lastGateJobs(ids), prHead: (w, repo, pr) => storedOpenHead(sc.db, w, repo, pr), workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null }), gone, now);
-  const replies = withGone(replyAsks({ tasks: allTasks, asks: withDeferred([...built, ...gated], later), markKey: (t) => lastStopMark(recordsOf(t.id))?.key ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, judgedAsk: (id) => sc.db.judgedAsk(id) }), gone, now);
+  const replies = withGone(replyAsks({ tasks: allTasks, asks: withDeferred([...built, ...gated], later), markKey: (t) => lastStopMark(recordsOf(t.id))?.key ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null }), gone, now);
   // the confirmations the person put off: read once for both rankings below
   const unfolded = [...proceedingAsks(b.proceeding ?? [], now, { mockups: sc.mockupsOf }), ...built, ...gated, ...replies];
   const all = rankAsks(withDeferred(dedupeAsks(unfolded), later, unfolded), b.items);
@@ -790,10 +789,7 @@ export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorde
   // what a grant is read from: the pressed sentence, or the person's own words (an answer a saved policy made is not the person's grant)
   const noted = grant ?? (by ? null : (chosen?.said ?? text));
   // the texts read by letters, each as a message of its own (a chosen option's sentence, a free text); none = `noted` is one
-  // a choice of a reply question, or of a stop question whose choices the judge read from the reply, is a sentence the judge model wrote: it is sent as a reply and read as neither a grant nor the person's consent;
-  // a note the person typed with it is still read for the fixed grant sentences
-  const modelChoice = answer.kind === "choice" && (id.startsWith(REPLY_PREFIX) || (ask.kind === "stop" && ask.source.label === REPLY_SOURCE_LABEL));
-  const parts = modelChoice ? [answer.note?.trim()].filter((p): p is string => !!p) : grant !== null || by ? undefined : chosen ? chosen.parts : answer.kind === "choice" ? [grantOfChoice(answer.choice), answer.note?.trim()].filter((p): p is string => !!p) : undefined;
+  const parts = grant !== null || by ? undefined : chosen ? chosen.parts : answer.kind === "choice" ? [grantOfChoice(answer.choice), answer.note?.trim()].filter((p): p is string => !!p) : undefined;
   let heads: GrantHeads = {};
   try {
     // everything waited for comes before the last check: the heads of the PRs a grant names (only a record marked the
@@ -809,7 +805,7 @@ export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorde
   if (!answers) return renewed();
   // what the reply grants is taken now (the time of the grant, the heads read above) and recorded once it is handed over:
   // a reply that was refused or did not start leaves none
-  const record = noted !== null ? sc.grantRecorder(taskId, noted, { via, heads, ...(chosen ? { read: { said: chosen.readerSaid, asked: chosen.readerAsked, full: chosen.questionsText } } : {}), ...(parts ? { parts } : {}), ...(grant !== null || modelChoice ? { taskWrote: true } : {}) }) : undefined;
+  const record = noted !== null ? sc.grantRecorder(taskId, noted, { via, heads, ...(chosen ? { read: { said: chosen.readerSaid, asked: chosen.readerAsked, full: chosen.questionsText } } : {}), ...(parts ? { parts } : {}), ...(grant !== null ? { taskWrote: true } : {}) }) : undefined;
   try {
     // the person allowed this Task's own refused operation: a pressed grant is not copied to a shadow running alongside it
     const t = await sc.tasks.send(taskId, grant ?? (by ? `${sc.basisLine(by, ask.subject)}\n\n${text}` : text), {

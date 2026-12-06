@@ -231,12 +231,6 @@ export class EventQueries extends TaskQueries {
     return { firstRequest, lastRequest: said?.text ?? null, previousReply: ends[1]!.summary };
   }
 
-  /** When the person's newest message was recorded (the start of the turn that follows it), or null when there is none. */
-  lastUserMessageAt(taskId: string): number | null {
-    const r = this.sqlite.query("SELECT ts FROM events WHERE task_id = ? AND json_extract(json, '$.t') = 'message.delta' AND json_extract(json, '$.role') = 'user' ORDER BY seq DESC LIMIT 1").get(taskId) as { ts: number } | null;
-    return r?.ts ?? null;
-  }
-
   /** The summary of the task's last `session.end` (the reply a person's next text answers), or null when it has none. */
   lastReplyText(taskId: string): string | null {
     const end = '{"t":"session.end",';

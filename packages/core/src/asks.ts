@@ -1,6 +1,5 @@
 import type { AnswerPolicy, Artifact, Ask, AskAnswerKind, AskQuestion, AskBlocker, AskResume, AskPolicy, ApprovalRuleMatch, BacklogItem, EventEnvelope, PendingApproval, PolicySubject, ProceedingQuestion, StopSummary, Task, TaskStopMark, WaitPeers } from "@switchboard/protocol";
 import { CONSENT_CHARS } from "./merge-consent.ts";
-import { findGrantSentences } from "./merge-grants.ts";
 import { overWaits, personWait, taskLane, waitHeld } from "@switchboard/protocol";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import { ASK_HISTORY_MS, PROCEED_CONFIRMED } from "./backlog-comments.ts";
@@ -171,7 +170,7 @@ export function answersOf(a: Pick<Ask, "kind" | "needs" | "state" | "choices" | 
     case "confirmation":
       return ["confirm", "hold"];
     case "stop":
-      return a.needs === "person" ? (a.grant ? ["grant", "text"] : [...choice, "text"]) : [];
+      return a.needs === "person" ? (a.grant ? ["grant", "text"] : ["text"]) : [];
     case "wait":
       // a wait past its limit that has the two answers (止める / 待ち続ける); a PBI's wait for PRs / Issues has no choices
       return a.needs === "person" ? choice : [];
@@ -412,18 +411,7 @@ export const stopAskId = (s: Pick<StopSummary, "key" | "contentAt">): string => 
 /** A `depends` stop the app does not resume asks the person: its question is the stop's, so a wait past its limit makes none of its own. */
 export const asksPersonOnStop = (s: Pick<StopSummary, "reason" | "state" | "conditions">): boolean => s.reason === "depends" && s.state === "waiting" && !resumableDepends(s);
 
-/** The source label of a question whose text and choices the judge read from the Task's last reply. */
-export const REPLY_SOURCE_LABEL = "最後の返答から";
-
-/**
- * The choices a judge took from a reply that may be shown to press: a model wrote them, so one in the form of a grant
- * (a merge sentence, a ` — 許可: ` choice, a sentence ending 許可します) is dropped. A grant is made from the app's records only.
- */
-export function safeReplyChoices(choices: string[]): string[] {
-  return choices.filter((c) => findGrantSentences(c).length === 0 && grantOfChoice(c) === null && !/許可します[。.！!]*\s*$/.test(c.trim()));
-}
-
-function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "state" | "at" | "changedAt" | "reason" | "question" | "next" | "source" | "route" | "conditions" | "task" | "lastReply">, next: string | null, outcome: Task["outcome"] | null, lastReply?: (taskId: string) => string | null, judgedAsk?: (taskId: string) => { question: string; choices: string[] } | null): Ask {
+function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "state" | "at" | "changedAt" | "reason" | "question" | "next" | "source" | "route" | "conditions" | "task" | "lastReply">, next: string | null, outcome: Task["outcome"] | null, lastReply?: (taskId: string) => string | null): Ask {
   // a first stop has no earlier one to show the answer as a change (`next` stays decide): its `answered` says the person's reply came after it
   const answered = s.lastAnswer !== null && (s.next === "resume" || (s.next === "decide" && s.answered));
   // a stop that asks (`next` decide) is a question for the person while the stopping Task's outcome (written from its stop
@@ -433,9 +421,6 @@ function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "st
   const asks = s.next === "decide" || asksPersonOnStop(s);
   const [needs, state]: [Ask["needs"], Ask["state"]] =
     s.next === "none" ? [NEEDS_PERSON.has(s.reason) || s.lastAnswer ? "person" : "auto", "resolved"] : answered ? ["person", "answered"] : asks && (outcome === "needs_action" || outcome === "failed") ? ["person", "open"] : asks && outcome === "finished" ? ["auto", "resolved"] : ["auto", "open"];
-  const grant = NEEDS_PERSON.has(s.reason) ? s.grant : null;
-  // a stop that asks the person with no grant sentence has the question and choices the judge read from the Task's reply
-  const judged = needs === "person" && state === "open" && grant === null ? (judgedAsk?.(s.work.taskId) ?? null) : null;
   return {
     ...shared,
     id: stopAskId(s),
@@ -446,11 +431,10 @@ function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "st
     changedAt: answered ? s.lastAnswer!.at : state === "open" ? s.firstAt : s.lastAt,
     task: { id: s.work.taskId, title: null },
     reason: `${s.reason}: ${s.evidence}${dueOf(s)}`,
-    question: judged?.question ?? null,
-    ...(judged ? { choices: safeReplyChoices(judged.choices) } : {}),
-    grant,
+    question: null,
+    grant: NEEDS_PERSON.has(s.reason) ? s.grant : null,
     next,
-    source: { label: judged ? REPLY_SOURCE_LABEL : "停止記録", url: null, taskId: s.work.taskId },
+    source: { label: "停止記録", url: null, taskId: s.work.taskId },
     route: "task",
     conditions: s.conditions,
     lastReply: needs === "person" && state === "open" ? lastReplyOf(lastReply?.(s.work.taskId) ?? null) : null,
@@ -462,7 +446,7 @@ function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "st
  * user's check, their waits and their stage Tasks' stops — each with what stands in the way of the item, and an
  * answered one with how it goes on. `approvalPending`: a tool approval of the item's stage Task is waiting.
  */
-export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resumeFailures?: ResumeFailures; approvalPending?: (i: BacklogItem) => boolean; policy?: PolicyEnv; mockups?: MockupsOf; startedBy?: (workspaceId: string, pbi: number) => string | null; lastReply?: (taskId: string) => string | null; judgedAsk?: (taskId: string) => { question: string; choices: string[] } | null; taskOf?: (id: string) => Task | null } = {}): Ask[] {
+export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resumeFailures?: ResumeFailures; approvalPending?: (i: BacklogItem) => boolean; policy?: PolicyEnv; mockups?: MockupsOf; startedBy?: (workspaceId: string, pbi: number) => string | null; lastReply?: (taskId: string) => string | null; taskOf?: (id: string) => Task | null } = {}): Ask[] {
   const asks: Ask[] = [];
   for (const i of items) {
     const blockers = blockersOf({ waits: i.waits, stops: i.stopSummary, approvalPending: opts.approvalPending?.(i) ?? false });
@@ -547,7 +531,7 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
       const outcome = (opts.taskOf?.(s.work.taskId) ?? (i.lastTask?.id === s.work.taskId ? i.lastTask : null))?.outcome ?? null;
       // an earlier stage Task that failed is not what holds the Issue: a later stage Task took the work over, so its stop does not ask the person again
       const superseded = !!i.lastTask && i.lastTask.id !== s.work.taskId;
-      const a = stopAsk(s, shared, `#${i.number} の工程 Task が続く`, superseded && outcome === "failed" ? null : outcome, opts.lastReply, opts.judgedAsk);
+      const a = stopAsk(s, shared, `#${i.number} の工程 Task が続く`, superseded && outcome === "failed" ? null : outcome, opts.lastReply);
       // the person's reply went to the stage Task itself (a stop's answer is a reply in its conversation): it goes on as that Task does
       const task = a.task ? (opts.taskOf?.(a.task.id) ?? null) : null;
       // a failure of a reply to an earlier stop of the series is not this stop's
@@ -701,7 +685,6 @@ export interface TaskAskInput {
   mockups?: MockupsOf;
   /** A Task's last reply (the newest `session.end`'s summary); null = it never ended a turn. */
   lastReply?: (taskId: string) => string | null;
-  judgedAsk?: (taskId: string) => { question: string; choices: string[] } | null;
 }
 
 /**
@@ -865,7 +848,7 @@ export function asksFromTasks(input: TaskAskInput): Ask[] {
     }
     if (issueOf(t) === null)
       for (const s of input.stops(t)) {
-        const a = stopAsk(s, shared(t, t.id, t.title), `Task「${t.title}」が続く`, t.outcome, input.lastReply, input.judgedAsk);
+        const a = stopAsk(s, shared(t, t.id, t.title), `Task「${t.title}」が続く`, t.outcome, input.lastReply);
         // an answered stop goes on as its Task does (running, the usage limit, failed), as the answer itself says
         asks.push({ ...a, task: { id: t.id, title: t.title, stageIssue: t.stage?.issue ?? null }, ...(a.state === "answered" ? { resume: resumeOfTask({ task: t, repliedAt: s.lastAnswer!.at, failure: input.resumeFailures?.(a.id) ?? null }) } : {}) });
       }

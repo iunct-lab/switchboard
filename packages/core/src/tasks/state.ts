@@ -103,8 +103,6 @@ export interface TurnEnd {
   githubLimitAt?: number;
   /** The disk-full words a command or an error of the turn carried. */
   diskFull?: string;
-  /** The turn asked through the question tool: its question is the person's to answer, and nothing is read from the reply. */
-  questioned?: boolean;
   /** The id of the `disk-full` stop the Task reported itself this turn; the resumer closes it when it takes the wait over. */
   diskStop?: string;
 }
