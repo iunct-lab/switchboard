@@ -12,6 +12,7 @@ import { fieldValue, UsageError, type Field } from "../../../ops-kit/src/set.ts"
 import { syncsGithub } from "./backlog-gh.ts";
 import { criteria, confirmationsOf } from "./backlog-item.ts";
 import { DECISION_HEADING, ANSWER_HEADING, HOLD_HEADING, proceedingAnswer, type Comment } from "./backlog-comments.ts";
+import { rejectLine } from "./asks-rejected.ts";
 import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
 import { shown, projectItemOf, issueRecord, shownRecords, givenOnScreen } from "./backlog-stored.ts";
 import { grantHeadsOf, type GrantHeads } from "./merge-grants.ts";
@@ -441,8 +442,7 @@ export function answerStoredConfirmation(db: Db, source: BacklogSource, n: numbe
   const body = rec ? (shown(rec) as BacklogIssueData | null)?.body : undefined;
   const line = body === undefined ? undefined : criteria(body).find((x) => x.n === c.n);
   if (!rec || body === undefined || !line || line.checked || line.text !== c.text || !confirmationsOf(body).some((x) => x.n === c.n)) return false;
-  const head = `${ANSWER_HEADING}\n\n受け入れ条件 ${c.n}「${c.text}」`;
-  const answer = comment(rec, n, c.ok ? `${head}を確認しました。${c.reason ? `\n\n${c.reason}` : ""}` : `${head}は違います: ${c.reason}`, now, { confirm: { n: c.n, text: c.text } });
+  const answer = comment(rec, n, c.ok ? `${ANSWER_HEADING}\n\n受け入れ条件 ${c.n}「${c.text}」を確認しました。${c.reason ? `\n\n${c.reason}` : ""}` : rejectLine(c.n, c.text, c.reason), now, { confirm: { n: c.n, text: c.text } });
   const ops = [answer.op];
   if (c.ok) {
     const lines = body.split("\n");

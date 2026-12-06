@@ -503,6 +503,17 @@ test("confirm: 確認した checks that line only, on the body it was made on, t
   expect(fake.calls.filter((a) => a[0] === "issue")).toHaveLength(0);
 });
 
+test("confirm: a second 違う for a line that waits to be fixed is refused and writes nothing; checking it still goes", async () => {
+  const base = await boot(confirmGh().gh);
+  expect((await confirmPost(base, { confirm: { n: 4, ok: false }, text: "右端が切れる" })).status).toBe(202);
+  expect(queued()).toHaveLength(1);
+  const again = await confirmPost(base, { confirm: { n: 4, ok: false }, text: "もう一度" });
+  expect(again.status).toBe(409);
+  expect(queued()).toHaveLength(1);
+  expect((await confirmPost(base, { confirm: { n: 2, ok: false }, text: "別の行" })).status).toBe(202);
+  expect(queued()).toHaveLength(2);
+});
+
 test("confirm: two confirmations of one PBI at once, from two checkouts of its repository, both stay checked", async () => {
   const fake = confirmGh();
   const base = await boot(fake.gh);

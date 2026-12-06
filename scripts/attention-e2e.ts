@@ -2,7 +2,7 @@
  * Run after `bun run --cwd apps/web build`: bun scripts/attention-e2e.ts. Requires Chrome (CHROME_BIN overrides).
  * 要対応 in and out, in one go: a fake runner stops three tasks as 要対応 / 失敗 / 未判定; Home lists the
  * first two and the list's one 要対応 line counts them, and the 未判定 one is in Home's 最近; 確認済み on the Task screen moves the 失敗 one to 最近, taking it
- * back returns it, and setting the 未判定 one's outcome to 要対応 moves it to the top, and to 完了 moves it out to 最近. An open approval is under 要対応 only (the list shows no Running group for it); on Home 要対応 is first. Then (f): a Task whose turn ended on a decision stop is under 要対応 with the 要対応 label (never 完了), one whose turn ended on a dependency stop is in the folded 待ち and not counted, and Home's heading and the list's 要対応 line show the same count, the rows. SCREENSHOT=<file.png> saves Home with the three; SCREENSHOT_TASK=<file.png> the Task screen.
+ * back returns it, and setting the 未判定 one's outcome to 要対応 moves it to the top, and to 完了 moves it out to 最近. An open approval is under 要対応 only (the list shows no Running group for it); on Home 要対応 is first. Then (f): a Task whose turn ended on a decision stop is under 要対応 with the 停止 kind (never 完了), one whose turn ended on a dependency stop is in the folded 待ち and not counted, and Home's heading and the list's 要対応 line show the same count, the rows. SCREENSHOT=<file.png> saves Home with the three; SCREENSHOT_TASK=<file.png> the Task screen.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,9 +74,10 @@ try {
   };
   const shot = async (file: string | undefined) => { if (file) await Bun.write(file, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64")); };
   // The rows of a group: rail = the number on the list's one 要対応 line (the list has no Task rows for 要対応); Home = the card's rows
-  // after its 要対応 heading up to the next one, and those after 終了 (the text calls them 最近: the heading reads 終了（最近 N 件）). Titles only. `order` = the headings, top to bottom.
+  // after its 要対応 heading up to the next one, and those after 終了 (the text calls them 最近: the heading reads 終了（最近 N 件）). Titles only: a question row's `.needs-title`, any other row's `.t`;
+  // a folded list (`<details>`: the fix waits, the 待ち) is not a row of the group. `fallback` = Home still draws the Tasks' own rows because the questions are not read yet. `order` = the headings, top to bottom.
   const lists = `(() => {
-    const after = (nodes, isStart, isEnd) => { const out = []; let on = false; for (const n of nodes) { if (isStart(n)) { on = true; continue; } if (on && isEnd(n)) break; if (on) out.push(n.querySelector('.t')?.textContent ?? ''); } return out.filter(Boolean); };
+    const after = (nodes, isStart, isEnd) => { const out = []; let on = false; for (const n of nodes) { if (isStart(n)) { on = true; continue; } if (on && isEnd(n)) break; if (on && n.tagName !== 'DETAILS') out.push((n.classList.contains('needs-row') ? n.querySelector('.needs-title') : n.querySelector('.t'))?.textContent ?? ''); } return out.filter(Boolean); };
     const rail = [...document.querySelectorAll('.rail-list > *')];
     const badge = document.querySelector('.rail-approvals .badge');
     const card = [...document.querySelectorAll('.card')].find((c) => [...c.querySelectorAll('h5')].some((h) => h.textContent.startsWith('要対応')));
@@ -84,12 +85,13 @@ try {
     return {
       rail: badge ? Number(badge.textContent) : 0,
       home: after(kids, (n) => n.tagName === 'H5' && n.textContent.startsWith('要対応'), (n) => n.tagName === 'H5'),
+      fallback: kids.some((n) => n.classList.contains('attn-group')),
       recent: after(kids, (n) => n.tagName === 'H5' && n.textContent.startsWith('終了'), (n) => n.tagName === 'H5'),
       onHome: !!card,
       order: { rail: rail.filter((n) => n.classList.contains('grp')).map((n) => n.textContent.split(' · ')[0]), home: kids.filter((n) => n.tagName === 'H5').map((n) => n.textContent.split(' · ')[0]) },
     };
   })()`;
-  const state = async () => (await evaluate(lists)) as { rail: number; home: string[]; recent: string[]; onHome: boolean; order: { rail: string[]; home: string[] } };
+  const state = async () => (await evaluate(lists)) as { rail: number; home: string[]; recent: string[]; onHome: boolean; fallback: boolean; order: { rail: string[]; home: string[] } };
   const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
   const click = (js: string, label: string) => until(() => evaluate(`(() => { const el = ${js}; if (!el || el.disabled) return false; el.click(); return true; })()`), label);
   const openFromRail = (title: string) => click(`[...document.querySelectorAll('.rail-list button.it')].find((b) => b.querySelector('.t')?.textContent === ${JSON.stringify(title)})`, `open ${title}`);
@@ -101,9 +103,9 @@ try {
   await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await call("Page.navigate", { url: `${base}/` });
 
-  // (a) the two a person can move under 要対応, in outcome order, on Home and in the rail; the 未判定 one in 最近
-  const a = await until(async () => { const s = await state(); return s.home.length === 2 && s.rail === 2 ? s : null; }, "two under 要対応");
-  assert(same(a.home, ["task-ask", "task-err"]) && same(a.recent, ["task-ok"]), `(a) ${JSON.stringify(a)}`);
+  // (a) the two a person can move under 要対応, as question rows newest first, on Home and in the rail; the 未判定 one in 最近
+  const a = await until(async () => { const s = await state(); return !s.fallback && s.home.length === 2 && s.rail === 2 ? s : null; }, "two question rows under 要対応");
+  assert(same(a.home, ["task-err", "task-ask"]) && same(a.recent, ["task-ok"]), `(a) ${JSON.stringify(a)}`);
   // the list counts 要対応 on its one line and has no 要対応 group; with nothing running it has no Running group
   assert(!a.order.rail.includes("要対応") && !a.order.rail.includes("Running") && same(a.order.home.slice(0, 2), ["要対応", "実行中"]), `(a) order ${JSON.stringify(a.order)}`);
   await shot(process.env.SCREENSHOT);
@@ -115,7 +117,7 @@ try {
   await shot(process.env.SCREENSHOT_TASK);
   const bRail = await until(async () => { const s = await state(); return s.rail === 1 ? s : null; }, "rail drops task-err");
   await goHome();
-  const b = await until(async () => { const s = await state(); return s.onHome && s.home.length === 1 ? s : null; }, "Home drops task-err");
+  const b = await until(async () => { const s = await state(); return s.onHome && !s.fallback && s.home.length === 1 ? s : null; }, "Home drops task-err");
   assert(bRail.rail === 1 && same(b.home, ["task-ask"]) && b.recent.includes("task-err"), `(b) ${JSON.stringify({ ...b, rail: bRail.rail })}`);
   assert((await tasks()).find((t) => t.title === "task-err")!.reviewedAt !== null, "(b) reviewedAt stored");
 
@@ -124,8 +126,8 @@ try {
   await click(`[...document.querySelectorAll('.task-head button.review-toggle')].find((b) => b.textContent === '確認済みを取り消す')`, "確認済みを取り消す");
   await until(async () => (await state()).rail === 2, "rail has task-err again");
   await goHome();
-  const c = await until(async () => { const s = await state(); return s.onHome && s.home.length === 2 ? s : null; }, "Home has task-err again");
-  assert(same(c.home, ["task-ask", "task-err"]) && !c.recent.includes("task-err"), `(c) ${JSON.stringify(c)}`);
+  const c = await until(async () => { const s = await state(); return s.onHome && !s.fallback && s.home.length === 2 ? s : null; }, "Home has task-err again");
+  assert(same(c.home, ["task-err", "task-ask"]) && !c.recent.includes("task-err"), `(c) ${JSON.stringify(c)}`);
 
   // (d) set task-ok's outcome to 要対応 → first under 要対応 (newest of the 要対応 ones)
   await openFromRail("task-ok");
@@ -133,8 +135,8 @@ try {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'needs_action'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`), "outcome select");
   const dRail = await until(async () => { const s = await state(); return s.rail === 3 ? s : null; }, "rail counts task-ok");
   await goHome();
-  const d = await until(async () => { const s = await state(); return s.onHome && s.home[0] === "task-ok" ? s : null; }, "task-ok first on Home");
-  assert(same(d.home, ["task-ok", "task-ask", "task-err"]) && dRail.rail === d.home.length, `(d) ${JSON.stringify({ ...d, rail: dRail.rail })}`);
+  const d = await until(async () => { const s = await state(); return s.onHome && !s.fallback && s.home[0] === "task-ok" ? s : null; }, "task-ok first on Home");
+  assert(same(d.home, ["task-ok", "task-err", "task-ask"]) && dRail.rail === d.home.length, `(d) ${JSON.stringify({ ...d, rail: dRail.rail })}`);
   assert((await tasks()).find((t) => t.title === "task-ok")!.outcome === "needs_action", "(d) outcome stored");
 
   // (e) set task-ok's outcome to 完了 → out of 要対応 (still not 確認済み), into Home's 最近
@@ -143,12 +145,12 @@ try {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'finished'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`), "outcome select");
   const eRail = await until(async () => { const s = await state(); return s.rail === 2 ? s : null; }, "rail drops task-ok (完了)");
   await goHome();
-  const e = await until(async () => { const s = await state(); return s.onHome && s.home.length === 2 ? s : null; }, "Home drops task-ok (完了)");
-  assert(same(e.home, ["task-ask", "task-err"]) && eRail.rail === e.home.length && e.recent.includes("task-ok"), `(e) ${JSON.stringify({ ...e, rail: eRail.rail })}`);
+  const e = await until(async () => { const s = await state(); return s.onHome && !s.fallback && s.home.length === 2 ? s : null; }, "Home drops task-ok (完了)");
+  assert(same(e.home, ["task-err", "task-ask"]) && eRail.rail === e.home.length && e.recent.includes("task-ok"), `(e) ${JSON.stringify({ ...e, rail: eRail.rail })}`);
   const ok = (await tasks()).find((t) => t.title === "task-ok")!;
   assert(ok.outcome === "finished" && ok.reviewedAt === null, `(e) stored ${ok.outcome} ${ok.reviewedAt}`);
 
-  // (f) the outcome alone splits (the stop records write it): a turn ended on a decision stop → 要対応 with the 要対応 label (never 完了); one ended on a depends stop → the folded 待ち, not in the count; Home's heading and the list's line count the rows
+  // (f) the outcome alone splits (the stop records write it): a turn ended on a decision stop → 要対応 first, with the 停止 kind (never 完了); one ended on a depends stop → the folded 待ち, not in the count; Home's heading and the list's line count the rows
   for (const p of ["stop-decision", "stop-depends"]) {
     await fetch(`${base}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: cfg.repoRoot, title: `task-${p}`, prompt: p, runner: "claude" }) });
     const t = await until(async () => (await tasks()).find((x) => x.title === `task-${p}` && x.status !== "running" && x.status !== "idle"), `task-${p} stopped`);
@@ -158,15 +160,14 @@ try {
   await until(async () => (await outcomeOf("task-stop-decision")) === "needs_action" && (await outcomeOf("task-stop-depends")) === "waits", "stop records wrote needs_action / waits");
   await goHome();
   const foldedJs = `[...document.querySelectorAll('.waiting-folded .t')].map((n) => n.textContent)`;
-  const headsJs = `(() => { const n = (s) => Number(s.match(/·\\s*(\\d+)/)?.[1]); const rail = document.querySelector('.rail-approvals .badge'); const home = [...document.querySelectorAll('h5')].find((h) => h.textContent.startsWith('要対応')); return { rail: rail ? Number(rail.textContent) : null, home: home ? n(home.textContent) : null, labels: [...document.querySelectorAll('.attn-group > .row .m')].map((m) => m.textContent.split(' · ')[0]) }; })()`;
-  const f = await until(async () => { const s = await state(); return s.onHome && s.home.includes("task-stop-decision") && s.rail === 3 ? s : null; }, "task-stop-decision under 要対応 and in the list's count");
+  const headsJs = `(() => { const n = (s) => Number(s.match(/·\\s*(\\d+)/)?.[1]); const rail = document.querySelector('.rail-approvals .badge'); const home = [...document.querySelectorAll('h5')].find((h) => h.textContent.startsWith('要対応')); const card = home?.closest('.card'); return { rail: rail ? Number(rail.textContent) : null, home: home ? n(home.textContent) : null, labels: card ? [...card.children].filter((n) => n.classList.contains('needs-row')).map((n) => n.querySelector('.needs-foot .ask-kind')?.textContent ?? '') : [] }; })()`;
+  const f = await until(async () => { const s = await state(); return s.onHome && !s.fallback && s.home.includes("task-stop-decision") && s.rail === 3 ? s : null; }, "task-stop-decision under 要対応 and in the list's count");
   const folded = (await until(async () => { const l = (await evaluate(foldedJs)) as string[]; return l.includes("task-stop-depends") && l; }, "task-stop-depends in the folded 待ち")) as string[];
-  // `home` also picks up the folded 待ち's first row (its `<details>` follows the 要対応 rows), so the folded titles are set aside
-  const homeRows = f.home.filter((x) => !folded.includes(x));
+  const homeRows = f.home;
   const heads = (await evaluate(headsJs)) as { rail: number | null; home: number | null; labels: string[] };
-  assert(same(homeRows, ["task-stop-decision", "task-ask", "task-err"]) && !folded.includes("task-stop-decision"), `(f) ${JSON.stringify({ rail: f.rail, home: f.home, folded })}`);
+  assert(same(homeRows, ["task-stop-decision", "task-err", "task-ask"]) && !folded.includes("task-stop-decision"), `(f) ${JSON.stringify({ rail: f.rail, home: f.home, folded })}`);
   assert(heads.home === homeRows.length && heads.rail === f.rail && heads.home === heads.rail, `(f) headings ${JSON.stringify({ heads, rows: homeRows.length, rail: f.rail })}`);
-  assert(heads.labels.length === homeRows.length && !heads.labels.includes("完了") && heads.labels[0] === "要対応", `(f) labels ${JSON.stringify(heads.labels)}`);
+  assert(heads.labels.length === homeRows.length && !heads.labels.includes("完了") && heads.labels[0] === "停止", `(f) labels ${JSON.stringify(heads.labels)}`);
   await shot(process.env.SCREENSHOT_STOPS);
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);

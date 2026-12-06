@@ -10,6 +10,8 @@ import { Db } from "./db.ts";
 import type { Suggester } from "./routing.ts";
 import { JUDGE_FALLBACK, JUDGE_TIMEOUT_MS } from "./judge.ts";
 import { FALLBACK_DELAY_MS, fmtTime, MAX_CONSECUTIVE_STOPS, MAX_FALLBACK_DELAY_MS, RESUME_MARGIN_MS, RESUME_PROMPT } from "./ratelimit.ts";
+import { prepareEventsArchive } from "./events-archive.ts";
+import { settings } from "./server/settings.ts";
 import { QUOTA_LIMIT } from "./backlog-pick.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { MAX_STOP_RESUMES } from "./interrupted.ts";
@@ -619,6 +621,7 @@ describe("core daemon", () => {
         titles: { auto: !first.defaults.titles.auto },
         overview: { everyToolCalls: 7 },
         maxRunners: 5,
+        eventsArchiveDays: 14,
         reviewRunner: "same",
         developSelf: !first.defaults.developSelf,
         autoDirect: !first.defaults.autoDirect,
@@ -653,6 +656,36 @@ describe("core daemon", () => {
       rmSync(h, { recursive: true, force: true });
     }
   });
+
+  test("eventsArchiveDays: PATCH saves a whole number of days from 1, refuses the rest, null puts 30 back, and the daily archive reads the saved value", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-archive-days-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0 });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const get = () => fetch(`${b}/api/settings`).then(j);
+    const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    try {
+      const first = await get();
+      expect([first.eventsArchiveDays, first.defaults.eventsArchiveDays]).toEqual([30, 30]);
+      expect((await patch({ eventsArchiveDays: 14 })).status).toBe(200);
+      expect((await get()).eventsArchiveDays).toBe(14);
+      for (const bad of [0, 1.5, "14", -3]) {
+        expect({ bad, status: (await patch({ eventsArchiveDays: bad })).status }).toEqual({ bad, status: 400 });
+        expect((await get()).eventsArchiveDays).toBe(14);
+      }
+      // the archive that runs once a day reads the same row: a Task that ended 20 days ago is moved at 14, not at 30
+      const now = Date.now();
+      const at = now - 20 * 86_400_000;
+      c.db.insertTask({ id: "tsk_old", workspaceId: null, title: "old", runner: "claude", cwd: h, scope: [h], status: "done", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: at, createdAt: at, updatedAt: at });
+      c.db.appendEventAt("tsk_old", { t: "message.delta", role: "assistant", text: "x".repeat(500), messageId: "a1" }, at);
+      const moved = async (name: string) => (await prepareEventsArchive(c.db.sqlite, join(h, name), { days: settings({ db: c.db }).eventsArchiveDays, now })).map((e) => e.taskId);
+      expect(await moved("at-14")).toEqual(["tsk_old"]);
+      expect((await patch({ eventsArchiveDays: null }).then(j)).eventsArchiveDays).toBe(30);
+      expect(await moved("at-30")).toEqual([]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  }, 20000);
 
   test("autoStart: a database saved before it starts at the runner of routing.llm; one that has it is left alone", () => {
     const p = join(mkdtempSync(join(tmpdir(), "switchboard-test-autostart-mig-")), "sb.db");

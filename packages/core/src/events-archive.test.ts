@@ -4,17 +4,20 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, Task, TaskStatus } from "@switchboard/protocol";
+import { Settings, type AgentEvent, type Task, type TaskStatus } from "@switchboard/protocol";
 import { Db } from "./db.ts";
-import { commitEventsArchive, EVENTS_ARCHIVE_DAYS, prepareEventsArchive, type ManifestEntry } from "./events-archive.ts";
+import { commitEventsArchive, prepareEventsArchive, type ManifestEntry } from "./events-archive.ts";
 import { ruleMetrics } from "./evals.ts";
+import { settings } from "./server/settings.ts";
+import { SETTINGS_KEY } from "./server/helpers.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "sb-events-archive-test-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const DAY = 86_400_000;
 const NOW = 1_800_000_000_000;
-const LONG_AGO = NOW - (EVENTS_ARCHIVE_DAYS + 1) * DAY;
+const DEFAULT_DAYS = Settings.parse({}).eventsArchiveDays;
+const LONG_AGO = NOW - (DEFAULT_DAYS + 1) * DAY;
 
 function task(id: string, status: TaskStatus, updatedAt: number): Task {
   return { id, workspaceId: null, title: id, runner: "claude", cwd: "/w", scope: ["/w"], status, runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: updatedAt - 10_000, createdAt: updatedAt - 10_000, updatedAt };
@@ -59,7 +62,7 @@ describe("events archive", () => {
     seed(db, "old-background", "background", LONG_AGO); // a background process still runs: its record stays
     seed(db, "recent", "done", NOW - DAY);
     const dir = join(tmp, "prepare-out");
-    const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     expect(entries.map((e) => e.taskId).sort()).toEqual(["old-done", "old-error"]);
     const e = entries.find((x) => x.taskId === "old-done")!;
     expect(e.count).toBe(db.listEvents("old-done").length);
@@ -76,7 +79,7 @@ describe("events archive", () => {
     seed(db, "a", "done", LONG_AGO);
     seed(db, "b", "done", LONG_AGO);
     const dir = join(tmp, "commit-out");
-    const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     const before = db.listEvents("a").length;
     const moved = commitEventsArchive(db.sqlite, dir, upload(entries.filter((e) => e.taskId === "a")), { now: NOW });
     expect(moved).toEqual(["a"]);
@@ -90,7 +93,7 @@ describe("events archive", () => {
     expect(evs.filter((e) => e.ev.t === "message.delta" && e.ev.role === "user").map((e) => (e.ev as { text: string }).text)).toEqual(["do it", "again"]);
     // a1's two rows are one, a3's two rows are one; a task archived once is not written again
     expect(evs.filter((e) => e.ev.t === "message.delta" && e.ev.role === "assistant")).toHaveLength(3);
-    expect((await prepareEventsArchive(db.sqlite, join(tmp, "commit-again"), { now: NOW })).map((e) => e.taskId)).toEqual(["b"]);
+    expect((await prepareEventsArchive(db.sqlite, join(tmp, "commit-again"), { days: DEFAULT_DAYS, now: NOW })).map((e) => e.taskId)).toEqual(["b"]);
     db.close();
   });
 
@@ -109,7 +112,7 @@ describe("events archive", () => {
       });
       const before = snap();
       const dir = join(tmp, `same-out-${endsOnAssistant}`);
-      const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+      const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
       commitEventsArchive(db.sqlite, dir, upload(entries), { now: NOW });
       expect(snap()).toEqual(before);
       db.close();
@@ -123,7 +126,7 @@ describe("events archive", () => {
     const lastWorkTs = () => db.listEvents("t").filter((e) => e.ev.t !== "status").at(-1)!.ts;
     const before = { ts: lastWorkTs(), last: db.listEvents("t").filter((e) => e.ev.t !== "status").at(-1)!.seq };
     const dir = join(tmp, "trailing-status-out");
-    commitEventsArchive(db.sqlite, dir, upload(await prepareEventsArchive(db.sqlite, dir, { now: NOW })), { now: NOW });
+    commitEventsArchive(db.sqlite, dir, upload(await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW })), { now: NOW });
     expect(db.listEvents("t").at(-1)!.ev).toEqual({ t: "status", text: "cleanup skipped" });
     expect(lastWorkTs()).toBe(before.ts);
     expect(db.listEvents("t").filter((e) => e.ev.t !== "status").at(-1)!.seq).toBe(before.last);
@@ -134,7 +137,7 @@ describe("events archive", () => {
     const db = open("changed");
     seed(db, "t", "done", LONG_AGO);
     const dir = join(tmp, "changed-out");
-    const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     db.appendEventAt("t", { t: "message.delta", role: "user", text: "one more" }, NOW);
     expect(commitEventsArchive(db.sqlite, dir, upload(entries), { now: NOW })).toEqual([]);
     expect(JSON.stringify(db.listEvents("t"))).toContain(BIG);
@@ -146,7 +149,7 @@ describe("events archive", () => {
     const db = open("snapshot");
     seed(db, "t", "done", LONG_AGO);
     const dir = join(tmp, "snapshot-out");
-    const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     // The daemon: a second connection that does not wait, writing right after commit's first read.
     const daemon = new Database(join(tmp, "snapshot.db"));
     daemon.exec("PRAGMA busy_timeout = 0");
@@ -179,7 +182,7 @@ describe("events archive", () => {
     seed(db, "t", "done", LONG_AGO);
     const maxBefore = db.nextSeq("t") - 1;
     const dir = join(tmp, "seq-out");
-    const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     commitEventsArchive(db.sqlite, dir, upload(entries), { now: NOW });
     const ev = db.appendEvent("t", { t: "message.delta", role: "user", text: "later" });
     expect(ev.seq).toBe(maxBefore + 1);
@@ -189,13 +192,13 @@ describe("events archive", () => {
   test("a task resumed and finished again after it was archived is written again under a new key", async () => {
     const db = open("again");
     seed(db, "t", "done", LONG_AGO);
-    const first = await prepareEventsArchive(db.sqlite, join(tmp, "again-1"), { now: NOW });
+    const first = await prepareEventsArchive(db.sqlite, join(tmp, "again-1"), { days: DEFAULT_DAYS, now: NOW });
     commitEventsArchive(db.sqlite, join(tmp, "again-1"), upload(first), { now: NOW });
-    expect(await prepareEventsArchive(db.sqlite, join(tmp, "again-none"), { now: NOW })).toEqual([]);
+    expect(await prepareEventsArchive(db.sqlite, join(tmp, "again-none"), { days: DEFAULT_DAYS, now: NOW })).toEqual([]);
     db.appendEventAt("t", { t: "message.delta", role: "user", text: "later" }, NOW + DAY);
     db.sqlite.query("UPDATE tasks SET updated_at = ? WHERE id = 't'").run(NOW + DAY);
-    const later = NOW + (EVENTS_ARCHIVE_DAYS + 2) * DAY;
-    const second = await prepareEventsArchive(db.sqlite, join(tmp, "again-2"), { now: later });
+    const later = NOW + (DEFAULT_DAYS + 2) * DAY;
+    const second = await prepareEventsArchive(db.sqlite, join(tmp, "again-2"), { days: DEFAULT_DAYS, now: later });
     expect(second).toHaveLength(1);
     expect(second[0]!.file).not.toBe(first[0]!.file);
     expect(commitEventsArchive(db.sqlite, join(tmp, "again-2"), upload(second), { now: later })).toEqual(["t"]);
@@ -204,11 +207,50 @@ describe("events archive", () => {
     expect(keys).toEqual([`history/events/2026/${first[0]!.file}`, `history/events/2026/${second[0]!.file}`]);
     // a record imported after the archive keeps its old time; its seq still makes the task eligible
     db.sqlite.query("INSERT INTO events (task_id, seq, ts, json) VALUES ('t', ?, 1, ?)").run(db.nextSeq("t"), JSON.stringify({ t: "message.delta", role: "assistant", text: BIG }));
-    expect(await prepareEventsArchive(db.sqlite, join(tmp, "again-imp"), { now: later + 40 * DAY })).toHaveLength(1);
+    expect(await prepareEventsArchive(db.sqlite, join(tmp, "again-imp"), { days: DEFAULT_DAYS, now: later + 40 * DAY })).toHaveLength(1);
     db.sqlite.query("DELETE FROM events WHERE task_id = 't' AND ts = 1").run();
     // a metadata-only update makes it neither eligible nor writable again
     db.sqlite.query("UPDATE tasks SET updated_at = ? WHERE id = 't'").run(later + DAY);
-    expect(await prepareEventsArchive(db.sqlite, join(tmp, "again-3"), { now: later + 40 * DAY })).toEqual([]);
+    expect(await prepareEventsArchive(db.sqlite, join(tmp, "again-3"), { days: DEFAULT_DAYS, now: later + 40 * DAY })).toEqual([]);
+    db.close();
+  });
+
+  test("the days come from the saved setting: 14 moves a task that ended 20 days ago, the default 30 and a row that cannot be read do not", async () => {
+    const db = open("days");
+    seed(db, "twenty", "done", NOW - 20 * DAY);
+    const days = () => settings({ db }).eventsArchiveDays;
+    const ids = async (name: string) => (await prepareEventsArchive(db.sqlite, join(tmp, name), { days: days(), now: NOW })).map((e) => e.taskId);
+    expect(days()).toBe(30);
+    expect(await ids("days-default")).toEqual([]);
+    db.setSetting(SETTINGS_KEY, { eventsArchiveDays: 14 });
+    expect(days()).toBe(14);
+    expect(await ids("days-14")).toEqual(["twenty"]);
+    for (const broken of [{ eventsArchiveDays: 0 }, "not an object", { eventsArchiveDays: "14" }]) {
+      db.setSetting(SETTINGS_KEY, broken);
+      expect(days()).toBe(30);
+      expect(await ids("days-broken")).toEqual([]);
+    }
+    db.sqlite.query("UPDATE settings SET json = ? WHERE key = ?").run("{not json", SETTINGS_KEY); // a row that is not JSON at all
+    expect(days()).toBe(30);
+    expect(await ids("days-not-json")).toEqual([]);
+    db.close();
+  });
+
+  test("changing the days after a task was moved does not bring its bodies back or move it again", async () => {
+    const db = open("days-after");
+    seed(db, "t", "done", NOW - 20 * DAY);
+    db.setSetting(SETTINGS_KEY, { eventsArchiveDays: 14 });
+    const dir = join(tmp, "days-after-1");
+    const first = await prepareEventsArchive(db.sqlite, dir, { days: settings({ db }).eventsArchiveDays, now: NOW });
+    expect(commitEventsArchive(db.sqlite, dir, upload(first), { now: NOW })).toEqual(["t"]);
+    const rows = () => JSON.stringify(db.sqlite.query("SELECT seq, ts, json FROM events WHERE task_id = 't' ORDER BY seq").all());
+    const skeleton = rows();
+    db.setSetting(SETTINGS_KEY, { eventsArchiveDays: 30 });
+    const dir2 = join(tmp, "days-after-2");
+    const second = await prepareEventsArchive(db.sqlite, dir2, { days: settings({ db }).eventsArchiveDays, now: NOW });
+    expect(second).toEqual([]);
+    expect(commitEventsArchive(db.sqlite, dir2, upload(second), { now: NOW })).toEqual([]);
+    expect(rows()).toBe(skeleton);
     db.close();
   });
 
@@ -220,7 +262,7 @@ describe("events archive", () => {
     const pages = () => (db.sqlite.query("PRAGMA page_count").get() as { page_count: number }).page_count;
     const before = pages();
     const dir = join(tmp, "pages-out");
-    const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     commitEventsArchive(db.sqlite, dir, upload(entries), { now: NOW });
     expect(pages()).toBeLessThan(before);
     db.close();
@@ -232,7 +274,7 @@ describe("events archive", () => {
     const snap = () => ({ cost: db.taskCost("t"), human: db.getEval("t", "human"), rows: db.sqlite.query("SELECT * FROM ledger").all() });
     const before = snap();
     const dir = join(tmp, "ledger-out");
-    const entries = await prepareEventsArchive(db.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(db.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     commitEventsArchive(db.sqlite, dir, upload(entries), { now: NOW });
     expect(snap()).toEqual(before);
     db.close();
@@ -253,7 +295,7 @@ describe("events archive", () => {
     const seeding = new Db(path);
     seed(seeding, "a", "done", LONG_AGO);
     const dir = join(tmp, "wait-out");
-    const entries = await prepareEventsArchive(seeding.sqlite, dir, { now: NOW });
+    const entries = await prepareEventsArchive(seeding.sqlite, dir, { days: DEFAULT_DAYS, now: NOW });
     seeding.close();
     const db = new Db(path, { busyTimeoutMs: 30_000 });
     const other = new Db(path); // the default 5 s wait

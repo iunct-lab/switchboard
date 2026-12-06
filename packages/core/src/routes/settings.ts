@@ -201,6 +201,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
           next.reviewEffort[runner] = effort;
         }
         if (data.maxRunners !== undefined) next.maxRunners = data.maxRunners;
+        if (data.eventsArchiveDays !== undefined) next.eventsArchiveDays = data.eventsArchiveDays;
         if (data.developSelf !== undefined) next.developSelf = data.developSelf;
         if (data.autoDirect !== undefined) next.autoDirect = data.autoDirect;
         if (data.titles) {

@@ -1,7 +1,9 @@
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { CoreConfig } from "./config.ts";
 import { claudeProjectDirName } from "@switchboard/adapter-claude";
 import { relocate, type RelocateReport } from "./relocate.ts";
@@ -77,7 +79,8 @@ export async function moveIn(cfg: CoreConfig, file: string, opts: { newHome?: st
   try {
     if (file === "-") {
       temp = mkdtempSync(join(cfg.home, "move-in-"));
-      writeFileSync(join(temp, "package"), new Uint8Array(await new Response(opts.stdin ?? Bun.stdin.stream()).arrayBuffer()), { mode: 0o600 });
+      // straight to the file, a chunk at a time: the package is not held in memory
+      await pipeline(Readable.fromWeb((opts.stdin ?? Bun.stdin.stream()) as import("node:stream/web").ReadableStream<Uint8Array>), createWriteStream(join(temp, "package"), { mode: 0o600 }));
     }
     // Planned against the staged database, before anything is placed: a name clash leaves the HOME as it was.
     const manifest = await importHistory(cfg, temp ? join(temp, "package") : file, {

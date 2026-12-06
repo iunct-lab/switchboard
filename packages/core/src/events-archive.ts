@@ -11,8 +11,6 @@ import { ageBinary } from "./transfer.ts";
  * uploaded with skeletons and records where they went. A task that was not uploaded is not touched, so a failed
  * upload loses nothing.
  */
-export const EVENTS_ARCHIVE_DAYS = 30;
-
 const DAY_MS = 86_400_000;
 /** Task ids become file names and S3 keys; anything else is not archived. */
 const SAFE_ID = /^[A-Za-z0-9_-]+$/;
@@ -78,11 +76,11 @@ async function encrypt(bytes: Uint8Array, recipient: string): Promise<Uint8Array
 }
 
 /**
- * Write `<taskId>.<last seq>.jsonl.zst[.age]` for every task that finished more than 30 days ago, has events and was not
+ * Write `<taskId>.<last seq>.jsonl.zst[.age]` for every task that finished more than `days` days ago, has events and was not
  * archived yet (or has events after the last archive's last seq: resumed and finished again), and `manifest.json` listing them. Without `encryptTo` the files are not encrypted (tests; the CLI requires it).
  */
-export async function prepareEventsArchive(db: Database, outDir: string, opts: { encryptTo?: string; now?: number } = {}): Promise<ManifestEntry[]> {
-  const cutoff = (opts.now ?? Date.now()) - EVENTS_ARCHIVE_DAYS * DAY_MS;
+export async function prepareEventsArchive(db: Database, outDir: string, opts: { days: number; encryptTo?: string; now?: number }): Promise<ManifestEntry[]> {
+  const cutoff = (opts.now ?? Date.now()) - opts.days * DAY_MS;
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const tasks = db
     .query(

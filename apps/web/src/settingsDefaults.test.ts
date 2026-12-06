@@ -16,6 +16,8 @@ const cards = Object.keys(RESETTABLE_CARDS) as ResettableCard[];
 function drawnCards(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const m of source.matchAll(/<SettingsCard title=\{t\(settings\.(\w+)\)\}/g)) out[m[1]!] = source.slice(m.index, source.indexOf("</SettingsCard>", m.index));
+  // 会話の本文を手元に置く日数 draws its own card in its own component, so the line that places it stands for the card
+  for (const m of source.matchAll(/<EventsArchiveCard\b[^\n]*/g)) out.eventsArchive = m[0];
   return out;
 }
 

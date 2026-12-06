@@ -6,6 +6,7 @@ import { t } from "./i18n.ts";
 import { panels as pm } from "./i18n/panels.ts";
 import { task as m } from "./i18n/task.ts";
 import { common } from "./i18n/common.ts";
+import { home } from "./i18n/home.ts";
 
 /** 判断待ち: what each kind of question is called on screen. */
 export const KIND_LABEL: Record<Ask["kind"], string> = {
@@ -420,6 +421,16 @@ export const hasChoices = (asks: Ask[], taskId: string, stage: { workspaceId: st
 
 /** The questions of one Task its screen answers: its open operational checks and stops a person answers. */
 export const taskAsks = (list: Ask[], taskId: string) => list.filter((a) => a.task?.id === taskId && (a.kind === "check" || a.kind === "stop") && a.state === "open" && a.needs === "person" && !isReplyAsk(a));
+
+/** The confirmations the person answered "違う" that wait to be fixed (answered, with `rejected`): the rows of 要対応's folded section, never of its open questions. */
+export const fixWaitRows = (asks: Ask[]): AskRow[] => askRows(asks.filter((a) => a.kind === "confirmation" && a.state === "answered" && Boolean(a.rejected)));
+
+/** What the fixing does now, one line for the card: the Task is running, or why it waits / did not start; null = nothing recorded yet. */
+export function fixWaitLine(a: Pick<Ask, "state" | "resume">): string | null {
+  if (!a.resume) return null;
+  if (a.resume.state === "running") return t(home.fixWaitRunning);
+  return resumeLabel(a)?.text ?? null;
+}
 
 /**
  * Whether a Task's screen reads the open questions for it: the 「いま」 tab (`always`: drawn only for a 要対応 or 待機中

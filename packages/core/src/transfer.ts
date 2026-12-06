@@ -1,14 +1,15 @@
 import { Database } from "bun:sqlite";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, constants, closeSync, cpSync, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import type { Writable } from "node:stream";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createZstdCompress, type ZstdCompress } from "node:zlib";
+import { createZstdCompress, createZstdDecompress, type ZstdCompress } from "node:zlib";
 import type { CoreConfig } from "./config.ts";
 import { freeOn, liveBytes, notEnoughDisk } from "./db.ts";
+import { readTarStream } from "./tar-stream.ts";
 
 /**
  * Moving the history to another machine: one tar.zst with the database snapshot, Claude Code's and Codex's
@@ -415,25 +416,60 @@ export async function importHistory(cfg: CoreConfig, file: string, opts: { ident
     if (existsSync(source) && readdirSync(source).length > 0) throw new Error(`${source} is not empty; import goes into an empty HOME`);
   }
 
-  let bytes: Uint8Array = readFileSync(file);
-  if (Buffer.from(bytes.subarray(0, AGE_MAGIC.length)).toString() === AGE_MAGIC) {
-    if (!opts.identity) throw new Error(`${file} is encrypted; pass --identity <age key file>`);
-    bytes = await age(["-d", "-i", opts.identity], bytes);
-  }
+  // The package is read as a stream (file → age → zstd → tar → the stage, one file at a time): a package of the
+  // repositories is many times the memory of a small host, so no step holds it, or a decompressed copy, whole.
+  const encrypted = startsWithAge(file);
+  if (encrypted && !opts.identity) throw new Error(`${file} is encrypted; pass --identity <age key file>`);
   const stage = join(cfg.home, `import-${Date.now()}`);
   mkdirSync(stage);
   try {
-    let tarBytes: Uint8Array;
-    try {
-      tarBytes = Bun.zstdDecompressSync(bytes);
-    } catch (e) {
-      throw new Error(`manifest mismatch: ${file} is not a readable zstd package (${(e as Error).message})`);
+    const source = createReadStream(file);
+    let input: Readable = source;
+    let child: ChildProcess | null = null;
+    let ageErr = "";
+    let ageDone: Promise<number | null> | null = null;
+    if (encrypted) {
+      const c = (child = spawn(ageBinary(), ["-d", "-i", opts.identity!], { stdio: ["pipe", "pipe", "pipe"] }));
+      c.stderr?.on("data", (b: Buffer) => (ageErr += b.toString()));
+      ageDone = new Promise<number | null>((ok) => c.on("close", ok));
+      c.stdin?.on("error", () => undefined); // age quitting early (a wrong key) shows as its exit code below
+      source.on("error", (e) => c.stdout?.destroy(e));
+      source.pipe(c.stdin!);
+      input = c.stdout!;
     }
-    // Bun.Archive drops `..` and leading `/` from entry names and does not follow or create symlinks.
+    const zstd = createZstdDecompress();
+    if (!encrypted) source.on("error", (e) => zstd.destroy(e));
+    input.pipe(zstd);
     try {
-      await new Bun.Archive(tarBytes).extract(stage);
+      await readTarStream(
+        zstd,
+        async (name, _size, body) => {
+          const at = resolve(stage, name);
+          if (name === "" || name.includes("\0") || isAbsolute(name) || !at.startsWith(stage + sep) || name.split("/").includes("..")) throw new Error(`entry ${JSON.stringify(name.slice(0, 200))} is outside the package`);
+          mkdirSync(dirname(at), { recursive: true });
+          const fd = openSync(at, "wx", 0o600);
+          try {
+            for await (const part of body) writeSync(fd, part);
+          } finally {
+            closeSync(fd);
+          }
+        },
+        { expandedBytes: Number.POSITIVE_INFINITY, entries: Number.POSITIVE_INFINITY, fileBytes: Number.POSITIVE_INFINITY },
+      );
+      // age's own failure (a wrong key) leaves an empty stream: say that, not what the empty stream is missing
+      const code = ageDone ? await ageDone : 0;
+      if (code !== 0) throw new Error(`age failed (${code}): ${ageErr.trim()}`);
     } catch (e) {
+      if (child && ageDone) {
+        const code = await Promise.race([ageDone, new Promise<null>((ok) => setTimeout(() => ok(null), 2000))]);
+        if (code !== null && code !== 0) throw new Error(`age failed (${code}): ${ageErr.trim()}`);
+      }
+      if ((e as Error).message.startsWith("age failed")) throw e;
       throw new Error(`manifest mismatch: ${file} could not be unpacked (${(e as Error).message})`);
+    } finally {
+      zstd.destroy();
+      source.destroy();
+      child?.kill();
     }
     const manifest = verify(stage, dirs);
     // What the archive cannot carry, from the (verified) manifest: permission bits of listed files, and empty folders
@@ -521,12 +557,16 @@ export function ageBinary(): string {
   return bin;
 }
 
-/** Run the age binary on `input`; the keys stay with the user, Switchboard only passes the flags through. */
-async function age(args: string[], input: Uint8Array): Promise<Uint8Array> {
-  const p = Bun.spawn([ageBinary(), ...args], { stdin: input, stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
-  if (code !== 0) throw new Error(`age failed (${code}): ${err.trim()}`);
-  return new Uint8Array(out);
+/** Whether the file at `file` starts with age's header (an encrypted package). */
+function startsWithAge(file: string): boolean {
+  const fd = openSync(file, "r");
+  try {
+    const head = Buffer.alloc(AGE_MAGIC.length);
+    readSync(fd, head, 0, head.length, 0);
+    return head.toString() === AGE_MAGIC;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function countTasks(dbFile: string): number {
@@ -551,6 +591,15 @@ function listFiles(dir: string): string[] {
   return out;
 }
 
+/** The file's sha256, read one chunk at a time (a file of the package may be bigger than the memory to spare). */
 function sha256File(p: string): string {
-  return new Bun.CryptoHasher("sha256").update(readFileSync(p)).digest("hex");
+  const hash = new Bun.CryptoHasher("sha256");
+  const fd = openSync(p, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(CHUNK);
+    for (let n = readSync(fd, chunk, 0, CHUNK, null); n > 0; n = readSync(fd, chunk, 0, CHUNK, null)) hash.update(chunk.subarray(0, n));
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }

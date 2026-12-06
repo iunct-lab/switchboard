@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, readsTaskAsks, asksReadKey, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
@@ -884,5 +884,21 @@ describe("readsTaskAsks", () => {
   }
   test("a stop a person decides is read on the conversation too", () => {
     expect(readsTaskAsks({ status: "done", outcome: "waits" } as never, [{ next: "decide" }] as never, false)).toBe(true);
+  });
+});
+
+describe("fixWaitRows: the confirmations answered 違う that wait to be fixed", () => {
+  const rejected = ask({ id: "confirm:ws#7208:6", kind: "confirmation", state: "answered", pbi: { number: 7208, title: "実機", url: "u" }, answers: [], rejected: { reason: "再登録が要る", at: 5 }, resume: { state: "running", reason: null, taskId: "tk_fix", at: 6 } });
+  const open = ask({ id: "confirm:ws#7300:2", kind: "confirmation", pbi: { number: 7300, title: "別", url: "u" }, answers: ["confirm", "hold"] });
+  test("only an answered confirmation with a rejection is in it; it is not an open question, and has no answer button", () => {
+    expect(fixWaitRows([open, rejected, ask({ id: "plain", kind: "confirmation", state: "answered" })]).flatMap((r) => r.asks.map((a) => a.id))).toEqual(["confirm:ws#7208:6"]);
+    expect(needsItems([rejected]).length).toBe(0);
+    expect(answerButtons(rejected)).toEqual([]);
+  });
+  test("the line says the fixing Task runs, or why it waits", () => {
+    expect(fixWaitLine(rejected)).toBe("直す Task が動いています");
+    expect(fixWaitLine({ ...rejected, resume: { state: "queued", reason: "ほかの Task が動いている", taskId: null, at: 6 } })).toContain("ほかの Task が動いている");
+    // no resume recorded yet: no line (not 「回答済み」)
+    expect(fixWaitLine({ ...rejected, resume: null })).toBeNull();
   });
 });

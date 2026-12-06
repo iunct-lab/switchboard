@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # archive — daily: the history (the daemon's export) encrypted to the age key in Parameter Store, to s3://<Data>/archive/.
 # Nothing is deleted here: the bucket's lifecycle expires archives after 30 days (aws/template.yaml).
-# Then the events of tasks finished 30 days ago go to s3://<Data>/history/events/ for good, and only those that arrived
+# Then the events of tasks finished more than the Settings number of days ago (default 30) go to s3://<Data>/history/events/ for good, and only those that arrived
 # are cut down in the database (docs/design/cloud-hosting.md). A failed upload exits 3 and is tried again next day.
 # Runners' records beyond the newest budget (a tenth of the disk) go to s3://<Data>/history/runner/ and off the disk; a failed one exits 4.
 set -euo pipefail

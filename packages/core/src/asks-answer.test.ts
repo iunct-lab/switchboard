@@ -7,7 +7,7 @@ import type { AgentEvent, Ask, AskAnswerResult, AskQuestion, AskChanged, AskList
 import { mergeGranted } from "../../../ops-kit/src/backlog-client.ts";
 import { importing } from "../fixtures/github-import.ts";
 import { REPORT_LANGUAGE_LINE, StopReport } from "./stops.ts";
-import { answerStoredDecision, askStoredDecision, commentStoredIssue, screenAnswer } from "./backlog-edit.ts";
+import { answerStoredDecision, askStoredDecision, commentStoredIssue, editStoredIssue, screenAnswer } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { loadConfig } from "./config.ts";
 import { readPolicies, writePolicies } from "./policies.ts";
@@ -851,6 +851,73 @@ describe("POST /api/asks/answer — the Issue side", () => {
     expect(((await r.json()) as AskAnswerResult).ask).toMatchObject({ state: "answered", resume: null });
     expect(queued().map((o) => [o[0], o[1], o[2]])).toEqual([[308, "set", "body"], [308, "comment", null]]);
     expect(stageTasks(308)).toHaveLength(0);
+  });
+
+  test("confirmation: 違う waits to be fixed and goes on with the stage that fixes it, once; the line reworded and asked again can be answered anew", async () => {
+    const base = await boot(fakeGh().gh);
+    const c = (await asks(base)).find((a) => a.kind === "confirmation" && a.pbi?.number === 308)!;
+    const r = await answer(base, c.id, { kind: "confirm", ok: false, text: "右端が切れる" });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as AskAnswerResult;
+    expect(body).toMatchObject({ already: false, ask: { state: "answered", resume: { state: "running" } } });
+    expect(stageTasks(308).map((t) => t.stage?.action)).toEqual(["complete"]);
+    expect(body.ask!.resume!.taskId).toBe(stageTasks(308)[0]!.id);
+    const comments = () => queued().filter((o) => o[0] === 308 && o[1] === "comment");
+    expect(comments()).toHaveLength(1);
+    // the same question, sent again: still one comment, and the card says it waits to be fixed
+    expect((await answer(base, c.id, { kind: "confirm", ok: false, text: "もう一度" })).status).toBe(200);
+    expect(comments()).toHaveLength(1);
+    expect(stageTasks(308)).toHaveLength(1);
+    expect((await asks(base)).find((a) => a.id === c.id)).toMatchObject({ state: "answered", answers: [] });
+    // past the day the first answer is kept for: the question is answered, so this is refused, not written again
+    core!.db.pruneAskAnswers(Date.now() + 1000);
+    expect((await answer(base, c.id, { kind: "confirm", ok: false, text: "三度目" })).status).toBe(409);
+    expect(comments()).toHaveLength(1);
+  });
+
+  test("confirmation: the line reworded after 違う is the same question open again: its answer is not the first one's", async () => {
+    const base = await boot(fakeGh().gh);
+    const c = (await asks(base)).find((a) => a.kind === "confirmation" && a.pbi?.number === 308)!;
+    expect((await answer(base, c.id, { kind: "confirm", ok: false, text: "右端が切れる" })).status).toBe(200);
+    const ws = meta();
+    const detail = (await (await fetch(`${base}/api/backlog/308?workspaceId=${ws.id}`)).json()) as { issue: { body: string } };
+    const text = c.question!.replace(/^- \[ \] /, "");
+    expect(detail.issue.body).toContain(text);
+    editStoredIssue(core!.db, core!.db.getWorkspaceBacklogSource(ws.id)!, 308, { body: detail.issue.body.replace(text, `${text}（直した）`) });
+    const open = await Bun.sleep(20).then(async () => (await asks(base)).find((a) => a.id === c.id));
+    expect(open).toMatchObject({ state: "open" });
+    const r = await answer(base, c.id, { kind: "confirm", ok: false, text: "まだ切れる" });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as AskAnswerResult).already).toBe(false);
+    expect(queued().filter((o) => o[0] === 308 && o[1] === "comment")).toHaveLength(2);
+  });
+
+  test("confirmation: one put off (あとで), answered 違う and then reworded is asked again held, and its next answer is written anew", async () => {
+    const base = await boot(fakeGh().gh);
+    const c = (await asks(base)).find((a) => a.kind === "confirmation" && a.pbi?.number === 308)!;
+    expect((await answer(base, c.id, { kind: "hold" })).status).toBe(200);
+    expect((await answer(base, c.id, { kind: "confirm", ok: false, text: "右端が切れる" })).status).toBe(200);
+    const ws = meta();
+    const detail = (await (await fetch(`${base}/api/backlog/308?workspaceId=${ws.id}`)).json()) as { issue: { body: string } };
+    const text = c.question!.replace(/^- \[ \] /, "");
+    editStoredIssue(core!.db, core!.db.getWorkspaceBacklogSource(ws.id)!, 308, { body: detail.issue.body.replace(text, `${text}（直した）`) });
+    const again = await Bun.sleep(20).then(async () => (await asks(base)).find((a) => a.id === c.id));
+    expect(again).toMatchObject({ state: "held" });
+    const r = await answer(base, c.id, { kind: "confirm", ok: false, text: "まだ切れる" });
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as AskAnswerResult).already).toBe(false);
+    expect(queued().filter((o) => o[0] === 308 && o[1] === "comment")).toHaveLength(2);
+  });
+
+  test("confirmation: 違う on a PBI another Task holds is written and starts nothing — queued with the claim's reason", async () => {
+    const base = await boot(fakeGh().gh, holding);
+    const holder = insertStage("会話", "running", null);
+    commentStoredIssue(core!.db, core!.db.getWorkspaceBacklogSource(meta().id)!, 308, "<!-- pbi-complete:claim t1 -->", Date.now(), holder.id);
+    const c = (await asks(base)).find((a) => a.kind === "confirmation" && a.pbi?.number === 308)!;
+    const body = (await (await answer(base, c.id, { kind: "confirm", ok: false, text: "右端が切れる" })).json()) as AskAnswerResult;
+    expect(queued().filter((o) => o[0] === 308 && o[1] === "comment" && String((o[3] as { body?: string })?.body).startsWith("## 回答"))).toHaveLength(1);
+    expect(stageTasks(308)).toEqual([]);
+    expect(body.ask!.resume).toMatchObject({ state: "queued", taskId: null, reason: `占有中（Task ${holder.id}）` });
   });
 
   test("kinds: an unknown id is 409, a malformed answer 400", async () => {

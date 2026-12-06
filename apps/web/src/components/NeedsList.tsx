@@ -2,14 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import type { Ask, AskAnswer, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
-import { alwaysShown, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, type NeedsItem } from "../asks.ts";
+import { alwaysShown, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, fixWaitLine, fixWaitRows, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, type NeedsItem } from "../asks.ts";
 import { ago } from "../inProgress.ts";
+import { jstStamp } from "../time.ts";
 import { repliesFor } from "../presetReplies.ts";
 import { workspaceTag } from "../taskList.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { panels as pm } from "../i18n/panels.ts";
-import { AnswerArea } from "./Approvals.tsx";
+import { AnswerArea, AskQuestion } from "./Approvals.tsx";
 import { PresetReplies } from "./PresetReplies.tsx";
 import { WorkspaceTag } from "./ui.tsx";
 
@@ -293,6 +294,49 @@ export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen list
           </div>
         </div>
       ))}
+    </>
+  );
+}
+
+/**
+ * The confirmations the person answered "違う" (`fixWaitRows`), each a card with no answer button: its PBI and the condition, the
+ * reason that was sent, when and the link to the `## 回答` it was written as, what fixes it now, and the fixing Task's conversation.
+ */
+export function FixWaitList(props: { asks: Ask[]; workspaces: Workspace[]; onOpenTask: (id: string) => void; now?: number }) {
+  const rows = fixWaitRows(props.asks);
+  return (
+    <>
+      {rows.map((r) =>
+        r.asks.map((a) => {
+          const line = fixWaitLine(a);
+          const taskId = a.resume?.taskId ?? null;
+          return (
+            <div key={a.id} className="needs-row fixwait-row" data-fixwait={a.id}>
+              <div className="needs-title">{r.title.text}</div>
+              {askCardParts(a).question && <div className="needs-lead">{questionHead(askCardParts(a).question!).head}</div>}
+              {a.rejected && (
+                <div className="fixwait-reason">
+                  <AskQuestion text={t(home.fixWaitReason, { reason: a.rejected.reason })} />
+                </div>
+              )}
+              <div className="m fixwait-sent">
+                {a.rejected && t(home.fixWaitSent, { at: jstStamp(a.rejected.at) })} · {a.source.url ? <a href={a.source.url} target="_blank" rel="noreferrer">{a.source.label}</a> : a.source.label}
+              </div>
+              {line && <div className="m fixwait-line">{line}</div>}
+              {taskId && (
+                <button className="ghost link" onClick={() => props.onOpenTask(taskId)}>
+                  {t(home.fixWaitOpenTask)}
+                </button>
+              )}
+              <div className="needs-foot">
+                <WorkspaceTag name={workspaceTag(props.workspaces, a.workspace?.id ?? null)} />
+                <span className="m">{ago(a.rejected?.at ?? a.at, props.now ?? Date.now())}</span>
+              </div>
+            </div>
+          );
+        }),
+      )}
+      <div className="m fixwait-hint">{t(home.fixWaitHint)}</div>
     </>
   );
 }

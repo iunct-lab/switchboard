@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Ask, PendingApproval, Task, TaskSummary } from "@switchboard/protocol";
 import { asksFromTasks, dedupeAsks, rankAsks, unanswered } from "../../../packages/core/src/asks.ts";
 import { replyAsks } from "../../../packages/core/src/asks-reply.ts";
-import { DeferredList, NeedsList } from "./components/NeedsList.tsx";
+import { DeferredList, FixWaitList, NeedsList } from "./components/NeedsList.tsx";
 
 // Home's 要対応 list drawn once from the questions the daemon builds (asksFromTasks → replyAsks → dedupeAsks → rankAsks).
 const NOW = Date.parse("2026-12-05T03:00:00Z");
@@ -178,4 +178,20 @@ test("a wait the daemon calls unexpected shows the mark, its one-sentence reason
   const plain = draw([wait("waitover:tk:job#3@1")]);
   expect(plain).not.toContain("止めている元");
   expect(plain).not.toContain('class="tag unexpected"');
+});
+
+test("a confirmation answered 違う is drawn with its reason, when it was sent, the link to the ## 回答 and 'Task を開く', and no button but that one", () => {
+  const rejected = mk({ id: "confirm:ws#7208:6", kind: "confirmation", state: "answered", pbi: { number: 7208, title: "実機", url: "u" }, question: "公開の Release から入れた実機で確かめる", answers: [], rejected: { reason: "再登録が要る", at: NOW - 3_600_000 }, source: { label: "#7208 の ## 回答", url: "https://example.test/7208", taskId: null }, resume: { state: "running", reason: null, taskId: "tk_fix", at: NOW - 60_000 } });
+  const html = renderToStaticMarkup(createElement(FixWaitList as never, { asks: [rejected], workspaces: [], onOpenTask: noop, now: NOW } as never));
+  expect(html).toContain("#7208 実機");
+  expect(html).toContain("送った理由: 再登録が要る");
+  expect(html).toContain("に送信済み");
+  expect(html).toContain('href="https://example.test/7208"');
+  expect(html).toContain("#7208 の ## 回答");
+  expect(html).toContain("直す Task が動いています");
+  expect(html).toContain("もう一度ここに確認が出ます");
+  expect(html.match(/<button/g)?.length).toBe(1);
+  expect(html).toContain("Task を開く");
+  // it is not one of 要対応's open rows
+  expect(draw([rejected])).not.toContain("再登録が要る");
 });

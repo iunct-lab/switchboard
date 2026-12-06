@@ -166,6 +166,12 @@ export const BacklogItem = z.object({
    */
   confirmations: z.array(z.object({ n: z.number(), text: z.string(), after: z.string().nullable() })),
   /**
+   * The confirmations the person answered "違う" to whose line of the body is still the unchecked one they answered, one per `n`
+   * (the newest such answer, with no 確認しました after it): waiting to be fixed. Absent = none. Read from the app's recorded
+   * answers, only for an in-progress PBI (`rejectionsOf` of `packages/core/src/asks-rejected.ts`).
+   */
+  rejected: z.array(z.object({ n: z.number(), text: z.string(), reason: z.string(), at: z.string() })).optional(),
+  /**
    * The acceptance criteria that can only be checked after the merge: unchecked lines with `（マージの後: <kind>）`
    * (`POST_MERGE_KINDS`), numbered as `confirmations` are; `after` = the time of an 観測 line's `期日 … 以降`, null = none.
    * Empty for a request. A PBI with any left is not `closable` (`packages/core/src/pbi-progress.ts`).

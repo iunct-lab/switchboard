@@ -13,9 +13,10 @@ import type { Turn } from "../../../scripts/parallel-guard.ts";
 import { readdirSync } from "node:fs";
 import type { StoredRecords } from "../../../ops-kit/src/backlog-client.ts";
 import { machineOfOperation } from "./backlog-upbox.ts";
+import { rejectionsOf } from "./asks-rejected.ts";
 import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
 import { type BacklogWorkspace, localBacklogSource, syncsGithub, changesApart } from "./backlog-gh.ts";
-import { type RawBacklogIssue, FLOW_LABEL, toItem, derivedPbisOf } from "./backlog-item.ts";
+import { type RawBacklogIssue, FLOW_LABEL, confirmationsOf, toItem, derivedPbisOf } from "./backlog-item.ts";
 import { holder } from "../../../scripts/parallel-guard.ts";
 import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
@@ -71,12 +72,18 @@ const askedOf = (items: BacklogItem[]) => items.filter((i) => i.stage === "needs
 /** In-progress PBIs, whose Tasks are read too. */
 const buildingOf = (asked: BacklogItem[]) => asked.filter((i) => i.stage === "in-progress" && i.type === "pbi").map((i) => i.number);
 
+/** The "違う" answers of a PBI still waiting on the words of its body's confirmation lines (`rejectionsOf`). */
+function withRejected(i: BacklogItem, nodes: Comment[], body: string): void {
+  const rejected = rejectionsOf(nodes, confirmationsOf(body));
+  if (rejected.length) i.rejected = rejected;
+}
+
 /**
  * Gives the asked items what their comments say, wherever the comments came from (GitHub, or what is stored):
  * needs-decision items their open question, in-progress ones their last status report, their Tasks' questions and their
  * newest answer. Returns the waits of Ready and in-progress PBIs, for `withWaits`.
  */
-function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: number) => Comment[], tasksOf: (n: number) => SubTask[]): Map<BacklogItem, PbiWait> {
+function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: number) => Comment[], tasksOf: (n: number) => SubTask[], bodyOf: (n: number) => string): Map<BacklogItem, PbiWait> {
   const waiting = new Map<BacklogItem, PbiWait>();
   for (const i of asked) {
     const nodes = commentsOf(i.number);
@@ -84,6 +91,8 @@ function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: 
       const d = latestDecision(nodes);
       i.decision = d && { ...d, issue: i.number };
       i.heldAt = heldSince(nodes, d);
+      // a PBI held by a question still asks its user checks beside it, so a "違う" sent to one waits here too
+      if (i.type === "pbi") withRejected(i, nodes, bodyOf(i.number));
       continue;
     }
     if (i.stage === "ready") {
@@ -98,6 +107,7 @@ function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: 
       continue;
     }
     const tasks = tasksOf(i.number);
+    withRejected(i, nodes, bodyOf(i.number));
     i.answeredAt = [nodes, ...tasks.map((t) => t.comments.nodes)].map((c) => latestAnswer(c)?.at).filter((a): a is string => !!a).sort().at(-1) ?? null;
     const d = taskDecision(tasks, i.updatedAt);
     if (d) {
@@ -218,7 +228,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   const claimTask = (c: Comment) => { const id = commentIds.get(c); return id === undefined ? null : taskOf(id); };
   const claimed = claimOn({ commentsOf, ended, claimTask });
   for (const i of items) i.claim = claimed(i.number);
-  withWaits(withComments(asked, buildingOf(asked), commentsOf, tasksOf), targets, issues, now, sessionOn({ active: opts.active, commentsOf, unread, ended, claimTask }));
+  withWaits(withComments(asked, buildingOf(asked), commentsOf, tasksOf, (n) => issues.get(n)?.body ?? ""), targets, issues, now, sessionOn({ active: opts.active, commentsOf, unread, ended, claimTask }));
   withConfirmDecisions(items, targets);
   const startable = withPrereqs(items, issues, targets, opts.released ?? (() => null));
   for (const i of items) i.events = eventsOf({ item: i, issues, pulls, commentsOf, now, runningSince: opts.runningSince ?? null });

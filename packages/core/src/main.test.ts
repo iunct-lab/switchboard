@@ -219,6 +219,34 @@ test("events-archive leaves a database that needs a migration as it is and prepa
   }
 }, 40_000);
 
+// The daily archive reads the days from the saved setting: with 14 saved, a task that ended 20 days ago moves.
+test.skipIf(!Bun.which("age"))("events-archive prepare moves by the days saved in the settings", async () => {
+  const home = mkdtempSync(join(tmpdir(), "switchboard-test-archive-days-"));
+  try {
+    const key = join(home, "age-key.txt");
+    expect(Bun.spawnSync(["age-keygen", "-o", key]).exitCode).toBe(0);
+    const recipient = Bun.spawnSync(["age-keygen", "-y", key]).stdout.toString().trim();
+    const ended = Date.now() - 20 * 86_400_000;
+    const db = new Db(join(home, "switchboard.db"));
+    db.insertTask({ id: "twenty", workspaceId: null, title: "twenty", runner: "claude", cwd: "/w", scope: ["/w"], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: ended, createdAt: ended, updatedAt: ended });
+    db.appendEventAt("twenty", { t: "message.delta", role: "assistant", text: "x".repeat(2_000), messageId: "a1" }, ended);
+    db.setSetting("settings", { eventsArchiveDays: 14 });
+    db.close();
+    const dir = join(home, "archive");
+    const p = Bun.spawn(["bun", join(import.meta.dir, "main.ts"), "events-archive", "prepare", dir, "--encrypt", recipient], {
+      env: { ...process.env, SWITCHBOARD_HOME: home, SWITCHBOARD_SUPERVISED: "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+    expect(code).toBe(0);
+    expect(out).toContain("older than 14 days");
+    expect(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).map((e: { taskId: string }) => e.taskId)).toEqual(["twenty"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 40_000);
+
 // main.ts is the one entry that hands the daemon the real `gh`: with a recording `gh` first on PATH, GET /api/github/status reaches it.
 // (A daemon started without `gh` reaches nothing: no-gh-default.api.test.ts.)
 test("main.ts passes the real gh: GET /api/github/status runs `gh auth status`", async () => {
