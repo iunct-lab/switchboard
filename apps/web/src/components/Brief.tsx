@@ -45,6 +45,12 @@ export async function readSide(reads: { [K in keyof SideReads]: () => Promise<Si
   return out as Partial<SideReads>;
 }
 
+/** A Task's checks are read again (a turn ended, `checks.updated`) only when the last read said they exist: only a Task of the meta
+ * workspace has any, and that does not change, so a Task whose read said no is not asked again; one not read yet (or whose read failed) is. */
+export function checksReadAgain(last: { meta: boolean } | null): boolean {
+  return last === null || last.meta;
+}
+
 /** Drops the batch's evals, checks and staged changes when a newer read of the same kind started after the batch (`at` is each
  * kind's read counter when the batch started, `now` when it answered): that read's answer is the newer one, whichever lands last. */
 export function freshSide(r: Partial<SideReads>, at: Record<"evals" | "checks" | "staged", number>, now: Record<"evals" | "checks" | "staged", number>): Partial<SideReads> {
@@ -155,6 +161,8 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
   const artifacts = props.detail?.events.filter((e) => e.ev.t === "artifact" || (e.ev.t === "status" && e.ev.text.startsWith("staged change rejected"))).length ?? 0;
   // Self-dev: checks of this repository after a task on the meta workspace
   const [checks, setChecks] = useState<{ run: CheckRun | null; running: boolean; meta: boolean; current: boolean } | null>(null);
+  const checksRef = useRef(checks);
+  checksRef.current = checks;
   const checksSeq = useRef(0);
   const [checkOpen, setCheckOpen] = useState<string | null>(null);
   const [restartMsg, setRestartMsg] = useState<string | null>(null);
@@ -241,6 +249,7 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
   }, [props.task.id]);
   useEffect(() => {
     if (firstRead.current.delete("checks")) return;
+    if (!checksReadAgain(checksRef.current)) return;
     const seq = ++checksSeq.current;
     api
       .checks(props.task.id)

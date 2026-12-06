@@ -193,13 +193,16 @@ The same rule as the Starter's (`aws/auth.ts`) is placed at the daemon's entranc
 One file made by `bun packages/core/src/main.ts export <out>` (a tar compressed with zstd; encrypted with age under `--encrypt`):
 
 ```text
-manifest.json      version, the name of the exporting machine (`host`), HOME, creation time, counts (tasks and the number of files in each folder; null if the source is missing), each file's sha256 and permissions, empty folders
+manifest.json      version (2), the name of the exporting machine (`host`), HOME, creation time, counts (tasks and the number of files in each folder; null if the source is missing), each file's sha256 and permissions, empty folders
 switchboard.db     a snapshot of the DB (VACUUM INTO. A consistent state including the WAL. The same method as sb-rescue)
 claude/projects/   ~/.claude/projects (including those other than registered Workspaces)
 codex/sessions/    ~/.codex/sessions
 attachments/       ~/.switchboard/attachments
 knowledge/         ~/Knowledge (the whole folder; with git, .git is included)
+repos/<n>/         each registered workspace's folder: a git repository as a bundle of its refs and objects plus each worktree's HEAD, index and work tree; any other folder as its files (left out with --without-repos, as the daily archive does)
 ```
+
+The manifest also lists the carried folders (`repos`) and what was not carried with the reason (`notCarried`). `import` places no folder; `move-in` (the container's `up.sh --import`) places them (`docs/design/local-container.md`, section 9).
 
 It reads files one by one from the source and streams them into tar → zstd → (age). The only copy it makes is the DB snapshot, and it never holds the whole thing in memory (handling everything in memory would get the daily archive of gigabytes of history oom-killed on a machine with a few GB of memory).
 The working directory (the DB snapshot) is not the RAM-backed /tmp but `~/.switchboard/export-<pid>`. What cleanup did not remove after an oom-kill or the like is removed by the next export at its start, as an `export-*` whose owner process is gone.

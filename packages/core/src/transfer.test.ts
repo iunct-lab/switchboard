@@ -71,8 +71,10 @@ describe("export", () => {
     unpack(out, dir);
     const onDisk = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as Manifest;
     expect(onDisk).toEqual(m);
-    expect(m.version).toBe(1);
-    expect(m.counts).toEqual({ tasks: 2, claudeSessions: 1, codexSessions: 1, attachments: 1, knowledge: walk(cfg.knowledgeDir).length });
+    expect(m.version).toBe(2);
+    expect(m.counts).toEqual({ tasks: 2, claudeSessions: 1, codexSessions: 1, attachments: 1, knowledge: walk(cfg.knowledgeDir).length, repos: 0 });
+    expect(m.repos).toEqual([]);
+    expect(m.notCarried).toEqual([]);
 
     const files = walk(dir).filter((f) => f !== "manifest.json");
     expect(Object.keys(m.files).sort()).toEqual(files.sort());
@@ -491,6 +493,56 @@ describe("import", () => {
     expect(db.listTasks().map((t) => t.id).sort()).toEqual(["t1", "t2"]);
     db.close();
     expect(readdirSync(b.home).some((f) => f.startsWith("import-"))).toBe(false);
+  });
+
+  test("import of a version 1 package stops on the manifest and writes nothing", async () => {
+    const { cfg } = fakeHistory(join(tmp, "v1a"));
+    const out = join(tmp, "v1a.tar.zst");
+    await exportHistory(cfg, out);
+    const dir = join(tmp, "v1a-unpacked", "x");
+    unpack(out, dir);
+    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as Record<string, unknown>;
+    manifest.version = 1;
+    const old = join(tmp, "v1.tar.zst");
+    await writeTarZst(old, [{ name: "manifest.json", bytes: Buffer.from(JSON.stringify(manifest)) }, ...walk(dir).filter((f) => f !== "manifest.json").map((name) => ({ name, path: join(dir, name) }))]);
+    const b = emptyHome(join(tmp, "v1b"));
+    await expect(importHistory(b, old)).rejects.toThrow("manifest mismatch: version 1");
+    expect(existsSync(b.dbPath)).toBe(false);
+  });
+
+  test("import leaves the repositories of a package where they are: they stay in the stage, which is removed, and the manifest names them", async () => {
+    const { cfg } = fakeHistory(join(tmp, "rep-a"));
+    const repo = join(tmp, "rep-a", "repo");
+    mkdirSync(repo, { recursive: true });
+    for (const args of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: repo }).exitCode).toBe(0);
+    const sql = new Database(cfg.dbPath);
+    sql.run("INSERT INTO workspaces (id, name, path, kind, created_at) VALUES ('w1', 'repo', ?, 'repo', 1)", [repo]);
+    sql.close();
+    const out = join(tmp, "rep-a.tar.zst");
+    const exported = await exportHistory(cfg, out, { home: join(tmp, "rep-a", "home") });
+    expect(exported.counts.repos).toBe(1);
+    expect(exported.repos.map((r) => r.kind)).toEqual(["git"]);
+    const b = emptyHome(join(tmp, "rep-b"));
+    const m = await importHistory(b, out);
+    expect(m.repos.map((r) => r.entry)).toEqual(["repos/0"]);
+    expect(existsSync(join(b.home, "repos"))).toBe(false);
+    expect(readdirSync(b.home).some((f) => f.startsWith("import-"))).toBe(false);
+  });
+
+  test("export --without-repos (the daily archive) carries the history and no workspace folder", async () => {
+    const { cfg } = fakeHistory(join(tmp, "wr-a"));
+    const repo = join(tmp, "wr-a", "repo");
+    mkdirSync(repo, { recursive: true });
+    for (const args of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]]) expect(Bun.spawnSync(["git", ...args], { cwd: repo }).exitCode).toBe(0);
+    const sql = new Database(cfg.dbPath);
+    sql.run("INSERT INTO workspaces (id, name, path, kind, created_at) VALUES ('w1', 'repo', ?, 'repo', 1)", [repo]);
+    sql.close();
+    const m = await exportHistory(cfg, join(tmp, "wr-a.tar.zst"), { home: join(tmp, "wr-a", "home"), withoutRepos: true });
+    expect(m.counts.repos).toBe(0);
+    expect(m.repos).toEqual([]);
+    expect(m.notCarried).toEqual([]);
+    expect(m.counts.tasks).not.toBeNull();
+    expect(Object.keys(m.files).some((f) => f.startsWith("repos/"))).toBe(false);
   });
 
   test("import of a damaged package throws and writes nothing", async () => {

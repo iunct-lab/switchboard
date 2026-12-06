@@ -45,3 +45,36 @@ export function mcpHintLabel(hint: PendingApproval["mcpHint"]): string | null {
     default: return null;
   }
 }
+
+/** How long a launch waits for the socket before it reads the approvals itself. */
+export const APPROVALS_SOCKET_WAIT_MS = 3000;
+
+/**
+ * The approvals at launch: the first connection reads them (after the socket is subscribed), so a launch makes one read.
+ * Already connected: read now. Not yet: read once after `waitMs` if the socket is still not open (HTTP works, the
+ * upgrade does not). Returns the cancel.
+ */
+export function readApprovalsAtLaunch(
+  connected: () => boolean,
+  read: () => void,
+  waitMs: number,
+  setTimer: (f: () => void, ms: number) => ReturnType<typeof setTimeout> = setTimeout,
+  clearTimer: (t: ReturnType<typeof setTimeout>) => void = clearTimeout,
+): () => void {
+  if (connected()) {
+    read();
+    return () => undefined;
+  }
+  const timer = setTimer(() => {
+    if (!connected()) read();
+  }, waitMs);
+  return () => clearTimer(timer);
+}
+
+/**
+ * A turn's end reads the approvals again only when the list holds one of that Task's asks: the daemon may close them, and the
+ * stream never says so. With none held there is nothing to take away, and an ask that comes later arrives over the stream.
+ */
+export function readAtTurnEnd(held: PendingApproval[], taskId: string): boolean {
+  return held.some((a) => a.taskId === taskId);
+}

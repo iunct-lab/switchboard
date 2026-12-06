@@ -2,6 +2,8 @@
 // Turn 2 is the daemon's resume: it reports no stop, asks one tool approval and ends with a question in prose.
 // The approval marks the old decision stop (a record written during the wait); the later turn should still be judged.
 // The control is the same turn 2 with no tool approval.
+// The judge is called twice: turn 1 ended on a decision stop with no grant, so it is called for its question only (no judgement
+// is written); `judgedResult` is written by turn 2's judgement alone.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,7 +62,7 @@ async function run(withApproval: boolean) {
     emit({ t: "session.end", status: "ok", summary: "A と B のどちらにしますか？" });
     await waitFor(async () => c.db.getTask(t.id)!.status === "done");
     await Bun.sleep(200);
-    return { outcome: c.db.getTask(t.id)!.outcome, judged };
+    return { outcome: c.db.getTask(t.id)!.outcome, judged, judgedResult: c.db.getTask(t.id)!.judgedResult };
   } finally {
     await c.stop();
     rmSync(home, { recursive: true, force: true });
@@ -69,10 +71,10 @@ async function run(withApproval: boolean) {
 
 describe("an older stop the approval marks, in a later turn", () => {
   test("control: no approval — the later turn is judged", async () => {
-    expect(await run(false)).toEqual({ outcome: "needs_action", judged: 1 });
+    expect(await run(false)).toEqual({ outcome: "needs_action", judged: 2, judgedResult: "needs_action" });
   });
 
   test("with an approval — the later turn is still judged", async () => {
-    expect(await run(true)).toEqual({ outcome: "needs_action", judged: 1 });
+    expect(await run(true)).toEqual({ outcome: "needs_action", judged: 2, judgedResult: "needs_action" });
   });
 });

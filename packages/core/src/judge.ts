@@ -13,6 +13,9 @@ export const JUDGE_TIMEOUT_MS = 60_000;
 
 /** The prompt asks for 60 characters; a model that ignores it still gets one line of this length on the task screen. */
 const REASON_CHARS = 200;
+/** The question and each choice taken from the answer: how many choices, and how long each of them and the question may be. */
+const ASK_CHOICES = 4;
+const ASK_CHARS = 200;
 
 export interface JudgeInput {
   title: string;
@@ -88,7 +91,7 @@ export function buildJudgePrompt(input: JudgeInput): string {
   const previousReply = later ? input.previousReply?.trim() : "";
   return [
     "あなたはエージェントのタスクが「完了」か「要対応」かを、最後の返答から判定します。JSON だけを返してください。",
-    'ほかの文章・コードブロック・前置きは書かないこと。形式: {"result": "finished|needs_action", "reason": "<日本語で 60 字以内の理由>"}',
+    'ほかの文章・コードブロック・前置きは書かないこと。形式: {"result": "finished|needs_action", "reason": "<日本語で 60 字以内の理由>", "question": "<最後の返答が利用者に答え・選択・確認・作業をはっきり求めている文があるときだけ、その問いを 1 文。待っている・判断は要らない・後で聞くと書いた返答では省く>", "choices": ["<最後の返答が挙げた選択肢を、そのまま返信として送れる文で 0〜4 個>"]}',
     "- finished（完了）: 依頼された作業を終えて、その結果を報告している",
     "- needs_action（要対応）: 利用者に質問・選択・確認・作業を求めて止まっている",
     ...(later ? ["- このタスクは何度かやり取りしている。最後の返答が「最後のターンの依頼」に応えたかで決める（「依頼」は最初の依頼で、文脈として読む。「前のターンの返答」は最後のターンの依頼が答えている相手）"] : []),
@@ -113,10 +116,12 @@ export function parseJudgement(text: string): TaskJudgement {
     } catch {
       continue;
     }
-    const obj = parsed as { result?: unknown; reason?: unknown };
+    const obj = parsed as { result?: unknown; reason?: unknown; question?: unknown; choices?: unknown };
     if (obj?.result !== "finished" && obj?.result !== "needs_action") continue;
     const reason = typeof obj.reason === "string" ? oneLine(obj.reason).slice(0, REASON_CHARS) : "";
-    return { result: obj.result, reason: reason || "（理由なし）" };
+    const question = obj.result === "needs_action" && typeof obj.question === "string" ? oneLine(obj.question).slice(0, ASK_CHARS) : "";
+    const choices = obj.result === "needs_action" && Array.isArray(obj.choices) ? obj.choices.filter((c): c is string => typeof c === "string").map((c) => oneLine(c).slice(0, ASK_CHARS)).filter(Boolean).slice(0, ASK_CHOICES) : [];
+    return { result: obj.result, reason: reason || "（理由なし）", ...(question ? { question } : {}), ...(choices.length ? { choices } : {}) };
   }
   throw new Error(`no judgement in the answer: ${oneLine(text).slice(0, 200)}`);
 }

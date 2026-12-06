@@ -173,7 +173,8 @@ describe("core daemon", () => {
   });
 
   test("promote: a daemon under sb-rescue relays the commit and reports the release; without sb-rescue it says so", async () => {
-    expect(await fetch(`${base}/api/daemon/release`).then(j)).toEqual({ managed: false, latestRelease: null });
+    // latestRelease depends on the origin of the checkout the tests run in (a public copy with a v* tag reports it), so only the unmanaged state is asserted
+    expect(await fetch(`${base}/api/daemon/release`).then(j)).toMatchObject({ managed: false });
     expect((await fetch(`${base}/api/daemon/promote`, { method: "POST", body: "{}" })).status).toBe(409);
 
     const seen: Array<{ path: string; auth: string | null; body: unknown }> = [];

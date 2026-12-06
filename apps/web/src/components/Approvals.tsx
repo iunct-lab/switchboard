@@ -116,9 +116,11 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
   const { ask: x, busy } = props;
   // a grant the check folded in is shown and pressed here too: the options' answer is sent with it as the grant seen
   const grants = x.answers.includes("questions") ? answerButtons(x).filter((b) => b.answer.kind === "grant") : [];
+  const from = askCardParts(x).from;
   if (x.answers.includes("questions"))
     return (
       <div className="ask-answer">
+        {from && <div className="hint ask-from">{from}</div>}
         {blockerLines(x).map((l) => (
           <div key={l} className="hint warn ask-blocker">
             {l}
@@ -140,11 +142,11 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
         <QuestionFields ask={x} busy={busy} onAnswer={props.onAnswer} />
       </div>
     );
-  return <AnswerButtons {...props} />;
+  return <AnswerButtons {...props} from={from} />;
 }
 
-function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void; compact?: boolean }) {
-  const { ask: x, busy, compact } = props;
+function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void; compact?: boolean; from: string | null }) {
+  const { ask: x, busy, compact, from } = props;
   const [text, setText] = useState("");
   // compact (Home's row): no 「次回も使う」 form (nor its note), and no choice's impact line or 保留's under its button
   const [form, setForm] = useState<PolicyForm | null>(() => (compact ? null : initialPolicyForm(x)));
@@ -157,6 +159,7 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
   if (!buttons.length && !takesText && !confirm && !x.blockers.length && !x.policy.note) return null;
   return (
     <div className="ask-answer">
+      {from && <div className="hint ask-from">{from}</div>}
       {x.kind === "stop" && x.lastReply && <LastReply text={x.lastReply} />}
       {blockerLines(x).map((l) => (
         <div key={l} className="hint warn ask-blocker">

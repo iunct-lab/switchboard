@@ -23,23 +23,37 @@ const cfg = loadConfig();
 // again, so it waits too. Waiting takes no lock of its own, so the daemon's writes are not held up by it.
 const ARCHIVE_BUSY_TIMEOUT_MS = 60_000;
 
-// `main.ts export <out> [--encrypt <age recipient>]` / `main.ts import <file> [--identity <age key file>]` move the
+// `main.ts export <out> [--encrypt <age recipient>] [--without-repos]` / `main.ts import <file> [--identity <age key file>]` move the
 // history to another machine and exit; with no arguments this is the daemon.
 const [cmd, ...args] = process.argv.slice(2);
+
+/** What a move left out, one line each (a long list is cut: the Tasks of folders that are gone can be many). */
+function printNotCarried(list: Array<{ path: string; why: string }>) {
+  if (list.length === 0) return;
+  console.log("not carried:");
+  for (const n of list.slice(0, 30)) console.log(`  ${n.path}: ${n.why}`);
+  if (list.length > 30) console.log(`  … and ${list.length - 30} more`);
+}
 if (cmd === "export" || cmd === "import") {
   const flag = (name: string) => (args.includes(name) ? (args[args.indexOf(name) + 1] ?? "") : undefined);
-  const file = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--"));
+  const file = args.find((a, i) => !a.startsWith("--") && !["--encrypt", "--identity"].includes(args[i - 1] ?? ""));
   // A flag without its value must stop, not quietly write an unencrypted package.
   const missing = ["--encrypt", "--identity"].some((f) => flag(f) === "" || flag(f)?.startsWith("--"));
   if (!file || missing) {
-    console.error("usage: bun packages/core/src/main.ts export <out.tar.zst> [--encrypt <age recipient>]\n       bun packages/core/src/main.ts import <file> [--identity <age key file>]");
+    console.error("usage: bun packages/core/src/main.ts export <out.tar.zst> [--encrypt <age recipient>] [--without-repos]\n       bun packages/core/src/main.ts import <file> [--identity <age key file>]");
     process.exit(2);
   }
   const started = Date.now();
   try {
-    const m = cmd === "export" ? await exportHistory(cfg, file, { encryptTo: flag("--encrypt") }) : await importHistory(cfg, file, { identity: flag("--identity") });
+    const m = cmd === "export" ? await exportHistory(cfg, file, { encryptTo: flag("--encrypt"), withoutRepos: args.includes("--without-repos") }) : await importHistory(cfg, file, { identity: flag("--identity") });
     console.log(`${cmd}ed ${file} (${(Bun.file(file).size / 1e6).toFixed(1)} MB, ${((Date.now() - started) / 1000).toFixed(1)} s; from ${m.host}, HOME ${m.home})`);
-    for (const [k, v] of Object.entries(m.counts)) console.log(`  ${k.padEnd(15)} ${v ?? "— (not found, skipped)"}`);
+    for (const [k, v] of Object.entries(m.counts)) if (k !== "repos") console.log(`  ${k.padEnd(15)} ${v ?? "— (not found, skipped)"}`);
+    console.log(`  ${"repositories".padEnd(15)} ${m.counts.repos}`);
+    if (cmd === "import" && m.repos.length > 0) {
+      console.log("not placed (move-in places them):");
+      for (const r of m.repos) console.log(`  ${r.kind === "git" ? r.pack.worktrees[0]?.from ?? r.pack.from : r.from}`);
+    }
+    printNotCarried(m.notCarried);
     process.exit(0);
   } catch (e) {
     console.error(`${cmd} failed: ${(e as Error).message}`);
@@ -116,12 +130,14 @@ if (cmd === "move-in") {
   try {
     const r = await moveIn(cfg, file);
     console.log(`imported ${file} (from ${r.manifest.host}, HOME ${r.manifest.home})`);
+    for (const p of r.repos) console.log(`placed ${p}`);
     if (r.relocated.length === 0) console.log("paths: already the same, nothing to rewrite");
     for (const { from, to, report } of r.relocated) {
       console.log(`relocated ${from} → ${to}`);
       for (const [k, v] of Object.entries(report.rows)) console.log(`  ${k.padEnd(21)} ${v}`);
       console.log(`  ${"claude folders".padEnd(21)} ${report.folders}`);
     }
+    printNotCarried(r.notCarried);
     console.log(file === "-" ? "done" : `done: ${file} can be deleted now`);
     process.exit(0);
   } catch (e) {

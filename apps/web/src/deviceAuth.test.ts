@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { hostOf, remaining, visible } from "./deviceAuth.ts";
+import { hostOf, remaining, sendStartsWithoutWait, visible } from "./deviceAuth.ts";
 
 const auth = { url: "https://device.login.example/activate?x=1", code: ["ABCD", "EFGH"].join("-"), command: "cloud login", expiresAt: 100_000 };
 
@@ -25,5 +25,15 @@ describe("device auth card", () => {
     expect(hostOf(auth.url)).toBe("device.login.example");
     expect(hostOf("https://sso.example:8443/start")).toBe("sso.example:8443");
     expect(hostOf("not a url")).toBe("not a url");
+  });
+});
+
+describe("send and the approval wait", () => {
+  test("a send on an open socket from a Task not running needs no read; a running Task or a closed socket reads", () => {
+    expect(sendStartsWithoutWait("idle", true)).toBe(true);
+    expect(sendStartsWithoutWait("done", true)).toBe(true);
+    expect(sendStartsWithoutWait("running", true)).toBe(false);
+    expect(sendStartsWithoutWait("waiting", true)).toBe(false);
+    expect(sendStartsWithoutWait("idle", false)).toBe(false);
   });
 });

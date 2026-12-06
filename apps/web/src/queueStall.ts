@@ -81,6 +81,24 @@ export function stallRecheckIn(q: { enabled: boolean; stall: { since: number } |
   return null;
 }
 
+/** How long a read of the queue stands for the next read of the questions: the several one Task's start brings read it once. */
+export const STALL_REUSE_MS = 30_000;
+
+/** When the queue was read (`at`) and the clock it set: the time it is due (`readStall`'s wait from `at`), or null for none. */
+export type StallRead = { at: number; due: number | null };
+
+/**
+ * The clock of an earlier read that still stands at `now` (ms until it is due; after a read that found no stall, until the
+ * window ends, when the queue is read again), or null when the queue must be read: none yet, read `STALL_REUSE_MS` ago or more, or its clock has run out (the read that follows it is the one that
+ * reads the limit again).
+ */
+export function stallReused(last: StallRead | null, now: number): { wait: number | null } | null {
+  if (!last || now - last.at >= STALL_REUSE_MS) return null;
+  // no stall then: one that begins inside the window is looked for when it ends
+  if (last.due === null) return { wait: last.at + STALL_REUSE_MS - now };
+  return last.due > now ? { wait: last.due - now } : null;
+}
+
 /**
  * Home's read of the stall, from the questions it has just read (`asks`): the notice when the queue is stalled and it is
  * listed, and otherwise how long until the queue is read again (`stallRecheckIn`). The limit (Settings) is read only then;

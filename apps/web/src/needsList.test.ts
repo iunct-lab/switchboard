@@ -18,7 +18,7 @@ const task = (over: Partial<Task> = {}): Task =>
 const base = { approvals: [] as PendingApproval[], tasks: [] as Task[], lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => [], workspaceName: () => null, now: NOW };
 const build = (tasks: Task[], extra: Ask[] = []): Ask[] => {
   const fromTasks = asksFromTasks({ ...base, tasks });
-  const replies = replyAsks({ tasks, asks: [...fromTasks, ...extra], markKey: () => null, lastReply: () => null, workspaceName: () => null });
+  const replies = replyAsks({ tasks, asks: [...fromTasks, ...extra], markKey: () => null, lastReply: () => null, judgedAsk: () => null, workspaceName: () => null });
   return rankAsks(dedupeAsks([...fromTasks, ...extra, ...replies]), []);
 };
 const mk = (over: Partial<Ask>): Ask =>
@@ -194,4 +194,16 @@ test("a confirmation answered 違う is drawn with its reason, when it was sent,
   expect(html).toContain("Task を開く");
   // it is not one of 要対応's open rows
   expect(draw([rejected])).not.toContain("再登録が要る");
+});
+
+test("a question taken from a last reply or the merge gate has its source once, after the question and before the choices", () => {
+  for (const label of ["最後の返答から", "マージ判定の記録"]) {
+    const html = draw([mk({ id: "reply:tk", kind: "check", question: "A と B のどちらで進めますか", choices: ["A で進める"], answers: ["choice", "text"], source: { label, url: null, taskId: "tk" }, task: { id: "tk", title: "実装", stageIssue: null } })]);
+    expect(html.split(`出所: ${label}`).length).toBe(2);
+    expect(html.indexOf("どちらで進めますか")).toBeLessThan(html.indexOf(`出所: ${label}`));
+    expect(html.indexOf(`出所: ${label}`)).toBeLessThan(html.indexOf("A で進める"));
+    expect(html.indexOf("A で進める")).toBeLessThan(html.indexOf("<textarea"));
+  }
+  // a line with no extracted question keeps what it had: no source line
+  expect(draw([mk({ id: "d", question: "どちらか", choices: ["A"], answers: ["choice"], source: { label: "Task の会話", url: null, taskId: "tk" } })])).not.toContain("出所:");
 });

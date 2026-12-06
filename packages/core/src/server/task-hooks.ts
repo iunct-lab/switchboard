@@ -12,7 +12,7 @@ import { gitlabTargetOf } from "../workspace-config.ts";
 import { runGlab, viewGitlabMr } from "../../../../ops-kit/src/forge-gitlab.ts";
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import type { RunnerId, AgentEvent, EventEnvelope, Task } from "@switchboard/protocol";
+import type { RunnerId, AgentEvent, EventEnvelope, StopRecord, Task } from "@switchboard/protocol";
 import { suggestTitle } from "../suggest-title.ts";
 import { loadRubric } from "../rubric.ts";
 import { loadTrustedSkills } from "../rubric-judge.ts";
@@ -23,6 +23,14 @@ import { isAuthText } from "../login.ts";
 import { TURN_DONE } from "../task-status.ts";
 import { withoutWorkspaceRules } from "../tasks/manager.ts";
 import { remoteHeadOf } from "../remote-heads.ts";
+
+const ASKING_REASONS = new Set<StopRecord["reason"]>(["decision", "input", "permission"]);
+
+/** The turn's newest stop report (after the person's last message) asks the person (decision, input, permission) and carries no grant sentence. */
+const stopWithoutGrant = (records: StopRecord[], turnStart: number | null): boolean => {
+  const last = records.reduce<StopRecord | null>((m, r) => (!m || r.at >= m.at ? r : m), null);
+  return !!last && last.at >= (turnStart ?? 0) && ASKING_REASONS.has(last.reason) && !last.grant;
+};
 
 // A reply is copied to the task's shadow; a terminal turn on either side goes in before it.
 export const catchUpWithShadow = (sc: Pick<ServerContext, "db" | "history">, taskId: string) => {
@@ -355,8 +363,11 @@ export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" |
   sc.tasks.onBackgroundEmpty((taskId, lost) => void sc.batchAnswers.turnEnded(taskId, lost).catch((e) => console.warn(`sso batch: ${String((e as Error).message ?? e)}`)));
   sc.tasks.onTurnEnd((taskId, t, turn) => {
     const lastReply = turn.end.summary?.trim() ?? "";
-    if (t.executionMode === "cloud" || !sc.settings().judge.enabled || !TURN_DONE.has(t.status) || t.shadowOf || t.outcome !== "unknown" || !lastReply) return;
-    sc.judgeReply(taskId, t, lastReply, (sc.lastJudgingAt = Math.max(Date.now(), sc.lastJudgingAt + 1)));
+    if (t.executionMode === "cloud" || !sc.settings().judge.enabled || !TURN_DONE.has(t.status) || t.shadowOf || !lastReply) return;
+    const at = (sc.lastJudgingAt = Math.max(Date.now(), sc.lastJudgingAt + 1));
+    if (t.outcome === "unknown") return sc.judgeReply(taskId, t, lastReply, at);
+    // a turn that ended on a stop report with no grant sentence: its question and choices are read from the reply for the question's frame; nothing else is written
+    if (t.outcome === "needs_action" && !turn.questioned && stopWithoutGrant(sc.db.listStopRecords([taskId]), sc.db.lastUserMessageAt(taskId))) sc.judgeReply(taskId, t, lastReply, at, { askOnly: true });
   });
 
   /**

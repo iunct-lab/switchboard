@@ -75,6 +75,26 @@ describe("artifact fence", () => {
     }
   });
 
+  test("a switchboard-stop fence that is not JSON is told as a status row and kept as stopUnread, which the overview shows", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-artifact-fence-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script(h, "止まります。\n```switchboard-stop\n{ not json\n```\n"))], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const get = async (id: string) => (await fetch(`${b}/api/tasks/${id}`).then(j)) as { task: Task; events: Array<{ ev: AgentEvent }> };
+    const overview = async (id: string) => (await fetch(`${b}/api/tasks/${id}/overview`).then(j)) as { stopUnread: { at: number; why: string } | null };
+    try {
+      const t = await send(`${b}/api/tasks`, "POST", { cwd: h, title: "fence", prompt: "止まって", runner: "claude" }).then(j);
+      await waitFor(async () => (await get(t.id)).task.status === "done");
+      const rows = (await get(t.id)).events.map((e) => e.ev).filter((e) => e.t === "status" || e.t === "stop.record");
+      expect(rows).toContainEqual({ t: "status", text: "停止の報告を読めませんでした（JSON として読めません）" });
+      expect(rows.some((e) => e.t === "stop.record")).toBe(false);
+      expect(c.db.stopUnread(t.id)).toMatchObject({ why: "JSON として読めません" });
+      expect((await overview(t.id)).stopUnread).toMatchObject({ why: "JSON として読めません" });
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
   test("an artifact fence that is the reply's last line, right before an ask, is registered before the ask row", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-artifact-fence-"));
     writeFileSync(join(h, "d.html"), "<h1>d</h1>");

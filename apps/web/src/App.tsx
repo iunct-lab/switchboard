@@ -3,7 +3,8 @@ import { t } from "./i18n.ts";
 import { app } from "./i18n/app.ts";
 import { home } from "./i18n/home.ts";
 import type { DeviceAuthView, EventEnvelope, LedgerSummary, PendingApproval, ServerMessage, Task, TaskListItem, TaskStopMark, TaskSummary, TeleportProgress, TerminalStatus, Workspace } from "@switchboard/protocol";
-import { applyApprovalEvent, mergeFetched } from "./approvals.ts";
+import { APPROVALS_SOCKET_WAIT_MS, applyApprovalEvent, mergeFetched, readApprovalsAtLaunch, readAtTurnEnd } from "./approvals.ts";
+import { sendStartsWithoutWait } from "./deviceAuth.ts";
 import { mergeEvents, taskReader } from "./catchup.ts";
 import { openTask as openTaskShown, upsertSummary } from "./taskList.ts";
 import { noticesFor, showNotice } from "./notify.ts";
@@ -84,9 +85,12 @@ export function App() {
   const [terminals, setTerminals] = useState<Record<string, TerminalStatus>>({});
   const [view, setView] = useState<View>(screenAt);
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
+  const approvalsRef = useRef(approvals);
+  approvalsRef.current = approvals;
   const [railListOpen, setRailListOpen] = useState(false);
   const [briefOpen, setBriefOpen] = useState(false);
   const [connected, setConnected] = useState(false);
+  const connectedRef = useRef(false);
   const [knowledgeRev, setKnowledgeRev] = useState(0);
   // bumped on each stop record: Home reads the schedules stuck on a stop again (a record does not move a Task's row)
   const [stopRev, setStopRev] = useState(0);
@@ -156,7 +160,9 @@ export function App() {
   const loadTask = reader.load;
   // After a turn (usage / session.end / a stop record): the rest of the detail only (?limit=0). The events came
   // over the WebSocket already; reading them again would read the whole conversation each turn.
+  // A Task whose detail is not held is not read: the answer would be dropped below, and a whole read on its way is followed past its snapshot (`missed`).
   const refreshTaskMeta = useCallback((id: string) => {
+    if (!detailsRef.current[id]) return;
     api.taskMeta(id).then((d) => setDetails((prev) => (prev[id] ? { ...prev, [id]: { ...d, events: prev[id]!.events } } : prev))).catch(() => undefined);
   }, []);
   // 「以前の会話を読む」: the page before the first event held, merged by seq; resolves with the page
@@ -279,8 +285,10 @@ export function App() {
         setListed(true);
       })
       .catch(() => undefined);
-    refreshApprovals();
+    // the first connection reads them (below), after the socket is subscribed: one read, not two, at launch
+    const cancel = readApprovalsAtLaunch(() => connectedRef.current, refreshApprovals, APPROVALS_SOCKET_WAIT_MS);
     void refreshLedger();
+    return cancel;
   }, [authorized, refreshLedger, refreshApprovals, authRev, takeStopsFromList]);
   // read where it is shown (not at launch: one request more there, perf budget)
   useEffect(() => {
@@ -343,7 +351,7 @@ export function App() {
       if (m.type === "event") {
         const env: EventEnvelope = m.env;
         setApprovals((prev) => applyApprovalEvent(prev, env));
-        if (env.ev.t === "session.end") refreshApprovals(); // the daemon decides whether the turn's asks are still open
+        if (env.ev.t === "session.end" && readAtTurnEnd(approvalsRef.current, env.taskId)) refreshApprovals(); // the daemon decides whether the turn's asks are still open
         if (!detailsRef.current[env.taskId]) reader.missed(env.taskId); // a whole read on its way follows past its snapshot
         setDetails((prev) => {
           const d = prev[env.taskId];
@@ -388,8 +396,9 @@ export function App() {
         setDeviceAuths((prev) => ({ ...prev, [m.taskId]: m.auth }));
       }
     };
-    return connectEvents(onMessage, (c) => {
+    const stop = connectEvents(onMessage, (c) => {
       setConnected(c);
+      connectedRef.current = c;
       if (!c) dropped.current = true;
       if (c) setRestarting(false);
       // events missed while disconnected (a locked phone) are read again by catchUp through ?after=; the approvals
@@ -404,6 +413,10 @@ export function App() {
         catchUp();
       }
     });
+    return () => {
+      connectedRef.current = false;
+      stop();
+    };
   }, [authorized, refreshTaskMeta, refreshLedger, refreshApprovals, openTask, catchUp, reader, readDrain, readHealth]);
 
   // Each screen has its URL: a new screen is a history entry, so back / forward walk the screens. The first
@@ -492,7 +505,7 @@ export function App() {
     return () => clearInterval(id);
   }, [authorized, waitsOnJob]);
   // the questions Home and the rail share: read once here; before the login the read fails, so the login is part of the key
-  const { asks, stall, reread } = useAsksRead({ tasks: live, approvals, stopMarks, stopRev, view: authorized ? view.name : "" });
+  const { asks, stall, reread } = useAsksRead({ tasks: live, approvals, stopMarks, stopRev, view: authorized && listed ? view.name : "" });
   const showArchived = useCallback(() => {
     archivedShown.current = true;
     api.tasks({ archived: true }).then((list) => setTasks((prev) => list.reduce((acc, s) => {
@@ -686,6 +699,7 @@ export function App() {
             approvals={approvals.map((a) => ({ ...a, taskTitle: live.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
             onApprovalAnswered={(a) => setApprovals((prev) => prev.filter((x) => !(x.taskId === a.taskId && x.id === a.id)))}
             stopRev={stopRev}
+            listed={listed}
             stopMarks={stopMarks}
             onOpenSettings={() => setView({ name: "settings" })}
             screen={screenLabel(view, currentTask)}
@@ -707,15 +721,18 @@ export function App() {
               stopMark={stopMarks?.[currentTask.id] ?? null}
               deviceAuth={deviceAuths[currentTask.id]}
               teleport={teleports[currentTask.id]}
-              onSend={(text, attachmentIds) =>
-                api.send(currentTask.id, text, attachmentIds).then(
+              onSend={(text, attachmentIds) => {
+                const id = currentTask.id;
+                // the turn this starts is the first that can make a wait; the socket brings it, so it is not asked
+                if (sendStartsWithoutWait(currentTask.status, connectedRef.current)) setDeviceAuths((prev) => (id in prev ? prev : { ...prev, [id]: null }));
+                return api.send(id, text, attachmentIds).then(
                   () => undefined,
                   (e) => {
                     setError(e.message);
                     throw e;
                   },
-                )
-              }
+                );
+              }}
               onPermission={(id, decision) => api.permission(currentTask.id, id, decision).catch((e) => setError(e.message))}
               onError={setError}
               onBrief={() => setBriefOpen(true)}

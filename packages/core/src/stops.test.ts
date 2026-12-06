@@ -7,7 +7,7 @@ import { Db } from "./db.ts";
 import { writePresets, recordPresetUse } from "./presets.ts";
 import { WAIT_CUT_EXIT, WAIT_USAGE } from "../../../ops-kit/src/wait.ts";
 import { dependsWaits } from "./depends-resume.ts";
-import { compareStopConditions, isSlashCommand, FenceReader, issueOf, outcomeFromStops, reduceStops, reportedLimit, reserveStopRetry, resumableDepends, StopFenceReader, lastStopMark, openStopsPrompt, stopKey, stopMarks, stopRecordsFor, stopRecoveryPrompt, stopWork, stuckSchedule, tasksWithStops } from "./stops.ts";
+import { compareStopConditions, isSlashCommand, FenceReader, issueOf, outcomeFromStops, reduceStops, reportedLimit, reserveStopRetry, resumableDepends, StopFenceReader, readStopFence, type StopFence, lastStopMark, openStopsPrompt, stopKey, stopMarks, stopRecordsFor, stopRecoveryPrompt, stopWork, stuckSchedule, tasksWithStops } from "./stops.ts";
 import { parseArtifactFence } from "./artifacts.ts";
 
 let n = 0;
@@ -270,21 +270,36 @@ describe("StopFenceReader", () => {
     const cut = [7, 20, 45];
     const parts = [text.slice(0, cut[0]), text.slice(cut[0], cut[1]), text.slice(cut[1], cut[2]), text.slice(cut[2])];
     expect(parts.flatMap((p) => r.feed(p, "m1"))).toEqual([]);
-    expect(r.end()).toMatchObject([{ id: "ci", reason: "depends", state: "waiting" }]);
+    expect(r.end()).toMatchObject([{ ok: true, report: { id: "ci", reason: "depends", state: "waiting" } }]);
     expect(r.end()).toEqual([]);
     // a closing line with its newline is read at once; a new message id closes the previous message too
-    expect(r.feed(fence({ ...report, id: "a" }) + "\n", "m2")).toMatchObject([{ id: "a" }]);
+    expect(r.feed(fence({ ...report, id: "a" }) + "\n", "m2")).toMatchObject([{ report: { id: "a" } }]);
     r.feed(fence({ ...report, id: "b" }), "m3");
-    expect(r.feed("next", "m4")).toMatchObject([{ id: "b" }]);
+    expect(r.feed("next", "m4")).toMatchObject([{ report: { id: "b" } }]);
   });
 
-  test("a quoted example, an unclosed fence and a report that is not one are never read", () => {
+  test("a quoted example and an unclosed fence are never read; a report that is not one is read as not ok, with why", () => {
     const r = new StopFenceReader();
     const quoted = "````md\n" + fence(report) + "\n````\n> " + fence(report).replace(/\n/g, "\n> ") + "\n";
     expect(r.feed(quoted, "m")).toEqual([]);
-    expect(r.feed(fence({ id: "no-op" }) + "\n" + fence({ ...report, id: "" }) + "\n```switchboard-stop\nnot json\n```\n", "m")).toEqual([]);
+    expect(r.feed(fence({ id: "no-op" }) + "\n" + fence({ ...report, id: "" }) + "\n```switchboard-stop\nnot json\n```\n", "m")).toEqual([
+      { ok: false, why: "形に合いません（op）" },
+      { ok: false, why: "形に合いません（id）" },
+      { ok: false, why: "JSON として読めません" },
+    ]);
     expect(r.feed("```switchboard-stop\n" + "x".repeat(9_000) + "\n" + JSON.stringify(report) + "\n```\n", "m")).toEqual([]);
-    expect(r.feed(fence(report) + "\n", "m")).toMatchObject([{ id: "ci" }]); // and it still reads the next one
+    expect(r.feed(fence(report) + "\n", "m")).toMatchObject([{ report: { id: "ci" } }]); // and it still reads the next one
+  });
+
+  test("a grant written as a list of strings is the same report as the lines joined by newlines", () => {
+    const lines = ["PR #1 の gh pr merge を許可します", "PR #2 の gh pr merge を許可します"];
+    const base = { ...report, reason: "permission" };
+    const fromList = readStopFence(JSON.stringify({ ...base, grant: lines }));
+    const fromText = readStopFence(JSON.stringify({ ...base, grant: lines.join("\n") }));
+    expect(fromList).toEqual(fromText);
+    expect(fromList).toMatchObject({ ok: true, report: { grant: lines.join("\n") } });
+    // a list holding anything but strings is not read
+    expect(readStopFence(JSON.stringify({ ...base, grant: ["a", 1] })).ok).toBe(false);
   });
 
   test("issueOf: a stage Task's #n of its workspace; none without a workspace or a stage", () => {
@@ -405,13 +420,13 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     const lines = [...[6101, 6102, 6103, 6104, 6105, 6106].map((n) => `example-org/example-repository の PR #${n} をマージしてよい`), ...[6105, 6106].map((n) => `example-org/example-repository の PR #${n} を判定の外でマージしてよい`)];
     const grant = lines.join("\n");
     expect(grant.length).toBeGreaterThan(300);
-    const [report] = new StopFenceReader().feed("```switchboard-stop\n" + JSON.stringify({ id: "stack", op: "gh stack merge", target: "PR #6106", reason: "permission", evidence: "ask reasons", grant }) + "\n```\n", "m1");
-    expect(report!.grant).toBe(grant);
+    const [report] = new StopFenceReader().feed("```switchboard-stop\n" + JSON.stringify({ id: "stack", op: "gh stack merge", target: "PR #6106", reason: "permission", evidence: "ask reasons", grant }) + "\n```\n", "m1") as [Extract<StopFence, { ok: true }>];
+    expect(report.report.grant).toBe(grant);
     const dir = mkdtempSync(join(tmpdir(), "switchboard.stop-grant."));
     const db = new Db(join(dir, "t.db"));
     try {
       // a report carries no answer of its own (a comment URL at most): the record is the stop as the app keeps it
-      const { answer: _none, ...reported } = report!;
+      const { answer: _none, ...reported } = report.report;
       const record = stop({ ...reported, work: { workspaceId: null, issue: null, taskId: "tg" } });
       db.appendEvent("tg", { t: "stop.record", stop: record });
       const [kept] = db.listStopRecords(["tg"]);

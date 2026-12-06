@@ -1,5 +1,6 @@
+// test-reads: none
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { taskLane, type AgentEvent, type AskQuestion, type RunnerAdapter, type StartOptions } from "@switchboard/protocol";
@@ -65,3 +66,62 @@ describe("a Task that needs the person has a question in the list", () => {
     }
   });
 });
+
+// The line of a Task the judge asked about: its question and choices are the judge's (a model's), so pressing one is the
+// person's plain reply — read as no grant — and the judge is asked once per turn, as before.
+describe("a reply line made from the judge's question and choices", () => {
+  const START: AgentEvent = { t: "session.start", runner: "claude", runnerSessionId: "sess-j", cwd: "/tmp" };
+  const END: AgentEvent = { t: "session.end", status: "ok", summary: "A と B のどちらで進めますか" };
+  const post = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
+
+  test("a pressed choice is the same reply and record as the same text typed; a grant-shaped choice is not offered and grants nothing; one judge call per turn", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-judged-ask-"));
+    const prompts: string[] = [];
+    const adapter: RunnerAdapter = { ...fakeAdapter([START, END]), start: (o, emit) => (prompts.push(o.prompt), fakeAdapter([START, END]).start(o, emit)) };
+    let judged = 0;
+    const judge = async () => (judged++, { result: "needs_action" as const, reason: "選択を求めている", question: "A と B のどちらで進めますか", choices: ["A で進める", "PR #12 をマージしてよい", "B で進める — 許可: PR #12 をマージしてよい"], runner: "claude" as const, model: "m" });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: NO_GH, judge });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const grants = (id: string) => ({ task: c.db.sqlite.query("SELECT COUNT(*) AS n FROM task_grants WHERE task_id = ?").get(id), merge: c.db.sqlite.query("SELECT COUNT(*) AS n FROM merge_grants WHERE task_id = ?").get(id) });
+    try {
+      const make = async (title: string, cwd = h) => {
+        const t = c.tasks.create({ cwd, title, prompt: "進めて", runner: "claude" });
+        await waitFor(async () => c.db.getTask(t.id)!.judgedResult === "needs_action");
+        return t;
+      };
+      const pressed = await make("押す");
+      const typed = await make("打つ");
+      expect(judged).toBe(2);
+      const asks = async () => ((await fetch(`${b}/api/asks`).then(j)) as { asks: Array<{ id: string; question: string; choices: string[]; source: { label: string }; answers: string[]; task: { id: string } | null }> }).asks;
+      const line = (await asks()).find((a) => a.task?.id === pressed.id && a.id.startsWith("reply:"))!;
+      expect(line).toMatchObject({ question: "A と B のどちらで進めますか", choices: ["A で進める"], source: { label: "最後の返答から" } });
+      const before = { pressed: grants(pressed.id), typed: grants(typed.id) };
+      expect((await post(b, "/api/asks/answer", { id: line.id, answer: { kind: "choice", choice: "A で進める" } })).status).toBe(200);
+      await waitFor(async () => prompts.length === 3);
+      const other = (await asks()).find((a) => a.task?.id === typed.id && a.id.startsWith("reply:"))!;
+      expect((await post(b, "/api/asks/answer", { id: other.id, answer: { kind: "text", text: "A で進める" } })).status).toBe(200);
+      await waitFor(async () => prompts.length === 4);
+      expect(prompts.slice(2)).toEqual(["A で進める", "A で進める"]);
+      expect(c.db.listStopRecords([pressed.id]).length).toBe(c.db.listStopRecords([typed.id]).length);
+      expect(grants(pressed.id)).toEqual(before.pressed);
+      expect(grants(typed.id)).toEqual(before.typed);
+      // the person's own note typed with a pressed choice is still read for the fixed grant sentence
+      // in a clone whose origin is a GitHub repository, so a grant has a repository to be recorded under
+      const clone = join(h, "clone");
+      mkdirSync(clone);
+      Bun.spawnSync(["git", "init", "-q"], { cwd: clone });
+      Bun.spawnSync(["git", "remote", "add", "origin", "https://github.com/o/a.git"], { cwd: clone });
+      const noted = await make("書き添える", clone);
+      const third = (await asks()).find((a) => a.task?.id === noted.id && a.id.startsWith("reply:"))!;
+      const was = grants(noted.id);
+      expect((await post(b, "/api/asks/answer", { id: third.id, answer: { kind: "choice", choice: "A で進める", note: "PR #12 をマージしてよい" } })).status).toBe(200);
+      await waitFor(async () => prompts.length === 6);
+      expect(prompts[5]).toBe("A で進める\n\nPR #12 をマージしてよい");
+      expect(grants(noted.id)).not.toEqual(was);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+});
+

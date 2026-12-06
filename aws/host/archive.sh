@@ -61,7 +61,8 @@ NAME="switchboard-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.age"
 # from the release sb-rescue runs, not the working tree agents edit; the checkout only before the first release
 CODE="$HOME/.switchboard/releases/current"
 [ -d "$CODE" ] || CODE="$SB_REPO_DIR"
-bun "$CODE/packages/core/src/main.ts" export "$OUT/$NAME" --encrypt "$KEY"
+# the history only: the workspaces' repositories stay out (a restore imports the history, it places no repositories)
+bun "$CODE/packages/core/src/main.ts" export "$OUT/$NAME" --encrypt "$KEY" --without-repos
 aws s3 cp "$OUT/$NAME" "s3://$SB_DATA_BUCKET/archive/$NAME" --only-show-errors
 # --- runner records (Claude's ~/.claude/projects, Codex's ~/.codex/sessions) beyond the newest budget (a tenth of the disk) ---
 # One encrypted file per run to history/runner/ (no lifecycle), removed from the disk only once it is uploaded, each file

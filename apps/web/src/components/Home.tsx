@@ -43,6 +43,8 @@ export function Home(props: {
   approvals: PendingApproval[];
   /** A live tool approval was answered from a row (it leaves the list the app keeps). */
   onApprovalAnswered: (a: PendingApproval) => void;
+  /** The Tasks are listed: the stuck schedules are read with them, not before. */
+  listed: boolean;
   /** Moves on each stop record: the stuck schedules are read again. */
   stopRev: number;
   /** The last stop of each Task; null until read. Home draws the marks from it. */
@@ -88,14 +90,17 @@ export function Home(props: {
   // Schedules whose Tasks stopped the same way in a row: read on arriving, when any Task's row changed (a reply, the
   // next Task ending) and on each stop record (a stop or one resolved within a turn moves no row), not on other events
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const tasksAt = useMemo(() => props.tasks.reduce((m, x) => Math.max(m, x.updatedAt), 0), [props.tasks]);
+  // a running Task is left out: a Task that starts, or moves while it runs, stops no schedule's Tasks in a row; its end and its resume are seen as it enters and leaves
+  const settled = useMemo(() => props.tasks.filter((x) => x.status !== "running"), [props.tasks]);
+  const tasksAt = useMemo(() => settled.reduce((m, x) => Math.max(m, x.updatedAt), 0), [settled]);
   useEffect(() => {
+    if (!props.listed) return;
     let alive = true;
     api.schedules().then((r) => alive && setSchedules(r), () => undefined);
     return () => {
       alive = false;
     };
-  }, [tasksAt, props.tasks.length, props.stopRev]);
+  }, [props.listed, tasksAt, settled.length, props.stopRev]);
   // the answer of a row: the same call the 判断待ち screen makes; a 409 (the question changed) sends nothing and reads again
   const answerAsk = async (ask: Ask, answer: AskAnswer) => {
     try {

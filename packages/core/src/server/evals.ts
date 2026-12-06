@@ -26,7 +26,7 @@ export const evalsFor = (sc: Pick<ServerContext, "db" | "countRules">, t: Task):
   return { ...stored, rules: { ...rules, status: t.status, outcome: t.outcome, costUsd: sc.db.taskCost(t.id).costUsd } };
 };
 
-export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeStop" | "pricingTable" | "loginKindOf" | "opts" | "adapterMap" | "runnerChoice" | "suggestDir" | "broadcast" | "applyPolicies" | "queueTaskFreed">, taskId: string, t: Task, lastReply: string, at: number) => {
+export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeStop" | "pricingTable" | "loginKindOf" | "opts" | "adapterMap" | "runnerChoice" | "suggestDir" | "broadcast" | "applyPolicies" | "queueTaskFreed">, taskId: string, t: Task, lastReply: string, at: number, opts: { askOnly?: boolean } = {}) => {
   const cfg = sc.settings().judge;
   const jc = sc.settings().judgeAndChoice;
   sc.db.updateTask(taskId, { judgingAt: at, updatedAt: t.updatedAt });
@@ -40,8 +40,16 @@ export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeSto
       const cur = sc.db.getTask(taskId);
       // a turn has started since: this judges a reply that is no longer the last one
       if (!cur || cur.judgingAt !== at || !TURN_DONE.has(cur.status)) return;
+      // only the question and choices are kept: the outcome and the judgement stay what the stop report made them
+      if (opts.askOnly) {
+        sc.db.setJudgedAsk(taskId, j.question ? { statusAt: cur.statusAt, question: j.question, choices: j.choices ?? [] } : null);
+        const shown = sc.db.getTask(taskId);
+        if (shown) sc.broadcast({ type: "task.updated", task: shown });
+        return;
+      }
       // updatedAt stays: like 確認済み, a judgement is not activity and must not move the task in the list
       const next = sc.db.updateTask(taskId, { judgedResult: j.result, judgedReason: j.reason, judgedBy: `${j.runner}:${j.model}`, judgingAt: null, ...(cur.outcome === "unknown" ? { outcome: j.result } : {}), updatedAt: cur.updatedAt });
+      sc.db.setJudgedAsk(taskId, j.result === "needs_action" && j.question ? { statusAt: cur.statusAt, question: j.question, choices: j.choices ?? [] } : null);
       if (next) sc.broadcast({ type: "task.updated", task: next });
       void sc.applyPolicies();
     })

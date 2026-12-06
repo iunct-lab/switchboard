@@ -114,7 +114,7 @@ export function storedBacklogOf(db: Db, task: Task, events: EventEnvelope[]): Ov
  * stops, refused approvals, errors, the person's words after the first turn and runs of 3 or more failed tools, in the
  * order they came. The lists keep the newest lines when they are over `caps`; the counts are of the whole record.
  */
-export function overviewOf(task: Task, events: EventEnvelope[], backlog: OverviewBacklog | null, limits: Partial<OverviewCaps> = {}): TaskOverview {
+export function overviewOf(task: Task, events: EventEnvelope[], backlog: OverviewBacklog | null, limits: Partial<OverviewCaps> = {}, unread: { at: number; why: string } | null = null): TaskOverview {
   const caps = { ...CAPS, ...limits };
   const notable: OverviewNotable[] = [];
   // `stops`: the turn's stops still open, by id, with their line (the newest last)
@@ -219,6 +219,8 @@ export function overviewOf(task: Task, events: EventEnvelope[], backlog: Overvie
     summary: null,
     sinceSummary: tools,
     chains: [],
+    // the last turn only: the next message of the person starts a turn that begins after it
+    stopUnread: unread && turns.length > 0 && unread.at >= turns.at(-1)!.startedAt ? unread : null,
   }, caps.bytes);
 }
 

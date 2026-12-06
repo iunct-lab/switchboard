@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AgentEvent, EventEnvelope, PendingApproval } from "@switchboard/protocol";
-import { applyApprovalEvent, mcpHintLabel, mergeFetched, summarize } from "./approvals.ts";
+import { applyApprovalEvent, mcpHintLabel, mergeFetched, readApprovalsAtLaunch, readAtTurnEnd, summarize } from "./approvals.ts";
 
 const env = (taskId: string, ev: AgentEvent, ts = 1): EventEnvelope => ({ taskId, seq: ts, ts, ev });
 const ask = (id: string): AgentEvent => ({ t: "permission.ask", id, kind: "write", tool: "Write", input: { file_path: "src/a.ts" }, detail: "write src/a.ts\nsecond\nthird" });
@@ -41,4 +41,34 @@ test("mcp hint label: the four claims read as their marks, and an ask without a 
   const row = applyApprovalEvent([], env("t1", { ...(ask("p1") as Extract<AgentEvent, { t: "permission.ask" }>), mcpHint: "destructive" }))[0]!;
   expect(mcpHintLabel(row.mcpHint)).toBe("壊す");
   expect(mcpHintLabel(applyApprovalEvent([], env("t1", ask("p2")))[0]!.mcpHint)).toBeNull();
+});
+
+test("at launch the approvals are read by the first connection; a socket that does not open in time gets a read of its own, and one that opens in time none", () => {
+  const run = (open: boolean) => {
+    let reads = 0;
+    let fire: (() => void) | undefined;
+    let connected = false;
+    const cancel = readApprovalsAtLaunch(() => connected, () => reads++, 3000, (f) => ((fire = f), 1 as never), () => (fire = undefined));
+    expect(reads).toBe(0);
+    if (open) connected = true;
+    fire?.();
+    return { reads, cancel };
+  };
+  expect(run(false).reads).toBe(1);
+  expect(run(true).reads).toBe(0);
+  // already connected (a login again): read at once, no timer
+  let reads = 0;
+  readApprovalsAtLaunch(() => true, () => reads++, 3000, () => { throw new Error("no timer"); }, () => undefined);
+  expect(reads).toBe(1);
+  // cancelled: the timer is cleared
+  let cleared = false;
+  readApprovalsAtLaunch(() => false, () => undefined, 3000, () => 7 as never, () => (cleared = true))();
+  expect(cleared).toBe(true);
+});
+
+test("a turn's end reads the approvals again only when the list holds an ask of that Task", () => {
+  const held = applyApprovalEvent([], env("t1", ask("p1"), 10));
+  expect(readAtTurnEnd(held, "t1")).toBe(true);
+  expect(readAtTurnEnd(held, "t2")).toBe(false);
+  expect(readAtTurnEnd([], "t1")).toBe(false);
 });

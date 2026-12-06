@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { freshSide, readSide } from "./components/Brief.tsx";
+import { checksReadAgain, freshSide, readSide } from "./components/Brief.tsx";
 
 // The side panel's reads on opening a task are put in state together (one commit), not one commit per response.
 
@@ -34,4 +34,10 @@ test("an answer that a newer read of the same kind overtook is dropped; the foot
   expect(Object.keys(freshSide(r, { evals: 1, checks: 1, staged: 1 }, { evals: 1, checks: 2, staged: 1 })).sort()).toEqual(["evals", "fp", "load", "staged"]);
   expect(Object.keys(freshSide(r, { evals: 1, checks: 1, staged: 1 }, { evals: 2, checks: 1, staged: 2 })).sort()).toEqual(["checks", "fp", "load"]);
   expect(freshSide(r, { evals: 1, checks: 1, staged: 1 }, { evals: 1, checks: 1, staged: 1 })).toEqual(r);
+});
+
+test("checks are read again after a turn only for a Task whose last read said it has them, or that was not read", () => {
+  expect(checksReadAgain(null)).toBe(true);
+  expect(checksReadAgain({ meta: true })).toBe(true);
+  expect(checksReadAgain({ meta: false })).toBe(false);
 });
