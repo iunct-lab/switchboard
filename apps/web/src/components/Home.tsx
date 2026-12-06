@@ -17,9 +17,9 @@ import { ago } from "../inProgress.ts";
 import { stuckLine, stuckSchedules } from "../stuck.ts";
 import { STALL_PERSON_SHOWN } from "../queueStall.ts";
 import { StallRows } from "./Approvals.tsx";
-import { ATTENTION_SHOWN, DeferredList, NeedsList, type SameCause } from "./NeedsList.tsx";
+import { ATTENTION_SHOWN, DeferredList, FixWaitList, NeedsList, type SameCause } from "./NeedsList.tsx";
 import { WaitInfo } from "./WaitInfo.tsx";
-import { hasChoices, needsTotal as needsTotalOf, notResumed } from "../asks.ts";
+import { fixWaitRows, hasChoices, needsTotal as needsTotalOf, notResumed } from "../asks.ts";
 import { panels as pm } from "../i18n/panels.ts";
 import { Compose } from "./Compose.tsx";
 
@@ -113,6 +113,7 @@ export function Home(props: {
   };
   const { asks: asksList, stall } = props;
   const rowAsks = useMemo(() => (asksList ?? []).filter((a) => a !== stall), [asksList, stall]);
+  const fixWaits = useMemo(() => fixWaitRows(rowAsks).reduce((n, r) => n + r.asks.length, 0), [rowAsks]);
   const needsTotal = needsTotalOf(asksList, props.approvals, needs.length);
   const waitingTotal = useMemo(() => waitingCount(props.tasks, props.stopMarks, rowAsks, minute * 60_000), [props.tasks, props.stopMarks, rowAsks, minute]);
   const sameCause = useMemo(() => {
@@ -171,6 +172,12 @@ export function Home(props: {
             <>
               {needsTotal === 0 && !stall && <div className="muted">{t(home.none)}</div>}
               <NeedsList asks={rowAsks} approvals={props.approvals} tasks={props.tasks} workspaces={props.workspaces} stopMarks={props.stopMarks} onAnswer={answerAsk} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} onError={props.onError} onApprovalAnswered={props.onApprovalAnswered} sameCause={sameCause} />
+              {fixWaits > 0 && (
+                <details className="fixwait-folded">
+                  <summary>{t(home.fixWaitTitle, { n: fixWaits })}</summary>
+                  <FixWaitList asks={rowAsks} workspaces={props.workspaces} onOpenTask={props.onOpenTask} />
+                </details>
+              )}
             </>
           ) : (
             // the questions are not read yet or cannot be: the Tasks' own rows, so 要対応 is never shown empty

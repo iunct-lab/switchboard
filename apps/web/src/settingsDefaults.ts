@@ -45,6 +45,7 @@ export const RESETTABLE_CARDS = {
   titles: ["titles.auto"],
   budgetCard: ["quotaAndResume.fableBudgetUsd"],
   release: ["release"],
+  eventsArchive: ["eventsArchiveDays"],
   outbound: ["outbound"],
 } satisfies Partial<Record<keyof typeof settings, string[]>>;
 

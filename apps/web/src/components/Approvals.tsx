@@ -874,7 +874,7 @@ export function Mockups(props: { list: Artifact[] }) {
 }
 
 /** A question card's question: whole when short; the first lines and 全文 when long. */
-function AskQuestion(props: { text: string }) {
+export function AskQuestion(props: { text: string }) {
   const q = questionHead(props.text);
   if (!q.more) return <div className="ask-question">{props.text}</div>;
   return (

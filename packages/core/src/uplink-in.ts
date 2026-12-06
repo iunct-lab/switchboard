@@ -2,6 +2,7 @@ import { closeSync, createReadStream, openSync, writeSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { createZstdDecompress } from "node:zlib";
 import type { CoreConfig } from "./config.ts";
+import { readTarStream } from "./tar-stream.ts";
 
 /**
  * What the instance does with an object a work machine put in the bucket before any of it is believed: the object is
@@ -76,13 +77,6 @@ export interface Unpacked {
   files: Array<{ name: string; path: string; size: number }>;
 }
 
-const octal = (b: Buffer) => {
-  const s = b.toString("latin1").replace(/\0.*$/, "").trim();
-  if (!/^[0-7]*$/.test(s)) throw new Error("a tar header's size is not a number");
-  return s === "" ? 0 : Number.parseInt(s, 8);
-};
-const text = (b: Buffer) => b.toString("utf8").replace(/\0.*$/s, "");
-
 /**
  * Unpacks a delta (`<name>.tar.zst`, as `writeTarZst` makes it) into `stage`, within `limits`. `accept` judges each
  * file's name before a byte of it is written and throws for one that has no place. Throws for an entry that is not a
@@ -93,92 +87,39 @@ export async function unpackDelta(file: string, stage: string, accept: (name: st
   const source = createReadStream(file);
   const stream = source.pipe(createZstdDecompress());
   source.on("error", (e) => stream.destroy(e));
-  const chunks = stream[Symbol.asyncIterator]();
-  let held: Buffer = Buffer.alloc(0);
-  let expanded = 0;
-  /** The next `n` bytes; fewer only at the end of the stream. */
-  const read = async (n: number): Promise<Buffer> => {
-    while (held.length < n) {
-      const next = await chunks.next();
-      if (next.done) break;
-      const chunk = next.value as Buffer;
-      expanded += chunk.length;
-      if (expanded > limits.expandedBytes) throw new Error(`the delta unpacks to more than ${limits.expandedBytes} bytes`);
-      held = held.length ? Buffer.concat([held, chunk]) : chunk;
-    }
-    const out = held.subarray(0, n);
-    held = held.subarray(out.length);
-    return out;
-  };
-  const skipPad = async (size: number) => void (await read((512 - (size % 512)) % 512));
-  const body = async (size: number, max: number, what: string): Promise<Buffer> => {
-    if (size > max) throw new Error(`${what} is ${size} bytes: over the limit of ${max}`);
-    const b = await read(size);
-    if (b.length !== size) throw new Error(`${what} is cut short`);
-    await skipPad(size);
-    return Buffer.from(b);
-  };
   const files: Unpacked["files"] = [];
   let delta: unknown;
   let seen = false;
-  let entries = 0;
-  let pax: { path?: string; size?: number } = {};
   try {
-    for (;;) {
-      const head = await read(512);
-      if (head.length === 0 || head.every((x) => x === 0)) break;
-      if (head.length !== 512) throw new Error("the delta's tar is cut short");
-      if (++entries > limits.entries * 2) throw new Error(`the delta holds more than ${limits.entries} entries`);
-      const type = String.fromCharCode(head[156]!);
-      const size = octal(head.subarray(124, 136));
-      if (type === "x") {
-        // a PAX header for the entry after it: a long or non-ASCII name, a size past the header's field
-        const records = await body(size, 64 * 1024, "a tar name header");
-        pax = {};
-        // `<length in bytes> <key>=<value>\n`, the length counting the whole record
-        for (let at = 0; at < records.length; ) {
-          const space = records.indexOf(0x20, at);
-          const len = space < 0 ? Number.NaN : Number(records.subarray(at, space).toString("latin1"));
-          if (!Number.isInteger(len) || len <= space - at + 1 || at + len > records.length) throw new Error("a tar name header cannot be read");
-          const [key, value] = records.subarray(space + 1, at + len - 1).toString("utf8").split(/=(.*)/s);
-          if (key === "path") pax.path = value;
-          else if (key === "size") pax.size = Number(value);
-          at += len;
+    await readTarStream(
+      stream,
+      async (name, length, body) => {
+        if (name === "delta.json") {
+          if (seen) throw new Error("the delta holds delta.json twice");
+          seen = true;
+          if (length > limits.jsonBytes) throw new Error(`delta.json is ${length} bytes: over the limit of ${limits.jsonBytes}`);
+          const parts: Buffer[] = [];
+          for await (const part of body) parts.push(part);
+          delta = JSON.parse(Buffer.concat(parts).toString("utf8"));
+          return;
         }
-        continue;
-      }
-      if (type !== "0" && type !== "\0") throw new Error(`the delta holds an entry that is not a plain file (type ${JSON.stringify(type)})`);
-      const prefix = text(head.subarray(345, 500));
-      const name = pax.path ?? (prefix ? `${prefix}/${text(head.subarray(0, 100))}` : text(head.subarray(0, 100)));
-      const length = pax.size ?? size;
-      pax = {};
-      if (!Number.isSafeInteger(length) || length < 0) throw new Error("a tar entry's size cannot be read");
-      if (name === "delta.json") {
-        if (seen) throw new Error("the delta holds delta.json twice");
-        seen = true;
-        delta = JSON.parse((await body(length, limits.jsonBytes, "delta.json")).toString("utf8"));
-        continue;
-      }
-      if (!name.startsWith("files/")) throw new Error(`${name.slice(0, 200)} is not a place a delta writes to`);
-      if (files.length >= limits.entries) throw new Error(`the delta holds more than ${limits.entries} files`);
-      const rel = name.slice("files/".length);
-      accept(rel);
-      if (length > limits.fileBytes) throw new Error(`files/${rel} is ${length} bytes: over the limit of ${limits.fileBytes}`);
-      const path = join(stage, String(files.length));
-      const fd = openSync(path, "wx", 0o600);
-      try {
-        for (let left = length; left > 0; ) {
-          const part = await read(Math.min(left, 1 << 20));
-          if (part.length === 0) throw new Error(`files/${rel} is cut short`);
-          writeSync(fd, part);
-          left -= part.length;
+        if (!name.startsWith("files/")) throw new Error(`${name.slice(0, 200)} is not a place a delta writes to`);
+        if (files.length >= limits.entries) throw new Error(`the delta holds more than ${limits.entries} files`);
+        const rel = name.slice("files/".length);
+        accept(rel);
+        if (length > limits.fileBytes) throw new Error(`files/${rel} is ${length} bytes: over the limit of ${limits.fileBytes}`);
+        const path = join(stage, String(files.length));
+        const fd = openSync(path, "wx", 0o600);
+        try {
+          for await (const part of body) writeSync(fd, part);
+        } finally {
+          closeSync(fd);
         }
-      } finally {
-        closeSync(fd);
-      }
-      await skipPad(length);
-      files.push({ name: rel, path, size: length });
-    }
+        files.push({ name: rel, path, size: length });
+      },
+      // the size of a file is judged in `onFile` (delta.json by jsonBytes, the rest by fileBytes)
+      { expandedBytes: limits.expandedBytes, entries: limits.entries, fileBytes: Number.POSITIVE_INFINITY },
+    );
   } finally {
     stream.destroy();
     source.destroy();

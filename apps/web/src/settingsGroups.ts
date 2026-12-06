@@ -22,7 +22,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   { id: "settings-judge", title: settings.groupJudge, sections: ["判定と自動選択", "LLM 提案", "タスク名の自動付与"] },
   { id: "settings-model", title: settings.groupModel, sections: ["モデルの価格", "予算"] },
   { id: "settings-workspace", title: settings.groupWorkspace, sections: ["Workspace", "GitHub 同期", "Workspace MCP", "Knowledge"] },
-  { id: "settings-app", title: settings.groupApp, sections: ["言語", "端末通知", "動いている版", "海外から使う", "外への送信", "Terminal の履歴（Claude Code）"] },
+  { id: "settings-app", title: settings.groupApp, sections: ["言語", "端末通知", "動いている版", "会話の本文を手元に置く日数", "海外から使う", "外への送信", "Terminal の履歴（Claude Code）"] },
 ];
 
 /** The group by its id; Settings.tsx names each block by id, so a typo fails at render rather than showing nothing. */

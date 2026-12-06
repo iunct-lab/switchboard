@@ -14,6 +14,7 @@ import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ReleaseAutoFields } from "./ReleaseAutoFields.tsx";
 import { PolicySettings } from "./PolicySettings.tsx";
 import { CliUpdateSettings } from "./CliUpdateSettings.tsx";
+import { EventsArchiveCard } from "./EventsArchiveCard.tsx";
 import { EffortSelect } from "./EffortSelect.tsx";
 import { isReviewRow, ReviewJobCells } from "./ReviewJobCells.tsx";
 import { notifyPermission } from "../notify.ts";
@@ -169,10 +170,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
                   </div>
                 ),
               )}
-              <ResetButton
-                disabled={saving}
-                onClick={() => save(resetPatch({ runner: r.id }))}
-              />
+              <ResetButton disabled={saving} onClick={() => save(resetPatch({ runner: r.id }))} />
             </details>
           );
         })}
@@ -410,6 +408,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         <NumberField label={t(settings.releaseDrainMinutes)} unit={t(settings.unitMinutes)} hint={t(settings.releaseDrainMinutesHint)} value={s.release.drainMinutes} def={d.release.drainMinutes} min={5} max={1440} disabled={saving} onSave={(v) => save({ release: { drainMinutes: v } })} />
         {reset.release}
       </SettingsCard>
+      <EventsArchiveCard value={s.eventsArchiveDays} def={d.eventsArchiveDays} disabled={saving} Field={NumberField} Card={SettingsCard} onSave={(v) => save({ eventsArchiveDays: v })} reset={reset.eventsArchive} />
 
       {countriesUrl(props.health?.login) && (
         <SettingsCard title={t(settings.abroad)}>

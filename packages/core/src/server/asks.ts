@@ -493,7 +493,9 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
   if (blockers.length) return done({ state: "queued", reason: blockers.map((b) => b.detail).join("・"), taskId: null, at });
   // a saved policy's answer is backlog-next's, not the person's: an item on hold does not go on from it
   if (by && item.onHold) return done({ state: "queued", reason: ON_HOLD_RESUME, taskId: null, at });
-  const action = ask.kind === "confirmation" ? (item.closable ? "close" : null) : item.stage === "in-progress" ? "complete" : (ACTION_FOR_STAGE[item.stage] ?? null);
+  // a confirmation checked closes the PBI when it can; one answered 違う goes on with the stage that fixes it, as any other answer does
+  const goOn = item.stage === "in-progress" ? "complete" : (ACTION_FOR_STAGE[item.stage] ?? null);
+  const action = ask.kind === "confirmation" && !(answer.kind === "confirm" && !answer.ok) ? (item.closable ? "close" : null) : goOn;
   if (!action) return done(null);
   // an 実装 whose files other work touches is not started by an answer either, as backlog-next's pickNext leaves it;
   // one already running is the running answer below, not a refusal
@@ -539,9 +541,13 @@ export const basisLine = (_sc: unknown, p: AnswerPolicy, subject: PolicySubject 
  * screen's POST and a saved policy's application both come through here.
  */
 export const submitAnswer = async (sc: Pick<ServerContext, "db" | "nowOf" | "answering" | "answerWithPolicy" | "answerAsk" | "currentAsks">, id: string, answer: AskAnswer, policy?: PolicyInput, by: AnswerPolicy | null = null, pre: { pr: number; facts: PrFacts } | null = null, batch = false, via: "screen" | "api" = "api"): Promise<{ status: number; body: object }> => {
-  // no await from here until the answer is in `answering`: a second one for the same question waits for it
+  // no await from here until the answer is in `answering` (a second one for the same question waits for it), but for the one
+  // read of a confirmation kept as answered: `answering` is looked at after it
   sc.db.pruneAskAnswers(Date.now() - ASK_HISTORY_MS);
-  const had = sc.db.askAnswer(id)?.result;
+  let had = sc.db.askAnswer(id)?.result;
+  // a confirmation answered 違う and fixed since is asked again under the same id (open, or held by あとで): the answer kept
+  // for it is not this one's. Nothing is deleted here — a new answer's result replaces the kept one once it is written
+  if (had && id.startsWith("confirm:") && !sc.answering.has(id) && (await sc.currentAsks()).asks.some((a) => a.id === id && (a.state === "open" || a.state === "held"))) had = undefined;
   if (had) {
     // a stop reported again with other content (its grant) is another question under another id: the answer kept for
     // the old id is not this one's, so the old id is told the question is new instead of "answered"

@@ -12,6 +12,7 @@ import { githubRepoOf } from "../jobs.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { readProjectFields } from "../backlog-send.ts";
 import { readQueue, saveQueue } from "../backlog-queue.ts";
+import { pendingRejection } from "../asks-rejected.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
@@ -319,6 +320,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
             // a confirmation of an in-progress PBI: that line of its body as stored, the body it is sent with
             const c = item.confirmations.find((x) => x.n === confirm.n);
             if (!c) return sc.bad(`#${n} に確認待ちの受け入れ条件 ${confirm.n} はありません`, 409);
+            const waiting = confirm.ok === false ? pendingRejection(item, confirm.n) : null;
+            if (waiting) return sc.bad(`受け入れ条件 ${confirm.n} は違うと送った後で、直し待ちです`, 409);
             if (!answerStoredConfirmation(sc.db, source, n, { ...c, ok: confirm.ok, reason: parsed.data.text })) return sc.bad(`#${n} の本文が変わりました。再読込してください`, 409);
             sc.backlog.send(ws);
             return sc.json({ ok: true }, 202);

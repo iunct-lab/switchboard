@@ -369,6 +369,8 @@ export const Settings = z.object({
   reviewEffort: z.record(z.string(), z.string()).default({}),
   /** How many local Tasks the daemon lets be running / waiting at once; the rest wait for a free slot. */
   maxRunners: z.number().int().min(1).max(8).default(3),
+  /** How many days a finished Task's conversation bodies stay in the database; the daily archive moves older ones out. Raising it does not bring back what was moved. */
+  eventsArchiveDays: z.number().int().min(1).default(30),
   /** The rubric judge. */
   evals: EvalsSettings.prefault({}),
   /** Name a task after its first turn. */
@@ -496,6 +498,8 @@ export const SettingsPatch = z.object({
   reviewModel: z.record(z.string(), z.string().nullable()).nullable().optional(),
   reviewEffort: z.record(z.string(), z.string().nullable()).nullable().optional(),
   maxRunners: z.number().int().min(1).max(8).nullable().optional(),
+  /** null = back to the default (30). */
+  eventsArchiveDays: z.number().int().min(1).nullable().optional(),
   /** `{ evals: { judge: { enabled: false } } }` switches the rubric judge off. */
   evals: z.object({ judge: z.object({ enabled: z.boolean() }).partial().optional() }).partial().nullable().optional(),
   titles: z.object({ auto: z.boolean(), runner: RunnerId, model: z.string(), effort: z.string() }).partial().nullable().optional(),

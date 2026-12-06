@@ -1,7 +1,7 @@
 // test-reads: packages/core/src/main.ts packages/core/src/schema-baseline.json packages/core/src/db.ts packages/core/src/db/
 import { Database } from "bun:sqlite";
-import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, closeSync, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { chmodSync, closeSync, createWriteStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
@@ -509,6 +509,58 @@ describe("import", () => {
     expect(readdirSync(b.home)).toEqual([]);
   });
 
+  test("import of a package with an entry named outside the package writes nothing outside the stage and stops with a manifest mismatch", async () => {
+    for (const name of ["../x", "a/../../x", "/abs-x"]) {
+      const root = join(tmp, `tr-${name.replace(/\W/g, "_")}`);
+      const b = emptyHome(root);
+      const evil = join(tmp, `tr-${name.replace(/\W/g, "_")}.tar.zst`);
+      await writeTarZst(evil, [{ name, bytes: Buffer.from("x") }, { name: "manifest.json", bytes: Buffer.from("{}") }]);
+      await expect(importHistory(b, evil)).rejects.toThrow(/manifest mismatch.*outside the package/);
+      expect(readdirSync(b.home)).toEqual([]); // the stage is gone, and nothing was put beside it
+      expect(existsSync(join(root, "x"))).toBe(false);
+      expect(existsSync(join(root, "sb", "x"))).toBe(false);
+      expect(existsSync("/abs-x")).toBe(false);
+    }
+  });
+
+  test("import refuses an absolute entry name even when it points inside its own stage", async () => {
+    const root = join(tmp, "tr-abs-in");
+    const b = emptyHome(root);
+    const now = spyOn(Date, "now").mockReturnValue(4242);
+    try {
+      const evil = join(tmp, "tr-abs-in.tar.zst");
+      await writeTarZst(evil, [{ name: join(b.home, "import-4242", "x"), bytes: Buffer.from("x") }, { name: "manifest.json", bytes: Buffer.from("{}") }]);
+      await expect(importHistory(b, evil)).rejects.toThrow(/manifest mismatch.*outside the package/);
+    } finally {
+      now.mockRestore();
+    }
+    expect(readdirSync(b.home)).toEqual([]);
+  });
+
+  test("import of a package of 200 MB does not hold it in memory", async () => {
+    const { cfg } = fakeHistory(join(tmp, "bigA"));
+    const fd = openSync(join(cfg.knowledgeDir, "big.bin"), "w");
+    for (let i = 0; i < 200; i++) writeSync(fd, crypto.getRandomValues(new Uint8Array(1024 * 1024)));
+    closeSync(fd);
+    const out = join(tmp, "bigA.tar.zst");
+    await exportHistory(cfg, out);
+    rmSync(join(tmp, "bigA"), { recursive: true, force: true }); // the source is not needed; /tmp may be RAM
+    // In a process of its own (its peak is `VmHWM`, which a started process begins afresh; `ru_maxrss` would carry this process's): this process's memory is whatever the other tests left in it. The child's peak is the
+    // whole of what the import took, a fresh process (the runtime, the database library) included.
+    const root = join(tmp, "bigB");
+    const child = Bun.spawn(
+      [process.execPath, "-e", `const { loadConfig } = await import(${JSON.stringify(join(import.meta.dir, "config.ts"))}); const { importHistory } = await import(${JSON.stringify(join(import.meta.dir, "transfer.ts"))}); const cfg = loadConfig(JSON.parse(process.env.IMPORT_ENV)); await importHistory(cfg, process.env.IMPORT_FILE); console.log(JSON.stringify({ peakKb: Number(/VmHWM:\\s+(\\d+) kB/.exec(require("node:fs").readFileSync("/proc/self/status", "utf8"))?.[1]) }));`],
+      { env: { ...process.env, IMPORT_FILE: out, IMPORT_ENV: JSON.stringify({ SWITCHBOARD_HOME: join(root, "sb"), SWITCHBOARD_CLAUDE_PROJECTS: join(root, "claude", "projects"), SWITCHBOARD_CODEX_HOME: join(root, "codex"), SWITCHBOARD_KNOWLEDGE: join(root, "Knowledge"), SWITCHBOARD_PORT: "0" }) }, stdout: "pipe", stderr: "pipe" },
+    );
+    const [stdout, , code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect(code).toBe(0);
+    expect(statSync(join(root, "Knowledge", "big.bin")).size).toBe(200 * 1024 * 1024);
+    const peakMb = (JSON.parse(stdout.trim().split("\n").pop()!) as { peakKb: number }).peakKb / 1024;
+    expect(peakMb).toBeLessThan(200); // reading it whole takes the package and its unpacked copy: over 600
+    rmSync(out, { force: true });
+    rmSync(root, { recursive: true, force: true });
+  }, 60_000);
+
   test("import round-trips file names with voiced kana as they are (NFC), which macOS tar would have written as NFD", async () => {
     const { cfg } = fakeHistory(join(tmp, "na"));
     const name = "タスクに添付ができない.md".normalize("NFC");
@@ -573,13 +625,12 @@ describe("import", () => {
     const out = join(tmp, "va.tar.zst");
     await exportHistory(cfg, out);
     /** Unpack, change one thing, pack again (a readable package whose contents disagree with its manifest). */
-    const tamper = (name: string, edit: (dir: string) => void) => {
+    const tamper = async (name: string, edit: (dir: string) => void) => {
       const dir = join(tmp, `va-${name}`, "x");
       unpack(out, dir);
       edit(dir);
-      const r = Bun.spawnSync(["tar", "-cf", "-", "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
       const file = join(tmp, `va-${name}.tar.zst`);
-      writeFileSync(file, Bun.zstdCompressSync(r.stdout));
+      await writeTarZst(file, walk(dir).map((f) => ({ name: f, path: join(dir, f) })));
       return file;
     };
     const manifestOf = (dir: string) => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as Manifest;
@@ -592,14 +643,20 @@ describe("import", () => {
     ];
     for (const [name, edit, message] of cases) {
       const b = emptyHome(join(tmp, `vb-${name}`));
-      await expect(importHistory(b, tamper(name, edit))).rejects.toThrow(message);
+      await expect(importHistory(b, await tamper(name, edit))).rejects.toThrow(message);
       expect(readdirSync(b.home)).toEqual([]);
       expect(existsSync(b.claudeProjectsDir)).toBe(false);
     }
-    // A symlink entry is not unpacked at all (Bun.Archive neither creates nor follows links), so nothing unverified is placed.
+    // A link (or folder) entry is refused: only plain files are unpacked, so nothing unverified is placed and no link is made.
     const b = emptyHome(join(tmp, "vb-symlink"));
-    await importHistory(b, tamper("symlink", (d) => symlinkSync("/etc/hosts", join(d, "attachments/link"))));
-    expect(readdirSync(b.attachmentsDir)).toEqual(["shot.png"]);
+    const dir = join(tmp, "va-symlink", "x");
+    unpack(out, dir);
+    symlinkSync("/etc/hosts", join(dir, "attachments/link"));
+    const tarred = Bun.spawnSync(["tar", "-cf", "-", "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const linked = join(tmp, "va-symlink.tar.zst");
+    writeFileSync(linked, Bun.zstdCompressSync(tarred.stdout));
+    await expect(importHistory(b, linked)).rejects.toThrow(/manifest mismatch.*not a plain file/);
+    expect(readdirSync(b.home)).toEqual([]);
   });
 
   test("import refuses a HOME that already has history", async () => {

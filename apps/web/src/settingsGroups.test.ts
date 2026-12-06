@@ -21,11 +21,11 @@ function groupBody(id: string): string {
 /** The screen in source order: a group's heading as "group:<id>", a card by its heading (the cards drawn by their own component by name). */
 function screenOrder(): string[] {
   const out: string[] = [];
-  for (const m of body.matchAll(/<SettingsGroupHeading id="([\w-]+)"|<h5>(.*?)<\/h5>|<SettingsCard title=\{t\(settings\.(\w+)\)\}|<(McpCard|WorkspaceCard|PolicySettings|CliUpdateSettings|CustomRunnersSection)\b/g)) {
+  for (const m of body.matchAll(/<SettingsGroupHeading id="([\w-]+)"|<h5>(.*?)<\/h5>|<SettingsCard title=\{t\(settings\.(\w+)\)\}|<(McpCard|WorkspaceCard|PolicySettings|CliUpdateSettings|CustomRunnersSection|EventsArchiveCard)\b/g)) {
     if (m[1]) out.push(`group:${m[1]}`);
     else if (m[2]) out.push(m[2].replace(/^\{t\(settings\.(\w+)\)\}$/, (_, k: keyof typeof settings) => settings[k].ja)); // a heading from the dictionary reads as its Japanese
     else if (m[3]) out.push(settings[m[3] as keyof typeof settings].ja); // a folded card by its title
-    else out.push(m[4] === "McpCard" ? "Workspace MCP" : m[4] === "WorkspaceCard" ? "Workspace" : m[4] === "CustomRunnersSection" ? settings.adk.ja : m[4] === "CliUpdateSettings" ? settings.cliUpdate.ja : "回答の方針");
+    else out.push(m[4] === "McpCard" ? "Workspace MCP" : m[4] === "WorkspaceCard" ? "Workspace" : m[4] === "CustomRunnersSection" ? settings.adk.ja : m[4] === "CliUpdateSettings" ? settings.cliUpdate.ja : m[4] === "EventsArchiveCard" ? settings.eventsArchive.ja : "回答の方針");
   }
   return out;
 }
@@ -42,7 +42,7 @@ describe("SETTINGS_GROUPS", () => {
     expect(SETTINGS_GROUPS.map((g) => g.title.ja)).toEqual(["ログイン", "ランナー", "自動で進める", "判定と提案", "モデルと費用", "Workspace と GitHub", "このアプリ"]);
     expect(settingsGroup("settings-auto").sections).toEqual(["Switchboard 自体の開発", "バックログを進める", "使用量と自動再開", "回答の方針", "新しい予定の既定", "定型の指示"]);
     expect(settingsGroup("settings-workspace").sections).toEqual(["Workspace", "GitHub 同期", "Workspace MCP", "Knowledge"]);
-    expect(settingsGroup("settings-app").sections).toEqual(["言語", "端末通知", "動いている版", "海外から使う", "外への送信", "Terminal の履歴（Claude Code）"]);
+    expect(settingsGroup("settings-app").sections).toEqual(["言語", "端末通知", "動いている版", "会話の本文を手元に置く日数", "海外から使う", "外への送信", "Terminal の履歴（Claude Code）"]);
     // the table of contents draws the same list
     expect(source).toContain("{SETTINGS_GROUPS.map((g) => (\n        <a\n          key={g.id}\n          href={`#${g.id}`}");
   });
@@ -122,7 +122,7 @@ describe("SETTINGS_GROUPS", () => {
     // (maxRunners was saved by its own component before and is a box of バックログを進める now)
     // (the review's rows save in ReviewJobCells.tsx; recheckRunner, reviewModel and reviewEffort were added with them)
     const keys = new Set([...(source + reviewCells).matchAll(/save\(\{ ?(\w+):/g)].map((m) => m[1]));
-    expect([...keys].sort()).toEqual(["autoDirect", "autoResume", "autoStart", "bedrock", "cliUpdate", "defaultEffort", "defaultModel", "defaultPermissionMode", "developSelf", "evals", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewEffort", "reviewModel", "reviewRunner", "routing", "shadowRunner", "subagentEffort", "subagentModel", "titles"]);
+    expect([...keys].sort()).toEqual(["autoDirect", "autoResume", "autoStart", "bedrock", "cliUpdate", "defaultEffort", "defaultModel", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewEffort", "reviewModel", "reviewRunner", "routing", "shadowRunner", "subagentEffort", "subagentModel", "titles"]);
   });
 
   test("レビュー is a row of どの仕事をどのランナーで and saves reviewRunner with its two choices", () => {

@@ -91,6 +91,8 @@ export const Ask = z.object({
    * take away still stands in the way, due = a confirmation before its 期日. null = it can be answered now.
    */
   deferred: z.enum(["later", "blocked", "due"]).nullable().default(null),
+  /** A confirmation the person answered "違う" that waits to be fixed (answered, with the reason and when it was sent); null = not one. It is shown until the line changes or the PBI's Tasks all close after it. */
+  rejected: z.object({ reason: z.string(), at: z.number() }).nullable().default(null),
   /** The kinds of answer it takes; empty = not answered from the screen (automatic, or the runner refused). */
   answers: z.array(AskAnswerKind),
   /** Where the work stopped (`**止めた場所**:`), with the first `PR #n` it names (a merge check is about that PR's head). */

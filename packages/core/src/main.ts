@@ -15,6 +15,7 @@ import { Db, needsMigration, snapshotBeforeMigrate } from "./db.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commitEventsArchive, prepareEventsArchive, readUploaded } from "./events-archive.ts";
+import { settings } from "./server/settings.ts";
 
 const cfg = loadConfig();
 // The wait stays on the connection, so it covers opening (the auto_vacuum pragma, migrate) and commit's IMMEDIATE
@@ -69,8 +70,9 @@ if (cmd === "events-archive") {
   const db = new Db(cfg.dbPath, { busyTimeoutMs: ARCHIVE_BUSY_TIMEOUT_MS });
   try {
     if (step === "prepare") {
-      const entries = await prepareEventsArchive(db.sqlite, dir, { encryptTo: recipient });
-      console.log(`prepared ${entries.length} tasks (${entries.reduce((n, e) => n + e.count, 0)} events) in ${dir}`);
+      const days = settings({ db }).eventsArchiveDays; // a row that cannot be read falls back to the default
+      const entries = await prepareEventsArchive(db.sqlite, dir, { days, encryptTo: recipient });
+      console.log(`prepared ${entries.length} tasks (${entries.reduce((n, e) => n + e.count, 0)} events, older than ${days} days) in ${dir}`);
     } else {
       const moved = commitEventsArchive(db.sqlite, dir, readUploaded(dir));
       console.log(`archived ${moved.length} tasks`);

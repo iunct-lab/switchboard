@@ -163,6 +163,10 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .needs-settle { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .needs-settle .m { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .waiting-folded { margin-top: 6px; }
+.fixwait-folded { margin-top: 6px; }
+.fixwait-folded > summary { cursor: pointer; font-size: 12px; color: var(--ink2); overflow-wrap: anywhere; }
+.fixwait-reason { margin: 4px 0; padding: 2px 8px; border-left: 3px solid var(--line, #ccc); font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.fixwait-sent, .fixwait-line, .fixwait-hint { overflow-wrap: anywhere; }
 .waiting-folded > summary { cursor: pointer; font-size: 12px; color: var(--ink2); overflow-wrap: anywhere; }
 .bigno { font-family: var(--mono); font-size: 24px; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .bigno small { font-size: 11px; color: var(--ink3); margin-left: 8px; font-family: var(--sans); }
@@ -1005,11 +1009,11 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .ask .ask-confirm-value { margin: 2px 0 0; font: inherit; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; }
 /* the Task screen's card: a question tool's question keeps its lines there too */
 .task-asks .ask > b { white-space: pre-line; overflow-wrap: anywhere; }
-.ask details.ask-question > summary { cursor: pointer; }
-.ask details.ask-question .q-less { display: none; }
+:is(.ask, .fixwait-row) details.ask-question > summary { cursor: pointer; }
+:is(.ask, .fixwait-row) details.ask-question .q-less { display: none; }
 /* open: the first lines and 全文 give way to 畳む, the whole question under it */
-.ask details.ask-question[open] .q-head, .ask details.ask-question[open] .q-more { display: none; }
-.ask details.ask-question[open] .q-less { display: inline; }
+:is(.ask, .fixwait-row) details.ask-question[open] :is(.q-head, .q-more) { display: none; }
+:is(.ask, .fixwait-row) details.ask-question[open] .q-less { display: inline; }
 /* a stop's Task's last reply: as it was written, wrapping at 390 wide */
 .ask .ask-lastreply { margin: 4px 0 8px; min-width: 0; }
 .ask .ask-lastreply-text { white-space: pre-wrap; overflow-wrap: anywhere; border-left: 3px solid var(--line2); padding-left: 8px; margin-top: 2px; }

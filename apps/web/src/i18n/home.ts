@@ -139,6 +139,13 @@ export const home = msgs({
   needsOpenIssue: { ja: "Issue を開く", en: "Open the Issue" },
   needsMore: { ja: "ほか {n} 問 — 判断待ちで見る", en: "{n} more — see the questions" },
   needsAnswer: { ja: "答える", en: "Answer" },
+  // the folded section of confirmations answered 違う that wait to be fixed (NeedsList.tsx's FixWaitList)
+  fixWaitTitle: { ja: "違うと送った確認 — 直し待ち {n}", en: "Confirmations sent as not met — waiting to be fixed {n}" },
+  fixWaitReason: { ja: "送った理由: {reason}", en: "Reason sent: {reason}" },
+  fixWaitSent: { ja: "{at} に送信済み", en: "Sent {at}" },
+  fixWaitRunning: { ja: "直す Task が動いています", en: "The Task that fixes it is running" },
+  fixWaitHint: { ja: "本文のこの行が書き換わるか、直す Task が全部閉じたら、もう一度ここに確認が出ます", en: "When this line of the body is rewritten, or the Tasks that fix it are all closed, the confirmation comes back here" },
+  fixWaitOpenTask: { ja: "Task を開く", en: "Open the Task" },
   needsOpenAsks: { ja: "判断待ちで見る", en: "See it in the questions" },
   sameCause: { ja: "同じ原因 {n} 件", en: "Same cause · {n}" },
   reviewGroup: { ja: "{n} 件を片づける", en: "Settle {n}" },

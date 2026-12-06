@@ -3,6 +3,7 @@ import { CONSENT_CHARS } from "./merge-consent.ts";
 import { overWaits, personWait, taskLane, waitHeld } from "@switchboard/protocol";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import { ASK_HISTORY_MS, PROCEED_CONFIRMED } from "./backlog-comments.ts";
+import { answeredByRejection, confirmationAsks } from "./asks-rejected.ts";
 import { isAnswered, isUnblocked, priorityRank } from "./backlog-pick.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import type { GateRecord } from "./gate-records.ts";
@@ -367,14 +368,14 @@ const withPolicy = (a: Ask, subject: PolicySubject | null, confirmHit: ApprovalR
 
 /** The answer fields of a built question: what it takes, and nothing in the way or going on yet. */
 const noPolicy: AskPolicy = { scopes: [], note: null, defaults: null, applied: null, previous: null };
-export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, stall: null };
+export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], rejected: null as Ask["rejected"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, stall: null };
 /** Fills `answers` once the rest is known. */
 const withAnswers = (a: Ask): Ask => ({ ...a, answers: answersOf(a) });
 
 const issueUrl = (i: BacklogItem, n: number) => i.url.replace(/\d+$/, String(n));
 
 /** The fields every question of a backlog item shares. */
-const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "stall"> => ({
+const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "rejected" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "stall"> => ({
   ...unanswered,
   workspace: { id: i.workspaceId, name: i.workspaceName },
   pbi: { number: i.number, title: i.title, url: i.url },
@@ -472,7 +473,7 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
         source: { label: `#${on} の ## 判断待ち`, url: issueUrl(i, on), taskId: null },
         route: "backlog",
       });
-    } else if (i.stage === "in-progress" && i.answeredAt) {
+    } else if (i.stage === "in-progress" && i.answeredAt && !answeredByRejection(i)) {
       const answeredAt = Date.parse(i.answeredAt);
       const id = `decision:${i.workspaceId}#${i.number}@${i.answeredAt}`;
       // a stage Task created after the answer is its resume: answered while it runs or once it failed, resolved once done.
@@ -500,26 +501,7 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
           route: "backlog",
         });
     }
-    for (const c of i.confirmations) {
-      // before its 期日 the line is listed but not answerable; the very time is past, as `afterTime` readers count it
-      const due = c.after && afterTime(c.after) > now ? c.after : null;
-      const at = Date.parse(i.updatedAt);
-      asks.push({
-        ...shared,
-        id: `confirm:${i.workspaceId}#${i.number}:${c.n}`,
-        kind: "confirmation",
-        needs: "person",
-        state: "open",
-        at,
-        changedAt: at,
-        reason: "受け入れ条件の利用者確認",
-        question: c.text,
-        ...(due ? { deferred: "due" as const, conditions: [{ key: "after", value: due, met: false }] } : {}),
-        next: `PBI #${i.number} の受け入れ条件 ${c.n} のチェック`,
-        source: { label: `#${i.number} の受け入れ条件 ${c.n}`, url: i.url, taskId: null },
-        route: "backlog",
-      });
-    }
+    asks.push(...confirmationAsks(i, shared, resume, now));
     // all closed and not resumed yet stays open (every condition met): once an automatic 実装 starts, the gate holds the
     // next one (`autoHeld`), so `isUnblocked` is false and a wait that went on is not told open again
     // not read is not closed: it holds the PBI as an open one does
@@ -572,7 +554,7 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
 }
 
 /** Open and held ones always; answered / resolved ones for ASK_HISTORY_MS after their change. */
-const isShown = (now: number) => (a: Ask) => a.state === "open" || a.state === "held" || now - a.changedAt <= ASK_HISTORY_MS;
+const isShown = (now: number) => (a: Ask) => a.state === "open" || a.state === "held" || a.rejected !== null || now - a.changedAt <= ASK_HISTORY_MS;
 
 /** Why a question the work went on from is over without an answer: its PBI closed with the recommendation standing. */
 export const PROCEED_SETTLED = "推奨で確定した";
