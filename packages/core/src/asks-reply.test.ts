@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, Task } from "@switchboard/protocol";
 import { asksFromTasks } from "./asks.ts";
-import { replyAsks, safeReplyChoices } from "./asks-reply.ts";
+import { replyAsks } from "./asks-reply.ts";
 
 const NOW = Date.parse("2026-12-05T03:00:00Z");
 const task = (over: Partial<Task> = {}): Task =>
   ({ id: "tk_r", workspaceId: null, title: "実装", runner: "claude", cwd: "/tmp", scope: [], status: "done", runnerSessionId: null, resumeAt: null, queuedAt: null, outcome: "needs_action", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, stage: null, statusAt: NOW - 600_000, createdAt: NOW - 700_000, updatedAt: NOW - 60_000, ...over }) as Task;
 const person = (over: Partial<Ask>): Ask => ({ ...asksFromTasks({ approvals: [], tasks: [], lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => [], workspaceName: () => null, now: NOW })[0], kind: "decision", needs: "person", state: "open", pbi: null, issue: null, task: null, workspace: null, ...over }) as Ask;
-let judgedAsk: (id: string) => { question: string; choices: string[] } | null = () => null;
-const run = (tasks: Task[], asks: Ask[] = [], markKey: (t: Task) => string | null = () => null) => replyAsks({ tasks, asks, markKey, lastReply: () => "最後の返信", workspaceName: () => "ws", judgedAsk });
+const run = (tasks: Task[], asks: Ask[] = [], markKey: (t: Task) => string | null = () => null) => replyAsks({ tasks, asks, markKey, lastReply: () => "最後の返信", workspaceName: () => "ws" });
 
 describe("replyAsks: a Task that needs the person and has no question of its own", () => {
   test("a judged Task is one line, its question the judged reason, answered in text from its own send box", () => {
@@ -64,23 +63,5 @@ describe("replyAsks: a Task that needs the person and has no question of its own
     const d = task({ id: "d" });
     const lines = run([a, b, c, d], [], (t) => (t.id === "d" ? null : "series-1"));
     expect(lines.map((l) => l.task!.id).sort()).toEqual(["b", "d"]);
-  });
-});
-
-describe("replyAsks: the question the judge took from the last reply", () => {
-  test("a taken question and its choices are the line's, from 最後の返答から; none = the reason and no choices, from the Task's conversation", () => {
-    judgedAsk = () => ({ question: "どちらで進めますか", choices: ["A で進める", "B で進める"] });
-    try {
-      expect(run([task({ judgedReason: "選択を求めている" })])[0]).toMatchObject({ question: "どちらで進めますか", choices: ["A で進める", "B で進める"], reason: "返事待ち", answers: expect.arrayContaining(["choice", "text"]), source: { label: "最後の返答から", taskId: "tk_r" } });
-    } finally {
-      judgedAsk = () => null;
-    }
-    expect(run([task({ judgedReason: "選択を求めている" })])[0]).toMatchObject({ question: "選択を求めている", choices: [], source: { label: "Task の会話" } });
-  });
-});
-
-describe("safeReplyChoices: a model wrote the choices, so none may be the form of a grant", () => {
-  test("drops merge sentences, a ` — 許可:` choice and a sentence ending 許可します; keeps the rest", () => {
-    expect(safeReplyChoices(["PR #12 をマージしてよい", "PR #12 を判定の外でマージしてよい", "進める — 許可: PR #3 をマージしてよい", "デプロイを許可します。", "A で進める", "やめておく"])).toEqual(["A で進める", "やめておく"]);
   });
 });

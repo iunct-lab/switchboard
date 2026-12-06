@@ -1,8 +1,6 @@
 import type { Ask, Task } from "@switchboard/protocol";
 import { taskLane } from "@switchboard/protocol";
-import { answersOf, lastReplyOf, REPLY_SOURCE_LABEL, safeReplyChoices, unanswered } from "./asks.ts";
-
-export { safeReplyChoices };
+import { answersOf, lastReplyOf, unanswered } from "./asks.ts";
 
 /** The id prefix of a question made for a Task that needs the person and has no recorded question: `reply:<taskId>@<statusAt>`. */
 export const REPLY_PREFIX = "reply:";
@@ -17,14 +15,12 @@ export interface ReplyAskInput {
   /** A Task's last reply (the newest `session.end`'s summary). */
   lastReply: (taskId: string) => string | null;
   workspaceName: (id: string) => string | null;
-  /** The question and choices the judge took from a Task's last reply (`Db.judgedAsk`); null = none. */
-  judgedAsk: (taskId: string) => { question: string; choices: string[] } | null;
 }
 
 /**
  * A line for each Task that needs the person ({@link taskLane} `needs`) and has no question of its own: no open or held
  * question for the person on its own id, or on its stage Issue, and no newer stage Task of that Issue that took it over.
- * The question is the one the judge took from the last reply (with its choices) when it did, else the one-line reason the Task was judged by, or "返事待ち". Nothing is stored: it is made each time, and the
+ * The question is the one-line reason the Task was judged by, or "返事待ち". Nothing is stored: it is made each time, and the
  * reply goes to the Task as any check's does. Tasks of one stop series are one line, the newest Task's. Archived Tasks and
  * another machine's Tasks make no line (the callers' lists are not all filtered on either).
  */
@@ -55,7 +51,6 @@ export function replyAsks(input: ReplyAskInput): Ask[] {
     if (!best || t.updatedAt > best.updatedAt) series.set(key, t);
   }
   return [...series.values()].map((t) => {
-    const judged = input.judgedAsk(t.id);
     const ask: Ask = {
       ...unanswered,
       id: `${REPLY_PREFIX}${t.id}@${t.statusAt}`,
@@ -69,11 +64,11 @@ export function replyAsks(input: ReplyAskInput): Ask[] {
       issue: null,
       task: { id: t.id, title: t.title, stageIssue: t.stage?.issue ?? null },
       reason: t.status === "error" || t.outcome === "failed" ? "失敗" : "返事待ち",
-      question: judged?.question ?? t.judgedReason ?? "返事待ち",
-      choices: judged ? safeReplyChoices(judged.choices) : [],
+      question: t.judgedReason ?? "返事待ち",
+      choices: [],
       recommendation: null,
       next: `Task「${t.title}」の続き`,
-      source: { label: judged ? REPLY_SOURCE_LABEL : "Task の会話", url: null, taskId: t.id },
+      source: { label: "Task の会話", url: null, taskId: t.id },
       route: "task",
       conditions: [],
       lastReply: lastReplyOf(input.lastReply(t.id)),

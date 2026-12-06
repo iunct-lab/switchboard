@@ -18,7 +18,7 @@ const task = (over: Partial<Task> = {}): Task =>
 const base = { approvals: [] as PendingApproval[], tasks: [] as Task[], lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => [], workspaceName: () => null, now: NOW };
 const build = (tasks: Task[], extra: Ask[] = []): Ask[] => {
   const fromTasks = asksFromTasks({ ...base, tasks });
-  const replies = replyAsks({ tasks, asks: [...fromTasks, ...extra], markKey: () => null, lastReply: () => null, judgedAsk: () => null, workspaceName: () => null });
+  const replies = replyAsks({ tasks, asks: [...fromTasks, ...extra], markKey: () => null, lastReply: () => null, workspaceName: () => null });
   return rankAsks(dedupeAsks([...fromTasks, ...extra, ...replies]), []);
 };
 const mk = (over: Partial<Ask>): Ask =>

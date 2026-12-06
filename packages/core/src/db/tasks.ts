@@ -45,24 +45,6 @@ export class TaskQueries extends GrantQueries {
     return r ? rowToTask(r) : null;
   }
 
-  /** The question and choices the judge took from the Task's last reply, kept with the `status_at` of the turn it judged; null clears them. */
-  setJudgedAsk(taskId: string, v: { statusAt: number; question: string; choices: string[] } | null): void {
-    this.sqlite.query("UPDATE tasks SET judged_ask = ? WHERE id = ?").run(v ? JSON.stringify(v) : null, taskId);
-  }
-
-  /** What `setJudgedAsk` kept, while the Task is still at the turn it was kept for (another turn's question is not shown); null = none. */
-  judgedAsk(taskId: string): { question: string; choices: string[] } | null {
-    const r = this.sqlite.query("SELECT judged_ask AS j, status_at AS at FROM tasks WHERE id = ?").get(taskId) as { j: string | null; at: number } | null;
-    if (!r?.j) return null;
-    try {
-      const v = JSON.parse(r.j) as { statusAt?: unknown; question?: unknown; choices?: unknown };
-      if (v.statusAt !== r.at || typeof v.question !== "string" || !v.question) return null;
-      return { question: v.question, choices: Array.isArray(v.choices) ? v.choices.filter((c): c is string => typeof c === "string") : [] };
-    } catch {
-      return null;
-    }
-  }
-
   /** A `switchboard-stop` fence the Task wrote that could not be read, and when; the newest one is kept. */
   setStopUnread(taskId: string, v: { at: number; why: string }): void {
     this.sqlite.query("UPDATE tasks SET stop_unread = ? WHERE id = ?").run(JSON.stringify(v), taskId);
