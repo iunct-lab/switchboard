@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { RELEASE_REVIEW_ORIGIN, RELEASE_REVIEW_TITLE, releaseReviewOf, releaseReviewPrompt, type ReleaseReview } from "../release-review.ts";
 import type { Task } from "@switchboard/protocol";
 import type { ServerContext } from "./context.ts";
+import { savedAutoResume } from "./settings.ts";
 
 /**
  * The check of a public copy's new tag: under `<home>/release-review/<tag>/`, a detached tree of the tag
@@ -94,14 +95,24 @@ export const releaseReviewEnded = (sc: Pick<ServerContext, "db" | "removeReviewT
   }).catch(() => undefined);
 };
 
-export const releaseReviewFor = (sc: Pick<ServerContext, "db" | "reviewedSha">, r: { tag: string; sha: string }): ReleaseReview | null => {
+export const releaseReviewFor = (sc: Pick<ServerContext, "db" | "reviewedSha" | "settings" | "tasks">, r: { tag: string; sha: string }): ReleaseReview | null => {
   const t = sc.db.findTaskByOrigin(RELEASE_REVIEW_ORIGIN, `${RELEASE_REVIEW_TITLE} ${r.tag}`);
-  const review = t ? releaseReviewOf(t, sc.db.lastReply(t.id)?.text ?? null, r) : null;
+  const read = t ? releaseReviewOf(t, sc.db.lastReply(t.id)?.text ?? null, r) : null;
+  // a stopped check goes on by itself only when the resumer would send it on (`RateLimitResumer.tick` and `resume`): its
+  // runner's auto-resume is on, and it has a session to resume within its budget (a Task not started yet needs neither);
+  // otherwise it waits for the person, and counts as one that could not finish
+  const goesOn = (task: Task) => task.resumeAt !== null && savedAutoResume(sc, task.runner) && (task.resumeReason === "start" || (!!task.runnerSessionId && !sc.tasks.isOverBudget(task.id)));
+  const review = read && t && read.state === "failed" && goesOn(t) ? { ...read, resumes: true as const } : read;
   // from an update source a tag can be moved: a check counts only for the commit it was made for (the file only that path
   // writes), so for the promotion, the screen and the re-check alike a moved tag reads as not checked
   const checked = sc.reviewedSha(r.tag);
+  // a check still running for the commit the tag named before: it stays running (a second check would share its folder),
+  // and carries the commit it is for, so nothing counts on it clearing this one
+  if (review?.state === "running" && checked !== null && checked !== r.sha) return { ...review, sha: checked };
   if (review && review.state !== "running" && checked !== null && checked !== r.sha) {
-    return { ...review, state: "failed", findings: [], reason: `${r.tag} は確認した commit（${checked.slice(0, 7)}）ではなく ${r.sha.slice(0, 7)} を指している。確かめ直すまで上げない` };
+    // the old commit's check going on can never clear the moved tag: it does not resume for it
+    const { resumes: _, ...rest } = review;
+    return { ...rest, state: "failed", findings: [], reason: `${r.tag} は確認した commit（${checked.slice(0, 7)}）ではなく ${r.sha.slice(0, 7)} を指している。確かめ直すまで上げない` };
   }
   return review;
 };

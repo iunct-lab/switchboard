@@ -324,7 +324,7 @@ export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "
   sc.promotionHold = step.action === "wait" ? { tag: heldTag!, failed: !!step.failed, tasks: !!step.drain, ...(step.ci ? { ci: true } : {}), ...(step.ciWait ? { ciWait: true } : {}), ...(step.diskShort ? { disk: true, ...(step.diskShort.retry ? {} : { diskManual: true }) } : {}), reason: step.reason, since: sc.heldSince!.at } : step.action === "review" ? { tag: heldTag!, failed: false, tasks: false, reason: reviewNote ?? `${latest!.tag} の差分を確認中`, since: sc.heldSince!.at } : null;
   if (step.action === "pick") return null;
   // a check started, running, or not ok is not a failure of the version: the backlog goes on while it holds (hold.reason shows it)
-  // nor is a tag held for room on the disk: the same tag goes in once it is back (told by `diskNote`)
+  // nor is a tag held for room on the disk: it is not a failed version (told by `diskNote`, which says whether the room coming back brings it in)
   // nor is a tag CI that failed or has no result yet: what runs is the version before it (the hold is told in 判断待ち: `tagCiNote`)
   if (step.action === "review" || (step.action === "wait" && (step.review || step.ci || step.ciWait || step.diskShort))) return null;
   if (step.action === "promote") {

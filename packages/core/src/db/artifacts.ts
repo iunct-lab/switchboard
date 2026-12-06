@@ -3,12 +3,41 @@
 import type { Artifact, ReportRow } from "@switchboard/protocol";
 import { RoutingQueries } from "./routing.ts";
 
+export type ArtifactRefusal = { path: string; why: string };
+const MAX_ARTIFACT_REFUSALS = 5;
+
 /** Artifacts. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */
 export class ArtifactQueries extends RoutingQueries {
   /* ---------- artifacts ---------- */
 
   insertArtifact(a: Artifact): void {
     this.sqlite.query("INSERT INTO artifacts (id, task_id, title, kind, source, entry, mime, size, removed_at, created_at, updated_at, app_days, app_request_task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(a.id, a.taskId, a.title, a.kind, a.source, a.entry, a.mime, a.size, a.removedAt, a.createdAt, a.updatedAt, a.appDays, a.appRequestTaskId);
+  }
+
+  /** What a refused registration told the Task is kept until it is told: at most this many, the newest. */
+  addArtifactRefusal(taskId: string, refusal: ArtifactRefusal): void {
+    const kept = this.artifactRefusals(taskId);
+    if (kept.some((r) => r.path === refusal.path && r.why === refusal.why)) return;
+    const next = [...kept, refusal].slice(-MAX_ARTIFACT_REFUSALS);
+    this.sqlite.query("UPDATE tasks SET artifact_refusals = ? WHERE id = ?").run(JSON.stringify(next), taskId);
+  }
+
+  /** The refusals the Task has not been told yet, oldest first. */
+  artifactRefusals(taskId: string): ArtifactRefusal[] {
+    const r = this.sqlite.query("SELECT artifact_refusals AS j FROM tasks WHERE id = ?").get(taskId) as { j: string | null } | null;
+    if (!r?.j) return [];
+    try {
+      const list = JSON.parse(r.j) as unknown;
+      return Array.isArray(list) ? list.filter((x): x is ArtifactRefusal => typeof x?.path === "string" && typeof x?.why === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Drops the refusals the Task was told; one refused while they were being handed over stays for the next turn. */
+  clearArtifactRefusals(taskId: string, told: ArtifactRefusal[]): void {
+    const left = this.artifactRefusals(taskId).filter((r) => !told.some((t) => t.path === r.path && t.why === r.why));
+    this.sqlite.query("UPDATE tasks SET artifact_refusals = ? WHERE id = ?").run(left.length ? JSON.stringify(left) : null, taskId);
   }
 
   getArtifact(id: string): Artifact | null {

@@ -149,7 +149,9 @@ export const home = msgs({
   // 待機中 rows: what a Task waits on, since when, the time left, who moves it, and the 想定外 mark
   waitPr: { ja: "PR #{n} のマージ", en: "Merge of PR #{n}" },
   waitIssue: { ja: "Issue #{n} が閉じる", en: "Issue #{n} closing" },
-  waitJob: { ja: "頼んだ仕事", en: "A job it asked for" },
+  waitJob: { ja: "頼んだ仕事 {key}", en: "A job it asked for {key}" },
+  // a job whose kind the stop mark knows (core's word, kept as it is in English): 見直し job#8618
+  waitJobKind: { ja: "{kind} {key}", en: "{kind} {key}" },
   waitUntil: { ja: "{at} まで", en: "Until {at}" },
   waitPromote: { ja: "昇格", en: "A promotion" },
   waitSince: { ja: "{span} 待っている", en: "waiting {span}" },
@@ -165,6 +167,7 @@ export const home = msgs({
   ownerUnknown: { ja: "持ち主: 分からない", en: "Owner: unknown" },
   waitUnexpected: { ja: "想定外の待ち", en: "Unexpected wait" },
   waitSource: { ja: "止めている元: {word}", en: "Held by: {word}" },
+  railWaitingMore: { ja: "ほか {n} 件", en: "{n} more" },
   attentionAll: { ja: "すべて表示（{n} 件）", en: "Show all ({n})" },
   attentionFewer: { ja: "最初の分だけにする", en: "Show the first ones only" },
   recentHeading: { ja: "{lane}（最近 {n} 件）", en: "{lane} (latest {n})" },
@@ -180,10 +183,8 @@ export const home = msgs({
   openInInsights: { ja: "Insights で開く", en: "Open in Insights" },
 
   // Rail.tsx
-  approvalsTitle: { ja: "承認・判断・確認の待ち", en: "Waiting for approvals, decisions and confirmations" },
-  approvals: { ja: "判断待ち", en: "Awaiting you" },
+  approvalsTitle: { ja: "答える問い・承認・確認", en: "Questions, approvals and confirmations to answer" },
   list: { ja: "一覧", en: "List" },
-  railAttention: { ja: "{lane} · {count}", en: "{lane} · {count}" },
   selfTag: { ja: "自分自身", en: "itself" },
   wsTerminal: { ja: "ターミナル", en: "Terminal" },
   wsTerminalTitle: { ja: "{path} でシェルを開く（Task は作りません）", en: "Open a shell in {path} (no Task is made)" },

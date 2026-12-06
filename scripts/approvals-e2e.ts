@@ -101,6 +101,8 @@ try {
   await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await until(() => evaluate(`document.querySelectorAll('.approval').length === 1`), "the answered one leaves");
   await until(() => answered.includes("approve-a:allow"), "the runner got allow");
+  // the badge is the 要対応 count the app reads from the questions: it follows the approval leaving by one read
+  await until(() => evaluate(`document.querySelector('.rail-approvals .badge')?.textContent === "1"`), "the badge counts one");
   const after = await evaluate(`({ left: [...document.querySelectorAll('.approval .t')].map(b => b.textContent), badge: document.querySelector('.rail-approvals .badge')?.textContent })`);
   assert(JSON.stringify(after) === JSON.stringify({ left: ["approve-b"], badge: "1" }), `after: ${JSON.stringify(after)}`);
   // PWA: installable, the service worker controls the page, and the API never goes through it.

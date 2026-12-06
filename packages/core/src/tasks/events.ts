@@ -4,7 +4,7 @@ import { githubLimitHit, usesGraphql } from "../ratelimit.ts";
 import type { AgentEvent, ApprovalRuleMatch, StopRecord, Attachment, PendingApproval, PermissionDecision, StoredOutcome, Task } from "@switchboard/protocol";
 import { CloudSessionRef, isWorkingStatus } from "@switchboard/protocol";
 import { ledgerRowFor, usageSince } from "../pricing.ts";
-import type { ArtifactFence } from "../artifacts.ts";
+import { ARTIFACT_REFUSAL_HEADING, type ArtifactFence } from "../artifacts.ts";
 import { canTransition, IN_FLIGHT, InvalidTaskTransitionError, outcomeOf, STORED_OUTCOMES, TERMINAL } from "../task-status.ts";
 import { lastAttempt, meetEndedJobs, REPORT_LANGUAGE_LINE, openStops, outcomeFromStops, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
 import { type LiveSession, type TurnEnd, TaskManagerState } from "./state.ts";
@@ -300,7 +300,15 @@ export abstract class TaskEvents extends TaskManagerState {
     }
     if (ev.t === "cloud.session.created") return;
     // the adapters echo what they were sent as the person's message: the line Switchboard put before it is not the person's
-    if (ev.t === "message.delta" && ev.role === "user" && ev.text.startsWith(`${REPORT_LANGUAGE_LINE}\n\n`)) ev = { ...ev, text: ev.text.slice(REPORT_LANGUAGE_LINE.length + 2) };
+    if (ev.t === "message.delta" && ev.role === "user" && ev.text.startsWith(`${REPORT_LANGUAGE_LINE}\n\n`)) {
+      let rest = ev.text.slice(REPORT_LANGUAGE_LINE.length + 2);
+      // and so is the section that tells it a registration was refused: it runs to the first blank line
+      if (rest.startsWith(ARTIFACT_REFUSAL_HEADING)) {
+        const end = rest.indexOf("\n\n");
+        rest = end < 0 ? "" : rest.slice(end + 2);
+      }
+      ev = { ...ev, text: rest };
+    }
     // an ADK turn sends thousands of them in a row and buries the reply under the transcript's tail
     const thinking = ev.t === "status" && ev.text === "thinking";
     if (thinking && live.thinkingRecorded) return;
@@ -554,18 +562,23 @@ export abstract class TaskEvents extends TaskManagerState {
     if (!task) return;
     if (!fence.ok) {
       this.record(taskId, { t: "status", text: `成果物を登録できませんでした（フェンスが読めません: ${fence.why}）` });
+      this.db.addArtifactRefusal(taskId, { path: "(読めないフェンス)", why: fence.why });
       return;
     }
     const report = fence.report;
     if (!this.artifacts) {
-      this.record(taskId, { t: "status", text: "成果物を登録できませんでした（この構成では成果物の置き場がありません）" });
+      const why = "この構成では成果物の置き場がありません";
+      this.record(taskId, { t: "status", text: `成果物を登録できませんでした（${why}）` });
+      this.db.addArtifactRefusal(taskId, { path: report.path, why });
       return;
     }
     try {
       const a = this.artifacts.add(task, { source: report.path, title: report.title });
       this.record(taskId, { t: "artifact.saved", id: a.id, title: a.title });
     } catch (e) {
-      this.record(taskId, { t: "status", text: `成果物を登録できませんでした（${String((e as Error).message ?? e)}）` });
+      const why = String((e as Error).message ?? e);
+      this.record(taskId, { t: "status", text: `成果物を登録できませんでした（${why}）` });
+      this.db.addArtifactRefusal(taskId, { path: report.path, why });
     }
   }
 

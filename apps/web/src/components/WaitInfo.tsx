@@ -2,7 +2,7 @@ import type { Ask, TaskStopMark, TaskSummary } from "@switchboard/protocol";
 import { waitOwnerLine } from "../attention.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
-import { waitParts, waitSpan } from "../taskList.ts";
+import { waitPartLine, waitParts } from "../taskList.ts";
 import { SHOW_ALL_NEEDS } from "./NeedsList.tsx";
 
 const rowOf = (id: string) => Array.from(document.querySelectorAll("[data-ask]")).find((e) => (e.getAttribute("data-ask") ?? "").split(" ").includes(id));
@@ -19,26 +19,27 @@ function jumpToAsk(id: string) {
 }
 
 /**
- * Under a 待機中 row: the owner of each PR / Issue it waits on (whether that PBI's stage Task is running or stopped, or a link to the
- * question of it that is Home's 要対応), and what such a wait usually takes. The wait itself (what, since when, the time left) is the row's own line.
+ * Under a 待機中 row: one line for each wait (`waitPartLine`: what, since when, the time left, who moves it, what such a wait usually
+ * takes), and where the owner is a question of Home's 要対応 a link to it. The rail's title makes its lines with the same function.
  */
 export function WaitInfo(props: { task: TaskSummary; mark: TaskStopMark | undefined; tasks: TaskSummary[]; asks: Ask[]; now: number }) {
   const parts = waitParts(props.task, props.mark, props.now);
-  const lines = parts.map((p) => ({ p, owner: p.condition ? waitOwnerLine(p.condition, props.tasks, props.asks, props.task.workspaceId) : null }));
-  if (!lines.some((l) => l.owner || l.p.usual !== null)) return null;
+  if (parts.length === 0) return null;
   return (
     <div className="wait-info">
-      {lines.map(({ p, owner }) => (
-        <div key={p.key} className="wait-owner m">
-          {owner && <span>{owner.text}</span>}
-          {owner?.askId && (
-            <button className="ghost link" onClick={() => jumpToAsk(owner.askId!)}>
-              {t(home.ownerAskLink)}
-            </button>
-          )}
-          {p.usual !== null && <span>{t(home.waitUsual, { span: waitSpan(p.usual) })}</span>}
-        </div>
-      ))}
+      {parts.map((p) => {
+        const owner = p.condition ? waitOwnerLine(p.condition, props.tasks, props.asks, props.task.workspaceId) : null;
+        return (
+          <div key={p.key} className="wait-part m">
+            <span>{waitPartLine(p, props.now, owner?.text ?? null)}</span>
+            {owner?.askId && (
+              <button className="ghost link" onClick={() => jumpToAsk(owner.askId!)}>
+                {t(home.ownerAskLink)}
+              </button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

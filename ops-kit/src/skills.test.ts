@@ -139,6 +139,8 @@ test("cross-runner-review: the material step lists the files outside the Task's 
   const line = intent.split("\n").find((l) => l.includes("`_review/scope.md`")) ?? "";
   expect(line).toContain("mix-in from another Task");
   expect(line).toContain("`[should-fix]`");
+  expect(intent).toContain("A change that an earlier round's finding in `_review/handled.md` asked for is not a mix-in.");
+  expect(text).toContain("- `path:line` — one sentence (a problem this change did not make; no weight)");
 });
 
 test("cross-runner-review: viewpoints — a repository with a merge gate hands the main review the PR's viewpoints and the original request, and asks one line per viewpoint covered; one without it does not", () => {
@@ -394,7 +396,7 @@ test("cross-runner-review: the instructions do not say whether to run anything; 
   for (const word of ["read-only sandbox", "blocked by the sandbox", "plan mode", "run the tests", "test run"]) expect({ word, says: prompt.includes(word) }).toEqual({ word, says: false });
   expect(REVIEWER_NOTE.codex).toContain("workspace-write sandbox");
   expect(REVIEWER_NOTE.claude).toContain("dontAsk mode");
-  for (const note of Object.values(REVIEWER_NOTE)) expect(note).toContain("say so in a finding");
+  for (const note of Object.values(REVIEWER_NOTE)) expect(note).toContain("say so under `### Intent and design`, not as a finding");
 });
 
 /** cross-runner-review's step 1 before the clone, run as written with REVIEW_ROOT moved under `root` and a fake ops-kit / df first on PATH. */

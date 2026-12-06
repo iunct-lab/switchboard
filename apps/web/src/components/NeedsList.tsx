@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Ask, AskAnswer, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
-import { alwaysShown, answerButtons, askCardParts, carriesGrant, deferredLine, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, type NeedsItem } from "../asks.ts";
+import { alwaysShown, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, type NeedsItem } from "../asks.ts";
 import { ago } from "../inProgress.ts";
 import { repliesFor } from "../presetReplies.ts";
 import { workspaceTag } from "../taskList.ts";
@@ -266,7 +266,7 @@ export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen list
               <div key={a.id} data-ask={a.id}>
                 {/* what the buttons below answer: a put-off confirmation is checked on its Issue, so its text is read first */}
                 {/* a put-off confirmation is checked from here, so its text is whole; another question's is its first lines */}
-                {(askCardParts(a).question ?? a.reason) && (a.deferred === "later" ? <div className="needs-whole">{askCardParts(a).question ?? a.reason}</div> : <div className="needs-lead">{questionHead(askCardParts(a).question ?? a.reason ?? "").head}</div>)}
+                {(askCardParts(a).question ?? a.reason) && (a.deferred === "later" ? <div className="needs-whole">{askCardParts(a).question ?? a.reason}</div> : <div className="needs-lead">{askHead(a)}</div>)}
                 {/* a wait that goes on by itself says why in its lead (its reason) */}
                 {a.deferred && <div className="needs-why m">{deferredLine(a)}</div>}
                 <div className="ask-buttons">

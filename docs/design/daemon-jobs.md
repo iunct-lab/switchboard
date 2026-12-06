@@ -143,7 +143,8 @@ runs a review directly gets the same text from `ops-kit review-note <codex|claud
 For every job that writes findings (every review but the arbiter's), the same note carries the rules that hold whatever the review's kind (`REVIEW_RULES`): the one definition of a
 finding's weight (blocker / should-fix / nit / question, decided by what breaks and not by an earlier round's mark; a blocking
 finding — blocker or should-fix — carries `Evidence:`, a test that shows the break or the written rule it rests on, and one
-without it is a nit; the implementer decides whether to take a non-blocking one — nit or question), taking
+without it is a nit; the implementer decides whether to take a non-blocking one — nit or question; a problem the change did not make is an
+unweighted line under `### Read outside the diff` instead, unless the change makes it worse or leaves a criterion it claims unmet; an input no caller passes and nothing outside can send makes a nit), taking
 the implementer's answer to a finding in `_review/handled.md` (not needed, a non-blocking finding left as it is) as the
 implementer's judgement, to which the reviewer objects at most once, as `Disputes:` (the arbiter rules on it; a finding under
 `## Rulings (closed)` is not raised again; one ruled for the reviewer stands until fixed), checking in the code a blocker or should-fix said to be fixed, marking a point raised again

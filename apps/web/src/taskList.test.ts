@@ -1,10 +1,12 @@
+// test-reads: apps/web/src/components/Rail.tsx apps/web/src/components/WaitInfo.tsx
 import { expect, test } from "bun:test";
 import { TaskSummary, taskSummary, type Task, type TaskStatus, type Workspace } from "@switchboard/protocol";
 import { common } from "./i18n/common.ts";
 import { boundsOf, waitsOf } from "../../../packages/core/src/waits.ts";
 import { waitingCount, waitingRows } from "./attention.ts";
 import type { Ask } from "@switchboard/protocol";
-import { waitingAskRowsOf, filterTasks, openTask, STATUS_FILTERS, taskDot, upsertSummary, waitLine, waitParts, workspaceTag } from "./taskList.ts";
+import { readFileSync } from "node:fs";
+import { waitingAskRowsOf, filterTasks, openTask, STATUS_FILTERS, taskDot, upsertSummary, waitLine, waitPartLine, waitParts, workspaceTag } from "./taskList.ts";
 
 const task = (id: string, title: string, cwd: string, status: TaskStatus = "done", archivedAt: number | null = null): Task => ({ id, workspaceId: null, title, runner: "claude", cwd, scope: [cwd], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt: 0, queuedAt: null });
 const ids = (ts: Task[]) => ts.map((t) => t.id);
@@ -132,7 +134,7 @@ test("waitParts: each condition in the screen's words with since and the time le
     { kind: "depends", key: "issue#9", label: "", since: NOW - 90 * 60_000, until: NOW + 30 * 60_000 },
   ] as never;
   const parts = waitParts({ waits }, mark([cond("pr#7"), cond("issue#9"), cond("job#3", "queued"), cond("after", "2026-12-06T03:00:00+09:00"), cond(`promoted#abcdef1`), cond("runner#claude")], [{ key: "pr#7", medianMs: 3_600_000, slowAt: 0, n: 30 }]), NOW);
-  expect(parts.map((p) => p.what)).toEqual(["PR #7 のマージ", "Issue #9 が閉じる", "頼んだ仕事", "12/6 03:00 まで", "昇格", "依存の待ち"]);
+  expect(parts.map((p) => p.what)).toEqual(["PR #7 のマージ", "Issue #9 が閉じる", "頼んだ仕事 job#3", "12/6 03:00 まで", "昇格", "依存の待ち"]);
   expect(waitLine(parts[0]!, NOW)).toBe("PR #7 のマージ · 3 日 待っている · 上限まで 2 日");
   expect(waitLine(parts[1]!, NOW)).toBe("Issue #9 が閉じる · 1 時間 待っている · 上限まで 30 分");
   expect(parts[0]!.usual).toBe(3_600_000);
@@ -162,6 +164,29 @@ test("filterTasks and taskDot: a waits Task past its limit is under 要対応 an
   expect(ids(filterTasks(ts as never, { ...f, status: "waits" }))).toEqual(["within"]);
   expect(taskDot(ts[0]!, undefined, now)).toBe("idle");
   expect(taskDot(ts[1]!, undefined, now)).toBe("hold");
+});
+
+test("waitParts: a job the mark knows the kind of reads `見直し job#8618`", () => {
+  const NOW = 10_000_000;
+  const mark = { key: "k", reason: "depends", state: "waiting", conditions: [{ key: "job#8618", value: "running", met: false }, { key: "job#3", value: "queued", met: false }], count: 1, answered: false, replies: [], jobs: [{ key: "job#8618", word: "見直し", state: "running", since: NOW, oddAt: NOW }] } as never;
+  expect(waitParts({ waits: null }, mark, NOW).map((p) => p.what)).toEqual(["見直し job#8618", "頼んだ仕事 job#3"]);
+});
+
+test("waitPartLine: the owner goes on the wait it moves and `ふつう` on the wait that has one, each wait its own line", () => {
+  const NOW = 10_000_000;
+  const mark = { key: "k", reason: "depends", state: "waiting", conditions: [{ key: "issue#9", value: "open", met: false }, { key: "job#8618", value: "running", met: false }], count: 1, answered: false, replies: [], usual: [{ key: "job#8618", medianMs: 60_000, slowAt: 0, n: 30 }], jobs: [{ key: "job#8618", word: "見直し", state: "running", since: NOW, oddAt: NOW }] } as never;
+  const waits = [{ kind: "depends", key: "issue#9", label: "", since: NOW - 5 * 60_000, until: NOW + 60 * 60_000 }, { kind: "job", key: "job#8618", label: "", since: NOW - 2 * 60_000, until: NOW + 30 * 60_000 }] as never;
+  const [issue, job] = waitParts({ waits }, mark, NOW);
+  expect(waitPartLine(issue!, NOW, "実装中の Task")).toBe("Issue #9 が閉じる · 5 分 待っている · 上限まで 1 時間 · 実装中の Task");
+  expect(waitPartLine(job!, NOW, null)).toBe("見直し job#8618 · 2 分 待っている · 上限まで 30 分 · ふつう 1 分");
+});
+
+test("the rail's title and Home's 待機中 lines are made by waitPartLine alone", () => {
+  for (const f of ["Rail.tsx", "WaitInfo.tsx"]) {
+    const src = readFileSync(new URL(`./components/${f}`, import.meta.url), "utf8");
+    expect(src).toContain("waitPartLine(");
+    expect(src).not.toContain("home.waitUsual");
+  }
 });
 
 // the waits core writes for a stop (waitsOf) read by the screen's waitParts: the keys of a date and a promotion are not the condition's

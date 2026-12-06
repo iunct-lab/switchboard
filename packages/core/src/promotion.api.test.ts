@@ -1845,9 +1845,66 @@ describe("a promotion rejected for lack of room on the disk (disk)", () => {
     const after = [{ action: "rollback", from: "bbb", to: "aaa", ok: true, reason: "back" }, { action: "promote", from: "aaa", to: "bbb", ok: true, reason: "confirmed" }, rejected];
     expect(promotionStep({ status: released({ history: after, disk: short }), latest: v2, busyTasks: 0, auto: "off" })).toEqual({ action: "pick" });
     expect(diskNote({ tag: "v0.2.0", failed: false, disk: true, reason: "r", since: 1 })!.body).toContain("自動で昇格する");
+    expect(diskNote({ tag: "v0.2.0", failed: false, disk: true, diskManual: true, reason: "r", since: 1 })!.body).toContain("自動では昇格しない");
     expect(diskNote({ tag: "v0.2.0", failed: false, disk: true, diskManual: true, reason: "r", since: 1 })!.body).toContain("昇格のボタンで頼む");
     // amounts that are not two numbers count as short
     expect(promotionStep({ status: released({ history: [rejected], disk: { needBytes: 500 * MB, largest } as unknown as ReleaseState["disk"] }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", diskShort: {} });
+  });
+
+  test("disk: a tag that rolled back by itself is not asked for again when a later rejection for lack of room sits above the rollback", () => {
+    const rolled = { action: "auto-rollback", from: "bbb", to: "aaa", ok: true, reason: "health" };
+    for (const disk of [short, back]) {
+      const step = promotionStep({ status: released({ history: [rejected, rolled], disk }), latest: v2, busyTasks: 0 });
+      expect(step).toMatchObject({ action: "wait", failed: { tag: "v0.2.0", sha: "bbb" } });
+      expect(step).not.toHaveProperty("diskShort");
+    }
+  });
+
+  test("disk: a tag that rolled back by itself is not asked for again once its rollback is past the history lines, from sb-rescue's list of rollbacks", () => {
+    const rolled = { action: "auto-rollback", from: "bbb", to: "aaa", ok: true, reason: "health" };
+    for (const disk of [short, back]) {
+      expect(promotionStep({ status: released({ history: [rejected], autoRollbacks: [rolled], disk }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "wait", failed: { tag: "v0.2.0", sha: "bbb" } });
+    }
+    // a sb-rescue without the list: the history lines alone decide, as before
+    expect(promotionStep({ status: released({ history: [rejected], disk: back }), latest: v2, busyTasks: 0 })).toMatchObject({ action: "promote" });
+  });
+
+  test("disk: a check still running for the commit a moved tag named before is not counted on to clear it", () => {
+    const status = released({ history: [rejected], disk: short });
+    const running = (sha: string) => ({ tag: "v0.2.0", sha, state: "running", findings: [], reason: null, taskId: "t", at: 1 }) as unknown as Parameters<typeof promotionStep>[0]["review"];
+    expect(promotionStep({ status, latest: v2, busyTasks: 0, review: running("aaa0000") })).toMatchObject({ diskShort: { retry: false }, reason: expect.stringContaining("前のコミット（aaa0000）") });
+    expect(promotionStep({ status, latest: v2, busyTasks: 0, review: running("bbb") })).toMatchObject({ diskShort: { retry: true } });
+  });
+
+  test("disk: a version the check of the diff or the tag CI stops is not said to go in by itself once the room is back", () => {
+    const status = released({ history: [rejected], disk: short });
+    const review = (state: "concern" | "failed") => ({ tag: "v0.2.0", sha: "bbb", state, findings: [], reason: null, taskId: "t" }) as unknown as NonNullable<Parameters<typeof promotionStep>[0]["review"]>;
+    const step = (extra: Partial<Parameters<typeof promotionStep>[0]>) => promotionStep({ status, latest: v2, busyTasks: 0, ...extra }) as { reason: string; diskShort: { retry: boolean } };
+    expect(step({ review: review("concern") })).toMatchObject({ diskShort: { retry: false }, reason: expect.stringContaining("差分の確認で懸念があるので空きが戻っても自動では入らない") });
+    expect(step({ review: review("failed") })).toMatchObject({ diskShort: { retry: false }, reason: expect.stringContaining("差分を確かめられなかったので") });
+    expect(step({ ci: "fail" })).toMatchObject({ diskShort: { retry: false }, reason: expect.stringContaining("タグの CI が失敗しているので") });
+    expect(step({ auto: "promote" })).toMatchObject({ diskShort: { retry: true } });
+    // no tag CI result under `pass` holds the tag once the room is back, so it is not promised either; under `no-fail` it is
+    expect(step({ ci: "none", requireCi: "pass" })).toMatchObject({ diskShort: { retry: false }, reason: expect.stringContaining("タグの CI の結果が無く") });
+    expect(step({ ci: "none" })).toMatchObject({ diskShort: { retry: true } });
+    // a check stopped on a wait that resumes by itself (a usage limit) has not ended: the tag may still go in by itself
+    expect(step({ review: { ...(review("failed") as object), resumes: true } as Parameters<typeof promotionStep>[0]["review"] })).toMatchObject({ diskShort: { retry: true } });
+  });
+
+  test("disk: once the room covers the need, the free space shown is not below the need", () => {
+    const status = released({ history: [rejected], disk: { freeBytes: 500 * MB + 2, needBytes: 500 * MB + 1, largest } });
+    const { reason } = promotionStep({ status, latest: v2, busyTasks: 0, auto: "off" }) as { reason: string };
+    expect(reason).toContain("空きは戻った");
+    const m = /必要 (\d+) MB・空き (\d+) MB/.exec(reason);
+    expect(Number(m![2])).toBeGreaterThanOrEqual(Number(m![1]));
+  });
+
+  test("disk: a shortfall under 1 MB does not show the need and the free space as the same number", () => {
+    const status = released({ history: [rejected], disk: { freeBytes: 500 * MB + 1, needBytes: 500 * MB + 2, largest } });
+    const { reason } = promotionStep({ status, latest: v2, busyTasks: 0 }) as { reason: string };
+    const m = /必要 (\d+) MB・空き (\d+) MB/.exec(reason);
+    expect(m).not.toBeNull();
+    expect(m![1]).not.toBe(m![2]);
   });
 
   test("disk: while the room is short nothing is asked of sb-rescue and one notice is told; once it is back the same tag is asked once and no 判断待ち is written", async () => {

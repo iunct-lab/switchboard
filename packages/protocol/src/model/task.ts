@@ -391,10 +391,10 @@ export const TaskStopMark = StopSummary.pick({ key: true, reason: true, state: t
    */
   usual: z.array(z.object({ key: z.string(), medianMs: z.number(), since: z.number().optional(), slowAt: z.number(), n: z.number(), word: z.string().optional(), keptAt: z.number().optional() })).optional(),
   /**
-   * The jobs the Task waits on (`job#N`) that are not going well, by condition key: `queued` = waiting for a place in the
-   * host's queue since `since`, `failed` = ended without passing. `oddAt` is when it counts as one the person is asked
-   * about (a queued job once it passes half the wait limit, a failed one when it ended), `word` the job's kind in one
-   * word, `keptAt` when the person last answered 待ち続ける to it.
+   * The jobs the Task waits on (`job#N`) that have not passed, by condition key: `queued` = waiting for a place in the
+   * host's queue since `since`, `running` = running, `failed` = ended without passing. `oddAt` is when it counts as one the
+   * person is asked about (a queued job once it passes half the wait limit, a failed one when it ended), `word` the job's
+   * kind in one word (the screen names the job's wait with it), `keptAt` when the person last answered 待ち続ける to it.
    */
   jobs: z.array(z.object({ key: z.string(), state: z.enum(["queued", "running", "failed"]), since: z.number(), oddAt: z.number(), word: z.string(), keptAt: z.number().optional() })).optional(),
   /** When the daemon started again after the turn ended waiting for background runs that were lost with it and no end was recorded; null / absent = it did not, or the person answered 待ち続ける after it. */

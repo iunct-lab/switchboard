@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import type { Ask, StopReasonCode, StopState, Task, TaskOutcome, TaskStatus, TaskStopMark } from "@switchboard/protocol";
-import { activeLabel, attentionGroups, heldKey, listedTaskIds, waitingCount, waitOwnerLine, endedLabel, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, needsLabel, outcomeOptions, marksFromList, queuePosition, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
+import { activeLabel, attentionGroups, heldKey, listedTaskIds, waitingCount, waitOwnerLine, waitText, endedLabel, judgementNote, outcomeDotClass, outcomeIsDerived, outcomeIsSettable, outcomeLabel, needsLabel, outcomeOptions, marksFromList, queuePosition, stopCandidates, stopsToRead, terminalMark } from "./attention.ts";
 
 const NOW = 1_000_000;
 const task = (id: string, status: TaskStatus, outcome: TaskOutcome, reviewedAt: number | null = null, updatedAt = 1): Task => ({ id, workspaceId: null, title: id, runner: "claude", cwd: "/w", scope: ["/w"], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome, reviewedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt, queuedAt: null });
 
 const mark = (reason: StopReasonCode, state: StopState, key = "k", conditions: TaskStopMark["conditions"] = []): TaskStopMark => ({ key, reason, state, conditions, count: 1, answered: false });
-// what 要対応 shows of one Task, and the order of its Tasks: Home and the rail read attentionGroups
+// what 要対応 shows of one Task, and the order of its Tasks: Home reads attentionGroups (when the questions cannot be read)
 const needsAttention = (x: Task, m?: TaskStopMark) => attentionGroups([x], m ? { [x.id]: m } : null, NOW).needs.length > 0;
 const attentionList = (xs: Task[], marks: Record<string, TaskStopMark> | null) => attentionGroups(xs, marks, NOW).needs.flatMap((g) => g.tasks);
 test("needsAttention: by lane — a done / error Task not reviewed yet whose outcome is 要対応 / 失敗; an open approval always; never 完了, 待ち, 未判定, an aborted, a running or idle one", () => {
@@ -168,7 +168,7 @@ test("attentionGroups: the stop mark only gives a 待ち row its reason and cond
   expect(n.map((g) => [g.key, g.reason])).toEqual([["series", "decision"]]);
 });
 
-test("attentionGroups: Home's heading counts the rows (groups) and the rail's the same list — three Tasks of one key are one row, count 3", () => {
+test("attentionGroups: Home's heading counts the rows (groups) of the list it falls back to — three Tasks of one key are one row, count 3", () => {
   const ts = [task("a", "done", "needs_action", null, 5), task("b", "done", "failed", null, 7), task("c", "error", "failed", null, 6)];
   const { needs } = attentionGroups(ts, { a: mark("decision", "waiting", "same"), b: mark("decision", "waiting", "same"), c: mark("decision", "waiting", "same") }, NOW);
   expect(needs.length).toBe(1);
@@ -283,4 +283,14 @@ test("waitOwnerLine: another Workspace's question on a PBI of the same number is
 test("waitOwnerLine: a stage Task queued for a run slot or a planned resume is running (実行中), not stopped", () => {
   expect(waitOwnerLine(ownerCond(), [{ ...task("stage", "idle", "unknown"), queuedAt: 5 }] as never, [], null)).toMatchObject({ kind: "running" });
   expect(waitOwnerLine(ownerCond(), [{ ...task("stage", "done", "unknown"), resumeAt: 5 }] as never, [], null)).toMatchObject({ kind: "running" });
+});
+
+test("waitText: one part each unmet condition joined by ' / ', the stop's reason when all are met, the outcome when there is no stop", () => {
+  const t = task("t", "done", "waits");
+  const unmet = [{ key: "pr#12", value: "open", met: false }, { key: "after", value: "2026-12-10", met: false }];
+  const two = waitText(t, mark("depends", "waiting", "k", unmet), NOW).split(" / ");
+  expect(two.length).toBe(2);
+  expect(two[0]).toContain("PR #12");
+  expect(waitText(t, mark("depends", "waiting", "k", [{ key: "pr#12", value: "open", met: true }]), NOW)).toBe(waitText(t, mark("depends", "waiting", "k"), NOW));
+  expect(waitText(t, undefined, NOW)).toBe(outcomeLabel("waits"));
 });

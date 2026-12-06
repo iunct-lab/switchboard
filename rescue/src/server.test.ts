@@ -1181,3 +1181,11 @@ test("status says when the root volume last came up new: the last install of the
   expect(s.history.some((e) => e.action === "install")).toBe(false);
   expect(s.lastRebuild).toBe(ts);
 });
+
+test("status lists every automatic rollback of the whole history, past the 20 lines it lists", async () => {
+  appendHistory(f.home, { action: "auto-rollback", from: "rolled", to: v2, ok: true, reason: "health" });
+  for (let i = 0; i < 25; i++) appendHistory(f.home, { action: "restart", from: v2, to: v2, ok: true, reason: `restart ${i}` });
+  const s = (await status()) as Awaited<ReturnType<typeof status>> & { autoRollbacks: Array<{ action: string; from: string | null }> };
+  expect(s.history.some((e) => e.action === "auto-rollback")).toBe(false);
+  expect(s.autoRollbacks[0]).toMatchObject({ action: "auto-rollback", from: "rolled" });
+});

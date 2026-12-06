@@ -581,7 +581,7 @@ describe("addCopy", () => {
     writeFileSync(f, "<h1>r</h1>");
     writeFileSync(join(home, "token"), "x");
     const store = new ArtifactStore(core.db, join(home, "artifacts"), { privateTmp: () => join(home, "none"), deny: [join(home, "token")], tmpRoots: [] });
-    const task = { id: taskId, cwd: work, scope: [work] };
+    const task = { id: taskId, cwd: work, scope: [work], forkOf: null };
     expect(() => store.add(task, { source: f })).toThrow(/outside/);
     const a = store.addCopy(task, f, "Claude Code Insights 2026-10-18");
     expect(a).toMatchObject({ taskId, title: "Claude Code Insights 2026-10-18", mime: "text/html", kind: "file", entry: "report.html" });
@@ -598,7 +598,46 @@ describe("addCopy", () => {
   });
 });
 
+describe("a fork's registrations", () => {
+  const tmpOf = (id: string) => join(home, "tmp", id);
+  const store = () => new ArtifactStore(core.db, join(home, "artifacts"), { privateTmp: tmpOf, deny: [], tmpRoots: [] });
+  const put = (id: string, name: string) => {
+    mkdirSync(tmpOf(id), { recursive: true });
+    const f = join(tmpOf(id), name);
+    writeFileSync(f, id);
+    return f;
+  };
+  const fork = (id: string, of: string | null) => {
+    core.db.insertTask({ ...mkTask(id, work), forkOf: of });
+    return core.db.getTask(id)!;
+  };
+
+  test("a fork registers a file from its parent's temp directory, a fork of a fork from its grandparent's, and an unrelated task's stays 403", () => {
+    const grand = fork("tsk_fk_grand", null);
+    const parent = fork("tsk_fk_parent", grand.id);
+    const child = fork("tsk_fk_child", parent.id);
+    const other = fork("tsk_fk_other", null);
+    const s = store();
+    expect(s.add(parent, { source: put(grand.id, "g.txt") }).taskId).toBe(parent.id);
+    expect(s.add(child, { source: put(parent.id, "p.txt") }).taskId).toBe(child.id);
+    expect(s.add(child, { source: join(tmpOf(grand.id), "g.txt") }).taskId).toBe(child.id);
+    expect(() => s.add(child, { source: put(other.id, "o.txt") })).toThrow(/outside this task's scope/);
+    expect(() => s.add(grand, { source: join(tmpOf(parent.id), "p.txt") })).toThrow(/outside this task's scope/); // the way down is not opened
+  });
+
+  test("the lineage walk ends when an id repeats", () => {
+    const a = fork("tsk_fk_loop_a", "tsk_fk_loop_b");
+    fork("tsk_fk_loop_b", "tsk_fk_loop_a");
+    expect(store().add(a, { source: put("tsk_fk_loop_b", "l.txt") }).taskId).toBe(a.id);
+  });
+});
+
 describe("artifactPrompt", () => {
+  test("names the task's temp directory when given one, and reads as before without", () => {
+    expect(artifactPrompt(undefined, "/h/.switchboard/tmp/task_x")).toContain("一時フォルダ（/h/.switchboard/tmp/task_x。$TMPDIR）の中のもの");
+    expect(artifactPrompt()).toContain("Task の作業フォルダ・範囲・一時フォルダの中のものだけ登録できる");
+  });
+
   test("points at the scratch-apps document, by default the one in this code's tree", () => {
     expect(artifactPrompt("/x/docs/design/scratch-apps.md")).toContain("/x/docs/design/scratch-apps.md");
     expect(artifactPrompt()).toContain(SCRATCH_APPS_DOC);

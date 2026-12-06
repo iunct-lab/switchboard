@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isPublicCopy, parseReleaseReview, releaseReviewOf, releaseReviewPrompt } from "./release-review.ts";
+import { releaseReviewFor } from "./server/release-review.ts";
 
 const fence = (body: string) => `確認しました。\n\n\`\`\`switchboard-release-review\n${body}\n\`\`\`\n`;
 
@@ -67,5 +68,31 @@ describe("release review", () => {
     expect(releaseReviewOf({ ...t, status: "aborted" }, ok, c).state).toBe("failed");
     expect(releaseReviewOf(t, "no fence", c)).toMatchObject({ state: "failed", reason: expect.stringContaining("書式") });
     expect(releaseReviewOf(t, null, c).state).toBe("failed");
+  });
+});
+
+describe("releaseReviewFor: a check stopped on a wait", () => {
+  const task = { id: "t1", runner: "claude", status: "idle", queuedAt: null, resumeAt: 9, resumeReason: "limit", statusAt: 5, runnerSessionId: "s-1" };
+  const sc = (t: Record<string, unknown>, o: { autoResume?: boolean; checked?: string | null; overBudget?: boolean } = {}) => ({
+    db: { findTaskByOrigin: () => t, lastReply: () => null },
+    reviewedSha: () => o.checked ?? null,
+    settings: () => ({ autoResume: o.autoResume === false ? {} : { claude: true } }),
+    tasks: { isOverBudget: () => o.overBudget === true },
+  }) as unknown as Parameters<typeof releaseReviewFor>[0];
+  const c = { tag: "v1", sha: "s" };
+  test("goes on by itself exactly when the resumer would send it on, whatever the wait", () => {
+    for (const resumeReason of ["limit", null, "disk", "github"]) expect(releaseReviewFor(sc({ ...task, resumeReason }), c)).toMatchObject({ state: "failed", resumes: true });
+    expect(releaseReviewFor(sc({ ...task, resumeReason: "start", runnerSessionId: null }), c)).toMatchObject({ resumes: true });
+    expect(releaseReviewFor(sc(task, { autoResume: false }), c)).not.toHaveProperty("resumes");
+    expect(releaseReviewFor(sc({ ...task, runnerSessionId: null }), c)).not.toHaveProperty("resumes");
+    expect(releaseReviewFor(sc(task, { overBudget: true }), c)).not.toHaveProperty("resumes");
+    expect(releaseReviewFor(sc({ ...task, resumeAt: null, status: "error" }), c)).not.toHaveProperty("resumes");
+  });
+  test("a moved tag: an ended check reads as failed and never goes on; a running one stays running for the commit it checks", () => {
+    const moved = releaseReviewFor(sc(task, { checked: "other" }), c);
+    expect(moved).toMatchObject({ state: "failed" });
+    expect(moved).not.toHaveProperty("resumes");
+    expect(releaseReviewFor(sc({ ...task, status: "running", resumeAt: null }, { checked: "other" }), c)).toMatchObject({ state: "running", sha: "other" });
+    expect(releaseReviewFor(sc({ ...task, status: "running", resumeAt: null }, { checked: "s" }), c)).toMatchObject({ state: "running", sha: "s" });
   });
 });

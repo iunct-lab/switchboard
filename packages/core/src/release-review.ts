@@ -90,6 +90,8 @@ export type ReleaseReview = {
   reason: string | null;
   taskId: string;
   at: number;
+  /** With `failed`: the check stopped on a wait the resumer goes on with by itself (its runner's auto-resume is on, it has a session to resume and is within its budget), so it has not ended (set by `releaseReviewFor`, which reads the setting). */
+  resumes?: true;
 };
 
 /** The state of a check from its Task (`tag`/`sha` are what the check was made for) and the Task's last reply. */

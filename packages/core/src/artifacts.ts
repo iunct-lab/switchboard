@@ -71,7 +71,7 @@ export class ArtifactStore {
   constructor(
     private db: Db,
     readonly dir: string,
-    private opts: { /** The task's own temp directory (outside `os.tmpdir()`); undefined when its area is not the daemon's alone (then nothing under it is registrable through it). */ privateTmp: (taskId: string) => string | undefined; /** Paths never registrable, whatever the scope says (the daemon's token and database). */ deny: string[]; tmpRoots: string[] },
+    private opts: { /** A task's own temp directory (outside `os.tmpdir()`), asked for the task itself and for each task it was forked from; undefined when its area is not the daemon's alone (then nothing under it is registrable through it). */ privateTmp: (taskId: string) => string | undefined; /** Paths never registrable, whatever the scope says (the daemon's token and database). */ deny: string[]; tmpRoots: string[] },
   ) {
     mkdirSync(dir, { recursive: true });
     this.recover();
@@ -92,7 +92,7 @@ export class ArtifactStore {
   }
 
   /** Register `source` (an absolute path, a path relative to the task's cwd, or an http(s) URL). The same source again replaces the copy. */
-  add(task: Pick<Task, "id" | "cwd" | "scope">, input: { source: string; title?: string }): Artifact {
+  add(task: Pick<Task, "id" | "cwd" | "scope" | "forkOf">, input: { source: string; title?: string }): Artifact {
     const raw = input.source.trim();
     if (!raw) throw new ArtifactError("source is empty", 400);
     const src = this.resolveSource(task, raw);
@@ -222,7 +222,7 @@ export class ArtifactStore {
   }
 
   /** Copy the original again. A gone original (410) or one that moved out of scope (403) leaves the old copy untouched. */
-  refresh(id: string, task: Pick<Task, "id" | "cwd" | "scope">): Artifact {
+  refresh(id: string, task: Pick<Task, "id" | "cwd" | "scope" | "forkOf">): Artifact {
     const a = this.mustGet(id);
     if (a.kind === "url") throw new ArtifactError("a URL has no copy to refresh", 400);
     const src = this.resolveSource(task, a.source, true);
@@ -276,7 +276,7 @@ export class ArtifactStore {
   }
 
   /** Where `raw` points, and that it is a place a task may register from. `strictGone`: a missing original is 410, not 400. */
-  private resolveSource(task: Pick<Task, "id" | "cwd" | "scope">, raw: string, strictGone = false): Source {
+  private resolveSource(task: Pick<Task, "id" | "cwd" | "scope" | "forkOf">, raw: string, strictGone = false): Source {
     if (/^https?:\/\//i.test(raw)) {
       let u: URL;
       try {
@@ -294,7 +294,10 @@ export class ArtifactStore {
     } catch {
       throw new ArtifactError(`${abs} does not exist`, strictGone ? 410 : 400);
     }
-    const allowed = [task.cwd, ...task.scope, ...this.opts.tmpRoots, this.opts.privateTmp(task.id)].filter((p): p is string => !!p).flatMap(realOrNone);
+    // a fork is handed files from the task it came from, which sit in that task's temp directory (and its parents')
+    const lineage: string[] = [task.id];
+    for (let id = task.forkOf; id && !lineage.includes(id); id = this.db.getTask(id)?.forkOf ?? null) lineage.push(id);
+    const allowed = [task.cwd, ...task.scope, ...this.opts.tmpRoots, ...lineage.map((id) => this.opts.privateTmp(id))].filter((p): p is string => !!p).flatMap(realOrNone);
     if (!allowed.some((root) => inside(root, real))) throw new ArtifactError(`${abs} is outside this task's scope, working directory and temp directories`, 403);
     if (this.opts.deny.flatMap(realOrNone).some((d) => inside(d, real) || inside(real, d))) throw new ArtifactError(`${abs} cannot be registered`, 403);
     if (inside(realOrNone(this.dir)[0] ?? this.dir, real)) throw new ArtifactError("the artifacts store itself cannot be registered", 403);
@@ -520,13 +523,27 @@ export function parseArtifactFence(json: string): ArtifactFence {
 export const SCRATCH_APPS_DOC = join(import.meta.dir, "../../../docs/design/scratch-apps.md");
 
 /** What every runner start is told: how to hand a report over. Short: it goes before the prompt, after the stop report's paragraph. */
-export function artifactPrompt(scratchDoc = SCRATCH_APPS_DOC): string {
+export function artifactPrompt(scratchDoc = SCRATCH_APPS_DOC, tmp?: string): string {
   return [
     "[Switchboard: 成果物の登録]",
-    "レポートや図など利用者に見せたいファイルを作ったら、返答の中に次のフェンスを書いてください。Switchboard がその Task の成果物として写し、画面で開けるようにします（パスは絶対パスか作業ディレクトリからの相対パスで、Task の作業フォルダ・範囲・一時フォルダの中のものだけ登録できる。題は任意。フォルダも登録でき、index.html が無ければ中のファイルの一覧が開く。HTML が画像や CSS を相対パスで参照するならフォルダを登録する。同じパスをもう一度登録すると中身が新しくなる）:",
+    `レポートや図など利用者に見せたいファイルを作ったら、返答の中に次のフェンスを書いてください。Switchboard がその Task の成果物として写し、画面で開けるようにします（パスは絶対パスか作業ディレクトリからの相対パスで、Task の作業フォルダ・範囲・一時フォルダ${tmp ? `（${tmp}。$TMPDIR）` : ""}の中のものだけ登録できる。題は任意。フォルダも登録でき、index.html が無ければ中のファイルの一覧が開く。HTML が画像や CSS を相対パスで参照するならフォルダを登録する。同じパスをもう一度登録すると中身が新しくなる）:`,
     "```switchboard-artifact",
     '{"path":"<ファイルかフォルダ>","title":"<題>"}',
     "```",
     `Switchboard の API を読んで動く使い捨ての画面を作るなら ${scratchDoc} を読む。`,
+  ].join("\n");
+}
+
+/** The heading of what a refused registration tells the Task (the echo of the person's words drops the section that starts with it). */
+export const ARTIFACT_REFUSAL_HEADING = "[Switchboard: 登録できなかった成果物]";
+
+/** What the Task is told, once, at its next turn, about registrations that were refused. "" when there are none. One line each: no blank line inside. */
+export function artifactRefusalPrompt(refusals: ReadonlyArray<{ path: string; why: string }>, places: { tmp?: string; cwd: string }): string {
+  if (!refusals.length) return "";
+  const one = (s: string) => s.replace(/\s+/g, " ").trim();
+  return [
+    ARTIFACT_REFUSAL_HEADING,
+    ...refusals.map((r) => `- ${one(r.path)}: ${one(r.why)}`),
+    `登録できる場所: ${places.tmp ? `一時フォルダ ${places.tmp}（$TMPDIR）、` : ""}作業フォルダ ${places.cwd}、範囲の中`,
   ].join("\n");
 }

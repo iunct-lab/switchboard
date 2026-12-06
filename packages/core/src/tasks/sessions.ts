@@ -2,12 +2,13 @@
  * The TaskManager's part that starts a runner process (see `TaskSessions`), with what a process is started with: the
  * Task's private temporary directory, the commands it is allowed without asking, and the kit's place on its PATH.
  */
+import { tmpdir } from "node:os";
 import { FORGE_READ_ONLY_ENV } from "../../../../ops-kit/src/gh-reads.ts";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { basename, delimiter, dirname, join } from "node:path";
 import type { Attachment, RunnerAdapter, RunnerSession, Task } from "@switchboard/protocol";
 import { readCloudPreparation } from "../claude-cloud.ts";
-import { artifactPrompt, parseArtifactFence } from "../artifacts.ts";
+import { artifactPrompt, artifactRefusalPrompt, parseArtifactFence } from "../artifacts.ts";
 import { planResumeAfterStop } from "../interrupted.ts";
 import { recapOf } from "../recap.ts";
 import { IN_FLIGHT } from "../task-status.ts";
@@ -353,9 +354,6 @@ export abstract class TaskSessions extends TaskEvents {
     const records = stopRecordsFor(this.db, task);
     const open = reduceStops(issueOf(task) !== null ? records : records.filter((r) => r.work.taskId === task.id)).filter((s) => s.state !== "resolved");
     const servers = this.mcpServers?.(task);
-    if (this.isBareCommand(task.scheduleId)) preamble = undefined;
-    else if (resumeSessionId && !fork) preamble = [openStopsPrompt(open), isSlashCommand(prompt) ? "" : REPORT_LANGUAGE_LINE].filter(Boolean).join("\n\n") || undefined;
-    else preamble = [stopRecoveryPrompt(open, { workspaceMcp: !!servers && "workspace" in servers, stage: !!task.stage, planMode: task.permissionMode === "plan" }), artifactPrompt(), preamble].filter((p): p is string => !!p).join("\n\n");
     // in flight before the adapter can emit anything: its events only move a running / waiting task (onEvent)
     this.setStatus(task.id, "running");
     const live: LiveSession = { session: undefined as unknown as RunnerSession, lastEventAt: Date.now(), held: [], pendingPermissions: new Map(), hostAsks: new Map(), ruleMatches: new Map(), effort: task.effort ?? "", turnErrors: [], turnCalls: new Map(), turnGithub: new Map(), stopReader: new StopFenceReader(), artifactReader: new FenceReader("switchboard-artifact", parseArtifactFence) };
@@ -366,6 +364,13 @@ export abstract class TaskSessions extends TaskEvents {
       // that a bare `mktemp` stays out of the shared /tmp; its brake is the hook, so a directory that cannot be made only
       // leaves it with the TMPDIR it had (it starts).
       const privateTmp = !this.privateTmpRoot ? undefined : task.runner === "codex" && meta ? makePrivateTmp(this.privateTmpRoot, task.id) : task.runner === "claude" ? tryPrivateTmp(this.privateTmpRoot, task.id) : undefined;
+      // the registrations refused since its last turn go in once, with this start; they are cleared when the adapter took
+      // it. Not in front of a slash command that continues the session (it runs only as the whole message): kept for the next turn
+      const refused = this.isBareCommand(task.scheduleId) || (resumeSessionId && !fork && isSlashCommand(prompt)) ? [] : this.db.artifactRefusals(task.id);
+      const refusals = artifactRefusalPrompt(refused, { tmp: privateTmp ?? tmpdir(), cwd: task.cwd });
+      if (this.isBareCommand(task.scheduleId)) preamble = undefined;
+      else if (resumeSessionId && !fork) preamble = [openStopsPrompt(open), isSlashCommand(prompt) ? "" : REPORT_LANGUAGE_LINE, refusals].filter(Boolean).join("\n\n") || undefined;
+      else preamble = [stopRecoveryPrompt(open, { workspaceMcp: !!servers && "workspace" in servers, stage: !!task.stage, planMode: task.permissionMode === "plan" }), artifactPrompt(undefined, privateTmp), refusals, preamble].filter((p): p is string => !!p).join("\n\n");
       // The heavy slots are writable to the sandbox too: only for this start, never into the saved scope
       const heavy = meta && task.runner === "codex" ? this.heavySlotsDir(task.id) : undefined;
       // so are the records of its waits (`ops-kit wait`): without them the screen cannot say what a sandboxed Task waits for
@@ -374,6 +379,7 @@ export abstract class TaskSessions extends TaskEvents {
         { cwd: task.cwd, scope: [...task.scope, ...[heavy, waits].filter((d): d is string => !!d && !task.scope.includes(d))], prompt, model: task.model ?? undefined, permissionMode: task.permissionMode ?? undefined, effort: task.effort ?? undefined, subagentEffort: task.subagentEffort ?? undefined, subagentModel: task.subagentModel ?? undefined, resumeSessionId, fork, preamble, env, guards, allow, privateTmp, bedrock: this.bedrock?.(task), attachments, attachmentDir: this.attachments?.taskDir(task.id), mcpServers: servers, otel: this.otelFor?.(task.id), runnerTelemetry: this.runnerTelemetry?.() ?? false },
         (ev) => this.fromRunner(task.id, live, ev),
       );
+      if (refused.length) this.db.clearArtifactRefusals(task.id, refused);
     } catch (e) {
       // An adapter that throws from start() must not leave a session-less entry behind (shutdown would trip on it).
       this.live.delete(task.id);

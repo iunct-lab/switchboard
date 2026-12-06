@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, readsTaskAsks, asksReadKey, deferredLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, readsTaskAsks, asksReadKey, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
@@ -770,6 +770,14 @@ describe("needsItems: the lines the person has to answer", () => {
     expect(unlistedApprovals([ask({ id: "approval:tk:p1" })], live).map((a) => a.id)).toEqual(["ap"]);
   });
 
+  test("needsTotal: the list's rows plus the live approvals it lacks; the fallback when the list could not be read", () => {
+    const asks = [ask({ id: "approval:tk:p1", kind: "approval", workspace: ws }), ask({ id: "d", workspace: ws, pbi: { number: 5, title: "p", url: "u" } })];
+    const live = [{ taskId: "tk", id: "p1" }, { taskId: "x", id: "ap" }] as never;
+    expect(needsTotal(asks, [], 9)).toBe(2);
+    expect(needsTotal(asks, live, 9)).toBe(3);
+    expect(needsTotal(null, live, 9)).toBe(9);
+  });
+
   test("alwaysShown: a tool approval, a stop's grant and a choice with a grant are never folded; a plain decision is", () => {
     const one = (a: Ask) => needsItems([a])[0]!;
     expect(alwaysShown(one(ask({ id: "ap", kind: "approval" })))).toBe(true);
@@ -839,6 +847,9 @@ test("a question that cannot be answered now (deferred) is in the 待機中 grou
   expect(deferredLine(later)).toBe("あとでにした利用者確認");
   expect(deferredLine(blocked)).toBe("回答だけでは解除されません: PR #5 のマージ");
   expect(deferredLine(due)).toBe("期日 2026-12-10 まで");
+  // the rail's second line: a deferred question says why it waits, a wait that goes on by itself says the head of its reason
+  expect(deferredRowLine(blocked)).toBe(deferredLine(blocked));
+  expect(deferredRowLine(ask({ id: "w", kind: "wait", needs: "auto", reason: "PR のレビューを待つ" }))).toBe("PR のレビューを待つ");
 });
 
 test("answerButtons: a confirmation's hold is あとで, a later one's is 要対応に戻す; a decision's stays 保留; an approval or a stop has none", () => {

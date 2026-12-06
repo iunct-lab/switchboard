@@ -65,7 +65,7 @@ const cliWhyShort = (reason: string): string => {
  *   (設定 → 動いている版 → 待たずに昇格する); resolved once the Tasks stopped or the version went in
  * - a tag the tag CI holds back from the automatic promotion (`tagCiNote`): open with no answer from the first check
  *   that held it, one per tag; resolved once the tag went in or a newer tag took its place
- * - a tag held for lack of room on the disk (`diskNote`): the same, one per tag; the same tag is asked for again once the room is back under `auto` `promote` (under `off` and `review` the person asks)
+ * - a tag held for lack of room on the disk (`diskNote`): the same, one per tag; the same tag is asked for again once the room is back under `auto` `promote` unless the check of its diff or the tag CI stops it (then, and under `off` and `review`, the person asks; the body says which)
  * - what a work machine put and this instance did not take in (`refused`: a delta, a backlog edit): one notice per
  *   machine, open from the first refusal and answered by `dismiss` (seen) — the same objects do not come back, a new
  *   refusal opens it again. Nothing is decided for them: the objects were passed over and the later ones went on
@@ -213,7 +213,7 @@ export function noticeAsks(
     ...(input.drain ? [{ ...input.drain, key: "promotion-drain", first: input.drain.note?.at ?? null, source: "動いている版", todo: "待つならそのまま（Task が全部止まれば自動で昇格する）。待たないなら、設定の「動いている版」で「待たずに昇格する」を押す（動いている・待っている Task は切れる）" }] : []),
     // keyed by the tag: one notice per held tag, and a newer tag's replaces it
     ...(input.tagCi?.note ? [{ ...input.tagCi, key: `promotion-tag-ci:${input.tagCi.note.tag}`, once: true, first: input.tagCi.note.at, source: "動いている版", todo: "タグの CI が通れば自動で昇格する（新しいタグが付けばそちらに移る）。待たずに上げるなら、設定の「動いている版」で昇格する。結果の無いタグを自動で上げるかは、同じ場所の「自動で上げるタグ（タグの CI）」" }] : []),
-    ...(input.disk?.note ? [{ ...input.disk, key: `promotion-disk:${input.disk.note.tag}`, once: true, first: input.disk.note.at, source: "動いている版", todo: "自動の昇格の設定が promote なら、空きが必要量に戻れば自動で昇格する（off・review なら設定の「動いている版」の昇格のボタンで頼む）。救援画面で一番大きい置き場所を片付けてもよい" }] : []),
+    ...(input.disk?.note ? [{ ...input.disk, key: `promotion-disk:${input.disk.note.tag}`, once: true, first: input.disk.note.at, source: "動いている版", todo: "空きが必要量に戻ったときに自動で昇格するかは本文のとおり。自動では入らない版を入れるなら、設定の「動いている版」の昇格のボタンで頼む。救援画面で一番大きい置き場所を片付けてもよい" }] : []),
     ...(input.windows ?? []).map((w) => ({ ...w, key: `approval-window:${w.schedule.id}`, first: null, todo: "判断待ちのまとまりのカードでログイン・承認する（待ちが無くなれば解消済み）" })),
     ...(input.promotions ?? []).map((w) => ({ ...w, key: `promotion:${w.schedule.id}`, first: w.note?.at ?? null, todo: "ヘッダーの「新しい版 →」から「待たずに昇格する」を押す（昇格するか Task が空いて自動で昇格すれば解消済み）" })),
   ];

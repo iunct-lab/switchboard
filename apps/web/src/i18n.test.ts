@@ -68,7 +68,6 @@ describe("the four lanes in Home and the rail", () => {
   test("each heading is made of its lane's word, in both languages", () => {
     for (const l of ["ja", "en"] as const) {
       for (const k of Object.keys(word) as Array<keyof typeof word>) expect(t(heads[k], { lane: t(word[k], undefined, l), count: 2, n: 2 }, l), `${k} ${l}`).toContain(word[k][l]);
-      expect(home.railAttention[l]).toContain("{lane}");
     }
   });
   test("in ja no heading or filter says 待ち: waiting is only what the Task itself waits on", () => {

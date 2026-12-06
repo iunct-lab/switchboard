@@ -151,7 +151,7 @@ When `_review/viewpoints.md` exists, also read it and, when it exists, `request.
 Judge the PR on these, in this order:
 1. Intent: does the diff do what the Task's 手順 and the PBI's acceptance criteria ask — no less, and nothing beyond it?
    Name anything the PR does that no criterion asks for, and any criterion the PR claims but does not meet.
-   For each file `_review/scope.md` lists (outside the Task's named paths), say whether the Task's purpose needs it or it is a mix-in from another Task; a mix-in or incidental change is `[should-fix]`.
+   For each file `_review/scope.md` lists (outside the Task's named paths), say whether the Task's purpose needs it or it is a mix-in from another Task; a mix-in or incidental change is `[should-fix]`. A change that an earlier round's finding in `_review/handled.md` asked for is not a mix-in.
    If the diff changes design documents (e.g. `docs/design/*.md`), say whether each change is within the PBI's acceptance criteria and the original request (`pbi.md`); list out-of-scope edits as `[should-fix]`.
 2. Design consistency: contradictions with `design-rules.md`, the relevant `docs/design/*.md`, the PBI's スコープ外 and
    決定ログ, or the existing shape of neighbouring code. Flag compatibility layers, one-use abstractions,
@@ -195,6 +195,7 @@ Output exactly this Markdown, nothing else:
 - public readers: none | finding
 ### Read outside the diff
 - `path:function` (or `- none`)
+- `path:line` — one sentence (a problem this change did not make; no weight)
 <!-- when mergeGate=on -->
 ### Viewpoints covered
 - `<kind>` — what you checked (one line per viewpoint; `- none` without `viewpoints.md`)

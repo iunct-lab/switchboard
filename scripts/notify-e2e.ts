@@ -179,7 +179,8 @@ try {
   await until(() => evaluate(`document.body.textContent.includes('ブラウザが拒否しています')`), "denied text in settings");
   const b = (await post("/api/tasks", { cwd: cfg.repoRoot, title: "notify-b", prompt: "notify-b", runner: "claude" })).id as string;
   assert(b, "task notify-b created");
-  const badge = await until(() => evaluate(`document.querySelector('.rail-approvals .badge')?.textContent`), "badge");
+  // the badge counts 要対応: notify-a's needs_action from (e) and notify-b's approval
+  const badge = await until(() => evaluate(`(() => { const t = document.querySelector('.rail-approvals .badge')?.textContent; return t === "2" && t; })()`), "badge counts notify-b's approval");
   await Bun.sleep(500);
   const deniedNotices = (await notices()).length;
   await tap(`document.querySelector('.rail-approvals')`);
@@ -187,7 +188,7 @@ try {
   await tap(`document.querySelector('.approval .ask-buttons .pri')`);
   await until(() => answered.includes("notify-b:allow"), "the runner got allow for notify-b");
   const denied = { notices: deniedNotices, badge, answered: true };
-  assert(deniedNotices === 0 && badge === "1", `denied: ${JSON.stringify(denied)}`);
+  assert(deniedNotices === 0 && badge === "2", `denied: ${JSON.stringify(denied)}`);
   // (h) Claude Code in notify-a's terminal: the tab is opened and closed, the shell goes on printing
   await evaluate(`localStorage.setItem('e2e-perm', 'granted')`);
   await call("Page.reload");

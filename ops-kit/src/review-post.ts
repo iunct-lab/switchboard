@@ -115,7 +115,8 @@ export async function postReview(gh: GhClient, o: PostReview): Promise<Posted> {
       outside = findings;
     }
   }
-  const intent = /^### Intent and design[\s\S]*$/m.exec(text)?.[0] ?? "";
+  // from the first of the two: an attack review has no Intent and design, and its unweighted lines are under Read outside the diff
+  const intent = /^### (?:Intent and design|Read outside the diff)[\s\S]*$/m.exec(text)?.[0] ?? "";
   const parts = [`[${o.who}] ${o.mark}${o.note}\n\n${o.model}\n`];
   if (outside.length) parts.push(`### 差分外の行の指摘\n\n${outside.map((f) => f.text).join("\n")}\n`);
   if (intent) parts.push(intent);
