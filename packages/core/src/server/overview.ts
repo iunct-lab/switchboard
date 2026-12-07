@@ -1,7 +1,7 @@
 import type { AgentEvent, RunnerId } from "@switchboard/protocol";
 import { ledgerRowFor } from "../pricing.ts";
 import { storedBacklogOf } from "../task-overview.ts";
-import { summarizeTask, summaryLines } from "../task-summary.ts";
+import { endsAtTurnEnd, summarizeTask, summaryLines } from "../task-summary.ts";
 import type { ServerContext, ServerContextInit, SummaryRun } from "./context.ts";
 
 /**
@@ -9,9 +9,10 @@ import type { ServerContext, ServerContextInit, SummaryRun } from "./context.ts"
  * runs says so (`busy`) and leaves the Task waiting; it is made when the running one ends, so the end of a turn that came
  * meanwhile is not lost. The record from the kept summary's `seq` on is read, so
  * what is stored says which record it covers; a failed try keeps the summary before it and the reason. Nothing here
- * touches the Task, its turn or its cost limits.
+ * touches the Task, its turn or its cost limits. When the record ends where a turn ended, the answer also says what the person is asked
+ * (`ask`). `force`: made again from the newest record even when none is new (the daemon's start, for a summary made before `ask` was read).
  */
-export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "adapterMap" | "runnerChoice" | "suggestDir" | "judgeStop" | "pricingTable" | "loginKindOf" | "opts" | "summarizing" | "summaryCalls" | "summaryWaiting" | "summarizeNow">, taskId: string): Promise<SummaryRun> {
+export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "adapterMap" | "runnerChoice" | "suggestDir" | "judgeStop" | "pricingTable" | "loginKindOf" | "opts" | "summarizing" | "summaryCalls" | "summaryWaiting" | "summarizeNow">, taskId: string, opts: { force?: boolean } = {}): Promise<SummaryRun> {
   const t = sc.db.getTask(taskId);
   if (!t || t.executionMode === "cloud" || t.shadowOf) return { ok: true };
   if (sc.summarizing !== null) {
@@ -26,19 +27,21 @@ export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "
     const lastSeq = events[events.length - 1]?.seq ?? 0;
     const stored = sc.db.taskSummary(taskId);
     const previous = stored?.summary ?? null;
-    const lines = summaryLines(events, previous ? stored!.seq : 0, cfg.inputChars);
+    let lines = summaryLines(events, previous ? stored!.seq : 0, cfg.inputChars);
     if (lastSeq === 0) return { ok: true };
+    const reread = !!opts.force && lines === "";
+    if (reread) lines = summaryLines(events, 0, cfg.inputChars);
     if (lines === "") {
       // nothing to read since it (statuses, stop records): the kept summary covers the record up to here
       if (previous && stored!.by && lastSeq > stored!.seq && summaryLines(events, stored!.seq, Number.MAX_SAFE_INTEGER) === "") sc.db.saveTaskSummary(taskId, { summary: previous, seq: lastSeq, at: Date.now(), by: stored!.by });
-      return { ok: true };
+      return { ok: true, unchanged: true };
     }
     const backlog = storedBacklogOf(sc.db, t, events);
     const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
       if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
     };
     const made = await (sc.opts.summarize ?? summarizeTask)(
-      { title: t.title, firstRequest: sc.db.firstUserText(taskId) ?? "", backlog, previous, lines },
+      { title: t.title, firstRequest: sc.db.firstUserText(taskId) ?? "", backlog, previous, lines, turnEnded: endsAtTurnEnd(events), ...(reread ? { reread } : {}) },
       { adapters: sc.adapterMap, settings: { ...cfg, ...sc.runnerChoice(cfg.runner, cfg.model, cfg.effort) }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal },
     );
     const { runner, model, ...summary } = made;

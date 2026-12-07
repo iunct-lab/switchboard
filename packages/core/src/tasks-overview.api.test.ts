@@ -127,6 +127,12 @@ test("要約: 作る前は summary が null で sinceSummary は全部の tool �
   const o = (await res.json()) as TaskOverview;
   expect(o.summary).toMatchObject({ summary: { now: "いま", next: "つぎ" }, seq: o.lastSeq, by: { runner: "codex", model: "m" }, error: null });
   expect(o.sinceSummary).toBe(0);
+  expect(o).not.toHaveProperty("unchanged");
+  // nothing new since: nothing is made, and the answer says so
+  const calls = summarize.calls;
+  const again = (await (await fetch(`${base}/api/tasks/tsk_stage/overview/summary`, { method: "POST" })).json()) as TaskOverview & { unchanged?: boolean };
+  expect(again.unchanged).toBe(true);
+  expect(summarize.calls).toBe(calls);
   core.db.appendEventAt("tsk_stage", { t: "tool.call", id: "c2", name: "Bash", summary: "ls" }, Date.now());
   expect((await overview("tsk_stage")).sinceSummary).toBe(1);
 });

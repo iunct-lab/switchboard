@@ -233,7 +233,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         const run = await sc.summarizeNow(t.id);
         if (!run.ok && run.busy) return sc.bad("a summary is being made", 409);
         if (!run.ok) return sc.json({ error: run.error, ...overviewNow(t) }, 502);
-        return sc.json(overviewNow(t));
+        return sc.json(run.unchanged ? { ...overviewNow(t), unchanged: true } : overviewNow(t));
       },
     },
     // The events: the last `limit` (200 by default; 0 = none, the rest only), or with ?before=<seq> the `limit` just

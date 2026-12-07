@@ -3,7 +3,7 @@ import type { Task, TaskOverview as Overview } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { t } from "../i18n.ts";
 import { task as m } from "../i18n/task.ts";
-import { OverviewReader, overviewRows, refreshOutcome } from "../taskOverview.ts";
+import { OverviewReader, overviewRows, refreshOutcome, unchangedMessage } from "../taskOverview.ts";
 
 /** The 状況 tab of a Task: what it is (the Backlog's own words), what it is doing, what broke the course, the numbers, the turns. */
 export function TaskOverview(props: { task: Task; hidden: boolean }) {
@@ -35,7 +35,7 @@ export function TaskOverview(props: { task: Task; hidden: boolean }) {
     setRefreshing(true);
     setRefreshMsg(null);
     api.refreshTaskSummary(id).then(
-      (o) => (setData({ o, at: Date.now() }), setRefreshing(false)),
+      (o) => (setData({ o, at: Date.now() }), setRefreshMsg(unchangedMessage(o)), setRefreshing(false)),
       (e) => {
         const out = refreshOutcome(e);
         if (out.overview) setData({ o: out.overview, at: Date.now() });

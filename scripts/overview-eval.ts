@@ -88,7 +88,7 @@ async function replay(events: EventEnvelope[], title: string, c: Candidate, o: {
     const started = Date.now();
     try {
       const made = await summarizeTask(
-        { title, firstRequest: firstUserText(events), backlog: null, previous, lines },
+        { title, firstRequest: firstUserText(events), backlog: null, previous, lines, turnEnded: upTo[upTo.length - 1]?.ev.t === "session.end" },
         {
           adapters: o.adapters,
           settings,

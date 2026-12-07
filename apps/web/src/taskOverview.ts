@@ -56,6 +56,11 @@ export function summaryFailure(s: StoredTaskSummary | null): string | null {
   return s?.error ? t(m.ovSummaryFailed, { reason: s.error }) : null;
 }
 
+/** The line under 「作り直す」 when the daemon made nothing because no record is new since the summary; null = it made one. */
+export function unchangedMessage(o: { unchanged?: boolean }): string | null {
+  return o.unchanged ? t(m.ovSummaryUnchanged) : null;
+}
+
 /** What a failed or refused "要約を更新" gives back: the situation when the daemon sent it with the refusal, and the words for the person. */
 export function refreshOutcome(e: unknown): { overview: TaskOverview | null; message: string } {
   const x = e as { status?: number; message?: string; body?: Partial<TaskOverview> & { error?: string } };
