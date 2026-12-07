@@ -33,7 +33,7 @@ import { artifactName, type BacklogCreatePayload } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { backlogFieldValue, sameBacklogValue } from "./backlog-merge.ts";
 import { batchOf, createdQuery, fieldWrite, linkMutation, movedBefore, readAliased, rereadSet, sendSets, writeFields, type IssueNow, type Outcome, type SetsHost } from "./backlog-send-batch.ts";
-import { parseIncluded, responseOf, retryAtFromResponse, type GithubResponse } from "../../../ops-kit/src/gh.ts";
+import { parseIncluded, responseOf, retryAtFromResponse, waitOfMessage, type GithubResponse } from "../../../ops-kit/src/gh.ts";
 import { type Field } from "../../../ops-kit/src/set.ts";
 import { checkForgeOperation, ForgeRefused, ForgeUnsupported, textsOf, type ForgeImpl, type ForgeKind, type ForgeOperation, type ForgeTarget } from "../../../ops-kit/src/forge.ts";
 import { createGitlabIssue, findGitlabMarked, GitlabError, gitlabId, gitlabMilestoneId, glabApi, postGitlabNote, projectPath, readGitlabIssue, runGlab, statusOf, updateGitlabIssue, type Sh } from "../../../ops-kit/src/forge-gitlab.ts";
@@ -182,6 +182,9 @@ export function theirEdit(field: string, after: AfterAnswer, since: string, proj
  * operation's own.
  */
 function waitOf(e: CallError, at: number): Limit | null {
+  // refused by the daemon's gate while a wait another caller met stands: nothing was sent, wait for the gate's time
+  const held = waitOfMessage(e.response.message ?? "");
+  if (held) return new Limit(held.until, held.reason === "transient" ? "offline" : "limit", e.response);
   if (unreached(e.response)) return new Limit(at + 60_000, "offline");
   const c = retryAtFromResponse(e.response, at);
   if (c?.kind === "primary" || c?.kind === "secondary") return new Limit(c.at ?? at + 60_000, "limit", e.response);

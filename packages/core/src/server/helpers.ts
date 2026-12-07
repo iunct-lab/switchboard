@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join, sep, basename } from "node:path";
+import { DB_MARK, HOME_MARK } from "../detached.ts";
 import { loadMcpPolicy } from "../mcp.ts";
 import { loadPricing } from "../pricing.ts";
 import { heldIn } from "../backlog-pick.ts";
@@ -82,3 +83,17 @@ export function seedWorkspaces(db: Db, cfg: CoreConfig) {
 
 /** How often the buffered API requests are written to api_requests. */
 export const API_REQUESTS_FLUSH_MS = 10_000;
+
+/**
+ * A daemon's child (a Task or a job) carries the daemon's home and database in its environment. A start on that same
+ * database would run the startup's writes (migrations, seeding, sweeps) on the live daemon's records, so it stops first.
+ * The daemon entry point calls this before it opens the database at all; `startServer` calls it again for the callers
+ * that start a server directly.
+ */
+export function refuseRunningDaemonDb(dbPath: string, env: NodeJS.ProcessEnv): void {
+  const daemonDbs = [env[DB_MARK], env[HOME_MARK] ? join(env[HOME_MARK], "switchboard.db") : undefined].filter((p): p is string => !!p && existsSync(p));
+  if (!daemonDbs.length || !existsSync(dbPath)) return;
+  const real = realpathSync(dbPath);
+  if (!daemonDbs.some((p) => realpathSync(p) === real)) return;
+  throw new Error(`${real} is the database of the running daemon (${HOME_MARK} / ${DB_MARK} is set), so it is not opened. Pass a copy of the database through SWITCHBOARD_HOME (the boot.ts of .claude/skills/verify-live-ui/SKILL.md).`);
+}

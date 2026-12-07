@@ -249,7 +249,7 @@ env -u SWITCHBOARD_SUPERVISED CHROME_BIN=<Chrome executable> bun scripts/claude-
 Expected stdout: `{"result":"pass","cases":15,"consoleErrors":0}`.
 The script owns an empty temporary DB, Git fixtures and fake CLI, starts
 on an unused port at or above 47911, and cleans up its daemon and browser.
-Unit suite: `env -u SWITCHBOARD_SUPERVISED bun test packages apps ops-kit`;
+Unit suite: `bun test packages apps ops-kit`;
 type checks: `bun run typecheck`.
 
 Live check (2026-10-11, CLI **2.1.296**): from the running

@@ -6,7 +6,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { GithubCall, GithubCallsSummary, GithubCallsTotal } from "@switchboard/protocol";
-import { callMetric, type GithubCallMetric, type MetricSink } from "../../../ops-kit/src/gh.ts";
+import { callMetric, noCall, type GithubCallMetric, type GithubFailure, type MetricSink } from "../../../ops-kit/src/gh.ts";
 import { type GhRunner } from "./backlog-gh.ts";
 import type { Db } from "./db.ts";
 import type { ServerContextInit } from "./server/context.ts";
@@ -34,13 +34,14 @@ export const callOf = (m: GithubCallMetric): GithubCall => ({
   ok: m.ok, failure: m.failure, cost: m.cost, remaining: m.remaining, resource: m.resource, resetAt: m.resetAt,
 });
 
-/** `gh`, measuring each call into `sink` (a runner that throws is a failed call too). Give BacklogSync the runner without this and the sink: it measures its own. */
-export const recordingGh = (gh: GhRunner, sink: MetricSink, clock = () => Date.now()): GhRunner => async (args, cwd) => {
+/** `gh`, measuring each call into `sink` (a runner that throws is a failed call too). Give BacklogSync the runner without this and the sink: it measures its own. `refusalOf`: the reason a call was refused for while a wait stands (the gate's), measured as one that did not reach GitHub. */
+export const recordingGh = (gh: GhRunner, sink: MetricSink, clock = () => Date.now(), refusalOf: (r: object) => GithubFailure | null = () => null): GhRunner => async (args, cwd) => {
   const r = await Promise.resolve().then(() => gh(args, cwd)).catch((e: unknown) => {
     sink(callMetric(args, "", String((e as Error)?.message ?? e), 1, clock()));
     throw e;
   });
-  sink(callMetric(args, r.stdout, r.stderr, r.code, clock()));
+  const refused = refusalOf(r);
+  sink(refused ? noCall(callMetric(args, "", "", 1, clock()).op, "waited", clock(), refused) : callMetric(args, r.stdout, r.stderr, r.code, clock()));
   return r;
 };
 
@@ -79,11 +80,11 @@ export class GithubCallLog {
 }
 
 /** Makes the log and the measuring runner: `ghRaw` is the runner as given (BacklogSync measures through the sink itself), `opts.gh` the one every other path uses. */
-export function setupGithubCalls(sc: Pick<ServerContextInit, "db" | "opts" | "ghRaw" | "githubCalls">): void {
+export function setupGithubCalls(sc: Pick<ServerContextInit, "db" | "opts" | "ghRaw" | "githubCalls" | "githubGate">): void {
   sc.ghRaw = sc.opts.gh;
   sc.githubCalls = new GithubCallLog((rows, keepMs) => sc.db.insertGithubCalls(rows, keepMs));
   sc.githubCalls.start();
-  sc.opts = { ...sc.opts, gh: recordingGh(sc.ghRaw, sc.githubCalls.sink) };
+  sc.opts = { ...sc.opts, gh: recordingGh(sc.ghRaw, sc.githubCalls.sink, undefined, (r) => sc.githubGate.refusalOf(r)) };
 }
 
 const HOUR_MS = 3600 * 1000;

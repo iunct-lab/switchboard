@@ -278,18 +278,10 @@ describe("core daemon", () => {
     expect(noChecks.status).toBe(409);
     expect(((await noChecks.json()) as { error: string }).error).toContain("checks");
     // dry run: the argv is the running daemon's own command line
-    // run inside a Switchboard Task it inherits SWITCHBOARD_SUPERVISED=1, so unset it for this call only
-    const supervised = process.env.SWITCHBOARD_SUPERVISED;
-    delete process.env.SWITCHBOARD_SUPERVISED;
-    try {
-      const dry = await fetch(`${base}/api/daemon/restart`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ force: true }) }).then(j);
-      expect(dry.restarting).toBe(false);
-      expect(dry.supervised).toBe(false);
-      expect(dry.argv[0]).toBe(process.execPath);
-    } finally {
-      if (supervised === undefined) delete process.env.SWITCHBOARD_SUPERVISED;
-      else process.env.SWITCHBOARD_SUPERVISED = supervised;
-    }
+    const dry = await fetch(`${base}/api/daemon/restart`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ force: true }) }).then(j);
+    expect(dry.restarting).toBe(false);
+    expect(dry.supervised).toBe(false);
+    expect(dry.argv[0]).toBe(process.execPath);
   });
 });
 

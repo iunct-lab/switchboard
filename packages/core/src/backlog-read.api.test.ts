@@ -200,7 +200,8 @@ test("GET /api/backlog: a Project the token cannot read is an error of that work
   }
   // a limit is not "the token cannot read it": it stays the limit it is
   project = { code: 1, stdout: JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }), stderr: "" };
-  expect((await refreshed(base)).errors[0]!.message).toContain("API rate limit exceeded");
+  // the import's other reads still to go are refused by the gate once the limit is met: its error is GitHub's text of the limit or the gate's of the same one
+  expect((await refreshed(base)).errors[0]!.message).toMatch(/API rate limit exceeded|利用制限（primary）のため/);
 });
 
 test("GET /api/backlog: fetchedAt is the GitHub workspaces' import, not a workspace kept only here", async () => {

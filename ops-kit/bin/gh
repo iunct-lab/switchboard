@@ -6,12 +6,12 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeGranted, repoName, syncedRepositories } from "../src/backlog-client.ts";
+import { githubWait, mergeGranted, reportGithubFailure, repoName, syncedRepositories } from "../src/backlog-client.ts";
 import { mergeGateOf, noWriteMarkRefusal, noWriteMarks, noWriteRefusal, noWriteTargets, publicCopyOf } from "../src/config.ts";
 import { backlogWrite, bodiesOf, GUARD_MARK, mergeHeadOf, mergeWrite, NO_EQUIVALENT, plainMergeOf, publicSyncMerge, realCommand, writeTargetOf } from "../src/gh-guard.ts";
 import { postGithubCall } from "../src/gh-calls.ts";
-import { callMetric } from "../src/gh.ts";
-import { forgeReadOnly, ghReadsOnly } from "../src/gh-reads.ts";
+import { callMetric, responseOf, retryAtFromResponse, waitMessage } from "../src/gh.ts";
+import { forgeReadOnly, ghLocalOnly, ghReadsOnly } from "../src/gh-reads.ts";
 import { findSecrets, hostAws } from "../src/secrets.ts";
 
 const argv = process.argv.slice(2);
@@ -206,9 +206,43 @@ for (const r of reads ?? []) {
   writeFileSync(copy, bytes, { mode: 0o600 });
   pass[r.from.index] = `${r.from.prefix}${copy}`;
 }
-const p = Bun.spawnSync([real, ...pinned()], { stdin: stdin ?? "inherit", stdout: "inherit", stderr: "inherit" });
+// A read goes by the app's GitHub wait (the daemon's limit or outage, and what other Tasks met): while it stands the read is not
+// sent to GitHub, and ends with the reason and the time. A write is not asked about the wait and goes. The app not reached
+// (or not answering in 2 seconds) is no wait: the call goes as it did. The wait is read only for a read, so a write costs no call.
+// A read that never asks GitHub's API (`gh auth token`, `gh --version`) is not held. ops-kit's own calls (OPS_KIT_GH_RECORDED)
+// read the wait and report what they meet themselves, so they are not asked about here a second time
+const readOnly = process.env.BACKLOG_URL && !process.env.OPS_KIT_GH_RECORDED ? ghReadsOnly(argv) && !ghLocalOnly(argv) : false;
+const waiting = readOnly ? await githubWait(process.env) : null;
+if (waiting) {
+  if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+  console.error(`gh-guard: ${waitMessage(waiting)}`);
+  process.exit(1);
+}
+// A read's stderr is taken to tell the app a limit or an outage it met (only the kind and the time GitHub gave are sent), and is
+// written back as it comes, chunk by chunk (a long `gh run watch` shows its progress while it runs): gh's answer, the output and the
+// exit code do not change. stdout still goes straight to the terminal
+let exitCode: number;
+let stderr = "";
+if (readOnly) {
+  const child = Bun.spawn([real, ...pinned()], { stdin: stdin ?? "inherit", stdout: "inherit", stderr: "pipe" });
+  const decoder = new TextDecoder();
+  for await (const chunk of child.stderr) {
+    process.stderr.write(chunk);
+    // a long stream (a watch) keeps only its last 64 KiB for the kind
+    stderr = (stderr + decoder.decode(chunk, { stream: true })).slice(-65_536);
+  }
+  exitCode = (await child.exited) ?? 1;
+} else {
+  exitCode = Bun.spawnSync([real, ...pinned()], { stdin: stdin ?? "inherit", stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
+}
 if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
-const exitCode = p.exitCode ?? 1;
+if (readOnly && exitCode !== 0) {
+  const response = responseOf("", stderr);
+  const met = retryAtFromResponse(response, Date.now());
+  // a 4xx is the request's own fault, whatever words its message has: only a limit or an outage is told
+  const own = met?.kind === "transient" && (response.status ?? 0) >= 400 && (response.status ?? 0) < 500;
+  if (met && !own && (met.kind === "primary" || met.kind === "secondary" || met.kind === "transient")) await reportGithubFailure(process.env, met.kind, met.at);
+}
 // The call is told to the app after gh has finished and printed: what gh printed is not read (so `cost` and `remaining`
 // are null) and nothing here changes it or the exit code. ops-kit's own gh calls say they are measured themselves
 if (!process.env.OPS_KIT_GH_RECORDED) await postGithubCall(callMetric(argv, "", "", exitCode, Date.now()), process.env);

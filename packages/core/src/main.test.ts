@@ -157,6 +157,32 @@ test("main.ts lists claude and codex only with nothing saved, and as a candidate
   expect(runners.every((r) => r === "claude" || r === "codex")).toBe(true);
 }, 40_000);
 
+// A daemon started inside a running daemon's Task or job, on that daemon's database, stops before the snapshot and the
+// first open: an unmerged branch's migration would otherwise move the live schema.
+test("main.ts under a running daemon's mark leaves that daemon's database unmigrated and takes no snapshot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "switchboard-test-main-"));
+  const dbPath = join(home, "switchboard.db");
+  try {
+    new Db(dbPath).close();
+    const raw = new Database(dbPath);
+    raw.exec("ALTER TABLE tasks DROP COLUMN background");
+    raw.close();
+    expect(needsMigration(dbPath)).toBe(true);
+    const p = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+      env: { ...process.env, SWITCHBOARD_HOME: home, SWITCHBOARD_DAEMON_HOME: home, SWITCHBOARD_HOST: "127.0.0.1", SWITCHBOARD_PORT: "0", SWITCHBOARD_HISTORY_POLL_MS: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(home, "none") },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const code = await p.exited;
+    expect(code).not.toBe(0);
+    expect(await new Response(p.stderr).text()).toContain("running daemon");
+    expect(needsMigration(dbPath)).toBe(true);
+    expect(existsSync(join(home, "snapshots"))).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
 // the ADK servers saved in Settings are read at start and run as `custom:<name>` with their label; a server that does
 // not answer is listed as unavailable with the reason.
 test("a saved ADK entry of any name, with its app and artifact prefix to skip, is listed as custom:<name>", async () => {

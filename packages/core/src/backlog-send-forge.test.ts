@@ -6,6 +6,7 @@ import { createStoredIssue, editStoredIssue } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { forgeKind, Limit, sendGithubOperations } from "./backlog-send.ts";
 import { S, answerStoredDecision, clock, fakeGithub, makeSync, seed, send, useSendDb } from "./api-test-harness.ts";
+import { GithubGate } from "./github-gate.ts";
 
 let dir: string;
 let db: Db;
@@ -299,7 +300,7 @@ test("GitLab: GitHub's wait does not hold a GitLab project's sends", async () =>
   db.setWorkspaceBacklogSource(ws.id, LAB);
   const sync = makeSync(db, noGh, clock);
   sync.glab = g.glab;
-  (sync as unknown as { limits: { failed: (h: string, r: unknown) => unknown } }).limits.failed("github.com", { status: 429, headers: { "retry-after": "3600" } });
+  sync.gate.failed({ status: 429, headers: { "retry-after": "3600" } }, "github.com");
   editStoredIssue(db, LAB, 12, { title: "待たずに送る" });
   await sync.send(ws);
   expect(g.issues.get(12)!.title).toBe("待たずに送る");
@@ -330,4 +331,24 @@ test("forgeKind: a Project item and its fields are project, a create and a comme
   expect(forgeKind({ kind: "set", field: "member", targetKind: "project-item" })).toBe("project");
   expect(forgeKind({ kind: "set", field: "field:Status", targetKind: "project-item" })).toBe("project");
   for (const field of ["title", "body", "state", "label:type:pbi", "milestone", "parent"]) expect(forgeKind({ kind: "set", field, targetKind: "issue" })).toBe("write");
+});
+
+// Another caller of the daemon's `gh` meets a limit while a send run is under way: the run's next write is refused by
+// the gate. Like a limit GitHub answered, it stops the run and is not a try (docs/design/backlog-sync.md).
+test("a write the gate refuses mid-run is waited for like a limit, not a try", async () => {
+  const g = fakeGithub();
+  answerStoredDecision(db, S, 12, "回答");
+  const gate = new GithubGate(db, clock);
+  let limited = false;
+  const inner: GhRunner = async (args, cwd) => {
+    if (!limited) {
+      limited = true;
+      gate.failed({ status: 429, headers: { "retry-after": "3600" } });
+    }
+    return g.gh(args, cwd);
+  };
+  const outcome = await send(gate.wrap(inner)).then(() => "resolved", (e: unknown) => e);
+  expect(outcome).toBeInstanceOf(Limit);
+  const set = db.listPendingBacklogOperations(S).find((o) => o.kind === "set")!;
+  expect(set).toMatchObject({ status: "pending", attempt: 0 });
 });

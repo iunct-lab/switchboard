@@ -2,10 +2,25 @@ import { GITHUB_LOGIN_ARGS, GITHUB_LOGIN_HOSTS, GITHUB_LOGOUT_ARGS, githubStatus
 import type { Routes, ServerContext } from "../server/context.ts";
 
 /** The routes under /api/github. */
-export function githubRoutes(sc: Pick<ServerContext, "json" | "opts" | "cfg" | "githubLogins" | "bad" | "ghBin" | "runnerCliEnv">): Routes {
+export function githubRoutes(sc: Pick<ServerContext, "json" | "opts" | "githubGate" | "cfg" | "githubLogins" | "bad" | "ghBin" | "runnerCliEnv">): Routes {
   return {
     "/api/github/status": {
       GET: async () => sc.json(await githubStatus(sc.opts.gh, sc.cfg.repoRoot)),
+    },
+    // The daemon's GitHub wait: the front of `gh` and ops-kit read it before a read, and tell what a Task's `gh` was answered
+    // with (the kind and the time GitHub gave; never a body, arguments or text). A report only adds to the wait or extends it.
+    "/api/github/wait": {
+      GET: () => {
+        const w = sc.githubGate.waiting();
+        return sc.json(w ? { until: w.until, reason: w.reason ?? "primary" } : { until: null });
+      },
+      POST: async (req) => {
+        const b = (await req.json().catch(() => null)) as { kind?: unknown; until?: unknown } | null;
+        if (b?.kind !== "primary" && b?.kind !== "secondary" && b?.kind !== "transient") return sc.bad("kind must be primary, secondary or transient");
+        if (b.until !== null && b.until !== undefined && !(typeof b.until === "number" && Number.isFinite(b.until))) return sc.bad("until must be a number or null");
+        const w = sc.githubGate.reported(b.kind, typeof b.until === "number" ? b.until : null);
+        return sc.json({ until: w.until, reason: w.reason });
+      },
     },
     "/api/github/login": {
       GET: () => {

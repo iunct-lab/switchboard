@@ -14,6 +14,7 @@ import { scanAllRepos } from "./secretscan.ts";
 import { loadConfig } from "./config.ts";
 import { startServer } from "./server.ts";
 import { Db } from "./db.ts";
+import { GithubGate } from "./github-gate.ts";
 import { githubHost, type GithubCallMetric } from "../../../ops-kit/src/gh.ts";
 
 // Importing the GitHub backlog into the database: complete or not at all; closed, 404 and 403 told apart.
@@ -22,7 +23,9 @@ let dir: string;
 let db: Db;
 const syncs: BacklogSync[] = [];
 function makeSync(...args: ConstructorParameters<typeof BacklogSync>): BacklogSync {
-  const sync = new BacklogSync(...args);
+  // the daemon's `gh` is the one the gate wrapped: a test's fake is too, so its limits and outages are waited for as the daemon's are
+  const gate = new GithubGate(args[0], args[2]);
+  const sync = new BacklogSync(args[0], gate.wrap(args[1]), args[2], args[3], args[4], args[5], gate);
   syncs.push(sync);
   return sync;
 }
@@ -733,7 +736,8 @@ test("BacklogSync measures: shared and waited carry the workspace's repository �
   // a limit met through one is waited for by both, each under its own repository
   limited = true;
   now += 60_000;
-  await expect(sync.sync(a)).rejects.toThrow("rate limit");
+  // the import's other calls that were still to go are refused by the gate: its error is GitHub's or the gate's text of the same limit
+  await expect(sync.sync(a)).rejects.toThrow(/rate limit|まで照会しません/);
   metrics.length = 0;
   await expect(sync.sync(a)).rejects.toThrow("まで照会しません");
   await expect(sync.sync(b)).rejects.toThrow("まで照会しません");
@@ -1476,7 +1480,7 @@ test("BacklogSync: a GitLab project is imported through glab: Issues, comments, 
     expect(rec(13).remote).toMatchObject({ parent: null });
     expect(calls).toEqual([]);
     // GitHub's wait is GitHub's host's: a GitLab import goes on through it
-    (sync as unknown as { limits: { failed: (h: string, r: unknown) => unknown } }).limits.failed(githubHost(), { status: 429, headers: { "retry-after": "3600" } });
+    sync.gate.failed({ status: 429, headers: { "retry-after": "3600" } }, githubHost());
     // Issue 12 reads again with the value it had (stored again as read), Issue 13's body without the section keeps its parent
     db.putBacklogSnapshot(LAB, { records: [{ objectKind: "issue", externalId: "gitlab:issue:9002", remote: { ...(rec(13).remote as BacklogIssueData), parent: 12 }, fetchState: "fetched" }], cursor: null, syncedAt: 2000 });
     expect(rec(12).remote).not.toBeNull();

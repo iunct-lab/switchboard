@@ -4,6 +4,7 @@ import { createAdkAdapter } from "@switchboard/adapter-adk";
 import { createAguiAdapter } from "@switchboard/adapter-agui";
 import { loadConfig } from "./config.ts";
 import { seedNewHome, startServer } from "./server.ts";
+import { refuseRunningDaemonDb } from "./server/helpers.ts";
 import { runGh } from "./backlog-gh.ts";
 import { spawnCollectPending } from "./jobs.ts";
 import type { Suggester } from "./routing.ts";
@@ -150,6 +151,8 @@ if (cmd === "move-in") {
 // rescue page's "restore the database" offers it), and a failure to take it stops the start. A promotion candidate takes
 // none: its database is a throwaway copy with nothing to restore, and a second full copy of it in its home (sb-rescue's
 // `candidate-<pid>`, which sb-rescue checks has room for one copy) would need room nobody reserved.
+// A daemon started inside a running daemon's Task or job stops before the snapshot and the first open migrate its database.
+refuseRunningDaemonDb(cfg.dbPath, process.env);
 // Before anything opens (and so creates) the database: only a HOME with no database yet starts with developSelf off.
 seedNewHome(cfg.dbPath);
 const migrationSnapshot = cfg.candidate ? null : await snapshotBeforeMigrate(cfg.dbPath, cfg.home);

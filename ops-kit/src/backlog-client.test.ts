@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeGh } from "./gh.ts";
 import { SPEAKER_MISSING } from "./lint.ts";
-import { appSync, BACKLOG_USAGE, BacklogUnknown, readRecords, runBacklog, syncedRepositories, triageUsage } from "./backlog-client.ts";
+import { appSync, BACKLOG_USAGE, BacklogUnknown, githubWait, readRecords, runBacklog, syncedRepositories, triageUsage } from "./backlog-client.ts";
 
 // `ops-kit backlog` against a fake app: what it sends, and the exit it gives for each answer. The real app's
 // routes are checked in packages/core/src/backlog-read.api.test.ts ("ops-kit backlog …").
@@ -642,6 +642,16 @@ test("syncedRepositories: the GitHub repositories the app syncs, with their work
     hang.stop(true);
   }
 }, 15_000);
+
+test("githubWait: the app's wait while it stands; a time already past, one a Date cannot hold, or no app is no wait", async () => {
+  const env = { BACKLOG_URL: "http://app/api/backlog" };
+  const until = Date.now() + 600_000;
+  expect(await githubWait(env, app(() => ({ body: { until, reason: "secondary" } })).fetch)).toEqual({ until, reason: "secondary" });
+  expect(await githubWait(env, app(() => ({ body: { until: Date.now() - 1, reason: "primary" } })).fetch)).toBeNull();
+  expect(await githubWait(env, app(() => ({ body: { until: 1e300, reason: "primary" } })).fetch)).toBeNull();
+  expect(await githubWait(env, app(() => ({ body: { until: null } })).fetch)).toBeNull();
+  expect(await githubWait(env, app(() => "down").fetch)).toBeNull();
+});
 
 test("view shows held edits with why; retry sends every failed one of the Issue and refuses when none is failed", async () => {
   const held = [

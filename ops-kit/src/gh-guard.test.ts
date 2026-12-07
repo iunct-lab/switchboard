@@ -430,7 +430,7 @@ describe("backlog: the repositories the app syncs", () => {
   beforeAll(async () => {
     askedLog = join(dir, "asked.log");
     const syncs = [{ workspaceId: "ws_a", backlog: "github", repository: "acme/app" }, { workspaceId: "ws_o", backlog: "github", repository: "acme/other" }, { workspaceId: "ws_l", backlog: "local", repository: null }];
-    const code = `const { appendFileSync } = require("node:fs"); const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); appendFileSync(${JSON.stringify(askedLog)}, "."); return Response.json({ syncs: ${JSON.stringify(syncs)}, items: [] }); } }); console.log(s.port);`;
+    const code = `const { appendFileSync } = require("node:fs"); const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => { if (new URL(req.url).pathname === "/api/github/wait") return Response.json({ until: null }); if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); appendFileSync(${JSON.stringify(askedLog)}, "."); return Response.json({ syncs: ${JSON.stringify(syncs)}, items: [] }); } }); console.log(s.port);`;
     server = Bun.spawn([process.execPath, "-e", code], { stdout: "pipe", stderr: "inherit" });
     const reader = (server.stdout as ReadableStream<Uint8Array>).getReader();
     port = Number(new TextDecoder().decode((await reader.read()).value).trim());
@@ -649,7 +649,7 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
   async function inTree(mergeGate: string | undefined, env: Record<string, string | undefined>, argv: string[], appDown = false, config: object = {}, headNow: string | null = GRANTED_HEAD, headLater?: string, noWrite?: string) {
     const tree = mkdtempSync(join(tmpdir(), "ops-kit.gh-guard.merge."));
     const asked: string[] = [];
-    const app = appDown ? null : Bun.serve({ port: 0, fetch: (req) => { if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); const u = new URL(req.url); asked.push(u.pathname + u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "merge" && u.searchParams.get("taskId") === "t1" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === GRANTED_HEAD }); } });
+    const app = appDown ? null : Bun.serve({ port: 0, fetch: (req) => { if (new URL(req.url).pathname === "/api/github/wait") return Response.json({ until: null }); if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); const u = new URL(req.url); asked.push(u.pathname + u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "merge" && u.searchParams.get("taskId") === "t1" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === GRANTED_HEAD }); } });
     try {
       const fake = join(tree, "bin");
       mkdirSync(fake);
@@ -1126,8 +1126,8 @@ describe("github call: the front tells the app what a Task's gh did", () => {
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => (got.push({ url: new URL(req.url).pathname, auth: req.headers.get("authorization"), body: await req.json().catch(() => null) }), answer(req)) });
     return { got, url: `http://127.0.0.1:${server.port}/api/backlog`, stop: () => server.stop(true) };
   };
-  const runAsync = async (env: Record<string, string | undefined>) => {
-    const p = Bun.spawn([GUARD, "pr", "list", "-R", "o/r", "--search", "secret-looking-query"], { cwd: dir, env: { ...process.env, OPS_KIT_GH_RECORDED: undefined, ...env, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${dir}:${process.env.PATH}` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const runAsync = async (env: Record<string, string | undefined>, argv = ["pr", "list", "-R", "o/r", "--search", "secret-looking-query"], behind = dir) => {
+    const p = Bun.spawn([GUARD, ...argv], { cwd: dir, env: { ...process.env, OPS_KIT_GH_RECORDED: undefined, ...env, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${behind}:${process.env.PATH}` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { out, err, code };
   };
@@ -1138,9 +1138,9 @@ describe("github call: the front tells the app what a Task's gh did", () => {
     try {
       const r = await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key, OPS_KIT_TASK_ID: "task-7" });
       expect(r).toEqual({ out: "from gh\n", err: "", code: 3 });
-      expect(d.got).toHaveLength(1);
-      expect(d.got[0]).toMatchObject({ url: "/api/ops/github-calls", auth: "Bearer k-1", body: { op: "pr list", kind: "call", repo: "o/r", ok: false, taskId: "task-7", cost: null, remaining: null } });
-      expect(JSON.stringify(d.got[0]!.body)).not.toContain("secret-looking-query");
+      expect(d.got.filter((g) => g.url !== "/api/github/wait")).toHaveLength(1);
+      expect(d.got.find((g) => g.url === "/api/ops/github-calls")).toMatchObject({ url: "/api/ops/github-calls", auth: "Bearer k-1", body: { op: "pr list", kind: "call", repo: "o/r", ok: false, taskId: "task-7", cost: null, remaining: null } });
+      expect(JSON.stringify(d.got.map((g) => g.body))).not.toContain("secret-looking-query");
     } finally {
       d.stop();
     }
@@ -1156,7 +1156,7 @@ describe("github call: the front tells the app what a Task's gh did", () => {
     const refusing = daemon(() => new Response("no", { status: 500 }));
     try {
       expect(await runAsync({ BACKLOG_URL: refusing.url, BACKLOG_TOKEN_FILE: key })).toEqual(baseline);
-      expect(refusing.got).toHaveLength(1);
+      expect(refusing.got.map((g) => g.url)).toEqual(["/api/github/wait", "/api/ops/github-calls"]);
     } finally {
       refusing.stop();
     }
@@ -1176,7 +1176,63 @@ describe("github call: the front tells the app what a Task's gh did", () => {
     const d = daemon(() => new Response("{}", { status: 202 }));
     try {
       expect(await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key, OPS_KIT_GH_RECORDED: "1" })).toEqual({ out: "from gh\n", err: "", code: 3 });
-      expect(d.got).toEqual([]);
+      expect(d.got.filter((g) => g.url !== "/api/github/wait")).toEqual([]);
+    } finally {
+      d.stop();
+    }
+  });
+
+  test("a read waits for the app's GitHub wait", async () => {
+    const until = Date.now() + 600_000;
+    let waiting = true;
+    const d = daemon((req) => (new URL(req.url).pathname === "/api/github/wait" && req.method === "GET" ? Response.json(waiting ? { until, reason: "secondary" } : { until: null }) : new Response("{}", { status: 202 })));
+    const env = { BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key };
+    const read = ["pr", "view", "1", "-R", "o/r"];
+    const calledGh = () => existsSync(log);
+    try {
+      // while it waits: the read does not reach gh, and ends with the reason and the time; a write goes
+      if (existsSync(log)) rmSync(log);
+      const r = await runAsync(env, read);
+      expect(r.code).toBe(1);
+      expect(r.out).toBe("");
+      expect(r.err).toContain(`GitHub の利用制限（secondary）のため ${new Date(until).toISOString()} まで照会しません`);
+      expect(calledGh()).toBe(false);
+      // a read that never asks GitHub's API (the login kept here, gh's version) goes while it waits
+      for (const local of [["auth", "token"], ["--version"], ["pr", "view", "--help"], ["issue", "list", "-h"]]) expect((await runAsync(env, local)).out).toBe("from gh\n");
+      // a `-h` that may be a value (after a flag, after `--`) is no help: the read is held
+      if (existsSync(log)) rmSync(log);
+      for (const held of [["issue", "list", "--search", "-h"], ["search", "issues", "--", "-h"]]) expect((await runAsync(env, held)).code).toBe(1);
+      expect(calledGh()).toBe(false);
+      const w = await runAsync(env, ["pr", "comment", "1", "-R", "o/r", "-b", "hi"]);
+      expect([w.code, w.out]).toEqual([3, "from gh\n"]);
+      expect(JSON.parse(readFileSync(log, "utf8")).argv).toEqual(["pr", "comment", "1", "-R", "o/r", "-b", "hi"]);
+      // no wait: the read goes, with gh's own output and exit code
+      waiting = false;
+      expect(await runAsync(env, read)).toEqual({ out: "from gh\n", err: "", code: 3 });
+      // the app not reached, or refusing: the same as with no app at all
+      const baseline = await runAsync(bare, read);
+      const gone = daemon(() => new Response("{}"));
+      const goneUrl = gone.url;
+      gone.stop();
+      expect(await runAsync({ BACKLOG_URL: goneUrl, BACKLOG_TOKEN_FILE: key }, read)).toEqual(baseline);
+    } finally {
+      d.stop();
+    }
+  }, 30_000);
+
+  test("a limit a read meets is told to the app as its kind and time only, and gh's stderr and exit code are relayed", async () => {
+    const limited = mkdtempSync(join(dir, "limited."));
+    writeFileSync(join(limited, "gh"), '#!/bin/sh\necho "first line" >&2\nsleep 0.3\necho "gh: API rate limit exceeded for token ghp_xxx (HTTP 429)" >&2\nexit 1\n', { mode: 0o755 });
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    try {
+      const r = await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key }, ["pr", "view", "1", "-R", "o/r", "--json", "title"], limited);
+      expect(r).toEqual({ out: "", err: "first line\ngh: API rate limit exceeded for token ghp_xxx (HTTP 429)\n", code: 1 });
+      expect(d.got.filter((g) => g.url === "/api/github/wait" && g.body !== null)).toEqual([expect.objectContaining({ body: { kind: "primary", until: null } })]);
+      // a 4xx whose message only has outage-like words is the request's own: nothing is told
+      writeFileSync(join(limited, "gh"), '#!/bin/sh\necho "gh: Validation Failed: timeout must be a number (HTTP 422)" >&2\nexit 1\n', { mode: 0o755 });
+      const told = d.got.length;
+      expect((await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key }, ["pr", "view", "1", "-R", "o/r"], limited)).code).toBe(1);
+      expect(d.got.slice(told).filter((g) => g.url === "/api/github/wait" && g.body !== null)).toEqual([]);
     } finally {
       d.stop();
     }

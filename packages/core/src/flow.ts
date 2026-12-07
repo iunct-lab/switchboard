@@ -552,11 +552,13 @@ export async function flowView(gh: GhRunner, workspaces: FlowWorkspace[], db: Db
 export class FlowCache {
   private held: { view: FlowView; scope: string } | null = null;
   private reading: Promise<FlowView> | null = null;
-  constructor(private readonly read: (now: number) => Promise<FlowView>, private readonly scope: () => string = () => "", private readonly ttlMs = 3_600_000, private readonly clock = () => Date.now()) {}
+  constructor(private readonly read: (now: number) => Promise<FlowView>, private readonly scope: () => string = () => "", private readonly ttlMs = 3_600_000, private readonly clock = () => Date.now(), private readonly holding: () => boolean = () => false) {}
 
+  /** `refresh`: an owner's action, never held back. A read that is not one returns what is held, whatever its age, while `holding` (the foreground's share of GitHub's limit is kept); nothing held yet = it reads. */
   async get(refresh = false): Promise<FlowView> {
     const now = this.clock();
     const scope = this.scope();
+    if (!refresh && this.held && this.held.scope === scope && this.holding()) return this.held.view;
     if (!refresh && this.held && this.held.scope === scope && now - this.held.view.fetchedAt < this.ttlMs) return this.held.view;
     if (!this.reading) {
       const reading = this.read(now).then((v) => {

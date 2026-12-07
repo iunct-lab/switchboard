@@ -4,6 +4,7 @@
  * the queue timers `stopArmedQueues` clears, the syncs). A test file imports what it uses and calls its family's
  * `use…` once at its top, so no file depends on another having run. Three families, in the order below.
  */
+import { GithubGate } from "./github-gate.ts";
 import { beforeAll, afterAll, beforeEach, afterEach, expect } from "bun:test";
 import { mkdtempSync, existsSync, mkdirSync, readdirSync, symlinkSync, rmSync, cpSync, writeFileSync } from "node:fs";
 import { join, delimiter } from "node:path";
@@ -651,7 +652,9 @@ export const commentStoredIssue: typeof commentWindowed = (db, source, n, text, 
 const syncs: BacklogSync[] = [];
 
 export function makeSync(...args: ConstructorParameters<typeof BacklogSync>): BacklogSync {
-  const sync = new BacklogSync(...args);
+  // the daemon's `gh` is the one the gate wrapped: a test's fake is too, so its limits and outages are waited for as the daemon's are
+  const gate = new GithubGate(args[0], args[2]);
+  const sync = new BacklogSync(args[0], gate.wrap(args[1]), args[2], args[3], args[4], args[5], gate);
   syncs.push(sync);
   return sync;
 }

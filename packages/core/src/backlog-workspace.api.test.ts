@@ -9,6 +9,7 @@ import { startServer, type CoreServer } from "./server.ts";
 import { importing } from "../fixtures/github-import.ts";
 import { otherRepoRules } from "./backlog-prompt.ts";
 import { type GhRunner, projectOf } from "./backlog-gh.ts";
+import { flowWorkspaces } from "./server/backlog-read.ts";
 import { DEV_FLOW_OFF } from "./server/helpers.ts";
 import { FAKE_ORIGIN, boot, fakeGh, holdingClaude, refreshed, useBacklogDaemon } from "./api-test-harness.ts";
 
@@ -78,6 +79,14 @@ test("devFlow: a workspace that does not use the development flow is out of the 
   expect((await patch(true)).status).toBe(200);
   expect(await syncIds()).toContain(meta.id);
   expect(((await (await fetch(`${base}/api/tasks`)).json()) as Array<{ id: string }>).map((t) => t.id)).toContain(taskId);
+});
+
+test("devFlow: the flow's workspace list (the 取り込み前 line, the unread count) leaves out a workspace that does not use the development flow", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
+  expect(flowWorkspaces({ db: core!.db }).map((w) => w.id)).toContain(meta.id);
+  await fetch(`${base}/api/workspaces/${meta.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ devFlow: false }) });
+  expect(flowWorkspaces({ db: core!.db }).map((w) => w.id)).not.toContain(meta.id);
 });
 
 describe("otherRepoRules: the scripts/setup of the repository", () => {

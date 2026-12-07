@@ -43,6 +43,7 @@ import type { HostIdle, IdleInput } from "../hostidle.ts";
 import type { RunnerLogins } from "../runnerlogin.ts";
 import type { DeviceAuths } from "../deviceauth.ts";
 import type { StartServerOptions } from "../server.ts";
+import type { GithubGate } from "../github-gate.ts";
 import type { ScanSummary } from "../secretscan.ts";
 import type { DockerdIdle } from "../dockerd-idle.ts";
 
@@ -375,6 +376,8 @@ export interface ServerContext {
   /** The runner for GitHub as given (`opts.gh`, which `startServer` fills with `noGh` when it is given none), without the measuring that `opts.gh` has from setupGithubCalls on: BacklogSync measures through `githubCalls.sink` itself. */
   readonly ghRaw: GhRunner;
   readonly githubCalls: GithubCallLog;
+  /** The one place the daemon's GitHub waits (a limit, an outage) live; `opts.gh` and `ghRaw` are the runner it wrapped. */
+  readonly githubGate: GithubGate;
   apiRequests: ApiRequestRow[];
   apiRequestsFailed: boolean;
   readonly flushApiRequests: () => void;

@@ -17,6 +17,8 @@ export const read = (path: string): string | undefined => {
 };
 
 export const HOME_MARK = "SWITCHBOARD_DAEMON_HOME";
+/** The database file of the daemon that started this process (it can sit outside the home: `SWITCHBOARD_DB`). */
+export const DB_MARK = "SWITCHBOARD_DAEMON_DB";
 
 /** What the daemon itself started a process for (`judge` = a scoring / rubric / suggestion turn), for the load sampler. */
 export const DAEMON_JOB_MARK = "SWITCHBOARD_DAEMON_JOB";
