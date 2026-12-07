@@ -25,7 +25,7 @@ import { forgetPresets, presetRow } from "../presets.ts";
 import { isAdkRunner, listedRunners, shadowCandidates } from "../runners.ts";
 import { CustomRunnersSection } from "./CustomRunners.tsx";
 import { githubSyncText, issueArtifactsShown } from "../backlogSync.ts";
-import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./WorkspaceDevFlow.tsx";
+import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./WorkspaceDevFlow.tsx"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { Knowledge } from "./Knowledge.tsx";
 import { ShadowDefaultCard } from "./ShadowDefaultCard.tsx";
 import { WorkspaceCard } from "./WorkspaceCard.tsx";
@@ -647,7 +647,7 @@ export function SweepSlots(props: { onError: (msg: string) => void; flowLimit: n
     if (a) setFlowDraft(shareText(a.flow.limit));
   };
   // the actuals are read when the card opens and after each save, not on a timer
-  const load = () => Promise.all([api.workspaces(), api.backlogAllocation().catch(() => null)]).then(([list, a]) => show(list, a));
+  const load = () => Promise.all([api.workspaces(), api.backlogAllocation().catch(() => null)]).then(([list, a]) => show(devFlowWorkspaces(list), a));
   useEffect(() => {
     load().catch((e) => props.onError(String(e.message ?? e)));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps

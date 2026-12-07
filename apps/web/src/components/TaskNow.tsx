@@ -6,7 +6,7 @@ import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { task as m } from "../i18n/task.ts";
 import { OverviewReader, refreshOutcome, unchangedMessage } from "../taskOverview.ts";
-import { chainRows, nowRows, oddWaits, type ChainRow } from "../taskNow.ts";
+import { askJobRows, chainRows, nowRows, oddWaits, pbiHoldRows, type ChainBlock, type ChainRow } from "../taskNow.ts";
 import { TaskAsks } from "./TaskAsks.tsx";
 
 /** One step's open button: a Task of the app opens on its own screen, a page outside in a new tab; none when the step opens nowhere. */
@@ -17,6 +17,21 @@ function OpenLink(props: { row: ChainRow; onOpenTask?: (id: string) => void }) {
     <button className="ghost link" onClick={() => props.onOpenTask?.(link.taskId)}>{linkLabel}</button>
   ) : (
     <a className="link" href={link.url} target="_blank" rel="noreferrer noopener">{linkLabel}</a>
+  );
+}
+
+/** One way as the lines with the source on top, and the line of the Task itself under them. */
+function ChainList(props: { c: ChainBlock; onOpenTask?: (id: string) => void }) {
+  return (
+    <ol className="chain-list">
+      {props.c.rows.map((r) => (
+        <li key={r.key} className="chain-row">
+          <span className="chain-text">{r.text}</span>
+          <OpenLink row={r} onOpenTask={props.onOpenTask} />
+        </li>
+      ))}
+      {props.c.self && <li className="chain-row chain-self"><span className="chain-text">{props.c.self}</span></li>}
+    </ol>
   );
 }
 
@@ -77,11 +92,22 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
   const rows = nowRows(props.task, o, now, props.stopMark);
   const odds = oddWaits(asks, props.task, now, props.stopMark, o?.chains);
   // the way to what holds it: for a Task on hold, and for one the person is asked about for a wait that did not go as it should
-  const chains = taskLane(props.task, props.stopMark ?? undefined, now) === "waits" || odds.length > 0 ? chainRows(o?.chains ?? [], now) : [];
+  const own = (o?.chains ?? []).filter((c) => c.from === "task");
+  const chains = taskLane(props.task, props.stopMark ?? undefined, now) === "waits" || odds.length > 0 ? chainRows(own, now) : [];
+  // the way from the wait of the PBI the Task ran (the app's records, never the summary's sentences)
+  const pbiHold = pbiHoldRows(o?.chains ?? [], now);
   return (
     <div className="task-now" hidden={props.hidden}>
       {/* the shown one of the two tells the screen whether its one-press replies stand beside a question's choices */}
       <TaskAsks task={props.task} stops={props.stops} pick={nowAsks} always hidden={props.hidden} onError={props.onError} onChoices={props.onChoices} onRead={setAsks} />
+      {nowAsks(asks, props.task.id).map((a) => {
+        const rows = askJobRows(a, o?.jobs ?? []);
+        return rows.length > 0 && (
+          <ul key={a.id} className="now-ask-jobs" data-ask-jobs={a.id}>
+            {rows.map((r) => <li key={r.key}>{r.text}</li>)}
+          </ul>
+        );
+      })}
       {odds.map((odd) => (
         <div key={odd.askId} className="now-odd">
           {odd.what && <span>{odd.what}</span>}
@@ -103,17 +129,13 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
         {chains.length > 0 && (
           <div className="ov-block now-chain" aria-label={t(m.chainLabel)}>
             <h4>{t(m.chainHeading)}</h4>
-            {chains.map((c) => (
-              <ol key={c.key} className="chain-list">
-                {c.rows.map((r) => (
-                  <li key={r.key} className="chain-row">
-                    <span className="chain-text">{r.text}</span>
-                    <OpenLink row={r} onOpenTask={props.onOpenTask} />
-                  </li>
-                ))}
-                <li className="chain-row chain-self"><span className="chain-text">{c.self}</span></li>
-              </ol>
-            ))}
+            {chains.map((c) => <ChainList key={c.key} c={c} onOpenTask={props.onOpenTask} />)}
+          </div>
+        )}
+        {pbiHold.length > 0 && (
+          <div className="ov-block now-chain now-pbi-hold" aria-label={t(m.chainPbiHoldLabel)}>
+            <h4>{t(m.chainPbiHoldHeading)}</h4>
+            {pbiHold.map((c) => <ChainList key={c.key} c={{ ...c, self: "" }} onOpenTask={props.onOpenTask} />)}
           </div>
         )}
         {rows.done.length > 0 && (

@@ -219,6 +219,7 @@ export function overviewOf(task: Task, events: EventEnvelope[], backlog: Overvie
     summary: null,
     sinceSummary: tools,
     chains: [],
+    jobs: [],
     // the last turn only: the next message of the person starts a turn that begins after it
     stopUnread: unread && turns.length > 0 && unread.at >= turns.at(-1)!.startedAt ? unread : null,
   }, caps.bytes);

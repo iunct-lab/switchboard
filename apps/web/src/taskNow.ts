@@ -1,4 +1,4 @@
-import { taskLane, waitNamesCondition, type Ask, type ChainStep, type JobKind, type Task, type TaskOverview, type TaskStopMark, type WaitChain } from "@switchboard/protocol";
+import { taskLane, waitNamesCondition, type Ask, type ChainStep, type JobKind, type JobStatus, type Task, type TaskOverview, type TaskStopMark, type WaitChain } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { common } from "./i18n/common.ts";
 import { home } from "./i18n/home.ts";
@@ -11,8 +11,10 @@ import { overviewRows } from "./taskOverview.ts";
  * conversation for one that runs or has ended. A Cloud Task has no records to make the situation from, so it opens on
  * the conversation. A held wait (a 待機中 Task past its limit) is 待機中 here too: the lane without the time is enough, both read 「いま」.
  */
-export function firstTab(task: Pick<Task, "status" | "reviewedAt" | "outcome" | "queuedAt" | "resumeAt" | "executionMode">): "now" | "chat" {
+export function firstTab(task: Pick<Task, "status" | "reviewedAt" | "outcome" | "queuedAt" | "resumeAt" | "executionMode">, hold?: { keys: string[] } | null): "now" | "chat" {
   if (task.executionMode === "cloud") return "chat";
+  // an ended Task whose PBI still waits for something open (the detail's `pbiHold`) opens on 「いま」 too
+  if (hold && hold.keys.length > 0) return "now";
   const lane = taskLane(task);
   return lane === "needs" || lane === "waits" ? "now" : "chat";
 }
@@ -37,6 +39,23 @@ export function nowRows(task: Pick<Task, "status" | "reviewedAt" | "outcome" | "
     /** The line that says the Task's stop report could not be read; null = it was read, or a later turn started. */
     stopUnread: o?.stopUnread ? t(m.nowStopUnread, { why: o.stopUnread.why }) : null,
   };
+}
+
+const jobStateWord = (status: JobStatus): string => (status === "running" ? t(m.chainJobRunning) : status === "pass" ? t(m.chainJobPass) : t(m.chainJobFailed));
+
+/**
+ * The jobs a question's stop waited for (its `job#<id>` conditions), one line each in the way's words (`見直し PR #4 · 通った`),
+ * from the jobs table's record as the overview gives it; a condition whose job is not in `jobs` has no line, so a question
+ * with no job names none. The stop's own sentence is never read.
+ */
+export function askJobRows(ask: Pick<Ask, "conditions">, jobs: TaskOverview["jobs"]): { key: string; text: string }[] {
+  const rows: { key: string; text: string }[] = [];
+  for (const c of ask.conditions) {
+    const id = /^job#(\d+)$/.exec(c.key)?.[1];
+    const job = id === undefined ? undefined : jobs.find((j) => j.id === Number(id));
+    if (job && !rows.some((r) => r.key === c.key)) rows.push({ key: c.key, text: `${t(m.chainJob, { kind: JOB_WORD[job.kind](), pr: job.pr })} · ${jobStateWord(job.status)}` });
+  }
+  return rows;
 }
 
 /** Where a step of the way opens: a Task of the app (its screen), or a page outside (a PR, an Issue: a new tab). */
@@ -81,14 +100,14 @@ function stepRow(step: ChainStep, i: number, now: number): ChainRow {
   const key = `${i}:${step.kind}`;
   switch (step.kind) {
     case "task":
-      return { key, text: t(m.chainTask, { title: step.title, state: laneWord(step.state) }), link: { taskId: step.taskId }, linkLabel: t(m.chainOpen) };
+      return { key, text: t(m.chainTask, { title: step.title, state: laneWord(step.state), span: waitSpan(now - step.since) }), link: { taskId: step.taskId }, linkLabel: t(m.chainOpen) };
     case "wait": {
       const what = waitWord(step.wait.key, step.wait.label);
       const url = webUrl(step.url);
       return { key, text: t(m.chainWaiting, { what, span: waitSpan(now - step.wait.since) }), link: url ? { url } : null, linkLabel: url ? t(m.chainOpen) : null };
     }
     case "job": {
-      const state = step.position !== null ? t(m.chainJobQueued, { n: step.position }) : step.status === "running" ? t(m.chainJobRunning) : step.status === "pass" ? t(m.chainJobPass) : t(m.chainJobFailed);
+      const state = step.position !== null ? t(m.chainJobQueued, { n: step.position }) : jobStateWord(step.status);
       return { key, text: `${t(m.chainJob, { kind: JOB_WORD[step.jobKind](), pr: step.pr })} · ${state}`, link: null, linkLabel: null };
     }
     case "holder":
@@ -97,6 +116,11 @@ function stepRow(step: ChainStep, i: number, now: number): ChainRow {
       const url = webUrl(step.url);
       const link = step.taskId ? { taskId: step.taskId } : url ? { url } : null;
       return { key, text: t(m.chainAsk), link, linkLabel: link ? t(m.chainToAsk) : null };
+    }
+    case "pbi": {
+      const url = webUrl(step.url);
+      const text = step.status === null ? t(m.chainPbiNoStatus, { n: step.number, title: step.title, unchecked: step.unchecked }) : t(m.chainPbi, { n: step.number, title: step.title, status: step.status, unchecked: step.unchecked });
+      return { key, text, link: url ? { url } : null, linkLabel: url ? t(m.chainToPbi) : null };
     }
     case "end":
       return { key, text: step.why === "unknown" ? t(m.chainEndUnknown) : step.why === "loop" ? t(m.chainEndLoop) : t(m.chainEndDepth), link: null, linkLabel: null };
@@ -113,6 +137,11 @@ export function chainRows(chains: WaitChain[], now: number): ChainBlock[] {
     const label = c.steps.find((s) => s.kind === "wait")?.wait.label ?? c.key;
     return { key: c.key, rows: [...c.steps].reverse().map((s, i) => stepRow(s, i, now)), self: t(m.chainSelf, { what: waitWord(c.key, label) }) };
   });
+}
+
+/** The ways that start from the PBI the Task ran (`from: "pbi"`), as lines; the Task's own waits' ways are `chainRows` of the rest. */
+export function pbiHoldRows(chains: WaitChain[], now: number): ChainBlock[] {
+  return chainRows(chains.filter((c) => c.from === "pbi"), now);
 }
 
 /** A wait the person is asked about because it did not go as it should (the mark of the question, as the daemon made it). */

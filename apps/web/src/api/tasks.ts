@@ -3,6 +3,8 @@ import type { EventsArchive } from "../events-archive.ts";
 import { req } from "./request.ts";
 
 export interface TaskDetail {
+  /** What the PBI this Task ran waits for, when this is its newest stage Task and it has ended; null = none. */
+  pbiHold: { pbi: number; keys: string[] } | null;
   localContinuations: Task[];
   sourceCloudTask: Task | null;
   task: Task;

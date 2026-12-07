@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "./i18n.ts";
 import { app } from "./i18n/app.ts";
 import { home } from "./i18n/home.ts";
+import { taskLane } from "@switchboard/protocol";
 import type { DeviceAuthView, EventEnvelope, LedgerSummary, PendingApproval, ServerMessage, Task, TaskListItem, TaskStopMark, TaskSummary, TeleportProgress, TerminalStatus, Workspace } from "@switchboard/protocol";
 import { APPROVALS_SOCKET_WAIT_MS, applyApprovalEvent, mergeFetched, readApprovalsAtLaunch, readAtTurnEnd } from "./approvals.ts";
 import { sendStartsWithoutWait } from "./deviceAuth.ts";
@@ -479,6 +480,13 @@ export function App() {
     // not before the page is let in: a Task URL opened logged out reads it after the login, not into a 401 banner
     if (authorized && view.name === "task" && !details[view.id] && !missing.has(view.id)) void loadTask(view.id);
   }, [authorized, view, details, missing, loadTask]);
+  // An ended stage Task's PBI hold changes without a turn of its own (the PR it waits for merges, the PBI closes): a held
+  // detail is read again (the rest only, ?limit=0) when such a Task is opened, so its first tab follows the hold as it is now
+  useEffect(() => {
+    if (view.name !== "task") return;
+    const d = detailsRef.current[view.id];
+    if (d?.task.stage && taskLane(d.task) === "ended") refreshTaskMeta(view.id);
+  }, [view, refreshTaskMeta]);
   // A wait exists only while a command of a turn runs: asked once for a running Task (the WebSocket brings the rest),
   // never for a finished one (opening it costs no extra request).
   const openStatus = view.name === "task" ? tasks.find((t) => t.id === view.id)?.status : undefined;

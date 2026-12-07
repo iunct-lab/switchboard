@@ -903,6 +903,7 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .now-headline { font-size: 14px; }
 /* a wait that did not go as it should: why, what holds it, how long, and the button to the source; the way to the source under the headline */
 .now-odd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
+.now-ask-jobs { margin: 0; padding: 0 0 0 4px; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 0.9em; min-width: 0; overflow-wrap: anywhere; }
 .now-odd .ghost.link, .chain-row .ghost.link { padding: 0; }
 .chain-list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 4px; }
 .chain-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; overflow-wrap: anywhere; }

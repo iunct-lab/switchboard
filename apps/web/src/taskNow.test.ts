@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, ChainStep, WaitRecord, Task, TaskOutcome, TaskOverview, TaskStatus, WaitChain } from "@switchboard/protocol";
-import { chainRows, firstTab, nowRows, oddWaits } from "./taskNow.ts";
+import { askJobRows, chainRows, firstTab, nowRows, oddWaits, pbiHoldRows } from "./taskNow.ts";
 import { waitsOf } from "../../../packages/core/src/waits.ts";
 
 const NOW = Date.UTC(2026, 11, 3, 3, 0, 0);
@@ -15,6 +15,7 @@ const overview = (summary: TaskOverview["summary"], sinceSummary = 0): TaskOverv
   summary,
   sinceSummary,
   chains: [],
+  jobs: [],
   stopUnread: null,
 });
 const stored = (over: Partial<NonNullable<TaskOverview["summary"]>> = {}): NonNullable<TaskOverview["summary"]> => ({
@@ -37,6 +38,15 @@ describe("最初のタブ", () => {
     expect(firstTab(task("done", "finished"))).toBe("chat"); // 終了
     expect(firstTab(task("done", "needs_action", { reviewedAt: 5 }))).toBe("chat"); // 確認済み = 終了
     expect(firstTab(task("aborted", "needs_action"))).toBe("chat");
+  });
+
+  test("an ended Task whose PBI still waits opens on 「いま」; with no hold, or the PBI closed (the API says null), the conversation", () => {
+    expect(firstTab(task("done", "finished"), { keys: ["pr#9"] })).toBe("now");
+    expect(firstTab(task("done", "finished"), null)).toBe("chat");
+    expect(firstTab(task("done", "finished"), undefined)).toBe("chat");
+    expect(firstTab(task("done", "finished"), { keys: [] })).toBe("chat");
+    expect(firstTab(task("running", "needs_action"), { keys: ["pr#9"] })).toBe("now"); // a hold never takes 「いま」 away from a Task that has it
+    expect(firstTab(task("done", "finished", { executionMode: "cloud" }), { keys: ["pr#9"] })).toBe("chat");
   });
 
   test("a Cloud Task has no records to make the situation from: the conversation", () => {
@@ -79,13 +89,13 @@ test("a Task whose wait is past its limit is 要対応 in the lists, and 「い�
 
 const HOUR = 3_600_000;
 const wait = (key: string, label = key, url: string | null = null): ChainStep => ({ kind: "wait", wait: { kind: "depends", key, label, since: NOW - 2 * HOUR }, url });
-const chain = (key: string, steps: ChainStep[]): WaitChain => ({ key, steps });
-const peer = (taskId: string, title: string, state: "needs" | "active" | "waits" | "ended" = "waits"): ChainStep => ({ kind: "task", taskId, title, state });
+const chain = (key: string, steps: ChainStep[], from: WaitChain["from"] = "task"): WaitChain => ({ from, key, steps });
+const peer = (taskId: string, title: string, state: "needs" | "active" | "waits" | "ended" = "waits"): ChainStep => ({ kind: "task", taskId, title, state, since: NOW - 3 * HOUR });
 
 describe("止めている元までの道筋", () => {
   test("the source is on top and the Task itself is the line under them; a question opens the Task that holds it", () => {
     const [b] = chainRows([chain("pr#9", [wait("pr#9", "PR #9", "https://example.test/pull/9"), peer("t2", "別の実装", "needs"), { kind: "ask", taskId: "t2", url: null }])], NOW);
-    expect(b!.rows.map((r) => r.text)).toEqual(["利用者への問い", "Task「別の実装」（要対応）", "PR #9 のマージ · 2 時間 待っている"]);
+    expect(b!.rows.map((r) => r.text)).toEqual(["利用者への問い", "Task「別の実装」（要対応・3 時間前から）", "PR #9 のマージ · 2 時間 待っている"]);
     expect(b!.rows[0]).toMatchObject({ link: { taskId: "t2" }, linkLabel: "問いへ移る" });
     expect(b!.rows[2]).toMatchObject({ link: { url: "https://example.test/pull/9" }, linkLabel: "開く" });
     expect(b!.self).toBe("この Task — PR #9 のマージ を待って止まっている");
@@ -93,7 +103,17 @@ describe("止めている元までの道筋", () => {
 
   test("a Task that is running is a line that opens its screen", () => {
     const [b] = chainRows([chain("pr#9", [wait("pr#9"), peer("t2", "動いている実装", "active")])], NOW);
-    expect(b!.rows[0]).toMatchObject({ text: "Task「動いている実装」（実行中）", link: { taskId: "t2" } });
+    expect(b!.rows[0]).toMatchObject({ text: "Task「動いている実装」（実行中・3 時間前から）", link: { taskId: "t2" } });
+  });
+
+  test("the PBI's ways are only the ones from the PBI: the owner's line has its state and since when, and a question opens", () => {
+    const own = chain("pr#1", [wait("pr#1"), peer("t3", "自分の待ち", "active")]);
+    const held = chain("pr#9", [wait("pr#9", "PR #9", "https://example.test/pull/9"), peer("t2", "持ち主の実装", "needs"), { kind: "ask", taskId: "t2", url: null }], "pbi");
+    const blocks = pbiHoldRows([own, held], NOW);
+    expect(blocks.map((b) => b.key)).toEqual(["pr#9"]);
+    expect(blocks[0]!.rows.map((r) => r.text)).toEqual(["利用者への問い", "Task「持ち主の実装」（要対応・3 時間前から）", "PR #9 のマージ · 2 時間 待っている"]);
+    expect(blocks[0]!.rows[0]).toMatchObject({ link: { taskId: "t2" }, linkLabel: "問いへ移る" });
+    expect(pbiHoldRows([own], NOW)).toEqual([]);
   });
 
   test("a job in line says its place, and the runs using the slots follow: one in line + two running = three lines", () => {
@@ -107,6 +127,13 @@ describe("止めている元までの道筋", () => {
     expect(b!.rows.map((r) => r.text)).toEqual(["使っている: typecheck", "使っている: local-ci（CI を回す Task）", "頼んだ仕事（見直し PR #12） · 順番待ち（2 番目）"]);
     expect(b!.rows[1]!.link).toEqual({ taskId: "t5" });
     expect(b!.rows[0]!.link).toBeNull();
+  });
+
+  test("a pbi step is worded with its Status and unchecked count, opens its Issue, and leaves the Status out when there is none", () => {
+    const pbi = (status: string | null, url: string | null) => chainRows([chain("pr#9", [{ kind: "pbi", number: 7240, title: "道筋", url, status, unchecked: 3 }])], NOW)[0]!.rows[0]!;
+    expect(pbi("In review", "https://github.com/o/r/issues/7240")).toMatchObject({ text: "PBI #7240 道筋（In review・未チェック 3 件）", link: { url: "https://github.com/o/r/issues/7240" }, linkLabel: "PBI へ移る" });
+    expect(pbi(null, null)).toMatchObject({ text: "PBI #7240 道筋（未チェック 3 件）", link: null, linkLabel: null });
+    expect(pbi("Done", "javascript:alert(1)").link).toBeNull();
   });
 
   test("a job not in line says what it is doing", () => {
@@ -124,7 +151,7 @@ describe("止めている元までの道筋", () => {
 
   test("a way of four Tasks is four lines under its end, source first; a wait's address that is not a web address opens nowhere", () => {
     const [b] = chainRows([chain("issue#1", [wait("issue#1", "Issue #1", "javascript:alert(1)"), peer("a", "A"), peer("b", "B"), peer("c", "C"), peer("d", "D"), { kind: "end", why: "depth" }])], NOW);
-    expect(b!.rows.map((r) => r.text)).toEqual(["ここから先は辿っていない", "Task「D」（待機中）", "Task「C」（待機中）", "Task「B」（待機中）", "Task「A」（待機中）", "Issue #1 が閉じる · 2 時間 待っている"]);
+    expect(b!.rows.map((r) => r.text)).toEqual(["ここから先は辿っていない", "Task「D」（待機中・3 時間前から）", "Task「C」（待機中・3 時間前から）", "Task「B」（待機中・3 時間前から）", "Task「A」（待機中・3 時間前から）", "Issue #1 が閉じる · 2 時間 待っている"]);
     expect(b!.rows[5]!.link).toBeNull();
   });
 
@@ -199,5 +226,25 @@ describe("停止の報告を読めなかった行", () => {
     expect(nowRows(task("done", "needs_action"), o, NOW).stopUnread).toBe("停止の報告を読めませんでした（JSON として読めません）");
     expect(nowRows(task("done", "needs_action"), overview(stored()), NOW).stopUnread).toBeNull();
     expect(nowRows(task("done", "needs_action"), null, NOW).stopUnread).toBeNull();
+  });
+});
+
+describe("問いの下の仕事の状態", () => {
+  const jobs: TaskOverview["jobs"] = [{ id: 7, kind: "review", pr: 4, status: "pass", endedAt: NOW }, { id: 8, kind: "local-ci", pr: 4, status: "running", endedAt: null }, { id: 9, kind: "gate", pr: 5, status: "aborted", endedAt: NOW }];
+  const stopAsk = (conditions: { key: string; value: string; met: boolean }[], next = "job#7 で進行中") => ({ id: "stop:x", kind: "stop", next, conditions }) as unknown as Ask;
+
+  test("a condition job#7 whose job passed reads 通った, whatever the stop's own sentence says", () => {
+    expect(askJobRows(stopAsk([{ key: "job#7", value: "done", met: false }]), jobs)).toEqual([{ key: "job#7", text: "頼んだ仕事（見直し PR #4） · 通った" }]);
+  });
+
+  test("each job has its own state word, in the order of the conditions; a duplicate condition makes one line", () => {
+    const rows = askJobRows(stopAsk([{ key: "job#8", value: "done", met: false }, { key: "job#9", value: "done", met: false }, { key: "job#8", value: "done", met: false }]), jobs);
+    expect(rows.map((r) => r.text)).toEqual(["頼んだ仕事（ローカル CI PR #4） · 動いている", "頼んだ仕事（マージ判定 PR #5） · 失敗で終わっている"]);
+  });
+
+  test("a question with no job condition, or whose job the record does not have, has no line", () => {
+    expect(askJobRows(stopAsk([{ key: "pr#4", value: "merged", met: false }]), jobs)).toEqual([]);
+    expect(askJobRows(stopAsk([{ key: "job#99", value: "done", met: false }]), jobs)).toEqual([]);
+    expect(askJobRows(stopAsk([]), jobs)).toEqual([]);
   });
 });
