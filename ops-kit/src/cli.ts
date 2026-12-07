@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { BACKLOG_USAGE, readRecords, repoName, runBacklog, triageUsage } from "./backlog-client.ts";
+import { BACKLOG_USAGE, githubWait, reportGithubFailure, readRecords, repoName, runBacklog, triageUsage } from "./backlog-client.ts";
 import { JOB_USAGE, runJob } from "./job-client.ts";
 import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
 import { runTask, TASK_USAGE } from "./task-client.ts";
@@ -245,7 +245,7 @@ function checkedRepo(env: Record<string, string | undefined>): string {
 
 /** The calls of ops-kit's own gh that are being told to the app; the process waits for them before it ends. */
 const posting: Array<Promise<void>> = [];
-const postingGh = () => realGh(undefined, (m) => void posting.push(postGithubCall(m, process.env)));
+const postingGh = () => realGh(undefined, (m) => void posting.push(postGithubCall(m, process.env)), process.env.BACKLOG_URL ? { waiting: () => githubWait(process.env), report: (kind, until) => reportGithubFailure(process.env, kind, until) } : undefined);
 
 export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: string) => void = console.log, err: (s: string) => void = console.error, sleep: (ms: number) => Promise<void> = Bun.sleep, env: Record<string, string | undefined> = process.env, glab: Sh = runGlab): Promise<number> {
   const args = [...argv];

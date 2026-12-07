@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { BaselineInput } from "@switchboard/protocol";
-import { BASELINE_MAX, CONFIG_MAX, RULES_MAX, baselineWarning, canAdopt, canRemove, canSaveConfig, canSaveRules, canStartBaseline, cloneRowText, configSourceLine, configUsedLabel, removalWarning } from "./workspaceAdd.ts";
+import { BASELINE_MAX, CONFIG_MAX, RULES_MAX, baselineWarning, canAdopt, canStartFlow, canRemove, canSaveConfig, canSaveRules, canStartBaseline, cloneRowText, configSourceLine, configUsedLabel, removalWarning } from "./workspaceAdd.ts";
 
 test("cloneRowText: cloning and failed rows", () => {
   expect(cloneRowText({ repo: "acme/app", path: "/srv/app", state: "cloning" })).toBe("acme/app を /srv/app に clone しています");
@@ -20,6 +20,14 @@ test("canRemove: the exact name, and nothing running", () => {
   expect(canRemove("app", { name: "app", running: 0 })).toBe(true);
   expect(canRemove("ap", { name: "app", running: 0 })).toBe(false);
   expect(canRemove("app", { name: "app", running: 1 })).toBe(false);
+});
+
+test("canAdopt / canStartFlow: a workspace that does not use the development flow offers neither", () => {
+  expect(canAdopt({ kind: "repo", upstream: undefined, devFlow: false })).toBe(false);
+  expect(canAdopt({ kind: "repo", upstream: undefined, devFlow: true })).toBe(true);
+  expect(canStartFlow({ devFlow: false })).toBe(false);
+  expect(canStartFlow({ devFlow: true })).toBe(true);
+  expect(canStartFlow({})).toBe(true);
 });
 
 test("canAdopt: a repository of your own, with or without GitHub", () => {

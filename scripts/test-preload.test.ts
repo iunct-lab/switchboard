@@ -1,6 +1,9 @@
 // test-reads: none
 import { expect, test } from "bun:test";
-import { queueWatch } from "./test-preload.ts";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { loadConfig } from "../packages/core/src/config.ts";
+import { isolateDaemonEnv, queueWatch } from "./test-preload.ts";
 
 const armed = (): Set<{ stopQueue(): void }> => (globalThis as unknown as Record<symbol, Set<{ stopQueue(): void }>>)[Symbol.for("switchboard.armed-queue-timers")]!;
 
@@ -60,4 +63,24 @@ test("a TaskManager is in the armed set until its queue is stopped, and never wi
     db.close();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("isolateDaemonEnv replaces the daemon's home with a temp folder and drops the db and supervised variables", () => {
+  const env: Record<string, string | undefined> = { SWITCHBOARD_HOME: "/home/someone/.switchboard", SWITCHBOARD_DB: "/home/someone/.switchboard/x.db", SWITCHBOARD_SUPERVISED: "1", KEEP: "1" };
+  const home = isolateDaemonEnv(env);
+  try {
+    expect(env.SWITCHBOARD_HOME).toBe(home);
+    expect(home.startsWith(tmpdir())).toBe(true);
+    expect([env.SWITCHBOARD_DB, env.SWITCHBOARD_SUPERVISED, env.KEEP]).toEqual([undefined, undefined, "1"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a test that forgets the home opens a temp db, and so does a child started with the process env", async () => {
+  expect(process.env.SWITCHBOARD_SUPERVISED).toBeUndefined();
+  expect(process.env.SWITCHBOARD_DB).toBeUndefined();
+  expect(loadConfig(process.env).dbPath.startsWith(tmpdir())).toBe(true);
+  const p = Bun.spawn([process.execPath, "-e", "console.log(process.env.SWITCHBOARD_HOME)"], { env: { ...process.env }, stdout: "pipe" });
+  expect((await new Response(p.stdout).text()).trim()).toBe(process.env.SWITCHBOARD_HOME!);
 });

@@ -1,4 +1,5 @@
 import { noWriteRefusal } from "./config.ts";
+import { ghReadsOnly } from "./gh-reads.ts";
 
 /**
  * Every call to GitHub goes through one GhClient, so the commands can be tested with fakeGh and never touch GitHub.
@@ -130,6 +131,21 @@ export class GithubRetryState {
     return { kind: c.kind, until };
   }
 
+  /**
+   * A wait a caller reports (a kind and, when GitHub told it, a time): it only adds or extends — a time at or before what
+   * stands is dropped, never shortened or cleared. No time, or one already past, = the same backoff `failed` gives.
+   */
+  extend(key: string, kind: "primary" | "secondary" | "transient", until: number | null): { until: number } {
+    const now = this.clock();
+    const w = this.waits.get(key);
+    const held = w && now < w.until ? w : null;
+    const tries = (held?.tries ?? 0) + 1;
+    const at = until !== null && until > now ? until : now + Math.min(this.maxMs, this.baseMs * 2 ** (tries - 1));
+    if (held && held.until >= at) return { until: held.until };
+    this.waits.set(key, { until: at, reason: kind, tries, at: now });
+    return { until: at };
+  }
+
   /** `startedAt`: when the call that succeeded began — one begun before a failure was recorded (or in its millisecond) does not clear it. */
   succeeded(key: string, startedAt: number): void {
     const w = this.waits.get(key);
@@ -139,6 +155,13 @@ export class GithubRetryState {
 
 /** The message a call refused while waiting carries: the reason and the time, nothing of the request. */
 export const waitMessage = (w: { until: number; reason: GithubFailure }) => `GitHub の${w.reason === "transient" ? "一時障害" : "利用制限"}（${w.reason}）のため ${new Date(w.until).toISOString()} まで照会しません`;
+
+/** The wait a refusal's text (`waitMessage`) carries; null = the text is not a refusal while waiting. */
+export function waitOfMessage(text: string): { until: number; reason: GithubFailure } | null {
+  const m = /GitHub の(?:一時障害|利用制限)（(primary|secondary|transient)）のため (\S+) まで照会しません/.exec(text);
+  const until = m ? Date.parse(m[2]!) : NaN;
+  return m && Number.isFinite(until) ? { until, reason: m[1] as GithubFailure } : null;
+}
 
 export const githubHost = () => process.env.GH_HOST || "github.com";
 
@@ -207,8 +230,8 @@ export const noCall = (op: string, kind: "shared" | "waited", at: number, failur
 export type MetricSink = (m: GithubCallMetric) => void;
 
 // A sink that records each call measures it itself: the front of `gh` (ops-kit/bin/gh) is told so by this variable and does not send the same call again
-async function spawn(state: GithubRetryState, sink: MetricSink | undefined, args: string[], stdin?: string, vars?: Record<string, unknown>): Promise<string> {
-  const wait = state.waiting(githubHost());
+async function spawn(state: GithubRetryState, sink: MetricSink | undefined, remote: RemoteWait | undefined, args: string[], stdin?: string, vars?: Record<string, unknown>): Promise<string> {
+  const wait = state.waiting(githubHost()) ?? (remote && readsOnly(args, stdin) ? await remote.waiting() : null);
   if (wait) {
     sink?.(noCall(opOf(args), "waited", state.now(), wait.reason));
     throw new GhError(waitMessage(wait), wait.reason);
@@ -218,31 +241,47 @@ async function spawn(state: GithubRetryState, sink: MetricSink | undefined, args
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   sink?.(callMetric(args, out, err, code, state.now(), vars));
   if (code !== 0) {
-    const failure = state.failed(githubHost(), responseOf(out, err));
+    const response = responseOf(out, err);
+    const failure = state.failed(githubHost(), response);
+    // the time sent is the one GitHub gave (null = none): this client's own backoff stays its own. A 4xx is the
+    // request's own fault, whatever words its message has: only a limit or an outage is told
+    const own = failure?.kind === "transient" && (response.status ?? 0) >= 400 && (response.status ?? 0) < 500;
+    if (remote && !own && (failure?.kind === "primary" || failure?.kind === "secondary" || failure?.kind === "transient")) await remote.report(failure.kind, retryAtFromResponse(response, state.now())?.at ?? null);
     throw new GhError(`gh ${args[0]} ${args[1] ?? ""} が失敗しました (exit ${code}): ${err.trim() || parseIncluded(out).body.trim()}`, failure?.kind ?? null);
   }
   state.succeeded(githubHost(), startedAt);
   return out;
 }
 
+/** The app's GitHub wait, as ops-kit's own calls share it with the daemon and the Tasks (`githubWait` / `reportGithubFailure` of backlog-client.ts). */
+export interface RemoteWait {
+  /** Null = no wait, or the app cannot be asked: the call goes. */
+  waiting(): Promise<{ until: number; reason: "primary" | "secondary" | "transient" } | null>;
+  /** The kind of a limit or an outage this client met and the time GitHub gave (null = none). */
+  report(kind: "primary" | "secondary" | "transient", until: number | null): Promise<void>;
+}
+
+/** Whether a call only reads: the wait refuses reads, a write goes (a GraphQL text with the word mutation in it counts as a write). */
+const readsOnly = (args: string[], stdin?: string) => ghReadsOnly(args) || (args[0] === "api" && args[1] === "graphql" && stdin !== undefined && !/\bmutation\b/i.test(stdin));
+
 /**
  * `state`: shared by the calls of one client, so a limit met by one call stops the next ones until GitHub's time.
- * `sink`: gets the measure of every call.
+ * `sink`: gets the measure of every call. `remote`: the app's wait, read before a read and told what this client met.
  */
-export function realGh(state = new GithubRetryState(), sink?: MetricSink): GhClient {
+export function realGh(state = new GithubRetryState(), sink?: MetricSink, remote?: RemoteWait): GhClient {
   return {
     async graphql(query, vars) {
-      const res = JSON.parse(parseIncluded(await spawn(state, sink, ["api", "graphql", "--include", "--input", "-"], JSON.stringify({ query, variables: vars }), vars)).body) as { data?: unknown; errors?: Array<{ message: string }> };
+      const res = JSON.parse(parseIncluded(await spawn(state, sink, remote, ["api", "graphql", "--include", "--input", "-"], JSON.stringify({ query, variables: vars }), vars)).body) as { data?: unknown; errors?: Array<{ message: string }> };
       if (res.errors?.length) throw new GhError(`GraphQL: ${res.errors.map((e) => e.message).join(" / ")}`);
       if (res.data === undefined || res.data === null) throw new GhError("GraphQL: data がありません");
       return res.data;
     },
     async api(path, opts = {}) {
       const args = ["api", path, "--include", "--method", opts.method ?? "GET"];
-      const out = parseIncluded(await spawn(state, sink, opts.body === undefined ? args : [...args, "--input", "-"], opts.body === undefined ? undefined : JSON.stringify(opts.body))).body;
+      const out = parseIncluded(await spawn(state, sink, remote, opts.body === undefined ? args : [...args, "--input", "-"], opts.body === undefined ? undefined : JSON.stringify(opts.body))).body;
       return out.trim() === "" ? null : JSON.parse(out);
     },
-    run: (args) => spawn(state, sink, args),
+    run: (args) => spawn(state, sink, remote, args),
   };
 }
 

@@ -798,6 +798,25 @@ function appRoot(env: Record<string, string | undefined>, f: Fetch, waitMs = 5_0
   return client({ ...env, BACKLOG_URL: base }, (url, init) => f(url, { ...init, signal: AbortSignal.timeout(waitMs) }));
 }
 
+/** The daemon's GitHub wait (GET /api/github/wait): `until` (epoch ms) and its reason; null = no wait, or the app cannot be asked (not reached, 4xx / 5xx, no answer in 2 seconds): the read goes on as it did. */
+export async function githubWait(env: Record<string, string | undefined>, f: Fetch = fetch): Promise<{ until: number; reason: "primary" | "secondary" | "transient" } | null> {
+  try {
+    const a = (await appRoot(env, f, 2_000)("GET", "/api/github/wait")) as { until?: unknown; reason?: unknown } | null;
+    // a time already past, or one a Date cannot hold, is no wait
+    if (typeof a?.until !== "number" || !Number.isFinite(new Date(a.until).getTime()) || a.until <= Date.now()) return null;
+    return { until: a.until, reason: a.reason === "secondary" || a.reason === "transient" ? a.reason : "primary" };
+  } catch {
+    return null;
+  }
+}
+
+/** Tells the app a limit or an outage a `gh` call met (POST /api/github/wait): the kind and the time GitHub gave, nothing of the call. Every failure is dropped. */
+export async function reportGithubFailure(env: Record<string, string | undefined>, kind: "primary" | "secondary" | "transient", until: number | null, f: Fetch = fetch): Promise<void> {
+  try {
+    await appRoot(env, f, 2_000)("POST", "/api/github/wait", { kind, until });
+  } catch {}
+}
+
 /**
  * How long the merge-grant read waits for the app. The app holds a GET /api/merge-grants while the person's words are
  * being read, for at most `CONSENT_WAIT_CAP_MS` (packages/core/src/server/merge-consent.ts, 110 seconds), and cannot be

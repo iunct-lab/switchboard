@@ -90,6 +90,21 @@ export function ghReadsOnly(argv: string[]): boolean {
 }
 
 /**
+ * Whether a command the list above counts as a read never asks GitHub's API: gh's own help (a command's too), version and completion, and
+ * `gh auth` (the login kept on this machine). A wait for GitHub does not hold these.
+ */
+export function ghLocalOnly(argv: string[]): boolean {
+  let i = 0;
+  for (; i < argv.length && argv[i]!.startsWith("-") && !READ_GROUPS.has(argv[i]!); i++) if (argv[i] === "-R" || argv[i] === "--repo") i++;
+  const group = argv[i];
+  // a command's own help (`gh pr view --help`) is gh's. Counted only where it surely stands as a flag: before `--`, and not
+  // right after another flag (which may take it as its value, `--search -h`); anywhere else the read is held
+  const end = argv.indexOf("--") < 0 ? argv.length : argv.indexOf("--");
+  for (let j = i + 1; j < end; j++) if ((argv[j] === "--help" || argv[j] === "-h") && !argv[j - 1]!.startsWith("-")) return true;
+  return group === undefined || group === "auth" || group === "help" || group === "version" || group === "--version" || group === "--help" || group === "completion";
+}
+
+/**
  * Set to `1` in the environment of a session on a machine that must not write to the forge (the app sets it for the
  * Tasks of a work machine). The check in front of `gh` then lets only reads through. A session can unset it — it is the
  * same OS user — so the credentials on such a machine must not be able to write either.

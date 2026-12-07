@@ -20,3 +20,7 @@ The prefix is not a constant in the UI: `GET /api/workspaces/:id/brief` (`packag
 
 - Checks run with `SWITCHBOARD_CHECKS_CHILD=1` in the environment and are off by default under `NODE_ENV=test` or inside such a child, so `bun test` inside the daemon never recurses.
 - A desktop shell: there is none (Tauri was not adopted, 2026-10-13; the single binary was closed as not planned, 2026-10-11). Running for real is under sb-rescue, above.
+
+## A daemon started inside Switchboard does not open the running daemon's database
+
+A Task or a job the daemon runs carries `SWITCHBOARD_DAEMON_HOME` and `SWITCHBOARD_DAEMON_DB`, the home and the database file of the daemon that started it (the file can sit outside the home through `SWITCHBOARD_DB`). If such a child starts a daemon (`main.ts`, so `bun run dev` too) or calls `startServer` on that same database (compared by real path, so a symlinked home or a relative path does not get around it), the start throws before the database is opened or snapshotted: migrations, seeding and sweeps would otherwise run against the live daemon's records. The daemon itself, an sb-rescue candidate and `bun run dev` have no such variable and start as before, and tools that read the database directly are not stopped. To run a server from a Task, boot it on a copy of the database passed through `SWITCHBOARD_HOME` (the `boot.ts` of the `verify-live-ui` skill).

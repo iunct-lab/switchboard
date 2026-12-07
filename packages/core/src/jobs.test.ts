@@ -1200,13 +1200,16 @@ describe("jobs", () => {
     expect(argvOf("claude", { model: "m1", effort: "high" })).toEqual(expect.arrayContaining(["--model", "m1", "--effort", "high"]));
     // the daemon's own wiring (setupJobs): settings → runnerChoice, read on every request
     let saved = Settings.parse({ defaultModel: { codex: "task-m" }, defaultEffort: { codex: "low" }, reviewModel: { codex: "m1" }, reviewEffort: { codex: "high" } });
-    const sc = { db, tasks: {}, savedAutoResume: () => false, settings: () => saved, githubBudget: { get: () => undefined }, cfg: { candidate: true, home: root, jobReviewIdleS: 900 }, opts: {}, localUrl: () => "http://127.0.0.1:1" } as unknown as Parameters<typeof setupJobs>[0];
+    const sc = { db, tasks: {}, savedAutoResume: () => false, settings: () => saved, githubBudget: { get: () => undefined }, cfg: { candidate: true, home: root, dbPath: join(root, "moved.db"), jobReviewIdleS: 900 }, opts: {}, localUrl: () => "http://127.0.0.1:1" } as unknown as Parameters<typeof setupJobs>[0];
     const choice = (r: RunnerId, m: string, e: string) => runnerChoice({ settings: () => saved, tasks: { checkEffort: () => undefined } } as never, r, m, e);
     Object.assign(sc, { runnerChoice: choice });
     setupJobs(sc);
     expect(sc.jobDeps.reviewChoice!("codex")).toMatchObject({ model: "m1", effort: "high" });
     saved = Settings.parse({ defaultModel: { codex: "task-m" }, defaultEffort: { codex: "low" } });
     expect(sc.jobDeps.reviewChoice!("codex")).toMatchObject({ model: "task-m", effort: "low" });
+    // a job carries the daemon's home and database, so a startServer it starts refuses the daemon's database
+    expect(sc.jobDeps.env.SWITCHBOARD_DAEMON_HOME).toBe(root);
+    expect(sc.jobDeps.env.SWITCHBOARD_DAEMON_DB).toBe(join(root, "moved.db"));
     // the recheck setting it hands the jobs: unset follows the review setting, a saved one wins
     expect(sc.jobDeps.recheckRunner!()).toBe("other");
     saved = Settings.parse({ reviewRunner: "same" });

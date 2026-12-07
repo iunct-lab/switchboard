@@ -3,7 +3,7 @@ import type { Task, Workspace, WorkspaceConfigView, WorkspaceRemoval } from "@sw
 import { api } from "../api/index.ts";
 import { type RunnerConfigView, type WorkspaceClone } from "../api/workspaces.ts";
 import { runnerConfigSummary } from "../foreignWorkspace.ts";
-import { CONFIG_MAX, RULES_MAX, baselineWarning, canAdopt, canRemove, canSaveConfig, canSaveRules, canStartBaseline, cloneRowText, configSourceLine, configUsedLabel, removalWarning } from "../workspaceAdd.ts";
+import { CONFIG_MAX, RULES_MAX, baselineWarning, canAdopt, canStartFlow, ownRepo, canRemove, canSaveConfig, canSaveRules, canStartBaseline, cloneRowText, configSourceLine, configUsedLabel, removalWarning } from "../workspaceAdd.ts";
 import { t } from "../i18n.ts";
 import { common as m } from "../i18n/common.ts";
 
@@ -89,9 +89,9 @@ function OwnRow(props: { workspace: Workspace; open: boolean; onOpen: (open: boo
     <>
       <div className="row" style={{ justifyContent: "flex-start" }}>
         {canAdopt(w) ? <button className="ghost" disabled={busy} onClick={() => run(() => api.adoptRepo(w.id))}>{t(m.adopt)}</button> : null}
-        <button className={open ? undefined : "ghost"} aria-expanded={open} onClick={() => props.onOpen(!open)}>{t(m.baseline)}</button>
+        {canStartFlow(w) ? <button className={open ? undefined : "ghost"} aria-expanded={open} onClick={() => props.onOpen(!open)}>{t(m.baseline)}</button> : null}
       </div>
-      {open ? (
+      {open && canStartFlow(w) ? (
         <div className="row" style={{ flexDirection: "column", alignItems: "stretch" }}>
           <div className="hint">{t(m.baselineHint)}</div>
           <textarea value={concept} onChange={(e) => setConcept(e.target.value)} aria-label={t(m.baselineLabel)} placeholder={t(m.baselinePlaceholder)} rows={5} />
@@ -103,7 +103,7 @@ function OwnRow(props: { workspace: Workspace; open: boolean; onOpen: (open: boo
         </div>
       ) : null}
       {w.rules ? <RulesFold workspace={w} onError={props.onError} /> : null}
-      {canAdopt(w) ? <ConfigFold workspace={w} /> : null}
+      {ownRepo(w) ? <ConfigFold workspace={w} /> : null}
     </>
   );
 }

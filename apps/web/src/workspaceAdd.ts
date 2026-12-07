@@ -19,7 +19,11 @@ export function removalWarning(r: Pick<WorkspaceRemoval, "dirty" | "unpushed" | 
 export const canRemove = (typed: string, r: Pick<WorkspaceRemoval, "name" | "running">) => typed === r.name && r.running === 0;
 
 /** 取り込み is offered on a repository of your own, with or without GitHub (its rules can be kept on Switchboard's side); someone else's has 元の更新を取り込む. */
-export const canAdopt = (w: Pick<Workspace, "kind" | "upstream">) => w.kind === "repo" && !w.upstream;
+export const ownRepo = (w: Pick<Workspace, "kind" | "upstream">) => w.kind === "repo" && !w.upstream;
+export const canAdopt = (w: Pick<Workspace, "kind" | "upstream" | "devFlow">) => w.devFlow !== false && ownRepo(w);
+
+/** 立ち上げ (the baseline) starts the development flow too, so a workspace that does not use it does not offer it. */
+export const canStartFlow = (w: Pick<Workspace, "devFlow">) => w.devFlow !== false;
 
 /** The longest rules text the API takes: read from its schema, so the screen and the API cannot drift apart. */
 export const RULES_MAX = WorkspaceRulesInput.shape.rules.maxLength ?? 0;

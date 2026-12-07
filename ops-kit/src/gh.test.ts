@@ -1,10 +1,10 @@
 // test-reads: ops-kit/src/gh.ts
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { noWriteTargets } from "./config.ts";
-import { fakeGh, GhError, GithubRetryState, outageOf, parseIncluded, realGh, repoOf, responseOf, retryAtFromResponse, type GithubCallMetric } from "./gh.ts";
+import { fakeGh, GhError, waitMessage, GithubRetryState, outageOf, parseIncluded, realGh, repoOf, responseOf, retryAtFromResponse, type GithubCallMetric } from "./gh.ts";
 
 const dirs: string[] = [];
 const saved: Record<string, string | undefined> = {};
@@ -244,6 +244,59 @@ describe("realGh's measures", () => {
   });
 });
 
+describe("realGh's remote wait", () => {
+  // a fake gh on PATH that writes a line to a log for every call and answers with `answer` (a shell snippet)
+  function fake(answer: string) {
+    const dir = mkdtempSync(join(tmpdir(), "ops-kit-gh-"));
+    dirs.push(dir);
+    const log = join(dir, "calls.log");
+    writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> ${log}\n${answer}\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${dir}:${path}`;
+    return { calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []), restore: () => { process.env.PATH = path; } };
+  }
+
+  test("realGh reads the app's wait", async () => {
+    const until = Date.now() + 600_000;
+    const asked: string[] = [];
+    const reported: Array<[string, number | null]> = [];
+    let wait: { until: number; reason: "primary" | "secondary" | "transient" } | null = { until, reason: "secondary" };
+    const remote = { waiting: async () => (asked.push("wait"), wait), report: async (kind: "primary" | "secondary" | "transient", at: number | null) => void reported.push([kind, at]) };
+    const saved = process.env.GH_HOST;
+    delete process.env.GH_HOST;
+    const gh = fake("echo '[]'");
+    try {
+      const client = realGh(undefined, undefined, remote);
+      // a read is refused with the reason and the time while the app waits, and gh is not started
+      await expect(client.run(["pr", "view", "7", "-R", "acme/app"])).rejects.toThrow(waitMessage({ until, reason: "secondary" }));
+      await expect(client.graphql("query { viewer { login } }", {})).rejects.toThrow(waitMessage({ until, reason: "secondary" }));
+      expect(gh.calls()).toEqual([]);
+      // a write is not asked about the wait and goes
+      asked.length = 0;
+      await client.run(["issue", "comment", "7", "-b", "x"]);
+      await client.graphql("mutation { x }", {}).catch(() => undefined);
+      expect([asked, gh.calls()]).toEqual([[], ["issue comment 7 -b x", "api graphql --include --input -"]]);
+      // no wait: the read goes
+      wait = null;
+      expect(await client.run(["pr", "view", "7", "-R", "acme/app"])).toBe("[]\n");
+      // a limit this client meets is told: its kind (and the time when GitHub gave one), not the call
+      const limited = fake("echo 'gh: API rate limit exceeded (HTTP 429)' >&2; exit 1");
+      await expect(realGh(undefined, undefined, remote).run(["pr", "list", "-R", "acme/app"])).rejects.toBeInstanceOf(GhError);
+      limited.restore();
+      // GitHub gave no time: none is told (this client's own backoff stays its own)
+      expect(reported).toEqual([["primary", null]]);
+      // a 4xx whose message only has outage-like words is the request's own: nothing is told
+      const invalid = fake("echo 'gh: Validation Failed: timeout must be a number (HTTP 422)' >&2; exit 1");
+      await expect(realGh(undefined, undefined, remote).run(["pr", "list", "-R", "acme/app"])).rejects.toBeInstanceOf(GhError);
+      invalid.restore();
+      expect(reported).toEqual([["primary", null]]);
+    } finally {
+      gh.restore();
+      if (saved !== undefined) process.env.GH_HOST = saved;
+    }
+  });
+});
+
 describe("realGh through the front of gh", () => {
   test("a call is recorded once: the front does not send what realGh's own measure sends (a fake app and a fake gh behind ops-kit/bin/gh)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ops-kit-gh-"));
@@ -252,7 +305,7 @@ describe("realGh through the front of gh", () => {
     const key = join(dir, "key");
     writeFileSync(key, "k\n");
     const got: unknown[] = [];
-    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => (got.push(await req.json()), new Response("{}", { status: 202 })) });
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => (new URL(req.url).pathname === "/api/github/wait" ? Response.json({ until: null }) : (got.push(await req.json()), new Response("{}", { status: 202 }))) });
     try {
       const script = `import { realGh } from ${JSON.stringify(join(import.meta.dir, "gh.ts"))}; import { postGithubCall } from ${JSON.stringify(join(import.meta.dir, "gh-calls.ts"))}; const sent = []; await realGh(undefined, (m) => sent.push(postGithubCall(m, process.env))).run(["pr", "list", "-R", "acme/app"]); await Promise.all(sent);`;
       const front = join(import.meta.dir, "../bin");

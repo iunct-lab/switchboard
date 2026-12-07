@@ -6,6 +6,9 @@
 // ファイルの afterEach で `stopArmedQueues()`（packages/core/src/tasks/state.ts）を呼ぶこと。
 // packages/core は import しない（どのテストでもデーモンのコードを読むことになる）。印は globalThis の同じ Symbol で共有する。
 import { afterAll, afterEach, beforeEach } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 type Queue = { stopQueue(): void };
 const KEY = Symbol.for("switchboard.armed-queue-timers");
@@ -52,17 +55,32 @@ export function queueWatch(set: Set<Queue>, file: () => string) {
   };
 }
 
+/**
+ * デーモンの中で回した `bun test` が継承した `SWITCHBOARD_HOME`・`SWITCHBOARD_DB`・`SWITCHBOARD_SUPERVISED` をテストの
+ * プロセスから外し、HOME をこのプロセスの一時フォルダにする。HOME を渡し忘れた `loadConfig(process.env)` と、
+ * `{ ...process.env }` から起こした子のプロセスが、本物の home の DB を開かない。一時フォルダの道を返す。
+ */
+export function isolateDaemonEnv(env: Record<string, string | undefined>): string {
+  const home = mkdtempSync(join(tmpdir(), "switchboard-test-home-"));
+  env.SWITCHBOARD_HOME = home;
+  delete env.SWITCHBOARD_DB;
+  delete env.SWITCHBOARD_SUPERVISED;
+  return home;
+}
+
 // the run's own watch, once per process (a test that imports this file must not add a second one)
 const RUN = Symbol.for("switchboard.armed-queue-watch");
 const g = globalThis as unknown as Record<symbol, true | undefined>;
 if (!g[RUN]) {
   g[RUN] = true;
+  const home = isolateDaemonEnv(process.env);
   const run = queueWatch(armed(), () => Bun.main);
   run.watch();
   // before a test too: what the file before left must not tick during this file's first test
   beforeEach(() => run.sweep());
   afterEach(() => run.sweep());
   afterAll(() => {
+    rmSync(home, { recursive: true, force: true });
     run.sweep(true);
     const lines = run.report();
     if (lines.length) throw new Error(`止め忘れたキューのタイマー:\n${lines.join("\n")}`);

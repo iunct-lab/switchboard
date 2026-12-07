@@ -36,7 +36,8 @@ import { storedAnswers } from "./backlog-answers.ts";
 import { forgeTargetOf, ForgeUnsupported, originOf, remoteOf, runForgeOperation, type ForgeTarget } from "../../../ops-kit/src/forge.ts";
 import { GitlabError, readGitlabIssue, readGitlabIssues, readGitlabNotes, runGlab, type GitlabIssue, type Sh } from "../../../ops-kit/src/forge-gitlab.ts";
 import { githubTrigger, outsideTrigger, withTrigger } from "./github-calls.ts";
-import { callMetric, githubHost, GithubRetryState, noCall, retryAtFromResponse, waitMessage, type GithubFailure, type MetricSink } from "../../../ops-kit/src/gh.ts";
+import { GithubGate, holdMessage } from "./github-gate.ts";
+import { callMetric, githubHost, noCall, retryAtFromResponse, waitMessage, type GithubResponse, type MetricSink } from "../../../ops-kit/src/gh.ts";
 import { TYPES, fetchGithubSnapshot, issuesEtag, requireReadableProject } from "./backlog-fetch.ts";
 
 /** How long after its creation an Issue's Project items are read by every light import. */
@@ -344,7 +345,7 @@ export interface SettleTimings {
 
 /**
  * Keeps each workspace's stored backlog in step with GitHub: one import at a time per workspace, which every
- * caller of `sync` shares. After a limit or an outage GitHub is not asked until its time (GithubRetryState per host,
+ * caller of `sync` shares. After a limit or an outage GitHub is not asked until its time (the daemon's `GithubGate`,
  * and the `retryAt` stored with the repository, which outlives a restart): the call is refused with the reason.
  * Reading (`read`) never asks GitHub.
  */
@@ -370,7 +371,6 @@ export class BacklogSync {
   private touched = new Map<string, Set<number>>();
   /** The last import's failure per workspace; `until` = a refusal during a wait, which is over at that time. */
   private failures = new Map<string, { message: string; until?: number; kind?: BacklogErrorKind }>();
-  private limits: GithubRetryState;
   private gh: GhRunner;
   /** How GitLab is asked: the signed-in glab. */
   glab: Sh = runGlab;
@@ -413,17 +413,18 @@ export class BacklogSync {
     return run;
   }
   /** `sink`: gets the measure of every gh call and of every sync answered without one. */
+  /** `gate`: the daemon's one GitHub wait; `gh` is the runner `gate.wrap` made (the daemon's `startServer` does it once), which records the host's failures. */
   /** `reads`: whether the workspace is read at all (the `developSelf` setting leaves the meta workspace out); judged at each call. */
   /** `sends`: false on a daemon that must not write to GitHub (sb-rescue's candidate runs on a copy of the database: what it sent, the daemon would send again). */
-  constructor(private db: Db, gh: GhRunner, private clock = () => Date.now(), private sink?: MetricSink, private sends = true, private reads: (ws: Pick<BacklogWorkspace, "id">) => boolean = () => true) {
-    this.limits = new GithubRetryState(clock);
+  constructor(private db: Db, gh: GhRunner, private clock = () => Date.now(), private sink?: MetricSink, private sends = true, private reads: (ws: Pick<BacklogWorkspace, "id">) => boolean = () => true, readonly gate = new GithubGate(db, clock)) {
     this.gh = !sink ? gh : async (args, cwd) => {
       // a runner that throws (or rejects) is a failed call too
       const r = await Promise.resolve().then(() => gh(args, cwd)).catch((e: unknown) => {
         sink(callMetric(args, "", String((e as Error)?.message ?? e), 1, clock()));
         throw e;
       });
-      sink(callMetric(args, r.stdout, r.stderr, r.code, clock()));
+      const refused = this.gate.refusalOf(r);
+      sink(refused ? noCall(callMetric(args, "", "", 1, clock()).op, "waited", clock(), refused) : callMetric(args, r.stdout, r.stderr, r.code, clock()));
       return r;
     };
   }
@@ -435,10 +436,13 @@ export class BacklogSync {
    * `opts.full` (再読込): a full import, which a light one under way does not answer. Otherwise it is full only as the
    * first after a start or FULL_READ_MS after the last one. `opts.readBack`: it reads back the daemon's own write, so
    * what it finds is no reason to read again within a minute (one shared with an import under way goes by that import's).
+   * `opts.background`: only the workspace's own timer says it (`pollLater`): while the foreground's share of GitHub's
+   * GraphQL limit is held (`GithubGate.backgroundHold`) it asks nothing and plans the next read for the window's end.
+   * A notice, a read-back, a refresh, a start's settle and the boot's import are not background.
    * `opts.poll`: the workspace's own timer asked for it; such an import that is not a full one nor reads a notice first asks
    * whether the repository's Issues changed (`detect`), and reads only the numbers asked when they did not.
    */
-  sync(ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">, notice?: { echo: boolean }, opts?: { full?: boolean; readBack?: boolean; poll?: boolean }): Promise<void> {
+  sync(ws: Pick<BacklogWorkspace, "id" | "path" | "projectVar">, notice?: { echo: boolean }, opts?: { full?: boolean; readBack?: boolean; poll?: boolean; background?: true }): Promise<void> {
     // a workspace the instance does not read: nothing is asked of GitHub, by a hint or a poll either (both come here)
     if (!this.reads(ws)) return Promise.resolve();
     // the calls it makes are named by why it was asked: a full import is a refresh, one that reads back the daemon's write a read-back
@@ -490,16 +494,25 @@ export class BacklogSync {
       refused = e;
     }
     const host = target?.host ?? githubHost();
-    const stored = source ? this.db.getBacklogRepository(source)?.retryAt : null;
-    const wait = this.limits.waiting(host) ?? (stored && stored > now ? { until: stored, reason: "primary" as const } : null);
+    const wait = this.gate.waiting(host);
     if (wait) {
-      this.sink?.(noCall("backlog", "waited", now, wait.reason, repo));
-      this.failures.set(ws.id, { message: waitMessage(wait), until: wait.until });
+      const said = { until: wait.until, reason: wait.reason ?? ("primary" as const) };
+      this.sink?.(noCall("backlog", "waited", now, said.reason, repo));
+      this.failures.set(ws.id, { message: waitMessage(said), until: wait.until });
       this.pollLater(ws);
-      return Promise.reject(new BacklogError(waitMessage(wait)));
+      return Promise.reject(new BacklogError(waitMessage(said)));
     }
     // a notice folded before this import begins is read by it, whatever comes of it
     const folded = (this.noticed.get(ws.id) ?? Infinity) <= now;
+    // a timer's read that carries a folded notice is the notice's, not background: it is not held
+    const hold = opts?.background && !folded && host === githubHost() ? this.gate.backgroundHold() : null;
+    if (hold !== null) {
+      // no limit was met: the hold is measured and told as itself, not as GitHub's limit
+      this.sink?.(noCall("backlog", "waited", now, null, repo));
+      this.failures.set(ws.id, { message: holdMessage(hold), until: hold });
+      this.pollLater(ws);
+      return Promise.reject(new BacklogError(holdMessage(hold)));
+    }
     const reads = !!notice || folded;
     // notices that all came right after the daemon's own write (its echo) find nothing new, which says nothing of notices
     const echo = (notice?.echo ?? true) && (!folded || (this.noticeEcho.get(ws.id) ?? true));
@@ -543,7 +556,6 @@ export class BacklogSync {
         this.every.set(ws.id, changed && !opts?.readBack && !superseded ? POLL_MIN_MS : this.longer(ws.id));
         if (reads && (changed || !echo)) this.hintEvery.set(ws.id, changed ? HINT_WINDOW_MS : Math.min(POLL_MAX_MS, 2 * this.hintWindow(ws.id)));
         this.failures.delete(ws.id);
-        this.limits.succeeded(host, now);
         if (!superseded) this.stored.set(ws.id, since);
         if (!superseded && etagKey && seen) this.etags.set(etagKey, seen);
         if (!superseded && full) this.fullAt.set(ws.id, now), this.fullAsked.delete(ws.id);
@@ -562,7 +574,7 @@ export class BacklogSync {
         }
       },
       (e: unknown) => {
-        const until = e instanceof BacklogError && e.response ? this.limits.failed(host, e.response)?.until : null;
+        const until = e instanceof BacklogError ? this.waitAfter(host, e.response) : null;
         if (until && source) this.db.setBacklogRetryAt(source, until);
         this.failures.set(ws.id, { message: e instanceof BacklogError || e instanceof ForgeUnsupported ? e.message : `想定外のエラー: ${String((e as Error)?.message ?? e).slice(0, 200)}`, kind: e instanceof BacklogError ? e.kind : undefined });
         this.every.set(ws.id, this.longer(ws.id));
@@ -717,9 +729,8 @@ export class BacklogSync {
     // one queued behind another send while the workspace's GitHub sync was turned off sends nothing
     if (!syncsGithub(this.db.getWorkspaceBacklogSource(ws.id))) return;
     const now = this.clock();
-    const stored = this.db.getBacklogRepository(source)?.retryAt;
     // the wait is the host's: GitHub's does not hold a GitLab project's sends
-    const until = this.limits.waiting(source.host)?.until ?? (stored && stored > now ? stored : null);
+    const until = this.gate.waiting(source.host)?.until;
     if (until) return this.later(ws, source, until);
     // what was written is imported back, whatever came of the rest of the run (a conflict, a limit) — after a wait
     // is recorded, so the import waits with it
@@ -739,7 +750,7 @@ export class BacklogSync {
       // a login refused waits for the next send (an edit, an import), and says why where the backlog shows errors (an
       // import would only fail the same way); a limit is the host's, as the imports' are
       if (e.kind === "auth") return void this.failures.set(ws.id, { message: e.message, kind: source.service === "github" ? "gh-login" : undefined });
-      const until = (e.response && this.limits.failed(source.host, e.response)?.until) || e.until;
+      const until = this.waitAfter(source.host, e.response) || e.until;
       this.db.setBacklogRetryAt(source, until);
       if (wrote) this.wrote(ws);
       return this.later(ws, source, until);
@@ -842,22 +853,22 @@ export class BacklogSync {
   }
 
   /**
-   * What GitHub's host is waited for, and until when (ms): no call goes to it meanwhile, the budget's read neither.
-   * After a restart the wait a repository stored counts too, as `sync` counts it; its kind was not stored (`reason` null).
+   * The time (ms) a failed answer puts the host's calls off until. The gate's runner records a failure it saw itself; an
+   * answer it saw succeed (GraphQL's 200 with a limit in its errors) is recorded here. Null = no wait.
    */
-  hostWait(): { until: number; reason: GithubFailure | null } | null {
-    const now = this.limits.now();
-    const stored = Math.max(0, ...this.db.listWorkspaces().map((ws) => {
-      const source = this.db.getWorkspaceBacklogSource(ws.id);
-      return (source && this.db.getBacklogRepository(source)?.retryAt) || 0;
-    }));
-    return this.limits.waiting(githubHost()) ?? (stored > now ? { until: stored, reason: null } : null);
+  private waitAfter(host: string, response: GithubResponse | undefined): number | null {
+    if (!response) return null;
+    return (this.gate.waiting(host) ?? (this.gate.failed(response, host), this.gate.waiting(host)))?.until ?? null;
   }
 
-  /** The end of the host's or the workspace's repository's wait (ms); 0 = none. */
+  /** The end of the host's wait for the workspace's repository (ms); 0 = none. */
   waitUntil(ws: Pick<BacklogWorkspace, "id">): number {
-    const source = this.db.getWorkspaceBacklogSource(ws.id);
-    return Math.max(this.limits.waiting(source?.host ?? githubHost())?.until ?? 0, (source && this.db.getBacklogRepository(source)?.retryAt) || 0);
+    return this.gate.waiting(this.db.getWorkspaceBacklogSource(ws.id)?.host ?? githubHost())?.until ?? 0;
+  }
+
+  /** The end of the foreground's share being held for the workspace's host (ms; background reads only); 0 = not held. */
+  private holdUntil(ws: Pick<BacklogWorkspace, "id">): number {
+    return (this.db.getWorkspaceBacklogSource(ws.id)?.host ?? githubHost()) === githubHost() ? (this.gate.backgroundHold() ?? 0) : 0;
   }
 
   /** When the workspace is read again by itself (ms); null = not planned. */
@@ -872,7 +883,8 @@ export class BacklogSync {
     // a backlog kept here only, or one whose GitHub sync is off, has nothing to read again
     if (!syncsGithub(source)) return;
     const now = this.clock();
-    const wait = this.waitUntil(ws);
+    // a folded notice is not held back by the foreground's share: only by a wait
+    const wait = Math.max(this.waitUntil(ws), this.noticed.has(ws.id) ? 0 : this.holdUntil(ws));
     // one never imported may be no GitHub checkout (the meta workspace), or its first import failed for a while: tried
     // again at the longest wait only
     const by = (this.noticed.get(ws.id) ?? Infinity) + this.hintWindow(ws.id);
@@ -882,7 +894,7 @@ export class BacklogSync {
       this.polls.delete(ws.id);
       // a workspace removed meanwhile, or whose checkout is gone, is not read again
       const cur = this.db.getWorkspace(ws.id);
-      if (cur && existsSync(cur.path)) withTrigger("poll", () => void this.sync(cur, undefined, { poll: true }).catch(() => undefined));
+      if (cur && existsSync(cur.path)) withTrigger("poll", () => void this.sync(cur, undefined, { poll: true, background: true }).catch(() => undefined));
     }, at - now);
     timer.unref?.();
     this.polls.set(ws.id, { at, timer });

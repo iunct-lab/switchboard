@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { type CleanExit, endDaemonRun, daemonVersion, readBootId, readJournal, readReleaseHistory, startDaemonRun } from "../ops-stops.ts";
 import { RESTART_EXIT_CODE, spawnDetached } from "../selfdev.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
-import { readShippedDefaults, seedWorkspaces } from "./helpers.ts";
+import { readShippedDefaults, refuseRunningDaemonDb, seedWorkspaces } from "./helpers.ts";
 import { homedir } from "node:os";
 import { abortOrphanedTasks, Db } from "../db.ts";
 import { OpsLoadSampler } from "../ops-load.ts";
@@ -113,6 +113,7 @@ export const stopAll = async (sc: Pick<ServerContext, "adviceStop" | "adviceRunn
 };
 
 export function setupHome(sc: Pick<ServerContextInit, "db" | "cfg" | "webhookOpen">): void {
+  refuseRunningDaemonDb(sc.cfg.dbPath, process.env);
   sc.db = new Db(sc.cfg.dbPath);
   try {
     // only a finished task of this database, with no resume planned (another daemon's, or one that may continue, stays)

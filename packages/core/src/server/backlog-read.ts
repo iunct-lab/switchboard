@@ -25,7 +25,7 @@ export function backlogReads(sc: Pick<ServerContext, "settings">, ws: Pick<Works
 const readsWorkspace = (developSelf: () => boolean, ws: Pick<Workspace, "kind" | "devFlow">): boolean => ws.devFlow !== false && (ws.kind !== "meta" || developSelf());
 
 // the flow of the closed PBIs: the stored backlog, and GitHub for the merged PRs, so an hour is held; the repository is the import's, as for the backlog
-export const flowWorkspaces = (sc: Pick<ServerContext, "db">): FlowWorkspace[] => sc.db.listWorkspaces().map((w) => ({ id: w.id, name: w.name, path: w.path, repository: sc.db.getWorkspaceBacklogSource(w.id)?.repository ?? null }));
+export const flowWorkspaces = (sc: Pick<ServerContext, "db">): FlowWorkspace[] => sc.db.listWorkspaces().filter((w) => w.devFlow !== false).map((w) => ({ id: w.id, name: w.name, path: w.path, repository: sc.db.getWorkspaceBacklogSource(w.id)?.repository ?? null }));
 
 /** When this daemon started: a version that was promoted into is the running one from then (stage-start-gate.ts `release:`). */
 const STARTED_AT = Date.now();
@@ -168,10 +168,10 @@ export const isMeta = (sc: Pick<ServerContext, "db">, t: { workspaceId: string |
 /** A Task on the meta row of an install that develops Switchboard: only that one is checked after a turn. A release-only install runs the tree it was given and has no checks to run on it. */
 export const selfDevOn = (sc: Pick<ServerContext, "db" | "cfg">, t: { workspaceId: string | null }) => !sc.cfg.releaseOnly && isMeta(sc, t);
 
-export function setupBacklog(sc: Pick<ServerContextInit, "ghRaw" | "githubCalls" | "backlog" | "db" | "opts" | "cfg" | "backlogReads" | "uplink" | "s3" | "leases" | "clones" | "broadcast" | "githubBudget" | "sources" | "flowWorkspaces" | "flow" | "DEVELOP_SELF_OFF">): void {
+export function setupBacklog(sc: Pick<ServerContextInit, "ghRaw" | "githubCalls" | "githubGate" | "backlog" | "db" | "opts" | "cfg" | "backlogReads" | "uplink" | "s3" | "leases" | "clones" | "broadcast" | "githubBudget" | "sources" | "flowWorkspaces" | "flow" | "DEVELOP_SELF_OFF">): void {
   // the backlog is read from what was imported; GitHub is asked by the sync only, and for its budget (below)
   // the candidate runs on a copy of the database: it sends nothing, or what it sent would be sent again
-  sc.backlog = new BacklogSync(sc.db, sc.ghRaw, undefined, sc.githubCalls.sink, !sc.cfg.candidate, (ws) => { const w = sc.db.getWorkspace(ws.id); return !w || sc.backlogReads(w); });
+  sc.backlog = new BacklogSync(sc.db, sc.ghRaw, undefined, sc.githubCalls.sink, !sc.cfg.candidate, (ws) => { const w = sc.db.getWorkspace(ws.id); return !w || sc.backlogReads(w); }, sc.githubGate);
   sc.backlog.artifactsDir = sc.cfg.artifactsDir;
   // Two machines sharing work (cfg.uplink): none of this exists on a daemon that runs alone, and S3 is never asked.
   // sb-rescue's candidate runs on a copy of the database and neither sends, takes in nor holds a lease.
@@ -194,9 +194,9 @@ export function setupBacklog(sc: Pick<ServerContextInit, "ghRaw" | "githubCalls"
     });
   sc.clones = new WorkspaceClones(sc.db, sc.opts.gh, sc.cfg.reposDir, () => sc.broadcast({ type: "workspaces.updated" }));
   // GitHub's GraphQL budget: read at most once a minute, for backlog-next, the stage buttons and the ledger
-  sc.githubBudget = new GithubBudgetCache(sc.opts.gh, undefined, undefined, undefined, () => sc.backlog.hostWait());
+  sc.githubBudget = new GithubBudgetCache(sc.opts.gh, undefined, undefined, undefined, () => sc.githubGate.waiting(), () => sc.githubGate.heldBudget());
   sc.sources = new SourceCache((days, now) => sourceView(sc.db, sc.flowWorkspaces(), days, now), () => flowScope(sc.flowWorkspaces()));
-  sc.flow = new FlowCache((now) => flowView(sc.opts.gh, sc.flowWorkspaces(), sc.db, 30, now), () => flowScope(sc.flowWorkspaces()));
+  sc.flow = new FlowCache((now) => flowView(sc.opts.gh, sc.flowWorkspaces(), sc.db, 30, now), () => flowScope(sc.flowWorkspaces()), undefined, undefined, () => sc.githubGate.heldBudget() !== null);
   // a request that was out when the daemon stopped is looked for before it is sent again
   sc.db.recoverBacklogOperations();
   sc.DEVELOP_SELF_OFF = "Switchboard 自体を開発しない設定です（設定画面で切り替え）";

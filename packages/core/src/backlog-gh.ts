@@ -57,7 +57,8 @@ export const GITHUB_REMAINING_MIN = 1000;
  * and a read that takes longer than `timeoutMs` is not known either (a stage button or the ledger does not hang on gh).
  * At 0 left GitHub refuses the read itself: a refusal for its primary limit is 0 left until the time GitHub gave.
  * While the host is waited for (`waiting`, BacklogSync's) nothing is asked: a primary
- * limit is 0 left until its end, another wait (or one whose kind is not known) is not known.
+ * limit is 0 left until its end, another wait (or one whose kind is not known) is not known. While the foreground's share
+ * of the limit is held (`held`), nothing is asked either: the count the gate last saw answers.
  */
 export class GithubBudgetCache {
   private last: { at: number; value: Promise<GithubBudget | null> } | null = null;
@@ -65,12 +66,15 @@ export class GithubBudgetCache {
   private reading: Promise<GithubBudget | null> | null = null;
   /** The limit GitHub last said, for the budgets made without asking: GitHub's budget of a user until it says. */
   private limit = 5000;
-  constructor(private readonly gh: GhRunner, private readonly ttlMs = 60_000, private readonly clock = () => Date.now(), private readonly timeoutMs = 10_000, private readonly waiting: () => { until: number; reason: GithubFailure | null } | null = () => null) {}
+  constructor(private readonly gh: GhRunner, private readonly ttlMs = 60_000, private readonly clock = () => Date.now(), private readonly timeoutMs = 10_000, private readonly waiting: () => { until: number; reason: GithubFailure | null } | null = () => null, private readonly held: () => GithubBudget | null = () => null) {}
 
   get(cwd: string): Promise<GithubBudget | null> {
     const now = this.clock();
     const wait = this.waiting();
     if (wait) return Promise.resolve(wait.reason === "primary" ? { remaining: 0, limit: this.limit, resetsAt: Math.floor(wait.until / 1000) } : null);
+    // the foreground's share is held (`GithubGate.heldBudget`): what the last answer said, without asking
+    const held = this.held();
+    if (held) return Promise.resolve(held);
     if (this.last && now - this.last.at < this.ttlMs) return this.last.value;
     if (!this.reading) {
       const reading = this.read(cwd);
