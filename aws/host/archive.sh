@@ -19,7 +19,9 @@ STATUS="$HOME/.switchboard/archive.status"
 disk_record() {
   local file="$HOME/.switchboard/disk-history.tsv" today df_line
   today="$(date -u +%F)"
-  mb() { du -xsm "$@" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }'; }
+  # KiB summed over all the paths, then cut to whole MiB once (anything under 1 MiB shows as 1): `du -m` rounds each path up
+  # and counts each folder's own block (4 KiB on ext4, none on tmpfs), so a few empty folders would add whole MiB that depend on the file system
+  mb() { du -xsk "$@" 2>/dev/null | awk '{ s += $1 } END { m = int(s / 1024); print (m == 0 && s > 0) ? 1 : m }'; }
   df_line="$(df -Pm / | awk 'NR==2 { print $3 "\t" $4 }')" && [ -n "$df_line" ] || return 1
   local used="${df_line%%$'\t'*}" os swap docker runner db snapshots tasktmp sb transcripts cache repos other
   os="$(mb /usr /var /opt)"; swap="$(mb /swapfile)"; docker="$(mb "$HOME/.local/share/docker")"

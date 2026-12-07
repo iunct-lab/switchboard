@@ -12,7 +12,7 @@ import { useAsksRead } from "./asksRead.ts";
 import { needsTotal } from "./asks.ts";
 import { approvalsInScope, asksInScope, loadScope, resolveScope, saveScope, scopeFromSearch, scopeOptions, searchWithScope, tasksInScope, type Scope } from "./scope.ts";
 import { ScopePicker } from "./components/ScopePicker.tsx";
-import { shownWorkspaces } from "./workspaceList.ts";
+import { backlogTabShown, shownWorkspaces } from "./workspaceList.ts";
 import { Approvals } from "./components/Approvals.tsx";
 import { api } from "./api/index.ts";
 import { connectEvents } from "./api/events.ts";
@@ -447,6 +447,10 @@ export function App() {
     const resolved = resolveScope(scope, shownWorkspaces(workspaces, releaseOnly), workspacesRead);
     if (resolved !== scope) setScope(resolved);
   }, [scope, workspaces, workspacesRead, releaseOnly]);
+  // the scope became a Workspace that does not use the development flow while Backlog is open: Backlog has no tab for it, so Home
+  useEffect(() => {
+    if (workspacesRead && view.name === "backlog" && !backlogTabShown(scope, workspaces)) setView({ name: "home" });
+  }, [scope, workspaces, workspacesRead, view.name]);
   useEffect(() => {
     saveScope(localStorage, scope);
     history.replaceState(history.state, "", location.pathname + searchWithScope(location.search, scope) + location.hash);
@@ -539,6 +543,7 @@ export function App() {
   const openTerminal = health?.features?.pty === false ? undefined : (workspaceId: string) => setView({ name: "terminal", workspaceId });
   // where the instruction forms start: the scope's Workspace, 自動 for all (the form's own select can still move off it)
   const scopeTarget: FeedbackTarget | undefined = scope === null ? undefined : { id: scope, name: workspaces.find((w) => w.id === scope)?.name ?? scope };
+  const backlogTab = backlogTabShown(scope, workspaces);
   const scopeChoices = scopeOptions(workspaces, asks, approvals, needsAll, releaseOnly);
   const showArchived = useCallback(() => {
     archivedShown.current = true;
@@ -595,9 +600,11 @@ export function App() {
           <button className={view.name === "evals" ? "on" : ""} onClick={() => setView({ name: "evals" })}>
             {t(app.insights)}
           </button>
-          <button className={view.name === "backlog" ? "on" : ""} onClick={() => setView({ name: "backlog" })}>
-            {t(app.backlog)}
-          </button>
+          {backlogTab && (
+            <button className={view.name === "backlog" ? "on" : ""} onClick={() => setView({ name: "backlog" })}>
+              {t(app.backlog)}
+            </button>
+          )}
           <button className={view.name === "resources" ? "on" : ""} onClick={() => setView({ name: "resources" })}>
             {t(app.resources)}
           </button>

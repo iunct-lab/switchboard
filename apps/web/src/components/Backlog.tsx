@@ -1,6 +1,6 @@
 import { createContext, Fragment, useContext, useEffect, useRef, useState } from "react";
 import type { Artifact, Backlog as BacklogData, BacklogAction, BacklogIssueDetail, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, BacklogSyncInfo, Task, Workspace } from "@switchboard/protocol";
-import { resolveScope, type Scope } from "../scope.ts";
+import { resolveScope, type Scope } from "../scope.ts"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { api } from "../api/index.ts";
 import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, heldEditName, syncSummary, draftKey, editOf, formAfterRead, GUARANTEE_A, githubSyncText, heldIssueText, loadDraft, savedWords, syncLine, textDraftKey, valueText, workspaceErrorGuide, type EditForm } from "../backlogSync.ts";
 import { activeTaskLine, ago, autoByWorkspace, inProgressState, readyPending, startButton, directButton, lastTaskLine, prereqLine, waitChain, waitOwner, waitRef, waitText, waitUrl, type PrereqPart } from "../inProgress.ts";
@@ -1287,7 +1287,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       <section className="card">
         <div className="row head">
           <h5>Backlog</h5>
-          <span className="hint backlog-heading">{backlogHeading(data?.fetchedAt ?? null, busy, workspaces ? workspaces.filter((w) => inView(w.id)).map((w) => w.backlog) : null)}</span>
+          <span className="hint backlog-heading">{backlogHeading(data?.fetchedAt ?? null, busy, workspaces ? devFlowWorkspaces(workspaces).filter((w) => inView(w.id)).map((w) => w.backlog) : null)}</span>
           <button className="ghost" disabled={busy !== null} onClick={() => load(true)}>
             {t(m.reload)}
           </button>

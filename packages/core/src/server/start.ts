@@ -5,6 +5,7 @@ import { buildFeedbackPrompt, type FeedbackSource, feedbackTitle, upstreamReques
 import { delegatedNote } from "../evals.ts";
 import { deferNote, fallbackNote, fallbackRunner, RESUME_MARGIN_MS } from "../ratelimit.ts";
 import { heldLine } from "../lease.ts";
+import { DEV_FLOW_OFF, otherRepo } from "./helpers.ts";
 import { loadProcess } from "../process-defs.ts";
 import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
@@ -12,7 +13,6 @@ import { syncsGithub } from "../backlog-gh.ts";
 import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, subagentModelAlias, startTitle } from "../backlog-prompt.ts";
 import { screenAnswer } from "../backlog-edit.ts";
 import { readAutoHeld } from "../backlog-stored.ts";
-import { otherRepo } from "./helpers.ts";
 import type { ServerContext } from "./context.ts";
 
 /**
@@ -113,6 +113,8 @@ export const startRequestTask = async (sc: Pick<ServerContext, "metaWorkspace" |
   if (!meta) return { error: "meta workspace がありません", status: 409 };
   const ws = input.workspaceId ? sc.db.getWorkspace(input.workspaceId) : meta;
   if (!ws) return { error: "workspace not found", status: 404 };
+  // a workspace that does not use the development flow takes no request: refused, not sent upstream
+  if (ws.devFlow === false) return { error: DEV_FLOW_OFF, status: 409 };
   // a request for Switchboard itself, on an instance that does not develop it, goes upstream: no Task is made
   if (!sc.backlogReads(ws)) return { upstream: sc.upstreamFor(ws, input.text) };
   let source: FeedbackSource | undefined;

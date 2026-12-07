@@ -29,7 +29,7 @@ export const TEST_LIMIT = 2000;
 export const STILL_OVER: Record<string, number> = {
   // the screen's components: splitting them needs a look at the screens, which the split of the core's code left out
   "apps/web/src/components/Backlog.tsx": 1474,
-  "apps/web/src/components/Settings.tsx": 1360,
+  "apps/web/src/components/Settings.tsx": 1354,
 };
 
 export const isTest = (path: string): boolean => /\.test\.tsx?$/.test(path);

@@ -58,14 +58,14 @@ export function resolveScope(scope: Scope, workspaces: Workspace[], loaded: bool
   return workspaces.some((w) => w.id === scope) ? scope : null;
 }
 
-export type ScopeOption = { id: Scope; name: string; count: number; /** the Workspace's directory (absent for all) */ path?: string; /** the Workspace of Switchboard itself */ self?: boolean };
+export type ScopeOption = { id: Scope; name: string; count: number; /** the Workspace's directory (absent for all) */ path?: string; /** the Workspace of Switchboard itself */ self?: boolean; /** the Workspace does not use the development flow (marked in the list) */ devFlowOff?: boolean };
 
 /** The scope's choices: all first (the whole 要対応), then each shown Workspace in order with its own 要対応. */
 export function scopeOptions(workspaces: Workspace[], asks: Ask[] | null, approvals: PendingApproval[], fallback: number, releaseOnly = false): ScopeOption[] {
   const counts = new Map((asks ? workspaceChips(asks) : []).map((c) => [c.key, c.count]));
   return [
     { id: null, name: t(app.scopeAll), count: needsTotal(asks, approvals, fallback) },
-    ...shownWorkspaces(workspaces, releaseOnly).map((w) => ({ id: w.id, name: w.name, count: counts.get(w.id) ?? 0, path: w.path, self: w.kind === "meta" })),
+    ...shownWorkspaces(workspaces, releaseOnly).map((w) => ({ id: w.id, name: w.name, count: counts.get(w.id) ?? 0, path: w.path, self: w.kind === "meta", ...(w.devFlow === false ? { devFlowOff: true } : {}) })),
   ];
 }
 

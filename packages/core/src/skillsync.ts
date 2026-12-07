@@ -145,10 +145,12 @@ export interface SkillSyncOptions {
   backlog?: (root: string) => "github" | "switchboard";
   /** The saved settings' file of the workspace of the repository at `root` (default none): `mergeGate` and `extraReviewer` are read from it when the repository has no `ops.config.json`. */
   savedConfig?: (root: string) => string;
+  /** false = the Task's workspace does not use the development flow (default true): nothing is placed, the copies and old links Switchboard placed are removed, and the meta checkout is left as it is. */
+  devFlow?: boolean;
 }
 
 export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
-  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "" } = opts;
+  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "", devFlow = true } = opts;
   const result: SkillSyncResult = { linked: [], unchanged: [], removed: [], skipped: [] };
   const top = git(cwd, "rev-parse", "--show-toplevel");
   if (top === null) return result;
@@ -156,10 +158,10 @@ export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
   // The meta checkout first, so its .claude/skills/<name> copies exist before another repository's old links are
   // judged (links placed while the source was the meta's .claude/skills lead through them)
   const metaTop = git(metaPath, "rev-parse", "--show-toplevel");
-  if (metaTop !== null && realpathSync(metaTop) !== root) syncSkills({ ...opts, cwd: metaPath });
+  if (devFlow && metaTop !== null && realpathSync(metaTop) !== root) syncSkills({ ...opts, cwd: metaPath });
 
   const source = existsSync(join(metaPath, SKILL_SOURCE)) ? realpathSync(join(metaPath, SKILL_SOURCE)) : resolve(metaPath, SKILL_SOURCE);
-  const names = existsSync(source) ? readdirSync(source).filter((n) => existsSync(join(source, n, "SKILL.md"))).sort() : [];
+  const names = devFlow && existsSync(source) ? readdirSync(source).filter((n) => existsSync(join(source, n, "SKILL.md"))).sort() : [];
   const inSource = (p: string) => p.startsWith(source + sep);
   const linkTarget = (p: string) => resolve(dirname(p), readlinkSync(p));
   // An old link Switchboard placed (before the copies): it points into the source, or leads there through another
@@ -252,7 +254,7 @@ export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
  * of Switchboard's. It throws when the source cannot be rendered — the copies are then not verified.
  */
 export function skillCopiesCurrent(opts: SkillSyncOptions): boolean {
-  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "" } = opts;
+  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "", devFlow = true } = opts;
   const top = git(cwd, "rev-parse", "--show-toplevel");
   if (top === null) return true;
   const root = realpathSync(top);
@@ -265,6 +267,8 @@ export function skillCopiesCurrent(opts: SkillSyncOptions): boolean {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       if (!isCopy(p)) continue;
+      // a workspace that does not use the development flow has no copy of Switchboard's that is current
+      if (!devFlow) return false;
       const want = join(source, name);
       // a copy of a skill the source no longer has is not what a sync would leave there
       if (!existsSync(join(want, "SKILL.md"))) return false;

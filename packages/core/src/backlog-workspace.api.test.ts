@@ -9,7 +9,8 @@ import { startServer, type CoreServer } from "./server.ts";
 import { importing } from "../fixtures/github-import.ts";
 import { otherRepoRules } from "./backlog-prompt.ts";
 import { type GhRunner, projectOf } from "./backlog-gh.ts";
-import { FAKE_ORIGIN, boot, fakeGh, refreshed, useBacklogDaemon } from "./api-test-harness.ts";
+import { DEV_FLOW_OFF } from "./server/helpers.ts";
+import { FAKE_ORIGIN, boot, fakeGh, holdingClaude, refreshed, useBacklogDaemon } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -52,6 +53,31 @@ test("a workspace names the repository variable its Project URL is under (PATCH 
   expect(core!.db.getWorkspace(meta.id)?.projectVar).toBeUndefined();
   await patch({ projectVar: "CAPSULE_PROJECT_URL" });
   expect(((await (await patch({ projectVar: "  " })).json()) as { projectVar?: string }).projectVar).toBeUndefined();
+});
+
+test("devFlow: a workspace that does not use the development flow is out of the sync list and refuses the stage button and the request start with its own reason; the person's Task starts, and turning it back on restores the list", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
+  const patch = (devFlow: boolean) => fetch(`${base}/api/workspaces/${meta.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ devFlow }) });
+  const syncIds = async () => ((await (await fetch(`${base}/api/backlog/syncs`)).json()) as { syncs: Array<{ workspaceId: string }> }).syncs.map((s) => s.workspaceId);
+  expect(await syncIds()).toContain(meta.id);
+  expect((await patch(false)).status).toBe(200);
+  expect(await syncIds()).not.toContain(meta.id);
+  const stage = await fetch(`${base}/api/backlog/304/start`, { method: "POST", body: JSON.stringify({ workspaceId: meta.id, action: "complete" }) });
+  expect(stage.status).toBe(409);
+  expect(((await stage.json()) as { error: string }).error).toBe(DEV_FLOW_OFF);
+  const request = await fetch(`${base}/api/feedback`, { method: "POST", body: JSON.stringify({ mode: "request", text: "要望", workspaceId: meta.id }) });
+  expect(request.status).toBe(409);
+  expect(((await request.json()) as { error: string }).error).toBe(DEV_FLOW_OFF);
+  const fix = await fetch(`${base}/api/feedback`, { method: "POST", body: JSON.stringify({ mode: "fix", text: "直して", workspaceId: meta.id }) });
+  expect(fix.status).toBe(409);
+  expect(((await fix.json()) as { error: string }).error).toBe(DEV_FLOW_OFF);
+  const made = await fetch(`${base}/api/tasks`, { method: "POST", body: JSON.stringify({ workspaceId: meta.id, title: "会話", prompt: "会話", runner: "claude" }) });
+  expect(made.status).toBe(201);
+  const taskId = ((await made.json()) as { id: string }).id;
+  expect((await patch(true)).status).toBe(200);
+  expect(await syncIds()).toContain(meta.id);
+  expect(((await (await fetch(`${base}/api/tasks`)).json()) as Array<{ id: string }>).map((t) => t.id)).toContain(taskId);
 });
 
 describe("otherRepoRules: the scripts/setup of the repository", () => {

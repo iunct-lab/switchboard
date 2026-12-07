@@ -13,6 +13,9 @@ import type { Db } from "../db.ts";
 
 export const SETTINGS_KEY = "settings";
 
+/** Why a start is refused in a workspace that does not use the development flow (`Workspace.devFlow`). */
+export const DEV_FLOW_OFF = "開発の流れを使わない Workspace です（Settings の Workspace のカードで切り替え）";
+
 /** What a Task on another workspace is told about its repository; a `scripts/setup` that cannot be read counts as none. */
 export function otherRepo(meta: Workspace, ws: Workspace): OtherRepo | undefined {
   if (ws.kind === "meta") return undefined;

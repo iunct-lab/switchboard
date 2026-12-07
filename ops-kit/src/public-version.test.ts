@@ -148,7 +148,7 @@ test("independent: the Release of the commit the record completed takes the reco
   const blob = git(origin, "hash-object", "-w", join(dir, "state.json"));
   writeFileSync(join(dir, "tree"), `100644 blob ${blob}\tstate.json\n`);
   const tree = Bun.spawnSync(["git", "mktree"], { cwd: origin, stdin: Bun.file(join(dir, "tree")) }).stdout.toString().trim();
-  git(origin, "update-ref", ref, git(origin, "commit-tree", tree, "-p", git(origin, "rev-parse", ref), "-m", "public version record"));
+  git(origin, "update-ref", ref, git(origin, "-c", "user.name=dev", "-c", "user.email=dev@example.com", "commit-tree", tree, "-p", git(origin, "rev-parse", ref), "-m", "public version record"));
   git(pub, "tag", "v0.1.5", head); releases.add("v0.1.5");
   calls = [];
   const out = sync(opts("v4.2.1"), run);

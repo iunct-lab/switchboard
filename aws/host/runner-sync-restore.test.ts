@@ -33,6 +33,8 @@ beforeAll(() => {
   s3 = join(dir, "s3");
   mkdirSync(bin);
   mkdirSync(s3);
+  // the archive's daily disk line sizes /usr /var /opt, which on a runner image outlasts the time limit: measure only the test folder
+  fake("du", `for a in "$@"; do case "$a" in "${dir}"/*) exec /usr/bin/du "$@";; esac; done; exit 0`);
   writeFileSync(join(dir, "host.env"), "SB_DATA_BUCKET=bucket\nSB_REPO_DIR=/nowhere\n");
   // the bucket is a folder: cp and put-object copy a file to <key>, list-objects-v2 prints the keys under archive/runner/
   fake("aws", `case "$1 $2" in
