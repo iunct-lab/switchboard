@@ -3,7 +3,7 @@
  * The 判断待ち screen end to end: a fake runner and the backlog fixtures' fake `gh` (as
  * scripts/backlog-e2e.ts) give every kind of question, twice where the same question comes from two records; the screen
  * is read at 1280 × 800, answered, and read again at 390 × 844. SCREENSHOT_DIR=<dir> saves both widths.
- * a second Workspace with one tool approval; its button narrows every group to it, すべて goes back.
+ * a second Workspace with one tool approval; the header's scope narrows every group to it, すべて goes back (the screen has no Workspace buttons of its own).
  * the questions are answered with the cards' buttons and go on — a tool approval, `#306`'s decision, merge checks
  * (one whose PR moved), a refused reply, the usage limit, a hold, a decision a stop condition still holds, and a Task the
  * runner refused — then an approval and a decision at 390.
@@ -372,24 +372,22 @@ try {
   report.before = before;
   await shot("asks-1280.png");
 
-  // a button per Workspace with the person's count; second narrows every group to its one approval, すべて goes back
-  const chips = () => evaluate(`[...document.querySelectorAll('.ask-workspaces button')].map(b => b.textContent.trim())`) as Promise<string[]>;
+  // the header's scope: second narrows every group to its one approval, すべて goes back; the screen has no Workspace buttons
+  const setScope = async (id: string) => { await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`); await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens"); await evaluate(`[...document.querySelectorAll('.scope-pick')][[...document.querySelectorAll('.scope-pick')].findIndex((b) => b.dataset.scope === ${JSON.stringify(id)})].click()`); };
   const headCount = () => evaluate(`document.querySelector('.approvals .row.head h5 .hint').textContent`) as Promise<string>;
   const shown = () => evaluate(`[...document.querySelectorAll('.card.ask, .ask-row')].map(c => c.dataset.ask ?? c.dataset.row)`) as Promise<string[]>;
-  const all = await chips();
-  // the count is the rows (a PBI's, else a Task's questions) and the tool approvals, which stay a card each
-  assert(same(all, ["すべて", `${meta.name} 5`, "second 1"]), `Workspace buttons: ${JSON.stringify(all)}`);
+  assert(!(await evaluate(`!!document.querySelector('.ask-workspaces')`)), "the screen has no Workspace buttons of its own");
   assert((await headCount()) === "6", `the heading's count: ${await headCount()}`);
   const sections = await evaluate(`[...document.querySelectorAll('.ask-group-person .ask-workspace-head')].map(h => h.textContent)`) as string[];
   assert(same(sections, [`${meta.name} 4`]), `the person's Workspace headings (rows; the approvals are cards above them): ${JSON.stringify(sections)}`);
-  await evaluate(`[...document.querySelectorAll('.ask-workspaces button')].find(b => b.textContent.trim() === 'second 1').click()`);
+  await setScope(second.id);
   const narrowed = await until(async () => { const s = await shown(); return s.length === 1 ? s : null; }, "only the second Workspace's card");
   assert(narrowed[0]!.startsWith(`approval:${s2}:`), `narrowed to: ${JSON.stringify(narrowed)}`);
   assert(same(await groups(), { person: ["ツール承認"] }) && (await headCount()) === "1", `narrowed groups: ${JSON.stringify(await groups())}, count ${await headCount()}`);
   await shot("asks-workspace-1280.png");
-  await evaluate(`[...document.querySelectorAll('.ask-workspaces button')].find(b => b.textContent.trim() === 'すべて').click()`);
+  await setScope("");
   await until(async () => (await groups()).person?.length === 6 && (await headCount()) === "6", "すべて shows every Workspace again");
-  report.workspaces = { buttons: all, narrowed: narrowed.length };
+  report.workspaces = { narrowed: narrowed.length };
 
   // すぐ答えられる — the tool approval and `#306` (recommended) have the badge, `#303` (its question 不明) not; the toggle
   // counts the person's badged cards, narrows the person's to them (`#303` goes), stacks with the Workspace filter, and goes back
@@ -410,10 +408,10 @@ try {
   assert(!quickOnly.some((id) => id.startsWith(quick303)) && (await personQuick()) === quickCount, `narrowed to the quick ones: ${JSON.stringify(quickOnly)}`);
   assert(same(quickOnly, order.filter((id) => quickOnly.includes(id))), `the order is kept: ${JSON.stringify(quickOnly)}`);
   await shot("asks-quick-1280.png");
-  await evaluate(`[...document.querySelectorAll('.ask-workspaces button')].find(b => b.textContent.trim() === 'second 1').click()`);
+  await setScope(second.id);
   const both = await until(async () => { const s = await personIds(); return s.length === 1 ? s : null; }, "quick and the second Workspace");
   assert(both[0]!.startsWith(`approval:${s2}:`) && (await evaluate(`${quickButton}.textContent.trim()`)) === "すぐ答えられる 1", `quick + second: ${JSON.stringify(both)}`);
-  await evaluate(`[...document.querySelectorAll('.ask-workspaces button')].find(b => b.textContent.trim() === 'すべて').click()`);
+  await setScope("");
   await until(async () => (await personIds()).length === quickCount, "すべて keeps the quick filter");
   await evaluate(`${quickButton}.click()`);
   await until(async () => same(await personIds(), order), "pressed again, every card of the person's is back in its order");
@@ -498,11 +496,11 @@ try {
   const width = await evaluate("document.documentElement.scrollWidth") as number;
   const wide = width > 390 ? await evaluate(`[...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > 391).slice(0, 6).map(e => e.tagName + '.' + e.className)`) : [];
   assert(width <= 390, `scrolls sideways at 390px (${width}): ${JSON.stringify(wide)}`);
-  assert(await evaluate(`!!document.querySelector('.ask-workspaces')`), "the Workspace buttons at 390");
+  assert(!(await evaluate(`!!document.querySelector('.ask-workspaces')`)), "no Workspace buttons at 390");
   assert(await evaluate(`!!document.querySelector('.ask-quick-row button')`), "the すぐ答えられる toggle at 390");
   // the toggle comes first in the sideways row: however many Workspaces there are, it is on the first screen
   assert(await evaluate(`(() => { const f = document.querySelector('.ask-filters'); const r = document.querySelector('.ask-quick-row button').getBoundingClientRect(); return f.firstElementChild.matches('.ask-quick-row') && r.left >= 0 && r.right <= window.innerWidth; })()`), "the すぐ答えられる toggle is first in the row, not scrolled off at 390");
-  const small = await evaluate(`[...document.querySelectorAll('.ask-row-head, .ask .approval-actions button, .ask-workspaces button, .ask-quick-row button')].filter(b => b.getBoundingClientRect().height < 44).length`);
+  const small = await evaluate(`[...document.querySelectorAll('.ask-row-head, .ask .approval-actions button, .ask-quick-row button')].filter(b => b.getBoundingClientRect().height < 44).length`);
   assert(small === 0, `${small} button(s) shorter than 44px`);
   await shot("asks-390.png");
   // a row opens in place at 390 too, its links 44px targets and nothing sideways; then a resolved stop's Task

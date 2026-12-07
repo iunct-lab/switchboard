@@ -41,8 +41,22 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .app { height: 100%; display: flex; flex-direction: column; }
 .app > * { flex: none; }
 .app > .body { flex: 1; min-height: 0; }
-.chrome { height: 36px; background: var(--chrome); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 14px; padding: 0 12px; font-size: 12px; }
+.chrome { position: relative; height: 36px; background: var(--chrome); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 14px; padding: 0 12px; font-size: 12px; }
 .brand { font-weight: 700; letter-spacing: .02em; }
+/* the Workspace scope: a button that opens the list of Workspaces (long names get an ellipsis) and, while one is picked, what 要対応 is outside it */
+.scope { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.scope-trigger { max-width: 180px; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+.scope-trigger .scope-name { display: inline-block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.scope-caret { display: inline-block; margin-left: 6px; border: 4px solid transparent; border-top-color: currentColor; border-bottom-width: 0; vertical-align: middle; }
+.scope-list { position: absolute; z-index: 30; top: calc(100% + 2px); left: 0; min-width: 240px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); padding: 2px; }
+.scope-row { display: flex; align-items: center; gap: 4px; }
+.scope-row.on { background: var(--bg2); }
+.scope-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 6px 8px; text-align: left; }
+.scope-pick .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-pick .m { color: var(--ink3); font-family: var(--mono); font-size: 11px; }
+.scope-needs { color: var(--amber); font-family: var(--mono); font-size: 11px; }
+.scope-term { flex: none; padding: 4px 8px; font-size: 11px; white-space: nowrap; }
+.scope-others { border: 0; background: none; padding: 0; color: var(--amber); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; cursor: pointer; text-decoration: underline; }
 .tabs { display: flex; gap: 2px; }
 .tabs button { border: 0; background: transparent; padding: 6px 12px; border-radius: 4px 4px 0 0; color: var(--ink3); }
 .tabs button.on { background: var(--bg); color: var(--ink); }
@@ -428,7 +442,6 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 /* A Workspace's terminal (no Task): a heading, then the terminal fills what is left, as .terminal-pane does in a Task. */
 .main.workspace-terminal { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
 .main.workspace-terminal .terminal-pane { flex: 1; }
-.rail .it .rail-term { flex: none; padding: 0 6px; font-size: 11px; }
 .diff-file { display: grid; grid-template-columns: 1fr; align-items: center; gap: 8px; border-bottom: 1px solid var(--line2); padding: 2px 0; }
 .diff-file .diff { grid-column: 1 / -1; white-space: pre; overflow: auto; max-height: 360px; font-size: 11.5px; background: var(--bg2); padding: 8px; border-radius: 4px; margin: 4px 0 8px; }
 
@@ -574,7 +587,6 @@ label.toggle.off { opacity: .45; cursor: default; }
 .backlog .backlog-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 @media (max-width: 600px) { .backlog .backlog-sides { grid-template-columns: 1fr; } .backlog .backlog-editor { margin-left: 0; } }
 .backlog [data-state="stopped"] { color: var(--amber); }
-.backlog .backlog-ws { margin-left: 0; flex-wrap: wrap; margin-top: 6px; }
 /* a row's facts wrap under its title when the width runs out: kept on one line they widened the page past the screen */
 .backlog .row.backlog-item { flex-wrap: wrap; }
 .backlog .row.backlog-item .m { white-space: normal; }
@@ -699,13 +711,11 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .ask-fold { margin-top: 8px; }
 .ask-fold-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 4px; cursor: pointer; font-weight: 600; }
 .ask-fold[open] > .ask-fold-head { margin-bottom: 4px; }
-/* under the screen's heading a button per Workspace (its own to answer), and in each group a heading per Workspace */
+/* under the screen's heading the 「すぐ答えられる」 toggle, and in each group a heading per Workspace */
 .ask-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
 .ask-filters:not(:empty) { margin-top: 8px; }
 .ask-filters > * { display: contents; }
 .ask-filters button { flex: none; }
-.ask-workspaces button { min-height: 44px; text-align: left; white-space: nowrap; }
-/* the 「すぐ答えられる」 toggle, first in the same row */
 .ask-quick-row button { min-height: 44px; white-space: nowrap; }
 .ask-batch-tasks { list-style: none; margin: 8px 0; padding: 0; }
 .ask-workspace-head { margin: 8px 0 4px; font-size: 13px; overflow-wrap: anywhere; }
@@ -748,6 +758,10 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
      beside 新しい版 they were squeezed onto four (2026-11-07) */
   .chrome { height: auto; min-height: 36px; flex-wrap: wrap; padding: 2px 8px; gap: 2px 6px; }
   .chrome .brand { display: none; }
+  .chrome .scope { flex: none; }
+  .chrome .scope { position: static; }
+  .chrome .scope-trigger { max-width: 40vw; }
+  .chrome .scope-list { left: 8px; right: 8px; min-width: 0; }
   .chrome .tabs { display: contents; }
   .chrome .tabs button { padding: 6px 8px; }
   .chrome .tabs button.on { box-shadow: inset 0 -2px 0 var(--acc); }
@@ -1125,3 +1139,10 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .wait-part .ghost.link { padding: 0; }
 .needs-unexpected { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
 .tag.unexpected { margin-left: 0; border-color: var(--amber); color: var(--amber); white-space: nowrap; }
+
+/* the Workspace band over Home: one line, the name shrinks with an ellipsis; the path goes on a phone */
+.ws-band { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; min-width: 0; padding: 6px 14px; }
+.ws-band .ws-band-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-band .ws-band-path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-band button { flex: none; white-space: nowrap; }
+@media (max-width: 767px) { .ws-band .ws-band-path { display: none; } .ws-band .ws-band-name { flex: 1 1 0; } .ws-band button { min-height: 44px; } }

@@ -50,7 +50,7 @@ export function Compose(props: {
   onSent: (task: Task) => void;
   /** Told when the answer is where to file it (no Task): the text stays in the box to be copied there. */
   onUpstream?: () => void;
-  /** The repository the form starts on when it is opened for one (the Backlog's narrowed repository); listed even when `workspaces` has not caught up with it. */
+  /** The repository the form starts on when it is opened for one (the header's scope); listed even when `workspaces` has not caught up with it. */
   initialWorkspace?: FeedbackTarget;
   /** A draft with where it came from (改善要望にする, 要望にする): its `source` goes with 「バックログに積む」; its text starts the form unless `draft` holds the text. */
   prefill?: FeedbackPrefill;
@@ -70,6 +70,14 @@ export function Compose(props: {
   const radioName = useId();
   const start = startWorkspace(props.workspaces, props.initialWorkspace);
   const [wsId, setWsId] = useState<string>(start.initial);
+  // the scope moved: the box follows it (a choice made in the box does not move the scope, and stays until the scope moves again)
+  const scopeId = props.initialWorkspace?.id;
+  const seenScope = useRef(scopeId);
+  useEffect(() => {
+    if (seenScope.current === scopeId) return;
+    seenScope.current = scopeId;
+    setWsId(scopeId ?? "");
+  }, [scopeId]);
   const [title, setTitle] = useState("");
   const [ownPrompt, setOwnPrompt] = useState(props.prefill?.text ?? "");
   const prompt = props.draft ? props.draft.text : ownPrompt;

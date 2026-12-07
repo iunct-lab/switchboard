@@ -7,6 +7,9 @@ import { CONFIG_MAX, RULES_MAX, baselineWarning, canAdopt, canRemove, canSaveCon
 import { t } from "../i18n.ts";
 import { common as m } from "../i18n/common.ts";
 
+/** The id of a Workspace's row in Settings: the Workspace band's 設定 scrolls to it. */
+export const workspaceRowId = (id: string): string => `workspace-row-${id}`;
+
 /** A foreign repository: its runner config shown as text until confirmed, then 元の更新を取り込む. */
 function ForeignRow(props: { workspace: Workspace; onTaskStarted: (task: Task) => void; onError: (msg: string) => void }) {
   const { workspace: w, onError } = props;
@@ -256,7 +259,7 @@ export function WorkspaceCard(props: { workspaces: Workspace[]; clones: Workspac
         <h5>Workspace</h5>
       </summary>
       {props.workspaces.filter((w) => w.kind === "repo").map((w) => (
-        <div key={w.id}>
+        <div key={w.id} id={workspaceRowId(w.id)}>
           <div className="row">
             <span>{w.upstream ? t(m.upstreamName, { name: w.name, upstream: w.upstream }) : w.name}</span>
             <span className="mono hint" style={{ flex: 1 }}>{w.path}</span>

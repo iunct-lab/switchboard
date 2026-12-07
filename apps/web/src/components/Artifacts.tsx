@@ -12,6 +12,7 @@ import { Markdown, MdViewToggle } from "./Markdown.tsx";
 import { useMdView } from "../mdView.ts";
 import { type BridgeRequest, createBridge } from "../scratchBridge.ts";
 import { CopyButton } from "./ui.tsx";
+import { pathKeepingScope } from "../scope.ts";
 
 export const UNDO_MS = 5000;
 /** A fetched view url is used again for this long (the daemon's key lasts an hour). */
@@ -252,7 +253,7 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
       // handler shows it, as for the browser's own back / forward
       navigate: (path) => {
         if (closed || !shownRef.current || location.pathname === path) return;
-        history.pushState(null, "", path);
+        history.pushState(null, "", pathKeepingScope(path, location.search));
         dispatchEvent(new PopStateEvent("popstate"));
       },
     });
@@ -340,7 +341,7 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
   };
   const openTaskPath = (id: string) => (e: MouseEvent) => {
     e.preventDefault();
-    history.pushState(null, "", viewPath({ name: "task", id }));
+    history.pushState(null, "", pathKeepingScope(viewPath({ name: "task", id }), location.search));
     dispatchEvent(new PopStateEvent("popstate"));
   };
 

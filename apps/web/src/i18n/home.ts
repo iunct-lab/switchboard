@@ -195,6 +195,7 @@ export const home = msgs({
   selfTag: { ja: "自分自身", en: "itself" },
   wsTerminal: { ja: "ターミナル", en: "Terminal" },
   wsTerminalTitle: { ja: "{path} でシェルを開く（Task は作りません）", en: "Open a shell in {path} (no Task is made)" },
+  wsBandSettings: { ja: "設定", en: "Settings" },
   wsTerminalHead: { ja: "ターミナル — {name}", en: "Terminal — {name}" },
   searchLabel: { ja: "Task を検索", en: "Search Tasks" },
   search: { ja: "検索", en: "Search" },

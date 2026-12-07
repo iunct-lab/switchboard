@@ -1,6 +1,6 @@
 import { createContext, Fragment, useContext, useEffect, useRef, useState } from "react";
 import type { Artifact, Backlog as BacklogData, BacklogAction, BacklogIssueDetail, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, BacklogSyncInfo, Task, Workspace } from "@switchboard/protocol";
-import type { FeedbackTarget } from "../feedbackTarget.ts";
+import { resolveScope, type Scope } from "../scope.ts";
 import { api } from "../api/index.ts";
 import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, heldEditName, syncSummary, draftKey, editOf, formAfterRead, GUARANTEE_A, githubSyncText, heldIssueText, loadDraft, savedWords, syncLine, textDraftKey, valueText, workspaceErrorGuide, type EditForm } from "../backlogSync.ts";
 import { activeTaskLine, ago, autoByWorkspace, inProgressState, readyPending, startButton, directButton, lastTaskLine, prereqLine, waitChain, waitOwner, waitRef, waitText, waitUrl, type PrereqPart } from "../inProgress.ts";
@@ -22,13 +22,10 @@ import { common } from "../i18n/common.ts";
 import { dropIndex, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueFacts, queueSaver, queueSections, withRemoved, withWaiting, type QueueRow } from "../backlogQueue.ts";
 import { keepOpen, queueAddInput, queueWithSelected, rowsOf, selectedAfterFailure, toggleSelected } from "../backlogSelect.ts";
 import { bundleGate, UNREAD } from "../bundle.ts";
-import { applyView, itemMarks, loadView, PRIORITIES, resetView, saveView, SORTS, STAGES, TYPES, viewSummary, type BacklogView } from "../backlogView.ts";
+import { applyView, backlogInScope, inBacklogScope, itemMarks, loadView, PRIORITIES, resetView, saveView, SORTS, STAGES, TYPES, viewSummary, type BacklogView } from "../backlogView.ts";
 
 /** The first lines of a ## 状況 comment shown under its row; the rest is on the Issue. */
 const REPORT_LINES = 3;
-
-/** The workspace the list is narrowed to ("" = every workspace), kept across visits. */
-const SHOWN_KEY = "switchboard.backlog.workspace";
 
 /** the list last read, kept while the tab is away so that opening it shows this at once; a page reload forgets it. */
 let lastBacklog: BacklogData | null = null;
@@ -1163,7 +1160,7 @@ function ViewPicker(props: { view: BacklogView; onChange: (v: BacklogView) => vo
   );
 }
 
-export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void; onError: (msg: string) => void; onStarted: (task: Task) => void; onOpenTask: (id: string) => void; onOpenSchedules: () => void }) {
+export function Backlog(props: { /** The header's Workspace scope: a Workspace id, or null for all. */ scope: Scope; onError: (msg: string) => void; onStarted: (task: Task) => void; onOpenTask: (id: string) => void; onOpenSchedules: () => void }) {
   const [data, setData] = useState<BacklogData | null>(lastBacklog);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState<"open" | "refresh" | null>(null);
@@ -1177,7 +1174,6 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
   const [workspacesUnread, setWorkspacesUnread] = useState(false);
   // whether backlog-next resumes a row whose waits closed: an enabled バックログを進める and an implement slot
   const [auto, setAuto] = useState<Record<string, boolean>>({});
-  const [shown, setShown] = useState(() => localStorage.getItem(SHOWN_KEY) ?? "");
   const [view, setView] = useState(() => loadView(localStorage));
   // the backlog queue: read with the list, saved at each change
   const [queue, setQueue] = useState<BacklogQueue | null>(null);
@@ -1203,28 +1199,17 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
   const metaId = workspaces?.find((w) => w.kind === "meta")?.id ?? null;
   const projectVars = workspaces && Object.fromEntries(workspaces.map((w) => [w.id, w.projectVar]));
   const key = (i: BacklogItem) => `${i.workspaceId}:${i.number}`;
-  // a remembered workspace that is no longer registered shows everything
-  const current = workspaces && !workspaces.some((w) => w.id === shown) ? "" : shown;
+  // the header's scope; a Workspace that is no longer registered shows everything
+  // the header's rule (an id not registered is all; kept until the list is read), not a copy of it
+  const current = resolveScope(props.scope, workspaces ?? [], workspaces !== null);
   const now = Date.now();
-  const inView = (workspaceId: string) => !current || workspaceId === current;
+  const inView = (workspaceId: string) => inBacklogScope(current, workspaceId);
   // the stage cards (list) or columns (board) the stage chips leave, and the rows they show in the view's order
   const stages = STAGES.filter(([stage]) => view.stages.length === 0 || view.stages.includes(stage));
-  const shownItems = data ? applyView(data.items.filter((i) => inView(i.workspaceId)), view) : [];
+  const scoped = data ? backlogInScope(data, current) : null;
+  const shownItems = scoped ? applyView(scoped.items, view) : [];
   const columns = stages.map(([stage, label]) => ({ stage, label, items: shownItems.filter((i) => i.stage === stage) }));
   const currentStage = columns.find((c) => c.stage === boardStage)?.stage ?? columns.find((c) => c.items.length > 0)?.stage ?? columns[0]?.stage;
-  // the narrowed workspace's name, also before (or without) the workspace list: the rows and errors carry it
-  const currentName = workspaces?.find((w) => w.id === current)?.name ?? [...(data?.items ?? []), ...(data?.errors ?? [])].find((i) => i.workspaceId === current)?.workspaceName;
-  const show = (id: string) => {
-    setShown(id);
-    if (id) localStorage.setItem(SHOWN_KEY, id);
-    else localStorage.removeItem(SHOWN_KEY);
-  };
-
-  // 「＋ 指示」 opened from here starts on the repository shown (App keeps what is told here); leaving the screen tells it none
-  useEffect(() => {
-    props.onNarrow(current ? { id: current, name: currentName ?? current } : undefined);
-  }, [current, currentName]);
-  useEffect(() => () => props.onNarrow(undefined), []);
   const answered = (item: BacklogItem) => {
     // from lastBacklog, not this render's data: another answer may have landed since (two in flight)
     lastBacklog = lastBacklog && { ...lastBacklog, items: lastBacklog.items.filter((i) => key(i) !== key(item)) };
@@ -1334,26 +1319,12 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
             {t(m.approvalsWaiting, { n: approvals })}
           </button>
         )}
-        {workspaces && workspaces.length > 1 && (
-          <nav className="subtabs backlog-ws">
-            <button className={current === "" ? "on" : ""} onClick={() => show("")}>
-              {t(m.all)}
-              {data ? ` ${data.items.length}` : ""}
-            </button>
-            {workspaces.map((w) => (
-              <button key={w.id} className={current === w.id ? "on" : ""} onClick={() => show(w.id)}>
-                {w.name}
-                {data ? ` ${data.items.filter((i) => i.workspaceId === w.id).length}` : ""}
-              </button>
-            ))}
-          </nav>
-        )}
         {failure && <div className="muted">{t(m.githubReadFailed, { error: failure })}</div>}
         {/* each workspace's sync line and what to fix to read one, folded under one line (they took a phone's
             whole first screen before the first item); open by itself when something is to be looked at */}
         {data && (() => {
-          const syncs = data.syncs.filter((x) => inView(x.workspaceId));
-          const errors = data.errors.filter((e) => inView(e.workspaceId));
+          const syncs = scoped!.syncs;
+          const errors = scoped!.errors;
           const sum = syncSummary(syncs, errors);
           return (
             <details className={`backlog-syncs${sum.bad ? " bad" : ""}`}>
@@ -1398,7 +1369,7 @@ export function Backlog(props: { onNarrow: (workspace?: FeedbackTarget) => void;
         ))}
       </section>
 
-      {data && <Changes changes={data.changes.filter((c) => inView(c.workspaceId))} />}
+      {scoped && <Changes changes={scoped.changes} />}
       {data && view.layout === "board" && (
         <>
           {/* phones only (CSS): one stage at a time instead of the columns side by side */}

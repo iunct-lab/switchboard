@@ -13,6 +13,7 @@ import { panels as m } from "../i18n/panels.ts";
 import { home as hm } from "../i18n/home.ts";
 import { stallRows } from "../queueStall.ts";
 import { WorkspaceTag } from "./ui.tsx";
+import { asksInScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
 import { answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
@@ -427,15 +428,13 @@ function AskLinks(props: { asks: Ask[]; onOpenTask: (id: string) => void }) {
  * are a line per target (a PBI, else a Task) that opens in place to the questions and their answers; a tool approval stays
  * a card of its own, answered with one tap, and goes first. Elsewhere is a link (the Task's conversation, the Issue).
  */
-export function Approvals(props: { approvals: PendingApproval[]; /** The Tasks and their stop marks: 待機中's count is Home's (`waitingCount`). */ tasks: TaskSummary[]; stopMarks: Record<string, TaskStopMark> | null; onAnswered: (a: PendingApproval) => void; onOpenTask: (id: string) => void; onError: (msg: string) => void }) {
+export function Approvals(props: { approvals: PendingApproval[]; /** The header's Workspace scope: a Workspace id, or null for all. */ scope: Scope; /** The Tasks and their stop marks: 待機中's count is Home's (`waitingCount`). */ tasks: TaskSummary[]; stopMarks: Record<string, TaskStopMark> | null; onAnswered: (a: PendingApproval) => void; onOpenTask: (id: string) => void; onError: (msg: string) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [list, setList] = useState<AskList | null>(null);
   const [failed, setFailed] = useState(false);
   // the cards answered here, by the id they were shown with, and the one being sent
   const [answered, setAnswered] = useState<Map<string, Answered>>(new Map());
   const [sending, setSending] = useState<string | null>(null);
-  // the Workspace the cards are narrowed to (its id, "" = not known), null = all; only while the screen is open
-  const [workspace, setWorkspace] = useState<string | null>(null);
   // the person's narrowed to the ones answered with one press; only while the screen is open
   const [quickOnly, setQuickOnly] = useState(false);
   // the rows opened, by row key; only while the screen is open, and a list read again does not close one
@@ -579,12 +578,11 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The Tasks a
   const kept = list ? keptAnswers(answered, list.asks) : [];
   const all = list ? [...list.asks, ...kept] : [];
   const chips = workspaceChips(all);
-  // a Workspace that left the list is no filter (all again)
-  const narrowed = workspace !== null && chips.some((c) => c.key === workspace) ? workspace : null;
-  const inScope = (a: Ask) => narrowed === null || workspaceKey(a) === narrowed;
+  // the header's scope as it is: a registered Workspace without questions is cut to none, not shown as all
+  const narrowed = props.scope;
   const batches = list?.batches ?? [];
   // a batch's questions are answered on its card
-  const visible = hiddenByBatches(all, batches).filter(inScope);
+  const visible = asksInScope(hiddenByBatches(all, batches), narrowed);
   // the cards' badge is on the question as answered here (a kept answer is not the person's any more)
   const cardOf = (shown: Ask) => { const was = answered.get(shown.id); return was && !was.changed ? was.ask : shown; };
   // a question answered here stays in the person's row, with what the answer did, until the screen is opened again (a tool approval is a card of its own: it goes where the list has it)
@@ -663,26 +661,13 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The Tasks a
             {t(m.reload)}
           </button>
         </div>
-        {/* the Workspace buttons and the toggle on one line (it scrolls sideways when they do not fit): they take no more of the first screen than one line */}
         <div className="ask-filters">
-          {/* a toggle of its own, not one of the Workspace's choices: it narrows on top of them; first, so a long row of Workspaces never scrolls it off a phone's screen */}
+          {/* the one toggle: it narrows on top of the header's scope */}
           {(chips.length > 0 || unlisted.length > 0) && (
             <div className="ask-quick-row">
               <button className={quickOnly ? "pri" : undefined} aria-pressed={quickOnly} onClick={() => setQuickOnly((q) => !q)}>
                 {t(m.quick)} {quick}
               </button>
-            </div>
-          )}
-          {chips.length > 0 && (
-            <div className="ask-workspaces">
-              <button className={narrowed === null ? "pri" : undefined} onClick={() => setWorkspace(null)}>
-                {t(m.all)}
-              </button>
-              {chips.map((c) => (
-                <button key={c.key} className={narrowed === c.key ? "pri" : undefined} data-workspace={c.key} onClick={() => setWorkspace(c.key)}>
-                  {c.name} {c.count}
-                </button>
-              ))}
             </div>
           )}
         </div>

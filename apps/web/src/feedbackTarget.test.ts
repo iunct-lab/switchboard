@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Settings, type Workspace } from "@switchboard/protocol";
+import { startTarget } from "./compose.ts";
 import { feedbackModes, startWorkspace } from "./feedbackTarget.ts";
 
 const ws = (id: string, kind: Workspace["kind"] = "repo") => ({ id, name: id, path: `/${id}`, kind }) as Workspace;
@@ -13,6 +14,16 @@ test("the form starts on the repository it was opened for, else on 自動", () =
   const fresh = { id: "ws_new", name: "new" };
   expect(startWorkspace([ws("ws_meta", "meta")], fresh)).toEqual({ initial: "ws_new", extra: fresh });
   expect(startWorkspace([])).toEqual({ initial: "", extra: null });
+});
+
+test("the scope sets the start: one Workspace starts on it, all starts on 自動, and a scope the list lacks is offered so what shows is what is sent", () => {
+  const list = [ws("ws_lib"), ws("ws_meta", "meta")];
+  const scopeTarget = (scope: string | null) => (scope === null ? undefined : { id: scope, name: scope });
+  expect(startWorkspace(list, scopeTarget("ws_lib")).initial).toBe("ws_lib");
+  expect(startWorkspace(list, scopeTarget(null)).initial).toBe("");
+  const gone = startWorkspace(list, scopeTarget("ws_gone"));
+  expect(gone).toEqual({ initial: "ws_gone", extra: { id: "ws_gone", name: "ws_gone" } });
+  expect(startTarget(list, gone.extra, gone.initial)).toEqual({ workspaceId: "ws_gone" });
 });
 
 test("feedbackModes: off offers fix for another workspace, not for Switchboard itself", () => {

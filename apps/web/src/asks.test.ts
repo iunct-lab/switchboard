@@ -6,7 +6,8 @@ import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
 import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
-import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
+import { asksInScope } from "./scope.ts";
+import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
   id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null,
@@ -120,6 +121,16 @@ test("workspaceChips: every Workspace in the headings' order, counting only the 
     { key: "wb", name: "beta", count: 0 },
     { key: "", name: UNKNOWN_WORKSPACE, count: 1 },
   ]);
+});
+
+test("the 判断待ち screen under a scope: only the scope Workspace's questions, none for a Workspace without any, and its own count", () => {
+  const asks = [ask({ id: "a1", workspace: { id: "wa", name: "alpha" } }), ask({ id: "b1", workspace: { id: "wb", name: "beta" } }), ask({ id: "b2", workspace: { id: "wb", name: "beta" } })];
+  const chips = workspaceChips(asks);
+  expect(asksInScope(asks, "wb").map((a) => a.id)).toEqual(["b1", "b2"]);
+  expect(chips.find((c) => c.key === "wb")?.count).toBe(2);
+  // a registered Workspace with no question: nothing, not every other Workspace's
+  expect(asksInScope(asks, "wc")).toEqual([]);
+  expect(asksInScope(asks, null).length).toBe(3);
 });
 
 test("askFacts: every fact is there, a null one says 不明; the recommendation is <choice> — <why>; links go to the record", () => {

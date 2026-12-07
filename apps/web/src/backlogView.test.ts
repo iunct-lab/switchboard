@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { BacklogItem } from "@switchboard/protocol";
-import { applyView, DEFAULT_VIEW, itemMarks, loadView, resetView, saveView, VIEW_KEY, viewSummary, waitSummary, type BacklogView } from "./backlogView.ts";
+import type { Backlog, BacklogItem, Workspace } from "@switchboard/protocol";
+import { applyView, backlogInScope, DEFAULT_VIEW, itemMarks, loadView, resetView, saveView, VIEW_KEY, viewSummary, waitSummary, type BacklogView } from "./backlogView.ts";
 
 const item = (number: number, over: Partial<BacklogItem> = {}): BacklogItem =>
   ({ number, title: `題 ${number}`, type: "pbi", stage: "ready", priority: null, storyPoints: null, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", ...over }) as BacklogItem;
@@ -221,5 +221,29 @@ describe("itemMarks", () => {
       replyWaiting: true, lastTask: { id: "task_1", status: "done", updatedAt: 0 } as BacklogItem["lastTask"],
     });
     expect(keys(i)).toEqual(["waits", "prereq", "stuck", "overlap", "stops", "reply"]);
+  });
+});
+
+describe("the header's scope", () => {
+  const data = {
+    items: [item(1, { workspaceId: "ws_a" }), item(2, { workspaceId: "ws_b" }), item(3, { workspaceId: "ws_a" })],
+    syncs: [{ workspaceId: "ws_a" }, { workspaceId: "ws_b" }],
+    errors: [{ workspaceId: "ws_b" }],
+    changes: [{ workspaceId: "ws_a" }, { workspaceId: "ws_b" }],
+  } as unknown as Backlog;
+  const ids = (rows: Array<{ workspaceId: string }>) => rows.map((r) => r.workspaceId);
+
+  test("one Workspace leaves only its items, sync lines, errors and changes", () => {
+    const cut = backlogInScope(data, "ws_a");
+    expect(numbers(cut.items)).toEqual([1, 3]);
+    expect(ids(cut.syncs)).toEqual(["ws_a"]);
+    expect(ids(cut.errors)).toEqual([]);
+    expect(ids(cut.changes)).toEqual(["ws_a"]);
+  });
+  test("all leaves every row", () => {
+    const cut = backlogInScope(data, null);
+    expect(numbers(cut.items)).toEqual([1, 2, 3]);
+    expect(ids(cut.syncs)).toEqual(["ws_a", "ws_b"]);
+    expect(ids(cut.errors)).toEqual(["ws_b"]);
   });
 });

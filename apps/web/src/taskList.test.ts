@@ -6,11 +6,11 @@ import { boundsOf, waitsOf } from "../../../packages/core/src/waits.ts";
 import { waitingCount, waitingRows } from "./attention.ts";
 import type { Ask } from "@switchboard/protocol";
 import { readFileSync } from "node:fs";
-import { waitingAskRowsOf, filterTasks, openTask, STATUS_FILTERS, taskDot, upsertSummary, waitLine, waitPartLine, waitParts, workspaceTag } from "./taskList.ts";
+import { waitingAskRowsOf, filterTasks, liveCountByWorkspace, openTask, railRows, RAIL_RECENT_SHOWN, STATUS_FILTERS, taskDot, upsertSummary, waitLine, waitPartLine, waitParts, workspaceTag } from "./taskList.ts";
 
 const task = (id: string, title: string, cwd: string, status: TaskStatus = "done", archivedAt: number | null = null): Task => ({ id, workspaceId: null, title, runner: "claude", cwd, scope: [cwd], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: 0, createdAt: 0, updatedAt: 0, queuedAt: null });
 const ids = (ts: Task[]) => ts.map((t) => t.id);
-const all = { q: "", status: "all" as const, archived: false, workspaceId: null, marks: null, now: 1_000_000 };
+const all = { q: "", status: "all" as const, archived: false, marks: null, now: 1_000_000 };
 
 const list = [
   task("a", "Fix the Rail", "/work/app"),
@@ -43,11 +43,11 @@ test("filterTasks: the state filter — one lane each: running / waiting(approva
 });
 
 test("STATUS_FILTERS: no two choices share a word, and none holds another (ja and en)", () => {
-  expect(STATUS_FILTERS.map((f) => f.value)).toEqual(["all", "needs", "active", "waits", "ended"]);
+  expect(STATUS_FILTERS.map((f) => f.value)).toEqual(["recent", "all", "needs", "active", "waits", "ended"]);
   // the words the select draws: two choices wired to one word would show here
   expect(new Set(STATUS_FILTERS.map((f) => f.label)).size).toBe(STATUS_FILTERS.length);
   for (const lang of ["ja", "en"] as const) {
-    const words = [common.filterAll, common.laneNeeds, common.laneActive, common.laneWaits, common.laneEnded].map((w) => w[lang]);
+    const words = [common.filterRecent, common.filterAll, common.laneNeeds, common.laneActive, common.laneWaits, common.laneEnded].map((w) => w[lang]);
     expect(new Set(words).size).toBe(words.length);
     for (const a of words) for (const b of words) if (a !== b) expect(a.includes(b), `${a} holds ${b}`).toBe(false);
   }
@@ -96,13 +96,6 @@ test("openTask keeps the Task last shown while its detail is forgotten", () => {
 });
 
 const withState = (id: string, workspaceId: string | null, status: TaskStatus, outcome: Task["outcome"], reviewedAt: number | null = null): Task => ({ ...task(id, id, "/work/app", status), workspaceId, outcome, reviewedAt });
-
-test("filters by workspace", () => {
-  const ws = [withState("p", "w1", "done", "finished"), withState("q", "w2", "done", "finished"), withState("r", "w1", "done", "finished")];
-  expect(ids(filterTasks(ws, { ...all, workspaceId: "w1" }))).toEqual(["p", "r"]);
-  expect(ids(filterTasks(ws, { ...all, workspaceId: "w2", status: "ended" }))).toEqual(["q"]);
-  expect(ids(filterTasks(ws, all))).toEqual(["p", "q", "r"]);
-});
 
 test("filters by lane: an unjudged Task has ended, not needs", () => {
   const ts = [
@@ -226,4 +219,26 @@ test("waitingAskRowsOf: an archived Task the rail holds (after its アーカイ�
   const home = waitingRows([], null, [stop], f.now).asks.map((r) => r.key);
   expect(home).toHaveLength(1);
   expect(waitingAskRowsOf([archived], [stop], f).map((r) => r.key)).toEqual(home);
+});
+
+test("liveCountByWorkspace counts the Tasks that are not archived, per Workspace (null for none), and leaves the archived ones out", () => {
+  const inWs = (id: string, workspaceId: string | null, archivedAt: number | null = null) => taskSummary({ ...task(id, id, "/w", "done", archivedAt), workspaceId });
+  const counts = liveCountByWorkspace([inWs("1", "a"), inWs("2", "a"), inWs("3", "a", 5), inWs("4", "b"), inWs("5", null), inWs("6", "c", 5)]);
+  expect(counts.get("a")).toBe(2);
+  expect(counts.get("b")).toBe(1);
+  expect(counts.get(null)).toBe(1);
+  expect(counts.has("c")).toBe(false);
+});
+
+test("railRows: by default the newest 10 with no paging; a search, another state or the archive gives every match", () => {
+  const rows = Array.from({ length: 60 }, (_, i) => taskSummary({ ...task(`t${i}`, `title ${i}`, "/w"), updatedAt: i }));
+  const dflt = railRows(rows, { q: "", status: "recent", archived: false });
+  expect(RAIL_RECENT_SHOWN).toBe(10);
+  expect(dflt.paged).toBe(false);
+  expect(dflt.rows.map((r) => r.id)).toEqual(Array.from({ length: 10 }, (_, i) => `t${59 - i}`));
+  expect(railRows(rows, { q: "  ", status: "recent", archived: false }).paged).toBe(false);
+  const searched = railRows(rows.slice(0, 20), { q: "title", status: "recent", archived: false });
+  expect(searched).toEqual({ rows: rows.slice(0, 20), paged: true });
+  expect(railRows(rows, { q: "", status: "all", archived: false })).toEqual({ rows, paged: true });
+  expect(railRows(rows, { q: "", status: "recent", archived: true })).toEqual({ rows, paged: true });
 });

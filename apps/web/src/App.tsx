@@ -6,10 +6,13 @@ import type { DeviceAuthView, EventEnvelope, LedgerSummary, PendingApproval, Ser
 import { APPROVALS_SOCKET_WAIT_MS, applyApprovalEvent, mergeFetched, readApprovalsAtLaunch, readAtTurnEnd } from "./approvals.ts";
 import { sendStartsWithoutWait } from "./deviceAuth.ts";
 import { mergeEvents, taskReader } from "./catchup.ts";
-import { openTask as openTaskShown, upsertSummary } from "./taskList.ts";
+import { liveCountByWorkspace, openTask as openTaskShown, upsertSummary } from "./taskList.ts";
 import { noticesFor, showNotice } from "./notify.ts";
 import { useAsksRead } from "./asksRead.ts";
 import { needsTotal } from "./asks.ts";
+import { approvalsInScope, asksInScope, loadScope, resolveScope, saveScope, scopeFromSearch, scopeOptions, searchWithScope, tasksInScope, type Scope } from "./scope.ts";
+import { ScopePicker } from "./components/ScopePicker.tsx";
+import { shownWorkspaces } from "./workspaceList.ts";
 import { Approvals } from "./components/Approvals.tsx";
 import { api } from "./api/index.ts";
 import { connectEvents } from "./api/events.ts";
@@ -27,6 +30,7 @@ import { watchHealth } from "./healthWatch.ts";
 import { Backlog } from "./components/Backlog.tsx";
 import { Brief } from "./components/Brief.tsx";
 import { Home } from "./components/Home.tsx";
+import { workspaceRowId } from "./components/WorkspaceCard.tsx";
 import { Ledger } from "./components/Ledger.tsx";
 import { Evals } from "./components/Evals.tsx";
 import { Resources } from "./components/Resources.tsx";
@@ -54,16 +58,18 @@ const HEALTH_RETRY_MS = 3_000;
 export function App() {
   usePageDropGuard(); // a file dropped outside a dropzone must not navigate the tab away
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  // the workspace a request is filed for: the backlog's narrowed one when opened there, else the meta workspace
-  const [feedbackWorkspace, setFeedbackWorkspace] = useState<FeedbackTarget | undefined>();
   // 改善要望にする: the draft the dialog opens with, from a task's evaluations
   const [feedbackPrefill, setFeedbackPrefill] = useState<FeedbackPrefill | undefined>();
-  // the repository the Backlog is narrowed to (it tells App), where 「＋ 指示」 opened from the Backlog starts
-  const [backlogNarrow, setBacklogNarrow] = useState<FeedbackTarget | undefined>();
   const [health, setHealth] = useState<Health | null>(null);
   // a pill anywhere shows a custom runner by its label: read from the last health before the children render
   rememberRunnerLabels(health?.runners);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [workspaces, setWorkspacesState] = useState<Workspace[]>([]);
+  // the scope is resolved only after the first answer, so an empty list read from the daemon (the last one removed) also resolves
+  const [workspacesRead, setWorkspacesRead] = useState(false);
+  const setWorkspaces: typeof setWorkspacesState = useCallback((next) => {
+    setWorkspacesState(next);
+    setWorkspacesRead(true);
+  }, []);
   const [clones, setClones] = useState<WorkspaceClone[]>([]);
   // an older answer must not overwrite a newer one (a clone that finished while the earlier read was still on the wire)
   const clonesSeq = useRef(0);
@@ -84,6 +90,10 @@ export function App() {
   // Claude Code in each Task's terminal tab: task.terminals after hello replaces them all, task.terminal changes one
   const [terminals, setTerminals] = useState<Record<string, TerminalStatus>>({});
   const [view, setView] = useState<View>(screenAt);
+  // the Workspace every screen shows: the URL's `ws` first (a link to another tab), else the saved one; null = all
+  const [scope, setScope] = useState<Scope>(() => scopeFromSearch(location.search) ?? loadScope(localStorage));
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const approvalsRef = useRef(approvals);
   approvalsRef.current = approvals;
@@ -111,16 +121,15 @@ export function App() {
   tasksRef.current = tasks;
   const notified = useRef(new Set<string>());
 
-  // the list is read again: the backlog may name a workspace registered since App last read it
-  const openFeedback = (workspace?: FeedbackTarget, prefill?: FeedbackPrefill) => {
-    setFeedbackWorkspace(workspace);
+  // the list is read again: the scope may name a workspace registered since App last read it
+  const openFeedback = (prefill?: FeedbackPrefill) => {
     setFeedbackPrefill(prefill);
     setFeedbackOpen(true);
     api.workspaces().then(setWorkspaces).catch(() => undefined);
   };
   // 要望にする on a throwaway app: the artifact's row asks for the dialog with its draft and source
   useEffect(() => {
-    const onOpen = (e: Event) => openFeedback(undefined, (e as CustomEvent<FeedbackPrefill>).detail);
+    const onOpen = (e: Event) => openFeedback((e as CustomEvent<FeedbackPrefill>).detail);
     addEventListener(OPEN_FEEDBACK_EVENT, onOpen);
     return () => removeEventListener(OPEN_FEEDBACK_EVENT, onOpen);
   }, []);
@@ -128,7 +137,7 @@ export function App() {
   const improveFromEvals = (taskId: string) => {
     api
       .evalsDraft(taskId)
-      .then((d) => openFeedback(undefined, { text: d.text, source: { kind: "eval", taskId } }))
+      .then((d) => openFeedback({ text: d.text, source: { kind: "eval", taskId } }))
       .catch((e) => setError(String(e.message ?? e)));
   };
   const refreshLedger = useCallback(() => api.ledger().then(setLedger).catch(() => undefined), []);
@@ -430,11 +439,23 @@ export function App() {
     replaceNext.current = false;
     if (path === null) return;
     if (replace) history.replaceState(history.state, "", path + location.search + location.hash);
-    else history.pushState(null, "", path);
+    else history.pushState(null, "", path + searchWithScope(location.search, scopeRef.current));
   }, [view]);
+  // a scope that is not registered (any more) or not shown in the header is all; until the Workspaces are read, the saved and the URL's one stay
+  const releaseOnly = health?.releaseOnly ?? false;
+  useEffect(() => {
+    const resolved = resolveScope(scope, shownWorkspaces(workspaces, releaseOnly), workspacesRead);
+    if (resolved !== scope) setScope(resolved);
+  }, [scope, workspaces, workspacesRead, releaseOnly]);
+  useEffect(() => {
+    saveScope(localStorage, scope);
+    history.replaceState(history.state, "", location.pathname + searchWithScope(location.search, scope) + location.hash);
+  }, [scope]);
   useEffect(() => {
     // the same screen keeps its state (全画面's own entry, an open artifact): only another path changes the view
     const onPop = () => {
+      const fromUrl = scopeFromSearch(location.search);
+      if (fromUrl !== undefined) setScope(fromUrl);
       if (pathToWrite(viewRef.current, location.pathname) === null) return;
       replaceNext.current = true;
       setView(screenAt());
@@ -506,6 +527,19 @@ export function App() {
   }, [authorized, waitsOnJob]);
   // the questions Home and the rail share: read once here; before the login the read fails, so the login is part of the key
   const { asks, stall, reread } = useAsksRead({ tasks: live, approvals, stopMarks, stopRev, view: authorized && listed ? view.name : "" });
+  // the whole 要対応 (the rail's line and the header's 「すべて」), whatever the scope: a Workspace's own count and the others' are read from it
+  const needsAll = needsTotal(asks, approvals, attentionGroups(live, stopMarks, Date.now()).needs.length);
+  // the scope's own view for the rail and Home, filtered once here; the 要対応 line (`needsAll`) and the header's choices stay whole
+  const scopedTasks = useMemo(() => tasksInScope(tasks, scope), [tasks, scope]);
+  const scopedLive = useMemo(() => tasksInScope(live, scope), [live, scope]);
+  const scopedAsks = useMemo(() => (asks ? asksInScope(asks, scope) : asks), [asks, scope]);
+  const scopedApprovals = useMemo(() => approvalsInScope(approvals, live, scope), [approvals, live, scope]);
+  const workspaceCounts = useMemo(() => liveCountByWorkspace(tasks), [tasks]);
+  // opens a Workspace's shell with no Task; absent = this daemon cannot open one
+  const openTerminal = health?.features?.pty === false ? undefined : (workspaceId: string) => setView({ name: "terminal", workspaceId });
+  // where the instruction forms start: the scope's Workspace, 自動 for all (the form's own select can still move off it)
+  const scopeTarget: FeedbackTarget | undefined = scope === null ? undefined : { id: scope, name: workspaces.find((w) => w.id === scope)?.name ?? scope };
+  const scopeChoices = scopeOptions(workspaces, asks, approvals, needsAll, releaseOnly);
   const showArchived = useCallback(() => {
     archivedShown.current = true;
     api.tasks({ archived: true }).then((list) => setTasks((prev) => list.reduce((acc, s) => {
@@ -547,6 +581,7 @@ export function App() {
       <RecentCheck />
       <header className="chrome">
         <span className="brand">Switchboard</span>
+        <ScopePicker options={scopeChoices} scope={scope} onScope={setScope} onOthers={() => setView({ name: "approvals" })} live={workspaceCounts} onOpenTerminal={openTerminal} />
         <nav className="tabs">
           <button className={view.name === "home" ? "on" : ""} onClick={() => setView({ name: "home" })}>
             {t(app.home)}
@@ -680,23 +715,28 @@ export function App() {
       <div className="body">
         {authorized && (
           <>
-        <Rail releaseOnly={health?.releaseOnly} onFeedback={() => openFeedback(view.name === "backlog" ? backlogNarrow : undefined)} workspaces={workspaces} tasks={tasks} currentTaskId={view.name === "task" ? view.id : undefined} needs={needsTotal(asks, approvals, attentionGroups(live, stopMarks, Date.now()).needs.length)} asks={asks} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} onOpenTerminal={health?.features?.pty === false ? undefined : (workspaceId) => setView({ name: "terminal", workspaceId })} terminalWorkspaceId={view.name === "terminal" ? view.workspaceId : undefined} terminals={terminals} stopMarks={stopMarks} stopRev={stopRev} />
+        <Rail onFeedback={() => openFeedback()} workspaces={workspaces} tasks={scopedTasks} scope={scope} currentTaskId={view.name === "task" ? view.id : undefined} needs={needsAll} asks={scopedAsks} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} terminals={terminals} stopMarks={stopMarks} stopRev={stopRev} />
 
         {view.name === "home" && (
           <Home
             health={health}
             workspaces={workspaces}
-            tasks={live}
+            initialWorkspace={scopeTarget}
+            scopeWorkspace={scope === null ? null : workspaces.find((w) => w.id === scope) ?? null}
+            onOpenTerminal={openTerminal}
+            onOpenWorkspaceSettings={(id) => openSettingsAt(workspaces.find((w) => w.id === id)?.kind === "repo" ? workspaceRowId(id) : "workspace")}
+            tasks={scopedLive}
+            queue={live}
             ledger={ledger}
             runnerOk={runnerOk}
             onCreate={createTask}
             onOpenTask={openTask}
             onOpenAsks={() => setView({ name: "approvals" })}
             onError={setError}
-            asks={asks}
+            asks={scopedAsks}
             stall={stall}
             onAsksChanged={reread}
-            approvals={approvals.map((a) => ({ ...a, taskTitle: live.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
+            approvals={scopedApprovals.map((a) => ({ ...a, taskTitle: live.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
             onApprovalAnswered={(a) => setApprovals((prev) => prev.filter((x) => !(x.taskId === a.taskId && x.id === a.id)))}
             stopRev={stopRev}
             listed={listed}
@@ -775,10 +815,11 @@ export function App() {
           );
         })()}
         {view.name === "ledger" && <Ledger ledger={ledger} runners={health?.runners ?? []} onOpenTask={openTask} onOpenInsights={() => setView({ name: "evals" })} onError={setError} />}
-        {view.name === "evals" && <Evals workspaces={workspaces} runners={health?.runners} onOpenTask={openTask} onRateTask={rateTask} onError={setError} rev={evalsAnyRev} onImprove={improveFromEvals} openReport={view.report} scope={view.artifacts ? "all" : "reports"} onScope={(s) => setView({ name: "evals", artifacts: s === "all" })} onOpenArtifact={(taskId, artifactId) => setView({ name: "task", id: taskId, artifact: artifactId })} />}
-        {view.name === "backlog" && <Backlog onNarrow={setBacklogNarrow} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} />}
+        {view.name === "evals" && <Evals workspaces={workspaces} workspaceScope={scope} runners={health?.runners} onOpenTask={openTask} onRateTask={rateTask} onError={setError} rev={evalsAnyRev} onImprove={improveFromEvals} openReport={view.report} scope={view.artifacts ? "all" : "reports"} onScope={(s) => setView({ name: "evals", artifacts: s === "all" })} onOpenArtifact={(taskId, artifactId) => setView({ name: "task", id: taskId, artifact: artifactId })} />}
+        {view.name === "backlog" && <Backlog scope={scope} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} />}
         {view.name === "approvals" && (
           <Approvals
+            scope={scope}
             tasks={live}
             stopMarks={stopMarks}
             approvals={approvals.map((a) => ({ ...a, taskTitle: tasks.find((t) => t.id === a.taskId)?.title ?? a.taskTitle }))}
@@ -811,7 +852,7 @@ export function App() {
         )}
       </div>
 
-      <FeedbackDialog open={feedbackOpen} screen={screenLabel(view, currentTask, view.name === "terminal" ? workspaces.find((w) => w.id === view.workspaceId)?.name : undefined)} health={health} workspaces={workspaces} runnerOk={runnerOk} workspace={feedbackWorkspace} prefill={feedbackPrefill} onCreate={async (input) => { await createTask(input); setFeedbackOpen(false); }} onOpenSettings={() => { setFeedbackOpen(false); setView({ name: "settings" }); }} onClose={() => setFeedbackOpen(false)} onSent={(task) => { upsertTask(task); openTask(task.id); }} onError={setError} />
+      <FeedbackDialog open={feedbackOpen} screen={screenLabel(view, currentTask, view.name === "terminal" ? workspaces.find((w) => w.id === view.workspaceId)?.name : undefined)} health={health} workspaces={workspaces} runnerOk={runnerOk} workspace={feedbackPrefill?.source ? undefined : scopeTarget} prefill={feedbackPrefill} onCreate={async (input) => { await createTask(input); setFeedbackOpen(false); }} onOpenSettings={() => { setFeedbackOpen(false); setView({ name: "settings" }); }} onClose={() => setFeedbackOpen(false)} onSent={(task) => { upsertTask(task); openTask(task.id); }} onError={setError} />
 
       <footer className="statusbar">
         {health?.session && (

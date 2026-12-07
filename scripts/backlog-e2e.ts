@@ -182,8 +182,8 @@ try {
     await call("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
   };
   const click = (label: string) => press(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})`, `clickable ${label}`);
-  /** The backlog's workspace switch: its buttons read "<name> <count>". */
-  const tab = (name: string) => press(`[...document.querySelectorAll('.backlog-ws button')].find(b => b.textContent.trim().startsWith(${JSON.stringify(name + " ")}))`, `workspace tab ${name}`);
+  /** The header's Workspace scope (the Backlog has no switch of its own): its options read "<name> <count>". */
+  const tab = async (name: string) => { await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`); await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens"); await evaluate(`[...document.querySelectorAll('.scope-pick')].find(o => o.textContent.trim().startsWith(${JSON.stringify(name)})).click()`); };
   /** Back on the backlog, the last list shows first; read = the new one has replaced it. */
   const read = `!!document.querySelector('.backlog') && !/読み込み中|取り込み中/.test(document.querySelector('.backlog .head .hint')?.textContent ?? '')`;
   await call("Runtime.enable");
@@ -272,9 +272,13 @@ try {
   const libDecision = await evaluate(`(() => { const c = [...document.querySelectorAll('section[data-stage="needs-decision"] .decision-card')].find(c => c.querySelector('a').href.includes('/acme/lib/')); return { textarea: !!c.querySelector('textarea'), button: !!c.querySelector('button'), text: c.textContent }; })()`) as { textarea: boolean; button: boolean; text: string };
   assert(libDecision.textarea && libDecision.button && libDecision.text.includes("lib"), `lib decision: ${JSON.stringify(libDecision)}`);
 
-  // the workspace switch: すべて / each workspace with its count; one workspace shows its rows only, and stays chosen
-  const wsTabs = await evaluate(`[...document.querySelectorAll('.backlog-ws button')].map(b => b.textContent.trim())`) as string[];
-  assert(JSON.stringify([...wsTabs].sort()) === JSON.stringify(["すべて 9", "lib 2", `${metaName} 7`].sort()) && wsTabs[0] === "すべて 9", `tabs: ${JSON.stringify(wsTabs)}`);
+  // the header's scope: the Backlog has no Workspace subtabs; one Workspace shows its rows only
+  assert(!(await evaluate(`!!document.querySelector('.backlog-ws')`)), "the Backlog has no Workspace subtabs");
+  await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`);
+  await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens");
+  const wsTabs = await evaluate(`[...document.querySelectorAll('.scope-pick')].map(o => o.textContent.trim())`) as string[];
+  await evaluate(`document.querySelector('.scope-trigger').click()`);
+  assert(wsTabs.some((o) => o.startsWith("lib")) && wsTabs.some((o) => o.startsWith(metaName)) && wsTabs[0]!.startsWith("すべて"), `scope options: ${JSON.stringify(wsTabs)}`);
   await tab(metaName);
   await until(() => evaluate(`[...document.querySelectorAll('.backlog .backlog-item a')].every(a => a.href.includes('/acme/app/')) && document.querySelectorAll('section[data-stage="ready"] .backlog-item').length === 1`), "meta rows only");
   const workspaceSwitch = wsTabs.length;
@@ -745,7 +749,7 @@ try {
   // another workspace's stage button: the Task runs in that repository and reads the skills from the meta workspace
   await stopAll();
   await click("Backlog");
-  await until(() => evaluate(`${read} && !!document.querySelector('.backlog-ws')`), "backlog with the switch");
+  await until(() => evaluate(read), "backlog");
   await tab("lib");
   await until(() => evaluate(`(() => { const rows = [...document.querySelectorAll('section[data-stage="ready"] .backlog-item')]; return rows.length === 1 && rows[0].querySelector('a').href.includes('/acme/lib/') && rows[0].textContent.includes('実装する'); })()`), "lib's Ready row");
   await click("実装する");
@@ -796,7 +800,7 @@ try {
   await click("共通に戻す");
   await until(async () => (await savedCheck()) === undefined, "状況確認 back on 共通");
   await click("Backlog");
-  await until(() => evaluate(`${read} && !!document.querySelector('.backlog-ws')`), "backlog with the switch again");
+  await until(() => evaluate(read), "backlog again");
   await tab("すべて");
 
   // gh failing: the screen says which workspace could not be read and why, instead of showing empty stages
