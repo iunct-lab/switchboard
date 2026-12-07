@@ -217,7 +217,6 @@ export const insights = msgs({
   notYet: { ja: "まだ", en: "Not yet" },
   gapLine: { ja: "人の評価と判定の差: {gap}", en: "Your rating against the judge: {gap}" },
   listHeading: { ja: "Insights · Task ごとの評価", en: "Insights · Evaluations per Task" },
-  allWorkspaces: { ja: "すべての Workspace", en: "All Workspaces" },
   allRunners: { ja: "すべてのランナー", en: "All runners" },
   allModels: { ja: "すべてのモデル", en: "All models" },
   allEfforts: { ja: "すべての思考の深さ", en: "All thinking efforts" },

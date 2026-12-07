@@ -702,17 +702,18 @@ if (MODE_BROWSER) {
 
     // 4j. the workspace chosen above the list is where a new Issue goes, also after the form was opened on another
     await open();
-    const wsButton = (pick: string) => `[...document.querySelectorAll('.backlog-ws button')].find(b => ${pick})`;
+    // the header's scope (the Backlog has no Workspace subtabs): each option reads "<name> <count>"
+    const scopeTo = async (pick: string) => { await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`); await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens"); await evaluate(`[...document.querySelectorAll('.scope-pick')].find(b => { const t = b.textContent.trim(); return ${pick}; }).click()`); };
     // the dialog is modal, so the narrowing is done with it closed; the next opening takes the workspace shown
-    await press(wsButton(`b.textContent.trim().startsWith('second')`), "second の絞り込み（フォームを開く前）");
+    await scopeTo(`t.startsWith('second')`);
     await openNew();
     await until(async () => (await valueOf(wsSelect)) === wsB, "a form opened after choosing B is for B");
     await closeNew();
-    await press(wsButton(`!b.textContent.trim().startsWith('すべて') && !b.textContent.trim().startsWith('second')`), "A の絞り込み");
+    await scopeTo(`!t.startsWith('すべて') && !t.startsWith('second')`);
     await openNew();
     await until(async () => (await valueOf(wsSelect)) === wsA, "the form is for the workspace shown (A)");
     await closeNew();
-    await press(wsButton(`b.textContent.trim().startsWith('second')`), "second の絞り込み");
+    await scopeTo(`t.startsWith('second')`);
     await openNew();
     await until(async () => (await valueOf(wsSelect)) === wsB, "the new Issue form takes the workspace shown above (B)");
     check("the form takes the workspace shown above", (await valueOf(wsSelect)) === wsB, await valueOf(wsSelect));
@@ -727,7 +728,7 @@ if (MODE_BROWSER) {
 
     // 4k. the first read of an editor fails: it can be read again without closing it
     await open();
-    await press(`[...document.querySelectorAll('.backlog-ws button')].find(b => b.textContent.trim().startsWith('すべて'))`, "すべて");
+    await scopeTo(`t.startsWith('すべて')`);
     await unfold(21);
     const firstRead = await hold("GET", "/api/backlog/21");
     await press(`[...document.querySelectorAll('details.backlog-editor')].find(d => d.dataset.issue.endsWith('/issues/21')).querySelector('summary')`, "編集 #21");

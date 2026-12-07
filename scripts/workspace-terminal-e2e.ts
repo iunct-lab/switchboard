@@ -97,21 +97,20 @@ try {
   await call("Log.enable");
   await call("Page.enable");
 
-  /** Home at that size, with the Rail's Workspace row drawn. */
+  /** Home at that size, with the header's scope picker drawn. */
   const openPage = async (width: number, height: number, mobile: boolean) => {
     await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
     await call("Emulation.setTouchEmulationEnabled", { enabled: mobile });
     await call("Page.navigate", { url: base });
-    await until(() => evaluate(`!!document.querySelector('.main.home') && [...document.querySelectorAll('.rail .it .t')].some(e => e.textContent.includes(${JSON.stringify(workspace.name)}))`).catch(() => false), `Home at ${width}x${height}`);
+    await until(() => evaluate(`!!document.querySelector('.main.home') && !!document.querySelector('.scope-trigger')`).catch(() => false), `Home at ${width}x${height}`);
   };
-  /** The Workspace row's 「ターミナル」 (on a phone the list opens from the bottom bar first), then the shell's screen. */
+  /** The header's scope list opened (the same button on a phone), the Workspace row's 「ターミナル」 pressed, then the shell's screen. The scope stays all. */
   const openWorkspaceTerminal = async (mobile: boolean) => {
-    if (mobile && !(await visible(".rail-list"))) {
-      await tap(`document.querySelector('.rail-tasks')`, true);
-      await until(() => visible(".rail-list"), "the list opens");
-    }
-    await tap(`document.querySelector('.rail-term')`, mobile);
+    await tap(`document.querySelector('.scope-trigger')`, mobile);
+    await until(() => visible(".scope-list"), "the scope list opens");
+    await tap(`[...document.querySelectorAll('.scope-row')].find(r => r.textContent.includes(${JSON.stringify(workspace.name)}))?.querySelector('.scope-term')`, mobile);
     await until(() => evaluate(`!!document.querySelector('.main.workspace-terminal .terminal .xterm-helper-textarea') && location.pathname === '/terminal/${workspace.id}'`), "the Workspace's terminal opens");
+    assert([null, "all"].includes(new URL(await evaluate(`location.href`) as string).searchParams.get("ws")), "pressing 「ターミナル」 left the scope as it was");
   };
   const terminalScreen = () => evaluate(`document.querySelector('.main.workspace-terminal .terminal')?.textContent ?? ''`) as Promise<string>;
   const typeInTerminal = async (text: string, touch: boolean) => {

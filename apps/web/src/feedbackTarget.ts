@@ -1,10 +1,10 @@
 import type { Workspace } from "@switchboard/protocol";
 
-/** A repository the instruction form can start on: just what the Backlog's narrowing says, an id and a name. */
+/** A repository the instruction form can start on: just what the header's scope says, an id and a name. */
 export type FeedbackTarget = Pick<Workspace, "id" | "name">;
 
 /**
- * Where the instruction form starts: the repository it was opened for (the Backlog's narrowed one), else 自動 (""). `extra` is that
+ * Where the instruction form starts: the header's scope Workspace, else 自動 (""). `extra` is that
  * repository when App's list has not caught up with it: the form offers it too, so what it shows is what is sent.
  */
 export function startWorkspace(workspaces: Workspace[], opened?: FeedbackTarget): { initial: string; extra: FeedbackTarget | null } {

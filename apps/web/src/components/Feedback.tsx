@@ -81,7 +81,7 @@ export function requestFeedback(prefill: FeedbackPrefill): void {
  * The instruction form in a dialog, for every screen but Home (Home draws `Compose` itself). Drawn only while open: a closed
  * dialog would leave a second `.compose` on the page. What the dialog keeps for itself is what a close must not lose: the
  * text (a draft that came with a source is dropped on a close without sending, so the next plain opening cannot send it
- * under that source) and the attachments. `workspace` is where the form starts (the Backlog's narrowed repository).
+ * under that source) and the attachments. `workspace` is where the form starts (the header's scope Workspace; none, so 自動, for a draft with a source).
  */
 export function FeedbackDialog({ open, screen, health, workspaces, runnerOk, workspace, prefill, onCreate, onOpenSettings, onClose, onSent, onError }: { open: boolean; screen: string; health: Health | null; workspaces: Workspace[]; runnerOk: Set<RunnerId>; workspace?: FeedbackTarget; prefill?: FeedbackPrefill; onCreate: (input: CreateTaskInput) => Promise<void>; onOpenSettings: () => void; onClose: () => void; onSent: (task: Task) => void; onError: (message: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);

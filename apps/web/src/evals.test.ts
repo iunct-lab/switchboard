@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import type { EvalContext, EvalsListRow, EvalsRequestRow, JudgeEval, RuleEval, TaskEvals } from "@switchboard/protocol";
 import type { EvalsSortKey } from "./evals.ts";
-import { contextLines, EVAL_STAGES, requestRowLines, stageTableRows, toggleStage, endLabel, evalCells, evalFilterOptions, evalRowWarn, filterEvalRows, firstSortDir, fmtDuration, gapLabel, HUMAN_QUESTIONS, humanAnswerMark, humanLabel, judgeAverage, judgedDiffers, judgeRows, metricRows, modelsLabel, sortEvalRows } from "./evals.ts";
+import { contextLines, evalsListQuery, EVAL_STAGES, requestRowLines, stageTableRows, toggleStage, endLabel, evalCells, evalFilterOptions, evalRowWarn, filterEvalRows, firstSortDir, fmtDuration, gapLabel, HUMAN_QUESTIONS, humanAnswerMark, humanLabel, judgeAverage, judgedDiffers, judgeRows, metricRows, modelsLabel, sortEvalRows } from "./evals.ts";
 
 const rules = (over: Partial<RuleEval["metrics"]> = {}): RuleEval => ({
   metrics: { turns: 2, toolCalls: 7, toolFailures: 0, errors: 0, asks: 1, denials: 0, stops: 0, stopReasons: {}, userInstructions: 1, lastEnd: "ok", daemonStops: 0, lastCutByDaemon: false, durationMs: 184_000, classifier: null, delegatedModel: null, ...over },
@@ -365,4 +365,9 @@ describe("a closed request rated as one unit", () => {
     ] });
     expect(rows.map((r) => [r.label, r.count, r.examples])).toEqual([["外れていない", 0, ""], ["要望の解釈", 2, "#9 #4"], ["PBI の切り方", 1, "#9"], ["実装", 0, ""], ["報告", 0, ""]]);
   });
+});
+
+test("evalsListQuery: the list is asked for the scope's Workspace; all asks for none, and the runner and page ride along", () => {
+  expect(evalsListQuery("ws_a", "", 50)).toEqual({ workspaceId: "ws_a", runner: undefined, limit: 50 });
+  expect(evalsListQuery(null, "codex", 100)).toEqual({ workspaceId: undefined, runner: "codex", limit: 100 });
 });

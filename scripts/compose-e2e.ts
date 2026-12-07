@@ -357,45 +357,40 @@ try {
   await until(() => evaluate(`!document.querySelector('dialog[open]')`), "the dialog closes");
   result.radioNames = radioNames;
 
-  // a repository registered after App read its list (the Backlog reads its own): the dialog opened from the Backlog narrowed to it shows it,
-  // and 今すぐ始める / バックログに積む send that repository, not 自動. The page's re-read of the list is held, so the list stays without it.
+  // a repository registered while the page is open: the header's scope lists it, and with it picked the dialog opened from the Backlog
+  // starts on it; 今すぐ始める / バックログに積む send that repository, not 自動
   const extraDir = join(home, "extra");
   mkdirSync(extraDir);
   await openHome();
-  await evaluate(`(() => { window.__holdWs = true; const real = window.fetch; window.fetch = (input, init) => (window.__holdWs && /\\/api\\/workspaces(\\?|$)/.test(String(input instanceof Request ? input.url : input)) && (init?.method ?? 'GET') === 'GET') ? new Promise(() => {}) : real(input, init); })()`);
   const added = await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: extraDir, name: "extra" }) });
   assert(added.status === 200 || added.status === 201, `POST /api/workspaces: ${added.status}`);
   const extraId = (await added.json() as { id: string }).id;
   const openFromBacklog = async () => {
-    await evaluate(`window.__holdWs = false`); // the Backlog reads its own list; App's stays as it was
     await clickText("Backlog", "nav");
-    await until(() => evaluate(`!![...document.querySelectorAll('nav.backlog-ws button')].find(b => b.textContent.trim().startsWith('extra'))`), "the Backlog lists the new repository");
-    await pressAt(await evaluate(`(() => { const b = [...document.querySelectorAll('nav.backlog-ws button')].find(b => b.textContent.trim().startsWith('extra')); const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`), "the narrow to the new repository");
-    await until(() => evaluate(`[...document.querySelectorAll('nav.backlog-ws button.on')].some(b => b.textContent.trim().startsWith('extra'))`), "narrowed to the new repository");
-    await evaluate(`window.__holdWs = true`);
+    await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`);
+    await until(() => evaluate(`[...document.querySelectorAll('.scope-pick')].some(o => o.textContent.trim().startsWith('extra'))`), "the header's scope lists the new repository");
+    await evaluate(`[...document.querySelectorAll('.scope-pick')].find(o => o.textContent.trim().startsWith('extra')).click()`);
+    await until(() => evaluate(`document.querySelector('.scope-trigger').textContent.trim().startsWith('extra')`), "narrowed to the new repository");
     await evaluate(`document.querySelector('.rail-feedback').click()`);
     await until(() => evaluate(`document.querySelector('${D} .fields select')?.value === ${JSON.stringify(extraId)}`), "the dialog shows the new repository");
     const listed = await evaluate(`[...document.querySelectorAll('${D} .fields select option')].filter(o => o.value === ${JSON.stringify(extraId)}).length`) as number;
     assert(listed === 1, `the new repository is offered once: ${listed}`);
-    // the entry the form adds for a repository outside the list names it without a path; a listed one reads "name — path"
-    const label = await evaluate(`document.querySelector('${D} .fields select option[value=${JSON.stringify(extraId)}]').textContent`) as string;
-    assert(label === "extra", `the new repository is outside App's list: ${label}`);
   };
   known = await knownIds();
   await openFromBacklog();
-  await setField(`${D} textarea`, "E2E 一覧の外から始める");
+  await setField(`${D} textarea`, "E2E 絞った先から始める");
   await until(() => evaluate(`!document.querySelector('${D} [data-compose-start]').disabled`), "start enabled in the dialog");
   await clickEl(`${D} [data-compose-start]`);
   const startedExtra = await tasksAfter(known);
-  assert(startedExtra.workspaceId === extraId, `今すぐ始める from a repository outside the list went to ${startedExtra.workspaceId}, not ${extraId}`);
+  assert(startedExtra.workspaceId === extraId, `今すぐ始める from the scoped new repository went to ${startedExtra.workspaceId}, not ${extraId}`);
   result.startExtra = startedExtra.workspaceId;
   known = await knownIds();
   await openFromBacklog();
-  await setField(`${D} textarea`, "E2E 一覧の外に積む");
+  await setField(`${D} textarea`, "E2E 絞った先に積む");
   await until(() => evaluate(`!document.querySelector('${D} [data-compose-backlog]').disabled`), "backlog button enabled in the dialog");
   await clickEl(`${D} [data-compose-backlog]`);
   const filedExtra = await tasksAfter(known);
-  assert(filedExtra.title.startsWith("要望: ") && filedExtra.workspaceId === extraId, `バックログに積む from a repository outside the list: ${filedExtra.title} in ${filedExtra.workspaceId}`);
+  assert(filedExtra.title.startsWith("要望: ") && filedExtra.workspaceId === extraId, `バックログに積む from the scoped new repository: ${filedExtra.title} in ${filedExtra.workspaceId}`);
   result.backlogExtra = filedExtra.workspaceId;
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);

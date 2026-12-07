@@ -8,9 +8,9 @@ import { Home } from "./components/Home.tsx";
 const task = (id: string, over: Partial<TaskSummary>): TaskSummary =>
   ({ id, workspaceId: null, title: id, runner: "claude", status: "done", outcome: "finished", reviewedAt: null, queuedAt: null, resumeAt: null, resumeReason: null, resumePlannedAt: null, shadowOf: null, shadowStopped: false, origin: "switchboard", executionMode: "local", updatedAt: 1, createdAt: 1, statusAt: 1, archivedAt: null, ...over }) as TaskSummary;
 const noop = () => undefined;
-function rows(tasks: TaskSummary[], stopMarks: unknown = null): Record<string, { heading: string; html: string }> {
+function rows(tasks: TaskSummary[], stopMarks: unknown = null, queue: TaskSummary[] = tasks): Record<string, { heading: string; html: string }> {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: noop, removeItem: noop } });
-  const html = renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks, ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop } as never));
+  const html = renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks, queue, ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop } as never));
   const out: Record<string, { heading: string; html: string }> = {};
   let heading = "";
   for (const part of html.split(/(?=<h5|<button|<summary)/)) {
@@ -34,6 +34,13 @@ test("Home: each Task is under its lane's heading — an approval only under 要
   expect(Object.fromEntries(Object.entries(r).map(([id, x]) => [id, x.heading.split(" · ")[0]!.split("（")[0]]))).toEqual({ ask: "要対応", run: "実行中", queued: "実行中", limit: "実行中", hold: "待機中", fin: "終了" });
   expect(r.ask!.html).toContain("承認");
   expect(r.queued!.html).toContain("開始前（1 番目）");
+});
+
+test("Home under a scope: a queued Task's place counts the other Workspaces' Tasks ahead of it, since the run-slot queue is one", () => {
+  const b1 = task("b1", { workspaceId: "ws_b", status: "idle", outcome: "unknown", queuedAt: 1, createdAt: 1 });
+  const b2 = task("b2", { workspaceId: "ws_b", status: "idle", outcome: "unknown", queuedAt: 2, createdAt: 2 });
+  const a1 = task("a1", { workspaceId: "ws_a", status: "idle", outcome: "unknown", queuedAt: 3, createdAt: 3 });
+  expect(rows([a1], null, [b1, b2, a1]).a1!.html).toContain("開始前（3 番目）");
 });
 
 test("Home: a stopped Task with a planned resume is under 実行中 with its own dot and state word, not the running dot", () => {

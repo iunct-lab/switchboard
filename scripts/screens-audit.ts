@@ -1,7 +1,7 @@
 /**
  * Every screen, photographed on a phone held upright and on a PC: run after `bun run --cwd apps/web build`.
  *
- *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--widths phone,pc] [--max-frames 8]
+ *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--scope <workspaceId>] [--widths phone,pc] [--max-frames 8]
  *
  * A candidate daemon (SWITCHBOARD_CANDIDATE=1: nothing it holds is sent or resumed; no runner; a gh that answers
  * nothing, so the stored backlog only) runs on a copy of the data: `--home` names a SWITCHBOARD_HOME to use as it is;
@@ -50,6 +50,9 @@ const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...docum
 /** The Tasks list: on a phone it is behind the 一覧 button (the rail opens), on a PC the column is already there. */
 const OPEN_LIST = afterRows(".rail-tasks", "const b = document.querySelector('.rail-tasks'); if (getComputedStyle(b).display !== 'none') { b.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('.rail.open')) throw new Error('the list did not open'); }");
 
+/** The header's scope list, opened: each Workspace's row with its counts and 「ターミナル」. */
+const OPEN_SCOPE = afterRows(".scope-trigger", "document.querySelector('.scope-trigger').click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('.scope-list')) throw new Error('the scope list did not open');");
+
 /** The Task screen's 状況 tab, opened (found by its name: a Task that waits has 「いま」 before 会話). */
 const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')].find((b) => b.textContent.trim() === '状況'); tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
 
@@ -58,6 +61,7 @@ export function screens(taskId: string | null, nowTaskId: string | null = null):
   return [
     { name: "home", path: "/" },
     { name: "rail", path: "/", prepare: OPEN_LIST },
+    { name: "scope-list", path: "/", prepare: OPEN_SCOPE },
     ...(taskId ? [{ name: "task", path: `/task/${taskId}` }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
     ...(nowTaskId ? [{ name: "task-now", path: `/task/${nowTaskId}` }] : []),
     { name: "ledger", path: "/ledger" },
@@ -119,19 +123,22 @@ export interface Args {
   out: string | null;
   screens: string[] | null;
   widths: Width[];
+  /** The Workspace id every screen is opened scoped to (`?ws=<id>`); null opens them on 「すべて」. */
+  scope: string | null;
   /** The most frames per screen and width (8 = about 6,000 px of a phone panel); a longer screen is cut there, and says so. */
   maxFrames: number;
 }
 
 /** The command line; an unknown flag or width throws. */
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { home: null, out: null, screens: null, widths: ["phone", "pc"], maxFrames: 8 };
+  const args: Args = { home: null, out: null, screens: null, widths: ["phone", "pc"], scope: null, maxFrames: 8 };
   for (let i = 0; i < argv.length; i++) {
     const [flag, value] = [argv[i]!, argv[i + 1]];
     if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
     if (flag === "--home") args.home = value;
     else if (flag === "--out") args.out = value;
     else if (flag === "--screens") args.screens = value.split(",").filter(Boolean);
+    else if (flag === "--scope") args.scope = value;
     else if (flag === "--max-frames") {
       const n = Number(value);
       if (!Number.isInteger(n) || n < 1) throw new Error(`--max-frames needs a whole number of 1 or more: ${value}`);
@@ -328,7 +335,7 @@ async function main() {
     const base = `http://127.0.0.1:${core.server.port}`;
     const task = core.db.listTasks().filter((t) => t.stage).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
     const nowTask = core.db.listTasks().filter((t) => t.executionMode !== "cloud" && ["needs", "waits"].includes(taskLane(t))).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
-    const list = screens(task, nowTask).filter((s) => !args.screens || args.screens.includes(s.name));
+    const list = screens(task, nowTask).filter((s) => !args.screens || args.screens.includes(s.name)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
     chrome = Bun.spawn([chromeBin, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
     const until = async <T>(f: () => T | Promise<T>, label: string): Promise<NonNullable<T>> => {
       for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {

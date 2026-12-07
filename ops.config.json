@@ -102,6 +102,7 @@
       "docs/design/ui-layers.md",
       "docs/design/work-machine.md",
       "docs/design/workspace-mcp.md",
+      "docs/design/workspace-scope.md",
       "docs/development.md",
       "docs/merge-gate.md",
       "known-failures.json",

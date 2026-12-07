@@ -41,7 +41,6 @@ export const panels = msgs({
   deny: { ja: "拒否", en: "Deny" },
   approvalsHeading: { ja: "判断待ち", en: "Awaiting you" },
   reload: { ja: "再読込", en: "Reload" },
-  all: { ja: "すべて", en: "All" },
   quick: { ja: "すぐ答えられる", en: "Quick to answer" },
   quickNone: { ja: "すぐ答えられる問いはありません（もう一度押すと全部に戻ります）", en: "No question is quick to answer (press again to show them all)" },
   failedStale: { ja: "最新の判断待ちを読めませんでした。前に読んだ一覧と、今の承認を出しています", en: "Could not read the latest of what awaits you. Showing the list read before and the current approvals" },

@@ -21,12 +21,18 @@ import { ATTENTION_SHOWN, DeferredList, FixWaitList, NeedsList, type SameCause }
 import { WaitInfo } from "./WaitInfo.tsx";
 import { fixWaitRows, hasChoices, needsTotal as needsTotalOf, notResumed } from "../asks.ts";
 import { panels as pm } from "../i18n/panels.ts";
+import { WorkspaceBand } from "./WorkspaceBand.tsx";
 import { Compose } from "./Compose.tsx";
+import type { FeedbackTarget } from "../feedbackTarget.ts";
 
 export function Home(props: {
   health: Health | null;
   workspaces: Workspace[];
+  /** Where the instruction box starts: the header's scope (undefined = 自動). */
+  initialWorkspace?: FeedbackTarget;
   tasks: TaskSummary[];
+  /** Every live Task, whatever the scope: the run-slot queue is one queue over all Workspaces, so a place in it is counted here. */
+  queue: TaskSummary[];
   ledger: LedgerSummary | null;
   runnerOk: Set<RunnerId>;
   onCreate: (input: CreateTaskInput) => Promise<void>;
@@ -56,6 +62,12 @@ export function Home(props: {
   onSent: (task: Task) => void;
   /** Settings scrolled to its Workspace card (the 「設定で追加 →」 when there is none yet). */
   onOpenWorkspaces: () => void;
+  /** The scope's Workspace when the scope is one (null for すべて or an id no longer registered): its band is drawn first. */
+  scopeWorkspace: Workspace | null;
+  /** The band's 「ターミナル」: undefined when the daemon cannot open a shell. */
+  onOpenTerminal?: (workspaceId: string) => void;
+  /** The band's 「設定」. */
+  onOpenWorkspaceSettings: (workspaceId: string) => void;
   /** The newest report's line: opens Insights with it. */
   onOpenReport: (id: string) => void;
   /** Insights' レポート section with every artifact */
@@ -136,6 +148,7 @@ export function Home(props: {
 
   return (
     <main className="main home">
+      {props.scopeWorkspace && <WorkspaceBand workspace={props.scopeWorkspace} onOpenTerminal={props.onOpenTerminal} onOpenSettings={props.onOpenWorkspaceSettings} />}
       {!props.workspaces.some((w) => w.kind === "repo") && (
         <section className="card">
           <div className="row">
@@ -144,7 +157,7 @@ export function Home(props: {
           </div>
         </section>
       )}
-      <Compose health={props.health} workspaces={props.workspaces} runnerOk={props.runnerOk} onCreate={props.onCreate} onError={props.onError} onOpenSettings={props.onOpenSettings} screen={props.screen} onSent={props.onSent} />
+      <Compose health={props.health} workspaces={props.workspaces} initialWorkspace={props.initialWorkspace} runnerOk={props.runnerOk} onCreate={props.onCreate} onError={props.onError} onOpenSettings={props.onOpenSettings} screen={props.screen} onSent={props.onSent} />
 
       {stuck.length > 0 && (
         <section className="card stuck-schedules">
@@ -224,7 +237,7 @@ export function Home(props: {
           <h5 style={{ marginTop: 14 }}>{t(home.activeHeading, { lane: t(common.laneActive), count: active.length })}</h5>
           {active.length === 0 && <div className="muted">{t(home.none)}</div>}
           {active.map((x) => {
-            const place = queuePosition(x, props.tasks);
+            const place = queuePosition(x, props.queue);
             return (
               <button key={x.id} className="row link" onClick={() => props.onOpenTask(x.id)}>
                 <span className={`dot ${dotClass(x.status)}`} />

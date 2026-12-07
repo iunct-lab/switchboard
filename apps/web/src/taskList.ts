@@ -8,9 +8,10 @@ import { waitingRows } from "./attention.ts";
 import type { AskRow } from "./asks.ts";
 
 /** The rail's state filter: fixed choices, not saved. */
-export type StatusFilter = "all" | TaskLane;
+export type StatusFilter = "recent" | "all" | TaskLane;
 
 export const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
+  { value: "recent", label: t(common.filterRecent) },
   { value: "all", label: t(common.filterAll) },
   { value: "needs", label: t(common.laneNeeds) },
   { value: "active", label: t(common.laneActive) },
@@ -21,29 +22,41 @@ export const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
 /** Rows the rail draws at once, and how many more each 「さらに表示」 adds. */
 export const PAGE = 50;
 
-const inStatus = (t: TaskSummary, s: StatusFilter, mark: TaskStopMark | undefined, now: number, peers?: WaitPeers) => s === "all" || taskLane(t, mark, now, peers) === s;
+/** Tasks the rail lists while the search is empty, the state is 最近 and the archive is closed. */
+export const RAIL_RECENT_SHOWN = 10;
 
 /**
- * The rail's Task list: the archived ones or the others, of the chosen Workspace (null = all), in the chosen state, whose title or cwd holds `q`
+ * The rows the rail draws: by default (no search, 最近, not archived) the newest RAIL_RECENT_SHOWN by `updatedAt` and no
+ * 「さらに表示」; a search, another state or the archive gives every match in PAGE-sized steps.
+ */
+export function railRows(rows: TaskSummary[], f: { q: string; status: StatusFilter; archived: boolean }): { rows: TaskSummary[]; paged: boolean } {
+  if (f.q.trim() === "" && f.status === "recent" && !f.archived) return { rows: [...rows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RAIL_RECENT_SHOWN), paged: false };
+  return { rows, paged: true };
+}
+
+const inStatus = (t: TaskSummary, s: StatusFilter, mark: TaskStopMark | undefined, now: number, peers?: WaitPeers) => s === "recent" || s === "all" || taskLane(t, mark, now, peers) === s;
+
+/**
+ * The rail's Task list: the archived ones or the others, in the chosen state, whose title or cwd holds `q`
  * (case-insensitive). Searched in what the page already holds: the list follows task.updated, so nothing is asked again.
  */
-export function filterTasks(tasks: TaskSummary[], f: { q: string; status: StatusFilter; archived: boolean; workspaceId: string | null; marks: Record<string, TaskStopMark> | null; now: number }): TaskSummary[] {
+export function filterTasks(tasks: TaskSummary[], f: { q: string; status: StatusFilter; archived: boolean; marks: Record<string, TaskStopMark> | null; now: number }): TaskSummary[] {
   const q = f.q.trim().toLowerCase();
   const peers = peersOf(tasks);
-  return tasks.filter((t) => (t.archivedAt !== null) === f.archived && (f.workspaceId === null || t.workspaceId === f.workspaceId) && inStatus(t, f.status, f.marks?.[t.id], f.now, peers) && (!q || t.title.toLowerCase().includes(q) || t.cwd.toLowerCase().includes(q)));
+  return tasks.filter((t) => (t.archivedAt !== null) === f.archived && inStatus(t, f.status, f.marks?.[t.id], f.now, peers) && (!q || t.title.toLowerCase().includes(q) || t.cwd.toLowerCase().includes(q)));
 }
 
 /**
  * The question rows the rail's 待機中 filter lists besides its Tasks: the very rows Home's and the 判断待ち screen's 待機中 hold
- * (`waitingRows`), narrowed by the rail's own search and Workspace the way its Tasks are. Never with the archived ones, and none
+ * (`waitingRows`), narrowed by the rail's own search the way its Tasks are. Never with the archived ones, and none
  * for another state. Unnarrowed, Tasks and these rows are `waitingCount` of them.
  */
-export function waitingAskRowsOf(tasks: TaskSummary[], asks: Ask[], f: { q: string; status: StatusFilter; archived: boolean; workspaceId: string | null; marks: Record<string, TaskStopMark> | null; now: number }): AskRow[] {
+export function waitingAskRowsOf(tasks: TaskSummary[], asks: Ask[], f: { q: string; status: StatusFilter; archived: boolean; marks: Record<string, TaskStopMark> | null; now: number }): AskRow[] {
   if (f.status !== "waits" || f.archived) return [];
   const q = f.q.trim().toLowerCase();
   // the Tasks not archived, as Home and the 判断待ち screen pass them: an archived Task the rail holds once its アーカイブ box
   // was ticked is listed nowhere, so it must not hide its question row
-  return waitingRows(tasks.filter((t) => t.archivedAt === null), f.marks, asks, f.now).asks.filter((r) => (f.workspaceId === null || r.asks.some((a) => (a.workspace?.id ?? null) === f.workspaceId)) && (!q || r.title.text.toLowerCase().includes(q)));
+  return waitingRows(tasks.filter((t) => t.archivedAt === null), f.marks, asks, f.now).asks.filter((r) => (!q || r.title.text.toLowerCase().includes(q)));
 }
 
 /** The rail dot of a Task: a Task that only waits on something else (lane `waits`) is `hold`, not the idle grey of a finished one. */
@@ -133,4 +146,11 @@ export function openTask(last: Task | undefined, id: string, detail: Task | unde
 export function workspaceTag(workspaces: Workspace[], workspaceId: string | null): string | null {
   if (workspaces.length < 2) return null;
   return workspaces.find((w) => w.id === workspaceId)?.name ?? null;
+}
+
+/** Live (not archived) Tasks per Workspace, over the Tasks the page holds: the count on a row of the header's scope list. */
+export function liveCountByWorkspace(tasks: TaskSummary[]): Map<string | null, number> {
+  const counts = new Map<string | null, number>();
+  for (const x of tasks) if (x.archivedAt === null) counts.set(x.workspaceId, (counts.get(x.workspaceId) ?? 0) + 1);
+  return counts;
 }

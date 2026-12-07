@@ -6,7 +6,7 @@ The web UI mixed the two languages without a rule: the header had English tabs f
 
 | Where | Language | Examples |
 |---|---|---|
-| Header (`App.tsx`'s `<header className="chrome">`): brand, tabs, rescue entry, connection state | English words | `Home` `Task` `Knowledge` `Ledger` `Insights` `Backlog` `Resources` `Schedules` `Settings` `Rescue`, `daemon connected` |
+| Header (`App.tsx`'s `<header className="chrome">`): brand, tabs, rescue entry, connection state (the Workspace scope's choices and `ほかに N →` are labels, by the row for labels below) | English words | `Home` `Task` `Knowledge` `Ledger` `Insights` `Backlog` `Resources` `Schedules` `Settings` `Rescue`, `daemon connected` |
 | A screen's name where a tab opens it (its heading, `screen.ts`'s `screenLabel`) | The tab's word | `Backlog`, `Settings` (not `設定`), `Schedules` (not `定期タスク`) |
 | The rail's group headings | `Running` and `Tasks` as they are (English); the rest by the row below | `Running`, `Tasks`, `Workspace`, `要対応 · N` |
 | Every other heading, buttons, labels, body text, `placeholder` / `title` / `aria-label` / `alt` | Japanese; proper nouns mixed in as they are | `新しいタスク`, `Terminal の履歴（Claude Code）` |

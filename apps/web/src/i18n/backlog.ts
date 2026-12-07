@@ -230,7 +230,6 @@ export const backlog = msgs({
   reload: { ja: "再読込", en: "Reload" },
   rescuePage: { ja: "救援画面 →", en: "Rescue page →" },
   approvalsWaiting: { ja: "承認待ち {n} 件 →", en: "Waiting for approval: {n} →" },
-  all: { ja: "すべて", en: "All" },
   readyPending: { ja: "分解済み・Ready 待ち", en: "Split, waiting for Ready" },
   reportAt: { ja: "{at} の状況", en: "Status as of {at}" },
 

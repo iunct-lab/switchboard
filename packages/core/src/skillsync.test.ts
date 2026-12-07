@@ -868,7 +868,8 @@ describe("the kit's skills as a Task reads them", () => {
     // not the goal; the line is back, and the ceiling leaves room for a sentence without paying for it elsewhere. It still
     // stops the copy from growing back towards what it was.
     // Raised to 205_300 (+300 bytes; the copy measures 205,138): the review prompt says that a change an earlier round asked for is not a mix-in, and has a line for a problem the change did not make under `### Read outside the diff`.
-    expect(bytes).toBeLessThanOrEqual(205_300);
+    // Raised to 205_900 (+600 bytes; the copy measures 205,739): the design check of pbi-to-tasks has a row for a change that moves or folds an operation's place, which names what would fall out of reach with the real amount of data and asks before it is built.
+    expect(bytes).toBeLessThanOrEqual(205_900);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

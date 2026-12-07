@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import type { EvalsListRow, EvalsSummary, RunnerId, RunnerInfo, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
-import { contextLines, requestRowLines, stageTableRows, evalCells, evalFilterOptions, evalRowWarn, filterEvalRows, judgedDiffers, firstSortDir, gapLabel, sortEvalRows, type EvalsSortKey } from "../evals.ts";
+import { contextLines, evalsListQuery, requestRowLines, stageTableRows, evalCells, evalFilterOptions, evalRowWarn, filterEvalRows, judgedDiffers, firstSortDir, gapLabel, sortEvalRows, type EvalsSortKey } from "../evals.ts";
 import { fmtClock, fmtUsd, RunnerPill } from "./ui.tsx";
 import { outcomeLabel } from "../attention.ts";
 import { HumanEvalForm, humanEvalKey } from "./HumanEvalForm.tsx";
@@ -38,10 +38,10 @@ const COLUMNS: Array<{ key: EvalsSortKey | null; label: string; title?: string }
  * The Insights screen: the reports across Tasks on top, then every task's evaluations side by side — the
  * daemon filters, the screen sorts; a row opens the Task.
  */
-export function Evals(props: { workspaces: Workspace[]; runners?: RunnerInfo[]; onOpenTask: (id: string) => void; /** 評価をお願い: the Task with its Brief open at 自分の評価 */ onRateTask: (id: string) => void; onError: (msg: string) => void; /** bumped on every evals.updated: a judge or a rating that finished while the screen is open */ rev?: number; /** 改善要望にする */ onImprove?: (taskId: string) => void; /** the report to open first (Home's line) */ openReport?: string; /** the レポート section's list: the HTML ones or every artifact */ scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; /** a report's Task, with that artifact selected on its 成果物 tab */ onOpenArtifact: (taskId: string, artifactId: string) => void }) {
+export function Evals(props: { workspaces: Workspace[]; /** The header's Workspace scope: a Workspace id, or null for all. */ workspaceScope: string | null; runners?: RunnerInfo[]; onOpenTask: (id: string) => void; /** 評価をお願い: the Task with its Brief open at 自分の評価 */ onRateTask: (id: string) => void; onError: (msg: string) => void; /** bumped on every evals.updated: a judge or a rating that finished while the screen is open */ rev?: number; /** 改善要望にする */ onImprove?: (taskId: string) => void; /** the report to open first (Home's line) */ openReport?: string; /** the レポート section's list: the HTML ones or every artifact */ scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; /** a report's Task, with that artifact selected on its 成果物 tab */ onOpenArtifact: (taskId: string, artifactId: string) => void }) {
   const [rows, setRows] = useState<EvalsListRow[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [workspaceId, setWorkspaceId] = useState("");
+  const workspaceId = props.workspaceScope ?? "";
   const [runner, setRunner] = useState("");
   const [limit, setLimit] = useState(100);
   // the model and effort are filtered on the rows read, not by the daemon
@@ -52,7 +52,7 @@ export function Evals(props: { workspaces: Workspace[]; runners?: RunnerInfo[]; 
   useEffect(() => {
     let live = true;
     api
-      .evalsList({ workspaceId: workspaceId || undefined, runner: runner || undefined, limit })
+      .evalsList(evalsListQuery(props.workspaceScope, runner, limit))
       .then((r) => {
         if (!live) return;
         setRows(r);
@@ -77,7 +77,7 @@ export function Evals(props: { workspaces: Workspace[]; runners?: RunnerInfo[]; 
   useEffect(() => {
     let live = true;
     api
-      .evalsSummary({ workspaceId: workspaceId || undefined })
+      .evalsSummary({ workspaceId: props.workspaceScope ?? undefined })
       .then((r) => {
         if (!live) return;
         setSummary(r);
@@ -203,14 +203,6 @@ export function Evals(props: { workspaces: Workspace[]; runners?: RunnerInfo[]; 
       <section className="card">
         <h5>{t(m.listHeading)}</h5>
         <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <select className="mode" value={workspaceId} aria-label="Workspace" onChange={(e) => setWorkspaceId(e.target.value)}>
-            <option value="">{t(m.allWorkspaces)}</option>
-            {props.workspaces.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </select>
           <select className="mode" value={runner} aria-label={t(m.runner)} onChange={(e) => setRunner(e.target.value)}>
             <option value="">{t(m.allRunners)}</option>
             {(props.runners ?? []).map((r) => (

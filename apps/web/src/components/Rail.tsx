@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { peersOf, taskLane, type Ask, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
+import type { Scope } from "../scope.ts";
 import { MachineTag, OriginTag, BackgroundTag, ResumeTag, ShadowTag, WaitTag } from "./ui.tsx";
 import { outcomeLabel, terminalMark, waitingRows, waitOwnerLine, waitText } from "../attention.ts";
 import { deferredRowLine } from "../asks.ts";
 import { taskTimes } from "../inProgress.ts";
-import { shownWorkspaces } from "../workspaceList.ts";
-import { dotClass, filterTasks, PAGE, STATUS_FILTERS, taskDot, waitingAskRowsOf, waitPartLine, waitParts, type StatusFilter, type WaitPart } from "../taskList.ts";
+import { dotClass, filterTasks, PAGE, railRows, STATUS_FILTERS, taskDot, waitingAskRowsOf, waitPartLine, waitParts, type StatusFilter, type WaitPart } from "../taskList.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { common } from "../i18n/common.ts";
@@ -26,15 +26,14 @@ function TerminalMark(props: { status: TerminalStatus | undefined }) {
   return mark && <span className={mark.className}>{mark.text}</span>;
 }
 
-export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; tasks: TaskSummary[]; currentTaskId?: string; needs: number; /** the questions Home reads (`useAsksRead`); the 待機中 filter's question rows are drawn from them */ asks: Ask[] | null; approvalsOpen: boolean; onApprovals: () => void; listOpen: boolean; onToggleList: () => void; onOpenTask: (id: string) => void; onHome: () => void; onFeedback: () => void; onShowArchived: () => void; /** opens that Workspace's shell with no Task; absent = this daemon cannot open a shell */ onOpenTerminal?: (workspaceId: string) => void; terminalWorkspaceId?: string; terminals: Record<string, TerminalStatus>; stopMarks: Record<string, TaskStopMark> | null; /** moves on each stop record (`App`) */ stopRev?: number }) {
+export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; currentTaskId?: string; needs: number; scope: Scope; /** the questions Home reads (`useAsksRead`); the 待機中 filter's question rows are drawn from them */ asks: Ask[] | null; approvalsOpen: boolean; onApprovals: () => void; listOpen: boolean; onToggleList: () => void; onOpenTask: (id: string) => void; onHome: () => void; onFeedback: () => void; onShowArchived: () => void; terminals: Record<string, TerminalStatus>; stopMarks: Record<string, TaskStopMark> | null; /** moves on each stop record (`App`) */ stopRev?: number }) {
   // the Tasks group: searched and filtered in what the page holds, drawn PAGE rows at a time
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState<StatusFilter>("all");
+  const [status, setStatus] = useState<StatusFilter>("recent");
   const [archived, setArchived] = useState(false);
-  const [wsFilter, setWsFilter] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [waitAll, setWaitAll] = useState(false);
-  useEffect(() => setShown(PAGE), [q, status, archived, wsFilter]);
+  useEffect(() => setShown(PAGE), [q, status, archived, props.scope]);
   // a wait past its limit moves its Task from 待機中 to 要対応 as time passes, so the lanes are read at each draw
   const now = Date.now();
   const peers = peersOf(props.tasks);
@@ -45,17 +44,10 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
     const wait = taskDot(x, props.stopMarks?.[x.id], now, peers) === "hold" ? (waitParts(x, props.stopMarks?.[x.id], now).map(partLine).join("\n") || outcomeLabel(x.outcome)) : null;
     return [x.title, wsName.get(x.workspaceId ?? ""), wait, timesLine(x), x.cwd, x.origin === "terminal" ? t(home.terminalImported) : null].filter(Boolean).join("\n");
   };
-  // a filter on a Workspace that was removed since shows everything again
-  const wsId = props.workspaces.some((w) => w.id === wsFilter) ? wsFilter : null;
-  const rows = filterTasks(props.tasks, { q, status, archived, workspaceId: wsId, marks: props.stopMarks, now });
-  const askRows = waitingAskRowsOf(props.tasks, props.asks ?? [], { q, status, archived, workspaceId: wsId, marks: props.stopMarks, now });
+  const { rows, paged } = railRows(filterTasks(props.tasks, { q, status, archived, marks: props.stopMarks, now }), { q, status, archived });
+  const askRows = waitingAskRowsOf(props.tasks, props.asks ?? [], { q, status, archived, marks: props.stopMarks, now });
   // the groups above and the counts leave the archived ones out
   const live = props.tasks.filter((t) => t.archivedAt === null);
-  const byWs = new Map<string | null, TaskSummary[]>();
-  for (const t of live) {
-    const k = t.workspaceId;
-    byWs.set(k, [...(byWs.get(k) ?? []), t]);
-  }
   // 待機中 as Home counts it (`waitingRows`): a Task past its wait's limit is 要対応 and is not one of these
   const waits = waitingRows(live, props.stopMarks, props.asks ?? [], now);
   const waitingTotal = waits.tasks.length + waits.asks.length;
@@ -149,7 +141,7 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
       </div>
       {props.tasks.length === 0 && <div className="it muted">{t(home.noTasks)}</div>}
       {props.tasks.length > 0 && rows.length === 0 && askRows.length === 0 && <div className="it muted">{t(home.noMatch)}</div>}
-      {rows.slice(0, shown).map((x) => (
+      {rows.slice(0, paged ? shown : undefined).map((x) => (
         <button key={x.id} className={`it ${props.currentTaskId === x.id ? "on" : ""}`} onClick={() => props.onOpenTask(x.id)} title={rowTitle(x)}>
           <span className="t">{listTitle(x.title)}</span>
           {/* Two tags leave the title no room in this width; while a resume is planned that tag matters more (the tooltip still says Terminal). */}
@@ -180,26 +172,11 @@ export function Rail(props: { workspaces: Workspace[]; releaseOnly?: boolean; ta
           <div key={r.key} className="it" title={r.title.text}>{body}</div>
         );
       })}
-      {rows.length > shown && (
+      {paged && rows.length > shown && (
         <button className="ghost rail-more" onClick={() => setShown((n) => n + PAGE)}>
           {t(home.more, { count: rows.length - shown })}
         </button>
       )}
-      <div className="grp">Workspace</div>
-      {shownWorkspaces(props.workspaces, props.releaseOnly ?? false).map((w) => (
-        <div key={w.id} role="button" tabIndex={0} aria-pressed={wsFilter === w.id} className={`it ${props.terminalWorkspaceId === w.id || wsFilter === w.id ? "on" : ""}`} title={w.path} onClick={() => setWsFilter(wsFilter === w.id ? null : w.id)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setWsFilter(wsFilter === w.id ? null : w.id); } }}>
-          <span className="t">
-            {w.name}
-            {w.kind === "meta" && <span className="tag">{t(home.selfTag)}</span>}
-          </span>
-          {props.onOpenTerminal && (
-            <button className="ghost rail-term" title={t(home.wsTerminalTitle, { path: w.path })} onClick={(e) => { e.stopPropagation(); props.onOpenTerminal!(w.id); }}>
-              {t(home.wsTerminal)}
-            </button>
-          )}
-          <span className="m">{byWs.get(w.id)?.length ?? 0}</span>
-        </div>
-      ))}
       </div>
       <button className="ghost rail-feedback" onClick={props.onFeedback} title={t(home.feedbackTitle)}>{t(home.feedback)}</button>
     </aside>

@@ -93,7 +93,11 @@ try {
     window.WebSocket = class extends W { constructor(url, p) { super(window.__hold ? String(url).replace(/\\/ws$/, "/ws-held") : url, p); window.__ws.push(this); } };` });
   await call("Page.navigate", { url: `${base}/` });
 
-  // (a) 50 rows, newest first; 「さらに表示」 → 100
+  // (a) the default 「最近」: the newest 10 and no 「さらに表示」; 「全部」: 50 rows, newest first; 「さらに表示」 → 100
+  const r = await rowsAre(10, "(a) 最近");
+  assert(r[0] === "task-120" && r[9] === "task-111", `(a) 最近 ${r[0]} … ${r[9]}`);
+  assert(!(await evaluate(`!!document.querySelector('.rail button.rail-more')`)), "(a) 最近 has no さらに表示");
+  await status("all");
   const a = await rowsAre(50, "(a) first page");
   assert(a[0] === "task-120" && a[49] === "task-071", `(a) ${a[0]} … ${a[49]}`);
   await click(`document.querySelector('.rail button.rail-more')`, "さらに表示");

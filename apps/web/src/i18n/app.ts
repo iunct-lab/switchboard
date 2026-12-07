@@ -1,6 +1,6 @@
 import { msgs } from "../i18n.ts";
 
-/** The header (`App.tsx`'s `<header className="chrome">`): its words are English in both languages (ui-language.md, Rule). */
+/** The header (`App.tsx`'s `<header className="chrome">`): the tab names are English in both languages (ui-language.md, Rule); the Workspace scope's words follow the language. */
 export const app = msgs({
   home: { ja: "Home", en: "Home" },
   task: { ja: "Task", en: "Task" },
@@ -13,4 +13,8 @@ export const app = msgs({
   connected: { ja: "daemon connected", en: "daemon connected" },
   offline: { ja: "daemon offline", en: "daemon offline" },
   rescue: { ja: "Rescue", en: "Rescue" },
+  scopeAll: { ja: "すべて", en: "All" },
+  scopeNeedsTitle: { ja: "要対応", en: "Needs you" },
+  scopeLiveTitle: { ja: "進行中の Task", en: "Live Tasks" },
+  scopeOthers: { ja: "ほかに {n} →", en: "{n} more →" },
 });

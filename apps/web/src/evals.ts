@@ -294,3 +294,6 @@ export function requestRowLines(row: EvalsRequestRow): ContextLine[] {
 export function stageTableRows(stages: EvalsSummary["stages"]): Array<{ stage: EvalStage; label: string; count: number; examples: string }> {
   return stages.rows.map((r) => ({ stage: r.stage, label: EVAL_STAGES.find((s) => s.value === r.stage)?.label ?? r.stage, count: r.count, examples: r.examples.map((e) => `#${e.number}`).join(" ") }));
 }
+
+/** What the evaluations list is asked for: the header's Workspace scope (null = all Workspaces) and the list's own runner and page. */
+export const evalsListQuery = (scope: string | null, runner: string, limit: number) => ({ workspaceId: scope ?? undefined, runner: runner || undefined, limit });

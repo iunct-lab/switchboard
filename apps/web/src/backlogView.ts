@@ -1,8 +1,9 @@
-import type { BacklogItem, BacklogStage } from "@switchboard/protocol";
+import type { Backlog, BacklogItem, BacklogStage, Workspace } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { common } from "./i18n/common.ts";
 import { overlapLine, prereqLine, waitText } from "./inProgress.ts";
 import { shownStops, stopDisplay } from "./stops.ts";
+import type { Scope } from "./scope.ts";
 import { jstStamp } from "./time.ts";
 
 /**
@@ -230,4 +231,13 @@ export function itemMarks(item: BacklogItem, auto: boolean, now = Date.now()): I
   const last = item.lastTask;
   if (item.replyWaiting && last && last.id !== item.activeTaskId) marks.push({ key: "reply", label: t(common.markReply), warn: false });
   return marks;
+}
+
+/** Whether a Workspace's rows are in the scope. */
+export const inBacklogScope = (scope: Scope, workspaceId: string): boolean => scope === null || workspaceId === scope;
+
+/** The items, each Workspace's sync and error line, and the changes of the Workspaces in the scope. */
+export function backlogInScope(data: Backlog, scope: Scope): Pick<Backlog, "items" | "syncs" | "errors" | "changes"> {
+  const keep = <T extends { workspaceId: string }>(rows: T[]) => rows.filter((r) => inBacklogScope(scope, r.workspaceId));
+  return { items: keep(data.items), syncs: keep(data.syncs), errors: keep(data.errors), changes: keep(data.changes) };
 }

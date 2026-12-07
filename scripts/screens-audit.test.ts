@@ -56,8 +56,8 @@ describe("screens-audit", () => {
   });
 
   test("parseArgs: the defaults, each flag, and an unknown flag or width refused", () => {
-    expect(parseArgs([])).toEqual({ home: null, out: null, screens: null, widths: ["phone", "pc"], maxFrames: 8 });
-    expect(parseArgs(["--home", "/h", "--out", "/o", "--screens", "home,schedules", "--widths", "phone", "--max-frames", "20"])).toEqual({ home: "/h", out: "/o", screens: ["home", "schedules"], widths: ["phone"], maxFrames: 20 });
+    expect(parseArgs([])).toEqual({ home: null, out: null, screens: null, widths: ["phone", "pc"], scope: null, maxFrames: 8 });
+    expect(parseArgs(["--home", "/h", "--out", "/o", "--screens", "home,schedules", "--widths", "phone", "--scope", "ws_1", "--max-frames", "20"])).toEqual({ home: "/h", out: "/o", screens: ["home", "schedules"], widths: ["phone"], scope: "ws_1", maxFrames: 20 });
     expect(() => parseArgs(["--max-frames", "0"])).toThrow("whole number");
     expect(() => parseArgs(["--widths", "tablet"])).toThrow("unknown width");
     expect(() => parseArgs(["--size", "1"])).toThrow("unknown flag");
@@ -65,17 +65,17 @@ describe("screens-audit", () => {
   });
 
   test("screens: every header tab and the Backlog's three layouts; the Task only when there is one", () => {
-    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "task", "task-overview", "ledger", "insights", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "resources", "schedules", "approvals", "settings"]);
+    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "scope-list", "task", "task-overview", "ledger", "insights", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "resources", "schedules", "approvals", "settings"]);
     expect(screens(null).map((s) => s.name)).not.toContain("task");
     // 「いま」 is pictured on the Task that waits, and found by the name 状況 so the extra tab does not move it
-    expect(screens("task_1", "task_2").map((s) => s.name).slice(0, 5)).toEqual(["home", "rail", "task", "task-overview", "task-now"]);
+    expect(screens("task_1", "task_2").map((s) => s.name).slice(0, 6)).toEqual(["home", "rail", "scope-list", "task", "task-overview", "task-now"]);
     expect(screens("task_1", "task_2").find((s) => s.name === "task-now")!.path).toBe("/task/task_2");
     expect(screens("task_1").map((s) => s.name)).not.toContain("task-now");
     expect(screens(null).find((s) => s.name === "backlog-queue")).toEqual({ name: "backlog-queue", path: "/backlog", layout: "queue" });
     // the selected states open on the layout they select in, and only they have something to run before the measuring
     const prepared = screens(null).filter((s) => s.prepare);
-    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"]]);
-    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, true, false, false]);
+    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["scope-list", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"]]);
+    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, false, true, false, false]);
     expect(prepared.every((s) => !s.prepare!.includes("data-bundle-start") && !s.prepare!.includes("data-drive-start"))).toBe(true);
   });
 
