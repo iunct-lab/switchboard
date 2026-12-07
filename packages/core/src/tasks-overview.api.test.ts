@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { BacklogIssueData, BacklogSource, Task, TaskOverview } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { NO_HISTORY, SCRIPT, fakeAdapter, startServer } from "./api-test-harness.ts";
+import { StopReport } from "./stops.ts";
 
 const SRC: BacklogSource = { service: "github", host: "github.com", repository: "acme/overview", project: { owner: "acme", number: 1 } };
 const issue = (number: number, more: Partial<BacklogIssueData> = {}): BacklogIssueData => ({ number, title: `Issue ${number}`, url: "", state: "OPEN", stateReason: null, body: "", labels: ["type:task"], milestone: null, parent: null, subIssues: [], createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", closedAt: null, ...more });
@@ -43,10 +44,13 @@ beforeAll(async () => {
       { objectKind: "issue", externalId: "I_3", remote: issue(7133, { title: "core" }), fetchState: "fetched" },
       { objectKind: "issue", externalId: "I_4", remote: issue(7134, { title: "web", state: "CLOSED" }), fetchState: "fetched" },
       { objectKind: "issue", externalId: "I_5", remote: issue(7135, { title: "summary" }), fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_7", remote: issue(7140, { title: "waiting PBI", body: PBI, labels: ["type:pbi"] }), fetchState: "fetched" },
+      { objectKind: "comment", externalId: "C_1", remote: { issue: 7140, body: "<!-- pbi-complete:release waits=9001 -->", createdAt: "2026-12-03T00:00:00Z" } as never, fetchState: "fetched" },
       { objectKind: "pull-request", externalId: "PR_9", remote: pull(9001, [7133]) as never, fetchState: "fetched" },
     ],
   });
   core.db.insertTask(mkTask("tsk_stage", ws.id, { issue: 7131, action: "complete" }));
+  core.db.insertTask(mkTask("tsk_held", ws.id, { issue: 7140, action: "complete" }));
   core.db.insertTask(mkTask("tsk_missing", ws.id, { issue: 9999, action: "complete" }));
   core.db.insertTask(mkTask("tsk_plain", null, null));
   core.db.insertTask(mkTask("tsk_cloud", null, null));
@@ -168,12 +172,51 @@ test("chains: PR を待つ Task の応答に、持ち主の Task と問いまで
   const calls = summarize.calls, gh = ghCalls.length;
   for (let i = 0; i < 3; i++) await overview("tsk_waiter");
   const o = await overview("tsk_waiter");
-  expect(o.chains).toEqual([{ key: "pr#9001", steps: [
+  expect(o.chains).toEqual([{ from: "task", key: "pr#9001", steps: [
     { kind: "wait", wait: { kind: "depends", key: "pr#9001", label: "PR #9001", since: 1000 }, url: "https://github.com/acme/overview/pull/9001" },
-    { kind: "task", taskId: "tsk_owner", title: "t", state: "needs" },
+    { kind: "task", taskId: "tsk_owner", title: "t", state: "needs", since: core.db.getTask("tsk_owner")!.statusAt },
     { kind: "ask", taskId: "tsk_owner", url: null },
   ] }]);
   expect(summarize.calls).toBe(calls);
   expect(ghCalls.length).toBe(gh);
   expect((await overview("tsk_plain")).chains).toEqual([]);
+});
+
+test("PBI の待ちで終了した一番新しい工程の Task: 状況の chains に from: pbi の道筋、詳細に pbiHold。ほかの Task には出ない", async () => {
+  const ws = core.db.getTask("tsk_stage")!.workspaceId;
+  const detail = async (id: string) => (await fetch(`${base}/api/tasks/${id}?limit=0`)).json() as Promise<{ pbiHold: { pbi: number; keys: string[] } | null }>;
+  const gh = ghCalls.length;
+  const o = await overview("tsk_held");
+  expect(o.chains).toEqual([{ from: "pbi", key: "pr#9001", steps: [
+    { kind: "wait", wait: { kind: "depends", key: "pr#9001", label: "pr#9001", since: Date.parse("2026-12-03T00:00:00Z") }, url: "https://github.com/acme/overview/pull/9001" },
+    { kind: "task", taskId: "tsk_owner", title: "t", state: "needs", since: core.db.getTask("tsk_owner")!.statusAt },
+    { kind: "ask", taskId: "tsk_owner", url: null },
+  ] }]);
+  expect(await detail("tsk_held")).toMatchObject({ pbiHold: { pbi: 7140, keys: ["pr#9001"] } });
+  expect(Object.keys((await detail("tsk_held")).pbiHold!)).toEqual(["pbi", "keys"]);
+  // a newer stage Task of the PBI takes the hold; a Task of a PBI that waits for nothing has none
+  core.db.insertTask({ ...mkTask("tsk_held2", ws, { issue: 7140, action: "complete" }), createdAt: Date.now() + 10 });
+  expect((await overview("tsk_held")).chains).toEqual([]);
+  expect((await detail("tsk_held")).pbiHold).toBeNull();
+  expect((await overview("tsk_held2")).chains).toHaveLength(1);
+  expect((await detail("tsk_stage")).pbiHold).toBeNull();
+  expect((await detail("tsk_plain")).pbiHold).toBeNull();
+  expect(ghCalls.length).toBe(gh);
+});
+
+test("jobs: 開いた停止の条件 job#N の仕事の今の状態が仕事の記録から載る。条件の無い Task と記録に無い仕事は載らない", async () => {
+  const ws = core.db.getTask("tsk_stage")!.workspaceId;
+  core.db.insertTask(mkTask("tsk_jobwait", ws, null));
+  const job = core.db.insertJob({ kind: "review", taskId: "tsk_jobwait", pr: 4, runner: "codex", cwd: "/x", startedAt: 1000, repo: "acme/overview", head: null, as: null, kinds: [] });
+  core.db.finishJob(job.id, { status: "pass", exitCode: 0, summary: "ok", endedAt: 5000 });
+  // the stop's own sentence says the job is still running: the state is the jobs table's
+  const stop = StopReport.parse({ id: "s1", op: "wait", target: "job", reason: "depends", evidence: `job#${job.id} で進行中`, state: "waiting", conditions: [{ key: `job#${job.id}`, value: "done", met: false }, { key: "job#99999", value: "done", met: false }] });
+  expect(core.tasks.recordStop("tsk_jobwait", stop, "runner")).toMatchObject({ ok: true });
+  expect((await overview("tsk_jobwait")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", endedAt: 5000 }]);
+  expect((await overview("tsk_plain")).jobs).toEqual([]);
+  // a stop that ran out of retries is still a question on 「いま」: its job is shown too
+  core.db.insertTask(mkTask("tsk_jobexhausted", ws, null));
+  const spent = StopReport.parse({ id: "s2", op: "wait", target: "job", reason: "depends", evidence: "retries spent", state: "exhausted", conditions: [{ key: `job#${job.id}`, value: "done", met: false }] });
+  expect(core.tasks.recordStop("tsk_jobexhausted", spent, "runner")).toMatchObject({ ok: true });
+  expect((await overview("tsk_jobexhausted")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", endedAt: 5000 }]);
 });

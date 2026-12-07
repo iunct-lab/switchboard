@@ -13,6 +13,7 @@ const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
   summary: null,
   sinceSummary: 120,
   chains: [],
+  jobs: [],
   ...over,
 });
 const crit = (n: number, checked: boolean) => ({ n, checked, text: `${n}. 条件` });

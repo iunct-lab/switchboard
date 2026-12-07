@@ -44,6 +44,18 @@ test("allocation: a share and a mode are saved per workspace and read back; the 
   expect((await list()).find((w) => w.id === ids.app!)!.allocation.share).toBeNull();
 });
 
+test("allocation: the share of a workspace that does not use the development flow does not count toward the sum, and counts again when it is turned back on", async () => {
+  const { base, ids } = await threeWorkspaces(holdingClaude().adapter);
+  const patch = (id: string, body: unknown) => fetch(`${base}/api/workspaces/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  expect((await patch(ids.lib!, { allocation: { share: 0.4 } })).status).toBe(200);
+  expect((await patch(ids.lib!, { devFlow: false })).status).toBe(200);
+  expect((await patch(ids.app!, { allocation: { share: 0.8 } })).status).toBe(200);
+  expect((await patch(ids.lib!, { devFlow: true })).status).toBe(200);
+  const over = await patch(ids.app!, { allocation: { share: 0.7 } });
+  expect(over.status).toBe(400);
+  expect(((await over.json()) as { error: string }).error).toContain("取り分の和が 1 を超える: 1.1");
+});
+
 test("allocation API: GET /api/backlog/allocation returns each workspace's actual part of the window's spend (billed included) and the flow-improvement part", async () => {
   // Issue 304 carries flow-improvement in every workspace's copy of the fake repository
   const inner = fakeGh().gh;

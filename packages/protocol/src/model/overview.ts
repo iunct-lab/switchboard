@@ -80,21 +80,24 @@ export type StoredTaskSummary = z.infer<typeof StoredTaskSummary>;
  * never a sentence (the screen words it). `task` = a Task on the way, in the list's four states; `wait` = what the Task waits
  * for (`url` = the PR / Issue, null = none stored); `job` = a job it asked for (`position` = its place among the runs waiting
  * for a heavy slot, from 1; null = not waiting for one); `holder` = a run using a slot (`taskId` null = no Task named); `ask` =
- * the person is asked: open the Task that holds the question, or the Issue when no Task does; `end` = nothing more is known
+ * the person is asked: open the Task that holds the question, or the Issue when no Task does; `pbi` = the PBI the way
+ * ends at when no Task holds it any more (`status` = its stored Project Status, null = none; `unchecked` = its unchecked
+ * acceptance criteria; `url` = its Issue, null = no web page); `end` = nothing more is known
  * (`unknown`), the way came back to a Task already on it (`loop`), or the steps' limit was reached (`depth`).
  */
 export const ChainStep = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("task"), taskId: z.string(), title: z.string(), state: z.enum(["needs", "active", "waits", "ended"]) }),
+  z.object({ kind: z.literal("task"), taskId: z.string(), title: z.string(), state: z.enum(["needs", "active", "waits", "ended"]), since: z.number() }),
   z.object({ kind: z.literal("wait"), wait: z.object({ kind: WaitKind, key: z.string(), label: z.string(), since: z.number() }), url: z.string().nullable() }),
   z.object({ kind: z.literal("job"), id: z.number().int(), jobKind: JobKind, pr: z.number().int(), status: JobStatus, position: z.number().int().nullable(), since: z.number() }),
   z.object({ kind: z.literal("holder"), name: z.string(), taskId: z.string().nullable(), title: z.string().nullable(), since: z.number() }),
   z.object({ kind: z.literal("ask"), taskId: z.string().nullable(), url: z.string().nullable() }),
+  z.object({ kind: z.literal("pbi"), number: z.number().int(), title: z.string(), url: z.string().nullable(), status: z.string().nullable(), unchecked: z.number().int() }),
   z.object({ kind: z.literal("end"), why: z.enum(["unknown", "loop", "depth"]) }),
 ]);
 export type ChainStep = z.infer<typeof ChainStep>;
 
 /** The way from one wait of a Task (`key`: the wait's key) to what holds it, the Task's own wait first. */
-export const WaitChain = z.object({ key: z.string(), steps: z.array(ChainStep) });
+export const WaitChain = z.object({ /** What the way starts from: the Task's own wait, or the wait of the PBI the Task ran (it is the newest stage Task and has ended). */ from: z.enum(["task", "pbi"]).default("task"), key: z.string(), steps: z.array(ChainStep) });
 export type WaitChain = z.infer<typeof WaitChain>;
 
 /** `GET /api/tasks/:id/overview`: the Task's situation, built from its whole record each time it is asked for. */
@@ -133,6 +136,8 @@ export const TaskOverview = z.object({
   sinceSummary: z.number().int(),
   /** The way from each of the Task's waits for a PR, an Issue, a job, a date or a stop to what holds it; made from the record only, never from the summary. */
   chains: z.array(WaitChain),
+  /** The jobs its open stops' `job#<id>` conditions name, as the jobs table records them now (never the stop's own sentence); empty = none named. */
+  jobs: z.array(z.object({ id: z.number().int(), kind: JobKind, pr: z.number().int(), status: JobStatus, endedAt: z.number().nullable() })),
   /** A stop report the Task wrote in its last turn that could not be read (`at` ms); null = none. */
   stopUnread: z.object({ at: z.number(), why: z.string() }).nullable(),
 });

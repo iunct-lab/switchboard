@@ -154,7 +154,8 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
           const allocation = WorkspaceAllocation.partial().strict().safeParse(body.allocation);
           if (!allocation.success) return sc.bad("allocation: share must be a number 0〜1 or null, mode new / continuing / maintenance");
           const shareOf = (w: Workspace) => (w.id === id && allocation.data.share !== undefined ? allocation.data.share : w.allocation.share);
-          const total = sc.db.listWorkspaces().reduce((sum, w) => sum + (shareOf(w) ?? 0), 0);
+          // a workspace that does not use the development flow is not advanced, and its row is not shown: its share does not count
+          const total = sc.db.listWorkspaces().filter((w) => w.devFlow || w.id === id).reduce((sum, w) => sum + (shareOf(w) ?? 0), 0);
           if (total > 1 + 1e-9) return sc.bad(`取り分の和が 1 を超える: ${Math.round(total * 1e6) / 1e6}`);
           const ws = sc.db.setWorkspaceAllocation(id, allocation.data);
           if (!ws) return sc.bad("not found", 404); // removed while the body was read

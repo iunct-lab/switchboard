@@ -219,11 +219,23 @@ export function TaskView(props: {
     setOutcomeErr(null);
     api.setOutcome(props.task.id, body).catch((e) => setOutcomeErr(String((e as Error).message ?? e)));
   };
-  const [tab, setTab] = useState<"now" | "chat" | "overview" | "diff" | "terminal" | "artifacts">(firstTab(props.task));
+  const hold = props.detail?.pbiHold ?? null;
+  const first = firstTab(props.task, hold);
+  const [tab, setTab] = useState<"now" | "chat" | "overview" | "diff" | "terminal" | "artifacts">(first);
+  // The user chose a tab of this Task: the first tab is not moved under them when the detail arrives
+  const [picked, setPicked] = useState(false);
+  const pick = (next: typeof tab) => { setPicked(true); setTab(next); };
   // The Task went on (answered, resumed): 「いま」 is gone from the tabs, so the conversation takes its place
   useEffect(() => {
-    if (tab === "now" && firstTab(props.task) !== "now") setTab("chat");
-  }, [tab, props.task.status, props.task.outcome, props.task.queuedAt, props.task.resumeAt, props.task.reviewedAt]);
+    if (tab === "now" && first !== "now") setTab("chat");
+  }, [tab, first]);
+  // The detail arrived with a hold on the PBI the Task ran: 「いま」 opens, unless the user already chose a tab. Only the
+  // hold moves the tab here; a Task that turns to 要対応 or 待機中 while watched keeps the tab it shows
+  const held = hold !== null;
+  useEffect(() => {
+    if (held && first === "now" && !picked) setTab("now");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [held]);
   // The 状況 tab reads nothing until it is first opened, then stays mounted (hidden) so a switch back is instant.
   const [overviewOpened, setOverviewOpened] = useState(false);
   // The 成果物 tab's count, known before the tab is opened; the tab itself reports changes, and an agent's own
@@ -269,7 +281,7 @@ export function TaskView(props: {
   };
   // "使用中" is compared with the daemon's error text
   const startTeleport = () => { teleportPressed.current = true; api.startTeleport(props.task.id).catch(e => { const m = String((e as Error).message ?? e); if (!m.includes("使用中")) teleportPressed.current = false; props.onError(m); }); }; // a press refused because one already runs (a double press) keeps the mark
-  const answerInTerminal = () => { setTerminalOpened(true); setTab("terminal"); };
+  const answerInTerminal = () => { setTerminalOpened(true); pick("terminal"); };
   const teleportProgress = props.teleport !== undefined ? props.teleport : props.detail?.teleport ?? null;
   // Open the Local Task only for a start pressed on this screen: a `done` left over from before (or a reload) stays put.
   const teleportPressed = useRef(false), teleportSawActive = useRef(false);
@@ -296,7 +308,7 @@ export function TaskView(props: {
     setDiff(null);
     setOpenFile(null);
     setImportDetail(null);
-    setTab(firstTab(props.task)); setTerminalOpened(false); setOverviewOpened(false);
+    setPicked(false); setTab(firstTab(props.task, props.detail?.task.id === props.task.id ? props.detail.pbiHold : null)); setTerminalOpened(false); setOverviewOpened(false);
   }, [props.task.id]);
   // The artifact to show on the 成果物 tab: from Insights' report list (the effect below) or a row of the
   // conversation. The sequence makes the same artifact open again on a second press, after another one was picked on the tab.
@@ -304,7 +316,7 @@ export function TaskView(props: {
   const openArtifact = (id: string) => {
     setArtifactOpen((o) => ({ id, seq: (o?.seq ?? 0) + 1 }));
     setArtifactsOpened(true);
-    setTab("artifacts");
+    pick("artifacts");
   };
   // Opened for one artifact: straight to the 成果物 tab with it selected. After the reset above, so it wins on mount.
   useEffect(() => {
@@ -395,19 +407,19 @@ export function TaskView(props: {
         <div className="task-tabs">
           {tab === "chat" && <MdViewToggle />}
           <nav className="subtabs">
-            {firstTab(props.task) === "now" && <button className={tab === "now" ? "on" : ""} onClick={() => setTab("now")}>
+            {first === "now" && <button className={tab === "now" ? "on" : ""} onClick={() => pick("now")}>
               {t(m.tabNow)}
             </button>}
-            <button className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")}>
+            <button className={tab === "chat" ? "on" : ""} onClick={() => pick("chat")}>
               {t(m.tabChat)}
             </button>
-            {!cloud && <button className={tab === "overview" ? "on" : ""} onClick={() => { setOverviewOpened(true); setTab("overview"); }}>
+            {!cloud && <button className={tab === "overview" ? "on" : ""} onClick={() => { setOverviewOpened(true); pick("overview"); }}>
               {t(m.tabOverview)}
             </button>}
-            {!cloud && <button className={tab === "diff" ? "on" : ""} onClick={() => setTab("diff")}>
+            {!cloud && <button className={tab === "diff" ? "on" : ""} onClick={() => pick("diff")}>
               {t(m.tabDiff)}{diffCount > 0 ? t(m.diffFiles, { count: diffCount }) : ""}
             </button>}
-            <button className={tab === "artifacts" ? "on" : ""} onClick={() => { setArtifactsOpened(true); setTab("artifacts"); }}>
+            <button className={tab === "artifacts" ? "on" : ""} onClick={() => { setArtifactsOpened(true); pick("artifacts"); }}>
               {artifactsLabel(artifactCount)}
             </button>
             {props.pty && (
@@ -415,7 +427,7 @@ export function TaskView(props: {
                 className={tab === "terminal" ? "on" : ""}
                 onClick={() => {
                   setTerminalOpened(true);
-                  setTab("terminal");
+                  pick("terminal");
                 }}
               >
                 {t(m.tabTerminal)}
@@ -443,7 +455,7 @@ export function TaskView(props: {
         </div>
       )}
 
-      {firstTab(props.task) === "now" && <TaskNow task={props.task} stops={props.detail?.stopSummary ?? []} stopMark={props.stopMark} hidden={tab !== "now"} onError={props.onError} onChoices={setTaskChoices} onOpenTask={props.onOpenTask} />}
+      {first === "now" && <TaskNow task={props.task} stops={props.detail?.stopSummary ?? []} stopMark={props.stopMark} hidden={tab !== "now"} onError={props.onError} onChoices={setTaskChoices} onOpenTask={props.onOpenTask} />}
 
       {!cloud && overviewOpened && <TaskOverview task={props.task} hidden={tab !== "overview"} />}
 

@@ -3,19 +3,20 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Job, Task, WaitRecord } from "@switchboard/protocol";
-import { CHAIN_MAX_HOPS, chainFactsOf, waitChains, type ChainFacts, type ChainOwner } from "./wait-chain.ts";
+import type { BacklogIssueData, Job, Task, WaitRecord } from "@switchboard/protocol";
+import { CHAIN_MAX_HOPS, chainFactsOf, pbiChains, pbiHoldOf, waitChains, type ChainFacts, type ChainOwner, type ChainPbi } from "./wait-chain.ts";
 
 const wait = (kind: WaitRecord["kind"], key: string, since = 1000): WaitRecord => ({ kind, key, label: key, since, until: Number.MAX_SAFE_INTEGER });
 /** Only what the lane and the way read: the status, the outcome and the waits. */
 const task = (id: string, over: Partial<Task> = {}): Task =>
-  ({ id, title: `Task ${id}`, workspaceId: "ws", status: "done", outcome: "waits", reviewedAt: null, queuedAt: null, resumeAt: null, waits: [], ...over }) as unknown as Task;
+  ({ id, title: `Task ${id}`, workspaceId: "ws", status: "done", outcome: "waits", reviewedAt: null, queuedAt: null, resumeAt: null, statusAt: 7000, waits: [], ...over }) as unknown as Task;
 const job = (id: number, over: Partial<Job> = {}): Job => ({ id, kind: "local-ci", taskId: "A", pr: 7, status: "running", startedAt: 500, ...over }) as unknown as Job;
 
-function facts(tasks: Task[], o: { owners?: Record<string, ChainOwner>; jobs?: Job[]; running?: Array<{ name: string; taskId: string | null; startedAt: string }>; waiting?: Array<{ name: string; taskId: string | null; queuedAt: string }> } = {}): ChainFacts {
+function facts(tasks: Task[], o: { owners?: Record<string, Omit<ChainOwner, "pbi"> & { pbi?: number | null }>; pbis?: Record<number, ChainPbi>; jobs?: Job[]; running?: Array<{ name: string; taskId: string | null; startedAt: string }>; waiting?: Array<{ name: string; taskId: string | null; queuedAt: string }> } = {}): ChainFacts {
   return {
     taskOf: (id) => tasks.find((t) => t.id === id) ?? null,
-    ownerOf: (_ws, kind, n) => o.owners?.[`${kind}#${n}`] ?? null,
+    ownerOf: (_ws, kind, n) => { const w = o.owners?.[`${kind}#${n}`]; return w ? { pbi: null, ...w } : null; },
+    pbiOf: (_ws, n) => o.pbis?.[n] ?? null,
     jobOf: (id) => o.jobs?.find((j) => j.id === id) ?? null,
     heavy: () => ({ running: (o.running ?? []) as never, waiting: (o.waiting ?? []) as never }),
   };
@@ -27,9 +28,9 @@ test("相手の持ち主が要対応なら、待ち → Task → その Task の
   const a = task("A", { waits: [onPr(1)] });
   const b = task("B", { status: "waiting" });
   const chains = waitChains(a, facts([a, b], { owners: { "pr#1": { taskId: "B", url: "https://x/pull/1", decision: null } } }));
-  expect(chains).toEqual([{ key: "pr#1", steps: [
+  expect(chains).toEqual([{ from: "task", key: "pr#1", steps: [
     { kind: "wait", wait: { kind: "depends", key: "pr#1", label: "pr#1", since: 1000 }, url: "https://x/pull/1" },
-    { kind: "task", taskId: "B", title: "Task B", state: "needs" },
+    { kind: "task", taskId: "B", title: "Task B", state: "needs", since: 7000 },
     { kind: "ask", taskId: "B", url: null },
   ] }]);
 });
@@ -161,7 +162,8 @@ test("an owner whose wait is past its limit needs the person (as the lists show 
   const b = rtask("B", { waits: [rwait("date", "after:x", 1)] });
   const [c] = waitChains(rtask("A", { waits: [rwait("depends", "pr#1")] }), {
     taskOf: () => b,
-    ownerOf: () => ({ taskId: "B", url: null, decision: null }),
+    ownerOf: () => ({ taskId: "B", url: null, decision: null, pbi: null }),
+    pbiOf: () => null,
     jobOf: () => null,
     heavy: () => ({ running: [], waiting: [] }),
   });
@@ -215,9 +217,110 @@ test("the waiting PBI Task is newer than the Task working on the child: the way 
   expect(c!.steps.at(-1)).toEqual({ kind: "ask", taskId: "B", url: null });
 });
 
-test("an ended owner does not hide the Issue that asks the person: the way ends in ask", () => {
+const pbi = (over: Partial<ChainPbi> = {}): ChainPbi => ({ number: 11, title: "PBI の題", url: "https://x/issues/11", status: "In review", unchecked: 2, decision: false, confirm: 0, ...over });
+const ended = (id: string) => task(id, { outcome: "done" as never, reviewedAt: 1 as never });
+const pbiStep = { kind: "pbi" as const, number: 11, title: "PBI の題", url: "https://x/issues/11", status: "In review", unchecked: 2 };
+
+test("an ended owner whose PBI asks the person ends in pbi → ask (a decision or an own check)", () => {
   const a = task("A", { waits: [onPr(1)] });
-  const b = task("B", { outcome: "done" as never, reviewedAt: 1 as never });
-  const [c] = waitChains(a, facts([a, b], { owners: { "pr#1": { taskId: "B", url: null, decision: { url: "https://x/issues/11" } } } }));
-  expect(c!.steps.at(-1)).toEqual({ kind: "ask", taskId: null, url: "https://x/issues/11" });
+  const owners = { "pr#1": { taskId: "B", url: null, decision: { url: "https://x/issues/11" }, pbi: 11 } };
+  for (const asking of [{ decision: true }, { confirm: 1 }]) {
+    const [c] = waitChains(a, facts([a, ended("B")], { owners, pbis: { 11: pbi(asking) } }));
+    expect(c!.steps.slice(1)).toEqual([{ kind: "task", taskId: "B", title: "Task B", state: "ended", since: 7000 }, pbiStep, { kind: "ask", taskId: null, url: "https://x/issues/11" }]);
+  }
+});
+
+test("an ended owner whose PBI asks nothing ends at the pbi step, with its Status and unchecked count", () => {
+  const a = task("A", { waits: [onPr(1)] });
+  const owners = { "pr#1": { taskId: "B", url: null, decision: null, pbi: 11 } };
+  const [c] = waitChains(a, facts([a, ended("B")], { owners, pbis: { 11: pbi() } }));
+  expect(c!.steps.map((s) => s.kind)).toEqual(["wait", "task", "pbi"]);
+  expect(c!.steps.at(-1)).toEqual(pbiStep);
+  const [none] = waitChains(a, facts([a, ended("B")], { owners, pbis: { 11: pbi({ status: null, unchecked: 0 }) } }));
+  expect(none!.steps.at(-1)).toEqual({ ...pbiStep, status: null, unchecked: 0 });
+});
+
+test("an ended owner whose Task Issue asks for a decision ends in that question, after the PBI step when the PBI asks nothing", () => {
+  const a = task("A", { waits: [onPr(1)] });
+  const owners = { "pr#1": { taskId: "B", url: null, decision: { url: "https://x/issues/12" }, pbi: 11 } };
+  const [c] = waitChains(a, facts([a, ended("B")], { owners, pbis: { 11: pbi() } }));
+  expect(c!.steps.slice(2)).toEqual([pbiStep, { kind: "ask", taskId: null, url: "https://x/issues/12" }]);
+  const [unstored] = waitChains(a, facts([a, ended("B")], { owners }));
+  expect(unstored!.steps.slice(2)).toEqual([{ kind: "ask", taskId: null, url: "https://x/issues/12" }]);
+});
+
+test("an ended owner whose PBI is not stored still ends in unknown", () => {
+  const a = task("A", { waits: [onPr(1)] });
+  const [c] = waitChains(a, facts([a, ended("B")], { owners: { "pr#1": { taskId: "B", url: null, decision: null, pbi: 11 } } }));
+  expect(c!.steps.at(-1)).toEqual({ kind: "end", why: "unknown" });
+});
+
+test("a wait for the PBI the Task itself runs shows the PBI, not another ended Task of it", () => {
+  const a = task("A", { waits: [wait("depends", "issue#11")], stage: { issue: 11, action: "implement" } as never });
+  const [c] = waitChains(a, facts([a, ended("B")], { owners: { "issue#11": { taskId: "B", url: null, decision: null, pbi: 11 } }, pbis: { 11: pbi() } }));
+  expect(c!.steps).toEqual([{ kind: "wait", wait: { kind: "depends", key: "issue#11", label: "issue#11", since: 1000 }, url: "https://x/issues/11" }, pbiStep]);
+  const [missing] = waitChains(a, facts([a]));
+  expect(missing!.steps.map((s) => s.kind)).toEqual(["wait", "end"]);
+  // a Task Issue resolves to its parent PBI: the wait does not link to the PBI's page as if it were that Issue
+  const t = task("T", { waits: [wait("depends", "issue#12")], stage: { issue: 12, action: "implement" } as never });
+  const [child] = waitChains(t, facts([t], { pbis: { 12: pbi() } }));
+  expect(child!.steps).toEqual([{ kind: "wait", wait: { kind: "depends", key: "issue#12", label: "issue#12", since: 1000 }, url: null }, pbiStep]);
+});
+
+test("the stored PBI gives its Status, unchecked count and asks, and a Task number gives its parent PBI", () => {
+  const body = "## 到達点 / 受け入れ条件\n- [x] 済み\n- [ ] 手で見る（利用者確認: 画面）\n- [ ] もう 1 件\n";
+  const db = {
+    getWorkspaceBacklogSource: () => ({ service: "github", host: "github.com", repository: "o/r" }),
+    listBacklogRecords: (_s: unknown, kind: string) => kind === "issue"
+      ? [record("issue", { number: 11, title: "親", url: "", parent: null, labels: ["type:pbi"], body }), record("issue", { number: 12, title: "子", url: "", parent: 11, labels: [], body: "" })]
+      : kind === "project-item" ? [record("project-item", { issue: 11, fields: { Status: "In review" } })] : [],
+  } as never;
+  const expected = { number: 11, title: "親", url: "https://github.com/o/r/issues/11", status: "In review", unchecked: 2, decision: false, confirm: 1 };
+  expect(chainFactsOf(db, "/nonexistent").pbiOf("ws", 11)).toEqual(expected);
+  expect(chainFactsOf(db, "/nonexistent").pbiOf("ws", 12)).toEqual(expected);
+  expect(chainFactsOf(db, "/nonexistent").pbiOf("ws", 99)).toBeNull();
+});
+
+/** A stored workspace where PBI 11 ran the Task `last`, with the comments of PBI 11 and the stored PRs; the PBI is open unless told. */
+function pbiDb(o: { last: string; comments?: string[]; pbi?: Partial<BacklogIssueData> | null; pulls?: Array<{ number: number; state: string }> }) {
+  const records = [
+    ...(o.pbi === null ? [] : [{ externalId: "I_11", ...record("issue", { number: 11, title: "PBI", url: "", state: "OPEN", labels: ["type:pbi"], body: "", parent: null, ...o.pbi }) }]),
+    ...(o.comments ?? []).map((body, i) => ({ externalId: `C_${i}`, ...record("comment", { issue: 11, body, createdAt: `2026-12-0${i + 1}T00:00:00Z` }) })),
+    ...(o.pulls ?? []).map((p) => ({ externalId: `PR_${p.number}`, ...record("pull-request", { number: p.number, state: p.state, mergedAt: null, closedAt: null, updatedAt: "2026-12-05T00:00:00Z" }) })),
+  ];
+  return {
+    lastStageTask: () => ({ id: o.last }),
+    getWorkspaceBacklogSource: () => ({ service: "github", host: "github.com", repository: "o/r" }),
+    listBacklogRecords: (_s: unknown, kind?: string) => (kind ? records.filter((r) => r.objectKind === kind) : records),
+    listBacklogAnswerOperations: () => [],
+  } as never;
+}
+const released = (waits: string) => `<!-- pbi-complete:release waits=${waits} -->`;
+const stage = { issue: 11, action: "complete" } as never;
+
+test("a PBI waiting for an open PR holds its newest ended stage Task: pr#N, and a way from the PBI's wait", () => {
+  const t = ended("A") as Task;
+  const a = { ...t, stage } as Task;
+  const db = pbiDb({ last: "A", comments: [released("7335")], pulls: [{ number: 7335, state: "OPEN" }] });
+  const hold = pbiHoldOf(db, a);
+  expect(hold).toEqual({ pbi: 11, at: Date.parse("2026-12-01T00:00:00Z"), keys: ["pr#7335"] });
+  const chains = pbiChains(a, hold!, facts([a], { owners: { "pr#7335": { taskId: null, url: "https://x/pull/7335", decision: null } } }));
+  expect(chains).toEqual([{ from: "pbi", key: "pr#7335", steps: [
+    { kind: "wait", wait: { kind: "depends", key: "pr#7335", label: "pr#7335", since: Date.parse("2026-12-01T00:00:00Z") }, url: "https://x/pull/7335" },
+    { kind: "end", why: "unknown" },
+  ] }]);
+  expect(waitChains(a, facts([a]))).toEqual([]);
+});
+
+test("pbiHoldOf: no hold for a closed PBI, a closed PR, a newer stage Task, a Task that has not ended, a later mark or an unstored PBI", () => {
+  const a = { ...ended("A"), stage } as Task;
+  const open = [{ number: 7335, state: "OPEN" }];
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), a)).not.toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open, pbi: { state: "CLOSED" } }), a)).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: [{ number: 7335, state: "MERGED" }] }), a)).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "B", comments: [released("7335")], pulls: open }), a)).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, status: "running", outcome: "unknown" } as Task)).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335"), "<!-- pbi-complete:claim abc -->"], pulls: open }), a)).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open, pbi: null }), a)).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, stage: null } as Task)).toBeNull();
 });
