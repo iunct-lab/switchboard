@@ -73,6 +73,7 @@ import { migration as m0072 } from "./0072-artifact-refusals.ts";
 import { migration as m0073 } from "./0073-task-judged-ask.ts";
 import { migration as m0074 } from "./0074-jobs-task-index.ts";
 import { migration as m0075 } from "./0075-task-stop-unread.ts";
+import { migration as m0076 } from "./0076-workspace-dev-flow.ts";
 
 /**
  * Every migration, in the order `migrate` runs them: the order they were written in. A new one is a new file with the next
@@ -86,5 +87,5 @@ export const MIGRATIONS: readonly Migration[] = [
   m0037, m0038, m0039, m0040, m0041, m0042, m0043, m0044, m0045, m0046, m0047, m0048,
   m0049, m0050, m0051, m0052, m0053, m0054, m0055, m0056, m0057, m0058, m0059,
   m0060, m0061, m0062, m0064, m0065, m0066,
-  m0067, m0068, m0069, m0070, m0071, m0072, m0073, m0074, m0075,
+  m0067, m0068, m0069, m0070, m0071, m0072, m0073, m0074, m0075, m0076,
 ];

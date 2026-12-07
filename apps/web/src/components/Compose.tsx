@@ -8,7 +8,7 @@ import { ModelSelect } from "./ModelSelect.tsx";
 import { EffortSelect } from "./EffortSelect.tsx";
 import { staleDraft } from "../presets.ts";
 import { listedRunners, runnerLabel } from "../runners.ts";
-import { shownWorkspaces } from "../workspaceList.ts";
+import { saveIssueWorkspaces, shownWorkspaces } from "../workspaceList.ts";
 import { afterFailedRead, composeShadow } from "../composeShadow.ts";
 import { homeEmptyLabel, initialChoice } from "../runnerSettings.ts";
 import { PresetPicker } from "./PresetPicker.tsx";
@@ -286,7 +286,7 @@ export function Compose(props: {
     return () => props.onBusy?.(false);
   }, [locked]);
   const targetName = backlogTargetName(props.workspaces, wsId) || t(home.targetFallback);
-  const hint = composeHint(offer.upstream, targetName);
+  const hint = composeHint(offer.upstream, targetName, offer.backlog);
   // 自分で書いて保存 keeps its draft in this browser: a closed 詳細 says one waits (the repository the form would save to)
   const savedDraft = props.workspaces.length > 0 && loadNewIssueDraft(localStorage, newIssueDraftKey(saveTarget(props.workspaces, wsId))) !== null;
   const canFile = !!prompt.trim() && !attach.busy && !stale && !locked;
@@ -518,14 +518,16 @@ export function Compose(props: {
         </div>
         {props.onCancel && <CancelButton disabled={locked} onCancel={props.onCancel} />}
         <AttachButton onFiles={(files) => void attach.add(files)} disabled={locked || cloud} />
-        <button data-compose-backlog disabled={!canFile} onClick={() => void file("request")} title={attach.busy ? t(home.waitUpload) : ""}>
-          {sending === "request" ? t(home.sendingRequest) : t(home.addToBacklog)}
-        </button>
+        {offer.backlog && (
+          <button data-compose-backlog disabled={!canFile} onClick={() => void file("request")} title={attach.busy ? t(home.waitUpload) : ""}>
+            {sending === "request" ? t(home.sendingRequest) : t(home.addToBacklog)}
+          </button>
+        )}
         <button className="pri" data-compose-start disabled={locked || stale || (!cloud && attach.busy) || !prompt.trim() || !props.runnerOk.has(runner) || (cloud && !target.workspaceId)} onClick={() => void submit()} title={!cloud && attach.busy ? t(home.waitUpload) : ""}>
           {choosing ? t(home.choosingWorkspace) : busy ? t(home.starting) : !cloud && attach.busy ? t(home.uploading) : t(home.start)}
         </button>
       </div>
-      <div className="hint compose-hint" data-compose-hint>{hint.kind === "upstream" ? t(home.composeHintUpstream) : t(home.composeHint, { target: hint.target })}</div>
+      <div className="hint compose-hint" data-compose-hint>{hint.kind === "noDevFlow" ? t(home.composeHintNoDevFlow) : hint.kind === "upstream" ? t(home.composeHintUpstream) : t(home.composeHint, { target: hint.target })}</div>
       {props.note && <div className="hint feedback-screen">{props.note}</div>}
       {upstream && <FeedbackUpstreamBox upstream={upstream} onCopyError={setMessage} />}
       {capturing && <p role="status">{t(feedbackText.capturing)}</p>}
@@ -587,7 +589,7 @@ export function Compose(props: {
             <span className="hint">{t(feedbackText.fixHint, { target: targetName })}</span>
           </div>
         )}
-        {everOpen && props.workspaces.length > 0 && <SaveIssue workspaces={props.workspaces} current={wsId} first={firstWs} />}
+        {everOpen && saveIssueWorkspaces(props.workspaces, wsId).length > 0 && <SaveIssue workspaces={saveIssueWorkspaces(props.workspaces, wsId)} current={wsId} first={firstWs} />}
       </details>
       {cloud && <div className="cloud-preparation card" role="note">
         <p>{t(home.cloudConsent)}</p>

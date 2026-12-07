@@ -57,4 +57,5 @@ test("saveTarget: 自動は一覧の先頭、選んだらそれ、一覧が空�
 test("composeHint: one line, the upstream one only while a request for Switchboard goes upstream", () => {
   expect(composeHint(false, "acme/app")).toEqual({ kind: "local", target: "acme/app" });
   expect(composeHint(true, "acme/app")).toEqual({ kind: "upstream" });
+  expect(composeHint(false, "acme/app", false)).toEqual({ kind: "noDevFlow" });
 });

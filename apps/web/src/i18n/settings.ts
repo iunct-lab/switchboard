@@ -313,6 +313,11 @@ export const settings = msgs({
   projectVar: { ja: "{name} の Project の URL を持つリポジトリ変数", en: "{name}'s repository variable holding the Project URL" },
   syncContinue: { ja: "続ける", en: "Continue" },
   issueArtifacts: { ja: "PBI を閉じたら成果物を Issue に付ける", en: "Attach reports to the Issue when a PBI is closed" },
+  devFlow: { ja: "開発の流れ", en: "Development flow" },
+  devFlowOn: { ja: "使う", en: "Use" },
+  devFlowOff: { ja: "使わない", en: "Do not use" },
+  devFlowHint: { ja: "使わないと Backlog・PBI・レビュー・マージ判定の入口と自動の進行が出ません。Task・予定・ターミナル・git の操作は変わりません。", en: "Off, the entries for Backlog, PBIs, review and merge decisions and the automatic progress do not appear. Tasks, schedules, the terminal and git work as before." },
+  devFlowOffMark: { ja: "開発なし", en: "no dev flow" },
   syncHint: { ja: "無効の間の編集は、有効にしたときに GitHub へ送ります。", en: "Edits made while off are sent to GitHub when it is turned on." },
 
   // バックログを進める

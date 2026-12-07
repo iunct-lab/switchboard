@@ -113,19 +113,29 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
         sc.broadcast({ type: "workspaces.updated" });
         return sc.json({ ok: true });
       }),
-      PATCH: async (req) => {
+      PATCH: async (req, srv) => {
         const id = String(req.params.id);
         if (!sc.db.getWorkspace(id)) return sc.bad("not found", 404);
-        const body = await sc.readJson(req, (x) => x as { projectVar?: unknown; backlog?: unknown; sweep?: unknown; allocation?: unknown; issueArtifacts?: unknown });
+        const body = await sc.readJson(req, (x) => x as { projectVar?: unknown; backlog?: unknown; sweep?: unknown; allocation?: unknown; issueArtifacts?: unknown; devFlow?: unknown });
         // a closed PBI's reports on its GitHub Issue: on its own, and turned on only where the Issues are GitHub's and synced
         if (body.issueArtifacts !== undefined) {
-          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined) return sc.bad("issueArtifacts is changed on its own");
+          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.devFlow !== undefined) return sc.bad("issueArtifacts is changed on its own");
           if (typeof body.issueArtifacts !== "boolean") return sc.bad("issueArtifacts must be a boolean");
           const source = sc.db.getWorkspaceBacklogSource(id);
           if (body.issueArtifacts && (source?.service !== "github" || !syncsGithub(source))) return sc.bad("GitHub 同期を有効にしてから付けてください", 409);
           const ws = sc.db.setWorkspaceIssueArtifacts(id, body.issueArtifacts);
           if (!ws) return sc.bad("not found", 404); // removed while the body was read
           sc.broadcast({ type: "workspaces.updated" });
+          return sc.json(ws);
+        }
+        // whether the development flow is used: on its own
+        if (body.devFlow !== undefined) {
+          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.issueArtifacts !== undefined) return sc.bad("devFlow is changed on its own");
+          if (typeof body.devFlow !== "boolean") return sc.bad("devFlow must be a boolean");
+          const ws = sc.db.setWorkspaceDevFlow(id, body.devFlow);
+          if (!ws) return sc.bad("not found", 404); // removed while the body was read
+          sc.broadcast({ type: "workspaces.updated" });
+          sc.logOp(req, srv, "workspace.devFlow", { detail: { devFlow: body.devFlow } });
           return sc.json(ws);
         }
         // backlog-next's slots: on their own, read from the next firing

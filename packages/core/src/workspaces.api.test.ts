@@ -1,4 +1,5 @@
 // test-reads: packages/core/fixtures/ scripts/parallel-guard.ts
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,6 +95,56 @@ describe("core daemon", () => {
       expect(db.listWorkspaces()[0]!.sweep).toEqual({ implement: 2, plan: 0 });
     } finally {
       db.close();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("workspace devFlow: on by default, PATCH on its own, survives reopening the DB, can be turned back on", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-dev-flow-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, gh: NO_GH });
+    try {
+      const b = `http://127.0.0.1:${c.server.port}`;
+      const list = () => fetch(`${b}/api/workspaces`).then((r) => r.json() as Promise<Array<{ id: string; devFlow: boolean }>>);
+      const ws = (await list())[0]!;
+      expect(ws.devFlow).toBe(true);
+      const patch = (body: unknown, id = ws.id) => fetch(`${b}/api/workspaces/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect((await patch({ devFlow: false }).then(j)).devFlow).toBe(false);
+      expect((await list()).find((w) => w.id === ws.id)!.devFlow).toBe(false);
+      for (const bad of ["false", 1, null]) expect((await patch({ devFlow: bad })).status).toBe(400);
+      expect((await patch({ devFlow: true, sweep: { plan: 1 } })).status).toBe(400);
+      expect((await patch({ devFlow: true, issueArtifacts: false })).status).toBe(400);
+      expect((await patch({ devFlow: true }, "ws_none")).status).toBe(404);
+      expect((await list()).find((w) => w.id === ws.id)!.devFlow).toBe(false);
+    } finally {
+      await c.stop();
+    }
+    const db = new Db(join(h, "switchboard.db"));
+    try {
+      expect(db.listWorkspaces()[0]!.devFlow).toBe(false);
+      expect(db.setWorkspaceDevFlow(db.listWorkspaces()[0]!.id, true)!.devFlow).toBe(true);
+    } finally {
+      db.close();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("migration devFlow: a workspaces table without dev_flow gains it as 1, so an existing workspace uses the development flow", () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-dev-flow-migration-"));
+    try {
+      const path = join(h, "switchboard.db");
+      const first = new Db(path);
+      first.upsertWorkspace({ name: "app", path: h, kind: "repo" });
+      first.close();
+      const raw = new Database(path);
+      raw.exec("ALTER TABLE workspaces DROP COLUMN dev_flow");
+      raw.close();
+      const db = new Db(path);
+      expect(db.listWorkspaces().map((w) => w.devFlow)).toEqual([true]);
+      db.close();
+      const check = new Database(path);
+      expect((check.query("SELECT dev_flow AS v FROM workspaces").get() as { v: number }).v).toBe(1);
+      check.close();
+    } finally {
       rmSync(h, { recursive: true, force: true });
     }
   });

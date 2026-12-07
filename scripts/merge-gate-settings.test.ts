@@ -36,7 +36,7 @@ test("what the person confirmed for a clone: read from the daemon's index by the
   const repo = join(W, "lib");
   mkdirSync(repo);
   const text = `${JSON.stringify({ ci: { steps: CONFIRMED } }, null, 2)}\n`;
-  const ws = { id: "ws_1", name: "lib", path: repo, kind: "repo" as const, createdAt: 0, backlog: "github" as const, sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" as const }, issueArtifacts: false, config: text };
+  const ws = { id: "ws_1", name: "lib", path: repo, kind: "repo" as const, createdAt: 0, backlog: "github" as const, sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" as const }, issueArtifacts: false, devFlow: true, config: text };
   core.writeWorkspaceConfigs(home, [ws], [{ workspaceId: "ws_1", id: 7, at: 5, keys: ["ci", "mergeGate"] }]);
   // a Task's own file with the steps it would like
   const mine = join(W, "mine.json");

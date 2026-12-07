@@ -41,6 +41,8 @@ export const workspacesApi = {
   setWorkspaceSweep: (id: string, sweep: Partial<WorkspaceSweep>) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ sweep }) }),
   /** Whether closing a PBI attaches its work's reports to the Issue on GitHub (refused while the workspace does not sync with GitHub). */
   setWorkspaceIssueArtifacts: (id: string, on: boolean) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ issueArtifacts: on }) }),
+  /** Whether the workspace uses the development flow (Backlog, PBIs, review, merge decisions and the automatic progress). */
+  setWorkspaceDevFlow: (id: string, on: boolean) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ devFlow: on }) }),
   setWorkspaceAllocation: (id: string, allocation: Partial<WorkspaceAllocation>) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ allocation }) }),
   setWorkspaceProjectVar: (id: string, projectVar: string | null) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ projectVar }) }),
   workspaceBrief: (id: string) => req<{ workspaceId: string; text: string }>(`/api/workspaces/${id}/brief`),

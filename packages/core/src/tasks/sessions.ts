@@ -300,7 +300,7 @@ export abstract class TaskSessions extends TaskEvents {
         const backlog = (root: string) => (root === metaRoot ? meta.backlog : (own ?? workspaces.find((w) => realpathOr(w.path) === root))?.backlog) ?? "github";
         // the settings kept on Switchboard's side decide the copies' conditions when the repository has no file of its own
         const savedConfig = (root: string) => savedConfigFile((root === metaRoot ? meta : own ?? workspaces.find((w) => realpathOr(w.path) === root))?.id);
-        sync = { metaPath: meta.path, cwd: task.cwd, runner: task.runner, review, recheck, backlog, savedConfig };
+        sync = { metaPath: meta.path, cwd: task.cwd, runner: task.runner, review, recheck, backlog, savedConfig, devFlow: own?.devFlow ?? true };
         for (const s of syncSkills(sync).skipped) {
           this.record(task.id, { t: "status", text: `スキル ${s.name} はリポジトリにあるもの（${s.path}）を使います。Switchboard の正本は置いていません` });
         }

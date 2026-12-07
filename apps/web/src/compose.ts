@@ -54,4 +54,5 @@ export function selectValue(touched: boolean, picked: string, initial: string): 
  * The one line under the buttons that says what 今すぐ始める and バックログに積む do. When the request for Switchboard itself goes
  * upstream (`feedbackModes(...).upstream`) it says so in the same line, instead of a second paragraph beside a line that names `target`.
  */
-export const composeHint = (upstream: boolean, target: string): { kind: "local"; target: string } | { kind: "upstream" } => (upstream ? { kind: "upstream" } : { kind: "local", target });
+export const composeHint = (upstream: boolean, target: string, backlog = true): { kind: "local"; target: string } | { kind: "upstream" } | { kind: "noDevFlow" } =>
+  !backlog ? { kind: "noDevFlow" } : upstream ? { kind: "upstream" } : { kind: "local", target };

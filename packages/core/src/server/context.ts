@@ -183,7 +183,7 @@ export interface ServerContext {
   readonly flow: FlowCache;
   readonly storedBacklog: (ws: Workspace, released?: (oid: string) => boolean | null) => StoredBacklog;
   readonly lightBacklog: (ws: Workspace) => Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">;
-  readonly backlogReads: (ws: Pick<Workspace, "kind">) => boolean;
+  readonly backlogReads: (ws: Pick<Workspace, "kind" | "devFlow">) => boolean;
   readonly metaWorkspace: () => Workspace | undefined;
   readonly DEVELOP_SELF_OFF: "Switchboard 自体を開発しない設定です（設定画面で切り替え）";
   readonly countRules: (t: Task) => ReturnType<typeof rulesEvalOf>;

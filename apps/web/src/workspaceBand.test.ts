@@ -4,6 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Workspace } from "@switchboard/protocol";
 import { Home } from "./components/Home.tsx";
 import { WorkspaceBand } from "./components/WorkspaceBand.tsx";
+import { ScopeList } from "./components/ScopePicker.tsx";
+import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./components/WorkspaceDevFlow.tsx";
+import { scopeOptions } from "./scope.ts";
 
 const noop = () => undefined;
 const ws = { id: "ws_a", name: "alpha", path: "/srv/alpha", kind: "repo" } as Workspace;
@@ -33,4 +36,29 @@ test("the band's 設定 and ターミナル call back with the Workspace's id", 
   const buttons = el.props.children.filter((c) => c && typeof c === "object") as Array<{ type: string; props: { onClick?: () => void; children?: unknown } }>;
   for (const b of buttons.flatMap((c) => (c.type === "button" ? [c] : (c.props.children as typeof buttons | undefined)?.filter?.((x) => x?.type === "button") ?? []))) b.props.onClick?.();
   expect(calls.sort()).toEqual(["s:ws_a", "t:ws_a"]);
+});
+
+test("the 開発なし mark is on the band and the scope list row only for a Workspace that does not use the development flow", () => {
+  const off = { ...ws, id: "ws_z", name: "zenn", devFlow: false } as Workspace;
+  const on = { ...ws, devFlow: true } as Workspace;
+  const bandOf = (w: Workspace) => renderToStaticMarkup(createElement(WorkspaceBand, { workspace: w, onOpenSettings: noop }));
+  expect(bandOf(off)).toContain("開発なし");
+  expect(bandOf(on)).not.toContain("開発なし");
+  const list = scopeOptions([off, on], null, [], 0);
+  const rows = renderToStaticMarkup(createElement(ScopeList, { options: list, scope: null, onPick: noop }));
+  expect(rows.match(/開発なし/g)?.length).toBe(1);
+  expect(rows.indexOf("zenn")).toBeLessThan(rows.indexOf("開発なし"));
+  expect(rows.indexOf("開発なし")).toBeLessThan(rows.indexOf("alpha"));
+});
+
+test("WorkspaceDevFlow selects 使う by default and 使わない for devFlow false", () => {
+  const sel = (w: Workspace) => renderToStaticMarkup(createElement(WorkspaceDevFlow, { workspace: w, onSet: noop }));
+  expect(sel(ws)).toMatch(/<option value="on" selected="">使う<\/option>/);
+  expect(sel({ ...ws, devFlow: false } as Workspace)).toMatch(/<option value="off" selected="">使わない<\/option>/);
+});
+
+test("a Workspace the Backlog's syncs leave out is still a row with its choice, so it can be switched back", () => {
+  const row = renderToStaticMarkup(createElement(WorkspaceDevFlowRow, { workspace: { ...ws, devFlow: false } as Workspace, onSet: noop }));
+  expect(row).toContain("alpha");
+  expect(row).toMatch(/<option value="off" selected="">使わない<\/option>/);
 });

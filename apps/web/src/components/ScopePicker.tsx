@@ -4,6 +4,7 @@ import { othersNeeds } from "../scope.ts";
 import { t } from "../i18n.ts";
 import { app } from "../i18n/app.ts";
 import { home } from "../i18n/home.ts";
+import { settings } from "../i18n/settings.ts";
 
 /**
  * The header's Workspace scope: a button with the picked name that opens the list of choices, and, while one Workspace is
@@ -48,7 +49,7 @@ export function ScopeList(props: { options: ScopeOption[]; scope: Scope; live?: 
       {props.options.map((o) => (
         <div key={o.id ?? ""} className={`scope-row ${o.id === props.scope ? "on" : ""}`}>
           <button className="scope-pick" data-scope={o.id ?? ""} aria-pressed={o.id === props.scope} onClick={() => props.onPick(o.id)}>
-            <span className="t">{o.name}{o.self && <span className="tag">{t(home.selfTag)}</span>}</span>
+            <span className="t">{o.name}{o.self && <span className="tag">{t(home.selfTag)}</span>}{o.devFlowOff && <span className="tag" data-dev-flow-off>{t(settings.devFlowOffMark)}</span>}</span>
             {o.count > 0 && <span className="scope-needs" title={t(app.scopeNeedsTitle)}>{o.count}</span>}
             {o.id !== null && <span className="m" title={t(app.scopeLiveTitle)}>{props.live?.get(o.id) ?? 0}</span>}
           </button>

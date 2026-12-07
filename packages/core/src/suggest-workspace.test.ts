@@ -19,9 +19,9 @@ const fixture = recordingText("packages/core/fixtures/suggest-workspace-claude.j
 const PICKED = /workspaceId\\?": \\?"(ws_[a-z0-9_]+)/.exec(fixture)?.[1] ?? "ws_sample";
 
 const WORKSPACES: Workspace[] = [
-  { id: "ws_switchboard", name: "switchboard", path: "/Users/dev/work/switchboard", kind: "meta", createdAt: 1, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false },
-  { id: PICKED, name: "sample", path: "/Users/dev/work/sample", kind: "repo", createdAt: 2, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false },
-  { id: "ws_blog", name: "blog", path: "/Users/dev/work/blog", kind: "repo", createdAt: 3, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false },
+  { id: "ws_switchboard", name: "switchboard", path: "/Users/dev/work/switchboard", kind: "meta", createdAt: 1, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false, devFlow: true },
+  { id: PICKED, name: "sample", path: "/Users/dev/work/sample", kind: "repo", createdAt: 2, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false, devFlow: true },
+  { id: "ws_blog", name: "blog", path: "/Users/dev/work/blog", kind: "repo", createdAt: 3, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false, devFlow: true },
 ];
 const CTX: WorkspaceContext = { title: "sample の README の誤字を直す", prompt: "sample の README にあるインストール手順の誤字を直してください。", workspaces: WORKSPACES, runners: ["claude", "codex"] };
 

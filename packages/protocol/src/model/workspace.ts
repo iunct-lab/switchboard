@@ -56,6 +56,11 @@ export const Workspace = z.object({
    * through its CLI only); it has an effect only while the workspace syncs with GitHub.
    */
   issueArtifacts: z.boolean().default(false),
+  /**
+   * Whether the workspace uses the development flow (the backlog, PBIs, review and the merge judgement: their entries and the
+   * automatic progress). false = not used. Git operations and the person's Tasks, schedules and terminals do not change.
+   */
+  devFlow: z.boolean().default(true),
 });
 export type Workspace = z.infer<typeof Workspace>;
 

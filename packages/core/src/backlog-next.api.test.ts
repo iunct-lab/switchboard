@@ -283,6 +283,22 @@ test("backlog-next: a firing starts the picked item's stage Task, and the schedu
   expect(prompt).toBe(buildStartPrompt({ number: 304 }, "complete"));
 });
 
+test("backlog-next devFlow: a workspace that does not use the development flow starts no stage Task from a firing; turned back on, the next firing starts as before", async () => {
+  const claude = holdingClaude();
+  const base = await boot(fakeGh().gh, claude.adapter);
+  closeTried();
+  const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
+  const patch = (devFlow: boolean) => fetch(`${base}/api/workspaces/${meta.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ devFlow }) });
+  expect((await patch(false)).status).toBe(200);
+  const id = await backlogNextSchedule(base);
+  await runSchedule(base, id);
+  expect(startedTasks()).toEqual([]);
+  expect(core!.db.listTasks().some((t) => t.title.startsWith("#304 実装: "))).toBe(false);
+  expect((await patch(true)).status).toBe(200);
+  expect((await runSchedule(base, id)).status).toBe(201);
+  expect(core!.db.listTasks().some((t) => t.title.startsWith("#304 実装: "))).toBe(true);
+});
+
 test("backlog-next: a firing starts on the settings, not on the schedule row — a kind's own runner and model, else autoStart's", async () => {
   const claude = holdingClaude();
   const codex = holdingClaude();

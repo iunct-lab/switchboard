@@ -7,6 +7,7 @@ import { githubOutage, outageRefusal } from "../forge-outage.ts";
 import { landedTip } from "../landing.ts";
 import { noticeTargets } from "../backlog-sync.ts";
 import { heldLine } from "../lease.ts";
+import { DEV_FLOW_OFF } from "../server/helpers.ts";
 import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, checkLocalFields, checkLocalParent, localForgeOf, localProjectFields } from "../backlog-local.ts";
 import { githubRepoOf } from "../jobs.ts";
 import { savedConfigFile } from "../workspace-config.ts";
@@ -415,7 +416,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         const ws = sc.db.getWorkspace(parsed.data.workspaceId);
         if (!ws) return sc.bad("workspace not found", 404);
         if (!existsSync(ws.path)) return sc.bad("workspace directory does not exist", 409);
-        if (!sc.backlogReads(ws)) return sc.bad(sc.DEVELOP_SELF_OFF, 409);
+        if (!sc.backlogReads(ws)) return sc.bad(ws.devFlow === false ? DEV_FLOW_OFF : sc.DEVELOP_SELF_OFF, 409);
         const meta = sc.metaWorkspace();
         if (ws.kind !== "meta" && !meta) return sc.bad("meta workspace がありません（工程のスキルはそこから読みます）", 409);
         const n = Number(req.params.number);

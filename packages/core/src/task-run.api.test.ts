@@ -13,6 +13,7 @@ import { measureFootprint } from "./footprint.ts";
 import { seedNewHome } from "./server.ts";
 import { makePrivateTmp, privateRootOk, privateTmpOf, sweepPrivateTmps, trustedPrivateTmp, tryPrivateTmp } from "./tasks/sessions.ts";
 import { TaskManager } from "./tasks/manager.ts";
+import { registerWorkspace } from "./workspace-clone.ts";
 import { NO_GH, NO_HISTORY, SCRIPT, base, fakeAdapter, getTask, home, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
 
 useCoreDaemon();
@@ -485,6 +486,43 @@ describe("core daemon", () => {
       expect(existsSync(old)).toBe(false);
       expect(existsSync(fresh)).toBe(true);
     } finally {
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("devFlow: a Task in a workspace that does not use the development flow has no kit skills in its folder and still gets the workspace's rules; in a workspace that does, they are placed", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-devflow-"));
+    const checkout = join(h, "meta");
+    const git = (cwd: string, ...a: string[]) => expect(Bun.spawnSync(["git", ...a], { cwd }).exitCode).toBe(0);
+    mkdirSync(join(checkout, "ops-kit", "skills", "task-to-pr"), { recursive: true });
+    writeFileSync(join(checkout, "ops-kit", "skills", "task-to-pr", "SKILL.md"), "# task-to-pr\n");
+    git(checkout, "init", "-q");
+    const starts: StartOptions[] = [];
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: join(h, "home"), SWITCHBOARD_PORT: "0", ...NO_HISTORY, SWITCHBOARD_REPO_ROOT: checkout }), [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask"), { starts })], { port: 0, selfdevChecks: false });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const dirs = ["with", "without"].map((n) => {
+        const d = join(h, n);
+        mkdirSync(d);
+        git(d, "init", "-q");
+        return registerWorkspace(c.db, { path: d, name: n, backlog: "github" });
+      });
+      const [withFlow, without] = dirs as [(typeof dirs)[0], (typeof dirs)[0]];
+      const send = (url: string, method: string, body: unknown) => fetch(`${b}${url}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect((await send(`/api/workspaces/${without.id}`, "PATCH", { devFlow: false })).status).toBe(200);
+      expect((await send(`/api/workspaces/${without.id}/rules`, "PUT", { rules: "テストは make test" })).status).toBe(200);
+      const run = async (ws: typeof withFlow) => {
+        const t = await send("/api/tasks", "POST", { workspaceId: ws.id, cwd: ws.path, title: "t", prompt: "直して", runner: "claude" }).then(j);
+        await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "done");
+      };
+      await run(withFlow);
+      expect(existsSync(join(withFlow.path, ".claude/skills/task-to-pr/SKILL.md"))).toBe(true);
+      await run(without);
+      expect(existsSync(join(without.path, ".claude/skills/task-to-pr"))).toBe(false);
+      expect(starts).toHaveLength(2);
+      expect(starts[1]!.prompt).toContain("テストは make test");
+    } finally {
+      await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
   });

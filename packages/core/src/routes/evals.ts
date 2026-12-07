@@ -38,7 +38,7 @@ export function evalsRoutes(sc: Pick<ServerContext, "bad" | "db" | "countRules" 
       const readIssue = storedIssueReader(sc.db); // the workspace's Issue records are read once for all rows
       const from = weekStart - 7 * 86_400_000;
       // the requests closed that week with their PBIs, in the named workspace or in every one that has a backlog
-      const requests = (workspaceId ? [workspaceId] : sc.db.listWorkspaces().map((w) => w.id)).flatMap((id) => requestSampleRows(sc.db, id, from, weekStart, readIssue, (numbers) => tasksOfIssues(sc.db.sqlite, numbers, [id]).map((t) => t.id)));
+      const requests = (workspaceId ? (sc.db.getWorkspace(workspaceId)?.devFlow === false ? [] : [workspaceId]) : sc.db.listWorkspaces().filter((w) => w.devFlow).map((w) => w.id)).flatMap((id) => requestSampleRows(sc.db, id, from, weekStart, readIssue, (numbers) => tasksOfIssues(sc.db.sqlite, numbers, [id]).map((t) => t.id)));
       const sample = weeklyHumanSample(sc.db.evalsList({ workspaceId, judgedFrom: from, judgedTo: weekStart, limit: 500 }), requests);
       // every rated task, not the list's 500: ratings are given by hand, so they stay few, and a cut would drop the oldest
       const gap = judgeHumanGap(sc.db.evalsList({ workspaceId, rated: true, limit: Number.MAX_SAFE_INTEGER }));

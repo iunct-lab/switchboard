@@ -3,7 +3,7 @@ import { buildFixPrompt, fixTitle } from "../feedback.ts";
 import { workspaceBrief } from "../brief.ts";
 import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
-import { otherRepo } from "../server/helpers.ts";
+import { DEV_FLOW_OFF, otherRepo } from "../server/helpers.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 
 /** The routes under /api/feedback. */
@@ -23,7 +23,7 @@ export function feedbackRoutes(sc: Pick<ServerContext, "bad" | "db" | "backlogRe
         if (!meta) return sc.bad("meta workspace がありません", 409);
         const ws = parsed.data.workspaceId ? sc.db.getWorkspace(parsed.data.workspaceId) : meta;
         if (!ws) return sc.bad("workspace not found", 404);
-        if (!sc.backlogReads(ws)) return sc.bad(sc.DEVELOP_SELF_OFF, 409);
+        if (!sc.backlogReads(ws)) return sc.bad(ws.devFlow === false ? DEV_FLOW_OFF : sc.DEVELOP_SELF_OFF, 409);
         // another repository reads its changes as kept in the app only with a backlog kept in Switchboard, as a stage Task there does (startStage)
         const r = await sc.startMetaTask({
           kind: "fix",

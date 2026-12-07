@@ -58,6 +58,24 @@ afterEach(() => {
 });
 
 describe("syncSkills", () => {
+  test("devFlow: false places nothing and removes the copies Switchboard placed, keeping the repository's own skills and the meta checkout's copies", () => {
+    mkdirSync(join(repo, ".claude/skills/own"), { recursive: true });
+    writeFileSync(join(repo, ".claude/skills/own/SKILL.md"), "# own\n");
+    const opts = { metaPath: meta, cwd: repo, runner: "claude" };
+    expect(syncSkills(opts).linked.sort()).toEqual(["issue-workflow", "task-to-pr"]); // devFlow omitted = true
+    expect(existsSync(join(repo, ".claude/skills/task-to-pr", SKILL_MARKER))).toBe(true);
+    const metaCopy = readFileSync(join(meta, ".claude/skills/task-to-pr/SKILL.md"), "utf8");
+    expect(skillCopiesCurrent({ ...opts, devFlow: false })).toBe(false); // copies are there: not the state a "no flow" workspace wants
+
+    const r = syncSkills({ ...opts, devFlow: false });
+    expect(r.linked).toEqual([]);
+    expect(r.removed.sort()).toEqual(["issue-workflow", "task-to-pr"]);
+    expect(readdirSync(join(repo, ".claude/skills"))).toEqual(["own"]);
+    expect(readFileSync(join(meta, ".claude/skills/task-to-pr/SKILL.md"), "utf8")).toBe(metaCopy);
+    expect(skillCopiesCurrent({ ...opts, devFlow: false })).toBe(true);
+    expect(exclude()).not.toContain("skills");
+  });
+
   test("syncSkills: コピー — copies the standard skills into both targets as real folders and excludes them", () => {
     const r = syncSkills({ metaPath: meta, cwd: repo });
     expect(r.linked.sort()).toEqual(["issue-workflow", "task-to-pr"]);

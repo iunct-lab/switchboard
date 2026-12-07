@@ -25,6 +25,7 @@ import { forgetPresets, presetRow } from "../presets.ts";
 import { isAdkRunner, listedRunners, shadowCandidates } from "../runners.ts";
 import { CustomRunnersSection } from "./CustomRunners.tsx";
 import { githubSyncText, issueArtifactsShown } from "../backlogSync.ts";
+import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./WorkspaceDevFlow.tsx";
 import { Knowledge } from "./Knowledge.tsx";
 import { ShadowDefaultCard } from "./ShadowDefaultCard.tsx";
 import { WorkspaceCard } from "./WorkspaceCard.tsx";
@@ -579,11 +580,12 @@ export function GithubSync() {
     const timer = setInterval(() => void load(), 3000);
     return () => clearInterval(timer);
   }, [moving]);
-  const press = async (w: Workspace, to: "github" | "switchboard", local: boolean) => {
+  // one press on a workspace's row: its own busy mark and error, the list read again after
+  const save = async (w: Workspace, call: () => Promise<unknown>) => {
     setBusy(w.id);
     setErrors((e) => ({ ...e, [w.id]: "" }));
     try {
-      await api.setWorkspaceBacklog(w.id, to, to === "github" && local ? (vars[w.id] ?? w.projectVar ?? "").trim() || null : undefined);
+      await call();
     } catch (e) {
       setErrors((x) => ({ ...x, [w.id]: String((e as Error).message ?? e) }));
     } finally {
@@ -591,24 +593,14 @@ export function GithubSync() {
       void load();
     }
   };
-  const attach = async (w: Workspace, on: boolean) => {
-    setBusy(w.id);
-    setErrors((e) => ({ ...e, [w.id]: "" }));
-    try {
-      await api.setWorkspaceIssueArtifacts(w.id, on);
-    } catch (e) {
-      setErrors((x) => ({ ...x, [w.id]: String((e as Error).message ?? e) }));
-    } finally {
-      setBusy(null);
-      void load();
-    }
-  };
+  const press = (w: Workspace, to: "github" | "switchboard", local: boolean) => save(w, () => api.setWorkspaceBacklog(w.id, to, to === "github" && local ? (vars[w.id] ?? w.projectVar ?? "").trim() || null : undefined));
+  const attach = (w: Workspace, on: boolean) => save(w, () => api.setWorkspaceIssueArtifacts(w.id, on));
   if (!workspaces) return null;
   return (
     <>
       {workspaces.map((w) => {
         const s = syncs.find((x) => x.workspaceId === w.id);
-        if (!s) return null;
+        if (!s) return w.devFlow === false ? <WorkspaceDevFlowRow key={w.id} workspace={w} disabled={busy !== null} onSet={(on) => void save(w, () => api.setWorkspaceDevFlow(w.id, on))} /> : null;
         const text = githubSyncText(s);
         // kept here only: its stored backlog is under its own id, and it reads no Project yet
         const local = s.backlog === "switchboard" && s.repository === w.id;
@@ -630,11 +622,13 @@ export function GithubSync() {
                 {t(settings.issueArtifacts)}
               </label>
             )}
+            <WorkspaceDevFlow workspace={w} disabled={busy !== null} onSet={(on) => void save(w, () => api.setWorkspaceDevFlow(w.id, on))} />
             {errors[w.id] && <span className="warn">{errors[w.id]}</span>}
           </div>
         );
       })}
       <div className="hint">{t(settings.syncHint)}</div>
+      <div className="hint">{t(settings.devFlowHint)}</div>
     </>
   );
 }

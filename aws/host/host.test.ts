@@ -33,6 +33,9 @@ beforeAll(() => {
   writeFileSync(join(dir, "host.env"), "SB_INSTANCE_ID=i-0123\nSB_SCHEDULER_ROLE_ARN=arn:aws:iam::1:role/sched\nSB_DATA_BUCKET=bucket\nSB_REPO_DIR=/nowhere\n");
   for (const n of ["systemctl", "shutdown", "systemd-run"]) fake(n, `echo "${n} $*" >> "${join(dir, "calls.log")}"`);
   fake("sudo", `[ "$1" = "-n" ] && shift; exec "$@"`);
+  // the archive's daily disk line sizes /usr /var /opt: a runner image has millions of files there and the walk outlasts a test's
+  // time limit. Only what is under the test folder is measured; the real system folders are asked about and left alone.
+  fake("du", `echo "$*" >> "${join(dir, "du.log")}"; for a in "$@"; do case "$a" in "${dir}"/*) exec /usr/bin/du "$@";; esac; done; exit 0`);
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -619,9 +622,11 @@ ${clone}`);
       writeFileSync(join(home, d, "f"), "x".repeat(mb * 1024 * 1024));
     }
     const file = join(sb, "disk-history.tsv");
+    writeFileSync(join(dir, "du.log"), ""); // the log is shared by the file's archive tests: start this test's runs from empty
 
     expect(run("archive.sh", [], { HOME: home }).code).toBe(0);
     expect(run("archive.sh", [], { HOME: home }).code).toBe(0);
+    expect(readFileSync(join(dir, "du.log"), "utf8")).toContain("-xsk /usr /var /opt"); // the record asked for the system folders, and the fake left them alone
     const lines = readFileSync(file, "utf8").trim().split("\n");
     expect(lines).toHaveLength(1); // the second run of the day replaces its line
     const [date, used, free, db, snapshots, switchboard, transcripts, cache] = lines[0]!.split("\t");

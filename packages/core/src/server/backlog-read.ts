@@ -17,12 +17,12 @@ import { SourceCache, sourceView } from "../sources.ts";
 import { WorkspaceClones } from "../workspace-clone.ts";
 
 /** Whether the backlog reads the workspace: the meta workspace only on an instance that develops Switchboard itself. The one judgement; BacklogSync.sync and the lists use it, and so do the request Task's entry and the stage start. */
-export function backlogReads(sc: Pick<ServerContext, "settings">, ws: Pick<Workspace, "kind">): boolean {
+export function backlogReads(sc: Pick<ServerContext, "settings">, ws: Pick<Workspace, "kind" | "devFlow">): boolean {
   return readsWorkspace(() => sc.settings().developSelf, ws);
 }
 
 /** The judgement of `backlogReads`, with the setting given as a function so one read of many workspaces can parse the settings once. */
-const readsWorkspace = (developSelf: () => boolean, ws: Pick<Workspace, "kind">): boolean => ws.kind !== "meta" || developSelf();
+const readsWorkspace = (developSelf: () => boolean, ws: Pick<Workspace, "kind" | "devFlow">): boolean => ws.devFlow !== false && (ws.kind !== "meta" || developSelf());
 
 // the flow of the closed PBIs: the stored backlog, and GitHub for the merged PRs, so an hour is held; the repository is the import's, as for the backlog
 export const flowWorkspaces = (sc: Pick<ServerContext, "db">): FlowWorkspace[] => sc.db.listWorkspaces().map((w) => ({ id: w.id, name: w.name, path: w.path, repository: sc.db.getWorkspaceBacklogSource(w.id)?.repository ?? null }));

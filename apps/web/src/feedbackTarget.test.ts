@@ -28,17 +28,17 @@ test("the scope sets the start: one Workspace starts on it, all starts on 自動
 
 test("feedbackModes: off offers fix for another workspace, not for Switchboard itself", () => {
   const list = [ws("ws_lib"), ws("ws_meta", "meta")];
-  expect(feedbackModes(false, ws("ws_meta", "meta"), list)).toEqual({ fix: false, upstream: true });
+  expect(feedbackModes(false, ws("ws_meta", "meta"), list)).toEqual({ fix: false, upstream: true, backlog: true });
   // a form left on 自動 files in the meta workspace
-  expect(feedbackModes(false, undefined, list)).toEqual({ fix: false, upstream: true });
+  expect(feedbackModes(false, undefined, list)).toEqual({ fix: false, upstream: true, backlog: true });
   // the user's own app still makes a Task, and can be fixed right away
-  expect(feedbackModes(false, ws("ws_lib"), list)).toEqual({ fix: true, upstream: false });
+  expect(feedbackModes(false, ws("ws_lib"), list)).toEqual({ fix: true, upstream: false, backlog: true });
 });
 
 test("feedbackModes: on keeps both as today", () => {
   const list = [ws("ws_lib"), ws("ws_meta", "meta")];
-  expect(feedbackModes(true, ws("ws_meta", "meta"), list)).toEqual({ fix: true, upstream: false });
-  expect(feedbackModes(true, ws("ws_lib"), list)).toEqual({ fix: true, upstream: false });
+  expect(feedbackModes(true, ws("ws_meta", "meta"), list)).toEqual({ fix: true, upstream: false, backlog: true });
+  expect(feedbackModes(true, ws("ws_lib"), list)).toEqual({ fix: true, upstream: false, backlog: true });
 });
 
 test("feedbackModes: Home is first drawn with the setting's default, so for an instance on the default the first draw is the answered form", () => {
@@ -48,4 +48,16 @@ test("feedbackModes: Home is first drawn with the setting's default, so for an i
   for (const target of [ws("ws_meta", "meta"), ws("ws_lib"), undefined]) expect(feedbackModes(unread, target, list)).toEqual(feedbackModes(true, target, list));
   // an instance that turned it off (a new HOME) sees the explanation line change to the upstream wording and the fix go when the answer arrives: accepted
   expect(feedbackModes(unread, ws("ws_meta", "meta"), list)).not.toEqual(feedbackModes(false, ws("ws_meta", "meta"), list));
+});
+
+test("feedbackModes: a devFlow target offers neither the backlog nor the fix; 使う and 自動 are as before", () => {
+  const off = { ...ws("ws_zenn"), devFlow: false } as Workspace;
+  const on = { ...ws("ws_lib"), devFlow: true } as Workspace;
+  const list = [on, off, ws("ws_meta", "meta")];
+  expect(feedbackModes(true, off, list)).toEqual({ fix: false, upstream: false, backlog: false });
+  expect(feedbackModes(false, off, list)).toEqual({ fix: false, upstream: false, backlog: false });
+  expect(feedbackModes(true, on, list)).toEqual({ fix: true, upstream: false, backlog: true });
+  expect(feedbackModes(true, undefined, list)).toEqual({ fix: true, upstream: false, backlog: true });
+  // 自動 goes to the meta workspace: its 「使わない」 hides the same entries
+  expect(feedbackModes(true, undefined, [on, { ...ws("ws_meta", "meta"), devFlow: false } as Workspace])).toEqual({ fix: false, upstream: false, backlog: false });
 });

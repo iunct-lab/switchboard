@@ -19,13 +19,13 @@ export class WorkspaceQueries extends DbCore {
   }
 
   /** `backlog` is not stored as such: it is read from the workspace's backlog source (setWorkspaceBacklogSource). */
-  upsertWorkspace(ws: Omit<Workspace, "id" | "createdAt" | "backlog" | "sweep" | "allocation" | "issueArtifacts"> & { id?: string }): Workspace {
+  upsertWorkspace(ws: Omit<Workspace, "id" | "createdAt" | "backlog" | "sweep" | "allocation" | "issueArtifacts" | "devFlow"> & { id?: string }): Workspace {
     const existing = this.sqlite.query("SELECT * FROM workspaces WHERE path = ?").get(ws.path);
     if (existing) {
       this.sqlite.query("UPDATE workspaces SET name = ?, kind = ?, upstream = COALESCE(?, upstream) WHERE path = ?").run(ws.name, ws.kind, ws.upstream ?? null, ws.path);
       return rowToWorkspace(this.sqlite.query("SELECT * FROM workspaces WHERE path = ?").get(ws.path));
     }
-    const row: Workspace = { id: ws.id ?? newId("ws"), name: ws.name, path: ws.path, kind: ws.kind, createdAt: Date.now(), backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false, ...(ws.upstream ? { upstream: ws.upstream } : {}) };
+    const row: Workspace = { id: ws.id ?? newId("ws"), name: ws.name, path: ws.path, kind: ws.kind, createdAt: Date.now(), backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false, devFlow: true, ...(ws.upstream ? { upstream: ws.upstream } : {}) };
     this.sqlite.query("INSERT INTO workspaces (id, name, path, kind, created_at, upstream) VALUES (?, ?, ?, ?, ?, ?)").run(row.id, row.name, row.path, row.kind, row.createdAt, ws.upstream ?? null);
     return row;
   }
@@ -215,6 +215,12 @@ export class WorkspaceQueries extends DbCore {
     return this.getWorkspace(id);
   }
 
+  /** Whether the workspace uses the development flow (`Workspace.devFlow`). */
+  setWorkspaceDevFlow(id: string, on: boolean): Workspace | null {
+    this.sqlite.query("UPDATE workspaces SET dev_flow = ? WHERE id = ?").run(on ? 1 : 0, id);
+    return this.getWorkspace(id);
+  }
+
   /** The share of the weekly usage and the mode of the workspace; a side not given stays as it is. */
   setWorkspaceAllocation(id: string, patch: Partial<WorkspaceAllocation>): Workspace | null {
     const ws = this.getWorkspace(id);
@@ -246,7 +252,7 @@ function rowToWorkspace(r: any): Workspace {
   // (backlog-gh.ts syncsGithub); none, or a GitHub one = github
   const source = r.backlog_source ? (JSON.parse(r.backlog_source) as BacklogSource) : null;
   const backlog = source && (source.service === "switchboard" || source.disabled) ? "switchboard" : "github";
-  return { id: r.id, name: r.name, path: r.path, kind: r.kind, createdAt: r.created_at, backlog, sweep: { implement: r.sweep_implement, plan: r.sweep_plan }, allocation: { share: r.alloc_share, mode: r.alloc_mode }, issueArtifacts: r.issue_artifacts === 1, ...(r.project_var ? { projectVar: r.project_var } : {}), ...(r.upstream ? { upstream: r.upstream } : {}), ...(r.rules ? { rules: r.rules } : {}), ...(r.config ? { config: r.config } : {}) };
+  return { id: r.id, name: r.name, path: r.path, kind: r.kind, createdAt: r.created_at, backlog, sweep: { implement: r.sweep_implement, plan: r.sweep_plan }, allocation: { share: r.alloc_share, mode: r.alloc_mode }, issueArtifacts: r.issue_artifacts === 1, devFlow: r.dev_flow !== 0, ...(r.project_var ? { projectVar: r.project_var } : {}), ...(r.upstream ? { upstream: r.upstream } : {}), ...(r.rules ? { rules: r.rules } : {}), ...(r.config ? { config: r.config } : {}) };
 }
 
 /** The name sb-rescue gives a release directory: the full commit id. */
