@@ -12,6 +12,23 @@ const BACKLOG_CHARS = 1000;
 const REQUEST_CHARS = 1200;
 /** The Task's title, in characters. */
 const TITLE_CHARS = 200;
+const MAX_CHOICES = 4;
+
+/** Records that say how the Task stands and are not its work: after a turn's `session.end` they do not begin another turn. */
+const STATE_RECORDS: ReadonlySet<AgentEvent["t"]> = new Set(["status", "stop.record", "usage", "quota", "background", "artifact.saved", "hook.progress", "classifier.decision"]);
+
+/**
+ * Whether the record ends where a turn ended: its last `session.end` is followed by state records only (no message, tool call or
+ * new session). The reader of a stored `ask` (`summaryAskOf`) takes the same last `session.end` as the end of the turn.
+ */
+export function endsAtTurnEnd(events: EventEnvelope[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const t = events[i]!.ev.t;
+    if (t === "session.end") return true;
+    if (!STATE_RECORDS.has(t)) return false;
+  }
+  return false;
+}
 
 export interface SummaryInput {
   title: string;
@@ -22,6 +39,10 @@ export interface SummaryInput {
   previous: OverviewSummary | null;
   /** The record since the previous summary, as `summaryLines` made it. */
   lines: string;
+  /** The record ends where a turn ended (`endsAtTurnEnd`): only then is the last reply read for a question. */
+  turnEnded: boolean;
+  /** `lines` is the newest part of the whole record, which the previous summary read too (a summary made again with nothing new to read). */
+  reread?: boolean;
 }
 
 function backlogText(b: SummaryInput["backlog"]): string {
@@ -29,6 +50,23 @@ function backlogText(b: SummaryInput["backlog"]): string {
   const children = b.children.map((c) => `- #${c.number} ${oneLine(c.title)}（${c.closed ? "閉じた" : "開いている"}）`).join("\n");
   const text = [`ねらい: ${oneLine(b.aim)}`, ...(children ? ["子 Task:", children] : [])].join("\n");
   return text.slice(0, BACKLOG_CHARS);
+}
+
+/**
+ * The `ask` instruction. The candidates are made from the shape of what is asked when the reply names none, so a question put
+ * without options still gets answers to press; a reply that asks nothing gives null.
+ */
+function askInstruction(turnEnded: boolean): string[] {
+  if (!turnEnded) return ["- ask は null（ターンの途中の記録なので、問いは読まない）"];
+  return [
+    "- ask: 記録の最後の返答が、利用者に答え・選択・確認・作業をはっきり求めているときだけ、その問いを 1 文（question）と、そのまま返信として送れる答えの候補（choices）を 0〜4 個書く。そうでなければ null",
+    "  - 返答が候補を挙げていれば、それを短い答えにして使う。挙げていなくても、聞かれている答えの形から候補を作る（はい／いいえ、どれか 1 つ、確認した／違う、など）。自由に書くしかない問いは、返答が名前を挙げた候補か「まだ」のような短い答えだけにする。作れなければ choices は空",
+    "  - 何も求めていない・待っているだけ・後で聞くと書いた返答、作業の報告だけの返答は null。「許可します」の形の答えは作らない",
+    "  - ask は最後の返答だけで決める。前の要約の問いは写さない",
+    "  - 例 1（候補を挙げた返答）: 「案 A（今のまま）と案 B（分ける）があります。どちらで進めますか」→ {\"question\": \"案 A と案 B のどちらで進めるか\", \"choices\": [\"案 A で進める\", \"案 B で進める\"]}",
+    "  - 例 2（候補を挙げていない返答）: 「この機械で週次の同期を 1 回実行してよいですか」→ {\"question\": \"この機械で週次の同期を 1 回実行してよいか\", \"choices\": [\"はい\", \"いいえ\"]}",
+    "  - 例 3（何も求めていない返答）: 「実装が終わり、PR を出しました。レビューを待っています」→ null",
+  ];
 }
 
 /**
@@ -41,19 +79,22 @@ export function buildSummaryPrompt(input: SummaryInput, chars: number): string {
   return [
     "あなたはエージェントのタスクの記録を読み、いまの状況を要約します。JSON だけを返してください。",
     "ほかの文章・コードブロック・前置きは書かないこと。記録に無いことは書かない。",
-    `形式: {"now": "<いま何をしている途中か。1 文>", "next": "<次にすること。1 文>", "done": ["<これまでに済ませたこと>", …（5 つまで）], "changes": [{"at": "HH:MM（記録の時刻。分からなければ空）", "text": "<方針を切り替えた・想定外が起きたこと>"}]}`,
+    `形式: {"now": "<いま何をしている途中か。1 文>", "next": "<次にすること。1 文>", "done": ["<これまでに済ませたこと>", …（5 つまで）], "changes": [{"at": "HH:MM（記録の時刻。分からなければ空）", "text": "<方針を切り替えた・想定外が起きたこと>"}], "ask": {"question": "<利用者に求めていること。1 文>", "choices": ["<そのまま返信として送れる答え>", …（0〜4 個）]} か null}`,
     "- changes は、案をやめて別の案にした・失敗して進め方を変えた・利用者の指示で向きが変わった、といった切り替えだけ。無ければ空の配列",
     "- changes は新しい 20 まで",
     "- 各文は日本語で 100 字以内",
     ...(input.previous ? ["- 「前の要約」に、その後の記録を反映して書き直す（前の要約にある done と changes は、記録で覆らない限り残す）"] : []),
+    ...(input.reread ? ["- 下の記録は前の要約が読んだ分を含む。前の要約と重なる出来事を二重に書かない"] : []),
+    ...askInstruction(input.turnEnded),
     "",
     "## 依頼",
     `title: ${oneLine(input.title).slice(0, TITLE_CHARS)}`,
     `最初の依頼: ${oneLine(input.firstRequest).slice(0, REQUEST_CHARS)}`,
     ...(backlog ? ["", "## Backlog", backlog] : []),
-    ...(input.previous ? ["", "## 前の要約", JSON.stringify(input.previous)] : []),
+    // the question is read from the last reply alone: the previous one's is not copied
+    ...(input.previous ? ["", "## 前の要約", JSON.stringify({ ...input.previous, ask: undefined })] : []),
     "",
-    input.previous ? "## 前の要約より後の記録" : "## 記録",
+    input.previous && !input.reread ? "## 前の要約より後の記録" : "## 記録",
     input.lines.slice(-chars),
   ].join("\n");
 }
@@ -95,8 +136,18 @@ export function summaryLines(events: EventEnvelope[], afterSeq: number, maxChars
 
 const sentence = (v: unknown): string => (typeof v === "string" ? oneLine(v).slice(0, SENTENCE_CHARS) : "");
 
+/** The question and choices of the answer's `ask`: a question of 200 characters, up to 4 choices of 200; a non-string or empty one is dropped, an empty question is no ask. */
+function parseAsk(v: unknown): { question: string; choices: string[] } | null {
+  const o = v as { question?: unknown; choices?: unknown } | null;
+  if (!o || typeof o !== "object") return null;
+  const question = sentence(o.question);
+  if (!question) return null;
+  const choices = Array.isArray(o.choices) ? o.choices.map(sentence).filter(Boolean).slice(0, MAX_CHOICES) : [];
+  return { question, choices };
+}
+
 /** The first JSON object with a non-empty `now` (same scan as `parseJudgement`, which also skips the echoed format line). Missing fields come in empty; over the caps, the newest `done` and `changes` are kept (the prompt asks to append to the previous ones). */
-export function parseSummary(text: string): OverviewSummary {
+export function parseSummary(text: string, turnEnded = true): OverviewSummary {
   for (const candidate of jsonCandidates(text)) {
     let parsed: unknown;
     try {
@@ -104,7 +155,7 @@ export function parseSummary(text: string): OverviewSummary {
     } catch {
       continue;
     }
-    const o = parsed as { now?: unknown; next?: unknown; done?: unknown; changes?: unknown };
+    const o = parsed as { now?: unknown; next?: unknown; done?: unknown; changes?: unknown; ask?: unknown };
     if (!o || typeof o !== "object" || typeof o.now !== "string") continue;
     const done = Array.isArray(o.done) ? o.done.map(sentence).filter(Boolean).slice(-MAX_DONE) : [];
     const changes = Array.isArray(o.changes)
@@ -115,7 +166,8 @@ export function parseSummary(text: string): OverviewSummary {
       : [];
     const now = sentence(o.now);
     if (!now) continue;
-    return { now, next: sentence(o.next), done, changes };
+    // `ask` is always present in what is made (null = none), so that a summary without it is known to be an older one
+    return { now, next: sentence(o.next), done, changes, ask: turnEnded ? parseAsk(o.ask) : null };
   }
   throw new Error(`no summary in the answer: ${oneLine(text).slice(0, 200)}`);
 }
@@ -139,5 +191,5 @@ export async function summarizeTask(input: SummaryInput, opts: SummarizeOptions)
   if (ro.unconstrained && adapter.permissionModes?.length) throw new Error(`${runner} has no read-only permission mode`);
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
   const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model, effort, permissionMode: ro.mode, onUsage: (ev) => opts.onUsage?.(runner, ev), log: opts.log }, buildSummaryPrompt(input, inputChars), signal);
-  return { ...parseSummary(text), runner, model };
+  return { ...parseSummary(text, input.turnEnded), runner, model };
 }

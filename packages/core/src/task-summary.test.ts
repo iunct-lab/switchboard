@@ -17,7 +17,7 @@ function manyEvents(n: number): EventEnvelope[] {
 }
 
 const PREVIOUS: OverviewSummary = { now: "n".repeat(200), next: "x".repeat(200), done: Array.from({ length: 5 }, () => "d".repeat(200)), changes: Array.from({ length: 20 }, () => ({ at: "10:05", text: "c".repeat(200) })) };
-const input = (over: Partial<SummaryInput> = {}): SummaryInput => ({ title: "t", firstRequest: "最初の依頼", backlog: null, previous: null, lines: "", ...over });
+const input = (over: Partial<SummaryInput> = {}): SummaryInput => ({ title: "t", firstRequest: "最初の依頼", backlog: null, previous: null, lines: "", turnEnded: true, ...over });
 
 describe("入力の上限", () => {
   test("events 14,000 件でも、prompt は inputChars と固定の枠以内（前の要約あり・なし）", () => {
@@ -64,14 +64,38 @@ describe("入力の上限", () => {
   });
 });
 
+describe("ask の指示", () => {
+  test("ターンの終わりなら、候補を挙げていない問いからも候補を作る指示と例が入り、途中なら null と指示する", () => {
+    const ended = buildSummaryPrompt(input(), 12_000);
+    expect(ended).toContain("挙げていなくても、聞かれている答えの形から候補を作る");
+    expect(ended).toContain("例 2（候補を挙げていない返答）");
+    expect(ended).toContain("例 3（何も求めていない返答）");
+    const mid = buildSummaryPrompt(input({ turnEnded: false }), 12_000);
+    expect(mid).toContain("ask は null（ターンの途中");
+    expect(mid).not.toContain("例 2");
+  });
+
+  test("前の要約の問いは prompt に写さない", () => {
+    const prompt = buildSummaryPrompt(input({ previous: { ...PREVIOUS, ask: { question: "前の問い", choices: ["前の候補"] } } }), 12_000);
+    expect(prompt).not.toContain("前の問い");
+    expect(prompt).not.toContain("前の候補");
+  });
+
+  test("新しい記録が無いまま作り直すときは、記録が前の要約より後でないと伝える", () => {
+    const prompt = buildSummaryPrompt(input({ previous: PREVIOUS, lines: "利用者: x", reread: true }), 12_000);
+    expect(prompt).toContain("## 記録");
+    expect(prompt).not.toContain("## 前の要約より後の記録");
+  });
+});
+
 describe("答えの読み取り", () => {
   test("JSON の前後に文がある答えを読む", () => {
     const s = parseSummary('はい、要約です。\n{"now": "実装中", "next": "テスト", "done": ["a", "b"], "changes": [{"at": "10:30", "text": "案を変えた"}]}\n以上です。');
-    expect(s).toEqual({ now: "実装中", next: "テスト", done: ["a", "b"], changes: [{ at: "10:30", text: "案を変えた" }] });
+    expect(s).toEqual({ now: "実装中", next: "テスト", done: ["a", "b"], changes: [{ at: "10:30", text: "案を変えた" }], ask: null });
   });
 
   test("欠けた欄は空で入り、時刻でない at は空になる", () => {
-    expect(parseSummary('{"now": "続き", "changes": [{"at": "昼", "text": "戻した"}, {"text": ""}]}')).toEqual({ now: "続き", next: "", done: [], changes: [{ at: "", text: "戻した" }] });
+    expect(parseSummary('{"now": "続き", "changes": [{"at": "昼", "text": "戻した"}, {"text": ""}]}')).toEqual({ now: "続き", next: "", done: [], changes: [{ at: "", text: "戻した" }], ask: null });
   });
 
   test("長すぎる文は 200 字、done は新しい 5 つ、changes は新しい 20 に切る", () => {
@@ -80,6 +104,31 @@ describe("答えの読み取り", () => {
     expect(s.done).toEqual(["d4", "d5", "d6", "d7", "d8"]);
     expect(s.changes).toHaveLength(20);
     expect(s.changes.at(-1)!.text).toBe("c29");
+  });
+
+  test("問いと候補あり / 問いだけ / どちらも無し", () => {
+    const base = '"now": "待ち", "next": "", "done": [], "changes": []';
+    expect(parseSummary(`{${base}, "ask": {"question": "どちらで進めますか", "choices": ["案 A", "案 B"]}}`).ask).toEqual({ question: "どちらで進めますか", choices: ["案 A", "案 B"] });
+    expect(parseSummary(`{${base}, "ask": {"question": "自由に書いてください", "choices": []}}`).ask).toEqual({ question: "自由に書いてください", choices: [] });
+    expect(parseSummary(`{${base}, "ask": {"question": "候補の欄が無い"}}`).ask).toEqual({ question: "候補の欄が無い", choices: [] });
+    expect(parseSummary(`{${base}, "ask": null}`).ask).toBeNull();
+    expect(parseSummary(`{${base}}`).ask).toBeNull();
+  });
+
+  test("問いは 200 字、候補は 4 個まで各 200 字、文字列でない候補と空は捨て、問いが空なら ask は無い", () => {
+    const base = '"now": "待ち"';
+    const long = parseSummary(JSON.stringify({ now: "待ち", ask: { question: "あ".repeat(500), choices: ["い".repeat(500), 5, " ", null, "b", "c", "d", "e"] } })).ask!;
+    expect(long.question).toHaveLength(200);
+    expect(long.choices).toHaveLength(4);
+    expect(long.choices[0]).toHaveLength(200);
+    expect(long.choices.slice(1)).toEqual(["b", "c", "d"]);
+    expect(parseSummary(`{${base}, "ask": {"question": " ", "choices": ["はい"]}}`).ask).toBeNull();
+    expect(parseSummary(`{${base}, "ask": "はい"}`).ask).toBeNull();
+  });
+
+  test("ターンの途中の要約（turnEnded: false）は、答えに ask があっても null", () => {
+    expect(parseSummary('{"now": "作業中", "ask": {"question": "いいですか", "choices": ["はい"]}}', false).ask).toBeNull();
+    expect(parseSummary('{"now": "作業中", "ask": {"question": "いいですか", "choices": ["はい"]}}', true).ask).not.toBeNull();
   });
 
   test("読めない答えは throw", () => {
@@ -113,7 +162,7 @@ describe("summarizeTask", () => {
     const starts: StartOptions[] = [];
     const usage: RunnerId[] = [];
     const out = await summarizeTask(input({ lines: "利用者: やって" }), { adapters: new Map([["codex", replay("codex", answer('{"now": "着手", "next": "実装", "done": [], "changes": []}'), starts)]]), settings: SETTINGS, cwd: "/data/suggest", onUsage: (r) => usage.push(r) });
-    expect(out).toEqual({ now: "着手", next: "実装", done: [], changes: [], runner: "codex", model: "gpt-6-luna" });
+    expect(out).toEqual({ now: "着手", next: "実装", done: [], changes: [], ask: null, runner: "codex", model: "gpt-6-luna" });
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatchObject({ cwd: "/data/suggest", model: "gpt-6-luna", permissionMode: "read-only", persistSession: false });
     expect(starts[0]!.prompt).toContain("利用者: やって");

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TaskOverview } from "@switchboard/protocol";
-import { clockToTs, OverviewReader, overviewRows, refreshOutcome, RELOAD_MS, SETTLE_MS, shouldReload, summaryFailure, summaryStamp } from "./taskOverview.ts";
+import { clockToTs, OverviewReader, overviewRows, refreshOutcome, unchangedMessage, RELOAD_MS, SETTLE_MS, shouldReload, summaryFailure, summaryStamp } from "./taskOverview.ts";
 
 const NOW = Date.UTC(2026, 11, 3, 3, 0, 0);
 const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
@@ -199,5 +199,9 @@ describe("失敗の表示", () => {
     expect(out.overview?.lastSeq).toBe(10);
     expect(out.message).toBe("要約を作れませんでした（上限）");
     expect(refreshOutcome(new Error("network")).overview).toBeNull();
+  });
+  test("a refresh that made nothing says the summary is unchanged; one that made it says nothing", () => {
+    expect(unchangedMessage({ unchanged: true })).toBe("新しい記録が無いので要約は変わりません");
+    expect(unchangedMessage({})).toBeNull();
   });
 });

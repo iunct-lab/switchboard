@@ -7,7 +7,7 @@ const NOW = Date.parse("2026-12-05T03:00:00Z");
 const task = (over: Partial<Task> = {}): Task =>
   ({ id: "tk_r", workspaceId: null, title: "実装", runner: "claude", cwd: "/tmp", scope: [], status: "done", runnerSessionId: null, resumeAt: null, queuedAt: null, outcome: "needs_action", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, stage: null, statusAt: NOW - 600_000, createdAt: NOW - 700_000, updatedAt: NOW - 60_000, ...over }) as Task;
 const person = (over: Partial<Ask>): Ask => ({ ...asksFromTasks({ approvals: [], tasks: [], lastTurnQuestions: () => null, permissionEvents: () => [], stops: () => [], workspaceName: () => null, now: NOW })[0], kind: "decision", needs: "person", state: "open", pbi: null, issue: null, task: null, workspace: null, ...over }) as Ask;
-const run = (tasks: Task[], asks: Ask[] = [], markKey: (t: Task) => string | null = () => null) => replyAsks({ tasks, asks, markKey, lastReply: () => "最後の返信", workspaceName: () => "ws" });
+const run = (tasks: Task[], asks: Ask[] = [], markKey: (t: Task) => string | null = () => null) => replyAsks({ tasks, asks, markKey, lastReply: () => "最後の返信", workspaceName: () => "ws", summaryAsk: () => null });
 
 describe("replyAsks: a Task that needs the person and has no question of its own", () => {
   test("a judged Task is one line, its question the judged reason, answered in text from its own send box", () => {

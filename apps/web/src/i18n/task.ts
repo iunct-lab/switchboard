@@ -373,6 +373,7 @@ export const task = msgs({
   ovSummaryAt: { ja: "{time} 時点", en: "as of {time}" },
   ovSummarySince: { ja: "このあと {n} 回進んでいます", en: "{n} tool calls since" },
   ovSummaryFailed: { ja: "要約を作れませんでした（{reason}）", en: "Could not make the summary ({reason})" },
+  ovSummaryUnchanged: { ja: "新しい記録が無いので要約は変わりません", en: "There is no new record, so the summary is unchanged" },
   ovSummaryBusy: { ja: "要約を作っています。終わってからもう一度押してください", en: "A summary is being made. Press again when it is done" },
   ovSummaryRefresh: { ja: "要約を更新", en: "Update summary" },
   ovSummaryRefreshing: { ja: "要約を作っています…", en: "Making the summary…" },

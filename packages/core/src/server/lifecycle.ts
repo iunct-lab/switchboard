@@ -14,6 +14,7 @@ import { startWorktreeSweep } from "../worktree-sweep.ts";
 import { startSettleSweep } from "../task-settle.ts";
 import { writeConfigFiles } from "../workspace-config.ts";
 import { TURN_DONE } from "../task-status.ts";
+import { REPLY_PREFIX } from "../asks-reply.ts";
 import { sweepPrivateTmps } from "../tasks/sessions.ts";
 import { HostIdle, type IdleInput } from "../hostidle.ts";
 import { createDockerdIdle } from "../dockerd-idle.ts";
@@ -215,7 +216,7 @@ export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db
   sc.restarting = false;
 }
 
-export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "firstPass" | "history">): void {
+export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "currentAsks" | "judgeStop" | "summarizeNow" | "firstPass" | "history">): void {
   // Only once the port is ours: a second daemon on the same home would otherwise close the live daemon's tasks and
   // then die on EADDRINUSE. Tasks still running / waiting now belong to nobody.
   const orphaned = abortOrphanedTasks(sc.db, Date.now(), sc.settings().quotaAndResume.maxStopResumes);
@@ -255,6 +256,9 @@ export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" |
     } else sc.db.updateTask(t.id, { judgingAt: null, updatedAt: t.updatedAt });
   }
   if (rejudged) console.warn(`judge: ${rejudged} task(s) left judging by a previous daemon judged again`);
+  // A question the last daemon's turn ended on whose summary was made before `ask` was read: made again once now, one Task at
+  // a time, in the background. A candidate runs on a copy and makes none.
+  if (!sc.cfg.candidate) void summarizeOpenAsks(sc).catch((e) => console.warn(`overview: the open questions were not all read (${String((e as Error).message ?? e)})`));
   // The first pass over the session logs is deferred so the port answers first; later passes follow growing files.
   sc.firstPass = true;
   if (!sc.cfg.candidate) sc.history.start((r) => {
@@ -262,4 +266,32 @@ export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" |
     if (sc.firstPass && r.skippedForeign) console.log(`history: ${r.skippedForeign} session log(s) outside any workspace (add the workspace to import them)`);
     sc.firstPass = false; // errors are logged by the importer itself, each distinct one once
   });
+}
+
+/**
+ * The open questions with no choices of their own — a reply line, or a stop with no grant — whose Task's summary was made before
+ * `ask` was read: that summary is made again (`force`), one after the other. The new summary has an `ask` (null when the reply asks
+ * nothing), so the next start picks none of them.
+ */
+async function summarizeOpenAsks(sc: Pick<ServerContextInit, "db" | "currentAsks" | "judgeStop" | "summarizeNow">): Promise<void> {
+  const unread = (id: string) => {
+    const t = sc.db.getTask(id);
+    return !!t && TURN_DONE.has(t.status) && !t.shadowOf && t.executionMode !== "cloud" && sc.db.taskSummary(id)?.summary?.ask === undefined;
+  };
+  // the list of questions reads the backlog: only when a Task could have one of these questions
+  if (!sc.db.listTasks().some((t) => t.outcome === "needs_action" && unread(t.id))) return;
+  const { asks } = await sc.currentAsks();
+  const ids = new Set<string>();
+  for (const a of asks) {
+    if (a.state !== "open" || a.needs !== "person" || !a.task || a.choices.length > 0) continue;
+    if (a.id.startsWith(REPLY_PREFIX) || (a.kind === "stop" && !a.grant)) ids.add(a.task.id);
+  }
+  for (const id of ids) {
+    // a summary being made for another Task makes this call answer busy (and leaves the Task in the waiting set): it is tried again until it runs
+    for (let tries = 0; unread(id) && !sc.judgeStop.signal.aborted && tries < 120; tries++) {
+      const run = await sc.summarizeNow(id, { force: true });
+      if (!run.ok && run.busy) await Bun.sleep(1000);
+      else break;
+    }
+  }
 }

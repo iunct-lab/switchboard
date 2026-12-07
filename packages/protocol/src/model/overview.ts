@@ -56,6 +56,11 @@ export const OverviewSummary = z.object({
   done: z.array(z.string()).max(5),
   /** `at` is "HH:MM" as the record shows it, or "" when the model gave none. */
   changes: z.array(z.object({ at: z.string(), text: z.string() })),
+  /**
+   * What the person is asked in the last reply and the answers that can be sent as it is (0 to 4), read at the end of a turn only;
+   * null = no question, absent = the summary was made before this was read.
+   */
+  ask: z.object({ question: z.string(), choices: z.array(z.string()) }).nullable().optional(),
 });
 export type OverviewSummary = z.infer<typeof OverviewSummary>;
 

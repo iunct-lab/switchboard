@@ -52,7 +52,7 @@ export type WsData = { ptyKey: string; cwd: string; ofTask: boolean; teleport?: 
 export type Routes = NonNullable<Parameters<typeof Bun.serve>[0]["routes"]>;
 export type SuggestCtxInput = { workspaceId?: string; cwd?: string; title?: string; prompt: string; scope?: string[]; kind?: string };
 /** What `summarizeNow` did: made and stored one (`ok`; also when there was nothing new to read), found one running (`busy`), or could not (`error`, after storing it). */
-export type SummaryRun = { ok: true } | { ok: false; busy: true } | { ok: false; busy?: false; error: string };
+export type SummaryRun = { ok: true; unchanged?: true } | { ok: false; busy: true } | { ok: false; busy?: false; error: string };
 // On the cloud host (the passkey login is on) a token counts only from this machine: the runners' /mcp calls and
 // sb-rescue's probe. From anywhere else — CloudFront's VPC origin included — only the cookie. Judged by the connection's
 // peer, never a header. A Mac (no public key) is unchanged.
@@ -335,7 +335,7 @@ export interface ServerContext {
   summaryCalls: Map<string, number>;
   /** Tasks whose entrance came while another summary ran: each is made once the running one ends. */
   summaryWaiting: Set<string>;
-  readonly summarizeNow: (taskId: string) => Promise<SummaryRun>;
+  readonly summarizeNow: (taskId: string, opts?: { force?: boolean }) => Promise<SummaryRun>;
   lastJudgingAt: number;
   readonly judgeReply: (taskId: string, t: Task, lastReply: string, at: number) => void;
   readonly titling: Set<string>;

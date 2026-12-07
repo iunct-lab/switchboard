@@ -47,7 +47,7 @@ function context(summarize: Fake, every = 40) {
     summarizing: null as string | null,
     summaryCalls: new Map<string, number>(),
     summaryWaiting: new Set<string>(),
-    summarizeNow: (id: string) => summarizeNow(sc as never, id),
+    summarizeNow: (id: string, o?: { force?: boolean }) => summarizeNow(sc as never, id, o),
   };
   setupOverview(sc as never);
   return { sc, entry };
@@ -146,9 +146,43 @@ describe("要約を作る入口", () => {
     const { sc } = context((async () => { calls++; return { ...SUMMARY("A"), runner: "codex", model: "m" }; }) as unknown as Fake);
     await sc.summarizeNow("tk_a");
     db.appendEvent("tk_a", { t: "status", status: "done" } as never);
-    expect(await sc.summarizeNow("tk_a")).toEqual({ ok: true });
+    expect(await sc.summarizeNow("tk_a")).toEqual({ ok: true, unchanged: true });
     expect(calls).toBe(1);
     expect(db.taskSummary("tk_a")).toMatchObject({ seq: lastSeq("tk_a"), summary: { now: "A" } });
+  });
+
+  test("記録の最後が session.end のときだけ turnEnded、force は新しい記録が無くても最新の記録から作り直す", async () => {
+    db.insertTask(task("tk_a"));
+    say("tk_a");
+    const seen: Array<{ turnEnded: boolean; reread: boolean | undefined; lines: string }> = [];
+    const { sc } = context((async (i: { turnEnded: boolean; reread?: boolean; lines: string }) => { seen.push({ turnEnded: i.turnEnded, reread: i.reread, lines: i.lines }); return { ...SUMMARY("A"), runner: "codex", model: "m" }; }) as unknown as Fake);
+    tools("tk_a", 1);
+    await sc.summarizeNow("tk_a");
+    expect(seen[0]).toMatchObject({ turnEnded: false, reread: undefined });
+    db.appendEvent("tk_a", { t: "message.delta", role: "assistant", text: "終わりの返答" });
+    db.appendEvent("tk_a", { t: "session.end", status: "ok", summary: "終わり" });
+    await sc.summarizeNow("tk_a");
+    expect(seen[1]).toMatchObject({ turnEnded: true, reread: undefined });
+    // nothing is new: not made without force, made again from the newest record with it
+    expect(await sc.summarizeNow("tk_a")).toEqual({ ok: true, unchanged: true });
+    expect(seen).toHaveLength(2);
+    expect(await sc.summarizeNow("tk_a", { force: true })).toEqual({ ok: true });
+    expect(seen[2]).toMatchObject({ turnEnded: true, reread: true });
+    expect(seen[2]!.lines).toContain("返答 0");
+  });
+
+  test("session.end の後に状態の記録だけが足されても、ターンの終わりとして ask を保存し、新しいターンの記録があれば保存しない", async () => {
+    db.insertTask(task("tk_a"));
+    say("tk_a");
+    db.appendEvent("tk_a", { t: "session.end", status: "ok", summary: "終わり" });
+    db.appendEvent("tk_a", { t: "status", text: "idle" });
+    const { sc } = context((async (i: { turnEnded: boolean }) => ({ ...SUMMARY("A"), ask: i.turnEnded ? { question: "進めますか", choices: ["はい"] } : null, runner: "codex", model: "m" })) as unknown as Fake);
+    await sc.summarizeNow("tk_a");
+    expect(db.taskSummary("tk_a")?.summary?.ask).toEqual({ question: "進めますか", choices: ["はい"] });
+    // a new turn's record after the end: the record no longer ends at a turn's end
+    db.appendEvent("tk_a", { t: "message.delta", role: "user", text: "続けて" });
+    await sc.summarizeNow("tk_a");
+    expect(db.taskSummary("tk_a")?.summary?.ask).toBeNull();
   });
 
   test("上限が小さすぎて行が入らないだけなら、読んでいない会話で seq を進めない", async () => {

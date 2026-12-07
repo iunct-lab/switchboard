@@ -5,7 +5,7 @@ import { nowAsks } from "../asks.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { task as m } from "../i18n/task.ts";
-import { OverviewReader, refreshOutcome } from "../taskOverview.ts";
+import { OverviewReader, refreshOutcome, unchangedMessage } from "../taskOverview.ts";
 import { chainRows, nowRows, oddWaits, type ChainRow } from "../taskNow.ts";
 import { TaskAsks } from "./TaskAsks.tsx";
 
@@ -62,7 +62,7 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
     setRefreshing(true);
     setRefreshMsg(null);
     api.refreshTaskSummary(id).then(
-      (next) => (setO(next), setRefreshing(false)),
+      (next) => (setO(next), setRefreshMsg(unchangedMessage(next)), setRefreshing(false)),
       (e) => {
         const out = refreshOutcome(e);
         if (out.overview) setO(out.overview);
