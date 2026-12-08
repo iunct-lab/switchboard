@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Ask, AskAnswer, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
-import { alwaysShown, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, fixWaitLine, fixWaitRows, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, type NeedsItem } from "../asks.ts";
+import { alwaysShown, askTaskId, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, fixWaitLine, fixWaitRows, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, waitRowTarget, type NeedsItem } from "../asks.ts";
 import { ago } from "../inProgress.ts";
 import { jstStamp } from "../time.ts";
 import { repliesFor } from "../presetReplies.ts";
@@ -92,7 +92,7 @@ function NeedsRow(props: Props & { item: NeedsItem }) {
   const elsewhere = item.asks.length - 1 - granting.length;
   const parts = askCardParts(a);
   const lead = item.row ? item.row.lead : parts.question ?? a.reason;
-  const taskId = item.asks.map((x) => x.source.taskId ?? x.task?.id ?? null).find((id) => id !== null) ?? null;
+  const taskId = item.asks.map(askTaskId).find((id) => id !== null) ?? null;
   const task = taskId ? props.tasks.find((x) => x.id === taskId) : undefined;
   const href = taskId ? null : item.asks.map(issueOpenHref).find((h) => h !== null) ?? null;
   const title = item.row ? item.row.title.text : a.task?.title ?? parts.title?.text ?? KIND_LABEL[a.kind];
@@ -258,11 +258,12 @@ export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen list
   };
   return (
     <>
-      {rows.map((r) => (
+      {rows.map((r) => {
+        const target = waitRowTarget(r);
+        return (
         <div key={r.key} className="needs-row deferred-row" data-deferred={r.key}>
-          <div className="needs-title">{r.title.text}</div>
+          <div className="needs-title">{target && "href" in target ? <a href={target.href} target="_blank" rel="noreferrer">{r.title.text}</a> : r.title.text}</div>
           {r.asks.map((a) => {
-            const taskId = a.source.taskId ?? a.task?.id ?? null;
             return (
               <div key={a.id} data-ask={a.id}>
                 {/* what the buttons below answer: a put-off confirmation is checked on its Issue, so its text is read first */}
@@ -279,21 +280,24 @@ export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen list
                           <button className={b.primary ? "pri" : undefined} disabled={busy === a.id} onClick={() => void press(a, b.answer)}>{b.label}</button>
                         </div>
                       ))}
-                  {a.deferred === "blocked" && taskId && (
-                    <button className="ghost link" onClick={() => props.onOpenTask(taskId)}>
-                      {t(home.needsOpenTalk)}
-                    </button>
-                  )}
                 </div>
               </div>
             );
           })}
+          {target && "taskId" in target && (
+            <div className="ask-buttons">
+              <button className="ghost link" onClick={() => props.onOpenTask(target.taskId)}>
+                {t(home.needsOpenTalk)}
+              </button>
+            </div>
+          )}
           <div className="needs-foot">
             <WorkspaceTag name={workspaceTag(props.workspaces, r.asks[0]!.workspace?.id ?? null)} />
             <span className="m">{ago(r.asks[0]!.at, props.now ?? Date.now())}</span>
           </div>
         </div>
-      ))}
+        );
+      })}
     </>
   );
 }

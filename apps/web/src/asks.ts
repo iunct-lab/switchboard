@@ -194,6 +194,21 @@ export interface AskRow {
   open: boolean;
 }
 
+/** The Task a question belongs to: the one it stopped (`task`), else the one whose record it is written from (`source.taskId`, a PBI's wait lists its last stage Task). */
+export const askTaskId = (a: Pick<Ask, "source" | "task">): string | null => a.source.taskId ?? a.task?.id ?? null;
+
+/**
+ * Where a row of 待機中 leads to: the Task of its first question that has one, else its PBI's link, else nowhere.
+ * Every place that lists these rows (the rail, Home, 判断待ち) decides the press with this, so they open the same thing.
+ */
+export function waitRowTarget(r: Pick<AskRow, "asks" | "title">): { taskId: string } | { href: string } | null {
+  for (const a of r.asks) {
+    const taskId = askTaskId(a);
+    if (taskId) return { taskId };
+  }
+  return r.title.href ? { href: r.title.href } : null;
+}
+
 /** What a question is grouped under: its Workspace and PBI, else its Task; one without either (a notice) is alone. */
 export const rowKey = (a: Ask): string => (a.pbi ? `${workspaceKey(a)}:pbi:${a.pbi.number}` : a.task ? `${workspaceKey(a)}:task:${a.task.id}` : `ask:${a.id}`);
 
@@ -408,7 +423,7 @@ export const deferredRows = (asks: Ask[]): AskRow[] => askRows(asks.filter((a) =
  * `listedTaskIds`): that Task's row says it, under 待機中 while it waits and under 要対応 once its wait is past its limit.
  */
 export function waitingAskRows(asks: Ask[], taskIds: ReadonlySet<string>): AskRow[] {
-  const ownWait = (a: Ask) => a.state === "open" && a.needs === "auto" && !a.proceeding && isWaitAsk(a) && !taskIds.has(a.source.taskId ?? a.task?.id ?? "");
+  const ownWait = (a: Ask) => a.state === "open" && a.needs === "auto" && !a.proceeding && isWaitAsk(a) && !taskIds.has(askTaskId(a) ?? "");
   return askRows(asks.filter((a) => a.kind !== "approval" && (((a.state === "open" || a.state === "held") && !!a.deferred) || ownWait(a))));
 }
 

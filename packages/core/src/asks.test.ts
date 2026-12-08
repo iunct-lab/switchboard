@@ -377,6 +377,15 @@ describe("asksFromBacklog", () => {
     expect(limit).toMatchObject({ id: `stop:ws_meta#5|codex exec||usage-limit|@${NOW - 3_600_000}`, reason: "usage-limit: 5h window", task: { id: "tk_5" }, conditions: [{ key: "resetsAt" }] });
   });
 
+  test("a PBI's wait row carries the last stage Task's id as its destination, and none when the record has no Task", () => {
+    const waits = [{ number: 70, kind: "pr" as const, open: true, state: "pending" as const, reason: "prerequisite" as const, pbi: null }];
+    const rows = asksFromBacklog([
+      item({ number: 6, waits, waitsAt: "2026-10-07T09:00:00Z", lastTask: stageTask("finished", "tk_last") }),
+      item({ number: 7, waits, waitsAt: "2026-10-07T09:00:00Z", lastTask: null }),
+    ], NOW).filter((a) => a.kind === "wait");
+    expect(rows.map((a) => [a.pbi?.number, a.source.taskId, a.task])).toEqual([[6, "tk_last", null], [7, null, null]]);
+  });
+
   test("after: a depends stop with a date is an auto wait that names the date in its reason", () => {
     const due = "2026-11-20T09:00:00+09:00";
     const asks = asksFromBacklog([item({ number: 5, stage: "in-progress", stopSummary: [stop({ key: "ws_meta#5\u0000overlap\u0000\u0000depends\u0000", op: "overlap", target: "", reason: "depends", evidence: "3 日分の集計を待つ", next: "wait", conditions: [{ key: "after", value: due, met: false }] })] })], NOW);

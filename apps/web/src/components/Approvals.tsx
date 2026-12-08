@@ -16,7 +16,7 @@ import { WorkspaceTag } from "./ui.tsx";
 import { asksInScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
-import { answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
+import { askTaskId, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
 /** The 「次回も使う」 form of a card: the range, target, conditions and expiry, and what would be saved. */
 function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setForm: Dispatch<SetStateAction<PolicyForm | null>>; policy: PolicyInput | undefined; answerText: string }) {
@@ -214,7 +214,7 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
   const resume = resumeLabel(x);
   const state = cardState(x, props.waitAnswer);
   const parts = askCardParts(x);
-  const taskId = x.source.taskId ?? x.task?.id ?? null;
+  const taskId = askTaskId(x);
   // a question no button answers (a stop that takes no answer, a question tool's question without options) is answered in the Task's conversation
   const talk = !live && !x.answers.length && x.needs === "person" && (x.state === "open" || x.state === "held") && taskId !== null;
   return (
@@ -400,7 +400,7 @@ function AskLinks(props: { asks: Ask[]; onOpenTask: (id: string) => void }) {
   const tasks = new Map<string, string>();
   const issues = new Set<string>();
   for (const x of props.asks) {
-    const id = x.source.taskId ?? x.task?.id ?? null;
+    const id = askTaskId(x);
     if (id && !tasks.has(id)) tasks.set(id, x.task?.title ?? id);
     const href = issueOpenHref(x);
     if (href) issues.add(href);

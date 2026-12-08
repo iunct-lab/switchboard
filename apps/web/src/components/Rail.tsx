@@ -3,7 +3,7 @@ import { peersOf, taskLane, type Ask, type TaskStopMark, type TaskSummary, type 
 import type { Scope } from "../scope.ts";
 import { MachineTag, OriginTag, BackgroundTag, ResumeTag, ShadowTag, WaitTag } from "./ui.tsx";
 import { outcomeLabel, terminalMark, waitingRows, waitOwnerLine, waitText } from "../attention.ts";
-import { deferredRowLine } from "../asks.ts";
+import { deferredRowLine, waitRowTarget } from "../asks.ts";
 import { taskTimes } from "../inProgress.ts";
 import { dotClass, filterTasks, PAGE, railRows, STATUS_FILTERS, taskDot, waitingAskRowsOf, waitPartLine, waitParts, type StatusFilter, type WaitPart } from "../taskList.ts";
 import { t } from "../i18n.ts";
@@ -90,7 +90,7 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
               </button>
             )),
             ...waits.asks.map((r) => {
-              const taskId = r.asks[0]!.source.taskId ?? r.asks[0]!.task?.id ?? null;
+              const target = waitRowTarget(r);
               const body = (
                 <>
                   <span className="lines">
@@ -100,10 +100,10 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
                   <span className="dot hold" />
                 </>
               );
-              return taskId ? (
-                <button key={r.key} className={`it ${props.currentTaskId === taskId ? "on" : ""}`} onClick={() => props.onOpenTask(taskId)} title={r.title.text}>{body}</button>
-              ) : r.title.href ? (
-                <a key={r.key} className="it" href={r.title.href} target="_blank" rel="noreferrer" title={r.title.text}>{body}</a>
+              return target && "taskId" in target ? (
+                <button key={r.key} className={`it ${props.currentTaskId === target.taskId ? "on" : ""}`} onClick={() => props.onOpenTask(target.taskId)} title={r.title.text}>{body}</button>
+              ) : target ? (
+                <a key={r.key} className="it" href={target.href} target="_blank" rel="noreferrer" title={r.title.text}>{body}</a>
               ) : (
                 <div key={r.key} className="it" title={r.title.text}>{body}</div>
               );
@@ -157,17 +157,17 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
       ))}
       {/* the question rows of 待機中, as Home's: the Task's row if it has one, else the PBI's link */}
       {askRows.map((r) => {
-        const taskId = r.asks[0]!.source.taskId ?? r.asks[0]!.task?.id ?? null;
+        const target = waitRowTarget(r);
         const body = (
           <>
             <span className="t">{listTitle(r.title.text)}</span>
             <span className="dot hold" />
           </>
         );
-        return taskId ? (
-          <button key={r.key} className={`it ${props.currentTaskId === taskId ? "on" : ""}`} onClick={() => props.onOpenTask(taskId)} title={r.title.text}>{body}</button>
-        ) : r.title.href ? (
-          <a key={r.key} className="it" href={r.title.href} target="_blank" rel="noreferrer" title={r.title.text}>{body}</a>
+        return target && "taskId" in target ? (
+          <button key={r.key} className={`it ${props.currentTaskId === target.taskId ? "on" : ""}`} onClick={() => props.onOpenTask(target.taskId)} title={r.title.text}>{body}</button>
+        ) : target ? (
+          <a key={r.key} className="it" href={target.href} target="_blank" rel="noreferrer" title={r.title.text}>{body}</a>
         ) : (
           <div key={r.key} className="it" title={r.title.text}>{body}</div>
         );

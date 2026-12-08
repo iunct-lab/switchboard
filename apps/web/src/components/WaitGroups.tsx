@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { Ask } from "@switchboard/protocol";
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
-import { waitChoices, type waitGroups } from "../asks.ts";
+import { askTaskId, waitChoices, type waitGroups } from "../asks.ts";
 
 /** A wait past its limit that a heading's button could not answer: the question's id, and the line that says so. */
 export interface WaitFailure { id: string; text: string }
@@ -38,7 +38,7 @@ export function WaitGroups(props: { groups: ReturnType<typeof waitGroups>; busy:
               </div>
             </div>
             {g.asks.map((x) => {
-              const taskId = x.source.taskId ?? x.task?.id ?? null;
+              const taskId = askTaskId(x);
               return (
                 <div key={x.id}>
                   {props.card(x)}
