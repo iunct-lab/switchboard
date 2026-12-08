@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { taskSummary, type Task, type TaskStopMark, type TaskSummary } from "@switchboard/protocol";
+import { taskSummary, type Ask, type Task, type TaskStopMark, type TaskSummary } from "@switchboard/protocol";
 import { Rail } from "./components/Rail.tsx";
 import { attentionGroups, waitText } from "./attention.ts";
 import { needsTotal } from "./asks.ts";
@@ -50,6 +50,17 @@ test("rail: 9 Tasks of 待機中 are 5 rows with 「ほか 4 件」, each with w
   expect(at("rail-approvals")).toBeLessThan(at(">待機中 · 9<"));
   expect(at(">待機中 · 9<")).toBeLessThan(at(">Tasks<"));
   expect(html).not.toContain('"grp">Workspace');
+});
+
+test("rail: a PBI's wait row with its last stage Task is a button, not a link to GitHub; one without a Task stays the link", () => {
+  const pbi = { number: 6, title: "待つ PBI", url: "https://github.com/o/r/issues/6" };
+  const wait = (id: string, taskId: string | null): Ask => ({ id, kind: "wait", needs: "auto", state: "open", at: 1, changedAt: 1, workspace: null, pbi, issue: null, task: null, reason: "PR #5 の完了待ち", question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null, source: { label: "#6 の /pbi-complete の release", url: null, taskId }, route: "none", conditions: [], answers: [], place: null, blockers: [], resume: null, subject: null, policy: { scopes: [], note: null, defaults: null, applied: null, previous: null }, unblocks: [], waiting: [], priority: null } as Ask);
+  const drawAsks = (asks: Ask[]) => renderToStaticMarkup(createElement(Rail, { workspaces: [], scope: null, tasks: [needy("x")], approvalsOpen: false, needs: 0, asks, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stopMarks: null }));
+  const section = (html: string) => html.slice(html.indexOf(">待機中 · "), html.indexOf(">Tasks<"));
+  const withTask = section(drawAsks([wait("w1", "t_last")]));
+  expect(withTask).toContain('title="#6 待つ PBI"');
+  expect(withTask).not.toContain("github.com");
+  expect(section(drawAsks([wait("w2", null)]))).toContain('href="https://github.com/o/r/issues/6"');
 });
 
 test("rail: a wait past its limit is 要対応, not a row of 待機中", () => {

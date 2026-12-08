@@ -536,7 +536,8 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
         question: null,
         // a Ready row's button starts 実装; an in-progress row's is 状況を確認, which does not resume it
         next: unread ? `未取得の相手を確かめて ${i.stage === "ready" ? `#${i.number} の「実装する」` : `/pbi-complete ${i.number} を手で始める`}` : `#${i.number} の /pbi-complete の再開`,
-        source: { label: `#${i.number} の /pbi-complete の release`, url: i.url, taskId: null },
+        // the row opens the PBI's last stage Task when the record has one (not a `task`, so it is not counted as a Task's ask); without one it stays the PBI link
+        source: { label: `#${i.number} の /pbi-complete の release`, url: i.url, taskId: i.lastTask?.id ?? null },
         route: unread ? "backlog" : "none",
         conditions: i.waits.map((w) => ({ key: `${w.kind}#${w.number}`, value: w.open === null ? "unknown" : w.open ? "open" : "closed", met: w.open === false })),
       });

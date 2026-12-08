@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { asksInScope } from "./scope.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
@@ -47,6 +47,25 @@ test("groupAsks: a wait on a PR / Issue or a depends stop is 待機中, a usage 
   expect(ids(waitingAskRows([pbiWait, depends, limit, retry], new Set()))).toEqual(["depends", "pbi-wait"]);
   // the Task t1 is listed by itself: its own stop is that Task's row, not a row again
   expect(ids(waitingAskRows([pbiWait, depends, limit, retry], new Set(["t1"])))).toEqual(["pbi-wait"]);
+});
+
+test("waitingAskRows: a PBI's wait row that names its last stage Task is left out while that Task is listed, and stays when it is not", () => {
+  const pbiWait = ask({ id: "pbi-wait", kind: "wait", needs: "auto", reason: "PR #779 の完了待ち", source: { label: "#6 の /pbi-complete の release", url: null, taskId: "t_last" } });
+  const ids = (rows: ReturnType<typeof waitingAskRows>) => rows.flatMap((r) => r.asks.map((x) => x.id));
+  expect(ids(waitingAskRows([pbiWait], new Set(["t_last"])))).toEqual([]);
+  expect(ids(waitingAskRows([pbiWait], new Set()))).toEqual(["pbi-wait"]);
+});
+
+test("waitRowTarget: a PBI's wait row with its last stage Task opens that Task, one without a Task is the PBI's link, one with neither is null", () => {
+  const pbi = { number: 6, title: "待つ", url: "https://github.com/o/r/issues/6" };
+  const row = (asks: Ask[]) => askRows(asks)[0]!;
+  const wait = (id: string, taskId: string | null) => ask({ id, kind: "wait", needs: "auto", pbi, source: { label: "#6 の /pbi-complete の release", url: null, taskId } });
+  expect(waitRowTarget(row([wait("w1", "t_last")]))).toEqual({ taskId: "t_last" });
+  expect(waitRowTarget(row([wait("w2", null)]))).toEqual({ href: pbi.url });
+  expect(waitRowTarget(row([ask({ id: "n", kind: "wait", needs: "auto" })]))).toBeNull();
+  // the second question alone has the Task: the row still opens it
+  expect(waitRowTarget(row([wait("w3", null), wait("w4", "t_second")]))).toEqual({ taskId: "t_second" });
+  expect(askTaskId(ask({ task: { id: "t_own", title: "x", stageIssue: null } }))).toBe("t_own");
 });
 
 test("unblocksLine: none waiting is null; two say 答えると 2 件が進められる", () => {
