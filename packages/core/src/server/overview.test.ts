@@ -9,6 +9,7 @@ import { Db } from "../db.ts";
 import { loadPricing } from "../pricing.ts";
 import type { summarizeTask } from "../task-summary.ts";
 import { setupOverview, summarizeNow } from "./overview.ts";
+import { readBuiltinModel } from "../model-id.ts";
 
 let home: string;
 let db: Db;
@@ -43,6 +44,7 @@ function context(summarize: Fake, every = 40) {
     suggestDir: home,
     judgeStop: new AbortController(),
     pricingTable: () => PRICING,
+    readModel: readBuiltinModel,
     loginKindOf: () => undefined,
     summarizing: null as string | null,
     summaryCalls: new Map<string, number>(),

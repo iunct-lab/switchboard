@@ -406,14 +406,14 @@ export abstract class TaskEvents extends TaskManagerState {
         break;
       case "usage":
         if (ev.source === "reported" && !ev.cumulative) {
-          this.db.insertLedger(ledgerRowFor(this.pricing?.(), task, ev, env.ts, this.loginKind?.(task)));
+          this.db.insertLedger(ledgerRowFor(this.pricing?.(), this.readModel, task, ev, env.ts, this.loginKind?.(task)));
           this.checkBudget(taskId, live, task);
         } else if (ev.source === "reported") {
           // a running total of the session (Claude): the row is what it grew by since the last one of this model
           const prev = this.db.lastReportedTotal(taskId, ev.model ?? null);
           const turn = usageSince(prev, ev, task.runnerSessionId, prev ? 0 : this.db.migratedCredit(taskId, task.runnerSessionId));
           if (turn) {
-            this.db.insertLedger(ledgerRowFor(this.pricing?.(), task, turn.usage, env.ts, this.loginKind?.(task)), turn.total);
+            this.db.insertLedger(ledgerRowFor(this.pricing?.(), this.readModel, task, turn.usage, env.ts, this.loginKind?.(task)), turn.total);
             this.checkBudget(taskId, live, task);
           }
         }

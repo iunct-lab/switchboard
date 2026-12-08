@@ -8,6 +8,14 @@ the OpenAI subscription). It is a choice the user makes on the settings screen, 
 - The setting is `bedrock` in the daemon settings: runner to `{ region }`. No row (the default) means the runner runs on
   its own login. Only a runner whose adapter can name a model by its Bedrock id (`bedrockModel`) can be switched: Claude and Codex;
   an ADK / AG-UI runner cannot.
+- How an id is read (its name without the region and vendor prefix such as `global.`, `jp.`, `anthropic.`, `openai.`, whether it
+  was written in its Bedrock form, and the Claude alias it belongs to) is known only by the adapter's `readModel`. The Bedrock
+  list keeps an id that is already in a Bedrock form as it is, so a `jp.` id is never turned into another one. For a Claude
+  task whose subagents are given a model, the adapter pins the alias of that model (`ANTHROPIC_DEFAULT_<ALIAS>_MODEL`) to
+  the full id chosen, and does not use the setting that moves every subagent of the task.
+- On Bedrock the default target of a Claude alias is an older model version, so the per-Task model of an implementation Task
+  is not left to the alias: the saved id is kept as it is, and the alias is pinned to it at every start and every resume of that
+  Task. An id whose alias cannot be read, or an implementation that does not run on Claude, is not used; the Task's record says so.
 - Only the region is saved. There is no field for a key, a profile or a token, and none is read.
 - It takes effect for the tasks that start after the change; a running task keeps what it started with. A session is not
   meant to be resumed across the two without starting over.
@@ -25,7 +33,7 @@ The child process gets the Bedrock variables or arguments only when the setting 
 
 With the setting, the `claude` child gets `CLAUDE_CODE_USE_BEDROCK=1` and `AWS_REGION=<region>`; nothing else changes
 (the model still goes through `--model`). Model ids are the Bedrock form of the same models: `global.anthropic.<model>`,
-the global inference profile (an id that already starts with `global.` or `anthropic.` is kept). A turn on Bedrock says nothing about the Claude login, so the logged-out state is left as it was.
+the global inference profile (an id that is already in a Bedrock form, such as `global.`, `jp.` or `anthropic.`, is kept). A turn on Bedrock says nothing about the Claude login, so the logged-out state is left as it was.
 
 ### Codex
 

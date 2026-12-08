@@ -16,6 +16,8 @@ export const backlogApi = {
   answerBacklog: (workspaceId: string, n: number, text: string, issue?: number, at?: string) => req<{ ok: boolean }>(`/api/backlog/${n}/answer`, { method: "POST", body: JSON.stringify({ workspaceId, text, issue, at }) }),
   /** One stored Issue with its stored edits, held conflicts and sync; `ref` = its number or the localId of one made here. */
   backlogIssue: (workspaceId: string, ref: number | string) => req<BacklogIssueDetail>(`/api/backlog/${ref}?workspaceId=${encodeURIComponent(workspaceId)}`),
+  /** One stored Issue with what its page shows besides it (`page`: its row, its stage Tasks, its child Issues), all stored. */
+  backlogIssuePage: (workspaceId: string, n: number) => req<BacklogIssueDetail>(`/api/backlog/${n}?workspaceId=${encodeURIComponent(workspaceId)}&page=1`),
   /** Keeps an edit here (202) and sends it to GitHub later; with `resolve` alone, a choice on a held conflict (409 = it moved since read). */
   editBacklog: (workspaceId: string, ref: number | string, edit: Omit<BacklogEditInput, "workspaceId">) => req<{ localId: string | null; operations?: string[] }>(`/api/backlog/${ref}`, { method: "PATCH", body: JSON.stringify({ workspaceId, ...edit }) }),
   /** A new Issue kept here (202, its localId) and created on GitHub later. */

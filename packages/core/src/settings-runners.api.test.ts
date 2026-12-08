@@ -378,7 +378,7 @@ describe("core daemon", () => {
     }
   });
 
-  test("on Bedrock 実装's Task model is saved by its original id", async () => {
+  test("on Bedrock 実装's Task model is saved by the id as chosen, a Bedrock form too", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-bedrock-taskmodel-"));
     const script = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
     const claude = fakeAdapter(script, { models: ["claude-haiku-5-5"], bedrockModel: claudeBedrockModel, detect: () => ({ login: "ok", loginKind: "claude.ai" }) });
@@ -388,12 +388,14 @@ describe("core daemon", () => {
     try {
       expect((await patch({ bedrock: { claude: { region: "ap-northeast-1" } } })).status).toBe(200);
       expect((await patch({ autoStart: { completeTaskModel: "claude-haiku-5-5" } })).status).toBe(200);
-      expect((await patch({ autoStart: { completeTaskModel: "global.anthropic.claude-haiku-5-5" } })).status).toBe(400);
       const saved = async () => ((await fetch(`${b}/api/settings`).then((r) => r.json())) as { autoStart: { completeTaskModel?: string } }).autoStart.completeTaskModel;
       expect(await saved()).toBe("claude-haiku-5-5");
+      // a Bedrock form is saved as it is, as every model field does
+      expect((await patch({ autoStart: { completeTaskModel: "global.anthropic.claude-haiku-5-5" } })).status).toBe(200);
+      expect(await saved()).toBe("global.anthropic.claude-haiku-5-5");
       // off Bedrock the same choice stays
       expect((await patch({ bedrock: { claude: null } })).status).toBe(200);
-      expect(await saved()).toBe("claude-haiku-5-5");
+      expect(await saved()).toBe("global.anthropic.claude-haiku-5-5");
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

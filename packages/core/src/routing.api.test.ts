@@ -60,7 +60,7 @@ describe("core daemon", () => {
     await fetch(`${base}/api/tasks/${t.id}/permission`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: ask.id, decision: "allow" }) });
     await waitFor(async () => (await getTask(t.id)).task.status === "done");
     // a ledger row the task did not produce itself: the join must sum the whole task, whatever wrote the rows
-    core.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 10, outputTokens: 2, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.25, billedUsd: 0, source: "reported", ts: Date.now() });
+    core.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 10, outputTokens: 2, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.25, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
     const logRows = async (query = "") => (await fetch(`${base}/api/routing/log${query}`).then(j)) as Array<Record<string, unknown>>;
     const row = (await logRows()).find((r) => r.taskId === t.id)!;
     expect(row).toMatchObject({ suggested: "claude", chosen: "claude", status: "done" });
@@ -614,7 +614,7 @@ describe("core daemon", () => {
       const row = c.db.sqlite.query("INSERT INTO routing_log (task_id, workspace_id, cwd, suggested, rule_id, reason, chosen, ts, suggested_by) VALUES (?, NULL, ?, ?, 'r', 'why', ?, ?, ?)");
       row.run(id, h, chosen, chosen, ts, "rule");
       if (llm) row.run(id, h, "custom:sample", chosen, ts, "llm");
-      if (costUsd) c.db.insertLedger({ taskId: id, runner: chosen, model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, source: "reported", ts });
+      if (costUsd) c.db.insertLedger({ taskId: id, runner: chosen, model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: chosen === "claude" ? "claude.ai" : "subscription", source: "reported", ts });
     };
     try {
       task("task_x1", "codex", "finished", 0.1, 1000);

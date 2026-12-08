@@ -1,7 +1,6 @@
 /** The ledger: what was spent. */
 
 import type { LedgerDaily, LedgerModelRow, LedgerBilling, LedgerRow, LedgerSummary, LedgerTaskRow, RunnerId } from "@switchboard/protocol";
-import { billingFromRow } from "../pricing.ts";
 import type { ReportedTotal } from "../pricing.ts";
 import { ACCOUNT_SHOWN_CHARS } from "./quota.ts";
 import { IssueWorkQueries } from "./issue-work.ts";
@@ -12,15 +11,15 @@ export class LedgerQueries extends IssueWorkQueries {
 
   /**
    * `reportedTotal`: the running total the row is the difference of (a cumulative report), kept for the next row.
-   * A row made without a billing kind (not by `ledgerRowFor`) gets the one its own figures say (`billingFromRow`).
+   * The row carries its billing kind (made by `ledgerRowFor`, or written out by the caller).
    */
-  insertLedger(row: Omit<LedgerRow, "billing"> & { billing?: LedgerBilling }, reportedTotal?: ReportedTotal) {
+  insertLedger(row: LedgerRow, reportedTotal?: ReportedTotal) {
     this.sqlite
       .query(
         `INSERT INTO ledger (task_id, runner, model, input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, cost_usd, billed_usd, source, ts, reported_total, billing)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(row.taskId, row.runner, row.model, row.inputTokens, row.outputTokens, row.cacheRead, row.cacheWrite, row.cacheWrite1h, row.costUsd, row.billedUsd, row.source, row.ts, reportedTotal ? JSON.stringify(reportedTotal) : null, row.billing ?? billingFromRow(row.runner, row.model, row.billedUsd > 0));
+      .run(row.taskId, row.runner, row.model, row.inputTokens, row.outputTokens, row.cacheRead, row.cacheWrite, row.cacheWrite1h, row.costUsd, row.billedUsd, row.source, row.ts, reportedTotal ? JSON.stringify(reportedTotal) : null, row.billing);
   }
 
   /** The last running total booked for this Task and model; null before the first. Migrated rows are not one model's. */

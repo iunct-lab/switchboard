@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { AgentEvent, LedgerBilling, LedgerRow, LoginKind, PricingTable, RunnerId, Task } from "@switchboard/protocol";
 import { PricingTable as PricingSchema } from "@switchboard/protocol";
+import type { ModelReader } from "./model-id.ts";
 
 /**
  * Pricing (proposal Screen D): the price table is data, not code. Runners that report tokens but no cost
@@ -38,14 +39,14 @@ export interface Usage {
  * claude-fable-5): a newer minor is a different price tier, so it stays unpriced. Only when the runner reported no
  * model at all does the runner's alias (its default model) apply — a named but unknown model is unpriced.
  */
-export function resolveModel(table: PricingTable, model: string | null | undefined, runner: RunnerId): { name: string; price: PricingTable["models"][string] } | null {
+export function resolveModel(table: PricingTable, read: ModelReader, model: string | null | undefined, runner: RunnerId): { name: string; price: PricingTable["models"][string] } | null {
   const hit = (m: string | undefined) => (m && table.models[m] ? { name: m, price: table.models[m]! } : null);
   if (model) {
     const tagless = model.replace(/\[[^\]]*\]$/, "");
     const lookup = (n: string) => hit(n) ?? hit(table.aliases[n]) ?? hit(n.replace(/-\d{8}(-v\d+:\d+)?$/, ""));
     // Amazon Bedrock's form (global.anthropic.claude-haiku-5-5, openai.gpt-6-luna) is the same model: after the
-    // id as written (a row or an alias of the user's own wins), the Anthropic or OpenAI row prices it
-    const name = tagless.replace(/^([a-z]+\.)?(anthropic|openai)\./, "");
+    // id as written (a row or an alias of the user's own wins), the runner's own name for it prices it
+    const { name } = read(runner, model);
     const direct = lookup(tagless) ?? lookup(name);
     if (direct) return direct;
     const prefix = Object.keys(table.models)
@@ -68,8 +69,8 @@ export function effectivePrice(price: Price, ts?: number): Price {
 }
 
 /** API-equivalent cost in USD at `ts` (the usage time); `priced` is false when the model is unknown (cost 0, flagged in the UI). */
-export function priceUsage(table: PricingTable, model: string | null | undefined, runner: RunnerId, u: Usage, ts?: number): { costUsd: number; priced: boolean; model: string | null } {
-  const r = resolveModel(table, model, runner);
+export function priceUsage(table: PricingTable, read: ModelReader, model: string | null | undefined, runner: RunnerId, u: Usage, ts?: number): { costUsd: number; priced: boolean; model: string | null } {
+  const r = resolveModel(table, read, model, runner);
   if (!r) return { costUsd: 0, priced: false, model: model ?? null };
   const p = effectivePrice(r.price, ts);
   const perM = (n: number, price: number) => (n / 1_000_000) * price;
@@ -79,12 +80,12 @@ export function priceUsage(table: PricingTable, model: string | null | undefined
 }
 
 /**
- * The billing kind of a usage whose login is not known, from whether it is charged: a Bedrock model id is Bedrock's
+ * The billing kind of a usage whose login is not known, from whether it is charged: a Bedrock model id (as its runner's adapter reads it) is Bedrock's
  * whatever the runner, a claude usage is the Claude account's (not charged) or the Anthropic Console's (charged), another
  * runner's is its plan's or pay-as-you-go. Also how a row recorded before the kind was kept gets one (db/migrations/0030-ledger-billing.ts).
  */
-export function billingFromRow(runner: RunnerId, model: string | null | undefined, charged: boolean): LedgerBilling {
-  if (model && isBedrockModel(model)) return "bedrock";
+export function billingFromRow(read: ModelReader, runner: RunnerId, model: string | null | undefined, charged: boolean): LedgerBilling {
+  if (model && read(runner, model).bedrock) return "bedrock";
   if (runner === "claude") return charged ? "console" : "claude.ai";
   return charged ? "api" : "subscription";
 }
@@ -94,26 +95,17 @@ export function billingFromRow(runner: RunnerId, model: string | null | undefine
  * login the runner reported (`claude auth status`), else pricing.json's `billing` for the runner — a runner missing
  * from it counts as pay-as-you-go, the conservative reading for the money column.
  */
-export function billingOf(table: PricingTable, runner: RunnerId, model?: string | null, login?: LoginKind): LedgerBilling {
-  if (model && isBedrockModel(model)) return "bedrock";
-  return login ?? billingFromRow(runner, model, (table.billing[runner] ?? "api") === "api");
+export function billingOf(table: PricingTable, read: ModelReader, runner: RunnerId, model?: string | null, login?: LoginKind): LedgerBilling {
+  if (model && read(runner, model).bedrock) return "bedrock";
+  return login ?? billingFromRow(read, runner, model, (table.billing[runner] ?? "api") === "api");
 }
 
 /** Whether a billing kind is charged per use: everything but a plan that covers it. */
 export const isCharged = (billing: LedgerBilling): boolean => billing !== "claude.ai" && billing !== "subscription";
 
 /** What the user actually pays for this usage: the API price where the billing kind is charged per use, 0 under a plan. */
-export function billedUsd(table: PricingTable, runner: RunnerId, apiCostUsd: number, model?: string | null, login?: LoginKind): number {
-  return isCharged(billingOf(table, runner, model, login)) ? apiCostUsd : 0;
-}
-
-/**
- * A model id in Amazon Bedrock's form (`global.anthropic.claude-haiku-5-5`, `us.anthropic.…`, `anthropic.…`,
- * `openai.gpt-6-luna`).
- * Bedrock is metered by AWS whatever the runner's own plan says, so such a row is billed at the API price.
- */
-export function isBedrockModel(model: string): boolean {
-  return /^([a-z]+\.)?(anthropic|openai)\./.test(model);
+export function billedUsd(table: PricingTable, read: ModelReader, runner: RunnerId, apiCostUsd: number, model?: string | null, login?: LoginKind): number {
+  return isCharged(billingOf(table, read, runner, model, login)) ? apiCostUsd : 0;
 }
 
 /**
@@ -123,10 +115,10 @@ export function isBedrockModel(model: string): boolean {
  * `login` = the runner's login when the usage happened (undefined = not known: pricing.json's `billing` decides); the
  * row keeps the billing kind, and what is charged follows from it. Without a table everything not known to be a plan's is charged.
  */
-export function ledgerRowFor(table: PricingTable | undefined, task: Pick<Task, "id" | "runner" | "model">, ev: Extract<AgentEvent, { t: "usage" }>, ts: number, login?: LoginKind): LedgerRow {
-  const priced = ev.costUsd === undefined && table ? priceUsage(table, ev.model ?? task.model, task.runner, ev, ts) : null;
+export function ledgerRowFor(table: PricingTable | undefined, read: ModelReader, task: Pick<Task, "id" | "runner" | "model">, ev: Extract<AgentEvent, { t: "usage" }>, ts: number, login?: LoginKind): LedgerRow {
+  const priced = ev.costUsd === undefined && table ? priceUsage(table, read, ev.model ?? task.model, task.runner, ev, ts) : null;
   const costUsd = ev.costUsd ?? priced?.costUsd ?? 0;
-  const billing = billingOf(table ?? { version: 1, billing: {}, models: {}, aliases: {} }, task.runner, ev.model ?? task.model ?? priced?.model, login);
+  const billing = billingOf(table ?? { version: 1, billing: {}, models: {}, aliases: {} }, read, task.runner, ev.model ?? task.model ?? priced?.model, login);
   return {
     taskId: task.id,
     runner: task.runner,

@@ -14,6 +14,7 @@ import { storedEnds } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
 import { TASK_MARK } from "./detached.ts";
 import { readBootId } from "./ops-stops.ts";
+import { readBuiltinModel, type ModelReader } from "./model-id.ts";
 import { ledgerRowFor } from "./pricing.ts";
 import { isLimitText } from "./ratelimit.ts";
 import { gitlabTargetOf, workspaceConfigEnv } from "./workspace-config.ts";
@@ -104,6 +105,8 @@ export type JobDeps = {
   collectPending?: (done: () => void) => void;
   /** The price table a review job's usage is priced with (production: the daemon's); without it the rows are unpriced. */
   pricing?: () => PricingTable;
+  /** How a model id is read for the billing kind of a review job's usage; unset = the built-in adapters' reading. */
+  readModel?: ModelReader;
   /** The login a runner is on now, for the billing kind of a review job's usage; undefined = not known. */
   loginKind?: (runner: RunnerId) => LoginKind | undefined;
   /** Whether Claude Code's sandbox can start for a review job: bubblewrap and socat on `path`, the PATH of the job's own environment (production: `Bun.which`). Without them Claude Code would run its Bash unsandboxed, so a Claude reviewer then only reads. */
@@ -335,7 +338,7 @@ const pruneQuietly = (deps: JobDeps) => {
 function recordUsage(deps: JobDeps, job: Job, jobDir: string, ts: number): void {
   try {
     // the job's runner and model, not the Task's: an audit Task on one runner asks for a review by the other
-    for (const u of jobUsage(job.runner!, jobDir)) deps.db.insertLedger({ ...ledgerRowFor(deps.pricing?.(), { id: job.taskId, runner: job.runner!, model: null }, u, ts, deps.loginKind?.(job.runner!)), source: "job" });
+    for (const u of jobUsage(job.runner!, jobDir)) deps.db.insertLedger({ ...ledgerRowFor(deps.pricing?.(), deps.readModel ?? readBuiltinModel, { id: job.taskId, runner: job.runner!, model: null }, u, ts, deps.loginKind?.(job.runner!)), source: "job" });
   } catch (e) {
     console.error(`[jobs] usage of job#${job.id}: ${String((e as Error)?.message ?? e)}`);
   }

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { AutoStartKind, FeedbackInput, RunnerId, BacklogAction, BacklogItem, Task, Workspace } from "@switchboard/protocol";
 import { displayPath } from "../db.ts";
 import { buildFeedbackPrompt, type FeedbackSource, feedbackTitle, upstreamRequest } from "../feedback.ts";
-import { delegatedNote } from "../evals.ts";
+import { delegatedNote, taskModelSkippedNote } from "../evals.ts";
 import { deferNote, fallbackNote, fallbackRunner, RESUME_MARGIN_MS } from "../ratelimit.ts";
 import { heldLine } from "../lease.ts";
 import { DEV_FLOW_OFF, otherRepo } from "./helpers.ts";
@@ -10,7 +10,7 @@ import { loadProcess } from "../process-defs.ts";
 import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { syncsGithub } from "../backlog-gh.ts";
-import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, subagentModelAlias, startTitle } from "../backlog-prompt.ts";
+import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, startTitle } from "../backlog-prompt.ts";
 import { screenAnswer } from "../backlog-edit.ts";
 import { readAutoHeld } from "../backlog-stored.ts";
 import type { ServerContext } from "./context.ts";
@@ -129,15 +129,22 @@ export const startRequestTask = async (sc: Pick<ServerContext, "metaWorkspace" |
 };
 
 /**
- * Task ごとの実装のモデル of an 実装 Task that starts now: the saved one while the Task starts on claude
- * (its kind's runner, after 上限のときの代わり) and the model has a subagent alias; else "" — the prompt as before.
+ * Task ごとの実装のモデル of an 実装 Task that starts now. null = none saved. Used (`model`, with the subagent `alias` the prompt
+ * names and the CLI's alias is pinned to) while the Task starts on claude (its kind's runner, after 上限のときの代わり) and the
+ * model has an alias; else `skipped`: the prompt is as before and the Task's record says why.
  */
-export const completeTaskModelFor = (sc: Pick<ServerContext, "settings" | "decidedRunner" | "autoRunner">, runner?: RunnerId): string => {
+export type TaskModelUse = { model: string; alias: string } | { skipped: string; why: "no-alias" | "runner" } | null;
+export const completeTaskModelFor = (sc: Pick<ServerContext, "settings" | "decidedRunner" | "autoRunner" | "readModel">, runner?: RunnerId): TaskModelUse => {
   const model = sc.settings().autoStart.completeTaskModel;
-  if (!model || !subagentModelAlias(model)) return "";
+  if (!model) return null;
   const decided = sc.decidedRunner("complete", runner);
-  return decided && sc.autoRunner(decided).runner === "claude" ? model : "";
+  if (!decided || sc.autoRunner(decided).runner !== "claude") return { skipped: model, why: "runner" };
+  const alias = sc.readModel("claude", model).alias;
+  return alias ? { model, alias } : { skipped: model, why: "no-alias" };
 };
+
+/** What the prompt and the Task's note take of a `TaskModelUse`. */
+const taskModelParts = (use: TaskModelUse) => ({ taskAlias: use && "alias" in use ? use.alias : undefined, note: use ? "alias" in use ? delegatedNote(use.model) : taskModelSkippedNote(use.skipped, use.why) : undefined });
 
 /** A stage Task runs on the workspace whose repository the Issue is in, so another repository's #n is not the meta's #n. */
 export const activeStageTask = (sc: Pick<ServerContext, "db">, workspaceId: string, n: number) => sc.db.activeStageTask(workspaceId, n);
@@ -224,9 +231,9 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
     return r;
   };
   if (action === "direct") return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDirectPrompt(item, { other, review: sc.settings().reviewRunner, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, runner }, def), process: def.id, processReason: input.processReason ?? "direct button", ...input.extra })));
-  const taskModel = action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : "";
-  if (input.drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: input.drive!.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskModel, runner }, def), process: def.id, processReason: input.processReason ?? "drive button", ...(taskModel ? { note: delegatedNote(taskModel) } : {}), ...input.extra })));
-  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, taskModel, runner }, def), process: def.id, processReason: input.processReason ?? `backlog stage ${action}`, ...(taskModel ? { note: delegatedNote(taskModel) } : {}), ...input.extra })));
+  const { taskAlias, note } = taskModelParts(action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : null);
+  if (input.drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: input.drive!.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskAlias, runner }, def), process: def.id, processReason: input.processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
+  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, taskAlias, runner }, def), process: def.id, processReason: input.processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
 };
 
 // the login GitHub refused (the import's failure kind): a stage is not started on it, a stored edit could not be sent either

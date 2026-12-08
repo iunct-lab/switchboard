@@ -56,8 +56,8 @@ const OPEN_SCOPE = afterRows(".scope-trigger", "document.querySelector('.scope-t
 /** The Task screen's 状況 tab, opened (found by its name: a Task that waits has 「いま」 before 会話). */
 const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')].find((b) => b.textContent.trim() === '状況'); tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
 
-/** The header's screens and the Backlog's three layouts; `task` opens the newest stage Task (`taskId`), `task-now` the newest Task that waits on the person or is on hold (`nowTaskId`; it opens on 「いま」). */
-export function screens(taskId: string | null, nowTaskId: string | null = null): Screen[] {
+/** The header's screens and the Backlog's three layouts; `issue` is the page of the open PBI with the most comments; `task` opens the newest stage Task (`taskId`), `task-now` the newest Task that waits on the person or is on hold (`nowTaskId`; it opens on 「いま」). */
+export function screens(taskId: string | null, nowTaskId: string | null = null, issue: { workspaceId: string; number: number } | null = null): Screen[] {
   return [
     { name: "home", path: "/" },
     { name: "rail", path: "/", prepare: OPEN_LIST },
@@ -74,11 +74,26 @@ export function screens(taskId: string | null, nowTaskId: string | null = null):
     { name: "backlog-bundle-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_BUNDLE_CONFIRM },
     { name: "backlog-drive-selected", path: "/backlog", layout: "list" as const, prepare: SELECT_ONE },
     { name: "backlog-drive-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_DRIVE_CONFIRM },
+    ...(issue ? [{ name: "backlog-issue", path: `/backlog/${encodeURIComponent(issue.workspaceId)}/${issue.number}` }] : []),
     { name: "resources", path: "/resources" },
     { name: "schedules", path: "/schedules" },
     { name: "approvals", path: "/approvals" },
     { name: "settings", path: "/settings" },
   ];
+}
+
+/** The PBI with the most comments among the newest 20 that have any (the page's body and comments need something to show); null when none has. */
+export async function commentedPbi(base: string): Promise<{ workspaceId: string; number: number } | null> {
+  const list = (await (await fetch(`${base}/api/backlog`)).json()) as { items: Array<{ workspaceId: string; number: number; type: string; commentedAt: string | null }> };
+  const candidates = list.items.filter((i) => i.type === "pbi" && i.commentedAt).sort((a, b) => b.commentedAt!.localeCompare(a.commentedAt!)).slice(0, 20);
+  let best: { workspaceId: string; number: number; comments: number } | null = null;
+  for (const i of candidates) {
+    const r = await fetch(`${base}/api/backlog/${i.number}?workspaceId=${encodeURIComponent(i.workspaceId)}`);
+    if (!r.ok) continue;
+    const comments = ((await r.json()) as { comments: unknown[] }).comments.length;
+    if (!best || comments > best.comments) best = { workspaceId: i.workspaceId, number: i.number, comments };
+  }
+  return best && { workspaceId: best.workspaceId, number: best.number };
 }
 
 /** What Chrome answers to `Runtime.evaluate`: `error` when it could not run the expression at all, `result.exceptionDetails` when the page threw. */
@@ -335,7 +350,9 @@ async function main() {
     const base = `http://127.0.0.1:${core.server.port}`;
     const task = core.db.listTasks().filter((t) => t.stage).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
     const nowTask = core.db.listTasks().filter((t) => t.executionMode !== "cloud" && ["needs", "waits"].includes(taskLane(t))).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
-    const list = screens(task, nowTask).filter((s) => !args.screens || args.screens.includes(s.name)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
+    // only when the page is shot: picking it reads up to 21 Issues
+    const issue = !args.screens || args.screens.includes("backlog-issue") ? await commentedPbi(base) : null;
+    const list = screens(task, nowTask, issue).filter((s) => !args.screens || args.screens.includes(s.name)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
     chrome = Bun.spawn([chromeBin, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
     const until = async <T>(f: () => T | Promise<T>, label: string): Promise<NonNullable<T>> => {
       for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {

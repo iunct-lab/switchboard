@@ -376,7 +376,7 @@ export abstract class TaskSessions extends TaskEvents {
       // so are the records of its waits (`ops-kit wait`): without them the screen cannot say what a sandboxed Task waits for
       const waits = task.runner === "codex" ? this.waitsDirFor() : undefined;
       live.session = adapter.start(
-        { cwd: task.cwd, scope: [...task.scope, ...[heavy, waits].filter((d): d is string => !!d && !task.scope.includes(d))], prompt, model: task.model ?? undefined, permissionMode: task.permissionMode ?? undefined, effort: task.effort ?? undefined, subagentEffort: task.subagentEffort ?? undefined, subagentModel: task.subagentModel ?? undefined, resumeSessionId, fork, preamble, env, guards, allow, privateTmp, bedrock: this.bedrock?.(task), attachments, attachmentDir: this.attachments?.taskDir(task.id), mcpServers: servers, otel: this.otelFor?.(task.id), runnerTelemetry: this.runnerTelemetry?.() ?? false },
+        { cwd: task.cwd, scope: [...task.scope, ...[heavy, waits].filter((d): d is string => !!d && !task.scope.includes(d))], prompt, model: task.model ?? undefined, permissionMode: task.permissionMode ?? undefined, effort: task.effort ?? undefined, subagentEffort: task.subagentEffort ?? undefined, subagentModel: task.subagentModel ?? undefined, resumeSessionId, fork, preamble, env, guards, allow, privateTmp, bedrock: this.bedrock?.(task), aliasModel: this.aliasModelOf?.(task), attachments, attachmentDir: this.attachments?.taskDir(task.id), mcpServers: servers, otel: this.otelFor?.(task.id), runnerTelemetry: this.runnerTelemetry?.() ?? false },
         (ev) => this.fromRunner(task.id, live, ev),
       );
       if (refused.length) this.db.clearArtifactRefusals(task.id, refused);

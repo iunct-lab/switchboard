@@ -2,7 +2,13 @@ import { ScheduleInput, type ScheduleSampleInfo } from "@switchboard/protocol";
 import { SCHEDULE_LOG_MAX_LIMIT } from "../scheduler.ts";
 import { SCHEDULE_SAMPLES } from "../scheduleSamples.ts";
 import { stuckSchedule } from "../stops.ts";
+import { cleanModel } from "../model-id.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
+
+/** The input with its model as one cleaned id (a schedule's blank model is the runner's CLI default). */
+function cleaned<T extends { model?: string }>(input: T): T {
+  return input.model === undefined ? input : { ...input, model: cleanModel(input.model) };
+}
 
 /** The routes under /api/schedules. */
 export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "db" | "bad">): Routes {
@@ -19,7 +25,7 @@ export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "
         const parsed = ScheduleInput.safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
         try {
-          return sc.json(sc.scheduler.create(parsed.data), 201);
+          return sc.json(sc.scheduler.create(cleaned(parsed.data)), 201);
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e));
         }
@@ -38,7 +44,7 @@ export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "
         const parsed = ScheduleInput.partial().safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
         try {
-          return sc.json(sc.scheduler.update(String(req.params.id), parsed.data));
+          return sc.json(sc.scheduler.update(String(req.params.id), cleaned(parsed.data)));
         } catch (e) {
           // only a schedule that is not there is 404: a value the scheduler refuses is the request's own mistake
           const why = String((e as Error).message ?? e);

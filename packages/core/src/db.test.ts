@@ -970,6 +970,20 @@ test("endedStageRanAt: whether a stage Task of the Issue that left its slot ran 
   db.close();
 });
 
+test("listStageTasks: the stage Tasks of one Issue in one workspace, newest first, archived ones too; another workspace's same number is not mixed in", () => {
+  const db = new Db(join(dir, "switchboard.db"));
+  const mk = (id: string, ws: string, issue: number | null, createdAt: number, action: "complete" | "check" = "complete", archivedAt: number | null = null) => db.insertTask({ id, workspaceId: ws, title: `題 ${id}`, runner: "claude", cwd: "/work/app", scope: ["/work/app"], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: issue === null ? null : { issue, action }, statusAt: createdAt, createdAt, updatedAt: createdAt });
+  mk("t_old", "ws", 5, 10, "check", 15);
+  mk("t_new", "ws", 5, 30);
+  mk("t_other_issue", "ws", 6, 20);
+  mk("t_other_ws", "other", 5, 40);
+  mk("t_plain", "ws", null, 50);
+  expect(db.listStageTasks("ws", 5)).toEqual([{ id: "t_new", title: "題 t_new", status: "done", action: "complete", createdAt: 30 }, { id: "t_old", title: "題 t_old", status: "done", action: "check", createdAt: 10 }]);
+  expect(db.listStageTasks("other", 5).map((t) => t.id)).toEqual(["t_other_ws"]);
+  expect(db.listStageTasks("ws", 99)).toEqual([]);
+  db.close();
+});
+
 test("stage: a database from before the stage columns takes the Issue and stage of a stage Task from its title once, and four lookups read the columns", () => {
   const path = join(dir, "switchboard.db");
   new Db(path).close();
@@ -1026,7 +1040,7 @@ test("ask_answers: an answer and a failed start are kept apart, one never drops 
 
 test("ledger day is the JST date: a row at 15:30 UTC falls on the next day, whatever the daemon's time zone", () => {
   const db = new Db(join(dir, "switchboard.db"));
-  const row = (ts: number, costUsd: number) => ({ taskId: "t1", runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, source: "reported", ts });
+  const row = (ts: number, costUsd: number) => ({ taskId: "t1", runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: "claude.ai" as const, source: "reported", ts });
   db.insertLedger(row(Date.parse("2026-10-19T14:59:00Z"), 1)); // 23:59 JST on 10/19
   db.insertLedger(row(Date.parse("2026-10-19T15:30:00Z"), 2)); // 00:30 JST on 10/20
   const now = Date.parse("2026-10-19T16:00:00Z"); // 01:00 JST on 10/20
@@ -1820,9 +1834,9 @@ test("ledger billing migration: rows from before the billing kind get the kind t
   const db = new Db(path);
   expect(db.sqlite.query("SELECT COUNT(*) AS n, SUM(billed_usd) AS billed, SUM(cost_usd) AS cost FROM ledger").get()).toEqual(before);
   expect((db.sqlite.query("SELECT billing FROM ledger ORDER BY ts").all() as Array<{ billing: string }>).map((r) => r.billing)).toEqual(["claude.ai", "console", "bedrock", "claude.ai", "subscription", "api", "api"]);
-  // a row recorded from now on keeps the kind it is given, and one made without a kind gets its figures' kind
+  // a row recorded from now on keeps the kind it is given
   db.insertLedger({ taskId: "t", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 1, billing: "console", source: "reported", ts: 2000 });
-  db.insertLedger({ taskId: "t", runner: "codex", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: 2001 });
+  db.insertLedger({ taskId: "t", runner: "codex", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "subscription", source: "reported", ts: 2001 });
   expect((db.sqlite.query("SELECT billing FROM ledger WHERE ts >= 2000 ORDER BY ts").all() as Array<{ billing: string }>).map((r) => r.billing)).toEqual(["console", "subscription"]);
   db.close();
   expect(needsMigration(path)).toBe(false);
@@ -1918,7 +1932,7 @@ test("ledgerSummary: quota rows carry a short account name, never the stored one
   const now = Date.parse("2026-11-10T03:00:00Z");
   db.upsertQuota("claude", "five_hour", 0.2, 100, now);
   db.upsertQuota("claude", "five_hour", 0.9, 200, now, "bbbbbbbbbbbbbbbb");
-  const row = (taskId: string, ts: number, costUsd: number, billedUsd = 0) => ({ taskId, runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, source: "reported", ts });
+  const row = (taskId: string, ts: number, costUsd: number, billedUsd = 0) => ({ taskId, runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing: billedUsd > 0 ? "console" as const : "claude.ai" as const, source: "reported", ts });
   db.insertTask(machineTask("t-here", null) as never);
   db.insertLedger(row("t-here", now - 1000, 2, 1));
   // a machine that holds only its own Tasks has the one line

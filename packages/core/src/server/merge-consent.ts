@@ -25,7 +25,7 @@ export const ownReposOf = (sc: Pick<ServerContext, "db" | "originRepoOf">, task:
   return [...new Set([source?.repository, origin, gitlab].flatMap((r) => (r ? [r.toLowerCase()] : [])))];
 };
 
-type ConsentContext = Pick<ServerContext, "db" | "originRepoOf" | "grantHeadOf" | "adapterMap" | "settings" | "runnerChoice" | "suggestDir" | "judgeStop" | "tasks" | "pendingConsent" | "pricingTable" | "loginKindOf">;
+type ConsentContext = Pick<ServerContext, "db" | "originRepoOf" | "grantHeadOf" | "adapterMap" | "settings" | "runnerChoice" | "suggestDir" | "judgeStop" | "tasks" | "pendingConsent" | "pricingTable" | "readModel" | "loginKindOf">;
 
 /** How long the check waits for the read of `taskId`'s reply: twice the setting's turn time (the configured runner, then the fallback), up to `CONSENT_WAIT_CAP_MS`. */
 export const consentWaitMs = (sc: Pick<ServerContext, "settings">): number => Math.min(2 * sc.settings().judgeAndChoice.judgeTimeoutMs, CONSENT_WAIT_CAP_MS);
@@ -90,7 +90,7 @@ export function readyConsent(sc: ConsentContext, task: Task, text: string, read?
       const cfg = sc.settings().judge;
       const jc = sc.settings().judgeAndChoice;
       const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
-        if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), { id: task.id, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
+        if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: task.id, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
       };
       grants = (await readConsent({ said: words, asked, requested, numbersFrom: read?.full }, { adapters: sc.adapterMap, settings: { ...cfg, ...sc.runnerChoice(cfg.runner, cfg.model, cfg.effort) }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.runnerChoice(jc.judgeFallbackRunner, jc.judgeFallbackModel, jc.judgeFallbackEffort), timeoutMs: jc.judgeTimeoutMs }));
     } catch (e) {

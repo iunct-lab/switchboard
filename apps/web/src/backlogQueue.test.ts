@@ -242,10 +242,10 @@ describe("queueFacts / noteSummary", () => {
 describe("noteParts", () => {
   const urlOf = (w: string) => (w === "one" ? "https://github.com/o/r/issues/12" : null);
   test("links the holder, the planned resume and the checks-only numbers to the workspace's Issues and PRs", () => {
-    expect(noteParts("one: Task #3007 が 3 件を止めている（作業していない）", urlOf)).toEqual(["one: ", { text: "Task #3007", url: "https://github.com/o/r/issues/3007" }, " が 3 件を止めている（作業していない）"]);
-    expect(noteParts("one: 再開の予約: #2999（11/17 12:41 に再開）", urlOf)).toEqual(["one: 再開の予約: ", { text: "#2999", url: "https://github.com/o/r/issues/2999" }, "（11/17 12:41 に再開）"]);
-    expect(noteParts("one: 利用者確認だけ: #3467 #2799", urlOf)).toEqual(["one: 利用者確認だけ: ", { text: "#3467", url: "https://github.com/o/r/issues/3467" }, " ", { text: "#2799", url: "https://github.com/o/r/issues/2799" }]);
-    expect(noteParts("one: 重なり: PR #5170", urlOf)).toEqual(["one: 重なり: ", { text: "PR #5170", url: "https://github.com/o/r/pull/5170" }]);
+    expect(noteParts("one: Task #3007 が 3 件を止めている（作業していない）", urlOf)).toEqual(["one: ", { text: "Task #3007", number: 3007, url: "https://github.com/o/r/issues/3007" }, " が 3 件を止めている（作業していない）"]);
+    expect(noteParts("one: 再開の予約: #2999（11/17 12:41 に再開）", urlOf)).toEqual(["one: 再開の予約: ", { text: "#2999", number: 2999, url: "https://github.com/o/r/issues/2999" }, "（11/17 12:41 に再開）"]);
+    expect(noteParts("one: 利用者確認だけ: #3467 #2799", urlOf)).toEqual(["one: 利用者確認だけ: ", { text: "#3467", number: 3467, url: "https://github.com/o/r/issues/3467" }, " ", { text: "#2799", number: 2799, url: "https://github.com/o/r/issues/2799" }]);
+    expect(noteParts("one: 重なり: PR #5170", urlOf)).toEqual(["one: 重なり: ", { text: "PR #5170", number: 5170, url: "https://github.com/o/r/pull/5170" }]);
   });
   test("a workspace that is not known, or a line with no workspace, stays a sentence", () => {
     expect(noteParts("two: Task #1 が 3 件を止めている", urlOf)).toEqual(["two: Task #1 が 3 件を止めている"]);
@@ -267,8 +267,8 @@ describe("noteParts", () => {
       item(5, { workspaceId: "w2", workspaceName: "two", url: "https://github.com/x/y/issues/5", overlap: { hits: [hit("PR #50", 99)], unknown: null } }),
     ] as BacklogItem[];
     const of = (line: string) => holderOwner(line, items, (ws) => noteUrlOf(items, ws));
-    expect(of("one: 実装の枠: PR #50 が 2 件を止めている（作業中）")).toEqual({ pbi: { number: 20, title: "PBI 20", url: u(20) }, task: { id: "task_run", running: true, label: "動いている" } });
-    expect(of("one: Task #60 が 1 件を止めている（作業していない）")).toEqual({ pbi: { number: 30, title: "PBI 30", url: u(30) }, task: null });
+    expect(of("one: 実装の枠: PR #50 が 2 件を止めている（作業中）")).toEqual({ pbi: { workspaceId: "w1", number: 20, title: "PBI 20", url: u(20) }, task: { id: "task_run", running: true, label: "動いている" } });
+    expect(of("one: Task #60 が 1 件を止めている（作業していない）")).toEqual({ pbi: { workspaceId: "w1", number: 30, title: "PBI 30", url: u(30) }, task: null });
     expect(of("two: PR #50 が 1 件を止めている（作業中）")).toMatchObject({ pbi: { number: 99, url: "https://github.com/x/y/issues/99" }, task: "unknown" });
     // no hit names a PBI, not a holder line, or a workspace not known: nothing
     expect(of("one: PR #77 が 1 件を止めている（作業中）")).toBeNull();

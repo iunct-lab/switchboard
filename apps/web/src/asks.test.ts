@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { asksInScope } from "./scope.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
@@ -56,16 +56,30 @@ test("waitingAskRows: a PBI's wait row that names its last stage Task is left ou
   expect(ids(waitingAskRows([pbiWait], new Set()))).toEqual(["pbi-wait"]);
 });
 
-test("waitRowTarget: a PBI's wait row with its last stage Task opens that Task, one without a Task is the PBI's link, one with neither is null", () => {
+test("waitRowTarget: a PBI's wait row with its last stage Task opens that Task, one without a Task is the PBI's page in the app, one with neither is null", () => {
   const pbi = { number: 6, title: "待つ", url: "https://github.com/o/r/issues/6" };
   const row = (asks: Ask[]) => askRows(asks)[0]!;
-  const wait = (id: string, taskId: string | null) => ask({ id, kind: "wait", needs: "auto", pbi, source: { label: "#6 の /pbi-complete の release", url: null, taskId } });
+  const wait = (id: string, taskId: string | null) => ask({ id, kind: "wait", needs: "auto", pbi, workspace: { id: "ws_a", name: "a" }, source: { label: "#6 の /pbi-complete の release", url: null, taskId } });
   expect(waitRowTarget(row([wait("w1", "t_last")]))).toEqual({ taskId: "t_last" });
-  expect(waitRowTarget(row([wait("w2", null)]))).toEqual({ href: pbi.url });
+  const noTask = waitRowTarget(row([wait("w2", null)]));
+  expect(noTask).toEqual({ issue: { workspaceId: "ws_a", number: 6, url: pbi.url } });
+  expect("href" in noTask!).toBe(false);
   expect(waitRowTarget(row([ask({ id: "n", kind: "wait", needs: "auto" })]))).toBeNull();
   // the second question alone has the Task: the row still opens it
   expect(waitRowTarget(row([wait("w3", null), wait("w4", "t_second")]))).toEqual({ taskId: "t_second" });
   expect(askTaskId(ask({ task: { id: "t_own", title: "x", stageIssue: null } }))).toBe("t_own");
+  // a notice of the PBI is not a way to its page; a confirmation put off with no Task is
+  expect(waitRowTarget(row([ask({ id: "notice", kind: "notice", needs: "auto", pbi, workspace: { id: "ws_a", name: "a" } })]))).toBeNull();
+  const later = waitingAskRows([ask({ id: "later", kind: "confirmation", state: "held", deferred: "later", pbi, workspace: { id: "ws_a", name: "a" } })], new Set())[0]!;
+  expect(waitRowTarget(later)).toEqual({ issue: { workspaceId: "ws_a", number: 6, url: pbi.url } });
+});
+
+test("waitCardPage: a 判断待ち card of a wait with no Task opens the PBI's page; one with its Task, and a question that is not a wait, keep the title's link", () => {
+  const pbi = { number: 6, title: "待つ", url: "https://github.com/o/r/issues/6" };
+  const of = (kind: Ask["kind"], taskId: string | null) => ask({ id: "c", kind, needs: "auto", pbi, workspace: { id: "ws_a", name: "a" }, source: { label: "#6 の /pbi-complete の release", url: null, taskId } });
+  expect(waitCardPage(of("wait", null))).toEqual({ workspaceId: "ws_a", number: 6, url: pbi.url });
+  expect(waitCardPage(of("wait", "t_last"))).toBeNull();
+  expect(waitCardPage(of("notice", null))).toBeNull();
 });
 
 test("unblocksLine: none waiting is null; two say 答えると 2 件が進められる", () => {

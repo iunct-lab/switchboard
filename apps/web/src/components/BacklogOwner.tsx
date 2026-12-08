@@ -1,16 +1,41 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useContext, type MouseEvent, type ReactNode } from "react";
 import type { BacklogItem } from "@switchboard/protocol";
 import { issueHref } from "../backlogSync.ts";
 import { overlapLine, type pbiOwner } from "../inProgress.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
+import { issueLinkTarget, OpenIssue } from "../issueLink.ts";
 
 /** An Issue's number or title: a link to GitHub, the plain text for an Issue with no page there (the list opens it by 編集). */
-export function IssueLink(props: { url: string; className?: string; children: ReactNode }) {
+export function GithubLink(props: { url: string; className?: string; children: ReactNode }) {
   const href = issueHref(props.url);
   if (!href) return <span className={props.className}>{props.children}</span>;
   return (
     <a className={props.className} href={href} target="_blank" rel="noreferrer">
+      {props.children}
+    </a>
+  );
+}
+
+/** A left click with no modifier key (a modified one is the browser's: a new tab, a download). */
+const plainClick = (e: MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
+/** An Issue's number or title in the Backlog screen: a link to its page in the app (`issueLinkTarget`); a PR stays a GitHub link. */
+export function IssueLink(props: { workspaceId: string; number: number; url: string; className?: string; title?: string; children: ReactNode }) {
+  const open = useContext(OpenIssue);
+  const target = issueLinkTarget(props);
+  if (target.kind === "github") return <GithubLink url={target.href} className={props.className}>{props.children}</GithubLink>;
+  return (
+    <a
+      className={props.className}
+      title={props.title}
+      href={target.path}
+      onClick={(e) => {
+        if (!plainClick(e)) return;
+        e.preventDefault();
+        open(props.workspaceId, props.number);
+      }}
+    >
       {props.children}
     </a>
   );
@@ -27,7 +52,7 @@ export function OwnerTask(props: { owner: ReturnType<typeof pbiOwner> & { starta
   return (
     <>
       {" ← "}
-      <IssueLink url={pbi.url}>
+      <IssueLink workspaceId={pbi.workspaceId} number={pbi.number} url={pbi.url}>
         #{pbi.number}
         {props.withTitle && ` ${pbi.title}`}
       </IssueLink>
@@ -69,7 +94,7 @@ export function Overlap(props: { item: BacklogItem; items: BacklogItem[]; onOpen
           {line.hits.map((h, n) => (
             <Fragment key={`${h.ref}:${h.path}`}>
               {n > 0 && t(m.listSep)}
-              <IssueLink url={h.url}>
+              <IssueLink workspaceId={props.item.workspaceId} number={h.number} url={h.url}>
                 {h.ref}
               </IssueLink>
               {t(m.paren, { text: h.path })}

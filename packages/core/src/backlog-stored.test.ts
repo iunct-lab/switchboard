@@ -82,6 +82,18 @@ test("a comment made here keeps its seq across the send", () => {
   expect(seqs()).toEqual(before);
 });
 
+test("a page's comments read only their own Issue's operations: another Issue's answer or comment is not carried over", () => {
+  const ws = imported([issue(12, ["type:pbi"]), issue(13, ["type:pbi"]), comment(13, "IC_13", "## 回答\n\nA", "2026-10-01T00:00:00Z")]);
+  const mine = commentStoredIssue(db, SOURCE, 12, "## 回答\n\nA", Date.parse("2026-10-03T00:00:00Z")).operation;
+  const other = commentStoredIssue(db, SOURCE, 13, "13 の新しい", Date.parse("2026-10-03T00:00:01Z")).operation;
+  const on12 = readStoredIssue(db, ws, 12)!.comments;
+  expect(on12.map((c) => [c.body, c.recorded ?? false])).toEqual([["## 回答\n\nA", true]]);
+  expect(on12[0]!.seq).toBe(db.getBacklogOperation(mine)!.seq);
+  const on13 = readStoredIssue(db, ws, 13)!.comments;
+  expect(on13.map((c) => [c.body, c.recorded ?? false, c.seq === null])).toEqual([["## 回答\n\nA", false, true], ["13 の新しい", false, false]]);
+  expect(on13[1]!.seq).toBe(db.getBacklogOperation(other)!.seq);
+});
+
 test("a workspace never imported answers no items with no fetchedAt — not an empty list as if read", () => {
   const ws = db.upsertWorkspace({ name: "app", path: "/Users/dev/app", kind: "repo" });
   expect(readStoredBacklog(db, ws)).toEqual({ fetchedAt: null, items: [], changes: [] });

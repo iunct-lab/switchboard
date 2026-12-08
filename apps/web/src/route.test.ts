@@ -15,6 +15,7 @@ const views: View[] = [
   { name: "approvals" },
   { name: "settings" },
   { name: "terminal", workspaceId: "ws_abc123" },
+  { name: "issue", workspaceId: "ws_abc123", number: 7240 },
 ];
 
 describe("screen URLs", () => {
@@ -31,6 +32,19 @@ describe("screen URLs", () => {
       expect(path.slice("/task/".length)).not.toMatch(/[/?# ]/);
       expect(viewFromPath(path)).toEqual({ name: "task", id });
     }
+  });
+
+  test("an Issue's page keeps its workspace and number; the same number in another workspace is another path; only two segments and a whole number from 1 are a page", () => {
+    for (const workspaceId of ["ws_1", "ワークスペース 1", "a/b?c#d", "100%"]) {
+      const path = viewPath({ name: "issue", workspaceId, number: 12 });
+      expect(path.slice("/backlog/".length).split("/")).toHaveLength(2);
+      expect(viewFromPath(path)).toEqual({ name: "issue", workspaceId, number: 12 });
+    }
+    expect(viewPath({ name: "issue", workspaceId: "ws_1", number: 5 })).not.toBe(viewPath({ name: "issue", workspaceId: "ws_2", number: 5 }));
+    for (const p of ["/backlog/a", "/backlog/a/b/1", "/backlog/a/0", "/backlog/a/1x", "/backlog/a/01", "/backlog/a/-1", "/backlog/a/1.5", "/backlog/%E0/1", "/backlog//1", "/backlog/a/"]) expect(viewFromPath(p)).toBeNull();
+    expect(viewFromPath("/backlog")).toEqual({ name: "backlog" });
+    expect(pathToWrite({ name: "issue", workspaceId: "ws_1", number: 5 }, "/backlog/ws_1/5")).toBeNull();
+    expect(pathToWrite({ name: "issue", workspaceId: "ws_1", number: 5 }, "/backlog")).toBe("/backlog/ws_1/5");
   });
 
   test("what the URL does not carry is dropped: the artifact, Insights' report and artifacts", () => {

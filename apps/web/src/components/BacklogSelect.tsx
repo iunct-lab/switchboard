@@ -96,7 +96,7 @@ export function QueueOutside(props: { queue: BacklogQueue; items: BacklogItem[];
             <div className="queue-main">
               <div className="queue-body">
                 <div className="queue-title">
-                  <SelectBox item={i} /> <IssueLink url={i.url}>#{i.number}</IssueLink> {i.title}
+                  <SelectBox item={i} /> <IssueLink workspaceId={i.workspaceId} number={i.number} url={i.url}>#{i.number}</IssueLink> {i.title}
                 </div>
                 <div className="queue-facts">
                   <span>{queueFacts(i)}</span>

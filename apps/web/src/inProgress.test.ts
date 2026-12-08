@@ -109,7 +109,7 @@ test("waitChain: one step, two steps, a cycle, a parent not known; closed waits 
 test("waitOwner: the PBI behind a wait and its stage Task, from the same list; 続きを始める only for a stopped Ready / in-progress PBI", () => {
   const row = item({ number: 10, url: "https://github.com/acme/app/issues/10" });
   const w = wait(778, "pr", true, "overlap", 20);
-  const pbi20 = { number: 20, title: "PBI 20", url: "https://github.com/acme/app/issues/20" };
+  const pbi20 = { workspaceId: "ws_meta", number: 20, title: "PBI 20", url: "https://github.com/acme/app/issues/20" };
   const owner = (over: Partial<BacklogItem>) => waitOwner(w, row, [row, item({ number: 20, title: "PBI 20", ...over })]);
   // not known: 不明
   expect(waitOwner(wait(778, "pr", true), row, [row])).toBeNull();
@@ -176,17 +176,17 @@ test("overlapLine: the PR / Task the row's files overlap with, each linked; why 
   expect(overlapLine(item({ url }), [])).toBeNull();
   expect(overlapLine(item({ url, overlap: { hits: [], unknown: null } }), [])).toBeNull();
   expect(overlapLine(item({ url, overlap: { hits: [{ ref: "PR #50", path: "src/a.ts", working: true, pbi: null }, { ref: "Task #60", path: "src/b.ts", working: true, pbi: null }], unknown: null } }), [])).toEqual({
-    hits: [{ ref: "PR #50", url: "https://github.com/o/r/pull/50", path: "src/a.ts", owner: null }, { ref: "Task #60", url: "https://github.com/o/r/issues/60", path: "src/b.ts", owner: null }],
+    hits: [{ ref: "PR #50", number: 50, url: "https://github.com/o/r/pull/50", path: "src/a.ts", owner: null }, { ref: "Task #60", number: 60, url: "https://github.com/o/r/issues/60", path: "src/b.ts", owner: null }],
     unknown: null,
   });
   expect(overlapLine(item({ url, overlap: { hits: [], unknown: "PR #51 の変更ファイルが記録に無い" } }), [])).toEqual({ hits: [], unknown: "PR #51 の変更ファイルが記録に無い" });
   // a path kept for a PBI that yielded earlier: the row names and links that PBI
-  expect(overlapLine(item({ url, overlap: { hits: [{ ref: "Task #21", path: "src/a.ts", working: false, turn: 2, pbi: null }], unknown: null } }), [])!.hits).toEqual([{ ref: "順番待ち #2", url: "https://github.com/o/r/issues/2", path: "src/a.ts", owner: null }]);
+  expect(overlapLine(item({ url, overlap: { hits: [{ ref: "Task #21", path: "src/a.ts", working: false, turn: 2, pbi: null }], unknown: null } }), [])!.hits).toEqual([{ ref: "順番待ち #2", number: 2, url: "https://github.com/o/r/issues/2", path: "src/a.ts", owner: null }]);
 });
 
 test("overlap owner: a hit naming a PBI carries that PBI's stage Task, chosen as a wait's is; a hit without one stays a link", () => {
   const url = "https://github.com/acme/app/issues/1";
-  const pbi20 = { number: 20, title: "PBI 20", url: "https://github.com/acme/app/issues/20" };
+  const pbi20 = { workspaceId: "ws_meta", number: 20, title: "PBI 20", url: "https://github.com/acme/app/issues/20" };
   const row = (hits: NonNullable<BacklogItem["overlap"]>["hits"]) => item({ url, overlap: { hits, unknown: null } });
   const hit = (ref: string, pbi: number | null) => ({ ref, path: "src/a.ts", working: true, pbi });
   const owners = (r: BacklogItem, others: BacklogItem[]) => overlapLine(r, [r, ...others])!.hits.map((h) => h.owner);

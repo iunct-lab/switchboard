@@ -52,15 +52,18 @@ test("rail: 9 Tasks of 待機中 are 5 rows with 「ほか 4 件」, each with w
   expect(html).not.toContain('"grp">Workspace');
 });
 
-test("rail: a PBI's wait row with its last stage Task is a button, not a link to GitHub; one without a Task stays the link", () => {
+test("rail: a PBI's wait row with its last stage Task is a button, not a link to GitHub; one without a Task is a link to the PBI's page in the app", () => {
   const pbi = { number: 6, title: "待つ PBI", url: "https://github.com/o/r/issues/6" };
-  const wait = (id: string, taskId: string | null): Ask => ({ id, kind: "wait", needs: "auto", state: "open", at: 1, changedAt: 1, workspace: null, pbi, issue: null, task: null, reason: "PR #5 の完了待ち", question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null, source: { label: "#6 の /pbi-complete の release", url: null, taskId }, route: "none", conditions: [], answers: [], place: null, blockers: [], resume: null, subject: null, policy: { scopes: [], note: null, defaults: null, applied: null, previous: null }, unblocks: [], waiting: [], priority: null } as Ask);
+  const wait = (id: string, taskId: string | null): Ask => ({ id, kind: "wait", needs: "auto", state: "open", at: 1, changedAt: 1, workspace: { id: "ws_a", name: "a" }, pbi, issue: null, task: null, reason: "PR #5 の完了待ち", question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null, source: { label: "#6 の /pbi-complete の release", url: null, taskId }, route: "none", conditions: [], answers: [], place: null, blockers: [], resume: null, subject: null, policy: { scopes: [], note: null, defaults: null, applied: null, previous: null }, unblocks: [], waiting: [], priority: null } as Ask);
   const drawAsks = (asks: Ask[]) => renderToStaticMarkup(createElement(Rail, { workspaces: [], scope: null, tasks: [needy("x")], approvalsOpen: false, needs: 0, asks, onApprovals: () => undefined, listOpen: true, onToggleList: () => undefined, onOpenTask: () => undefined, onHome: () => undefined, onFeedback: () => undefined, onShowArchived: () => undefined, terminals: {}, stopMarks: null }));
   const section = (html: string) => html.slice(html.indexOf(">待機中 · "), html.indexOf(">Tasks<"));
   const withTask = section(drawAsks([wait("w1", "t_last")]));
   expect(withTask).toContain('title="#6 待つ PBI"');
   expect(withTask).not.toContain("github.com");
-  expect(section(drawAsks([wait("w2", null)]))).toContain('href="https://github.com/o/r/issues/6"');
+  const without = section(drawAsks([wait("w2", null)]));
+  expect(without).toContain('href="/backlog/ws_a/6"');
+  expect(without).not.toContain("github.com");
+  expect(without).not.toContain("_blank");
 });
 
 test("rail: a wait past its limit is 要対応, not a row of 待機中", () => {

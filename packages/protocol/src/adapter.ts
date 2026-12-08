@@ -13,6 +13,16 @@ export interface McpServerConfig {
   headers?: Record<string, string>;
 }
 
+/** A model id read by its runner's adapter. */
+export interface ModelReading {
+  /** The id without its region / vendor prefix (`global.`, `jp.`, `anthropic.`, `openai.`) and trailing mark (`[1m]`). */
+  name: string;
+  /** The id was written in its Amazon Bedrock form (it had the vendor prefix). */
+  bedrock: boolean;
+  /** The runner's model alias this id belongs to (`sonnet`, `opus`, ...). Unset when the runner has none. */
+  alias?: string;
+}
+
 export interface StartOptions {
   executionMode?: ExecutionMode;
   cwd: string;
@@ -37,6 +47,8 @@ export interface StartOptions {
   subagentEffort?: string;
   /** Model of the subagents the runner starts. Unset = same as the task. */
   subagentModel?: string;
+  /** The full model id the runner's model alias (`ModelReading.alias`) of this id stands for in this session. The adapter turns it into its CLI's own setting. Unset = nothing is added. */
+  aliasModel?: string;
   /** Resume a previous runner session (runner-native id). */
   resumeSessionId?: string;
   /**
@@ -162,6 +174,11 @@ export interface RunnerAdapter {
    * Bedrock. The daemon maps the model list it shows (saved, else `models`) through it while on Bedrock.
    */
   readonly bedrockModel?: (m: ModelOption) => ModelOption | null;
+  /**
+   * Reads a model id this runner takes: the one place that knows its spelling. A runner without it is read by the
+   * daemon as the id itself (`bedrock: false`, no alias).
+   */
+  readonly readModel?: (id: string) => ModelReading;
   /** Thinking efforts this runner offers, in display order. Omit / empty when the runner decides itself (a runner added in Settings, such as an ADK app). */
   readonly efforts?: ModelOption[];
   /** The runner can start from a past turn (`StartOptions.fork`). Omit when it cannot (a runner added in Settings, such as an ADK app). */

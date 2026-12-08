@@ -297,7 +297,7 @@ describe("scheduler", () => {
     // after the await: the fake runner ends `t` on a microtask, which would overwrite an earlier "waiting"
     // written straight to the row: done → waiting is not a transition (task-status.ts), the queue only reads the status
     db.sqlite.query("UPDATE tasks SET status = 'waiting' WHERE id = ?").run(t.id);
-    db.insertLedger({ taskId: started.id, runner: "claude", model: "m", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.5, billedUsd: 0, source: "reported", ts: now });
+    db.insertLedger({ taskId: started.id, runner: "claude", model: "m", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.5, billedUsd: 0, billing: "claude.ai", source: "reported", ts: now });
     const q = sc.queue();
     expect(q.waiting).toEqual([{ taskId: t.id, title: "manual", runner: "claude", ask: "write x.txt", since: expect.any(Number) }]);
     expect(q.staged).toEqual([{ taskId: t.id, title: "manual", pending: 2 }]);

@@ -58,13 +58,13 @@ export const defaultLlmSuggester = (sc: Pick<ServerContext, "adapterMap" | "sugg
  * was taken before the task was created, so the task is not its own history. Only task creation pays for it:
  * `POST /api/tasks/suggest` (typed into on every keystroke) stays rule-table-only.
  */
-export const runRoutingAdvice = (sc: Pick<ServerContext, "settings" | "adviceStop" | "db" | "pricingTable" | "loginKindOf" | "opts" | "defaultLlmSuggester" | "ruleSuggester" | "tasks" | "adviceRunning">, taskId: string, ctx: RoutingContext): void => {
+export const runRoutingAdvice = (sc: Pick<ServerContext, "settings" | "adviceStop" | "db" | "pricingTable" | "readModel" | "loginKindOf" | "opts" | "defaultLlmSuggester" | "ruleSuggester" | "tasks" | "adviceRunning">, taskId: string, ctx: RoutingContext): void => {
   const llmCfg = sc.settings().routing.llm;
   if (!llmCfg.enabled || sc.adviceStop.signal.aborted) return;
   const run = (async () => {
     // billed as reported, under the runner that answered (not the task's own): a turn that then fails or misses the deadline spent it too
     const onUsage = (u: Extract<AgentEvent, { t: "usage" }>) => {
-      if (!sc.adviceStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), { id: taskId, runner: llmCfg.runner, model: u.model ?? null }, u, Date.now(), sc.loginKindOf(llmCfg.runner)));
+      if (!sc.adviceStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner: llmCfg.runner, model: u.model ?? null }, u, Date.now(), sc.loginKindOf(llmCfg.runner)));
     };
     const primary = (sc.opts.llmSuggester ?? sc.defaultLlmSuggester)(llmCfg, onUsage, taskId);
     if (!primary) return;
@@ -94,15 +94,15 @@ export const recordProvenance = (sc: Pick<ServerContext, "metaWorkspace" | "db" 
  * The settings' default budget for a Task of this model: a Fable Task takes `fableBudgetUsd` first, then `defaultBudgetUsd` (null = none).
  * An empty model is the runner's saved default model, the one `tasks.create` will start it on.
  */
-export const defaultBudgetFor = (sc: Pick<ServerContext, "settings">, model: string | null | undefined, runner?: RunnerId): number | null => {
+export const defaultBudgetFor = (sc: Pick<ServerContext, "settings" | "readModel">, model: string | null | undefined, runner: RunnerId): number | null => {
   const s = sc.settings();
   const qr = s.quotaAndResume;
-  const resolved = model || (runner ? s.defaultModel[runner] : undefined);
-  return (isFableModel(resolved) ? qr.fableBudgetUsd : null) ?? qr.defaultBudgetUsd;
+  const resolved = model || s.defaultModel[runner];
+  return (isFableModel(resolved ? sc.readModel(runner, resolved) : null) ? qr.fableBudgetUsd : null) ?? qr.defaultBudgetUsd;
 };
 
 /** A local Task made without a budget takes the settings' default (null = none); an explicit one is kept. Cloud Tasks do not take it. */
-export const withDefaultBudget = <T extends { budgetUsd?: number | null; model?: string | null; runner?: RunnerId }>(sc: Pick<ServerContext, "defaultBudgetFor">, given: T): T => {
+export const withDefaultBudget = <T extends { budgetUsd?: number | null; model?: string | null; runner: RunnerId }>(sc: Pick<ServerContext, "defaultBudgetFor">, given: T): T => {
   const defaultBudget = sc.defaultBudgetFor(given.model, given.runner);
   return given.budgetUsd === undefined && defaultBudget !== null ? { ...given, budgetUsd: defaultBudget } : given;
 };

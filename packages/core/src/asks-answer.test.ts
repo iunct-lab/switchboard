@@ -501,7 +501,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
     core!.db.updateTask(t.id, { outcome: "needs_action" });
     const ask = (await asks(base)).find((a) => a.kind === "stop" && a.pbi?.number === 306)!;
     core!.db.updateTask(t.id, { budgetUsd: 0.01 });
-    core!.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: Date.now() });
+    core!.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
     const refused = (await (await answer(base, ask.id, { kind: "grant", grant: ask.grant! })).json()) as AskAnswerResult;
     expect(refused.ask).toMatchObject({ state: "open", resume: { state: "failed", taskId: t.id } });
     expect(refused.ask!.resume!.reason).toContain("budget exceeded");
@@ -962,7 +962,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
   test("stage Task stop reply: over the Task's budget the reply is refused — resume failed, the stop still open and answerable again", async () => {
     const base = await boot(fakeGh().gh);
     const t = stoppedStage(305, { budgetUsd: 0.01 });
-    core!.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: Date.now() });
+    core!.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
     const stop = await stopOf(base, 305);
     const body = (await (await answer(base, stop.id, { kind: "text", text: "A で進めて" })).json()) as AskAnswerResult;
     expect(body.ask).toMatchObject({ state: "open", resume: { state: "failed", taskId: t.id } });
@@ -1218,7 +1218,7 @@ describe("POST /api/asks/answer — task side", () => {
   test("task side: send fails — over its budget the reply is not sent: resume failed with the reason, the question still open", async () => {
     const base = await boot(fakeGh().gh, scripted([checkTurn(CONTINUE_QS)]));
     const id = await checkTask(base, { budgetUsd: 0.01 });
-    core!.db.insertLedger({ taskId: id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: Date.now() });
+    core!.db.insertLedger({ taskId: id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
     const ask = await askOf(base, (a) => a.kind === "check" && a.task?.id === id);
     const body = (await (await answer(base, ask.id, { kind: "questions", answers: [{ choices: ["A: 続ける"] }] })).json()) as AskAnswerResult;
     expect(body.ask).toMatchObject({ state: "open", resume: { state: "failed", taskId: id } });

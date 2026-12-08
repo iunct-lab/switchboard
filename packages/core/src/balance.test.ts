@@ -48,7 +48,7 @@ function task(workspaceId: string, title: string, createdAt: number, ledger: Arr
     judgedResult: null, judgedReason: null, judgedBy: null, statusAt: createdAt, createdAt, updatedAt: createdAt, executionMode: "local", cloudSession: null, sourceCloudTaskId: null,
     stage: null, judgingAt: null,
   } as unknown as Task);
-  for (const [costUsd, billedUsd, ts] of ledger) db.insertLedger({ taskId: id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, source: "reported", ts });
+  for (const [costUsd, billedUsd, ts] of ledger) db.insertLedger({ taskId: id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing: billedUsd > 0 ? "console" : "claude.ai", source: "reported", ts });
   return id;
 }
 

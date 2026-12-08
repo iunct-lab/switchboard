@@ -237,6 +237,12 @@ export class TaskQueries extends GrantQueries {
     return (this.sqlite.query("SELECT id FROM tasks WHERE workspace_id = ? AND stage_issue = ?").all(workspaceId, issue) as Array<{ id: string }>).map((r) => r.id);
   }
 
+  /** The stage Tasks of a backlog Issue in a workspace, newest first, archived ones too (a PBI's page lists what ran on it). */
+  listStageTasks(workspaceId: string, issue: number): Array<{ id: string; title: string; status: TaskStatus; action: BacklogAction | null; createdAt: number }> {
+    return (this.sqlite.query("SELECT id, title, status, stage_action, created_at FROM tasks WHERE workspace_id = ? AND stage_issue = ? ORDER BY created_at DESC, id DESC").all(workspaceId, issue) as Array<{ id: string; title: string; status: TaskStatus; stage_action: BacklogAction | null; created_at: number }>)
+      .map((r) => ({ id: r.id, title: r.title, status: r.status, action: r.stage_action, createdAt: r.created_at }));
+  }
+
   /** The ids of a schedule's newest Tasks, newest first. */
   recentScheduleTaskIds(scheduleId: string, limit: number): string[] {
     return (this.sqlite.query("SELECT id FROM tasks WHERE schedule_id = ? ORDER BY created_at DESC LIMIT ?").all(scheduleId, limit) as Array<{ id: string }>).map((r) => r.id);

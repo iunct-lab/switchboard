@@ -67,6 +67,9 @@ describe("screens-audit", () => {
   test("screens: every header tab and the Backlog's three layouts; the Task only when there is one", () => {
     expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "scope-list", "task", "task-overview", "ledger", "insights", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "resources", "schedules", "approvals", "settings"]);
     expect(screens(null).map((s) => s.name)).not.toContain("task");
+    // the PBI's page only when there is a PBI with comments to open it on
+    expect(screens(null).map((s) => s.name)).not.toContain("backlog-issue");
+    expect(screens(null, null, { workspaceId: "ws a", number: 7 }).find((s) => s.name === "backlog-issue")).toEqual({ name: "backlog-issue", path: "/backlog/ws%20a/7" });
     // 「いま」 is pictured on the Task that waits, and found by the name 状況 so the extra tab does not move it
     expect(screens("task_1", "task_2").map((s) => s.name).slice(0, 6)).toEqual(["home", "rail", "scope-list", "task", "task-overview", "task-now"]);
     expect(screens("task_1", "task_2").find((s) => s.name === "task-now")!.path).toBe("/task/task_2");

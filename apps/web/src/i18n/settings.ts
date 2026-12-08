@@ -140,7 +140,7 @@ export const settings = msgs({
   kindShadowRunner: { ja: "並走: {runner}", en: "Parallel run: {runner}" },
   backToCommon: { ja: "共通に戻す", en: "Back to common" },
   taskModel: { ja: "Task ごとのモデル", en: "Per-Task model" },
-  taskModelTitle: { ja: "/pbi-complete の Task ごとの実装を動かすモデル", en: "The model that runs each Task's implementation in /pbi-complete" },
+  taskModelTitle: { ja: "/pbi-complete の Task ごとの実装を動かすモデル。選んだ id がそのまま使われ、CLI の別名の行き先をその id に固定する。別名を出せない id と、「実装」のランナーが claude でないときは使われず、始まった Task の記録にそう出る", en: "The model that runs each Task's implementation in /pbi-complete. The chosen id is used as it is and the CLI's alias is pinned to it. An id without an alias, or an Implementation runner other than claude, is not used and the started Task's record says so" },
   taskModelSame: { ja: "Task ごと: 同じ", en: "Per Task: same" },
   taskModelChoice: { ja: "Task ごと: {label}", en: "Per Task: {label}" },
   taskModelMissing: { ja: "Task ごと: {value}（一覧に無い）", en: "Per Task: {value} (not on the list)" },

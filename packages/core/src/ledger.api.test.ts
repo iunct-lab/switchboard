@@ -311,7 +311,7 @@ describe("ledger models", () => {
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       const now = Date.now();
-      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ taskId: "t1", runner: "claude", model: "claude-opus-5-5", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "priced", ts: now, ...over });
+      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ taskId: "t1", runner: "claude", model: "claude-opus-5-5", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "priced", ts: now, ...over });
       row({});
       row({ costUsd: 2, taskId: "t2" }); // the same model from another Task: one row, the sum, 2 Tasks
       row({ costUsd: 0.5 }); // a second usage of the same Task: still 2 Tasks

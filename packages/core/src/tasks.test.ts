@@ -8,6 +8,7 @@ import { delimiter, dirname, join } from "node:path";
 import { type AgentEvent, REPLY_QUEUED, type RunnerAdapter, type RunnerId, type RunnerSession, type StartOptions, StopRecord, type Task } from "@switchboard/protocol";
 import { abortOrphanedTasks, Db } from "./db.ts";
 import { STOP_NOTE } from "./evals.ts";
+import { readBuiltinModel } from "./model-id.ts";
 import { isFableModel, type TurnEnd, versionAtLeast, stopArmedQueues } from "./tasks/state.ts";
 import { kitPath, taskAllowRules } from "./tasks/sessions.ts";
 import { TaskManager } from "./tasks/manager.ts";
@@ -864,8 +865,8 @@ describe("fable default budget", () => {
   });
 
   test("isFableModel reads every Fable version, the context tag, the Bedrock form and the alias", () => {
-    for (const m of ["claude-fable-5-1", "claude-fable-5-2", "claude-fable-5-1[1m]", "global.anthropic.claude-fable-5-2", "anthropic.claude-fable-5-1", "fable"]) expect(isFableModel(m)).toBe(true);
-    for (const m of ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "opus", "gpt-6", "", null, undefined]) expect(isFableModel(m)).toBe(false);
+    for (const m of ["claude-fable-5-1", "claude-fable-5-2", "claude-fable-5-1[1m]", "global.anthropic.claude-fable-5-2", "anthropic.claude-fable-5-1", "fable"]) expect(isFableModel(readBuiltinModel("claude", m))).toBe(true);
+    for (const m of ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "opus", "gpt-6", "", null, undefined]) expect(isFableModel(m ? readBuiltinModel("claude", m) : null)).toBe(false);
   });
 });
 

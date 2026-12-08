@@ -4,6 +4,8 @@
  * the queue timers `stopArmedQueues` clears, the syncs). A test file imports what it uses and calls its family's
  * `use…` once at its top, so no file depends on another having run. Three families, in the order below.
  */
+import { readClaudeModel } from "@switchboard/adapter-claude";
+import { readCodexModel } from "@switchboard/adapter-codex";
 import { GithubGate } from "./github-gate.ts";
 import { beforeAll, afterAll, beforeEach, afterEach, expect } from "bun:test";
 import { mkdtempSync, existsSync, mkdirSync, readdirSync, symlinkSync, rmSync, cpSync, writeFileSync } from "node:fs";
@@ -51,6 +53,8 @@ export function fakeAdapter(script: AgentEvent[], opts: { id?: RunnerId; lingers
     hasSession: opts.hasSession,
     models: opts.models?.map((value) => ({ value, label: value })),
     bedrockModel: opts.bedrockModel,
+    // the fake stands in for the real adapter of its id, so it reads a model id the way that adapter does
+    readModel: opts.id === "codex" ? readCodexModel : (opts.id ?? "claude") === "claude" ? readClaudeModel : undefined,
     efforts: opts.efforts?.map((value) => ({ value, label: value })),
     cliDefaultModel: opts.cliDefaultModel,
     permissionModes: opts.modes?.map((value) => ({ value, label: value, description: value, danger: opts.dangerModes?.includes(value) || undefined })),
@@ -320,7 +324,7 @@ export async function boot(gh: GhRunner, adapter: RunnerAdapter | RunnerAdapter[
 export function holdingClaude() {
   const starts: StartOptions[] = [];
   const adapter: RunnerAdapter = {
-    id: "claude", detect: async () => ({ available: true }), efforts: [{ value: "high", label: "high" }, { value: "low", label: "low" }],
+    id: "claude", readModel: readClaudeModel, detect: async () => ({ available: true }), efforts: [{ value: "high", label: "high" }, { value: "low", label: "low" }],
     start(opts) {
       starts.push(opts);
       return { send() {}, respondPermission() {}, async abort() {}, async close() {}, exited: new Promise(() => {}) };

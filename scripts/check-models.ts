@@ -32,6 +32,7 @@ import { CLAUDE_MODELS } from "../packages/adapters/claude/src/index.ts";
 import { CODEX_MODELS } from "../packages/adapters/codex/src/index.ts";
 import { claudeCatalog, codexCatalog, hostReaders, SHIPPED_HIDDEN_MODELS, type Readers } from "../packages/core/src/model-catalog.ts";
 import { loadPricing, resolveModel } from "../packages/core/src/pricing.ts";
+import { readBuiltinModel } from "../packages/core/src/model-id.ts";
 import { fileRequest } from "./file-request";
 
 export type Runner = "claude" | "codex";
@@ -45,7 +46,7 @@ export function compareModels(a: { listed: string[]; catalog: string[]; reviewed
 
 /** The listed ids no row of the price table resolves to. */
 export function unpricedListed(listed: string[], table: PricingTable, runner: Runner): string[] {
-  return listed.filter((id) => !resolveModel(table, id, runner));
+  return listed.filter((id) => !resolveModel(table, readBuiltinModel, id, runner));
 }
 
 /** The ledger's unpriced claude / codex model names. [] when there is no database or ledger yet. */
@@ -208,7 +209,7 @@ export async function checkModels(src: Sources = hostSources()): Promise<Report>
     else if (code === 0) code = 1;
   }
   // A row stays 'unpriced' after its model is priced (nothing re-prices the ledger): only names still unpriced count.
-  const stillUnpriced = unpricedLedgerNames(src.dbPath).filter((n) => !resolveModel(pricing, n.model, n.runner));
+  const stillUnpriced = unpricedLedgerNames(src.dbPath).filter((n) => !resolveModel(pricing, readBuiltinModel, n.model, n.runner));
   const ledger = classifyUnpriced(stillUnpriced, catalogs);
   if (ledger.new.length) lines.push(`unpriced (ledger) new（価格表未整備）: ${ledger.new.join(", ")}`);
   if (ledger.unknown.length) lines.push(`unpriced (ledger) unknown（名前の誤り?）: ${ledger.unknown.join(", ")}`);

@@ -89,6 +89,7 @@ import { setupGithubCalls } from "./github-calls.ts";
 import { GithubGate } from "./github-gate.ts";
 import { summarizeTask } from "./task-summary.ts";
 import { setupOverview } from "./server/overview.ts";
+import { modelReaderOf } from "./model-id.ts";
 import { setupTurnEndHooks, setupSnapshots } from "./server/task-hooks.ts";
 
 /**
@@ -223,7 +224,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
   // a work machine's daemon never writes to the forge: every `gh` it runs is this one runner, which lets only reads through
   let gh = opts.gh ?? noGh;
   if (isWorkMachine(cfg)) gh = workMachineGh(gh);
-  const sc = { cfg, adapters, opts: { ...opts, gh } } as ServerContextInit;
+  const sc = { cfg, adapters, opts: { ...opts, gh }, readModel: modelReaderOf(adapters) } as ServerContextInit;
   bindFunctions(sc);
   setupHome(sc);
   // every `gh` the daemon runs goes through this one wait (the work machine's reads-only runner is inside it)

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QUESTION_DEFERRED_REPLY, type AgentEvent } from "@switchboard/protocol";
-import { bedrockFromConfig, bedrockModelName, telemetryArgs, codexBedrockModel, CODEX_MODELS, codexSessionExists, createCodexAdapter, memoryOffNote } from "./index.ts";
+import { bedrockFromConfig, bedrockModelName, telemetryArgs, codexBedrockModel, readCodexModel, CODEX_MODELS, codexSessionExists, createCodexAdapter, memoryOffNote } from "./index.ts";
 
 const FAKE = new URL("../fixtures/fake-app-server.ts", import.meta.url).pathname;
 
@@ -255,6 +255,16 @@ describe("bedrock", () => {
       await s.close();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  test("readCodexModel and the Bedrock id of a jp. id", () => {
+    expect(readCodexModel("gpt-6-luna")).toEqual({ name: "gpt-6-luna", bedrock: false });
+    expect(readCodexModel("openai.gpt-6-luna")).toEqual({ name: "gpt-6-luna", bedrock: true });
+    expect(readCodexModel("jp.openai.gpt-6-luna")).toEqual({ name: "gpt-6-luna", bedrock: true });
+    expect(createCodexAdapter().readModel).toBe(readCodexModel);
+    expect(codexBedrockModel({ value: "jp.openai.gpt-6-luna", label: "L" })?.value).toBe("jp.openai.gpt-6-luna");
+    expect(codexBedrockModel({ value: "jp.openai.gpt-6-sol", label: "S" })).toBeNull();
+    expect(bedrockModelName({ bedrock: { region: "ap-northeast-1" } }, "jp.openai.gpt-6-luna")).toBe("jp.openai.gpt-6-luna");
   });
 
   test("bedrockModel", () => {
