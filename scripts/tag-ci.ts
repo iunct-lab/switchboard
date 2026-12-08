@@ -15,8 +15,9 @@
  * come back from it; a failed sync is logged and the check above judges. At most MAX_TAG_RUNS tags run in one go.
  * For the newest tag (a fail before the walk and again after it, anything else after it; Switchboard itself, no --repo): a fail files a request (type:request, from a
  * scheduled check) unless one with the same title is open, which gets a comment naming the tag instead; a pass comments
- * on the open tag-CI requests (they stay open: the PBI that fixed it closes them). What an open request already says is
- * not said again. With --repo (another repository, named to the filing) a request is filed in that repository only when the
+ * on each open tag-CI request and closes the ones whose `## 派生 PBI` names no Issue (nobody is fixing it: it got well on its
+ * own); one that names an Issue gets "<tag> で通った" once and stays open (the PBI that fixes it closes it). A comment or close
+ * that fails is logged and the next request goes on. What an open request already says is not said again. With --repo (another repository, named to the filing) a request is filed in that repository only when the
  * newest tag's fail is at the same step and lines as the result marked before it (markedFailBefore): the first fail, a fail at
  * another step, or one after a pass only prints the request's text to stderr on every run (the scheduled Task reports it as its
  * stop). A request filed or commented prints `要望: <#N|localId>（分類: <class>）` on stderr (classifyCause).
@@ -60,6 +61,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { derivedPbisOf } from "../packages/core/src/backlog-item.ts";
 import { forgeTargetOf, originOf } from "../ops-kit/src/forge.ts";
 import { withHeavySlot } from "../ops-kit/src/heavy.ts";
 import { findSecrets, hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
@@ -135,6 +137,20 @@ export function warningsOf(body: string): string[] {
   }
   return out;
 }
+
+/**
+ * Whether a result measured perf, so that a key missing from its warning is "not over": a pass ran every step (the perf
+ * steps do not count toward it), a fail only when its warning has a judged line (a step without keepGoing that fails
+ * before the perf steps leaves no warning at all). The no-verdict line is never measured, nor is a result whose base
+ * comparison did not run (its `grew:` keys, bundle and bytes, were not compared): a conservative rule for every key.
+ */
+export function perfMeasured(result: "pass" | "fail", lines: string[]): boolean {
+  if (lines.some((l) => l.startsWith(PERF_NO_VERDICT) || l.startsWith(PERF_NOT_COMPARED))) return false;
+  return result === "pass" || lines.some((l) => /^(?:over|grew|raised|improved): /.test(l));
+}
+
+const PERF_NO_VERDICT = "perf の判定ができなかった";
+const PERF_NOT_COMPARED = "perf の bundle・bytes を比べられなかった";
 
 /** Worsenings counted as streaking: the same key out this many runs in a row (docs/design/perf.md, "Wobble and worsening"). */
 export const PERF_STREAK = 3;
@@ -248,8 +264,8 @@ export interface TagCiDeps extends Omit<Deps, "sh"> {
   sh: (cmd: string[], cwd?: string, input?: string) => Promise<string>;
   /** Called when the newest tag has failed, before the walk: what it reports stays if the walk is cut. followUp runs again after the walk. */
   onNewest?: (entries: TagCiEntry[]) => Promise<void>;
-  /** Given for Switchboard itself only: called when a run's perf warning has keys that stood in the warning of the two results before it too (PERF_STREAK in a row). `lines` = this run's warning lines; `earlier` = those results, newest first. */
-  onPerfStreak?: (tag: string, sha: string, keys: string[], lines: string[], earlier: PerfRun[]) => Promise<void>;
+  /** Given for Switchboard itself only: called for each run that wrote a mark when the two results before it can be read (PERF_STREAK results in all), whether or not it has a warning. `keys` = those that stood in the warning of the two results before it too (PERF_STREAK in a row; may be none); `lines` = this run's warning lines; `earlier` = those results, newest first; `newest` = this run is the newest tag's (only its window closes a request) and all PERF_STREAK results measured perf (`perfMeasured`). */
+  onPerfStreak?: (tag: string, sha: string, keys: string[], lines: string[], earlier: PerfRun[], newest: boolean) => Promise<void>;
   /** Called for a tag not judged because of missing recordings: the public sync's watch names them. */
   onSkip?: (tag: string, missing: string[]) => void;
   /** Given for Switchboard itself only: run the container's E2E (scripts/tag-ci-container.ts). */
@@ -485,8 +501,8 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
     const p = run.perf;
     // the check's lines when it judged (even with the base step failed before it), the fixed line when the bench failed or the check stopped before judging; the base's reason after them
     const warnings = !perfFailed ? [] : [
-      ...(p && !p.unknown ? [...p.raised, ...p.grew, ...p.improved, ...p.over] : ["perf の判定ができなかった（bench が落ちたか、check が判定の前に止まった）"]),
-      ...(p?.reasons ?? []).map((r) => `perf の bundle・bytes を比べられなかった: ${hidePaths(r.replace(/^perf-base: /, ""))}`),
+      ...(p && !p.unknown ? [...p.raised, ...p.grew, ...p.improved, ...p.over] : [`${PERF_NO_VERDICT}（bench が落ちたか、check が判定の前に止まった）`]),
+      ...(p?.reasons ?? []).map((r) => `${PERF_NOT_COMPARED}: ${hidePaths(r.replace(/^perf-base: /, ""))}`),
     ];
     // the container's E2E are not steps of scripts/ci.ts (not measured under the rootless docker the ci build starts for the steps): each is a build of its own, and one that fails counts toward the result like any step
     startE2E();
@@ -579,7 +595,8 @@ async function walkTags(d: TagCiDeps, repo: string, root: string, cache: string,
       await d.sh(["gh", "release", "edit", tag, "-R", `github.com/${repo}`, "--notes-file", "-"], undefined, `${body.trimEnd()}${resultSection(r, host)}`.trimStart());
       clearTagPending(cache, repo, tag);
       d.log(`${tag}: ${r.ok ? "pass" : "fail"}${r.warnings.length ? `（perf の警告 ${r.warnings.length} 件）` : ""}`);
-      if (r.warnings.length && d.onPerfStreak) await perfStreakOf(d, tag, sha, r.warnings, tags.slice(i + 1), repo, root);
+      // only the newest tag's window closes (i === 0: a --sha run of an older tag skips the newer ones and is not it)
+      if (d.onPerfStreak) await perfStreakOf(d, tag, sha, r.ok, r.warnings, tags.slice(i + 1), repo, root, i === 0);
       out.push({ tag, sha, result: r.ok ? "pass" : "fail", ran: true, ...(r.ok ? {} : { step: hidePaths(r.step ?? ""), fails: r.fails, ...(r.cause ? { cause: r.cause } : {}) }) });
       if (r.ok) break;
       if (out.length === 1 && (!d.follows || (await d.follows()))) await d.onNewest?.(out);
@@ -594,23 +611,28 @@ async function walkTags(d: TagCiDeps, repo: string, root: string, cache: string,
 }
 
 /**
- * The warnings of the results of the PERF_STREAK - 1 tags after `tag` that have a mark, newest first; a streak is told to
- * d.onPerfStreak. Only every few tags gets a result (the tag CI runs the newest tag on each
+ * The warnings of the results of the PERF_STREAK - 1 tags after `tag` that have a mark, newest first; with all of them read,
+ * d.onPerfStreak is told the keys that streak (none too: a run with no warning can close a request). Only every few tags gets a result (the tag CI runs the newest tag on each
  * scheduled run), so the tags without a mark are passed over with no count of their own: the read stops at those results or at a
  * Release that cannot be read.
  */
-async function perfStreakOf(d: TagCiDeps, tag: string, sha: string, lines: string[], older: string[], repo: string, root: string): Promise<void> {
+async function perfStreakOf(d: TagCiDeps, tag: string, sha: string, ok: boolean, lines: string[], older: string[], repo: string, root: string, newest: boolean): Promise<void> {
   try {
     const earlier: PerfRun[] = [];
+    let measured = perfMeasured(ok ? "pass" : "fail", lines);
     for (const t of older) {
       if (earlier.length >= PERF_STREAK - 1) break;
       const s = (await d.sh(["git", "-C", root, "rev-parse", `${t}^{commit}`])).trim();
       const body = await d.sh(["gh", "release", "view", t, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
       if (body === null) break;
-      if (tagResult(body, s)) earlier.push({ tag: t, sha: s, lines: warningsOf(body) });
+      const result = tagResult(body, s);
+      if (result) {
+        earlier.push({ tag: t, sha: s, lines: warningsOf(body) });
+        measured &&= perfMeasured(result, earlier.at(-1)!.lines);
+      }
     }
-    const keys = perfStreak(lines, earlier.map((e) => e.lines));
-    if (keys.length) await d.onPerfStreak!(tag, sha, keys, lines, earlier);
+    if (earlier.length < PERF_STREAK - 1) return;
+    await d.onPerfStreak!(tag, sha, perfStreak(lines, earlier.map((e) => e.lines)), lines, earlier, newest && measured);
   } catch (e) {
     d.log(`${tag}: perf の悪化が続いたかを読めなかった（${(e as Error).message}）`);
   }
@@ -741,7 +763,7 @@ export function failureRequest(
   const title = `${REQUEST_TITLE}${named ? step.slice(0, 80) : "（名前を書けない手順）"} で落ちる（${hash}）`;
   const body = [
     "## 要望",
-    `タグの CI で最新のタグ ${r.tag} が落ちた。直してほしい（この要望は直した PBI が閉じる）。`,
+    `タグの CI で最新のタグ ${r.tag} が落ちた。直してほしい（派生 PBI が無いまま後のタグが通れば、タグの CI が閉じる。派生 PBI があればその PBI が閉じる）。`,
     "",
     "````text",
     `落ちたタグ: ${r.tag}（${r.sha.slice(0, 7)}）`,
@@ -761,7 +783,7 @@ export function failureRequest(
     "## 派生 PBI",
     "",
     "## 解釈メモ",
-    "- 同じ手順・同じ行の失敗は同じ題になる。次のタグも同じく落ちればこの要望にコメントが付き、あとのタグが通れば「<タグ> で通った」とコメントが付く（閉じない）",
+    "- 同じ手順・同じ行の失敗は同じ題になる。次のタグも同じく落ちればこの要望にコメントが付き、あとのタグが通れば、`## 派生 PBI` に番号が無ければ「<タグ> で通った」とコメントして閉じる。番号があれば「<タグ> で通った」を最初の 1 回だけ付けて閉じない。閉じた後に同じ失敗が起きると新しい要望が立つ",
   ].join("\n");
   return { title, body };
 }
@@ -771,7 +793,7 @@ export interface FollowDeps {
   log: (line: string) => void;
   file: (req: { title: string; body: string }) => Promise<Filed>;
   comment: (ref: string, body: string) => Promise<void>;
-  /** Comments the body (null: already said), then closes the request (only the public stall watch uses it). */
+  /** Comments the body (null: already said), then closes the request (the public stall watch and a pass over a request with no derived PBI). */
   close: (ref: string, body: string | null) => Promise<void>;
   open: () => Promise<OpenRequest[]>;
   /** An open request's body and comments: a comment already there is not posted again. */
@@ -866,6 +888,8 @@ async function lastPassBefore(entries: TagCiEntry[], repo: string, root: string,
   return entries.find((e) => e.result === "pass")?.tag ?? passBefore(entries.at(-1)!.tag, repo, root, sh);
 }
 
+const PASS_CLOSE_REASON = "派生 PBI が無いのでタグの CI が閉じた（原因は PBI を経ずに直った）";
+
 /**
  * See the file's comment. `self` = Switchboard itself (no --repo). It runs on every run, for the newest
  * tag whether it was run now or read from before, and says only what the open request does not say yet: a run whose
@@ -878,9 +902,21 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
     if (!self) return;
     const said = `${newest.tag} で通った`;
     for (const o of (await d.open()).filter((o) => o.title.startsWith(REQUEST_TITLE))) {
-      if ((await d.text(o.ref)).split("\n").some((l) => l.trim() === said)) continue;
-      await d.comment(o.ref, said);
-      d.log(`要望 ${o.ref}: ${said}とコメントした`);
+      // one request's failure does not stop the others: the next run reads the same text and makes it up
+      try {
+        const text = await d.text(o.ref);
+        const lines = text.split("\n").map((l) => l.trim());
+        if (derivedPbisOf(text).length === 0) {
+          // the reason line, not the tag line: a newer tag may have passed since the comment whose close failed
+          await d.close(o.ref, lines.includes(PASS_CLOSE_REASON) ? null : [said, PASS_CLOSE_REASON].join("\n"));
+          d.log(`要望 ${o.ref}: ${said}。派生 PBI が無いので閉じた`);
+        } else if (!lines.some((l) => l.endsWith(" で通った"))) {
+          await d.comment(o.ref, said);
+          d.log(`要望 ${o.ref}: ${said}とコメントした`);
+        }
+      } catch (e) {
+        d.log(`要望 ${o.ref}: 閉じる・コメントができなかった（${e instanceof Error ? e.message : String(e)}）`);
+      }
     }
     return;
   }
@@ -927,10 +963,12 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
 export const perfStreakTitle = (key: string): string => `perf が悪化し続けている: ${key}`;
 
 /**
- * One request per key (`type:request`, `誰の言葉: 定期の検査`), or a comment `<tag>（<sha7>）でも続いた` on the open one
- * with the same title (once per tag). `lines` = the run's warning lines; the key's own are quoted.
+ * One request per key (`type:request`, `誰の言葉: 定期の検査`); one already open with the same title gets no comment.
+ * When `newest` (the first run of the walk, so the newest tag's window), each open request whose key stands in none of
+ * the PERF_STREAK results' warnings (`lines` = the run's own, `earlier` the two before) is closed with the three tags
+ * in what it says, derived PBI or not. A close that fails is logged and the next request goes on.
  */
-export async function perfStreakFollow(tag: string, sha: string, keys: string[], lines: string[], d: FollowDeps, date = new Date().toISOString().slice(0, 10), earlier: PerfRun[] = []): Promise<void> {
+export async function perfStreakFollow(tag: string, sha: string, keys: string[], lines: string[], d: FollowDeps, date = new Date().toISOString().slice(0, 10), earlier: PerfRun[] = [], newest = false): Promise<void> {
   const named = `${tag}（${sha.slice(0, 7)}）`;
   for (const key of keys) {
     const of = (ls: string[]) => ls.filter((l) => perfKeys([l])[0] === key).map((l) => `    ${hidePaths(l)}`);
@@ -940,7 +978,7 @@ export async function perfStreakFollow(tag: string, sha: string, keys: string[],
       title: perfStreakTitle(key),
       body: [
         "## 要望",
-        `タグの CI の perf の警告で、\`${key}\` が ${PERF_STREAK} 回の実行続けて天井を超えた・増えた（\`over:\` / \`grew:\`）。揺れではなく悪化の形なので、原因を絞って直してほしい（この要望は直した PBI が閉じる）。`,
+        `タグの CI の perf の警告で、\`${key}\` が ${PERF_STREAK} 回の実行続けて天井を超えた・増えた（\`over:\` / \`grew:\`）。揺れではなく悪化の形なので、原因を絞って直してほしい（perf を測った直近 ${PERF_STREAK} 回の結果の警告にこの数が出なくなれば、タグの CI が閉じる。派生 PBI があっても）。`,
         "",
         "````text",
         `続いたタグ: ${named}（この実行が ${PERF_STREAK} 回目）`,
@@ -961,17 +999,26 @@ export async function perfStreakFollow(tag: string, sha: string, keys: string[],
         "## 派生 PBI",
         "",
         "## 解釈メモ",
-        "- 同じ数の悪化が続く間は、次のタグごとにこの要望にコメントが付く（閉じない）",
+        `- 起票の後はタグごとのコメントを付けない。直近 ${PERF_STREAK} 回の警告に出なくなれば、3 つのタグを書いて閉じる。閉じた後にまた 3 回続けば新しい要望が立つ`,
       ].join("\n"),
     };
     const r = await d.file(req);
-    if (!("open" in r)) {
-      d.log(`要望を立てた（perf の悪化 ${key}）: ${r.filed === null ? "番号不明" : `#${r.filed}`}`);
-      continue;
-    }
-    if (!(await d.text(r.open)).includes(named)) {
-      await d.comment(r.open, `${named}でも続いた`);
-      d.log(`要望: 既存 ${r.open} にコメントした（${key}）`);
+    if (!("open" in r)) d.log(`要望を立てた（perf の悪化 ${key}）: ${r.filed === null ? "番号不明" : `#${r.filed}`}`);
+  }
+  if (!newest) return;
+  const runs = [{ tag, sha, lines }, ...earlier];
+  const tags = runs.map((r) => `${r.tag}（${r.sha.slice(0, 7)}）`);
+  for (const o of (await d.open()).filter((o) => o.title.startsWith(perfStreakTitle("")))) {
+    try {
+      const key = o.title.slice(perfStreakTitle("").length);
+      if (runs.some((r) => perfKeys(r.lines).includes(key))) continue;
+      // the tail, not the tags: a close that failed after its comment is retried by a later run of a newer tag
+      const tail = `\`${key}\` が over: / grew: で出ていない（${PERF_STREAK} 回続けて）。タグの CI が閉じた`;
+      const said = (await d.text(o.ref)).split("\n").some((l) => l.trim().endsWith(tail));
+      await d.close(o.ref, said ? null : `${tags.join("・")}の perf の警告に ${tail}`);
+      d.log(`要望 ${o.ref}: ${key} が ${PERF_STREAK} 回続けて出ていないので閉じた`);
+    } catch (e) {
+      d.log(`要望 ${o.ref}: 閉じることができなかった（${e instanceof Error ? e.message : String(e)}）`);
     }
   }
 }
@@ -1053,8 +1100,8 @@ if (import.meta.main) {
   // fixtures.ts's own clone is t.root without --repo; its output goes to stderr: stdout is the JSON only
   const sync = async () => void log((await sh([process.execPath, join(import.meta.dir, "fixtures.ts"), "sync"], t.root)).trim());
   const self = !process.argv.includes("--repo");
-  const onPerfStreak = (tag: string, sha: string, keys: string[], lines: string[], earlier: PerfRun[]) =>
-    perfStreakFollow(tag, sha, keys, lines, { sh, log, file, comment: commentRequest, close: closeRequest, open: openRequests, text: requestText, print: log }, undefined, earlier);
+  const onPerfStreak = (tag: string, sha: string, keys: string[], lines: string[], earlier: PerfRun[], newest: boolean) =>
+    perfStreakFollow(tag, sha, keys, lines, { sh, log, file, comment: commentRequest, close: closeRequest, open: openRequests, text: requestText, print: log }, undefined, earlier, newest);
   const offload = offloadFor(a.local);
   // asked after the walk's fetch of the tags (a tag made since the job was asked for is in the list by then), once
   let followed: Promise<boolean> | undefined;

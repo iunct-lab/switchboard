@@ -9,7 +9,7 @@ import type { Filed, OpenRequest } from "./file-request";
 import { stepWithIdle } from "./local-ci";
 import { ciSteps } from "./ci";
 import { OffloadStartError, stepsOf, type Offload } from "./local-ci-offload";
-import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, reuseInput, runTmp, tagCi, tagCiExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, perfStreakTitle, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, reuseInput, runTmp, tagCi, tagCiExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
 import type { OffloadRecord } from "./offload-record";
 import { RECORD_FAILED_EXIT } from "./release-check";
 import { failLines } from "./tag-ci-container.ts";
@@ -569,6 +569,7 @@ function requests(f: ReturnType<typeof fake>) {
   const comments: Array<{ ref: string; body: string }> = [];
   const printed: string[] = [];
   const bodies: string[] = [];
+  const closed: Array<{ ref: string; body: string | null }> = [];
   const d: FollowDeps = {
     sh: async (cmd, cwd, input) => (cmd.includes("log") ? "abc1234 fix: a\ndef5678 feat: b\n" : f.d.sh(cmd, cwd, input)),
     log: () => undefined,
@@ -580,12 +581,16 @@ function requests(f: ReturnType<typeof fake>) {
       return { filed: 99 + open.length };
     },
     comment: async (ref, body) => void comments.push({ ref, body }),
-    close: async () => undefined,
+    close: async (ref, body) => {
+      closed.push({ ref, body });
+      const at = open.findIndex((o) => o.ref === ref);
+      if (at >= 0) open.splice(at, 1);
+    },
     open: async () => [...open, { ref: "#7", title: "要望: ほかの検査" }],
     text: async (ref) => [bodies[Number(ref.slice(1)) - 100] ?? "", ...comments.filter((c) => c.ref === ref).map((c) => c.body)].join("\n"),
     print: (t) => void printed.push(t),
   };
-  return { d, open, comments, printed, bodies };
+  return { d, open, comments, printed, bodies, closed };
 }
 
 describe("tag-ci: recordings and the walk", () => {
@@ -864,7 +869,7 @@ describe("tag-ci requests", () => {
     expect(q.open).toHaveLength(2);
   });
 
-  test("a pass comments on the open request once and does not close it", async () => {
+  test("a pass closes the open request that names no derived PBI, with the tag in what it says, once", async () => {
     const f = fake([{ tag: "v2.0.0", body: "", fail: testFail }, { tag: "v1.0.0", body: "" }]);
     const q = requests(f);
     await followUp(await tagCi(f.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, q.d, "2026-10-30", NO_HOST);
@@ -872,8 +877,9 @@ describe("tag-ci requests", () => {
     await followUp(await tagCi(g.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, q.d);
     // a second run finds v3's result and says nothing again
     await followUp(await tagCi(g.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, q.d);
-    expect(q.comments).toEqual([{ ref: "#100", body: "v3.0.0 で通った" }]);
-    expect(q.open).toHaveLength(1);
+    expect(q.comments).toEqual([]);
+    expect(q.closed).toEqual([{ ref: "#100", body: "v3.0.0 で通った\n派生 PBI が無いのでタグの CI が閉じた（原因は PBI を経ずに直った）" }]);
+    expect(q.open).toHaveLength(0);
   });
 
   test("a comment that failed to post is posted by the next run, once", async () => {
@@ -886,12 +892,14 @@ describe("tag-ci requests", () => {
     await expect(followUp(await tagCi(g.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, { ...down, sh: g.d.sh }, "2026-10-31", NO_HOST)).rejects.toThrow("app down");
     for (let i = 0; i < 2; i++) await followUp(await tagCi(g.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, { ...q.d, sh: g.d.sh }, "2026-10-31", NO_HOST);
     expect(q.comments).toEqual([{ ref: "#100", body: `v3.0.0（${shaOf("v3.0.0").slice(0, 7)}）でも同じ失敗` }]);
-    // a pass whose comment failed: the same
+    // a pass whose close failed does not throw; the next run closes it
     const h = fake([{ tag: "v4.0.0", body: "" }, { tag: "v3.0.0", body: `[tag-ci] fail ${shaOf("v3.0.0")}` }]);
-    await expect(followUp(await tagCi(h.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, down)).rejects.toThrow("app down");
+    const downClose = { ...q.d, close: async () => { throw new Error("app down"); } };
+    await followUp(await tagCi(h.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, downClose);
+    expect(q.closed).toEqual([]);
     for (let i = 0; i < 2; i++) await followUp(await tagCi(h.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", true, q.d);
-    expect(q.comments.at(-1)).toEqual({ ref: "#100", body: "v4.0.0 で通った" });
-    expect(q.comments).toHaveLength(2);
+    expect(q.closed.map((c) => c.ref)).toEqual(["#100"]);
+    expect(q.comments).toHaveLength(1);
   });
 
   test("the last pass is read past a recorded fail, from the Releases", async () => {
@@ -1042,16 +1050,16 @@ describe("tag-ci: a worsening that stays (perf streak)", () => {
 
   const perfFail = { at: CHECK, output: "ceilings: local\nover: launch.requests = 9 > 8\n" };
 
-  test("a run through tagCi: one earlier warning does not call, two do (a tag with no mark is passed over)", async () => {
+  test("a run through tagCi: it calls once two earlier results are read, with the keys that streak (none too); a tag with no mark is passed over", async () => {
     const lines = ["over: launch.requests = 9 > 8"];
     const calls: Array<{ tag: string; keys: string[] }> = [];
     const onPerfStreak = async (tag: string, _sha: string, keys: string[]) => void calls.push({ tag, keys });
     const one = fake([{ tag: "v3.0.0", body: "", fail: perfFail }, { tag: "v2.0.0", body: marked("v2.0.0", lines) }, { tag: "v1.0.0", body: marked("v1.0.0") }]);
     await tagCi({ ...one.d, onPerfStreak }, "o/r", "/repo", CACHE, NO_HOST);
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([{ tag: "v3.0.0", keys: [] }]);
     const two = fake([{ tag: "v4.0.0", body: "", fail: perfFail }, { tag: "v3.0.0", body: "- no mark" }, { tag: "v2.0.0", body: marked("v2.0.0", lines) }, { tag: "v1.0.0", body: marked("v1.0.0", lines) }]);
     await tagCi({ ...two.d, onPerfStreak }, "o/r", "/repo", CACHE, NO_HOST);
-    expect(calls).toEqual([{ tag: "v4.0.0", keys: ["launch.requests"] }]);
+    expect(calls).toEqual([{ tag: "v3.0.0", keys: [] }, { tag: "v4.0.0", keys: ["launch.requests"] }]);
     // the first run alone: nothing earlier
     const alone = fake([{ tag: "v1.0.0", body: "", fail: perfFail }]);
     calls.length = 0;
@@ -1070,7 +1078,7 @@ describe("tag-ci: a worsening that stays (perf streak)", () => {
     expect(got).toEqual([{ tag: "v90.0.0", earlier: [`v49.0.0 ${lines[0]}`, `v8.0.0 ${lines[0]}`] }]);
   });
 
-  test("perfStreakFollow files once per key and comments on the open one, once per tag", async () => {
+  test("perfStreakFollow files once per key and adds no comment to the open one", async () => {
     const q = requests(fake([]));
     const lines = ["over: launch.requests = 9 > 8"];
     await perfStreakFollow("v4.0.0", shaOf("v4.0.0"), ["launch.requests"], lines, q.d, "2026-11-12");
@@ -1080,7 +1088,74 @@ describe("tag-ci: a worsening that stays (perf streak)", () => {
     await perfStreakFollow("v5.0.0", shaOf("v5.0.0"), ["launch.requests"], lines, q.d, "2026-11-12");
     await perfStreakFollow("v5.0.0", shaOf("v5.0.0"), ["launch.requests"], lines, q.d, "2026-11-12");
     expect(q.open).toHaveLength(1);
-    expect(q.comments.map((c) => c.body)).toEqual([`v5.0.0（${shaOf("v5.0.0").slice(0, 7)}）でも続いた`]);
+    expect(q.comments).toEqual([]);
+    expect(q.closed).toEqual([]);
+  });
+
+  describe("an open request closes when its key is out of the last 3 results (through tagCi)", () => {
+    const key = "launch.requests";
+    const lines = [over(key)];
+    const seeded = (f: ReturnType<typeof fake>, keys = [key]) => {
+      const q = requests(f);
+      for (const k of keys) {
+        q.open.push({ ref: `#${100 + q.open.length}`, title: perfStreakTitle(k) }), q.bodies.push("## 要望\n");
+      }
+      const onPerfStreak: TagCiDeps["onPerfStreak"] = (tag, sha, ks, ls, earlier, newest) => perfStreakFollow(tag, sha, ks, ls, q.d, "2026-12-08", earlier, newest);
+      return { q, d: { ...f.d, onPerfStreak } };
+    };
+    const run = (d: TagCiDeps) => tagCi(d, "o/r", "/repo", CACHE, NO_HOST);
+    const sha7 = (t: string) => shaOf(t).slice(0, 7);
+
+    test("3 results without the key close it once, naming the 3 tags, even when the run has no warning", async () => {
+      const { q, d } = seeded(fake([{ tag: "v3.0.0", body: "" }, { tag: "v2.0.0", body: marked("v2.0.0") }, { tag: "v1.0.0", body: marked("v1.0.0") }]));
+      await run(d);
+      expect(q.closed).toHaveLength(1);
+      expect(q.closed[0]!.ref).toBe("#100");
+      for (const t of ["v3.0.0", "v2.0.0", "v1.0.0"]) expect(q.closed[0]!.body).toContain(`${t}（${sha7(t)}）`);
+      expect(q.comments).toEqual([]);
+    });
+
+    test("the key in the run's warning or in one of the 2 results before it keeps the request open", async () => {
+      for (const tags of [
+        [{ tag: "v3.0.0", body: "", fail: perfFail }, { tag: "v2.0.0", body: marked("v2.0.0") }, { tag: "v1.0.0", body: marked("v1.0.0") }],
+        [{ tag: "v3.0.0", body: "" }, { tag: "v2.0.0", body: marked("v2.0.0") }, { tag: "v1.0.0", body: marked("v1.0.0", lines) }],
+        [{ tag: "v3.0.0", body: "" }, { tag: "v2.0.0", body: marked("v2.0.0", lines) }, { tag: "v1.0.0", body: marked("v1.0.0") }],
+      ]) {
+        const { q, d } = seeded(fake(tags));
+        await run(d);
+        expect(q.closed).toEqual([]);
+        expect(q.comments).toEqual([]);
+      }
+    });
+
+    test("fewer than 3 readable results close nothing", async () => {
+      const { q, d } = seeded(fake([{ tag: "v3.0.0", body: "" }, { tag: "v2.0.0", body: marked("v2.0.0") }, { tag: "v1.0.0", body: null }]));
+      await run(d);
+      expect(q.closed).toEqual([]);
+    });
+
+    test("a walk back closes nothing: the older tags' windows never close, and the newest's fail at bun test is not counted as measuring perf", async () => {
+      const { q, d } = seeded(fake([{ tag: "v5.0.0", body: "", fail: testFail }, { tag: "v4.0.0", body: "" }, { tag: "v3.0.0", body: marked("v3.0.0") }, { tag: "v2.0.0", body: marked("v2.0.0") }]));
+      await run(d);
+      expect(q.closed).toEqual([]);
+    });
+
+    test("a close that fails is logged and the other request is still closed; the run's result stands", async () => {
+      const { q, d } = seeded(fake([{ tag: "v3.0.0", body: "" }, { tag: "v2.0.0", body: marked("v2.0.0") }, { tag: "v1.0.0", body: marked("v1.0.0") }]), [key, "bundle"]);
+      const close = q.d.close;
+      q.d.close = async (ref, body) => (ref === "#100" ? Promise.reject(new Error("app down")) : close(ref, body));
+      const out = await run(d);
+      expect(out.map((e) => e.result)).toEqual(["pass"]);
+      expect(q.closed.map((c) => c.ref)).toEqual(["#101"]);
+    });
+
+    test("after a close the same key 3 in a row files a new request, once", async () => {
+      const { q, d } = seeded(fake([{ tag: "v4.0.0", body: "" }, { tag: "v3.0.0", body: marked("v3.0.0") }, { tag: "v2.0.0", body: marked("v2.0.0") }]));
+      await run(d);
+      const again = seeded(fake([{ tag: "v7.0.0", body: "", fail: perfFail }, { tag: "v6.0.0", body: marked("v6.0.0", lines) }, { tag: "v5.0.0", body: marked("v5.0.0", lines) }]), []);
+      await run(again.d);
+      expect(again.q.open.map((o) => o.title)).toEqual([perfStreakTitle(key)]);
+    });
   });
 
   test("perfStreakFollow's request names each tag of the streak with its line for the key", async () => {
