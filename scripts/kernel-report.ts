@@ -32,11 +32,11 @@ export const SKILLS_PREFIX = 8;
 export type ReasonKind = "button" | "auto" | "returned" | "other" | "none";
 
 /** The words a button writes as its reason; `backlog stage <x>` (the stage buttons) is read by its prefix. */
-const isButton = (reason: string) => reason === "direct button" || reason === "baseline button" || reason === "drive button" || reason.startsWith("backlog stage ");
+const isButton = (reason: string) => reason === "direct button" || reason === "baseline button" || reason === "drive button" || reason === "bundle button" || reason.startsWith("backlog stage ");
 
 /**
  * Who chose the process, from `processReason` (the words the choosers write): the button (`direct button`, `baseline button`, `drive button`,
- * `backlog stage <action>`), the automatic choice (`auto direct: …` / `auto pipeline: …`), a direct Task sent back to the
+ * `bundle button`, `backlog stage <action>`), the automatic choice (`auto direct: …` / `auto pipeline: …`), a direct Task sent back to the
  * pipeline (`direct returned`). No reason recorded (no provenance, or none named) is `none`; any other text is `other`.
  */
 export function reasonKind(reason: string | null | undefined): ReasonKind {

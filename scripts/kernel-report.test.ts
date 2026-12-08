@@ -91,6 +91,7 @@ test("reasonKind reads the words the choosers write", () => {
   expect(reasonKind("direct button")).toBe("button");
   expect(reasonKind("baseline button")).toBe("button");
   expect(reasonKind("backlog stage to-pbi")).toBe("button");
+  expect(reasonKind("bundle button")).toBe("button");
   expect(reasonKind("auto direct: 本文 120 字 ≤ 400")).toBe("auto");
   expect(reasonKind("auto pipeline: 本文が長い")).toBe("auto");
   expect(reasonKind("direct returned")).toBe("returned");
