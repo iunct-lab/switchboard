@@ -482,7 +482,7 @@ function Decision(props: { item: BacklogItem; folded?: boolean; onAnswered: (ite
           {d.issue !== props.item.number && (
             // asked on one of the in-progress PBI's Tasks; the answer goes there
             <div className="task-decision">
-              <IssueLink url={props.item.url.replace(/\/issues\/\d+$/, `/issues/${d.issue}`)}>
+              <IssueLink workspaceId={props.item.workspaceId} number={d.issue} url={props.item.url.replace(/\/issues\/\d+$/, `/issues/${d.issue}`)}>
                 Task #{d.issue}
               </IssueLink>{" "}
               {t(m.taskDecision)}
@@ -582,7 +582,7 @@ function Waits(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; 
       return (
         <Fragment key={w.number}>
           {n > 0 && t(m.listSep)}
-          <IssueLink url={waitUrl(row, w)}>
+          <IssueLink workspaceId={row.workspaceId} number={w.number} url={waitUrl(row, w)}>
             {r.ref}
           </IssueLink>
           {t(m.paren, { text: r.state })}
@@ -607,7 +607,7 @@ function Waits(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; 
               {t(m.chainVia, { n: s.via.number })}{" "}
               {s.parent ? (
                 <>
-                  <IssueLink url={s.parent.url}>
+                  <IssueLink workspaceId={s.parent.workspaceId} number={s.parent.number} url={s.parent.url}>
                     #{s.parent.number}
                   </IssueLink>{" "}
                   {t(m.chainWaits)}
@@ -640,7 +640,7 @@ function Prereqs(props: { item: BacklogItem }) {
             {p.via.map((v, k) => (
               <Fragment key={v.number}>
                 {k > 0 && t(m.listSep)}
-                <IssueLink url={v.url}>
+                <IssueLink workspaceId={props.item.workspaceId} number={v.number} url={v.url}>
                   {k === 0 ? "Task " : ""}#{v.number}
                 </IssueLink>
               </Fragment>
@@ -649,7 +649,7 @@ function Prereqs(props: { item: BacklogItem }) {
             {t(m.prereqOf)}
           </>
         )}
-        <IssueLink url={p.url}>
+        <IssueLink workspaceId={props.item.workspaceId} number={p.number} url={p.url}>
           {p.ref}
         </IssueLink>
         {p.after}
@@ -771,7 +771,7 @@ function ListRow(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean
           {open ? "▼" : "▶"}
         </button>
         <span className="t">
-          <IssueLink url={i.url}>#{i.number}</IssueLink> {i.title}
+          <IssueLink workspaceId={i.workspaceId} number={i.number} url={i.url}>#{i.number}</IssueLink> {i.title}
         </span>
         <span className="m workspace">{i.workspaceName}</span>
         {i.tasks && <span className="m num">Task {i.tasks.done}/{i.tasks.total}</span>}
@@ -827,7 +827,7 @@ function Tile(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; n
   const label = t(open ? m.closeTile : m.openTile);
   return (
     <div className="backlog-tile" data-issue={i.url}>
-      <IssueLink className="t" url={i.url}>
+      <IssueLink className="t" workspaceId={i.workspaceId} number={i.number} url={i.url}>
         #{i.number} {i.title}
       </IssueLink>
       <div className="row">
@@ -887,7 +887,7 @@ function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: nu
           {i ? (
             <>
               <div className="queue-title">
-                <SelectBox item={i} /> <IssueLink url={i.url}>#{i.number}</IssueLink> {i.title}
+                <SelectBox item={i} /> <IssueLink workspaceId={i.workspaceId} number={i.number} url={i.url}>#{i.number}</IssueLink> {i.title}
               </div>
               <div className="queue-facts">
                 <span>{queueFacts(i)}</span>
@@ -1017,6 +1017,8 @@ function QueueView(props: { queue: BacklogQueue; items: BacklogItem[]; inView: (
     />
   );
   const note = queue.lastNote ? noteSummary(queue.lastNote) : null;
+  // the workspace a note line starts with (`<name>: `); `noteParts` links only a line whose name is one workspace's
+  const noteWorkspace = (l: string) => items.find((i) => i.workspaceName === /^([^:：]+)[:：] /.exec(l)?.[1])?.workspaceId ?? "";
   // a holder line (`PR #n が k 件を止めている`) also opens the Task of the PBI that moves it
   const holder = (l: string) => {
     const o = holderOwner(l, items, (ws) => noteUrlOf(items, ws));
@@ -1056,7 +1058,7 @@ function QueueView(props: { queue: BacklogQueue; items: BacklogItem[]; inView: (
                     typeof p === "string" ? (
                       <Fragment key={k}>{p}</Fragment>
                     ) : (
-                      <IssueLink key={k} url={p.url}>
+                      <IssueLink key={k} workspaceId={noteWorkspace(l)} number={p.number} url={p.url}>
                         {p.text}
                       </IssueLink>
                     ),
@@ -1429,7 +1431,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
                   // a card, not a row: the whole title is the link, then the question and the answer box
                   <div key={key(i)} className="decision-card">
                     <h5 className="backlog-item">
-                      <IssueLink url={i.url}>
+                      <IssueLink workspaceId={i.workspaceId} number={i.number} url={i.url}>
                         #{i.number} {i.title}
                       </IssueLink>{" "}
                       <span className="m workspace">{i.workspaceName}</span>

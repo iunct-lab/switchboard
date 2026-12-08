@@ -45,7 +45,7 @@ function seed(db: Db, id: string, status: TaskStatus, end: number, opts: { endsO
   ];
   if (!opts.endsOnAssistant) evs.push({ t: "session.end", status: "ok", summary: "final" });
   evs.forEach((ev, i) => db.appendEventAt(id, ev, end - (evs.length - 1 - i) * 100));
-  db.insertLedger({ taskId: id, runner: "claude", model: null, inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.5, billedUsd: 0.5, source: "reported", ts: end });
+  db.insertLedger({ taskId: id, runner: "claude", model: null, inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.5, billedUsd: 0.5, billing: "console", source: "reported", ts: end });
   db.upsertEval({ taskId: id, source: "human", by: "u", rubric: null, json: { rating: 4 }, ts: end });
 }
 

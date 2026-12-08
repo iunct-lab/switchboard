@@ -4,6 +4,7 @@ import { createClaudeHistoryParser, hasPendingEnd, serializeHistoryState, type T
 import type { EventEnvelope, HistoryScanResult, HistorySession, HistoryStatus, PricingTable, ServerMessage, Task, Workspace } from "@switchboard/protocol";
 import { Db, newId } from "./db.ts";
 import { otherMachineOf } from "./machine.ts";
+import { readBuiltinModel, type ModelReader } from "./model-id.ts";
 import { ledgerRowFor } from "./pricing.ts";
 
 export interface HistoryImporterOptions {
@@ -12,6 +13,8 @@ export interface HistoryImporterOptions {
   /** Interval between passes; 0 = only at boot and on request. */
   pollMs: number;
   pricing?: () => PricingTable;
+  /** How a model id is read for the billing kind of an imported usage; unset = the built-in adapters' reading. */
+  readModel?: ModelReader;
   broadcast?: (msg: ServerMessage) => void;
   /** A task whose runner process Switchboard holds right now: its log is being written by that process, leave it alone. */
   isLive?: (taskId: string) => boolean;
@@ -332,7 +335,7 @@ export class HistoryImporter {
       const t = task;
       for (const e of events) {
         envelopes.push(this.db.appendEventAt(t.id, e.ev, e.ts));
-        if (e.ev.t === "usage") this.db.insertLedger(ledgerRowFor(table, t, e.ev, e.ts));
+        if (e.ev.t === "usage") this.db.insertLedger(ledgerRowFor(table, this.opts.readModel ?? readBuiltinModel, t, e.ev, e.ts));
       }
       this.db.upsertHistoryImport({ sessionId, taskId: t.id, path, offset: next, state, importedAt: Date.now() });
       if (events.length > 0) {

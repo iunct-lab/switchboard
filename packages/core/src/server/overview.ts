@@ -12,7 +12,7 @@ import type { ServerContext, ServerContextInit, SummaryRun } from "./context.ts"
  * touches the Task, its turn or its cost limits. When the record ends where a turn ended, the answer also says what the person is asked
  * (`ask`). `force`: made again from the newest record even when none is new (the daemon's start, for a summary made before `ask` was read).
  */
-export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "adapterMap" | "runnerChoice" | "suggestDir" | "judgeStop" | "pricingTable" | "loginKindOf" | "opts" | "summarizing" | "summaryCalls" | "summaryWaiting" | "summarizeNow">, taskId: string, opts: { force?: boolean } = {}): Promise<SummaryRun> {
+export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "adapterMap" | "runnerChoice" | "suggestDir" | "judgeStop" | "pricingTable" | "readModel" | "loginKindOf" | "opts" | "summarizing" | "summaryCalls" | "summaryWaiting" | "summarizeNow">, taskId: string, opts: { force?: boolean } = {}): Promise<SummaryRun> {
   const t = sc.db.getTask(taskId);
   if (!t || t.executionMode === "cloud" || t.shadowOf) return { ok: true };
   if (sc.summarizing !== null) {
@@ -38,7 +38,7 @@ export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "
     }
     const backlog = storedBacklogOf(sc.db, t, events);
     const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
-      if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
+      if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
     };
     const made = await (sc.opts.summarize ?? summarizeTask)(
       { title: t.title, firstRequest: sc.db.firstUserText(taskId) ?? "", backlog, previous, lines, turnEnded: endsAtTurnEnd(events), ...(reread ? { reread } : {}) },

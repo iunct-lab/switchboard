@@ -374,6 +374,11 @@ export class BacklogQueries extends WorkspaceQueries {
     return this.sqlite.query("SELECT * FROM backlog_operations WHERE service = ? AND host = ? AND repository = ? ORDER BY seq").all(repo.service, repo.host, repo.repository).map(rowToBacklogOperation);
   }
 
+  /** The comment operations on one Issue (`issue` = its external id), oldest first, done ones too: the marks on its comments are read from these. */
+  listBacklogCommentOperations(repo: BacklogRepositoryKey, issue: string): BacklogOperation[] {
+    return this.sqlite.query("SELECT * FROM backlog_operations WHERE service = ? AND host = ? AND repository = ? AND issue = ? AND kind = 'comment' ORDER BY seq").all(repo.service, repo.host, repo.repository, issue).map(rowToBacklogOperation);
+  }
+
   /**
    * The comment operations of a repository whose words start with `heading`, oldest first: what the app's own answers
    * are read from (backlog-answers.ts, with the answer heading). Sent ones too; the ones taken back are told apart there.

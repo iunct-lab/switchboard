@@ -7,6 +7,7 @@ import { api } from "../api/index.ts";
 import { ArtifactBody } from "./Artifacts.tsx";
 import { DeviceAuth } from "./DeviceAuth.tsx";
 import { WaitGroups, type WaitFailure } from "./WaitGroups.tsx";
+import { IssueLink } from "./BacklogOwner.tsx";
 import { mcpHintLabel, summarize } from "../approvals.ts";
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
@@ -16,7 +17,7 @@ import { WorkspaceTag } from "./ui.tsx";
 import { asksInScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
-import { askTaskId, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
+import { askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
 /** The 「次回も使う」 form of a card: the range, target, conditions and expiry, and what would be saved. */
 function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setForm: Dispatch<SetStateAction<PolicyForm | null>>; policy: PolicyInput | undefined; answerText: string }) {
@@ -243,7 +244,9 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
       {/* what it is about and the question, before the answer buttons: a card read from its buttons up */}
       {parts.title && (
         <div className="ask-title">
-          {parts.title.href ? (
+          {waitCardPage(x) ? (
+            <IssueLink {...waitCardPage(x)!}>{parts.title.text}</IssueLink>
+          ) : parts.title.href ? (
             <a href={parts.title.href} target="_blank" rel="noreferrer">
               {parts.title.text}
             </a>

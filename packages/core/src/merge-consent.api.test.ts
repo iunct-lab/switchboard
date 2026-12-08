@@ -217,7 +217,7 @@ describe("a reply in the person's own words as a merge grant", () => {
       const kit = () => mergeGranted({ BACKLOG_URL: `${x.b}/api/backlog`, OPS_KIT_TASK_ID: x.t.id }, "o/a", "merge", 12, fetch, HEAD);
       x.c.db.appendEvent(x.t.id, { t: "stop.record", stop: { id: "s1", work: { workspaceId: null, issue: null, taskId: x.t.id }, op: "gh pr merge", target: "PR #12", reason: "permission", evidence: "refused", safety: "before-effect", conditions: [], answer: null, actions: [], state: "waiting", grant: GRANT, at: Date.now() - 30_000 } });
       x.c.db.updateTask(x.t.id, { outcome: "needs_action", budgetUsd: 0.01 });
-      x.c.db.insertLedger({ taskId: x.t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: Date.now() });
+      x.c.db.insertLedger({ taskId: x.t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; grant: string | null }>).find((a) => a.kind === "stop")!;
       expect(ask.grant).toBe(GRANT);
       // the screen's grant button: the reply is refused, the question stays open with its resume failed
@@ -261,7 +261,7 @@ describe("a reply in the person's own words as a merge grant", () => {
         get: () => 0,
         set: () => {
           x.c.db.updateTask(x.t.id, { budgetUsd: 0.01 });
-          x.c.db.insertLedger({ taskId: x.t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: Date.now() });
+          x.c.db.insertLedger({ taskId: x.t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
         },
       });
       expect(await press(ask.id)).toMatchObject({ state: "open", resume: { state: "failed" } });
@@ -299,7 +299,7 @@ describe("a reply in the person's own words as a merge grant", () => {
         get: () => 0,
         set: () => {
           x.c.db.updateTask(x.t.id, { budgetUsd: 0.01 });
-          x.c.db.insertLedger({ taskId: x.t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: Date.now() });
+          x.c.db.insertLedger({ taskId: x.t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
         },
       });
       expect((await post(x.b, `/api/tasks/${x.t.id}/send`, { text: GRANT })).status).toBe(409);

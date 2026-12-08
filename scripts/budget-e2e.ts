@@ -51,7 +51,7 @@ const settingsNow = () => fetch(`${base}/api/settings`).then((r) => r.json() as 
 const ok = (line: string) => console.log(`ok  ${line}`);
 
 const meta = core.db.listWorkspaces().find((w) => w.kind === "meta")!;
-const ledger = (taskId: string, costUsd: number) => core.db.insertLedger({ taskId, runner: "claude", model: "claude-fable-5-1", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, source: "reported", ts: Date.now() });
+const ledger = (taskId: string, costUsd: number) => core.db.insertLedger({ taskId, runner: "claude", model: "claude-fable-5-1", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
 const shots = process.env.SCREENSHOT_DIR;
 const profile = join(home, "chrome");
 const chrome = Bun.spawn([process.env.CHROME_BIN ?? "chromium", "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });

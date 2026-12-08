@@ -157,7 +157,7 @@ export class TaskManager extends TaskSettings {
       runnerSessionId: null, executionMode: input.executionMode ?? "local", cloudSession: null, sourceCloudTaskId: null,
       model: model ?? null,
       routing: suggestion ? { suggested: suggestion.runner, ruleId: suggestion.ruleId, reason: suggestion.reason, overridden: suggestion.runner !== input.runner, suggestedModel: suggestion.model ?? null, chosenModel: model ?? null, llm: suggestion.llm ?? null } : null,
-      budgetUsd: input.budgetUsd ?? (!cloud && isFableModel(model) ? this.defaultFableBudget?.() ?? null : null),
+      budgetUsd: input.budgetUsd ?? (!cloud && isFableModel(model ? this.readModel(input.runner, model) : null) ? this.defaultFableBudget?.() ?? null : null),
       scheduleId: input.scheduleId ?? null,
       permissionMode,
       effort,

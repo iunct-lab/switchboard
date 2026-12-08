@@ -434,6 +434,40 @@ test("stage Tasks are found by their stage column: a renamed one still counts, a
   expect(startedTasks().map((t) => t.title.split(":")[0]).sort()).toContain("#304 実装"); // the plain Task holds no implement slot
 });
 
+test("GET /api/backlog/:number?page=1: with GitHub out of reach it answers the stage Tasks and child Issues; without page=1 page is null; with change=1 it is 400", async () => {
+  const fake = fakeGh();
+  const down = { on: false };
+  const base = await boot(async (args, cwd) => (down.on ? (fake.calls.push(args), { code: 1, stdout: "", stderr: "HTTP 503" }) : fake.gh(args, cwd)));
+  const at = Date.now() - 60_000;
+  const put = (id: string, workspaceId: string, createdAt: number, action: "complete" | "check") => core!.db.insertTask({ id, workspaceId, title: id, stage: { issue: 305, action }, runner: "claude", cwd: home!, scope: [home!], status: "done", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: createdAt, createdAt, updatedAt: createdAt });
+  put("tsk_old", metaId(), at, "check");
+  put("tsk_new", metaId(), at + 10, "complete");
+  put("tsk_elsewhere", "ws_other", at + 20, "complete");
+  expect((await patch(base, 30501, { fields: { Status: "In progress" } })).status).toBe(202); // a child's stored Status
+  down.on = true;
+  const asked = fake.calls.length;
+  const res = await fetch(`${base}/api/backlog/305?workspaceId=${metaId()}&page=1`);
+  expect(res.status).toBe(200);
+  const detail = (await res.json()) as BacklogIssueDetail;
+  expect(detail.issue.number).toBe(305);
+  expect(detail.issue.body.length).toBeGreaterThan(0);
+  expect(detail.fetchedAt).not.toBeNull();
+  expect(detail.fields).toMatchObject({ Status: "In review" });
+  expect(Object.keys(detail.page!).sort()).toEqual(["children", "stageTasks"]);
+  expect(detail.page!.stageTasks.map((t) => [t.id, t.action])).toEqual([["tsk_new", "complete"], ["tsk_old", "check"]]);
+  expect(detail.page!.children.length).toBe(detail.issue.subIssues.length);
+  expect(detail.page!.children.length).toBeGreaterThan(0);
+  expect(detail.page!.children.map((c) => [c.number, c.status])).toEqual([[30500, null], [30501, "In progress"], [30502, null]]);
+  for (const c of detail.page!.children) expect(c).toMatchObject({ number: expect.any(Number), title: expect.any(String), state: expect.stringMatching(/^(OPEN|CLOSED)$/) });
+  expect(fake.calls.length).toBe(asked); // GitHub was not asked
+  const plain = await detailOf(base, 305);
+  expect(plain.page).toBeNull();
+  expect(plain.issue).toEqual(detail.issue);
+  expect(detail.comments.length).toBeGreaterThan(0);
+  expect(detail.comments).toEqual(plain.comments);
+  expect((await fetch(`${base}/api/backlog/305?workspaceId=${metaId()}&page=1&change=1`)).status).toBe(400);
+});
+
 /* ---------- the kit's common commands on the stored backlog ---------- */
 
 test("ops-kit backlog: reads answer what is stored with GitHub out of reach and no runner; an edit stores what the screen's does; --fresh with GitHub out of reach answers what is stored; no app is exit 2", async () => {

@@ -655,7 +655,7 @@ describe("rate limit: RateLimitResumer", () => {
     expect(statuses(t.id).at(-1)).toContain("再開できるセッションがありません");
     // over budget → dropped with a note (raising the budget and replying is the person's call)
     db.updateTask(t.id, { runnerSessionId: "sess-1", resumeAt: now - 1, resumeReason: null, status: "error", budgetUsd: 0.000001 });
-    db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: now });
+    db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: now });
     expect(await resumer.tick()).toEqual([]);
     expect(db.getTask(t.id)!.resumeAt).toBeNull();
     expect(statuses(t.id).at(-1)).toContain("予算");

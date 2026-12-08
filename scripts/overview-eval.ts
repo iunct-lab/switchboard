@@ -20,6 +20,7 @@ import { OverviewSettings, type AgentEvent, type EventEnvelope, type OverviewNot
 import { createClaudeAdapter } from "../packages/adapters/claude/src/index.ts";
 import { createCodexAdapter } from "../packages/adapters/codex/src/index.ts";
 import { loadPricing, priceUsage } from "../packages/core/src/pricing.ts";
+import { readBuiltinModel } from "../packages/core/src/model-id.ts";
 import { overviewOf } from "../packages/core/src/task-overview.ts";
 import { summarizeTask, summaryLines } from "../packages/core/src/task-summary.ts";
 
@@ -97,7 +98,7 @@ async function replay(events: EventEnvelope[], title: string, c: Candidate, o: {
             step.inputTokens += ev.inputTokens + ev.cacheReadTokens + ev.cacheWriteTokens;
             step.outputTokens += ev.outputTokens;
             // the table's API-equivalent price for every runner, so the candidates are priced alike
-            const p = priceUsage(o.table, ev.model ?? c.model, runner, ev);
+            const p = priceUsage(o.table, readBuiltinModel, ev.model ?? c.model, runner, ev);
             step.costUsd += p.priced ? p.costUsd : (ev.costUsd ?? 0);
           },
           log: (m) => console.error(m),

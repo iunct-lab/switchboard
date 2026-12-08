@@ -5,6 +5,7 @@ import type { Db } from "../db.ts";
 import { sameOrigin } from "../auth.ts";
 import { githubOutage, outageRefusal } from "../forge-outage.ts";
 import { landedTip } from "../landing.ts";
+import { cleanModel } from "../model-id.ts";
 import { noticeTargets } from "../backlog-sync.ts";
 import { heldLine } from "../lease.ts";
 import { DEV_FLOW_OFF } from "../server/helpers.ts";
@@ -17,7 +18,7 @@ import { pendingRejection } from "../asks-rejected.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
-import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, canStartStoredBacklog } from "../backlog-stored.ts";
+import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, canStartStoredBacklog } from "../backlog-stored.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -233,6 +234,9 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         }
         // ?change=1: the workspace's local change of that number, not the Issue (they are numbered apart where the Issues are a service's)
         const asChange = new URL(req.url).searchParams.get("change") === "1";
+        // ?page=1: what a PBI's page reads besides the Issue (its row, its stage Tasks, its child Issues), all from what is stored
+        const asPage = new URL(req.url).searchParams.get("page") === "1";
+        if (asPage && asChange) return sc.bad("page=1 と change=1 は一緒に使えません", 400);
         const detail = readStoredIssue(sc.db, ws, sc.issueRef(req.params.number ?? ""), { importFailed: sc.backlog.importError(ws) !== null, ...(asChange ? { source: changeSourceOf(sc.db, ws.id) } : {}) });
         if (!detail || (asChange && !detail.issue.change)) return sc.bad(asChange ? `変更 #${req.params.number} は保存されていません` : `#${req.params.number} は保存されていません`, 404);
         // a local change's tips, read now: they move with every commit and are not kept
@@ -240,7 +244,9 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         const source = sc.db.getWorkspaceBacklogSource(ws.id);
         const projectFields = source && !syncsGithub(source) ? localProjectFields(ws.path, savedConfigFile(ws.id)) : detail.projectFields;
         // the base a change is judged and merged on: the branch, or where the local merges of it landed (landing.ts)
-        return sc.json({ ...detail, projectFields, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null });
+        const n = detail.issue.number;
+        const page = asPage ? { stageTasks: sc.db.listStageTasks(ws.id, n), children: storedChildren(sc.db, ws, detail.issue.subIssues) } : null;
+        return sc.json({ ...detail, projectFields, page, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null });
       },
       /**
        * Edits it: stored here at once (202, the operations) and sent to GitHub later. Or, with `resolve` alone,
@@ -430,7 +436,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         if (!item) return sc.bad(`#${req.params.number} はバックログにありません`, 404);
         const can = canStartStoredBacklog(item);
         if (!can.ok) return sc.bad(`#${n} は始めません: ${can.why}`, 409);
-        const { action, runner: wantRunner, model: wantModel, effort: wantEffort, process: wantProcess } = parsed.data;
+        const { action, runner: wantRunner, model: rawModel, effort: wantEffort, process: wantProcess } = parsed.data;
+        const wantModel = rawModel === undefined ? undefined : cleanModel(rawModel);
         if (wantRunner && !sc.adapterMap.has(wantRunner)) return sc.bad("ランナーが検出されていません", 409);
         // 閉じる goes with progress.closableByApi (Tasks all closed, 利用者確認 may remain), not with a stage; complete on an in-progress item is backlog-next's resume
         // of a stalled one, started from a waiting row's 続きを始める

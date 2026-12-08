@@ -4,7 +4,7 @@
  * the kit's tools read, and how each stands against GitHub (`syncOf`).
  */
 import { BacklogPullRequestData as PullSchema, type ProceedingQuestion } from "@switchboard/protocol";
-import type { Backlog, BacklogAction, BacklogFetchState, BacklogHeldEdit, BacklogIssueData, BacklogIssueDetail, BacklogItem, BacklogWaitingSubIssue, BacklogProjectItemData, BacklogPullRequestData, BacklogRecord, BacklogSource, BacklogSyncInfo, BacklogSyncState } from "@switchboard/protocol";
+import type { Backlog, BacklogAction, BacklogFetchState, BacklogHeldEdit, BacklogIssueData, BacklogIssueDetail, BacklogIssuePage, BacklogItem, BacklogWaitingSubIssue, BacklogProjectItemData, BacklogPullRequestData, BacklogRecord, BacklogSource, BacklogSyncInfo, BacklogSyncState } from "@switchboard/protocol";
 import type { BacklogOperation, Db } from "./db.ts";
 import { bodyRevisionOf, conflictRevision, withoutMarker } from "./backlog-merge.ts";
 import { CONFIG_FILE, sharedFilesOf } from "../../../ops-kit/src/config.ts";
@@ -416,6 +416,17 @@ export function storedIssueReader(db: Db): StoredIssueReader {
   };
 }
 
+/** The child Issues of a PBI's page as stored (number, title, state, Project Status); a number with no stored Issue is left out. */
+export function storedChildren(db: Db, ws: Pick<BacklogWorkspace, "id">, numbers: number[]): BacklogIssuePage["children"] {
+  const reader = storedIssueReader(db);
+  return numbers.flatMap((n) => {
+    const issue = reader.issue(ws.id, n);
+    if (!issue) return [];
+    const status = reader.fields(ws.id, n)?.Status;
+    return [{ number: n, title: issue.title, state: issue.state, status: typeof status === "string" ? status : null }];
+  });
+}
+
 /**
  * The operation that gave comment `commentId` on the app's screen, as it was given: its operation carries the screen mark, is
  * not one taken in from a work machine (the screen meant is this instance's), and its body is still the comment's (one edited
@@ -458,7 +469,7 @@ export function readStoredIssue(db: Db, ws: Pick<BacklogWorkspace, "id">, ref: n
   const records = shownRecords(db, source);
   // a comment made here is named by its `local:` id before it is sent and by the service's after: both find its operation.
   // Oldest last: one sent again when GitHub is turned on (backlog-enable.ts) keeps the seq it was written with
-  const ops = db.listBacklogOperations(source);
+  const ops = db.listBacklogCommentOperations(source, rec.externalId);
   const written = new Map([...ops].reverse().flatMap((o) => (o.kind === "comment" ? [[o.target, o.seq] as const, ...(o.remoteId ? [[o.remoteId, o.seq] as const] : [])] : [])));
   // the answers the app wrote, by their comment (before it is sent and after), as every reader of who answered counts them
   // An answer on record is shown with the words the app was given, whatever the service's copy says now (rewritten
@@ -482,7 +493,7 @@ export function readStoredIssue(db: Db, ws: Pick<BacklogWorkspace, "id">, ref: n
   });
   return {
     workspaceId: ws.id, issue, bodyRevision: bodyRevisionOf(issue.body), comments: comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
-    fields: item ? (item.remote as BacklogProjectItemData).fields : (create?.project?.fields ?? null), projectFields: source.projectFields ?? [], fetchedAt: rec.fetchedAt, fetchState: rec.fetchState,
+    fields: item ? (item.remote as BacklogProjectItemData).fields : (create?.project?.fields ?? null), projectFields: source.projectFields ?? [], page: null, fetchedAt: rec.fetchedAt, fetchState: rec.fetchState,
     localId: typeof ref === "string" ? ref : rec.externalId.startsWith("local:") ? rec.externalId.slice("local:".length) : null, pending: pending.length,
     held, limits: SYNC_LIMITS, changeRefs: null, waitingSubIssues: waitingChildrenOf(records).get(issue.number) ?? [],
     sync: syncOf(db, all.filter((o) => family.has(o.issue)), { lastSuccessfulSync: freshAt(db.getBacklogRepository(source)?.lastSuccessfulSync ?? null, rec), retryAt: db.getBacklogRepository(source)?.retryAt ?? null, fetchState: rec.externalId.startsWith("local:") && !rec.remote ? "fetched" : rec.fetchState, importFailed: opts.importFailed, now: opts.now ?? Date.now() }),

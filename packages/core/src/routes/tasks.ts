@@ -5,6 +5,7 @@ import { CreateTaskInput, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskSum
 import { createdIssuesOf, deferredOf } from "../db.ts";
 import { measureFootprint } from "../footprint.ts";
 import { skillCommandTitle } from "../suggest-title.ts";
+import { cleanModel } from "../model-id.ts";
 import { evalRequestDraft } from "../evals.ts";
 import { overviewOf, storedBacklogOf } from "../task-overview.ts";
 import { chainFactsOf, pbiChains, pbiHoldOf, waitChains } from "../wait-chain.ts";
@@ -28,7 +29,7 @@ export function afterSeq(raw: string | null): number {
 }
 
 /** The routes under /api/tasks. */
-export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings">): Routes {
+export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "readModel" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings">): Routes {
   /** Under `<home>/releases` (the link the meta workspace is at, and every release directory), followed through links. */
   // the situation from the whole record, with the stored summary and the tool calls it has not read
   const overviewNow = (t: Task): TaskOverview => {
@@ -133,6 +134,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       POST: async (req, srv) => {
         const parsed = CreateTaskInput.safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
+        if (parsed.data.model !== undefined) parsed.data.model = cleanModel(parsed.data.model);
         const cloudWhy = sc.tasks.checkCloudInput(parsed.data);
         if (cloudWhy) return sc.bad(cloudWhy);
         if (parsed.data.executionMode === "cloud" && parsed.data.workspaceId && !sc.db.getWorkspace(parsed.data.workspaceId)) return sc.bad("workspace not found", 404);
@@ -194,7 +196,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           // the task's own runner): asking costs quota, and the Ledger is where that has to show up — also when the
           // task's own runner then fails to start, so it is billed as soon as the row exists.
           const bill = (t: Task) => {
-            if (chosen) for (const u of chosen.usage) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), { id: t.id, runner: chosen.runner, model: u.model ?? null }, u, Date.now(), sc.loginKindOf(chosen.runner)));
+            if (chosen) for (const u of chosen.usage) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: t.id, runner: chosen.runner, model: u.model ?? null }, u, Date.now(), sc.loginKindOf(chosen.runner)));
           };
           const task = input.executionMode === "cloud" ? sc.tasks.create(input, undefined, (t) => { sc.recordProvenance(t, input); bill(t); }) : sc.createRouted(input, bill);
           if (task.permissionMode && sc.adapterMap.get(task.runner)?.permissionModes?.find((m) => m.value === task.permissionMode)?.danger) {
@@ -406,7 +408,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         const model = (await sc.readJson(req, (x) => x as { model?: unknown } | null))?.model;
         if (model !== null && typeof model !== "string") return sc.bad("model must be a string or null");
         try {
-          return sc.json(await sc.tasks.setModel(t.id, model?.trim() || null));
+          return sc.json(await sc.tasks.setModel(t.id, (model === null ? "" : cleanModel(model)) || null));
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e), 409);
         }

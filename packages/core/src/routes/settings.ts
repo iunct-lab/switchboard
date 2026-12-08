@@ -1,12 +1,37 @@
 import { AutoStartKind, type AutoStartChoice, type RunnerId, Settings, SettingsPatch } from "@switchboard/protocol";
 import { claudeCatalog, codexCatalog, hostReaders, modelCandidates, SHIPPED_HIDDEN_MODELS, type CatalogRunner } from "../model-catalog.ts";
 import { parseCron } from "../cron.ts";
-import { subagentModelAlias } from "../backlog-prompt.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { SETTINGS_KEY } from "../server/helpers.ts";
+import { cleanModel } from "../model-id.ts";
+
+type SettingsCtx = Pick<ServerContext, "adapterMap">;
+
+/**
+ * A runner → model map (`defaultModel`, `reviewModel`, `subagentModel`): null removes a runner's row, a blank id is refused. With
+ * `needsModels` the runner must be installed and have a model of its own to choose; without, only claude has the row (the subagent's).
+ * Returns why it is refused, else undefined.
+ */
+function perRunnerModel(sc: SettingsCtx, map: Record<string, string>, patch: Record<string, string | null> | undefined, rule: { needsModels: boolean }): string | undefined {
+  for (const [runner, model] of Object.entries(patch ?? {})) {
+    if (model === null) {
+      delete map[runner];
+      continue;
+    }
+    if (rule.needsModels) {
+      const adapter = sc.adapterMap.get(runner as RunnerId);
+      if (!adapter) return `runner "${runner}" is not installed`;
+      if (!adapter.models) return `runner "${runner}" has no model to choose`;
+    } else if (runner !== "claude" || !sc.adapterMap.has(runner)) return `runner "${runner}" has no subagent model (only claude)`;
+    const id = cleanModel(model);
+    if (id === "") return "model must not be empty (null removes it)";
+    map[runner] = id;
+  }
+  return undefined;
+}
 
 /** The routes under /api/settings. */
-export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "savedModels" | "settings" | "json" | "runnerInfo" | "settingsDefaults" | "strong" | "bad" | "tasks" | "db" | "logOp" | "armPromotionCheck" | "armCliUpdateCheck">): Routes {
+export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "adapterMap" | "savedModels" | "settings" | "json" | "runnerInfo" | "settingsDefaults" | "strong" | "bad" | "tasks" | "db" | "logOp" | "armPromotionCheck" | "armCliUpdateCheck">): Routes {
   return {
     // 「CLI の表を読む」: read only when asked (the claude executable is about 240 MB), never at boot or on a timer
     "/api/settings/model-candidates": {
@@ -43,6 +68,19 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
         const fresh = Settings.parse({});
         const data = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== null)) as { [K in keyof SettingsPatch]: NonNullable<SettingsPatch[K]> };
         for (const key of Object.keys(parsed.data) as (keyof SettingsPatch)[]) if (parsed.data[key] === null) Object.assign(next, { [key]: fresh[key] });
+        // Every model a patch sends is saved as one cleaned id; a blank one stays "" (that runner's CLI default) where a row may be blank
+        const clean = (row: { model?: string } | null | undefined) => {
+          if (row?.model !== undefined) row.model = cleanModel(row.model);
+        };
+        clean(data.routing?.llm);
+        clean(data.judge);
+        clean(data.titles);
+        clean(data.overview);
+        clean(data.autoStart);
+        for (const kind of AutoStartKind.options) clean(data.autoStart?.byKind?.[kind]);
+        if (data.judgeAndChoice?.judgeFallbackModel !== undefined) data.judgeAndChoice.judgeFallbackModel = cleanModel(data.judgeAndChoice.judgeFallbackModel);
+        if (data.newDefaults?.taskModel !== undefined) data.newDefaults.taskModel = cleanModel(data.newDefaults.taskModel);
+        if (data.autoStart?.completeTaskModel !== undefined) data.autoStart.completeTaskModel = cleanModel(data.autoStart.completeTaskModel);
         // A runner a row may be set to: one installed here, or the one that row ships with. A new instance already holds
         // the shipped value whatever is installed (and a whole key sent as null goes back to it), so putting one row
         // back to it is not a new choice — and a card's 既定に戻す must not fail as a whole on a runner this machine lacks.
@@ -70,26 +108,10 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
           if (why) return sc.bad(why);
           next.subagentEffort[runner] = effort;
         }
-        for (const [runner, model] of Object.entries(data.subagentModel ?? {})) {
-          if (model === null) {
-            delete next.subagentModel[runner];
-            continue;
-          }
-          if (runner !== "claude" || !sc.adapterMap.has(runner)) return sc.bad(`runner "${runner}" has no subagent model (only claude)`);
-          if (model.trim() === "") return sc.bad("model must not be empty (null removes it)");
-          next.subagentModel[runner] = model.trim();
-        }
-        for (const [runner, model] of Object.entries(data.defaultModel ?? {})) {
-          if (model === null) {
-            delete next.defaultModel[runner];
-            continue;
-          }
-          const adapter = sc.adapterMap.get(runner as RunnerId);
-          if (!adapter) return sc.bad(`runner "${runner}" is not installed`);
-          if (!adapter.models) return sc.bad(`runner "${runner}" has no model to choose`);
-          if (model.trim() === "") return sc.bad("model must not be empty (null removes it)");
-          next.defaultModel[runner] = model.trim();
-        }
+        const subagentWhy = perRunnerModel(sc, next.subagentModel, data.subagentModel, { needsModels: false });
+        if (subagentWhy) return sc.bad(subagentWhy);
+        const defaultWhy = perRunnerModel(sc, next.defaultModel, data.defaultModel, { needsModels: true });
+        if (defaultWhy) return sc.bad(defaultWhy);
         for (const [runner, effort] of Object.entries(data.defaultEffort ?? {})) {
           if (effort === null) {
             delete next.defaultEffort[runner];
@@ -180,17 +202,8 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
         // Who reads a recheck and an audit: null (handled above) unsets it, back to following the review setting
         if (data.recheckRunner !== undefined) next.recheckRunner = data.recheckRunner;
         // A review job's model and effort, written as defaultModel / defaultEffort are; empty = the Task's default
-        for (const [runner, model] of Object.entries(data.reviewModel ?? {})) {
-          if (model === null) {
-            delete next.reviewModel[runner];
-            continue;
-          }
-          const adapter = sc.adapterMap.get(runner as RunnerId);
-          if (!adapter) return sc.bad(`runner "${runner}" is not installed`);
-          if (!adapter.models) return sc.bad(`runner "${runner}" has no model to choose`);
-          if (model.trim() === "") return sc.bad("model must not be empty (null removes it)");
-          next.reviewModel[runner] = model.trim();
-        }
+        const reviewWhy = perRunnerModel(sc, next.reviewModel, data.reviewModel, { needsModels: true });
+        if (reviewWhy) return sc.bad(reviewWhy);
         for (const [runner, effort] of Object.entries(data.reviewEffort ?? {})) {
           if (effort === null) {
             delete next.reviewEffort[runner];
@@ -279,13 +292,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "opts" | "adapterMap" | "
             if (!choice.runner && !choice.permissionMode && !choice.budgetUsd && !choice.shadow && !choice.model && !choice.effort) delete next.autoStart.byKind[kind];
             else next.autoStart.byKind[kind] = choice;
           }
-          // Task ごとの実装のモデル: a Claude model of claude's list, while 実装 runs on claude. A later runner change keeps it; the start leaves it out then
-          const taskModel = patch.completeTaskModel;
-          if (taskModel) {
-            if ((next.autoStart.byKind.complete?.runner ?? next.autoStart.runner) !== "claude") return sc.bad("Task ごとのモデルは「実装」のランナーが claude のときだけ選べます");
-            const listed = (sc.savedModels("claude") ?? sc.adapterMap.get("claude")?.models ?? []).map((m) => m.value);
-            if (!listed.includes(taskModel) || !subagentModelAlias(taskModel)) return sc.bad(`model "${taskModel}" is not one of claude's`);
-          }
+          // Task ごとの実装のモデル: saved as any model field is; whether it is used is decided at each start (server/start.ts `completeTaskModelFor`)
         }
         // The tunables: a partial patch over the saved group. Read on every use, so the next use takes the new value without a restart.
         const { quotaAndResume: qr, kernel: kn, judgeAndChoice: jc, newDefaults: nd, release: rel, cliUpdate: cu } = data;

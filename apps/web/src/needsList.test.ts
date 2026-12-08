@@ -159,16 +159,18 @@ test("DeferredList: a later confirmation has 確認した and 要対応に戻す
   expect(html).toContain("会話を開く");
 });
 
-test("DeferredList: a PBI's wait row with its last stage Task has one 会話を開く, one without a Task has its title as the PBI's link and no button", () => {
+test("DeferredList: a PBI's wait row with its last stage Task has one 会話を開く, one without a Task has its title as a link to the PBI's page in the app and no button", () => {
   const pbi = { number: 6, title: "待つ PBI", url: "https://github.com/o/r/issues/6" };
-  const wait = (id: string, taskId: string | null) => mk({ id, kind: "wait", needs: "auto", pbi, reason: "PR #5 の完了待ち", source: { label: "#6 の /pbi-complete の release", url: null, taskId } });
+  const wait = (id: string, taskId: string | null) => mk({ id, kind: "wait", needs: "auto", pbi, workspace: { id: "ws_a", name: "a" }, reason: "PR #5 の完了待ち", source: { label: "#6 の /pbi-complete の release", url: null, taskId } });
   const draw2 = (asks: Ask[]) => renderToStaticMarkup(createElement(DeferredList as never, { asks, workspaces: [], onAnswer: async () => undefined, onOpenTask: noop, now: NOW } as never));
   const withTask = draw2([wait("w1", "t_last")]);
   expect(withTask.match(/会話を開く/g)?.length).toBe(1);
   expect(withTask).not.toContain("<a ");
   const without = draw2([wait("w2", null)]);
   expect(without).not.toContain("会話を開く");
-  expect(without).toContain('<a href="https://github.com/o/r/issues/6"');
+  expect(without).toContain('href="/backlog/ws_a/6"');
+  expect(without).not.toContain("github.com");
+  expect(without).not.toContain("_blank");
 });
 
 test("DeferredList shows which criterion each 確認した checks: two put-off confirmations of one PBI each say their own text", () => {

@@ -79,7 +79,7 @@ test("allocation API: GET /api/backlog/allocation returns each workspace's actua
   const now = Date.now();
   const spend = (id: string, workspaceId: string, issue: number | null, costUsd: number, billedUsd: number, ts = now) => {
     core!.db.insertTask({ id, workspaceId, title: id, runner: "claude", cwd: home!, scope: [home!], status: "done", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: issue === null ? null : { issue, action: "complete" }, statusAt: now, createdAt: now, updatedAt: now });
-    core!.db.insertLedger({ taskId: id, runner: "claude", model: null, inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, source: "reported", ts });
+    core!.db.insertLedger({ taskId: id, runner: "claude", model: null, inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing: billedUsd > 0 ? "console" : "claude.ai", source: "reported", ts });
   };
   spend("tsk_alloc_lib", ids.lib!, 304, 20, 0); // a flow Issue of lib
   spend("tsk_alloc_app", ids.app!, 305, 0, 60); // billed only
@@ -365,7 +365,7 @@ describe("pickNext allocation", () => {
 /** A done Task of a workspace that spent `costUsd` in the current window. */
 const spendIn = (id: string, workspaceId: string, costUsd: number) => {
   core!.db.insertTask({ id, workspaceId, title: id, runner: "claude", cwd: home!, scope: [home!], status: "done", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: null, statusAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now() });
-  core!.db.insertLedger({ taskId: id, runner: "claude", model: null, inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, source: "reported", ts: Date.now() });
+  core!.db.insertLedger({ taskId: id, runner: "claude", model: null, inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
 };
 
 /** The Tasks a firing started: not the ones that only carry spend. */

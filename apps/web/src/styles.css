@@ -1147,3 +1147,28 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .ws-band .ws-band-path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-band button { flex: none; white-space: nowrap; }
 @media (max-width: 767px) { .ws-band .ws-band-path { display: none; } .ws-band .ws-band-name { flex: 1 1 0; } .ws-band button { min-height: 44px; } }
+
+/* An Issue's page (components/IssuePage.tsx): the head is a title line and a facts line, each wrapping on a phone. */
+.issue-main { overflow-wrap: anywhere; }
+.issue-page { max-width: 760px; }
+.issue-nav { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.issue-back { padding-left: 0; }
+/* a wide table scrolls inside the page instead of squeezing its cells to a character */
+.issue-page .md table { display: block; overflow-x: auto; max-width: 100%; }
+.issue-page .md td, .issue-page .md th { min-width: 9em; overflow-wrap: normal; vertical-align: top; }
+.issue-title { margin: 4px 0; font-size: 16px; line-height: 1.4; }
+.issue-num { color: var(--ink3); font-weight: 400; }
+.issue-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; }
+.issue-facts .tag { margin-left: 0; font-size: 11px; }
+.issue-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.issue-labels .tag { margin-left: 0; }
+.issue-h { margin: 18px 0 6px; font-size: 13px; }
+.issue-comment { border-top: 1px solid var(--line); padding: 8px 0; }
+.issue-missing { color: var(--amber); }
+.issue-state { display: grid; gap: 2px; }
+.issue-row { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; padding: 6px 0; border-top: 1px solid var(--line); border-radius: 0; background: none; font: inherit; color: var(--ink); cursor: pointer; }
+.issue-row:is(div) { cursor: default; }
+.issue-row-title { flex: 1 1 0; min-width: 0; }
+.issue-num-link { flex: none; padding: 0; }
+.issue-row .m { flex: none; max-width: 40%; text-align: right; white-space: nowrap; }
+@media (max-width: 767px) { .issue-row { min-height: 44px; align-items: center; } }

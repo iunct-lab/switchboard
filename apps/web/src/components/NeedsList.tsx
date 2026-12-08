@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Ask, AskAnswer, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
+import { IssueLink } from "./BacklogOwner.tsx";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
 import { alwaysShown, askTaskId, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, fixWaitLine, fixWaitRows, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, waitRowTarget, type NeedsItem } from "../asks.ts";
@@ -262,7 +263,7 @@ export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen list
         const target = waitRowTarget(r);
         return (
         <div key={r.key} className="needs-row deferred-row" data-deferred={r.key}>
-          <div className="needs-title">{target && "href" in target ? <a href={target.href} target="_blank" rel="noreferrer">{r.title.text}</a> : r.title.text}</div>
+          <div className="needs-title">{target && "issue" in target ? <IssueLink {...target.issue}>{r.title.text}</IssueLink> : r.title.text}</div>
           {r.asks.map((a) => {
             return (
               <div key={a.id} data-ask={a.id}>

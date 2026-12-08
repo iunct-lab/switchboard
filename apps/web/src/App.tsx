@@ -29,6 +29,7 @@ import { archiveBanner } from "./archive.ts";
 import { uplinkSkippedBanner } from "./machine.ts";
 import { watchHealth } from "./healthWatch.ts";
 import { Backlog } from "./components/Backlog.tsx";
+import { IssuePage } from "./components/IssuePage.tsx";
 import { Brief } from "./components/Brief.tsx";
 import { Home } from "./components/Home.tsx";
 import { workspaceRowId } from "./components/WorkspaceCard.tsx";
@@ -46,6 +47,7 @@ import { RecentCheck } from "./components/RecentCheck.tsx";
 import { usePageDropGuard } from "./components/Attachments.tsx";
 import { screenLabel, type View } from "./screen.ts";
 import { pathToWrite, viewFromPath } from "./route.ts";
+import { OpenIssue } from "./issueLink.ts";
 import { rememberRunnerLabels } from "./runners.ts";
 import type { FeedbackTarget } from "./feedbackTarget.ts";
 
@@ -332,6 +334,7 @@ export function App() {
     if (passkeyUrl) location.assign(passkeyUrl);
   }, [passkeyUrl]);
 
+  const openIssue = useCallback((workspaceId: string, number: number) => setView({ name: "issue", workspaceId, number }), []);
   const openTask = useCallback((id: string) => setView({ name: "task", id }), []);
   // 評価をお願い: the Task with its Brief open at 自分の評価. The mark is read by the view effect below, which
   // otherwise closes the Brief on every view change.
@@ -590,6 +593,7 @@ export function App() {
   const runnerOk = useMemo(() => new Set((health?.runners ?? []).filter((r) => r.available).map((r) => r.id)), [health]);
 
   return (
+    <OpenIssue.Provider value={openIssue}>
     <div className="app">
       <RecentCheck />
       <header className="chrome">
@@ -609,7 +613,7 @@ export function App() {
             {t(app.insights)}
           </button>
           {backlogTab && (
-            <button className={view.name === "backlog" ? "on" : ""} onClick={() => setView({ name: "backlog" })}>
+            <button className={view.name === "backlog" || view.name === "issue" ? "on" : ""} onClick={() => setView({ name: "backlog" })}>
               {t(app.backlog)}
             </button>
           )}
@@ -831,6 +835,7 @@ export function App() {
         })()}
         {view.name === "ledger" && <Ledger ledger={ledger} runners={health?.runners ?? []} onOpenTask={openTask} onOpenInsights={() => setView({ name: "evals" })} onError={setError} />}
         {view.name === "evals" && <Evals workspaces={workspaces} workspaceScope={scope} runners={health?.runners} onOpenTask={openTask} onRateTask={rateTask} onError={setError} rev={evalsAnyRev} onImprove={improveFromEvals} openReport={view.report} scope={view.artifacts ? "all" : "reports"} onScope={(s) => setView({ name: "evals", artifacts: s === "all" })} onOpenArtifact={(taskId, artifactId) => setView({ name: "task", id: taskId, artifact: artifactId })} />}
+        {view.name === "issue" && <IssuePage key={`${view.workspaceId}/${view.number}`} workspaceId={view.workspaceId} number={view.number} onBack={() => setView({ name: "backlog" })} onOpenTask={openTask} onOpenIssue={(workspaceId, number) => setView({ name: "issue", workspaceId, number })} />}
         {view.name === "backlog" && <Backlog scope={scope} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} />}
         {view.name === "approvals" && (
           <Approvals
@@ -895,5 +900,6 @@ export function App() {
         )}
       </footer>
     </div>
+    </OpenIssue.Provider>
   );
 }

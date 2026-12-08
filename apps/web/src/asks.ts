@@ -198,15 +198,23 @@ export interface AskRow {
 export const askTaskId = (a: Pick<Ask, "source" | "task">): string | null => a.source.taskId ?? a.task?.id ?? null;
 
 /**
- * Where a row of 待機中 leads to: the Task of its first question that has one, else its PBI's link, else nowhere.
+ * Where a row of 待機中 leads to: the Task of its first question that has one, else its PBI's page in the app, else nowhere.
  * Every place that lists these rows (the rail, Home, 判断待ち) decides the press with this, so they open the same thing.
  */
-export function waitRowTarget(r: Pick<AskRow, "asks" | "title">): { taskId: string } | { href: string } | null {
+export function waitRowTarget(r: Pick<AskRow, "asks">): { taskId: string } | { issue: { workspaceId: string; number: number; url: string } } | null {
   for (const a of r.asks) {
     const taskId = askTaskId(a);
     if (taskId) return { taskId };
   }
-  return r.title.href ? { href: r.title.href } : null;
+  // a notice is not about going to its PBI (its title has no link); a wait, a deferred confirmation, check or stop is
+  const a = r.asks.find((x) => x.kind !== "notice" && x.pbi && x.workspace);
+  return a ? { issue: { workspaceId: a.workspace!.id, number: a.pbi!.number, url: a.pbi!.url } } : null;
+}
+
+/** The PBI page a card of 判断待ち's 待機中 opens from its title: a wait with no Task (as `waitRowTarget` decides); null = the title keeps its link. */
+export function waitCardPage(a: Ask): { workspaceId: string; number: number; url: string } | null {
+  const to = isWaitAsk(a) ? waitRowTarget({ asks: [a] }) : null;
+  return to && "issue" in to ? to.issue : null;
 }
 
 /** What a question is grouped under: its Workspace and PBI, else its Task; one without either (a notice) is alone. */

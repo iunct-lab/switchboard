@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BacklogSyncInfo } from "./backlog.ts";
+import { BacklogAction, TaskStatus } from "./shared.ts";
 
 /**
  * Where a stored backlog record comes from: one repository of one service. The Issue number alone is not an id —
@@ -175,6 +176,17 @@ export const BacklogWaitingSubIssue = z.object({ localId: z.string().nullable(),
 export type BacklogWaitingSubIssue = z.infer<typeof BacklogWaitingSubIssue>;
 
 /**
+ * What a PBI's page reads besides the Issue (`GET /api/backlog/:number?page=1`), all from what is stored: the stage Tasks that ran
+ * on it (newest first, archived ones too) and its child Issues as stored (one not stored is left out). Its row as the list shows
+ * it is not here: the page reads that from the list.
+ */
+export const BacklogIssuePage = z.object({
+  stageTasks: z.array(z.object({ id: z.string(), title: z.string(), status: TaskStatus, action: BacklogAction.nullable(), createdAt: z.number() })),
+  children: z.array(z.object({ number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]), status: z.string().nullable() })),
+});
+export type BacklogIssuePage = z.infer<typeof BacklogIssuePage>;
+
+/**
  * One stored Issue (`GET /api/backlog/:number`): its body and fields, every stored comment (oldest first) and its
  * fields in the workspace's Project (null = not in it). `fetchedAt` = when it was last read; `fetchState` = how.
  */
@@ -212,5 +224,7 @@ export const BacklogIssueDetail = z.object({
   changeRefs: z.object({ head: z.string().nullable(), base: z.string().nullable() }).nullable().default(null),
   /** Its child Tasks kept here and not in GitHub's list of its sub-issues yet; they count in `tasks.total`. */
   waitingSubIssues: z.array(BacklogWaitingSubIssue).default([]),
+  /** What a PBI's page reads; only with `?page=1`, null otherwise. */
+  page: BacklogIssuePage.nullable().default(null),
 });
 export type BacklogIssueDetail = z.infer<typeof BacklogIssueDetail>;

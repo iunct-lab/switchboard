@@ -263,7 +263,7 @@ describe("switchboard tasks", () => {
     db.insertTask(task("d", "#70 別の PBI", null)); // `#70 ` must not match `#7 `
     db.insertTask(task("e", "#9 別", null));
     db.insertTask(task("f", "#7 another repository", null, "other")); // the same number in a repository that is not read
-    const led = (taskId: string, costUsd: number) => db.insertLedger({ taskId, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: costUsd, source: "api", ts: 2000 } as never);
+    const led = (taskId: string, costUsd: number) => db.insertLedger({ taskId, runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: costUsd, billing: costUsd > 0 ? "console" : "claude.ai", source: "api", ts: 2000 } as never);
     led("a", 1.5); led("b", 0.25); led("d", 100);
     db.appendEventAt("a", { type: "log", text: "x" } as never, 5000);
     const read = { pbi: { repo: "o/r", number: 7, title: "", url: "", storyPoints: 3, closedAt: "", stages: {}, userWaitMs: 0, reviewRounds: [], tasks: null } as never, issues: [7, 8] };
@@ -290,7 +290,7 @@ describe("switchboard tasks", () => {
     prov("o7", { process: "p3-bundle", issues: [8] }); // a bundle of a repository that is not read
     db.insertTask(task("b2", "#11 まとめて入れる", null)); // a bundle whose title also ties it to PBI 11: counted once
     prov("b2", { process: "p3-bundle", issues: [11] });
-    db.insertLedger({ taskId: "b1", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 30, billedUsd: 30, source: "api", ts: 2000 } as never);
+    db.insertLedger({ taskId: "b1", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 30, billedUsd: 30, billing: "console", source: "api", ts: 2000 } as never);
     const bundles = bundleTasks(db.sqlite, ["w"]);
     expect(bundles.filter((b) => b.id === "b1").map((b) => ({ id: b.id, issues: b.issues, prs: b.prs.map((p) => p.number) }))).toEqual([{ id: "b1", issues: [7, 11], prs: [5, 6] }]);
     const of = (n: number) => withSwitchboardTasks({ pbi: { repo: "o/r", number: n, title: "", url: "", storyPoints: 3, closedAt: "", stages: {}, userWaitMs: 0, reviewRounds: [], tasks: null, process: null } as never, issues: [n] }, db.sqlite, ["w"], bundles);
@@ -315,7 +315,7 @@ describe("switchboard tasks", () => {
     db.setTaskProvenance("b1", { v: 1, process: { id: "p3-bundle", version: 1 }, processReason: null, issues: [7, 8, 9] } as never);
     db.appendEvent("b1", { t: "tool.call", id: "c1", name: "Bash", summary: "", input: { command: "gh pr create" } } as never);
     db.appendEvent("b1", { t: "tool.result", id: "c1", ok: true, summary: "https://github.com/o/r/pull/5\nhttps://github.com/o/r/pull/6" } as never);
-    db.insertLedger({ taskId: "b1", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 30, billedUsd: 30, source: "api", ts: 2000 } as never);
+    db.insertLedger({ taskId: "b1", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 30, billedUsd: 30, billing: "console", source: "api", ts: 2000 } as never);
     for (const n of [10, 11]) {
       db.insertTask(task(`p${n}`, `#${n} 実装`, null));
       db.setTaskProvenance(`p${n}`, { v: 1, process: { id: "p0-pipeline", version: 1 }, processReason: null } as never);
@@ -336,7 +336,7 @@ describe("switchboard tasks", () => {
     expect(byProcess([of(7, 2, 100)], merged, null)[0]!.revertedPrs).toBeNull(); // not read
     // the cost per SP is of the PBIs that have Story Points only; a type whose Tasks were not read has no cost, not $0
     const noSp = withSwitchboardTasks({ pbi: { repo: "o/r", number: 10, storyPoints: null, closedAt: sec(100), process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [10] }, db.sqlite, ["w"], bundles);
-    db.insertLedger({ taskId: "p10", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 100, billedUsd: 100, source: "api", ts: 2000 } as never);
+    db.insertLedger({ taskId: "p10", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 100, billedUsd: 100, billing: "console", source: "api", ts: 2000 } as never);
     const withCost = withSwitchboardTasks({ pbi: { repo: "o/r", number: 10, storyPoints: null, closedAt: sec(100), process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [10] }, db.sqlite, ["w"], bundles);
     expect(byProcess([of(11, 1, 100), withCost], [], null)[0]).toMatchObject({ process: "p0-pipeline", costUsd: 100, costPerSp: 0, storyPoints: 1 });
     expect(noSp.tasks!.costUsd).toBe(0);

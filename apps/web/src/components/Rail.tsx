@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { peersOf, taskLane, type Ask, type TaskStopMark, type TaskSummary, type TerminalStatus, type Workspace } from "@switchboard/protocol";
 import type { Scope } from "../scope.ts";
+import { IssueLink } from "./BacklogOwner.tsx";
 import { MachineTag, OriginTag, BackgroundTag, ResumeTag, ShadowTag, WaitTag } from "./ui.tsx";
 import { outcomeLabel, terminalMark, waitingRows, waitOwnerLine, waitText } from "../attention.ts";
 import { deferredRowLine, waitRowTarget } from "../asks.ts";
@@ -103,7 +104,7 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
               return target && "taskId" in target ? (
                 <button key={r.key} className={`it ${props.currentTaskId === target.taskId ? "on" : ""}`} onClick={() => props.onOpenTask(target.taskId)} title={r.title.text}>{body}</button>
               ) : target ? (
-                <a key={r.key} className="it" href={target.href} target="_blank" rel="noreferrer" title={r.title.text}>{body}</a>
+                <IssueLink key={r.key} className="it" title={r.title.text} {...target.issue}>{body}</IssueLink>
               ) : (
                 <div key={r.key} className="it" title={r.title.text}>{body}</div>
               );
@@ -167,7 +168,7 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
         return target && "taskId" in target ? (
           <button key={r.key} className={`it ${props.currentTaskId === target.taskId ? "on" : ""}`} onClick={() => props.onOpenTask(target.taskId)} title={r.title.text}>{body}</button>
         ) : target ? (
-          <a key={r.key} className="it" href={target.href} target="_blank" rel="noreferrer" title={r.title.text}>{body}</a>
+          <IssueLink key={r.key} className="it" title={r.title.text} {...target.issue}>{body}</IssueLink>
         ) : (
           <div key={r.key} className="it" title={r.title.text}>{body}</div>
         );

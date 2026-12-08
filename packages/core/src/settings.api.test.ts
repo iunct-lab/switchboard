@@ -325,7 +325,7 @@ describe("core daemon", () => {
     }
   });
 
-  test("complete task model: 同じ by default; PATCH saves a Claude model of claude's list and GET reads it; another runner's 実装, an unknown model or one without a subagent alias is 400; \"\" goes back to 同じ", async () => {
+  test("complete task model: 同じ by default; PATCH saves any id as every model field does (Bedrock forms, another runner's, with 実装 on codex) and GET reads it; \"\" goes back to 同じ", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-task-model-"));
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { lingers: true, models: ["claude-opus-5-5", "claude-sonnet-5-5", "m-plain"] }), fakeAdapter(SCRIPT, { id: "codex", lingers: true, models: ["gpt-6"] })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
@@ -333,17 +333,14 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       expect((await get()).autoStart.completeTaskModel).toBe("");
-      expect((await patch({ autoStart: { completeTaskModel: "claude-sonnet-5-5" } })).status).toBe(200);
-      expect((await get()).autoStart.completeTaskModel).toBe("claude-sonnet-5-5");
-      expect((await patch({ autoStart: { completeTaskModel: "claude-haiku-9" } })).status).toBe(400); // not in claude's list
-      expect((await patch({ autoStart: { completeTaskModel: "m-plain" } })).status).toBe(400); // listed, but no subagent alias
-      expect((await patch({ autoStart: { completeTaskModel: "gpt-6" } })).status).toBe(400); // another runner's
-      // 実装 on codex: no trial there, even with a Claude model
-      expect((await patch({ autoStart: { byKind: { complete: { runner: "codex" } }, completeTaskModel: "claude-opus-5-5" } })).status).toBe(400);
-      expect((await get()).autoStart).toMatchObject({ byKind: {}, completeTaskModel: "claude-sonnet-5-5" }); // a refused PATCH saves nothing
-      // 実装 following 共通 on codex is refused too; "" (同じ) is always accepted
-      expect((await patch({ autoStart: { runner: "codex" } })).status).toBe(200);
-      expect((await patch({ autoStart: { completeTaskModel: "claude-opus-5-5" } })).status).toBe(400);
+      for (const id of ["claude-sonnet-5-5", "jp.anthropic.claude-sonnet-5-5", "global.anthropic.claude-sonnet-5-5", "anthropic.claude-sonnet-5-5", "gpt-6-luna", "claude-haiku-9"]) {
+        expect((await patch({ autoStart: { completeTaskModel: id } })).status).toBe(200);
+        expect((await get()).autoStart.completeTaskModel).toBe(id);
+      }
+      // 実装 on codex, by its own choice or by 共通: still saved
+      expect((await patch({ autoStart: { byKind: { complete: { runner: "codex" } }, completeTaskModel: "jp.anthropic.claude-sonnet-5-5" } })).status).toBe(200);
+      expect((await get()).autoStart).toMatchObject({ byKind: { complete: { runner: "codex" } }, completeTaskModel: "jp.anthropic.claude-sonnet-5-5" });
+      expect((await patch({ autoStart: { runner: "codex", completeTaskModel: "claude-opus-5-5" } })).status).toBe(200);
       expect((await patch({ autoStart: { completeTaskModel: "" } })).status).toBe(200);
       expect((await get()).autoStart.completeTaskModel).toBe("");
     } finally {

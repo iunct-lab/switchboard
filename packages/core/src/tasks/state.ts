@@ -3,10 +3,11 @@
  * the managers whose queue timer is armed.
  */
 import { otherMachineOf, requireOwn } from "../machine.ts";
-import type { AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, PermissionDecision, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, Task, LoginKind } from "@switchboard/protocol";
+import type { AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, PermissionDecision, PricingTable, ModelReading, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, Task, LoginKind } from "@switchboard/protocol";
 import type { AttachmentStore } from "../attachments.ts";
 import type { ArtifactFence, ArtifactStore } from "../artifacts.ts";
 import { Db } from "../db.ts";
+import { readBuiltinModel, type ModelReader } from "../model-id.ts";
 import { MAX_STOP_RESUMES } from "../interrupted.ts";
 import { FenceReader, StopFenceReader } from "../stops.ts";
 import { foreignWorkspaceOf, RunnerConfigUnconfirmed, runnerConfigOf } from "../runner-config.ts";
@@ -128,14 +129,12 @@ export type NewTaskInput = Omit<CreateTaskInput, "executionMode"> & {
 };
 
 /**
- * True for any Fable version (claude-fable-5-1, claude-fable-5-2, ...), with a trailing context tag (`[1m]`), in
- * Amazon Bedrock's form (global.anthropic.claude-fable-5-2) and as the bare alias `fable`. Not for Opus / Sonnet /
- * Haiku or no model. The same reading of the name as `resolveModel` in pricing.ts.
+ * True for any Fable version (claude-fable-5-1, claude-fable-5-2, ...) and the bare alias `fable`, from the model id
+ * as its runner's adapter read it (`ModelReader`: the name without a context tag `[1m]` and Amazon Bedrock's
+ * prefix, global.anthropic.claude-fable-5-2). Not for Opus / Sonnet / Haiku or no model (null).
  */
-export function isFableModel(model: string | null | undefined): boolean {
-  if (!model) return false;
-  const name = model.replace(/\[[^\]]*\]$/, "").replace(/^([a-z]+\.)?(anthropic|openai)\./, "");
-  return name === "fable" || name.startsWith("claude-fable-");
+export function isFableModel(reading: ModelReading | null): boolean {
+  return reading !== null && (reading.name === "fable" || reading.name.startsWith("claude-fable-"));
 }
 
 /** Whether a CLI version `a.b.c` is at least `min`. An unknown version (or no minimum recorded) is not. */
@@ -182,6 +181,10 @@ export interface TaskManagerOptions {
    * user, optionally with the confirm rule that matched so the UI can show why. Absent = ask every time.
    */
   approval?: (task: Task, ask: Extract<AgentEvent, { t: "permission.ask" }>) => { decision: "ask" | "allow"; match?: ApprovalRuleMatch };
+  /** How a model id is read (name, Bedrock's form, alias); unset = the built-in adapters' reading. */
+  readModel?: ModelReader;
+  /** The model id the CLI's subagent alias is pinned to for this Task's start or resume (`StartOptions.aliasModel`); undefined = the alias keeps the CLI's own target. */
+  aliasModelOf?: (task: Task) => string | undefined;
   /** Price table: usage without a reported cost is priced from it; billing decides what counts as 実課金. */
   pricing?: () => PricingTable;
   /** The login the Task's runner is on now (where the bill of its usage goes); undefined = not known, the price table's `billing` decides. */
@@ -283,6 +286,7 @@ export abstract class TaskManagerState {
   protected idleMs: number;
   protected suggest: TaskManagerOptions["suggest"];
   protected approval: TaskManagerOptions["approval"];
+  protected readModel: ModelReader;
   protected pricing: TaskManagerOptions["pricing"];
   protected loginKind: TaskManagerOptions["loginKind"];
   private defaultPermissionMode: TaskManagerOptions["defaultPermissionMode"];
@@ -305,6 +309,7 @@ export abstract class TaskManagerState {
   protected recheckRunner: TaskManagerOptions["recheckRunner"];
   protected mcpServers: TaskManagerOptions["mcpServers"];
   protected bedrock: TaskManagerOptions["bedrock"];
+  protected aliasModelOf: TaskManagerOptions["aliasModelOf"];
   protected maxRunners: () => number;
   protected memoryHeadroom: TaskManagerOptions["memoryHeadroom"];
   protected admissionHold: TaskManagerOptions["admissionHold"];
@@ -336,6 +341,7 @@ export abstract class TaskManagerState {
     this.idleMs = opts.idleMs ?? 10 * 60 * 1000;
     this.suggest = opts.suggest;
     this.approval = opts.approval;
+    this.readModel = opts.readModel ?? readBuiltinModel;
     this.pricing = opts.pricing;
     this.loginKind = opts.loginKind;
     this.defaultPermissionMode = opts.defaultPermissionMode;
@@ -358,6 +364,7 @@ export abstract class TaskManagerState {
     this.recheckRunner = opts.recheckRunner;
     this.mcpServers = opts.mcpServers;
     this.bedrock = opts.bedrock;
+    this.aliasModelOf = opts.aliasModelOf;
     this.maxRunners = opts.maxRunners ?? (() => Infinity);
     this.memoryHeadroom = opts.memoryHeadroom;
     this.admissionHold = opts.admissionHold;
@@ -428,7 +435,8 @@ export abstract class TaskManagerState {
    */
   protected fableBudgetFor(task: Task, before: string | null | undefined): number | null {
     const budget = this.defaultFableBudget?.() ?? null;
-    if (budget === null || task.executionMode === "cloud" || task.budgetUsd !== null || isFableModel(before) || !isFableModel(task.model)) return null;
+    const reading = (model: string | null | undefined) => (model ? this.readModel(task.runner, model) : null);
+    if (budget === null || task.executionMode === "cloud" || task.budgetUsd !== null || isFableModel(reading(before)) || !isFableModel(reading(task.model))) return null;
     return budget;
   }
 

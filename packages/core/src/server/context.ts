@@ -1,4 +1,6 @@
 import type { ReleaseReview } from "../release-review.ts";
+import type { ModelReader } from "../model-id.ts";
+import type { TaskModelUse } from "./start.ts";
 import type { ServerWebSocket } from "bun";
 import type { DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, LlmRoutingSettings, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
 import type { CoreConfig, UplinkConfig } from "../config.ts";
@@ -117,14 +119,16 @@ export interface ServerContext {
   readonly adviceRunning: Set<Promise<void>>;
   readonly runRoutingAdvice: (taskId: string, ctx: RoutingContext) => void;
   readonly recordProvenance: (t: Task, input: { process?: string; processReason?: string; issues?: number[]; }) => void;
-  readonly defaultBudgetFor: (model: string | null | undefined, runner?: RunnerId) => number | null;
-  readonly withDefaultBudget: <T extends { budgetUsd?: number | null; model?: string | null; runner?: RunnerId; }>(given: T) => T;
+  readonly defaultBudgetFor: (model: string | null | undefined, runner: RunnerId) => number | null;
+  readonly withDefaultBudget: <T extends { budgetUsd?: number | null; model?: string | null; runner: RunnerId; }>(given: T) => T;
   readonly createRouted: (given: NewTaskInput & SuggestCtxInput, afterInsert?: (task: Task) => void, deferUntil?: number) => Task;
   readonly pickYourself: (why: string) => Error;
   readonly chooseWorkspace: (input: { title?: string; prompt: string; }) => Promise<{ workspace: Workspace; reason: string; usage: Extract<AgentEvent, { t: "usage"; }>[]; runner: RunnerId; }>;
   readonly approval: ApprovalRules;
   readonly pricing: { table: PricingTable; source: string; problems: string[]; };
   readonly pricingTable: () => PricingTable;
+  /** How a model id is read (name, Bedrock's form, alias): one reader over every adapter. */
+  readonly readModel: ModelReader;
   readonly attachments: AttachmentStore;
   readonly artifacts: ArtifactStore;
   readonly teleportCwds: Set<string>;
@@ -194,7 +198,7 @@ export interface ServerContext {
   readonly startMetaTask: (req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string; }) => Promise<{ task: Task; } | { error: string; status: number; }>;
   readonly upstreamFor: (ws: Workspace, text: string) => { url: string | null; text: string; };
   readonly startRequestTask: (input: { text: string; screen?: string; attachmentIds?: string[]; workspaceId?: string; source?: FeedbackInput["source"]; auto?: boolean; }) => Promise<{ task: Task; } | { upstream: { url: string | null; text: string; }; } | { error: string; status: number; }>;
-  readonly completeTaskModelFor: (runner?: RunnerId) => string;
+  readonly completeTaskModelFor: (runner?: RunnerId) => TaskModelUse;
   readonly activeStageTask: (workspaceId: string, n: number) => Task | null;
   /** The previous automatic Task a start of this item and stage is held for (stage-start-gate.ts), or null: backlog-next says it before it reads GitHub again. */
   readonly autoHeldOf: (ws: Workspace, item: BacklogItem, action: BacklogAction) => { previousTaskId: string } | null;

@@ -1,0 +1,131 @@
+import { expect, test } from "bun:test";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { BacklogIssueDetail, BacklogItem } from "@switchboard/protocol";
+import { issuePageSections } from "./issuePage.ts";
+import { IssueView, type IssueRead } from "./components/IssuePage.tsx";
+
+const SCRIPT = "<script>alert(1)</script>";
+const IMG = "<img src=x onerror=alert(1)>";
+
+const detail = (over: Partial<BacklogIssueDetail["issue"]> = {}, comments: BacklogIssueDetail["comments"] = []): BacklogIssueDetail => ({
+  workspaceId: "ws_1",
+  issue: { number: 7, title: "題", url: "https://github.com/o/r/issues/7", state: "OPEN", stateReason: null, body: "本文", labels: ["type:pbi", "P1"], milestone: null, parent: null, subIssues: [], createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", closedAt: null, ...over },
+  bodyRevision: "r",
+  comments,
+  fields: { Status: "In progress", Priority: "P1", "Story Points": 5 },
+  projectFields: [],
+  fetchedAt: Date.parse("2026-12-08T02:25:00Z"),
+  fetchState: "synced",
+  localId: null,
+  pending: 0,
+  held: [],
+  sync: { state: "synced", lastSuccessfulSync: null, retryAt: null, pending: 0 },
+  limits: "",
+  changeRefs: null,
+  waitingSubIssues: [],
+  page: null,
+}) as BacklogIssueDetail;
+
+const html = (read: IssueRead | null) => renderToStaticMarkup(createElement(IssueView, { read, onBack: () => undefined }));
+const comment = (id: string, body: string, createdAt: string) => ({ id, issue: 7, body, createdAt, seq: null });
+
+test("HTML and scripts in the body and in comments are text: no script or img element is made, the characters stay", () => {
+  const out = html({ kind: "issue", detail: detail({ body: `前\n\n${SCRIPT}\n\n${IMG}` }, [comment("1", `${SCRIPT} ${IMG}`, "2026-12-02T00:00:00Z")]) });
+  expect(out).not.toMatch(/<(script|img)\b/i);
+  expect(out).not.toMatch(/<[^>]*\sonerror=/i);
+  expect(out).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  expect(out).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  // both the body's and the comment's copy are there
+  expect(out.split("&lt;script&gt;").length - 1).toBe(2);
+});
+
+test("the head names the Issue: number, title, type, Status, Priority, points, the time read and a link out; the labels and the comments newest first", () => {
+  const out = html({ kind: "issue", detail: detail({ labels: ["type:pbi", "flow-improvement"] }, [comment("a", "古い", "2026-12-01T00:00:00Z"), comment("b", "新しい", "2026-12-03T00:00:00Z")]) });
+  expect(out).toContain("#7");
+  expect(out).toContain("題");
+  expect(out).toContain(">pbi<");
+  expect(out).toContain("In progress");
+  expect(out).toContain("P1");
+  expect(out).toContain("5 SP");
+  expect(out).toContain("最終取得 12/8 11:25");
+  expect(out).toContain('href="https://github.com/o/r/issues/7"');
+  expect(out).toContain('target="_blank"');
+  expect(out).toContain(">flow-improvement<");
+  expect(out.indexOf("新しい")).toBeLessThan(out.indexOf("古い"));
+});
+
+test("an Issue kept here (no URL) has no link out; a 404 says it is not found and keeps the way back", () => {
+  expect(html({ kind: "issue", detail: detail({ url: "" }) })).not.toContain("GitHub で開く");
+  const missing = html({ kind: "missing" });
+  expect(missing).toContain("見つからない");
+  expect(missing).toContain("← Backlog");
+  expect(missing).not.toContain("本文");
+});
+
+const withPage = (page: BacklogIssueDetail["page"]): BacklogIssueDetail => ({ ...detail(), page });
+const PAGE: BacklogIssueDetail["page"] = {
+  stageTasks: [
+    { id: "task_a", title: "実装 #7", status: "done", action: "complete", createdAt: 2 },
+    { id: "task_b", title: "確認 #7", status: "waiting", action: "check", createdAt: 1 },
+  ],
+  children: [
+    { number: 11, title: "一つ目", state: "OPEN", status: "In progress" },
+    { number: 12, title: "二つ目", state: "OPEN", status: "Backlog" },
+    { number: 13, title: "三つ目", state: "CLOSED", status: "Done" },
+  ],
+};
+// the fields of a list row that the state reads; the rest is not looked at
+const row = (over: Partial<BacklogItem>): BacklogItem => ({ number: 7, workspaceId: "ws_1", stage: "in-progress", decision: null, waits: [], waitsAt: null, activeTaskId: null, lastTask: null, replyWaiting: false, tasks: { total: 3, done: 1, doneAt: null }, prereqs: [], ...over }) as unknown as BacklogItem;
+
+test("sections: the stage Tasks and children of the page, and the state in the list row's words", () => {
+  const s = issuePageSections(withPage(PAGE), row({ activeTaskId: "task_b" }));
+  expect(s.stageTasks).toEqual([{ id: "task_a", label: "実装 #7", status: "完了" }, { id: "task_b", label: "確認 #7", status: "承認待ち" }]);
+  expect(s.children.map((c) => [c.number, c.status])).toEqual([[11, "In progress"], [12, "Backlog"], [13, "Done"]]);
+  expect(s.state).toEqual(["実装中", "動いている"]);
+  const waiting = issuePageSections(withPage(PAGE), row({ stage: "ready", waitsAt: "2026-12-01T00:00:00Z", waits: [{ kind: "pr", number: 9, state: "pending", reason: "overlap" }] as BacklogItem["waits"] }));
+  expect(waiting.state[0]).toBe("Ready");
+  expect(waiting.state[1]).toContain("待ち: PR #9（");
+  const asks = issuePageSections(withPage(PAGE), row({ stage: "needs-decision", decision: { body: "## 判断待ち\n**問い**: どちらにするか\n**選択肢**:\n- A", at: "x", issue: 7 } }));
+  expect(asks.state).toEqual(["判断待ち", "どちらにするか"]);
+});
+
+test("sections: no row yet is loading; a list that could not be read says so; no row in the list says closed or not listed; no page is empty tables", () => {
+  expect(issuePageSections(withPage(PAGE), undefined).state).toEqual(["読み込み中…"]);
+  expect(issuePageSections(withPage(PAGE), null).state).toEqual(["一覧に無い"]);
+  expect(issuePageSections(withPage(PAGE), "failed").state).toEqual(["一覧を読めなかった"]);
+  expect(issuePageSections({ ...withPage(PAGE), issue: { ...detail().issue, state: "CLOSED" } }, null).state).toEqual(["閉じている"]);
+  const empty = issuePageSections(withPage({ stageTasks: [], children: [] }), null);
+  expect([empty.stageTasks, empty.children]).toEqual([[], []]);
+  const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withPage({ stageTasks: [], children: [] }) }, row: null, onBack: () => undefined }));
+  expect(out.split("なし").length - 1).toBe(2);
+});
+
+/** The elements of a rendered tree that have an onClick and the text under them (IssueView has no hooks, so calling it gives its tree). */
+function clickables(node: ReactNode, found: Array<{ text: string; click: () => void }> = []) {
+  const text = (n: ReactNode): string => (Array.isArray(n) ? n.map(text).join("") : isValidElement(n) ? text((n.props as { children?: ReactNode }).children) : typeof n === "string" || typeof n === "number" ? String(n) : "");
+  const walk = (n: ReactNode): void => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (!isValidElement(n)) return;
+    const p = n.props as { onClick?: () => void; children?: ReactNode };
+    if (p.onClick) found.push({ text: text(p.children), click: p.onClick });
+    walk(p.children);
+  };
+  walk(node);
+  return found;
+}
+
+test("sections: a stage Task row opens that Task, a child's number opens that Issue in the same workspace", () => {
+  const calls: string[] = [];
+  const tree = (IssueView as unknown as (p: Parameters<typeof IssueView>[0]) => ReactElement)({
+    read: { kind: "issue", detail: withPage(PAGE) },
+    row: null,
+    onBack: () => undefined,
+    onOpenTask: (id) => calls.push(`task:${id}`),
+    onOpenIssue: (ws, n) => calls.push(`issue:${ws}:${n}`),
+  });
+  const buttons = clickables(tree);
+  buttons.find((b) => b.text.startsWith("確認 #7"))!.click();
+  buttons.find((b) => b.text === "#12")!.click();
+  expect(calls).toEqual(["task:task_b", "issue:ws_1:12"]);
+});

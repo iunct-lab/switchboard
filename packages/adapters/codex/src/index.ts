@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, ModelOption, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
+import type { AgentEvent, ModelOption, ModelReading, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
 import type { AskForApproval } from "./generated/v2/AskForApproval";
 import type { SandboxMode } from "./generated/v2/SandboxMode";
 import type { SandboxPolicy } from "./generated/v2/SandboxPolicy";
@@ -82,7 +82,15 @@ export const CODEX_MODELS: ModelOption[] = [
  * Bedrock; which models the account can call is decided by IAM.
  */
 const NO_BEDROCK = new Set(["gpt-6-sol"]);
-export const codexBedrockModel = (m: ModelOption): ModelOption | null => (NO_BEDROCK.has(m.value) ? null : { value: m.value.startsWith("openai.") ? m.value : `openai.${m.value}`, label: m.label });
+/** A Codex model id: the name without its region / `openai.` prefix, and whether it was in its Bedrock form. Codex has no alias. */
+export function readCodexModel(id: string): ModelReading {
+  const m = /^(?:[a-z-]+\.)?openai\./.exec(id);
+  return { name: id.slice(m?.[0].length ?? 0), bedrock: m !== null };
+}
+export const codexBedrockModel = (m: ModelOption): ModelOption | null => {
+  const r = readCodexModel(m.value);
+  return NO_BEDROCK.has(r.name) ? null : { value: r.bedrock ? m.value : `openai.${m.value}`, label: m.label };
+};
 
 /**
  * The model name the session reports. On Bedrock a plain id (the config.toml default, or the model app-server
@@ -90,7 +98,7 @@ export const codexBedrockModel = (m: ModelOption): ModelOption | null => (NO_BED
  * Bedrock id at the API price.
  */
 export function bedrockModelName(opts: Pick<StartOptions, "bedrock">, model: string | undefined): string | undefined {
-  return opts.bedrock && model && !/^([a-z]+\.)?openai\./.test(model) ? `openai.${model}` : model;
+  return opts.bedrock && model && !readCodexModel(model).bedrock ? `openai.${model}` : model;
 }
 
 /**
@@ -338,6 +346,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): RunnerAda
     defaultPermissionMode: CODEX_DEFAULT_PERMISSION_MODE,
     models: CODEX_MODELS,
     bedrockModel: codexBedrockModel,
+    readModel: readCodexModel,
     efforts: CODEX_EFFORTS,
     loginArgs: ["login", "--device-auth"],
     logoutArgs: ["logout"],

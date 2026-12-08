@@ -125,15 +125,15 @@ export function noteSummary(lastNote: string): { line: string; rest: number } {
  * Issue / PR of the workspace the line starts with (`<name>: `), found by `urlOf` from one of its Issue URLs. A line
  * whose workspace is not known stays a sentence.
  */
-export function noteParts(line: string, urlOf: (workspaceName: string) => string | null): Array<string | { text: string; url: string }> {
+export function noteParts(line: string, urlOf: (workspaceName: string) => string | null): Array<string | { text: string; number: number; url: string }> {
   const ws = /^([^:：]+)[:：] /.exec(line)?.[1];
   const base = ws ? urlOf(ws) : null;
   if (!base || !/\/(issues|pull)\/\d+$/.test(base)) return [line];
-  const parts: Array<string | { text: string; url: string }> = [];
+  const parts: Array<string | { text: string; number: number; url: string }> = [];
   let last = 0;
   for (const m of line.matchAll(/(Task |PR )?#(\d+)/g)) {
     if (m.index > last) parts.push(line.slice(last, m.index));
-    parts.push({ text: m[0], url: base.replace(/\/(issues|pull)\/\d+$/, `/${m[1] === "PR " ? "pull" : "issues"}/${m[2]}`) });
+    parts.push({ text: m[0], number: Number(m[2]), url: base.replace(/\/(issues|pull)\/\d+$/, `/${m[1] === "PR " ? "pull" : "issues"}/${m[2]}`) });
     last = m.index + m[0].length;
   }
   if (last < line.length) parts.push(line.slice(last));

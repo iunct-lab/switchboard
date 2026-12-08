@@ -2,7 +2,7 @@ import { CloudSession, cloudChildEnv } from "./cloud.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, ModelOption, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, LoginKind, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
+import type { AgentEvent, ModelOption, ModelReading, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, LoginKind, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
 import { QUESTION_DEFERRED_REPLY } from "@switchboard/protocol";
 import { listClaudeCommands } from "./commands.ts";
 import { createClaudeParser, initializeLine, interruptLine, permissionResponseLine, setPermissionModeLine, userMessageLine } from "./parse.ts";
@@ -46,7 +46,14 @@ export const CLAUDE_MODELS: ModelOption[] = [
  */
 // Haiku 4.5 is the one id Bedrock spells with a version (the CLI's own table has `anthropic.claude-haiku-4-5-20251001-v1:0`).
 const BEDROCK_SPELLING: Record<string, string> = { "claude-haiku-4-5": "claude-haiku-4-5-20251001-v1:0" };
-export const claudeBedrockModel = (m: ModelOption): ModelOption => ({ value: /^(global\.|anthropic\.)/.test(m.value) ? m.value : `global.anthropic.${BEDROCK_SPELLING[m.value] ?? m.value}`, label: m.label });
+/** A Claude model id: the name without its region / `anthropic.` prefix and trailing mark (`[1m]`), whether it was in its Bedrock form, and the Agent tool alias it belongs to. */
+export function readClaudeModel(id: string): ModelReading {
+  const m = /^(?:[a-z-]+\.)?anthropic\./.exec(id);
+  const name = id.slice(m?.[0].length ?? 0).replace(/\[[^\]]*\]$/, "");
+  const alias = /^claude-(sonnet|opus|haiku|fable)-/.exec(name)?.[1];
+  return { name, bedrock: m !== null, ...(alias ? { alias } : {}) };
+}
+export const claudeBedrockModel = (m: ModelOption): ModelOption => ({ value: readClaudeModel(m.value).bedrock ? m.value : `global.anthropic.${BEDROCK_SPELLING[m.value] ?? m.value}`, label: m.label });
 
 /** Thinking efforts offered in the UI: the values `claude --effort` takes. */
 export const CLAUDE_EFFORTS: ModelOption[] = ["low", "medium", "high", "xhigh", "max"].map((value) => ({ value, label: value }));
@@ -105,6 +112,12 @@ export function bedrockEnv(opts: Pick<StartOptions, "bedrock">): Record<string, 
  */
 export function telemetryEnv(opts: Pick<StartOptions, "runnerTelemetry">): Record<string, string> {
   return opts.runnerTelemetry ? {} : { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1", DISABLE_AUTOUPDATER: "1" };
+}
+
+/** The full id the Agent tool's alias of `opts.aliasModel` stands for (`ANTHROPIC_DEFAULT_<ALIAS>_MODEL`): only what the user chose for the task. It overrides the parent's same-named variable for that alias only; the others the user set are kept. */
+export function aliasModelEnv(opts: Pick<StartOptions, "aliasModel">): Record<string, string> {
+  const alias = opts.aliasModel ? readClaudeModel(opts.aliasModel).alias : undefined;
+  return alias && opts.aliasModel ? { [`ANTHROPIC_DEFAULT_${alias.toUpperCase()}_MODEL`]: opts.aliasModel } : {};
 }
 
 /** The subagents' thinking effort and model: only what the user chose (`opts.subagentEffort` / `opts.subagentModel`); `childEnv` drops the parent's same-named variables. */
@@ -335,6 +348,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): RunnerA
     defaultPermissionMode: CLAUDE_DEFAULT_PERMISSION_MODE,
     models: CLAUDE_MODELS,
     bedrockModel: claudeBedrockModel,
+    readModel: readClaudeModel,
     efforts: CLAUDE_EFFORTS,
     loginArgs: ["auth", "login"],
     loginApiArgs: ["auth", "login", "--console"],
@@ -370,7 +384,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): RunnerA
 
 /** The environment of the `claude` process: the task's own temp directory is its TMPDIR (the sockets Claude Code makes there are short: the path is `<home>/tmp/<task id>`). */
 export function sessionEnv(opts: StartOptions): Record<string, string> {
-  return childEnv(process.env, { ...opts.env, ...(opts.privateTmp ? { TMPDIR: opts.privateTmp } : {}), ...bedrockEnv(opts), ...subagentEnv(opts), ...telemetryEnv(opts), ...otelEnv(opts) });
+  return childEnv(process.env, { ...opts.env, ...(opts.privateTmp ? { TMPDIR: opts.privateTmp } : {}), ...bedrockEnv(opts), ...subagentEnv(opts), ...aliasModelEnv(opts), ...telemetryEnv(opts), ...otelEnv(opts) });
 }
 
 class ClaudeSession implements RunnerSession {

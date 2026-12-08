@@ -14,10 +14,11 @@ const PATHS = {
   resources: "/resources",
   approvals: "/approvals",
   settings: "/settings",
-} as const satisfies Record<Exclude<View["name"], "task" | "terminal">, string>;
+} as const satisfies Record<Exclude<View["name"], "task" | "terminal" | "issue">, string>;
 
 const TASK = "/task/";
 const TERMINAL = "/terminal/";
+const ISSUE = "/backlog/";
 
 /** The one path segment after a prefix, decoded; null when it is empty, has more segments or a malformed %-escape. */
 function idAfter(path: string, prefix: string): string | null {
@@ -30,9 +31,23 @@ function idAfter(path: string, prefix: string): string | null {
   }
 }
 
+/** `<workspace id>/<number>` after `/backlog/`: exactly two segments, the second a whole number from 1; anything else is no page. */
+function issueAfter(path: string): { workspaceId: string; number: number } | null {
+  const parts = path.slice(ISSUE.length).split("/");
+  if (parts.length !== 2 || !parts[0] || !/^[1-9]\d*$/.test(parts[1]!)) return null;
+  const number = Number(parts[1]);
+  if (!Number.isSafeInteger(number)) return null;
+  try {
+    return { workspaceId: decodeURIComponent(parts[0]), number };
+  } catch {
+    return null;
+  }
+}
+
 export function viewPath(v: View): string {
   if (v.name === "task") return `${TASK}${encodeURIComponent(v.id)}`;
   if (v.name === "terminal") return `${TERMINAL}${encodeURIComponent(v.workspaceId)}`;
+  if (v.name === "issue") return `${ISSUE}${encodeURIComponent(v.workspaceId)}/${v.number}`;
   return PATHS[v.name];
 }
 
@@ -46,6 +61,10 @@ export function viewFromPath(pathname: string): View | null {
   if (path.startsWith(TERMINAL)) {
     const workspaceId = idAfter(path, TERMINAL);
     return workspaceId === null ? null : { name: "terminal", workspaceId };
+  }
+  if (path.startsWith(ISSUE)) {
+    const issue = issueAfter(path);
+    return issue === null ? null : { name: "issue", ...issue };
   }
   const name = (Object.keys(PATHS) as (keyof typeof PATHS)[]).find((k) => PATHS[k] === path);
   return name ? ({ name } as View) : null;

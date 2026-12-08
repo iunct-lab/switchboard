@@ -1,0 +1,127 @@
+import { useEffect, useState } from "react";
+import type { BacklogIssueDetail } from "@switchboard/protocol";
+import { api } from "../api/index.ts";
+import { issueHref } from "../backlogSync.ts";
+import { t } from "../i18n.ts";
+import { backlog as m } from "../i18n/backlog.ts";
+import { issuePageSections, type IssueRow } from "../issuePage.ts";
+import { jstStamp } from "../time.ts";
+import { Markdown } from "./Markdown.tsx";
+
+/** What the page shows of one read: the Issue, nothing stored under that number (404), or a read that failed. */
+export type IssueRead = { kind: "issue"; detail: BacklogIssueDetail } | { kind: "missing" } | { kind: "failed"; error: string };
+
+const stamp = (iso: string): string => {
+  const at = Date.parse(iso);
+  return Number.isNaN(at) ? iso : jstStamp(at);
+};
+
+/** The page's content for a read; the text of the Issue and its comments goes through `Markdown` only. */
+export function IssueView(props: {
+  read: IssueRead | null;
+  /** The PBI's row of the backlog list: undefined = not read yet, null = the list has none, "failed" = the list could not be read. */
+  row?: IssueRow;
+  onBack: () => void;
+  onOpenTask?: (id: string) => void;
+  onOpenIssue?: (workspaceId: string, number: number) => void;
+}) {
+  const { read } = props;
+  // the way back, and the link out beside it when there is one: the head under it stays a title and a line of facts
+  const nav = (href: string | null) => (
+    <div className="issue-nav">
+      <button className="ghost link issue-back" onClick={props.onBack}>
+        {t(m.pageBack)}
+      </button>
+      {href && (
+        <a href={href} target="_blank" rel="noopener noreferrer">
+          {t(m.pageOpenGithub)}
+        </a>
+      )}
+    </div>
+  );
+  if (!read) return <div className="issue-page">{nav(null)}<p className="hint">{t(m.loading)}</p></div>;
+  if (read.kind === "missing") return <div className="issue-page">{nav(null)}<p className="issue-missing">{t(m.pageMissing)}</p></div>;
+  if (read.kind === "failed") return <div className="issue-page">{nav(null)}<p className="issue-missing">{t(m.pageReadFailed, { error: read.error })}</p></div>;
+  const { issue, fields, comments, fetchedAt } = read.detail;
+  const href = issueHref(issue.url);
+  const type = issue.labels.find((l) => l.startsWith("type:"))?.slice("type:".length);
+  const labels = issue.labels.filter((l) => !l.startsWith("type:"));
+  const status = fields?.Status;
+  const priority = fields?.Priority;
+  const points = fields?.["Story Points"];
+  const sections = issuePageSections(read.detail, props.row);
+  const newestFirst = comments.map((c, i) => ({ c, i })).sort((a, b) => Date.parse(b.c.createdAt) - Date.parse(a.c.createdAt) || b.i - a.i).map((x) => x.c);
+  return (
+    <div className="issue-page">
+      {nav(href)}
+      <h2 className="issue-title">
+        <span className="issue-num">#{issue.number}</span> {issue.title}
+      </h2>
+      <div className="issue-facts m">
+        {type && <span className="tag issue-type">{type}</span>}
+        {status != null && status !== "" && <span>{status}</span>}
+        {priority != null && priority !== "" && <span>{priority}</span>}
+        {points != null && points !== "" && <span>{t(m.pageSp, { n: String(points) })}</span>}
+        <span>{fetchedAt === null ? t(m.pageNotFetched) : t(m.pageFetched, { time: jstStamp(fetchedAt) })}</span>
+      </div>
+      {labels.length > 0 && <div className="issue-labels">{labels.map((l) => <span key={l} className="tag">{l}</span>)}</div>}
+      <h3 className="issue-h">{t(m.pageState)}</h3>
+      <div className="issue-state">{sections.state.map((line, i) => <div key={i}>{line}</div>)}</div>
+      <h3 className="issue-h">{t(m.pageStageTasks)}</h3>
+      {sections.stageTasks.length === 0 && <p className="hint">{t(m.pageNone)}</p>}
+      {sections.stageTasks.map((x) => (
+        <button key={x.id} className="ghost issue-row" onClick={() => props.onOpenTask?.(x.id)}>
+          <span className="issue-row-title">{x.label}</span>
+          <span className="m">{x.status}</span>
+        </button>
+      ))}
+      <h3 className="issue-h">{t(m.pageChildren)}</h3>
+      {sections.children.length === 0 && <p className="hint">{t(m.pageNone)}</p>}
+      {sections.children.map((c) => (
+        <div key={c.number} className="issue-row">
+          <button className="ghost link issue-num-link" onClick={() => props.onOpenIssue?.(read.detail.workspaceId, c.number)}>#{c.number}</button>
+          <span className="issue-row-title">{c.title}</span>
+          <span className="m">{c.status}</span>
+        </div>
+      ))}
+      <h3 className="issue-h">{t(m.pageBody)}</h3>
+      {issue.body.trim() ? <Markdown text={issue.body} /> : <p className="hint">{t(m.pageNoBody)}</p>}
+      <h3 className="issue-h">{t(m.pageComments)}</h3>
+      {newestFirst.length === 0 && <p className="hint">{t(m.pageNoComments)}</p>}
+      {newestFirst.map((c) => (
+        <div key={c.id} className="issue-comment">
+          <div className="m">{stamp(c.createdAt)}</div>
+          <Markdown text={c.body} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One Issue of a Workspace's backlog as a page: `/backlog/<workspace id>/<number>`, read from what Switchboard stores. */
+export function IssuePage(props: { workspaceId: string; number: number; onBack: () => void; onOpenTask: (id: string) => void; onOpenIssue: (workspaceId: string, number: number) => void }) {
+  const [read, setRead] = useState<IssueRead | null>(null);
+  const [row, setRow] = useState<IssueRow>(undefined);
+  useEffect(() => {
+    let live = true;
+    setRead(null);
+    setRow(undefined);
+    api
+      .backlogIssuePage(props.workspaceId, props.number)
+      .then((detail) => live && setRead({ kind: "issue", detail }))
+      .catch((e: { status?: number; message?: string }) => live && setRead(e.status === 404 ? { kind: "missing" } : { kind: "failed", error: String(e.message ?? e) }));
+    // the row is the list's own (computing one needs the whole list), so it comes after the page and fills the state in
+    api
+      .backlog()
+      .then((b) => live && setRow(b.items.find((i) => i.workspaceId === props.workspaceId && i.number === props.number) ?? null))
+      .catch(() => live && setRow("failed"));
+    return () => {
+      live = false;
+    };
+  }, [props.workspaceId, props.number]);
+  return (
+    <main className="main issue-main">
+      <IssueView read={read} row={row} onBack={props.onBack} onOpenTask={props.onOpenTask} onOpenIssue={props.onOpenIssue} />
+    </main>
+  );
+}

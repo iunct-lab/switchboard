@@ -175,9 +175,9 @@ export function waitChain(item: BacklogItem, items: BacklogItem[]): Array<{ dept
  * moves (only opened), stopped = how its last one ended, null = it has none, "unknown" = the PBI is not in the list
  * (closed, or not a backlog item).
  */
-export function pbiOwner(n: number, title: string | null, row: BacklogItem, items: BacklogItem[]): { pbi: { number: number; title: string; url: string }; task: { id: string; running: boolean; label: string } | null | "unknown" } {
+export function pbiOwner(n: number, title: string | null, row: BacklogItem, items: BacklogItem[]): { pbi: { workspaceId: string; number: number; title: string; url: string }; task: { id: string; running: boolean; label: string } | null | "unknown" } {
   const owner = items.find((i) => i.workspaceId === row.workspaceId && i.number === n);
-  const pbi = { number: n, title: owner?.title ?? title ?? "", url: row.url.replace(/\/issues\/\d+$/, `/issues/${n}`) };
+  const pbi = { workspaceId: row.workspaceId, number: n, title: owner?.title ?? title ?? "", url: row.url.replace(/\/issues\/\d+$/, `/issues/${n}`) };
   if (!owner) return { pbi, task: "unknown" };
   const last = owner.lastTask;
   // the last Task may have started between the two lookups of one read: running / waiting is moving (inProgressState)
@@ -198,7 +198,7 @@ export function waitOwner(w: Wait, row: BacklogItem, items: BacklogItem[]): (Ret
 }
 
 /** One prerequisite as a row names it: its link, and what follows the number (`（未完）` / ` 取り下げ`). */
-export interface PrereqPart { ref: string; url: string; after: string; /** The first Tasks that name it (`PREREQ_VIA_SHOWN`); `[]` = the PBI's own. */ via: Array<{ number: number; url: string }>; /** How many more Tasks name it. */ moreVia: number }
+export interface PrereqPart { ref: string; number: number; url: string; after: string; /** The first Tasks that name it (`PREREQ_VIA_SHOWN`); `[]` = the PBI's own. */ via: Array<{ number: number; url: string }>; /** How many more Tasks name it. */ moreVia: number }
 
 /** How many of the Tasks naming one prerequisite a row lists by number; the rest are a count. */
 export const PREREQ_VIA_SHOWN = 2;
@@ -212,7 +212,7 @@ export const PREREQ_VIA_SHOWN = 2;
 export function prereqLine(item: BacklogItem): { waiting: PrereqPart[]; stuck: PrereqPart[]; confirming: PrereqPart[] } {
   const at = (n: number, pr = false) => item.url.replace(/\/issues\/\d+$/, `/${pr ? "pull" : "issues"}/${n}`);
   const part = (p: BacklogItem["prereqs"][number], after: string): PrereqPart => ({
-    ref: `${p.kind === "pr" ? "PR " : ""}#${p.number}`, url: at(p.number, p.kind === "pr"), after, via: p.via.slice(0, PREREQ_VIA_SHOWN).map((n) => ({ number: n, url: at(n) })), moreVia: Math.max(0, p.via.length - PREREQ_VIA_SHOWN),
+    ref: `${p.kind === "pr" ? "PR " : ""}#${p.number}`, number: p.number, url: at(p.number, p.kind === "pr"), after, via: p.via.slice(0, PREREQ_VIA_SHOWN).map((n) => ({ number: n, url: at(n) })), moreVia: Math.max(0, p.via.length - PREREQ_VIA_SHOWN),
   });
   const waiting = item.prereqs.filter((p) => p.state === "pending").map((p) => part(p, p.need === "release" ? t(m.prereqRelease) : p.kind === "pr" ? t(m.prereqMerge) : t(m.prereqOpen)));
   const stuck = item.prereqs.filter((p) => p.state !== "met" && p.state !== "pending").map((p) =>
@@ -227,7 +227,7 @@ export function prereqLine(item: BacklogItem): { waiting: PrereqPart[]; stuck: P
  * One side of an overlap as a row names it: its link (`PR #n` → /pull/n, `Task #m` → /issues/m), the path, and the PBI
  * that moves it with that PBI's stage Task (`pbiOwner`; null = the hit names no PBI).
  */
-export interface OverlapPart { ref: string; url: string; path: string; owner: ReturnType<typeof pbiOwner> | null }
+export interface OverlapPart { ref: string; number: number; url: string; path: string; owner: ReturnType<typeof pbiOwner> | null }
 
 /**
  * A Ready / in-progress row's overlap with other work (`item.overlap`): the PRs / Tasks whose files its Tasks name
@@ -240,9 +240,10 @@ export function overlapLine(item: BacklogItem, items: BacklogItem[]): { hits: Ov
     const n = /#(\d+)$/.exec(ref)?.[1] ?? "";
     return item.url.replace(/\/issues\/\d+$/, `/${ref.startsWith("PR") ? "pull" : "issues"}/${n}`);
   };
+  const numberOf = (ref: string) => Number(/#(\d+)$/.exec(ref)?.[1] ?? 0);
   // a path kept for a PBI that yielded earlier (`turn`): the row names that PBI, not its Task
   return {
-    hits: o.hits.map((h) => (h.turn !== undefined ? { ref: t(m.overlapTurn, { pbi: h.turn }), url: at(`#${h.turn}`), path: h.path, owner: null } : { ref: h.ref, url: at(h.ref), path: h.path, owner: h.pbi != null ? pbiOwner(h.pbi, null, item, items) : null })),
+    hits: o.hits.map((h) => (h.turn !== undefined ? { ref: t(m.overlapTurn, { pbi: h.turn }), number: h.turn, url: at(`#${h.turn}`), path: h.path, owner: null } : { ref: h.ref, number: numberOf(h.ref), url: at(h.ref), path: h.path, owner: h.pbi != null ? pbiOwner(h.pbi, null, item, items) : null })),
     unknown: o.unknown,
   };
 }

@@ -100,7 +100,7 @@ export const completeScope = (review: ReviewSetting) => "この依頼は、マ�
 export const PIPELINE_ENTRIES = ["to-pbi", "to-tasks", "to-tasks-ready", "complete", "complete-other", "complete-resume", "check", "close"] as const;
 
 /** The stage Task's first prompt: the entry's text from `def` (the pipeline candidate; `opts` are explained above `PIPELINE_ENTRIES`), then what the daemon adds around it (the answer to read, the scope of a complete, where the Issue is). */
-export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; answer?: { issue: number; text: string } | null; taskModel?: string; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
+export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const merges = actionMerges(action);
@@ -117,7 +117,7 @@ export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pic
   const rendered = renderEntry(def, entry, { n, subIssues, reportFormat: REPORT_FORMAT }, entryConditions({ runner, review: opts.review ?? "other", local: !!opts.local }));
   // Task ごとの実装のモデル: every complete entry, a resume too; a model without an alias adds nothing, and so does a
   // runner without the Agent tool the paragraph names
-  const alias = action === "complete" && runner === "claude" && opts.taskModel ? subagentModelAlias(opts.taskModel) : null;
+  const alias = action === "complete" && runner === "claude" ? opts.taskAlias : undefined;
   const body = alias ? `${rendered}\n\n${taskModelParagraph(alias)}` : rendered;
   const elsewhere = opts.local
     ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, localForge: !!opts.localForge, merges }) : localBacklogRules({ localForge: opts.localForge, merges })}`
@@ -135,14 +135,6 @@ export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pic
  */
 export const freeTasksLine = (free: number[] | undefined): string =>
   free?.length ? `重ならないと判定した Task: ${free.map((n) => `#${n}`).join(", ")}（アプリの判定。この Task から着手の判定にかける）。\n\n` : "";
-
-/**
- * The Agent tool's `model` alias of a Claude model id: `claude-sonnet-*` → `sonnet`, and opus / haiku / fable
- * alike. null = none (another runner's model, a Bedrock id): the setting refuses it and the prompt leaves it out.
- */
-export function subagentModelAlias(model: string): string | null {
-  return /^claude-(sonnet|opus|haiku|fable)-/.exec(model)?.[1] ?? null;
-}
 
 /** The delegated implementation model for a drive Task: the implementation only; what follows the PR is the daemon's, not this conversation's. */
 function driveModelParagraph(alias: string): string {
@@ -191,11 +183,11 @@ export function buildDirectPrompt(item: Pick<BacklogItem, "number">, opts: { oth
  * stage Task gets for a local backlog or another repository without the merge-side rules (the daemon runs CI, the verdict and the merge;
  * the entry tells the Task not to), the delegated implementation model as a stage start gives it, and the screen answer.
  */
-export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task: number; other?: OtherRepo; local?: boolean; answer?: { issue: number; text: string } | null; taskModel?: string; review?: ReviewSetting; runner?: RunnerId }, def: ProcessDef = loadProcess("p4-drive")): string {
+export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task: number; other?: OtherRepo; local?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId }, def: ProcessDef = loadProcess("p4-drive")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const rendered = renderEntry(def, "drive", { n, task: opts.task }, entryConditions({ runner, review: opts.review ?? "other", local: !!opts.local }));
-  const alias = runner === "claude" && opts.taskModel ? subagentModelAlias(opts.taskModel) : null;
+  const alias = runner === "claude" ? opts.taskAlias : undefined;
   const body = alias ? `${rendered}\n\n${driveModelParagraph(alias)}` : rendered;
   const elsewhere = opts.local
     ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, merges: false }) : localBacklogRules({ merges: false })}`

@@ -526,7 +526,7 @@ try {
   const m13 = await checkTask("PR #13 のマージ確認", "check13");
   const lim = await checkTask("返信が上限で止まる Task", "limit");
   const bud = await checkTask("予算を超えた Task", "budget", { budgetUsd: 0.01 });
-  core.db.insertLedger({ taskId: bud, runner: "codex", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, source: "reported", ts: Date.now() });
+  core.db.insertLedger({ taskId: bud, runner: "codex", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "subscription", source: "reported", ts: Date.now() });
   const refused = await task("拒否された Task", "codex", "done", (s) => s !== "running");
   stop(refused, "permission", "waiting");
   await post(`/api/tasks/${refused}/outcome`, { outcome: "needs_action" });
