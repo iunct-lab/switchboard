@@ -480,6 +480,7 @@ Resources:
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/switchboard/uplink-bucket'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/switchboard/uplink-machines'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/switchboard/web-url'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/switchboard/work-machine-setup'
               # writes only where the host itself produces data: the sqlite replica (Litestream also prunes it) and the
               # daily archives. Releases are read-only here: an agent that could rewrite one would get it run later.
               - Effect: Allow

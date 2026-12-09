@@ -9,6 +9,7 @@ import { runGh } from "./backlog-gh.ts";
 import { spawnCollectPending } from "./jobs.ts";
 import type { Suggester } from "./routing.ts";
 import { moveIn } from "./move-in.ts";
+import { workMachineCli } from "./work-machine-iam.ts";
 import { relocate } from "./relocate.ts";
 import { shutdownOnce } from "./selfdev.ts";
 import { exportHistory, importHistory } from "./transfer.ts";
@@ -145,6 +146,12 @@ if (cmd === "move-in") {
     console.error(`move-in failed: ${(e as Error).message}`);
     process.exit(1);
   }
+}
+
+// `main.ts work-machine add <machine> --repos <…> [--profile <p>]`: a Task's one run of the add (docs/design/work-machine.md).
+// It talks to the daemon it was started by (BACKLOG_URL / BACKLOG_TOKEN_FILE), not to the database.
+if (cmd === "work-machine") {
+  process.exit(await workMachineCli(args));
 }
 
 // The first open of the database on a start moves its schema: when that changes it, a snapshot is taken first (the

@@ -17,4 +17,5 @@ export const app = msgs({
   scopeNeedsTitle: { ja: "要対応", en: "Needs you" },
   scopeLiveTitle: { ja: "進行中の Task", en: "Live Tasks" },
   scopePickTitle: { ja: "{name} だけを見る", en: "Show only {name}" },
+  scopeMoreTitle: { ja: "Workspace をすべて表示", en: "Show all Workspaces" },
 });

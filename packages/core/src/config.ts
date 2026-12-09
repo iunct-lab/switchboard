@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isMachineName } from "./machine.ts";
@@ -40,6 +40,11 @@ export interface CoreConfig {
    * Nothing may act on that copy by itself: no schedules, no usage-limit resumes, no session-log import.
    */
   candidate: boolean;
+  /**
+   * Whether the environment turns on setting a work machine up from the screen (SWITCHBOARD_WORK_MACHINE_SETUP=on, exactly).
+   * Never on a candidate. Not a setting: the screen and the API cannot change it, and the routes under /api/work-machines answer 404 without it.
+   */
+  workMachineSetup: boolean;
   /** sb-rescue's address when it started this daemon from a release (SWITCHBOARD_RESCUE_URL): promotion goes through it. */
   rescueUrl?: string;
   /** 人が開く救援画面の URL。sb-rescue の管理下のときだけ: クラウドホストは SWITCHBOARD_WEB_URL の /rescue/、それ以外（コンテナも）は rescueUrl。 */
@@ -119,6 +124,8 @@ export interface CoreConfig {
  * Both take a lease on a PBI before they start it (lease.ts).
  */
 export interface UplinkConfig {
+  /** The `aws` child's environment when the uplink comes from a work machine's uplink.json (uplinkFromFile); unset otherwise. */
+  awsEnv?: Record<string, string>;
   mode: "send" | "receive" | null;
   /** This machine's name in what it sends and in its leases (SWITCHBOARD_MACHINE); the instance's default is `instance`. */
   machine: string;
@@ -171,6 +178,37 @@ export function parseMachines(raw: string, own: string): Record<string, string[]
  * says they are running it before that, on purpose (the tests of the feature do).
  */
 export const UPLINK_PREVIEW = { SWITCHBOARD_UPLINK_PREVIEW: "not-for-use" } as const;
+
+/**
+ * The uplink a work machine's hand-over leaves in `<home>/work-machine/uplink.json` (`{ machine, bucket, region, … }`): the
+ * variables a sending daemon gets from the EC2 side's env, and the environment of the `aws` child for its credentials file
+ * (profile `switchboard-machine`). Null when there is no file. A file that is not that shape stops the start, as a bad env does.
+ */
+export function uplinkFromFile(home: string): { env: Record<string, string>; awsEnv: Record<string, string> } | null {
+  const dir = join(home, "work-machine");
+  const path = join(dir, "uplink.json");
+  if (!existsSync(path)) return null;
+  let v: { machine?: unknown; bucket?: unknown; region?: unknown };
+  try {
+    v = JSON.parse(readFileSync(path, "utf8")) ?? {};
+  } catch {
+    throw new Error(`${path} is not JSON (a work machine's uplink is needed)`);
+  }
+  if (!isMachineName(v.machine) || typeof v.bucket !== "string" || v.bucket === "" || typeof v.region !== "string" || v.region === "")
+    throw new Error(`${path} is not a work machine's uplink (machine, bucket and region are needed)`);
+  return {
+    env: { SWITCHBOARD_UPLINK: "send", SWITCHBOARD_MACHINE: v.machine, SWITCHBOARD_UPLINK_BUCKET: v.bucket, ...UPLINK_PREVIEW },
+    awsEnv: { AWS_SHARED_CREDENTIALS_FILE: join(dir, "aws-credentials"), AWS_PROFILE: "switchboard-machine", AWS_DEFAULT_REGION: v.region },
+  };
+}
+
+/** SWITCHBOARD_UPLINK in the environment wins; the file is read only when the environment has no uplink mode. */
+function uplinkWithFile(env: NodeJS.ProcessEnv, home: string): UplinkConfig {
+  if ((env.SWITCHBOARD_UPLINK ?? "") !== "") return loadUplink(env);
+  const fromFile = uplinkFromFile(home);
+  if (!fromFile) return loadUplink(env);
+  return { ...loadUplink({ ...env, ...fromFile.env }), awsEnv: fromFile.awsEnv };
+}
 
 export function loadUplink(env: NodeJS.ProcessEnv = process.env, warn: (line: string) => void = (line) => console.warn(line)): UplinkConfig {
   const asked = env.SWITCHBOARD_UPLINK ?? "";
@@ -245,6 +283,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     reposDir: env.SWITCHBOARD_REPOS_DIR ? resolve(env.SWITCHBOARD_REPOS_DIR) : dirname(repoRoot),
     codeRoot,
     candidate: env.SWITCHBOARD_CANDIDATE === "1",
+    workMachineSetup: env.SWITCHBOARD_WORK_MACHINE_SETUP === "on" && env.SWITCHBOARD_CANDIDATE !== "1",
     rescueUrl: env.SWITCHBOARD_RESCUE_URL || undefined,
     rescuePageUrl: env.SWITCHBOARD_RESCUE_URL ? (env.SWITCHBOARD_WEB_URL ? `${env.SWITCHBOARD_WEB_URL.replace(/\/+$/, "")}/rescue/` : env.SWITCHBOARD_RESCUE_URL) : undefined,
     idleStopCmd: env.SWITCHBOARD_IDLE_STOP_CMD || undefined,
@@ -268,7 +307,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     attachmentsDir: join(home, "attachments"),
     artifactsDir: join(home, "artifacts"),
     historyPollMs: numberOr(env.SWITCHBOARD_HISTORY_POLL_MS, 30_000),
-    uplink: loadUplink(env),
+    uplink: uplinkWithFile(env, home),
   };
 }
 

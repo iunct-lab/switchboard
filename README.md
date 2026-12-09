@@ -18,6 +18,8 @@ This repository is a read-only copy of a private development repository: its `ma
 
 Switchboard does not bundle any vendor CLI, does not hold API keys, and adds no approval of its own: what runs without asking is decided by the runner's permission mode (default Auto, [docs/design/permission-modes.md](docs/design/permission-modes.md)) and your answer policies. It spawns the runners you have installed, normalizes what they emit into one event vocabulary (`AgentEvent`), and gives you a task-centric UI over the top: transcript, permissions, scope, cost.
 
+How the work runs is a choice among the process candidates defined in [`ops-kit/processes/`](ops-kit/processes/): each Task records the candidate it runs under and the reason it was chosen, so you can compare the candidates' records and choose differently next time.
+
 The public repository is a read-only mirror with a fresh history that accepts requests, not PRs; you can [try it on one repository](#try-it-on-one-repository) without GitHub, and a fork can run the whole development process for itself ([the Project and PR flow](#use-the-project-and-pr-flow)).
 
 ### Why
@@ -60,6 +62,18 @@ Terminal-based agents are flexible, but the person ends up doing the routing (Cl
 - The feedback button → request Issue, PBI, Task.
 - The backlog screen: the open requests and PBIs of every registered workspace by stage, read from the daemon's SQLite store, which is the source of the backlog; GitHub's Issues and Project are kept in sync with it (edits are saved there first and sent to GitHub afterwards, and a GitHub limit or outage does not stop a stage). `判断待ち` is answered in place, and `バックログを進める` runs on a schedule.
 - The scheduler and the `設定` tab (see Run).
+
+**Choosing how the work runs (process candidates)**
+
+- `p0-pipeline`: request → PBI → Task → PR → review → gate → merge; for changes that need certainty.
+- `p1-direct`: one agent from the signal to the PR; for small, reversible fixes.
+- `p2-baseline`: a new repository's first baseline, built from a concept; for a launch.
+- `p3-bundle`: a bundle of PBIs on one branch; for structural changes and PBIs that overlap.
+- `p4-drive`: a PBI with one Task and one PR; the daemon carries what follows the PR.
+- Chosen by hand: on a request's row in the Backlog, `PBI にする` starts `p0-pipeline` and `直行で直す` starts `p1-direct`; on a Workspace card, `立ち上げ` starts `p2-baseline`; on the PBIs you select in the Backlog, `1 本の枝でまとめて実装…` starts `p3-bundle` and `PR の後をデーモンに任せて実装…` starts `p4-drive`.
+- Chosen automatically: the scheduled `バックログを進める` starts a request in `p1-direct` when the request's own words (its `## 要望` section, or the whole body when it has none) are short and it carries none of `needs-decision`, `on-hold` or `flow-improvement`; any other request starts in `p0-pipeline`, and so does a request a direct Task sent back. Turn the automatic direct choice off with `小さい要望は自動で直行にする` in Settings. `p2-baseline` to `p4-drive` are never chosen automatically.
+- Where the records are read: each Task's provenance (`GET /api/tasks/:id/provenance`) holds its candidate, the candidate's version and the reason it was chosen. Insights has a folded section at its foot, `工程の候補の成績`, that compares the candidates over 7, 30 or 90 days. The figures are observations, not verdicts.
+- The design: [`docs/design/process-kernel.md`](docs/design/process-kernel.md).
 
 **Runners**
 

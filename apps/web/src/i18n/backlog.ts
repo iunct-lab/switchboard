@@ -207,6 +207,8 @@ export const backlog = msgs({
   layoutQueue: { ja: "キュー", en: "Queue" },
   queueEnabled: { ja: "キュー 有効", en: "Queue on" },
   queueConcurrency: { ja: "同時に動かす数", en: "At once" },
+  queueSlotsLimit: { ja: "/ 実行枠の上限 {n}", en: "/ run slot limit {n}" },
+  queueSlotsOver: { ja: "実行枠の上限 {n} までしか同時に動かない", en: "Only {n} run at once: the run slot limit" },
   queueHow: { ja: "有効: Task が終わるたびに待ちの先頭から始める ／ 無効: 新しく始めない（動いている Task はそのまま）", en: "On: each time a Task ends, the first waiting one starts / Off: nothing new starts (running Tasks go on)" },
   queueLastNote: { ja: "最後の判断: {text}", en: "Last decision: {text}" },
   queueAuto: { ja: "定期実行「バックログを進める」も有効: キューにある項目はキューに任せる（定期実行はキューに無い項目の計画と状況確認だけ）", en: "The バックログを進める schedule is on too: the queued items are left to the queue (the schedule plans only the items not in the queue, and checks)" },

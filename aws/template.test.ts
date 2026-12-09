@@ -362,6 +362,15 @@ describe("aws/template.yaml", () => {
     expect(resource("Boundary")).not.toMatch(/ssm:(PutParameter|\*)/);
   });
 
+  test("the instance role and the boundary cannot make or tag an IAM user or key, attach a policy, or write a parameter: adding a work machine is an approved SSO session's act", () => {
+    for (const name of ["InstanceRole", "Boundary"]) {
+      const body = resource(name);
+      expect(body).not.toMatch(/iam:(Create|Put|Attach|Tag|\*)/);
+      expect(body).not.toMatch(/ssm:(PutParameter|\*)/);
+      expect(body).not.toMatch(/Action:\s*(-\s*)?["']?\*["']?\s*$/m);
+    }
+  });
+
   test("the host permits only the named Anthropic parameter in addition to existing script parameters", async () => {
     const scripts = await scriptParams();
     const extra = [...hostParams()].filter((p) => !scripts.has(p));

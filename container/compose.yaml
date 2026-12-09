@@ -22,6 +22,8 @@ services:
       # the role: empty = releases from the public repository; a clone's path in sb-repos = releases from its tags
       # (container/entrypoint.sh)
       SWITCHBOARD_REPO_ROOT: "${SWITCHBOARD_REPO_ROOT:-}"
+      # the work-machine setup switch: only exactly "on" turns /api/work-machines on (docs/design/work-machine.md)
+      SWITCHBOARD_WORK_MACHINE_SETUP: "${SWITCHBOARD_WORK_MACHINE_SETUP:-}"
     volumes:
       - sb-home:/home/switchboard/.switchboard
       - sb-claude:/home/switchboard/.claude

@@ -1,4 +1,4 @@
-import type { BacklogAction, BacklogItem, BacklogQueue, BacklogQueueEnded, BacklogQueueEntry } from "@switchboard/protocol";
+import { MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEnded, type BacklogQueueEntry } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { backlog as m } from "./i18n/backlog.ts";
 import { applyView, DEFAULT_VIEW, itemMarks, STAGES } from "./backlogView.ts";
@@ -158,6 +158,15 @@ export const limitHeld = (chip: Pick<QueueChip, "running" | "limit">): boolean =
 
 /** Whether the limit holds this waiting row: a limit of 0 holds every row, a limit reached holds only the rows whose next stage is implementing. */
 export const rowHeld = (chip: Pick<QueueChip, "running" | "limit">, item: BacklogItem | null): boolean => limitHeld(chip) && (chip.limit === 0 || !item || !plansNext(item));
+
+/** The run slots' limit when the queue's concurrency is above it (the rest wait for a slot), else null; null too when the limit is not read. */
+export const queueSlotsOver = (concurrency: number, maxRunners: number | null): number | null => (maxRunners !== null && concurrency > maxRunners ? maxRunners : null);
+
+/** The concurrency field's text as a value to save: a whole number in the run slots' range, else null (empty, out of range, a fraction). */
+export const queueSlotsInput = (text: string): number | null => {
+  const n = Number(text);
+  return text.trim() !== "" && Number.isInteger(n) && n >= MAX_RUNNERS.min && n <= MAX_RUNNERS.max ? n : null;
+};
 
 /** What to put first when the queue takes several PBIs at once. */
 export type PickAxis = "priority" | "progress" | "small" | "old";

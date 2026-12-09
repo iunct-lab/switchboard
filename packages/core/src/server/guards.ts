@@ -6,11 +6,12 @@ import type { ServerWebSocket } from "bun";
 import { API_REQUESTS_FLUSH_MS } from "./helpers.ts";
 
 // The /mcp endpoint has its own per-task token; health is open so the UI can learn whether a token is needed; a GitHub
-// Webhook cannot carry the token and only asks for an import, once the user opened it.
+// Webhook cannot carry the token and only asks for an import, once the user opened it. A work machine's pickup carries
+// its own one-time secret (the PC has no cookie); the work-machine gate still answers 404 when the setup is off.
 // The CDN's origin header and, on loopback, the Host come before everything, the open routes included: a
 // cloud host answers nothing to a request that went around CloudFront, a Mac nothing to a page on a rebinding name.
 export function guardAll<T extends Routes>(sc: Pick<ServerContext, "logged" | "limitedGuard" | "entryGuard" | "webhookOpen" | "guard">, routes: T): T {
-  return Object.fromEntries(Object.entries(routes).map(([path, h]) => [path, sc.logged(path, sc.limitedGuard(sc.entryGuard(path === "/api/health" || path === "/ws" || path === "/ws/pty" || path.startsWith("/mcp/") || path.startsWith("/otel/") || path.startsWith("/artifacts/") || (path === "/api/backlog/webhooks/github" && sc.webhookOpen) ? (h as AnyHandler) : sc.guard(h as AnyHandler))))])) as T;
+  return Object.fromEntries(Object.entries(routes).map(([path, h]) => [path, sc.logged(path, sc.limitedGuard(sc.entryGuard(path === "/api/health" || path === "/api/work-machines/pickup" || path === "/ws" || path === "/ws/pty" || path.startsWith("/mcp/") || path.startsWith("/otel/") || path.startsWith("/artifacts/") || (path === "/api/backlog/webhooks/github" && sc.webhookOpen) ? (h as AnyHandler) : sc.guard(h as AnyHandler))))])) as T;
 }
 
 export const hostOk = (sc: Pick<ServerContext, "authRequired" | "allowedHosts">, req: Request) => sc.authRequired || hostAllowed(req, sc.allowedHosts);

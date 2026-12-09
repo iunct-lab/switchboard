@@ -10,6 +10,7 @@ import { Reports } from "./Reports.tsx";
 import { Ops } from "./Ops.tsx";
 import { Balance } from "./Balance.tsx";
 import { Sources } from "./Sources.tsx";
+import { KernelReport } from "./KernelReport.tsx";
 import { t } from "../i18n.ts";
 import { insights as m } from "../i18n/insights.ts";
 
@@ -345,6 +346,7 @@ export function Evals(props: { workspaces: Workspace[]; /** The header's Workspa
         )}
         <div className="hint">{t(m.listFooter, { limit })}</div>
       </section>
+      <KernelReport workspaceScope={props.workspaceScope} />
     </main>
   );
 }

@@ -12,7 +12,7 @@ Code: `packages/core/src/machine.ts` (the two judgements everything reads: "this
 
 ## 1. Settings: off unless configured, and closed in this version
 
-In this version the variables below take effect only together with `SWITCHBOARD_UPLINK_PREVIEW=not-for-use` (see the note at the top: not for use until the conditions of section 8 are met). A daemon that sets none of the variables below runs alone, exactly as before: there is no mode, no bucket object, no timer of the uplink or of the leases, and S3 is never asked (`uplink-server.test.ts`, "alone, none of it runs"). A candidate daemon (`SWITCHBOARD_CANDIDATE=1`, a copy of a database) shares nothing either, whatever is set. On the EC2 instance the three values are not set by hand: creating the SSM parameter `/switchboard/uplink-machines` (the value of `SWITCHBOARD_UPLINK_MACHINES`) and restarting the service (the rescue page's `再起動`, or a reboot; the daemon's own restart keeps the environment it has) makes `aws/host/sb-env.sh` write `SWITCHBOARD_UPLINK=receive`, `SWITCHBOARD_UPLINK_PREVIEW=not-for-use` and that registry into `/etc/switchboard.env`; without the parameter, or with a value holding a character outside letters, digits and `._/=+,-` (spaces and tabs around `,` and `+`, after `=` and at the ends are dropped first, as the daemon trims those), the instance runs alone; a value of allowed characters that the daemon cannot read stops its start with the reason. Only whoever can write Parameter Store can switch it this way: the instance role reads the parameter and cannot write one (what the instance role may do in the uplink bucket does not depend on the parameter). The daemon removes these variables from its own environment at start, so a runner, terminal or a daemon a Task starts does not inherit them; only its own replacement, when it restarts itself without a supervisor, gets them back.
+In this version the variables below take effect only together with `SWITCHBOARD_UPLINK_PREVIEW=not-for-use` (see the note at the top: not for use until the conditions of section 8 are met). When `SWITCHBOARD_UPLINK` is unset, the daemon reads `<home>/work-machine/uplink.json` instead (the pickup of section 10 writes it; `uplinkFromFile` in `config.ts`), and the variable wins over the file. A daemon that sets none of the variables below runs alone, exactly as before: there is no mode, no bucket object, no timer of the uplink or of the leases, and S3 is never asked (`uplink-server.test.ts`, "alone, none of it runs"). A candidate daemon (`SWITCHBOARD_CANDIDATE=1`, a copy of a database) shares nothing either, whatever is set. On the EC2 instance the three values are not set by hand: creating the SSM parameter `/switchboard/uplink-machines` (the value of `SWITCHBOARD_UPLINK_MACHINES`) and restarting the service (the rescue page's `再起動`, or a reboot; the daemon's own restart keeps the environment it has) makes `aws/host/sb-env.sh` write `SWITCHBOARD_UPLINK=receive`, `SWITCHBOARD_UPLINK_PREVIEW=not-for-use` and that registry into `/etc/switchboard.env`; without the parameter, or with a value holding a character outside letters, digits and `._/=+,-` (spaces and tabs around `,` and `+`, after `=` and at the ends are dropped first, as the daemon trims those), the instance runs alone; a value of allowed characters that the daemon cannot read stops its start with the reason. Only whoever can write Parameter Store can switch it this way: the instance role reads the parameter and cannot write one (what the instance role may do in the uplink bucket does not depend on the parameter). The daemon removes these variables from its own environment at start, so a runner, terminal or a daemon a Task starts does not inherit them; only its own replacement, when it restarts itself without a supervisor, gets them back.
 
 | Variable | Work machine | Instance |
 |---|---|---|
@@ -189,11 +189,13 @@ Each is a condition, not a suggestion. Check each in your own environment and wr
 
 1. **A work machine reads no database of the instance.** Its backlog copy comes only from the per-machine export of section 6, `backlog-export/<machine>/<owner>/<repo>.json.zst` in the uplink bucket: the records and operations that machine may see, written by the instance; the template's managed policy grants the read to the principal tagged with that machine's name alone and no access to the data bucket. Check against a real bucket (with item 2) that such a principal reads its own `backlog-export/<m>/*`, that its LIST of a missing key there is empty and the daemon then reports the copy as missing (its GET of a missing key answers NoSuchKey, as the list carries the prefix condition), cannot read another machine's prefix or write there, and that a tombstone is read as a missing key.
 2. **The IAM policies of section 1**, as the template writes them; check against a real bucket, with a principal that carries the tag and one that does not (the one without the tag, and one whose tag holds a `/`, are denied everything): a work machine's and the instance's credentials can write their own `lease-proof/<m>/*` (every take of a new holding and every give-back writes one; without it those fail), and a work machine cannot write over or delete a key under `uplink/` and `backlog/`, cannot write under another machine's prefix, cannot read `uplink/`; a write to `lease/` without a condition is refused; the instance cannot delete. Check with the real `aws` CLI that a refused conditional write is read as a conflict (`s3.ts` `REFUSED`) and a missing key as none (also a lease or a lease proof that is not there yet, read with the work machine's credentials, which list `lease/` and `lease-proof/` under a prefix condition; the proof is listed first, so a missing one is none and a refused list is a failure); that a work machine reads `backlog-export/<m>/*` of its own name and no other machine's, and cannot write there; that the instance's overwrite of an export is accepted.
-3. **The work machine's forge login is read only**: a token that can read the repositories and cannot push, comment, merge or write contents. Check that `git push` and a `gh pr comment` with the variable unset are refused by the forge itself.
+3. **The work machine's forge login is read only**: one deploy key per repository, made read-only by GitHub (`read_only=true`), and the work machine's own `gh` login logged out, so nothing on it can push or comment. The instance makes the keys with its own `gh` login (`packages/core/src/work-machine-forge.ts`, `createDeployKeys`) and keeps their private halves in the bundle; the work machine's side (`applyReadOnlyForge`) has no caller in this version, so the check is open: on a real work machine, a `git push` and a `gh pr comment` must be refused by GitHub.
 4. **The registry** on the instance names each work machine and only the repositories it works on; a machine's name there is the value of the tag `switchboard-machine` on the IAM user or role whose credentials it uses, which is the name those credentials can write under; adding a machine is making that principal, tagging it and attaching the template's managed policy `UplinkWorkMachinePolicy` (its ARN is a stack output). The tag must be one only an IAM administrator can change: an IAM user, or a role that allows no session tags (`sts:TagSession`, or attribute-based access control from an identity provider) and whose name does not start with the stack's name and `-`.
-5. **Limits against real data**: a first send of your real work machine's database fits the limits of section 5 after being cut, and the instance stays within its machine's memory while it takes them in. How much one intake holds is bounded by `SWITCHBOARD_UPLINK_MAX_BYTES` (the most one delta holds before it is cut); how many deltas the first send makes grows with the number of Tasks in the work machine's database. Measure it on the instance: just before the first send, with the daemon running, note the `available` column of `free -m` (MiB) and the daemon's RSS (`VmRSS` in `/proc/<daemon pid>/status`, in kB); after the intake, read the daemon's largest RSS from `VmHWM` in the same file (it keeps the peak, so it need not be polled; it counts from the daemon's start, so restart the daemon before the first send). Divide the kB values by 1024 to compare them with MiB. The growth (largest RSS minus the RSS before) must fit within the `available` memory noted before, with room left for the Tasks that run on the instance at the same time.
+5. **Limits against real data**: a first send of a real work machine's database fits the limits of section 5 after being cut, and the instance stays within its machine's memory while it takes them in. How much one intake holds is bounded by `SWITCHBOARD_UPLINK_MAX_BYTES` (the most one delta holds before it is cut); how many deltas the first send makes grows with the number of Tasks in the work machine's database. The daemon measures this itself, at the first intake of each work machine (`packages/core/src/uplink-memory.ts`, `receiveUplink`): the first round that takes in a machine's deltas before any has been taken in. It reads `MemAvailable` from `/proc/meminfo` and `VmRSS` from `/proc/self/status` before the intake, and `VmHWM` from the same status file after it. The growth (`VmHWM` after minus `VmRSS` before) passes when it is at most 75% of the memory free before. The result is one log line, `[uplink] first intake of <machine>: +<n> MiB of <m> MiB available (pass|fail)`, and, when the machine has a record here, item 5 of its `checks` (the summary of `GET /api/work-machines`). A fail raises one notice under `判断待ち`, `作業場 <machine> の最初の取り込みがメモリの上限を超えた`. A machine with no record here gets the log line only. The check is made once per machine: its first intake is the one measured. `VmHWM` counts from the daemon's start, so the growth can include what the daemon used before the intake; restart the daemon before the first send to measure only the intake.
 6. **A lease across two real machines**: taken by one, refused to the other; the work machine put to sleep past the lease's life, the instance takes the PBI, and the work machine's Task stops at its turn's end with the stop on the screen; clocks compared.
 7. **The screens**: the machine's tag on a Task, the reply box off with its reason, the band for a delta that could not be taken in. A refused delta or envelope is told by the notice under `判断待ち` (and in the log and the health answer); on the work machine a refused edit shows on its Issue.
+
+**What runs by itself.** Of the checks of section 8, `work-machine add` runs items 1, 2, 3, 4 and 6 (`packages/core/src/work-machine-check.ts`, `checkMachine`). The work machine's key and the instance's own role make the calls for items 1, 2 and 6; the SSO session makes the IAM and registry reads and the two temporary IAM users of item 2, which are made and removed under that session. The temporary users are tried 15 seconds after their key answers, so the attached policy has spread through IAM. Item 3 runs `git push --dry-run` and `git ls-remote` with each deploy key; ssh checks github.com strictly against GitHub's own host keys, read over HTTPS from GitHub's meta API, and never asks. The instance's calls use its role and no profile file. The instance's name for its proofs and its lease is the stack's `InstanceMachineName`. Each check writes one or two objects into the bucket that nothing deletes afterwards (the work machine and the instance have no delete): `uplink/<machine>/switchboard-check.json`, `backlog-export/<machine>/switchboard-check.json.zst`, `lease/<owner>/<repository>/0.json` (PBI number 0 does not exist), and the proofs under `lease-proof/`. Item 1 accepts that the machine's own export may not be there yet, which the detail says with the count of exports read and missing; a tombstone is read as missing as the code reads it. A push is taken as refused as read only when GitHub's answer says `read only` or `read-only` (in any case); any other answer fails the item. Item 5 (memory on real data) is measured by the daemon at the first intake (section 8, item 5); item 7 (the screens) is still checked by hand.
 
 ## 9. Checking it by hand (after section 8)
 
@@ -201,3 +203,162 @@ Each is a condition, not a suggestion. Check each in your own environment and wr
 2. Run a Task there. Within the send interval a key appears under `uplink/<machine>/`.
 3. Start the instance. Its log says `[uplink] took in <delta id>`, and the Task is in its list with the machine's name; a reply to it is refused.
 4. On the work machine, `ops-kit backlog create …` in a Task; after the instance has started, the Issue is on the service, and the work machine's next copy shows its number. `gh pr comment` in the same Task is stopped by the check in front of `gh`.
+
+## 10. Setting a machine up from the screen
+
+The routes for setting up a work machine from the screen answer only where the environment turns them on. The switch is
+the environment variable `SWITCHBOARD_WORK_MACHINE_SETUP`, and only the exact value `on` counts. Unset, or any other value,
+is off, and that is the default.
+
+- **The EC2 instance.** `aws/host/sb-env.sh` reads the Parameter Store parameter `/switchboard/work-machine-setup` and writes
+  `SWITCHBOARD_WORK_MACHINE_SETUP=on` into `/etc/switchboard.env` only when the value is exactly `on`. A missing parameter
+  leaves the switch off without a warning; a read that fails for another reason is said on stderr. The instance role cannot
+  write parameters, so only a person with their own credentials can turn it on.
+- **A container (a PC).** `container/compose.yaml` passes the variable through from the shell that starts it, for example
+  `SWITCHBOARD_WORK_MACHINE_SETUP=on bash container/up.sh`. Without it the variable is empty and the switch is off.
+- **In the daemon.** `loadConfig` reads the value once into `Config.workMachineSetup`. A candidate daemon
+  (`SWITCHBOARD_CANDIDATE=1`) is never on. The daemon removes the variable from its own environment at start, the way it
+  removes the uplink's mode, so the processes a Task starts and any scratch daemon they boot do not inherit it.
+- **The routes.** Everything under `/api/work-machines` is wrapped by one gate, `workMachineGate` in
+  `packages/core/src/routes/work-machines.ts`. While the switch is off, every method of every path answers 404 with the
+  message the screen shows. The routes themselves never read the switch.
+- **Not a setting.** The switch is not in the settings table, and `PATCH /api/settings` does not change it. Whoever owns the
+  environment changes it; the screen and the API cannot.
+
+The group has these routes, all behind the same gate:
+
+| Route | Who | What |
+|---|---|---|
+| `GET /api/work-machines` | the screen and a Task | The machines the instance has a record of: name, repositories, bucket, region, time, and the summary of their checks (`passed`, `total`, the `failed` items). Never a key. On a PC also `connection` (below). `side` says which card the screen shows: `instance` for a daemon with the passkey login (the pair route needs it) or one that receives, `pc` for one that sends, has a connection, or has neither of the first two |
+| `POST /api/work-machines/connect` | the PC's screen, with a recent passkey check where the passkey login is on | Starts the PC's connect to an instance (below). 409 while it waits or is connected |
+| `DELETE /api/work-machines/connection` | the PC's screen, with a recent passkey check where the passkey login is on | Takes the PC out of the work machine (below) |
+| `POST /api/work-machines` | the screen | Starts one meta Task that runs `work-machine add` (below). Needs a recent passkey check on the cookie (`recentCheck`) |
+| `DELETE /api/work-machines/:name` | the screen | Starts one meta Task that runs `work-machine remove` (below). Needs a recent passkey check on the cookie (`recentCheck`) |
+| `POST /api/work-machines/:name/pair` | the screen, with a passkey | Binds the SHA-256 of the PC's one-time secret to the machine for 10 minutes (section 10). A Task's token is refused with 401; so is a cookie without a recent passkey check |
+| `POST /api/work-machines/pickup` | the PC, with the one-time secret | Hands the machine's keys to the PC once (section 10). Outside the cookie guard, so the PC needs no login; 404 for an unbound, late or second secret |
+| `PUT /api/work-machines/:name/bundle` | a Task only (its loopback token) | Keeps the bundle of `work-machine add`: the access key and the deploy keys in `<home>/work-machines/<name>.secret.json` (0600), the record beside it. A cookie is refused with 403 |
+| `DELETE /api/work-machines/:name/bundle` | a Task only | Removes that bundle: the key file, then the record. A bundle that is not there is not an error (`removed` says whether one was) |
+| `POST /api/work-machines/:name/checks` | a Task only | Keeps the results of the add's checks in the record (item and pass or fail, no detail). A cookie is refused with 403 |
+| `POST /api/work-machines/:name/switch` | a Task only | Asks for the switch to receiving (below), only for a machine whose items 1–4 and 6 all passed (409 otherwise; item 5, which the daemon measures at the first intake, is not counted). A cookie is refused with 403. `?removed=1` (sent by `work-machine remove`, whose bundle is already gone) skips the check that a bundle exists |
+
+### Handing the keys to a PC: the pairing
+
+The PC never sends a key anywhere and the keys never pass the browser, a URL or a conversation. The PC makes a one-time
+secret S (32 random bytes, as 64 hex characters) and sends only H = SHA-256 of S's 64-character hex text (not of the raw bytes) to the instance. A person who logged in
+with a passkey on the instance's screen binds H to the machine with `pair`; the binding lasts 10 minutes, and a new binding
+replaces the old one. The PC then sends S to `pickup`. The instance hashes S and returns the record and the keys only when H
+matches a binding that has not run out. In the same synchronous step it deletes the key file, removes the binding and sets
+the record's state to `picked`, so a second pickup, a pickup after the 10 minutes, and a pickup with an S that is not bound
+all get the same 404 (`not paired`). Neither the secret nor the keys are written to the log: the access log has the route and the status only.
+
+The PC keeps what it receives in `<home>/work-machine/uplink.json` and `<home>/work-machine/aws-credentials` (profile
+`switchboard-machine`, mode 0600). Section 1 describes how the daemon reads them.
+
+### Connecting a PC: the connect and the pickup
+
+On the PC's screen, `POST /api/work-machines/connect` with `{ instanceUrl }` starts the connect. Only the origin of an https URL,
+or of an http URL to this machine (`localhost`, `127.0.0.1`, `[::1]`), is accepted (no path, query or credentials): S and the keys
+cross this connection. A machine cannot be named `connect`, `connection` or `pickup`, the fixed paths of the group. The PC makes S, and answers `{ pairUrl, mark, until }`: `pairUrl` is
+`<instanceUrl>/#/work-machines/pair/<H>`, `mark` is the first 8 hex characters of H written as `xxxx-xxxx` (the person compares
+it with the instance's screen), and `until` is 10 minutes ahead. Only H leaves the PC in this answer.
+
+The daemon then asks `POST <instanceUrl>/api/work-machines/pickup` with S every 5 seconds, for 10 minutes at most, in the
+background. A 404 (not bound yet, or already picked up), a 502 or 504 (the instance is stopped) and no answer are waited
+through. Any other answer, and an answer that is not a bundle, fails the connect. The poll starts with a connect and ends
+with the answer or the limit. S is kept in memory only, and dropped when the poll ends.
+
+On the answer, the daemon:
+
+1. writes the access key to `<home>/work-machine/aws-credentials` (profile `switchboard-machine`) and the deploy keys to
+   `<home>/work-machine/deploy/`, both 0600 (the folders 0700);
+2. keeps each registered clone's origin and `core.sshCommand` as they were (`clones-before.json` in the same folder), then points each registered clone of the bundle's repositories at GitHub over SSH with its own key, and logs `gh` out of
+   github.com (`applyReadOnlyForge`). A key for a repository the PC has no clone of is not written, since nothing on the PC
+   would use it;
+3. checks that `gh auth status` now fails;
+4. writes `<home>/work-machine/uplink.json` last. That file is what makes the next start a send (section 1);
+5. asks for a restart, the same restart as `POST /api/daemon/restart` without force. While a Task runs the restart is not asked,
+   and a note says the PC starts again as a work machine once the Tasks are idle.
+
+When a step fails, each clone's origin and `core.sshCommand` are put back as they were, the folder is removed and the
+connect is `failed`. When `外れる` is pressed while the connect is under way, it waits for the install to stop, the clones are
+put back the same way, and the connection is `none`. A failure reason is a label of the step, never a value.
+
+`GET /api/work-machines` shows the PC's `connection`: `state` (`none`, `waiting`, `connected` or `failed`), `instanceUrl`,
+`machine`, `mark`, `until` and `reason`. A PC is `connected` when its `uplink.json` is there.
+
+`DELETE /api/work-machines/connection` puts each clone's origin and `core.sshCommand` back as the connect found them, removes
+`<home>/work-machine/` (the keys and the uplink) and asks for the same restart, so the PC runs alone again. The GitHub login is
+not brought back (`gh auth login` again to write from the PC). The restart is not asked while a Task or the checks run. The instance's removal (IAM, the deploy keys and the
+registry) is `work-machine remove`.
+
+### Adding a machine: `work-machine add`
+
+The screen's "add a work machine" starts a Task. The Task asks which SSO profile may change IAM, then runs
+`bun packages/core/src/main.ts work-machine add <machine> --repos <owner/name>[+…] --profile <profile>` once. The run
+(`packages/core/src/work-machine-iam.ts`, `addMachine`) takes these steps in this order:
+
+1. The daemon's `GET /api/work-machines` answers. A 404 means the switch is off: the run stops with exit 2, and nothing else runs.
+2. One approval: `device-auth -- aws sso login --profile <p> --use-device-code --no-browser`. The approval code is shown on
+   the Task's screen only. A failed or expired approval stops the run before any IAM or SSM call.
+3. The stack's output `UplinkWorkMachinePolicyArn` (the stack is `SWITCHBOARD_HOST_STACK`, default `switchboard-host`) and
+   the bucket from `/switchboard/uplink-bucket`.
+4. The IAM user `switchboard-machine-<machine>`, tagged `switchboard-machine=<machine>` (an existing user is used only when
+   its tag is the same), the policy attached, the old access keys deleted, and one new access key created. The key is read
+   from the command's answer straight into the bundle; it is never printed.
+5. The registry `/switchboard/uplink-machines`: `<machine>=<repos>` added, replacing an entry of the same name. When the
+   entry it replaces named a repository the new one does not, that repository's key titled `switchboard-machine-<machine>`
+   is deleted first.
+6. One read-only deploy key per repository of `<repos>`, made with the instance's `gh` login (`POST /repos/<owner>/<name>/keys`,
+   `read_only=true`, titled `switchboard-machine-<machine>`). A key of that title already on a repository is deleted first, so a
+   run again replaces it. The key pair is made by `ssh-keygen` in a temporary folder that is removed before the answer; only the
+   private half is kept, and it is never on a command line.
+7. The bundle goes to the daemon's bundle route (above). The daemon keeps the access key and the deploy keys in its 0600 file.
+8. The checks of section 8 (items 1, 2, 3, 4 and 6), run with the new key and this SSO session. Each result goes to the daemon's
+   record of the machine (`checks`: the item, pass or fail, and the time; the daemon's `POST …/checks` answers only the summary).
+   A failed item, or results the daemon could not keep, stop the run here and the switch is not asked for. Whenever a run
+   that wrote the registry (step 5) does not reach the switch, whatever stopped it (a failed step, a daemon that cannot be
+   reached, an error), the registry is put back to the value it had before this run without this machine's entry (deleted
+   when nothing is left), since `sb-env` would read this machine's entry at any later restart. Since `remove` finds a machine's
+   deploy keys through that entry, the keys of this machine's title on the run's repositories are deleted with it. The entry
+   goes even when a key cannot be deleted; the run names each such repository, and the key is deleted there by hand. The IAM
+   user and its key stay; running the add again repeats the checks, and the switch route refuses a machine whose last
+   items 1–4 and 6 did not all pass (item 5 is the daemon's and does not hold the switch back).
+9. `aws sso logout`, always, whether the steps above passed or not. A logout that fails makes the run fail, and nothing is switched.
+10. Only when the run passed: the switch route. It waits until no Task other than the caller is running, then holds new
+   starts and asks sb-rescue's `/api/restart`, so the instance starts again and `sb-env` reads the registry as a receiver.
+   Nothing is held while it waits. When an hour passes first, or sb-rescue does not take the restart, it says so in the
+   schedules' notes and the instance stays as it is; running `work-machine add` again asks again.
+
+Apart from the registry and the deploy keys that go with it (step 8), nothing is rolled back. Running the add again with the same arguments gives the same result, so a failed run is repaired
+by running it again. The instance role and its boundary cannot create or tag IAM users, attach policies, or write parameters
+(`aws/template.test.ts` checks this), so the one approved SSO session is the only way an IAM change happens.
+
+### Removing a machine: `work-machine remove`
+
+The screen's "remove a work machine" starts a Task, as the add does. The Task asks which SSO profile may change IAM, then
+runs `bun packages/core/src/main.ts work-machine remove <machine> --profile <profile>` once. The run
+(`packages/core/src/work-machine-iam.ts`, `removeMachine`) takes these steps in this order:
+
+1. The daemon's `GET /api/work-machines` answers. A 404 means the switch is off: the run stops with exit 2, and nothing else runs.
+2. One approval, as for the add. A failed or expired approval stops the run before any IAM or SSM call; the logout still runs.
+3. `iam list-access-keys` for the user `switchboard-machine-<machine>`. A `NoSuchEntity` answer means the user is already
+   gone, and the run goes on to step 5 without step 4.
+4. The user's tag must be `switchboard-machine=<machine>`; a user of that name with another tag is left alone and the run
+   fails, as the add leaves it. Then each access key is deleted, each policy the user has attached is detached (what is
+   attached, not what the stack names now), and the user is deleted. A `NoSuchEntity` at a detach or at the delete of
+   the user is taken as done.
+5. `iam get-user` for the same user must answer `NoSuchEntity`. Any other answer fails the run, and nothing after it runs.
+6. Each repository of this machine's registry entry loses its deploy key titled `switchboard-machine-<machine>`; no other key is
+   touched, and every page of a repository's key list is read. A repository GitHub answers 404 for (deleted, renamed, or
+   not visible to this login) has nothing left to delete and is named in the report. This comes before the registry entry
+   goes, so another failure here leaves the entry and a run again finds it.
+7. The registry `/switchboard/uplink-machines`: this machine's entry is taken out. When no machine is left, the parameter
+   is deleted (sb-env runs without it); a registry that is not there has nothing to take out.
+8. The daemon's bundle route (above) deletes the bundle the daemon keeps.
+9. `aws sso logout`, always, whether the steps above passed or not. A logout that fails makes the run fail, and no restart is asked.
+10. Only when the run passed: the switch route with `?removed=1`. It waits as for the add, then holds new starts and asks
+   sb-rescue's `/api/restart`, so the instance starts again and `sb-env` reads the registry without this machine.
+
+Running the removal again with the same arguments gives the same result: a machine that is already gone passes each step
+that finds nothing to remove.
+

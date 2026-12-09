@@ -145,8 +145,11 @@ export const idleInput = (sc: Pick<ServerContextInit, "db" | "tasks" | "wsCount"
   nextWakeAt: sc.nextWakeAt(),
 });
 
-/** The uplink's mode, which only this daemon and its own replacement may carry (setupTimers removes it from the environment). */
-const UPLINK_OWN = ["SWITCHBOARD_UPLINK", "SWITCHBOARD_UPLINK_PREVIEW", "SWITCHBOARD_UPLINK_MACHINES"] as const;
+/**
+ * The uplink's mode, and the work-machine setup switch, which only this daemon and its own replacement may carry (setupTimers
+ * removes them from the environment). The setup switch would otherwise reach a scratch daemon a Task boots from the environment.
+ */
+const UPLINK_OWN = ["SWITCHBOARD_UPLINK", "SWITCHBOARD_UPLINK_PREVIEW", "SWITCHBOARD_UPLINK_MACHINES", "SWITCHBOARD_WORK_MACHINE_SETUP"] as const;
 const ownUplinkEnv: Record<string, string> = {};
 
 /**

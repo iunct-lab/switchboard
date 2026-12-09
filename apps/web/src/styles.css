@@ -52,6 +52,13 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .scope-chip .n { display: inline-block; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .scope-chip[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); color: var(--acc-ink); }
 .scope-needs { color: var(--amber); font-family: var(--mono); font-size: 11px; }
+/* the 「▾」 at the strip's right end, drawn only while the chips do not fit (PC); its list hangs under the band */
+.scope-more-box { position: relative; flex: none; }
+.scope-more { flex: none; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink2); font-size: 12px; line-height: 1.2; cursor: pointer; }
+.scope-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 240px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); padding: 2px; }
+.scope-pick { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 6px 8px; text-align: left; white-space: nowrap; }
+.scope-pick .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.scope-pick[aria-pressed="true"] { background: var(--bg2); }
 .tabs { display: flex; gap: 2px; }
 .tabs button { border: 0; background: transparent; padding: 6px 12px; border-radius: 4px 4px 0 0; color: var(--ink3); }
 .tabs button.on { background: var(--bg); color: var(--ink); }
@@ -1185,3 +1192,14 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .issue-num-link { flex: none; padding: 0; }
 .issue-row .m { flex: none; max-width: 40%; text-align: right; white-space: nowrap; }
 @media (max-width: 767px) { .issue-row { min-height: 44px; align-items: center; } }
+/* work machines: the approval screen stands alone (no app frame), so it has its own margin; the card's table wraps */
+.work-machine-pair { padding: 16px; max-width: 640px; margin: 0 auto; }
+.work-machine-pair p { overflow-wrap: anywhere; }
+.work-machine-pair button { margin: 8px 8px 0 0; }
+table.work-machines { width: 100%; border-collapse: collapse; margin: 6px 0; }
+table.work-machines th, table.work-machines td { text-align: left; padding: 4px 6px; vertical-align: top; }
+/* a name, a check count and a button keep to one line; the repositories wrap */
+table.work-machines td:first-child, table.work-machines td:nth-child(3), table.work-machines td:last-child, table.work-machines td button { white-space: nowrap; }
+table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
+.work-machine-add { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 8px; }
+.work-machine-add > div.hint { flex-basis: 100%; margin-top: 4px; }

@@ -1,6 +1,6 @@
 // test-reads: none
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Task } from "@switchboard/protocol";
@@ -9,6 +9,7 @@ import { Db, schemaLevel, tasksOfIssues } from "./db.ts";
 import { memoryS3 } from "./s3.ts";
 import { listSkipped, readCursor } from "./uplink.ts";
 import { receiveUplink, sendUplink } from "./uplink-s3.ts";
+import { putWorkMachineBundle, readWorkMachineRecord, recordWorkMachineChecks } from "./work-machine-bundle.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "sb-uplink-s3-test-"));
 afterAll(() => {
@@ -144,5 +145,82 @@ describe("the uplink through S3", () => {
     await receiveUplink(ec2.db, ec2.cfg, s3, quiet);
     expect(ec2.db.getTask("t-stage")?.stage?.issue).toBe(4321);
     expect(tasksOfIssues(ec2.db.sqlite, [4321], [wsEc2.id]).map((t) => t.id)).toEqual(["t-stage"]);
+  });
+});
+
+/** A fake `/proc` folder with the two files the first-intake check reads (kB). */
+let procN = 0;
+function fakeProc(availableKb: number, rssKb: number, hwmKb: number): string {
+  const dir = join(tmp, `proc${procN++}`);
+  mkdirSync(join(dir, "self"), { recursive: true });
+  writeFileSync(join(dir, "meminfo"), `MemTotal:       2000000 kB\nMemAvailable:   ${availableKb} kB\n`);
+  writeFileSync(join(dir, "self", "status"), `Name:\tbun\nVmHWM:\t${hwmKb} kB\nVmRSS:\t${rssKb} kB\n`);
+  return dir;
+}
+const BUNDLE = { repos: "o/r", bucket: "b", region: "r", accessKeyId: "a", secretAccessKey: "s", deployKeys: [] };
+
+describe("the first intake of a work machine is measured (section 8, item 5)", () => {
+  test("a first intake passes within 75% of the memory free, logs one line, and records item 5 beside the earlier checks; the second intake is not measured", async () => {
+    const pc = home(PC);
+    const ec2 = home(EC2);
+    const s3 = memoryS3();
+    const lines: string[] = [];
+    // free 1000000 kB; the growth (hwm 300000 - rss 100000 = 200000 kB) is within 750000 kB
+    const procRoot = fakeProc(1_000_000, 100_000, 300_000);
+    putWorkMachineBundle(ec2.cfg.home, "pc1", BUNDLE, 1);
+    recordWorkMachineChecks(ec2.cfg.home, "pc1", [{ item: 1, ok: true }], 2);
+    pc.db.insertTask(task("t-1", 5_000));
+    pc.db.appendEventAt("t-1", { t: "status", text: "one" }, 5_000);
+    await sendUplink(pc.db, pc.cfg, s3, { now: 1_000_000 });
+    await receiveUplink(ec2.db, ec2.cfg, s3, { log: (l) => lines.push(l), procRoot });
+    expect(lines.filter((l) => l.includes("first intake"))).toEqual(["[uplink] first intake of pc1: +195 MiB of 977 MiB available (pass)"]);
+    expect(readWorkMachineRecord(ec2.cfg.home, "pc1")?.checks?.map((c) => [c.item, c.ok])).toEqual([[1, true], [5, true]]);
+    // the mark of pc1 is set now: a later delta is taken in without a measure
+    pc.db.appendEventAt("t-1", { t: "status", text: "two" }, 6_000);
+    await sendUplink(pc.db, pc.cfg, s3, { now: 2_000_000 });
+    await receiveUplink(ec2.db, ec2.cfg, s3, { log: (l) => lines.push(l), procRoot: fakeProc(1, 1, 1_000_000) });
+    expect(lines.filter((l) => l.includes("first intake")).length).toBe(1);
+  });
+
+  test("a first intake over 75% of the memory free fails: the record says so, the line says fail", async () => {
+    const pc = home(PC);
+    const ec2 = home(EC2);
+    const s3 = memoryS3();
+    const lines: string[] = [];
+    // free 200000 kB; the growth 200000 kB is over 150000 kB
+    putWorkMachineBundle(ec2.cfg.home, "pc1", BUNDLE, 1);
+    pc.db.insertTask(task("t-1", 5_000));
+    await sendUplink(pc.db, pc.cfg, s3, { now: 1_000_000 });
+    await receiveUplink(ec2.db, ec2.cfg, s3, { log: (l) => lines.push(l), procRoot: fakeProc(200_000, 100_000, 300_000) });
+    expect(lines.filter((l) => l.includes("first intake"))).toEqual(["[uplink] first intake of pc1: +195 MiB of 195 MiB available (fail)"]);
+    expect(readWorkMachineRecord(ec2.cfg.home, "pc1")?.checks?.map((c) => [c.item, c.ok])).toEqual([[5, false]]);
+  });
+
+  test("a machine with no bundle on this instance gets the line only: no record is made", async () => {
+    const pc = home(PC);
+    const ec2 = home(EC2);
+    const s3 = memoryS3();
+    const lines: string[] = [];
+    pc.db.insertTask(task("t-1", 5_000));
+    await sendUplink(pc.db, pc.cfg, s3, { now: 1_000_000 });
+    await receiveUplink(ec2.db, ec2.cfg, s3, { log: (l) => lines.push(l), procRoot: fakeProc(1_000_000, 100_000, 300_000) });
+    expect(lines.filter((l) => l.includes("first intake"))).toEqual(["[uplink] first intake of pc1: +195 MiB of 977 MiB available (pass)"]);
+    expect(readWorkMachineRecord(ec2.cfg.home, "pc1")).toBeNull();
+  });
+
+  test("a /proc that cannot be read is logged, and the intake goes on without a check", async () => {
+    const pc = home(PC);
+    const ec2 = home(EC2);
+    const s3 = memoryS3();
+    const lines: string[] = [];
+    putWorkMachineBundle(ec2.cfg.home, "pc1", BUNDLE, 1);
+    pc.db.insertTask(task("t-1", 5_000));
+    await sendUplink(pc.db, pc.cfg, s3, { now: 1_000_000 });
+    const got = await receiveUplink(ec2.db, ec2.cfg, s3, { log: (l) => lines.push(l), procRoot: join(tmp, "no-such-proc") });
+    expect(got.map((r) => r.status)).toEqual(["applied"]);
+    const told = lines.filter((l) => l.includes("first intake"));
+    expect(told.length).toBeGreaterThan(0);
+    expect(told.every((l) => l.includes("the memory was not read"))).toBe(true);
+    expect(readWorkMachineRecord(ec2.cfg.home, "pc1")?.checks).toBeUndefined();
   });
 });

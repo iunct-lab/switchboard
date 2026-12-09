@@ -69,6 +69,8 @@ const cliWhyShort = (reason: string): string => {
  * - what a work machine put and this instance did not take in (`refused`: a delta, a backlog edit): one notice per
  *   machine, open from the first refusal and answered by `dismiss` (seen) — the same objects do not come back, a new
  *   refusal opens it again. Nothing is decided for them: the objects were passed over and the later ones went on
+ * - a work machine whose first intake failed the memory check (`firstIntake`, section 8 item 5): one notice per machine,
+ *   open from the failed check and answered by `dismiss` (seen); a later failed check opens it again
  * - a host CLI's version this instance did not put in (`cliRefused`): one notice per runner, open from the refusal and
  *   answered by `dismiss` (seen) — the same version does not come back, a newer version's refusal opens it again; the
  *   caller leaves a runner out once a later version went in, which resolves it (never `untested` or `waiting`: nobody
@@ -88,6 +90,8 @@ export function noticeAsks(
     /** The tag the tag CI holds back from the automatic promotion (`tagCiNote`), or null. */
     /** What each work machine put and this instance refused (uplink-s3.ts, backlog-upbox.ts): the object's key and why. */
     refused?: Array<{ machine: string; key: string; reason: string }>;
+    /** A work machine whose first intake failed the memory check (uplink-memory.ts): the machine and when the check was made. */
+    firstIntake?: Array<{ machine: string; at: number }>;
     /** A host CLI's newest version this instance did not put in (`refused` rows of the update history, none installed since): the runner, the version, why (`<reason>: <detail>`), the version in use. */
     cliRefused?: Array<{ runner: string; version: string; reason: string; current?: string | null; at: number }>;
     tagCi?: { note: { tag: string; title: string; body: string; at: number } | null; workspace?: { id: string; name: string } | null };
@@ -191,6 +195,23 @@ export function noticeAsks(
     if (!same(had, r)) changed = true;
     next[key] = r;
     asks.push(notice(r, fresh.map((x) => `${x.key}: ${x.reason}`).join("\n"), "取り込まなかったものは飛ばし、後から届いたものは取り込みを続けている（飛ばしたものに続く記録だけは、同じ理由で止まる）。中身はこのインスタンスに入っていない。原因を直してから作業場で送り直す（docs/design/work-machine.md）。確かめたら「誤検知として閉じる」で閉じる（同じものは再び出ない）", ["dismiss"]));
+  }
+  // the first intake of a work machine that the memory check failed (section 8, item 5): one notice per machine; answered by
+  // `dismiss` (seen), and a later failed check (its time) opens it again
+  for (const f of input.firstIntake ?? []) {
+    const key = `uplink-memory:${f.machine}`;
+    const had = record[key];
+    const fp = String(f.at);
+    if ((had?.dismissed ?? "").split("\n").includes(fp)) {
+      next[key] = had!; // seen: remembered, not shown
+      continue;
+    }
+    const open = had && had.resolvedAt === null && had.fingerprint === fp;
+    const at = open ? had.at : now;
+    const r = { id: `notice:${key}@${at}`, at, resolvedAt: null, question: `作業場 ${f.machine} の最初の取り込みがメモリの上限を超えた`, source: "作業場からの取り込み", workspace: null, fingerprint: fp, dismissed: had?.dismissed ?? null };
+    if (!same(had, r)) changed = true;
+    next[key] = r;
+    asks.push(notice(r, "最初の取り込みで増えたメモリが、取り込む前の空きメモリの 75% を超えた（数字は `[uplink] first intake of " + f.machine + "` の行）。", "取り込んだものは残っていて、この検査は最初の取り込みだけで測り直さない。インスタンスのメモリの余裕を見てから、確かめたら「誤検知として閉じる」で閉じる（同じものは再び出ない）（docs/design/work-machine.md の 8 節の 5）", ["dismiss"]));
   }
   for (const c of input.cliRefused ?? []) {
     const key = `cli:${c.runner}`;

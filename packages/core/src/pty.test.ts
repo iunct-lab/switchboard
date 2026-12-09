@@ -118,7 +118,7 @@ afterAll(async () => {
 
 describe("terminal tab", () => {
   test("health says the terminal is available; /ws/pty opens a shell in the task's cwd and input comes back as output", async () => {
-    expect((await fetch(`${base}/api/health`).then(j)).features).toEqual({ pty: true });
+    expect((await fetch(`${base}/api/health`).then(j)).features).toEqual({ pty: true, workMachines: false });
     const term = await connect(`${wsBase}/ws/pty?task=${taskId}`);
     // $((…)) so the match is the command's output, not the echo of what was typed
     term.input("echo pty-$((1+1))-ok; pwd\n");
@@ -374,7 +374,7 @@ describe("terminal tab", () => {
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [idleAdapter()], { port: 0, loadPty: broken });
     try {
       const b = `http://127.0.0.1:${c.server.port}`;
-      expect((await fetch(`${b}/api/health`).then(j)).features).toEqual({ pty: false });
+      expect((await fetch(`${b}/api/health`).then(j)).features).toEqual({ pty: false, workMachines: false });
       const id = (await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, title: "pty", prompt: "p", runner: "claude" }) }).then(j)).id;
       expect((await fetch(`${b}/ws/pty?task=${id}`, { headers: { upgrade: "websocket", connection: "upgrade" } })).status).toBe(404);
     } finally {

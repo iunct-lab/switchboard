@@ -941,8 +941,10 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
   const [view, setView] = useState(() => loadView(localStorage));
   // the backlog queue: read with the list, saved at each change
   const [queue, setQueue] = useState<BacklogQueue | null>(null);
+  // the run slots' limit (`Settings.maxRunners`) shown beside the queue's concurrency; null when it could not be read
+  const [maxRunners, setMaxRunners] = useState<number | null>(null);
   const [queueFailure, setQueueFailure] = useState<string | null>(null);
-  const { saveQueue, sendChosen, held } = useQueueSave({ setQueue, selected, setSelected, onError: props.onError });
+  const { saveQueue, sendChosen, held } = useQueueSave({ setQueue, setMaxRunners, selected, setSelected, onError: props.onError });
   // the board's stage on a phone: not kept; none chosen = the first with a tile
   const [boardStage, setBoardStage] = useState<BacklogStage | null>(null);
   const changeView = (next: BacklogView) => {
@@ -996,6 +998,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
         setQueueFailure(null);
       })
       .catch((e) => setQueueFailure(String(e.message ?? e)));
+    api.settings().then((st) => setMaxRunners(st.maxRunners), () => setMaxRunners(null));
     api
       .release()
       .then((r) => setPromotion(promotionLine(r)))
@@ -1152,6 +1155,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       {data && queue && view.layout === "queue" && (
         <QueueView
           queue={queue}
+          maxRunners={maxRunners}
           items={data.items}
           inView={inView}
           auto={auto}

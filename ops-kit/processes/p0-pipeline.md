@@ -36,7 +36,7 @@ PBI #{{n}} は Task（sub-issue {{subIssues}} 件）に分解済みですが、P
 
 ## entry complete-resume
 
-PBI #{{n}} は実装中のまま止まっています。sub-issue の Task（状態・PR）、関連する PR、受け入れ条件を確かめ、Issue #{{n}} に {{reportFormat}}利用者の判断が要るもの（要件の読み・設計の選択・受け入れ条件の利用者確認など）があれば、.claude/skills/issue-workflow/SKILL.md の「判断待ちの出し方」で `## 判断待ち` を出して止めてください。無ければ続けて .claude/skills/pbi-complete/SKILL.md に従い、PBI #{{n}} を完了させてください。
+PBI #{{n}} は実装中のまま止まっています。sub-issue の Task（状態・PR）、関連する PR、受け入れ条件を確かめ、Issue #{{n}} に {{reportFormat}}利用者の判断が要るもの（要件の読み・受け入れ条件の利用者確認など。設計は決めて決定ログに書く）があれば、.claude/skills/issue-workflow/SKILL.md の「判断待ちの出し方」で `## 判断待ち` を出して止めてください。無ければ続けて .claude/skills/pbi-complete/SKILL.md に従い、PBI #{{n}} を完了させてください。
 
 ## entry check
 

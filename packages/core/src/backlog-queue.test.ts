@@ -157,7 +157,7 @@ describe("backlog queue", () => {
       const r = await put({ items, enabled: true, concurrency: 3 });
       expect(r.status).toBe(200);
       expect(await r.json()).toMatchObject({ items, enabled: true, concurrency: 3 });
-      expect((await put({ concurrency: 4 })).status).toBe(400);
+      expect((await put({ concurrency: 9 })).status).toBe(400);
       expect((await put({ items: [{ workspaceId: "w", number: 0 }] })).status).toBe(400);
       expect((await put({ other: 1 })).status).toBe(400);
       await c.stop();

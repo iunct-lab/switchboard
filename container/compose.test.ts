@@ -121,7 +121,9 @@ test("work-machine: compose reads container/work-machine.env as an optional env_
   const service = Bun.YAML.parse(compose).services.switchboard;
   // required: false is what lets a PC without the file start; the only other source of the daemon's settings is the role
   expect(service.env_file).toEqual([{ path: "work-machine.env", required: false }]);
-  expect(Object.keys(service.environment)).toEqual(["SWITCHBOARD_REPO_ROOT"]);
+  expect(Object.keys(service.environment)).toEqual(["SWITCHBOARD_REPO_ROOT", "SWITCHBOARD_WORK_MACHINE_SETUP"]);
+  // passed through as it is: only the exact value "on" turns the setup on (the daemon reads it so)
+  expect(service.environment.SWITCHBOARD_WORK_MACHINE_SETUP).toBe("${SWITCHBOARD_WORK_MACHINE_SETUP:-}");
   // one entrance: no mount of the machine's AWS directory
   expect(service.volumes.filter((v: string) => v.includes(".aws"))).toEqual([]);
 });
@@ -170,11 +172,12 @@ test.skipIf(!hasCompose)("work-machine: with the file the container's environmen
       expect(r.status).toBe(0);
       return JSON.parse(r.stdout).services.switchboard.environment as Record<string, string>;
     };
-    expect(Object.keys(env()).filter((k) => k !== "SWITCHBOARD_REPO_ROOT")).toEqual([]);
+    expect(Object.keys(env()).filter((k) => k !== "SWITCHBOARD_REPO_ROOT" && k !== "SWITCHBOARD_WORK_MACHINE_SETUP")).toEqual([]);
+    expect(env().SWITCHBOARD_WORK_MACHINE_SETUP ?? "").toBe(""); // unset on the host = not on
     writeFileSync(join(dir, "work-machine.env"), "SWITCHBOARD_UPLINK=send\nSWITCHBOARD_MACHINE=pc1\nAWS_DEFAULT_REGION=ap-northeast-1\n");
     expect(env()).toMatchObject({ SWITCHBOARD_UPLINK: "send", SWITCHBOARD_MACHINE: "pc1", AWS_DEFAULT_REGION: "ap-northeast-1" });
     writeFileSync(join(dir, "override.yaml"), "services:\n  switchboard:\n    env_file: !reset []\n");
-    expect(Object.keys(env("-f", join(dir, "override.yaml"))).filter((k) => k !== "SWITCHBOARD_REPO_ROOT")).toEqual([]);
+    expect(Object.keys(env("-f", join(dir, "override.yaml"))).filter((k) => k !== "SWITCHBOARD_REPO_ROOT" && k !== "SWITCHBOARD_WORK_MACHINE_SETUP")).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

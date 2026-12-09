@@ -6,6 +6,8 @@ import type { S3Store } from "./s3.ts";
 import { isMachineName } from "./machine.ts";
 import { applyDelta, type ApplyResult, buildDelta, readCursor, writeCursor } from "./uplink.ts";
 import { UPLINK_LIMITS, type UplinkLimits } from "./uplink-in.ts";
+import { firstIntakeLine, judgeFirstIntake, type MemoryReading, readMemory } from "./uplink-memory.ts";
+import { recordWorkMachineCheck } from "./work-machine-bundle.ts";
 
 /**
  * The way of a delta (uplink.ts) from a work machine to the instance: a key of its own in the uplink bucket,
@@ -75,7 +77,8 @@ const NAME_AHEAD_MS = 24 * 3600_000;
  * A delta that is refused — by its name, its size, or what it holds — is recorded (`listRefusedDeltas`), told to the
  * person once and passed over, and the machine's later deltas go on (one with a delta's name by moving the mark past
  * it; one with another name, or a name dated ahead, by stepping over it unread each round). One bad object therefore
- * cannot hold everything after it, whoever put it. A later delta that depends on a refused one does not go in on top of
+ * cannot hold everything after it, whoever put it. The first intake of a machine (no mark yet) is measured for its memory
+ * (uplink-memory.ts; docs/design/work-machine.md section 8, item 5). A later delta that depends on a refused one does not go in on top of
  * the hole: a delta continues each Task's events right after the last one sent, so one whose events start past what
  * this instance has of a Task, or that has rows of a Task whose own row never arrived, is refused too (`applyDelta`),
  * with that reason. Two things still hold a machine's later deltas, because waiting mends them: a delta from a newer
@@ -83,7 +86,7 @@ const NAME_AHEAD_MS = 24 * 3600_000;
  * for a refused object: what it held is not on this instance until the work machine sends it again (its
  * mark `uplink.cursor` taken back by the person: docs/design/work-machine.md). Another machine's deltas are not touched by it.
  */
-export async function receiveUplink(db: Db, cfg: CoreConfig, store: S3Store, opts: { now?: number; log?: (line: string) => void; limits?: UplinkLimits } = {}): Promise<ApplyResult[]> {
+export async function receiveUplink(db: Db, cfg: CoreConfig, store: S3Store, opts: { now?: number; log?: (line: string) => void; limits?: UplinkLimits; procRoot?: string } = {}): Promise<ApplyResult[]> {
   const log = opts.log ?? ((line: string) => console.warn(line));
   const limits = opts.limits ?? UPLINK_LIMITS;
   const now = opts.now ?? Date.now();
@@ -128,6 +131,9 @@ export async function receiveUplink(db: Db, cfg: CoreConfig, store: S3Store, opt
         else if (Number(m[1]) > now + NAME_AHEAD_MS) named(o.key, o.etag, "its name is dated ahead of this instance's clock");
         else if (waiting.length < limits.perRound) waiting.push(o);
       }
+      // the first intake of a machine (no mark yet, and something to take in) is measured around its taking in (section 8, item 5)
+      const before = mark === undefined && waiting.length > 0 ? tryReadMemory(machine, log, opts.procRoot) : null;
+      const resultsBefore = results.length;
       for (const o of waiting) {
         const name = o.key.slice(prefix.length);
         if (!(o.size <= limits.objectBytes)) { refuse(o.key, o.etag, `it is ${o.size} bytes: over the limit of ${limits.objectBytes}`); continue; }
@@ -159,9 +165,28 @@ export async function receiveUplink(db: Db, cfg: CoreConfig, store: S3Store, opt
           break;
         }
       }
+      // measured only once a delta of this machine is taken in (a refused one takes nothing in), so the next round is not a first one
+      const took = results.slice(resultsBefore).some((r) => r.status === "applied");
+      const after = before && took ? tryReadMemory(machine, log, opts.procRoot) : null;
+      if (before && after) {
+        const j = judgeFirstIntake(before, after);
+        log(firstIntakeLine(machine, j));
+        // a machine with no bundle here (registered by the environment alone) gets the line only: no record is made for it
+        recordWorkMachineCheck(cfg.home, machine, { item: 5, ok: j.pass }, now);
+      }
     }
   } finally {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
   return results;
+}
+
+/** The memory readings of the first intake; a reading that cannot be made is logged and the check is left out, the intake goes on. */
+function tryReadMemory(machine: string, log: (line: string) => void, procRoot?: string): MemoryReading | null {
+  try {
+    return readMemory(procRoot);
+  } catch (e) {
+    log(`[uplink] first intake of ${machine}: the memory was not read: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    return null;
+  }
 }

@@ -581,14 +581,17 @@ describe("the uplink's mode stays with the daemon", () => {
   test("what it starts does not inherit it: a daemon booted from its environment after the start reads no mode and leaves the bucket alone", async () => {
     // the instance's sb-env (or a work machine's env file) puts the mode in the daemon's own environment; a runner, a
     // terminal or a scratch daemon a Task boots from what it inherits must not take leases or write exports as this machine
-    const before = Object.fromEntries(Object.keys(RECEIVE).map((k) => [k, process.env[k]]));
-    Object.assign(process.env, RECEIVE);
+    // the switch for adding work machines is the environment's too: a scratch daemon must not open those routes
+    const own = { ...RECEIVE, SWITCHBOARD_WORK_MACHINE_SETUP: "on" };
+    const before = Object.fromEntries(Object.keys(own).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, own);
     try {
       const { s3 } = await boot(RECEIVE);
-      for (const name of ["SWITCHBOARD_UPLINK", "SWITCHBOARD_UPLINK_PREVIEW", "SWITCHBOARD_UPLINK_MACHINES"]) expect({ name, inherited: process.env[name] }).toEqual({ name, inherited: undefined });
+      for (const name of ["SWITCHBOARD_UPLINK", "SWITCHBOARD_UPLINK_PREVIEW", "SWITCHBOARD_UPLINK_MACHINES", "SWITCHBOARD_WORK_MACHINE_SETUP"]) expect({ name, inherited: process.env[name] }).toEqual({ name, inherited: undefined });
       // the running daemon took the mode at its start (it asked the bucket), and a second one from the inherited environment has none
       expect(s3.calls).toBeGreaterThan(0);
       expect(loadConfig({ ...process.env, SWITCHBOARD_HOME: join(home, "scratch") }).uplink.mode).toBeNull();
+      expect(loadConfig({ ...process.env, SWITCHBOARD_HOME: join(home, "scratch") }).workMachineSetup).toBe(false);
     } finally {
       for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }

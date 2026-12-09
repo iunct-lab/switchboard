@@ -9,6 +9,7 @@
  * The row of keys under the terminal (the keys a phone's keyboard lacks): at 1280 × 800 it is not shown; at 390 × 844, with
  * `cat -vT` (-T shows a Tab as ^I) running in the Workspace's shell, tapping ↑ ↓ ← → Esc Tab Enter prints their sequences and ^C ends `cat`. Then
  * one local Task is made (the only moment the daemon has one) and its Terminal tab, at 390 × 844, shows the row and ↓ arrives.
+ * At 1280 × 800 the chips that do not fit get the 「▾」 (sixteen Workspaces, ten of them with long names): a wheel turn over the band moves the chips, the list picks the last Workspace into view, and Escape or a press outside closes the list.
  */
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,6 +150,49 @@ try {
   await tap(visibleChip(workspace.id), true);
   await until(() => evaluate(`[...document.querySelectorAll('.main.home .ws-band button')].some(b => b.title.includes(${JSON.stringify(workspacePath)}) && b.checkVisibility())`), "844x390: Home's band shows the Workspace's ターミナル");
   results["844x390"] = { homeBandTerminal: "shown" };
+
+  // PC, the chips that do not fit: at 1280 × 800 the six Workspaces fit with all picked (no 「▾」); sixteen (the long names added here)
+  // do not, so the 「▾」 shows, the wheel moves the chips, and the list picks the last Workspace, which then sits inside the strip.
+  await openPage(1280, 800, false);
+  // all is picked: a Workspace picked by the phone's run above would take the band's right end (its path and buttons)
+  await tap(`document.querySelector('.scope-chip[data-scope=""]')`, false);
+  await until(() => evaluate(`!!document.querySelector('.scope-chip[data-scope=""][aria-pressed="true"]')`), "1280x800: all is picked");
+  assert(!(await visible(".scope-more")), "1280x800 with six Workspaces and all picked: the 「▾」 is shown although the chips fit");
+  const longNames: Array<{ id: string; name: string }> = [];
+  for (let n = 1; n <= 10; n++) {
+    const dir = join(realpathSync(home), `switchboard-long-workspace-name-${String(n).padStart(2, "0")}`);
+    mkdirSync(dir);
+    const init = Bun.spawnSync(["git", "init", "-q", "-b", "main", dir], { stdout: "ignore", stderr: "pipe" });
+    assert(init.exitCode === 0, `git init ${dir}: ${init.stderr}`);
+    const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir }) });
+    assert(r.ok, `register long Workspace ${n}: ${r.status}`);
+    longNames.push((await r.json()) as { id: string; name: string });
+  }
+  await openPage(1280, 800, false);
+  const strip = `document.querySelector('.scope-band.top .scope-chips')`;
+  await until(() => visible(".scope-more"), "1280x800 with sixteen Workspaces: the 「▾」 is shown");
+  const wheelAt = await evaluate(`(() => { const r = ${strip}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  const scrollBefore = await evaluate(`${strip}.scrollLeft`) as number;
+  await call("Input.dispatchMouseEvent", { type: "mouseWheel", ...wheelAt, deltaX: 0, deltaY: 120 });
+  await until(async () => ((await evaluate(`${strip}.scrollLeft`)) as number) > scrollBefore, "1280x800: a vertical wheel turn moves the chips sideways");
+  const scrollAfterWheel = await evaluate(`${strip}.scrollLeft`) as number;
+  const lastLong = longNames[longNames.length - 1]!.id;
+  await tap(`document.querySelector('.scope-more')`, false);
+  await until(() => visible(".scope-list"), "1280x800: the 「▾」 opens the list");
+  await tap(`document.querySelector('.scope-pick[data-scope="${lastLong}"]')`, false);
+  await until(() => evaluate(`!!document.querySelector('.scope-chip[data-scope="${lastLong}"][aria-pressed="true"]')`), "1280x800: the last Workspace is picked from the list");
+  assert(!(await visible(".scope-list")), "1280x800: the list stays open after a pick");
+  assert(await evaluate(`(() => { const box = ${strip}.getBoundingClientRect(); const c = document.querySelector('.scope-chip[data-scope="${lastLong}"]').getBoundingClientRect(); return c.left >= box.left - 1 && c.right <= box.right + 1; })()`), "1280x800: the picked chip from the list is not inside the strip");
+  // Escape, then a press outside, close the list
+  await tap(`document.querySelector('.scope-more')`, false);
+  await until(() => visible(".scope-list"), "1280x800: the list reopens");
+  await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await until(() => evaluate(`!document.querySelector('.scope-list')`), "1280x800: Escape closes the list");
+  await tap(`document.querySelector('.scope-more')`, false);
+  await until(() => visible(".scope-list"), "1280x800: the list reopens for the outside press");
+  await tap(`document.querySelector('.brand')`, false);
+  await until(() => evaluate(`!document.querySelector('.scope-list')`), "1280x800: a press outside closes the list");
+  results["1280x800 more"] = { sixChips: "no 「▾」", sixteen: "「▾」 shown", wheelScrollLeft: [scrollBefore, scrollAfterWheel], pickedFromList: lastLong, pickedInStrip: true, escAndOutsideClose: true };
 
   for (const [width, height, mobile] of [[1280, 800, false], [390, 844, true]] as const) {
     const label = `${width}x${height}`;
