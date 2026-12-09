@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { lang, setLang, t, type Lang, type Msg } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
-import type { AutoStartKind, Backlog, BacklogAllocation, HistoryStatus, JudgeSettings, LlmRoutingSettings, ModelCandidates, ModelOption, Preset, RunnerId, RunnerInfo, Settings as SettingsData, SettingsPrice, Task, TaskSummary, Workspace, WorkspaceMode } from "@switchboard/protocol";
+import { choiceFor, choicePatch, type AutoStartKind, Backlog, BacklogAllocation, HistoryStatus, JudgeSettings, LlmRoutingSettings, ModelCandidates, ModelOption, Preset, RunnerId, RunnerInfo, Settings as SettingsData, SettingsPrice, Task, TaskSummary, Workspace, WorkspaceMode } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { type SettingsResponse } from "../api/settings.ts";
@@ -32,7 +32,7 @@ import { WorkspaceCard } from "./WorkspaceCard.tsx";
 import { jstTime } from "../time.ts";
 import { SETTINGS_GROUPS, settingsGroup } from "../settingsGroups.ts";
 import { RESETTABLE_CARDS, resetCard, type ResettableCard } from "../settingsDefaults.ts";
-import { AUTO_START_KINDS, jobPatchOf, jobRows, runnerDefaultLabel, candidatesOf, kindChoice, kindPick, modelsRowView, resetPatch, runnerRows, type JobRowId } from "../runnerSettings.ts";
+import { AUTO_START_KINDS, choiceIdOf, commonChoice, jobRows, kindOwnOf, type KindOwn, runnerDefaultLabel, candidatesOf, kindChoice, kindPick, modelsRowView, resetPatch, runnerRows, type JobRowId } from "../runnerSettings.ts";
 import { allocationCells, parseShare, saveOrder, shareText } from "../allocation.ts";
 import { flowLimitRows, flowNumbers } from "../flowLimit.ts";
 
@@ -95,13 +95,17 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
       </option>
     ));
   const llm: LlmRoutingSettings = s.routing.llm;
+  const llmRunner = choiceFor(s, "routing").runner!;
   const judge: JudgeSettings = s.judge;
   const { quotaAndResume: qr, judgeAndChoice: jc, newDefaults: nd } = s;
   const d = s.defaults;
   /** One job row's runner / model / effort, as the PATCH of the place that keeps it; a runner change puts the model and effort back to the runner's default (the daemon does that). */
-  const jobPatch = (id: JobRowId, p: { runner?: RunnerId; model?: string; effort?: string }) => save(jobPatchOf(id, p));
+  const jobPatch = (id: JobRowId, p: { runner?: RunnerId; model?: string; effort?: string }) => {
+    const choice = choiceIdOf(id);
+    return choice ? save(choicePatch(choice, p)) : Promise.resolve();
+  };
   /** A card's 既定に戻す: the same button on every card that holds a value with a default, sending what RESETTABLE_CARDS names for it. */
-  const reset = Object.fromEntries((Object.keys(RESETTABLE_CARDS) as ResettableCard[]).map((card) => [card, <ResetButton key={card} disabled={saving} onClick={() => save(resetCard(card, d))} />])) as Record<ResettableCard, ReactNode>;
+  const reset = Object.fromEntries((Object.keys(RESETTABLE_CARDS) as ResettableCard[]).map((card) => [card, <ResetButton key={card} disabled={saving} onClick={() => save(resetCard(card, d, s))} />])) as Record<ResettableCard, ReactNode>;
   return (
     <main className="main settings">
       <SettingsToc />
@@ -139,9 +143,9 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
                       {!row.editable ? (
                         <span className="muted">{t(settings.notChangeable)}</span>
                       ) : row.key === "model" ? (
-                        <ModelSelect runner={r} value={s.defaultModel[r.id] ?? ""} onChange={(m) => void save({ defaultModel: { [r.id]: m || null } })} label={t(settings.rowModel)} bare disabled={saving} />
+                        <ModelSelect runner={r} value={choiceFor(s, `default:${r.id}`).model} onChange={(m) => void save(choicePatch(`default:${r.id}`, { model: m }))} label={t(settings.rowModel)} bare disabled={saving} />
                       ) : row.key === "effort" ? (
-                        <EffortSelect runner={r} value={s.defaultEffort[r.id] ?? ""} onChange={(e) => void save({ defaultEffort: { [r.id]: e || null } })} label={t(settings.rowEffort)} bare disabled={saving} />
+                        <EffortSelect runner={r} value={choiceFor(s, `default:${r.id}`).effort} onChange={(e) => void save(choicePatch(`default:${r.id}`, { effort: e }))} label={t(settings.rowEffort)} bare disabled={saving} />
                       ) : row.key === "permissionMode" ? (
                         <>
                           <select className="mode" value={r.defaultPermissionMode ?? ""} disabled={saving} aria-label={t(settings.approvalDefaultLabel, { runner: r.id })} onChange={(e) => void save({ defaultPermissionMode: { [r.id]: e.target.value } })}>
@@ -158,9 +162,9 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
                           )}
                         </>
                       ) : row.key === "subagentModel" ? (
-                        <ModelSelect runner={r} value={s.subagentModel[r.id] ?? ""} onChange={(m) => void save({ subagentModel: { [r.id]: m || null } })} label={t(settings.rowSubagentModel)} emptyLabel={t(settings.subagentModelSame)} bare disabled={saving} />
+                        <ModelSelect runner={r} value={choiceFor(s, `subagent:${r.id}`).model} onChange={(m) => void save(choicePatch(`subagent:${r.id}`, { model: m }))} label={t(settings.rowSubagentModel)} emptyLabel={t(settings.subagentModelSame)} bare disabled={saving} />
                       ) : row.key === "subagentEffort" ? (
-                        <EffortSelect runner={r} value={s.subagentEffort[r.id] ?? ""} onChange={(e) => void save({ subagentEffort: { [r.id]: e || null } })} label={t(settings.rowSubagentEffort)} emptyLabel={t(settings.subagentEffortSame)} bare disabled={saving} />
+                        <EffortSelect runner={r} value={choiceFor(s, `subagent:${r.id}`).effort} onChange={(e) => void save(choicePatch(`subagent:${r.id}`, { effort: e }))} label={t(settings.rowSubagentEffort)} emptyLabel={t(settings.subagentEffortSame)} bare disabled={saving} />
                       ) : (
                         <label className="hint toggle" title={t(settings.autoResumeHint)}>
                           <input type="checkbox" checked={!!r.autoResume} disabled={saving} onChange={(e) => void save({ autoResume: { [r.id]: e.target.checked } })} />
@@ -185,7 +189,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
               <span className="job-name">
                 {t(j.label, { runner: j.runner })}
                 {j.id === "judge" && !judge.enabled && s.evals.judge.enabled && <span className="hint"> {t(settings.usedByRubric)}</span>}
-                <span className="muted" style={{ display: "block" }}>{j.id.startsWith("reviewModel:") ? t(settings.jobReviewModelScope) : !isReviewRow(j) && t(settings.defaultValue, { value: jobRows(d, reviewers).find((r) => r.id === j.id)?.runner ?? "" })}</span>
+                <span className="muted" style={{ display: "block" }}>{j.id.startsWith("review:") ? t(settings.jobReviewModelScope) : !isReviewRow(j) && t(settings.defaultValue, { value: jobRows(d, reviewers).find((r) => r.id === j.id)?.runner ?? "" })}</span>
               </span>
               {isReviewRow(j) ? (
                 <ReviewJobCells row={j} s={s} d={d} info={info} saving={saving} save={save} />
@@ -205,7 +209,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
                 <div key={heading} className="auto-start-kinds">
                   <div className="hint">{heading}</div>
                   {kinds.map(([kind, label]) => (
-                    <KindRow key={kind} kind={kind} label={t(label)} auto={s.autoStart} info={info} runnerOptions={runnerOptions} listed={listed} runnerOk={props.runnerOk} defaultBudget={qr.defaultBudgetUsd} disabled={saving} save={save} />
+                    <KindRow key={kind} kind={kind} label={t(label)} auto={commonChoice(s)} own={kindOwnOf(s, kind)} taskModel={choiceFor(s, "completeTask").model} info={info} runnerOptions={runnerOptions} listed={listed} runnerOk={props.runnerOk} defaultBudget={qr.defaultBudgetUsd} disabled={saving} save={save} />
                   ))}
                 </div>
               ))}
@@ -326,7 +330,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
           <label className="hint toggle">
             <input type="checkbox" checked={llm.enabled} disabled={saving} onChange={(e) => void save({ routing: { llm: { enabled: e.target.checked } } })} />
             {t(settings.llmToggle)}
-            {llm.enabled && props.health?.routing?.llm.available === false && <span className="warn">{t(settings.llmUnavailable, { runner: llm.runner })}</span>}
+            {llm.enabled && props.health?.routing?.llm.available === false && <span className="warn">{t(settings.llmUnavailable, { runner: llmRunner })}</span>}
           </label>
           <select className="mode" value={llm.timeoutMs} disabled={saving} aria-label={t(settings.llmWait)} title={t(settings.llmWaitTitle)} onChange={(e) => void save({ routing: { llm: { timeoutMs: Number(e.target.value) } } })}>
             {[5000, 10000, 15000, 30000].map((ms) => (
@@ -1167,7 +1171,11 @@ function ModelPrices(props: { prices: Record<string, SettingsPrice>; disabled: b
 function KindRow(props: {
   kind: AutoStartKind;
   label: string;
-  auto: SettingsData["autoStart"];
+  auto: ReturnType<typeof commonChoice>;
+  /** the kind's own choice, permission mode, budget and 並走 (undefined = it has none) */
+  own: KindOwn | undefined;
+  /** the model each Task of an 実装 is handed to (`choiceFor` of "completeTask") */
+  taskModel: string;
   info: (id: RunnerId) => RunnerInfo | undefined;
   runnerOptions: (current: RunnerId, label: string) => React.ReactNode;
   listed: RunnerId[];
@@ -1177,7 +1185,7 @@ function KindRow(props: {
   disabled: boolean;
   save: (patch: Parameters<typeof api.updateSettings>[0]) => Promise<void>;
 }) {
-  const own = props.auto.byKind[props.kind];
+  const own = props.own;
   const [open, setOpen] = useState(false);
   const name = <span style={{ minWidth: "8em" }}>{props.label}</span>;
   if (!own && !open)
@@ -1186,7 +1194,7 @@ function KindRow(props: {
         {name}
         <span className="muted">{t(settings.common)}</span>
         {/* the Task ごと model chosen while 実装 follows 共通 stays in sight; 変える opens its select */}
-        {props.kind === "complete" && props.auto.runner === "claude" && props.auto.completeTaskModel && <span className="muted">{t(settings.taskModelChoice, { label: props.auto.completeTaskModel })}</span>}
+        {props.kind === "complete" && props.auto.runner === "claude" && props.taskModel && <span className="muted">{t(settings.taskModelChoice, { label: props.taskModel })}</span>}
         <button className="ghost" disabled={props.disabled} onClick={() => setOpen(true)} title={t(settings.changeTitle)}>
           {t(settings.change)}
         </button>
@@ -1200,22 +1208,23 @@ function KindRow(props: {
   const savedMode = own?.permissionMode && !modes.some((m) => m.value === own.permissionMode) ? own.permissionMode : null;
   const shadows = shadowCandidates(props.listed, props.runnerOk, cRunner);
   const savedShadow = own?.shadow && own.shadow !== "off" && !shadows.includes(own.shadow as RunnerId) ? own.shadow : null;
-  const pick = (choice: { runner?: RunnerId; model?: string; effort?: string; permissionMode?: string | null; budgetUsd?: number | null; shadow?: string | null } | null) => props.save({ autoStart: { byKind: { [props.kind]: choice } } });
+  const pickChoice = (choice: { runner?: RunnerId; model?: string; effort?: string }) => props.save(choicePatch(`kind:${props.kind}`, choice));
+  const pick = (choice: { permissionMode?: string | null; shadow?: string | null }) => props.save({ autoStart: { byKind: { [props.kind]: choice } } });
   return (
     <div className="row" style={{ alignItems: "center", gap: 6, justifyContent: "flex-start", flexWrap: "wrap" }}>
       {name}
       {/* a runner change goes back to that runner's CLI default, as for the common values */}
       {/* a kind that changed only its approval mode / budget / 並走 has no runner of its own: 共通 until one is chosen */}
-      <select className="mode" value={c.runner ?? ""} disabled={props.disabled} aria-label={t(settings.kindRunner, { label: props.label })} onChange={(e) => e.target.value && void pick({ runner: e.target.value as RunnerId })}>
+      <select className="mode" value={c.runner ?? ""} disabled={props.disabled} aria-label={t(settings.kindRunner, { label: props.label })} onChange={(e) => e.target.value && void pickChoice({ runner: e.target.value as RunnerId })}>
         {!c.runner && <option value="">{t(settings.common)}</option>}
         {props.runnerOptions(cRunner, t(settings.runner))}
       </select>
-      <ModelSelect runner={props.info(cRunner)} value={c.model} onChange={(model) => void pick(kindPick(own, c, { model }, props.info(cRunner)))} label={t(settings.model)} emptyLabel={runnerDefaultLabel("model", props.info(cRunner))} disabled={props.disabled} title={t(settings.kindModelTitle, { label: props.label })} />
-      <EffortSelect runner={props.info(cRunner)} value={c.effort} onChange={(effort) => void pick(kindPick(own, c, { effort }, props.info(cRunner)))} label={t(settings.effort)} emptyLabel={runnerDefaultLabel("effort", props.info(cRunner))} disabled={props.disabled} title={t(settings.kindEffortTitle, { label: props.label })} />
+      <ModelSelect runner={props.info(cRunner)} value={c.model} onChange={(model) => void pickChoice(kindPick(own, c, { model }, props.info(cRunner)))} label={t(settings.model)} emptyLabel={runnerDefaultLabel("model", props.info(cRunner))} disabled={props.disabled} title={t(settings.kindModelTitle, { label: props.label })} />
+      <EffortSelect runner={props.info(cRunner)} value={c.effort} onChange={(effort) => void pickChoice(kindPick(own, c, { effort }, props.info(cRunner)))} label={t(settings.effort)} emptyLabel={runnerDefaultLabel("effort", props.info(cRunner))} disabled={props.disabled} title={t(settings.kindEffortTitle, { label: props.label })} />
       {/* Task ごとのモデル: 実装 on claude only */}
       {props.kind === "complete" && cRunner === "claude" && (
-        <select className="model-select" value={props.auto.completeTaskModel} disabled={props.disabled} aria-label={t(settings.taskModel)} title={t(settings.taskModelTitle)} onChange={(e) => void props.save({ autoStart: { completeTaskModel: e.target.value } })}>
-          {taskModelOptions(props.info(cRunner), props.auto.completeTaskModel).map((o) => (
+        <select className="model-select" value={props.taskModel} disabled={props.disabled} aria-label={t(settings.taskModel)} title={t(settings.taskModelTitle)} onChange={(e) => void props.save(choicePatch("completeTask", { model: e.target.value }))}>
+          {taskModelOptions(props.info(cRunner), props.taskModel).map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
             </option>
@@ -1250,7 +1259,7 @@ function KindRow(props: {
         {savedShadow && <option value={savedShadow}>{t(settings.kindShadowRunner, { runner: savedShadow })}</option>}
       </select>
       </div>
-      <button className="ghost" style={{ whiteSpace: "nowrap" }} disabled={props.disabled} onClick={() => void pick(null).then(() => setOpen(false))} title={t(settings.backToCommonTitle)}>
+      <button className="ghost" style={{ whiteSpace: "nowrap" }} disabled={props.disabled} onClick={() => void props.save(choicePatch(`kind:${props.kind}`, null)).then(() => setOpen(false))} title={t(settings.backToCommonTitle)}>
         {t(settings.backToCommon)}
       </button>
     </div>

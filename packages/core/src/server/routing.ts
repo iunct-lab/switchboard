@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import type { RunnerId, AgentEvent, Task, LlmRoutingSettings, Workspace } from "@switchboard/protocol";
+import { choiceFor, type RunnerId, type AgentEvent, type Task, type LlmRoutingSettings, type Workspace, type ChoiceId } from "@switchboard/protocol";
 import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
 import { collectProvenance } from "../provenance.ts";
+import { CHOICE_RULES } from "../settings-choice.ts";
 import { CompositeSuggester, suggestRunner, type RoutingContext, type Suggester } from "../routing.ts";
 import { DEFAULT_EXAMPLE_COUNT, LlmSuggester, readOnlyMode } from "../suggest-llm.ts";
 import { WorkspaceSuggester } from "../suggest-workspace.ts";
@@ -20,22 +21,33 @@ export const routingContext = (sc: Pick<ServerContext, "db" | "adapterMap">, inp
 export const suggestFor = (sc: Pick<ServerContext, "routing" | "routingContext">, input: SuggestCtxInput) => suggestRunner(sc.routing.table, sc.routingContext(input));
 
 /**
- * The runner's own choice for a job that picks a runner (judge, suggestion, titles, review): an empty model or effort
- * is the runner's saved default (`defaultModel` / `defaultEffort`), and an empty one after that is the CLI's own. An
- * effort the runner no longer lists is dropped.
+ * The runner, model and effort a job runs on, read in one place: the job's own row (`choiceFor`), an empty model or effort
+ * from the runner's saved default (`default:<runner>`), and an empty one after that is the CLI's own. A row without a runner of its
+ * own follows its parent's (`CHOICE_RULES`). `runner` names the runner for one use; the row's model and effort go with it only when
+ * the row is that runner's. An effort the runner no longer lists is dropped.
  */
-export const runnerChoice = (sc: Pick<ServerContext, "settings" | "tasks">, runner: RunnerId, model: string, effort: string): { runner: RunnerId; model: string; effort: string } => {
+export const choiceOf = (sc: Pick<ServerContext, "settings" | "tasks">, id: ChoiceId, runner?: RunnerId): { runner: RunnerId; model: string; effort: string } => {
   const s = sc.settings();
-  const e = effort || s.defaultEffort[runner] || "";
-  return { runner, model: model || s.defaultModel[runner] || "", effort: e && !sc.tasks.checkEffort(runner, e) ? e : "" };
+  const row = choiceFor(s, id);
+  const parent = CHOICE_RULES[id.includes(":") ? id.slice(0, id.indexOf(":")) : id]?.parent;
+  const own = row.runner ?? (parent ? choiceFor(s, parent).runner : undefined);
+  const chosen = runner ?? own;
+  if (!chosen) throw new Error(`${id} has no runner`);
+  const mine = chosen === own;
+  const fallback = choiceFor(s, `default:${chosen}`);
+  const effort = (mine && row.effort) || fallback.effort;
+  return { runner: chosen, model: (mine && row.model) || fallback.model, effort: effort && !sc.tasks.checkEffort(chosen, effort) ? effort : "" };
 };
+
+/** The routing settings with the runner it asks (`choices.routing`). */
+export type LlmRouting = LlmRoutingSettings & { runner: RunnerId };
 
 /**
  * The real LLM suggester: the configured runner's own adapter, one read-only turn in the daemon's data directory
  * (never a repository), the last decisions as training data. A runner that is not detected means no suggestion —
  * the rule table then stands, and the settings PATCH already refuses to enable an uninstalled one.
  */
-export const defaultLlmSuggester = (sc: Pick<ServerContext, "adapterMap" | "suggestDir" | "runnerChoice" | "db">, llmCfg: LlmRoutingSettings, onUsage: (ev: Extract<AgentEvent, { t: "usage" }>) => void, taskId: string): Suggester | null => {
+export const defaultLlmSuggester = (sc: Pick<ServerContext, "adapterMap" | "suggestDir" | "choiceOf" | "db">, llmCfg: LlmRouting, onUsage: (ev: Extract<AgentEvent, { t: "usage" }>) => void, taskId: string): Suggester | null => {
   const adapter = sc.adapterMap.get(llmCfg.runner);
   if (!adapter) {
     console.warn(`routing: LLM suggestions are on but runner "${llmCfg.runner}" is not installed; using the rule table`);
@@ -49,7 +61,7 @@ export const defaultLlmSuggester = (sc: Pick<ServerContext, "adapterMap" | "sugg
     return null;
   }
   // the task is already in the log by the time it is asked about: it is no example of itself
-  return new LlmSuggester({ adapter, cwd: sc.suggestDir, ...sc.runnerChoice(llmCfg.runner, llmCfg.model, llmCfg.effort), permissionMode: ro.mode, examples: () => sc.db.routingLog(DEFAULT_EXAMPLE_COUNT + 1).filter((r) => r.taskId !== taskId), onUsage, log: (m) => console.warn(m) });
+  return new LlmSuggester({ adapter, cwd: sc.suggestDir, ...sc.choiceOf("routing"), permissionMode: ro.mode, examples: () => sc.db.routingLog(DEFAULT_EXAMPLE_COUNT + 1).filter((r) => r.taskId !== taskId), onUsage, log: (m) => console.warn(m) });
 };
 
 /**
@@ -59,7 +71,8 @@ export const defaultLlmSuggester = (sc: Pick<ServerContext, "adapterMap" | "sugg
  * `POST /api/tasks/suggest` (typed into on every keystroke) stays rule-table-only.
  */
 export const runRoutingAdvice = (sc: Pick<ServerContext, "settings" | "adviceStop" | "db" | "pricingTable" | "readModel" | "loginKindOf" | "opts" | "defaultLlmSuggester" | "ruleSuggester" | "tasks" | "adviceRunning">, taskId: string, ctx: RoutingContext): void => {
-  const llmCfg = sc.settings().routing.llm;
+  const s = sc.settings();
+  const llmCfg: LlmRouting = { ...s.routing.llm, runner: choiceFor(s, "routing").runner! };
   if (!llmCfg.enabled || sc.adviceStop.signal.aborted) return;
   const run = (async () => {
     // billed as reported, under the runner that answered (not the task's own): a turn that then fails or misses the deadline spent it too
@@ -97,7 +110,7 @@ export const recordProvenance = (sc: Pick<ServerContext, "metaWorkspace" | "db" 
 export const defaultBudgetFor = (sc: Pick<ServerContext, "settings" | "readModel">, model: string | null | undefined, runner: RunnerId): number | null => {
   const s = sc.settings();
   const qr = s.quotaAndResume;
-  const resolved = model || s.defaultModel[runner];
+  const resolved = model || choiceFor(s, `default:${runner}`).model;
   return (isFableModel(resolved ? sc.readModel(runner, resolved) : null) ? qr.fableBudgetUsd : null) ?? qr.defaultBudgetUsd;
 };
 
@@ -136,7 +149,7 @@ export const pickYourself = (_sc: unknown, why: string) => new Error(`Workspace 
  * `enabled` is the switch for runner suggestions) picks among the registered Workspaces.
  */
 export const chooseWorkspace = async (sc: Pick<ServerContext, "settings" | "db" | "cfg" | "pickYourself" | "adapterMap" | "suggestDir">, input: { title?: string; prompt: string }): Promise<{ workspace: Workspace; reason: string; usage: Extract<AgentEvent, { t: "usage" }>[]; runner: RunnerId }> => {
-  const llmCfg = sc.settings().routing.llm;
+  const llmCfg = choiceFor(sc.settings(), "routing") as { runner: RunnerId; model: string };
   const workspaces = sc.db.listWorkspaces().filter((ws) => existsSync(ws.path) && !(sc.cfg.releaseOnly && ws.kind === "meta"));
   if (workspaces.length === 0) throw sc.pickYourself("登録済みの Workspace がありません");
   const adapter = sc.adapterMap.get(llmCfg.runner);

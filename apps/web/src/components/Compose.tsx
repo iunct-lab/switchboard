@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { NewDefaultsSettings, Settings, type CloudPreparation, type ExecutionMode, type CreateTaskInput, type RoutingSuggestion, type RunnerId, type Task, type Workspace } from "@switchboard/protocol";
+import { choiceFor, Settings, type CloudPreparation, type RunnerChoice, type ExecutionMode, type CreateTaskInput, type RoutingSuggestion, type RunnerId, type Task, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { RunnerPill } from "./ui.tsx";
@@ -28,7 +28,7 @@ import { home } from "../i18n/home.ts";
 import { runnerLoginLabel } from "../login.ts";
 
 /** Before the settings are read: no saved model / effort for any runner. */
-const ND_NONE: NewDefaultsSettings = NewDefaultsSettings.parse({});
+const ND_NONE: RunnerChoice = choiceFor(Settings.parse({}), "manual");
 /** What the setting is when no one saved it (the schema's default), so the form is drawn with it until the settings are read. */
 const DEVELOP_SELF_DEFAULT: boolean = Settings.shape.developSelf.parse(undefined);
 
@@ -140,7 +140,7 @@ export function Compose(props: {
   const [modelTouched, setModelTouched] = useState(false);
   const [effortTouched, setEffortTouched] = useState(false);
   /** The saved 新規作成の既定 (runner / model / effort): where an untouched form's model and effort start. */
-  const [newDefaults, setNewDefaults] = useState<NewDefaultsSettings | null>(null);
+  const [newDefaults, setNewDefaults] = useState<RunnerChoice | null>(null);
   const runnerTouchedRef = useRef(false);
   /** 新規作成の既定: the runner the form starts on when the router has no reason to prefer one (its fallback); null = not changed from the default. */
   const savedRunnerRef = useRef<RunnerId | null>(null);
@@ -252,9 +252,10 @@ export function Compose(props: {
           setShadowDefault(s.shadowRunner);
           setDevelopSelf(s.developSelf);
           saveDevelopSelf(localStorage, s.developSelf);
-          setNewDefaults(s.newDefaults);
+          setNewDefaults(choiceFor(s, "manual"));
           // only a runner the person saved: left at its default, the router's own fallback (routing.yaml) stands as before
-          savedRunnerRef.current = s.newDefaults.taskRunner !== s.defaults.newDefaults.taskRunner ? s.newDefaults.taskRunner : null;
+          const manual = choiceFor(s, "manual").runner;
+          savedRunnerRef.current = manual !== choiceFor(s.defaults, "manual").runner ? (manual ?? null) : null;
           const r = startRunner(suggestionRef.current);
           if (!runnerTouchedRef.current && r) setRunner(r);
         })

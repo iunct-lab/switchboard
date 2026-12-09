@@ -12,7 +12,7 @@ import type { ServerContext, ServerContextInit, SummaryRun } from "./context.ts"
  * touches the Task, its turn or its cost limits. When the record ends where a turn ended, the answer also says what the person is asked
  * (`ask`). `force`: made again from the newest record even when none is new (the daemon's start, for a summary made before `ask` was read).
  */
-export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "adapterMap" | "runnerChoice" | "suggestDir" | "judgeStop" | "pricingTable" | "readModel" | "loginKindOf" | "opts" | "summarizing" | "summaryCalls" | "summaryWaiting" | "summarizeNow">, taskId: string, opts: { force?: boolean } = {}): Promise<SummaryRun> {
+export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "adapterMap" | "choiceOf" | "suggestDir" | "judgeStop" | "pricingTable" | "readModel" | "loginKindOf" | "opts" | "summarizing" | "summaryCalls" | "summaryWaiting" | "summarizeNow">, taskId: string, opts: { force?: boolean } = {}): Promise<SummaryRun> {
   const t = sc.db.getTask(taskId);
   if (!t || t.executionMode === "cloud" || t.shadowOf) return { ok: true };
   if (sc.summarizing !== null) {
@@ -42,7 +42,7 @@ export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "
     };
     const made = await (sc.opts.summarize ?? summarizeTask)(
       { title: t.title, firstRequest: sc.db.firstUserText(taskId) ?? "", backlog, previous, lines, turnEnded: endsAtTurnEnd(events), ...(reread ? { reread } : {}) },
-      { adapters: sc.adapterMap, settings: { ...cfg, ...sc.runnerChoice(cfg.runner, cfg.model, cfg.effort) }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal },
+      { adapters: sc.adapterMap, settings: { ...cfg, ...sc.choiceOf("overview") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal },
     );
     const { runner, model, ...summary } = made;
     // refused by the store when a summary that read later records is kept already

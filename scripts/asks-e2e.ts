@@ -373,7 +373,7 @@ try {
   await shot("asks-1280.png");
 
   // the header's scope: second narrows every group to its one approval, すべて goes back; the screen has no Workspace buttons
-  const setScope = async (id: string) => { await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`); await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens"); await evaluate(`[...document.querySelectorAll('.scope-pick')][[...document.querySelectorAll('.scope-pick')].findIndex((b) => b.dataset.scope === ${JSON.stringify(id)})].click()`); };
+  const setScope = async (id: string) => { await evaluate(`[...document.querySelectorAll('.scope-chip')][[...document.querySelectorAll('.scope-chip')].findIndex((b) => b.dataset.scope === ${JSON.stringify(id)})].click()`); };
   const headCount = () => evaluate(`document.querySelector('.approvals .row.head h5 .hint').textContent`) as Promise<string>;
   const shown = () => evaluate(`[...document.querySelectorAll('.card.ask, .ask-row')].map(c => c.dataset.ask ?? c.dataset.row)`) as Promise<string[]>;
   assert(!(await evaluate(`!!document.querySelector('.ask-workspaces')`)), "the screen has no Workspace buttons of its own");

@@ -11,8 +11,8 @@ import { liveCountByWorkspace, openTask as openTaskShown, upsertSummary } from "
 import { noticesFor, showNotice } from "./notify.ts";
 import { useAsksRead } from "./asksRead.ts";
 import { needsTotal } from "./asks.ts";
-import { approvalsInScope, asksInScope, loadScope, resolveScope, saveScope, scopeFromSearch, scopeOptions, searchWithScope, tasksInScope, type Scope } from "./scope.ts";
-import { ScopePicker } from "./components/ScopePicker.tsx";
+import { approvalsInScope, asksInScope, loadScope, resolveScope, saveScope, scopeFromSearch, scopeOptions, searchWithScope, tasksInScope, PickScope, type Scope } from "./scope.ts";
+import { ScopeBand } from "./components/ScopeBand.tsx";
 import { backlogTabShown, shownWorkspaces } from "./workspaceList.ts";
 import { Approvals } from "./components/Approvals.tsx";
 import { api } from "./api/index.ts";
@@ -556,6 +556,9 @@ export function App() {
   const scopeTarget: FeedbackTarget | undefined = scope === null ? undefined : { id: scope, name: workspaces.find((w) => w.id === scope)?.name ?? scope };
   const backlogTab = backlogTabShown(scope, workspaces);
   const scopeChoices = scopeOptions(workspaces, asks, approvals, needsAll, releaseOnly);
+  // the picked Workspace (the top band's path, ターミナル and 設定) and its settings (the top band and Home's band)
+  const scopeWorkspace = scope === null ? null : workspaces.find((w) => w.id === scope) ?? null;
+  const openWorkspaceSettings = (id: string) => openSettingsAt(workspaces.find((w) => w.id === id)?.kind === "repo" ? workspaceRowId(id) : "workspace");
   const showArchived = useCallback(() => {
     archivedShown.current = true;
     api.tasks({ archived: true }).then((list) => setTasks((prev) => list.reduce((acc, s) => {
@@ -594,11 +597,11 @@ export function App() {
 
   return (
     <OpenIssue.Provider value={openIssue}>
+    <PickScope.Provider value={scope === null ? { ids: new Set(scopeChoices.flatMap((o) => (o.id === null ? [] : [o.id]))), pick: setScope } : null}>
     <div className="app">
       <RecentCheck />
       <header className="chrome">
         <span className="brand">Switchboard</span>
-        <ScopePicker options={scopeChoices} scope={scope} onScope={setScope} onOthers={() => setView({ name: "approvals" })} live={workspaceCounts} onOpenTerminal={openTerminal} />
         <nav className="tabs">
           <button className={view.name === "home" ? "on" : ""} onClick={() => setView({ name: "home" })}>
             {t(app.home)}
@@ -651,6 +654,7 @@ export function App() {
           </a>
         )}
       </header>
+      <ScopeBand place="top" options={scopeChoices} scope={scope} onScope={setScope} live={workspaceCounts} workspace={scopeWorkspace} onOpenTerminal={openTerminal} onOpenSettings={openWorkspaceSettings} />
 
       {login.kind === "stuck" && (
         <div className="banner error" role="alert">
@@ -735,15 +739,16 @@ export function App() {
         {authorized && (
           <>
         <Rail onFeedback={() => openFeedback()} workspaces={workspaces} tasks={scopedTasks} scope={scope} currentTaskId={view.name === "task" ? view.id : undefined} needs={needsAll} asks={scopedAsks} approvalsOpen={view.name === "approvals"} onApprovals={() => setView({ name: "approvals" })} listOpen={railListOpen} onToggleList={() => setRailListOpen((o) => !o)} onOpenTask={openTaskFromRail} onHome={() => setView({ name: "home" })} onShowArchived={showArchived} terminals={terminals} stopMarks={stopMarks} stopRev={stopRev} />
+          <ScopeBand place="bottom" options={scopeChoices} scope={scope} onScope={setScope} live={workspaceCounts} workspace={null} onOpenSettings={openWorkspaceSettings} />
 
         {view.name === "home" && (
           <Home
             health={health}
             workspaces={workspaces}
             initialWorkspace={scopeTarget}
-            scopeWorkspace={scope === null ? null : workspaces.find((w) => w.id === scope) ?? null}
+            scopeWorkspace={scopeWorkspace}
             onOpenTerminal={openTerminal}
-            onOpenWorkspaceSettings={(id) => openSettingsAt(workspaces.find((w) => w.id === id)?.kind === "repo" ? workspaceRowId(id) : "workspace")}
+            onOpenWorkspaceSettings={openWorkspaceSettings}
             tasks={scopedLive}
             queue={live}
             ledger={ledger}
@@ -900,6 +905,7 @@ export function App() {
         )}
       </footer>
     </div>
+    </PickScope.Provider>
     </OpenIssue.Provider>
   );
 }

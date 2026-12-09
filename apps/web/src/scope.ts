@@ -1,3 +1,4 @@
+import { createContext } from "react";
 import type { Ask, PendingApproval, Workspace } from "@switchboard/protocol";
 import { needsTotal, workspaceChips, workspaceKey } from "./asks.ts";
 import { t } from "./i18n.ts";
@@ -69,13 +70,12 @@ export function scopeOptions(workspaces: Workspace[], asks: Ask[] | null, approv
   ];
 }
 
-/** How much 要対応 is outside the scope: all minus the scope's own; 0 when the scope is all. */
-export function othersNeeds(options: ScopeOption[], scope: Scope): number {
-  if (scope === null) return 0;
-  const all = options.find((o) => o.id === null)?.count ?? 0;
-  const own = options.find((o) => o.id === scope)?.count ?? 0;
-  return Math.max(0, all - own);
-}
+/**
+ * Picks a Workspace as the scope from a row's Workspace name (`WorkspaceTag`). App provides it only while the scope is all:
+ * a picked scope already narrows every row, so the names do not take a press then. null = the names are not pressable.
+ * `ids` are the Workspaces the header offers: a name outside them (one the header hides) stays a plain tag, so its row still opens.
+ */
+export const PickScope = createContext<{ ids: ReadonlySet<string>; pick: (workspaceId: string) => void } | null>(null);
 
 export const tasksInScope = <T extends { workspaceId: string | null }>(tasks: T[], scope: Scope): T[] => (scope === null ? tasks : tasks.filter((x) => x.workspaceId === scope));
 

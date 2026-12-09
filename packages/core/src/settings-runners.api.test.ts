@@ -4,11 +4,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerDetection, StartOptions, Task } from "@switchboard/protocol";
-import { TaskSummary } from "@switchboard/protocol";
+import { choiceFor, choicePatch, choicePatches, Settings, TaskSummary } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
+import { Db } from "./db.ts";
 import { claudeBedrockModel } from "@switchboard/adapter-claude";
 import { codexBedrockModel } from "@switchboard/adapter-codex";
-import { NO_GH, NO_HISTORY, SCRIPT, fakeAdapter, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
+import { NO_GH, NO_HISTORY, SCRIPT, choiceSettings, fakeAdapter, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
 
 useCoreDaemon();
 
@@ -20,14 +21,61 @@ describe("core daemon", () => {
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(ok, { starts: claudeStarts, models: ["claude-opus-5-5", "claude-sonnet-5-5"], efforts: ["low", "high"] }), fakeAdapter(ok, { id: "codex", models: ["gpt-6-luna"], efforts: ["low", "high"] })], { port: 0, selfdevChecks: false, gh: NO_GH, judge: undefined, titleSuggester: undefined });
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
-      // the auto-start part of a real row saved before defaultModel / defaultEffort existed: a common choice and a kind of its own
-      c.db.setSetting("settings", { autoStart: { runner: "codex", model: "gpt-6-luna", effort: "", byKind: { request: { runner: "claude", model: "claude-opus-5-5", effort: "high" } }, fallback: [], fallbackAt: 1, completeTaskModel: "claude-sonnet-5-5" } });
+      // a row with only the auto-start choices saved: a common choice and a kind of its own
+      c.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", model: "gpt-6-luna", effort: "" }, "kind:request": { runner: "claude", model: "claude-opus-5-5", effort: "high" }, completeTask: { model: "claude-sonnet-5-5" } }, { autoStart: { ...Settings.parse({}).autoStart, fallbackAt: 1 } }));
       const t = await fetch(`${b}/api/feedback`, { method: "POST", body: JSON.stringify({ text: "要望" }) }).then(j);
       await waitFor(async () => claudeStarts.some((s) => s.persistSession !== false));
       expect(t.runner).toBe("claude");
       expect(claudeStarts.find((s) => s.persistSession !== false)).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
     } finally {
       await c.stop();
+    }
+  });
+
+  test("runner choice: a settings row saved in the old fields is moved when the daemon opens it, and every job starts on the runner, model and effort it had", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-runner-choice-moved-"));
+    const pre = new Db(join(h, "switchboard.db"));
+    // the row as it was saved before the choices had one table: every job's runner / model / effort in its own old field
+    pre.setSetting("settings", {
+      autoStart: { runner: "codex", model: "", effort: "", completeTaskModel: "", byKind: { fix: { runner: "claude", model: "claude-opus-5-5", effort: "high" } } },
+      judge: { enabled: true, runner: "codex", model: "m-judge", effort: "low" },
+      titles: { auto: true, runner: "claude", model: "claude-title", effort: "high" },
+      judgeAndChoice: { judgeFallbackRunner: "claude", judgeFallbackModel: "claude-haiku-4-5", judgeFallbackEffort: "" },
+      defaultModel: { codex: "m-def", claude: "claude-sonnet-5-5" },
+      defaultEffort: { codex: "low" },
+      reviewModel: { codex: "m-review" },
+    });
+    pre.close();
+    const claudeStarts: StartOptions[] = [];
+    const codexStarts: StartOptions[] = [];
+    const ok: AgentEvent[] = [{ t: "message.delta", role: "assistant", text: "直しました" }, { t: "session.end", status: "ok", summary: "直しました" }];
+    const asked = (starts: StartOptions[], what: "judge" | "title") => starts.filter((s) => s.persistSession === false && s.prompt.startsWith(what === "title" ? "あなたはエージェントのタスクに短いタイトル" : "あなたはエージェントのタスクが"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(ok, { starts: claudeStarts, models: ["claude-opus-5-5", "claude-sonnet-5-5"], efforts: ["low", "high"] }), fakeAdapter(ok, { id: "codex", starts: codexStarts, models: ["m-def", "m-judge"], efforts: ["low", "high"] })], { port: 0, selfdevChecks: false, gh: NO_GH, judge: undefined, titleSuggester: undefined });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const s = await fetch(`${b}/api/settings`).then(j);
+      // the screen's rows read as they did
+      expect(choiceFor(s, "autoStart")).toEqual({ runner: "codex", model: "", effort: "" });
+      expect(choiceFor(s, "kind:fix")).toEqual({ runner: "claude", model: "claude-opus-5-5", effort: "high" });
+      expect(choiceFor(s, "judge")).toEqual({ runner: "codex", model: "m-judge", effort: "low" });
+      expect(choiceFor(s, "default:codex")).toEqual({ runner: "codex", model: "m-def", effort: "low" });
+      expect(choiceFor(s, "review:codex")).toEqual({ runner: "codex", model: "m-review", effort: "" });
+      // a kind of its own starts on its own runner, model and effort; one without follows the common row, its empty model and effort the runner's default
+      await fetch(`${b}/api/feedback`, { method: "POST", body: JSON.stringify({ text: "直して", mode: "fix" }) }).then(j);
+      await fetch(`${b}/api/feedback`, { method: "POST", body: JSON.stringify({ text: "登録して", mode: "request" }) }).then(j);
+      await waitFor(async () => claudeStarts.some((x) => x.persistSession !== false) && codexStarts.some((x) => x.persistSession !== false));
+      expect(claudeStarts.find((x) => x.persistSession !== false)).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+      expect(codexStarts.find((x) => x.persistSession !== false)).toMatchObject({ model: "m-def", effort: "low" });
+      // the judge and the title of a finished Task
+      claudeStarts.length = 0;
+      codexStarts.length = 0;
+      await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, runner: "claude", prompt: "README の誤字を直して" }) }).then(j);
+      await waitFor(async () => asked(claudeStarts, "title").length > 0 && asked(codexStarts, "judge").length > 0);
+      expect(asked(codexStarts, "judge")[0]).toMatchObject({ model: "m-judge", effort: "low" });
+      expect(asked(claudeStarts, "title")[0]).toMatchObject({ model: "claude-title", effort: "high" });
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
     }
   });
 
@@ -44,21 +92,21 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       // an auto-started Task (feedback) on codex with no model of its own: the runner's saved default, and a new default moves it
-      expect((await patch({ autoStart: { runner: "codex" }, defaultModel: { codex: "m-a" } })).status).toBe(200);
+      expect((await patch({ ...choicePatches({ "autoStart": { runner: "codex" }, "default:codex": { model: "m-a" } }) })).status).toBe(200);
       const first = await fetch(`${b}/api/feedback`, { method: "POST", body: JSON.stringify({ text: "要望 1" }) }).then(j);
       await waitFor(async () => codexStarts.some((s) => s.persistSession !== false));
       expect(first.runner).toBe("codex");
       expect(codexStarts.find((s) => s.persistSession !== false)!.model).toBe("m-a");
-      expect((await patch({ defaultModel: { codex: "m-b" } })).status).toBe(200);
+      expect((await patch(choicePatch("default:codex", { model: "m-b" }))).status).toBe(200);
       codexStarts.length = 0;
       await fetch(`${b}/api/feedback`, { method: "POST", body: JSON.stringify({ text: "要望 2" }) }).then(j);
       await waitFor(async () => codexStarts.some((s) => s.persistSession !== false));
       expect(codexStarts.find((s) => s.persistSession !== false)!.model).toBe("m-b");
 
       // the judge: its model empty = codex's default; the effort saved is sent; titles: their own model and effort; both fall to the judge's fallback
-      expect((await patch({ judge: { model: "", effort: "low" }, titles: { model: "t-model", effort: "high" }, judgeAndChoice: { judgeFallbackEffort: "low" } })).status).toBe(200);
-      expect((await patch({ judge: { effort: "nope" } })).status).toBe(400);
-      expect((await patch({ titles: { effort: "nope" } })).status).toBe(400);
+      expect((await patch({ ...choicePatches({ "judge": { model: "", effort: "low" }, "titles": { model: "t-model", effort: "high" }, "judgeFallback": { effort: "low" } }) })).status).toBe(200);
+      expect((await patch(choicePatch("judge", { effort: "nope" }))).status).toBe(400);
+      expect((await patch(choicePatch("titles", { effort: "nope" }))).status).toBe(400);
       codexStarts.length = 0;
       const t = await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, runner: "claude", prompt: "README の誤字を直して" }) }).then(j);
       await waitFor(async () => asked(claudeStarts, "title").length > 0);
@@ -69,12 +117,12 @@ describe("core daemon", () => {
       expect(asked(claudeStarts, "title")[0]).toMatchObject({ model: "claude-haiku-4-5", effort: "low" });
 
       // a runner change goes back to the runner's default; the same runner keeps what was saved
-      const changed = await patch({ judge: { runner: "claude" }, titles: { runner: "claude" }, judgeAndChoice: { judgeFallbackRunner: "codex" }, routing: { llm: { runner: "codex" } } }).then(j);
-      expect(changed.judge).toMatchObject({ runner: "claude", model: "", effort: "" });
-      expect(changed.titles).toMatchObject({ runner: "claude", model: "", effort: "" });
-      expect(changed.judgeAndChoice).toMatchObject({ judgeFallbackRunner: "codex", judgeFallbackModel: "", judgeFallbackEffort: "" });
-      expect((await patch({ newDefaults: { taskRunner: "codex", taskModel: "m-x", taskEffort: "high" } }).then(j)).newDefaults).toMatchObject({ taskRunner: "codex", taskModel: "m-x", taskEffort: "high" });
-      expect((await patch({ newDefaults: { taskRunner: "claude" } }).then(j)).newDefaults).toMatchObject({ taskRunner: "claude", taskModel: "", taskEffort: "" });
+      const changed = await patch({ ...choicePatches({ "judge": { runner: "claude" }, "titles": { runner: "claude" }, "judgeFallback": { runner: "codex" }, "routing": { runner: "codex" } }) }).then(j);
+      expect(choiceFor(changed, "judge")).toEqual({ runner: "claude", model: "", effort: "" });
+      expect(choiceFor(changed, "titles")).toEqual({ runner: "claude", model: "", effort: "" });
+      expect(choiceFor(changed, "judgeFallback")).toEqual({ runner: "codex", model: "", effort: "" });
+      expect(choiceFor(await patch(choicePatch("manual", { runner: "codex", model: "m-x", effort: "high" })).then(j), "manual")).toEqual({ runner: "codex", model: "m-x", effort: "high" });
+      expect(choiceFor(await patch(choicePatch("manual", { runner: "claude" })).then(j), "manual")).toEqual({ runner: "claude", model: "", effort: "" });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -89,25 +137,22 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       const d = (await fetch(`${b}/api/settings`).then(j)).defaults;
-      const named = [d.newDefaults.taskRunner, d.judge.runner, d.judgeAndChoice.judgeFallbackRunner, d.routing.llm.runner, d.titles.runner];
-      expect(named.some((r: string) => r !== "claude")).toBe(true); // else this instance proves nothing
-      expect((await patch({ judge: { runner: "claude" }, titles: { runner: "claude" } })).status).toBe(200);
-      // what the card's button sends (apps/web/src/settingsDefaults.ts, `jobsCard`)
+      const jobs = ["manual", "judge", "judgeFallback", "routing", "titles"] as const;
+      const named = jobs.map((id) => choiceFor(d, id).runner);
+      expect(named.some((r) => r !== "claude")).toBe(true); // else this instance proves nothing
+      expect((await patch({ ...choicePatches({ "judge": { runner: "claude" }, "titles": { runner: "claude" } }) })).status).toBe(200);
+      // what the card's button sends (apps/web/src/settingsDefaults.ts, `jobsCard`): each row removed, so no runner is checked
       const reset = {
         autoStart: null,
         reviewRunner: null,
-        newDefaults: { taskRunner: d.newDefaults.taskRunner, taskModel: d.newDefaults.taskModel, taskEffort: d.newDefaults.taskEffort },
-        judge: { runner: d.judge.runner, model: d.judge.model, effort: d.judge.effort },
-        judgeAndChoice: { judgeFallbackRunner: d.judgeAndChoice.judgeFallbackRunner, judgeFallbackModel: d.judgeAndChoice.judgeFallbackModel, judgeFallbackEffort: d.judgeAndChoice.judgeFallbackEffort },
-        routing: { llm: { runner: d.routing.llm.runner, model: d.routing.llm.model, effort: d.routing.llm.effort } },
-        titles: { runner: d.titles.runner, model: d.titles.model, effort: d.titles.effort },
+        ...choicePatches(Object.fromEntries(jobs.map((id) => [id, null]))),
       };
       const r = await patch(reset);
       expect([r.status, r.status === 200 ? "" : await r.text()]).toEqual([200, ""]);
       const now = await fetch(`${b}/api/settings`).then(j);
-      expect([now.newDefaults.taskRunner, now.judge.runner, now.judgeAndChoice.judgeFallbackRunner, now.routing.llm.runner, now.titles.runner]).toEqual(named);
+      expect(jobs.map((id) => choiceFor(now, id).runner)).toEqual(named);
       // a runner that is neither installed nor the default of that row is refused as before
-      for (const body of [{ judge: { runner: "custom:sample" } }, { titles: { runner: "custom:sample" } }, { routing: { llm: { runner: "custom:sample" } } }, { judgeAndChoice: { judgeFallbackRunner: "custom:sample" } }, { newDefaults: { taskRunner: "custom:sample" } }]) {
+      for (const body of jobs.map((id) => choicePatch(id, { runner: "custom:sample" }))) {
         expect([JSON.stringify(body), (await patch(body)).status]).toEqual([JSON.stringify(body), 400]);
       }
     } finally {
@@ -387,11 +432,11 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       expect((await patch({ bedrock: { claude: { region: "ap-northeast-1" } } })).status).toBe(200);
-      expect((await patch({ autoStart: { completeTaskModel: "claude-haiku-5-5" } })).status).toBe(200);
-      const saved = async () => ((await fetch(`${b}/api/settings`).then((r) => r.json())) as { autoStart: { completeTaskModel?: string } }).autoStart.completeTaskModel;
+      expect((await patch(choicePatch("completeTask", { model: "claude-haiku-5-5" }))).status).toBe(200);
+      const saved = async () => choiceFor(await fetch(`${b}/api/settings`).then(j), "completeTask").model;
       expect(await saved()).toBe("claude-haiku-5-5");
       // a Bedrock form is saved as it is, as every model field does
-      expect((await patch({ autoStart: { completeTaskModel: "global.anthropic.claude-haiku-5-5" } })).status).toBe(200);
+      expect((await patch(choicePatch("completeTask", { model: "global.anthropic.claude-haiku-5-5" }))).status).toBe(200);
       expect(await saved()).toBe("global.anthropic.claude-haiku-5-5");
       // off Bedrock the same choice stays
       expect((await patch({ bedrock: { claude: null } })).status).toBe(200);
@@ -417,15 +462,16 @@ describe("core daemon", () => {
       expect(none.effort).toBeNull();
       expect(starts[0]?.model).toBeUndefined();
       expect(starts[0]?.effort).toBeUndefined();
-      expect((await patch({ defaultModel: { gone: "x" } })).status).toBe(400);
-      expect((await patch({ defaultModel: { "custom:sample": "x" } })).status).toBe(400);
-      expect((await patch({ defaultModel: { codex: "" } })).status).toBe(400);
-      expect((await patch({ defaultEffort: { codex: "nope" } })).status).toBe(400);
+      expect((await patch(choicePatch("default:gone", { model: "x" }))).status).toBe(400);
+      expect((await patch(choicePatch("default:custom:sample", { model: "x" }))).status).toBe(400);
+      // an empty model is the runner's own: it saves nothing, and the row stays as it was
+      expect((await patch(choicePatch("default:codex", { model: "" }))).status).toBe(200);
+      expect(choiceFor(await fetch(`${b}/api/settings`).then(j), "default:codex")).toEqual({ runner: "codex", model: "", effort: "" });
+      expect((await patch(choicePatch("default:codex", { effort: "nope" }))).status).toBe(400);
       // (a) saved and shown in settings and in the runner list
-      expect((await patch({ defaultModel: { codex: "fake-big" }, defaultEffort: { codex: "high" } })).status).toBe(200);
+      expect((await patch(choicePatch("default:codex", { model: "fake-big", effort: "high" }))).status).toBe(200);
       const s = await fetch(`${b}/api/settings`).then(j);
-      expect(s.defaultModel).toEqual({ codex: "fake-big" });
-      expect(s.defaultEffort).toEqual({ codex: "high" });
+      expect(choiceFor(s, "default:codex")).toEqual({ runner: "codex", model: "fake-big", effort: "high" });
       expect(s.runners.find((r: { id: string }) => r.id === "codex")).toMatchObject({ defaultModel: "fake-big", defaultEffort: "high" });
       // (b) a Task created without them gets them
       const t = await post({ cwd: h, title: "t", prompt: "p", runner: "codex" });
@@ -436,8 +482,8 @@ describe("core daemon", () => {
       expect(g).toMatchObject({ model: "fake-small", effort: "low" });
       expect(starts[2]).toMatchObject({ model: "fake-small", effort: "low" });
       // null removes
-      expect((await patch({ defaultModel: { codex: null }, defaultEffort: { codex: null } })).status).toBe(200);
-      expect((await fetch(`${b}/api/settings`).then(j)).defaultModel).toEqual({});
+      expect((await patch(choicePatch("default:codex", null))).status).toBe(200);
+      expect(choiceFor(await fetch(`${b}/api/settings`).then(j), "default:codex")).toEqual({ runner: "codex", model: "", effort: "" });
       const back = await post({ cwd: h, title: "b", prompt: "p", runner: "codex" });
       expect(back.model).toBeNull();
     } finally {
@@ -455,10 +501,11 @@ describe("core daemon", () => {
     const post = (body: unknown) => fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(j);
     try {
       // a model of only spaces is empty
-      expect((await patch({ defaultModel: { claude: "  " } })).status).toBe(400);
-      expect((await patch({ defaultModel: { claude: "claude-fable-5-2" }, quotaAndResume: { defaultBudgetUsd: 5, fableBudgetUsd: 20 } })).status).toBe(200);
+      expect((await patch(choicePatch("default:claude", { model: "  " }))).status).toBe(200);
+      expect(choiceFor(await fetch(`${b}/api/settings`).then(j), "default:claude")).toEqual({ runner: "claude", model: "", effort: "" });
+      expect((await patch({ ...choicePatch("default:claude", { model: "claude-fable-5-2" }), quotaAndResume: { defaultBudgetUsd: 5, fableBudgetUsd: 20 } })).status).toBe(200);
       // an effort saved before the CLI dropped it (written as the stored row, which PATCH would refuse now)
-      c.db.setSetting("settings", { ...(c.db.getSetting("settings", {}) as object), defaultEffort: { claude: "max" } });
+      c.db.setSetting("settings", choiceSettings({ "default:claude": { effort: "max" } }, c.db.getSetting("settings", {}) as Settings));
       const t = await post({ cwd: h, title: "t", prompt: "p", runner: "claude" });
       expect(t).toMatchObject({ model: "claude-fable-5-2", effort: null, budgetUsd: 20 });
       expect(starts[0]?.effort).toBeUndefined();
@@ -480,11 +527,12 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const post = (path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
-      expect((await fetch(`${b}/api/settings`).then(j)).subagentModel).toEqual({});
-      expect((await patch({ subagentModel: { codex: "x" } })).status).toBe(400);
-      expect((await patch({ subagentModel: { claude: "" } })).status).toBe(400);
-      expect((await fetch(`${b}/api/settings`).then(j)).subagentModel).toEqual({});
-      expect((await patch({ subagentModel: { claude: "x" } }).then(j)).subagentModel).toEqual({ claude: "x" });
+      const sub = async (r: Response | Promise<Response> = fetch(`${b}/api/settings`)) => choiceFor(await Promise.resolve(r).then(j), "subagent:claude");
+      expect(await sub()).toEqual({ runner: "claude", model: "", effort: "" });
+      expect((await patch(choicePatch("subagent:codex", { model: "x" }))).status).toBe(400);
+      expect(await sub(patch(choicePatch("subagent:claude", { model: "" })))).toEqual({ runner: "claude", model: "", effort: "" }); // an empty model saves nothing
+      expect(await sub()).toEqual({ runner: "claude", model: "", effort: "" });
+      expect(await sub(patch(choicePatch("subagent:claude", { model: "x" })))).toEqual({ runner: "claude", model: "x", effort: "" });
       const info = (await fetch(`${b}/api/settings`).then(j)).runners as Array<{ id: string; subagentModel?: string; subagents?: boolean }>;
       expect(info.find((r) => r.id === "claude")).toMatchObject({ subagentModel: "x", subagents: true });
       expect(info.find((r) => r.id === "codex")?.subagents).toBeUndefined();
@@ -493,15 +541,15 @@ describe("core daemon", () => {
       expect(starts[0]?.subagentModel).toBe("x");
       await waitFor(async () => c.db.getTask(t.id)?.status === "done");
       // the setting changes later; this Task keeps what it was created with, read back from its row
-      expect((await patch({ subagentModel: { claude: "y" } })).status).toBe(200);
+      expect((await patch(choicePatch("subagent:claude", { model: "y" }))).status).toBe(200);
       await c.tasks.release(t.id);
       await post(`/api/tasks/${t.id}/send`, { text: "again" });
       expect(starts[1]).toMatchObject({ subagentModel: "x", resumeSessionId: "sess-1" });
-      expect((await patch({ subagentModel: { claude: "  " } })).status).toBe(400);
+      expect(await sub(patch(choicePatch("subagent:claude", { model: "  " })))).toEqual({ runner: "claude", model: "", effort: "" }); // blanks are an empty model: it clears the row
       const cx = await post("/api/tasks", { cwd: h, title: "cx", prompt: "p", runner: "codex" }).then(j);
       expect(cx.subagentModel).toBeNull();
       expect(cxStarts[0]?.subagentModel).toBeUndefined();
-      expect((await patch({ subagentModel: { claude: null } }).then(j)).subagentModel).toEqual({});
+      expect(await sub(patch(choicePatch("subagent:claude", null)))).toEqual({ runner: "claude", model: "", effort: "" });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -520,25 +568,26 @@ describe("core daemon", () => {
     const task = (id: string) => fetch(`${b}/api/tasks/${id}`).then(j);
     const done = (id: string) => waitFor(async () => (await task(id)).task.status === "done");
     try {
-      expect((await fetch(`${b}/api/settings`).then(j)).subagentEffort).toEqual({});
-      expect((await patch({ subagentEffort: { claude: "nope" } })).status).toBe(400);
-      expect((await patch({ subagentEffort: { gone: "low" } })).status).toBe(400);
-      expect((await fetch(`${b}/api/settings`).then(j)).subagentEffort).toEqual({});
-      expect((await patch({ subagentEffort: { claude: "medium" } }).then(j)).subagentEffort).toEqual({ claude: "medium" });
-      expect((await fetch(`${b}/api/settings`).then(j)).subagentEffort).toEqual({ claude: "medium" });
+      const sub = async (r: Response | Promise<Response> = fetch(`${b}/api/settings`)) => choiceFor(await Promise.resolve(r).then(j), "subagent:claude");
+      expect(await sub()).toEqual({ runner: "claude", model: "", effort: "" });
+      expect((await patch(choicePatch("subagent:claude", { effort: "nope" }))).status).toBe(400);
+      expect((await patch(choicePatch("subagent:gone", { effort: "low" }))).status).toBe(400);
+      expect(await sub()).toEqual({ runner: "claude", model: "", effort: "" });
+      expect(await sub(patch(choicePatch("subagent:claude", { effort: "medium" })))).toEqual({ runner: "claude", model: "", effort: "medium" });
+      expect(await sub()).toEqual({ runner: "claude", model: "", effort: "medium" });
       const t = await post("/api/tasks", { cwd: h, title: "t", prompt: "p", runner: "claude" }).then(j);
       expect(t.subagentEffort).toBe("medium");
       expect(starts[0]?.subagentEffort).toBe("medium");
       await done(t.id);
       // the setting changes later; this Task keeps what it was created with
-      expect((await patch({ subagentEffort: { claude: "low" } })).status).toBe(200);
+      expect((await patch(choicePatch("subagent:claude", { effort: "low" }))).status).toBe(200);
       await c.tasks.release(t.id);
       await post(`/api/tasks/${t.id}/send`, { text: "again" });
       expect(starts[1]).toMatchObject({ subagentEffort: "medium", resumeSessionId: "sess-1" });
       // only a Task created after the change gets the new value; codex never does
       const t2 = await post("/api/tasks", { cwd: h, title: "t2", prompt: "p", runner: "claude" }).then(j);
       expect(t2.subagentEffort).toBe("low");
-      expect((await patch({ subagentEffort: { codex: "medium" } })).status).toBe(400);
+      expect((await patch(choicePatch("subagent:codex", { effort: "medium" }))).status).toBe(400);
       const cx = await post("/api/tasks", { cwd: h, title: "cx", prompt: "p", runner: "codex" }).then(j);
       expect(cx.subagentEffort).toBeNull();
       expect(cxStarts[0]?.subagentEffort).toBeUndefined();
@@ -550,7 +599,8 @@ describe("core daemon", () => {
       const shadow = (await fetch(`${b}/api/tasks/${shadowId}`).then(j)).task as Task;
       expect(shadow).toMatchObject({ runner: "claude", subagentEffort: "low" });
       await waitFor(async () => lowStarts() > before);
-      expect((await patch({ subagentEffort: { claude: null, codex: null } }).then(j)).subagentEffort).toEqual({});
+      expect((await patch(choicePatch("subagent:codex", null))).status).toBe(200);
+      expect(await sub(patch(choicePatch("subagent:claude", null)))).toEqual({ runner: "claude", model: "", effort: "" });
       const t3 = await post("/api/tasks", { cwd: h, title: "t3", prompt: "p", runner: "claude" }).then(j);
       expect(t3.subagentEffort).toBeNull();
     } finally {

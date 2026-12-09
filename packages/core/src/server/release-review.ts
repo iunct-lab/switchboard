@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RELEASE_REVIEW_ORIGIN, RELEASE_REVIEW_TITLE, releaseReviewOf, releaseReviewPrompt, type ReleaseReview } from "../release-review.ts";
-import type { Task } from "@switchboard/protocol";
+import { choiceFor, type Task } from "@switchboard/protocol";
 import type { ServerContext } from "./context.ts";
 import { savedAutoResume } from "./settings.ts";
 
@@ -19,8 +19,8 @@ export const startReleaseReview = async (sc: Pick<ServerContext, "metaWorkspace"
   const tree = join(dir, "tree");
   const diffFile = join(dir, "diff.patch");
   try {
-    const auto = sc.settings().autoStart;
-    const configured = sc.adapterMap.has(auto.runner) ? auto.runner : sc.adapterMap.has("claude") ? "claude" : null;
+    const auto = choiceFor(sc.settings(), "autoStart");
+    const configured = sc.adapterMap.has(auto.runner!) ? auto.runner! : sc.adapterMap.has("claude") ? "claude" : null;
     if (!configured) return `${tag} の差分を確認できない: ランナーが検出されていません`;
     const { runner, note } = sc.autoRunner(configured);
     const permissionMode = runner === "claude" ? "plan" : runner === "codex" ? "read-only" : null;

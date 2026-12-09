@@ -182,6 +182,17 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   // an enabled backlog queue starts the 実装 slot's PBIs itself, in its order; the firing moves the 計画 slot only.
   // Read again where it is used: the queue may be enabled while GitHub is read
   const queued = () => readQueue(sc.db).enabled;
+  // with the queue on, the 計画 slot leaves out the PBIs and requests the queue holds: the queue starts their 計画 Tasks in its order
+  const queuedIn = (ws: Workspace): Set<number> => {
+    const q = readQueue(sc.db);
+    return new Set(q.enabled ? q.items.filter((e) => e.workspaceId === ws.id).map((e) => e.number) : []);
+  };
+  // the items a slot may pick from: the 計画 slot's are without the queued ones
+  const forSlot = (ws: Workspace, items: BacklogItem[], slot: Slot): BacklogItem[] => {
+    if (slot !== "plan") return items;
+    const q = queuedIn(ws);
+    return q.size ? items.filter((i) => !q.has(i.number)) : items;
+  };
   // a workspace's stored items the sweep may pick from; read again after each start, so the next candidate's overlap counts the PBI just started
   const load = async (ws: Workspace) => {
     const all = sc.withActive({ fetchedAt: 0, items: await sc.itemsToAdvance(ws, (l) => skipped.push(l)), errors: [], changes: [], syncs: [] }).items;
@@ -217,7 +228,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   const startableIn = (r: ReadOk, slot: (typeof SLOTS)[number]) => {
     const held = new Set<number>();
     for (;;) {
-      const next = pickNext(r.items.filter((i) => !held.has(i.number)), slot, undefined, flowOfRead(r), defs, dueSoon(r.ws), holdOf(r.ws));
+      const next = pickNext(forSlot(r.ws, r.items, slot).filter((i) => !held.has(i.number)), slot, undefined, flowOfRead(r), defs, dueSoon(r.ws), holdOf(r.ws));
       if (!next) return false;
       if (!sc.autoHeldOf(r.ws, next.item, next.action)) return true;
       held.add(next.item.number);
@@ -262,11 +273,15 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
         if (n === 0) skipped.push(`${ws.name}: ${SLOT_NAME[slot]}: ${lines(slotHeld).join(" / ")}`);
         break;
       }
-      const next = pickNext(r.items.filter((i) => !picked.has(i.number)), slot, undefined, flow(), defs, dueSoon(ws), hold);
+      const next = pickNext(forSlot(ws, r.items, slot).filter((i) => !picked.has(i.number)), slot, undefined, flow(), defs, dueSoon(ws), hold);
       if (n === 0) {
-        const left = sc.leftLines(r.items, slot, flow(), hold);
+        const left = sc.leftLines(forSlot(ws, r.items, slot), slot, flow(), hold);
         skipped.push(...left.map((l) => `${ws.name}: ${SLOT_NAME[slot]}: ${l}`));
         firstOverlap = overlapLinesUnder(`${ws.name}: ${SLOT_NAME[slot]}: `, left);
+        // the queued 計画 items: the queue starts their Tasks, said once here
+        const q = slot === "plan" ? queuedIn(ws) : new Set<number>();
+        const mine = r.items.filter((i) => q.has(i.number) && (i.stage === "needs-tasks" || i.stage === "request")).map((i) => `#${i.number}`);
+        if (mine.length) skipped.push(`${ws.name}: ${SLOT_NAME[slot]}: キューに任せる: ${mine.join(" ")}`);
       }
       if (n === 0) reported = true;
       if (!next) {
@@ -319,6 +334,11 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
         skipped.push(`${ws.name}: ${SLOT_NAME[slot]}: キューに任せる`);
         break;
       }
+      // the PBI joined the queue since this workspace was read: its 計画 Task is the queue's, the next item instead
+      if (slot === "plan" && queuedIn(ws).has(next.item.number)) {
+        skipped.push(`${ws.name}: ${SLOT_NAME[slot]}: キューに任せる: #${next.item.number}`);
+        continue;
+      }
       // Unattended: no shadow (like prompt schedules). The runner, model, effort and budget are the settings', as on a button.
       const t = await sc.startStage({
         ws, meta, item: again.item, action: again.action, resume: again.resume, processReason: again.reason, auto: true,
@@ -352,7 +372,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
     // an overlap that only the starts made is said too: the line is the first read's with them counted
     if (reread) {
       const head = `${ws.name}: ${SLOT_NAME[slot]}: `;
-      swapOverlapLines(skipped, firstOverlap, overlapLinesUnder(head, sc.leftLines(r.items, slot, flow(), hold)));
+      swapOverlapLines(skipped, firstOverlap, overlapLinesUnder(head, sc.leftLines(forSlot(ws, r.items, slot), slot, flow(), hold)));
     }
     // the flow PBIs left, said after the starts: one started in this firing may be what holds the next
     const flowLine = reported && flowHeldLine(flowHeldIn(r.items.filter((i) => !flowStarted.has(i.number)).filter(notGateHeld(slot)), slot, flow()), flow());

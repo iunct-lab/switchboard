@@ -1332,3 +1332,22 @@ describe("readStoredPull", () => {
     expect(readStoredPull(db, ws, 8)!.pull).toMatchObject({ headRefName: null, baseRefName: null, mergeStateStatus: null, fileChanges: null, backlogTask: null });
   });
 });
+
+describe("pickNext with the queue's order in the 計画 slot", () => {
+  test("a 計画 slot takes only the queued items, in the queue's order (Priority after it), and never a decision or an on-hold one", () => {
+    const ws = imported([
+      issue(1, ["type:pbi"]), item(1, { Status: "Backlog", Priority: "P0" }),
+      issue(2, ["type:pbi", "on-hold"]), item(2, { Status: "Backlog", Priority: "P0" }),
+      issue(3, ["type:pbi", "needs-decision"]), item(3, { Status: "Backlog", Priority: "P0" }),
+      issue(4, ["type:pbi"]), item(4, { Status: "Backlog", Priority: "P2" }),
+      issue(5, ["type:pbi"]), item(5, { Status: "Backlog", Priority: "P1" }),
+    ]);
+    const items = readStoredBacklog(db, ws).items;
+    // the queue's order beats Priority: 4 (P2) first, 1 (P0) behind it, 5 is not queued
+    expect(pickNext(items, "plan", [4, 1])).toMatchObject({ item: { number: 4 }, action: "to-tasks" });
+    expect(pickNext(items, "plan", [1, 4])).toMatchObject({ item: { number: 1 }, action: "to-tasks" });
+    // the on-hold and the decision PBIs are left, whatever the order says
+    expect(pickNext(items, "plan", [2, 3, 5])).toMatchObject({ item: { number: 5 } });
+    expect(pickNext(items, "plan", [2, 3])).toBeNull();
+  });
+});

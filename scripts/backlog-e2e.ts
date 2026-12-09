@@ -12,7 +12,8 @@ import { loadConfig } from "../packages/core/src/config.ts";
 import { startServer } from "../packages/core/src/server.ts";
 import type { GhRunner } from "../packages/core/src/backlog-gh.ts";
 import { importing, sending } from "../packages/core/fixtures/github-import.ts";
-import type { RunnerAdapter } from "@switchboard/protocol";
+import type { RunnerAdapter, Settings } from "@switchboard/protocol";
+import { choiceFor, choicePatch } from "@switchboard/protocol";
 import { releaseBody } from "./parallel-guard.ts";
 
 const fixtures = join(import.meta.dir, "..", "packages", "core", "fixtures");
@@ -183,7 +184,7 @@ try {
   };
   const click = (label: string) => press(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})`, `clickable ${label}`);
   /** The header's Workspace scope (the Backlog has no switch of its own): its options read "<name> <count>". */
-  const tab = async (name: string) => { await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`); await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens"); await evaluate(`[...document.querySelectorAll('.scope-pick')].find(o => o.textContent.trim().startsWith(${JSON.stringify(name)})).click()`); };
+  const tab = async (name: string) => { await evaluate(`[...document.querySelectorAll('.scope-chip')].find(o => o.textContent.trim().startsWith(${JSON.stringify(name)})).click()`); };
   /** Back on the backlog, the last list shows first; read = the new one has replaced it. */
   const read = `!!document.querySelector('.backlog') && !/読み込み中|取り込み中/.test(document.querySelector('.backlog .head .hint')?.textContent ?? '')`;
   await call("Runtime.enable");
@@ -274,10 +275,7 @@ try {
 
   // the header's scope: the Backlog has no Workspace subtabs; one Workspace shows its rows only
   assert(!(await evaluate(`!!document.querySelector('.backlog-ws')`)), "the Backlog has no Workspace subtabs");
-  await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`);
-  await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens");
-  const wsTabs = await evaluate(`[...document.querySelectorAll('.scope-pick')].map(o => o.textContent.trim())`) as string[];
-  await evaluate(`document.querySelector('.scope-trigger').click()`);
+  const wsTabs = await evaluate(`[...document.querySelectorAll('.scope-chip')].map(o => o.textContent.trim())`) as string[];
   assert(wsTabs.some((o) => o.startsWith("lib")) && wsTabs.some((o) => o.startsWith(metaName)) && wsTabs[0]!.startsWith("すべて"), `scope options: ${JSON.stringify(wsTabs)}`);
   await tab(metaName);
   await until(() => evaluate(`[...document.querySelectorAll('.backlog .backlog-item a')].every(a => a.href.includes('/acme/app/')) && document.querySelectorAll('section[data-stage="ready"] .backlog-item').length === 1`), "meta rows only");
@@ -631,7 +629,7 @@ try {
   // the meta's `#304` was updated after its stopped Task (a minute ahead: the Task's row may still be written as its process goes), or backlog-next leaves it
   for (const p of pages) for (const n of p.data.repository.issues.nodes) if (n.number === 304) (n as { updatedAt?: string }).updatedAt = new Date(Date.now() + 60_000).toISOString();
   // 自動で始まる Task の既定: the new schedule's form starts from the saved runner and model
-  await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoStart: { model: "m-e2e" } }) });
+  await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(choicePatch("autoStart", { model: "m-e2e" })) });
   await click("Schedules");
   await until(() => evaluate(`!!document.querySelector('main.schedules')`), "Schedules screen");
   await click("+ 追加");
@@ -735,7 +733,7 @@ try {
   await clickIn(`[...document.querySelectorAll('.auto-start-kinds .row')].find(r => r.textContent.startsWith('実装'))`, "変える");
   await until(() => evaluate(`!!document.querySelector('select[aria-label="実装 のランナー"]')`), "実装's selects");
   await setField('select[aria-label="実装 のランナー"]', "codex");
-  await until(async () => (await (await fetch(`${base}/api/settings`)).json() as { autoStart: { byKind: { complete?: { runner: string } } } }).autoStart.byKind.complete?.runner === "codex", "実装 saved as codex");
+  await until(async () => choiceFor(await (await fetch(`${base}/api/settings`)).json() as Settings, "kind:complete").runner === "codex", "実装 saved as codex");
   await call("Page.reload");
   await until(() => evaluate(`!!document.querySelector('.rail')`), "Rail after the reload");
   await click("Settings");
@@ -743,8 +741,10 @@ try {
   const kindsAfter = await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 11 ? l : null; }, "11 kind lines after the reload") as string[];
   const selectsAfter = await evaluate(runnerSelects) as string[];
   const kindRunner = await evaluate(`document.querySelector('select[aria-label="実装 のランナー"]')?.value`);
-  const savedKinds = (await (await fetch(`${base}/api/settings`)).json() as { autoStart: { byKind: unknown } }).autoStart.byKind;
-  assert(kindsAfter.filter((l) => l.endsWith("共通変える")).length === 10 && JSON.stringify(selectsAfter) === JSON.stringify(["自動で始まる Task（共通）: ランナー", "実装 のランナー"]) && kindRunner === "codex" && JSON.stringify(savedKinds) === JSON.stringify({ complete: { runner: "codex", model: "", effort: "" } }), `after the reload: ${kindsAfter.join(" / ")} ${JSON.stringify(selectsAfter)} ${kindRunner} ${JSON.stringify(savedKinds)}`);
+  const savedSettings = await (await fetch(`${base}/api/settings`)).json() as Settings;
+  const savedKinds = savedSettings.autoStart.byKind;
+  const savedKindChoice = choiceFor(savedSettings, "kind:complete");
+  assert(kindsAfter.filter((l) => l.endsWith("共通変える")).length === 10 && JSON.stringify(selectsAfter) === JSON.stringify(["自動で始まる Task（共通）: ランナー", "実装 のランナー"]) && kindRunner === "codex" && JSON.stringify(savedKinds) === "{}" && savedKindChoice.runner === "codex" && !savedKindChoice.model && !savedKindChoice.effort, `after the reload: ${kindsAfter.join(" / ")} ${JSON.stringify(selectsAfter)} ${kindRunner} ${JSON.stringify(savedKinds)} ${JSON.stringify(savedKindChoice)}`);
 
   // another workspace's stage button: the Task runs in that repository and reads the skills from the meta workspace
   await stopAll();
@@ -763,8 +763,9 @@ try {
   await until(() => evaluate(`!!document.querySelector('select[aria-label="実装 のランナー"]')`), "実装's selects again");
   await click("共通に戻す");
   await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 11 && l.every((x) => x.endsWith("共通変える")); }, "every kind on 共通 again");
-  const resetKinds = (await (await fetch(`${base}/api/settings`)).json() as { autoStart: { byKind: unknown } }).autoStart.byKind;
-  assert(JSON.stringify(resetKinds) === "{}", `after 共通に戻す: ${JSON.stringify(resetKinds)}`);
+  const resetSettings = await (await fetch(`${base}/api/settings`)).json() as Settings;
+  const resetKinds = resetSettings.autoStart.byKind;
+  assert(JSON.stringify(resetKinds) === "{}" && !resetSettings.choices["kind:complete"] && choiceFor(resetSettings, "kind:complete").runner === undefined, `after 共通に戻す: ${JSON.stringify(resetKinds)} ${JSON.stringify(resetSettings.choices["kind:complete"])}`);
   // 承認モード・予算・並走 of one kind: 状況確認 → 変える → 承認モード 計画 and 予算 5; after a reload 状況確認 alone shows its selects (no runner of
   // its own: 共通), the other lines stay 共通, and a mode that skips confirmations is not offered
   const modeBox = 'select[aria-label="状況確認 の承認モード"]';
@@ -988,7 +989,7 @@ try {
   await tick(appKey);
   await tick(libKey);
   await countIs(2, "two rows of two workspaces");
-  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる");
+  await press(`document.querySelector('[data-select-last]')`, "末尾に入れる");
   const queued = await until(async () => { const q = await queueNow(); return q.length === queueBefore.length + 2 ? q : null; }, "the queue holds the two rows");
   assert(JSON.stringify(queued.slice(-2)) === JSON.stringify([keyOf(appKey), keyOf(libKey)]), `queue end: ${JSON.stringify(queued.slice(-2))}`);
   assert(metaId !== libId && queued.at(-2)!.workspaceId === metaId && queued.at(-1)!.workspaceId === libId, "each item names its workspace");
@@ -996,12 +997,12 @@ try {
   await tick(appKey);
   await tick(libKey);
   await countIs(2, "the same two rows again");
-  await evaluate(`document.querySelector('[data-select-queue]')?.click()`); // pressable: the daemon adds only what is not queued, so the queue stays the same
+  await evaluate(`document.querySelector('[data-select-last]')?.click()`); // pressable: the two are the queue's last already, so placing them last keeps the queue as it is
   await Bun.sleep(1_500);
   assert(JSON.stringify(await queueNow()) === JSON.stringify(queued), `the same rows queued twice: ${JSON.stringify(await queueNow())}`);
   await clearSelection();
   selectBar.queued = queued.slice(-2).map((q) => q.number);
-  // (b2)-(b4) what 「キューに入れる」 sends is `add`, so a write from elsewhere after the screen read the queue stays; a failed save puts the rows back; the button waits for the answer
+  // (b2)-(b4) what 「末尾に入れる」 sends is `place`, so a write from elsewhere after the screen read the queue stays; a failed save puts the rows back; the button waits for the answer
   const sameKey = (a: { workspaceId: string; number: number }, k: string) => a.workspaceId === keyOf(k).workspaceId && a.number === keyOf(k).number;
   const queuePut = (body: unknown) => fetch(`${base}/api/backlog/queue`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const removedNow = async () => ((await (await fetch(`${base}/api/backlog/queue`)).json()) as { ended: Array<{ reason: string }> }).ended.filter((e) => e.reason === "removed").length;
@@ -1014,7 +1015,7 @@ try {
   await tick(pickA);
   await tick(pickB);
   await countIs(2, "b2: two rows");
-  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b2)");
+  await press(`document.querySelector('[data-select-last]')`, "末尾に入れる (b2)");
   const afterOther = await until(async () => { const q = await queueNow(); return q.length === queued.length + 3 ? q : null; }, "b2: the queue holds the other writer's PBI and the two rows");
   assert(JSON.stringify(afterOther) === JSON.stringify([...queued, keyOf(otherKey), keyOf(pickA), keyOf(pickB)]), `b2 queue: ${JSON.stringify(afterOther)}`);
   assert((await removedNow()) === removedBefore, "b2: nothing was recorded as removed");
@@ -1036,25 +1037,25 @@ try {
   await tick(pickA);
   await tick(pickB);
   await countIs(2, "b3: two rows");
-  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b3, refused)");
+  await press(`document.querySelector('[data-select-last]')`, "末尾に入れる (b3, refused)");
   await until(() => evaluate(`[...document.querySelectorAll('.banner.error[role="alert"]')].some((b) => b.textContent.includes('キューを保存できませんでした'))`), "b3: the save failure line");
   await countIs(2, "b3: the rows are chosen again");
   assert(puts === 1 && JSON.stringify(await queueNow()) === JSON.stringify(queued), `b3: ${puts} PUT, queue ${JSON.stringify(await queueNow())}`);
   // the button can be pressed again once the failed save has been answered and the queue read back
   mode = "hold";
-  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b3, again)");
+  await press(`document.querySelector('[data-select-last]')`, "末尾に入れる (b3, again)");
   await until(() => (held ? true : null), "b3: the second PUT");
   assert(puts === 2, `b3: PUTs ${puts}`);
   selectBar.failedSave = { count: 2, puts };
   // (b4) while that PUT is held, rows chosen again show the button off; once the answer is back it can be pressed
   await tick(otherKey);
   await countIs(1, "b4: one row chosen while the save is held");
-  const whileHeld = await evaluate(`document.querySelector('[data-select-queue]')?.disabled`);
+  const whileHeld = await evaluate(`document.querySelector('[data-select-last]')?.disabled`);
   assert(whileHeld === true, `b4: button while the PUT is held: ${whileHeld}`);
   mode = "pass";
   await call("Fetch.continueRequest", { requestId: held as unknown as string });
-  await until(() => evaluate(`document.querySelector('[data-select-queue]')?.disabled === false`), "b4: the button can be pressed after the answer");
-  await press(`document.querySelector('[data-select-queue]')`, "キューに入れる (b4)");
+  await until(() => evaluate(`document.querySelector('[data-select-last]')?.disabled === false`), "b4: the button can be pressed after the answer");
+  await press(`document.querySelector('[data-select-last]')`, "末尾に入れる (b4)");
   await until(async () => { const q = await queueNow(); return q.length === queued.length + 3 ? q : null; }, "b4: the queue holds the rows");
   selectBar.heldDisabled = { whileHeld, afterAnswer: false };
   await call("Fetch.disable");

@@ -349,7 +349,7 @@ export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; s
         <div key={`p${i}`} className="stall-row">
           <span className="t">
             <span className="stall-one">
-              <WorkspaceTag name={r.workspace} />
+              <WorkspaceTag ws={r.workspace} />
               {r.text}
             </span>
             <span className="stall-count">
@@ -384,7 +384,7 @@ export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; s
       {holders.map((r, i) => (
         <div key={`h${i}`} className="stall-row">
           <span className="t">
-            <WorkspaceTag name={r.workspace} />
+            <WorkspaceTag ws={r.workspace} />
             {r.text}
           </span>
           {r.href && (
@@ -793,14 +793,17 @@ export function BatchCard(props: { batch: AskBatch; onOpenTask: (id: string) => 
   const { batch: b } = props;
   const [off, setOff] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [changed, setChanged] = useState(false);
   const chosen = b.asks.map((a) => a.taskId).filter((id) => !off.has(id));
   const press = () => {
     setBusy(true);
+    setChanged(false);
     api
       // deploy: the chosen Tasks with their questions as this card shows them — the approval is for what was seen
       .answerBatch(b.id, b.kind === "sso" ? undefined : chosen, b.kind === "sso" ? undefined : b.asks.filter((a) => !off.has(a.taskId)).map((a) => a.askId), b.kind === "sso" ? undefined : b.asks.filter((a) => !off.has(a.taskId)).map((a) => a.stopId))
-      // 409: a chosen Task's question or stop changed (or left the batch) since the card was drawn — what was not sent yet is not; the batch is read again below
-      .catch((e: Error & { status?: number }) => props.onError(e.status === 409 ? t(m.askChanged) : t(m.batchFailed, { batch: BATCH_LABEL[b.kind], error: String(e.message ?? e) })))
+      // 409: a chosen Task's question or stop changed (or left the batch) since the card was drawn — what was not sent yet is not; the batch is read again below.
+      // The notice stays on this card (above its button), not in the screen's error banner
+      .catch((e: Error & { status?: number }) => (e.status === 409 ? setChanged(true) : props.onError(t(m.batchFailed, { batch: BATCH_LABEL[b.kind], error: String(e.message ?? e) }))))
       // read again either way: a failure part way leaves the Tasks already sent out of the batch
       .finally(() => {
         setBusy(false);
@@ -830,6 +833,7 @@ export function BatchCard(props: { batch: AskBatch; onOpenTask: (id: string) => 
           </li>
         ))}
       </ul>
+      {changed && <div className="hint warn ask-changes" role="alert">{t(m.askChanged)}</div>}
       <div className="approval-actions">
         {b.kind === "sso" ? (
           <button className="pri" disabled={busy || b.loggingIn !== null || b.asks.length === 0} onClick={press}>{t(m.logIn)}</button>

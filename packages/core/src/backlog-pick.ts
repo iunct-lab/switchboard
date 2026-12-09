@@ -361,7 +361,7 @@ export type Picked = { item: BacklogItem; action: BacklogAction; resume?: true; 
 
 /**
  * The items a slot may move on, in the order backlog-next takes them, each with what it would do. With `order` (the
- * backlog queue's numbers) the 実装 slot takes only the items in it, in its order; what holds an item is judged as
+ * backlog queue's numbers) a slot takes only the items in it, in the queue's order; what holds an item is judged as
  * without it.
  */
 function candidates(items: BacklogItem[], slot: Slot, order?: number[], flow?: FlowLimit, defs: ProcessDef[] = [], dueSoon: ReadonlySet<number> = new Set(), hold?: AllocationHold): Picked[] {
@@ -376,7 +376,7 @@ function candidates(items: BacklogItem[], slot: Slot, order?: number[], flow?: F
   // one whose direct Task never started (queued at the limit, then its start cancelled) is picked again
   const flowHeld = new Set([...flowHeldIn(items, slot, flow), ...flowShareHeldIn(items, slot, hold), ...maintenanceHeldIn(items, slot, hold)]);
   const open = items.filter((i) => !i.onHold && !flowHeld.has(i) && !i.activeTaskId && !i.claim && (i.lastTask?.action !== "direct" || !i.lastTask.started || i.labels.includes(DIRECT_RETURNED_LABEL)) && !isWaiting(i) && !notResumed(i) && (SLOT_STAGES[slot].includes(i.stage) || (slot === "implement" && resumed(i) !== null)));
-  const queued = order && slot === "implement" ? (i: BacklogItem) => order.indexOf(i.number) : null;
+  const queued = order ? (i: BacklogItem) => order.indexOf(i.number) : null;
   // The ones to finish first (`resumed`), then the PBIs of a known failure close to its end (`due`), then Priority, then not yet worked on, then the stage, then the oldest;
   // the queue's order instead when there is one
   const ranked = queued ? open.filter((i) => queued(i) >= 0) : open;

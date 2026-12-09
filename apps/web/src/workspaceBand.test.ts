@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Workspace } from "@switchboard/protocol";
 import { Home } from "./components/Home.tsx";
 import { WorkspaceBand } from "./components/WorkspaceBand.tsx";
-import { ScopeList } from "./components/ScopePicker.tsx";
+import { ScopeBand } from "./components/ScopeBand.tsx";
 import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./components/WorkspaceDevFlow.tsx";
 import { scopeOptions } from "./scope.ts";
 
@@ -38,14 +38,14 @@ test("the band's 設定 and ターミナル call back with the Workspace's id", 
   expect(calls.sort()).toEqual(["s:ws_a", "t:ws_a"]);
 });
 
-test("the 開発なし mark is on the band and the scope list row only for a Workspace that does not use the development flow", () => {
+test("the 開発なし mark is on the band and on the chip's title only for a Workspace that does not use the development flow", () => {
   const off = { ...ws, id: "ws_z", name: "zenn", devFlow: false } as Workspace;
   const on = { ...ws, devFlow: true } as Workspace;
   const bandOf = (w: Workspace) => renderToStaticMarkup(createElement(WorkspaceBand, { workspace: w, onOpenSettings: noop }));
   expect(bandOf(off)).toContain("開発なし");
   expect(bandOf(on)).not.toContain("開発なし");
   const list = scopeOptions([off, on], null, [], 0);
-  const rows = renderToStaticMarkup(createElement(ScopeList, { options: list, scope: null, onPick: noop }));
+  const rows = renderToStaticMarkup(createElement(ScopeBand as never, { options: list, scope: null, onScope: noop, workspace: null, onOpenSettings: noop, place: "top" } as never));
   expect(rows.match(/開発なし/g)?.length).toBe(1);
   expect(rows.indexOf("zenn")).toBeLessThan(rows.indexOf("開発なし"));
   expect(rows.indexOf("開発なし")).toBeLessThan(rows.indexOf("alpha"));

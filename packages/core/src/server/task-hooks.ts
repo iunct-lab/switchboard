@@ -177,7 +177,7 @@ export const grantSource = async (sc: Pick<ServerContext, "screenLook">, req: Re
   sender ? { sender, via: "api" } : { via: (await sc.screenLook(req, srv)) ? "screen" : "api" };
 
 type GrantFrom = { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads?: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] };
-type GrantContext = Pick<ServerContext, "db" | "originRepoOf" | "opts" | "grantHeadOf" | "adapterMap" | "settings" | "runnerChoice" | "suggestDir" | "judgeStop" | "tasks" | "pendingConsent" | "pricingTable" | "readModel" | "loginKindOf">;
+type GrantContext = Pick<ServerContext, "db" | "originRepoOf" | "opts" | "grantHeadOf" | "adapterMap" | "settings" | "choiceOf" | "suggestDir" | "judgeStop" | "tasks" | "pendingConsent" | "pricingTable" | "readModel" | "loginKindOf">;
 type GrantRow = { taskId: string; repo: string; kind: MergeGrant["kind"]; target: number; by: string; source?: string };
 
 /**
@@ -265,7 +265,7 @@ export const noteMergeGrant = async (sc: GrantContext, taskId: string, text: str
   }));
 };
 
-export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" | "trustedSkills" | "tasks" | "bedrockTasks" | "loginExpired" | "detected" | "selfDevOn" | "selfdev" | "checksOn" | "restarting" | "countRules" | "db" | "cfg" | "artifacts" | "judgeStop" | "lastJudgingAt" | "applyPolicies" | "batchAnswers" | "settings" | "judgeReply" | "titling" | "pricingTable" | "readModel" | "loginKindOf" | "runnerChoice" | "opts" | "adapterMap" | "suggestDir" | "broadcast" | "rubric" | "rubricSeqNext" | "rubricSeq" | "judgeEvals">): void {
+export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" | "trustedSkills" | "tasks" | "bedrockTasks" | "loginExpired" | "detected" | "selfDevOn" | "selfdev" | "checksOn" | "restarting" | "countRules" | "db" | "cfg" | "artifacts" | "judgeStop" | "lastJudgingAt" | "applyPolicies" | "batchAnswers" | "settings" | "judgeReply" | "titling" | "pricingTable" | "readModel" | "loginKindOf" | "choiceOf" | "opts" | "adapterMap" | "suggestDir" | "broadcast" | "rubric" | "rubricSeqNext" | "rubricSeq" | "judgeEvals">): void {
   sc.pendingConsent = new Map<string, Promise<void>>();
   sc.tasks.onTurnEnd((taskId, t, turn) => {
     // A turn on Amazon Bedrock says nothing about the Claude account's login, either way
@@ -376,10 +376,8 @@ export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" |
       if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
     };
     // the titles' own runner first, then the judge's fallback; one entry when they are the same runner, model and effort
-    const ti = sc.settings().titles;
-    const jc = sc.settings().judgeAndChoice;
-    const first = sc.runnerChoice(ti.runner, ti.model, ti.effort);
-    const second = sc.runnerChoice(jc.judgeFallbackRunner, jc.judgeFallbackModel, jc.judgeFallbackEffort);
+    const first = sc.choiceOf("titles");
+    const second = sc.choiceOf("judgeFallback");
     const tries = first.runner === second.runner && first.model === second.model && first.effort === second.effort ? [first] : [first, second];
     void (sc.opts.titleSuggester ?? suggestTitle)({ prompt: withoutWorkspaceRules(sc.db.firstUserText(taskId) ?? provisional), reply: turn.end.summary?.trim() ?? "" }, { adapters: sc.adapterMap, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, tries })
       .then((r) => {

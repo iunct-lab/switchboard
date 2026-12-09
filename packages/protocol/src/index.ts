@@ -16,6 +16,7 @@ export * from "./model/drive.ts";
 export * from "./model/flow.ts";
 export * from "./model/history.ts";
 export * from "./model/intervention.ts";
+export * from "./model/kernel-report.ts";
 export * from "./model/job.ts";
 export * from "./model/knowledge.ts";
 export * from "./model/ledger.ts";

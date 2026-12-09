@@ -204,7 +204,10 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         // read and written with no wait between, so two requests do not write over each other
         const before = readQueue(sc.db);
         const issueOf = sc.queuedIssues();
-        const queue = saveQueue(sc.db, parsed.data, (e) => issueOf(e)?.title ?? null);
+        // a PBI whose stage Task runs or waits keeps its place when `place` moves the others (any stage); read only for `place`
+        const stageTasks = parsed.data.place ? sc.db.listActiveStageTasks().flatMap((t) => (t.workspaceId && t.stage ? [{ workspaceId: t.workspaceId, number: t.stage.issue }] : [])) : [];
+        const running = (e: { workspaceId: string; number: number }) => stageTasks.some((s) => s.workspaceId === e.workspaceId && s.number === e.number);
+        const queue = saveQueue(sc.db, parsed.data, (e) => issueOf(e)?.title ?? null, Date.now(), running);
         sc.onQueueSaved(before, queue);
         return sc.json(queue);
       },

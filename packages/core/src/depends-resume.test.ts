@@ -316,6 +316,43 @@ describe("resumeDepends", () => {
     expect(storedAnswers(db, KEY, unread).size).toBe(0);
   });
 
+  test("an answer sent after the stop does not meet a decision stop asked while it was being sent; one written after the stop does", async () => {
+    const ASK = { ...WAIT, id: "ask", op: "ask", target: "", reason: "decision" as const, conditions: [{ key: "issue#34", value: "## 回答", met: false }] };
+    const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app" });
+    await settle();
+    expect(tasks.recordStop(t.id, ASK).ok).toBe(true);
+    const asked = stopOf(t.id, "ask").at;
+    const open = () => stopOf(t.id, "ask");
+    store([issue(34, "OPEN", [])]);
+    // an answer the app wrote at `written` (its operation's time), sent to the service 60 seconds later
+    const write = (body: string, written: number, local: string) => {
+      // the comment's record and its operation, as an answer the app writes keeps them until it is sent
+      const local34 = { issue: 34, body, createdAt: new Date(written).toISOString() };
+      return db.applyBacklogEdit(KEY, { records: [{ objectKind: "comment", externalId: local, local: local34 }], operations: [{ issue: "I_34", targetKind: "comment", target: local, kind: "comment", payload: { body } }] }, written)[0]!;
+    };
+    const send = (op: string, body: string, service: string, written: number) => {
+      const sentAt = new Date(written + 60_000).toISOString();
+      db.setBacklogOperationResult(op, { status: "done", remoteId: service, record: { externalId: service, remote: { issue: 34, body, createdAt: sentAt } } });
+      return () => store([issue(34, "OPEN", []), rec({ objectKind: "comment", externalId: service, remote: { issue: 34, body, createdAt: sentAt } })]);
+    };
+    // written 30 seconds before the stop, sent 30 seconds after it: GitHub's time is after the stop, the app's is not
+    const first = write("## 回答\n\nA", asked - 30_000, "C_local_1");
+    const importFirst = send(first, "## 回答\n\nA", "C_1", asked - 30_000);
+    // between the send result and the next import: only the send result's time is stored
+    expect(await resume()).toEqual([]);
+    expect(open().conditions[0]!.met).toBe(false);
+    importFirst();
+    expect(await resume()).toEqual([]);
+    expect(open().conditions[0]!.met).toBe(false);
+    // written 60 seconds after the stop: met once it is sent
+    const second = write("## 回答\n\nB", asked + 60_000, "C_local_2");
+    send(second, "## 回答\n\nB", "C_2", asked + 60_000)();
+    expect(await resume()).toEqual([]);
+    expect(open().conditions[0]!.met).toBe(true);
+    await settle();
+    expect(sends).toEqual([]);
+  });
+
   describe("promoted", () => {
     const SHA = "a1b2c3d4e5f6";
     const startPromoted = async () => {

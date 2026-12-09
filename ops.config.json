@@ -49,6 +49,7 @@
       "NOTICE",
       "README.md",
       "SECURITY.md",
+      "UPGRADING.md",
       "apps/",
       "apps/web/index.html",
       "aws/",

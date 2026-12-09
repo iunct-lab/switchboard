@@ -16,5 +16,5 @@ export const app = msgs({
   scopeAll: { ja: "すべて", en: "All" },
   scopeNeedsTitle: { ja: "要対応", en: "Needs you" },
   scopeLiveTitle: { ja: "進行中の Task", en: "Live Tasks" },
-  scopeOthers: { ja: "ほかに {n} →", en: "{n} more →" },
+  scopePickTitle: { ja: "{name} だけを見る", en: "Show only {name}" },
 });

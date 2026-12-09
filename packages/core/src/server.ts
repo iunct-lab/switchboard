@@ -1,6 +1,7 @@
 import { isWorkMachine, workMachineGh } from "./machine.ts";
 import { existsSync } from "node:fs";
-import { type AgentEvent, type LlmRoutingSettings, type RunnerAdapter } from "@switchboard/protocol";
+import { type AgentEvent, type RunnerAdapter } from "@switchboard/protocol";
+import type { LlmRouting } from "./server/routing.ts";
 import type { CoreConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { type JobDeps } from "./jobs.ts";
@@ -147,7 +148,7 @@ export interface StartServerOptions {
    * suggestion (the rule table alone). Unset = the real one, asking the configured runner through its adapter.
    * `onUsage` reports what the turn cost so it can go in the ledger.
    */
-  llmSuggester?: (cfg: LlmRoutingSettings, onUsage: (ev: Extract<AgentEvent, { t: "usage" }>) => void, taskId: string) => Suggester | null;
+  llmSuggester?: (cfg: LlmRouting, onUsage: (ev: Extract<AgentEvent, { t: "usage" }>) => void, taskId: string) => Suggester | null;
   /** Overrides how the terminal tab's PTY library is loaded; a test passes one that throws to get features.pty = false. */
   loadPty?: () => Promise<PtyManager | null>;
   /** Overrides how the host's pinned tools are asked for their versions, and the text of aws/host/devtools.sh; tests pass fakes. Unset = the machine. */

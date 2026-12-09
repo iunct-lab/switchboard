@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentEvent, EventEnvelope, OverviewSettings, RunnerAdapter, RunnerId, RunnerSession, StartOptions, OverviewSummary } from "@switchboard/protocol";
+import type { WithChoice } from "./settings-choice.ts";
 import { buildSummaryPrompt, parseSummary, summarizeTask, summaryLines, type SummaryInput } from "./task-summary.ts";
 
-const SETTINGS: OverviewSettings = { runner: "codex", model: "gpt-6-luna", effort: "", everyToolCalls: 40, inputChars: 12_000, timeoutMs: 90_000 };
+const SETTINGS: WithChoice<OverviewSettings> = { runner: "codex", model: "gpt-6-luna", effort: "", everyToolCalls: 40, inputChars: 12_000, timeoutMs: 90_000 };
 const T0 = Date.UTC(2026, 11, 3, 1, 5, 0); // 10:05 in Asia/Tokyo
 
 const env = (seq: number, ev: AgentEvent, ts = T0 + seq * 1000): EventEnvelope => ({ taskId: "t1", seq, ts, ev });

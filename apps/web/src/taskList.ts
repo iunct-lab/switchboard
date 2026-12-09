@@ -142,10 +142,11 @@ export function openTask(last: Task | undefined, id: string, detail: Task | unde
   return detail ?? (last?.id === id ? last : undefined);
 }
 
-/** The Workspace name a Home row shows once more than one is registered (a lone Workspace has nothing to tell apart); null = no tag. */
-export function workspaceTag(workspaces: Workspace[], workspaceId: string | null): string | null {
+/** The Workspace a Home row shows once more than one is registered (a lone Workspace has nothing to tell apart); null = no tag. */
+export function workspaceTag(workspaces: Workspace[], workspaceId: string | null): { id: string; name: string } | null {
   if (workspaces.length < 2) return null;
-  return workspaces.find((w) => w.id === workspaceId)?.name ?? null;
+  const w = workspaces.find((x) => x.id === workspaceId);
+  return w ? { id: w.id, name: w.name } : null;
 }
 
 /** Live (not archived) Tasks per Workspace, over the Tasks the page holds: the count on a row of the header's scope list. */

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerAdapter, RunnerId, StartOptions, Task } from "@switchboard/protocol";
-import { StopRecord } from "@switchboard/protocol";
+import { choiceFor, choicePatch, StopRecord } from "@switchboard/protocol";
 import { Database } from "bun:sqlite";
 import { loadConfig } from "./config.ts";
 import { JUDGE_FALLBACK, JUDGE_TIMEOUT_MS, type judgeTurn } from "./judge.ts";
@@ -255,7 +255,8 @@ describe("automatic judgement", () => {
       await waitFor(async () => calls.length === 1 && rubricOpts.length === 1);
       expect(calls[0]!.opts).toMatchObject({ fallback: { runner: JUDGE_FALLBACK.runner, model: JUDGE_FALLBACK.model }, timeoutMs: JUDGE_TIMEOUT_MS });
       expect(rubricOpts[0]).toMatchObject({ fallback: { runner: JUDGE_FALLBACK.runner, model: JUDGE_FALLBACK.model } });
-      expect((await post(`${b}/api/settings`, { judgeAndChoice: { judgeFallbackRunner: "codex", judgeFallbackModel: "m", judgeTimeoutMs: 5000 } }, "PATCH")).status).toBe(200);
+      expect((await post(`${b}/api/settings`, choicePatch("judgeFallback", { runner: "codex", model: "m" }), "PATCH")).status).toBe(200);
+      expect((await post(`${b}/api/settings`, { judgeAndChoice: { judgeTimeoutMs: 5000 } }, "PATCH")).status).toBe(200);
       await create("changed");
       await waitFor(async () => calls.length === 2 && rubricOpts.length === 2);
       expect(calls[1]!.opts).toMatchObject({ fallback: { runner: "codex", model: "m" }, timeoutMs: 5000 });
@@ -366,23 +367,25 @@ describe("automatic judgement", () => {
         return t;
       };
       const off = await post(`${b}/api/settings`, { judge: { enabled: false } }, "PATCH").then(j);
-      expect(off.judge).toEqual({ enabled: false, runner: "codex", model: "gpt-6-luna", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 });
+      expect(off.judge).toEqual({ enabled: false, recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 });
+      expect(choiceFor(off, "judge")).toEqual({ runner: "codex", model: "gpt-6-luna", effort: "" });
       await run("off");
       expect(calls).toHaveLength(0);
 
-      const on = await post(`${b}/api/settings`, { judge: { enabled: true, runner: "claude", model: "claude-haiku-4-5" } }, "PATCH").then(j);
-      expect(on.judge).toEqual({ enabled: true, runner: "claude", model: "claude-haiku-4-5", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 });
+      const on = await post(`${b}/api/settings`, { judge: { enabled: true }, ...choicePatch("judge", { runner: "claude", model: "claude-haiku-4-5" }) }, "PATCH").then(j);
+      expect(on.judge).toEqual({ enabled: true, recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 });
+      expect(choiceFor(on, "judge")).toEqual({ runner: "claude", model: "claude-haiku-4-5", effort: "" });
       await run("on");
       expect(calls).toHaveLength(1);
-      expect(calls[0]!.opts.settings).toEqual({ enabled: true, runner: "claude", model: "claude-haiku-4-5", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 });
+      expect(calls[0]!.opts.settings).toEqual({ enabled: true, runner: "claude", model: "claude-haiku-4-5", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 }); // the job's own settings with the runner / model / effort it runs on
 
-      const missing = await post(`${b}/api/settings`, { judge: { runner: "custom:sample" } }, "PATCH");
+      const missing = await post(`${b}/api/settings`, choicePatch("judge", { runner: "custom:sample" }), "PATCH");
       expect(missing.status).toBe(400);
-      expect((await fetch(`${b}/api/settings`).then(j)).judge.runner).toBe("claude");
+      expect(choiceFor(await fetch(`${b}/api/settings`).then(j), "judge").runner).toBe("claude");
 
       // the input caps: a partial patch keeps the runner / model; not a positive integer → 400
       const caps = await post(`${b}/api/settings`, { judge: { recapChars: 30_000, pbiChars: 1_200, requestChars: 500 } }, "PATCH").then(j);
-      expect(caps.judge).toEqual({ enabled: true, runner: "claude", model: "claude-haiku-4-5", effort: "", recapChars: 30_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 1_200, requestChars: 500, skillChars: 20_000 });
+      expect(caps.judge).toEqual({ enabled: true, recapChars: 30_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 1_200, requestChars: 500, skillChars: 20_000 });
       expect((await post(`${b}/api/settings`, { judge: { laterChars: 0 } }, "PATCH")).status).toBe(400);
       expect((await fetch(`${b}/api/settings`).then(j)).judge.laterChars).toBe(4_000);
     } finally {

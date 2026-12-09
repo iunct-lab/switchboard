@@ -1,4 +1,4 @@
-import type { ReviewRunnerChoice, RunnerId, RunnerInfo, Settings, SettingsPatch } from "@switchboard/protocol";
+import { choicePatch, type ReviewRunnerChoice, RunnerId, RunnerInfo, Settings, SettingsPatch } from "@switchboard/protocol";
 import { t, type Msg } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
 import { runnerDefaultLabel, type JobRow } from "../runnerSettings.ts";
@@ -11,8 +11,8 @@ const REVIEW_RUNNER_LABELS: Record<ReviewRunnerChoice, Msg> = { other: settings.
 /** The choices of 再チェック・マージ後の監査, in the order shown: "" (unset, the default) follows the review setting. */
 const RECHECK_RUNNER_LABELS: Record<ReviewRunnerChoice | "", Msg> = { "": settings.recheckRunnerReview, other: settings.recheckRunnerOther, same: settings.recheckRunnerSame };
 
-/** A row of the review's in 「どの仕事を」: its runner, the recheck's runner, a runner's review model. Each saves its own key, not by `jobPatchOf`, and says its own default. */
-export const isReviewRow = (j: JobRow) => j.id === "review" || j.id === "recheck" || j.id.startsWith("reviewModel:");
+/** A row of the review's in 「どの仕事を」: its runner, the recheck's runner, a runner's review model. Each saves by its own control (the runners by their own key, the review model by `choicePatch`) and says its own default. */
+export const isReviewRow = (j: JobRow) => j.id === "review" || j.id === "recheck" || j.id.startsWith("review:");
 
 /** The cells right of a review row's name (`isReviewRow`), in the job row's grid. */
 export function ReviewJobCells(props: { row: JobRow; s: Settings; d: Settings; info: (id: RunnerId) => RunnerInfo | undefined; saving: boolean; save: (patch: SettingsPatch) => Promise<void> }) {
@@ -43,8 +43,8 @@ export function ReviewJobCells(props: { row: JobRow; s: Settings; d: Settings; i
   return (
     <>
       <span className="muted">{j.runner}</span>
-      <ModelSelect runner={runner} value={j.model} onChange={(m) => void save({ reviewModel: { [j.runner]: m || null } })} label={t(settings.rowModel)} bare emptyLabel={runnerDefaultLabel("model", runner)} disabled={saving} title={`${name}: ${t(settings.rowModel)}`} />
-      <EffortSelect runner={runner} value={j.effort} onChange={(e) => void save({ reviewEffort: { [j.runner]: e || null } })} label={t(settings.rowEffort)} bare emptyLabel={runnerDefaultLabel("effort", runner)} disabled={saving} title={`${name}: ${t(settings.rowEffort)}`} />
+      <ModelSelect runner={runner} value={j.model} onChange={(m) => void save(choicePatch(`review:${j.runner}`, { model: m }))} label={t(settings.rowModel)} bare emptyLabel={runnerDefaultLabel("model", runner)} disabled={saving} title={`${name}: ${t(settings.rowModel)}`} />
+      <EffortSelect runner={runner} value={j.effort} onChange={(e) => void save(choicePatch(`review:${j.runner}`, { effort: e }))} label={t(settings.rowEffort)} bare emptyLabel={runnerDefaultLabel("effort", runner)} disabled={saving} title={`${name}: ${t(settings.rowEffort)}`} />
     </>
   );
 }

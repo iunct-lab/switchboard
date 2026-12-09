@@ -703,7 +703,7 @@ if (MODE_BROWSER) {
     // 4j. the workspace chosen above the list is where a new Issue goes, also after the form was opened on another
     await open();
     // the header's scope (the Backlog has no Workspace subtabs): each option reads "<name> <count>"
-    const scopeTo = async (pick: string) => { await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`); await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens"); await evaluate(`[...document.querySelectorAll('.scope-pick')].find(b => { const t = b.textContent.trim(); return ${pick}; }).click()`); };
+    const scopeTo = async (pick: string) => { await evaluate(`[...document.querySelectorAll('.scope-chip')].find(b => { const t = b.textContent.trim(); return ${pick}; }).click()`); };
     // the dialog is modal, so the narrowing is done with it closed; the next opening takes the workspace shown
     await scopeTo(`t.startsWith('second')`);
     await openNew();

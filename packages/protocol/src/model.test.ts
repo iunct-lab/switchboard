@@ -79,3 +79,29 @@ test("the files under model/ are read through the package's entry point: nothing
     .filter((p) => !p.startsWith("packages/protocol/") && readFileSync(join(root, p), "utf8").split("\n").some((l) => deep.test(l)));
   expect(found).toEqual([]);
 });
+
+describe("Settings keeps every job's runner / model / effort in `choices` and nowhere else", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  type Def = { type: string; innerType?: any; shape?: Record<string, any>; valueType?: any; element?: any; options?: any[] };
+  /** The paths of the string fields whose name ends in `model` / `Model`, walking the schema through its wrappers, objects, records and arrays. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function modelFields(schema: any, path: string): string[] {
+    const def = schema.def as Def;
+    if (def.type === "object") return Object.entries(def.shape ?? {}).flatMap(([key, v]) => (/[mM]odel$/.test(key) && inner(v).def.type === "string" ? [`${path}.${key}`] : modelFields(v, `${path}.${key}`)));
+    if (def.type === "record") return modelFields(def.valueType, `${path}[]`);
+    if (def.type === "array") return modelFields(def.element, `${path}[]`);
+    if (def.type === "union") return (def.options ?? []).flatMap((o) => modelFields(o, path));
+    return def.innerType ? modelFields(def.innerType, path) : [];
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const inner = (schema: any): any => (schema.def.innerType ? inner(schema.def.innerType) : schema);
+
+  test("no field of Settings other than `choices` holds a model id as a string", () => {
+    expect(modelFields(Settings.omit({ choices: true }), "settings")).toEqual([]);
+  });
+
+  test("the walk does find a model field where there is one", () => {
+    expect(modelFields(z.object({ group: z.object({ fooModel: z.string().default("") }).prefault({}) }), "s")).toEqual(["s.group.fooModel"]);
+    expect(modelFields(z.object({ rows: z.record(z.string(), z.object({ model: z.string() })) }), "s")).toEqual(["s.rows[].model"]);
+  });
+});

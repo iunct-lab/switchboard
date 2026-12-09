@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { BacklogQueue, BacklogSource } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
-import { EMPTY_QUEUE, ENDED_KEEP, noteQueue, pruneClosed, QUEUE_KEY, readQueue, saveQueue } from "./backlog-queue.ts";
+import { EMPTY_QUEUE, ENDED_KEEP, noteQueue, placeEntries, pruneClosed, QUEUE_KEY, readQueue, saveQueue, withDerived } from "./backlog-queue.ts";
 import { startServer } from "./server.ts";
 
 const NO_HISTORY = { SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" };
@@ -40,7 +40,7 @@ describe("backlog queue", () => {
       expect(readQueue(first)).toEqual(EMPTY_QUEUE);
       first.close();
       const again = new Db(join(h, "db.sqlite"));
-      expect(readQueue(again)).toEqual({ ...old, lastNoteAt: null, stall: null });
+      expect(readQueue(again)).toEqual({ ...old, lastNoteAt: null, stall: null, limits: {} });
       again.close();
     } finally {
       rmSync(h, { recursive: true, force: true });
@@ -76,6 +76,54 @@ describe("backlog queue", () => {
       saveQueue(db, { items: [a, b] }, () => null, 1);
       const q = saveQueue(db, { add: [b, c, bOther, c] }, () => null, 2);
       expect(q.items).toEqual([a, b, c, bOther]);
+      expect(q.ended).toEqual([]);
+      expect(readQueue(db)).toEqual(q);
+    }));
+
+  test("placeEntries: the named go first or last in the order named, the others keep their order, a name not queued is added, a repeated name is once", () => {
+    const a = { workspaceId: "w", number: 1 };
+    const b = { workspaceId: "w", number: 2 };
+    const c = { workspaceId: "w", number: 3 };
+    const d = { workspaceId: "w", number: 4 };
+    const x = { workspaceId: "w", number: 120 };
+    const items = [a, b, c, d];
+    const none = () => false;
+    expect(placeEntries(items, { entries: [c, x], at: "first" }, none)).toEqual([c, x, a, b, d]);
+    expect(placeEntries(items, { entries: [a], at: "last" }, none)).toEqual([b, c, d, a]);
+    expect(placeEntries(items, { entries: [d, d], at: "first" }, none)).toEqual([d, a, b, c]);
+    // the same number in another workspace is another PBI
+    const other = { workspaceId: "v", number: a.number };
+    expect(placeEntries(items, { entries: [other], at: "first" }, none)).toEqual([other, a, b, c, d]);
+  });
+
+  test("placeEntries: a PBI running stays in its place and the others fill around it; a running name is not moved", () => {
+    const a = { workspaceId: "w", number: 1 };
+    const b = { workspaceId: "w", number: 2 };
+    const c = { workspaceId: "w", number: 3 };
+    const d = { workspaceId: "w", number: 4 };
+    const running = (e: { number: number }) => e.number === b.number;
+    expect(placeEntries([a, b, c, d], { entries: [c], at: "first" }, running)).toEqual([c, b, a, d]);
+    expect(placeEntries([a, b, c, d], { entries: [b], at: "first" }, running)).toEqual([a, b, c, d]);
+    expect(placeEntries([a, b, c, d], { entries: [b, d], at: "last" }, running)).toEqual([a, b, c, d]);
+  });
+
+  test("placeEntries: a named PBI not queued yet is added even when its stage Task runs", () => {
+    const a = { workspaceId: "w", number: 1 };
+    const b = { workspaceId: "w", number: 2 };
+    const x = { workspaceId: "w", number: 9 };
+    const running = (e: { number: number }) => e.number === x.number;
+    expect(placeEntries([a, b], { entries: [x], at: "first" }, running)).toEqual([x, a, b]);
+    expect(placeEntries([a, b], { entries: [x], at: "last" }, running)).toEqual([a, b, x]);
+  });
+
+  test("saveQueue with place keeps every entry queued (none to ended) and takes the running check it is given", () =>
+    withDb((db) => {
+      const a = { workspaceId: "w", number: 1 };
+      const b = { workspaceId: "w", number: 2 };
+      const c = { workspaceId: "w", number: 3 };
+      saveQueue(db, { items: [a, b, c] }, () => null, 1);
+      const q = saveQueue(db, { place: { entries: [c], at: "first" } }, () => null, 2, (e) => e.number === a.number);
+      expect(q.items).toEqual([a, c, b]);
       expect(q.ended).toEqual([]);
       expect(readQueue(db)).toEqual(q);
     }));
@@ -131,4 +179,48 @@ describe("backlog queue", () => {
       rmSync(h, { recursive: true, force: true });
     }
   }, 30_000);
+  test("withDerived: a request whose PBIs are made takes them in its place, in order, and goes to ended as derived", () => {
+    const r = { workspaceId: "w", number: 2 };
+    const x = { workspaceId: "w", number: 9 };
+    const queue: BacklogQueue = { ...EMPTY_QUEUE, items: [r, x] };
+    const derivedOf = (e: { workspaceId: string; number: number }) => (e.number === 2 ? { title: "要望 R", numbers: [11, 12] } : null);
+    const out = withDerived(queue, derivedOf, 7);
+    expect(out.items).toEqual([{ workspaceId: "w", number: 11 }, { workspaceId: "w", number: 12 }, x]);
+    expect(out.ended).toEqual([{ workspaceId: "w", number: 2, title: "要望 R", at: 7, reason: "derived" }]);
+    expect(withDerived(queue, () => null)).toBe(queue);
+    // a request with no PBI made stays where it is
+    expect(withDerived(queue, () => ({ title: "R", numbers: [] }))).toBe(queue);
+  });
+
+  test("withDerived: a PBI already queued is not queued twice (it stays where it first is), and the same number in another workspace is kept", () => {
+    const queue: BacklogQueue = { ...EMPTY_QUEUE, items: [{ workspaceId: "w", number: 2 }, { workspaceId: "w", number: 11 }, { workspaceId: "v", number: 2 }] };
+    const out = withDerived(queue, (e) => (e.workspaceId === "w" && e.number === 2 ? { title: "R", numbers: [11, 12] } : null), 1);
+    expect(out.items).toEqual([{ workspaceId: "w", number: 11 }, { workspaceId: "w", number: 12 }, { workspaceId: "v", number: 2 }]);
+    expect(out.ended.map((e) => [e.workspaceId, e.number, e.reason])).toEqual([["w", 2, "derived"]]);
+  });
+
+  test("withDerived: the queue it returns, stored, is read back in the new order", () =>
+    withDb((db) => {
+      saveQueue(db, { items: [{ workspaceId: "w", number: 2 }, { workspaceId: "w", number: 9 }] }, () => null, 1);
+      const q = withDerived(readQueue(db), (e) => (e.number === 2 ? { title: "R", numbers: [11] } : null), 2);
+      db.setSetting(QUEUE_KEY, q);
+      expect(readQueue(db).items).toEqual([{ workspaceId: "w", number: 11 }, { workspaceId: "w", number: 9 }]);
+    }));
+
+  test("readQueue: a row saved without limits reads with limits {} and keeps its order, enabled and concurrency", () =>
+    withDb((db) => {
+      const row = { enabled: true, concurrency: 3 as const, items: [{ workspaceId: "w", number: 4 }, { workspaceId: "v", number: 1 }], ended: [], lastNote: null, lastNoteAt: null, stall: null };
+      db.setSetting(QUEUE_KEY, row);
+      expect(readQueue(db)).toEqual({ ...row, limits: {} });
+    }));
+
+  test("saveQueue: limits sent replace the stored ones whole; a save without them keeps them", () =>
+    withDb((db) => {
+      saveQueue(db, { limits: { w: 1, v: 0 } });
+      expect(readQueue(db).limits).toEqual({ w: 1, v: 0 });
+      saveQueue(db, { limits: { v: 2 } });
+      expect(readQueue(db).limits).toEqual({ v: 2 });
+      saveQueue(db, { enabled: true, items: [{ workspaceId: "w", number: 4 }] });
+      expect(readQueue(db)).toMatchObject({ enabled: true, limits: { v: 2 }, items: [{ workspaceId: "w", number: 4 }] });
+    }));
 });

@@ -27,6 +27,8 @@ export function bundleGate(selected: BacklogItem[], metaId: string | null | type
   const other = first && selected.find((i) => i.workspaceId !== first.workspaceId);
   if (first && other) return { ok: false, reason: t(m.gateMixed, { a: first.workspaceName, b: other.workspaceName }) };
   if (!first || selected.length < 2) return { ok: false, reason: t(m.gateOne) };
+  const notPbi = selected.find((i) => i.type !== "pbi");
+  if (notPbi) return { ok: false, reason: t(m.gateNotPbi, { n: notPbi.number }) };
   if (holdsIn(holds, first.workspaceId)) return { ok: false, reason: t(m.gateHeldHere, { workspace: first.workspaceName }), held: true };
   return { ok: true, workspaceId: first.workspaceId, pbis: selected.map((i) => i.number) };
 }
@@ -64,11 +66,10 @@ export const holdsEverywhere = (hold: BundleHold): boolean => unreadableHold(hol
 /** Whether a hold stands that stops a bundle in this workspace: its own, or one with no workspace to compare. */
 export const holdsIn = (holds: BundleHold[], workspaceId: string): boolean => holds.some((h) => holdsEverywhere(h) || h.workspaceId === workspaceId);
 
-/** The one line shown while a hold stands: the workspace it is in, how many schedules it stopped, since when, and (when promotion is held too) the version to go back to. */
-export function holdLine(hold: BundleHold, now: number, workspaceName: string): string {
+/** The text shown while a hold stands, after its workspace's name (drawn as a tag): how many schedules it stopped, since when, and (when promotion is held too) the version to go back to. */
+export function holdBody(hold: BundleHold, now: number): string {
   if (unreadableHold(hold)) return t(m.holdUnreadable);
-  const line = t(hold.promotion ? m.holdLine : m.holdLineSchedules, { n: hold.schedules.length, since: jstClock(hold.since, now), base: hold.base ?? t(m.baseNone) });
-  return t(m.holdOf, { workspace: workspaceName, line });
+  return t(hold.promotion ? m.holdLine : m.holdLineSchedules, { n: hold.schedules.length, since: jstClock(hold.since, now), base: hold.base ?? t(m.baseNone) });
 }
 
 /**

@@ -1005,3 +1005,78 @@ test("view --pull: the app not reached is exit 2 and GitHub is not asked in its 
   expect(code).toBe(2);
   expect(gh.calls).toHaveLength(0);
 });
+
+// `backlog queue`: one PUT of `place` (never the whole queue), then the queue's answer read for where the named PBIs stand.
+const QUEUE_ROUTE = (items: Array<{ workspaceId: string; number: number }>) => routes((method, path) => (method === "PUT" && path === "/queue" ? { body: { enabled: true, concurrency: 1, items, ended: [], lastNote: null, lastNoteAt: null, stall: null } } : { status: 404, body: {} }));
+const at = (number: number, workspaceId = "ws1") => ({ workspaceId, number });
+
+test("queue --first: one PUT carries place and no items; the named PBIs at the head in the order named, and the position is printed", async () => {
+  const fake = app(QUEUE_ROUTE([at(7549), at(7550), at(3), at(9, "ws2")]));
+  const r = await run(["queue", "7549", "7550", "--first"], fake);
+  expect(r.code).toBe(0);
+  expect(r.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /syncs", "PUT /queue"]);
+  expect(r.calls[1]!.body).toEqual({ place: { entries: [at(7549), at(7550)], at: "first" } });
+  expect(JSON.stringify(r.calls[1]!.body)).not.toContain("items");
+  expect(r.out).toBe("キューの 1〜2 番目: #7549 #7550");
+});
+
+test("queue --last: the named PBIs at the end in the order named; a single one is one place", async () => {
+  const r = await run(["queue", "7549", "--last"], app(QUEUE_ROUTE([at(3), at(7549)])));
+  expect(r.code).toBe(0);
+  expect(r.calls[1]!.body).toEqual({ place: { entries: [at(7549)], at: "last" } });
+  expect(r.out).toBe("キューの 2 番目: #7549");
+});
+
+test("queue --first: a PBI ahead of the named that does not move (its Task is working) is printed and the named still exit 0", async () => {
+  const r = await run(["queue", "7549", "7550", "--first"], app(QUEUE_ROUTE([at(3), at(7549), at(7550), at(9)])));
+  expect(r.code).toBe(0);
+  expect(r.out.split("\n")).toEqual(["キューの 2〜3 番目: #7549 #7550", "前に動かない行: #3（工程 Task が動いている）"]);
+});
+
+test("queue: the named PBIs not in one block in the order named exit 1 and say which ones are not in place", async () => {
+  // the second PBI landed after the row that stayed: the block is broken
+  const broken = await run(["queue", "7549", "7550", "--first"], app(QUEUE_ROUTE([at(7549), at(3), at(7550)])));
+  expect(broken.code).toBe(1);
+  expect(broken.err).toContain("#7550");
+  // the named come back in the other order
+  const reversed = await run(["queue", "7549", "7550", "--first"], app(QUEUE_ROUTE([at(7550), at(7549)])));
+  expect(reversed.code).toBe(1);
+  expect(reversed.err).toContain("#7550");
+  // a named PBI missing from the answer: not placed
+  const missing = await run(["queue", "7549", "7550", "--first"], app(QUEUE_ROUTE([at(7549), at(3)])));
+  expect(missing.code).toBe(1);
+  expect(missing.err).toContain("#7550");
+  // only the missing one is named, not the one that is in the queue
+  const firstMissing = await run(["queue", "7549", "7550", "--first"], app(QUEUE_ROUTE([at(7550), at(3)])));
+  expect(firstMissing.code).toBe(1);
+  expect(firstMissing.err).toContain("#7549");
+  expect(firstMissing.err).not.toContain("#7550");
+});
+
+test("queue --last: a PBI after the named that does not move is printed as behind; an answer without items is exit 2", async () => {
+  const r = await run(["queue", "7549", "--last"], app(QUEUE_ROUTE([at(3), at(7549), at(9)])));
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("キューの 2 番目: #7549");
+  expect(r.out).toContain("後ろに動かない行: #9");
+  expect(r.out).not.toContain("#3");
+  const bare = app(routes((method, path) => (method === "PUT" && path === "/queue" ? { body: {} } : { status: 404, body: {} })));
+  expect((await run(["queue", "7549", "--first"], bare)).code).toBe(2);
+});
+
+test("queue --workspace names the workspace of every entry; the same number given twice is sent once", async () => {
+  const r = await run(["queue", "7549", "7549", "--first", "--workspace", "ws2"], app(QUEUE_ROUTE([at(7549, "ws2")])));
+  expect(r.code).toBe(0);
+  expect(r.calls[1]!.body).toEqual({ place: { entries: [at(7549, "ws2")], at: "first" } });
+});
+
+test("queue is refused (exit 1) without BACKLOG_URL, and without one of --first / --last or a number; nothing is sent", async () => {
+  const none = await run(["queue", "7549", "--first"], app(), { BACKLOG_URL: undefined });
+  expect(none.code).toBe(1);
+  expect(none.err).toContain("アプリの Task の中だけ");
+  for (const argv of [["queue", "7549"], ["queue", "--first"], ["queue", "7549", "--first", "--last"], ["queue", "abc", "--first"]]) {
+    const fake = app(QUEUE_ROUTE([]));
+    const r = await run(argv, fake);
+    expect(r.code).toBe(1);
+    expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+  }
+});

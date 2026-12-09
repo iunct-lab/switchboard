@@ -4,8 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
+import { Db } from "./db.ts";
 import { importing } from "../fixtures/github-import.ts";
 import type { Backlog, BacklogItem, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
+import { choicePatch } from "@switchboard/protocol";
 import { type CoreServer } from "./server.ts";
 import { RESUME_MARGIN_MS } from "./ratelimit.ts";
 import { delegatedNote, delegatedModelOf, taskModelSkippedNote } from "./evals.ts";
@@ -17,7 +19,7 @@ import { readBuiltinModel } from "./model-id.ts";
 const aliasOf = (model: string) => readBuiltinModel("claude", model).alias;
 import { canStartStoredBacklog } from "./backlog-stored.ts";
 import type { GhRunner } from "./backlog-gh.ts";
-import { DECOMPOSED_READY, FAKE_ORIGIN, backlogNextSchedule, boot, closeTried, decomposedGh, fakeAdapter, fakeGh, holdingClaude, SCRIPT, importedAs, limitedGh, metaId, openTaskAndConfirmationGh, overlapReadyGh, patch, queued, refreshed, runSchedule, scheduleLogAll, start, startedTasks, threeWorkspaces, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
+import { DECOMPOSED_READY, FAKE_ORIGIN, backlogNextSchedule, boot, choiceSettings, closeTried, decomposedGh, fakeAdapter, fakeGh, holdingClaude, SCRIPT, importedAs, limitedGh, metaId, openTaskAndConfirmationGh, overlapReadyGh, patch, queued, refreshed, runSchedule, scheduleLogAll, start, startedTasks, threeWorkspaces, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -42,6 +44,26 @@ test("defers an automatic start at the limit: a stage button at the limit with n
   expect(again.status).toBe(409);
   expect(await again.json()).toMatchObject({ taskId: task.id });
   expect(core!.db.stageTaskIds(metaId(), 304)).toEqual([task.id]);
+});
+
+test("start: a settings row saved in the old fields starts a stage Task on the runner, model and effort its kind had, after the move into choices", async () => {
+  const old = mkdtempSync(join(tmpdir(), "sb-backlog-old-settings-"));
+  try {
+    const pre = new Db(join(old, "switchboard.db"));
+    pre.setSetting("settings", { autoStart: { runner: "codex", model: "", effort: "", completeTaskModel: "", byKind: { complete: { runner: "claude", model: "claude-opus-5-5", effort: "high" } } } });
+    pre.close();
+    const claude = holdingClaude();
+    const base = await boot(fakeGh().gh, claude.adapter, { SWITCHBOARD_HOME: old });
+    const r = await start(base, 304, { action: "complete" });
+    expect(r.status).toBe(201);
+    expect(await r.json()).toMatchObject({ runner: "claude" });
+    for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
+    expect(claude.starts[0]).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+  } finally {
+    await core?.stop();
+    core = undefined;
+    rmSync(old, { recursive: true, force: true });
+  }
 });
 
 test("start: complete on a Ready PBI creates a meta Task with the fixed /pbi-complete prompt", async () => {
@@ -246,7 +268,7 @@ test("complete task model: with a model chosen the 実装 Task's prompt hands ea
   const c2 = holdingClaude();
   const base2 = await boot(fakeGh().gh, { ...c2.adapter, models: [{ value: "claude-sonnet-5-5", label: "Sonnet 5.5" }] });
   const notes = (id: string) => core!.db.listEvents(id).flatMap((e) => (e.ev.t === "status" ? [e.ev.text] : []));
-  expect((await fetch(`${base2}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { completeTaskModel: "claude-sonnet-5-5" } }) })).status).toBe(200);
+  expect((await fetch(`${base2}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: "claude-sonnet-5-5" })) })).status).toBe(200);
   const r = await start(base2, 305, { action: "complete" });
   expect(r.status).toBe(201);
   const t = (await r.json()) as Task;
@@ -272,8 +294,8 @@ test("complete task model: an 実装 Task that starts on codex (its kind's runne
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [{ ...claude.adapter, models: [{ value: "claude-sonnet-5-5", label: "Sonnet 5.5" }] }, { ...codex.adapter, id: "codex" }]);
   const patch = (body: unknown) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(body) });
-  expect((await patch({ autoStart: { completeTaskModel: "claude-sonnet-5-5" } })).status).toBe(200);
-  expect((await patch({ autoStart: { byKind: { complete: { runner: "codex" } } } })).status).toBe(200); // the saved model stays
+  expect((await patch(choicePatch("completeTask", { model: "claude-sonnet-5-5" }))).status).toBe(200);
+  expect((await patch(choicePatch("kind:complete", { runner: "codex" }))).status).toBe(200); // the saved model stays
   const r = await start(base, 305, { action: "complete" });
   expect(r.status).toBe(201);
   const t = (await r.json()) as Task;
@@ -293,7 +315,7 @@ describe("complete task model: the chosen id pins the alias", () => {
     test(`${id}: the prompt names sonnet, the start and the resume carry the id and the child gets ANTHROPIC_DEFAULT_SONNET_MODEL=${id}`, async () => {
       const claude = { starts: [] as StartOptions[] };
       const base = await boot(fakeGh().gh, fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result"), { lingers: true, starts: claude.starts }));
-      expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { completeTaskModel: id } }) })).status).toBe(200);
+      expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: id })) })).status).toBe(200);
       const t = (await (await start(base, 305, { action: "complete" })).json()) as Task;
       for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
       expect(claude.starts[0]!.prompt).toContain(sonnet);
@@ -316,7 +338,8 @@ describe("complete task model: the chosen id pins the alias", () => {
     const claude = { starts: [] as StartOptions[] };
     const codex: RunnerAdapter = { id: "codex", detect: async () => ({ available: true }), start() { throw new Error("no runs"); } };
     const base = await boot(fakeGh().gh, [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result"), { lingers: true, starts: claude.starts }), codex]);
-    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { completeTaskModel: id, fallback: ["claude", "codex"], fallbackAt: 0.9 } }) })).status).toBe(200);
+    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: id })) })).status).toBe(200);
+    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { fallback: ["claude", "codex"], fallbackAt: 0.9 } }) })).status).toBe(200);
     const t = (await (await start(base, 305, { action: "complete" })).json()) as Task;
     for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
     expect(claude.starts[0]!.aliasModel).toBe(id);
@@ -333,7 +356,7 @@ describe("complete task model: the chosen id pins the alias", () => {
   test("an id that has no alias is saved but not used: no paragraph, no aliasModel, one line in the Task's record that is not a delegation", async () => {
     const claude = holdingClaude();
     const base = await boot(fakeGh().gh, claude.adapter);
-    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { completeTaskModel: "gpt-6-luna" } }) })).status).toBe(200);
+    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: "gpt-6-luna" })) })).status).toBe(200);
     const t = (await (await start(base, 305, { action: "complete" })).json()) as Task;
     for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
     expect(claude.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true }));
@@ -602,11 +625,11 @@ test("start: a conflict held in the stored data is 409 even while GitHub is at i
   expect(core!.db.listTasks().filter((t) => t.title.startsWith("#304 "))).toHaveLength(0);
 });
 
-test("autoStart: a stage button starts on the saved runner and model; routing.llm.runner is not consulted", async () => {
+test("autoStart: a stage button starts on the saved runner and model; the routing suggester's runner is not consulted", async () => {
   const claude = holdingClaude();
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
-  core!.db.setSetting("settings", { autoStart: { runner: "codex", model: "m-auto" }, routing: { llm: { runner: "claude" } } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", model: "m-auto" }, routing: { runner: "claude" } }));
   const task = await (await start(base, 304, { action: "complete" })).json() as Task;
   expect(task).toMatchObject({ runner: "codex", model: "m-auto" });
   for (let i = 0; !codex.starts.length && i < 100; i++) await Bun.sleep(10);
@@ -617,7 +640,7 @@ test("autoStart: a stage button starts on the saved runner and model; routing.ll
 test("autoStart effort: a stage button starts with the saved effort", async () => {
   const claude = holdingClaude();
   const base = await boot(fakeGh().gh, claude.adapter);
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", effort: "high" } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", effort: "high" } }));
   const task = await (await start(base, 304, { action: "complete" })).json() as Task;
   expect(task).toMatchObject({ runner: "claude", effort: "high" });
   for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
@@ -628,7 +651,7 @@ test("autoStart by kind: to-tasks on codex starts Task に分解 on codex and �
   const claude = holdingClaude();
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex", efforts: [{ value: "medium", label: "medium" }] }]);
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-common", effort: "high", byKind: { "to-tasks": { runner: "codex", model: "m-plan", effort: "medium" } } } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", model: "m-common", effort: "high" }, "kind:to-tasks": { runner: "codex", model: "m-plan", effort: "medium" } }));
   const plan = await (await start(base, 303, { action: "to-tasks" })).json() as Task;
   const impl = await (await start(base, 304, { action: "complete" })).json() as Task;
   expect(plan).toMatchObject({ runner: "codex", model: "m-plan", effort: "medium" });
@@ -650,7 +673,7 @@ test("start runner: a runner in the body starts that one Task on it over the kin
   const claude = holdingClaude();
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-common", byKind: { complete: { runner: "claude", model: "m-impl" } } } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", model: "m-common" }, "kind:complete": { runner: "claude", model: "m-impl" } }));
   const settings = async () => (await (await fetch(`${base}/api/settings`)).json() as { autoStart: unknown }).autoStart;
   const before = await settings();
   const task = await (await start(base, 304, { action: "complete", runner: "codex", model: "gpt-x" })).json() as Task;
@@ -662,7 +685,7 @@ test("start runner: a runner in the body starts that one Task on it over the kin
 test("autoStart by kind: a kind whose runner is not detected starts on the common values", async () => {
   const claude = holdingClaude();
   const base = await boot(fakeGh().gh, claude.adapter);
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-common", byKind: { complete: { runner: "codex", model: "m-gone" } } } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", model: "m-common" }, "kind:complete": { runner: "codex", model: "m-gone" } }));
   const task = await (await start(base, 304, { action: "complete" })).json() as Task;
   expect(task).toMatchObject({ runner: "claude", model: "m-common" });
 });

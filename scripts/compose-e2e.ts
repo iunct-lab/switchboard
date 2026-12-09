@@ -367,10 +367,9 @@ try {
   const extraId = (await added.json() as { id: string }).id;
   const openFromBacklog = async () => {
     await clickText("Backlog", "nav");
-    await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`);
-    await until(() => evaluate(`[...document.querySelectorAll('.scope-pick')].some(o => o.textContent.trim().startsWith('extra'))`), "the header's scope lists the new repository");
-    await evaluate(`[...document.querySelectorAll('.scope-pick')].find(o => o.textContent.trim().startsWith('extra')).click()`);
-    await until(() => evaluate(`document.querySelector('.scope-trigger').textContent.trim().startsWith('extra')`), "narrowed to the new repository");
+    await until(() => evaluate(`[...document.querySelectorAll('.scope-chip')].some(o => o.textContent.trim().startsWith('extra'))`), "the header's scope lists the new repository");
+    await evaluate(`[...document.querySelectorAll('.scope-chip')].find(o => o.textContent.trim().startsWith('extra')).click()`);
+    await until(() => evaluate(`document.querySelector('.scope-chip[aria-pressed="true"]').textContent.trim().startsWith('extra')`), "narrowed to the new repository");
     await evaluate(`document.querySelector('.rail-feedback').click()`);
     await until(() => evaluate(`document.querySelector('${D} .fields select')?.value === ${JSON.stringify(extraId)}`), "the dialog shows the new repository");
     const listed = await evaluate(`[...document.querySelectorAll('${D} .fields select option')].filter(o => o.value === ${JSON.stringify(extraId)}).length`) as number;

@@ -6,7 +6,6 @@ import { BacklogAction, type AgentEvent, type Ask, type BacklogItem, type Runner
 import { asksFromBacklog, unanswered } from "./asks.ts";
 import { item } from "./api-test-harness.ts";
 import { noteQueue, readQueue, saveQueue } from "./backlog-queue.ts";
-import { SLOT_OF_ACTION } from "./backlog-item.ts";
 import { Db } from "./db.ts";
 import { nextStall, queueStallAsk, staleGrant, stallHolders } from "./queue-stall.ts";
 import { queueOnce } from "./server/queue.ts";
@@ -62,7 +61,7 @@ describe("the stall's record", () => {
   });
 });
 
-const SLOT_ACTIONS = BacklogAction.options.filter((a) => SLOT_OF_ACTION[a] === "implement");
+const QUEUE_ACTIONS = BacklogAction.options.filter((a) => a !== "check");
 const workspace = (name: string): Workspace => {
   const path = join(home, name);
   mkdirSync(path, { recursive: true });
@@ -76,7 +75,7 @@ const fire = async (world: { items: Map<string, BacklogItem[]>; running: number;
     db,
     metaWorkspace: () => world.meta,
     queueRunning: () => world.running,
-    SLOT_ACTIONS,
+    QUEUE_ACTIONS,
     queueUsage: world.usage,
     backlogReads: () => true,
     withActive: (b: { items: BacklogItem[] }) => b,

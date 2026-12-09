@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentEvent, JudgeSettings, RunnerAdapter, RunnerId, RunnerSession, StartOptions } from "@switchboard/protocol";
+import type { WithChoice } from "./settings-choice.ts";
 import { CONSENT_CHARS, buildConsentPrompt, consentCandidates, parseConsent, readConsent, requestedGrants } from "./merge-consent.ts";
 import { questionsChosen } from "./asks.ts";
 
 /** The allowing sentence of the older release (no longer read): split so a search for it finds only the code that would read it. */
 const OLD = "[merge-answer] yes" + " を投稿してよい";
 
-const SETTINGS: JudgeSettings = { enabled: true, runner: "codex", model: "gpt-6-luna", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
+const SETTINGS: WithChoice<JudgeSettings> = { enabled: true, runner: "codex", model: "gpt-6-luna", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
 const INPUT = { said: "merge許可する", asked: "PR #5741 を判定の外でマージしてよいですか。" };
 
 function replayAdapter(id: RunnerId, events: AgentEvent[], starts?: StartOptions[]): RunnerAdapter {

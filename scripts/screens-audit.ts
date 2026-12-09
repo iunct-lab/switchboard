@@ -50,9 +50,6 @@ const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...docum
 /** The Tasks list: on a phone it is behind the 一覧 button (the rail opens), on a PC the column is already there. */
 const OPEN_LIST = afterRows(".rail-tasks", "const b = document.querySelector('.rail-tasks'); if (getComputedStyle(b).display !== 'none') { b.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('.rail.open')) throw new Error('the list did not open'); }");
 
-/** The header's scope list, opened: each Workspace's row with its counts and 「ターミナル」. */
-const OPEN_SCOPE = afterRows(".scope-trigger", "document.querySelector('.scope-trigger').click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('.scope-list')) throw new Error('the scope list did not open');");
-
 /** The Task screen's 状況 tab, opened (found by its name: a Task that waits has 「いま」 before 会話). */
 const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')].find((b) => b.textContent.trim() === '状況'); tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
 
@@ -61,7 +58,6 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
   return [
     { name: "home", path: "/" },
     { name: "rail", path: "/", prepare: OPEN_LIST },
-    { name: "scope-list", path: "/", prepare: OPEN_SCOPE },
     ...(taskId ? [{ name: "task", path: `/task/${taskId}` }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
     ...(nowTaskId ? [{ name: "task-now", path: `/task/${nowTaskId}` }] : []),
     { name: "ledger", path: "/ledger" },

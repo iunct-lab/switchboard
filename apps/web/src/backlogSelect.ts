@@ -1,25 +1,30 @@
-import type { BacklogItem, BacklogQueue, BacklogQueueEntry } from "@switchboard/protocol";
+import type { BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput } from "@switchboard/protocol";
 
 const same = (a: BacklogQueueEntry, b: BacklogQueueEntry) => a.workspaceId === b.workspaceId && a.number === b.number;
 const entryOf = (e: BacklogQueueEntry): BacklogQueueEntry => ({ workspaceId: e.workspaceId, number: e.number });
 
-/** Whether a row can be selected: an open PBI, not a decision card (a question to answer, not something to push forward). */
-export const selectable = (item: BacklogItem): boolean => item.type === "pbi" && item.stage !== "needs-decision";
+/** Whether a row can be selected: an open PBI, not a decision card (a question to answer, not something to push forward); or a request at its stage (the queue takes it). */
+export const selectable = (item: BacklogItem): boolean => (item.type === "pbi" ? item.stage !== "needs-decision" : item.stage === "request");
 
 /** `selected` (in the order chosen) with `entry` taken out when it is in, or put at the end when it is not. Compared by workspace and number. */
 export function toggleSelected(selected: BacklogQueueEntry[], entry: BacklogQueueEntry): BacklogQueueEntry[] {
   return selected.some((e) => same(e, entry)) ? selected.filter((e) => !same(e, entry)) : [...selected, entryOf(entry)];
 }
 
-/** The queue's entries followed by the selected ones it does not have yet, in the order chosen. Compared by workspace and number, never by number alone. */
-export function queueWithSelected(queue: BacklogQueue, selected: BacklogQueueEntry[]): BacklogQueueEntry[] {
-  const out = queue.items.slice();
-  for (const e of selected) if (!out.some((q) => same(q, e))) out.push(entryOf(e));
-  return out;
-}
+/**
+ * What 「先頭へ」「末尾へ」「先頭に入れる」「末尾に入れる」 send: the selected entries the queue has, in the queue's order, then
+ * the selected ones it does not have, in the order chosen. The server puts them (`place`); nothing else is sent, so what
+ * another writer put in since the queue was read stays. Compared by workspace and number.
+ */
+export const queuePlaceInput = (queue: BacklogQueue, selected: BacklogQueueEntry[], at: "first" | "last"): BacklogQueueInput => {
+  const queued = queue.items.filter((q) => selected.some((e) => same(e, q)));
+  const outside = selected.filter((e) => !queue.items.some((q) => same(q, e)));
+  return { place: { entries: [...queued, ...outside].map(entryOf), at } };
+};
 
-/** What "put in the queue" sends: the selected entries to append, and nothing else (`items` would replace what another writer put in since the queue was read). */
-export const queueAddInput = (selected: BacklogQueueEntry[]): { add: BacklogQueueEntry[] } => ({ add: selected.map(entryOf) });
+/** Whether every selected entry is a row of the queue that is waiting (no stage Task running on it): the bar then moves or takes them out. */
+export const allWaiting = (queue: BacklogQueue, items: BacklogItem[], selected: BacklogQueueEntry[]): boolean =>
+  selected.length > 0 && selected.every((e) => queue.items.some((q) => same(q, e)) && !items.some((i) => same(i, e) && i.activeTaskId));
 
 /** The selection to show after an add that failed: the entries sent, in the order chosen, then what is selected now that was not sent. Compared by workspace and number. */
 export const selectedAfterFailure = (sent: BacklogQueueEntry[], selected: BacklogQueueEntry[]): BacklogQueueEntry[] => [...sent.map(entryOf), ...selected.filter((e) => !sent.some((s) => same(s, e))).map(entryOf)];

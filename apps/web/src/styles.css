@@ -43,20 +43,15 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .app > .body { flex: 1; min-height: 0; }
 .chrome { position: relative; height: 36px; background: var(--chrome); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 14px; padding: 0 12px; font-size: 12px; }
 .brand { font-weight: 700; letter-spacing: .02em; }
-/* the Workspace scope: a button that opens the list of Workspaces (long names get an ellipsis) and, while one is picked, what 要対応 is outside it */
-.scope { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; }
-.scope-trigger { max-width: 180px; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
-.scope-trigger .scope-name { display: inline-block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-.scope-caret { display: inline-block; margin-left: 6px; border: 4px solid transparent; border-top-color: currentColor; border-bottom-width: 0; vertical-align: middle; }
-.scope-list { position: absolute; z-index: 30; top: calc(100% + 2px); left: 0; min-width: 240px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px rgba(0, 0, 0, .18); padding: 2px; }
-.scope-row { display: flex; align-items: center; gap: 4px; }
-.scope-row.on { background: var(--bg2); }
-.scope-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 6px 8px; text-align: left; }
-.scope-pick .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scope-pick .m { color: var(--ink3); font-family: var(--mono); font-size: 11px; }
+/* the scope band beside the header (PC: all, then each Workspace; the picked one's path, ターミナル and 設定 at its right) */
+.scope-band { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 4px 12px; background: var(--bg2); border-bottom: 1px solid var(--line); font-size: 12px; }
+.scope-band.bottom { display: none; }
+.scope-chips { position: relative; display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.scope-chips::-webkit-scrollbar { display: none; }
+.scope-chip { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink2); white-space: nowrap; font-size: 12px; cursor: pointer; }
+.scope-chip .n { display: inline-block; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.scope-chip[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); color: var(--acc-ink); }
 .scope-needs { color: var(--amber); font-family: var(--mono); font-size: 11px; }
-.scope-term { flex: none; padding: 4px 8px; font-size: 11px; white-space: nowrap; }
-.scope-others { border: 0; background: none; padding: 0; color: var(--amber); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; cursor: pointer; text-decoration: underline; }
 .tabs { display: flex; gap: 2px; }
 .tabs button { border: 0; background: transparent; padding: 6px 12px; border-radius: 4px 4px 0 0; color: var(--ink3); }
 .tabs button.on { background: var(--bg); color: var(--ink); }
@@ -509,6 +504,11 @@ table.flow-table tr[data-tone="faster"] td { color: var(--green); font-weight: 5
 /* usage-limit resume */
 .tag.resume { border-color: var(--amber); color: var(--amber); white-space: nowrap; flex: none; }
 .tag.ws { white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
+/* a name that picks its Workspace as the scope (all is shown): the pointer and the focus ring say so */
+.ws.pick, .workspace.pick { cursor: pointer; }
+.tag.ws.pick:hover { color: var(--ink); border-color: var(--ink3); text-decoration: underline; }
+.workspace.pick:hover { color: var(--ink); text-decoration: underline; }
+.ws.pick:focus-visible, .workspace.pick:focus-visible { outline: 2px solid var(--ink3); outline-offset: 1px; }
 /* phone portrait: a short tag, so the title keeps the row */
 @media (max-width: 767px) { .tag.ws { max-width: 11ch; } }
 .tag.wait { white-space: nowrap; flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -652,6 +652,12 @@ label.toggle.off { opacity: .45; cursor: default; }
 .backlog .queue-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: none; }
 .backlog .queue-btn { font-size: 12px; padding: 3px 10px; white-space: nowrap; }
 .backlog .queue-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; border: 1px dashed var(--line); border-radius: 8px; padding: 6px 8px; margin: 4px 0 8px; }
+.backlog .queue-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.backlog .queue-chip { font-size: 12px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: inherit; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.backlog .queue-chip[aria-pressed="true"] { border-color: var(--acc); color: var(--acc); font-weight: 600; }
+.backlog .queue-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; margin-bottom: 6px; }
+.backlog .queue-limit input[type="number"] { width: 4em; }
+.backlog .queue-held { font-weight: 600; }
 .backlog .queue-ended { margin-top: 8px; }
 /* the row's box sits in front of the title; the bar sticks to the foot of the screen while anything is chosen */
 .backlog .select-box { width: 18px; height: 18px; margin: 0 6px 0 0; vertical-align: middle; flex: none; }
@@ -749,6 +755,9 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .ask-fact dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rail .rail-tasks { display: none; }
 .brief-toggle, .brief-close { display: none; }
+/* a PC shows the picked Workspace's line beside the chips, so Home's band goes; the phone block below brings it back
+   (phones held sideways are wider than 768px and have no top band) */
+@media (min-width: 768px) { .main.home .ws-band { display: none; } }
 /* Phones: the rail shrinks to its 判断待ち and 一覧 buttons at the bottom, the tabs wrap, cards take the full width.
    Portrait phones by width, landscape ones by height; a PC window 768px or wider keeps the layout above. */
 @media (max-width: 767px), (max-height: 480px) and (pointer: coarse) {
@@ -758,10 +767,6 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
      beside 新しい版 they were squeezed onto four (2026-11-07) */
   .chrome { height: auto; min-height: 36px; flex-wrap: wrap; padding: 2px 8px; gap: 2px 6px; }
   .chrome .brand { display: none; }
-  .chrome .scope { flex: none; }
-  .chrome .scope { position: static; }
-  .chrome .scope-trigger { max-width: 40vw; }
-  .chrome .scope-list { left: 8px; right: 8px; min-width: 0; }
   .chrome .tabs { display: contents; }
   .chrome .tabs button { padding: 6px 8px; }
   .chrome .tabs button.on { box-shadow: inset 0 -2px 0 var(--acc); }
@@ -777,6 +782,11 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .banner code { word-break: break-all; }
   .body, .body:has(.side) { display: flex; flex-direction: column-reverse; }
   .body > .side { display: none; }
+  .scope-band.top { display: none; }
+  .main.home .ws-band { display: flex; }
+  .scope-band.bottom { display: flex; border-top: 1px solid var(--line); border-bottom: 0; padding: 4px 8px; }
+  .scope-chips { flex: 1 1 auto; }
+  .scope-chip { min-height: 36px; padding: 0 12px; }
   .rail { flex: none; flex-direction: row; border-right: 0; border-top: 1px solid var(--line); padding: 6px 8px; }
   .rail .rail-list { display: none; }
   .rail .rail-feedback { flex: none; margin: 0; border-top: 0; min-height: 44px; } /* 「＋ 指示」 is the third of the lower band's buttons */
@@ -1147,6 +1157,9 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .ws-band .ws-band-path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-band button { flex: none; white-space: nowrap; }
 @media (max-width: 767px) { .ws-band .ws-band-path { display: none; } .ws-band .ws-band-name { flex: 1 1 0; } .ws-band button { min-height: 44px; } }
+/* the picked Workspace's line at the right of the scope band (PC): no name, no card */
+.ws-band-inline { display: flex; flex: none; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
+.ws-band-inline .ws-band-path { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; }
 
 /* An Issue's page (components/IssuePage.tsx): the head is a title line and a facts line, each wrapping on a phone. */
 .issue-main { overflow-wrap: anywhere; }

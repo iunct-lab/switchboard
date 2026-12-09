@@ -11,7 +11,11 @@ The header holds one Workspace scope: "All", or one registered Workspace. A scre
 
 ## The header
 
-A button with the picked name opens a list of "All" and each shown Workspace; each row carries that Workspace's count of things waiting for the person (the same count the `判断待ち` screen's heading uses) and its count of live Tasks, and "All" carries the whole count of things waiting. When the daemon can open a shell, each Workspace row also has a `ターミナル` button of its own: it opens that Workspace's shell and leaves the scope as it is. While one Workspace is picked and something waits elsewhere, the header also shows `ほかに N →`; pressing it returns to all and opens `判断待ち`. The whole count is therefore on screen however narrow the scope is. When nothing waits outside the scope, the button is not shown.
+The scope is a row of chips: "All", then each shown Workspace in the order they were registered (the order does not change with use). One press picks it. A chip shows the Workspace's name and, when something waits for the person there, that count (the same count the `判断待ち` screen's heading uses). Its title (hover or long press) also gives the Workspace's live Task count, `自分自身` for Switchboard's own Workspace and `開発なし` for one that does not use the development flow; the chip itself does not show them. "All" carries the whole count of things waiting, so the total stays on screen however narrow the scope is. For that reason the header has no `ほかに N →`.
+
+While the scope is all, a Workspace name on a row picks that Workspace as the scope with one press, and the row does not open. The names are the ones the rows already show: Home's Task, question and waiting rows, the `判断待ち` rows, and the Backlog's sync and bundle-hold lines. The press on a name is stopped there, so the row's own action (opening the Task or the Issue) does not run; Enter and Space pick the same way. Once a Workspace is picked, its names are plain tags again, since every row already holds that scope. The rail names no Workspace on a row (its tooltip only), so nothing there picks.
+
+On a PC the row sits under the header. While one Workspace is picked, its path, `ターミナル` and `設定` are at the right of the row, and Home's Workspace line is not drawn, so the header takes one line of chips. On a phone the row sits just above the lower bar (`判断待ち` and `一覧`) and scrolls sideways when the chips do not fit; the picked chip is brought into view, and each chip is at least 36 px tall. There `ターミナル` and `設定` are on Home's Workspace line. `ターミナル` opens the shell of the Workspace it is shown for: a Workspace is picked first, so the scope moves to that Workspace.
 
 ## What the scope cuts
 
@@ -19,7 +23,7 @@ The left column (Running, waiting, Tasks), Home (what waits, what runs, what wai
 
 ## What the scope does not cut
 
-- The whole count of things waiting for the person: the phone's bottom bar, the header's "All" option and `ほかに N →` always show the total. Narrowing the view must not hide a question or an approval that waits in another Workspace.
+- The whole count of things waiting for the person: the phone's bottom bar and the "All" chip always show the total. Narrowing the view must not hide a question or an approval that waits in another Workspace.
 - The target of an instruction or a schedule: the Workspace select in the composer and in Schedules is chosen per request. Its first value follows the scope, but changing it does not change the scope.
 - Schedules' list: some schedules apply to every Workspace, so the list is not cut; the target select stays.
 - Ledger, Resources and Settings: they have no Workspace axis.

@@ -321,12 +321,19 @@ export const BacklogSyncInput = z.object({ workspaceId: z.string() }).strict();
 export const BacklogQueueEntry = z.object({ workspaceId: z.string(), number: z.number().int().positive() }).strict();
 export type BacklogQueueEntry = z.infer<typeof BacklogQueueEntry>;
 
-/** A PBI that left the queue: closed on GitHub, or taken out by the person. The newest 20 are kept. */
-export const BacklogQueueEnded = z.object({ workspaceId: z.string(), number: z.number(), title: z.string(), at: z.number(), reason: z.enum(["closed", "removed"]) });
+/** An item (PBI or request) that left the queue: closed on GitHub, taken out by the person, or a request that gave its place to the PBIs made from it ("derived"). The newest 20 are kept. */
+export const BacklogQueueEnded = z.object({ workspaceId: z.string(), number: z.number(), title: z.string(), at: z.number(), reason: z.enum(["closed", "removed", "derived"]) });
 export type BacklogQueueEnded = z.infer<typeof BacklogQueueEnded>;
 
 /** How many of the queue's implementation Tasks may run at once. */
 export const BacklogQueueConcurrency = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+
+/**
+ * Per workspace (its id → the most of its queued PBIs' implementation Tasks that may run at once): 0 = nothing of it starts
+ * from the queue. A workspace with no key has no limit. The upper end is `Settings.maxRunners`'s.
+ */
+export const BacklogQueueLimits = z.record(z.string(), z.number().int().min(0).max(8));
+export type BacklogQueueLimits = z.infer<typeof BacklogQueueLimits>;
 
 /**
  * Other work that holds queued PBIs back on an overlap, as the queue's stall keeps it: `ref` = `Task #N` / `PR #N`, or
@@ -344,6 +351,7 @@ export const BacklogQueue = z.object({
   enabled: z.boolean(),
   concurrency: BacklogQueueConcurrency,
   items: z.array(BacklogQueueEntry),
+  limits: BacklogQueueLimits.default({}),
   ended: z.array(BacklogQueueEnded),
   /** What the queue's last start decided: what it started, what it left and why, or that it is empty; one line each. null = never ran. */
   lastNote: z.string().nullable(),
@@ -358,11 +366,19 @@ export const BacklogQueue = z.object({
 });
 export type BacklogQueue = z.infer<typeof BacklogQueue>;
 
-/** `PUT /api/backlog/queue`: what changes; the fields left out stay. `add` appends the entries not yet queued (nothing is removed), so it cannot go with `items`. */
+/**
+ * `place`: the named PBIs go to the first or the last place of the queue, in the order named; the others keep their
+ * order. A queued PBI whose stage Task (any stage) is running or waiting stays where it is; one not queued yet is added.
+ */
+export const BacklogQueuePlace = z.object({ entries: z.array(BacklogQueueEntry).min(1), at: z.enum(["first", "last"]) }).strict();
+export type BacklogQueuePlace = z.infer<typeof BacklogQueuePlace>;
+
+/** `PUT /api/backlog/queue`: what changes; the fields left out stay. `add` appends the entries not yet queued (nothing is removed), so it cannot go with `items`. `place` cannot go with `items` or `add`. */
 export const BacklogQueueInput = z
-  .object({ enabled: z.boolean().optional(), concurrency: BacklogQueueConcurrency.optional(), items: z.array(BacklogQueueEntry).optional(), add: z.array(BacklogQueueEntry).optional() })
+  .object({ enabled: z.boolean().optional(), concurrency: BacklogQueueConcurrency.optional(), items: z.array(BacklogQueueEntry).optional(), limits: BacklogQueueLimits.optional(), add: z.array(BacklogQueueEntry).optional(), place: BacklogQueuePlace.optional() })
   .strict()
-  .refine((v) => !(v.items && v.add), { message: "items and add cannot be sent together" });
+  .refine((v) => !(v.items && v.add), { message: "items and add cannot be sent together" })
+  .refine((v) => !(v.place && (v.items || v.add)), { message: "place cannot be sent with items or add" });
 export type BacklogQueueInput = z.infer<typeof BacklogQueueInput>;
 
 /**

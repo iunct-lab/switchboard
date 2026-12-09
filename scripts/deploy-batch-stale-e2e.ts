@@ -4,9 +4,10 @@
  * The 配備のまとまり end to end, with a stale card: two Tasks stop on a deploy (`sam deploy`, a permission stop); the
  * card lists both. Task A's stop is reported again with another operation (a new question) after the card was drawn,
  * and 「承認」 is pressed on the card as it was: the answer is 409 with 「問いが新しくなりました」 and nothing is sent to
- * either Task, and the screen's error banner says 「問いが変わったので…」. The screen read again shows the batch as it is; with one Task's
- * box cleared, 「承認」 sends the approval to the chosen Task only (the other stays in the batch), and approving the rest
- * then sends it to the other once. SCREENSHOT_DIR=<dir> saves the card at 390x844 and 1280x900 (390-deploy-batch.png, 1280-deploy-batch.png).
+ * either Task, and the card itself says 「問いが変わったので…」 above its button (not in the screen's error banner). The screen
+ * read again shows the batch as it is; with one Task's box cleared, 「承認」 sends the approval to the chosen Task only (the
+ * other stays in the batch), and approving the rest then sends it to the other once. SCREENSHOT_DIR=<dir> saves the card,
+ * with the notice shown, at 390x844 and 1280x900 (390-deploy-batch.png, 1280-deploy-batch.png).
  * The daemon is the real one (startServer); the runner (it stops on a deploy and resolves on an approval) and `gh` are fakes.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -25,6 +26,8 @@ const TITLES = ["deploy-a", "deploy-b"] as const;
 const sent: Record<string, string[]> = {};
 const idOf: Record<string, string> = {};
 const REPORT_AGAIN = "stop again";
+// the daemon prefixes what it sends to a Task with a Switchboard note, so a report is matched by its end
+const isReport = (text: string) => text.endsWith(REPORT_AGAIN);
 let base = "";
 const adapter: RunnerAdapter = {
   id: "claude",
@@ -43,7 +46,7 @@ const adapter: RunnerAdapter = {
         (sent[title] ??= []).push(text);
         queueMicrotask(() => {
           // a deploy stop reported again with another operation: a new question for the same Task
-          const reply = text === REPORT_AGAIN ? stop(OP_A_AGAIN) : "承認して配備しました。";
+          const reply = isReport(text) ? stop(OP_A_AGAIN) : "承認して配備しました。";
           end(reply).forEach((ev) => emit(ev));
         });
       },
@@ -110,18 +113,6 @@ try {
   const drawn = await until(async () => { const l = await cardLines(); return Array.isArray(l) && l.length === 2 ? l : null; }, "the deploy card with both Tasks");
   assert(drawn.includes(idOf["deploy-a"]) && drawn.includes(idOf["deploy-b"]), `card: ${JSON.stringify(drawn)}`);
 
-  const shots = process.env.SCREENSHOT_DIR;
-  if (shots) {
-    for (const [prefix, width, height, mobile] of [["390", 390, 844, true], ["1280", 1280, 900, false]] as const) {
-      await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
-      await Bun.sleep(300);
-      await evaluate(`${CARD}.scrollIntoView({ block: 'center' })`);
-      const png = await call("Page.captureScreenshot", { format: "png" });
-      await Bun.write(join(shots, `${prefix}-deploy-batch.png`), Buffer.from(png.data, "base64"));
-    }
-    await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-  }
-
   // 3. A's stop is reported again with another operation: a new question, the card still shows the old one
   await recordAnswers();
   await post(`/api/tasks/${idOf["deploy-a"]}/send`, { text: REPORT_AGAIN });
@@ -132,11 +123,23 @@ try {
   const answer = await until(() => evaluate(`window.__answers.find(a => a.status !== undefined) ?? null`), "the approval's reply") as { status: number; body: string };
   assert(answer.status === 409 && answer.body.includes("問いが新しくなりました"), `the stale approval's reply: ${JSON.stringify(answer)}`);
   await Bun.sleep(500);
-  const approvedBeforeRead = TITLES.map((t) => (sent[t] ?? []).filter((x) => x !== REPORT_AGAIN));
+  const approvedBeforeRead = TITLES.map((t) => (sent[t] ?? []).filter((x) => !isReport(x)));
   assert(approvedBeforeRead.every((x) => x.length === 0), `something was sent for the approval: ${JSON.stringify(sent)}`);
-  // the screen says the question changed (「問いが変わったので、もう一度確かめてから答えてください」): the card hands it to the
-  // screen's error banner at the top (BatchCard's onError), not under the card itself
-  await until(() => evaluate(`[...document.querySelectorAll('.banner.error[role=alert]')].some(b => b.innerText.includes('問いが変わったので'))`), "the changed notice in the screen's error banner");
+  // the card says the question changed (「問いが変わったので、もう一度確かめてから答えてください」), above its button
+  await until(() => evaluate(`${CARD}.querySelector('.ask-changes')?.innerText.includes('問いが変わったので') === true`), "the changed notice inside the card");
+  // and not in the screen's error banner at the top
+  assert(!(await evaluate(`[...document.querySelectorAll('.banner.error')].some(b => b.innerText.includes('問いが変わったので'))`)), "the changed notice must not be in the error banner");
+  const shots = process.env.SCREENSHOT_DIR;
+  if (shots) {
+    for (const [prefix, width, height, mobile] of [["390", 390, 844, true], ["1280", 1280, 900, false]] as const) {
+      await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+      await Bun.sleep(300);
+      await evaluate(`${CARD}.querySelector('.ask-changes').scrollIntoView({ block: 'center' })`);
+      const png = await call("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(shots, `${prefix}-deploy-batch.png`), Buffer.from(png.data, "base64"));
+    }
+    await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  }
   // 5. the screen read again: the batch as it is. One Task's box is cleared and 「承認」 pressed: only the chosen Task gets the approval
   await call("Page.navigate", { url: `${base}/approvals` });
   await until(async () => { const l = await cardLines(); return Array.isArray(l) && l.length === 2 ? l : null; }, "the card read again");
@@ -147,9 +150,9 @@ try {
   await evaluate(`[...${CARD}.querySelectorAll('.approval-actions button')].find(b => !b.disabled).click()`);
   const partial = await until(() => evaluate(`window.__answers.find(a => a.status !== undefined) ?? null`), "the approval's reply (one chosen)") as { status: number; body: string };
   assert(partial.status === 200, `approval of the chosen Task: ${JSON.stringify(partial)}`);
-  await until(() => (sent["deploy-a"] ?? []).filter((x) => x !== REPORT_AGAIN).length === 1, "the approval sent to the chosen Task");
+  await until(() => (sent["deploy-a"] ?? []).filter((x) => !isReport(x)).length === 1, "the approval sent to the chosen Task");
   await Bun.sleep(500);
-  const chosenOnly = { chosen: (sent["deploy-a"] ?? []).filter((x) => x !== REPORT_AGAIN).length, unchosen: (sent["deploy-b"] ?? []).length };
+  const chosenOnly = { chosen: (sent["deploy-a"] ?? []).filter((x) => !isReport(x)).length, unchosen: (sent["deploy-b"] ?? []).length };
   assert(chosenOnly.chosen === 1 && chosenOnly.unchosen === 0, `chosen only: ${JSON.stringify(sent)}`);
   // deploy-b is still in the batch (and still has its own question)
   await until(async () => (await deployBatch())?.asks.some((a) => a.taskId === idOf["deploy-b"]), "deploy-b stays in the batch");
@@ -163,9 +166,9 @@ try {
   await evaluate(`[...${CARD}.querySelectorAll('.approval-actions button')].find(b => !b.disabled).click()`);
   const ok = await until(() => evaluate(`window.__answers.find(a => a.status !== undefined) ?? null`), "the approval's reply (the rest)") as { status: number; body: string };
   assert(ok.status === 200, `approval of the rest: ${JSON.stringify(ok)}`);
-  await until(() => TITLES.every((t) => (sent[t] ?? []).filter((x) => x !== REPORT_AGAIN).length === 1), "the approval sent to both once");
+  await until(() => TITLES.every((t) => (sent[t] ?? []).filter((x) => !isReport(x)).length === 1), "the approval sent to both once");
   await until(async () => (await deployBatch()) === null, "no deploy batch left");
-  console.log(JSON.stringify({ stale: { status: answer.status, body: answer.body.slice(0, 80) }, approvedAfterRead: TITLES.map((t) => sent[t]!.filter((x) => x !== REPORT_AGAIN).length), sentBeforeRead: approvedBeforeRead.map((x) => x.length), chosenOnly }));
+  console.log(JSON.stringify({ stale: { status: answer.status, body: answer.body.slice(0, 80) }, approvedAfterRead: TITLES.map((t) => sent[t]!.filter((x) => !isReport(x)).length), sentBeforeRead: approvedBeforeRead.map((x) => x.length), chosenOnly }));
 } finally {
   ws?.close();
   chrome.kill();

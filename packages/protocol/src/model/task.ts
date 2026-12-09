@@ -46,9 +46,9 @@ export const Task = z.object({
   permissionMode: z.string().nullable(),
   /** Runner-native thinking effort fixed at creation; null = the CLI's own default. */
   effort: z.string().nullable(),
-  /** Subagent thinking effort fixed at creation (the setting `subagentEffort`); passed as CLAUDE_CODE_SUBAGENT_EFFORT; null = same as the task. */
+  /** Subagent thinking effort fixed at creation (`choices["subagent:<runner>"]`); passed as CLAUDE_CODE_SUBAGENT_EFFORT; null = same as the task. */
   subagentEffort: z.string().nullable().optional(),
-  /** Subagent model fixed at creation (the setting `subagentModel`); passed as CLAUDE_CODE_SUBAGENT_MODEL; null = same as the task. */
+  /** Subagent model fixed at creation (`choices["subagent:<runner>"]`); passed as CLAUDE_CODE_SUBAGENT_MODEL; null = same as the task. */
   subagentModel: z.string().nullable().optional(),
   origin: TaskOrigin,
   /**

@@ -1,4 +1,5 @@
 import type { AgentEvent, JudgeSettings, RunnerAdapter, RunnerId, TaskJudgement } from "@switchboard/protocol";
+import type { WithChoice } from "./settings-choice.ts";
 import { jsonCandidates, oneLine, readOnlyMode, runSuggestionTurn } from "./suggest-llm.ts";
 
 /**
@@ -31,7 +32,7 @@ export const JUDGE_CHARS = { prompt: 1200, previousReply: 1000, lastRequest: 120
 
 export interface JudgeOptions {
   adapters: Map<RunnerId, RunnerAdapter>;
-  settings: JudgeSettings;
+  settings: WithChoice<JudgeSettings>;
   /** Directory the turn runs in — the daemon's data dir, never a repository the agent could edit. */
   cwd: string;
   /** Each turn's reported usage, with the runner that spent it, so the caller can put it in the ledger. */

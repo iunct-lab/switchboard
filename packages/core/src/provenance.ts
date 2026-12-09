@@ -2,7 +2,8 @@
  * Provenance (docs/design/process-kernel.md, K1): what a Task was started with — the process definition and the reason it
  * was chosen, the bundle of instructions it can read (hashes), the repository's head, the runner's settings and the size of
  * the instruction text. Written once when the Task is created (`Db.setTaskProvenance`), read at `GET /api/tasks/:id/provenance`
- * and grouped by `scripts/kernel-report.ts`. Nothing here is recomputed later: the record says what was true at the start.
+ * and grouped by `kernelStrata` in `packages/core/src/kernel-report.ts` (the strata `scripts/kernel-report.ts` prints). Nothing here is
+ * recomputed later: the record says what was true at the start.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";

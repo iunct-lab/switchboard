@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Attachment, Task, RunnerAdapter, RunnerId, StartOptions } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
+import { choiceSettings } from "./api-test-harness.ts";
 import { buildBaselinePrompt, buildFeedbackPrompt, buildFixPrompt, buildNewRepoPrompt, feedbackTitle, fixScope, fixTitle } from "./feedback.ts";
 import { loadProcess } from "./process-defs.ts";
 import { workspaceBrief } from "./brief.ts";
@@ -178,7 +179,7 @@ test("fix: without a mode the request path is unchanged", async () => {
 
 test("feedback creates a meta task and hands its attachment path and original to the configured runner", async () => {
   const base = await boot();
-  core.db.setSetting("settings", { autoStart: { runner: "codex" } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex" } }));
   const fd = new FormData();
   fd.append("file", new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" }));
   const [a] = await (await fetch(`${base}/api/attachments`, { method: "POST", body: fd })).json() as Attachment[];
@@ -211,12 +212,12 @@ test("autoStart budget by kind: a feedback Task gets its kind's budget and shado
 
 test("autoStart effort: a feedback Task starts with the saved effort; one the runner no longer lists falls back to the CLI default", async () => {
   const base = await boot();
-  core.db.setSetting("settings", { autoStart: { runner: "codex", effort: "high" } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", effort: "high" } }));
   const task = await (await post(base, { text: "深く" })).json() as Task;
   expect(task).toMatchObject({ runner: "codex", effort: "high" });
   for (let i = 0; !starts.length && i < 100; i++) await Bun.sleep(10);
   expect(starts[0]!.effort).toBe("high");
-  core.db.setSetting("settings", { autoStart: { runner: "codex", effort: "ultra" } }); // saved by a version that listed it
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", effort: "ultra" } })); // saved by a version that listed it
   const stale = await (await post(base, { text: "古い既定" })).json() as Task;
   expect(stale.effort).toBeNull();
   for (let i = 0; starts.length < 2 && i < 100; i++) await Bun.sleep(10);
@@ -225,39 +226,39 @@ test("autoStart effort: a feedback Task starts with the saved effort; one the ru
 
 test("unavailable configured runner falls back to claude", async () => {
   const base = await boot(["claude"]);
-  core.db.setSetting("settings", { autoStart: { runner: "codex" } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex" } }));
   const r = await post(base, { text: "hello" });
   expect(r.status).toBe(201);
   expect((await r.json() as Task).runner).toBe("claude");
 });
 
-test("autoStart: feedback starts on the saved runner and model; routing.llm.runner does not move it", async () => {
+test("autoStart: feedback starts on the saved runner and model; the routing suggester's runner does not move it", async () => {
   const base = await boot();
-  core.db.setSetting("settings", { autoStart: { runner: "codex", model: "gpt-x" }, routing: { llm: { runner: "claude" } } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", model: "gpt-x" }, routing: { runner: "claude" } }));
   const task = await (await post(base, { text: "hello" })).json() as Task;
   expect(task).toMatchObject({ runner: "codex", model: "gpt-x" });
   for (let i = 0; !starts.length && i < 100; i++) await Bun.sleep(10);
   expect(starts[0]!.model).toBe("gpt-x");
-  // routing.llm.runner moves to the other runner and autoStart to claude: it is autoStart that decides
-  core.db.setSetting("settings", { autoStart: { runner: "claude" }, routing: { llm: { runner: "codex" } } });
+  // the routing suggester's runner moves to the other runner and autoStart to claude: it is autoStart that decides
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude" }, routing: { runner: "codex" } }));
   expect((await (await post(base, { text: "again" })).json() as Task).runner).toBe("claude");
 });
 
 test("autoStart: a saved model is dropped when its runner is not detected and claude takes over", async () => {
   const base = await boot(["claude"]);
-  core.db.setSetting("settings", { autoStart: { runner: "codex", model: "gpt-x" } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", model: "gpt-x" } }));
   const task = await (await post(base, { text: "hello" })).json() as Task;
   expect(task).toMatchObject({ runner: "claude", model: null });
 });
 
 test("autoStart by kind: すぐ直す and 要望として登録 each start on their own runner; without one on the common", async () => {
   const base = await boot();
-  core.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-common", byKind: { fix: { runner: "codex", model: "gpt-fix" } } } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", model: "m-common" }, "kind:fix": { runner: "codex", model: "gpt-fix" } }));
   const fix = await (await post(base, { text: "直して", mode: "fix" })).json() as Task;
   const request = await (await post(base, { text: "登録して", mode: "request" })).json() as Task;
   expect(fix).toMatchObject({ runner: "codex", model: "gpt-fix" });
   expect(request).toMatchObject({ runner: "claude", model: "m-common" });
-  core.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-common", byKind: { request: { runner: "codex", model: "gpt-req" } } } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", model: "m-common" }, "kind:request": { runner: "codex", model: "gpt-req" } }));
   expect(await (await post(base, { text: "直して 2", mode: "fix" })).json()).toMatchObject({ runner: "claude", model: "m-common" });
   expect(await (await post(base, { text: "登録して 2", mode: "request" })).json()).toMatchObject({ runner: "codex", model: "gpt-req" });
   for (let i = 0; starts.length < 4 && i < 100; i++) await Bun.sleep(10);
@@ -415,7 +416,7 @@ test("new-repo: POST /api/new-repo starts one meta Task on the saved runner; a k
   const base = await boot();
   const meta = core.db.listWorkspaces().find((w) => w.kind === "meta")!;
   const start = (body: unknown) => fetch(`${base}/api/new-repo`, { method: "POST", body: JSON.stringify(body) });
-  core.db.setSetting("settings", { autoStart: { runner: "codex" } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex" } }));
   const r = await start({ name: "demo", purpose: "監視" });
   expect(r.status).toBe(201);
   expect(await r.json() as Task).toMatchObject({ workspaceId: meta.id, cwd: meta.path, title: "新しいリポジトリ: demo", runner: "codex" });
@@ -424,7 +425,7 @@ test("new-repo: POST /api/new-repo starts one meta Task on the saved runner; a k
   expect(starts[0]!.prompt).toContain(".claude/skills/new-repo/SKILL.md");
   expect(starts[0]!.prompt).toContain("demo");
   expect(starts[0]!.prompt).toContain("監視");
-  core.db.setSetting("settings", { autoStart: { runner: "codex", byKind: { "new-repo": { runner: "claude" } } } });
+  core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex" }, "kind:new-repo": { runner: "claude" } }));
   expect(await (await start({ name: "demo2", purpose: "x" })).json() as Task).toMatchObject({ runner: "claude" });
   for (const bad of [{ name: "a b", purpose: "x" }, { name: "x/y", purpose: "x" }, { name: "", purpose: "x" }, { name: "ok", purpose: "  " }, {}]) expect((await start(bad)).status).toBe(400);
 });

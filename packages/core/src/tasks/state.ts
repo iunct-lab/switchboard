@@ -193,11 +193,11 @@ export interface TaskManagerOptions {
   bedrock?: (task: Task) => { region: string } | undefined;
   /** Saved per-runner default permission mode; undefined = the adapter's own default. */
   defaultPermissionMode?: (runner: RunnerId) => string | undefined;
-  /** Saved subagent thinking effort of the runner (setting `subagentEffort`); undefined = same as the task. Fixed on a local Task when it is created. */
+  /** Saved subagent thinking effort of the runner (`choices["subagent:<runner>"]`); undefined = same as the task. Fixed on a local Task when it is created. */
   subagentEffort?: (runner: RunnerId) => string | undefined;
-  /** Saved subagent model of the runner (setting `subagentModel`); undefined = same as the task. Fixed on a local Task when it is created. */
+  /** Saved subagent model of the runner (`choices["subagent:<runner>"]`); undefined = same as the task. Fixed on a local Task when it is created. */
   subagentModel?: (runner: RunnerId) => string | undefined;
-  /** Saved model and thinking effort of the runner (settings `defaultModel` / `defaultEffort`), used when a local Task is created without them. */
+  /** Saved model and thinking effort of the runner (`choices["default:<runner>"]`), used when a local Task is created without them. */
   runnerDefaults?: (runner: RunnerId) => { model?: string; effort?: string };
   /** Saved shadow runner, used when a creation does not say; null / undefined = no shadow by default. */
   defaultShadowRunner?: () => RunnerId | null | undefined;
