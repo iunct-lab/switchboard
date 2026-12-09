@@ -204,33 +204,34 @@ export async function sourceView(db: Db, workspaces: FlowWorkspace[], days = 30,
   return { days, now, staleDays: STALE_DAYS, reworkDays: REWORK_DAYS, rows, unread };
 }
 
-/** The most `days` values `SourceCache` holds at once: the screen asks for one, so another value read drops the oldest instead of growing the store. */
-export const SOURCE_CACHE_KEYS = 4;
+/** The most keys a `HeldViews` holds at once: a screen asks for one, so another key's read drops the oldest instead of growing the store. */
+export const HELD_VIEW_KEYS = 4;
 
 /**
- * `sourceView` held for an hour per `days` (a read takes seconds on the whole store), at most `SOURCE_CACHE_KEYS` of them, and dropped when the
- * workspaces' repositories changed. Asks that come while a read of the same `days` and scope is going wait for it instead of reading again.
+ * A read of the whole store that is held for an hour per key (the reads take seconds), at most `maxKeys` keys, and all dropped when
+ * `scope()` changes (the workspaces' repositories). Asks that come while a read of the same key and scope is going wait for it instead of reading again.
+ * The key is any string the caller makes of the ask (`?days=`, the workspace); `read` gets the time the view is taken at.
  */
-export class SourceCache {
-  private held = new Map<number, { view: SourceView; scope: string }>();
-  private reading = new Map<string, Promise<SourceView>>();
-  constructor(private readonly read: (days: number, now: number) => Promise<SourceView>, private readonly scope: () => string, private readonly ttlMs = 3_600_000, private readonly clock = () => Date.now()) {}
+export class HeldViews<V extends { now: number }> {
+  private held = new Map<string, { view: V; scope: string }>();
+  private reading = new Map<string, Promise<V>>();
+  constructor(private readonly scope: () => string, private readonly ttlMs = 3_600_000, private readonly clock = () => Date.now(), private readonly maxKeys = HELD_VIEW_KEYS) {}
 
-  get(days: number): Promise<SourceView> {
+  get(key: string, read: (now: number) => Promise<V>): Promise<V> {
     const now = this.clock();
     const scope = this.scope();
-    const hit = this.held.get(days);
+    const hit = this.held.get(key);
     if (hit && hit.scope === scope && now - hit.view.now < this.ttlMs) return Promise.resolve(hit.view);
-    const key = `${days}\0${scope}`;
-    const going = this.reading.get(key);
+    const id = `${key}\0${scope}`;
+    const going = this.reading.get(id);
     if (going) return going;
-    const reading = this.read(days, now).then((view) => {
-      this.held.delete(days);
-      this.held.set(days, { view, scope });
-      for (const k of this.held.keys()) if (this.held.size > SOURCE_CACHE_KEYS) this.held.delete(k);
+    const reading = read(now).then((view) => {
+      this.held.delete(key);
+      this.held.set(key, { view, scope });
+      for (const k of this.held.keys()) if (this.held.size > this.maxKeys) this.held.delete(k);
       return view;
-    }).finally(() => this.reading.delete(key));
-    this.reading.set(key, reading);
+    }).finally(() => this.reading.delete(id));
+    this.reading.set(id, reading);
     return reading;
   }
 }

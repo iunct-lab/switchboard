@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BacklogAction, BacklogItem, BacklogQueue } from "@switchboard/protocol";
-import { dropIndex, filteredMove, holderOwner, limitHeld, moveEntry, noteParts, noteSummary, noteUrlOf, outsideOf, pickTop, heldWhilePlacing, queueChips, queueFacts, queueNext, queueSaver, queueSections, rowHeld, withoutEntries, withWaiting } from "./backlogQueue.ts";
+import { dropIndex, filteredMove, holderOwner, limitHeld, moveEntry, noteParts, noteSummary, noteUrlOf, outsideOf, pickTop, heldWhilePlacing, queueChips, queueFacts, queueNext, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting } from "./backlogQueue.ts";
 
 const item = (number: number, over: Partial<BacklogItem> = {}): BacklogItem =>
   ({ number, title: `題 ${number}`, type: "pbi", stage: "ready", priority: null, storyPoints: null, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", activeTaskId: null, workspaceId: "w1", workspaceName: "one", ...over }) as BacklogItem;
@@ -378,5 +378,26 @@ describe("noteParts", () => {
     expect(noteUrlOf([item(1, { url: u(1) }), item(2, { workspaceId: "w2", url: "https://github.com/x/y/issues/2" })], "one")).toBeNull();
     expect(noteUrlOf([item(1, { url: u(1) })], "three")).toBeNull();
     expect(noteUrlOf([item(1, { url: "https://example.com/kept" }), item(2, { url: u(2) })], "one")).toBe(u(2));
+  });
+});
+
+describe("queueSlotsOver", () => {
+  test("the run slots' limit when the queue's concurrency is above it, else null", () => {
+    expect(queueSlotsOver(5, 3)).toBe(3);
+    expect(queueSlotsOver(3, 3)).toBeNull();
+    expect(queueSlotsOver(2, 3)).toBeNull();
+  });
+
+  test("null when the limit could not be read", () => {
+    expect(queueSlotsOver(5, null)).toBeNull();
+  });
+});
+
+describe("queueSlotsInput", () => {
+  test("a whole number in the run slots' range is saved; empty, out of range and a fraction are not", () => {
+    expect(queueSlotsInput("5")).toBe(5);
+    expect(queueSlotsInput("1")).toBe(1);
+    expect(queueSlotsInput("8")).toBe(8);
+    for (const text of ["", " ", "0", "9", "2.5", "x"]) expect(queueSlotsInput(text)).toBeNull();
   });
 });

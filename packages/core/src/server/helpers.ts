@@ -10,6 +10,7 @@ import type { Workspace } from "@switchboard/protocol";
 import { setupScripts } from "../skillsync.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import type { CoreConfig } from "../config.ts";
+import type { ServerContext } from "./context.ts";
 import type { Db } from "../db.ts";
 
 export const SETTINGS_KEY = "settings";
@@ -96,4 +97,14 @@ export function refuseRunningDaemonDb(dbPath: string, env: NodeJS.ProcessEnv): v
   const real = realpathSync(dbPath);
   if (!daemonDbs.some((p) => realpathSync(p) === real)) return;
   throw new Error(`${real} is the database of the running daemon (${HOME_MARK} / ${DB_MARK} is set), so it is not opened. Pass a copy of the database through SWITCHBOARD_HOME (the boot.ts of .claude/skills/verify-live-ui/SKILL.md).`);
+}
+
+/**
+ * The one way to start a restart (`POST /api/daemon/restart` and a work machine's switch to receiving use it): marks the daemon
+ * as restarting, tells the screen, and runs performRestart after the answer is sent. The caller has checked its gate.
+ */
+export function beginRestart(sc: Pick<ServerContext, "restarting" | "broadcast" | "performRestart">, argv: string[], supervised: boolean, force: boolean): void {
+  sc.restarting = true;
+  sc.broadcast({ type: "daemon.restarting" });
+  setTimeout(() => void sc.performRestart(argv, supervised, force), 200);
 }

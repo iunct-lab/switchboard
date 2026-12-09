@@ -71,6 +71,43 @@ export const NewRepoInput = z.object({
 });
 export type NewRepoInput = z.infer<typeof NewRepoInput>;
 
+/**
+ * 作業マシンを足す (POST /api/work-machines, only while SWITCHBOARD_WORK_MACHINE_SETUP is on): the machine's name and the
+ * repositories it is registered for, `owner/name` joined by `+` (the form of /switchboard/uplink-machines).
+ */
+export const WorkMachineAddInput = z.object({
+  machine: z.string().max(64),
+  repos: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\+[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)*$/),
+});
+export type WorkMachineAddInput = z.infer<typeof WorkMachineAddInput>;
+
+/**
+ * The bundle a Task's `work-machine add` hands the daemon (PUT /api/work-machines/:name/bundle, Task token only). The secret
+ * key is kept by the daemon in a 0600 file and is never returned.
+ */
+export const WorkMachineBundleInput = z.object({
+  repos: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\+[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)*$/),
+  bucket: z.string().min(3).max(255),
+  region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/),
+  accessKeyId: z.string().regex(/^[A-Z0-9]{16,128}$/),
+  secretAccessKey: z.string().min(1).max(512),
+  /** One read-only deploy key per repository of `repos` (the private half; the public half lives on GitHub). */
+  deployKeys: z
+    .array(z.object({ repo: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/), privateKey: z.string().min(1).max(8192) }))
+    .min(1)
+    .max(32),
+});
+export type WorkMachineBundleInput = z.infer<typeof WorkMachineBundleInput>;
+
+/** The results of the checks `work-machine add` ran: POST /api/work-machines/:name/checks, Task token only. */
+export const WorkMachineChecksInput = z.object({
+  checks: z
+    .array(z.object({ item: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(6)]), ok: z.boolean() }))
+    .min(1)
+    .max(5),
+});
+export type WorkMachineChecksInput = z.infer<typeof WorkMachineChecksInput>;
+
 /** The rules of a workspace kept on Switchboard's side; empty = none. */
 export const WorkspaceRulesInput = z.object({ rules: z.string().max(8_000) });
 /** The settings of a workspace kept on Switchboard's side (JSON text, the shape of `ops.config.json`); empty = none. */

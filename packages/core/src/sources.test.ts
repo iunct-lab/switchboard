@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backlogGrowth } from "./flow.ts";
 import type { SourceRow, SourceView } from "@switchboard/protocol";
-import { mainCommits, REWORK_DAYS, reworkOf, routeLineOf, SOURCE_CACHE_KEYS, SourceCache, sourceRows, STALE_DAYS, type MainCommit } from "./sources.ts";
+import { mainCommits, REWORK_DAYS, reworkOf, routeLineOf, HELD_VIEW_KEYS, HeldViews, sourceRows, STALE_DAYS, type MainCommit } from "./sources.ts";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-03-01T00:00:00Z");
@@ -81,42 +81,45 @@ describe("routeLineOf", () => {
   });
 });
 
-describe("SourceCache", () => {
+describe("HeldViews", () => {
   test("holds a view for an hour per days and reads again after it or when the scope changes", async () => {
     let clock = 1_000, scope = "a", reads = 0;
-    const cache = new SourceCache(async (days, now): Promise<SourceView> => (reads++, { days, now, staleDays: STALE_DAYS, reworkDays: REWORK_DAYS, rows: [], unread: [] }), () => scope, 3_600_000, () => clock);
-    await cache.get(30), await cache.get(30);
+    const cache = new HeldViews<SourceView>(() => scope, 3_600_000, () => clock);
+    const read = (days: number) => async (now: number): Promise<SourceView> => (reads++, { days, now, staleDays: STALE_DAYS, reworkDays: REWORK_DAYS, rows: [], unread: [] });
+    await cache.get("30", read(30)), await cache.get("30", read(30));
     expect(reads).toBe(1);
-    await cache.get(90);
+    await cache.get("90", read(90));
     expect(reads).toBe(2);
     clock += 3_600_001;
-    await cache.get(30);
+    await cache.get("30", read(30));
     expect(reads).toBe(3);
     scope = "b";
-    await cache.get(30);
+    await cache.get("30", read(30));
     expect(reads).toBe(4);
   });
 
-  test("asks during a read share it, and at most SOURCE_CACHE_KEYS values of days are held", async () => {
+  test("asks during a read share it, and at most HELD_VIEW_KEYS values of days are held", async () => {
     const reads: number[] = [];
-    const cache = new SourceCache(async (days, now): Promise<SourceView> => (reads.push(days), await Bun.sleep(1), { days, now, staleDays: STALE_DAYS, reworkDays: REWORK_DAYS, rows: [], unread: [] }), () => "a");
-    await Promise.all([cache.get(30), cache.get(30)]);
+    const cache = new HeldViews<SourceView>(() => "a");
+    const read = (days: number) => async (now: number): Promise<SourceView> => (reads.push(days), await Bun.sleep(1), { days, now, staleDays: STALE_DAYS, reworkDays: REWORK_DAYS, rows: [], unread: [] });
+    await Promise.all([cache.get("30", read(30)), cache.get("30", read(30))]);
     expect(reads).toEqual([30]);
     let scope = "a";
-    const scoped = new SourceCache(async (days, now): Promise<SourceView> => {
+    const scoped = new HeldViews<SourceView>(() => scope);
+    const readAt = async (now: number): Promise<SourceView> => {
       const at = scope;
       await Bun.sleep(1);
-      return { days, now, staleDays: STALE_DAYS, reworkDays: REWORK_DAYS, rows: [{ repo: at } as SourceRow], unread: [] };
-    }, () => scope);
-    const before = scoped.get(30);
+      return { days: 30, now, staleDays: STALE_DAYS, reworkDays: REWORK_DAYS, rows: [{ repo: at } as SourceRow], unread: [] };
+    };
+    const before = scoped.get("30", readAt);
     scope = "b";
-    expect((await scoped.get(30)).rows[0]?.repo).toBe("b");
+    expect((await scoped.get("30", readAt)).rows[0]?.repo).toBe("b");
     await before;
-    for (let d = 1; d <= SOURCE_CACHE_KEYS; d++) await cache.get(d);
-    await cache.get(30);
-    expect(reads).toEqual([30, ...Array.from({ length: SOURCE_CACHE_KEYS }, (_, i) => i + 1), 30]);
-    await cache.get(SOURCE_CACHE_KEYS);
-    expect(reads.length).toBe(SOURCE_CACHE_KEYS + 2);
+    for (let d = 1; d <= HELD_VIEW_KEYS; d++) await cache.get(String(d), read(d));
+    await cache.get("30", read(30));
+    expect(reads).toEqual([30, ...Array.from({ length: HELD_VIEW_KEYS }, (_, i) => i + 1), 30]);
+    await cache.get(String(HELD_VIEW_KEYS), read(HELD_VIEW_KEYS));
+    expect(reads.length).toBe(HELD_VIEW_KEYS + 2);
   });
 });
 

@@ -53,6 +53,15 @@ if [ -n "$MACHINES" ]; then
     echo "sb-env: /switchboard/uplink-machines has a character outside A-Z a-z 0-9 . _ / = + , - (a newline, a quote...): not written, this instance stays alone" >&2
   fi
 fi
+# the screen's work-machine setup switch (docs/design/work-machine.md, "Setting a machine up from the screen"): written only
+# when the parameter is exactly "on"; anything else, or a parameter that is missing, leaves the switch off. A failed read is said.
+if ! SETUP="$(param /switchboard/work-machine-setup 2>/dev/null)"; then
+  case "$(param /switchboard/work-machine-setup 2>&1 >/dev/null || true)" in *ParameterNotFound*) ;; *) echo "sb-env: /switchboard/work-machine-setup could not be read: the setup stays off" >&2;; esac
+  SETUP=""
+fi
+if [ "$SETUP" = "on" ]; then
+  printf 'SWITCHBOARD_WORK_MACHINE_SETUP=on\n' >> "$OUT"
+fi
 if [ -n "$TOKEN_FILE" ] && [ -n "$TOKEN_OWNER" ]; then
   DAEMON_TOKEN="$(optional /switchboard/daemon-token)"
   if [ -n "$DAEMON_TOKEN" ]; then

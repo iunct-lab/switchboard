@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Workspace } from "@switchboard/protocol";
-import { ScopeBand } from "./components/ScopeBand.tsx";
+import { ScopeBand, ScopeList, ScopeMore, chipsOverflow, scopeMoreShown, wheelScrollLeft } from "./components/ScopeBand.tsx";
 import type { ScopeOption } from "./scope.ts";
 
 const noop = () => undefined;
@@ -15,13 +15,13 @@ const options = (over: Partial<Record<string, number>> = {}): ScopeOption[] => [
 ];
 
 /** The chips' buttons, in order: the function's element tree is walked (the band has no state, so no renderer is needed). */
-function buttons(el: unknown): Array<{ props: Record<string, unknown> }> {
+function buttons(el: unknown, className = "scope-chip"): Array<{ props: Record<string, unknown> }> {
   const found: Array<{ props: Record<string, unknown> }> = [];
   const walk = (n: unknown): void => {
     if (Array.isArray(n)) return n.forEach(walk);
     if (!n || typeof n !== "object") return;
     const props = (n as { props?: Record<string, unknown> }).props ?? {};
-    if ((n as { type?: unknown }).type === "button" && "data-scope" in props) found.push({ props });
+    if ((n as { type?: unknown }).type === "button" && props.className === className) found.push({ props });
     walk(props.children);
   };
   walk(el);
@@ -103,5 +103,63 @@ describe("the band's place", () => {
     expect(out).toContain('class="scope-band bottom"');
     expect(out).not.toContain("ws-band-inline");
     expect(out).not.toContain("ターミナル");
+  });
+});
+
+describe("the chips' overflow and the wheel", () => {
+  test("the chips overflow when their strip is narrower than them (a pixel of rounding does not count)", () => {
+    expect(chipsOverflow({ scrollWidth: 400, clientWidth: 300 })).toBe(true);
+    expect(chipsOverflow({ scrollWidth: 301, clientWidth: 300 })).toBe(false);
+    expect(chipsOverflow({ scrollWidth: 300, clientWidth: 300 })).toBe(false);
+  });
+
+  test("a vertical turn over overflowing chips moves them along by its size", () => {
+    const box = { scrollLeft: 0, scrollWidth: 500, clientWidth: 300 };
+    expect(wheelScrollLeft(box, 0, 120)).toBe(120);
+    expect(wheelScrollLeft({ ...box, scrollLeft: 120 }, 0, -40)).toBe(80);
+  });
+
+  test("the move is clamped to the strip: not below 0, not past scrollWidth - clientWidth", () => {
+    expect(wheelScrollLeft({ scrollLeft: 10, scrollWidth: 500, clientWidth: 300 }, 0, -120)).toBe(0);
+    expect(wheelScrollLeft({ scrollLeft: 190, scrollWidth: 500, clientWidth: 300 }, 0, 120)).toBe(200);
+  });
+
+  test("chips that fit, and a horizontal turn, leave the wheel to the page", () => {
+    expect(wheelScrollLeft({ scrollLeft: 0, scrollWidth: 300, clientWidth: 300 }, 0, 120)).toBeNull();
+    expect(wheelScrollLeft({ scrollLeft: 0, scrollWidth: 500, clientWidth: 300 }, 50, 30)).toBeNull();
+    expect(wheelScrollLeft({ scrollLeft: 0, scrollWidth: 500, clientWidth: 300 }, 0, 0)).toBeNull();
+  });
+});
+
+describe("the 「▾」 and its list", () => {
+  test("the 「▾」 is drawn on the PC band only, and only while the chips overflow", () => {
+    expect(scopeMoreShown("top", true)).toBe(true);
+    expect(scopeMoreShown("top", false)).toBe(false);
+    expect(scopeMoreShown("bottom", true)).toBe(false);
+  });
+
+  test("closed, the 「▾」 is a button with its title and aria-expanded=false, and no list", () => {
+    const out = renderToStaticMarkup(createElement(ScopeMore, { options: options(), scope: null, onScope: noop }));
+    expect(out).toMatch(/<button class="scope-more"[^>]*aria-expanded="false"[^>]*title="Workspace をすべて表示"[^>]*>▾<\/button>/);
+    expect(out).not.toContain("scope-list");
+  });
+
+  test("the open list has every choice in order, the picked one aria-pressed, a count where something waits", () => {
+    const out = renderToStaticMarkup(createElement(ScopeList, { options: options(), scope: "c", onPick: noop }));
+    expect(out).toContain('class="scope-list" role="group"');
+    expect(out.match(/class="scope-pick"/g)).toHaveLength(7);
+    expect(out.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(out).toMatch(/data-scope="c" aria-pressed="true"|data-scope="c"[^>]*aria-pressed="true"/);
+    expect(out).toMatch(/name-a<\/span><span class="scope-needs"[^>]*>2<\/span>/);
+    expect(out).not.toContain("scope-chip");
+  });
+
+  test("pressing a row gives its id to onScope; all gives null", () => {
+    const calls: unknown[] = [];
+    const rows = buttons(ScopeList({ options: options(), scope: null, onPick: (s: unknown) => calls.push(s) } as never), "scope-pick");
+    expect(rows).toHaveLength(7);
+    for (const r of rows) if (r.props["data-scope"] === "e") (r.props.onClick as () => void)();
+    for (const r of rows) if (r.props["data-scope"] === "") (r.props.onClick as () => void)();
+    expect(calls).toEqual(["e", null]);
   });
 });

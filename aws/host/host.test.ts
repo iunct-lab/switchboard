@@ -146,6 +146,33 @@ describe("aws/host", () => {
     expect(envOf().SWITCHBOARD_UPLINK).toBe("receive");
   });
 
+  test("sb-env work-machine setup: /switchboard/work-machine-setup writes SWITCHBOARD_WORK_MACHINE_SETUP=on only for exactly on", () => {
+    const out = join(dir, "switchboard.env");
+    const answer = (value: string) => fake("aws", `case "$*" in *edge-header*) echo edge-value-xyz;; *work-machine-setup*) printf '%s\\n' '${value}';; *) echo "ParameterNotFound" >&2; exit 254;; esac`);
+    // exactly "on": the line is written
+    answer("on");
+    expect(run("sb-env.sh", [out]).code).toBe(0);
+    expect(readFileSync(out, "utf8")).toContain("SWITCHBOARD_WORK_MACHINE_SETUP=on\n");
+    // anything else is not written (no trimming, no case folding): the file is then as it was without the parameter
+    for (const other of ["On", "1", "yes", "on ", "onx"]) {
+      answer(other);
+      expect(run("sb-env.sh", [out]).code).toBe(0);
+      expect(readFileSync(out, "utf8")).not.toContain("SWITCHBOARD_WORK_MACHINE_SETUP");
+    }
+    // no parameter: not written, and no warning
+    fake("aws", `case "$*" in *edge-header*) echo edge-value-xyz;; *) echo "ParameterNotFound" >&2; exit 254;; esac`);
+    const missing = run("sb-env.sh", [out]);
+    expect(missing.code).toBe(0);
+    expect(readFileSync(out, "utf8")).not.toContain("SWITCHBOARD_WORK_MACHINE_SETUP");
+    expect(missing.err).not.toContain("work-machine-setup");
+    // a read that fails for another reason is said, and the switch stays off
+    fake("aws", `case "$*" in *edge-header*) echo edge-value-xyz;; *work-machine-setup*) echo "AccessDeniedException" >&2; exit 254;; *) echo "ParameterNotFound" >&2; exit 254;; esac`);
+    const denied = run("sb-env.sh", [out]);
+    expect(denied.code).toBe(0);
+    expect(readFileSync(out, "utf8")).not.toContain("SWITCHBOARD_WORK_MACHINE_SETUP");
+    expect(denied.err).toContain("work-machine-setup could not be read");
+  });
+
   test("sb-env hands the login cookie's public key to the daemon and sb-rescue when the parameter exists; never the old HMAC key", () => {
     fake("aws", `echo "aws $*" >> "${log}"; case "$*" in *edge-header*) echo edge-value-xyz;; *session-public-key*) echo pub-key-b64url;; *session-key*) echo old-hmac-key;; *) echo "ParameterNotFound" >&2; exit 254;; esac`);
     const out = join(dir, "switchboard.env");

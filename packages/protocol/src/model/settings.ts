@@ -3,6 +3,10 @@ import { RunnerId } from "../events.ts";
 import { SettingsPrice } from "./pricing.ts";
 import { ModelOption } from "./runner.ts";
 
+/** The range of the run slots (`Settings.maxRunners`). The backlog queue's concurrency uses the same range (`BacklogQueueConcurrency`). */
+export const MAX_RUNNERS = { min: 1, max: 8 } as const;
+export const MaxRunners = z.number().int().min(MAX_RUNNERS.min).max(MAX_RUNNERS.max);
+
 /** The name of the Settings field of `quotaAndResume.flowLimit`: the screen's label and the log line that points at it are this one. */
 export const FLOW_LIMIT_FIELD = "開発の流れの同時の上限";
 
@@ -83,7 +87,7 @@ export type TitlesSettings = z.infer<typeof TitlesSettings>;
  * The kinds of Task that start by themselves: the feedback modes (`FeedbackInput.mode`) and the backlog stages
  * (`BacklogAction`), under their own names.
  */
-export const AutoStartKind = z.enum(["fix", "request", "to-pbi", "to-tasks", "complete", "check", "close", "direct", "new-repo", "upstream-sync", "adopt-repo", "baseline", "bundle"]);
+export const AutoStartKind = z.enum(["fix", "request", "to-pbi", "to-tasks", "complete", "check", "close", "direct", "new-repo", "upstream-sync", "adopt-repo", "baseline", "bundle", "work-machine-add", "work-machine-remove"]);
 export type AutoStartKind = z.infer<typeof AutoStartKind>;
 
 /**
@@ -114,6 +118,8 @@ export const AutoStartSettings = z
         "upstream-sync": AutoStartChoice.optional(),
         "adopt-repo": AutoStartChoice.optional(),
         baseline: AutoStartChoice.optional(),
+        "work-machine-add": AutoStartChoice.optional(),
+        "work-machine-remove": AutoStartChoice.optional(),
         bundle: AutoStartChoice.optional(),
       })
       .prefault({}),
@@ -354,7 +360,7 @@ export const Settings = z.object({
    */
   recheckRunner: ReviewRunnerChoice.optional(),
   /** How many local Tasks the daemon lets be running / waiting at once; the rest wait for a free slot. */
-  maxRunners: z.number().int().min(1).max(8).default(3),
+  maxRunners: MaxRunners.default(3),
   /** How many days a finished Task's conversation bodies stay in the database; the daily archive moves older ones out. Raising it does not bring back what was moved. */
   eventsArchiveDays: z.number().int().min(1).default(30),
   /** The rubric judge. */
@@ -493,6 +499,8 @@ export const SettingsPatch = z.object({
           "adopt-repo": autoStartChoicePatch,
           baseline: autoStartChoicePatch,
           bundle: autoStartChoicePatch,
+          "work-machine-add": autoStartChoicePatch,
+          "work-machine-remove": autoStartChoicePatch,
         })
         .partial(),
       /** Replaces the whole order. */
@@ -504,7 +512,7 @@ export const SettingsPatch = z.object({
   reviewRunner: ReviewRunnerChoice.nullable().optional(),
   /** null = unset again (the review setting's value). */
   recheckRunner: ReviewRunnerChoice.nullable().optional(),
-  maxRunners: z.number().int().min(1).max(8).nullable().optional(),
+  maxRunners: MaxRunners.nullable().optional(),
   /** null = back to the default (30). */
   eventsArchiveDays: z.number().int().min(1).nullable().optional(),
   /** `{ evals: { judge: { enabled: false } } }` switches the rubric judge off. */

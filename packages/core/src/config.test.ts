@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, loadUplink, UPLINK_PREVIEW } from "./config.ts";
@@ -86,5 +86,54 @@ describe("the uplink's time limits", () => {
     expect(loadUplink({ ...receive, SWITCHBOARD_LEASE_CALL_TIMEOUT_S: "5" })).toMatchObject({ uplinkCallTimeoutMs: 600_000, leaseCallTimeoutMs: 5_000 });
     // a value that is not a positive number is the default, as for the other limits
     expect(loadUplink({ ...receive, SWITCHBOARD_UPLINK_CALL_TIMEOUT_S: "0" }).uplinkCallTimeoutMs).toBe(600_000);
+  });
+});
+
+describe("workMachineSetup", () => {
+  test("on only for exactly SWITCHBOARD_WORK_MACHINE_SETUP=on; never on a candidate", () => {
+    const home = dir(tmpdir(), "sb-config-");
+    const on = (extra: Record<string, string>) => loadConfig({ SWITCHBOARD_HOME: home, ...extra }).workMachineSetup;
+    expect(on({})).toBe(false);
+    expect(on({ SWITCHBOARD_WORK_MACHINE_SETUP: "on" })).toBe(true);
+    for (const value of ["", "On", "1", "true", "on "]) expect({ value, on: on({ SWITCHBOARD_WORK_MACHINE_SETUP: value }) }).toEqual({ value, on: false });
+    expect(on({ SWITCHBOARD_WORK_MACHINE_SETUP: "on", SWITCHBOARD_CANDIDATE: "1" })).toBe(false);
+  });
+});
+
+describe("the uplink.json the work machine's hand-over writes (uplink.json)", () => {
+  // The file the hand-over puts in <home>/work-machine/: the values an EC2 sb-env would give a sending daemon.
+  const withFile = (uplink: Record<string, unknown>) => {
+    const home = dir(tmpdir(), "switchboard-test-uplinkjson-");
+    mkdirSync(join(home, "work-machine"), { recursive: true });
+    writeFileSync(join(home, "work-machine", "uplink.json"), JSON.stringify(uplink));
+    return home;
+  };
+  const uplink = { machine: "pc1", bucket: "fake-bucket", region: "ap-northeast-1", instanceUrl: "https://example.invalid", repos: ["owner/app"] };
+
+  test("the file alone makes a send daemon, with the credentials file and the profile for the aws child", () => {
+    const home = withFile(uplink);
+    const c = loadConfig({ SWITCHBOARD_HOME: home });
+    expect(c.uplink).toMatchObject({ mode: "send", machine: "pc1", bucket: "fake-bucket" });
+    expect(c.uplink.awsEnv).toEqual({ AWS_SHARED_CREDENTIALS_FILE: join(home, "work-machine", "aws-credentials"), AWS_PROFILE: "switchboard-machine", AWS_DEFAULT_REGION: "ap-northeast-1" });
+  });
+
+  test("SWITCHBOARD_UPLINK in the environment wins over the file, and no aws environment is added", () => {
+    const home = withFile(uplink);
+    const c = loadConfig({ SWITCHBOARD_HOME: home, ...UPLINK_PREVIEW, SWITCHBOARD_UPLINK: "receive", SWITCHBOARD_MACHINE: "instance" });
+    expect(c.uplink).toMatchObject({ mode: "receive", machine: "instance" });
+    expect(c.uplink.awsEnv).toBeUndefined();
+  });
+
+  test("with no file the daemon is as before: no mode and no aws environment", () => {
+    const c = loadConfig({ SWITCHBOARD_HOME: dir(tmpdir(), "switchboard-test-uplinkjson-none-") });
+    expect(c.uplink.mode).toBeNull();
+    expect(c.uplink.awsEnv).toBeUndefined();
+  });
+
+  test("a file that is not a work machine's uplink stops the start, it is not read as no file", () => {
+    const home = withFile({ machine: "../x", bucket: "fake-bucket", region: "ap-northeast-1" });
+    expect(() => loadConfig({ SWITCHBOARD_HOME: home })).toThrow(/uplink\.json/);
+    writeFileSync(join(home, "work-machine", "uplink.json"), '{"machine": "pc1", "buck');
+    expect(() => loadConfig({ SWITCHBOARD_HOME: home })).toThrow(/uplink\.json is not JSON/);
   });
 });

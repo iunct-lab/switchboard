@@ -529,7 +529,7 @@ export async function sweepAll(base: string, sweep: { implement?: number; plan?:
   return r!;
 }
 
-export async function threeWorkspaces(adapter: RunnerAdapter, broken?: "lib", inner: GhRunner = fakeGh().gh) {
+export async function threeWorkspaces(adapter: RunnerAdapter, broken?: "lib", inner: GhRunner = fakeGh().gh, names: string[] = ["lib", "app"]) {
   const dirs: Record<string, string> = {};
   const gh: GhRunner = async (args, cwd) => {
     const name = Object.keys(dirs).find((k) => dirs[k] === cwd);
@@ -540,7 +540,7 @@ export async function threeWorkspaces(adapter: RunnerAdapter, broken?: "lib", in
   const base = await boot(gh, adapter);
   backlogState.core!.db.setSetting("settings", { maxRunners: 8 }); // this test counts the Tasks a firing starts, not the run slots
   const ids: Record<string, string> = { switchboard: backlogState.core!.db.listWorkspaces().find((w) => w.kind === "meta")!.id };
-  for (const name of ["lib", "app"]) {
+  for (const name of names) {
     dirs[name] = mkdtempSync(join(backlogState.home!, `${name}-`));
     ids[name] = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dirs[name], name }) })).json()) as { id: string }).id;
   }

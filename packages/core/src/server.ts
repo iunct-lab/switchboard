@@ -46,9 +46,12 @@ import { backlogRoutes } from "./routes/backlog.ts";
 import { interventionsRoutes } from "./routes/interventions.ts";
 import { balanceRoutes } from "./routes/balance.ts";
 import { sourcesRoutes } from "./routes/sources.ts";
+import { kernelReportRoutes } from "./routes/kernel-report.ts";
 import { flowRoutes } from "./routes/flow.ts";
 import { feedbackRoutes } from "./routes/feedback.ts";
 import { newRepoRoutes } from "./routes/new-repo.ts";
+import { workMachinesRoutes } from "./routes/work-machines.ts";
+import type { WorkMachineConnectDeps } from "./server/work-machine-connect.ts";
 import { processesRoutes } from "./routes/processes.ts";
 import { routingRoutes } from "./routes/routing.ts";
 import { historyRoutes } from "./routes/history.ts";
@@ -175,6 +178,8 @@ export interface StartServerOptions {
   gitOrigin?: (path: string) => string | null;
   /** Overrides where a request came from (the edge header); a test makes real sockets on 127.0.0.1 look like another machine. */
   peerAddress?: (req: Request) => string | undefined;
+  /** The PC's "インスタンスにつなぐ" (server/work-machine-connect.ts): the pickup's poll, its limit, the outbound fetch, the git and gh runs, and the restart. Tests pass fakes; unset = the real ones. */
+  workMachineConnect?: Partial<WorkMachineConnectDeps>;
   /** The uplink bucket (`cfg.uplink.mode` set); tests pass one kept in memory. Unset = the `aws` CLI. Never used by a daemon that runs alone. */
   s3?: S3Store;
   /** How long a runner login from the screen may stay open; tests shorten it. */
@@ -294,9 +299,11 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
       interventionsRoutes(sc),
       balanceRoutes(sc),
       sourcesRoutes(sc),
+      kernelReportRoutes(sc),
       flowRoutes(sc),
       feedbackRoutes(sc),
       newRepoRoutes(sc),
+      workMachinesRoutes(sc),
       processesRoutes(sc),
       routingRoutes(sc),
       historyRoutes(sc),

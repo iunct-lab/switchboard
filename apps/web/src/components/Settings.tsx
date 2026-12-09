@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { lang, setLang, t, type Lang, type Msg } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
-import { choiceFor, choicePatch, type AutoStartKind, Backlog, BacklogAllocation, HistoryStatus, JudgeSettings, LlmRoutingSettings, ModelCandidates, ModelOption, Preset, RunnerId, RunnerInfo, Settings as SettingsData, SettingsPrice, Task, TaskSummary, Workspace, WorkspaceMode } from "@switchboard/protocol";
+import { choiceFor, choicePatch, type AutoStartKind, Backlog, BacklogAllocation, HistoryStatus, JudgeSettings, LlmRoutingSettings, MAX_RUNNERS, ModelCandidates, ModelOption, Preset, RunnerId, RunnerInfo, Settings as SettingsData, SettingsPrice, Task, TaskSummary, Workspace, WorkspaceMode } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { type SettingsResponse } from "../api/settings.ts";
@@ -23,7 +23,7 @@ import { addModel, hideModel, moveModel, removeModel, unhideModel } from "../mod
 import { countriesUrl } from "../login.ts";
 import { forgetPresets, presetRow } from "../presets.ts";
 import { isAdkRunner, listedRunners, shadowCandidates } from "../runners.ts";
-import { CustomRunnersSection } from "./CustomRunners.tsx";
+import { CustomRunnersSection } from "./CustomRunners.tsx"; import { WorkMachineSettings } from "./WorkMachineSettings.tsx";
 import { githubSyncText, issueArtifactsShown } from "../backlogSync.ts";
 import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./WorkspaceDevFlow.tsx"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { Knowledge } from "./Knowledge.tsx";
@@ -245,6 +245,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         {reset.jobsCard}
       </SettingsCard>
       <CustomRunnersSection onError={props.onError} Card={SettingsCard} />
+      <WorkMachineSettings health={props.health} clones={props.clones} onTaskStarted={props.onTaskStarted} onError={props.onError} Card={SettingsCard} />
 
       <SettingsCard title={t(settings.shadowDefault)}>
         <ShadowDefaultCard value={s.shadowRunner} listed={listed} runnerOk={props.runnerOk} disabled={saving} onChange={(runner) => void save({ shadowRunner: runner })} note={<DefaultNote on={d.shadowRunner !== null} />} reset={reset.shadowDefault} />
@@ -261,7 +262,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
       <SettingsCard title={t(settings.sweep)} className="tunables">
         <SweepSlots onError={props.onError} flowLimit={qr.flowShareLimit} defaultFlowLimit={d.quotaAndResume.flowShareLimit} onSettings={setS} />
         {/* the limit of Tasks running at once: over it a Task waits for a run slot; the daemon starts the waiting ones as soon as it is raised */}
-        <NumberField label={t(settings.maxRunnersLabel)} hint={t(settings.maxRunnersHint)} value={s.maxRunners} def={d.maxRunners} min={1} max={8} disabled={saving} onSave={(v) => save({ maxRunners: v })} />
+        <NumberField label={t(settings.maxRunnersLabel)} hint={t(settings.maxRunnersHint)} value={s.maxRunners} def={d.maxRunners} min={MAX_RUNNERS.min} max={MAX_RUNNERS.max} disabled={saving} onSave={(v) => save({ maxRunners: v })} />
         <div className="muted">{t(settings.maxRunnersHint)}</div>
         <AutoDirectToggle checked={s.autoDirect} disabled={saving} onChange={(on) => void save({ autoDirect: on })} />
         <DefaultNote on={d.autoDirect} />

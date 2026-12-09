@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { RunnerId } from "../events.ts";
 import { Artifact } from "./artifact.ts";
+import { MaxRunners } from "./settings.ts";
 import { BacklogAction, TaskOutcome, TaskStatus } from "./shared.ts";
 import { StopSummary } from "./stop.ts";
 import { WorkspaceMode } from "./workspace.ts";
@@ -325,8 +326,8 @@ export type BacklogQueueEntry = z.infer<typeof BacklogQueueEntry>;
 export const BacklogQueueEnded = z.object({ workspaceId: z.string(), number: z.number(), title: z.string(), at: z.number(), reason: z.enum(["closed", "removed", "derived"]) });
 export type BacklogQueueEnded = z.infer<typeof BacklogQueueEnded>;
 
-/** How many of the queue's implementation Tasks may run at once. */
-export const BacklogQueueConcurrency = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+/** How many of the queue's implementation Tasks may run at once: the same range as the run slots (`Settings.maxRunners`, `MaxRunners`). */
+export const BacklogQueueConcurrency = MaxRunners;
 
 /**
  * Per workspace (its id → the most of its queued PBIs' implementation Tasks that may run at once): 0 = nothing of it starts

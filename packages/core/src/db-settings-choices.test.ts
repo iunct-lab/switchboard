@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AutoStartKind, choiceFor, Settings, type ChoiceId, type RunnerChoice } from "@switchboard/protocol";
+import { choiceFor, Settings, type ChoiceId, type RunnerChoice } from "@switchboard/protocol";
 import { Db } from "./db.ts";
 
 /**
@@ -11,8 +11,10 @@ import { Db } from "./db.ts";
  * that is not the default, so a field that is not moved reads as its default and fails. The kinds are all 13: every third one (index 2, 5, ...) follows the common
  * row (no runner of their own: their model and effort were never used), the others have their own, claude or codex by turns.
  */
+// the kinds there were when the migration was written (a kind added later never had a row in the old shape)
+const OLD_KINDS = ["fix", "request", "to-pbi", "to-tasks", "complete", "check", "close", "direct", "new-repo", "upstream-sync", "adopt-repo", "baseline", "bundle"];
 const KINDS = Object.fromEntries(
-  AutoStartKind.options.map((kind, i) => [kind, i % 3 === 2 ? { model: `ignored-${kind}`, effort: "ignored", permissionMode: "plan", budgetUsd: 1 + i } : { runner: i % 2 ? "codex" : "claude", model: `m-${kind}`, effort: i % 2 ? "low" : "high", ...(i === 0 ? { permissionMode: "plan", budgetUsd: 4, shadow: "codex" } : {}) }]),
+  OLD_KINDS.map((kind, i) => [kind, i % 3 === 2 ? { model: `ignored-${kind}`, effort: "ignored", permissionMode: "plan", budgetUsd: 1 + i } : { runner: i % 2 ? "codex" : "claude", model: `m-${kind}`, effort: i % 2 ? "low" : "high", ...(i === 0 ? { permissionMode: "plan", budgetUsd: 4, shadow: "codex" } : {}) }]),
 );
 const OLD = {
   shadowRunner: "claude",
@@ -85,7 +87,7 @@ describe("migration: the runner / model / effort of every job moves into setting
       const s = Settings.parse(m.stored);
       const wrong = Object.entries(BEFORE).filter(([id, want]) => JSON.stringify(choiceFor(s, id as ChoiceId)) !== JSON.stringify(want)).map(([id]) => id);
       expect(wrong).toEqual([]);
-      expect(Object.keys(BEFORE).filter((id) => id.startsWith("kind:"))).toHaveLength(AutoStartKind.options.length);
+      expect(Object.keys(BEFORE).filter((id) => id.startsWith("kind:"))).toHaveLength(OLD_KINDS.length);
     } finally {
       m.done();
     }

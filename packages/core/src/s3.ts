@@ -66,10 +66,10 @@ export type AwsRun = (args: string[], opts?: { timeoutMs?: number }) => Promise<
 /**
  * Runs a command and reads what it printed. With `timeoutMs` a command that has not ended by then is killed and the
  * call throws: a request that never answers must not hold whatever waits for it (the lease renewal round). Without
- * it there is no limit.
+ * it there is no limit. With `env` the command runs with that environment instead of this process's.
  */
-export const runCommand = async (bin: string, args: string[], timeoutMs?: number): Promise<{ code: number; stdout: string; stderr: string }> => {
-  const p = Bun.spawn([bin, ...args], { stdout: "pipe", stderr: "pipe" });
+export const runCommand = async (bin: string, args: string[], timeoutMs?: number, env?: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> => {
+  const p = Bun.spawn([bin, ...args], { stdout: "pipe", stderr: "pipe", ...(env ? { env } : {}) });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   if (timeoutMs !== undefined) timer = setTimeout(() => ((timedOut = true), p.kill("SIGKILL")), timeoutMs);
@@ -83,6 +83,18 @@ export const runCommand = async (bin: string, args: string[], timeoutMs?: number
 };
 
 export const runAws: AwsRun = (args, opts) => runCommand("aws", args, opts?.timeoutMs);
+
+/**
+ * The same, with variables added to this process's environment for the child only (the work machine's credentials file and
+ * profile, when its uplink.json is in use). The child's environment is this process's plus these (a bare `env` would drop PATH),
+ * without the AWS keys and default profile this process may carry.
+ */
+export const runAwsWith = (extra: Record<string, string>): AwsRun => (args, opts) => {
+  // keys and a default profile in this process's environment rank above the profile the CLI is given, so they go
+  const env = { ...process.env } as Record<string, string>;
+  for (const k of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE"]) delete env[k];
+  return runCommand("aws", args, opts?.timeoutMs, { ...env, ...extra });
+};
 
 /** What kind of failure the CLI reported, without its text. */
 export function awsFailureKind(stderr: string): string {
@@ -174,7 +186,7 @@ export async function bucketFromParameter(run: AwsRun = runAws): Promise<string>
  * uplink's own (big sends and receives) ends at `uplinkCallTimeoutMs`, the lease store's at `leaseCallTimeoutMs`. A
  * stuck request would hold the round that waits for it (the uplink round, the renewal round).
  */
-export function uplinkStores(uplink: { bucket: string; leaseCallTimeoutMs: number; uplinkCallTimeoutMs: number }, run: AwsRun = runAws): { s3: S3Store; leases: S3Store } {
+export function uplinkStores(uplink: { bucket: string; leaseCallTimeoutMs: number; uplinkCallTimeoutMs: number; awsEnv?: Record<string, string> }, run: AwsRun = uplink.awsEnv ? runAwsWith(uplink.awsEnv) : runAws): { s3: S3Store; leases: S3Store } {
   const store = (timeoutMs: number) => {
     const limit = { timeoutMs };
     return awsS3(uplink.bucket || (() => bucketFromParameter((a) => run(a, limit))), run, limit);

@@ -1,5 +1,5 @@
-import { Fragment, useRef, useState } from "react";
-import { BacklogQueueLimits, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEntry, type BacklogQueueInput } from "@switchboard/protocol";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { BacklogQueueLimits, MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEntry, type BacklogQueueInput } from "@switchboard/protocol";
 import { SelectBox, QueueOutside } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask } from "./BacklogOwner.tsx";
 import { t } from "../i18n.ts";
@@ -7,7 +7,7 @@ import { backlog as m } from "../i18n/backlog.ts";
 import { common } from "../i18n/common.ts";
 import { queuePlaceInput, selectedAfterFailure } from "../backlogSelect.ts";
 import { api } from "../api/index.ts";
-import { dropIndex, filteredMove, heldWhilePlacing, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueChips, queueFacts, queueSaver, queueSections, rowHeld, withoutEntries, withWaiting, type QueueRow } from "../backlogQueue.ts";
+import { dropIndex, filteredMove, heldWhilePlacing, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueChips, queueFacts, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting, type QueueRow } from "../backlogQueue.ts";
 import { activeTaskLine, startButton } from "../inProgress.ts";
 import { itemMarks } from "../backlogView.ts";
 import { jstDateTime } from "../time.ts";
@@ -120,9 +120,13 @@ function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: nu
  * and the waiting PBIs in order (先頭へ, 外す), the PBIs not in it (a box on each row; the selection bar's 先頭に入れる / 末尾に入れる add the chosen ones) and the newest left ones (folded). Every
  * change is saved at once (`PUT /api/backlog/queue`); no save button, no draft.
  */
-export function QueueView(props: { queue: BacklogQueue; items: BacklogItem[]; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; now: number; starting: number | null; onSave: (input: BacklogQueueInput) => unknown; held: boolean; onSelect: (entries: BacklogQueueEntry[]) => void; onStart: (item: BacklogItem, action: BacklogAction) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
+export function QueueView(props: { queue: BacklogQueue; maxRunners: number | null; items: BacklogItem[]; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; now: number; starting: number | null; onSave: (input: BacklogQueueInput) => unknown; held: boolean; onSelect: (entries: BacklogQueueEntry[]) => void; onStart: (item: BacklogItem, action: BacklogAction) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { queue, items } = props;
   const s = queueSections(queue, items);
+  // the concurrency field's text while it is edited: saved as soon as it is a whole number in the run slots' range; on blur it shows the saved value again
+  const [slots, setSlots] = useState(String(queue.concurrency));
+  useEffect(() => setSlots(String(queue.concurrency)), [queue.concurrency]);
+  const slotsOver = queueSlotsOver(queue.concurrency, props.maxRunners);
   // the waiting row being dragged — by its entry, with the waiting entries when it was taken, where the pointer
   // started, how far it moved, and the other rows' middles then
   const [drag, setDrag] = useState<{ key: string; keys: string[]; startY: number; dy: number; mid: number; mids: number[] } | null>(null);
@@ -217,16 +221,29 @@ export function QueueView(props: { queue: BacklogQueue; items: BacklogItem[]; in
             <span className="queue-switch-track" aria-hidden />
             {t(m.queueEnabled)}
           </label>
-          <label>
-            {t(m.queueConcurrency)}{" "}
-            <select data-queue-concurrency value={queue.concurrency} onChange={(e) => props.onSave({ concurrency: Number(e.target.value) as BacklogQueue["concurrency"] })}>
-              {[1, 2, 3].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
+          <span className="queue-slots" style={{ display: "inline-flex", flexDirection: "column" }}>
+            <span>
+              <label>
+                {t(m.queueConcurrency)}{" "}
+                <input
+                  type="number"
+                  data-queue-concurrency
+                  min={MAX_RUNNERS.min}
+                  max={MAX_RUNNERS.max}
+                  step={1}
+                  value={slots}
+                  onChange={(e) => {
+                    setSlots(e.target.value);
+                    const n = queueSlotsInput(e.target.value);
+                    if (n !== null && n !== queue.concurrency) props.onSave({ concurrency: n as BacklogQueue["concurrency"] });
+                  }}
+                  onBlur={() => setSlots(String(queue.concurrency))}
+                />
+              </label>
+              {props.maxRunners !== null && <span className="hint"> {t(m.queueSlotsLimit, { n: props.maxRunners })}</span>}
+            </span>
+            {slotsOver !== null && <span className="hint queue-slots-over">{t(m.queueSlotsOver, { n: slotsOver })}</span>}
+          </span>
           <span className="hint">{t(m.queueHow)}</span>
         </div>
         {/* the last decision in one line with its time; every reason folded */}
@@ -333,7 +350,7 @@ export function QueueView(props: { queue: BacklogQueue; items: BacklogItem[]; in
  * as it is until its answer. `sendChosen` (the selection bar) clears the selection at once, and a failed send puts it
  * back to press again. `held` is on from a place until every save sent is settled (heldWhilePlacing).
  */
-export function useQueueSave(deps: { setQueue: (f: (q: BacklogQueue | null) => BacklogQueue | null) => void; selected: BacklogQueueEntry[]; setSelected: (f: (s: BacklogQueueEntry[]) => BacklogQueueEntry[]) => void; onError: (msg: string) => void }) {
+export function useQueueSave(deps: { setQueue: (f: (q: BacklogQueue | null) => BacklogQueue | null) => void; setMaxRunners: (n: number | null) => void; selected: BacklogQueueEntry[]; setSelected: (f: (s: BacklogQueueEntry[]) => BacklogQueueEntry[]) => void; onError: (msg: string) => void }) {
   // the selection the bar sent, with the input it sent
   const barSent = useRef<{ input: BacklogQueueInput; chosen: BacklogQueueEntry[] } | null>(null);
   const [held, setHeld] = useState(false);
@@ -343,7 +360,8 @@ export function useQueueSave(deps: { setQueue: (f: (q: BacklogQueue | null) => B
         send: (input) => api.saveBacklogQueue(input),
         show: (f) => deps.setQueue(f),
         apply: (q, input) => (input.place ? q : { ...q, ...input }),
-        reread: () => api.backlogQueue(),
+        // the run slots' limit is read with the queue (the screen reads it on load too)
+        reread: () => api.backlogQueue().then((q) => (api.settings().then((st) => deps.setMaxRunners(st.maxRunners), () => deps.setMaxRunners(null)), q)),
         failed: (e, input) => (deps.onError(t(m.queueSaveFailed, { error: String((e as Error).message ?? e) })), barSent.current?.input === input && deps.setSelected((s) => selectedAfterFailure(barSent.current!.chosen, s))),
       }),
       setHeld,

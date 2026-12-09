@@ -2,6 +2,7 @@ import { isSupervised, restartArgv } from "../selfdev.ts";
 import type { ReleaseState } from "../promotion.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { hostToolsOf } from "../server/host-tools.ts";
+import { beginRestart } from "../server/helpers.ts";
 
 /** The routes under /api/daemon. */
 export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | "readJson" | "restarting" | "bad" | "db" | "selfdev" | "logOp" | "opts" | "json" | "broadcast" | "performRestart" | "releaseStatus" | "latestRelease" | "git" | "releaseReviewFor" | "cfg" | "busyTasks" | "promotionAsked" | "updatePressed" | "promotionHold" | "drainBusy" | "drainView" | "nextPromotionCheckAt" | "rechecking" | "tasks" | "startReleaseReview" | "askPromotion" | "latestOfSource" | "UPSTREAM_FAILED" | "clientOf" | "requestPromote" | "holdForRestart">): Routes {
@@ -38,9 +39,7 @@ export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | 
         const supervised = isSupervised();
         sc.logOp(req, srv, "daemon.restart", body.taskId ? { task: body.taskId } : {});
         if (sc.opts.dryRunRestart) return sc.json({ restarting: false, supervised, argv });
-        sc.restarting = true;
-        sc.broadcast({ type: "daemon.restarting" });
-        setTimeout(() => void sc.performRestart(argv, supervised, !!body.force), 200);
+        beginRestart(sc, argv, supervised, !!body.force);
         return sc.json({ restarting: true, supervised, argv }, 202);
       }),
     },

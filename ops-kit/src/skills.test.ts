@@ -1307,3 +1307,16 @@ test("skills: for a Task of the app an answer is a ## 回答 the app has on reco
   const read = (dir: string) => readdirSync(join(import.meta.dir, "..", dir), { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".md")).map((e) => readFileSync(join(e.parentPath, e.name), "utf8"));
   for (const text of [...read("skills"), ...read("processes")]) expect(text).not.toContain("最新の `## 回答`");
 });
+
+test("skills: a design choice is decided by the agent and not asked; an ask says what was assumed and what differed", () => {
+  const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
+  const rules = read("issue-workflow");
+  const asking = rules.slice(rules.indexOf("### 判断待ちの出し方"), rules.indexOf("#### 運用の確認"));
+  const row = asking.split("\n").find((line) => line.startsWith("| 実装の判断 |"))!;
+  expect(row).toContain("設計は聞かずに決め、理由を決定ログに");
+  expect(row).toContain("ゲートの鍵は聞く");
+  expect(asking).toMatch(/## 判断待ち\n\*\*背景\*\*: <何を想定し、何が違ったので聞くか>\n\*\*問い\*\*/);
+  for (const name of ["pbi-complete", "task-to-pr"]) expect({ name, asksDesign: read(name).includes("設計の選択") }).toEqual({ name, asksDesign: false });
+  const processes = join(import.meta.dir, "..", "processes");
+  for (const name of readdirSync(processes).filter((f) => f.endsWith(".md"))) expect({ name, asksDesign: /判断が要るもの（[^）]*設計の選択/.test(readFileSync(join(processes, name), "utf8")) }).toEqual({ name, asksDesign: false });
+});

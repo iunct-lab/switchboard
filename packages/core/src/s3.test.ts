@@ -1,7 +1,9 @@
 // test-reads: none
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
-import { awsS3, bucketFromParameter, memoryS3, runCommand, type AwsRun } from "./s3.ts";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { awsS3, bucketFromParameter, memoryS3, runCommand, uplinkStores, type AwsRun } from "./s3.ts";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -133,5 +135,27 @@ describe("the time limit of a request", () => {
     await awsS3("b", run, { timeoutMs: 1234 }).get("k");
     await awsS3("b", run).get("k");
     expect(seen).toEqual([{ timeoutMs: 1234 }, undefined]);
+  });
+});
+
+describe("the work machine's aws environment", () => {
+  test("uplinkStores with awsEnv runs aws with that profile, without the keys of this process's environment", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchboard-test-awsenv-"));
+    const saved = { PATH: process.env.PATH, AWS_ACCESS_KEY_ID: process.env.AWS_ACCESS_KEY_ID };
+    try {
+      const log = join(dir, "log");
+      writeFileSync(join(dir, "aws"), `#!/bin/sh\necho "$AWS_PROFILE \${AWS_ACCESS_KEY_ID:-none}" >> ${log}\necho bucket-x\n`);
+      chmodSync(join(dir, "aws"), 0o755);
+      process.env.PATH = `${dir}:${saved.PATH}`;
+      process.env.AWS_ACCESS_KEY_ID = "AKIA" + "FAKEFAKEFAKE0000";
+      const { s3 } = uplinkStores({ bucket: "", leaseCallTimeoutMs: 5000, uplinkCallTimeoutMs: 5000, awsEnv: { AWS_PROFILE: "switchboard-machine" } });
+      await s3.get("k").catch(() => undefined);
+      expect(readFileSync(log, "utf8").split("\n")[0]).toBe("switchboard-machine none");
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.AWS_ACCESS_KEY_ID === undefined) delete process.env.AWS_ACCESS_KEY_ID;
+      else process.env.AWS_ACCESS_KEY_ID = saved.AWS_ACCESS_KEY_ID;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

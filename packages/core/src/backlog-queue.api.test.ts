@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, BacklogQueue, RunnerAdapter, Task } from "@switchboard/protocol";
+import { MAX_RUNNERS } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { saveQueue } from "./backlog-queue.ts";
@@ -126,6 +127,16 @@ test("startFromQueue: concurrency 2 starts two, and no third", async () => {
   await putQueue(base, { concurrency: 2 });
   await until(async () => (await getQueue(base)).lastNote === "同時に動かす数 2 に達している");
   expect((await getQueue(base)).lastNote).toBe("同時に動かす数 2 に達している");
+});
+
+test("startFromQueue: concurrency 5 starts five, one in each of five workspaces", async () => {
+  const names = ["w1", "w2", "w3", "w4", "w5"];
+  const { base, ids } = await threeWorkspaces(holdingClaude().adapter, undefined, fakeGh().gh, names);
+  expect((await putQueue(base, { enabled: true, concurrency: 5, items: names.map((n) => ({ workspaceId: ids[n]!, number: 304 })) })).status).toBe(200);
+  await until(() => startedTasks().length === 5);
+  await until(async () => (await getQueue(base)).lastNote === "同時に動かす数 5 に達している");
+  expect(startedTasks().map((t) => t.workspaceId).sort()).toEqual(names.map((n) => ids[n]!).sort());
+  expect(startedTitles()).toEqual(names.map(() => "#304 実装"));
 });
 
 test("startFromQueue: a head waiting for a PR still open is left and named as backlog-next names it; the second starts", async () => {
@@ -407,6 +418,16 @@ test("PUT queue: items and add together is 400 and the stored queue stays", asyn
   expect(await getQueue(base)).toEqual(before);
   expect((await putQueue(base, { add: queueOf(308) })).status).toBe(200);
   expect((await getQueue(base)).items).toEqual(queueOf(304, 308));
+});
+
+test("PUT queue: concurrency 5 is saved and read back; 0 and the run slots' upper end + 1 are 400; a saved 2 reads back as 2", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  expect((await putQueue(base, { concurrency: 5 })).status).toBe(200);
+  expect((await getQueue(base)).concurrency).toBe(5);
+  for (const concurrency of [0, MAX_RUNNERS.max + 1]) expect((await putQueue(base, { concurrency })).status).toBe(400);
+  expect((await getQueue(base)).concurrency).toBe(5);
+  saveQueue(core!.db, { concurrency: 2 });
+  expect((await getQueue(base)).concurrency).toBe(2);
 });
 
 test("PUT queue place: the named PBI goes first or last, a PBI whose stage Task runs keeps its place, a row added before the place stays, and another workspace's same number is another row", async () => {

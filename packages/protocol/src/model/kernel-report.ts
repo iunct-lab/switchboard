@@ -26,3 +26,10 @@ export type Stratum = {
 
 /** One row of the "選び方の成績" table: how a kind of reason fared (see `reasonGroup` in the core). */
 export type ChoiceScore = { group: string; chosen: number; returned: number; merged: number };
+
+/**
+ * `GET /api/kernel-report`: the strata and the choice scores of a window of the Tasks (`days` is 7, 30 or 90), of one workspace
+ * (`workspaceId`) or all of them (null). A stratum's `title` is its process candidate's title, read from the meta checkout's
+ * `ops-kit/processes`; absent when that checkout is not there or the candidate is not named.
+ */
+export type KernelReportView = { days: 7 | 30 | 90; workspaceId: string | null; now: number; since: number; tasks: number; strata: Array<Stratum & { title?: string }>; choices: ChoiceScore[] };

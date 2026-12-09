@@ -1,4 +1,4 @@
-import type { CliRollbackResult, CliUpdateRunner, CliUpdateState, RunnerCommand, RunnerId, RunnerInfo } from "@switchboard/protocol";
+import type { CliRollbackResult, CliUpdateRunner, CliUpdateState, RunnerCommand, RunnerId, RunnerInfo, Task } from "@switchboard/protocol";
 import { type LoginMode } from "../login.ts";
 import type { PromotionDrain, ReleaseStatus } from "../release.ts";
 import { loginPath } from "../loginRow.ts";
@@ -44,13 +44,42 @@ export interface Health {
   routing?: { llm: { enabled: boolean; runner: RunnerId; model: string; available: boolean } };
   mcp: { base: string };
   /** What this distribution of the daemon can do. pty = the terminal tab. */
-  features?: { pty: boolean };
+  features?: { pty: boolean; workMachines?: boolean };
   /** A problem with the cloud host's daily history archive (packages/core/src/archive-status.ts); null when there is none. */
   archive?: { kind: "failed" | "stuck" | "stale"; at: number; detail?: string } | null;
   /** A promotion that holds new turns back until the Tasks a restart would cut have stopped, one whose restart was asked for, or one whose hold ended at its limit (release.ts `drainBanner`). */
   promotionDrain?: PromotionDrain;
   /** Deltas a work machine sent that this instance cannot take in yet: the sender's database (`theirs`) is newer than this one (`ours`). Empty or absent = none. */
   uplinkSkipped?: Array<{ machine: string; theirs: number; ours: number }>;
+}
+
+/** One machine of `GET /api/work-machines` (mirrors packages/core/src/work-machine-bundle.ts; never a key). */
+export interface WorkMachineRow {
+  name: string;
+  repos: string[];
+  bucket: string;
+  region: string;
+  /** "bundled": the keys wait for their pickup; "picked": they were handed over. */
+  state: "bundled" | "picked";
+  at: number;
+  checks?: { passed: number; total: number; failed: number[] };
+}
+
+/** The PC's own connection (packages/core/src/server/work-machine-connect.ts). */
+export interface WorkMachineConnection {
+  state: "none" | "waiting" | "connected" | "failed";
+  instanceUrl: string | null;
+  machine: string | null;
+  mark: string | null;
+  until: number | null;
+  reason: string | null;
+}
+
+/** What `GET /api/work-machines` answers: `pc` on a work machine (its card is the connection), `instance` otherwise. */
+export interface WorkMachinesView {
+  side: "instance" | "pc";
+  machines: WorkMachineRow[];
+  connection: WorkMachineConnection;
 }
 
 /** The calls of this group; `api` (index.ts) holds every group's. */
@@ -76,5 +105,17 @@ export const daemonApi = {
   restartDaemon: (taskId?: string, force = false) => req<{ restarting: boolean; supervised: boolean; argv: string[] }>("/api/daemon/restart", { method: "POST", body: JSON.stringify({ taskId, force }) }),
   release: () => req<ReleaseStatus>("/api/daemon/release"),
   recheckRelease: (promote = false) => req<{ started: "review"; tag: string }>("/api/daemon/release/review", { method: "POST", ...(promote ? { body: JSON.stringify({ promote: true }) } : {}) }),
+  /** The machines of this instance and this PC's connection (read when the card opens, and every few seconds while a connect waits). */
+  workMachines: () => req<WorkMachinesView>("/api/work-machines"),
+  /** 作業マシンを足す: starts one Task that runs `work-machine add`; the answer is that Task. `repos` is `owner/name` joined by `+`. */
+  addWorkMachine: (machine: string, repos: string) => req<Task>("/api/work-machines", { method: "POST", body: JSON.stringify({ machine, repos }) }),
+  /** 外す: starts one Task that runs `work-machine remove`. */
+  removeWorkMachine: (name: string) => req<Task>(`/api/work-machines/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  /** The approval screen's 「<machine> としてつなぐ」: binds the PC's pairing hash to the machine for 10 minutes. */
+  pairWorkMachine: (name: string, hash: string) => req<{ until: number }>(`/api/work-machines/${encodeURIComponent(name)}/pair`, { method: "POST", body: JSON.stringify({ hash }) }),
+  /** インスタンスにつなぐ (on the PC): the answer carries the pair URL to open on the instance. */
+  connectWorkMachine: (instanceUrl: string) => req<{ pairUrl: string; mark: string; until: number }>("/api/work-machines/connect", { method: "POST", body: JSON.stringify({ instanceUrl }) }),
+  /** やめる while waiting, and インスタンスから外れる once connected: both put the PC back to running alone. */
+  disconnectWorkMachine: () => req<{ state: "none" }>("/api/work-machines/connection", { method: "DELETE" }),
   promote: (commit: string, force = false) => req<{ started: string; commit: string }>("/api/daemon/promote", { method: "POST", body: JSON.stringify({ commit, force }) }),
 };

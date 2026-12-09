@@ -50,6 +50,8 @@ import { pathToWrite, viewFromPath } from "./route.ts";
 import { OpenIssue } from "./issueLink.ts";
 import { rememberRunnerLabels } from "./runners.ts";
 import type { FeedbackTarget } from "./feedbackTarget.ts";
+import { WorkMachinePair } from "./components/WorkMachinePair.tsx";
+import { pairRouteOf } from "./workMachines.ts";
 
 /** The screen the URL names (/approvals is the phone app's start), else Home. */
 const screenAt = (): View => viewFromPath(location.pathname) ?? { name: "home" };
@@ -594,6 +596,26 @@ export function App() {
   shown.current = view.name === "task" ? openTaskShown(shown.current, view.id, current?.task) : undefined;
   const currentTask = view.name === "task" && !missing.has(view.id) ? shown.current : undefined;
   const runnerOk = useMemo(() => new Set((health?.runners ?? []).filter((r) => r.available).map((r) => r.id)), [health]);
+
+  // the approval screen a PC's 「インスタンスにつなぐ」 opens (docs/design/work-machine.md, section 10): drawn only where the setup is on
+  const pairHash = pairRouteOf(health, location.hash);
+  if (pairHash) {
+    return (
+      <div className="app">
+        <RecentCheck />
+        {/* this screen stands outside the main layout, so it draws the error banner itself (a refused pair, a failed load) */}
+        {error && (
+          <div className="banner error" role="alert">
+            {error}
+            <button className="ghost" onClick={() => setError(null)}>
+              {t(home.close)}
+            </button>
+          </div>
+        )}
+        <WorkMachinePair hash={pairHash} onError={setError} onDone={() => { history.replaceState(history.state, "", location.pathname + location.search); setView({ name: "home" }); }} />
+      </div>
+    );
+  }
 
   return (
     <OpenIssue.Provider value={openIssue}>

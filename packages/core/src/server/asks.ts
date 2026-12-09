@@ -32,6 +32,7 @@ import { closedHits, noticeAsks, type NoticeRecord } from "../asks-notices.ts";
 import { boundsOf, metStopOf, metStopsOf, readWaitFiles, refreshTaskWaits, stoppedWait, stopsOfWait, WAIT_CLEAR_CHOICE, WAIT_CONTINUE_CHOICE, WAIT_CONTINUED_ACTION, WAIT_KEPT_ACTION, WAIT_STOP_CHOICE, WAIT_STOPPED_ACTION, waitAnswerAction, waitMetOfAskId, waitOfAskId, waitsDirOf, wokenCutStops } from "../waits.ts";
 import { checkPolicy, matchPolicies, readPolicies, recordUse, subjectChanges, writePolicies } from "../policies.ts";
 import { listRefusedDeltas } from "../uplink-s3.ts";
+import { listWorkMachines } from "../work-machine-bundle.ts";
 import { listRefused } from "../backlog-upbox.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
 
@@ -89,7 +90,7 @@ export const tieAnswers = (sc: Pick<ServerContext, "db">, all: Ask[]) => {
  * The daemon's notices from the current state: a workspace a Task cannot use (a rebuild that cloned it
  * from elsewhere, or could not). Their first sight and resolution are kept in one setting, written only when they move.
  */
-export const currentNotices = (sc: Pick<ServerContext, "db" | "opts" | "NOTICES_KEY" | "promotionHold" | "busyTasks" | "drainHold" | "promotionDrain" | "metaWorkspace">, now: number, batches: AskBatch[], asks: Ask[]): Ask[] => {
+export const currentNotices = (sc: Pick<ServerContext, "db" | "cfg" | "opts" | "NOTICES_KEY" | "promotionHold" | "busyTasks" | "drainHold" | "promotionDrain" | "metaWorkspace">, now: number, batches: AskBatch[], asks: Ask[]): Ask[] => {
   let unusable: ReturnType<typeof unusableWorkspaces> = [];
   try {
     unusable = unusableWorkspaces(sc.db, sc.opts.gitOrigin);
@@ -123,7 +124,9 @@ export const currentNotices = (sc: Pick<ServerContext, "db" | "opts" | "NOTICES_
     const done = sc.db.lastCliUpdate(runner, "installed");
     return r && !(done && done.id > r.id) ? [{ runner, version: r.toVersion, reason: r.reason, current: r.fromVersion, at: r.at }] : [];
   });
-  const noticed = noticeAsks({ unusable, scans, windows, promotions, drain, tagCi, disk, refused, cliRefused, now }, had);
+  // a work machine's first intake that failed its memory check (its record's item 5; a machine with no record has none)
+  const firstIntake = listWorkMachines(sc.cfg.home).flatMap((m) => { const c = m.checks?.find((x) => x.item === 5); return c && !c.ok ? [{ machine: m.name, at: c.at }] : []; });
+  const noticed = noticeAsks({ unusable, scans, windows, promotions, drain, tagCi, disk, refused, firstIntake, cliRefused, now }, had);
   if (noticed.record !== had) sc.db.setSetting(sc.NOTICES_KEY, noticed.record);
   return noticed.asks;
 };

@@ -12,6 +12,8 @@ export const NO_PROVENANCE = "記録なし";
 /** Provenance recorded, but no process candidate named (a Task typed on Home): not the same as no record. */
 export const NO_PROCESS = "候補なし";
 export const SKILLS_PREFIX = 8;
+/** How many keys (window × workspace) the API holds its kernel report for at once: the three windows times the workspaces the screen asks for. */
+export const KERNEL_REPORT_KEYS = 12;
 
 /** The words a button writes as its reason; `backlog stage <x>` (the stage buttons) is read by its prefix. */
 const isButton = (reason: string) => reason === "direct button" || reason === "baseline button" || reason === "drive button" || reason === "bundle button" || reason.startsWith("backlog stage ");

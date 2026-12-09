@@ -1380,6 +1380,17 @@ describe("noticeAsks", () => {
     expect(more.asks).toEqual([expect.objectContaining({ state: "open", question: "作業場 pc1 から届いたもの 1 件を取り込まなかった", reason: "backlog/pc1/000000000007.json: pc1 is not registered for acme/secret" })]);
   });
 
+  test("noticeAsks: a work machine whose first intake failed the memory check is told once per failed check — closed by dismiss, open again for a later failure", () => {
+    const t0 = 1_000_000;
+    const first = noticeAsks({ unusable: [], firstIntake: [{ machine: "pc1", at: t0 }], now: t0 + 10 }, {});
+    expect(first.asks).toEqual([expect.objectContaining({ id: `notice:uplink-memory:pc1@${t0 + 10}`, kind: "notice", state: "open", question: "作業場 pc1 の最初の取り込みがメモリの上限を超えた", answers: ["dismiss"] })]);
+    const key = "uplink-memory:pc1";
+    const closed = { ...first.record, [key]: { ...first.record[key]!, dismissed: closedHits(first.record[key]!), closed: true, resolvedAt: t0 + 20 } };
+    expect(noticeAsks({ unusable: [], firstIntake: [{ machine: "pc1", at: t0 }], now: t0 + 30 }, closed).asks).toEqual([]);
+    // a later failed check (another time) is told again
+    expect(noticeAsks({ unusable: [], firstIntake: [{ machine: "pc1", at: t0 + 40 }], now: t0 + 50 }, closed).asks).toEqual([expect.objectContaining({ state: "open" })]);
+  });
+
   test("noticeAsks: a host CLI version not put in is told per runner with the reason in words — closed by dismiss for that version, open again for a newer one, resolved once one went in", () => {
     const t0 = 1_000_000;
     const c1 = { runner: "claude", version: "2.5.0", reason: "mismatch: 2.5.0: the checksum for linux-arm64 is not a sha256", current: "2.4.0", at: t0 };
