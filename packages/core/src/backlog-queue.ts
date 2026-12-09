@@ -93,16 +93,18 @@ export function pruneClosed(queue: BacklogQueue, closed: (e: BacklogQueueEntry) 
  * The queue with each request that its 計画 Task made PBIs of taken out and those PBIs put in its place, in the order
  * `derivedOf` gives them (`numbers`, made in order), in the request's workspace. The request goes to `ended` as
  * "derived", with `title`. An entry `derivedOf` answers null for, or with no PBI, stays. A PBI already queued stays
- * where it is first (`unique`). Returns the same object when nothing moved.
+ * where it is first (`unique`). A PBI the person took out (`ended` as "removed") is not put back, so a request whose
+ * PBIs were all taken out goes with none of them. Returns the same object when nothing moved.
  */
 export function withDerived(queue: BacklogQueue, derivedOf: (e: BacklogQueueEntry) => { title: string; numbers: number[] } | null, now = Date.now()): BacklogQueue {
   const ended: BacklogQueueEnded[] = [];
+  const removed = new Set(queue.ended.filter((x) => x.reason === "removed").map(keyOf));
   const items = unique(
     queue.items.flatMap((e) => {
       const d = derivedOf(e);
       if (!d || !d.numbers.length) return [e];
       ended.push({ workspaceId: e.workspaceId, number: e.number, title: d.title, at: now, reason: "derived" });
-      return d.numbers.map((number) => ({ workspaceId: e.workspaceId, number }));
+      return d.numbers.map((number) => ({ workspaceId: e.workspaceId, number })).filter((x) => !removed.has(keyOf(x)));
     }),
   );
   return ended.length ? { ...queue, items, ended: withEnded(queue.ended, ended) } : queue;

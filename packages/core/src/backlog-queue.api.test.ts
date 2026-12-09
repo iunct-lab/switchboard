@@ -532,6 +532,27 @@ test("backlog queue: a request whose 計画 Task made PBIs gives its place to th
   expect(q.ended[0]).toMatchObject({ workspaceId: metaId(), number: 302, reason: "derived" });
 }, 30_000);
 
+test("backlog queue: a PBI taken out of the queue is not put back when its request gives its place to the PBIs made", async () => {
+  const made = { numbers: [] as number[] };
+  const base = await boot(derivedGh(made), holdingClaude().adapter);
+  closeTried();
+  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
+  // 312 is queued, then taken out before the request's Task ends
+  await putQueue(base, { items: queueOf(302, 304, 312) });
+  await putQueue(base, { items: queueOf(302, 304) });
+  await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
+  await until(() => startedTasks().some((t) => t.stage?.issue === 302));
+  const task = startedTasks().find((t) => t.stage?.issue === 302)!;
+  made.numbers = [311, 312];
+  await refreshed(base);
+  await fetch(`${base}/api/tasks/${task.id}/abort`, { method: "POST" });
+  await until(async () => (await getQueue(base)).ended.some((e) => e.number === 302));
+  const q = await getQueue(base);
+  expect(q.items).toEqual([...queueOf(311), ...queueOf(304)]);
+  expect(q.ended.find((e) => e.number === 312)).toMatchObject({ reason: "removed" });
+  await until(async () => ((await getQueue(base)).lastNote ?? "").includes("キューから外してある #312 は入れない"));
+}, 30_000);
+
 test("startFromQueue: a workspace at its implement limit is skipped; the next workspace's PBI starts, and the note names the wait", async () => {
   const { base, ids } = await threeWorkspaces(holdingClaude().adapter, undefined, moreReadyGh(305, 306));
   // lib (A) has 304 and 305 queued with its limit 1; app (B) has 306. The queue's order is A1, A2, B1
