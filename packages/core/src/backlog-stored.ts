@@ -136,6 +136,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   if (!source || fetchedAt === null) return { fetchedAt: null, items: [], changes: [] };
   const records = shownRecords(db, source);
   const ops = db.listPendingBacklogOperations(source);
+  const madeHere = db.listBacklogCreateTargets(source);
   const repoSync = db.getBacklogRepository(source);
   const now = opts.now ?? Date.now();
   const issues = new Map<number, BacklogIssueData>();
@@ -206,6 +207,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
     };
     const item = toItem(raw, source.project.number, ws);
     if (!item) continue;
+    item.createdInApp = madeHere.has(readOf.get(i.number)?.externalId ?? "");
     // as times: GitHub's `…:00Z` and a written `…:00.500Z` do not sort as text
     item.commentedAt = (comments.get(i.number) ?? []).reduce<string | null>((a, c) => (a === null || Date.parse(c.createdAt) > Date.parse(a) ? c.createdAt : a), null);
     const read = readOf.get(i.number);

@@ -10,6 +10,7 @@ import { loadProcess } from "../process-defs.ts";
 import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { syncsGithub } from "../backlog-gh.ts";
+import { selfResumedStageTask } from "../depends-resume.ts";
 import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, startTitle } from "../backlog-prompt.ts";
 import { screenAnswer } from "../backlog-edit.ts";
 import { readAutoHeld } from "../backlog-stored.ts";
@@ -156,8 +157,9 @@ export const autoHeldOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: B
 
 /**
  * Starts one stage Task of an Issue: the button, backlog-next and the resume after an answer all come here, so
- * the same Issue never has two. A running / waiting one is answered instead of a second; nothing awaits between that
- * check and the Task's creation in startMetaTask, so a second start of the same Issue always finds the first one.
+ * the same Issue never has two. A running / waiting one is answered instead of a second; a stage Task waiting for a
+ * date or a promotion that the app itself sends its turn for is answered too, with what it awaits (`awaits`);
+ * nothing awaits between that check and the Task's creation in startMetaTask, so a second start of the same Issue always finds the first one.
  */
 export const startStage = async <A extends true | undefined = undefined>(sc: Pick<ServerContext, "startMetaTask" | "leaseRepository" | "leases" | "activeStageTask" | "db" | "noteMergeGrant" | "settings" | "completeTaskModelFor">, input: {
   ws: Workspace;
@@ -176,7 +178,7 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
    */
   auto?: A;
   extra?: Pick<Parameters<typeof sc.startMetaTask>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner">;
-}): Promise<{ task: Task } | { active: Task } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)> => {
+}): Promise<{ task: Task } | { active: Task; awaits?: string[] } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)> => {
   const { ws, item, action } = input;
   // before the lease, so a held start takes nothing and gives nothing back
   if (input.auto) {
@@ -206,6 +208,8 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   }
   const active = sc.activeStageTask(ws.id, item.number);
   if (active) return { active };
+  const waiting = selfResumedStageTask(sc.db, ws.id, item.number, Date.now());
+  if (waiting) return { active: waiting.task, awaits: waiting.awaits };
   const other = otherRepo(input.meta, ws);
   // the person's newest answer on the screen goes in as their words
   const source = action === "check" ? null : sc.db.getWorkspaceBacklogSource(ws.id);

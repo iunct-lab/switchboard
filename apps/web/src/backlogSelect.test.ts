@@ -17,6 +17,11 @@ describe("backlog selection", () => {
     expect(Object.keys(input)).toEqual(["place"]);
   });
 
+  test("queuePlaceInput sends a queued row as the queue holds it: an auto row keeps its mark, a row waiting for its number its local id", () => {
+    const q = { items: [{ workspaceId: "ws_a", number: 1 }, { workspaceId: "ws_a", number: null, localId: "loc", auto: true }], ended: [] } as unknown as BacklogQueue;
+    expect(queuePlaceInput(q, [{ workspaceId: "ws_a", number: null, localId: "loc" }], "first")).toEqual({ place: { entries: [{ workspaceId: "ws_a", number: null, localId: "loc", auto: true }], at: "first" } });
+  });
+
   test("queuePlaceInput はキューの外の組を選んだ順で後ろに並べ、末尾への指定を渡す", () => {
     const q = queue(["ws_a", 1], ["ws_a", 2]);
     expect(queuePlaceInput(q, [e("ws_b", 9), e("ws_a", 2), e("ws_a", 7)], "last")).toEqual({ place: { entries: [e("ws_a", 2), e("ws_b", 9), e("ws_a", 7)], at: "last" } });

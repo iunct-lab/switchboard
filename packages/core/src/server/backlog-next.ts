@@ -5,7 +5,7 @@ import { fmtTime } from "../ratelimit.ts";
 import { type BacklogNextResult, Scheduler } from "../scheduler.ts";
 import { scanAllRepos } from "../secretscan.ts";
 import { listProcesses } from "../process-defs.ts";
-import { readQueue } from "../backlog-queue.ts";
+import { numbersOf, readQueue } from "../backlog-queue.ts";
 import { allocationOf, sweepOrder, weekWindowStart } from "../allocation.ts";
 import { askWithdrawnPrereqs } from "../backlog-waits.ts";
 import { gateHeldIn, notGateHeld, onGateLine, GATE_LINE, plannedResumeIn, claimedIn, checksOnlyIn, checkingIn, flowShareHeldIn, maintenanceHeldIn, plannedResumeLine, checksOnlyLine, claimedLine, checkingLine, pickNext, dueSoonOf, replyWaitingIn, overlapIn, QUOTA_FULL, unchangedIn, heldIn, onHoldIn, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, allocationHeldLines, type AllocationHold, flowStopped, type FlowLimit } from "../backlog-pick.ts";
@@ -94,7 +94,7 @@ export const readFlowLimit = async (sc: Pick<ServerContext, "settings" | "db" | 
   const queue = readQueue(sc.db);
   const workspaces: BacklogAllocation["flowLimit"]["workspaces"] = [];
   for (const ws of sc.db.listWorkspaces().filter((w) => sc.backlogReads(w) && existsSync(w.path))) {
-    const order = queue.enabled ? queue.items.filter((e) => e.workspaceId === ws.id).map((e) => e.number) : undefined;
+    const order = queue.enabled ? numbersOf(queue.items.filter((e) => e.workspaceId === ws.id)) : undefined;
     const all = sc.withActive({ fetchedAt: 0, items: (await sc.storedBacklogReleased(ws)).items, errors: [], changes: [], syncs: [] }).items;
     const counted = flowCounted(all, order).map((i) => i.number);
     const held = flowHeldIn(order ? all.filter((i) => order.includes(i.number)) : all, "implement", flowLimitOf(limit, counted, 0)).map((i) => i.number);
@@ -185,7 +185,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   // with the queue on, the 計画 slot leaves out the PBIs and requests the queue holds: the queue starts their 計画 Tasks in its order
   const queuedIn = (ws: Workspace): Set<number> => {
     const q = readQueue(sc.db);
-    return new Set(q.enabled ? q.items.filter((e) => e.workspaceId === ws.id).map((e) => e.number) : []);
+    return new Set(q.enabled ? numbersOf(q.items.filter((e) => e.workspaceId === ws.id)) : []);
   };
   // the items a slot may pick from: the 計画 slot's are without the queued ones
   const forSlot = (ws: Workspace, items: BacklogItem[], slot: Slot): BacklogItem[] => {
@@ -350,7 +350,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
       }
       // its stage Task started after GitHub was read (a button, an answer's resume): the slot's next item instead
       if ("active" in t) {
-        skipped.push(`${ws.name}: #${next.item.number} は工程 Task が動いている`);
+        skipped.push(t.awaits ? `${ws.name}: #${next.item.number} は工程 Task ${t.active.id} が待っている（${t.awaits.join("・")}）` : `${ws.name}: #${next.item.number} は工程 Task が動いている`);
         continue;
       }
       if ("error" in t) {

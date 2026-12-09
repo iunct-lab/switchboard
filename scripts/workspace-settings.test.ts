@@ -47,6 +47,6 @@ test("the daemon's writer and this reader agree on the place and the index's sha
   const home = join(W, "home2");
   const repo = join(W, "app");
   mkdirSync(repo);
-  core.writeWorkspaceConfigs(home, [{ id: "ws_9", name: "app", path: repo, kind: "repo", createdAt: 0, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false, devFlow: true, config: '{"ci":{"steps":[{"run":"make"}]}}\n' }]);
+  core.writeWorkspaceConfigs(home, [{ id: "ws_9", name: "app", path: repo, kind: "repo", createdAt: 0, backlog: "github", sweep: { implement: 1, plan: 1 }, allocation: { share: null, mode: "continuing" }, issueArtifacts: false, devFlow: true, queueCreated: false, config: '{"ci":{"steps":[{"run":"make"}]}}\n' }]);
   expect(workspaceSettingsOf(repo, { SWITCHBOARD_HOME: home })).toEqual({ name: "app", file: core.workspaceConfigFile(home, "ws_9") });
 });

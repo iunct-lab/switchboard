@@ -316,7 +316,7 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
   const confirmed = new Set(confirmationsOf(raw.body).map((c) => c.n));
   const confirmations = confirmationsOf(raw.body).filter((c) => progress.asked.includes(c.n));
   return {
-    number: raw.number, title: raw.title, url: raw.url, type: pbi ? "pbi" : "request", stage,
+    number: raw.number, title: raw.title, url: raw.url, type: pbi ? "pbi" : "request", createdInApp: false, stage,
     priority: field(raw, project, "Priority")?.name ?? null,
     storyPoints: field(raw, project, "Story Points")?.number ?? null,
     createdAt: raw.createdAt,

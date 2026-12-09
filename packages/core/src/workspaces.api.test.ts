@@ -148,4 +148,49 @@ describe("core daemon", () => {
       rmSync(h, { recursive: true, force: true });
     }
   });
+
+  test("workspace queueCreated: off by default, PATCH on its own, survives reopening the DB, and a table without queue_created gains it as 0", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-queue-created-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, gh: NO_GH });
+    try {
+      const b = `http://127.0.0.1:${c.server.port}`;
+      const list = () => fetch(`${b}/api/workspaces`).then((r) => r.json() as Promise<Array<{ id: string; queueCreated: boolean }>>);
+      const ws = (await list())[0]!;
+      expect(ws.queueCreated).toBe(false);
+      const patch = (body: unknown, id = ws.id) => fetch(`${b}/api/workspaces/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect((await patch({ queueCreated: true }).then(j)).queueCreated).toBe(true);
+      expect((await list()).find((w) => w.id === ws.id)!.queueCreated).toBe(true);
+      expect((await patch({ queueCreated: false }).then(j)).queueCreated).toBe(false);
+      for (const bad of ["true", 1, null]) expect((await patch({ queueCreated: bad })).status).toBe(400);
+      expect((await patch({ queueCreated: true, devFlow: true })).status).toBe(400);
+      expect((await patch({ queueCreated: true, issueArtifacts: false })).status).toBe(400);
+      expect((await patch({ queueCreated: true, sweep: { plan: 1 } })).status).toBe(400);
+      expect((await patch({ devFlow: true, queueCreated: true })).status).toBe(400);
+      expect((await patch({ queueCreated: true }, "ws_none")).status).toBe(404);
+      expect((await list()).find((w) => w.id === ws.id)!.queueCreated).toBe(false);
+      expect((await patch({ queueCreated: true }).then(j)).queueCreated).toBe(true);
+    } finally {
+      await c.stop();
+    }
+    const db = new Db(join(h, "switchboard.db"));
+    try {
+      expect(db.listWorkspaces()[0]!.queueCreated).toBe(true);
+    } finally {
+      db.close();
+    }
+    const migrated = join(h, "migrated.db");
+    const first = new Db(migrated);
+    first.upsertWorkspace({ name: "app", path: h, kind: "repo" });
+    first.close();
+    const raw = new Database(migrated);
+    raw.exec("ALTER TABLE workspaces DROP COLUMN queue_created");
+    raw.close();
+    const again = new Db(migrated);
+    try {
+      expect(again.listWorkspaces().map((w) => w.queueCreated)).toEqual([false]);
+    } finally {
+      again.close();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,10 +1,10 @@
 import { decidesNothing } from "../machine.ts";
 import { existsSync } from "node:fs";
 import { type BacklogQueue, type BacklogQueueEntry, BacklogAction, type BacklogItem, type Task, type Workspace } from "@switchboard/protocol";
-import { noteQueue, pruneClosed, QUEUE_KEY, readQueue, withDerived } from "../backlog-queue.ts";
+import { noteQueue, numbered, numbersOf, pruneClosed, QUEUE_KEY, readQueue, withDerived } from "../backlog-queue.ts";
 import { pickNext, notGateHeld, onGateLine, GATE_LINE, dueSoonOf, isUnblocked, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, flowStopped, flowOutsideQueueLine, type FlowLimit } from "../backlog-pick.ts";
 import { listProcesses } from "../process-defs.ts";
-import { storedIssueHeads, canStartStoredBacklog } from "../backlog-stored.ts";
+import { readStoredIssue, storedIssueHeads, canStartStoredBacklog } from "../backlog-stored.ts";
 import { overlapLinesUnder, swapOverlapLines } from "../backlog-overlap.ts";
 import { SLOT_OF_ACTION } from "../backlog-item.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
@@ -12,23 +12,28 @@ import { resumeDepends } from "../depends-resume.ts";
 import { nextStall, stallHolders } from "../queue-stall.ts";
 
 /**
- * A queued PBI's stored Issue: its title, and whether it is closed; null when not stored. Made once per call that
- * looks up several rows, so a workspace's Issues are read once, not once per row.
+ * A queued PBI's stored Issue: its title, and whether it is closed; null when not stored, or the row waits for its number
+ * (`number` null: not read). Made once per call that looks up several rows, so a workspace's Issues are read once, not once per row.
  */
 export const queuedIssues = (sc: Pick<ServerContext, "db">) => {
   const heads = new Map<string, ReturnType<typeof storedIssueHeads>>();
-  return (e: { workspaceId: string; number: number }) => {
+  return (e: { workspaceId: string; number: number | null }) => {
+    if (e.number === null) return null;
     if (!heads.has(e.workspaceId)) heads.set(e.workspaceId, storedIssueHeads(sc.db, { id: e.workspaceId }));
     return heads.get(e.workspaceId)!.get(e.number) ?? null;
   };
 };
 
-/** The stored queue without the PBIs whose stored Issue is closed: those go to its `ended`, stored. Read and written at once, no wait between. */
+/**
+ * The stored queue without the PBIs whose stored Issue is closed: those go to its `ended`, stored. A row waiting for its
+ * number takes it when its stored Issue has one (GitHub numbered it), in its place. Read and written at once, no wait between.
+ */
 export const prunedQueue = (sc: Pick<ServerContext, "db" | "queuedIssues">): BacklogQueue => {
-  const queue = readQueue(sc.db);
+  const stored = readQueue(sc.db);
+  const queue = numbered(stored, (e) => readStoredIssue(sc.db, { id: e.workspaceId }, e.localId!)?.issue.number || null);
   const issueOf = sc.queuedIssues();
   const pruned = pruneClosed(queue, (e) => ((i) => (i?.state === "CLOSED" ? { title: i.title } : null))(issueOf(e)));
-  if (pruned !== queue) sc.db.setSetting(QUEUE_KEY, pruned);
+  if (pruned !== stored) sc.db.setSetting(QUEUE_KEY, pruned);
   return pruned;
 };
 
@@ -75,7 +80,8 @@ const QUEUE_ACTIONS: BacklogAction[] = BacklogAction.options.filter((a) => a !==
 
 /** The queue's PBIs' stage Tasks of QUEUE_ACTIONS running / waiting (a button's too): they take the concurrency's places. */
 export const queueRunning = (sc: Pick<ServerContext, "queueKey" | "db">, queue: BacklogQueue) => {
-  const queued = new Set(queue.items.map((e) => sc.queueKey(e.workspaceId, e.number)));
+  // a row waiting for its number has no stage Task yet, so none is counted for it
+  const queued = new Set(queue.items.flatMap((e) => (e.number === null ? [] : [sc.queueKey(e.workspaceId, e.number)])));
   return (
     sc.db.listActiveStageTasks().filter((t) => t.workspaceId && QUEUE_ACTIONS.includes(t.stage!.action) && queued.has(sc.queueKey(t.workspaceId, t.stage!.issue))).length
   );
@@ -86,7 +92,7 @@ export const queueRunning = (sc: Pick<ServerContext, "queueKey" | "db">, queue: 
  * these, and no other slot's (a 計画 Task is not counted).
  */
 export const queueRunningIn = (sc: Pick<ServerContext, "queueKey" | "db">, queue: BacklogQueue, workspaceId: string) => {
-  const queued = new Set(queue.items.filter((e) => e.workspaceId === workspaceId).map((e) => sc.queueKey(e.workspaceId, e.number)));
+  const queued = new Set(queue.items.flatMap((e) => (e.workspaceId === workspaceId && e.number !== null ? [sc.queueKey(e.workspaceId, e.number)] : [])));
   return sc.db
     .listActiveStageTasks()
     .filter((t) => t.workspaceId === workspaceId && SLOT_OF_ACTION[t.stage!.action] === "implement" && queued.has(sc.queueKey(workspaceId, t.stage!.issue))).length;
@@ -111,11 +117,12 @@ const replaceDerived = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: Ba
   let heads: ReturnType<typeof storedIssueHeads> | null = null;
   const replaced: Array<{ number: number; numbers: number[] }> = [];
   const derivedOf = (e: BacklogQueueEntry) => {
-    if (e.workspaceId !== ws.id || sc.db.activeStageTask(ws.id, e.number)) return null;
+    if (e.number === null || e.workspaceId !== ws.id || sc.db.activeStageTask(ws.id, e.number)) return null;
     // only a request gives its place: a queued PBI that another PBI names as its origin stays
     if (stored.some((i) => i.number === e.number && i.type !== "request")) return null;
     const numbers = stored
-      .filter((i) => i.type === "pbi" && i.origin === e.number)
+      // only the PBIs the app made take a request's place: one made on GitHub is not put in
+      .filter((i) => i.type === "pbi" && i.createdInApp && i.origin === e.number)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number)
       .map((i) => i.number);
     if (!numbers.length) return null;
@@ -155,7 +162,10 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   // each workspace of the queue, as stored, its queued items only
   const read: Array<{ ws: Workspace; items: BacklogItem[]; flowCounted: number[]; flowStopped: number; overlapLines: string[] }> = [];
   for (const id of [...new Set(queue.items.map((e) => e.workspaceId))]) {
-    let order = queue.items.filter((e) => e.workspaceId === id).map((e) => e.number);
+    const rows = queue.items.filter((e) => e.workspaceId === id);
+    // a row waiting for its number (an Issue made here that GitHub has not numbered) is not picked; its line names it
+    let order = rows.flatMap((e) => (e.number === null ? [] : [e.number]));
+    const waiting = rows.flatMap((e) => (e.number === null ? [e.localId!] : []));
     const ws = sc.db.getWorkspace(id);
     if (!ws || !existsSync(ws.path)) {
       lines.push(`${ws?.name ?? id}: workspace が無い: ${order.map((n) => `#${n}`).join(" ")}`);
@@ -170,6 +180,7 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
       lines.push(`${ws.name}: Switchboard 自体を開発しない設定なので読まない: ${order.map((n) => `#${n}`).join(" ")}`);
       continue;
     }
+    if (waiting.length) lines.push(`${ws.name}: 番号待ち: ${waiting.map((localId) => readStoredIssue(sc.db, ws, localId)?.issue.title ?? localId).join(" ・ ")}`);
     const stored = sc.withActive({ fetchedAt: 0, items: await sc.itemsToAdvance(ws, (l) => lines.push(l)), errors: [], changes: [], syncs: [] }).items;
     // a request whose 計画 Task made PBIs: they take its place in the queue, and this firing picks them
     const derived = replaceDerived(sc, ws, stored);
@@ -181,7 +192,7 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
           : `${ws.name}: #${d.number}: 生まれた PBI は全部キューから外してあるので、何も入れずに外した（${taken}）`,
       );
     }
-    if (derived.length) order = readQueue(sc.db).items.filter((e) => e.workspaceId === id).map((e) => e.number);
+    if (derived.length) order = numbersOf(readQueue(sc.db).items.filter((e) => e.workspaceId === id));
     const all = stored.filter((i) => order.includes(i.number));
     const missing = order.filter((n) => !all.some((i) => i.number === n));
     if (missing.length) lines.push(`${ws.name}: バックログに無い: ${missing.map((n) => `#${n}`).join(" ")}`);
@@ -214,6 +225,8 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   let startedAny = false;
   // a PBI left for its runner's usage limit: the firing waits for the limit's reset, not for the person
   let usageHeld = false;
+  // a stage Task waits for a date or a promotion the app itself sends its turn for: not a person's stop, so not a stall
+  let selfWait = false;
   const reread = new Set<string>();
   // a workspace at its limit says its wait once a firing
   const limitSaid = new Set<string>();
@@ -225,7 +238,7 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
     // the first that may go in each workspace; of those, the one first in the queue
     const next = read
       .flatMap(({ ws, items, flowCounted: running, flowStopped: stopped }) => {
-        const order = live.items.filter((e) => e.workspaceId === ws.id).map((e) => e.number);
+        const order = numbersOf(live.items.filter((e) => e.workspaceId === ws.id));
         const free = items.filter((i) => !picked.has(sc.queueKey(ws.id, i.number)));
         const impl = pickNext(free, "implement", order, flowOf(ws, running, stopped), undefined, dueSoon(ws));
         const plan = pickNext(planPool(free), "plan", order, undefined, defs, dueSoon(ws));
@@ -257,7 +270,10 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
       continue;
     }
     if ("active" in t) {
-      lines.push(`${ws.name}: #${p.item.number} は工程 Task が動いている`);
+      if (t.awaits) {
+        selfWait = true;
+        lines.push(`${ws.name}: #${p.item.number} は工程 Task ${t.active.id} が待っている（${t.awaits.join("・")}）`);
+      } else lines.push(`${ws.name}: #${p.item.number} は工程 Task が動いている`);
       continue;
     }
     if ("error" in t) {
@@ -267,7 +283,7 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
     startedAny = true;
     // the next candidate is judged against what this start took: the workspace's queued items read again from the stored data
     const mine = read.find((x) => x.ws.id === ws.id)!;
-    const order = live.items.filter((e) => e.workspaceId === ws.id).map((e) => e.number);
+    const order = numbersOf(live.items.filter((e) => e.workspaceId === ws.id));
     const queued = new Set(order);
     // (and the flow PBIs in progress, counted as the first read counts them: another may have become one since)
     const stored = sc.withActive({ fetchedAt: 0, items: (await sc.storedBacklogReleased(ws)).items, errors: [], changes: [], syncs: [] }).items;
@@ -294,7 +310,7 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   if (nothing) lines.push("進められる項目が無い");
   // a queue whose items all wait behind a limit of 0 starts nothing by its setting, not by a stall
   const beyondZero = after.items.some((e) => after.limits[e.workspaceId] !== 0);
-  finish({ stalled: nothing && running === 0 && !usageHeld && beyondZero, holders: stallHolders(read.map(({ ws, items }) => ({ workspaceId: ws.id, items }))) });
+  finish({ stalled: nothing && running === 0 && !usageHeld && !selfWait && beyondZero, holders: stallHolders(read.map(({ ws, items }) => ({ workspaceId: ws.id, items }))) });
 };
 
 /**

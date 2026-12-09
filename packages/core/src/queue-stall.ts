@@ -97,7 +97,8 @@ export function queueStallAsk(input: {
     working: h.working,
   }));
   const key = (w: string, n: number) => `${w}#${n}`;
-  const queued = new Set(queue.items.map((e) => key(e.workspaceId, e.number)));
+  // a row waiting for its number has no Ask of its own yet (`policyPbi` names none), so it is not counted
+  const queued = new Set(queue.items.flatMap((e) => (e.number === null ? [] : [key(e.workspaceId, e.number)])));
   const holderPbis = new Set(stall.holders.flatMap((h) => (h.pbi === null ? [] : [key(h.workspaceId, h.pbi)])));
   const person = input.asks.flatMap((a) => {
     const kind = PERSON_KINDS[a.kind];

@@ -1,13 +1,13 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { BacklogQueueLimits, MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEntry, type BacklogQueueInput } from "@switchboard/protocol";
-import { SelectBox, QueueOutside } from "./BacklogSelect.tsx";
+import { BacklogQueueLimits, MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEntry, type BacklogQueueInput, type Workspace } from "@switchboard/protocol";
+import { SelectBox, QueueAutoSwitch, QueueOutside } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask } from "./BacklogOwner.tsx";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { common } from "../i18n/common.ts";
 import { queuePlaceInput, selectedAfterFailure } from "../backlogSelect.ts";
 import { api } from "../api/index.ts";
-import { dropIndex, filteredMove, heldWhilePlacing, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueChips, queueFacts, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting, type QueueRow } from "../backlogQueue.ts";
+import { dropIndex, filteredMove, heldWhilePlacing, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueChips, queueFacts, queueMarks, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting, keyOf, type QueueRow } from "../backlogQueue.ts";
 import { activeTaskLine, startButton } from "../inProgress.ts";
 import { itemMarks } from "../backlogView.ts";
 import { jstDateTime } from "../time.ts";
@@ -18,15 +18,22 @@ import { Decision, EditToggle, ItemDetail, ItemFacts, SyncLine } from "./Backlog
  * marks, its buttons and 外す; ▶ opens what the list row shows under it (a needs-decision item: the question and the
  * answer box). `item` null = its workspace's backlog does not have it here: the number and 外す only.
  */
-function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: number | null; onDown: (e: React.PointerEvent<HTMLSpanElement>) => void; onMove: (e: React.PointerEvent<HTMLSpanElement>) => void; onUp: (e: React.PointerEvent<HTMLSpanElement>) => void; onCancel: () => void }; items: BacklogItem[]; auto: boolean; now: number; starting: number | null; onStart: (action: BacklogAction) => void; onContinue: (pbi: number) => void; onFirst?: () => void; top?: boolean; narrowed?: boolean; onRemove: () => void; held?: boolean; /** the workspace's limit, when it holds this waiting row */ heldAt?: number; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
+function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: number | null; onDown: (e: React.PointerEvent<HTMLSpanElement>) => void; onMove: (e: React.PointerEvent<HTMLSpanElement>) => void; onUp: (e: React.PointerEvent<HTMLSpanElement>) => void; onCancel: () => void }; items: BacklogItem[]; auto: boolean; now: number; starting: number | null; onStart: (action: BacklogAction) => void; onContinue: (pbi: number) => void; onFirst?: () => void; top?: boolean; narrowed?: boolean; onRemove: () => void; held?: boolean; /** the workspace's limit, when it holds this waiting row */ heldAt?: number; /** a row waiting for its number: the title its creation was sent with */ waitTitle?: string; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { row, order } = props;
   const [open, setOpen] = useState(false);
   const i = row.item;
   const label = t(open ? m.closeTile : m.openTile);
   // one button for the stage, as the list row's (RowActions), short enough for a phone
   const action = i && !i.activeTaskId ? startButton(i) : null;
+  // a row waiting for its number is named by its localId, as the server keys it
+  const dataKey = `${row.entry.workspaceId}:${row.entry.number ?? `local:${row.entry.localId}`}`;
+  const autoMarks = queueMarks(row.entry).map((x) => (
+    <span key={x.key} className="mark" data-mark={x.key}>
+      {x.label}
+    </span>
+  ));
   return (
-    <div className={"queue-row" + (props.drag?.dy != null ? " dragging" : "")} data-queue={`${row.entry.workspaceId}:${row.entry.number}`} data-issue={i?.url} style={props.drag?.dy != null ? { transform: `translateY(${props.drag.dy}px)` } : undefined}>
+    <div className={"queue-row" + (props.drag?.dy != null ? " dragging" : "")} data-queue={dataKey} data-issue={i?.url} style={props.drag?.dy != null ? { transform: `translateY(${props.drag.dy}px)` } : undefined}>
       <div className="queue-main">
         {props.drag ? (
           // drag to reorder — mouse and touch alike (Pointer Events); a long press is not needed, the handle does not scroll
@@ -53,10 +60,22 @@ function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: nu
                 ))}
                 {i.decision && <span className="mark warn">{t(common.stageNeedsDecision)}</span>}
                 {props.heldAt !== undefined && <span className="mark warn queue-held">{t(m.queueLimitHeld, { n: props.heldAt })}</span>}
+                {autoMarks}
+              </div>
+            </>
+          ) : row.entry.number === null ? (
+            <>
+              <div className="queue-title">{t(m.queueNumberWaiting)}</div>
+              <div className="queue-facts">
+                {props.waitTitle && <span>{props.waitTitle}</span>}
+                {autoMarks}
               </div>
             </>
           ) : (
-            <div className="queue-title muted">{t(m.queueUnread, { n: row.entry.number, workspace: row.entry.workspaceId })}</div>
+            <>
+              <div className="queue-title muted">{t(m.queueUnread, { n: row.entry.number, workspace: row.entry.workspaceId })}</div>
+              <div className="queue-facts">{autoMarks}</div>
+            </>
           )}
         </div>
         <div className="queue-actions">
@@ -120,7 +139,7 @@ function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: nu
  * and the waiting PBIs in order (先頭へ, 外す), the PBIs not in it (a box on each row; the selection bar's 先頭に入れる / 末尾に入れる add the chosen ones) and the newest left ones (folded). Every
  * change is saved at once (`PUT /api/backlog/queue`); no save button, no draft.
  */
-export function QueueView(props: { queue: BacklogQueue; maxRunners: number | null; items: BacklogItem[]; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; now: number; starting: number | null; onSave: (input: BacklogQueueInput) => unknown; held: boolean; onSelect: (entries: BacklogQueueEntry[]) => void; onStart: (item: BacklogItem, action: BacklogAction) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
+export function QueueView(props: { queue: BacklogQueue; maxRunners: number | null; items: BacklogItem[]; syncs: Array<{ workspaceId: string; backlog: "github" | "switchboard"; creates: Array<{ localId: string; title: string }> }>; workspace: Workspace | null; onWorkspace: (w: Workspace) => void; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; now: number; starting: number | null; onSave: (input: BacklogQueueInput) => unknown; held: boolean; onSelect: (entries: BacklogQueueEntry[]) => void; onStart: (item: BacklogItem, action: BacklogAction) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { queue, items } = props;
   const s = queueSections(queue, items);
   // the concurrency field's text while it is edited: saved as soon as it is a whole number in the run slots' range; on blur it shows the saved value again
@@ -131,7 +150,7 @@ export function QueueView(props: { queue: BacklogQueue; maxRunners: number | nul
   // started, how far it moved, and the other rows' middles then
   const [drag, setDrag] = useState<{ key: string; keys: string[]; startY: number; dy: number; mid: number; mids: number[] } | null>(null);
   const waitingList = useRef<HTMLDivElement>(null);
-  const entryKey = (e: { workspaceId: string; number: number }) => `${e.workspaceId}:${e.number}`;
+  const entryKey = keyOf;
   // the workspace the rows are narrowed to: a screen state only (not saved, not in the URL); one with no row any more shows all
   const [filter, setFilter] = useState<string | null>(null);
   const chips = queueChips(queue, s);
@@ -181,13 +200,14 @@ export function QueueView(props: { queue: BacklogQueue; maxRunners: number | nul
   // n = the row's place among the rows shown (a waiting row's drag and 先頭へ count from it; the order number is the whole queue's)
   const row = (r: QueueRow, order: number | null, n = 0) => (
     <QueueItem
-      key={`${r.entry.workspaceId}:${r.entry.number}`}
+      key={entryKey(r.entry)}
       row={r}
       order={order}
       drag={order !== null ? dragOf(n) : undefined}
       top={n === 0}
       narrowed={only !== null}
       heldAt={order !== null ? heldAt(r) : undefined}
+      waitTitle={r.entry.number === null ? props.syncs.filter((s) => s.workspaceId === r.entry.workspaceId).flatMap((s) => s.creates).find((c) => c.localId === r.entry.localId)?.title : undefined}
       items={items}
       auto={r.item ? (props.auto[r.item.workspaceId] ?? false) : false}
       now={props.now}
@@ -246,6 +266,7 @@ export function QueueView(props: { queue: BacklogQueue; maxRunners: number | nul
           </span>
           <span className="hint">{t(m.queueHow)}</span>
         </div>
+        {props.workspace && <QueueAutoSwitch workspace={props.workspace} onChanged={props.onWorkspace} onError={props.onError} />}
         {/* the last decision in one line with its time; every reason folded */}
         {queue.lastNote && note && (
           <details className="queue-note">
@@ -340,7 +361,7 @@ export function QueueView(props: { queue: BacklogQueue; maxRunners: number | nul
           </ul>
         </details>
       </section>
-      <QueueOutside queue={queue} items={items} inView={props.inView} auto={props.auto} onSelect={props.onSelect} />
+      <QueueOutside queue={queue} items={items} syncs={props.syncs} inView={props.inView} auto={props.auto} onSelect={props.onSelect} />
     </>
   );
 }
