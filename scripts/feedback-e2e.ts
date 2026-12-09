@@ -136,10 +136,9 @@ async function scenario(capture: boolean) {
     if (capture) {
       // (b) Backlog narrowed to one repository: the box's repository is that one
       await click("Backlog", "nav");
-      await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`);
-      await until(() => evaluate(`[...document.querySelectorAll('.scope-pick')].some(o => o.textContent.trim().startsWith('second'))`), "the header's scope lists second");
-      await evaluate(`[...document.querySelectorAll('.scope-pick')].find(o => o.textContent.trim().startsWith('second')).click()`);
-      await until(() => evaluate(`document.querySelector('.scope-trigger').textContent.trim().startsWith('second')`), "narrowed to second");
+      await until(() => evaluate(`[...document.querySelectorAll('.scope-chip')].some(o => o.textContent.trim().startsWith('second'))`), "the header's scope lists second");
+      await evaluate(`[...document.querySelectorAll('.scope-chip')].find(o => o.textContent.trim().startsWith('second')).click()`);
+      await until(() => evaluate(`document.querySelector('.scope-chip[aria-pressed="true"]').textContent.trim().startsWith('second')`), "narrowed to second");
       await openDialog();
       await assertBox(DIALOG, "Backlog dialog");
       const narrowed = await until(() => evaluate(`document.querySelector('${DIALOG} [data-compose] .fields select')?.value || null`), "the box's repository");

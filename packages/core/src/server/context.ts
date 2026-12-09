@@ -1,8 +1,9 @@
 import type { ReleaseReview } from "../release-review.ts";
 import type { ModelReader } from "../model-id.ts";
 import type { TaskModelUse } from "./start.ts";
+import type { LlmRouting } from "./routing.ts";
 import type { ServerWebSocket } from "bun";
-import type { DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, LlmRoutingSettings, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
+import type { ChoiceId, DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
 import type { CoreConfig, UplinkConfig } from "../config.ts";
 import type { Db, ApiRequestRow } from "../db.ts";
 import type { GhRunner } from "../backlog-gh.ts";
@@ -113,8 +114,8 @@ export interface ServerContext {
   readonly suggestFor: (input: SuggestCtxInput) => RoutingSuggestion | null;
   readonly ruleSuggester: RuleSuggester;
   readonly suggestDir: string;
-  readonly runnerChoice: (runner: RunnerId, model: string, effort: string) => { runner: RunnerId; model: string; effort: string; };
-  readonly defaultLlmSuggester: (llmCfg: LlmRoutingSettings, onUsage: (ev: Extract<AgentEvent, { t: "usage"; }>) => void, taskId: string) => Suggester | null;
+  readonly choiceOf: (id: ChoiceId, runner?: RunnerId) => { runner: RunnerId; model: string; effort: string; };
+  readonly defaultLlmSuggester: (llmCfg: LlmRouting, onUsage: (ev: Extract<AgentEvent, { t: "usage"; }>) => void, taskId: string) => Suggester | null;
   readonly adviceStop: AbortController;
   readonly adviceRunning: Set<Promise<void>>;
   readonly runRoutingAdvice: (taskId: string, ctx: RoutingContext) => void;
@@ -281,13 +282,14 @@ export interface ServerContext {
   readonly scanSecrets: (s: { id: string; title: string; }, cursors: ScanCursors) => Promise<{ lines: string[]; summary: ScanSummary; cursors: ScanCursors; } | { lines: string[]; summary: { repos: number; hits: number; failed: number; }; }>;
   readonly approvalWindow: () => Promise<string>;
   readonly scheduler: Scheduler;
-  readonly SLOT_ACTIONS: ("check" | "to-pbi" | "to-tasks" | "complete" | "close" | "direct")[];
+  readonly QUEUE_ACTIONS: BacklogAction[];
   readonly resumeUnblocked: (wsId: string) => Promise<void>;
   queueRun: Promise<void> | null;
   queueAgain: boolean;
   readonly startFromQueue: (reason: "enabled" | "saved" | "task-end" | "judged" | "job-end" | "import" | "boot") => Promise<void>;
   readonly queueKey: (workspaceId: string, n: number) => string;
   readonly queueRunning: (queue: BacklogQueue) => number;
+  readonly queueRunningIn: (queue: BacklogQueue, workspaceId: string) => number;
   readonly queueUsage: (action: BacklogAction) => string;
   readonly queueOnce: (reason: string) => Promise<void>;
   readonly queueTaskEnded: (_id: string, task: Task) => void;

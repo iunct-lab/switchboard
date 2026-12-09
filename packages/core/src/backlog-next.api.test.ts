@@ -14,7 +14,7 @@ import { pickNext, onHoldIn, GATE_LINE } from "./backlog-pick.ts";
 import { leftLines } from "./server/backlog-next.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import type { RawBacklogIssue } from "./backlog-item.ts";
-import { DECOMPOSED_READY, overlapReadyGh, FAKE_ORIGIN, appAnswered, backlogNextSchedule, boot, budgetGh, closeTried, resumeTried, commentingGh, decisions, decomposedGh, fakeGh, fixtureStage, holdingClaude, item, metaId, metaName, moreReadyGh, pages, refreshed, runSchedule, scheduleLog, scheduleLogAll, shutdown, start, startedTasks, subTask, sweepAll, taskDecisionGh, threeWorkspaces, useBacklogDaemon } from "./api-test-harness.ts";
+import { DECOMPOSED_READY, overlapReadyGh, FAKE_ORIGIN, appAnswered, backlogNextSchedule, boot, budgetGh, closeTried, resumeTried, commentingGh, decisions, decomposedGh, fakeGh, fixtureStage, holdingClaude, item, metaId, metaName, moreReadyGh, pages, refreshed, runSchedule, scheduleLog, scheduleLogAll, choiceSettings, shutdown, start, startedTasks, subTask, sweepAll, taskDecisionGh, threeWorkspaces, useBacklogDaemon } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -304,7 +304,7 @@ test("backlog-next: a firing starts on the settings, not on the schedule row —
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
   closeTried();
-  core!.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-auto", effort: "high", byKind: { "to-tasks": { runner: "codex", model: "m-kind" } } } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", model: "m-auto", effort: "high" }, "kind:to-tasks": { runner: "codex", model: "m-kind" } }));
   const id = await backlogNextSchedule(base);
   // a row from before the rule (the API refuses these values now): nothing of it reaches the stage Tasks
   core!.db.sqlite.query("UPDATE schedules SET runner = 'codex', model = 'm-sched', effort = 'low', budget_usd = 9 WHERE id = ?").run(id);
@@ -395,7 +395,7 @@ async function bootTwo(runner: "claude" | "codex") {
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
   closeTried();
-  core!.db.setSetting("settings", { autoStart: { runner } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner } }));
   const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: metaId(), runner: other(runner), prompt: "", action: "backlog-next" }) });
   expect(r.status).toBe(201);
   return { base, id: (await r.json() as { id: string }).id, claude: claude.starts, codex: codex.starts };
@@ -440,7 +440,7 @@ test("backlog-next: the usage check counts the settings' runner — claude at it
   const later = Math.floor(Date.now() / 1000) + 3600;
   const a = await bootTwo("codex");
   core!.db.upsertQuota("claude", "seven_day", 1, later);
-  core!.db.setSetting("settings", { autoStart: { runner: "codex", byKind: { complete: { runner: "claude", model: "", effort: "" } } } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex" }, "kind:complete": { runner: "claude" } }));
   expect((await runSchedule(a.base, a.id)).status).toBe(201);
   expect(startedTasks().map((t) => [t.title.split(":")[0], t.runner, !!t.scheduleId])).toEqual([["#303 Task に分解", "codex", true]]);
   expect(a.claude).toHaveLength(0);
@@ -457,7 +457,7 @@ async function bootLogin(runner: "claude" | "codex", login: { claude?: LoginStat
   const withBedrock = bedrock ? { bedrockModel: (m: { value: string; label: string }) => ({ value: `global.anthropic.${m.value}`, label: m.label }) } : {};
   const base = await boot(fakeGh().gh, [{ ...claude.adapter, ...withBedrock, detect: async () => ({ available: true, ...state.claude }) }, { ...codex.adapter, id: "codex", detect: async () => ({ available: true, ...state.codex }) }]);
   closeTried();
-  core!.db.setSetting("settings", { autoStart: { runner } });
+  core!.db.setSetting("settings", choiceSettings({ autoStart: { runner } }));
   const r = await fetch(`${base}/api/schedules`, { method: "POST", body: JSON.stringify({ title: "バックログを進める", cron: "0 */3 * * *", workspaceId: metaId(), runner: other(runner), prompt: "", action: "backlog-next" }) });
   expect(r.status).toBe(201);
   return { base, id: (await r.json() as { id: string }).id, state };

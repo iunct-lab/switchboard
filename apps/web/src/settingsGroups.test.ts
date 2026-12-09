@@ -122,7 +122,7 @@ describe("SETTINGS_GROUPS", () => {
     // (maxRunners was saved by its own component before and is a box of バックログを進める now)
     // (the review's rows save in ReviewJobCells.tsx; recheckRunner, reviewModel and reviewEffort were added with them)
     const keys = new Set([...(source + reviewCells).matchAll(/save\(\{ ?(\w+):/g)].map((m) => m[1]));
-    expect([...keys].sort()).toEqual(["autoDirect", "autoResume", "autoStart", "bedrock", "cliUpdate", "defaultEffort", "defaultModel", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewEffort", "reviewModel", "reviewRunner", "routing", "shadowRunner", "subagentEffort", "subagentModel", "titles"]);
+    expect([...keys].sort()).toEqual(["autoDirect", "autoResume", "autoStart", "bedrock", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "titles"]);
   });
 
   test("レビュー is a row of どの仕事をどのランナーで and saves reviewRunner with its two choices", () => {
@@ -161,11 +161,11 @@ describe("SETTINGS_GROUPS", () => {
     expect(block).toContain("{modelsRowView(r).list ? <><ModelChoices ");
     expect(block).toContain("{modelsRowView(r).candidates && <CliModelCandidates runners={[r]} ");
     for (const saved of [
-      "save({ defaultModel: { [r.id]: m || null } })",
-      "save({ defaultEffort: { [r.id]: e || null } })",
+      "save(choicePatch(`default:${r.id}`, { model: m }))",
+      "save(choicePatch(`default:${r.id}`, { effort: e }))",
       "save({ defaultPermissionMode: { [r.id]: e.target.value } })",
-      "save({ subagentModel: { [r.id]: m || null } })",
-      "save({ subagentEffort: { [r.id]: e || null } })",
+      "save(choicePatch(`subagent:${r.id}`, { model: m }))",
+      "save(choicePatch(`subagent:${r.id}`, { effort: e }))",
       "save({ autoResume: { [r.id]: e.target.checked } })",
       "save(resetPatch({ runner: r.id }))",
     ]) expect(block).toContain(saved);
@@ -187,8 +187,8 @@ describe("SETTINGS_GROUPS", () => {
     // a kind's row shows what the kind starts on (kindChoice), not its stored empty model / effort
     expect(kindRow).toContain("const c = kindChoice(own, props.auto);")
     // a model or effort change keeps the other shown value (kindPick)
-    expect(kindRow).toContain("pick(kindPick(own, c, { model }, props.info(cRunner)))");
-    expect(kindRow).toContain("pick(kindPick(own, c, { effort }, props.info(cRunner)))");
+    expect(kindRow).toContain("pickChoice(kindPick(own, c, { model }, props.info(cRunner)))");
+    expect(kindRow).toContain("pickChoice(kindPick(own, c, { effort }, props.info(cRunner)))");
     // the job rows' runner select shows the bare runner id (no label passed)
     expect(card).toContain('{runnerOptions(j.runner as RunnerId, "")}');
   });

@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CliModelCandidates } from "./components/Settings.tsx";
-import { NewDefaultsSettings, Settings, type RunnerInfo } from "@switchboard/protocol";
+import { choiceFor, choicePatch, Settings, type RunnerInfo } from "@switchboard/protocol";
 import { resetCard } from "./settingsDefaults.ts";
-import { AUTO_START_KINDS, initialChoice, jobPatchOf, jobRows, runnerDefaultLabel, candidatesOf, effectiveDefaultEffort, homeEmptyLabel, kindChoice, kindPick, modelsRowView, resetPatch, runnerRows, showsCliCandidates } from "./runnerSettings.ts";
+import { AUTO_START_KINDS, choiceIdOf, initialChoice, jobRows, runnerDefaultLabel, candidatesOf, effectiveDefaultEffort, homeEmptyLabel, kindChoice, kindPick, modelsRowView, resetPatch, runnerRows, showsCliCandidates } from "./runnerSettings.ts";
 
 const opt = (value: string) => ({ value, label: value });
 const info = (p: Partial<RunnerInfo> & { id: string }): RunnerInfo => ({ available: true, permissionModes: [], models: [], efforts: [], ...p }) as RunnerInfo;
@@ -55,7 +55,7 @@ describe("runnerRows", () => {
 });
 
 describe("jobRows", () => {
-  const rows = jobRows(Settings.parse({ autoStart: { byKind: { fix: { runner: "codex", model: "m", effort: "e" }, complete: {} } } }), ["claude", "codex"]);
+  const rows = jobRows(Settings.parse({ choices: { "kind:fix": { runner: "codex", model: "m", effort: "e" } }, autoStart: { byKind: { complete: {} } } }), ["claude", "codex"]);
   test("every row has a runner, a model and an effort", () => {
     for (const r of rows) {
       expect(typeof r.runner).toBe("string");
@@ -64,11 +64,11 @@ describe("jobRows", () => {
     }
   });
   test("the status summary row shows the saved runner, model and effort", () => {
-    const r = jobRows(Settings.parse({ overview: { runner: "codex", model: "m", effort: "low" } }), []).find((x) => x.id === "overview");
+    const r = jobRows(Settings.parse({ choices: { overview: { runner: "codex", model: "m", effort: "low" } } }), []).find((x) => x.id === "overview");
     expect(r).toMatchObject({ runner: "codex", model: "m", effort: "low" });
   });
   test("order: manual, common, only the kinds with their own choice, then the rest", () => {
-    expect(rows.map((r) => r.id)).toEqual(["manual", "autoStart", "kind:fix", "kind:complete", "review", "recheck", "reviewModel:claude", "reviewModel:codex", "judge", "judgeFallback", "routing", "titles", "overview"]);
+    expect(rows.map((r) => r.id)).toEqual(["manual", "autoStart", "kind:fix", "kind:complete", "review", "recheck", "review:claude", "review:codex", "judge", "judgeFallback", "routing", "titles", "overview"]);
     expect(rows.find((r) => r.id === "kind:fix")).toMatchObject({ runner: "codex", model: "m", effort: "e" });
     expect(rows.find((r) => r.id === "kind:complete")?.runner).toBe("same");
     const kinds = AUTO_START_KINDS.map(([k]) => k);
@@ -80,15 +80,15 @@ describe("jobRows", () => {
   test("jobRows: recheck and review model rows", () => {
     // the defaults: the recheck is unset (it follows the review setting), and each review runner's model / effort is the runner's default
     expect(rows.find((r) => r.id === "recheck")).toMatchObject({ runner: "", model: "", effort: "", runnerOnly: true });
-    expect(rows.find((r) => r.id === "reviewModel:claude")).toMatchObject({ runner: "claude", model: "", effort: "" });
-    expect(rows.find((r) => r.id === "reviewModel:codex")).toMatchObject({ runner: "codex", model: "", effort: "" });
+    expect(rows.find((r) => r.id === "review:claude")).toMatchObject({ runner: "claude", model: "", effort: "" });
+    expect(rows.find((r) => r.id === "review:codex")).toMatchObject({ runner: "codex", model: "", effort: "" });
     // the saved values come out as they are, each on its own runner's row
-    const saved = jobRows(Settings.parse({ recheckRunner: "same", reviewModel: { codex: "gpt-6" }, reviewEffort: { claude: "high", codex: "low" } }), ["claude", "codex"]);
+    const saved = jobRows(Settings.parse({ recheckRunner: "same", choices: { "review:codex": { runner: "codex", model: "gpt-6", effort: "low" }, "review:claude": { runner: "claude", model: "", effort: "high" } } }), ["claude", "codex"]);
     expect(saved.find((r) => r.id === "recheck")?.runner).toBe("same");
-    expect(saved.find((r) => r.id === "reviewModel:claude")).toMatchObject({ runner: "claude", model: "", effort: "high" });
-    expect(saved.find((r) => r.id === "reviewModel:codex")).toMatchObject({ runner: "codex", model: "gpt-6", effort: "low" });
+    expect(saved.find((r) => r.id === "review:claude")).toMatchObject({ runner: "claude", model: "", effort: "high" });
+    expect(saved.find((r) => r.id === "review:codex")).toMatchObject({ runner: "codex", model: "gpt-6", effort: "low" });
     // only the runners passed in get a row
-    expect(jobRows(Settings.parse({ reviewModel: { codex: "gpt-6" } }), ["claude"]).filter((r) => r.id.startsWith("reviewModel:")).map((r) => r.id)).toEqual(["reviewModel:claude"]);
+    expect(jobRows(Settings.parse({ choices: { "review:codex": { runner: "codex", model: "gpt-6", effort: "" } } }), ["claude"]).filter((r) => r.id.startsWith("review:")).map((r) => r.id)).toEqual(["review:claude"]);
   });
   test("the titles row reads the saved titles setting", () => {
     expect(rows.find((r) => r.id === "titles")).toMatchObject({ runner: "codex", model: "gpt-6-luna" });
@@ -96,7 +96,7 @@ describe("jobRows", () => {
 });
 
 describe("initialChoice", () => {
-  const nd = NewDefaultsSettings.parse({ taskRunner: "claude", taskModel: "opus", taskEffort: "high" });
+  const nd = choiceFor(Settings.parse({ choices: { manual: { runner: "claude", model: "opus", effort: "high" } } }), "manual");
   test("the runner's own default when hand-started Tasks are on another runner", () => {
     expect(initialChoice("codex", codex, nd)).toEqual({ model: "gpt-6-luna", effort: "low" });
   });
@@ -108,7 +108,7 @@ describe("initialChoice", () => {
     expect(initialChoice("codex", codex, nd, { runner: "claude", model: "opus" }).model).toBe("gpt-6-luna");
   });
   test("nothing saved: empty (the CLI's own default)", () => {
-    expect(initialChoice("claude", undefined, NewDefaultsSettings.parse({}))).toEqual({ model: "", effort: "" });
+    expect(initialChoice("claude", undefined, choiceFor(Settings.parse({}), "manual"))).toEqual({ model: "", effort: "" });
   });
 });
 
@@ -123,7 +123,7 @@ describe("a saved default effort the runner no longer lists (the daemon drops it
   test("the job rows' empty choice, Home's name and Home's first effort all say the CLI default, not the stale value", () => {
     expect(runnerDefaultLabel("effort", stale)).toBe("ランナーの既定（CLI 既定）");
     expect(homeEmptyLabel("effort", stale)).toBeUndefined();
-    expect(initialChoice("codex", stale, NewDefaultsSettings.parse({ taskRunner: "claude" })).effort).toBe("");
+    expect(initialChoice("codex", stale, choiceFor(Settings.parse({}), "manual")).effort).toBe("");
   });
 });
 
@@ -137,30 +137,28 @@ describe("runnerDefaultLabel", () => {
   });
 });
 
-describe("jobPatchOf", () => {
-  test("each job row saves to its own setting, with only the fields that changed", () => {
+describe("choicePatch of a job row", () => {
+  const patchOf = (id: Parameters<typeof choiceIdOf>[0], p: { runner?: "codex"; model?: string; effort?: string }) => choicePatch(choiceIdOf(id)!, p);
+  test("each job row saves as its own id in choices, with only the fields that changed", () => {
     const c = { runner: "codex", model: "m", effort: "high" } as const;
-    expect(jobPatchOf("manual", c)).toEqual({ newDefaults: { taskRunner: "codex", taskModel: "m", taskEffort: "high" } });
-    expect(jobPatchOf("autoStart", c)).toEqual({ autoStart: c });
-    expect(jobPatchOf("judge", c)).toEqual({ judge: c });
-    expect(jobPatchOf("judgeFallback", c)).toEqual({ judgeAndChoice: { judgeFallbackRunner: "codex", judgeFallbackModel: "m", judgeFallbackEffort: "high" } });
-    expect(jobPatchOf("routing", c)).toEqual({ routing: { llm: c } });
-    expect(jobPatchOf("titles", c)).toEqual({ titles: c });
-    expect(jobPatchOf("overview", c)).toEqual({ overview: c });
-    expect(jobPatchOf("judge", { model: "" })).toEqual({ judge: { model: "" } });
+    for (const id of ["manual", "autoStart", "judge", "judgeFallback", "routing", "titles", "overview", "kind:fix"] as const) expect(patchOf(id, c)).toEqual({ choices: { [id]: c } });
+    expect(patchOf("judge", { model: "" })).toEqual({ choices: { judge: { model: "" } } });
+    expect(patchOf("review:codex", { model: "m" })).toEqual({ choices: { "review:codex": { model: "m" } } });
+    expect(patchOf("review:codex", { effort: "" })).toEqual({ choices: { "review:codex": { effort: "" } } });
   });
-  test("every job row but the kinds', the review's, the recheck's and the review models' (saved by their own controls) has its own setting", () => {
-    const ids = jobRows(Settings.parse({}), ["claude"]).map((r) => r.id).filter((id) => !id.startsWith("kind:") && !id.startsWith("reviewModel:") && id !== "review" && id !== "recheck");
-    const keys = ids.map((id) => Object.keys(jobPatchOf(id, { model: "x" }))[0]);
-    expect(keys).toEqual(ids.map((id) => ({ manual: "newDefaults", autoStart: "autoStart", judge: "judge", judgeFallback: "judgeAndChoice", routing: "routing", titles: "titles", overview: "overview" })[id as string]));
+  test("every job row but the review's and the recheck's (runner only) has a place to save in", () => {
+    const ids = jobRows(Settings.parse({}), ["claude"]).map((r) => r.id).filter((id) => id !== "review" && id !== "recheck");
+    for (const id of ids) expect(patchOf(id, { model: "x" })).toEqual({ choices: { [id]: { model: "x" } } });
   });
 });
 
 describe("resetPatch", () => {
-  test("a runner block puts back that runner's six values and nothing else", () => {
+  test("a runner block puts back that runner's default and subagent rows, permission mode and auto resume, and nothing else", () => {
     const p = resetPatch({ runner: "codex" });
-    expect(Object.keys(p).sort()).toEqual(["autoResume", "defaultEffort", "defaultModel", "defaultPermissionMode", "subagentEffort", "subagentModel"]);
-    for (const v of Object.values(p)) expect(v).toEqual({ codex: null });
+    expect(Object.keys(p).sort()).toEqual(["autoResume", "choices", "defaultPermissionMode"]);
+    expect(p.choices).toEqual({ "default:codex": null, "subagent:codex": null });
+    expect(p.autoResume).toEqual({ codex: null });
+    expect(p.defaultPermissionMode).toEqual({ codex: null });
   });
 });
 
@@ -195,7 +193,7 @@ describe("kindChoice", () => {
     expect(kindChoice(undefined, auto)).toEqual({ runner: "claude", model: "opus", effort: "high" });
   });
   test("jobRows reads a kind the same way", () => {
-    const s = Settings.parse({ autoStart: { runner: "claude", model: "opus", effort: "high", byKind: { complete: { permissionMode: "plan" } } } });
+    const s = Settings.parse({ choices: { autoStart: { runner: "claude", model: "opus", effort: "high" } }, autoStart: { byKind: { complete: { permissionMode: "plan" } } } });
     expect(jobRows(s, []).find((r) => r.id === "kind:complete")).toMatchObject({ runner: "same", model: "opus", effort: "high" });
   });
 });
@@ -225,10 +223,13 @@ describe("CliModelCandidates", () => {
   });
 });
 
-test("判定と選択の表の既定に戻すは、jobPatchOf で保存する行を全部戻す", () => {
+test("判定と選択の表の既定に戻すは、カードの行の choices を全部消し、ランナーごとの既定の行は残す", () => {
   const defaults = Settings.parse({});
-  const patch = resetCard("jobsCard", defaults) as Record<string, unknown>;
-  const ids = jobRows(defaults, []).map((r) => r.id).filter((id) => !id.startsWith("kind:") && id !== "review" && id !== "recheck");
-  expect(ids).toContain("overview");
-  expect(ids.filter((id) => !(Object.keys(jobPatchOf(id, { model: "x" }))[0]! in patch))).toEqual([]);
+  const row = { runner: "codex", model: "m", effort: "" } as const;
+  const saved = Settings.parse({ choices: { manual: row, "kind:fix": row, "review:codex": row, "review:claude": row, judge: row, "default:codex": row, "subagent:claude": row, completeTask: { model: "m", effort: "" } } });
+  const rows = jobRows(defaults, ["claude", "codex"]).map((r) => r.id).filter((id) => !id.startsWith("kind:") && id !== "review" && id !== "recheck");
+  const choices = (resetCard("jobsCard", defaults, saved) as { choices: Record<string, null> }).choices;
+  // every row of the card (the saved ones of a family, and each single job) goes back by null; a runner's own default and subagent rows do not
+  expect(Object.keys(choices).sort()).toEqual([...new Set([...rows.filter((id) => !id.startsWith("review:")), "kind:fix", "review:codex", "review:claude", "completeTask"])].sort());
+  expect(Object.values(choices).every((v) => v === null)).toBe(true);
 });

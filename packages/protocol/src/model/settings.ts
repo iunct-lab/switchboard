@@ -8,15 +8,11 @@ export const FLOW_LIMIT_FIELD = "開発の流れの同時の上限";
 
 /**
  * LLM routing suggestions. The runner is asked through its own adapter (Switchboard holds no API key), so the
- * choice of runner and model decides whose subscription quota a task creation spends. `model` empty = the CLI default.
+ * choice of runner and model (`choices.routing`) decides whose subscription quota a task creation spends.
  */
 export const LlmRoutingSettings = z
   .object({
     enabled: z.boolean().default(false),
-    runner: RunnerId.default("claude"),
-    model: z.string().default(""),
-    /** "" = the runner's default (`defaultEffort`, else the CLI's). */
-    effort: z.string().default(""),
     /**
      * How long a task creation waits for the suggestion before going with the rule table alone. The default is the
      * 5 s the design asks for, but a real `claude -p` turn (CLI start + extended thinking) measured ~12 s, so it is
@@ -33,15 +29,11 @@ export type RoutingSettings = z.infer<typeof RoutingSettings>;
 /**
  * The automatic judgement at the end of a turn: one read-only turn of this runner reads the last reply and
  * says whether the task is done or waiting on the person. On by default with Codex (the person's choice,
- * 2026-09-28); when it cannot answer, Claude Haiku is asked once instead (`judgeAndChoice.judgeFallbackRunner` / `judgeFallbackModel`).
+ * 2026-09-28); when it cannot answer, Claude Haiku is asked once instead (`choices.judgeFallback`).
  */
 export const JudgeSettings = z
   .object({
     enabled: z.boolean().default(true),
-    runner: RunnerId.default("codex"),
-    model: z.string().default("gpt-6-luna"),
-    /** "" = the runner's default (`defaultEffort`, else the CLI's). */
-    effort: z.string().default(""),
     /** The rubric judge's input caps in characters: the transcript, the person's later messages in all, and each of them. */
     recapChars: z.number().int().positive().default(12_000),
     laterChars: z.number().int().positive().default(4_000),
@@ -59,13 +51,10 @@ export type JudgeSettings = z.infer<typeof JudgeSettings>;
  * The summary of a Task's situation: one read-only turn of this runner reads the first request, the previous summary
  * and the record since, as lines. Claude Sonnet 5.5: on ten past Tasks it was the only candidate besides the top model whose
  * mistakes and misses were both at the top model's level, at about half its cost (docs/design/task-overview.md, "Choosing the
- * summary model"). `model` "" = the runner's default.
+ * summary model"); its runner, model and effort are `choices.overview`.
  */
 export const OverviewSettings = z
   .object({
-    runner: RunnerId.default("claude"),
-    model: z.string().default("claude-sonnet-5-5"),
-    effort: z.string().default(""),
     /** A new summary every this many tool calls while a turn runs; 0 = only at the end of a turn. */
     everyToolCalls: z.number().int().min(0).max(1000).default(40),
     /** The record lines one turn reads, in characters. */
@@ -85,9 +74,9 @@ export type EvalsSettings = z.infer<typeof EvalsSettings>;
 /**
  * Naming a task after its first turn. On by default: it spends a runner's quota once per task. Codex `gpt-6-luna`
  * (the person's choice, 2026-09-28, the same answer as the judge's); when it cannot answer, the judge's fallback is asked.
- * `model` / `effort` empty = the runner's default.
+ * Its runner, model and effort are `choices.titles`.
  */
-export const TitlesSettings = z.object({ auto: z.boolean().default(true), runner: RunnerId.default("codex"), model: z.string().default("gpt-6-luna"), effort: z.string().default("") }).prefault({});
+export const TitlesSettings = z.object({ auto: z.boolean().default(true) }).prefault({});
 export type TitlesSettings = z.infer<typeof TitlesSettings>;
 
 /**
@@ -98,24 +87,19 @@ export const AutoStartKind = z.enum(["fix", "request", "to-pbi", "to-tasks", "co
 export type AutoStartKind = z.infer<typeof AutoStartKind>;
 
 /**
- * One kind's own runner / model / effort / permission mode; `model` / `effort` empty = that runner's CLI default.
- * No `runner` = the kind follows the common runner and changes only the rest; `permissionMode`
- * absent = the runner's default. `budgetUsd` absent = the settings' default; `shadow` absent = the
+ * One kind's own permission mode, budget and 並走 (its runner / model / effort are `choices["kind:<kind>"]`; no row there = the kind
+ * follows the common runner). `permissionMode` absent = the runner's default. `budgetUsd` absent = the settings' default; `shadow` absent = the
  * common 並走, "off" = none, a runner = mirror to it.
  */
-export const AutoStartChoice = z.object({ runner: RunnerId.optional(), model: z.string().default(""), effort: z.string().default(""), permissionMode: z.string().optional(), budgetUsd: z.number().positive().optional(), shadow: z.union([z.literal("off"), RunnerId]).optional() });
+export const AutoStartChoice = z.object({ permissionMode: z.string().optional(), budgetUsd: z.number().positive().optional(), shadow: z.union([z.literal("off"), RunnerId]).optional() });
 export type AutoStartChoice = z.infer<typeof AutoStartChoice>;
 
 /**
- * What a Task that starts by itself runs on: the backlog stage buttons and the feedback button. A schedule has
- * its own runner / model / effort. `model` / `effort` empty = that runner's CLI default. `byKind`: a
- * kind with its own choice starts on it; a kind without one follows these common values (a schedule, its own).
+ * What a Task that starts by itself runs on: the backlog stage buttons and the feedback button. The runner / model / effort
+ * are `choices.autoStart` (a kind's own: `choices["kind:<kind>"]`). `byKind`: a kind's permission mode, budget and 並走.
  */
 export const AutoStartSettings = z
   .object({
-    runner: RunnerId.default("claude"),
-    model: z.string().default(""),
-    effort: z.string().default(""),
     byKind: z
       .object({
         fix: AutoStartChoice.optional(),
@@ -139,12 +123,6 @@ export const AutoStartSettings = z
      */
     fallback: z.array(RunnerId).default([]),
     fallbackAt: z.number().min(0.5).max(1).default(0.9),
-    /**
-     * Task ごとの実装のモデル: the model an 実装 Task (/pbi-complete) hands each Task's implementation
-     * to, as a subagent; reviews, merge decisions and closing stay on the kind's own model. Empty = 同じ (no paragraph,
-     * as before). Claude only.
-     */
-    completeTaskModel: z.string().default(""),
   })
   .prefault({});
 export type AutoStartSettings = z.infer<typeof AutoStartSettings>;
@@ -192,10 +170,6 @@ const quotaAndResumeFields = {
   fableBudgetUsd: z.number().positive().max(10_000).nullable(),
 };
 const judgeAndChoiceFields = {
-  /** Asked once when the judge's runner cannot answer (`JUDGE_FALLBACK`). */
-  judgeFallbackRunner: RunnerId,
-  judgeFallbackModel: z.string().max(200),
-  judgeFallbackEffort: z.string().max(50),
   /** How long one judge turn may take (`JUDGE_TIMEOUT_MS`). */
   judgeTimeoutMs: z.number().int().min(1000).max(600_000),
   /**
@@ -206,11 +180,6 @@ const judgeAndChoiceFields = {
   workspaceChoiceTimeoutMs: z.number().int().min(1000).max(600_000),
 };
 const newDefaultsFields = {
-  /** The runner Home's creation form starts on. */
-  taskRunner: RunnerId,
-  /** The model and thinking effort Home's creation form starts on for that runner. "" = the runner's default. */
-  taskModel: z.string().max(200),
-  taskEffort: z.string().max(50),
   /** The cron a new schedule starts with. Checked with core's `parseCron` on PATCH. */
   scheduleCron: z.string().trim().min(1).max(100),
 };
@@ -299,9 +268,6 @@ export type KernelSettings = z.infer<typeof KernelSettings>;
 
 export const JudgeAndChoiceSettings = z
   .object({
-    judgeFallbackRunner: judgeAndChoiceFields.judgeFallbackRunner.default("claude"),
-    judgeFallbackModel: judgeAndChoiceFields.judgeFallbackModel.default("claude-haiku-4-5"),
-    judgeFallbackEffort: judgeAndChoiceFields.judgeFallbackEffort.default(""),
     judgeTimeoutMs: judgeAndChoiceFields.judgeTimeoutMs.default(60_000),
     workspaceChoiceTimeoutMs: judgeAndChoiceFields.workspaceChoiceTimeoutMs.default(60_000),
   })
@@ -310,9 +276,6 @@ export type JudgeAndChoiceSettings = z.infer<typeof JudgeAndChoiceSettings>;
 
 export const NewDefaultsSettings = z
   .object({
-    taskRunner: newDefaultsFields.taskRunner.default("claude"),
-    taskModel: newDefaultsFields.taskModel.default(""),
-    taskEffort: newDefaultsFields.taskEffort.default(""),
     scheduleCron: newDefaultsFields.scheduleCron.default("0 3 * * *"),
   })
   .prefault({});
@@ -326,17 +289,43 @@ export type NewDefaultsSettings = z.infer<typeof NewDefaultsSettings>;
 export const ReviewRunnerChoice = z.enum(["other", "same"]);
 export type ReviewRunnerChoice = z.infer<typeof ReviewRunnerChoice>;
 
+/** One job's runner / model / effort. No `runner` = it follows its parent row; an empty `model` / `effort` = the runner's default. */
+export const RunnerChoice = z.object({ runner: RunnerId.optional(), model: z.string().default(""), effort: z.string().default("") });
+export type RunnerChoice = z.infer<typeof RunnerChoice>;
+
+/**
+ * Which job a RunnerChoice belongs to: the screen's job rows (`review:<runner>` is a review job's), a runner's default
+ * (`default:<runner>`), its subagents (`subagent:<runner>`) and the model each Task of an 実装 is handed to (`completeTask`).
+ */
+export type ChoiceId = "manual" | "autoStart" | `kind:${AutoStartKind}` | `review:${string}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview" | `default:${string}` | `subagent:${string}` | "completeTask";
+
+const SINGLE_CHOICE_IDS = new Set<string>(["manual", "autoStart", "judge", "judgeFallback", "routing", "titles", "overview", "completeTask"]);
+/** Reads a string as a ChoiceId: a name of a job, or a prefix with a runner after the colon. */
+export const ChoiceIdSchema = z.custom<ChoiceId>((v) => {
+  if (typeof v !== "string") return false;
+  if (SINGLE_CHOICE_IDS.has(v)) return true;
+  const colon = v.indexOf(":");
+  if (colon < 0) return false;
+  const head = v.slice(0, colon);
+  const rest = v.slice(colon + 1);
+  return head === "kind" ? AutoStartKind.safeParse(rest).success : (head === "review" || head === "default" || head === "subagent") && rest !== "";
+});
+
+/** A change of one job's choice: the fields sent. */
+export const RunnerChoicePatch = z.object({ runner: RunnerId, model: z.string(), effort: z.string() }).partial();
+
+/** The runner a `review:` / `default:` / `subagent:` id names. */
+export const runnerOfChoice = (id: ChoiceId): RunnerId => id.slice(id.indexOf(":") + 1) as RunnerId;
+
 /** Daemon settings the UI can change. Stored in sqlite; `~/.switchboard` files stay for the other knobs. */
 export const Settings = z.object({
   /** runner → permission mode used when a task is created without one. Absent = the adapter's own default. */
   defaultPermissionMode: z.record(z.string(), z.string()).default({}),
-  /** runner → thinking effort of the subagents a task starts (CLAUDE_CODE_SUBAGENT_EFFORT). Absent = same as the task. */
-  subagentEffort: z.record(z.string(), z.string()).default({}),
-  /** runner → model of the subagents a task starts (CLAUDE_CODE_SUBAGENT_MODEL). Absent = same as the task. */
-  subagentModel: z.record(z.string(), z.string()).default({}),
-  /** runner → model / thinking effort used when a Task is started by hand or by itself without them. Absent = the CLI's own default. */
-  defaultModel: z.record(z.string(), z.string()).default({}),
-  defaultEffort: z.record(z.string(), z.string()).default({}),
+  /**
+   * Every job's runner / model / effort, in one table by `ChoiceId` (see `RunnerChoice`). A job without a row holds what it ships
+   * with (`SHIPPED_CHOICES`), so saving some rows never takes the others' defaults away.
+   */
+  choices: z.partialRecord(ChoiceIdSchema, RunnerChoice).default({}),
   /** runner → resume a task stopped on the usage limit once it lifts. Absent = off. */
   autoResume: z.record(z.string(), z.boolean()).default({}),
   /** Shadow run: runner every new task is mirrored to unless the creation says otherwise; null = off. */
@@ -364,9 +353,6 @@ export const Settings = z.object({
    * reviewer, `same` = a new session of the main reviewer's runner. Unset = the review setting's value (`recheckSetting`).
    */
   recheckRunner: ReviewRunnerChoice.optional(),
-  /** runner → model / thinking effort a review job (main review, recheck, audit) runs with. Absent = the Task's default (`defaultModel` / `defaultEffort`). */
-  reviewModel: z.record(z.string(), z.string()).default({}),
-  reviewEffort: z.record(z.string(), z.string()).default({}),
   /** How many local Tasks the daemon lets be running / waiting at once; the rest wait for a free slot. */
   maxRunners: z.number().int().min(1).max(8).default(3),
   /** How many days a finished Task's conversation bodies stay in the database; the daily archive moves older ones out. Raising it does not bring back what was moved. */
@@ -415,6 +401,37 @@ export type Settings = z.infer<typeof Settings>;
 /** The recheck and post-merge audit setting in effect: the saved one, else the review setting's value. */
 export const recheckSetting = (s: Pick<Settings, "recheckRunner" | "reviewRunner">): ReviewRunnerChoice => s.recheckRunner ?? s.reviewRunner;
 
+/** What each job holds until a row is saved for it: a new instance's values. A job not named here has no runner of its own and takes the model default. */
+export const SHIPPED_CHOICES: Partial<Record<ChoiceId, RunnerChoice>> = {
+  manual: { runner: "claude", model: "", effort: "" },
+  autoStart: { runner: "claude", model: "", effort: "" },
+  judge: { runner: "codex", model: "gpt-6-luna", effort: "" },
+  judgeFallback: { runner: "claude", model: "claude-haiku-4-5", effort: "" },
+  routing: { runner: "claude", model: "", effort: "" },
+  titles: { runner: "codex", model: "gpt-6-luna", effort: "" },
+  overview: { runner: "claude", model: "claude-sonnet-5-5", effort: "" },
+};
+
+/** The choice of one job: its saved row, else what it ships with (a runner's `review:` / `default:` / `subagent:` row names its own runner). */
+export function choiceFor(s: Pick<Settings, "choices">, id: ChoiceId): RunnerChoice {
+  const saved = s.choices[id];
+  if (saved) return saved;
+  const shipped = SHIPPED_CHOICES[id];
+  if (shipped) return shipped;
+  const colon = id.indexOf(":");
+  const head = colon < 0 ? id : id.slice(0, colon);
+  return head === "review" || head === "default" || head === "subagent" ? { runner: id.slice(colon + 1) as RunnerId, model: "", effort: "" } : { model: "", effort: "" };
+}
+
+/** The PATCH that changes one job's choice (only the fields given are sent). null removes the job's row: it holds what it ships with again. */
+export const choicePatch = (id: ChoiceId, p: Partial<RunnerChoice> | null): SettingsPatch => choicePatches({ [id]: p });
+
+/** The PATCH that changes several jobs' choices at once, by id (as `choicePatch` does for one). */
+export function choicePatches(rows: Partial<Record<ChoiceId, Partial<RunnerChoice> | null>>): SettingsPatch {
+  const only = (p: Partial<RunnerChoice>) => Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined));
+  return { choices: Object.fromEntries(Object.entries(rows).map(([id, p]) => [id, p === null ? null : only(p!)])) };
+}
+
 /**
  * GET /api/settings/model-candidates: per runner, the models of the installed CLI's table that are neither
  * listed nor hidden, or why the table could not be read.
@@ -424,7 +441,7 @@ export const ModelCandidates = z.array(
 );
 export type ModelCandidates = z.infer<typeof ModelCandidates>;
 
-const autoStartChoicePatch = z.object({ runner: RunnerId, model: z.string(), effort: z.string(), permissionMode: z.string().nullable(), budgetUsd: z.number().positive().nullable(), shadow: z.union([z.literal("off"), RunnerId]).nullable() }).partial().nullable();
+const autoStartChoicePatch = z.object({ permissionMode: z.string().nullable(), budgetUsd: z.number().positive().nullable(), shadow: z.union([z.literal("off"), RunnerId]).nullable() }).partial().nullable();
 
 /** PATCH body: null removes the override (back to the adapter default / off). */
 /**
@@ -433,10 +450,8 @@ const autoStartChoicePatch = z.object({ runner: RunnerId, model: z.string(), eff
  */
 export const SettingsPatch = z.object({
   defaultPermissionMode: z.record(z.string(), z.string().nullable()).nullable().optional(),
-  subagentEffort: z.record(z.string(), z.string().nullable()).nullable().optional(),
-  subagentModel: z.record(z.string(), z.string().nullable()).nullable().optional(),
-  defaultModel: z.record(z.string(), z.string().nullable()).nullable().optional(),
-  defaultEffort: z.record(z.string(), z.string().nullable()).nullable().optional(),
+  /** id → the fields of that job's choice to change; null removes the row (the job holds what it ships with). */
+  choices: z.partialRecord(ChoiceIdSchema, RunnerChoicePatch.nullable()).nullable().optional(),
   autoResume: z.record(z.string(), z.boolean().nullable()).nullable().optional(),
   /** null = back to the runner's own login. */
   bedrock: z.record(z.string(), z.object({ region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/) }).nullable()).nullable().optional(),
@@ -453,19 +468,16 @@ export const SettingsPatch = z.object({
   autoDirect: z.boolean().nullable().optional(),
   /** Partial: `{ outbound: { classifierLog: true } }` leaves the other value alone. */
   outbound: z.object({ classifierLog: z.boolean(), runnerTelemetry: z.boolean() }).partial().nullable().optional(),
-  /** Partial: `{ routing: { llm: { enabled: true } } }` leaves the saved runner / model alone. */
-  routing: z.object({ llm: z.object({ enabled: z.boolean(), runner: RunnerId, model: z.string(), effort: z.string(), timeoutMs: z.number().int().min(1000).max(60_000) }).partial().optional() }).partial().nullable().optional(),
-  /** Partial: `{ judge: { enabled: false } }` leaves the saved runner / model alone. */
-  judge: z.object({ enabled: z.boolean(), runner: RunnerId, model: z.string(), effort: z.string(), recapChars: z.number().int().positive(), laterChars: z.number().int().positive(), laterEachChars: z.number().int().positive(), pbiChars: z.number().int().positive(), requestChars: z.number().int().positive(), skillChars: z.number().int().positive() }).partial().nullable().optional(),
+  /** Partial: `{ routing: { llm: { enabled: true } } }` leaves the other value alone. */
+  routing: z.object({ llm: z.object({ enabled: z.boolean(), timeoutMs: z.number().int().min(1000).max(60_000) }).partial().optional() }).partial().nullable().optional(),
+  /** Partial: `{ judge: { enabled: false } }` leaves the other values alone. */
+  judge: z.object({ enabled: z.boolean(), recapChars: z.number().int().positive(), laterChars: z.number().int().positive(), laterEachChars: z.number().int().positive(), pbiChars: z.number().int().positive(), requestChars: z.number().int().positive(), skillChars: z.number().int().positive() }).partial().nullable().optional(),
   /**
-   * Partial: `{ autoStart: { model: "x" } }` leaves the saved runner alone. `byKind`: a partial choice per kind
-   * over that kind's saved one (else the common values); `null` = back to the common values.
+   * Partial: `{ autoStart: { fallbackAt: 0.8 } }` leaves the rest alone. `byKind`: a partial permission mode / budget / 並走
+   * per kind over that kind's saved one; `null` = removed.
    */
   autoStart: z
     .object({
-      runner: RunnerId,
-      model: z.string(),
-      effort: z.string(),
       byKind: z
         .object({
           fix: autoStartChoicePatch,
@@ -486,24 +498,19 @@ export const SettingsPatch = z.object({
       /** Replaces the whole order. */
       fallback: z.array(RunnerId),
       fallbackAt: z.number().min(0.5).max(1),
-      /** "" = 同じ. */
-      completeTaskModel: z.string(),
     })
     .partial()
     .nullable().optional(),
   reviewRunner: ReviewRunnerChoice.nullable().optional(),
   /** null = unset again (the review setting's value). */
   recheckRunner: ReviewRunnerChoice.nullable().optional(),
-  /** runner → model / effort of a review job; a value null removes it (back to the Task's default). */
-  reviewModel: z.record(z.string(), z.string().nullable()).nullable().optional(),
-  reviewEffort: z.record(z.string(), z.string().nullable()).nullable().optional(),
   maxRunners: z.number().int().min(1).max(8).nullable().optional(),
   /** null = back to the default (30). */
   eventsArchiveDays: z.number().int().min(1).nullable().optional(),
   /** `{ evals: { judge: { enabled: false } } }` switches the rubric judge off. */
   evals: z.object({ judge: z.object({ enabled: z.boolean() }).partial().optional() }).partial().nullable().optional(),
-  titles: z.object({ auto: z.boolean(), runner: RunnerId, model: z.string(), effort: z.string() }).partial().nullable().optional(),
-  overview: z.object({ runner: RunnerId, model: z.string(), effort: z.string(), everyToolCalls: z.number().int().min(0).max(1000), inputChars: z.number().int().positive(), timeoutMs: z.number().int().min(1000).max(600_000) }).partial().nullable().optional(),
+  titles: z.object({ auto: z.boolean() }).partial().nullable().optional(),
+  overview: z.object({ everyToolCalls: z.number().int().min(0).max(1000), inputChars: z.number().int().positive(), timeoutMs: z.number().int().min(1000).max(600_000) }).partial().nullable().optional(),
   /** Partial: `{ quotaAndResume: { maxLimitStops: 3 } }` leaves the rest alone; null puts the whole group back to the defaults. */
   quotaAndResume: z.object(quotaAndResumeFields).partial().nullable().optional(),
   kernel: z.object(kernelFields).partial().nullable().optional(),

@@ -6,8 +6,9 @@
  * The first sync pushes a root commit to the empty public `main`; every later one opens a PR from `sync/<tag>` and merges it
  * (Rebase and merge) itself: a public PR is public once opened, so a human merge would check nothing. The version then gets
  * its public tag and Release in the same run.
- * Nothing private goes into the public commit, branch, PR or Release: the title is the version and there is no body (the
- * private commit subjects are internal notes; their list once carried private sha, issue numbers and host details). Which private commit
+ * Nothing private goes into the public commit, branch, PR or Release: the title is the version, and a major version's body is
+ * one line pointing at its section of the public UPGRADING.md (none when that section is absent). The private commit subjects
+ * are internal notes (their list once carried private sha, issue numbers and host details). Which private commit
  * a public tree came from is kept in the private repository, as `refs/public-sync/trees/<public tree>` on `origin`.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -643,6 +644,24 @@ function merge(pr: string, opts: Options, run: Run, log: string[]): void {
   log.push(`merged sync PR ${pr} on ${opts.target}`);
 }
 
+/** A public major version: `vN.0.0` with N ≥ 1. */
+const isMajor = (version: string) => /^v[1-9]\d*\.0\.0$/.test(version);
+
+/**
+ * The body of a major version's Release (`vN.0.0`, N ≥ 1; read from the version, not from `opts.major`): one line pointing at
+ * the section `## vN.0.0` of the public tree's UPGRADING.md, the anchor being GitHub's slug of that heading. "" for any other
+ * version, and when the public commit has no UPGRADING.md with that heading line.
+ */
+function majorNotes(last: string, version: string, opts: Options, git: (args: string[]) => string): string {
+  if (!isMajor(version)) return "";
+  // `ls-tree` prints nothing for a missing file (a `git show` would fail)
+  if (git(["ls-tree", "--name-only", last, "--", "UPGRADING.md"]).trim() === "") return "";
+  const heading = `## ${version}`;
+  if (!git(["show", `${last}:UPGRADING.md`]).split("\n").some((l) => l.trimEnd() === heading)) return "";
+  const anchor = version.replaceAll(".", "");
+  return `What changes in ${version}, what needs your hand and whether you can go back: https://github.com/${opts.target}/blob/${version}/UPGRADING.md#${anchor}`;
+}
+
 /**
  * The version of the last sync on the public main (a commit titled `v1.2.3`, or the `version` given) as a public tag and GitHub Release on
  * that commit, once: made through the API (`gh release create --target`), so nothing is pushed and no public workflow is
@@ -663,8 +682,10 @@ function releaseLast(last: string, opts: Options, run: Run, git: (args: string[]
       return;
     }
   } else if (run(["gh", "release", "view", version, "-R", opts.target, "--json", "tagName"]).code === 0) return;
-  if (opts.dryRun) return void log.push(`dry-run: would release ${version} on ${opts.target} at ${last.slice(0, 7)}`);
-  ok(run(["gh", "release", "create", version, "-R", opts.target, "--target", last, "--title", version, "--notes", "", ...(opts.prerelease ? ["--prerelease"] : [])]), ["gh", "release", "create"]);
+  const notes = majorNotes(last, version, opts, git);
+  if (!notes && isMajor(version)) log.push(`release: no notes (UPGRADING.md has no ## ${version})`);
+  if (opts.dryRun) return void log.push(`dry-run: would release ${version} on ${opts.target} at ${last.slice(0, 7)}${notes ? " with notes" : ""}`);
+  ok(run(["gh", "release", "create", version, "-R", opts.target, "--target", last, "--title", version, "--notes", notes, ...(opts.prerelease ? ["--prerelease"] : [])]), ["gh", "release", "create"]);
   log.push(`released ${version} on ${opts.target} at ${last.slice(0, 7)}`);
 }
 

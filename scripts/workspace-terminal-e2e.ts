@@ -1,7 +1,7 @@
 /**
  * Run after `bun run --cwd apps/web build`: bun scripts/workspace-terminal-e2e.ts. Requires Chrome (CHROME_BIN overrides).
- * A Workspace's shell with no Task: at 1280 × 800 and 390 × 844 (a phone) the Rail's 「ターミナル」 on a Workspace row (on a
- * phone, in the list the bottom bar opens) opens the shell in that Workspace's path; `pwd` typed into it prints the path;
+ * A Workspace's shell with no Task: at 1280 × 800 and 390 × 844 (a phone; 844 × 390 held sideways only checks that Home's band shows ターミナル) the Workspace's chip in the scope band, then its 「ターミナル」 (beside the chips on a PC, in Home's band on a
+ * phone) opens the shell in that Workspace's path; `pwd` typed into it prints the path;
  * going to Home and back (the socket closes and connects again) shows the earlier `pwd` output; and no Task is made until the last step.
  * Each size starts from a new shell, so the phone's run cannot pass on the output the PC's run left.
  * The page, the terminal and the screen's text are small functions (openPage, openWorkspaceTerminal, terminalScreen,
@@ -56,6 +56,17 @@ const base = `http://127.0.0.1:${core.server.port}`;
 const registered = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: workspacePath }) });
 assert(registered.ok, `register the Workspace: ${registered.status}`);
 const workspace = (await registered.json()) as { id: string; name: string };
+// Five more Workspaces, so the band's chips are wider than a phone and the strip scrolls.
+const extra: Array<{ id: string; name: string }> = [];
+for (const n of [2, 3, 4, 5, 6]) {
+  const dir = join(realpathSync(home), `ws${n}`);
+  mkdirSync(dir);
+  const init = Bun.spawnSync(["git", "init", "-q", "-b", "main", dir], { stdout: "ignore", stderr: "pipe" });
+  assert(init.exitCode === 0, `git init ${dir}: ${init.stderr}`);
+  const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir }) });
+  assert(r.ok, `register Workspace ${n}: ${r.status}`);
+  extra.push((await r.json()) as { id: string; name: string });
+}
 const taskCount = async () => ((await (await fetch(`${base}/api/tasks`)).json()) as unknown[]).length;
 
 const profile = join(home, "chrome");
@@ -97,20 +108,23 @@ try {
   await call("Log.enable");
   await call("Page.enable");
 
-  /** Home at that size, with the header's scope picker drawn. */
+  /** Home at that size, with the scope band drawn (its chips are the Workspaces). */
   const openPage = async (width: number, height: number, mobile: boolean) => {
     await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
     await call("Emulation.setTouchEmulationEnabled", { enabled: mobile });
     await call("Page.navigate", { url: base });
-    await until(() => evaluate(`!!document.querySelector('.main.home') && !!document.querySelector('.scope-trigger')`).catch(() => false), `Home at ${width}x${height}`);
+    await until(() => evaluate(`!!document.querySelector('.main.home') && !!document.querySelector('.scope-chip')`).catch(() => false), `Home at ${width}x${height}`);
   };
-  /** The header's scope list opened (the same button on a phone), the Workspace row's 「ターミナル」 pressed, then the shell's screen. The scope stays all. */
+  /** The Workspace's chip in the band drawn at this size (PC: the band under the header; phone: the one above the lower bar). */
+  const visibleChip = (id: string) => `[...document.querySelectorAll(${JSON.stringify(`.scope-chip[data-scope="${id}"]`)})].find(e => e.checkVisibility())`;
+  /** The chip picks the Workspace; then its 「ターミナル」 (beside the chips on a PC, in Home's band on a phone; both carry the path in their title) opens the shell. The scope stays on the Workspace. */
   const openWorkspaceTerminal = async (mobile: boolean) => {
-    await tap(`document.querySelector('.scope-trigger')`, mobile);
-    await until(() => visible(".scope-list"), "the scope list opens");
-    await tap(`[...document.querySelectorAll('.scope-row')].find(r => r.textContent.includes(${JSON.stringify(workspace.name)}))?.querySelector('.scope-term')`, mobile);
+    await until(() => evaluate(`!!${visibleChip(workspace.id)}`), "the Workspace's chip is drawn");
+    await tap(visibleChip(workspace.id), mobile);
+    await until(() => evaluate(`!!document.querySelector(${JSON.stringify(`.scope-chip[data-scope="${workspace.id}"][aria-pressed="true"]`)})`), "the Workspace's chip is picked");
+    const band = mobile ? ".main.home .ws-band" : ".ws-band-inline";
+    await tap(`[...document.querySelectorAll(${JSON.stringify(`${band} button`)})].find(b => b.title.includes(${JSON.stringify(workspacePath)}))`, mobile);
     await until(() => evaluate(`!!document.querySelector('.main.workspace-terminal .terminal .xterm-helper-textarea') && location.pathname === '/terminal/${workspace.id}'`), "the Workspace's terminal opens");
-    assert([null, "all"].includes(new URL(await evaluate(`location.href`) as string).searchParams.get("ws")), "pressing 「ターミナル」 left the scope as it was");
   };
   const terminalScreen = () => evaluate(`document.querySelector('.main.workspace-terminal .terminal')?.textContent ?? ''`) as Promise<string>;
   const typeInTerminal = async (text: string, touch: boolean) => {
@@ -129,9 +143,25 @@ try {
 
   const results: Record<string, unknown> = {};
   assert((await taskCount()) === 0, "the daemon starts with a Task");
+  // A phone held sideways (wider than 768px, a coarse pointer): it has no top band, so Home's band still shows the picked Workspace's ターミナル.
+  await openPage(844, 390, true);
+  await until(() => evaluate(`!!${visibleChip(workspace.id)}`), "844x390: the Workspace's chip is drawn");
+  await tap(visibleChip(workspace.id), true);
+  await until(() => evaluate(`[...document.querySelectorAll('.main.home .ws-band button')].some(b => b.title.includes(${JSON.stringify(workspacePath)}) && b.checkVisibility())`), "844x390: Home's band shows the Workspace's ターミナル");
+  results["844x390"] = { homeBandTerminal: "shown" };
+
   for (const [width, height, mobile] of [[1280, 800, false], [390, 844, true]] as const) {
     const label = `${width}x${height}`;
     await openPage(width, height, mobile);
+    if (mobile) {
+      // the last Workspace's chip, picked without a scroll of ours; after the page is opened again the band brings it into the phone's width
+      const last = extra[extra.length - 1]!.id;
+      await until(() => evaluate(`!!${visibleChip(last)}`), "the last Workspace's chip is drawn");
+      await evaluate(`${visibleChip(last)}.click()`);
+      await until(() => evaluate(`!!document.querySelector(${JSON.stringify(`.scope-chip[data-scope="${last}"][aria-pressed="true"]`)})`), "the last Workspace's chip is picked");
+      await openPage(width, height, mobile);
+      await until(() => evaluate(`(() => { const c = ${visibleChip(last)}; if (!c || c.getAttribute('aria-pressed') !== 'true') return false; const r = c.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()`), "the picked last chip is inside the phone's width after the page is opened again");
+    }
     await openWorkspaceTerminal(mobile);
     // `sh` is up once it prints its prompt; the first characters typed before that are lost to the pty's startup otherwise.
     await until(async () => (await terminalScreen()).includes("$"), `${label}: the shell's prompt`);

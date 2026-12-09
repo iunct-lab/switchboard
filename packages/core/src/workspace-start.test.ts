@@ -7,6 +7,7 @@ import type { Provenance, RunnerAdapter, RunnerId, StartOptions, Task } from "@s
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { withoutWorkspaceRules } from "./tasks/manager.ts";
+import { choiceSettings } from "./api-test-harness.ts";
 import { registerWorkspace } from "./workspace-clone.ts";
 
 // 取り込み and 立ち上げ from a Workspace row: one Task each; the steps are the skill's and the candidate's, not the daemon's.
@@ -148,10 +149,10 @@ test("baseline: an empty or too long concept is 400, someone else's / meta / unk
 
 test("adopt and baseline start on their own kind's runner when one is saved, else on the common one", async () => {
   const b = await boot();
-  b.core.db.setSetting("settings", { autoStart: { runner: "codex" } });
+  b.core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex" } }));
   expect((await b.post(b.own.id, "adopt")).body).toMatchObject({ runner: "codex" });
   expect((await b.post(b.own.id, "baseline", { concept: "x" })).body).toMatchObject({ runner: "codex" });
-  b.core.db.setSetting("settings", { autoStart: { runner: "codex", byKind: { "adopt-repo": { runner: "claude" }, baseline: { runner: "claude" } } } });
+  b.core.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex" }, "kind:adopt-repo": { runner: "claude" }, "kind:baseline": { runner: "claude" } }));
   expect((await b.post(b.own.id, "adopt")).body).toMatchObject({ runner: "claude" });
   expect((await b.post(b.own.id, "baseline", { concept: "x" })).body).toMatchObject({ runner: "claude" });
 });

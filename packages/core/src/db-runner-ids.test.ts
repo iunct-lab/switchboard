@@ -27,20 +27,32 @@ const SETTINGS = {
   defaultPermissionMode: { legacy: "plan" }, subagentEffort: { legacy: "low" }, subagentModel: { legacy: "m" }, defaultEffort: { legacy: "low" }, reviewModel: { legacy: "m" }, reviewEffort: { legacy: "low" }, bedrock: { legacy: { region: "us-east-1" } }, models: { legacy: [] },
   note: "legacy!",
 };
+/** What the saved settings become: the runner ids renamed (0069), then every runner / model / effort moved into `choices` (0077). */
 const SETTINGS_AFTER = {
   shadowRunner: "custom:legacy",
-  autoStart: { runner: "claude", fallback: ["codex", "custom:legacy"], completeTaskModel: "legacy", byKind: { complete: { shadow: "custom:legacy", model: "legacy" }, check: { shadow: "off" }, fix: { shadow: "custom:other" } } },
-  defaultModel: { claude: "m2", "custom:legacy": "m1" },
+  autoStart: { fallback: ["codex", "custom:legacy"], byKind: { complete: { shadow: "custom:legacy" }, check: { shadow: "off" }, fix: { shadow: "custom:other" } } },
   autoResume: { "custom:legacy": true },
   hiddenModels: { claude: ["legacy"], "custom:legacy": ["x"] },
   prices: { legacy: { input: 1 } },
-  titles: { runner: "custom:legacy", model: "legacy" },
-  routing: { llm: { runner: "custom:legacy" } },
+  titles: {},
+  routing: { llm: {} },
   quotaAndResume: { resumePrompt: "legacy" },
-  judgeAndChoice: { judgeFallbackRunner: "custom:legacy", judgeFallbackModel: "legacy" },
-  newDefaults: { taskRunner: "custom:legacy" },
-  defaultPermissionMode: { "custom:legacy": "plan" }, subagentEffort: { "custom:legacy": "low" }, subagentModel: { "custom:legacy": "m" }, defaultEffort: { "custom:legacy": "low" }, reviewModel: { "custom:legacy": "m" }, reviewEffort: { "custom:legacy": "low" }, bedrock: { "custom:legacy": { region: "us-east-1" } }, models: { "custom:legacy": [] },
+  judgeAndChoice: {},
+  newDefaults: {},
+  defaultPermissionMode: { "custom:legacy": "plan" }, bedrock: { "custom:legacy": { region: "us-east-1" } }, models: { "custom:legacy": [] },
   note: "legacy!",
+  choices: {
+    autoStart: { runner: "claude", model: "", effort: "" },
+    completeTask: { model: "legacy", effort: "" },
+    "default:claude": { runner: "claude", model: "m2", effort: "" },
+    "default:custom:legacy": { runner: "custom:legacy", model: "m1", effort: "low" },
+    "review:custom:legacy": { runner: "custom:legacy", model: "m", effort: "low" },
+    "subagent:custom:legacy": { runner: "custom:legacy", model: "m", effort: "low" },
+    titles: { runner: "custom:legacy", model: "legacy", effort: "" },
+    routing: { runner: "custom:legacy", model: "", effort: "" },
+    judgeFallback: { runner: "custom:legacy", model: "legacy", effort: "" },
+    manual: { runner: "custom:legacy", model: "", effort: "" },
+  },
 };
 
 function seed(path: string) {
@@ -155,10 +167,10 @@ describe("runner id legacy → custom:legacy", () => {
       new Db(path).close();
       expect(dump(path)).toEqual(after);
       const late = new Db(path);
-      late.setSetting("settings", { ...SETTINGS_AFTER, titles: { runner: "claude", model: "legacy" }, defaultModel: { legacy: "m" } });
+      late.setSetting("settings", { ...SETTINGS_AFTER, choices: { ...SETTINGS_AFTER.choices, titles: { runner: "claude", model: "legacy", effort: "" } }, autoResume: { legacy: true } });
       late.close();
       new Db(path).close();
-      expect(setting2(path)).toEqual({ ...SETTINGS_AFTER, titles: { runner: "claude", model: "legacy" }, defaultModel: { legacy: "m" } });
+      expect(setting2(path)).toEqual({ ...SETTINGS_AFTER, choices: { ...SETTINGS_AFTER.choices, titles: { runner: "claude", model: "legacy", effort: "" } }, autoResume: { legacy: true } });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

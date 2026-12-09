@@ -21,18 +21,18 @@ RUN dnf install -y -q git sqlite unzip tar xz gzip shadow-utils findutils jq dif
 ARG DOCKER_VERSION
 ARG DOCKER_SHA256
 ARG DOCKER_SHA256_X86_64
-ARG COMPOSE_VERSION=5.8.0
-ARG COMPOSE_SHA256=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3
-ARG COMPOSE_SHA256_X86_64=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6
-ARG UV_VERSION=0.13.10
-ARG UV_SHA256=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
-ARG UV_SHA256_X86_64=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG COMPOSE_VERSION=5.8.1
+ARG COMPOSE_SHA256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
+ARG COMPOSE_SHA256_X86_64=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+ARG UV_VERSION=0.13.12
+ARG UV_SHA256=33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc
+ARG UV_SHA256_X86_64=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 ARG GITLEAKS_SHA256_X86_64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-ARG NODE_VERSION=24.22.3
-ARG NODE_SHA256=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
-ARG NODE_SHA256_X86_64=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+ARG NODE_VERSION=24.23.0
+ARG NODE_SHA256=2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b
+ARG NODE_SHA256_X86_64=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
 # pinned here only (the host installs gh from the distribution's repository, and claude and codex at the latest)
 ARG GH_VERSION=2.103.3
 ARG GH_SHA256=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63
@@ -88,7 +88,7 @@ RUN npm install -g --no-fund --no-audit "bun@$BUN_VERSION" "@anthropic-ai/claude
 
 # Playwright's Chromium at the host's pin (aws/host/devtools.sh) and Noto Sans and Noto Sans CJK JP for the screenshots, in the base
 # stage so that the stand-alone image and the ci stage both have them: a task in the container runs the screens audit and the e2e scripts
-ARG PLAYWRIGHT_VERSION=1.65.1
+ARG PLAYWRIGHT_VERSION=1.65.2
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN dnf install -y -q fontconfig google-noto-sans-fonts google-noto-sans-cjk-ttc-fonts nss atk at-spi2-atk \
     cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib \

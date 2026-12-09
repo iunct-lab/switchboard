@@ -1,7 +1,7 @@
 // test-reads: apps/web/src/i18n.ts apps/web/src/i18n/bundle.ts apps/web/src/i18n/backlog.ts apps/web/src/time.ts
 import { describe, expect, test } from "bun:test";
 import type { BacklogItem, BundleHold } from "@switchboard/protocol";
-import { bundleClosedReason, bundleGate, bundleWarning, bundleReasonLine, holdLine, holdsIn, latestRead, releaseConfirmText, unreadableHold, UNREAD } from "./bundle.ts";
+import { bundleClosedReason, bundleGate, bundleWarning, bundleReasonLine, holdBody, holdsIn, latestRead, releaseConfirmText, unreadableHold, UNREAD } from "./bundle.ts";
 import { backlog } from "./i18n/backlog.ts";
 import { bundle as bm } from "./i18n/bundle.ts";
 import { jstClock } from "./time.ts";
@@ -25,6 +25,12 @@ describe("bundle gate and line", () => {
       expect(g.reason).toContain("同じリポジトリの PBI を 2 件以上");
     }
     expect(bundleGate([pbi(1, "ws_other", "Other"), pbi(2, "ws_third", "Third")], META, []).ok).toBe(false);
+  });
+
+  test("bundleGate: 要望が混ざると押せず、理由にその番号が出る", () => {
+    const g = bundleGate([pbi(1), { ...pbi(2), type: "request", stage: "request" } as BacklogItem], META, []);
+    expect(g.ok).toBe(false);
+    if (!g.ok) expect(g.reason).toContain("#2 は PBI ではありません");
   });
 
   test("bundleGate: 1 件だけでは押せない", () => {
@@ -97,26 +103,25 @@ describe("bundle gate and line", () => {
     expect(bundleWarning("ws_other", "Other", null)).toBe(other);
   });
 
-  test("holdLine: 昇格を止めていない止めは昇格と言わない", () => {
+  test("holdBody: 昇格を止めていない止めは昇格と言わない", () => {
     const h = hold({ promotion: false, schedules: ["a", "b"] });
-    expect(holdLine(h, h.since, "Other")).toBe(`Other: 束の作業中: 定期実行 2 件を止めています（${jstClock(h.since, h.since)} から。昇格は止めていません）`);
+    expect(holdBody(h, h.since)).toBe(`束の作業中: 定期実行 2 件を止めています（${jstClock(h.since, h.since)} から。昇格は止めていません）`);
     expect(releaseConfirmText(h)).toBe("止めた定期実行 2 件を有効に戻します。");
     expect(releaseConfirmText(hold())).toContain("昇格を通常に戻します");
   });
 
-  test("holdLine names the schedules, the time and the version", () => {
+  test("holdBody names the schedules, the time and the version", () => {
     const h = hold();
-    const line = holdLine(h, h.since, "Switchboard");
-    expect(line).toBe(`Switchboard: 束の作業中: 定期実行 3 件と昇格を止めています（${jstClock(h.since, h.since)} から、戻す先 v1.529.4）`);
-    expect(holdLine(hold({ schedules: [], base: null }), h.since, "Switchboard")).toContain("定期実行 0 件");
-    expect(holdLine(hold({ base: null }), h.since, "Switchboard")).toContain("戻す先 なし");
+    expect(holdBody(h, h.since)).toBe(`束の作業中: 定期実行 3 件と昇格を止めています（${jstClock(h.since, h.since)} から、戻す先 v1.529.4）`);
+    expect(holdBody(hold({ schedules: [], base: null }), h.since)).toContain("定期実行 0 件");
+    expect(holdBody(hold({ base: null }), h.since)).toContain("戻す先 なし");
   });
 
   test("an unreadable hold shows no 1970 time and no Task", () => {
     const h = hold({ taskId: "不明", workspaceId: "不明", since: 0, schedules: [], base: null });
     expect(unreadableHold(h)).toBe(true);
     expect(unreadableHold(hold())).toBe(false);
-    expect(holdLine(h, Date.UTC(2026, 10, 21), "不明")).toBe("束の作業中: 止めの記録が読めないため、定期実行と昇格を止めたものとして扱っています");
+    expect(holdBody(h, Date.UTC(2026, 10, 21))).toBe("束の作業中: 止めの記録が読めないため、定期実行と昇格を止めたものとして扱っています");
   });
 
   test("bundleClosedReason: 選んだ workspace に止めがあるときと無いとき（ほかの workspace の止め・空・未読）で別の文を返し、止めを読めなかったときは閉じた理由を言わない", () => {

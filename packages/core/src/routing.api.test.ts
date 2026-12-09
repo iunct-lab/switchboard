@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerAdapter, RunnerId, RoutingStats, StartOptions } from "@switchboard/protocol";
+import { choiceFor, choicePatch } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import type { Suggester } from "./routing.ts";
 import { NO_GH, NO_HISTORY, SCRIPT, base, core, fakeAdapter, getTask, home, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
@@ -131,8 +132,10 @@ describe("core daemon", () => {
       expect((await fetch(`${b}/api/health`).then(j)).routing.llm).toMatchObject({ enabled: false, runner: "claude", available: true });
 
       expect((await patch({ routing: { llm: { enabled: true } } })).status).toBe(200);
-      // a partial patch keeps the saved runner / model
-      expect((await fetch(`${b}/api/settings`).then(j)).routing.llm).toEqual({ enabled: true, runner: "claude", model: "", effort: "", timeoutMs: 5000 });
+      // a partial patch keeps the saved timeout, and the runner / model (`choices.routing`) stay as they were
+      const saved = await fetch(`${b}/api/settings`).then(j);
+      expect(saved.routing.llm).toEqual({ enabled: true, timeoutMs: 5000 });
+      expect(choiceFor(saved, "routing")).toEqual({ runner: "claude", model: "", effort: "" });
 
       // (a) on: the LLM proposal arrives on the task and is logged as its own row, without changing the runner
       const on = await post("/api/tasks", { cwd: dir, title: "t-on", prompt: "p", runner: "claude" });
@@ -144,8 +147,8 @@ describe("core daemon", () => {
       expect(rows.find((r) => r.suggestedBy === "llm")).toMatchObject({ suggested: "claude", chosen: "claude", ruleId: "llm" });
 
       // a runner that is not installed cannot be the suggester (its adapter would have to produce the answer)
-      expect((await patch({ routing: { llm: { runner: "codex" } } })).status).toBe(400);
-      expect((await fetch(`${b}/api/settings`).then(j)).routing.llm.runner).toBe("claude");
+      expect((await patch(choicePatch("routing", { runner: "codex" }))).status).toBe(400);
+      expect(choiceFor(await fetch(`${b}/api/settings`).then(j), "routing").runner).toBe("claude");
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

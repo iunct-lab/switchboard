@@ -7,20 +7,21 @@ import { activeTaskLine, ago, autoByWorkspace, inProgressState, readyPending, st
 import { promotionLine } from "../release.ts";
 import { changeMarks, changeStateLabel, mergedPair, short } from "../changes.ts";
 import { Flow } from "./Flow.tsx";
+import { QueueView, useQueueSave } from "./BacklogQueueView.tsx";
 import { Interventions } from "./Interventions.tsx";
 import { Mockups } from "./Approvals.tsx";
 import { RunnerLogin } from "./RunnerLogin.tsx";
 import { Stops } from "./Stops.tsx";
 import { DriveDoor } from "./DriveDoor.tsx";
 import { BundleDoor, BundleHoldLine, useBundleHolds } from "./BundleSection.tsx";
-import { QueueOutside, SelectBar, SelectBox, Selection } from "./BacklogSelect.tsx";
+import { WorkspaceTag } from "./ui.tsx";
+import { SelectBar, SelectBox, Selection } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask, Overlap } from "./BacklogOwner.tsx";
 import { jstDateTime } from "../time.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
-import { common } from "../i18n/common.ts";
-import { dropIndex, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueFacts, queueSaver, queueSections, withRemoved, withWaiting, type QueueRow } from "../backlogQueue.ts";
-import { keepOpen, queueAddInput, queueWithSelected, rowsOf, selectedAfterFailure, toggleSelected } from "../backlogSelect.ts";
+import { withoutEntries } from "../backlogQueue.ts";
+import { allWaiting, keepOpen, queuePlaceInput, rowsOf, toggleSelected } from "../backlogSelect.ts";
 import { bundleGate, UNREAD } from "../bundle.ts";
 import { applyView, backlogInScope, inBacklogScope, itemMarks, loadView, PRIORITIES, resetView, saveView, SORTS, STAGES, TYPES, viewSummary, type BacklogView } from "../backlogView.ts";
 
@@ -107,11 +108,11 @@ function WorkspaceError(props: { error: BacklogData["errors"][number]; loaded: b
 
 
 /** A row's or a workspace's sync state: the word, when it was last read in full, what waits and why; the promise on hover. */
-function SyncLine(props: { sync: BacklogSyncInfo; scope?: string; line?: ReturnType<typeof syncLine> }) {
+export function SyncLine(props: { sync: BacklogSyncInfo; scope?: { id: string; name: string }; line?: ReturnType<typeof syncLine> }) {
   const l = props.line ?? syncLine(props.sync);
   return (
     <span className="m sync" data-sync={l.state} title={GUARANTEE_A}>
-      {props.scope && `${props.scope} `}
+      {props.scope && <><WorkspaceTag ws={props.scope} />{" "}</>}
       {[l.label, ...l.parts].join(" · ")}
     </span>
   );
@@ -352,7 +353,7 @@ type EditTarget = Pick<BacklogItem, "workspaceId" | "number" | "url">;
  * The edit form opens on demand: nothing is read for a row until it is opened. `summary`: what it is opened by (else 編集);
  * `held`: one on the sync line, an Issue that may have no row.
  */
-function EditToggle(props: { target: EditTarget; summary?: string; held?: boolean; onChanged: () => void; onError: (msg: string) => void }) {
+export function EditToggle(props: { target: EditTarget; summary?: string; held?: boolean; onChanged: () => void; onError: (msg: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <details className="backlog-editor" data-issue={props.target.url} data-held={props.held ? "" : undefined} onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -445,7 +446,7 @@ function Changes(props: { changes: BacklogData["changes"] }) {
 }
 
 /** The open question of a needs-decision item as plain text (no Markdown renderer) and a free-text answer. */
-function Decision(props: { item: BacklogItem; folded?: boolean; onAnswered: (item: BacklogItem) => void; onError: (msg: string) => void }) {
+export function Decision(props: { item: BacklogItem; folded?: boolean; onAnswered: (item: BacklogItem) => void; onError: (msg: string) => void }) {
   const [draft, setDraft] = useState<{ text: string; asked: { issue: number; at: string } | null }>({ text: "", asked: null }); // `asked`: the question on screen when the draft was started; the answer goes to it
   const [sending, setSending] = useState(false);
   const d = props.item.decision;
@@ -709,11 +710,11 @@ function RowActions(props: { item: BacklogItem; now: number; starting: number | 
  * waiting for the person's reply). `compact` (an opened list row, whose title line already has the workspace,
  * the Task count and SP · Priority) is the rest.
  */
-function ItemFacts(props: { item: BacklogItem; now: number; onOpenTask: (id: string) => void; compact?: boolean }) {
+export function ItemFacts(props: { item: BacklogItem; now: number; onOpenTask: (id: string) => void; compact?: boolean }) {
   const { item: i, now } = props;
   return (
     <>
-      {!props.compact && <span className="m workspace">{i.workspaceName}</span>}
+      {!props.compact && <WorkspaceTag ws={{ id: i.workspaceId, name: i.workspaceName }} className="m workspace" />}
       {!props.compact && i.tasks && <span className="m num">Task {i.tasks.done}/{i.tasks.total}</span>}
       {readyPending(i) && <span className="m">{t(m.readyPending)}</span>}
       {!props.compact && <span className="m">{[i.storyPoints !== null ? `SP ${i.storyPoints}` : null, i.priority].filter(Boolean).join(" · ")}</span>}
@@ -728,7 +729,7 @@ function ItemFacts(props: { item: BacklogItem; now: number; onOpenTask: (id: str
  * list shows on the board too): the sync line, the PBI's mockups, an in-progress row's report, its waits,
  * prerequisites, overlap and stops, and 編集. `onStart` continues the PBI behind a wait (続きを始める).
  */
-function ItemDetail(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; starting: number | null; onStart: (pbi: number) => void; onOpenTask: (id: string) => void; onChanged: () => void; onError: (msg: string) => void }) {
+export function ItemDetail(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; starting: number | null; onStart: (pbi: number) => void; onOpenTask: (id: string) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { item: i } = props;
   return (
     <>
@@ -773,7 +774,7 @@ function ListRow(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean
         <span className="t">
           <IssueLink workspaceId={i.workspaceId} number={i.number} url={i.url}>#{i.number}</IssueLink> {i.title}
         </span>
-        <span className="m workspace">{i.workspaceName}</span>
+        <WorkspaceTag ws={{ id: i.workspaceId, name: i.workspaceName }} className="m workspace" />
         {i.tasks && <span className="m num">Task {i.tasks.done}/{i.tasks.total}</span>}
         <span className="m">{[i.storyPoints !== null ? `SP ${i.storyPoints}` : null, i.priority].filter(Boolean).join(" · ")}</span>
         {itemMarks(i, props.auto).map((x) => (
@@ -860,245 +861,6 @@ function Tile(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; n
 }
 
 /**
- * One row of the queue view: the order number (waiting rows), the numbered title, the list row's facts and
- * marks, its buttons and 外す; ▶ opens what the list row shows under it (a needs-decision item: the question and the
- * answer box). `item` null = its workspace's backlog does not have it here: the number and 外す only.
- */
-function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: number | null; onDown: (e: React.PointerEvent<HTMLSpanElement>) => void; onMove: (e: React.PointerEvent<HTMLSpanElement>) => void; onUp: (e: React.PointerEvent<HTMLSpanElement>) => void; onCancel: () => void }; items: BacklogItem[]; auto: boolean; now: number; starting: number | null; onStart: (action: BacklogAction) => void; onContinue: (pbi: number) => void; onRemove: () => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
-  const { row, order } = props;
-  const [open, setOpen] = useState(false);
-  const i = row.item;
-  const label = t(open ? m.closeTile : m.openTile);
-  // one button for the stage, as the list row's (RowActions), short enough for a phone
-  const action = i && !i.activeTaskId ? startButton(i) : null;
-  return (
-    <div className={"queue-row" + (props.drag?.dy != null ? " dragging" : "")} data-queue={`${row.entry.workspaceId}:${row.entry.number}`} data-issue={i?.url} style={props.drag?.dy != null ? { transform: `translateY(${props.drag.dy}px)` } : undefined}>
-      <div className="queue-main">
-        {props.drag ? (
-          // drag to reorder — mouse and touch alike (Pointer Events); a long press is not needed, the handle does not scroll
-          <span className="queue-handle" aria-label={t(m.queueDrag)} title={t(m.queueDrag)} data-queue-handle onPointerDown={props.drag.onDown} onPointerMove={props.drag.onMove} onPointerUp={props.drag.onUp} onPointerCancel={props.drag.onCancel}>
-            ≡
-          </span>
-        ) : (
-          <span className="queue-handle" aria-hidden />
-        )}
-        <span className="queue-order">{order ?? ""}</span>
-        <div className="queue-body">
-          {i ? (
-            <>
-              <div className="queue-title">
-                <SelectBox item={i} /> <IssueLink workspaceId={i.workspaceId} number={i.number} url={i.url}>#{i.number}</IssueLink> {i.title}
-              </div>
-              <div className="queue-facts">
-                <span>{queueFacts(i)}</span>
-                {i.activeTaskId && <span className="mark run">{activeTaskLine(i.lastTask?.id === i.activeTaskId ? i.lastTask : null, props.now)}</span>}
-                {itemMarks(i, props.auto).map((x) => (
-                  <span key={x.key} className={"mark" + (x.warn ? " warn" : "")} data-mark={x.key}>
-                    {x.label}
-                  </span>
-                ))}
-                {i.decision && <span className="mark warn">{t(common.stageNeedsDecision)}</span>}
-              </div>
-            </>
-          ) : (
-            <div className="queue-title muted">{t(m.queueUnread, { n: row.entry.number, workspace: row.entry.workspaceId })}</div>
-          )}
-        </div>
-        <div className="queue-actions">
-          {i?.activeTaskId && (
-            <button className="queue-btn" onClick={() => props.onOpenTask(i.activeTaskId!)}>
-              {t(m.queueOpenTask)}
-            </button>
-          )}
-          {action && (
-            <button className="queue-btn" disabled={props.starting !== null} onClick={() => props.onStart(action[0])}>
-              {action[1]}
-            </button>
-          )}
-          {i?.closable && !i.activeTaskId && (
-            <button className="queue-btn" disabled={props.starting !== null} onClick={() => props.onStart("close")}>
-              {t(m.close)}
-            </button>
-          )}
-          <button className="queue-btn" data-queue-remove onClick={props.onRemove}>
-            {t(m.queueRemove)}
-          </button>
-          {i && (
-            <button className="queue-btn queue-open" aria-expanded={open} aria-label={label} title={label} data-open-tile onClick={() => setOpen(!open)}>
-              {open ? "▼" : "▶"}
-            </button>
-          )}
-        </div>
-      </div>
-      {i && open && (
-        <div className="backlog-tile-detail">
-          {i.stage === "needs-decision" ? (
-            <>
-              <SyncLine sync={i.sync} />
-              <Decision item={i} onAnswered={props.onAnswered} onError={props.onError} />
-              <EditToggle target={i} onChanged={props.onChanged} onError={props.onError} />
-            </>
-          ) : (
-            <>
-              {/* the list row's facts: its last stage Task, a stopped or waiting one too, opens from here */}
-              <div className="row backlog-item">
-                <ItemFacts item={i} now={props.now} onOpenTask={props.onOpenTask} />
-              </div>
-              <ItemDetail item={i} items={props.items} auto={props.auto} starting={props.starting} onStart={props.onContinue} onOpenTask={props.onOpenTask} onChanged={props.onChanged} onError={props.onError} />
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * The queue view: the backlog queue's on / off and how many run at once, its last decision, then the running
- * and the waiting PBIs in order (外す), the PBIs not in it (a box on each row; 「キューに入れる」 in the selection bar adds the chosen ones) and the newest left ones (folded). Every
- * change is saved at once (`PUT /api/backlog/queue`); no save button, no draft.
- */
-function QueueView(props: { queue: BacklogQueue; items: BacklogItem[]; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; now: number; starting: number | null; onSave: (input: BacklogQueueInput) => unknown; onSelect: (entries: BacklogQueueEntry[]) => void; onStart: (item: BacklogItem, action: BacklogAction) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
-  const { queue, items } = props;
-  const s = queueSections(queue, items);
-  // the waiting row being dragged — by its entry, with the waiting entries when it was taken, where the pointer
-  // started, how far it moved, and the other rows' middles then
-  const [drag, setDrag] = useState<{ key: string; keys: string[]; startY: number; dy: number; mid: number; mids: number[] } | null>(null);
-  const waitingList = useRef<HTMLDivElement>(null);
-  const entryKey = (e: { workspaceId: string; number: number }) => `${e.workspaceId}:${e.number}`;
-  const waitingKeys = s.waiting.map((r) => entryKey(r.entry));
-  const dragOf = (n: number) => {
-    const key = waitingKeys[n]!;
-    return {
-      dy: drag?.key === key ? drag.dy : null,
-      onDown: (e: React.PointerEvent<HTMLSpanElement>) => {
-        const rows = [...(waitingList.current?.querySelectorAll<HTMLElement>(":scope > .queue-row") ?? [])].map((r) => r.getBoundingClientRect());
-        if (!rows[n]) return;
-        e.currentTarget.setPointerCapture(e.pointerId);
-        e.preventDefault();
-        const mid = (r: DOMRect) => r.top + r.height / 2;
-        setDrag({ key, keys: waitingKeys, startY: e.clientY, dy: 0, mid: mid(rows[n]!), mids: rows.filter((_, i) => i !== n).map(mid) });
-      },
-      onMove: (e: React.PointerEvent<HTMLSpanElement>) => {
-        if (drag?.key === key) setDrag({ ...drag, dy: e.clientY - drag.startY });
-      },
-      // the browser took the gesture away (a scroll, another app): the row goes back, nothing is saved
-      onCancel: () => {
-        if (drag?.key === key) setDrag(null);
-      },
-      onUp: (e: React.PointerEvent<HTMLSpanElement>) => {
-        if (drag?.key !== key) return;
-        setDrag(null);
-        // the waiting rows changed while it was dragged (a reload, a row that started): where it was dropped no longer means the same, nothing is saved
-        if (drag.keys.join() !== waitingKeys.join()) return;
-        const to = dropIndex(drag.mids, drag.mid + (e.clientY - drag.startY));
-        const moved = moveEntry(s.waiting.map((r) => r.entry), n, to);
-        if (to !== n) props.onSave({ items: withWaiting(queue, s.running.map((r) => r.entry), moved) });
-      },
-    };
-  };
-  const row = (r: QueueRow, order: number | null) => (
-    <QueueItem
-      key={`${r.entry.workspaceId}:${r.entry.number}`}
-      row={r}
-      order={order}
-      drag={order !== null ? dragOf(order - 1) : undefined}
-      items={items}
-      auto={r.item ? (props.auto[r.item.workspaceId] ?? false) : false}
-      now={props.now}
-      starting={props.starting}
-      onStart={(action) => r.item && props.onStart(r.item, action)}
-      onContinue={(pbi) => r.item && props.onStart({ ...r.item, number: pbi }, "complete")}
-      onRemove={() => props.onSave({ items: withRemoved(queue, r.entry) })}
-      onOpenTask={props.onOpenTask}
-      onAnswered={props.onAnswered}
-      onChanged={props.onChanged}
-      onError={props.onError}
-    />
-  );
-  const note = queue.lastNote ? noteSummary(queue.lastNote) : null;
-  // the workspace a note line starts with (`<name>: `); `noteParts` links only a line whose name is one workspace's
-  const noteWorkspace = (l: string) => items.find((i) => i.workspaceName === /^([^:：]+)[:：] /.exec(l)?.[1])?.workspaceId ?? "";
-  // a holder line (`PR #n が k 件を止めている`) also opens the Task of the PBI that moves it
-  const holder = (l: string) => {
-    const o = holderOwner(l, items, (ws) => noteUrlOf(items, ws));
-    return o && <OwnerTask owner={o} onOpenTask={props.onOpenTask} />;
-  };
-  return (
-    <>
-      <section className="card queue" data-queue-enabled={queue.enabled}>
-        <div className="queue-bar">
-          <label className="queue-switch">
-            <input type="checkbox" role="switch" data-queue-switch checked={queue.enabled} onChange={(e) => props.onSave({ enabled: e.target.checked })} />
-            <span className="queue-switch-track" aria-hidden />
-            {t(m.queueEnabled)}
-          </label>
-          <label>
-            {t(m.queueConcurrency)}{" "}
-            <select data-queue-concurrency value={queue.concurrency} onChange={(e) => props.onSave({ concurrency: Number(e.target.value) as BacklogQueue["concurrency"] })}>
-              {[1, 2, 3].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span className="hint">{t(m.queueHow)}</span>
-        </div>
-        {/* the last decision in one line with its time; every reason folded */}
-        {queue.lastNote && note && (
-          <details className="queue-note">
-            <summary className="hint">
-              <span className="queue-note-line">{t(m.queueLastNote, { text: `${queue.lastNoteAt ? `${jstDateTime(queue.lastNoteAt)} ` : ""}${note.line}${note.rest ? t(m.queueNoteRest, { n: note.rest }) : ""}` })}</span>
-            </summary>
-            <ul>
-              {queue.lastNote.split("\n").filter(Boolean).map((l, n) => (
-                <li key={n} className="hint">
-                  {noteParts(l, (ws) => noteUrlOf(items, ws)).map((p, k) =>
-                    typeof p === "string" ? (
-                      <Fragment key={k}>{p}</Fragment>
-                    ) : (
-                      <IssueLink key={k} workspaceId={noteWorkspace(l)} number={p.number} url={p.url}>
-                        {p.text}
-                      </IssueLink>
-                    ),
-                  )}
-                  {holder(l)}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-        {queue.enabled && Object.values(props.auto).some(Boolean) && <div className="hint">{t(m.queueAuto)}</div>}
-        <div className="queue-h">
-          {t(m.queueRunning)} <span className="hint">{s.running.length} / {queue.concurrency}</span>
-        </div>
-        <div className="queue-list">{s.running.map((r) => row(r, null))}</div>
-        <div className="queue-h">
-          {t(m.queueWaiting)} <span className="hint">{s.waiting.length}</span>
-        </div>
-        {queue.items.length === 0 && <div className="muted">{t(m.queueEmpty)}</div>}
-        <div className="queue-list" ref={waitingList}>
-          {s.waiting.map((r, n) => row(r, n + 1))}
-        </div>
-        {s.waiting.length > 1 && <div className="hint">{t(m.queueDragHint)}</div>}
-        <details className="queue-ended">
-          <summary className="hint">{t(m.queueEnded)}</summary>
-          <ul>
-            {s.ended.map((x) => (
-              <li key={`${x.workspaceId}:${x.number}:${x.at}`} className="hint">
-                #{x.number} {x.title} · {t(x.reason === "closed" ? m.queueEndedClosed : m.queueEndedRemoved)} · {jstDateTime(x.at)}
-              </li>
-            ))}
-          </ul>
-        </details>
-      </section>
-      <QueueOutside queue={queue} items={items} inView={props.inView} auto={props.auto} onSelect={props.onSelect} />
-    </>
-  );
-}
-
-/**
  * Backlog screen: the open requests and PBIs on GitHub of every registered workspace, grouped by the stage
  * they are stuck at, each row naming its workspace. Read when opened and on 再読込 only (the daemon answers what it
  * imported from GitHub; 再読込 imports first); the last list shows first and the new one replaces it once read. GitHub stays the place to edit them. The stage buttons and answers act on the row's own workspace. The list
@@ -1180,17 +942,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
   // the backlog queue: read with the list, saved at each change
   const [queue, setQueue] = useState<BacklogQueue | null>(null);
   const [queueFailure, setQueueFailure] = useState<string | null>(null);
-  // each change shows at once and is sent after the one before it has been answered (queueSaver)
-  const [saveQueue] = useState(() =>
-    queueSaver<BacklogQueue, BacklogQueueInput>({
-      send: (input) => api.saveBacklogQueue(input),
-      show: (f) => setQueue(f),
-      apply: (q, input) => (input.add ? { ...q, items: queueWithSelected(q, input.add) } : { ...q, ...input }),
-      reread: () => api.backlogQueue(),
-      // a failed add puts what was sent back in the selection, to press again
-      failed: (e, input) => (props.onError(t(m.queueSaveFailed, { error: String((e as Error).message ?? e) })), input.add && setSelected((s) => selectedAfterFailure(input.add!, s))),
-    }),
-  );
+  const { saveQueue, sendChosen, held } = useQueueSave({ setQueue, selected, setSelected, onError: props.onError });
   // the board's stage on a phone: not kept; none chosen = the first with a tile
   const [boardStage, setBoardStage] = useState<BacklogStage | null>(null);
   const changeView = (next: BacklogView) => {
@@ -1333,7 +1085,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
               <summary className="hint">{sum.text}</summary>
             {syncs.map((x) => (
               <div key={x.workspaceId} className="hint backlog-sync" data-workspace={x.workspaceId}>
-                <SyncLine sync={x.sync} line={githubSyncText(x)} scope={data.syncs.length > 1 ? (workspaces?.find((w) => w.id === x.workspaceId)?.name ?? x.workspaceId) : undefined} />
+                <SyncLine sync={x.sync} line={githubSyncText(x)} scope={data.syncs.length > 1 ? { id: x.workspaceId, name: workspaces?.find((w) => w.id === x.workspaceId)?.name ?? x.workspaceId } : undefined} />
                 {x.creates.map((c) => (
                   <div key={c.localId} className="m" data-sync={c.state}>
                     {t(m.createNoNumber, { word: createWord(c.state), title: c.title })}
@@ -1363,7 +1115,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
           <BundleHoldLine
             key={`${hold.taskId}:${i}`}
             hold={hold}
-            workspaceName={workspaces?.find((w) => w.id === hold.workspaceId)?.name ?? hold.workspaceId}
+            workspace={{ id: hold.workspaceId, name: workspaces?.find((w) => w.id === hold.workspaceId)?.name ?? hold.workspaceId }}
             now={now} onOpenTask={props.onOpenTask}
             onReleased={() => load(false) /* the holds, the promotion line and the schedules' state change with the hold */}
             onError={props.onError}
@@ -1406,6 +1158,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
           now={now}
           starting={starting}
           onSave={saveQueue}
+          held={held}
           onSelect={setSelected}
           onStart={(i, action) => start(i.workspaceId, i.number, action)}
           onOpenTask={props.onOpenTask}
@@ -1434,7 +1187,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
                       <IssueLink workspaceId={i.workspaceId} number={i.number} url={i.url}>
                         #{i.number} {i.title}
                       </IssueLink>{" "}
-                      <span className="m workspace">{i.workspaceName}</span>
+                      <WorkspaceTag ws={{ id: i.workspaceId, name: i.workspaceName }} className="m workspace" />
                     </h5>
                     <Decision item={i} folded onAnswered={answered} onError={props.onError} />
                     <EditToggle target={i} onChanged={() => load(false)} onError={props.onError} />
@@ -1451,12 +1204,14 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       {(data !== null || failure !== null) && <Interventions inView={(workspaceId) => workspaceId === null || inView(workspaceId)} onOpenTask={props.onOpenTask} />}
       <SelectBar
         count={selected.length}
-        canQueue={queue !== null}
-        onQueue={() => {
-          if (!queue || !selected.length) return;
-          const input = queueAddInput(selected);
-          setSelected([]);
-          return saveQueue(input);
+        canPlace={queue !== null}
+        held={held}
+        waiting={queue !== null && allWaiting(queue, data?.items ?? [], selected)}
+        onPlace={(at) => {
+          if (queue && selected.length) return sendChosen(queuePlaceInput(queue, selected, at));
+        }}
+        onRemove={() => {
+          if (queue && selected.length) return sendChosen({ items: withoutEntries(queue, selected) });
         }}
         onClear={() => setSelected([])}
       >

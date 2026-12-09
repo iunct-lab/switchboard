@@ -21,9 +21,9 @@ export type StallPersonRow = {
   taskId: string | null;
   /** No Task and no link to open: Home sends the person to the questions. */
   openAsks: boolean;
-  workspace: string | null;
+  workspace: { id: string; name: string } | null;
 };
-export type StallHolderRow = { text: string; href: string | null; workspace: string | null };
+export type StallHolderRow = { text: string; href: string | null; workspace: { id: string; name: string } | null };
 
 /**
  * The lines of a stalled queue's notice, as Home and the questions' card show them: what waits for the person
@@ -39,7 +39,7 @@ export function stallRows(a: Ask, opts?: { shown?: number }): { person: StallPer
   const ids = new Set<string>();
   for (const r of [...kept, ...s.holders]) if (r.workspace) ids.add(r.workspace.id);
   const named = ids.size >= 2;
-  const wsOf = (r: { workspace: { name: string } | null }) => (named ? (r.workspace?.name ?? null) : null);
+  const wsOf = (r: { workspace: { id: string; name: string } | null }) => (named && r.workspace ? { id: r.workspace.id, name: r.workspace.name } : null);
   const person = kept.map((p) => ({
     text: t(home.stallPersonRow, { pbi: p.pbi.number, label: p.label }),
     count: t(home.stallPersonCount, { n: p.held }),

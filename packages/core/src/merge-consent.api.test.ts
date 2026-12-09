@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, AskQuestion, StartOptions, Task } from "@switchboard/protocol";
+import { choicePatch } from "@switchboard/protocol";
 import { GRANT_WAIT_MS, mergeGranted } from "../../../ops-kit/src/backlog-client.ts";
 import type { Sh } from "../../../ops-kit/src/forge-gitlab.ts";
 import { readGitlabPr } from "../../../scripts/merge-gate.ts";
@@ -49,7 +50,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     };
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [task, reader], { port: 0, selfdevChecks: false, gh, ...(lab ? { glab: lab.glab } : {}) });
     const b = `http://127.0.0.1:${c.server.port}`;
-    expect((await fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ judge: { runner: "codex" } }) })).status).toBe(200);
+    expect((await fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(choicePatch("judge", { runner: "codex" })) })).status).toBe(200);
     const t = (await post(b, "/api/tasks", { cwd: clone, title: "t", prompt: "p" }).then(j)) as Task;
     await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "done");
     const stop = async () => {
@@ -814,7 +815,7 @@ describe("when a conversation reply's grant is recorded", () => {
     const gh: typeof NO_GH = async (...a: unknown[]) => ((a[0] as string[]).includes("headRefOid") ? { code: 0, stdout: JSON.stringify({ headRefOid: heads.now }), stderr: "" } : NO_GH());
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [task, reader], { port: 0, selfdevChecks: false, gh, remoteHead: async () => heads.now });
     const b = `http://127.0.0.1:${c.server.port}`;
-    await fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ judge: { runner: "codex" } }) });
+    await fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(choicePatch("judge", { runner: "codex" })) });
     const t = (await post(b, "/api/tasks", { cwd: clone, title: "t", prompt: "p" }).then(j)) as Task;
     await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "done");
     const stop = async () => {

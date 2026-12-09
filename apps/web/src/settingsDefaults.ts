@@ -6,7 +6,8 @@ import type { settings } from "./i18n/settings.ts";
  * and the values each one shows. A value is a path into the settings: one segment is a whole key, more is one value
  * inside it. This list is the one place that says what a card's 既定に戻す puts back, so a card never resets a value
  * shown on another card (the runner / model / effort of a job are rows of 「どの仕事をどのランナーで」, the Fable budget is
- * in 「予算」). A card that only lists what the user made (the logins, ADK agents, policies, presets, prices, workspaces) has
+ * in 「予算」). A `choices.<id>` path puts that job's row back by removing it (it holds what it ships with again); one ending in `:*` is
+ * every saved row of that job (a kind's, a review job's per runner). A runner's `default:` and `subagent:` rows are not the card's. A card that only lists what the user made (the logins, ADK agents, policies, presets, prices, workspaces) has
  * no default and is not here; the block of one runner in 「ランナーごとの既定」 resets by `resetPatch` of runnerSettings.ts.
  */
 export const RESETTABLE_CARDS = {
@@ -14,26 +15,16 @@ export const RESETTABLE_CARDS = {
     "autoStart",
     "reviewRunner",
     "recheckRunner",
-    "reviewModel",
-    "reviewEffort",
-    "newDefaults.taskRunner",
-    "newDefaults.taskModel",
-    "newDefaults.taskEffort",
-    "judge.runner",
-    "judge.model",
-    "judge.effort",
-    "judgeAndChoice.judgeFallbackRunner",
-    "judgeAndChoice.judgeFallbackModel",
-    "judgeAndChoice.judgeFallbackEffort",
-    "routing.llm.runner",
-    "routing.llm.model",
-    "routing.llm.effort",
-    "titles.runner",
-    "titles.model",
-    "titles.effort",
-    "overview.runner",
-    "overview.model",
-    "overview.effort",
+    "choices.manual",
+    "choices.autoStart",
+    "choices.kind:*",
+    "choices.completeTask",
+    "choices.review:*",
+    "choices.judge",
+    "choices.judgeFallback",
+    "choices.routing",
+    "choices.titles",
+    "choices.overview",
   ],
   shadowDefault: ["shadowRunner"],
   developSelfCard: ["developSelf"],
@@ -52,12 +43,19 @@ export const RESETTABLE_CARDS = {
 export type ResettableCard = keyof typeof RESETTABLE_CARDS;
 
 /**
- * What a card's 既定に戻す sends: null for a whole key (the daemon puts the key back to its default), and for one value
- * inside a key the default itself, read from the answer's `defaults` (the screen keeps no copy of a default).
+ * What a card's 既定に戻す sends: null for a whole key (the daemon puts the key back to its default), for a job's row null in
+ * `choices` (`saved` says which of a family's rows exist), and for one value inside a key the default itself, read from the answer's
+ * `defaults` (the screen keeps no copy of a default).
  */
-export function resetCard(card: ResettableCard, defaults: Settings): SettingsPatch {
+export function resetCard(card: ResettableCard, defaults: Settings, saved: Pick<Settings, "choices"> = defaults): SettingsPatch {
   const patch: Record<string, unknown> = {};
   for (const path of RESETTABLE_CARDS[card]) {
+    if (path.startsWith("choices.")) {
+      const id = path.slice("choices.".length);
+      const ids = id.endsWith("*") ? Object.keys(saved.choices).filter((k) => k.startsWith(id.slice(0, -1))) : [id];
+      if (ids.length > 0) patch.choices = { ...(patch.choices as object | undefined), ...Object.fromEntries(ids.map((k) => [k, null])) };
+      continue;
+    }
     const keys = path.split(".");
     if (keys.length === 1) {
       patch[path] = null;

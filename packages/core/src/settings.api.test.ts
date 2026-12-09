@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StartOptions, Task } from "@switchboard/protocol";
-import { Settings, SettingsPatch } from "@switchboard/protocol";
+import { AutoStartKind, choiceFor, choicePatch, Settings, SettingsPatch, type ChoiceId, type RunnerChoice } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import type { Suggester } from "./routing.ts";
@@ -16,7 +16,22 @@ import { QUOTA_LIMIT } from "./backlog-pick.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { MAX_STOP_RESUMES } from "./interrupted.ts";
 import { DEPENDS_LIMIT_MS, SILENT_AFTER_MS, WAIT_LIMIT_MS } from "./waits.ts";
-import { NO_HISTORY, SCRIPT, base, core, fakeAdapter, j, startServer, useCoreDaemon } from "./api-test-harness.ts";
+import { NO_HISTORY, SCRIPT, base, choiceSettings, core, fakeAdapter, j, startServer, useCoreDaemon } from "./api-test-harness.ts";
+
+/** The common auto-start choice is `want`; the rest of the group (kinds, fallback order and threshold) and 実装's Task model are as a new instance has them. */
+/** A kind's own row as a kind shows it: its choice (`choices["kind:<kind>"]`) with its permission mode, budget and 並走 (`autoStart.byKind`). Undefined = it has neither. */
+function kindRow(s: Settings, kind: string): Record<string, unknown> | undefined {
+  const choice = s.choices[`kind:${kind}` as ChoiceId];
+  const rest = (s.autoStart.byKind as Record<string, object | undefined>)[kind];
+  return choice || rest ? { ...(choice ?? { model: "", effort: "" }), ...rest } : undefined;
+}
+const kindRows = (s: Settings): Record<string, unknown> => Object.fromEntries(AutoStartKind.options.flatMap((k) => (kindRow(s, k) ? [[k, kindRow(s, k)]] : [])));
+
+function autoIs(s: Settings, want: RunnerChoice, completeTask = ""): void {
+  expect(choiceFor(s, "autoStart")).toEqual(want);
+  expect(choiceFor(s, "completeTask")).toEqual({ model: completeTask, effort: "" });
+  expect({ byKind: kindRows(s), fallback: s.autoStart.fallback, fallbackAt: s.autoStart.fallbackAt }).toEqual({ byKind: {}, fallback: [], fallbackAt: 0.9 });
+}
 
 useCoreDaemon();
 
@@ -51,20 +66,20 @@ describe("core daemon", () => {
       // nothing saved: no recheck setting of its own (it follows the review setting), no review model or effort (the Task's default)
       const fresh = await get();
       expect(fresh).not.toHaveProperty("recheckRunner");
-      expect(fresh.reviewModel).toEqual({});
-      expect(fresh.reviewEffort).toEqual({});
-      expect((await patch({ recheckRunner: "same", reviewModel: { codex: "m-a" }, reviewEffort: { codex: "high" } })).status).toBe(200);
-      expect(await get()).toMatchObject({ recheckRunner: "same", reviewModel: { codex: "m-a" }, reviewEffort: { codex: "high" } });
+      expect(choiceFor(fresh, "review:codex")).toEqual({ runner: "codex", model: "", effort: "" });
+      expect((await patch({ recheckRunner: "same", ...choicePatch("review:codex", { model: "m-a", effort: "high" }) })).status).toBe(200);
+      expect(await get()).toMatchObject({ recheckRunner: "same" });
+      expect(choiceFor(await get(), "review:codex")).toEqual({ runner: "codex", model: "m-a", effort: "high" });
       // an effort the runner does not list, a runner that is not installed and a value that is not a choice are refused
-      expect((await patch({ reviewEffort: { codex: "nope" } })).status).toBe(400);
-      expect((await patch({ reviewModel: { gone: "x" } })).status).toBe(400);
+      expect((await patch(choicePatch("review:codex", { effort: "nope" }))).status).toBe(400);
+      expect((await patch(choicePatch("review:gone", { model: "x" }))).status).toBe(400);
       expect((await patch({ recheckRunner: "codex" })).status).toBe(400);
-      expect(await get()).toMatchObject({ recheckRunner: "same", reviewModel: { codex: "m-a" }, reviewEffort: { codex: "high" } });
-      expect((await patch({ recheckRunner: null, reviewModel: { codex: null }, reviewEffort: { codex: null } })).status).toBe(200);
+      expect(await get()).toMatchObject({ recheckRunner: "same" });
+      expect(choiceFor(await get(), "review:codex")).toEqual({ runner: "codex", model: "m-a", effort: "high" });
+      expect((await patch({ recheckRunner: null, ...choicePatch("review:codex", null) })).status).toBe(200);
       const back = await get();
       expect(back).not.toHaveProperty("recheckRunner");
-      expect(back.reviewModel).toEqual({});
-      expect(back.reviewEffort).toEqual({});
+      expect(choiceFor(back, "review:codex")).toEqual({ runner: "codex", model: "", effort: "" });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -77,14 +92,14 @@ describe("core daemon", () => {
     const b = `http://127.0.0.1:${c.server.port}`;
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
-      expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toEqual({ runner: "claude", model: "", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await patch({ autoStart: { runner: "custom:sample" } })).status).toBe(400); // not detected here
-      expect((await fetch(`${b}/api/settings`).then(j)).autoStart.runner).toBe("claude");
-      expect((await patch({ autoStart: { model: "m1" } }).then(j)).autoStart).toEqual({ runner: "claude", model: "m1", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
+      autoIs(await fetch(`${b}/api/settings`).then(j), { runner: "claude", model: "", effort: "" });
+      expect((await patch(choicePatch("autoStart", { runner: "custom:sample" }))).status).toBe(400); // not detected here
+      expect(choiceFor(await fetch(`${b}/api/settings`).then(j), "autoStart").runner).toBe("claude");
+      autoIs(await patch(choicePatch("autoStart", { model: "m1" })).then(j), { runner: "claude", model: "m1", effort: "" });
       // a runner change on its own goes back to that runner's CLI default; with a model it takes the model
-      expect((await patch({ autoStart: { runner: "codex" } }).then(j)).autoStart).toEqual({ runner: "codex", model: "", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await patch({ autoStart: { runner: "claude", model: "m2" } }).then(j)).autoStart).toEqual({ runner: "claude", model: "m2", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await patch({ autoStart: { runner: "claude" } }).then(j)).autoStart).toEqual({ runner: "claude", model: "m2", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" }); // same runner: the model stays
+      autoIs(await patch(choicePatch("autoStart", { runner: "codex" })).then(j), { runner: "codex", model: "", effort: "" });
+      autoIs(await patch(choicePatch("autoStart", { runner: "claude", model: "m2" })).then(j), { runner: "claude", model: "m2", effort: "" });
+      autoIs(await patch(choicePatch("autoStart", { runner: "claude" })).then(j), { runner: "claude", model: "m2", effort: "" }); // same runner: the model stays
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -94,26 +109,26 @@ describe("core daemon", () => {
   test("autoStart effort: empty by default; PATCH keeps one the runner lists, refuses another, and empties it with a runner change; a settings row from before reads as empty", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-autostart-effort-"));
     const pre = new Db(join(h, "switchboard.db"));
-    pre.setSetting("settings", { autoStart: { runner: "claude", model: "m" } }); // saved before the effort existed
+    pre.setSetting("settings", { choices: { autoStart: { runner: "claude", model: "m" } } }); // saved without the effort
     pre.close();
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { lingers: true, efforts: ["low", "high"] }), fakeAdapter(SCRIPT, { id: "codex", lingers: true, efforts: ["medium"] })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
-      expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toEqual({ runner: "claude", model: "m", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await patch({ autoStart: { effort: "high" } }).then(j)).autoStart).toEqual({ runner: "claude", model: "m", effort: "high", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await fetch(`${b}/api/settings`).then(j)).autoStart.effort).toBe("high");
-      const bad = await patch({ autoStart: { effort: "max" } });
+      autoIs(await fetch(`${b}/api/settings`).then(j), { runner: "claude", model: "m", effort: "" });
+      autoIs(await patch(choicePatch("autoStart", { effort: "high" })).then(j), { runner: "claude", model: "m", effort: "high" });
+      expect(choiceFor(await fetch(`${b}/api/settings`).then(j), "autoStart").effort).toBe("high");
+      const bad = await patch(choicePatch("autoStart", { effort: "max" }));
       expect(bad.status).toBe(400);
       expect((await j(bad)).error).toContain('unknown effort "max"');
-      expect((await patch({ autoStart: { runner: "codex", effort: "high" } })).status).toBe(400); // high is claude's, not codex's
-      expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toEqual({ runner: "claude", model: "m", effort: "high", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" }); // a refused PATCH saves nothing
-      expect((await patch({ autoStart: { runner: "codex" } }).then(j)).autoStart).toEqual({ runner: "codex", model: "", effort: "", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await patch({ autoStart: { runner: "codex", effort: "medium" } }).then(j)).autoStart.effort).toBe("medium");
-      expect((await patch({ autoStart: { effort: "" } }).then(j)).autoStart.effort).toBe(""); // back to the CLI default
+      expect((await patch(choicePatch("autoStart", { runner: "codex", effort: "high" }))).status).toBe(400); // high is claude's, not codex's
+      autoIs(await fetch(`${b}/api/settings`).then(j), { runner: "claude", model: "m", effort: "high" }); // a refused PATCH saves nothing
+      autoIs(await patch(choicePatch("autoStart", { runner: "codex" })).then(j), { runner: "codex", model: "", effort: "" });
+      expect(choiceFor(await patch(choicePatch("autoStart", { runner: "codex", effort: "medium" })).then(j), "autoStart").effort).toBe("medium");
+      expect(choiceFor(await patch(choicePatch("autoStart", { effort: "" })).then(j), "autoStart").effort).toBe(""); // back to the CLI default
       const saved = c.db.getSetting("settings", {}) as Record<string, unknown>;
-      c.db.setSetting("settings", { ...saved, autoStart: { runner: "codex", model: "", effort: "ultra" } }); // kept from a version whose list had it
-      expect((await patch({ autoStart: { model: "m3" } }).then(j)).autoStart).toEqual({ runner: "codex", model: "m3", effort: "ultra", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" }); // not checked again
+      c.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", model: "", effort: "ultra" } }, saved as Settings)); // kept from a version whose list had it
+      autoIs(await patch(choicePatch("autoStart", { model: "m3" })).then(j), { runner: "codex", model: "m3", effort: "ultra" }); // not checked again
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -205,37 +220,39 @@ describe("core daemon", () => {
   test("autoStart by kind: PATCH saves one kind and leaves the others to 共通; null removes it; an undetected runner and an unknown effort are 400; a runner change resets that kind's model and effort; a row without byKind reads as {}", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-autostart-kind-"));
     const pre = new Db(join(h, "switchboard.db"));
-    pre.setSetting("settings", { autoStart: { runner: "claude", model: "m", effort: "high" } }); // saved before autoStart by kind
+    pre.setSetting("settings", { choices: { autoStart: { runner: "claude", model: "m", effort: "high" } } }); // saved with no kind of its own
     pre.close();
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { lingers: true, efforts: ["low", "high"] }), fakeAdapter(SCRIPT, { id: "codex", lingers: true, efforts: ["medium"] })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
     const get = () => fetch(`${b}/api/settings`).then(j);
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
-      expect((await get()).autoStart).toEqual({ runner: "claude", model: "m", effort: "high", byKind: {}, fallback: [], fallbackAt: 0.9, completeTaskModel: "" }); // every kind follows 共通
+      autoIs(await get(), { runner: "claude", model: "m", effort: "high" }); // every kind follows 共通
       // a runner change on one kind: that kind's model and effort go back to the CLI default; the others stay on 共通
-      expect((await patch({ autoStart: { byKind: { check: { runner: "codex" } } } }).then(j)).autoStart.byKind).toEqual({ check: { runner: "codex", model: "", effort: "" } });
+      expect(kindRows(await patch(choicePatch("kind:check", { runner: "codex" })).then(j))).toEqual({ check: { runner: "codex", model: "", effort: "" } });
       // without a runner, the base is the common values
-      expect((await patch({ autoStart: { byKind: { complete: { model: "m-big" } } } }).then(j)).autoStart.byKind).toEqual({ check: { runner: "codex", model: "", effort: "" }, complete: { runner: "claude", model: "m-big", effort: "high" } });
+      expect(kindRows(await patch(choicePatch("kind:complete", { model: "m-big" })).then(j))).toEqual({ check: { runner: "codex", model: "", effort: "" }, complete: { runner: "claude", model: "m-big", effort: "high" } });
       // over a kind's saved choice
-      expect((await patch({ autoStart: { byKind: { check: { model: "gpt-mini", effort: "medium" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "codex", model: "gpt-mini", effort: "medium" });
-      expect((await patch({ autoStart: { byKind: { fix: { runner: "custom:sample" } } } })).status).toBe(400); // not detected here
-      const bad = await patch({ autoStart: { byKind: { check: { effort: "high" } } } }); // high is claude's, not codex's
+      expect(choiceFor(await patch(choicePatch("kind:check", { model: "gpt-mini", effort: "medium" })).then(j), "kind:check")).toEqual({ runner: "codex", model: "gpt-mini", effort: "medium" });
+      expect((await patch(choicePatch("kind:fix", { runner: "custom:sample" }))).status).toBe(400); // not detected here
+      const bad = await patch(choicePatch("kind:check", { effort: "high" })); // high is claude's, not codex's
       expect(bad.status).toBe(400);
       expect((await j(bad)).error).toContain('unknown effort "high"');
-      expect((await patch({ autoStart: { byKind: { request: { runner: "codex", effort: "high" } } } })).status).toBe(400);
-      expect((await get()).autoStart.byKind).toEqual({ check: { runner: "codex", model: "gpt-mini", effort: "medium" }, complete: { runner: "claude", model: "m-big", effort: "high" } }); // a refused PATCH saves nothing
+      expect((await patch(choicePatch("kind:request", { runner: "codex", effort: "high" }))).status).toBe(400);
+      expect(kindRows(await get())).toEqual({ check: { runner: "codex", model: "gpt-mini", effort: "medium" }, complete: { runner: "claude", model: "m-big", effort: "high" } }); // a refused PATCH saves nothing
       // a runner change on a kind with its own model and effort: compared with that kind's runner, not the common one (claude here)
-      expect((await patch({ autoStart: { byKind: { check: { runner: "claude" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "claude", model: "", effort: "" });
-      expect((await patch({ autoStart: { byKind: { check: { runner: "codex", model: "gpt-mini", effort: "medium" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "codex", model: "gpt-mini", effort: "medium" });
+      expect(choiceFor(await patch(choicePatch("kind:check", { runner: "claude" })).then(j), "kind:check")).toEqual({ runner: "claude", model: "", effort: "" });
+      expect(choiceFor(await patch(choicePatch("kind:check", { runner: "codex", model: "gpt-mini", effort: "medium" })).then(j), "kind:check")).toEqual({ runner: "codex", model: "gpt-mini", effort: "medium" });
       // the common runner's change leaves the kinds alone
-      const common = (await patch({ autoStart: { runner: "codex" } }).then(j)).autoStart;
-      expect(common).toEqual({ runner: "codex", model: "", effort: "", byKind: { check: { runner: "codex", model: "gpt-mini", effort: "medium" }, complete: { runner: "claude", model: "m-big", effort: "high" } }, fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
+      const common = await patch(choicePatch("autoStart", { runner: "codex" })).then(j);
+      expect(choiceFor(common, "autoStart")).toEqual({ runner: "codex", model: "", effort: "" });
+      expect(choiceFor(common, "completeTask")).toEqual({ model: "", effort: "" });
+      expect({ byKind: kindRows(common), fallback: common.autoStart.fallback, fallbackAt: common.autoStart.fallbackAt }).toEqual({ byKind: { check: { runner: "codex", model: "gpt-mini", effort: "medium" }, complete: { runner: "claude", model: "m-big", effort: "high" } }, fallback: [], fallbackAt: 0.9 });
       // null: back to 共通
-      expect((await patch({ autoStart: { byKind: { check: null } } }).then(j)).autoStart.byKind).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
-      expect((await get()).autoStart.byKind).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
+      expect(kindRows(await patch(choicePatch("kind:check", null)).then(j))).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
+      expect(kindRows(await get())).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
       expect((await patch({ autoStart: { byKind: { nope: { runner: "codex" } } } })).status).toBe(200); // unknown keys are dropped, like the rest of SettingsPatch
-      expect((await get()).autoStart.byKind).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
+      expect(kindRows(await get())).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -250,7 +267,7 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       // a mode alone: the kind keeps following the common runner (no runner of its own)
-      expect((await patch({ autoStart: { byKind: { check: { permissionMode: "plan" } } } }).then(j)).autoStart.byKind).toEqual({ check: { model: "", effort: "", permissionMode: "plan" } });
+      expect(kindRows(await patch({ autoStart: { byKind: { check: { permissionMode: "plan" } } } }).then(j))).toEqual({ check: { model: "", effort: "", permissionMode: "plan" } });
       expect((await patch({ autoStart: { byKind: { check: { permissionMode: "bogus" } } } })).status).toBe(400); // claude does not list it
       const danger = await patch({ autoStart: { byKind: { check: { permissionMode: "bypass" } } } });
       expect(danger.status).toBe(400);
@@ -258,20 +275,22 @@ describe("core daemon", () => {
       expect((await get()).autoStart.byKind.check.permissionMode).toBe("plan"); // a refused PATCH saves nothing
       // a model on a kind without its own runner pins the common runner, as it does on a kind with no choice (a model belongs to one runner)
       await patch({ autoStart: { byKind: { close: { permissionMode: "plan" } } } });
-      expect((await patch({ autoStart: { byKind: { close: { model: "m-x" } } } }).then(j)).autoStart.byKind.close).toEqual({ runner: "claude", model: "m-x", effort: "", permissionMode: "plan" });
+      expect(kindRow(await patch(choicePatch("kind:close", { model: "m-x" })).then(j), "close")).toEqual({ runner: "claude", model: "m-x", effort: "", permissionMode: "plan" });
       // naming the runner it already follows is no runner change: the mode stays
-      expect((await patch({ autoStart: { byKind: { check: { runner: "claude" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "claude", model: "", effort: "", permissionMode: "plan" });
+      expect(kindRow(await patch(choicePatch("kind:check", { runner: "claude" })).then(j), "check")).toEqual({ runner: "claude", model: "", effort: "", permissionMode: "plan" });
       // Task ごとの実装のモデル reads 実装's runner through a choice without one (the common claude here)
       await patch({ autoStart: { byKind: { complete: { permissionMode: "plan" } } } });
-      expect((await patch({ autoStart: { completeTaskModel: "claude-sonnet-5-5" } })).status).toBe(200);
+      expect((await patch(choicePatch("completeTask", { model: "claude-sonnet-5-5" }))).status).toBe(200);
       // the kind's own runner decides what is listed
-      expect((await patch({ autoStart: { byKind: { check: { runner: "codex", permissionMode: "auto" } } } })).status).toBe(400);
-      expect((await patch({ autoStart: { byKind: { check: { runner: "codex", permissionMode: "read-only" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "codex", model: "", effort: "", permissionMode: "read-only" });
+      expect((await patch({ ...choicePatch("kind:check", { runner: "codex" }), autoStart: { byKind: { check: { permissionMode: "auto" } } } })).status).toBe(400);
+      expect(kindRow(await patch({ ...choicePatch("kind:check", { runner: "codex" }), autoStart: { byKind: { check: { permissionMode: "read-only" } } } }).then(j), "check")).toEqual({ runner: "codex", model: "", effort: "", permissionMode: "read-only" });
       // a runner change clears the mode (it belongs to one runner)
-      expect((await patch({ autoStart: { byKind: { check: { runner: "claude" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "claude", model: "", effort: "" });
+      const modeCleared = await patch(choicePatch("kind:check", { runner: "claude" })).then(j);
+      expect(choiceFor(modeCleared, "kind:check")).toEqual({ runner: "claude", model: "", effort: "" });
+      expect(modeCleared.autoStart.byKind.check?.permissionMode).toBeUndefined();
       // null goes back to the default; a choice left empty is removed
       await patch({ autoStart: { byKind: { request: { permissionMode: "plan" } } } });
-      expect((await patch({ autoStart: { byKind: { request: { permissionMode: null } } } }).then(j)).autoStart.byKind.request).toBeUndefined();
+      expect(kindRow(await patch({ autoStart: { byKind: { request: { permissionMode: null } } } }).then(j), "request")).toBeUndefined();
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -286,21 +305,23 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       // a budget and a shadow alone: the kind keeps following the common runner
-      expect((await patch({ autoStart: { byKind: { complete: { budgetUsd: 5, shadow: "codex" } } } }).then(j)).autoStart.byKind).toEqual({ complete: { model: "", effort: "", budgetUsd: 5, shadow: "codex" } });
-      expect((await patch({ autoStart: { byKind: { complete: { shadow: "off" } } } }).then(j)).autoStart.byKind.complete).toEqual({ model: "", effort: "", budgetUsd: 5, shadow: "off" });
+      expect(kindRows(await patch({ autoStart: { byKind: { complete: { budgetUsd: 5, shadow: "codex" } } } }).then(j))).toEqual({ complete: { model: "", effort: "", budgetUsd: 5, shadow: "codex" } });
+      expect(kindRow(await patch({ autoStart: { byKind: { complete: { shadow: "off" } } } }).then(j), "complete")).toEqual({ model: "", effort: "", budgetUsd: 5, shadow: "off" });
       // the common runner is claude: a shadow on it, an undetected one and a budget of 0 are refused, and nothing is saved
       expect((await patch({ autoStart: { byKind: { complete: { shadow: "claude" } } } })).status).toBe(400);
       expect((await patch({ autoStart: { byKind: { complete: { shadow: "custom:sample" } } } })).status).toBe(400);
       expect((await patch({ autoStart: { byKind: { complete: { budgetUsd: 0 } } } })).status).toBe(400);
-      expect((await get()).autoStart.byKind.complete).toEqual({ model: "", effort: "", budgetUsd: 5, shadow: "off" });
+      expect(kindRow(await get(), "complete")).toEqual({ model: "", effort: "", budgetUsd: 5, shadow: "off" });
       // the kind's own runner is the one a shadow must differ from
-      expect((await patch({ autoStart: { byKind: { check: { runner: "codex", shadow: "codex" } } } })).status).toBe(400);
-      expect((await patch({ autoStart: { byKind: { check: { runner: "codex", shadow: "claude" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "codex", model: "", effort: "", shadow: "claude" });
+      expect((await patch({ ...choicePatch("kind:check", { runner: "codex" }), autoStart: { byKind: { check: { shadow: "codex" } } } })).status).toBe(400);
+      expect(kindRow(await patch({ ...choicePatch("kind:check", { runner: "codex" }), autoStart: { byKind: { check: { shadow: "claude" } } } }).then(j), "check")).toEqual({ runner: "codex", model: "", effort: "", shadow: "claude" });
       // moving the kind onto its 並走's runner drops that 並走 (as a runner change drops the mode); a 並走 sent with it is still checked
-      expect((await patch({ autoStart: { byKind: { check: { runner: "claude" } } } }).then(j)).autoStart.byKind.check).toEqual({ runner: "claude", model: "", effort: "" });
+      const shadowDropped = await patch(choicePatch("kind:check", { runner: "claude" })).then(j);
+      expect(choiceFor(shadowDropped, "kind:check")).toEqual({ runner: "claude", model: "", effort: "" });
+      expect(shadowDropped.autoStart.byKind.check?.shadow).toBeUndefined();
       // null clears each; a choice left empty is removed
-      expect((await patch({ autoStart: { byKind: { complete: { budgetUsd: null } } } }).then(j)).autoStart.byKind.complete).toEqual({ model: "", effort: "", shadow: "off" });
-      expect((await patch({ autoStart: { byKind: { complete: { shadow: null } } } }).then(j)).autoStart.byKind.complete).toBeUndefined();
+      expect(kindRow(await patch({ autoStart: { byKind: { complete: { budgetUsd: null } } } }).then(j), "complete")).toEqual({ model: "", effort: "", shadow: "off" });
+      expect(kindRow(await patch({ autoStart: { byKind: { complete: { shadow: null } } } }).then(j), "complete")).toBeUndefined();
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -332,17 +353,20 @@ describe("core daemon", () => {
     const get = () => fetch(`${b}/api/settings`).then(j);
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
-      expect((await get()).autoStart.completeTaskModel).toBe("");
+      expect(choiceFor(await get(), "completeTask").model).toBe("");
       for (const id of ["claude-sonnet-5-5", "jp.anthropic.claude-sonnet-5-5", "global.anthropic.claude-sonnet-5-5", "anthropic.claude-sonnet-5-5", "gpt-6-luna", "claude-haiku-9"]) {
-        expect((await patch({ autoStart: { completeTaskModel: id } })).status).toBe(200);
-        expect((await get()).autoStart.completeTaskModel).toBe(id);
+        expect((await patch(choicePatch("completeTask", { model: id }))).status).toBe(200);
+        expect(choiceFor(await get(), "completeTask").model).toBe(id);
       }
       // 実装 on codex, by its own choice or by 共通: still saved
-      expect((await patch({ autoStart: { byKind: { complete: { runner: "codex" } }, completeTaskModel: "jp.anthropic.claude-sonnet-5-5" } })).status).toBe(200);
-      expect((await get()).autoStart).toMatchObject({ byKind: { complete: { runner: "codex" } }, completeTaskModel: "jp.anthropic.claude-sonnet-5-5" });
-      expect((await patch({ autoStart: { runner: "codex", completeTaskModel: "claude-opus-5-5" } })).status).toBe(200);
-      expect((await patch({ autoStart: { completeTaskModel: "" } })).status).toBe(200);
-      expect((await get()).autoStart.completeTaskModel).toBe("");
+      expect((await patch(choicePatch("kind:complete", { runner: "codex" }))).status).toBe(200);
+      expect((await patch(choicePatch("completeTask", { model: "jp.anthropic.claude-sonnet-5-5" }))).status).toBe(200);
+      expect(choiceFor(await get(), "kind:complete").runner).toBe("codex");
+      expect(choiceFor(await get(), "completeTask").model).toBe("jp.anthropic.claude-sonnet-5-5");
+      expect((await patch(choicePatch("autoStart", { runner: "codex" }))).status).toBe(200);
+      expect((await patch(choicePatch("completeTask", { model: "claude-opus-5-5" }))).status).toBe(200);
+      expect((await patch(choicePatch("completeTask", { model: "" }))).status).toBe(200);
+      expect(choiceFor(await get(), "completeTask").model).toBe("");
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -355,8 +379,10 @@ describe("core daemon", () => {
     const b = `http://127.0.0.1:${c.server.port}`;
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
-      expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toMatchObject({ fallback: [], fallbackAt: 0.9, completeTaskModel: "" });
-      expect((await patch({ autoStart: { fallback: ["codex", "claude"], fallbackAt: 0.85 } }).then(j)).autoStart).toMatchObject({ runner: "claude", fallback: ["codex", "claude"], fallbackAt: 0.85 });
+      const first = await fetch(`${b}/api/settings`).then(j);
+      expect(first.autoStart).toMatchObject({ fallback: [], fallbackAt: 0.9 });
+      expect(choiceFor(first, "completeTask").model).toBe("");
+      expect((await patch({ autoStart: { fallback: ["codex", "claude"], fallbackAt: 0.85 } }).then(j)).autoStart).toMatchObject({ fallback: ["codex", "claude"], fallbackAt: 0.85 });
       expect((await patch({ autoStart: { fallback: ["codex"] } }).then(j)).autoStart).toMatchObject({ fallback: ["codex"], fallbackAt: 0.85 });
       for (const body of [{ autoStart: { fallback: ["codex", "custom:sample"] } }, { autoStart: { fallbackAt: 0.4 } }, { autoStart: { fallbackAt: 1.1 } }]) expect((await patch(body)).status).toBe(400);
       expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toMatchObject({ fallback: ["codex"], fallbackAt: 0.85 }); // a refused PATCH saves nothing
@@ -386,7 +412,7 @@ describe("core daemon", () => {
     try {
       const inHour = Math.floor(Date.now() / 1000) + 3600;
       c.db.upsertQuota("claude", "five_hour", 0.95, inHour);
-      c.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-claude", effort: "high", fallback: ["codex"] } });
+      c.db.setSetting("settings", { choices: { autoStart: { runner: "claude", model: "m-claude", effort: "high" } }, autoStart: { fallback: ["codex"] } });
       // (b, c) the feedback button: codex starts it, without claude's model / effort, and the transcript says why
       const [status, task] = await feedback("上限の間の要望");
       expect(status).toBe(201);
@@ -397,7 +423,7 @@ describe("core daemon", () => {
       expect(codexStarts[0]!.effort).toBeUndefined();
       expect(statuses(task.id)).toEqual([`claude が上限（0.95、${fmtTime(inHour * 1000, Date.now())} に戻る）のため codex で開始`]);
       // a kind's own runner at its limit gives way the same
-      c.db.setSetting("settings", { autoStart: { runner: "codex", byKind: { fix: { runner: "claude", model: "m-fix", effort: "" } }, fallback: ["claude", "codex"] } });
+      c.db.setSetting("settings", { choices: { autoStart: { runner: "codex", model: "", effort: "" }, "kind:fix": { runner: "claude", model: "m-fix", effort: "" } }, autoStart: { fallback: ["claude", "codex"] } });
       const [, fixed] = await feedback("直して", "fix");
       expect(fixed.runner).toBe("codex");
       await until(() => codexStarts.length > 1);
@@ -413,19 +439,19 @@ describe("core daemon", () => {
       expect(JSON.stringify(await fetch(`${b}/api/schedules/log`).then(j))).toContain("nightly: claude が上限");
       // (d) codex at its limit too: the decided runner, held until it resets ("defers an automatic start at the limit")
       c.db.upsertQuota("codex", "seven_day", 0.97, inHour);
-      c.db.setSetting("settings", { autoStart: { runner: "claude", fallback: ["codex"] } });
+      c.db.setSetting("settings", { autoStart: { fallback: ["codex"] } });
       const [, both] = await feedback("どちらも上限");
       expect(both.runner).toBe("claude");
       expect(both.resumeReason).toBe("start");
       expect(claudeStarts).toHaveLength(0);
       // (e) an empty order: the decided runner, held the same
       c.db.upsertQuota("codex", "seven_day", 0.1, inHour);
-      c.db.setSetting("settings", { autoStart: { runner: "claude" } });
+      c.db.setSetting("settings", { autoStart: {} });
       const [, none] = await feedback("順が空");
       expect(none.runner).toBe("claude");
       // a window that has reset is not at its limit
       c.db.upsertQuota("claude", "five_hour", 0.99, Math.floor(Date.now() / 1000) - 60);
-      c.db.setSetting("settings", { autoStart: { runner: "claude", fallback: ["codex"] } });
+      c.db.setSetting("settings", { autoStart: { fallback: ["codex"] } });
       const [, reset] = await feedback("戻った後");
       expect(reset.runner).toBe("claude");
     } finally {
@@ -448,7 +474,7 @@ describe("core daemon", () => {
     try {
       const resetSec = Math.floor(Date.now() / 1000) + 3600;
       c.db.upsertQuota("claude", "seven_day", 0.99, resetSec);
-      c.db.setSetting("settings", { autoStart: { runner: "claude", model: "m-claude", fallback: [] }, routing: { llm: { enabled: true, runner: "claude", model: "", timeoutMs: 5000 } } });
+      c.db.setSetting("settings", { choices: { autoStart: { runner: "claude", model: "m-claude", effort: "" } }, autoStart: { fallback: [] }, routing: { llm: { enabled: true, timeoutMs: 5000 } } });
       const [status, task] = await feedback("上限の間の要望");
       expect(status).toBe(201);
       expect(task).toMatchObject({ runner: "claude", status: "idle", resumeReason: "start", resumeAt: resetSec * 1000 + RESUME_MARGIN_MS, model: "m-claude" });
@@ -457,7 +483,7 @@ describe("core daemon", () => {
       expect(claudeStarts).toHaveLength(0);
       expect(asked).toEqual([]);
       // a runner to give way to: started now on it, as before
-      c.db.setSetting("settings", { autoStart: { runner: "claude", fallback: ["codex"] }, routing: { llm: { enabled: true, runner: "claude", model: "", timeoutMs: 5000 } } });
+      c.db.setSetting("settings", { autoStart: { fallback: ["codex"] }, routing: { llm: { enabled: true, timeoutMs: 5000 } } });
       const [, other] = await feedback("代わりがある");
       expect(other).toMatchObject({ runner: "codex", resumeReason: null, resumeAt: null });
       for (let i = 0; codexStarts.length === 0 && i < 200; i++) await Bun.sleep(10);
@@ -528,8 +554,8 @@ describe("core daemon", () => {
       const first = await get();
       const constants = {
         quotaAndResume: { backlogQuotaLimit: QUOTA_LIMIT, retryDelayMs: FALLBACK_DELAY_MS, retryMaxDelayMs: MAX_FALLBACK_DELAY_MS, maxLimitStops: MAX_CONSECUTIVE_STOPS, resumePrompt: first.quotaAndResume.resumePrompt, maxStopResumes: MAX_STOP_RESUMES, silentAfterMs: SILENT_AFTER_MS, waitLimitMs: WAIT_LIMIT_MS, queueStallMs: 3_600_000, dependsLimitMs: DEPENDS_LIMIT_MS, thinSample: 5, flowLimit: 1, flowShareLimit: 0.25, defaultBudgetUsd: null, fableBudgetUsd: null },
-        judgeAndChoice: { judgeFallbackRunner: JUDGE_FALLBACK.runner, judgeFallbackModel: JUDGE_FALLBACK.model, judgeFallbackEffort: "", judgeTimeoutMs: JUDGE_TIMEOUT_MS, workspaceChoiceTimeoutMs: 60_000 },
-        newDefaults: { taskRunner: "claude", taskModel: "", taskEffort: "", scheduleCron: "0 3 * * *" },
+        judgeAndChoice: { judgeTimeoutMs: JUDGE_TIMEOUT_MS, workspaceChoiceTimeoutMs: 60_000 },
+        newDefaults: { scheduleCron: "0 3 * * *" },
       };
       expect(`${AUTO_RESUME_HEAD} ${first.quotaAndResume.resumePrompt}`).toBe(RESUME_PROMPT);
       for (const k of ["quotaAndResume", "judgeAndChoice", "newDefaults"] as const) {
@@ -537,21 +563,22 @@ describe("core daemon", () => {
         expect(first.defaults[k]).toEqual(constants[k]);
       }
       // (b) a partial patch keeps the other items; null puts the group back
-      const changed = await patch({ quotaAndResume: { backlogQuotaLimit: 0.5, maxLimitStops: 3 }, judgeAndChoice: { judgeFallbackRunner: "codex", judgeFallbackModel: "m" }, newDefaults: { scheduleCron: "0 4 * * *" } }).then(j);
+      const changed = await patch({ quotaAndResume: { backlogQuotaLimit: 0.5, maxLimitStops: 3 }, ...choicePatch("judgeFallback", { runner: "codex", model: "m" }), newDefaults: { scheduleCron: "0 4 * * *" } }).then(j);
       expect(changed.quotaAndResume).toEqual({ ...constants.quotaAndResume, backlogQuotaLimit: 0.5, maxLimitStops: 3 });
-      expect(changed.judgeAndChoice).toEqual({ ...constants.judgeAndChoice, judgeFallbackRunner: "codex", judgeFallbackModel: "m" });
-      expect(changed.newDefaults).toEqual({ taskRunner: "claude", taskModel: "", taskEffort: "", scheduleCron: "0 4 * * *" });
+      expect(choiceFor(changed, "judgeFallback")).toEqual({ runner: "codex", model: "m", effort: "" });
+      expect(changed.judgeAndChoice).toEqual(constants.judgeAndChoice);
+      expect(changed.newDefaults).toEqual({ scheduleCron: "0 4 * * *" });
       expect(changed.defaults.quotaAndResume).toEqual(constants.quotaAndResume);
       expect((await patch({ quotaAndResume: { retryDelayMs: 60_000 } }).then(j)).quotaAndResume).toMatchObject({ backlogQuotaLimit: 0.5, maxLimitStops: 3, retryDelayMs: 60_000 });
       expect((await patch({ quotaAndResume: null }).then(j)).quotaAndResume).toEqual(constants.quotaAndResume);
       const reset = await get();
       expect(reset.quotaAndResume).toEqual(constants.quotaAndResume);
-      expect(reset.judgeAndChoice.judgeFallbackRunner).toBe("codex"); // the other groups stay
+      expect(choiceFor(reset, "judgeFallback").runner).toBe("codex"); // the other groups stay
       const back = await patch({ judgeAndChoice: null, newDefaults: null }).then(j);
       expect(back.judgeAndChoice).toEqual(constants.judgeAndChoice);
       expect(back.newDefaults).toEqual(constants.newDefaults);
       // (c, d) out of range is 400, and nothing of that patch is saved
-      await patch({ quotaAndResume: { maxLimitStops: 4 }, newDefaults: { taskRunner: "codex" } });
+      await patch({ quotaAndResume: { maxLimitStops: 4 }, ...choicePatch("manual", { runner: "codex" }) });
       const saved = await get();
       for (const body of [
         { quotaAndResume: { backlogQuotaLimit: 0 } },
@@ -565,8 +592,8 @@ describe("core daemon", () => {
         { quotaAndResume: { retryDelayMs: 20_000_000 } }, // past the saved maximum of 4 h
         { quotaAndResume: { resumePrompt: "  " } },
         { judgeAndChoice: { judgeTimeoutMs: -5 } },
-        { judgeAndChoice: { judgeFallbackRunner: "custom:sample" } }, // not detected here
-        { newDefaults: { taskRunner: "custom:sample" } },
+        choicePatch("judgeFallback", { runner: "custom:sample" }), // not detected here
+        choicePatch("manual", { runner: "custom:sample" }),
         { newDefaults: { scheduleCron: "bogus" } },
         { quotaAndResume: { maxLimitStops: 9 }, newDefaults: { scheduleCron: "bogus" } }, // the valid half is not saved either
       ]) {
@@ -626,7 +653,7 @@ describe("core daemon", () => {
         judge: { enabled: !first.defaults.judge.enabled },
         evals: { judge: { enabled: !first.defaults.evals.judge.enabled } },
         routing: { llm: { timeoutMs: 30_000 } },
-        autoStart: { runner: "codex", fallbackAt: 0.6, byKind: { fix: { budgetUsd: 3 } } },
+        autoStart: { fallbackAt: 0.6, byKind: { fix: { budgetUsd: 3 } } },
         release: { checkMinutes: 99 },
         quotaAndResume: { maxLimitStops: 3 },
         kernel: { explorationShare: 0.25 },
@@ -690,11 +717,12 @@ describe("core daemon", () => {
     first.setSetting("settings", { routing: { llm: { enabled: true, runner: "codex" } } });
     first.close();
     const migrated = new Db(p);
-    expect(migrated.getSetting("settings", {})).toEqual({ routing: { llm: { enabled: true, runner: "codex" } }, autoStart: { runner: "codex", model: "" } });
+    // the step of the common row starts it at routing's runner; the step of the choices then moves both into `choices`
+    expect(migrated.getSetting("settings", {})).toEqual({ routing: { llm: { enabled: true } }, autoStart: {}, choices: { routing: { runner: "codex", model: "", effort: "" }, autoStart: { runner: "codex", model: "", effort: "" } } });
     migrated.setSetting("settings", { routing: { llm: { runner: "codex" } }, autoStart: { runner: "claude", model: "m" } });
     migrated.close();
     const again = new Db(p);
-    expect((again.getSetting("settings", {}) as { autoStart: unknown }).autoStart).toEqual({ runner: "claude", model: "m" });
+    expect((again.getSetting("settings", {}) as { choices: Record<string, unknown> }).choices.autoStart).toEqual({ runner: "claude", model: "m", effort: "" });
     again.close();
     const empty = new Db(join(mkdtempSync(join(tmpdir(), "switchboard-test-autostart-mig-")), "sb.db"));
     expect(empty.getSetting("settings", { none: true })).toEqual({ none: true }); // no row: nothing to move
@@ -708,4 +736,73 @@ describe("core daemon", () => {
     expect("backlogSweep" in (core.db.getSetting("settings", {}) as object)).toBe(false);
     expect(core.db.listWorkspaces().every((w) => w.sweep.implement === 1)).toBe(true);
   });
+});
+
+describe("every choice id", () => {
+  const kinds = AutoStartKind.options.map((k) => `kind:${k}` as ChoiceId);
+  /** the jobs that pick their own runner, and the rows a runner holds: the same changes go through one function for all of them */
+  const chosen: ChoiceId[] = ["manual", "autoStart", ...kinds, "judge", "judgeFallback", "routing", "titles", "overview"];
+  const runnerRows: ChoiceId[] = ["review:claude", "review:codex", "default:claude", "default:codex", "subagent:claude"];
+  const boot = async (adapters: ReturnType<typeof fakeAdapter>[]) => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-choice-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), adapters, { port: 0 });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    return {
+      get: () => fetch(`${b}/api/settings`).then(j) as Promise<Settings>,
+      send: (id: ChoiceId, p: Parameters<typeof choicePatch>[1]) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(choicePatch(id, p)) }),
+      done: async () => {
+        await c.stop();
+        rmSync(h, { recursive: true, force: true });
+      },
+    };
+  };
+  const both = () => [fakeAdapter(SCRIPT, { lingers: true, models: ["m-1", "m-2"], efforts: ["low", "high"] }), fakeAdapter(SCRIPT, { id: "codex", lingers: true, models: ["m-a"], efforts: ["medium"] })];
+
+  test("a runner change empties the model and effort, an effort the runner does not list is 400, and a model is saved as one cleaned id", async () => {
+    const h = await boot(both());
+    try {
+      for (const id of chosen) {
+        expect((await h.send(id, { runner: "claude", model: " m-1 ", effort: "high" })).status).toBe(200);
+        expect(choiceFor(await h.get(), id)).toEqual({ runner: "claude", model: "m-1", effort: "high" });
+        expect((await h.send(id, { runner: "codex" })).status).toBe(200);
+        expect(choiceFor(await h.get(), id)).toEqual({ runner: "codex", model: "", effort: "" });
+        expect((await h.send(id, { effort: "high" })).status).toBe(400); // claude's effort, not codex's
+        expect(choiceFor(await h.get(), id)).toEqual({ runner: "codex", model: "", effort: "" });
+        expect((await h.send(id, { effort: "medium", model: "m-a" })).status).toBe(200);
+        expect(choiceFor(await h.get(), id)).toEqual({ runner: "codex", model: "m-a", effort: "medium" });
+      }
+      for (const id of runnerRows) {
+        const runner = id.split(":")[1] as "claude" | "codex";
+        const effort = runner === "claude" ? "high" : "medium";
+        expect((await h.send(id, { model: ` ${runner === "claude" ? "m-1" : "m-a"} `, effort })).status).toBe(200);
+        expect(choiceFor(await h.get(), id)).toEqual({ runner, model: runner === "claude" ? "m-1" : "m-a", effort });
+        expect((await h.send(id, { effort: "nope" })).status).toBe(400);
+        expect((await h.send(id, null)).status).toBe(200); // back to no row
+        expect(choiceFor(await h.get(), id)).toEqual({ runner, model: "", effort: "" });
+      }
+      expect((await h.send("completeTask", { model: " m-2 " })).status).toBe(200);
+      expect(choiceFor(await h.get(), "completeTask")).toEqual({ model: "m-2", effort: "" });
+    } finally {
+      await h.done();
+    }
+  }, 60000);
+
+  test("a runner that is not detected is 400; the runner a job ships with can be put back unless the job is autoStart or a kind; a row for a runner without subagents or models is 400", async () => {
+    const h = await boot([fakeAdapter(SCRIPT, { lingers: true, models: ["m-1"], efforts: ["low"] })]); // claude only
+    try {
+      for (const id of chosen) {
+        // judge and titles ship on codex, which this machine lacks: putting it back is not a new choice
+        expect([id, (await h.send(id, { runner: "codex" })).status]).toEqual([id, id === "judge" || id === "titles" ? 200 : 400]);
+        expect((await h.send(id, { runner: "custom:absent" })).status).toBe(400);
+      }
+      expect((await h.send("subagent:codex", { model: "m" })).status).toBe(400);
+      expect((await h.send("subagent:codex", { effort: "low" })).status).toBe(400);
+      expect((await h.send("subagent:codex", null)).status).toBe(200); // removing a row needs nothing
+      expect((await h.send("default:codex", { model: "m" })).status).toBe(400);
+      expect((await h.send("review:codex", { model: "m" })).status).toBe(400);
+      expect((await h.send("default:claude", { model: "m-1" })).status).toBe(200);
+    } finally {
+      await h.done();
+    }
+  }, 60000);
 });

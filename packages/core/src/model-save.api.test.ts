@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { cleanModel } from "./model-id.ts";
+import { choiceFor, choicePatches } from "@switchboard/protocol";
 import { NO_HISTORY, SCRIPT, fakeAdapter, j, startServer, useCoreDaemon } from "./api-test-harness.ts";
 
 useCoreDaemon();
@@ -33,20 +34,10 @@ describe("model save", () => {
       for (const { typed, saved } of FORMS) {
         const ok = async (r: Promise<Response>) => expect((await r).status).toBeLessThan(300);
         // the settings: every field that holds a model
-        await ok(send("PATCH", "/api/settings", {
-          defaultModel: { claude: typed },
-          reviewModel: { claude: typed },
-          subagentModel: { claude: typed },
-          routing: { llm: { model: typed } },
-          judge: { model: typed },
-          titles: { model: typed },
-          overview: { model: typed },
-          autoStart: { model: typed, completeTaskModel: typed, byKind: { fix: { model: typed } } },
-          judgeAndChoice: { judgeFallbackModel: typed },
-          newDefaults: { taskModel: typed },
-        }));
+        const ids = ["default:claude", "review:claude", "subagent:claude", "routing", "judge", "titles", "overview", "autoStart", "completeTask", "kind:fix", "judgeFallback", "manual"] as const;
+        await ok(send("PATCH", "/api/settings", choicePatches(Object.fromEntries(ids.map((id) => [id, id === "kind:fix" ? { runner: "claude", model: typed } : { model: typed }])))));
         const s = await settings();
-        expect([s.defaultModel.claude, s.reviewModel.claude, s.subagentModel.claude, s.routing.llm.model, s.judge.model, s.titles.model, s.overview.model, s.autoStart.model, s.autoStart.completeTaskModel, s.autoStart.byKind.fix.model, s.judgeAndChoice.judgeFallbackModel, s.newDefaults.taskModel]).toEqual(Array(12).fill(saved));
+        expect(ids.map((id) => choiceFor(s, id).model)).toEqual(ids.map(() => saved));
         // a Task's creation, and a change of its model
         const t = await send("POST", "/api/tasks", { cwd: h, title: "t", prompt: "p", runner: "claude", model: typed }).then(j);
         expect(t.model).toBe(saved);

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentEvent, JudgeSettings, RunnerAdapter, RunnerId, RunnerSession, StartOptions } from "@switchboard/protocol";
+import type { WithChoice } from "./settings-choice.ts";
 import { buildJudgePrompt, JUDGE_CHARS, JUDGE_FALLBACK, judgeTurn, parseJudgement, type JudgeInput } from "./judge.ts";
 
 const INPUT: JudgeInput = { title: "README の誤字を直す", prompt: "README のインストール手順の誤字を直してください。", lastReply: "直しました。コミットは abc123 です。" };
-const SETTINGS: JudgeSettings = { enabled: true, runner: "codex", model: "gpt-6-luna", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
+const SETTINGS: WithChoice<JudgeSettings> = { enabled: true, runner: "codex", model: "gpt-6-luna", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
 
 /** Replays `events` for every turn of `id`; same shape as the replay adapter in suggest-workspace.test.ts. */
 function replayAdapter(id: RunnerId, events: AgentEvent[], opts: { starts?: StartOptions[]; modes?: string[] } = {}): RunnerAdapter {
@@ -28,7 +29,7 @@ const usageOf = (model: string): AgentEvent => ({ t: "usage", source: "reported"
 const answer = (t: string, model: string): AgentEvent[] => [{ t: "message.delta", role: "assistant", text: t }, usageOf(model), { t: "session.end", status: "ok" }];
 const limited = (runner: RunnerId): AgentEvent[] => [{ t: "error", message: runner === "codex" ? "You've hit your usage limit. Try again later." : "rate_limit_error" }, { t: "session.end", status: "error" }];
 
-function run(adapters: RunnerAdapter[], settings: JudgeSettings = SETTINGS) {
+function run(adapters: RunnerAdapter[], settings: WithChoice<JudgeSettings> = SETTINGS) {
   const usage: Array<{ runner: RunnerId; model: string | undefined }> = [];
   const logs: string[] = [];
   const out = judgeTurn(INPUT, { adapters: new Map(adapters.map((a) => [a.id, a])), settings, cwd: "/tmp/switchboard-home/suggest", onUsage: (runner, ev) => usage.push({ runner, model: ev.model }), log: (m) => logs.push(m) });
@@ -101,7 +102,7 @@ describe("judgeTurn", () => {
 });
 
 describe("judgeTurn settings tunables", () => {
-  const CLAUDE_JUDGE: JudgeSettings = { enabled: true, runner: "claude", model: "claude-sonnet", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
+  const CLAUDE_JUDGE: WithChoice<JudgeSettings> = { enabled: true, runner: "claude", model: "claude-sonnet", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
   test("the fallback from the settings: the configured runner fails, the given runner and model judge once", async () => {
     const codexStarts: StartOptions[] = [];
     const adapters = new Map<RunnerId, RunnerAdapter>([["claude", replayAdapter("claude", limited("claude"))], ["codex", replayAdapter("codex", answer('{"result": "finished", "reason": "終わっている"}', "m"), { starts: codexStarts })]]);

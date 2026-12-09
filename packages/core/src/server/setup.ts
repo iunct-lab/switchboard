@@ -4,7 +4,7 @@ import { DB_MARK, HOME_MARK, stopEndedTasksProcesses } from "../detached.ts";
 import { homedir, tmpdir } from "node:os";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { APP_JOB_TASK, recheckSetting, type TeleportProgress, type TerminalStatus } from "@switchboard/protocol";
+import { APP_JOB_TASK, choiceFor, recheckSetting, type TeleportProgress, type TerminalStatus } from "@switchboard/protocol";
 import { memoryHeadroom } from "../ops-load.ts";
 import { recoverJobs } from "../jobs.ts";
 import { ArtifactStore } from "../artifacts.ts";
@@ -96,7 +96,7 @@ export async function setupTasks(sc: Pick<ServerContextInit, "leaseGate" | "task
       }
       return v;
     }, pricing: sc.pricingTable, readModel: sc.readModel, aliasModelOf: (task) => { if (task.runner !== "claude" || task.stage?.action !== "complete") return undefined; // the Task already runs on claude: the usage fallback picks the runner of a new start only, so it is not asked here
-      const model = sc.settings().autoStart.completeTaskModel; return model && sc.readModel("claude", model).alias ? model : undefined; }, loginKind: (task) => sc.loginKindOf(task.runner, task.id), defaultPermissionMode: sc.savedDefaultMode, subagentEffort: (r) => sc.settings().subagentEffort[r], subagentModel: (r) => sc.settings().subagentModel[r], runnerDefaults: (r) => ({ model: sc.settings().defaultModel[r], effort: sc.settings().defaultEffort[r] }), defaultShadowRunner: () => sc.settings().shadowRunner, defaultFableBudget: () => sc.settings().quotaAndResume.fableBudgetUsd, attachments: sc.attachments, privateTmpRoot: join(sc.cfg.home, "tmp"), waitsDir: waitsDirOf(sc.cfg.home), heavyStateDir: sc.opts.heavyStateDir ?? heavyStateDir(homedir()), deviceAuthEnv: (id) => ({ DEVICE_AUTH_URL: `${sc.localUrl()}/api/tasks/${id}/device-auth`, DEVICE_AUTH_TOKEN_FILE: sc.cfg.tokenPath, [HOME_MARK]: sc.cfg.home, [DB_MARK]: sc.cfg.dbPath, OPS_KIT_WAITS_DIR: waitsDirOf(sc.cfg.home), BACKLOG_URL: `${sc.localUrl()}/api/backlog`, BACKLOG_TOKEN_FILE: sc.cfg.tokenPath, ...sc.localBacklogEnv(id), ...workspaceConfigEnv({ id: sc.db.getTask(id)?.workspaceId ?? "" }) }), otelFor: (id) => (sc.settings().outbound.classifierLog ? { endpoint: `${sc.localUrl()}/otel/${id}/v1/logs`, token: sc.mcp.issue(id).token } : undefined), runnerTelemetry: () => sc.settings().outbound.runnerTelemetry, dockerEnv: (id) => ({ DOCKER_MARK_LABEL: `${LABEL_KEY}=${id}`, DOCKER_MARK_LOG: join(sc.dockerLogDir, `${id}.jsonl`) }), maxStopResumes: () => sc.settings().quotaAndResume.maxStopResumes, maxRunners: () => sc.settings().maxRunners, memoryHeadroom: () => (process.env.NODE_ENV === "test" ? null : memoryHeadroom()) /* the test daemons do not wait on the host's memory */, holdQueue: sc.cfg.candidate, workMachine: isWorkMachine(sc.cfg), admissionHold: sc.drainHold, reviewRunner: () => sc.settings().reviewRunner, recheckRunner: () => recheckSetting(sc.settings()), mcpServers: sc.startMcpServers, bedrock: (task) => { const b = sc.bedrockOf(task.runner); // a CLI whose own settings are on Bedrock bills there too, though nothing is passed to it
+      const model = choiceFor(sc.settings(), "completeTask").model; return model && sc.readModel("claude", model).alias ? model : undefined; }, loginKind: (task) => sc.loginKindOf(task.runner, task.id), defaultPermissionMode: sc.savedDefaultMode, subagentEffort: (r) => choiceFor(sc.settings(), `subagent:${r}`).effort || undefined, subagentModel: (r) => choiceFor(sc.settings(), `subagent:${r}`).model || undefined, runnerDefaults: (r) => { const d = choiceFor(sc.settings(), `default:${r}`); return { model: d.model || undefined, effort: d.effort || undefined }; }, defaultShadowRunner: () => sc.settings().shadowRunner, defaultFableBudget: () => sc.settings().quotaAndResume.fableBudgetUsd, attachments: sc.attachments, privateTmpRoot: join(sc.cfg.home, "tmp"), waitsDir: waitsDirOf(sc.cfg.home), heavyStateDir: sc.opts.heavyStateDir ?? heavyStateDir(homedir()), deviceAuthEnv: (id) => ({ DEVICE_AUTH_URL: `${sc.localUrl()}/api/tasks/${id}/device-auth`, DEVICE_AUTH_TOKEN_FILE: sc.cfg.tokenPath, [HOME_MARK]: sc.cfg.home, [DB_MARK]: sc.cfg.dbPath, OPS_KIT_WAITS_DIR: waitsDirOf(sc.cfg.home), BACKLOG_URL: `${sc.localUrl()}/api/backlog`, BACKLOG_TOKEN_FILE: sc.cfg.tokenPath, ...sc.localBacklogEnv(id), ...workspaceConfigEnv({ id: sc.db.getTask(id)?.workspaceId ?? "" }) }), otelFor: (id) => (sc.settings().outbound.classifierLog ? { endpoint: `${sc.localUrl()}/otel/${id}/v1/logs`, token: sc.mcp.issue(id).token } : undefined), runnerTelemetry: () => sc.settings().outbound.runnerTelemetry, dockerEnv: (id) => ({ DOCKER_MARK_LABEL: `${LABEL_KEY}=${id}`, DOCKER_MARK_LOG: join(sc.dockerLogDir, `${id}.jsonl`) }), maxStopResumes: () => sc.settings().quotaAndResume.maxStopResumes, maxRunners: () => sc.settings().maxRunners, memoryHeadroom: () => (process.env.NODE_ENV === "test" ? null : memoryHeadroom()) /* the test daemons do not wait on the host's memory */, holdQueue: sc.cfg.candidate, workMachine: isWorkMachine(sc.cfg), admissionHold: sc.drainHold, reviewRunner: () => sc.settings().reviewRunner, recheckRunner: () => recheckSetting(sc.settings()), mcpServers: sc.startMcpServers, bedrock: (task) => { const b = sc.bedrockOf(task.runner); // a CLI whose own settings are on Bedrock bills there too, though nothing is passed to it
       if (bedrockFromOf(sc, task.runner) !== undefined) sc.bedrockTasks.add(task.id); else sc.bedrockTasks.delete(task.id); return b; } });
   // Terminal sessions: what Claude Code wrote to ~/.claude/projects while nobody in Switchboard was watching.
   const claudeDanger = new Set((sc.adapters.find((a) => a.id === "claude")?.permissionModes ?? []).filter((m) => m.danger).map((m) => m.value));
@@ -107,7 +107,7 @@ export async function setupTasks(sc: Pick<ServerContextInit, "leaseGate" | "task
   if (sc.pty) sc.pty.idleMs = sc.cfg.workspaceShellIdleMs;
 }
 
-export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "runnerChoice" | "pricingTable" | "readModel" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle" | "advanceDrive">): void {
+export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "choiceOf" | "pricingTable" | "readModel" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle" | "advanceDrive">): void {
   // Usage-limit auto-resume: a task stopped on the runner's limit is continued once it lifts, per-runner setting.
   sc.resumer = new RateLimitResumer(sc.db, sc.tasks, { enabled: sc.savedAutoResume, tunables: () => sc.settings().quotaAndResume, log: (m) => console.log(m), githubBudget: (cwd) => sc.githubBudget.get(cwd) });
   if (!sc.cfg.candidate) sc.resumer.start();
@@ -132,11 +132,8 @@ export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks"
     command: sc.opts.jobCommand,
     // a gate job reads the daemon's records at the daemon's own loopback address with the daemon's own key
     app: () => ({ url: sc.localUrl(), tokenFile: sc.cfg.tokenPath }),
-    // the review's own model / effort, read on every request; an empty one is the Task's default (`runnerChoice`)
-    reviewChoice: (runner) => {
-      const s = sc.settings();
-      return sc.runnerChoice(runner, s.reviewModel[runner] ?? "", s.reviewEffort[runner] ?? "");
-    },
+    // the review's own model / effort, read on every request; an empty one is the Task's default (`choiceOf`)
+    reviewChoice: (runner) => sc.choiceOf(`review:${runner}`),
     reviewRunner: () => sc.settings().reviewRunner,
     recheckRunner: () => recheckSetting(sc.settings()),
     pricing: sc.pricingTable,

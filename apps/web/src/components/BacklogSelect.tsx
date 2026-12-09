@@ -10,7 +10,7 @@ import { IssueLink } from "./BacklogOwner.tsx";
 /** The rows chosen on the Backlog (in the order chosen) and the toggle every row's box uses. The one place the choice lives: `Backlog` holds the state. */
 export const Selection = createContext<{ selected: BacklogQueueEntry[]; toggle: (e: BacklogQueueEntry) => void }>({ selected: [], toggle: () => undefined });
 
-/** The box at the start of a row; nothing for a row that cannot be chosen (a decision card, a request). */
+/** The box at the start of a row; nothing for a row that cannot be chosen (a decision card, a request past its `request` stage). */
 export function SelectBox(props: { item: BacklogItem }) {
   const { selected, toggle } = useContext(Selection);
   const { item: i } = props;
@@ -20,25 +20,37 @@ export function SelectBox(props: { item: BacklogItem }) {
 }
 
 /**
- * The bar at the foot of the screen while anything is chosen: the count, 「キューに入れる」, the clear button and `children`
- * (the bundle button and its reason, the drive button and its reason). 「キューに入れる」 stays off until the save it started is answered (and, when it
- * failed, the queue is read back): until then the queue shown still holds rows that may not have been saved.
+ * The bar at the foot of the screen while anything is chosen: the count, the buttons and `children` (the bundle button
+ * and its reason, the drive button and its reason). When every chosen row is a waiting row of the queue (`waiting`), the
+ * buttons move them to the top or the end, or take them out (外す); otherwise they put the chosen rows at the top or the
+ * end of the queue. The buttons stay off until the save they started is answered (and, when it failed, the queue is read
+ * back): until then the queue shown still holds rows that may not have been saved. 外す also waits while any place is
+ * not answered (`held`): it sends the queue as shown, which does not hold that place yet.
  */
-export function SelectBar(props: { count: number; canQueue: boolean; onQueue: () => Promise<void> | void; onClear: () => void; children?: React.ReactNode }) {
+export function SelectBar(props: { count: number; canPlace: boolean; held?: boolean; waiting: boolean; onPlace: (at: "first" | "last") => Promise<void> | void; onRemove: () => Promise<void> | void; onClear: () => void; children?: React.ReactNode }) {
   const [saving, setSaving] = useState(false);
-  const queue = () => {
-    const sent = props.onQueue();
+  const send = (f: () => Promise<void> | void) => {
+    const sent = f();
     if (!sent) return;
     setSaving(true);
     void sent.finally(() => setSaving(false));
   };
   if (props.count === 0) return null;
+  const off = !props.canPlace || saving;
   return (
     <div className="select-bar" data-select-bar>
       <span data-select-count={props.count}>{t(m.selectCount, { n: props.count })}</span>
-      <button className="queue-btn" data-select-queue disabled={!props.canQueue || saving} onClick={queue}>
-        {t(m.selectQueue)}
+      <button className="queue-btn" data-select-first disabled={off} onClick={() => send(() => props.onPlace("first"))}>
+        {t(props.waiting ? m.queueToTop : m.selectPutTop)}
       </button>
+      <button className="queue-btn" data-select-last disabled={off} onClick={() => send(() => props.onPlace("last"))}>
+        {t(props.waiting ? m.queueToEnd : m.selectPutEnd)}
+      </button>
+      {props.waiting && (
+        <button className="queue-btn" data-select-remove disabled={off || props.held} onClick={() => send(props.onRemove)}>
+          {t(m.queueRemove)}
+        </button>
+      )}
       {props.children}
       <button className="ghost queue-btn" data-select-clear onClick={props.onClear}>
         {t(m.selectClear)}
@@ -47,7 +59,7 @@ export function SelectBar(props: { count: number; canQueue: boolean; onQueue: ()
   );
 }
 
-/** The queue view's card of PBIs not in the queue: a row each with its box, and 「条件で選ぶ」, which only marks rows (the queue changes when 「キューに入れる」 is pressed in the bar). */
+/** The queue view's card of PBIs not in the queue: a row each with its box, and 「条件で選ぶ」, which only marks rows (the queue changes when 「先頭に入れる」 or 「末尾に入れる」 is pressed in the bar). */
 export function QueueOutside(props: { queue: BacklogQueue; items: BacklogItem[]; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; onSelect: (entries: BacklogQueueEntry[]) => void }) {
   const { queue, items } = props;
   const outside = queueSections(queue, items).outside.filter((i) => props.inView(i.workspaceId));

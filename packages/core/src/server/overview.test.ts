@@ -40,7 +40,7 @@ function context(summarize: Fake, every = 40) {
     opts: { summarize },
     settings: () => ({ overview: OverviewSettings.parse({ everyToolCalls: every }) }),
     adapterMap: new Map(),
-    runnerChoice: (runner: string, model: string, effort: string) => ({ runner, model, effort }),
+    choiceOf: () => ({ runner: "claude" as const, model: "claude-sonnet-5-5", effort: "" }),
     suggestDir: home,
     judgeStop: new AbortController(),
     pricingTable: () => PRICING,

@@ -4,14 +4,14 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Job, JobRequest, Settings, type RunnerId, type Task } from "@switchboard/protocol";
+import { choicePatch, choicePatches, Job, JobRequest, Settings, type ChoiceId, type RunnerId, type Task } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { mergeRecordsOf } from "./merge-records.ts";
 import { DAEMON_MERGE_GATE, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
-import { fakeAdapter } from "./api-test-harness.ts";
+import { choiceSettings, fakeAdapter } from "./api-test-harness.ts";
 import { startServer } from "./server.ts";
-import { runnerChoice } from "./server/routing.ts";
+import { choiceOf } from "./server/routing.ts";
 import { setupJobs } from "./server/setup.ts";
 import { workspaceConfigFile, writeWorkspaceConfigs } from "./workspace-config.ts";
 
@@ -1198,14 +1198,13 @@ describe("jobs", () => {
     const argvOf = (runner: "claude" | "codex", choice: { model?: string; effort?: string }) => jobCommand({ kind: "review", taskId: "t1", pr: 12, runner, cwd: repo, promptFile: "/p.md", outFile: "/o.md", tmpDir: "/t", as: "recheck" }, 900, choice).argv;
     expect(argvOf("codex", { model: "m1", effort: "high" })).toEqual(expect.arrayContaining(["-m", "m1", "-c", 'model_reasoning_effort="high"']));
     expect(argvOf("claude", { model: "m1", effort: "high" })).toEqual(expect.arrayContaining(["--model", "m1", "--effort", "high"]));
-    // the daemon's own wiring (setupJobs): settings → runnerChoice, read on every request
-    let saved = Settings.parse({ defaultModel: { codex: "task-m" }, defaultEffort: { codex: "low" }, reviewModel: { codex: "m1" }, reviewEffort: { codex: "high" } });
+    // the daemon's own wiring (setupJobs): settings → choiceOf, read on every request
+    let saved = choiceSettings({ "default:codex": { model: "task-m", effort: "low" }, "review:codex": { model: "m1", effort: "high" } });
     const sc = { db, tasks: {}, savedAutoResume: () => false, settings: () => saved, githubBudget: { get: () => undefined }, cfg: { candidate: true, home: root, dbPath: join(root, "moved.db"), jobReviewIdleS: 900 }, opts: {}, localUrl: () => "http://127.0.0.1:1" } as unknown as Parameters<typeof setupJobs>[0];
-    const choice = (r: RunnerId, m: string, e: string) => runnerChoice({ settings: () => saved, tasks: { checkEffort: () => undefined } } as never, r, m, e);
-    Object.assign(sc, { runnerChoice: choice });
+    Object.assign(sc, { choiceOf: (id: ChoiceId, r?: RunnerId) => choiceOf({ settings: () => saved, tasks: { checkEffort: () => undefined } } as never, id, r) });
     setupJobs(sc);
     expect(sc.jobDeps.reviewChoice!("codex")).toMatchObject({ model: "m1", effort: "high" });
-    saved = Settings.parse({ defaultModel: { codex: "task-m" }, defaultEffort: { codex: "low" } });
+    saved = choiceSettings({ "default:codex": { model: "task-m", effort: "low" } });
     expect(sc.jobDeps.reviewChoice!("codex")).toMatchObject({ model: "task-m", effort: "low" });
     // a job carries the daemon's home and database, so a startServer it starts refuses the daemon's database
     expect(sc.jobDeps.env.SWITCHBOARD_DAEMON_HOME).toBe(root);
@@ -1531,7 +1530,7 @@ describe("/api/jobs", () => {
   test("a review job records its model and effort from the setting, and why it is not the main review", async () => {
     const home = join(root, "home-model");
     const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-    // a Claude adapter that is installed and lists the efforts (the settings PATCH and runnerChoice check them); only the job's process is a fake
+    // a Claude adapter that is installed and lists the efforts (the settings PATCH and choiceOf check them); only the job's process is a fake
     const core = await startServer(cfg, [fakeAdapter([], { id: "claude", models: ["m1", "task-m"], efforts: ["low", "high"] })], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["true"], tail: "" }) });
     try {
       // the Task works in its own worktree; the review reads the separate checkout
@@ -1549,11 +1548,11 @@ describe("/api/jobs", () => {
         return ((await fetch(`${base}/api/jobs`).then((x) => x.json())) as Job[]).find((j) => j.id === id)!;
       };
       // the main reviewer is the Task's own runner (claude), with the review's own model / effort
-      await patch({ reviewRunner: "same", reviewModel: { claude: "m1" }, reviewEffort: { claude: "high" } });
+      await patch({ reviewRunner: "same", ...choicePatch("review:claude", { model: "m1", effort: "high" }) });
       expect(await review()).toMatchObject({ kind: "review", runner: "claude", model: "m1", effort: "high", as: null });
       expect(await review({ as: "recheck" })).toMatchObject({ runner: "claude", model: "m1", effort: "high", as: "recheck" });
       // none saved for the review: the runner's Task default is what it ran with
-      await patch({ reviewModel: null, reviewEffort: null, defaultModel: { claude: "task-m" } });
+      await patch({ ...choicePatches({ "review:claude": null, "default:claude": { model: "task-m" } }) });
       expect(await review()).toMatchObject({ runner: "claude", model: "task-m", as: null });
     } finally {
       await core.stop();

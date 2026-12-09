@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import type { GithubBudget, RunnerId, Task, TeleportProgress } from "@switchboard/protocol";
 import { copyText } from "../clipboard.ts";
 import { jstClock } from "../time.ts";
@@ -6,19 +6,44 @@ import { waitTag } from "../waits.ts";
 import { runnerClass, runnerLabel } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { task as m } from "../i18n/task.ts";
+import { app } from "../i18n/app.ts";
+import { PickScope } from "../scope.ts";
 
 export function RunnerPill(props: { runner: RunnerId }) {
   // a runner only a newer daemon knows still shows its id rather than an empty pill
   return <span className={`pill ${runnerClass(props.runner)}`}>{runnerLabel(props.runner)}</span>;
 }
 
-/** The Workspace a row belongs to; nothing when `name` is null (a single Workspace). */
-export function WorkspaceTag(props: { name: string | null }) {
-  return props.name === null ? null : (
-    <span className="tag ws" title={props.name}>
-      {props.name}
-    </span>
-  );
+/**
+ * What a press on a Workspace name does: with `pick` (PickScope, the scope is all) it picks that Workspace as the scope and
+ * stops the press here, so the row the name sits in does not also open; without it the name is only a tag. Enter and Space
+ * pick as a press does (the name is a span, so the keyboard needs them too).
+ */
+export function workspacePickProps(ws: { id: string; name: string }, pick: ((workspaceId: string) => void) | null, base = "tag ws") {
+  if (!pick) return { className: base, title: ws.name };
+  const choose = (e: { preventDefault(): void; stopPropagation(): void }) => {
+    e.stopPropagation();
+    e.preventDefault();
+    pick(ws.id);
+  };
+  return {
+    className: `${base} pick`,
+    role: "button",
+    tabIndex: 0,
+    title: t(app.scopePickTitle, { name: ws.name }),
+    onClick: choose,
+    onKeyDown: (e: { key: string; preventDefault(): void; stopPropagation(): void }) => {
+      if (e.key === "Enter" || e.key === " ") choose(e);
+    },
+  };
+}
+
+/** The Workspace a row belongs to; nothing when `ws` is null (a single Workspace). */
+export function WorkspaceTag(props: { ws: { id: string; name: string } | null; /** the name's look; Backlog's rows use `m workspace` */ className?: string }) {
+  const ctx = useContext(PickScope);
+  if (props.ws === null) return null;
+  const pick = ctx && ctx.ids.has(props.ws.id) ? ctx.pick : null;
+  return <span {...workspacePickProps(props.ws, pick, props.className)}>{props.ws.name}</span>;
 }
 
 /** "04:11", or "9/12 04:11" when not today — JST, like every other time the UI shows. */

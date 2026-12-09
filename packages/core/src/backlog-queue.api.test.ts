@@ -3,14 +3,14 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, RunnerAdapter, Task } from "@switchboard/protocol";
+import type { AgentEvent, BacklogQueue, RunnerAdapter, Task } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { saveQueue } from "./backlog-queue.ts";
 import { importing } from "../fixtures/github-import.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import type { Suggester } from "./routing.ts";
-import { FAKE_ORIGIN, STOPPED, backlogNextSchedule, boot, closeTried, endableClaude, fakeGh, getQueue, holdingClaude, metaId, metaName, moreReadyGh, overlapReadyGh, putQueue, refreshed, releaseBody, runSchedule, scheduleLogAll, start, startedTasks, until, useBacklogDaemon, threeWorkspaces, waitsGh } from "./api-test-harness.ts";
+import { decisions, pages, FAKE_ORIGIN, STOPPED, backlogNextSchedule, boot, closeTried, endableClaude, fakeGh, getQueue, holdingClaude, metaId, metaName, moreReadyGh, overlapReadyGh, patch, putQueue, refreshed, releaseBody, runSchedule, scheduleLogAll, start, startedTasks, sweepAll, until, useBacklogDaemon, threeWorkspaces, waitsGh } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -22,17 +22,22 @@ test("backlog-next queue: with the queue enabled a firing starts no Ready PBI, l
   const claude = holdingClaude();
   const base = await boot(fakeGh().gh, claude.adapter);
   closeTried();
-  // the queue holds a PBI it cannot start (not Ready), so what starts is the firing's own doing: the queue also runs after the firing's read
+  // the queue holds a PBI not yet split: its 計画 Task is the queue's to start, so the firing's 計画 slot leaves it and takes the request outside the queue
+  // (the queue's Task takes one 計画 place of the workspace's two)
+  expect((await sweepAll(base, { plan: 2 })).status).toBe(200);
   saveQueue(core!.db, { enabled: true, items: [{ workspaceId: metaId(), number: 303 }] });
   const id = await backlogNextSchedule(base);
-  expect((await runSchedule(base, id)).status).toBe(201);
-  expect(startedTasks().map((t) => t.title.split(":")[0])).toEqual(["#303 Task に分解"]);
+  expect([201, 409]).toContain((await runSchedule(base, id)).status);
+  await until(() => firedTitles().length > 0);
+  await Bun.sleep(200);
+  expect(firedTitles()).toEqual(["#302 直行で直す"]);
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 実装の枠: キューに任せる`));
+  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: キューに任せる: #303`));
   // disabled: the firing picks as before
   saveQueue(core!.db, { enabled: false });
   expect((await runSchedule(base, id)).status).toBe(201);
   expect(startedTasks().map((t) => t.title.split(":")[0])).toContain("#304 実装");
-});
+}, 30_000);
 
 test("backlog-next queue: the queue enabled while a firing reads GitHub takes the 実装 slot from that firing", async () => {
   const claude = holdingClaude();
@@ -54,9 +59,38 @@ test("backlog-next queue: the queue enabled while a firing reads GitHub takes th
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 実装の枠: キューに任せる`));
 });
 
-const queueOf = (...numbers: number[]) => numbers.map((number) => ({ workspaceId: metaId(), number }));
+test("backlog-next schedule: the firing's 計画 slot leaves a queued PBI to the queue, which keeps its order and starts its 計画 Task once; the request outside the queue is the firing's", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  closeTried();
+  // two 計画 Tasks may run in the meta workspace. The queue's first is Ready 304, so its concurrency 1 holds the queued 分解前 PBI 303 behind it
+  expect((await sweepAll(base, { implement: 0, plan: 2 })).status).toBe(200);
+  saveQueue(core!.db, { enabled: true, concurrency: 1, items: queueOf(304, 303) });
+  await until(() => startedTitles().includes("#304 実装"));
+  const id = await backlogNextSchedule(base);
+  expect((await runSchedule(base, id)).status).toBe(201);
+  await until(() => firedTitles().length > 0);
+  await Bun.sleep(200);
+  // the firing skips 303, the queue's, and starts the request 302 beside it
+  expect(firedTitles()).toEqual(["#302 直行で直す"]);
+  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: キューに任せる: #303`));
+  // the queue's place is 304's, so 303 waits; a later firing does not start it either
+  await runSchedule(base, id);
+  await Bun.sleep(200);
+  expect(firedTitles()).toEqual(["#302 直行で直す"]);
+  // 304's Task ends: the queue starts 303, once
+  await fetch(`${base}/api/tasks/${startedTasks().find((t) => t.title.startsWith("#304 実装"))!.id}/abort`, { method: "POST" });
+  await until(() => startedTitles().includes("#303 Task に分解"));
+  await Bun.sleep(200);
+  expect(startedTasks().filter((t) => t.title.startsWith("#303 Task に分解"))).toHaveLength(1);
+  expect(firedTitles()).toEqual(["#302 直行で直す"]);
+}, 30_000);
 
 const startedTitles = () => startedTasks().map((t) => t.title.split(":")[0]);
+/** The Tasks a backlog-next firing started (the queue's Tasks carry no schedule). */
+const firedTitles = () => startedTasks().filter((t) => t.scheduleId).map((t) => t.title.split(":")[0]);
+
+const queueOf = (...numbers: number[]) => numbers.map((number) => ({ workspaceId: metaId(), number }));
+
 
 test("startFromQueue: enabling starts the head with no schedule; its Task's end starts the next; nothing starts while disabled", async () => {
   const claude = holdingClaude();
@@ -134,20 +168,49 @@ test("startFromQueue: a resumable flow PBI outside the queue does not hold the q
   expect((await getQueue(base)).lastNote ?? "").toContain(`${metaName()}: キューに無い実装中: #307（再開されない。`);
 });
 
-test("startFromQueue: a queued PBI not yet split is named; a 計画 Task's end runs the queue again", async () => {
+test("startFromQueue: a queued PBI not yet split is split by the queue, and once it is Ready its 実装 goes on with no schedule", async () => {
   const claude = holdingClaude();
   const base = await boot(fakeGh().gh, claude.adapter);
+  expect(core!.db.listSchedules().filter((s) => s.action === "backlog-next")).toEqual([]);
   await putQueue(base, { items: queueOf(303), enabled: true });
-  await until(async () => (await getQueue(base)).lastNote !== null);
-  expect((await getQueue(base)).lastNote).toContain(`${metaName()}: まだ Ready でない: #303（Task 分解前）`);
-  expect(startedTasks()).toEqual([]);
-  // its Task に分解 (the button) ends: the queue looks again
-  const r = await start(base, 303, { action: "to-tasks" });
-  expect(r.status).toBe(201);
-  await fetch(`${base}/api/tasks/${((await r.json()) as Task).id}/abort`, { method: "POST" });
+  await until(() => startedTitles().length > 0);
+  expect(startedTitles()).toEqual(["#303 Task に分解"]);
+  // the Task writes Ready (through the app, as the Task's own `ops-kit backlog set` does), then ends: the queue's end starts the PBI's 実装
+  expect((await patch(base, 303, { fields: { Status: "Ready" } })).status).toBe(202);
+  await fetch(`${base}/api/tasks/${startedTasks()[0]!.id}/abort`, { method: "POST" });
+  await until(() => startedTitles().length > 1);
+  expect(startedTitles().sort()).toEqual(["#303 Task に分解", "#303 実装"]);
+  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`キュー: ${metaName()} #303 を complete で開始`));
+}, 30_000);
+
+test("startFromQueue: a 計画 Task holds the concurrency's place, so the queue's next PBI waits for it", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  await putQueue(base, { items: queueOf(303, 304), enabled: true });
+  await until(() => startedTitles().length > 0);
+  await Bun.sleep(300);
+  expect(startedTitles()).toEqual(["#303 Task に分解"]);
+  // a firing with the place taken says so (the queue's concurrency 1)
+  expect((await putQueue(base, { concurrency: 1 })).status).toBe(200);
+  await until(async () => (await getQueue(base)).lastNote === "同時に動かす数 1 に達している");
+  await Bun.sleep(100);
+  expect(startedTitles()).toEqual(["#303 Task に分解"]);
+}, 30_000);
+
+test("startFromQueue: a 計画 Task that ended with no change is not started again by later firings: nothing happened since its start", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  await putQueue(base, { items: queueOf(303), enabled: true });
+  await until(() => startedTitles().length > 0);
+  await fetch(`${base}/api/tasks/${startedTasks()[0]!.id}/abort`, { method: "POST" });
   await until(async () => (await scheduleLogAll(base)).some((l) => l.includes("(task-end)")));
-  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`キュー: ${metaName()}: まだ Ready でない: #303（Task 分解前） (task-end)`));
-});
+  // each saved queue is a firing of its own; the gate holds the PBI each time
+  for (let i = 1; i <= 3; i++) {
+    expect((await putQueue(base, { concurrency: 1 })).status).toBe(200);
+    await until(async () => (await scheduleLogAll(base)).filter((l) => l.includes("(saved)")).length >= i);
+  }
+  expect(startedTitles()).toEqual(["#303 Task に分解"]);
+  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining("前回の開始から出来事が増えていない: #303"));
+  expect((await getQueue(base)).lastNote ?? "").toContain("前回の開始から出来事が増えていない: #303");
+}, 30_000);
 
 test("startFromQueue: the queue's start and a backlog-next firing at once start one Task per PBI", async () => {
   const claude = holdingClaude();
@@ -346,6 +409,32 @@ test("PUT queue: items and add together is 400 and the stored queue stays", asyn
   expect((await getQueue(base)).items).toEqual(queueOf(304, 308));
 });
 
+test("PUT queue place: the named PBI goes first or last, a PBI whose stage Task runs keeps its place, a row added before the place stays, and another workspace's same number is another row", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  expect((await putQueue(base, { items: queueOf(303, 304, 305), enabled: true, concurrency: 1 })).status).toBe(200);
+  await until(() => startedTitles().includes("#303 Task に分解"));
+  // a row another write adds after the read; the place sent next keeps it
+  expect((await putQueue(base, { add: queueOf(306) })).status).toBe(200);
+  const placed = await putQueue(base, { place: { entries: queueOf(305), at: "first" } });
+  expect(placed.status).toBe(200);
+  expect(((await placed.json()) as BacklogQueue).items).toEqual(queueOf(303, 305, 304, 306));
+  // 303's Task runs: named last, it stays in its place and the others fill around it
+  expect((await putQueue(base, { place: { entries: queueOf(303), at: "last" } })).status).toBe(200);
+  expect((await getQueue(base)).items).toEqual(queueOf(303, 305, 304, 306));
+  // the same number in another workspace is another row: it is added first, and the meta workspace's 305 stays in the queue
+  const other = { workspaceId: "other-ws", number: 305 };
+  const withOther = (await (await putQueue(base, { place: { entries: [other], at: "first" } })).json()) as BacklogQueue;
+  expect(withOther.items).toEqual([...queueOf(303), other, ...queueOf(305, 304, 306)]);
+  expect(withOther.ended).toEqual([]);
+  // place with items or add, an empty list, or another value is 400 and the stored queue stays
+  const before = await getQueue(base);
+  expect((await putQueue(base, { items: queueOf(304), place: { entries: queueOf(305), at: "first" } })).status).toBe(400);
+  expect((await putQueue(base, { add: queueOf(304), place: { entries: queueOf(305), at: "first" } })).status).toBe(400);
+  expect((await putQueue(base, { place: { entries: [], at: "first" } })).status).toBe(400);
+  expect((await putQueue(base, { place: { entries: queueOf(305), at: "middle" } })).status).toBe(400);
+  expect(await getQueue(base)).toEqual(before);
+}, 30_000);
+
 test("backlog queue: a read that finds nothing new still starts a PBI the usage limit held, once the window has reset", async () => {
   const gh = waitsGh({ i307: [["a note written here", "2026-09-30T00:00:00Z"]] }).gh;
   const base = await boot(gh, holdingClaude().adapter);
@@ -375,3 +464,78 @@ test("backlog queue: a read that finds nothing new still starts a PBI the usage 
   await until(() => startedTasks().length > 0, 3000);
   expect(startedTasks().map((t) => t.title.split(":")[0])).toEqual(["#304 実装"]);
 }, 30_000);
+
+/**
+ * The fixtures' gh, with PBIs made from request 302 once `made.numbers` names them: each a copy of 303 whose `## 元要望`
+ * names 302, as a 計画 Task writes them on GitHub.
+ */
+const derivedGh = (made: { numbers: number[] }): GhRunner => {
+  const ok = fakeGh();
+  return async (args, cwd) => {
+    if (args[0] !== "api" || args.includes("after=CURSOR1")) return ok.gh(args, cwd);
+    const page = structuredClone(pages[0]) as { data: { repository: { issues: { nodes: Array<Record<string, unknown>> } } } };
+    const comments = structuredClone(decisions) as { data: { repository: Record<string, unknown> } };
+    const nodes = page.data.repository.issues.nodes;
+    const template = (pages as Array<{ data: { repository: { issues: { nodes: Array<Record<string, unknown>> } } } }>).flatMap((p) => p.data.repository.issues.nodes).find((x) => x.number === 303)!;
+    for (const n of made.numbers) {
+      const now = new Date().toISOString();
+      nodes.push({ ...structuredClone(template), number: n, title: `302 から生まれた PBI ${n}`, body: `## 元要望\n\n#302\n\n**Story Points**: 2\n`, createdAt: now, updatedAt: now });
+      comments.data.repository[`i${n}`] = { comments: { nodes: [] } };
+    }
+    if (args.some((a) => a.includes("comments(last:"))) return { code: 0, stdout: JSON.stringify(comments), stderr: "" };
+    return { code: 0, stdout: JSON.stringify(page), stderr: "" };
+  };
+};
+
+test("backlog queue: a request whose 計画 Task made PBIs gives its place to them once the Task has ended; until then it stays", async () => {
+  const made = { numbers: [] as number[] };
+  const base = await boot(derivedGh(made), holdingClaude().adapter);
+  closeTried();
+  // the request goes to 計画 (PBIs made) rather than direct, which the queue starts only with autoDirect on
+  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
+  await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
+  await until(() => startedTasks().some((t) => t.stage?.issue === 302));
+  const task = startedTasks().find((t) => t.stage?.issue === 302)!;
+  expect(task.stage!.action).toBe("to-pbi");
+  // the Task writes PBIs 311 and 312 on GitHub; the import takes them in while the Task is still running
+  made.numbers = [311, 312];
+  await refreshed(base);
+  await Bun.sleep(200);
+  expect((await getQueue(base)).items).toEqual(queueOf(302, 304));
+  // the Task ends: its end runs the queue, which replaces 302 with its PBIs in its place
+  await fetch(`${base}/api/tasks/${task.id}/abort`, { method: "POST" });
+  await until(async () => (await getQueue(base)).ended.some((e) => e.number === 302));
+  const q = await getQueue(base);
+  expect(q.items.slice(0, 2)).toEqual(queueOf(311, 312));
+  expect(q.items).toContainEqual({ workspaceId: metaId(), number: 304 });
+  expect(q.ended[0]).toMatchObject({ workspaceId: metaId(), number: 302, reason: "derived" });
+}, 30_000);
+
+test("startFromQueue: a workspace at its implement limit is skipped; the next workspace's PBI starts, and the note names the wait", async () => {
+  const { base, ids } = await threeWorkspaces(holdingClaude().adapter, undefined, moreReadyGh(305, 306));
+  // lib (A) has 304 and 305 queued with its limit 1; app (B) has 306. The queue's order is A1, A2, B1
+  expect((await putQueue(base, { enabled: true, concurrency: 3, items: [{ workspaceId: ids.lib!, number: 304 }, { workspaceId: ids.lib!, number: 305 }, { workspaceId: ids.app!, number: 306 }], limits: { [ids.lib!]: 1 } })).status).toBe(200);
+  await until(() => startedTitles().length >= 2);
+  await Bun.sleep(300);
+  expect(startedTitles().sort()).toEqual(["#304 実装", "#306 実装"]);
+  expect(startedTasks().find((t) => t.title.startsWith("#304"))!.workspaceId).toBe(ids.lib!);
+  expect(startedTasks().find((t) => t.title.startsWith("#306"))!.workspaceId).toBe(ids.app!);
+  await until(async () => ((await getQueue(base)).lastNote ?? "").includes("lib: workspace の上限 1 に達している: #305 は待つ"));
+  // the limit counts the workspace's implement Tasks: the first one's end lets the next of its PBIs start
+  await fetch(`${base}/api/tasks/${startedTasks().find((t) => t.title.startsWith("#304"))!.id}/abort`, { method: "POST" });
+  await until(() => startedTitles().includes("#305 実装"));
+  expect(startedTasks().find((t) => t.title.startsWith("#305"))!.workspaceId).toBe(ids.lib!);
+});
+
+test("startFromQueue: a workspace with limit 0 starts nothing and is not a stall; another workspace's PBI added later starts", async () => {
+  const { base, ids } = await threeWorkspaces(holdingClaude().adapter, undefined, moreReadyGh(305));
+  expect((await putQueue(base, { enabled: true, concurrency: 3, items: [{ workspaceId: ids.lib!, number: 304 }], limits: { [ids.lib!]: 0 } })).status).toBe(200);
+  await until(async () => ((await getQueue(base)).lastNote ?? "").includes("lib: workspace の上限 0: キューから始めない: #304"));
+  await Bun.sleep(200);
+  expect(startedTasks()).toEqual([]);
+  expect((await getQueue(base)).stall).toBeNull();
+  expect((await putQueue(base, { add: [{ workspaceId: ids.app!, number: 305 }] })).status).toBe(200);
+  await until(() => startedTitles().includes("#305 実装"));
+  expect(startedTasks().map((t) => t.workspaceId)).toEqual([ids.app!]);
+  expect((await getQueue(base)).stall).toBeNull();
+});

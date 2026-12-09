@@ -68,12 +68,12 @@ test("rows name their workspace only when the notice names two", () => {
   expect(stallRows(withPerson(2)).person.every((r) => r.workspace === null)).toBe(true);
   const two = ask({ ...withPerson(2), stall: { ...withPerson(2).stall!, holders: [{ workspace: { id: "w2", name: "other" }, ref: "PR #1", url: null, pbi: null, held: 1, working: false }] } });
   const rows = stallRows(two);
-  expect(rows.person.map((r) => r.workspace)).toEqual(["switchboard", "switchboard"]);
-  expect(rows.holders.map((r) => r.workspace)).toEqual(["other"]);
+  expect(rows.person.map((r) => r.workspace)).toEqual([ws, ws]);
+  expect(rows.holders.map((r) => r.workspace)).toEqual([{ id: "w2", name: "other" }]);
   // only the rows Home shows count: a second workspace on a hidden answer names no row
   const hidden = ask({ ...withPerson(4), stall: { ...withPerson(4).stall!, person: withPerson(4).stall!.person.map((p, i) => (i === 3 ? { ...p, workspace: { id: "w2", name: "other" } } : p)) } });
   expect(stallRows(hidden, { shown: 3 }).person.every((r) => r.workspace === null)).toBe(true);
-  expect(stallRows(hidden).person.map((r) => r.workspace)).toEqual(["switchboard", "switchboard", "switchboard", "other"]);
+  expect(stallRows(hidden).person.map((r) => r.workspace)).toEqual([ws, ws, ws, { id: "w2", name: "other" }]);
 });
 
 test("an answer with no Task and no link opens the questions", () => {

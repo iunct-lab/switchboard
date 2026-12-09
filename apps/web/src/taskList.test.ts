@@ -141,8 +141,8 @@ test("waitParts: each condition in the screen's words with since and the time le
 test("workspace tag", () => {
   const ws = (id: string, name: string, kind: Workspace["kind"] = "repo"): Workspace => ({ id, name, path: `/w/${id}`, kind, createdAt: 0 });
   const two = [ws("a", "alpha"), ws("m", "self", "meta")];
-  expect(workspaceTag(two, "a")).toBe("alpha");
-  expect(workspaceTag(two, "m")).toBe("self");
+  expect(workspaceTag(two, "a")).toEqual({ id: "a", name: "alpha" });
+  expect(workspaceTag(two, "m")).toEqual({ id: "m", name: "self" });
   expect(workspaceTag([ws("a", "alpha")], "a")).toBeNull();
   expect(workspaceTag(two, "gone")).toBeNull();
   expect(workspaceTag(two, null)).toBeNull();

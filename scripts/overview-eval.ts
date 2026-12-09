@@ -76,7 +76,7 @@ const firstUserText = (events: EventEnvelope[]): string => {
 
 /** Replays one Task with one candidate. A failed step is recorded and the next step continues from the last summary that was made. */
 async function replay(events: EventEnvelope[], title: string, c: Candidate, o: { adapters: Map<RunnerId, RunnerAdapter>; cwd: string; every: number; maxSteps: number; effort: string; inputChars: number; table: ReturnType<typeof loadPricing>["table"] }): Promise<CandidateResult> {
-  const settings = OverviewSettings.parse({ runner: c.runner, model: c.model, effort: o.effort, inputChars: o.inputChars, timeoutMs: 300_000 });
+  const settings = { ...OverviewSettings.parse({ inputChars: o.inputChars, timeoutMs: 300_000 }), runner: c.runner, model: c.model, effort: o.effort };
   const steps: Step[] = [];
   let previous: OverviewSummary | null = null;
   let afterSeq = 0;

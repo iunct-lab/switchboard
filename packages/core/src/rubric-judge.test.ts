@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { WithChoice } from "./settings-choice.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentEvent, JudgeSettings, RuleMetrics, RunnerAdapter, RunnerId, RunnerSession, StartOptions } from "@switchboard/protocol";
@@ -18,7 +19,7 @@ const EVENTS: AgentEvent[] = [
   { t: "session.end", status: "ok", summary: "直しました。" },
 ];
 const INPUT: RubricJudgeInput = { title: "README の誤字", prompt: "README の誤字を直して", later: [], events: EVENTS, metrics: METRICS, rubric: DEFAULT_RUBRIC };
-const SETTINGS: JudgeSettings = { enabled: true, runner: "codex", model: "gpt-6-luna", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
+const SETTINGS: WithChoice<JudgeSettings> = { enabled: true, runner: "codex", model: "gpt-6-luna", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 };
 
 /** Replays `events` for every turn of `id`; the same shape as judge.test.ts's. */
 function replayAdapter(id: RunnerId, events: AgentEvent[], opts: { starts?: StartOptions[] } = {}): RunnerAdapter {

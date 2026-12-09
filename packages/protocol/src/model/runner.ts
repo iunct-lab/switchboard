@@ -72,10 +72,10 @@ export const RunnerInfo = z.object({
   permissionModes: z.array(PermissionModeOption).default([]),
   /** Effective default for new tasks: the saved setting, else the adapter's default. */
   defaultPermissionMode: z.string().optional(),
-  /** Saved default model / thinking effort for new Tasks without them; absent = the CLI's own default. */
+  /** Saved default model / thinking effort for new Tasks without them (`choices["default:<runner>"]`); absent = the CLI's own default. */
   defaultModel: z.string().optional(),
   defaultEffort: z.string().optional(),
-  /** Effective subagent model (the setting `subagentModel`); absent = same as the task. */
+  /** Effective subagent model (`choices["subagent:<runner>"]`); absent = same as the task. */
   subagentModel: z.string().optional(),
   /** true = the runner lets the user choose the subagents' model / thinking effort (claude only). */
   subagents: z.boolean().optional(),

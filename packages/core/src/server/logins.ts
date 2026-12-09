@@ -1,4 +1,4 @@
-import { isWorkingStatus, type LoginKind, type RunnerId, type RunnerInfo, type RunnerAdapter } from "@switchboard/protocol";
+import { choiceFor, isWorkingStatus, type LoginKind, type RunnerId, type RunnerInfo, type RunnerAdapter } from "@switchboard/protocol";
 import { LOGIN_FORCED_RECHECK_MS, LOGIN_RECHECK_MS } from "../login.ts";
 import { versionAtLeast } from "../tasks/state.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
@@ -90,7 +90,7 @@ export const runnerInfo = (sc: Pick<ServerContext, "detected" | "bedrockOf" | "b
     const forks = adapter.forks === true && versionAtLeast(info.version, adapter.forkMinVersion);
     // the one list to edit, and on Bedrock the same list by Bedrock ids (a model with none there is left out)
     const listed = sc.savedModels(adapter.id) ?? adapter.models ?? [];
-    const base = { ...info, forks, login, loginKind, bedrockFrom, ...(bedrockRunning ? { bedrockRunning } : {}), loginExpiresAt, bedrockAvailable: adapter.bedrockModel !== undefined, defaultModel: sc.settings().defaultModel[adapter.id], defaultEffort: sc.settings().defaultEffort[adapter.id], subagentModel: sc.settings().subagentModel[adapter.id], subagents: adapter.id === "claude" ? true : undefined, autoResume: sc.savedAutoResume(adapter.id), models: bedrock && adapter.bedrockModel ? bedrockModels(listed, adapter.bedrockModel) : listed, ...(bedrock ? { listModels: listed } : {}), cliDefaultModel: adapter.cliDefaultModel?.() };
+    const base = { ...info, forks, login, loginKind, bedrockFrom, ...(bedrockRunning ? { bedrockRunning } : {}), loginExpiresAt, bedrockAvailable: adapter.bedrockModel !== undefined, defaultModel: choiceFor(sc.settings(), `default:${adapter.id}`).model || undefined, defaultEffort: choiceFor(sc.settings(), `default:${adapter.id}`).effort || undefined, subagentModel: choiceFor(sc.settings(), `subagent:${adapter.id}`).model || undefined, subagents: adapter.id === "claude" ? true : undefined, autoResume: sc.savedAutoResume(adapter.id), models: bedrock && adapter.bedrockModel ? bedrockModels(listed, adapter.bedrockModel) : listed, ...(bedrock ? { listModels: listed } : {}), cliDefaultModel: adapter.cliDefaultModel?.() };
     if (!info.permissionModes.length) return base;
     const saved = sc.savedDefaultMode(adapter.id);
     const valid = saved !== undefined && info.permissionModes.some((m) => m.value === saved);

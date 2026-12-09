@@ -6,7 +6,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Db } from "../packages/core/src/db.ts";
-import { backlogReport, directMerges, kernelReport, median, NO_PROCESS, NO_PROVENANCE, reasonGroup, reasonKind, renderBacklogReport, renderReport, reworkOf, type GitCommit } from "./kernel-report.ts";
+import { median } from "../packages/core/src/flow.ts";
+import { NO_PROCESS, NO_PROVENANCE, reasonKind } from "../packages/core/src/kernel-report.ts";
+import { backlogReport, directMerges, kernelReport, renderBacklogReport, renderReport, reworkOf, type GitCommit } from "./kernel-report.ts";
 
 const prov = (process: string | null, skills: string, bytes: number | null, reason: string | null = null) => JSON.stringify({ v: 1, process: process ? { id: process, version: 1 } : null, processReason: reason, bundle: { skills, repoSkills: null, claudeMd: null, processes: null }, repo: { head: null }, runner: "claude", model: null, effort: null, permissionMode: null, instructionBytes: bytes, recordedAt: 1 });
 
@@ -87,19 +89,6 @@ test("kernelReport groups the window's Tasks by process and skills hash, with �
   }
 });
 
-test("reasonKind reads the words the choosers write", () => {
-  expect(reasonKind("direct button")).toBe("button");
-  expect(reasonKind("baseline button")).toBe("button");
-  expect(reasonKind("backlog stage to-pbi")).toBe("button");
-  expect(reasonKind("bundle button")).toBe("button");
-  expect(reasonKind("auto direct: 本文 120 字 ≤ 400")).toBe("auto");
-  expect(reasonKind("auto pipeline: 本文が長い")).toBe("auto");
-  expect(reasonKind("direct returned")).toBe("returned");
-  expect(reasonKind("something else")).toBe("other");
-  expect(reasonKind(null)).toBe("none");
-  expect(reasonKind("")).toBe("none");
-});
-
 test("p0-pipeline and p1-direct are separate rows, each with its Tasks counted by the kind of reason", () => {
   const db = new Database(":memory:");
   db.exec("CREATE TABLE tasks (id TEXT, status TEXT, created_at INTEGER, status_at INTEGER, shadow_of TEXT, provenance TEXT, workspace_id TEXT, stage_issue INTEGER, stage_action TEXT); CREATE TABLE ledger (task_id TEXT, cost_usd REAL); CREATE TABLE task_evals (task_id TEXT, source TEXT, json TEXT); CREATE TABLE workspaces (id TEXT, backlog_source TEXT); CREATE TABLE backlog_records (repository TEXT, object_kind TEXT, remote TEXT)");
@@ -128,19 +117,6 @@ test("p0-pipeline and p1-direct are separate rows, each with its Tasks counted b
   db.close();
 });
 
-test("reasonGroup keeps the criterion's limit and drops the body's actual size", () => {
-  expect(reasonGroup("direct button")).toBe("ボタン");
-  expect(reasonGroup("baseline button")).toBe("ボタン");
-  expect(reasonGroup("backlog stage to-tasks")).toBe("ボタン");
-  expect(reasonGroup("auto direct: 本文 152 字 ≤ 600")).toBe("自動 direct: 本文 ≤ 600");
-  expect(reasonGroup("auto direct: 本文 90 字 ≤ 600")).toBe("自動 direct: 本文 ≤ 600");
-  expect(reasonGroup("auto direct: 要望の文 152 字 ≤ 600")).toBe("自動 direct: 要望の文 ≤ 600");
-  expect(reasonGroup("auto direct: 本文 100 字")).toBe("自動 direct");
-  expect(reasonGroup("auto pipeline: p1-direct: 本文 740 字 > 600")).toBe("自動 pipeline");
-  expect(reasonGroup("direct returned")).toBe("戻した");
-  expect(reasonGroup("schedule sch_x")).toBe("その他");
-  expect(reasonGroup(null)).toBe("理由なし");
-});
 
 test("the choice scores count chosen, returned and merged per kind of reason, the merge read in the workspace's own repository", () => {
   const db = new Database(":memory:");

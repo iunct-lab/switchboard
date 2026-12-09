@@ -11,6 +11,7 @@ import { bodyLoss } from "./lint.ts";
 import { checkRequestText } from "./request.ts";
 import { triage } from "./triage.ts";
 import { findSecrets, hostAws } from "./secrets.ts";
+import { QUEUE_USAGE, queuePlaceReport } from "./backlog-queue-cmd.ts";
 
 /**
  * `ops-kit backlog …`: the backlog the app running the Task stored, read and edited through its API — the same
@@ -49,6 +50,9 @@ export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [
   backlog comment <issue> --body-file <f|->
   backlog set <issue> <field> <value>
       <value> が空（""）ならそのフィールドを空にする
+  ${QUEUE_USAGE}
+      キューの先頭（--first）か末尾（--last）へ、名指しの PBI を名指しの順に 1 回で動かす（アプリの Task の中だけ）。キュー全体は送らない
+      キューに無い PBI は足して動かす。工程 Task が動いている行は動かない（「前に動かない行」と出る）。名指しが続いて並ばなかったら、その番号を出して 1
   backlog ${triageUsage(true)}
       <phase> は設定に fields.phase があるときだけ渡す（無い設定では "" を渡しても読み飛ばす）
       編集はアプリに保存して返り、アプリが後で GitHub に送る（GitHub 連携の無い workspace ではその場で確定し、作成で番号が付く。
@@ -526,6 +530,24 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
         const d = (await api("GET", `/${encodeURIComponent(issueRef(ref))}?workspaceId=${encodeURIComponent(ws.workspaceId)}`)) as Detail;
         const numeric = typeof d.fields?.[field] === "number" && /^-?[0-9]+(\.[0-9]+)?$/.test(value);
         return await edit(ref, { fields: { [field]: numeric ? Number(value) : value } });
+      }
+      case "queue": {
+        // the queue is the app's record: outside a Task there is no queue to place a PBI in
+        if (!env.BACKLOG_URL) throw new Refused("queue はアプリの Task の中だけ（キューはアプリにしか無い。BACKLOG_URL が要る）");
+        const first = has("--first");
+        const last = has("--last");
+        const numbers = [...new Set(args.splice(0).map((s) => (/^#?[0-9]+$/.test(s) ? Number(s.replace(/^#/, "")) : NaN)))];
+        if (first === last || !numbers.length || numbers.some(Number.isNaN)) throw new UsageError(QUEUE_USAGE);
+        const at = first ? "first" : "last";
+        const ws = await workspace();
+        const named = numbers.map((number) => ({ workspaceId: ws.workspaceId, number }));
+        // one place request: the app moves the named PBIs and keeps the rest of its queue as it is
+        const answer = (await api("PUT", "/queue", { place: { entries: named, at } })) as { items?: Array<{ workspaceId: string; number: number }> } | null;
+        if (!Array.isArray(answer?.items)) throw new Unknown("backlog queue: アプリの答えにキューの items が無い。判定できません");
+        const report = queuePlaceReport(answer.items, named, at);
+        if (!report.ok) throw new Refused(`backlog queue: キューに続けて並ばなかった: ${report.notPlaced.map((n) => `#${n}`).join(" ")}（工程 Task が動いている行は動かない）`);
+        for (const line of report.lines) io.out(line);
+        return 0;
       }
       case "triage": {
         const [ref, priority, ...tail] = args;

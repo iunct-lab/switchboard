@@ -175,7 +175,7 @@ function NeedsRow(props: Props & { item: NeedsItem }) {
           <span key={k} className="badge ask-kind">{k}</span>
         ))}
         {waiters && <span className="badge ask-unblocks">{waiters}</span>}
-        <WorkspaceTag name={workspaceTag(props.workspaces, a.workspace?.id ?? null)} />
+        <WorkspaceTag ws={workspaceTag(props.workspaces, a.workspace?.id ?? null)} />
         <span className="m">{ago(a.at, props.now ?? Date.now())}</span>
         {taskId ? (
           <button className="ghost link" onClick={() => props.onOpenTask(taskId)}>
@@ -293,7 +293,7 @@ export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen list
             </div>
           )}
           <div className="needs-foot">
-            <WorkspaceTag name={workspaceTag(props.workspaces, r.asks[0]!.workspace?.id ?? null)} />
+            <WorkspaceTag ws={workspaceTag(props.workspaces, r.asks[0]!.workspace?.id ?? null)} />
             <span className="m">{ago(r.asks[0]!.at, props.now ?? Date.now())}</span>
           </div>
         </div>
@@ -334,7 +334,7 @@ export function FixWaitList(props: { asks: Ask[]; workspaces: Workspace[]; onOpe
                 </button>
               )}
               <div className="needs-foot">
-                <WorkspaceTag name={workspaceTag(props.workspaces, a.workspace?.id ?? null)} />
+                <WorkspaceTag ws={workspaceTag(props.workspaces, a.workspace?.id ?? null)} />
                 <span className="m">{ago(a.rejected?.at ?? a.at, props.now ?? Date.now())}</span>
               </div>
             </div>

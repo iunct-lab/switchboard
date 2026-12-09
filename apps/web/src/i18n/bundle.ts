@@ -22,6 +22,10 @@ export const bundle = msgs({
     ja: "まとめて実装は、同じリポジトリの PBI を 2 件以上選んだときだけ使えます（1 件だけ選んでいます）",
     en: "Implementing together works only with two or more PBIs of the same repository (only one is selected)",
   },
+  gateNotPbi: {
+    ja: "まとめて実装は、PBI だけを選んだときに使えます（#{n} は PBI ではありません）",
+    en: "Implementing together works only with PBIs selected (#{n} is not one)",
+  },
   gateHeld: { ja: "束の作業中は始められません", en: "Cannot start while a bundle is under way" },
   gateHeldHere: {
     ja: "{workspace} の束の作業中は、{workspace} の束を始められません",
@@ -53,7 +57,6 @@ export const bundle = msgs({
     ja: "束の作業中: 止めの記録が読めないため、定期実行と昇格を止めたものとして扱っています",
     en: "Bundle under way: the hold's record cannot be read, so schedules and promotion are treated as stopped",
   },
-  holdOf: { ja: "{workspace}: {line}", en: "{workspace}: {line}" },
   baseNone: { ja: "なし", en: "none" },
   openTask: { ja: "Task を開く", en: "Open the Task" },
   release: { ja: "止めを解く", en: "Release the hold" },

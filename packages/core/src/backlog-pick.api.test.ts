@@ -71,7 +71,7 @@ describe("pickNext: a PBI of a known failure near its end goes before Priority",
   });
 });
 
-test("pickNext queue: the queue's order over Priority, only the queued items, a held head gives the next, no order is as before", () => {
+test("pickNext queue: the queue's order over Priority, only the queued items (both slots), a held head gives the next, no order is as before", () => {
   const items = [
     item({ number: 1, stage: "ready", priority: "P0" }),
     item({ number: 2, stage: "ready", priority: "P3" }),
@@ -84,8 +84,9 @@ test("pickNext queue: the queue's order over Priority, only the queued items, a 
   expect(pickNext(items, "implement", [])).toBeNull();
   // the head waits for a PR still open: the second goes
   expect(pickNext(items, "implement", [3, 2, 1])).toMatchObject({ item: { number: 2 } });
-  // the plan slot does not follow the queue
-  expect(pickNext(items, "plan", [2])).toMatchObject({ item: { number: 4 }, action: "to-tasks" });
+  // the plan slot follows the queue too: 4 is not queued, so nothing; queued, it goes
+  expect(pickNext(items, "plan", [2])).toBeNull();
+  expect(pickNext(items, "plan", [4])).toMatchObject({ item: { number: 4 }, action: "to-tasks" });
   expect(pickNext(items, "implement")).toMatchObject({ item: { number: 1 } });
 });
 

@@ -48,6 +48,20 @@ const run: Run = (cmd, o) => {
 };
 const opts = (extra: object = {}) => ({ privateRepo: PRIVATE, target: TARGET, exclude: [".github/workflows/host.yml"], rewrite: ["SECURITY.md"],  source: "main", targetUrl: pub, user: "", ...extra }); // user: the tests do not depend on who runs them
 const pubGit = (...args: string[]) => sh(pub, "git", ...args);
+/** gh's release calls are recorded and answered as in the release tests: `view` is 1 until a `create` made the release. */
+const releaseGh = (): Run => {
+  const github = `https://github.com/${TARGET}.git`;
+  const released = new Set<string>();
+  return (cmd, o) => {
+    if (cmd[0] === "git") return run(cmd.map((a) => (a === github ? pub : a)), o);
+    if (cmd[1] !== "release") return run(cmd, o);
+    ghCalls.push(cmd);
+    if (cmd[2] === "create") released.add(cmd[3]!);
+    return { code: cmd[2] === "view" && !released.has(cmd[3]!) ? 1 : 0, out: "" };
+  };
+};
+/** The `--notes` value of the `gh release create` calls made since the last splice. */
+const notesMade = () => ghCalls.splice(0).filter((g) => g[1] === "release" && g[2] === "create").map((g) => g[g.indexOf("--notes") + 1]);
 /** The branch of the last sync PR opened (`gh pr create --head`). */
 const opened = () => { const c = ghCalls.filter((g) => g[2] === "create").at(-1)!; return c[c.indexOf("--head") + 1]!; };
 /** The private commit the private record of a public tree points at. */
@@ -695,6 +709,36 @@ describe("public-sync", () => {
     expect(sync(opts({ targetUrl: undefined, source: "v1.1.0" }), open)).toContain(`released v1.1.0 on ${TARGET} at ${pubGit("rev-parse", "main").slice(0, 7)}`);
     expect(calls()).toEqual(["gh pr list", "gh pr merge", "gh release view", "gh release create"]);
     expect(sync(opts({ source: "v1.1.0" }), gh)).toContain("release: skipped (--target-url)");
+  });
+
+  test("major release notes: a major's Release body is the one line that points at its UPGRADING.md section", () => {
+    const gh = releaseGh();
+    sync(opts({ targetUrl: undefined }), gh); // a plain first sync: no version, no release
+    write("README.md", "v2\n");
+    write("UPGRADING.md", "# Upgrading\r\n\r\n## v1.0.0\r\n\r\nThe config file moved.\r\n"); // CRLF line endings still match the heading
+    commit("feat: two (#3)");
+    sh(priv, "git", "tag", "v1.0.0");
+    const out = sync(opts({ targetUrl: undefined, source: "v1.0.0" }), gh);
+    expect(notesMade()).toEqual([`What changes in v1.0.0, what needs your hand and whether you can go back: https://github.com/${TARGET}/blob/v1.0.0/UPGRADING.md#v100`]);
+    expect(out).not.toContain("release: no notes");
+    write("README.md", "v3\n");
+    commit("feat: three (#4)");
+    sh(priv, "git", "tag", "v0.81.0");
+    expect(sync(opts({ targetUrl: undefined, source: "v0.81.0" }), gh)).not.toContain("release: no notes");
+    expect(notesMade()).toEqual([""]); // UPGRADING.md unchanged, a minor: the heading is there but the version is not a major
+  });
+
+  test("major release notes: a major whose UPGRADING.md has no heading for it gets an empty body and says so", () => {
+    const gh = releaseGh();
+    sync(opts({ targetUrl: undefined }), gh);
+    write("README.md", "v2\n");
+    write("UPGRADING.md", "# Upgrading\n\n## v0.9.0\n\nThe old notes.\n");
+    commit("feat: two (#3)");
+    sh(priv, "git", "tag", "v1.0.0");
+    const out = sync(opts({ targetUrl: undefined, source: "v1.0.0" }), gh);
+    expect(notesMade()).toEqual([""]);
+    expect(out).toContain("release: no notes (UPGRADING.md has no ## v1.0.0)");
+    expect(out).toContain("released v1.0.0 on " + TARGET);
   });
 
   test("prerelease: the public Release is made with --prerelease only when the setting is on", () => {

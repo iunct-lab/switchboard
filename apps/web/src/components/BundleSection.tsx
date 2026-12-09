@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { BacklogItem, BundleHold, Task } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
-import { bundleClosedReason, bundleReasonLine, bundleWarning, holdLine, releaseConfirmText, latestRead, unreadableHold, UNREAD, type BundleGate } from "../bundle.ts";
+import { WorkspaceTag } from "./ui.tsx";
+import { bundleClosedReason, bundleReasonLine, bundleWarning, holdBody, releaseConfirmText, latestRead, unreadableHold, UNREAD, type BundleGate } from "../bundle.ts";
 import { sameRows } from "../backlogSelect.ts";
 import { t } from "../i18n.ts";
 import { bundle as m } from "../i18n/bundle.ts";
@@ -126,7 +127,7 @@ export function BundleConfirm(props: { items: BacklogItem[]; warning: string; on
 }
 
 /** One hold, shown while it stands and not folded: schedules are stopped (and promotion, for Switchboard's own bundle). Releasing asks once and frees this hold only. */
-export function BundleHoldLine(props: { hold: BundleHold; workspaceName: string; now: number; onOpenTask: (id: string) => void; onReleased: () => void; onError: (msg: string) => void }) {
+export function BundleHoldLine(props: { hold: BundleHold; workspace: { id: string; name: string }; now: number; onOpenTask: (id: string) => void; onReleased: () => void; onError: (msg: string) => void }) {
   const [busy, setBusy] = useState(false);
   const hold = props.hold;
   const release = () => {
@@ -140,7 +141,8 @@ export function BundleHoldLine(props: { hold: BundleHold; workspaceName: string;
   };
   return (
     <div className="hint backlog-hold" data-bundle-hold>
-      {holdLine(hold, props.now, props.workspaceName)}{" "}
+      {!unreadableHold(hold) && <WorkspaceTag ws={props.workspace} />}{" "}
+      {holdBody(hold, props.now)}{" "}
       {!unreadableHold(hold) && (
         <button className="ghost link" onClick={() => props.onOpenTask(hold.taskId)}>
           {t(m.openTask)}

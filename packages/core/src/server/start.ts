@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import type { AutoStartKind, FeedbackInput, RunnerId, BacklogAction, BacklogItem, Task, Workspace } from "@switchboard/protocol";
+import { choiceFor, type AutoStartKind, FeedbackInput, RunnerId, BacklogAction, BacklogItem, Task, Workspace } from "@switchboard/protocol";
 import { displayPath } from "../db.ts";
 import { buildFeedbackPrompt, type FeedbackSource, feedbackTitle, upstreamRequest } from "../feedback.ts";
 import { delegatedNote, taskModelSkippedNote } from "../evals.ts";
@@ -21,11 +21,11 @@ import type { ServerContext } from "./context.ts";
  * claude. null = none to start on. startMetaTask starts on it, and backlog-next reads its usage.
  */
 export const decidedRunner = (sc: Pick<ServerContext, "settings" | "adapterMap">, kind: AutoStartKind, runner?: RunnerId): RunnerId | null => {
-  const auto = sc.settings().autoStart;
+  const s = sc.settings();
   if (runner && sc.adapterMap.has(runner)) return runner;
-  const own = auto.byKind[kind];
-  if (own?.runner && sc.adapterMap.has(own.runner)) return own.runner;
-  const configured = runner ?? auto.runner;
+  const own = choiceFor(s, `kind:${kind}`).runner;
+  if (own && sc.adapterMap.has(own)) return own;
+  const configured = runner ?? choiceFor(s, "autoStart").runner!;
   return sc.adapterMap.has(configured) ? configured : !runner && sc.adapterMap.has("claude") ? "claude" : null;
 };
 
@@ -53,10 +53,12 @@ export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "s
   const meta = req.ws ?? sc.metaWorkspace();
   if (!meta) return { error: "meta workspace がありません", status: 409 };
   if (!existsSync(meta.path)) return { error: "workspace directory does not exist", status: 409 };
-  const auto = sc.settings().autoStart;
-  const own = auto.byKind[req.kind];
+  const s = sc.settings();
+  const auto = choiceFor(s, "autoStart");
+  const own = s.autoStart.byKind[req.kind];
+  const ownChoice = choiceFor(s, `kind:${req.kind}`);
   // a kind without its own runner follows the caller's (a button's choice for one start) / the common one: its model and effort belong to its own runner only
-  if (!(req.runner && sc.adapterMap.has(req.runner)) && own?.runner && sc.adapterMap.has(own.runner)) req = { ...req, runner: own.runner, model: own.model, effort: own.effort };
+  if (!(req.runner && sc.adapterMap.has(req.runner)) && ownChoice.runner && sc.adapterMap.has(ownChoice.runner)) req = { ...req, runner: ownChoice.runner, model: ownChoice.model, effort: ownChoice.effort };
   const decided = sc.decidedRunner(req.kind, req.runner);
   if (!decided) return { error: "ランナーが検出されていません", status: 409 };
   // the decided runner at its limit: the order's next one, on its CLI default model and effort
@@ -135,7 +137,7 @@ export const startRequestTask = async (sc: Pick<ServerContext, "metaWorkspace" |
  */
 export type TaskModelUse = { model: string; alias: string } | { skipped: string; why: "no-alias" | "runner" } | null;
 export const completeTaskModelFor = (sc: Pick<ServerContext, "settings" | "decidedRunner" | "autoRunner" | "readModel">, runner?: RunnerId): TaskModelUse => {
-  const model = sc.settings().autoStart.completeTaskModel;
+  const model = choiceFor(sc.settings(), "completeTask").model;
   if (!model) return null;
   const decided = sc.decidedRunner("complete", runner);
   if (!decided || sc.autoRunner(decided).runner !== "claude") return { skipped: model, why: "runner" };

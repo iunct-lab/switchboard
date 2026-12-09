@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { Queue, RunnerId, RunnerInfo, Schedule, ScheduleSampleInfo, Workspace } from "@switchboard/protocol";
+import { choiceFor, type Queue, RunnerId, RunnerInfo, Schedule, ScheduleSampleInfo, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { fmtUsd, RunnerPill } from "./ui.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
@@ -99,10 +99,12 @@ export function Schedules(props: { workspaces: Workspace[]; runners: RunnerInfo[
       .then((st) => {
         // the defaults may land after the kind was chosen: insights keeps claude and the CLI defaults
         const bare = claudeOnlyAction(actionRef.current);
-        savedDefaults.current = { runner: st.autoStart.runner, model: st.autoStart.model, effort: st.autoStart.effort };
-        setRunner(bare ? "claude" : st.autoStart.runner);
-        setModel(bare ? "" : st.autoStart.model);
-        setEffort(bare ? "" : st.autoStart.effort);
+        const auto = choiceFor(st, "autoStart");
+        const autoRunner = auto.runner!; // バックログを進める row always holds a runner
+        savedDefaults.current = { runner: autoRunner, model: auto.model, effort: auto.effort };
+        setRunner(bare ? "claude" : autoRunner);
+        setModel(bare ? "" : auto.model);
+        setEffort(bare ? "" : auto.effort);
         savedCron.current = st.newDefaults.scheduleCron; // 新規作成の既定
         setCron(st.newDefaults.scheduleCron);
         setDefaultsReady(true);

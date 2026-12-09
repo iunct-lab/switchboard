@@ -30,7 +30,7 @@ describe("RESETTABLE_CARDS", () => {
     for (const card of cards) expect({ card, reset: drawn[card]!.includes(`{reset.${card}}`) }).toEqual({ card, reset: true });
     // the button is drawn by `reset` (and by the block of one runner): no card builds its own patch
     expect([...source.matchAll(/<ResetButton\b/g)]).toHaveLength(2);
-    expect(source).toContain("[card, <ResetButton key={card} disabled={saving} onClick={() => save(resetCard(card, d))} />]");
+    expect(source).toContain("[card, <ResetButton key={card} disabled={saving} onClick={() => save(resetCard(card, d, s))} />]");
   });
 
   test("a card resets the keys it saves, a value is reset by one card only, and every card is one of the screen's list", () => {
@@ -51,7 +51,8 @@ describe("RESETTABLE_CARDS", () => {
 
   test("every value listed has a default in the settings", () => {
     // recheckRunner has no default value: unset is its default (it follows the review setting), and null puts it back
-    for (const path of cards.flatMap((c) => RESETTABLE_CARDS[c]).filter((p) => p !== "recheckRunner")) {
+    // a job's row (`choices.<id>`) is put back by removing it: the default is what the job ships with (`choiceFor` of the defaults)
+    for (const path of cards.flatMap((c) => RESETTABLE_CARDS[c]).filter((p) => p !== "recheckRunner" && !p.startsWith("choices."))) {
       const v = path.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown> | undefined)?.[k], defaults);
       expect({ path, has: v !== undefined }).toEqual({ path, has: true });
     }
@@ -110,11 +111,14 @@ describe("resetCard", () => {
     // every value the card shows with a default goes back, the three limits of a silent runner and of a wait too
     expect(usage).toMatchObject({ silentAfterMs: defaults.quotaAndResume.silentAfterMs, waitLimitMs: defaults.quotaAndResume.waitLimitMs, dependsLimitMs: defaults.quotaAndResume.dependsLimitMs });
   });
-  test("the jobs card puts back every row's runner, model and effort", () => {
-    const p = resetCard("jobsCard", defaults);
+  test("the jobs card puts back every row's runner, model and effort by removing its row", () => {
+    const row = { runner: "claude", model: "m", effort: "" } as const;
+    const saved = Settings.parse({ choices: { judge: row, "kind:fix": row, "review:codex": row, "default:codex": row } });
+    const p = resetCard("jobsCard", defaults, saved);
     expect(p.autoStart).toBeNull();
     expect(p.reviewRunner).toBeNull();
-    expect(p.judge).toEqual({ runner: defaults.judge.runner, model: defaults.judge.model, effort: defaults.judge.effort });
-    expect(p.newDefaults).toEqual({ taskRunner: defaults.newDefaults.taskRunner, taskModel: defaults.newDefaults.taskModel, taskEffort: defaults.newDefaults.taskEffort });
+    expect(p.choices).toMatchObject({ judge: null, manual: null, overview: null, "kind:fix": null, "review:codex": null });
+    expect(Object.keys(p.choices!)).not.toContain("default:codex");
+    expect(Object.keys(p).sort()).not.toContain("judge");
   });
 });

@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import type { WithChoice } from "./settings-choice.ts";
 import { join } from "node:path";
 import type { AgentEvent, JudgeEval, JudgeSettings, Rubric, RubricScore, RuleMetrics, RunnerAdapter, RunnerId } from "@switchboard/protocol";
 import type { StageRequest } from "./evals.ts";
@@ -111,7 +112,7 @@ function skillLines(skills: NamedSkill[], cap: number): string[] {
 export interface RubricJudgeOptions {
   adapters: Map<RunnerId, RunnerAdapter>;
   /** The same runner / model as the two-way judge: one setting, one subscription. */
-  settings: JudgeSettings;
+  settings: WithChoice<JudgeSettings>;
   /** Directory the turn runs in — the daemon's data dir, never a repository the agent could edit. */
   cwd: string;
   onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => void;

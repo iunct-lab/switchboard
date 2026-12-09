@@ -26,7 +26,7 @@ export const evalsFor = (sc: Pick<ServerContext, "db" | "countRules">, t: Task):
   return { ...stored, rules: { ...rules, status: t.status, outcome: t.outcome, costUsd: sc.db.taskCost(t.id).costUsd } };
 };
 
-export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeStop" | "pricingTable" | "readModel" | "loginKindOf" | "opts" | "adapterMap" | "runnerChoice" | "suggestDir" | "broadcast" | "applyPolicies" | "queueTaskFreed">, taskId: string, t: Task, lastReply: string, at: number) => {
+export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeStop" | "pricingTable" | "readModel" | "loginKindOf" | "opts" | "adapterMap" | "choiceOf" | "suggestDir" | "broadcast" | "applyPolicies" | "queueTaskFreed">, taskId: string, t: Task, lastReply: string, at: number) => {
   const cfg = sc.settings().judge;
   const jc = sc.settings().judgeAndChoice;
   sc.db.updateTask(taskId, { judgingAt: at, updatedAt: t.updatedAt });
@@ -34,7 +34,7 @@ export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeSto
     if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
   };
   const said = sc.db.judgeContext(taskId);
-  void (sc.opts.judge ?? judgeTurn)({ title: t.title, prompt: said.firstRequest ?? "", lastReply, ...(said.lastRequest ? { lastRequest: said.lastRequest } : {}), ...(said.previousReply ? { previousReply: said.previousReply } : {}) }, { adapters: sc.adapterMap, settings: { ...cfg, ...sc.runnerChoice(cfg.runner, cfg.model, cfg.effort) }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.runnerChoice(jc.judgeFallbackRunner, jc.judgeFallbackModel, jc.judgeFallbackEffort), timeoutMs: jc.judgeTimeoutMs })
+  void (sc.opts.judge ?? judgeTurn)({ title: t.title, prompt: said.firstRequest ?? "", lastReply, ...(said.lastRequest ? { lastRequest: said.lastRequest } : {}), ...(said.previousReply ? { previousReply: said.previousReply } : {}) }, { adapters: sc.adapterMap, settings: { ...cfg, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback"), timeoutMs: jc.judgeTimeoutMs })
     .then((j) => {
       if (sc.judgeStop.signal.aborted) return;
       const cur = sc.db.getTask(taskId);
@@ -57,7 +57,7 @@ export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeSto
     });
 };
 
-export const judgeEvals = (sc: Pick<ServerContext, "rubricSeqNext" | "rubricSeq" | "judgeStop" | "db" | "pricingTable" | "readModel" | "loginKindOf" | "countRules" | "settings" | "opts" | "rubric" | "trustedSkills" | "adapterMap" | "runnerChoice" | "suggestDir" | "broadcast">, taskId: string, t: Task) => {
+export const judgeEvals = (sc: Pick<ServerContext, "rubricSeqNext" | "rubricSeq" | "judgeStop" | "db" | "pricingTable" | "readModel" | "loginKindOf" | "countRules" | "settings" | "opts" | "rubric" | "trustedSkills" | "adapterMap" | "choiceOf" | "suggestDir" | "broadcast">, taskId: string, t: Task) => {
   const seq = ++sc.rubricSeqNext;
   sc.rubricSeq.set(taskId, seq);
   const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
@@ -67,7 +67,7 @@ export const judgeEvals = (sc: Pick<ServerContext, "rubricSeqNext" | "rubricSeq"
   const events = sc.db.listEvents(taskId);
   const lastSeq = events[events.length - 1]?.seq ?? 0;
   const jc = sc.settings().judgeAndChoice;
-  void (sc.opts.rubricJudge ?? judgeRubric)({ title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) }, { adapters: sc.adapterMap, settings: { ...sc.settings().judge, ...sc.runnerChoice(sc.settings().judge.runner, sc.settings().judge.model, sc.settings().judge.effort) }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.runnerChoice(jc.judgeFallbackRunner, jc.judgeFallbackModel, jc.judgeFallbackEffort) })
+  void (sc.opts.rubricJudge ?? judgeRubric)({ title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) }, { adapters: sc.adapterMap, settings: { ...sc.settings().judge, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback") })
     .then((j) => {
       if (sc.judgeStop.signal.aborted) return;
       const cur = sc.db.getTask(taskId);

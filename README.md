@@ -96,6 +96,8 @@ The daemon registers its own repository as the **meta workspace**, so you can po
 
 Use it without git: install the newest Release, run it under `sb-rescue`, and let it update itself from the Releases (three commands; `bun`, `curl`, `tar`, `gzip` and `diff` are needed, git is not).
 
+What each major version changes, what needs your hand and whether you can go back: [UPGRADING.md](UPGRADING.md).
+
 ```bash
 # 1. Fetch and unpack the source tarball of any Release (the installer fetches the newest one again)
 mkdir switchboard-src && curl -fsSL https://github.com/iunct-lab/switchboard/archive/refs/tags/<tag>.tar.gz | tar -xz -C switchboard-src --strip-components=1

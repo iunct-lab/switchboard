@@ -208,7 +208,7 @@ export function Home(props: {
                     <button className="row link" onClick={() => props.onOpenTask(x.id)}>
                       <span className={`dot ${outcomeDotClass(x.outcome)}`} />
                       <span className="t">{x.title}</span>
-                      <WorkspaceTag name={workspaceTag(props.workspaces, x.workspaceId)} />
+                      <WorkspaceTag ws={workspaceTag(props.workspaces, x.workspaceId)} />
                       <RunnerPill runner={x.runner} />
                       <OriginTag origin={x.origin} />
                       <ShadowTag task={x} />
@@ -242,7 +242,7 @@ export function Home(props: {
               <button key={x.id} className="row link" onClick={() => props.onOpenTask(x.id)}>
                 <span className={`dot ${dotClass(x.status)}`} />
                 <span className="t">{x.title}</span>
-                <WorkspaceTag name={workspaceTag(props.workspaces, x.workspaceId)} />
+                <WorkspaceTag ws={workspaceTag(props.workspaces, x.workspaceId)} />
                 <RunnerPill runner={x.runner} />
                 <ResumeTag resumeAt={x.resumeAt} reason={x.resumeReason} plannedAt={x.resumePlannedAt} />
                 <ShadowTag task={x} />
@@ -258,7 +258,7 @@ export function Home(props: {
                   <button className="row link" onClick={() => props.onOpenTask(w.task.id)}>
                     <span className="dot idle" />
                     <span className="t">{w.task.title}</span>
-                    <WorkspaceTag name={workspaceTag(props.workspaces, w.task.workspaceId)} />
+                    <WorkspaceTag ws={workspaceTag(props.workspaces, w.task.workspaceId)} />
                     <RunnerPill runner={w.task.runner} />
                     <span className="m">
                       {waitParts(w.task, props.stopMarks?.[w.task.id], minute * 60_000).length === 0 && <>{outcomeLabel(w.task.outcome)} · </>}
@@ -277,7 +277,7 @@ export function Home(props: {
             <button key={x.id} className="row link" onClick={() => props.onOpenTask(x.id)}>
               <span className={`dot ${x.status === "error" ? "err" : "idle"}`} />
               <span className="t">{x.title}</span>
-              <WorkspaceTag name={workspaceTag(props.workspaces, x.workspaceId)} />
+              <WorkspaceTag ws={workspaceTag(props.workspaces, x.workspaceId)} />
               <RunnerPill runner={x.runner} />
               <OriginTag origin={x.origin} />
               <ResumeTag resumeAt={x.resumeAt} reason={x.resumeReason} plannedAt={x.resumePlannedAt} />

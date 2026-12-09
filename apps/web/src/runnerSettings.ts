@@ -1,4 +1,4 @@
-import type { AutoStartChoice, AutoStartKind, AutoStartSettings, ModelCandidates, NewDefaultsSettings, RunnerId, RunnerInfo, Settings, SettingsPatch } from "@switchboard/protocol";
+import { choiceFor, choicePatches, type AutoStartChoice, type AutoStartKind, type ChoiceId, type ModelCandidates, type RunnerChoice, type RunnerId, type RunnerInfo, type Settings, type SettingsPatch } from "@switchboard/protocol";
 import { t, type Msg } from "./i18n.ts";
 import { home } from "./i18n/home.ts";
 import { settings } from "./i18n/settings.ts";
@@ -67,10 +67,25 @@ export function homeEmptyLabel(kind: "model" | "effort", info: RunnerInfo | unde
   return saved ? runnerDefaultLabel(kind, info) : undefined;
 }
 
-/** What 既定に戻す of one runner's block sends: that runner's six values, each back to "none saved" (the other cards reset by `resetCard` of settingsDefaults.ts). */
+/** What 既定に戻す of one runner's block sends: that runner's default and subagent rows, its permission mode and its auto resume, each back to "none saved" (the other cards reset by `resetCard` of settingsDefaults.ts). */
 export function resetPatch(card: { runner: RunnerId }): SettingsPatch {
   const id = card.runner;
-  return { defaultModel: { [id]: null }, defaultEffort: { [id]: null }, defaultPermissionMode: { [id]: null }, subagentModel: { [id]: null }, subagentEffort: { [id]: null }, autoResume: { [id]: null } };
+  return { ...choicePatches({ [`default:${id}`]: null, [`subagent:${id}`]: null }), defaultPermissionMode: { [id]: null }, autoResume: { [id]: null } };
+}
+
+/** A kind's own row: its choice (`choices["kind:<kind>"]`, which always holds a runner) and its permission mode, budget and 並走 (`autoStart.byKind`). Undefined = the kind has neither. */
+export type KindOwn = RunnerChoice & AutoStartChoice;
+
+export function kindOwnOf(s: Settings, kind: AutoStartKind): KindOwn | undefined {
+  const choice = s.choices[`kind:${kind}`];
+  const rest = s.autoStart.byKind[kind];
+  return choice || rest ? { model: "", effort: "", ...choice, ...rest } : undefined;
+}
+
+/** The common row of the Tasks that start by themselves, with the runner it always holds. */
+export function commonChoice(s: Settings): RunnerChoice & { runner: RunnerId } {
+  const c = choiceFor(s, "autoStart");
+  return { ...c, runner: c.runner! };
 }
 
 /**
@@ -78,7 +93,7 @@ export function resetPatch(card: { runner: RunnerId }): SettingsPatch {
  * that changed only its approval mode, budget or 並走 (no runner of its own) starts on the common row's runner, model and
  * effort, so it shows those (runner undefined = 共通); without a choice of its own, the common row.
  */
-export function kindChoice(own: AutoStartChoice | undefined, auto: Pick<AutoStartSettings, "runner" | "model" | "effort">): { runner?: RunnerId; model: string; effort: string } {
+export function kindChoice(own: KindOwn | undefined, auto: RunnerChoice & { runner: RunnerId }): { runner?: RunnerId; model: string; effort: string } {
   if (own?.runner) return { runner: own.runner, model: own.model, effort: own.effort };
   return { runner: own ? undefined : auto.runner, model: auto.model, effort: auto.effort };
 }
@@ -89,39 +104,44 @@ export function kindChoice(own: AutoStartChoice | undefined, auto: Pick<AutoStar
  * or it would silently become the runner's default. A shown effort the runner no longer lists is sent as empty (the daemon
  * would refuse it, and it already runs on the CLI's own).
  */
-export function kindPick(own: AutoStartChoice | undefined, shown: { model: string; effort: string }, change: { model: string } | { effort: string }, info: Pick<RunnerInfo, "efforts"> | undefined): { model?: string; effort?: string } {
+export function kindPick(own: KindOwn | undefined, shown: { model: string; effort: string }, change: { model: string } | { effort: string }, info: Pick<RunnerInfo, "efforts"> | undefined): { model?: string; effort?: string } {
   if (!own || own.runner) return change;
   const effort = shown.effort && info?.efforts.some((e) => e.value === shown.effort) ? shown.effort : "";
   return { model: shown.model, effort, ...change };
 }
 
-export type JobRowId = "manual" | "autoStart" | `kind:${AutoStartKind}` | "review" | "recheck" | `reviewModel:${RunnerId}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview";
+export type JobRowId = "manual" | "autoStart" | `kind:${AutoStartKind}` | "review" | "recheck" | `review:${RunnerId}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview";
 /** `runner` "" = the recheck row left unset: it follows the review setting. */
 export type JobRow = { id: JobRowId; label: Msg; runner: RunnerId | "other" | "same" | ""; model: string; effort: string; runnerOnly?: boolean };
+
+/** A job row of a choice id: the runner / model / effort `choiceFor` reads (every one of these ids holds a runner). */
+function choiceRow(s: Settings, id: Extract<JobRowId, ChoiceId>, label: Msg): JobRow {
+  const c = choiceFor(s, id);
+  return { id, label, runner: c.runner!, model: c.model, effort: c.effort };
+}
 
 /**
  * The jobs and the runner / model / effort each runs on. "" model / effort = the runner's default. `reviewers` are the
  * runners that get a 「レビューで使うモデル」 row (the model / effort a review job of that runner starts with), in that order.
  */
 export function jobRows(s: Settings, reviewers: RunnerId[]): JobRow[] {
-  const nd = s.newDefaults;
   const kinds: JobRow[] = AUTO_START_KINDS.flatMap(([kind, label]) => {
-    const own = s.autoStart.byKind[kind];
-    const c = kindChoice(own, s.autoStart);
+    const own = kindOwnOf(s, kind);
+    const c = kindChoice(own, commonChoice(s));
     return own ? [{ id: `kind:${kind}` as const, label, runner: c.runner ?? ("same" as const), model: c.model, effort: c.effort }] : [];
   });
   return [
-    { id: "manual", label: settings.jobManual, runner: nd.taskRunner, model: nd.taskModel, effort: nd.taskEffort },
-    { id: "autoStart", label: settings.jobAutoStart, runner: s.autoStart.runner, model: s.autoStart.model, effort: s.autoStart.effort },
+    choiceRow(s, "manual", settings.jobManual),
+    choiceRow(s, "autoStart", settings.jobAutoStart),
     ...kinds,
     { id: "review", label: settings.jobReview, runner: s.reviewRunner, model: "", effort: "", runnerOnly: true },
     { id: "recheck", label: settings.jobRecheck, runner: s.recheckRunner ?? "", model: "", effort: "", runnerOnly: true },
-    ...reviewers.map((runner): JobRow => ({ id: `reviewModel:${runner}`, label: settings.jobReviewModel, runner, model: s.reviewModel[runner] ?? "", effort: s.reviewEffort[runner] ?? "" })),
-    { id: "judge", label: settings.jobJudge, runner: s.judge.runner, model: s.judge.model, effort: s.judge.effort },
-    { id: "judgeFallback", label: settings.jobJudgeFallback, runner: s.judgeAndChoice.judgeFallbackRunner, model: s.judgeAndChoice.judgeFallbackModel, effort: s.judgeAndChoice.judgeFallbackEffort },
-    { id: "routing", label: settings.jobRouting, runner: s.routing.llm.runner, model: s.routing.llm.model, effort: s.routing.llm.effort },
-    { id: "titles", label: settings.jobTitles, runner: s.titles.runner, model: s.titles.model, effort: s.titles.effort },
-    { id: "overview", label: settings.jobOverview, runner: s.overview.runner, model: s.overview.model, effort: s.overview.effort },
+    ...reviewers.map((runner) => choiceRow(s, `review:${runner}`, settings.jobReviewModel)),
+    choiceRow(s, "judge", settings.jobJudge),
+    choiceRow(s, "judgeFallback", settings.jobJudgeFallback),
+    choiceRow(s, "routing", settings.jobRouting),
+    choiceRow(s, "titles", settings.jobTitles),
+    choiceRow(s, "overview", settings.jobOverview),
   ];
 }
 
@@ -135,12 +155,12 @@ export function effectiveDefaultEffort(info: Pick<RunnerInfo, "efforts" | "defau
 }
 
 /** The model / effort a new Task of `runner` starts with in the create form: the rule's model, the saved one for hand-started Tasks, the runner's own default, else "" (the CLI's). */
-export function initialChoice(runner: RunnerId, info: RunnerInfo | undefined, nd: NewDefaultsSettings, suggestion?: { runner: RunnerId; model?: string | null }): { model: string; effort: string } {
-  const saved = runner === nd.taskRunner ? nd : undefined;
+export function initialChoice(runner: RunnerId, info: RunnerInfo | undefined, manual: RunnerChoice, suggestion?: { runner: RunnerId; model?: string | null }): { model: string; effort: string } {
+  const saved = runner === manual.runner ? manual : undefined;
   const suggested = suggestion?.model && suggestion.runner === runner ? suggestion.model : "";
   return {
-    model: suggested || saved?.taskModel || info?.defaultModel || "",
-    effort: saved?.taskEffort || effectiveDefaultEffort(info) || "",
+    model: suggested || saved?.model || info?.defaultModel || "",
+    effort: saved?.effort || effectiveDefaultEffort(info) || "",
   };
 }
 
@@ -156,26 +176,9 @@ export function runnerDefaultLabel(kind: "model" | "effort", info: Pick<RunnerIn
 }
 
 /**
- * Where a job row's runner / model / effort is saved: the PATCH for one change of the row (a field left out is not
- * sent). The kinds' own rows and the review, recheck and review-model rows are saved by their own controls, not here; they fall to autoStart.
+ * The choice id a job row saves under (`choicePatch` of the protocol turns it into the PATCH). The review and recheck rows hold
+ * only a runner and are saved by their own controls.
  */
-export function jobPatchOf(id: JobRowId, p: { runner?: RunnerId; model?: string; effort?: string }): SettingsPatch {
-  const only = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
-  const choice = only({ runner: p.runner, model: p.model, effort: p.effort });
-  switch (id) {
-    case "manual":
-      return { newDefaults: only({ taskRunner: p.runner, taskModel: p.model, taskEffort: p.effort }) };
-    case "judge":
-      return { judge: choice };
-    case "judgeFallback":
-      return { judgeAndChoice: only({ judgeFallbackRunner: p.runner, judgeFallbackModel: p.model, judgeFallbackEffort: p.effort }) };
-    case "routing":
-      return { routing: { llm: choice } };
-    case "titles":
-      return { titles: choice };
-    case "overview":
-      return { overview: choice };
-    default:
-      return { autoStart: choice };
-  }
+export function choiceIdOf(id: JobRowId): ChoiceId | undefined {
+  return id === "review" || id === "recheck" ? undefined : id;
 }

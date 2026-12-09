@@ -212,9 +212,7 @@ try {
   // the numbers are not links to nowhere, and with only this workspace in view the heading has no GitHub in it
   check("no link with an empty href on the backlog screen", (await evaluate(`document.querySelectorAll('.backlog a[href=""]').length`)) === 0);
   // the header's scope narrows to it (the Backlog has no Workspace subtabs)
-  await evaluate(`if (!document.querySelector('.scope-list')) document.querySelector('.scope-trigger').click()`);
-  await until(() => evaluate(`!!document.querySelector('.scope-list')`), "the scope list opens");
-  if (await evaluate(`[...document.querySelectorAll('.scope-pick')].some(o => o.textContent.trim().startsWith('repo'))`)) await evaluate(`[...document.querySelectorAll('.scope-pick')].find(o => o.textContent.trim().startsWith('repo')).click()`);
+  if (await evaluate(`[...document.querySelectorAll('.scope-chip')].some(o => o.textContent.trim().startsWith('repo'))`)) await evaluate(`[...document.querySelectorAll('.scope-chip')].find(o => o.textContent.trim().startsWith('repo')).click()`);
   await until(() => evaluate(`document.querySelector('.backlog-heading')?.textContent.startsWith('Switchboard に保存') === true`), "the local heading");
   const heading = (await evaluate(`document.querySelector('.backlog-heading').textContent`)) as string;
   check("the heading of the local workspace has no GitHub", !heading.includes("GitHub"), heading);

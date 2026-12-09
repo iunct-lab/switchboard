@@ -5,8 +5,8 @@
 # is replaced; the same one is left alone. SB_NODE_DIR and SB_NODE_BIN are for the tests.
 set -euo pipefail
 # pinned from https://nodejs.org/dist/v<version>/SHASUMS256.txt
-NODE_VERSION=24.22.3
-NODE_SHA256=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
+NODE_VERSION=24.23.0
+NODE_SHA256=2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b
 DIR="${SB_NODE_DIR:-/usr/local/lib/nodejs}"
 BIN="${SB_NODE_BIN:-/usr/local/bin}"
 DL=""

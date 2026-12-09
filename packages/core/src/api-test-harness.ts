@@ -14,6 +14,9 @@ import { tmpdir } from "node:os";
 import { REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { loadConfig } from "./config.ts";
 import { startServer as startDaemon } from "./server.ts";
+import { choiceFor, Settings } from "@switchboard/protocol";
+import type { ChoiceId, RunnerChoice } from "@switchboard/protocol";
+
 import type { AgentEvent, ModelOption, RunnerId, StartOptions, RunnerDetection, RunnerAdapter, RunnerSession, BacklogAction, Task, Backlog, BacklogItem, BacklogIssueDetail, BacklogQueue, BacklogSource, BacklogIssueData } from "@switchboard/protocol";
 import type { CoreServer, StartServerOptions } from "./server.ts";
 import { stopArmedQueues } from "./tasks/state.ts";
@@ -38,6 +41,16 @@ import { appAnswered as storedAnswersAreTheApps } from "./answers-harness.ts";
  * sessions the tests count. Here it never answers, unless a test passes its own.
  */
 export const startServer: typeof startDaemon = (cfg, adapters, opts = {}) => startDaemon(cfg, adapters, { judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined), titleSuggester: () => new Promise(() => undefined), summarize: () => new Promise(() => undefined), ...opts });
+
+/**
+ * Settings that hold the given choices (a job's runner / model / effort), over `rest`. The test seeds a stored row with it
+ * (`db.setSetting("settings", …)`), so how a choice is kept stays out of the test. It writes as saved: a value PATCH would refuse goes in too.
+ */
+export function choiceSettings(choices: Partial<Record<ChoiceId, Partial<RunnerChoice>>>, rest: Partial<Settings> = {}): Settings {
+  const s = Settings.parse(rest);
+  for (const [id, choice] of Object.entries(choices) as Array<[ChoiceId, Partial<RunnerChoice>]>) { s.choices[id] = { ...choiceFor(s, id), ...choice }; }
+  return s;
+}
 
 /** A gh that answers nothing: the ledger summary reads GitHub's budget, which a test must not ask the real GitHub for. */
 export const NO_GH = async () => ({ code: 1, stdout: "", stderr: "no gh in this test" });

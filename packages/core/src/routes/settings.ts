@@ -1,34 +1,9 @@
-import { AutoStartKind, type AutoStartChoice, type RunnerId, Settings, SettingsPatch } from "@switchboard/protocol";
+import { AutoStartKind, choiceFor, type AutoStartChoice, type RunnerId, Settings, SettingsPatch } from "@switchboard/protocol";
+import { applyChoices, type ChoiceOp } from "../settings-choice.ts";
 import { claudeCatalog, codexCatalog, hostReaders, modelCandidates, SHIPPED_HIDDEN_MODELS, type CatalogRunner } from "../model-catalog.ts";
 import { parseCron } from "../cron.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { SETTINGS_KEY } from "../server/helpers.ts";
-import { cleanModel } from "../model-id.ts";
-
-type SettingsCtx = Pick<ServerContext, "adapterMap">;
-
-/**
- * A runner → model map (`defaultModel`, `reviewModel`, `subagentModel`): null removes a runner's row, a blank id is refused. With
- * `needsModels` the runner must be installed and have a model of its own to choose; without, only claude has the row (the subagent's).
- * Returns why it is refused, else undefined.
- */
-function perRunnerModel(sc: SettingsCtx, map: Record<string, string>, patch: Record<string, string | null> | undefined, rule: { needsModels: boolean }): string | undefined {
-  for (const [runner, model] of Object.entries(patch ?? {})) {
-    if (model === null) {
-      delete map[runner];
-      continue;
-    }
-    if (rule.needsModels) {
-      const adapter = sc.adapterMap.get(runner as RunnerId);
-      if (!adapter) return `runner "${runner}" is not installed`;
-      if (!adapter.models) return `runner "${runner}" has no model to choose`;
-    } else if (runner !== "claude" || !sc.adapterMap.has(runner)) return `runner "${runner}" has no subagent model (only claude)`;
-    const id = cleanModel(model);
-    if (id === "") return "model must not be empty (null removes it)";
-    map[runner] = id;
-  }
-  return undefined;
-}
 
 /** The routes under /api/settings. */
 export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "adapterMap" | "savedModels" | "settings" | "json" | "runnerInfo" | "settingsDefaults" | "strong" | "bad" | "tasks" | "db" | "logOp" | "armPromotionCheck" | "armCliUpdateCheck">): Routes {
@@ -68,24 +43,12 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
         const fresh = Settings.parse({});
         const data = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== null)) as { [K in keyof SettingsPatch]: NonNullable<SettingsPatch[K]> };
         for (const key of Object.keys(parsed.data) as (keyof SettingsPatch)[]) if (parsed.data[key] === null) Object.assign(next, { [key]: fresh[key] });
-        // Every model a patch sends is saved as one cleaned id; a blank one stays "" (that runner's CLI default) where a row may be blank
-        const clean = (row: { model?: string } | null | undefined) => {
-          if (row?.model !== undefined) row.model = cleanModel(row.model);
-        };
-        clean(data.routing?.llm);
-        clean(data.judge);
-        clean(data.titles);
-        clean(data.overview);
-        clean(data.autoStart);
-        for (const kind of AutoStartKind.options) clean(data.autoStart?.byKind?.[kind]);
-        if (data.judgeAndChoice?.judgeFallbackModel !== undefined) data.judgeAndChoice.judgeFallbackModel = cleanModel(data.judgeAndChoice.judgeFallbackModel);
-        if (data.newDefaults?.taskModel !== undefined) data.newDefaults.taskModel = cleanModel(data.newDefaults.taskModel);
-        if (data.autoStart?.completeTaskModel !== undefined) data.autoStart.completeTaskModel = cleanModel(data.autoStart.completeTaskModel);
-        // A runner a row may be set to: one installed here, or the one that row ships with. A new instance already holds
-        // the shipped value whatever is installed (and a whole key sent as null goes back to it), so putting one row
-        // back to it is not a new choice — and a card's 既定に戻す must not fail as a whole on a runner this machine lacks.
-        const shipped = fresh;
-        const choosable = (runner: RunnerId, shippedRunner: RunnerId) => sc.adapterMap.has(runner) || runner === shippedRunner;
+        // Every runner / model / effort a patch sends is in `choices` and goes through one function (settings-choice.ts); an empty patch changes nothing
+        const ops = Object.entries(data.choices ?? {}).filter(([, p]) => p === null || Object.keys(p!).length > 0) as ChoiceOp[];
+        const choiceDeps = { detected: (r: RunnerId) => sc.adapterMap.has(r), checkEffort: (r: RunnerId, e: string) => sc.tasks.checkEffort(r, e), subagents: (r: RunnerId) => sc.runnerInfo().find((i) => i.id === r)?.subagents === true, hasModels: (r: RunnerId) => !!sc.adapterMap.get(r)?.models };
+        const applied = applyChoices(next, ops, choiceDeps);
+        if ("error" in applied) return sc.bad(applied.error);
+        const { kindRunnerChanged } = applied;
         for (const [runner, mode] of Object.entries(data.defaultPermissionMode ?? {})) {
           if (mode === null) {
             delete next.defaultPermissionMode[runner];
@@ -97,29 +60,6 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
           if (why) return sc.bad(why);
           if (adapter.permissionModes?.find((m) => m.value === mode)?.danger) return sc.bad(`"${mode}" skips approvals and cannot be a default; choose it per task`);
           next.defaultPermissionMode[runner] = mode;
-        }
-        for (const [runner, effort] of Object.entries(data.subagentEffort ?? {})) {
-          if (effort === null) {
-            delete next.subagentEffort[runner];
-            continue;
-          }
-          if (runner !== "claude" || !sc.adapterMap.has(runner)) return sc.bad(`runner "${runner}" has no subagent effort (only claude)`);
-          const why = sc.tasks.checkEffort(runner as RunnerId, effort);
-          if (why) return sc.bad(why);
-          next.subagentEffort[runner] = effort;
-        }
-        const subagentWhy = perRunnerModel(sc, next.subagentModel, data.subagentModel, { needsModels: false });
-        if (subagentWhy) return sc.bad(subagentWhy);
-        const defaultWhy = perRunnerModel(sc, next.defaultModel, data.defaultModel, { needsModels: true });
-        if (defaultWhy) return sc.bad(defaultWhy);
-        for (const [runner, effort] of Object.entries(data.defaultEffort ?? {})) {
-          if (effort === null) {
-            delete next.defaultEffort[runner];
-            continue;
-          }
-          const why = sc.tasks.checkEffort(runner as RunnerId, effort); // also refuses a runner that is not installed
-          if (why) return sc.bad(why);
-          next.defaultEffort[runner] = effort;
         }
         for (const [runner, on] of Object.entries(data.autoResume ?? {})) {
           if (on === null || on === false) {
@@ -169,17 +109,12 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
           if (!adapter.models?.length) return sc.bad(`runner "${runner}" has no model list`);
           next.hiddenModels[runner] = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
         }
-        // LLM routing suggestions: a partial patch; the runner must be detected because the suggestion is
+        // LLM routing suggestions: a partial patch (its runner is `choices.routing`); the runner must be detected because the suggestion is
         // produced by that runner's own adapter. Enabling it spends that subscription's quota per task creation.
         if (data.routing?.llm) {
-          const patch = data.routing.llm;
-          if (patch.runner !== undefined && !choosable(patch.runner, shipped.routing.llm.runner)) return sc.bad(`runner "${patch.runner}" is not installed`);
-          // a model and an effort belong to one runner: a runner change without them goes back to the runner's default
-          const llmRunnerChanged = patch.runner !== undefined && patch.runner !== next.routing.llm.runner;
-          next.routing = { ...next.routing, llm: { ...next.routing.llm, ...(llmRunnerChanged ? { model: "", effort: "" } : {}), ...patch } };
-          const llmWhy = patch.effort ? sc.tasks.checkEffort(next.routing.llm.runner, patch.effort) : undefined;
-          if (llmWhy) return sc.bad(llmWhy);
-          if (next.routing.llm.enabled && !sc.adapterMap.has(next.routing.llm.runner)) return sc.bad(`runner "${next.routing.llm.runner}" is not installed`);
+          next.routing = { ...next.routing, llm: { ...next.routing.llm, ...data.routing.llm } };
+          const routingRunner = choiceFor(next, "routing").runner!;
+          if (next.routing.llm.enabled && !sc.adapterMap.has(routingRunner)) return sc.bad(`runner "${routingRunner}" is not installed`);
         }
         if (data.outbound) next.outbound = { ...next.outbound, ...data.outbound };
         // Shadow run: the default shadow runner must be detected; null switches the default off.
@@ -187,90 +122,37 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
           if (data.shadowRunner !== null && !sc.adapterMap.has(data.shadowRunner)) return sc.bad(`runner "${data.shadowRunner}" is not installed`);
           next.shadowRunner = data.shadowRunner;
         }
-        // The automatic judgement: a partial patch; a runner that is not detected cannot be chosen
-        if (data.judge) {
-          const patch = data.judge;
-          if (patch.runner !== undefined && !choosable(patch.runner, shipped.judge.runner)) return sc.bad(`runner "${patch.runner}" is not installed`);
-          const judgeRunnerChanged = patch.runner !== undefined && patch.runner !== next.judge.runner;
-          next.judge = { ...next.judge, ...(judgeRunnerChanged ? { model: "", effort: "" } : {}), ...patch };
-          const judgeWhy = patch.effort ? sc.tasks.checkEffort(next.judge.runner, patch.effort) : undefined;
-          if (judgeWhy) return sc.bad(judgeWhy);
-        }
+        if (data.judge) next.judge = { ...next.judge, ...data.judge };
         // The rubric judge: on / off only; the runner and model are the judge's
         // The main reviewer of a PR: it takes effect through the skills rendered at a Task's next start or resume, and at once where a review job picks its runner
         if (data.reviewRunner !== undefined) next.reviewRunner = data.reviewRunner;
         // Who reads a recheck and an audit: null (handled above) unsets it, back to following the review setting
         if (data.recheckRunner !== undefined) next.recheckRunner = data.recheckRunner;
-        // A review job's model and effort, written as defaultModel / defaultEffort are; empty = the Task's default
-        const reviewWhy = perRunnerModel(sc, next.reviewModel, data.reviewModel, { needsModels: true });
-        if (reviewWhy) return sc.bad(reviewWhy);
-        for (const [runner, effort] of Object.entries(data.reviewEffort ?? {})) {
-          if (effort === null) {
-            delete next.reviewEffort[runner];
-            continue;
-          }
-          const why = sc.tasks.checkEffort(runner as RunnerId, effort); // also refuses a runner that is not installed
-          if (why) return sc.bad(why);
-          next.reviewEffort[runner] = effort;
-        }
         if (data.maxRunners !== undefined) next.maxRunners = data.maxRunners;
         if (data.eventsArchiveDays !== undefined) next.eventsArchiveDays = data.eventsArchiveDays;
         if (data.developSelf !== undefined) next.developSelf = data.developSelf;
         if (data.autoDirect !== undefined) next.autoDirect = data.autoDirect;
-        if (data.titles) {
-          const patch = data.titles;
-          if (patch.runner !== undefined && !choosable(patch.runner, shipped.titles.runner)) return sc.bad(`runner "${patch.runner}" is not installed`);
-          const titlesRunnerChanged = patch.runner !== undefined && patch.runner !== next.titles.runner;
-          next.titles = { ...next.titles, ...(titlesRunnerChanged ? { model: "", effort: "" } : {}), ...patch };
-          const titlesWhy = patch.effort ? sc.tasks.checkEffort(next.titles.runner, patch.effort) : undefined;
-          if (titlesWhy) return sc.bad(titlesWhy);
-        }
-        if (data.overview) {
-          const patch = data.overview;
-          if (patch.runner !== undefined && !choosable(patch.runner, shipped.overview.runner)) return sc.bad(`runner "${patch.runner}" is not installed`);
-          const overviewRunnerChanged = patch.runner !== undefined && patch.runner !== next.overview.runner;
-          next.overview = { ...next.overview, ...(overviewRunnerChanged ? { model: "", effort: "" } : {}), ...patch };
-          const overviewWhy = patch.effort ? sc.tasks.checkEffort(next.overview.runner, patch.effort) : undefined;
-          if (overviewWhy) return sc.bad(overviewWhy);
-        }
+        if (data.titles) next.titles = { ...next.titles, ...data.titles };
+        if (data.overview) next.overview = { ...next.overview, ...data.overview };
         if (data.evals?.judge?.enabled !== undefined) next.evals = { ...next.evals, judge: { ...next.evals.judge, enabled: data.evals.judge.enabled } };
-        // The Tasks that start by themselves: the runner must be detected. A runner change without a model
-        // goes back to that runner's CLI default (a model belongs to one runner); so does the effort. A sent
-        // effort must be one the runner lists; a kept one is not checked again (startMetaTask drops it if stale).
-        // A kind's own choice follows the same rules over that kind's saved one, else over the common
-        // values; null removes it (back to the common values). The common runner's change leaves the kinds alone.
-        if (data.autoStart) {
-          const { byKind, ...patch } = data.autoStart;
-          if (patch.runner !== undefined && !sc.adapterMap.has(patch.runner)) return sc.bad(`runner "${patch.runner}" is not installed`);
+        // The Tasks that start by themselves. Their runner / model / effort (the common row's, each kind's own, the 実装 model) are
+        // changed above with every other job's. What is left of a kind's patch is its permission mode, budget and 並走, which depend on the runner it ends on.
+        {
+          const { byKind, ...patch } = data.autoStart ?? {};
           // the fallback order is replaced whole; a runner it adds must be detected. One already in the saved
           // order may stay while it is not detected (fallbackRunner skips it), so the order can still be edited around it.
           const missing = patch.fallback?.find((r) => !sc.adapterMap.has(r) && !next.autoStart.fallback.includes(r));
           if (missing) return sc.bad(`runner "${missing}" is not installed`);
-          const runnerChanged = patch.runner !== undefined && patch.runner !== next.autoStart.runner;
-          next.autoStart = { ...next.autoStart, ...(runnerChanged ? { model: "", effort: "" } : {}), ...patch };
-          const why = patch.effort ? sc.tasks.checkEffort(next.autoStart.runner, patch.effort) : undefined;
-          if (why) return sc.bad(why);
+          next.autoStart = { ...next.autoStart, ...patch };
           for (const kind of AutoStartKind.options) {
-            const kindPatch = byKind?.[kind];
-            if (kindPatch === undefined) continue;
-            if (kindPatch === null) {
-              delete next.autoStart.byKind[kind];
-              continue;
-            }
-            if (kindPatch.runner !== undefined && !sc.adapterMap.has(kindPatch.runner)) return sc.bad(`runner "${kindPatch.runner}" is not installed`);
-            const saved = next.autoStart.byKind[kind];
-            const { model, effort } = saved ?? next.autoStart;
-            // a change is against the runner the kind starts on now: its own, else the common one it follows
-            const kindRunnerChanged = kindPatch.runner !== undefined && kindPatch.runner !== (saved?.runner ?? next.autoStart.runner);
-            const { permissionMode: modePatch, budgetUsd: budgetPatch, shadow: shadowPatch, ...rest } = kindPatch;
-            // a kind that changes only its permission mode keeps following the common runner (no runner of its own);
-            // a model or an effort belongs to one runner, so it pins the common runner to the kind as the no-choice case does
-            const pins = kindPatch.runner !== undefined || kindPatch.model !== undefined || kindPatch.effort !== undefined;
-            const base: AutoStartChoice = saved ? (saved.runner || !pins ? saved : { ...saved, runner: next.autoStart.runner }) : pins ? { runner: next.autoStart.runner, model, effort } : { model: "", effort: "" };
-            const choice: AutoStartChoice = { ...base, ...(kindRunnerChanged ? { model: "", effort: "", permissionMode: undefined } : {}), ...rest };
-            const choiceRunner = choice.runner ?? next.autoStart.runner;
-            const kindWhy = kindPatch.effort ? sc.tasks.checkEffort(choiceRunner, kindPatch.effort) : undefined;
-            if (kindWhy) return sc.bad(kindWhy);
+            if (byKind?.[kind] === null) delete next.autoStart.byKind[kind];
+            // a kind whose runner this changed is read even with no patch of its own: its mode and 並走 belong to the runner it left
+            const kindPatch = byKind?.[kind] ?? (kindRunnerChanged.has(kind) ? {} : undefined);
+            if (!kindPatch) continue;
+            const changed = kindRunnerChanged.has(kind);
+            const { permissionMode: modePatch, budgetUsd: budgetPatch, shadow: shadowPatch } = kindPatch;
+            const choice: AutoStartChoice = { ...next.autoStart.byKind[kind], ...(changed ? { permissionMode: undefined } : {}) };
+            const choiceRunner = (choiceFor(next, `kind:${kind}`).runner ?? choiceFor(next, "autoStart").runner)!;
             if (modePatch === null) delete choice.permissionMode;
             else if (modePatch !== undefined) {
               const modeWhy = sc.tasks.checkPermissionMode(choiceRunner, modePatch);
@@ -283,16 +165,15 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
             if (shadowPatch === null) delete choice.shadow;
             else if (shadowPatch !== undefined) choice.shadow = shadowPatch;
             // a runner change onto the kind's saved 並走 drops it, as it drops the mode; one sent with the change is checked below
-            if (kindRunnerChanged && shadowPatch === undefined && choice.shadow === choiceRunner) delete choice.shadow;
+            if (changed && shadowPatch === undefined && choice.shadow === choiceRunner) delete choice.shadow;
             // a shadow is another runner than the one the kind starts on, and one that is detected
             if (choice.shadow && choice.shadow !== "off") {
               if (choice.shadow === choiceRunner) return sc.bad("shadowRunner must differ from runner");
               if (!sc.adapterMap.has(choice.shadow)) return sc.bad(`runner "${choice.shadow}" is not installed`);
             }
-            if (!choice.runner && !choice.permissionMode && !choice.budgetUsd && !choice.shadow && !choice.model && !choice.effort) delete next.autoStart.byKind[kind];
+            if (!choice.permissionMode && !choice.budgetUsd && !choice.shadow) delete next.autoStart.byKind[kind];
             else next.autoStart.byKind[kind] = choice;
           }
-          // Task ごとの実装のモデル: saved as any model field is; whether it is used is decided at each start (server/start.ts `completeTaskModelFor`)
         }
         // The tunables: a partial patch over the saved group. Read on every use, so the next use takes the new value without a restart.
         const { quotaAndResume: qr, kernel: kn, judgeAndChoice: jc, newDefaults: nd, release: rel, cliUpdate: cu } = data;
@@ -300,21 +181,9 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
         if (cu !== undefined) next.cliUpdate = { ...next.cliUpdate, ...cu };
         if (qr !== undefined) next.quotaAndResume = { ...next.quotaAndResume, ...qr };
         if (kn !== undefined) next.kernel = { ...next.kernel, ...kn };
-        const fallbackRunnerChanged = jc?.judgeFallbackRunner !== undefined && jc.judgeFallbackRunner !== next.judgeAndChoice.judgeFallbackRunner;
-        const taskRunnerChanged = nd?.taskRunner !== undefined && nd.taskRunner !== next.newDefaults.taskRunner;
-        if (jc !== undefined) next.judgeAndChoice = { ...next.judgeAndChoice, ...(fallbackRunnerChanged ? { judgeFallbackModel: "", judgeFallbackEffort: "" } : {}), ...jc };
-        if (nd !== undefined) next.newDefaults = { ...next.newDefaults, ...(taskRunnerChanged ? { taskModel: "", taskEffort: "" } : {}), ...nd };
-        if (jc?.judgeFallbackEffort) {
-          const why = sc.tasks.checkEffort(next.judgeAndChoice.judgeFallbackRunner, jc.judgeFallbackEffort);
-          if (why) return sc.bad(why);
-        }
-        if (nd?.taskEffort) {
-          const why = sc.tasks.checkEffort(next.newDefaults.taskRunner, nd.taskEffort);
-          if (why) return sc.bad(why);
-        }
+        if (jc !== undefined) next.judgeAndChoice = { ...next.judgeAndChoice, ...jc };
+        if (nd !== undefined) next.newDefaults = { ...next.newDefaults, ...nd };
         if (next.quotaAndResume.retryMaxDelayMs < next.quotaAndResume.retryDelayMs) return sc.bad("retryMaxDelayMs must not be shorter than retryDelayMs");
-        if (jc?.judgeFallbackRunner !== undefined && !choosable(jc.judgeFallbackRunner, shipped.judgeAndChoice.judgeFallbackRunner)) return sc.bad(`runner "${jc.judgeFallbackRunner}" is not installed`);
-        if (nd?.taskRunner !== undefined && !choosable(nd.taskRunner, shipped.newDefaults.taskRunner)) return sc.bad(`runner "${nd.taskRunner}" is not installed`);
         if (nd?.scheduleCron !== undefined) {
           try {
             parseCron(nd.scheduleCron);

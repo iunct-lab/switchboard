@@ -1,4 +1,5 @@
 import type { AgentEvent, EventEnvelope, OverviewBacklog, OverviewSettings, RunnerAdapter, RunnerId, OverviewSummary } from "@switchboard/protocol";
+import type { WithChoice } from "./settings-choice.ts";
 import { transcriptLines } from "./recap.ts";
 import { jsonCandidates, oneLine, readOnlyMode, runSuggestionTurn } from "./suggest-llm.ts";
 
@@ -174,7 +175,7 @@ export function parseSummary(text: string, turnEnded = true): OverviewSummary {
 
 export interface SummarizeOptions {
   adapters: Map<RunnerId, RunnerAdapter>;
-  settings: OverviewSettings;
+  settings: WithChoice<OverviewSettings>;
   /** Directory the turn runs in: the daemon's data dir, never a repository the agent could edit. */
   cwd: string;
   onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => void;
