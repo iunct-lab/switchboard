@@ -116,6 +116,11 @@ export const BacklogItem = z.object({
   title: z.string(),
   url: z.string(),
   type: z.enum(["request", "pbi"]),
+  /**
+   * Whether the app created it (the Issue has a create operation of this app's record: the screen's feedback, the screen's new Issue,
+   * a Task's `ops-kit backlog create`); false for an Issue that came in from GitHub. Read from the app's record, not from the Issue.
+   */
+  createdInApp: z.boolean().default(false),
   stage: BacklogStage,
   /** Project fields; null when the Issue is not in the Project or the field is unset. */
   priority: z.string().nullable(),
@@ -318,8 +323,15 @@ export type BacklogCommentInput = z.infer<typeof BacklogCommentInput>;
 /** `POST /api/backlog/sync`: the workspace whose stored backlog is brought up to date. */
 export const BacklogSyncInput = z.object({ workspaceId: z.string() }).strict();
 
-/** One PBI in the backlog queue: the order the person chose to implement in, one list across the workspaces. */
-export const BacklogQueueEntry = z.object({ workspaceId: z.string(), number: z.number().int().positive() }).strict();
+/**
+ * One PBI in the backlog queue: the order the person chose to implement in, one list across the workspaces. `number`
+ * null = an Issue made here that GitHub has not numbered yet; it then names itself by `localId` and keeps its row
+ * (and its place) when the number comes. `auto` = the queue took it in by itself (an Issue made in the app).
+ */
+export const BacklogQueueEntry = z
+  .object({ workspaceId: z.string(), number: z.number().int().positive().nullable(), localId: z.string().optional(), auto: z.literal(true).optional() })
+  .strict()
+  .refine((e) => e.number !== null || e.localId !== undefined, { message: "an entry without a number needs its localId" });
 export type BacklogQueueEntry = z.infer<typeof BacklogQueueEntry>;
 
 /** An item (PBI or request) that left the queue: closed on GitHub, taken out by the person, or a request that gave its place to the PBIs made from it ("derived"). The newest 20 are kept. */

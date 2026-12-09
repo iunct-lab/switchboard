@@ -61,6 +61,11 @@ export const Workspace = z.object({
    * automatic progress). false = not used. Git operations and the person's Tasks, schedules and terminals do not change.
    */
   devFlow: z.boolean().default(true),
+  /**
+   * Whether what the app creates (a request or PBI written here: the screen's feedback, the screen's new Issue, a Task's `ops-kit backlog create`)
+   * goes to the end of the queue as it is created. Off unless the person turns it on; a value the person sets, not a rule.
+   */
+  queueCreated: z.boolean().default(false),
 });
 export type Workspace = z.infer<typeof Workspace>;
 

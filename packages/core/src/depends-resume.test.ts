@@ -7,7 +7,7 @@ import { StopRecord, type AgentEvent, type BacklogRecord, type RunnerAdapter, ty
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
 import { appAnswered } from "./answers-harness.ts";
 import { storedAnswers } from "./backlog-answers.ts";
-import { answeredFromRecords, decisionIssueWaits, dependsResumePrompt, dependsWaits, jobResumePrompt, meetJobConditions, resumeDepends, resumeDueAfters, resumeJobsOnTurnEnd, stateFromRecords, waitsClosed, type WaitState } from "./depends-resume.ts";
+import { answeredFromRecords, decisionIssueWaits, dependsResumePrompt, dependsWaits, jobResumePrompt, meetJobConditions, resumeDepends, resumeDueAfters, resumeJobsOnTurnEnd, selfResumedStageTask, STOP_WAITS_MS, stateFromRecords, waitsClosed, type WaitState } from "./depends-resume.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { blockersOf } from "./asks.ts";
 import { WAIT_WOKEN_ACTION } from "./waits.ts";
@@ -989,6 +989,38 @@ describe("resumeDepends", () => {
       expect(await resume()).toEqual([t.id]);
       await settle();
       expect(sends).toHaveLength(1);
+    });
+  });
+
+  describe("selfResumedStageTask", () => {
+    const AFTER = "2099-01-01T00:00:00+09:00";
+    const SHA_OF = "abcdef1";
+    const open = (id: string, conditions: StopRecord["conditions"], over: { reason?: "decision"; op?: string; state?: "resolved" } = {}) => ({ ...WAIT, id, conditions, ...over });
+
+    test("names the Issue's latest stage Task when its open stop waits only on a date or a promotion, with what is still awaited", async () => {
+      const t = await start({ stage: { issue: 60, action: "complete" } });
+      expect(tasks.recordStop(t.id, open("after", [{ key: "after", value: AFTER, met: false }, { key: "pr#99", value: "merged", met: true }])).ok).toBe(true);
+      expect(selfResumedStageTask(db, "ws_app", 60, Date.now())).toEqual({ task: expect.objectContaining({ id: t.id }), awaits: [`after ${AFTER}`] });
+      const p = await start({ stage: { issue: 61, action: "complete" } });
+      expect(tasks.recordStop(p.id, open("promo", [{ key: `promoted#${SHA_OF}`, value: "open", met: false }])).ok).toBe(true);
+      expect(selfResumedStageTask(db, "ws_app", 61, Date.now())).toEqual({ task: expect.objectContaining({ id: p.id }), awaits: [`promoted#${SHA_OF}`] });
+    });
+
+    test("is null for a stop that waits on a PR, an Issue or an answer, for a closed stop, for an older Task, and for a Task a newer stage Task of its Issue took over", async () => {
+      await start({ stage: { issue: 62, action: "complete" } }); // its WAIT stop: pr#12 and issue#34
+      expect(selfResumedStageTask(db, "ws_app", 62, Date.now())).toBeNull();
+      const asked = await start({ stage: { issue: 63, action: "complete" } });
+      expect(tasks.recordStop(asked.id, open("ask", [{ key: "issue#34", value: "open", met: false }], { reason: "decision", op: "ask" })).ok).toBe(true);
+      expect(selfResumedStageTask(db, "ws_app", 63, Date.now())).toBeNull();
+      const closed = await start({ stage: { issue: 64, action: "complete" } });
+      expect(tasks.recordStop(closed.id, open("after", [{ key: "after", value: AFTER, met: false }], { state: "resolved" })).ok).toBe(true);
+      expect(selfResumedStageTask(db, "ws_app", 64, Date.now())).toBeNull();
+      const older = await start({ stage: { issue: 65, action: "complete" } });
+      expect(tasks.recordStop(older.id, open("after", [{ key: "after", value: AFTER, met: false }])).ok).toBe(true);
+      expect(selfResumedStageTask(db, "ws_app", 65, Date.now() + STOP_WAITS_MS + 60_000)).toBeNull();
+      await Bun.sleep(5);
+      await start({ stage: { issue: 65, action: "complete" } });
+      expect(selfResumedStageTask(db, "ws_app", 65, Date.now())).toBeNull();
     });
   });
 });

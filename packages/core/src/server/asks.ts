@@ -545,7 +545,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
   };
   if ("task" in r) return started(r.task.id);
   // an active one is from before the answer (even an idle one awaiting judging), not started by it: the card stays 再開待ち
-  if ("active" in r) return done({ state: "running", reason: null, taskId: r.active.id, at });
+  if ("active" in r) return r.awaits ? done({ state: "queued", reason: `#${item.number} は工程 Task ${r.active.id} が待っている（${r.awaits.join("・")}）`, taskId: null, at }) : done({ state: "running", reason: null, taskId: r.active.id, at });
   // kept for the question and for the answered one it became (its id names the answer's time)
   const failure = { at, reason: r.error };
   sc.db.rememberAskAnswer(id, { at, failure });

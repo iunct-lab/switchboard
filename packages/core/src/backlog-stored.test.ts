@@ -1351,3 +1351,19 @@ describe("pickNext with the queue's order in the 計画 slot", () => {
     expect(pickNext(items, "plan", [2, 3])).toBeNull();
   });
 });
+
+test("createdInApp: an Issue the app created is true, also after GitHub numbered it; an Issue imported from GitHub is false", () => {
+  const ws = imported([issue(5, ["type:pbi"])]);
+  const { localId } = createStoredIssue(db, SOURCE, { title: "made here", body: "", labels: ["type:pbi"], milestone: null, parent: null, fields: null });
+  // the create is sent: GitHub gives the Issue its number and the record its remote id
+  db.setBacklogOperationResult(localId, { status: "done", remoteId: "I_77", record: { externalId: "I_77", remote: issue(77, ["type:pbi"]).remote } });
+  expect(byNumber(ws)[77]).toMatchObject({ createdInApp: true });
+  expect(byNumber(ws)[5]).toMatchObject({ createdInApp: false });
+});
+
+test("createdInApp: an Issue the app created is matched by its local id too, while its create has no remote id yet", () => {
+  const ws = imported([]);
+  const { localId } = createStoredIssue(db, SOURCE, { title: "made here, numbered first", body: "", labels: ["type:pbi"], milestone: null, parent: null, fields: null });
+  db.setBacklogOperationResult(localId, { status: "pending", record: { externalId: `local:${localId}`, remote: issue(78, ["type:pbi"]).remote } });
+  expect(byNumber(ws)[78]).toMatchObject({ createdInApp: true });
+});

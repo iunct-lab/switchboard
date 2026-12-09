@@ -10,7 +10,9 @@ export interface QueueRow {
   item: BacklogItem | null;
 }
 
-const same = (a: BacklogQueueEntry, b: BacklogQueueEntry) => a.workspaceId === b.workspaceId && a.number === b.number;
+/** A row's identity, as the server keys it: its number, or its local id while GitHub has not numbered it. */
+export const keyOf = (e: BacklogQueueEntry) => (e.number !== null ? `${e.workspaceId}#${e.number}` : `${e.workspaceId}#local:${e.localId}`);
+const same = (a: BacklogQueueEntry, b: BacklogQueueEntry) => keyOf(a) === keyOf(b);
 
 /**
  * The items the queue can take and are not in it: the PBIs that are Ready or not yet split into Tasks, and the requests
@@ -205,6 +207,19 @@ export function queueNext(item: BacklogItem): string {
 export function queueFacts(item: BacklogItem): string {
   const stage = STAGES.find(([s]) => s === item.stage)?.[1] ?? item.stage;
   return [item.workspaceName, item.tasks ? `Task ${item.tasks.done}/${item.tasks.total}` : null, item.storyPoints !== null ? `SP ${item.storyPoints}` : null, item.priority, stage, queueNext(item)].filter(Boolean).join(" · ");
+}
+
+/** The marks of a queue row about how it got in: 自動 when the queue's own creation put it in (`auto`), none for a row a person added. */
+export function queueMarks(entry: BacklogQueueEntry): Array<{ key: string; label: string }> {
+  return entry.auto ? [{ key: "auto", label: t(m.queueAutoMark) }] : [];
+}
+
+/**
+ * Whether an item was made on GitHub and not in this app: its Workspace syncs with GitHub and no creation in this app
+ * made it (`createdInApp`). Such an item never joins the queue by itself; a person adds it.
+ */
+export function madeOnGithub(item: BacklogItem, syncs: Array<{ workspaceId: string; backlog: "github" | "switchboard" }>): boolean {
+  return !item.createdInApp && syncs.some((s) => s.workspaceId === item.workspaceId && s.backlog === "github");
 }
 
 /**

@@ -1156,7 +1156,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
         <QueueView
           queue={queue}
           maxRunners={maxRunners}
-          items={data.items}
+          items={data.items} syncs={data.syncs} workspace={workspaces?.find((w) => w.id === current) ?? null} onWorkspace={(w) => setWorkspaces((ws) => ws?.map((x) => (x.id === w.id ? w : x)) ?? ws)}
           inView={inView}
           auto={auto}
           now={now}

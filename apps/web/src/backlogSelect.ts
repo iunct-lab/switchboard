@@ -1,7 +1,10 @@
 import type { BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput } from "@switchboard/protocol";
 
-const same = (a: BacklogQueueEntry, b: BacklogQueueEntry) => a.workspaceId === b.workspaceId && a.number === b.number;
-const entryOf = (e: BacklogQueueEntry): BacklogQueueEntry => ({ workspaceId: e.workspaceId, number: e.number });
+import { keyOf } from "./backlogQueue.ts";
+
+const same = (a: BacklogQueueEntry, b: BacklogQueueEntry) => keyOf(a) === keyOf(b);
+/** The entry as a selection names it: a PBI by its number (a row still waiting for its number keeps its local id). */
+const entryOf = (e: BacklogQueueEntry): BacklogQueueEntry => (e.number !== null ? { workspaceId: e.workspaceId, number: e.number } : { workspaceId: e.workspaceId, number: null, localId: e.localId });
 
 /** Whether a row can be selected: an open PBI, not a decision card (a question to answer, not something to push forward); or a request at its stage (the queue takes it). */
 export const selectable = (item: BacklogItem): boolean => (item.type === "pbi" ? item.stage !== "needs-decision" : item.stage === "request");
@@ -19,7 +22,8 @@ export function toggleSelected(selected: BacklogQueueEntry[], entry: BacklogQueu
 export const queuePlaceInput = (queue: BacklogQueue, selected: BacklogQueueEntry[], at: "first" | "last"): BacklogQueueInput => {
   const queued = queue.items.filter((q) => selected.some((e) => same(e, q)));
   const outside = selected.filter((e) => !queue.items.some((q) => same(q, e)));
-  return { place: { entries: [...queued, ...outside].map(entryOf), at } };
+  // the queue's own rows go as they are (an `auto` row keeps it, and a row waiting for its number its local id)
+  return { place: { entries: [...queued, ...outside], at } };
 };
 
 /** Whether every selected entry is a row of the queue that is waiting (no stage Task running on it): the bar then moves or takes them out. */

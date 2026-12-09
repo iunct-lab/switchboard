@@ -206,7 +206,7 @@ export interface ServerContext {
   /** The previous automatic Task a start of this item and stage is held for (stage-start-gate.ts), or null: backlog-next says it before it reads GitHub again. */
   readonly autoHeldOf: (ws: Workspace, item: BacklogItem, action: BacklogAction) => { previousTaskId: string } | null;
   /** `{ held }` comes back only to a start made with `auto`: the button's and the API's never get it. */
-  readonly startStage: <A extends true | undefined = undefined>(input: { ws: Workspace; meta: Workspace; item: BacklogItem; action: BacklogAction; resume?: true; processReason?: string; auto?: A; extra?: Pick<Parameters<ServerContext["startMetaTask"]>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner"> }) => Promise<{ task: Task } | { active: Task } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)>;
+  readonly startStage: <A extends true | undefined = undefined>(input: { ws: Workspace; meta: Workspace; item: BacklogItem; action: BacklogAction; resume?: true; processReason?: string; auto?: A; extra?: Pick<Parameters<ServerContext["startMetaTask"]>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner"> }) => Promise<{ task: Task } | { active: Task; awaits?: string[] } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)>;
   readonly ghLoginRefused: (ws: Workspace) => boolean;
   readonly authStopHeld: (ws: Workspace) => string | null;
   readonly notSettled: (e: unknown) => string;
@@ -217,7 +217,7 @@ export interface ServerContext {
   readonly createdRowsOf: (created: CreatedIssue[]) => CreatedIssueRow[];
   readonly readBacklog: (refresh: boolean) => Promise<Backlog>;
   readonly syncEntry: (ws: Workspace, stored: Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">) => { sync: BacklogSyncInfo; creates: Array<{ localId: string; title: string; state: BacklogSyncState; }>; issues: Array<{ number: number; title: string; url: string; closed: boolean; state: BacklogSyncState; pendingCount: number; conflictCount: number; }>; workspaceId: string; backlog: "switchboard" | "github"; enabling: { total: number; done: number; } | null; repository: string | null; syncing: boolean; syncedAt: number | null; };
-  readonly queuedIssues: () => (e: { workspaceId: string; number: number; }) => { state: BacklogIssueData["state"]; title: string; } | null;
+  readonly queuedIssues: () => (e: { workspaceId: string; number: number | null; }) => { state: BacklogIssueData["state"]; title: string; } | null;
   readonly prunedQueue: () => BacklogQueue;
   readonly onQueueSaved: (before: BacklogQueue, after: BacklogQueue) => void;
   readonly failed: (id: string) => { at: number; reason: string; } | null;

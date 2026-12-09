@@ -390,6 +390,17 @@ export class BacklogQueries extends WorkspaceQueries {
       .map(rowToBacklogOperation);
   }
 
+  /**
+   * The external ids of the Issues this app created in a repository (`BacklogItem.createdInApp`): a create operation's
+   * remote id once GitHub gave it one, and its `local:<id>` before that (the form a record made here is stored under).
+   */
+  listBacklogCreateTargets(repo: BacklogRepositoryKey): Set<string> {
+    const rows = this.sqlite
+      .query("SELECT id, remote_id FROM backlog_operations WHERE service = ? AND host = ? AND repository = ? AND kind = 'create'")
+      .all(repo.service, repo.host, repo.repository) as Array<{ id: string; remote_id: string | null }>;
+    return new Set(rows.flatMap((r) => (r.remote_id ? [r.remote_id, `local:${r.id}`] : [`local:${r.id}`])));
+  }
+
   /** The operations not sent yet (every status but `done`), of one repository or of all, oldest first. */
   listPendingBacklogOperations(repo?: BacklogRepositoryKey): BacklogOperation[] {
     return this.sqlite

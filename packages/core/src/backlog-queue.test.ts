@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { BacklogQueue, BacklogSource } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
-import { EMPTY_QUEUE, ENDED_KEEP, noteQueue, placeEntries, pruneClosed, QUEUE_KEY, readQueue, saveQueue, withDerived } from "./backlog-queue.ts";
+import { EMPTY_QUEUE, ENDED_KEEP, noteQueue, numbered, placeEntries, pruneClosed, QUEUE_KEY, readQueue, saveQueue, withDerived } from "./backlog-queue.ts";
 import { startServer } from "./server.ts";
 
 const NO_HISTORY = { SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" };
@@ -101,7 +101,7 @@ describe("backlog queue", () => {
     const b = { workspaceId: "w", number: 2 };
     const c = { workspaceId: "w", number: 3 };
     const d = { workspaceId: "w", number: 4 };
-    const running = (e: { number: number }) => e.number === b.number;
+    const running = (e: { number: number | null }) => e.number === b.number;
     expect(placeEntries([a, b, c, d], { entries: [c], at: "first" }, running)).toEqual([c, b, a, d]);
     expect(placeEntries([a, b, c, d], { entries: [b], at: "first" }, running)).toEqual([a, b, c, d]);
     expect(placeEntries([a, b, c, d], { entries: [b, d], at: "last" }, running)).toEqual([a, b, c, d]);
@@ -111,7 +111,7 @@ describe("backlog queue", () => {
     const a = { workspaceId: "w", number: 1 };
     const b = { workspaceId: "w", number: 2 };
     const x = { workspaceId: "w", number: 9 };
-    const running = (e: { number: number }) => e.number === x.number;
+    const running = (e: { number: number | null }) => e.number === x.number;
     expect(placeEntries([a, b], { entries: [x], at: "first" }, running)).toEqual([x, a, b]);
     expect(placeEntries([a, b], { entries: [x], at: "last" }, running)).toEqual([a, b, x]);
   });
@@ -183,7 +183,7 @@ describe("backlog queue", () => {
     const r = { workspaceId: "w", number: 2 };
     const x = { workspaceId: "w", number: 9 };
     const queue: BacklogQueue = { ...EMPTY_QUEUE, items: [r, x] };
-    const derivedOf = (e: { workspaceId: string; number: number }) => (e.number === 2 ? { title: "要望 R", numbers: [11, 12] } : null);
+    const derivedOf = (e: { workspaceId: string; number: number | null }) => (e.number === 2 ? { title: "要望 R", numbers: [11, 12] } : null);
     const out = withDerived(queue, derivedOf, 7);
     expect(out.items).toEqual([{ workspaceId: "w", number: 11 }, { workspaceId: "w", number: 12 }, x]);
     expect(out.ended).toEqual([{ workspaceId: "w", number: 2, title: "要望 R", at: 7, reason: "derived" }]);
@@ -259,4 +259,16 @@ describe("backlog queue", () => {
       saveQueue(db, { enabled: true, items: [{ workspaceId: "w", number: 4 }] });
       expect(readQueue(db)).toMatchObject({ enabled: true, limits: { v: 2 }, items: [{ workspaceId: "w", number: 4 }] });
     }));
+
+  test("numbered: a row waiting for its number takes the number in its place, keeping its localId and auto; a number already queued takes the later row out", () => {
+    const waiting = { workspaceId: "w", number: null, localId: "loc", auto: true as const };
+    const x = { workspaceId: "w", number: 3 };
+    const y = { workspaceId: "w", number: 7 };
+    const queue = { ...EMPTY_QUEUE, items: [waiting, x, y] };
+    expect(numbered(queue, () => 5).items).toEqual([{ workspaceId: "w", number: 5, localId: "loc", auto: true }, x, y]);
+    // a number that another row has already: the first row stays, the waiting one that came later is taken out
+    expect(numbered({ ...EMPTY_QUEUE, items: [x, y, waiting] }, () => 3).items).toEqual([x, y]);
+    // no number came: the same object
+    expect(numbered(queue, () => null)).toBe(queue);
+  });
 });

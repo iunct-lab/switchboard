@@ -1,8 +1,9 @@
 import { createContext, useContext, useState } from "react";
-import type { BacklogItem, BacklogQueue, BacklogQueueEntry } from "@switchboard/protocol";
-import { pickTop, queueFacts, queueSections, type PickAxis } from "../backlogQueue.ts";
+import type { BacklogItem, BacklogQueue, BacklogQueueEntry, Workspace } from "@switchboard/protocol";
+import { madeOnGithub, pickTop, queueFacts, queueSections, type PickAxis } from "../backlogQueue.ts";
 import { selectable, selectedOf } from "../backlogSelect.ts";
 import { itemMarks } from "../backlogView.ts";
+import { api } from "../api/index.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { IssueLink } from "./BacklogOwner.tsx";
@@ -59,8 +60,33 @@ export function SelectBar(props: { count: number; canPlace: boolean; held?: bool
   );
 }
 
+/**
+ * The Workspace's switch: whether what is made in this app joins the queue's end (`queueCreated`). Shown only when the
+ * header's scope is this one Workspace; `onChanged` takes the Workspace the server saved.
+ */
+export function QueueAutoSwitch(props: { workspace: Workspace; onChanged: (w: Workspace) => void; onError: (msg: string) => void }) {
+  const [saving, setSaving] = useState(false);
+  const { workspace: w } = props;
+  const change = (on: boolean) => {
+    setSaving(true);
+    api
+      .setWorkspaceQueueCreated(w.id, on)
+      .then(props.onChanged, (e) => props.onError(t(m.queueAutoFailed, { error: String(e.message ?? e) })))
+      .finally(() => setSaving(false));
+  };
+  return (
+    <div className="queue-auto">
+      <label className="queue-switch">
+        <input type="checkbox" role="switch" data-queue-auto-switch checked={w.queueCreated} disabled={saving} onChange={(e) => change(e.target.checked)} />
+        <span className="queue-switch-track" aria-hidden />
+        {t(m.queueAutoSwitch, { workspace: w.name })}
+      </label>
+    </div>
+  );
+}
+
 /** The queue view's card of PBIs not in the queue: a row each with its box, and 「条件で選ぶ」, which only marks rows (the queue changes when 「先頭に入れる」 or 「末尾に入れる」 is pressed in the bar). */
-export function QueueOutside(props: { queue: BacklogQueue; items: BacklogItem[]; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; onSelect: (entries: BacklogQueueEntry[]) => void }) {
+export function QueueOutside(props: { queue: BacklogQueue; items: BacklogItem[]; syncs: Array<{ workspaceId: string; backlog: "github" | "switchboard" }>; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; onSelect: (entries: BacklogQueueEntry[]) => void }) {
   const { queue, items } = props;
   const outside = queueSections(queue, items).outside.filter((i) => props.inView(i.workspaceId));
   // by what to put first and how many (not kept: a choice made now and then)
@@ -73,6 +99,7 @@ export function QueueOutside(props: { queue: BacklogQueue; items: BacklogItem[];
       <div className="queue-h">
         {t(m.queueOutside)} <span className="hint">{t(m.queueOutsideHint)}</span>
       </div>
+      {props.syncs.some((s) => s.backlog === "github" && props.inView(s.workspaceId)) && <div className="hint">{t(m.queueOutsideGithub)}</div>}
       <div className="queue-pick" data-queue-pick>
         <b className="hint">{t(m.queuePickLead)}</b>
         <label>
@@ -117,6 +144,7 @@ export function QueueOutside(props: { queue: BacklogQueue; items: BacklogItem[];
                       {x.label}
                     </span>
                   ))}
+                  {madeOnGithub(i, props.syncs) && <span className="mark" data-mark="github">{t(m.queueMadeGithub)}</span>}
                 </div>
               </div>
             </div>

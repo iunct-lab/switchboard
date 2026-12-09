@@ -13,9 +13,9 @@ import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, c
 import { githubRepoOf } from "../jobs.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { readProjectFields } from "../backlog-send.ts";
-import { readQueue, saveQueue } from "../backlog-queue.ts";
+import { appendCreated, entersQueueOnCreate, readQueue, saveQueue } from "../backlog-queue.ts";
 import { pendingRejection } from "../asks-rejected.ts";
-import { ACTION_FOR_STAGE } from "../backlog-item.ts";
+import { ACTION_FOR_STAGE, requestOf } from "../backlog-item.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
 import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, canStartStoredBacklog } from "../backlog-stored.ts";
@@ -40,8 +40,28 @@ export function requestEvalTarget(db: Db, workspaceId: string | null, raw: strin
   return storedIssueReader(db).issue(ws.id, number)?.labels.includes("type:request") ? { workspaceId: ws.id, number } : null;
 }
 
+/**
+ * An Issue the app made joins the end of the queue (`appendCreated`) when its workspace's switch is on (`queueCreated`)
+ * and it is a request or a PBI that is neither a Task nor on hold. A PBI that names a request already in the queue is
+ * not put in: that request's place takes it (`withDerived`). Only the save of `POST /api/backlog` calls this, once. A
+ * failure is written to the schedules' log and leaves the queue as it was; the Issue, already stored, stays.
+ */
+function queueCreatedIn(sc: Pick<ServerContext, "db" | "prunedQueue" | "onQueueSaved" | "scheduler">, workspaceId: string, localId: string, number: number | null, input: { labels: string[]; body: string }): void {
+  try {
+    if (!sc.db.getWorkspace(workspaceId)?.queueCreated || !entersQueueOnCreate(input.labels)) return;
+    const before = readQueue(sc.db);
+    // the read numbers a row waiting for its number, so the request's row is found by its number
+    const queue = sc.prunedQueue();
+    const origin = input.labels.includes("type:pbi") ? requestOf(input.body) : null;
+    if (origin !== null && queue.items.some((e) => e.workspaceId === workspaceId && e.number === origin)) return;
+    sc.onQueueSaved(before, appendCreated(sc.db, { workspaceId, number, localId }));
+  } catch (e) {
+    sc.scheduler.note(`キュー: 起票を末尾に入れられなかった（起票は保存済み）: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+  }
+}
+
 /** The routes under /api/backlog. */
-export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage">): Routes {
+export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "scheduler">): Routes {
   return {
     /**
      * Open requests and PBIs of every registered workspace's repository and the stage each is at, as the
@@ -97,6 +117,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
           sc.backlog.send(sc.db.getWorkspace(workspaceId)!);
           // a backlog kept here only numbers it at once; GitHub's numbers it once it is sent (null until then)
           const number = readStoredIssue(sc.db, { id: workspaceId }, made.localId)?.issue.number || null;
+          if (!input.change) queueCreatedIn(sc, workspaceId, made.localId, number, input);
           return sc.json({ ...made, number }, 202);
         } catch (e) {
           if (e instanceof BacklogEditError) return sc.bad(e.message, e.status);
@@ -206,7 +227,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         const issueOf = sc.queuedIssues();
         // a PBI whose stage Task runs or waits keeps its place when `place` moves the others (any stage); read only for `place`
         const stageTasks = parsed.data.place ? sc.db.listActiveStageTasks().flatMap((t) => (t.workspaceId && t.stage ? [{ workspaceId: t.workspaceId, number: t.stage.issue }] : [])) : [];
-        const running = (e: { workspaceId: string; number: number }) => stageTasks.some((s) => s.workspaceId === e.workspaceId && s.number === e.number);
+        const running = (e: { workspaceId: string; number: number | null }) => stageTasks.some((s) => s.workspaceId === e.workspaceId && s.number === e.number);
         const queue = saveQueue(sc.db, parsed.data, (e) => issueOf(e)?.title ?? null, Date.now(), running);
         sc.onQueueSaved(before, queue);
         return sc.json(queue);
@@ -469,7 +490,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
           drive = { task: subs[0]! };
         }
         const r = await sc.startStage({ ws, meta: meta!, item, action, resume: resume || undefined, ...(drive ? { drive } : {}), ...(wantRunner ? { extra: { runner: wantRunner, model: wantModel, effort: wantEffort } } : {}) });
-        if ("active" in r) return sc.json({ error: `#${n} の工程 Task が実行中です`, taskId: r.active.id }, 409);
+        if ("active" in r) return sc.json({ error: r.awaits ? `#${n} の工程 Task ${r.active.id} が待っています（${r.awaits.join("・")}）。先に進めるならその Task に返信してください` : `#${n} の工程 Task が実行中です`, taskId: r.active.id }, 409);
         return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
       },
     },

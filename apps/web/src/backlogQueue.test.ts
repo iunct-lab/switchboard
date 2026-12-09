@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BacklogAction, BacklogItem, BacklogQueue } from "@switchboard/protocol";
-import { dropIndex, filteredMove, holderOwner, limitHeld, moveEntry, noteParts, noteSummary, noteUrlOf, outsideOf, pickTop, heldWhilePlacing, queueChips, queueFacts, queueNext, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting } from "./backlogQueue.ts";
+import { dropIndex, filteredMove, holderOwner, limitHeld, madeOnGithub, moveEntry, noteParts, noteSummary, noteUrlOf, outsideOf, pickTop, heldWhilePlacing, queueChips, queueFacts, queueMarks, queueNext, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting } from "./backlogQueue.ts";
 
 const item = (number: number, over: Partial<BacklogItem> = {}): BacklogItem =>
   ({ number, title: `題 ${number}`, type: "pbi", stage: "ready", priority: null, storyPoints: null, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", activeTaskId: null, workspaceId: "w1", workspaceName: "one", ...over }) as BacklogItem;
@@ -47,6 +47,13 @@ describe("withoutEntries", () => {
     expect(withoutEntries(q, [e(1), e(3)])).toEqual([e(2), e(1, "w2")]);
     expect(withoutEntries(q, [e(1, "w2")])).toEqual([e(1), e(2), e(3)]);
     expect(withoutEntries(q, [])).toEqual([e(1), e(2), e(3), e(1, "w2")]);
+  });
+
+  test("two rows waiting for their numbers are two rows: each is taken out on its own, and an auto row stays as it is", () => {
+    const waiting = (localId: string, over: object = {}) => ({ workspaceId: "w1", number: null, localId, ...over });
+    const q = queue({ items: [waiting("a", { auto: true }), e(1), waiting("b")] });
+    expect(withoutEntries(q, [waiting("a")])).toEqual([e(1), waiting("b")]);
+    expect(withoutEntries(q, [waiting("b")])).toEqual([waiting("a", { auto: true }), e(1)]);
   });
 });
 
@@ -399,5 +406,24 @@ describe("queueSlotsInput", () => {
     expect(queueSlotsInput("1")).toBe(1);
     expect(queueSlotsInput("8")).toBe(8);
     for (const text of ["", " ", "0", "9", "2.5", "x"]) expect(queueSlotsInput(text)).toBeNull();
+  });
+});
+
+describe("queueMarks / madeOnGithub", () => {
+  test("marks: an entry the queue put in by itself shows 自動, an entry a person added shows none", () => {
+    expect(queueMarks({ workspaceId: "w1", number: 1, auto: true }).map((x) => x.label)).toEqual(["自動"]);
+    expect(queueMarks({ workspaceId: "w1", number: 1 })).toEqual([]);
+    expect(queueMarks({ workspaceId: "w1", number: null, localId: "L1", auto: true }).map((x) => x.key)).toEqual(["auto"]);
+  });
+
+  test("marks: an item made on GitHub in a Workspace that syncs with GitHub is madeOnGithub; one made in this app, or in a Workspace not synced, is not", () => {
+    const syncs = [
+      { workspaceId: "w1", backlog: "github" as const },
+      { workspaceId: "w2", backlog: "switchboard" as const },
+    ];
+    expect(madeOnGithub(item(1, { createdInApp: false }), syncs)).toBe(true);
+    expect(madeOnGithub(item(1, { createdInApp: true }), syncs)).toBe(false);
+    expect(madeOnGithub(item(1, { workspaceId: "w2", createdInApp: false }), syncs)).toBe(false);
+    expect(madeOnGithub(item(1, { workspaceId: "w3", createdInApp: false }), syncs)).toBe(false);
   });
 });

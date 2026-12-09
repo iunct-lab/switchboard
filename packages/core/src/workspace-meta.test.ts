@@ -174,7 +174,7 @@ test("release-only: rows left by earlier versions become one and keep their task
   db.upsertRequestEval(rows[1]!.id, 7, { ts: 9 } as never); // the same request evaluated under a row that goes: the kept row's entry stays
   // a change still waiting under a row that goes has nothing left to change (its before is that row's settings): it is closed, as on removal
   rawOf(db).query("INSERT INTO workspace_config_changes (workspace_id, at, source, keys, state) VALUES (?, 2, 'ui', '[]', 'pending')").run(rows[1]!.id);
-  db.setSetting("backlogQueue", { enabled: true, concurrency: 1, items: [{ workspaceId: rows[2]!.id, number: 5 }, { workspaceId: rows[0]!.id, number: 5 }, { workspaceId: rows[1]!.id, number: 6 }], ended: [{ workspaceId: rows[1]!.id, number: 4 }] });
+  db.setSetting("backlogQueue", { enabled: true, concurrency: 1, items: [{ workspaceId: rows[2]!.id, number: 5 }, { workspaceId: rows[0]!.id, number: 5 }, { workspaceId: rows[1]!.id, number: 6 }, { workspaceId: rows[1]!.id, number: null, localId: "a" }, { workspaceId: rows[2]!.id, number: null, localId: "b" }, { workspaceId: rows[0]!.id, number: null, localId: "a" }], ended: [{ workspaceId: rows[1]!.id, number: 4 }] });
   const other = db.upsertWorkspace({ name: "other", path: join(root, "other"), kind: "repo" });
   db.insertTask(mkTask("tother", other.id, join(root, "other"), []));
   const before = (t: string) => (rawOf(db).query(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n;
@@ -193,7 +193,8 @@ test("release-only: rows left by earlier versions become one and keep their task
   expect(rawOf(db).query("SELECT issue, json FROM request_evals WHERE workspace_id = ? ORDER BY issue").all(keep)).toEqual([{ issue: 7, json: '{"ts":5}' }, { issue: 8, json: '{"ts":5}' }]);
   expect(count("request_evals")).toBe(2);
   expect(["t1", "t2", "t3"].map((t) => db.getTask(t)?.cwd)).toEqual([0, 1, 2].map(() => join(rel, "current")));
-  const queue = db.getSetting<{ items: { workspaceId: string; number: number }[]; ended: { workspaceId: string; number: number }[] }>("backlogQueue", null as never);
-  expect(queue.items).toEqual([{ workspaceId: keep, number: 5 }, { workspaceId: keep, number: 6 }]);
+  const queue = db.getSetting<{ items: { workspaceId: string; number: number | null; localId?: string }[]; ended: { workspaceId: string; number: number }[] }>("backlogQueue", null as never);
+  // rows still waiting for their numbers are different rows unless their local ids are the same
+  expect(queue.items).toEqual([{ workspaceId: keep, number: 5 }, { workspaceId: keep, number: 6 }, { workspaceId: keep, number: null, localId: "a" }, { workspaceId: keep, number: null, localId: "b" }]);
   expect(queue.ended).toEqual([{ workspaceId: keep, number: 4 }]);
 });

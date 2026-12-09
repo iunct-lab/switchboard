@@ -43,6 +43,7 @@ export const workspacesApi = {
   setWorkspaceIssueArtifacts: (id: string, on: boolean) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ issueArtifacts: on }) }),
   /** Whether the workspace uses the development flow (Backlog, PBIs, review, merge decisions and the automatic progress). */
   setWorkspaceDevFlow: (id: string, on: boolean) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ devFlow: on }) }),
+  setWorkspaceQueueCreated: (id: string, on: boolean) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ queueCreated: on }) }),
   setWorkspaceAllocation: (id: string, allocation: Partial<WorkspaceAllocation>) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ allocation }) }),
   setWorkspaceProjectVar: (id: string, projectVar: string | null) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ projectVar }) }),
   workspaceBrief: (id: string) => req<{ workspaceId: string; text: string }>(`/api/workspaces/${id}/brief`),

@@ -7,7 +7,7 @@
  * continues each such Task (`resumeDepends`). A stop may also wait on a job the daemon runs for the Task (`job#<id>`,
  * jobs.ts): that one is over when the job ends, and the end of a job runs `resumeDepends` too.
  */
-import type { BacklogIssueData, BacklogPullRequestData, BacklogRecord, BacklogSource, Job, StopRecord } from "@switchboard/protocol";
+import type { BacklogIssueData, BacklogPullRequestData, BacklogRecord, BacklogSource, Job, StopRecord, Task } from "@switchboard/protocol";
 import type { Db } from "./db.ts";
 import { storedAnswers } from "./backlog-answers.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
@@ -124,6 +124,26 @@ export function decisionIssueWaits(records: StopRecord[]): { stop: StopRecord; n
 }
 
 /**
+ * A stop a Task's own turn does not wait on: no PR / Issue / job, only a promotion or a date. The app sends its follow-up
+ * turn itself when that closes (`resumeDepends`); a stage Task's turn is held for it so no second stage Task starts.
+ */
+export const ownWaitStop = (w: { numbers: number[]; promoted: string[]; after?: number }): boolean => w.numbers.length === 0 && (w.promoted.length > 0 || w.after !== undefined);
+
+/**
+ * The stage Task of an Issue that waits for a promotion or a date the app itself sends its turn for (`ownWaitStop`):
+ * the Issue's latest stage Task, with a runner session and changed within a week (what `resumeDepends` looks at), and
+ * the conditions it still waits on (`after <value>`, `promoted#<sha>`). Null when no such stop is open.
+ */
+export function selfResumedStageTask(db: Pick<Db, "lastStageTask" | "listStopRecords">, workspaceId: string, issue: number, now: number): { task: Task; awaits: string[] } | null {
+  const task = db.lastStageTask(workspaceId, issue);
+  if (!task || !task.runnerSessionId || task.updatedAt < now - STOP_WAITS_MS) return null;
+  const wait = dependsWaits(db.listStopRecords([task.id])).find((w) => w.stop.work.taskId === task.id && ownWaitStop(w));
+  if (!wait) return null;
+  const awaits = wait.stop.conditions.filter((c) => !c.met && (isAfterWait(c) || PROMOTED_KEY.test(c.key))).map((c) => (c.key === AFTER_KEY ? `after ${c.value}` : c.key));
+  return { task, awaits };
+}
+
+/**
  * The follow-up turn of a Task whose waits closed: it says what closed, and — when it waited for a PR or an Issue —
  * to look at the overlap again before going on. A Task that waited for a date or a promotion only held nothing another
  * work could have taken meanwhile, so it is not told about the guard.
@@ -212,7 +232,6 @@ export async function resumeDepends(deps: { db: Db; tasks: Pick<TaskManager, "se
     // Issue, once every wait of the Task closed (that stop is left as it is while another is open, so the turn comes
     // whichever closes last), and only while it is still its Issue's latest stage Task (`superseded` in `waits.ts`)
     const issue = issueOf(task);
-    const ownWaitStop = (w: (typeof waits)[number]) => w.numbers.length === 0 && (w.promoted.length > 0 || w.after !== undefined);
     const ownWait = issue !== null && closed.some(ownWaitStop);
     // only those stops are held: a closed PR / Issue stop of the stage Task is recorded at once as before
     const hold = ownWait && !jobKeys.length && closed.length < waits.length;

@@ -8,6 +8,10 @@ import { MAX_RUNNERS } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { saveQueue } from "./backlog-queue.ts";
+import { resumeDepends } from "./depends-resume.ts";
+import { createStoredIssue } from "./backlog-edit.ts";
+import { sendGithubOperations } from "./backlog-send.ts";
+import { fakeGithub } from "./backlog-fake-github.ts";
 import { importing } from "../fixtures/github-import.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import type { Suggester } from "./routing.ts";
@@ -387,6 +391,52 @@ test("startFromQueue: a stage Task that stopped on its job# is resumed by the jo
   expect(startedTitles()).toEqual(["#304 実装"]);
 }, 30_000);
 
+test("startFromQueue: a stage Task waiting for a date of its own is started over by neither the queue nor the button, holds no place and is no stall; its wait's end resumes that one Task", async () => {
+  const claude = endableClaude();
+  // as on 2026-12-09: the Task gave the PBI's claim up before it waited (a release whose wait is met, written after the
+  // Task began), so the queue takes 304 for one to go on with
+  const fake = waitsGh({ i304: [[releaseBody("後回し", [778]), "2099-01-01T00:00:00Z"]] }, { w778: { __typename: "PullRequest", state: "MERGED" } });
+  const base = await bootWith(claude.adapter, { gh: importing(fake.gh, () => openPulls) });
+  core!.db.setSetting("settings", { judge: { enabled: false } });
+  expect((await start(base, 304, { action: "complete" })).status).toBe(201);
+  await claude.started(1);
+  const task = startedTasks()[0]!;
+  claude.emit(0, { t: "session.start", runnerSessionId: "sess-304" } as AgentEvent);
+  const stopAt = (value: string) => core!.tasks.recordStop(task.id, { id: "after-1", op: "parallel-guard overlap", target: "PR #12", reason: "depends", safety: "read-only", evidence: "wait for a date", state: "waiting", conditions: [{ key: "after", value, met: false }], actions: [] });
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  expect(stopAt(later).ok).toBe(true);
+  // as a runner that waits for a date does: the turn ends with the stop written
+  claude.end(0);
+  await until(() => core!.db.getTask(task.id)!.status === "done");
+  // the button for 304 answers with that Task and starts nothing
+  const button = await start(base, 304, { action: "complete" });
+  expect(button.status).toBe(409);
+  expect(await button.json()).toMatchObject({ taskId: task.id, error: expect.stringContaining("待っています") });
+  expect(startedTasks().filter((t) => t.title.startsWith("#304 "))).toHaveLength(1);
+  // the queue's firing names that Task too, starts nothing on 304, and gives the place (concurrency 1) to the next PBI
+  await putQueue(base, { items: queueOf(304, 307), enabled: true });
+  await until(async () => ((await getQueue(base)).lastNote ?? "").includes(`#304 は工程 Task ${task.id} が待っている（after ${later}）`));
+  await claude.started(2);
+  expect(startedTitles().sort()).toEqual(["#304 実装", "#307 閉じる"]);
+  // 307's Task ends: the firing after it finds only the waiting Task, which is not a stall
+  claude.end(1);
+  await until(async () => (await scheduleLogAll(base)).some((l) => l.includes("(task-end)")));
+  await until(async () => ((await getQueue(base)).lastNote ?? "").includes(`#304 は工程 Task ${task.id} が待っている`));
+  expect((await getQueue(base)).stall).toBeNull();
+  expect(startedTasks().filter((t) => t.title.startsWith("#304 "))).toHaveLength(1);
+  await putQueue(base, { enabled: false });
+  // the date passes: the app sends that Task its turn, and the Task goes on with it
+  expect(stopAt(new Date(Date.now() - 1000).toISOString()).ok).toBe(true);
+  await resumeDepends({ db: core!.db, tasks: core!.tasks, workspaceId: metaId(), now: Date.now() });
+  await until(() => core!.db.listStopRecords([task.id]).some((r) => r.id === `${task.id}/after-1` && r.state === "resolved"));
+  expect(startedTasks().filter((t) => t.title.startsWith("#304 "))).toHaveLength(1);
+  claude.end(0); // the resumed turn ends
+  await until(() => core!.db.getTask(task.id)!.status === "done");
+  // nothing waits on it any more: the button starts the Issue's next stage Task
+  expect((await start(base, 304, { action: "complete" })).status).toBe(201);
+  expect(startedTasks().filter((t) => t.title.startsWith("#304 "))).toHaveLength(2);
+}, 30_000);
+
 test("startFromQueue: a stage Task's place stays taken while its last reply is judged, and the judgement runs the queue again", async () => {
   const claude = endableClaude();
   let judged: (r: { result: "needs_action"; reason: string; runner: "claude"; model: string }) => void = () => {};
@@ -490,27 +540,49 @@ test("backlog queue: a read that finds nothing new still starts a PBI the usage 
  * The fixtures' gh, with PBIs made from request 302 once `made.numbers` names them: each a copy of 303 whose `## 元要望`
  * names 302, as a 計画 Task writes them on GitHub.
  */
-const derivedGh = (made: { numbers: number[] }): GhRunner => {
+/** An Issue GitHub holds for the import, made by the app (its POST) or by GitHub itself (a test pushes it into `made`). */
+type Made = { number: number; node_id: string; title: string; body: string };
+
+/**
+ * GitHub for the Issues the app makes and the import reads: a POST of an Issue is answered as GitHub answers a created
+ * Issue (the next number, its node id), and every Issue in `made` is a node of the repository's pages with that id.
+ */
+const madeGh = (made: Made[]): GhRunner => {
   const ok = fakeGh();
   return async (args, cwd) => {
+    if (args[0] === "api" && args.includes("POST") && args.some((a) => a.endsWith("/issues"))) {
+      const number = 311 + made.length;
+      const title = args.find((a) => a.startsWith("title="))!.slice("title=".length);
+      const body = args.find((a) => a.startsWith("body="))!.slice("body=".length);
+      made.push({ number, node_id: `I_made${number}`, title, body });
+      const now = new Date().toISOString();
+      return { code: 0, stdout: JSON.stringify({ node_id: `I_made${number}`, number, title, html_url: "u", body, state: "open", created_at: now, updated_at: now, closed_at: null }), stderr: "" };
+    }
     if (args[0] !== "api" || args.includes("after=CURSOR1")) return ok.gh(args, cwd);
     const page = structuredClone(pages[0]) as { data: { repository: { issues: { nodes: Array<Record<string, unknown>> } } } };
     const comments = structuredClone(decisions) as { data: { repository: Record<string, unknown> } };
     const nodes = page.data.repository.issues.nodes;
     const template = (pages as Array<{ data: { repository: { issues: { nodes: Array<Record<string, unknown>> } } } }>).flatMap((p) => p.data.repository.issues.nodes).find((x) => x.number === 303)!;
-    for (const n of made.numbers) {
+    for (const m of made) {
       const now = new Date().toISOString();
-      nodes.push({ ...structuredClone(template), number: n, title: `302 から生まれた PBI ${n}`, body: `## 元要望\n\n#302\n\n**Story Points**: 2\n`, createdAt: now, updatedAt: now });
-      comments.data.repository[`i${n}`] = { comments: { nodes: [] } };
+      nodes.push({ ...structuredClone(template), id: m.node_id, number: m.number, title: m.title, body: m.body, createdAt: now, updatedAt: now });
+      comments.data.repository[`i${m.number}`] = { comments: { nodes: [] } };
     }
     if (args.some((a) => a.includes("comments(last:"))) return { code: 0, stdout: JSON.stringify(comments), stderr: "" };
     return { code: 0, stdout: JSON.stringify(page), stderr: "" };
   };
 };
 
+/** A PBI or request the app makes through `POST /api/backlog` (as a Task's `ops-kit backlog create` does). */
+const createHere = (base: string, body: string, labels: string[] = ["type:pbi"]) =>
+  fetch(`${base}/api/backlog`, { method: "POST", body: JSON.stringify({ workspaceId: metaId(), title: "302 から生まれた PBI", body, labels }) });
+
+/** The switch of the workspace that the app's creations go to the end of the queue by (`queueCreated`). */
+const switchQueueCreated = (base: string, on: boolean) => fetch(`${base}/api/workspaces/${metaId()}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ queueCreated: on }) });
+
 test("backlog queue: a request whose 計画 Task made PBIs gives its place to them once the Task has ended; until then it stays", async () => {
-  const made = { numbers: [] as number[] };
-  const base = await boot(derivedGh(made), holdingClaude().adapter);
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
   closeTried();
   // the request goes to 計画 (PBIs made) rather than direct, which the queue starts only with autoDirect on
   expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
@@ -518,8 +590,10 @@ test("backlog queue: a request whose 計画 Task made PBIs gives its place to th
   await until(() => startedTasks().some((t) => t.stage?.issue === 302));
   const task = startedTasks().find((t) => t.stage?.issue === 302)!;
   expect(task.stage!.action).toBe("to-pbi");
-  // the Task writes PBIs 311 and 312 on GitHub; the import takes them in while the Task is still running
-  made.numbers = [311, 312];
+  // the Task makes PBIs 311 and 312 through the app while it runs; the import takes them in
+  expect((await createHere(base, "## 元要望\n\n#302\n")).status).toBe(202);
+  expect((await createHere(base, "## 元要望\n\n#302\n")).status).toBe(202);
+  await until(() => made.length === 2);
   await refreshed(base);
   await Bun.sleep(200);
   expect((await getQueue(base)).items).toEqual(queueOf(302, 304));
@@ -533,8 +607,8 @@ test("backlog queue: a request whose 計画 Task made PBIs gives its place to th
 }, 30_000);
 
 test("backlog queue: a PBI taken out of the queue is not put back when its request gives its place to the PBIs made", async () => {
-  const made = { numbers: [] as number[] };
-  const base = await boot(derivedGh(made), holdingClaude().adapter);
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
   closeTried();
   expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
   // 312 is queued, then taken out before the request's Task ends
@@ -543,7 +617,9 @@ test("backlog queue: a PBI taken out of the queue is not put back when its reque
   await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
   await until(() => startedTasks().some((t) => t.stage?.issue === 302));
   const task = startedTasks().find((t) => t.stage?.issue === 302)!;
-  made.numbers = [311, 312];
+  expect((await createHere(base, "## 元要望\n\n#302\n")).status).toBe(202);
+  expect((await createHere(base, "## 元要望\n\n#302\n")).status).toBe(202);
+  await until(() => made.length === 2);
   await refreshed(base);
   await fetch(`${base}/api/tasks/${task.id}/abort`, { method: "POST" });
   await until(async () => (await getQueue(base)).ended.some((e) => e.number === 302));
@@ -551,6 +627,109 @@ test("backlog queue: a PBI taken out of the queue is not put back when its reque
   expect(q.items).toEqual([...queueOf(311), ...queueOf(304)]);
   expect(q.ended.find((e) => e.number === 312)).toMatchObject({ reason: "removed" });
   await until(async () => ((await getQueue(base)).lastNote ?? "").includes("キューから外してある #312 は入れない"));
+}, 30_000);
+
+test("queueCreated: a switch off leaves the queue as it is when the app makes a PBI", async () => {
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
+  await putQueue(base, { items: queueOf(304) });
+  expect((await createHere(base, "本文")).status).toBe(202);
+  await until(() => made.length === 1);
+  await refreshed(base);
+  expect((await getQueue(base)).items).toEqual(queueOf(304));
+}, 30_000);
+
+test("queueCreated: a PBI the app makes with the switch on goes to the end, with its localId, and keeps its row once GitHub numbers it", async () => {
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
+  await putQueue(base, { items: queueOf(304) });
+  expect((await switchQueueCreated(base, true)).status).toBe(200);
+  const r = await createHere(base, "本文");
+  expect(r.status).toBe(202);
+  const { localId } = (await r.json()) as { localId: string };
+  // before GitHub numbers it: the row waits at the end with its localId
+  expect((await getQueue(base)).items.at(-1)).toMatchObject({ workspaceId: metaId(), localId, auto: true });
+  await until(() => made.length === 1);
+  await refreshed(base);
+  const items = (await getQueue(base)).items;
+  expect(items).toEqual([...queueOf(304), { workspaceId: metaId(), number: 311, localId, auto: true }]);
+}, 30_000);
+
+test("queueCreated: a Task and an on-hold PBI the app makes are not put in", async () => {
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
+  await putQueue(base, { items: queueOf(304) });
+  expect((await switchQueueCreated(base, true)).status).toBe(200);
+  expect((await createHere(base, "本文", ["type:pbi", "type:task"])).status).toBe(202);
+  expect((await createHere(base, "本文", ["type:pbi", "on-hold"])).status).toBe(202);
+  await Bun.sleep(200);
+  expect((await getQueue(base)).items).toEqual(queueOf(304));
+}, 30_000);
+
+test("queueCreated: an Issue GitHub made and the import took in is not put in, and no Task starts for it", async () => {
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
+  expect((await switchQueueCreated(base, true)).status).toBe(200);
+  expect((await putQueue(base, { enabled: true, concurrency: 3 })).status).toBe(200);
+  made.push({ number: 320, node_id: "I_ext320", title: "GitHub で作った PBI", body: "本文" });
+  await refreshed(base);
+  await Bun.sleep(200);
+  expect((await getQueue(base)).items).toEqual([]);
+  expect(startedTasks()).toEqual([]);
+}, 30_000);
+
+test("queueCreated: a PBI the app makes that names a request in the queue is not put in; the request's place takes it once its Task ends, once", async () => {
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
+  closeTried();
+  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
+  expect((await switchQueueCreated(base, true)).status).toBe(200);
+  await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
+  await until(() => startedTasks().some((t) => t.stage?.issue === 302));
+  const task = startedTasks().find((t) => t.stage?.issue === 302)!;
+  expect((await createHere(base, "## 元要望\n\n#302\n")).status).toBe(202);
+  await until(() => made.length === 1);
+  await refreshed(base);
+  await Bun.sleep(200);
+  expect((await getQueue(base)).items).toEqual(queueOf(302, 304));
+  await fetch(`${base}/api/tasks/${task.id}/abort`, { method: "POST" });
+  await until(async () => (await getQueue(base)).ended.some((e) => e.number === 302));
+  const q = await getQueue(base);
+  expect(q.items.filter((e) => e.number === 311)).toHaveLength(1);
+  expect(q.items.slice(0, 2)).toEqual(queueOf(311, 304));
+}, 30_000);
+
+test("queueCreated: a PBI GitHub made that names a request in the queue does not take its place (only the app's PBIs do)", async () => {
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
+  closeTried();
+  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
+  await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
+  await until(() => startedTasks().some((t) => t.stage?.issue === 302));
+  const task = startedTasks().find((t) => t.stage?.issue === 302)!;
+  made.push({ number: 320, node_id: "I_ext320", title: "GitHub で作った PBI", body: "## 元要望\n\n#302\n" });
+  await refreshed(base);
+  await fetch(`${base}/api/tasks/${task.id}/abort`, { method: "POST" });
+  await Bun.sleep(300);
+  const q = await getQueue(base);
+  expect(q.items.some((e) => e.number === 320)).toBe(false);
+  expect(q.ended.some((e) => e.number === 302 && e.reason === "derived")).toBe(false);
+}, 30_000);
+
+test("queueCreated: a row the app appended and the person took out is not put back by a later import or firing", async () => {
+  const made: Made[] = [];
+  const base = await boot(madeGh(made), holdingClaude().adapter);
+  expect((await switchQueueCreated(base, true)).status).toBe(200);
+  expect((await createHere(base, "本文")).status).toBe(202);
+  // the row is at the end before the person takes it out
+  expect((await getQueue(base)).items).toHaveLength(1);
+  await putQueue(base, { items: [] });
+  await until(() => made.length === 1);
+  // the import of the Issue and a queue firing do not put the taken-out row back
+  await refreshed(base);
+  await putQueue(base, { enabled: true, concurrency: 3 });
+  await Bun.sleep(300);
+  expect((await getQueue(base)).items).toEqual([]);
 }, 30_000);
 
 test("startFromQueue: a workspace at its implement limit is skipped; the next workspace's PBI starts, and the note names the wait", async () => {
@@ -581,3 +760,22 @@ test("startFromQueue: a workspace with limit 0 starts nothing and is not a stall
   expect(startedTasks().map((t) => t.workspaceId)).toEqual([ids.app!]);
   expect((await getQueue(base)).stall).toBeNull();
 });
+
+test("localId: an Issue made here waits in the queue for its number, then takes it in its own row (same place, one row, auto kept)", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  const ws = metaId();
+  const source = core!.db.getWorkspaceBacklogSource(ws)!;
+  const { localId } = createStoredIssue(core!.db, source, { title: "番号待ちの要望", body: "", labels: [], milestone: null, parent: null, fields: null });
+  const waiting = { workspaceId: ws, number: null, localId, auto: true as const };
+  expect((await putQueue(base, { items: [...queueOf(303), waiting, ...queueOf(304)] })).status).toBe(200);
+  expect((await getQueue(base)).items).toEqual([{ workspaceId: ws, number: 303 }, waiting, { workspaceId: ws, number: 304 }]);
+  // GitHub numbers the Issue when its create is sent
+  const g = fakeGithub(() => Date.now());
+  await sendGithubOperations(g.gh, core!.db, home!, source, () => Date.now());
+  const made = [...g.issues.values()].find((i) => i.title === "番号待ちの要望")!;
+  expect(made.number).toBeGreaterThan(0);
+  expect((await getQueue(base)).items).toEqual([{ workspaceId: ws, number: 303 }, { workspaceId: ws, number: made.number, localId, auto: true }, { workspaceId: ws, number: 304 }]);
+  // a move sends the row by its number only; the stored row keeps its auto
+  expect((await putQueue(base, { place: { entries: [{ workspaceId: ws, number: made.number }], at: "first" } })).status).toBe(200);
+  expect((await getQueue(base)).items[0]).toEqual({ workspaceId: ws, number: made.number, localId, auto: true });
+}, 30_000);
