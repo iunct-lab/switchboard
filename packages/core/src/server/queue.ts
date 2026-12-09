@@ -107,7 +107,7 @@ export const queueUsage = (sc: Pick<ServerContext, "decidedRunner" | "autoRunner
  * active: each goes out of the queue as "derived" and its PBIs take its place, made in order. Returns what it replaced
  * (`[]` = nothing). Read and written at once, no wait between, on the queue as stored now.
  */
-const replaceDerived = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: BacklogItem[]): Array<{ number: number; numbers: number[] }> => {
+const replaceDerived = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: BacklogItem[]): Array<{ number: number; numbers: number[]; skipped: number[] }> => {
   let heads: ReturnType<typeof storedIssueHeads> | null = null;
   const replaced: Array<{ number: number; numbers: number[] }> = [];
   const derivedOf = (e: BacklogQueueEntry) => {
@@ -126,7 +126,9 @@ const replaceDerived = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: Ba
   const before = readQueue(sc.db);
   const after = withDerived(before, derivedOf);
   if (after !== before) sc.db.setSetting(QUEUE_KEY, after);
-  return replaced;
+  // numbers: the PBIs now queued in this workspace; skipped: the PBIs taken out of the queue, which stay out
+  const queued = new Set(after.items.filter((e) => e.workspaceId === ws.id).map((e) => e.number));
+  return replaced.map((r) => ({ number: r.number, numbers: r.numbers.filter((n) => queued.has(n)), skipped: r.numbers.filter((n) => !queued.has(n)) }));
 };
 
 export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "scheduler" | "db" | "metaWorkspace" | "queueRunning" | "queueRunningIn" | "QUEUE_ACTIONS" | "queueUsage" | "backlogReads" | "withActive" | "itemsToAdvance" | "leftLines" | "settings" | "queueKey" | "startStage" | "storedBacklogReleased">, reason: string): Promise<void> => {
@@ -171,7 +173,14 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
     const stored = sc.withActive({ fetchedAt: 0, items: await sc.itemsToAdvance(ws, (l) => lines.push(l)), errors: [], changes: [], syncs: [] }).items;
     // a request whose 計画 Task made PBIs: they take its place in the queue, and this firing picks them
     const derived = replaceDerived(sc, ws, stored);
-    for (const d of derived) lines.push(`${ws.name}: #${d.number} を PBI ${d.numbers.map((n) => `#${n}`).join(" ")} に置き換えた`);
+    for (const d of derived) {
+      const taken = d.skipped.map((n) => `#${n}`).join(" ");
+      lines.push(
+        d.numbers.length
+          ? `${ws.name}: #${d.number} を PBI ${d.numbers.map((n) => `#${n}`).join(" ")} に置き換えた${taken ? `（キューから外してある ${taken} は入れない）` : ""}`
+          : `${ws.name}: #${d.number}: 生まれた PBI は全部キューから外してあるので、何も入れずに外した（${taken}）`,
+      );
+    }
     if (derived.length) order = readQueue(sc.db).items.filter((e) => e.workspaceId === id).map((e) => e.number);
     const all = stored.filter((i) => order.includes(i.number));
     const missing = order.filter((n) => !all.some((i) => i.number === n));

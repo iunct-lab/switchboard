@@ -207,6 +207,42 @@ describe("backlog queue", () => {
       expect(readQueue(db).items).toEqual([{ workspaceId: "w", number: 11 }, { workspaceId: "w", number: 9 }]);
     }));
 
+  test("withDerived: a PBI taken out of the queue (ended as removed) is not put back; the rest take the request's place", () =>
+    withDb((db) => {
+      saveQueue(db, { items: [{ workspaceId: "w", number: 2 }, { workspaceId: "w", number: 9 }, { workspaceId: "w", number: 11 }] }, () => null, 1);
+      saveQueue(db, { items: [{ workspaceId: "w", number: 2 }, { workspaceId: "w", number: 9 }] }, () => null, 2);
+      const q = withDerived(readQueue(db), (e) => (e.number === 2 ? { title: "R", numbers: [10, 11] } : null), 3);
+      expect(q.items).toEqual([{ workspaceId: "w", number: 10 }, { workspaceId: "w", number: 9 }]);
+      expect(q.ended[0]).toMatchObject({ workspaceId: "w", number: 2, reason: "derived" });
+    }));
+
+  test("withDerived: a PBI taken out and added again is queued again, where it stands", () =>
+    withDb((db) => {
+      saveQueue(db, { items: [{ workspaceId: "w", number: 2 }, { workspaceId: "w", number: 9 }, { workspaceId: "w", number: 11 }] }, () => null, 1);
+      saveQueue(db, { items: [{ workspaceId: "w", number: 2 }, { workspaceId: "w", number: 9 }] }, () => null, 2);
+      saveQueue(db, { add: [{ workspaceId: "w", number: 11 }] }, () => null, 3);
+      const q = withDerived(readQueue(db), (e) => (e.number === 2 ? { title: "R", numbers: [10, 11] } : null), 4);
+      expect(q.items).toEqual([{ workspaceId: "w", number: 10 }, { workspaceId: "w", number: 9 }, { workspaceId: "w", number: 11 }]);
+    }));
+
+  test("withDerived: when every PBI of the request was taken out, the request goes to ended and nothing is put in", () => {
+    const removed = (number: number) => ({ workspaceId: "w", number, title: `#${number}`, at: 1, reason: "removed" as const });
+    const queue: BacklogQueue = { ...EMPTY_QUEUE, items: [{ workspaceId: "w", number: 2 }, { workspaceId: "w", number: 9 }], ended: [removed(10), removed(11)] };
+    const out = withDerived(queue, (e) => (e.number === 2 ? { title: "R", numbers: [10, 11] } : null), 5);
+    expect(out.items).toEqual([{ workspaceId: "w", number: 9 }]);
+    expect(out.ended.map((e) => [e.number, e.reason])).toEqual([[2, "derived"], [10, "removed"], [11, "removed"]]);
+  });
+
+  test("withDerived: only a removal in the same workspace keeps a PBI out; the same number in another workspace or closed is kept", () => {
+    const ended = [
+      { workspaceId: "v", number: 10, title: "#10", at: 1, reason: "removed" as const },
+      { workspaceId: "w", number: 11, title: "#11", at: 1, reason: "closed" as const },
+    ];
+    const queue: BacklogQueue = { ...EMPTY_QUEUE, items: [{ workspaceId: "w", number: 2 }], ended };
+    const out = withDerived(queue, () => ({ title: "R", numbers: [10, 11] }), 5);
+    expect(out.items).toEqual([{ workspaceId: "w", number: 10 }, { workspaceId: "w", number: 11 }]);
+  });
+
   test("readQueue: a row saved without limits reads with limits {} and keeps its order, enabled and concurrency", () =>
     withDb((db) => {
       const row = { enabled: true, concurrency: 3 as const, items: [{ workspaceId: "w", number: 4 }, { workspaceId: "v", number: 1 }], ended: [], lastNote: null, lastNoteAt: null, stall: null };
