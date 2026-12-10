@@ -1,5 +1,5 @@
 import { repoOf, type GhClient } from "./gh.ts";
-import { withBodyFile, type DepsCheckDeps, type Exec, type OpenPr } from "./deps-check.ts";
+import { declinedRowsOf, withBodyFile, type DeclinedRow, type DepsCheckDeps, type Exec, type OpenPr } from "./deps-check.ts";
 
 /** Runs a command of this kit (`backlog …`, `request …`) in process and gives its exit code and what it printed. */
 export type KitRun = (argv: string[]) => Promise<{ code: number; out: string }>;
@@ -66,6 +66,29 @@ export async function openRequestsOf(kit: KitRun): Promise<Array<{ ref: string; 
   return found;
 }
 
+/**
+ * The closed requests titled `依存の更新:` that were closed as `not planned` (GitHub's reason, the only "declined"
+ * there is), with the rows of their tables. A request closed as `completed` is not read. Null when the list or a view
+ * fails: the check then goes on without them, and says so.
+ */
+export async function declinedRequestsOf(kit: KitRun): Promise<Array<{ ref: string; rows: DeclinedRow[] }> | null> {
+  try {
+    const listed = await kit(["backlog", "list", "--state", "closed", "--label", "type:request", "--search", "依存の更新:", "--json"]);
+    if (listed.code !== 0) return null;
+    const json = JSON.parse(listed.out) as { items: Array<{ number: number; title: string }> };
+    const declined: Array<{ ref: string; rows: DeclinedRow[] }> = [];
+    for (const item of json.items.filter((i) => i.title.startsWith("依存の更新:"))) {
+      const viewed = await kit(["backlog", "view", String(item.number), "--json"]);
+      if (viewed.code !== 0) return null;
+      const issue = (JSON.parse(viewed.out) as { issue: { stateReason: string | null; body: string } }).issue;
+      if (issue.stateReason === "NOT_PLANNED") declined.push({ ref: `#${item.number}`, rows: declinedRowsOf(issue.body) });
+    }
+    return declined;
+  } catch {
+    return null;
+  }
+}
+
 export function realDepsCheckDeps(gh: GhClient, env: Record<string, string | undefined>, kit: KitRun, io: Pick<DepsCheckDeps, "out" | "err">, cwd = process.cwd()): DepsCheckDeps {
   return {
     exec: spawnExec,
@@ -82,6 +105,7 @@ export function realDepsCheckDeps(gh: GhClient, env: Record<string, string | und
     networkClosed: env.CODEX_SANDBOX_NETWORK_DISABLED === "1",
     openPrs: () => openLockPrs(gh, env, cwd),
     openRequests: () => openRequestsOf(kit),
+    declinedRequests: () => declinedRequestsOf(kit),
     fileRequest: (title, body) =>
       withBodyFile(body, async (file) => {
         const r = await kit(["request", title, file]);

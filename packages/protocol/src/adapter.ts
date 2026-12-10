@@ -68,6 +68,11 @@ export interface StartOptions {
    */
   preamble?: string;
   /**
+   * The first prompt was not typed by the person (another task's or the daemon's text): the runner gets it marked as
+   * synthetic (Claude's `isSynthetic`). Unset = as typed by the person. Other runners ignore it.
+   */
+  synthetic?: boolean;
+  /**
    * Variables added to the runner's process, over the ones it inherits: the PATH that puts the check in front of
    * `gh` (docs/design/secret-guard.md).
    */
@@ -112,8 +117,11 @@ export interface StartOptions {
 }
 
 export interface RunnerSession {
-  /** Send a follow-up user turn. `attachments`: as in StartOptions, for this turn. */
-  send(text: string, attachments?: Attachment[]): void;
+  /**
+   * Send a follow-up user turn. `attachments`: as in StartOptions, for this turn. `opts.synthetic`: the text is not
+   * the person's (as StartOptions.synthetic), for this turn. Unset = as typed by the person.
+   */
+  send(text: string, attachments?: Attachment[], opts?: { synthetic?: boolean }): void;
   /** Answer a pending permission.ask. `by` says who decided (default user; the daemon passes "rule" for auto-allows). */
   respondPermission(id: string, decision: PermissionDecision, reason?: string, by?: "user" | "rule"): void;
   /**

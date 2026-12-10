@@ -641,6 +641,8 @@ export interface StoredRecords {
   unread: number[];
   /** PBIs with a claim of /pbi-complete that the app does not count as work (a stage Task that ended left it): the guard counts none of their Tasks as at work. An older answer has none. */
   unheld?: number[];
+  /** PBIs that wait for the person's reply (their stage Task is over and no answer came): what they hold is no other work to the guard. Absent or an older answer = none. */
+  replyWaiting?: number[];
   pulls: Array<{ number: number; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; labels: string[]; closes: number[]; mergeCommit: string | null; updatedAt: string; files: string[] | null }>;
   /** The checkout's `sharedFiles` (ops.config.json): an overlap only on these holds no one back. Absent = none. */
   shared?: string[];

@@ -400,13 +400,13 @@ describe("Workspace MCP over HTTP", () => {
     await c.close();
   });
 
-  test("task.note records a structured stop next to a note, refuses an empty call and a retry reserved twice", async () => {
+  test("task.note records a structured stop next to a note, answers the app's own try, keeps the try of a report sent twice and refuses an empty call", async () => {
     const c = await connect();
     const stop = { id: "net", op: "exec.run", target: "gh api", reason: "transient", safety: "read-only", evidence: "HTTP 503", state: "retrying", actions: [{ attempt: 1, at: 1, what: "再試行", ok: null }] };
-    expect(text(await c.callTool({ name: "task.note", arguments: { text: "503 なので 5 秒後にもう一度", stop } }))).toBe("noted");
-    const again = await c.callTool({ name: "task.note", arguments: { stop } });
-    expect(again.isError).toBe(true);
-    expect(text(again)).toContain("予約済み");
+    // the app numbers each retry the runner reports: the reply says when the continuation goes and how many tries are left
+    expect(text(await c.callTool({ name: "task.note", arguments: { text: "503 なので 5 秒後にもう一度", stop } }))).toBe("アプリが 5 秒後に続きを送る（再試行 1 回目、残り 1 回）。このターンを終えてください");
+    // the same report again before the continuation went is the same try, not the next one
+    expect(text(await c.callTool({ name: "task.note", arguments: { stop } }))).toBe("アプリが 5 秒後に続きを送る（再試行 1 回目、残り 1 回）。このターンを終えてください");
     expect((await c.callTool({ name: "task.note", arguments: {} })).isError).toBe(true);
     expect(text(await c.callTool({ name: "task.note", arguments: { stop: { ...stop, state: "resolved", actions: [{ attempt: 1, at: 1, what: "再試行", ok: true }] } } }))).toBe("noted");
     const d = await fetch(`${base}/api/tasks/${taskId}`).then(j);

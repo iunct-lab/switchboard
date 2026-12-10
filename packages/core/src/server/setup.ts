@@ -107,7 +107,7 @@ export async function setupTasks(sc: Pick<ServerContextInit, "leaseGate" | "task
   if (sc.pty) sc.pty.idleMs = sc.cfg.workspaceShellIdleMs;
 }
 
-export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "choiceOf" | "pricingTable" | "readModel" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle" | "advanceDrive">): void {
+export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "adapterMap" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "choiceOf" | "pricingTable" | "readModel" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle" | "advanceDrive">): void {
   // Usage-limit auto-resume: a task stopped on the runner's limit is continued once it lifts, per-runner setting.
   sc.resumer = new RateLimitResumer(sc.db, sc.tasks, { enabled: sc.savedAutoResume, tunables: () => sc.settings().quotaAndResume, log: (m) => console.log(m), githubBudget: (cwd) => sc.githubBudget.get(cwd) });
   if (!sc.cfg.candidate) sc.resumer.start();
@@ -134,6 +134,8 @@ export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks"
     app: () => ({ url: sc.localUrl(), tokenFile: sc.cfg.tokenPath }),
     // the review's own model / effort, read on every request; an empty one is the Task's default (`choiceOf`)
     reviewChoice: (runner) => sc.choiceOf(`review:${runner}`),
+    // the model a review runs on when none is given: the CLI's own, read by its adapter on every call (a ledger row's model needs it)
+    cliDefaultModel: (runner) => sc.adapterMap.get(runner)?.cliDefaultModel?.(),
     reviewRunner: () => sc.settings().reviewRunner,
     recheckRunner: () => recheckSetting(sc.settings()),
     pricing: sc.pricingTable,

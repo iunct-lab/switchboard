@@ -7,7 +7,8 @@
  * `--repo` chooses the workspace whose stored values are read and the repository whose PRs are read; a repository the app
  * has not imported finds no workspace (exit 2). A backlog kept in the app only has no repository to name: leave it out.
  * With a repository it also reads the commits that say `This reverts commit` (GitHub's commit search, one read per report) to count the PRs a later PR reverted.
- * After the Story Points table comes the table by process (`byProcess`: the closed PBIs by the way they were worked; `--json` has it as `byProcess`), then the review-rounds table (scripts/review-rounds.ts) and its candidates for review; when it
+ * After the Story Points table comes the list of outliers (`flowOutliers`, the screen's judgement; `--days` 45 or more, with the share within
+ * half to twice the median) and then the table by model pair (`pairTable`, `--json` `byModelPair`: the implementation Tasks by the model they ran on and the model they handed the implementation to), then the table by process (`byProcess`: the closed PBIs by the way they were worked; `--json` has it as `byProcess`), then the review-rounds table (scripts/review-rounds.ts) and its candidates for review; when it
  * cannot be read, one line says why and the exit code does not change. `--json` has it as `reviews: { rows, candidates }`.
  * Exit 0 = printed / 1 = stopped (FlowError: budget low, a read over 100 points, gh failed…) / 2 = bad arguments, or the stored values could
  * not be read (no BACKLOG_URL — outside the app's Task —, the app not reached, not imported, no workspace for `--repo`).
@@ -16,11 +17,13 @@ import { Database } from "bun:sqlite";
 import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { FlowStage } from "../packages/protocol/src/index.ts";
+import { FlowStage, type FlowEstimate, type FlowOutlier } from "../packages/protocol/src/index.ts";
 import { runGh } from "../packages/core/src/backlog-gh.ts";
 import { actualsByStoryPoints, backlogGrowth, byProcess, fetchFlow, fetchRevertedPrs, FlowError, launchShare, type SpActuals, type Spread, prRepoOf, summarize, weekStartOf, withSwitchboardTasks } from "../packages/core/src/flow.ts";
-import { actualsOf, spBaselines, type SpBaseline } from "../packages/core/src/backlog-estimate.ts";
-import { implementTimes } from "../packages/core/src/db/issue-work.ts";
+import { actualsOf, ESTIMATE_DAYS, spBaselines, type SpBaseline } from "../packages/core/src/backlog-estimate.ts";
+import { flowOutliers } from "../packages/core/src/flow-outliers.ts";
+import { implementTasksOf, implementTimes } from "../packages/core/src/db/issue-work.ts";
+import { actualsByModelPair, pairDiffs, type PairPbi, type PairRow, type PairTask } from "../packages/core/src/model-pairs.ts";
 import { bundleTasks, deferredTasksSince } from "../packages/core/src/db.ts";
 import { readRecords, type StoredRecords } from "../ops-kit/src/backlog-client.ts";
 import { extraReviewerOf } from "../ops-kit/src/config.ts";
@@ -40,18 +43,70 @@ function arg(name: string): string | undefined {
   return i < 0 ? undefined : process.argv[i + 1];
 }
 
+/** A spread as `p50 (p25〜p75)`, `-` when it is empty. */
+const range = (s: Spread, f: (n: number) => string) => (s.p50 === null ? "-" : `${f(s.p50)} (${f(s.p25!)}〜${f(s.p75!)})`);
+
 /**
  * The Story Points table: the closed PBIs' count, Task Issues and cost (`actualsByStoryPoints`), and their run time from the same
  * function the screen's estimate reads (`spBaselines` over `actualsOf`). A Story Points value with no baseline (no DB) shows `-`.
  */
 export function spTable(actuals: SpActuals[], baselines: SpBaseline[]): string[] {
-  const range = (s: Spread, f: (n: number) => string) => (s.p50 === null ? "-" : `${f(s.p50)} (${f(s.p25!)}〜${f(s.p75!)})`);
   const head = "SP\t件数\tTask の数 p50 (p25〜p75)\t実装 p50 (p25〜p75)\tTask 1 件あたり p50\tTask 分解 p50 (p25〜p75)\t費用 p50 (p25〜p75)";
   return [head, ...actuals.map((a) => {
     const b = baselines.find((x) => x.storyPoints === a.storyPoints);
     const perTask = b?.perTaskMs.p50;
     return [a.storyPoints, a.count, range(a.taskIssues, String), b ? range(b.implementMs, dur) : "-", perTask == null ? "-" : dur(perTask), b ? range(b.splitMs, dur) : "-", range(a.costUsd, (n) => `$${n.toFixed(2)}`)].join("\t");
   })];
+}
+
+const OUTLIER_HEAD = "PBI\tSP\t閉じた日\t実装\t同じ SP の p50\t倍率\t違い（Task / PR / レビュー / 実装の起動 / 返事待ち）";
+const DIFF_LABEL: Record<FlowOutlier["diffs"][number]["key"], string> = { taskIssues: "Task", prs: "PR", reviews: "レビュー", implementLaunches: "実装の起動", userWaits: "返事待ち" };
+
+/**
+ * The outliers of the flow (`flowOutliers`) as lines: the share of judged PBIs from half to twice the median, then the table
+ * (newest first) with each PBI's ratio and its five differences from the median of its Story Points (`-` where there is no median).
+ */
+export function outlierTable(view: Pick<FlowEstimate, "within" | "judged">, outliers: FlowOutlier[]): string[] {
+  const top = [`範囲に入った割合: ${view.within}/${view.judged}（中央値の 0.5〜2 倍）`, OUTLIER_HEAD];
+  if (!outliers.length) return [...top, "外れた PBI は 0 件"];
+  return [...top, ...outliers.map((o) => {
+    const j = o.judgement;
+    const ratio = j.kind === "judged" ? j.ratio.toFixed(2) : "-";
+    const implement = j.kind === "judged" ? dur(j.implementMs) : "-";
+    const median = j.kind === "judged" ? dur(j.p50) : "-";
+    const diffs = (Object.keys(DIFF_LABEL) as FlowOutlier["diffs"][number]["key"][]).map((key) => {
+      const d = o.diffs.find((x) => x.key === key);
+      return d ? `${d.value}（${d.median ?? "-"}）` : "-";
+    }).join(" / ");
+    return [`#${o.number}`, o.storyPoints, o.closedAt.slice(0, 10), implement, median, ratio, diffs].join("\t");
+  })];
+}
+
+/**
+ * The model-pair table (`model-pairs.ts`): one row per Story Points and pair, with the same spreads as the Story Points table and
+ * the review rounds per PR, the implementation launches, the reverted PRs (`不明` when the reverts were not read) and the judged results.
+ */
+export function pairTable(rows: PairRow[]): string[] {
+  const head = "SP\t組（指揮 / 任せた先）\t件数\t実装 p50 (p25〜p75)\t費用 p50 (p25〜p75)\tレビュー/PR p50\t起動 p50\t戻した PR\t判定";
+  const judged = (j: Record<string, number>) => Object.entries(j).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map(([k, v]) => `${k} ${v}`).join(" · ");
+  // a median of counts is a whole number or ends in .5; a mean of PBIs' review rounds is cut to one decimal
+  const count = (n: number | null) => (n === null ? "-" : Number.isInteger(n) ? String(n) : n.toFixed(1));
+  return [head, ...rows.map((r) => [
+    r.storyPoints, r.pair, r.count, range(r.implementMs, dur), range(r.costUsd, (n) => `$${n.toFixed(2)}`),
+    count(r.reviewsPerPr.p50), count(r.launches.p50), r.revertedPrs === null ? "不明" : `${r.revertedPrs}（${r.prs}）`, judged(r.judged),
+  ].join("\t"))];
+}
+
+/**
+ * The workspaces in the flow that have the repository of the workspace read (`flowView` groups the screen's the same way), so
+ * the report and the screen count one PBI's Tasks from the same workspaces. One never imported has no repository: itself alone.
+ */
+export function repoWorkspaces(db: Database, workspaceId: string): string[] {
+  const rows = db.query("SELECT id, backlog_source FROM workspaces WHERE dev_flow != 0").all() as Array<{ id: string; backlog_source: string | null }>;
+  const repoOf = (r: { backlog_source: string | null }): string | null => (r.backlog_source ? (JSON.parse(r.backlog_source) as { repository?: string }).repository?.toLowerCase() ?? null : null);
+  const own = rows.find((r) => r.id === workspaceId);
+  const repo = own ? repoOf(own) : null;
+  return repo ? rows.filter((r) => repoOf(r) === repo).map((r) => r.id) : [workspaceId];
 }
 
 async function main(): Promise<number> {
@@ -78,8 +133,9 @@ async function main(): Promise<number> {
   const db = existsSync(dbPath) ? new Database(dbPath, { readonly: true }) : null;
   try {
     const { reads: read, prs: mergedPrs, spent, cutPbis, growth } = await fetchFlow(runGh, cwd, repo, days, records);
-    // the workspace whose stored values were read: Issue numbers repeat across repositories, so a Task counts only from it
-    const workspaces = [records.workspaceId];
+    // the workspaces of the repository whose stored values were read, as the screen groups them: Issue numbers repeat across
+    // repositories, so a Task counts only from these
+    const workspaces = db ? repoWorkspaces(db, records.workspaceId) : [records.workspaceId];
     const bundles = db ? bundleTasks(db, workspaces) : [];
     const pbis = read.map((r) => withSwitchboardTasks(r, db, workspaces, bundles, repo));
     const sum = summarize(pbis);
@@ -108,12 +164,33 @@ async function main(): Promise<number> {
     const times = db ? implementTimes(db, workspaces, pbis.map((p) => p.number)) : new Map();
     const measured = actualsOf(pbis, times);
     const baselines = spBaselines(measured);
-    console.log(`\n動いていた時間（ターンの合計。待ちを含まない）。実装の工程の Task がある PBI ${measured.length} 件`);
-    for (const line of spTable(bySp, baselines)) console.log(line);
-    // the same PBIs by the way they were worked: a bundle Task's cost and PRs count once however many PBIs it took
     // the PRs a later PR reverted, read from the earliest merge on (the PRs' own range); none without a repository
     const since = mergedPrs.map((p) => p.mergedAt).filter((m): m is string => !!m).sort()[0] ?? new Date(Date.now() - days * 86_400_000).toISOString();
     const reverted = repo ? await fetchRevertedPrs(runGh, cwd, repo, since) : null;
+    console.log(`\n動いていた時間（ターンの合計。待ちを含まない）。実装の工程の Task がある PBI ${measured.length} 件`);
+    for (const line of spTable(bySp, baselines)) console.log(line);
+    // the outliers are the screen's own function over these PBIs; its judgement window is always ESTIMATE_DAYS, so a shorter
+    // --days gives other PBIs than the screen's and no list
+    let outliers: { estimate: FlowEstimate; outliers: FlowOutlier[] } | null = null;
+    if (db && days < ESTIMATE_DAYS) console.log(`\n外れの一覧は --days ${ESTIMATE_DAYS} 以上で出す`);
+    else if (db) outliers = flowOutliers(db, workspaces, records.workspaceId, records.repository, records, pbis, now);
+    if (outliers) {
+      console.log("");
+      for (const line of outlierTable(outliers.estimate, outliers.outliers)) console.log(line);
+    }
+    // the same PBIs' implementation Tasks by the model pair they ran under (`model-pairs.ts`); the rows only count the PBIs with an implementation Task
+    let byModelPair: { rows: PairRow[]; diffs: string[] } | null = null;
+    if (db) {
+      const tasksOf = new Map<number, PairTask[]>();
+      for (const t of implementTasksOf(db, workspaces, pbis.map((p) => p.number))) tasksOf.set(t.pbi, [...(tasksOf.get(t.pbi) ?? []), t]);
+      const pairPbis: PairPbi[] = pbis.flatMap((p) => tasksOf.has(p.number) ? [{ number: p.number, storyPoints: p.storyPoints, tasks: tasksOf.get(p.number)!, implementMs: times.get(p.number)?.implementMs ?? 0, prs: p.prs }] : []);
+      const rows = actualsByModelPair(pairPbis, reverted);
+      byModelPair = { rows, diffs: pairDiffs(rows) };
+      console.log(`\n組ごと（指揮するモデル / Task ごとの実装を任せたモデル）。違いは同じ SP の組どうし`);
+      for (const line of pairTable(rows)) console.log(line);
+      for (const line of byModelPair.diffs) console.log(line);
+    } else console.log("\n組ごとの表: DB が無いので読めない");
+    // the same PBIs by the way they were worked: a bundle Task's cost and PRs count once however many PBIs it took
     const byProc = byProcess(pbis, mergedPrs, reverted);
     console.log("\n型\tPBI\tSP\t着手→main p50\t着手→閉じる p50\t額\t額/SP\tレビュー往復 p50\t後退（戻した PR / PR）");
     for (const r of byProc) {
@@ -133,7 +210,7 @@ async function main(): Promise<number> {
       console.log(`\nレビューと再チェック: 読めなかった（${(e as Error).message.split("\n")[0]}）`);
     }
     const json = arg("--json");
-    if (json) writeFileSync(json, JSON.stringify({ repo: name, days, cutPbis, stages: sum.stages, bottleneck: sum.bottleneck, closed: sum.closed, storyPoints: sum.storyPoints, pbis, bySp, baselines, byProcess: byProc, weeks, reviews }, null, 2));
+    if (json) writeFileSync(json, JSON.stringify({ repo: name, days, cutPbis, stages: sum.stages, bottleneck: sum.bottleneck, closed: sum.closed, storyPoints: sum.storyPoints, pbis, bySp, baselines, byProcess: byProc, byModelPair, weeks, reviews, within: outliers?.estimate.within ?? null, judged: outliers?.estimate.judged ?? null, outliers: outliers?.outliers ?? null }, null, 2));
     return 0;
   } catch (e) {
     if (!(e instanceof FlowError)) throw e;

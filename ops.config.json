@@ -187,6 +187,8 @@
       "docs/design/web-csp.md",
       "known-failures.json",
       "private/",
+      "scripts/consent-trial.test.ts",
+      "scripts/consent-trial.ts",
       "scripts/github-api-bench.test.ts",
       "scripts/github-api-bench.ts",
       "scripts/host-trust-check.test.ts",

@@ -312,8 +312,8 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           const task = sc.db.getTask(String(req.params.id));
           const heads = task && !from && source.via === "screen" ? await sc.taskGrantHeads(task, parsed.data.text) : {};
           const record = sc.grantRecorder(String(req.params.id), parsed.data.text, { ...source, heads });
-          // another Task's reply is no person's answer: it marks none of this Task's stops answered
-          return sc.json(await sc.tasks.send(String(req.params.id), text, { attachmentIds, ...(from ? { answers: () => false } : {}), sent: record }));
+          // another Task's reply is no person's answer: it marks none of this Task's stops answered, and the runner is told it is not the person's
+          return sc.json(await sc.tasks.send(String(req.params.id), text, { attachmentIds, ...(from ? { answers: () => false, sender: "task" as const } : {}), sent: record }));
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e), 409);
         }

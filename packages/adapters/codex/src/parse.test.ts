@@ -12,8 +12,9 @@ async function load(name: string) {
 }
 
 /** Replay like the session does: responses to our requests are correlated by id; thread/start|resume results seed session.start. */
-async function replay(name: string, from?: (line: string) => boolean) {
+async function replay(name: string, from?: (line: string) => boolean, mainModel?: string) {
   const p = createCodexParser();
+  if (mainModel) p.state.model = mainModel; // the session sets the main model (index.ts); the recording's thread/start asks for the default
   const events: AgentEvent[] = [];
   const sent = new Map<number, string>();
   let lines = await load(name);
@@ -248,6 +249,22 @@ describe("codex app-server → AgentEvent (recorded replay, codex-cli 0.166.0)",
     const evs = await replayEdited((m) => (isActivity(m) ? null : m));
     const models = new Set([...usageModels(evs, "turn"), ...usageModels(evs, "reported")]);
     expect([...models]).toEqual(["gpt-main"]);
+  });
+});
+
+// fixtures/subagent-model-0.175.0.jsonl: codex-cli 0.175.0, recorded 2026-12-10. The main thread runs on gpt-6.2-sol (the
+// thread/start result's model; the request asked for the default), and its one subagent is started on gpt-5.6-luna
+// (a `subAgentActivity` item with that model, sent before the subagent's usage).
+describe("codex app-server → AgentEvent (recorded replay, subagent on another model, codex-cli 0.175.0)", () => {
+  const usageModelsOf = (evs: AgentEvent[], source: string) => evs.flatMap((e) => (e.t === "usage" && e.source === source ? [e.model] : []));
+
+  test.skipIf(skipRecordings("packages/adapters/codex/fixtures/subagent-model-0.175.0.jsonl"))("subagent model: a subagent started on another model is reported under it", async () => {
+    assertRecordings("packages/adapters/codex/fixtures/subagent-model-0.175.0.jsonl");
+    const evs = await replay("subagent-model-0.175.0", undefined, "gpt-6.2-sol");
+    for (const ev of evs) expect(() => AgentEvent.parse(ev)).not.toThrow();
+    // reported: the subagent's thread first (its turn completes before the main turn), then the main turn
+    expect(usageModelsOf(evs, "reported")).toEqual(["gpt-5.6-luna", "gpt-6.2-sol"]);
+    expect(usageModelsOf(evs, "turn")).toEqual(["gpt-6.2-sol", "gpt-5.6-luna", "gpt-5.6-luna", "gpt-6.2-sol", "gpt-6.2-sol"]);
   });
 });
 

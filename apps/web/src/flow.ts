@@ -1,5 +1,5 @@
 // types only: a value import would pull the whole protocol (zod schemas) into the page's bundle
-import type { FlowPbi, FlowStage, FlowView } from "@switchboard/protocol";
+import type { FlowEstimate, FlowPbi, FlowStage, FlowView } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { panels as m } from "./i18n/panels.ts";
 
@@ -62,4 +62,33 @@ export function slowRow(p: FlowPbi): { number: number; title: string; url: strin
   const known = STAGES.flatMap((st) => (p.stages[st] === null || p.stages[st] === undefined ? [] : [[st, p.stages[st]!] as const]));
   const top = known.reduce<(typeof known)[number] | null>((a, b) => (a && a[1] >= b[1] ? a : b), null);
   return { number: p.number, title: p.title, url: p.url, total: known.length ? span(known.reduce((s, [, v]) => s + v, 0)) : "—", longest: top ? `${STAGE_LABEL[top[0]]} ${span(top[1])}` : "—" };
+}
+
+/** One Story Points row of a repository's table: the implementation's median with its p25–p75, and the other medians (a dash when unknown). */
+export function spRows(e: FlowEstimate): Array<{ repo: string; storyPoints: number; count: number; implement: string; perTask: string; split: string; cost: string; outliers: string }> {
+  return e.rows.map((r) => ({
+    repo: e.repo,
+    storyPoints: r.storyPoints,
+    count: r.count,
+    implement: r.implementMs.p50 === null ? "—" : `${span(r.implementMs.p50)}（${span(r.implementMs.p25)}〜${span(r.implementMs.p75)}）`,
+    perTask: span(r.perTaskMs.p50),
+    split: span(r.splitMs.p50),
+    cost: r.costUsd.p50 === null ? "—" : `$${r.costUsd.p50.toFixed(2)}`,
+    outliers: t(m.outlierCount, { n: r.outliers }),
+  }));
+}
+
+/** The share of the judged PBIs that were from half to twice the median, with the counts; null when none was judged. */
+export function withinLine(e: FlowEstimate): string | null {
+  if (e.judged === 0) return null;
+  return t(m.withinLine, { share: `${Math.round((e.within / e.judged) * 100)}%`, within: e.within, judged: e.judged });
+}
+
+/** The outliers in the flow's order (newest first): the number opens the PBI's page, the line has its SP, time and ratio (and its repository, shown when the flow has more than one). */
+export function outlierRows(view: FlowView): Array<{ key: string; repo: string; workspaceId: string; number: number; title: string; sp: string; implement: string; ratio: string }> {
+  return view.outliers.flatMap((o) =>
+    o.judgement.kind === "judged"
+      ? [{ key: `${o.repo}#${o.number}`, repo: o.repo, workspaceId: o.workspaceId, number: o.number, title: o.title, sp: `SP ${o.storyPoints}`, implement: span(o.judgement.implementMs), ratio: t(m.outlierRatio, { ratio: o.judgement.ratio.toFixed(1) }) }]
+      : [],
+  );
 }

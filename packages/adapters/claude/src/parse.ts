@@ -259,8 +259,12 @@ function num(v: unknown): number {
 
 /* ---------- outbound (host → claude) ---------- */
 
-export function userMessageLine(text: string): string {
-  return JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n";
+/**
+ * A user turn for stdin. `synthetic`: the text is not the person's, so the line carries `isSynthetic: true` (recorded
+ * on 2.1.341: `fixtures/synthetic-user.jsonl`, docs/design/claude-stream-json.md "Outbound messages").
+ */
+export function userMessageLine(text: string, opts?: { synthetic?: boolean }): string {
+  return JSON.stringify({ type: "user", ...(opts?.synthetic ? { isSynthetic: true } : {}), message: { role: "user", content: text } }) + "\n";
 }
 
 /** Registers this host as the permission prompter. Must be sent once before the first user turn. */

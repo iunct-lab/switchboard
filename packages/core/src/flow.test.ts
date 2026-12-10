@@ -71,6 +71,14 @@ describe("flow", () => {
     expect(f.reviewRounds).toEqual([0, 0, 0]);
   });
 
+  test("userWaits counts the ## 判断待ち comments of the PBI and its Tasks, not a mention of them", () => {
+    const raw = madeUpPbi();
+    expect(flowOfPbi(raw, null).userWaits).toBe(1); // the PBI's one ask
+    raw.subIssues[1]!.comments.push(comment("10:55", "## 判断待ち\n進め方を選んでください"));
+    raw.subIssues[1]!.comments.push(comment("10:56", "本文に ## 判断待ち と書いただけ")); // the heading must start the comment
+    expect(flowOfPbi(raw, null).userWaits).toBe(2);
+  });
+
   test("user wait sums decision to answer", () => {
     expect(flowOfPbi(madeUpPbi(), null).userWaitMs).toBe(25 * MIN); // 判断待ち 10:50 → 回答 11:15
     const raw = madeUpPbi();
@@ -576,6 +584,10 @@ describe("flow view", () => {
       // the weeks of the 30 days (5 or 6, by the weekday), the request opened this week (or last) counted from the stored values
       expect(v.weeks.length).toBeGreaterThanOrEqual(5);
       expect(v.weeks.reduce((n, w) => n + w.requestOpened, 0)).toBe(1);
+      // the Story Points table of the repository's PBIs closed in the 45-day window (4 of the 5: the one 50 days ago is out); no run time is stored here
+      expect(v.estimates.map((e) => [e.repo, e.days, e.rows.map((r) => [r.storyPoints, r.count, r.outliers])])).toEqual([["o/r", 45, [[3, 4, 0]]]]);
+      expect(v.estimates[0]).toMatchObject({ within: 0, judged: 0 });
+      expect(v.outliers).toEqual([]);
       expect(issueSearches(calls)).toEqual([]);
       expect(calls.some((c) => c.includes("is:pr is:merged"))).toBe(true);
       expect(calls.some((c) => c.includes("search/commits") || c.includes("/pulls"))).toBe(false); // the screen does not read reverts
@@ -712,7 +724,7 @@ describe("flow view", () => {
     let t = 0;
     let reads = 0;
     let failing = true;
-    const view = (errors: FlowView["errors"]): FlowView => ({ days: 30, fetchedAt: t, current: summarize([]), previous: summarize([]), slowest: [], errors, unread: [], weeks: [] });
+    const view = (errors: FlowView["errors"]): FlowView => ({ days: 30, fetchedAt: t, current: summarize([]), previous: summarize([]), slowest: [], errors, unread: [], weeks: [], estimates: [], outliers: [] });
     const cache = new FlowCache(async () => { reads++; return view(failing ? [{ workspace: "app", message: "x" }] : []); }, () => "", 3_600_000, () => t);
     await cache.get();
     await cache.get();

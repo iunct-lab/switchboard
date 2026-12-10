@@ -249,6 +249,56 @@ export function excludeFiled(rows: Dep[], prs: OpenPr[], readers: VersionReader[
   return { rows: kept, filed: [...filed].map(([name, prs]) => ({ name, prs })) };
 }
 
+/** A row of a closed request's table: the package's name (before its `（`) and the candidate version. */
+export type DeclinedRow = { name: string; candidate: string };
+
+/**
+ * The rows of the table in a request's body that has a `パッケージ` and a `候補` column (`buildBody`'s table, or one
+ * written the same way). Anything else in the body is not read. No such table gives none.
+ */
+export function declinedRowsOf(body: string): DeclinedRow[] {
+  const rows: DeclinedRow[] = [];
+  let inTable = false;
+  let cols: { name: number; candidate: number } | null = null;
+  for (const line of body.split("\n")) {
+    const t = line.trim();
+    if (!t.startsWith("|")) {
+      inTable = false;
+      cols = null;
+      continue;
+    }
+    const cells = t.split("|").slice(1, -1).map((c) => c.trim());
+    if (!inTable) {
+      inTable = true;
+      const [name, candidate] = [cells.indexOf("パッケージ"), cells.indexOf("候補")];
+      cols = name >= 0 && candidate >= 0 ? { name, candidate } : null;
+      continue;
+    }
+    if (!cols || /^\|[-| :]+\|?$/.test(t)) continue;
+    const name = cells[cols.name]?.split("（")[0]?.trim() ?? "";
+    const candidate = cells[cols.candidate] ?? "";
+    if (name && candidate) rows.push({ name, candidate });
+  }
+  return rows;
+}
+
+/**
+ * Splits `rows` (after `excludeFiled`) into those a closed request declined and the others: a row with the same name and
+ * candidate as a row of a request closed as `not planned` is left out (the caller reads only those requests). A row with a
+ * vulnerability always stays, as in `excludeFiled`; a later candidate is a new row and stays.
+ */
+export function excludeDeclined(rows: Dep[], declined: Array<{ ref: string; rows: DeclinedRow[] }>): { rows: Dep[]; declined: Array<{ name: string; refs: string[] }> } {
+  const by = new Map<string, string[]>();
+  const kept = rows.filter((r) => {
+    if (r.reason.includes("脆弱性")) return true;
+    const refs = declined.filter((d) => d.rows.some((x) => x.name === r.name && x.candidate === r.candidate)).map((d) => d.ref);
+    if (!refs.length) return true;
+    by.set(r.name, [...new Set([...(by.get(r.name) ?? []), ...refs])]);
+    return false;
+  });
+  return { rows: kept, declined: [...by].map(([name, refs]) => ({ name, refs })) };
+}
+
 /** The conditions of an update for a bun repository (the sentence the scheduled checks used). */
 export const BUN_CONDITIONS =
   "候補の版は公開から 7 日以上経ったものだけ。bun install は --minimum-release-age=604800 を付ける。lockfile と package.json 以外は触らない。新しい依存を増やさない。postinstall を持つ依存は名前を挙げて別判断にし trustedDependencies に足さない。更新後に bun pm ls の差分を PR に貼る。major は 1 パッケージ 1 PR。";
@@ -258,11 +308,21 @@ export const UV_CONDITIONS =
   "候補の版は公開から 7 日以上経ったものだけ。uv.lock と pyproject.toml 以外は触らない。新しい依存を増やさない。更新後に uv tree の差分（増えた推移的依存）を PR に貼る。各ディレクトリのテストと CI の手順を通す。major は 1 パッケージ 1 PR。";
 
 /** `audits` are the lines of `## 出典` that say how the vulnerabilities were checked (one per tool run, or that it did not run). */
-export type BodySource = { now: Date; audits: string[]; filed: Array<{ name: string; prs: number[] }>; prsRead: boolean; unread?: string[] };
+export type BodySource = {
+  now: Date;
+  audits: string[];
+  filed: Array<{ name: string; prs: number[] }>;
+  prsRead: boolean;
+  unread?: string[];
+  /** The rows a closed request declined (`excludeDeclined`); `declinedRead` false when those requests could not be read. */
+  declined?: Array<{ name: string; refs: string[] }>;
+  declinedRead?: boolean;
+};
 
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 export const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 export const titleOf = (now: Date) => `依存の更新: ${ymd(now).slice(0, 7)}`;
+const declinedLine = (d: { name: string; refs: string[] }) => `既出: ${d.name}（${d.refs.join("・")} で やらない）`;
 
 /** The request's body: `## 要望` (the table), `## 出典`, `## 更新の条件` (the tool's sentence, then the repository's own). */
 export function buildBody(rows: Dep[], source: BodySource, conditions: string[]): string {
@@ -273,7 +333,9 @@ export function buildBody(rows: Dep[], source: BodySource, conditions: string[])
   for (const u of source.unread ?? []) lines.push(`既出の確認が一部できない: ${u}（GitHub が差分を省いた）。`);
   if (source.unread?.length) lines.push("");
   for (const f of source.filed) lines.push(`既出: ${f.name}（${f.prs.map((n) => `#${n}`).join("、")} が扱っている）`);
-  if (source.filed.length) lines.push("");
+  for (const d of source.declined ?? []) lines.push(declinedLine(d));
+  if (source.filed.length || source.declined?.length) lines.push("");
+  if (source.declinedRead === false) lines.push("既出の確認が一部できない: 閉じた要望を読めなかった", "");
   lines.push("## 出典", "", "- 誰の言葉: 定期の検査", `- いつ: ${ymd(source.now)}`, "- 経路: 定期実行（ops-kit deps-check --file-request）", ...source.audits.map((a) => `- 検査: ${a}`), "", "## 更新の条件", "");
   for (const c of conditions) lines.push(`- ${c}`);
   return lines.join("\n") + "\n";
@@ -298,6 +360,8 @@ export interface DepsCheckDeps {
   openPrs: () => Promise<OpenPr[] | null>;
   /** The open requests (`ref` is `#N`, or the id the app gave one it has not numbered yet). */
   openRequests: () => Promise<Array<{ ref: string; title: string }>>;
+  /** The closed requests closed as `not planned` and their dependency rows (`ref` is `#N`); null = could not be read. */
+  declinedRequests: () => Promise<Array<{ ref: string; rows: DeclinedRow[] }> | null>;
   /** Files a request; returns the line of the output that names it (`#N` when numbered), or null. */
   fileRequest: (title: string, body: string) => Promise<string | null>;
   comment: (ref: string, body: string) => Promise<void>;
@@ -582,23 +646,27 @@ export async function depsCheck(opts: DepsCheckOptions, deps: DepsCheckDeps): Pr
   }
   for (const n of notes) deps.out(n);
   const prs = rows.length ? await deps.openPrs() : [];
+  const declinedAll = rows.length ? await deps.declinedRequests() : [];
   const split = excludeFiled(rows, prs ?? []);
+  const left = excludeDeclined(split.rows, declinedAll ?? []);
   const unread = (prs ?? []).flatMap((p) => (p.unread ?? []).map((path) => `#${p.number} の ${path}`));
-  const source: BodySource = { now, audits, filed: split.filed, prsRead: prs !== null, unread };
+  const source: BodySource = { now, audits, filed: split.filed, prsRead: prs !== null, unread, declined: left.declined, declinedRead: declinedAll !== null };
   const conditions = [...used.map((e) => e.conditions), ...opts.extraConditions];
   // a place whose vulnerabilities were not checked is in the summary too, so "脆弱性 0 件" is not read as "checked, none"
-  const summary = `outdated ${outdatedCount} 件、脆弱性 ${auditCount} 件${unaudited.length ? `（${unaudited.join("、")} は未検査）` : ""}、条件に当たる ${split.rows.length} 件、既出 ${split.filed.length} 件`;
-  const hit = split.rows.length > 0;
+  const summary = `outdated ${outdatedCount} 件、脆弱性 ${auditCount} 件${unaudited.length ? `（${unaudited.join("、")} は未検査）` : ""}、条件に当たる ${left.rows.length} 件、既出 ${split.filed.length + left.declined.length} 件`;
+  const hit = left.rows.length > 0;
   if (!hit) {
     deps.out(`deps-check: 当たらない（${summary}）`);
     for (const f of split.filed) deps.out(`既出: ${f.name}（${f.prs.map((n) => `#${n}`).join("、")} が扱っている）`);
+    for (const d of left.declined) deps.out(declinedLine(d));
     // with no body, the part of the 既出 check that could not be done is said in the output
     for (const u of unread) deps.out(`既出の確認が一部できない: ${u}（GitHub が差分を省いた）`);
     if (!prs) deps.out("既出の確認なし（開いた PR を読めなかった）");
+    if (declinedAll === null) deps.out("既出の確認が一部できない: 閉じた要望を読めなかった");
     if (opts.fileRequest) deps.out("要望: 当たらないので起票しない");
     return 0;
   }
-  const body = buildBody(split.rows, source, conditions);
+  const body = buildBody(left.rows, source, conditions);
   deps.out(`deps-check: 当たった（${summary}）`);
   deps.out(body);
   if (!opts.fileRequest) return 1;

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { BacklogIssueDetail, BacklogItem } from "@switchboard/protocol";
-import { issuePageSections } from "./issuePage.ts";
+import type { BacklogIssueDetail, BacklogIssuePage, BacklogItem, FlowOutlier } from "@switchboard/protocol";
+import { issuePageSections, outlierOf } from "./issuePage.ts";
 import { IssueView, type IssueRead } from "./components/IssuePage.tsx";
 
 const SCRIPT = "<script>alert(1)</script>";
@@ -74,6 +74,7 @@ const PAGE: BacklogIssueDetail["page"] = {
     { number: 12, title: "二つ目", state: "OPEN", status: "Backlog" },
     { number: 13, title: "三つ目", state: "CLOSED", status: "Done" },
   ],
+  judgement: null,
 };
 // the fields of a list row that the state reads; the rest is not looked at
 const row = (over: Partial<BacklogItem>): BacklogItem => ({ number: 7, workspaceId: "ws_1", stage: "in-progress", decision: null, waits: [], waitsAt: null, activeTaskId: null, lastTask: null, replyWaiting: false, tasks: { total: 3, done: 1, doneAt: null }, prereqs: [], ...over }) as unknown as BacklogItem;
@@ -153,4 +154,65 @@ test("PBI page before the Task split (no child Issues): the basis is the SP's ow
   const s = issuePageSections(withPage({ stageTasks: [], children: [] }), noTasks, 0);
   expect(s.estimate).toBe("見込み 約 85 分");
   expect(s.state.at(-1)).toBe("実装の見込み: 約 85 分（55 分〜2.1 時間） — SP 5 の実績から。直近 45 日の 215 件から");
+});
+
+// the judgement of a closed PBI (the page's 状態 line): the same judgement as the flow's outliers, read from the page
+const JUDGED = (over: Partial<Extract<NonNullable<BacklogIssuePage["judgement"]>, { kind: "judged" }>>): NonNullable<BacklogIssuePage["judgement"]> => ({ kind: "judged", implementMs: 48 * MIN, p25: 28 * MIN, p50: 44 * MIN, p75: 68 * MIN, ratio: 1.1, outlier: false, count: 163, days: 45, ...over }) as NonNullable<BacklogIssuePage["judgement"]>;
+const closedWith = (judgement: BacklogIssuePage["judgement"]) => withPage({ stageTasks: [], children: [], judgement });
+const OUTLIER: FlowOutlier = {
+  repo: "o/r", workspaceId: "ws_1", number: 7, title: "題", storyPoints: 5, closedAt: "2026-12-05T00:00:00Z",
+  judgement: JUDGED({ implementMs: 144 * MIN, ratio: 3.3, outlier: true }),
+  diffs: [
+    { key: "taskIssues", value: 4, median: 2 },
+    { key: "prs", value: 4, median: 2 },
+    { key: "reviews", value: 11, median: 4 },
+    { key: "implementLaunches", value: 2, median: 1 },
+    { key: "userWaits", value: 1, median: 0 },
+  ],
+};
+
+test("PBI page of a closed PBI inside the range: the judgement line has the implementation time, the estimate's range and the ratio, no outlier mark", () => {
+  const s = issuePageSections(closedWith(JUDGED({})), row({ stage: "in-progress" }), 0, null);
+  expect(s.judgement).toEqual({ outlier: false, line: "実装 48 分 · 見込み 約 44 分（28 分〜68 分） · 1.1 倍", diffs: null });
+  const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: closedWith(JUDGED({})) }, row: null, onBack: () => undefined }));
+  expect(out).toContain("1.1 倍");
+  expect(out).not.toContain('class="warn"');
+});
+
+test("PBI page of an outlier: the mark is the warn colour, and the line tells the counts against the same SP's median", () => {
+  const s = issuePageSections(closedWith(OUTLIER.judgement), row({ stage: "in-progress" }), 0, OUTLIER);
+  expect(s.judgement).toEqual({
+    outlier: true,
+    line: "実装 2.4 時間 · 見込み 約 44 分（28 分〜68 分） · 3.3 倍",
+    diffs: "同じ SP の中央値と比べて: Task 4（2） · PR 4（2） · レビュー 11（4） · 実装の起動 2（1） · 返事待ち 1（0）",
+  });
+  const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: closedWith(OUTLIER.judgement) }, row: null, outlier: OUTLIER, onBack: () => undefined }));
+  expect(out).toContain('<span class="warn">外れ</span>');
+  expect(out).toContain("同じ SP の中央値と比べて");
+});
+
+test("PBI page of an outlier the flow does not hold (unread or not listed): the mark and the line stay, the difference line is left out", () => {
+  const s = issuePageSections(closedWith(OUTLIER.judgement), row({ stage: "in-progress" }), 0, null);
+  expect(s.judgement).toMatchObject({ outlier: true, diffs: null });
+});
+
+test("PBI page of a closed PBI with no judgement: each reason is one line; none of the four is judged", () => {
+  const line = (judgement: BacklogIssuePage["judgement"]) => issuePageSections(closedWith(judgement), row({ stage: "in-progress" }), 0, null).judgement;
+  expect(line({ kind: "none", reason: "bundle", count: 9, days: 45 })).toEqual({ outlier: false, line: "実装の判定なし — 束の工程で進んだので判定しない", diffs: null });
+  expect(line({ kind: "none", reason: "no-points", count: 0, days: 45 })).toEqual({ outlier: false, line: "実装の判定なし — SP が無い", diffs: null });
+  expect(line({ kind: "none", reason: "no-actual", count: 3, days: 45 })).toEqual({ outlier: false, line: "実装の判定なし — 実装の工程の Task が無い", diffs: null });
+  expect(line({ kind: "none", reason: "few", count: 4, days: 45 })).toEqual({ outlier: false, line: "実装の判定なし — SP 5 の実績が 4 件", diffs: null });
+  // a PBI that is not closed has no judgement: no line
+  expect(issuePageSections(withPage(PAGE), row({ stage: "in-progress" }), 0, OUTLIER).judgement).toBeNull();
+});
+
+test("the flow's record of an outlier's page: found through any workspace of the repository (the flow names the first one), not another repository's same number", () => {
+  const of = (repo: string, workspaceId: string, number: number) => ({ ...OUTLIER, repo, workspaceId, number });
+  const view = { outliers: [of("acme/other", "ws_other", 12), of("Acme/App", "ws_first", 12)] };
+  // the page's own workspace is the one the flow names
+  expect(outlierOf(view, "ws_first", 12, "https://github.com/acme/app/issues/12")?.repo).toBe("Acme/App");
+  // a second workspace of the same repository: the Issue's URL names the repository
+  expect(outlierOf(view, "ws_second", 12, "https://github.com/acme/app/issues/12")?.repo).toBe("Acme/App");
+  expect(outlierOf(view, "ws_second", 12, "https://github.com/acme/app-two/issues/12")).toBeNull();
+  expect(outlierOf(view, "ws_second", 13, "https://github.com/acme/app/issues/13")).toBeNull();
 });

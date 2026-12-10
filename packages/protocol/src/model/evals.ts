@@ -168,7 +168,7 @@ export const EvalsListRow = z.object({
   subagentEffort: z.string().nullable(),
   rules: z.object({ toolCalls: z.number(), toolFailures: z.number(), errors: z.number(), userInstructions: z.number(), stops: z.number(), /** the stops whose reason is `decision`: with `userInstructions`, how often the person had to step in */ decisionStops: z.number(), lastEnd: z.enum(["ok", "error", "aborted"]).nullable(), daemonStops: z.number(), lastCutByDaemon: z.boolean() }).nullable(),
   /** `ts`: when the judge row was written (`task_evals.ts`) — the weekly sample picks by it. */
-  judge: z.object({ average: z.number(), scores: z.record(z.string(), z.number()), rubric: z.string(), by: z.string(), ts: z.number() }).nullable(),
+  judge: z.object({ average: z.number(), min: z.number(), scores: z.record(z.string(), z.number()), rubric: z.string(), by: z.string(), ts: z.number() }).nullable(),
   human: z.object({ rating: z.number(), comment: z.string() }).extend(HumanAnswers.shape).nullable(),
 });
 export type EvalsListRow = z.infer<typeof EvalsListRow>;
@@ -241,8 +241,8 @@ export type EvalsSampleRow = z.infer<typeof EvalsSampleRow>;
 /**
  * The Insights summary: what is asked to be rated this week (`sample`: the requests closed and the tasks judged in the
  * week before `weekStart`, the Monday 0:00 UTC of now — the ones the person stepped into most first), how far the
- * person's rating sits from the judge's average over every task that has both (`gap`: human − judge, mean to one
- * decimal, null when none), and how often each stage was chosen in the request evaluations since `stages.from`
+ * person's rating sits from the judge's average and from its lowest criterion over every task that has both (`gap`: human − judge,
+ * mean to one decimal, and `minMean` against the lowest, null when none), and how often each stage was chosen in the request evaluations since `stages.from`
  * (the last 4 weeks; every stage has a row, `examples` newest first, at most 5). Counted on every read, not stored.
  */
 export const EvalsSummary = z.object({
@@ -252,6 +252,8 @@ export const EvalsSummary = z.object({
   gap: z.object({
     count: z.number(),
     mean: z.number().nullable(),
+    /** The person's rating minus the judge's lowest criterion score, averaged over the same tasks as `mean` (to one decimal, null when none). */
+    minMean: z.number().nullable(),
     /** The judge's `intent` score averaged over the tasks the person answered "partial" or "wrong" to the intent question (a row without an `intent` score is not counted). */
     intent: z.object({ count: z.number(), mean: z.number().nullable() }),
     /** The judge's `minimal` score averaged over the tasks the person answered "some" to the complexity or the detour question. */

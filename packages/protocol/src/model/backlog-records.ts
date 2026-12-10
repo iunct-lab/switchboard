@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { BacklogSyncInfo } from "./backlog.ts";
 import { BacklogAction, TaskStatus } from "./shared.ts";
+import { FlowJudgement } from "./flow.ts";
 
 /**
  * Where a stored backlog record comes from: one repository of one service. The Issue number alone is not an id —
@@ -184,6 +185,8 @@ export const BacklogIssuePage = z.object({
   /** `runMs`: the Task's run time (its turns, the wait between them left out); `openSince`: when its running turn began (ms), null when none runs. */
   stageTasks: z.array(z.object({ id: z.string(), title: z.string(), status: TaskStatus, action: BacklogAction.nullable(), createdAt: z.number(), runMs: z.number(), openSince: z.number().nullable() })),
   children: z.array(z.object({ number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]), status: z.string().nullable() })),
+  /** A closed PBI's implementation time against its Story Points' closed PBIs (the same judgement as the flow's outliers); null for any other Issue. */
+  judgement: FlowJudgement.nullable(),
 });
 export type BacklogIssuePage = z.infer<typeof BacklogIssuePage>;
 

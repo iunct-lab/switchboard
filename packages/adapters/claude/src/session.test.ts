@@ -3,8 +3,10 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { QUESTION_DEFERRED_REPLY, type AgentEvent } from "@switchboard/protocol";
+import { AgentEvent, QUESTION_DEFERRED_REPLY } from "@switchboard/protocol";
 import { accountName, claudeSessionExists, createClaudeAdapter, telemetryEnv } from "./index.ts";
+import { createClaudeParser, userMessageLine } from "./parse.ts";
+import { assertRecordings, recordingText, skipRecordings } from "../../../../scripts/recordings.ts";
 
 describe("claudeSessionExists", () => {
   test("finds <id>.jsonl under any project folder; false when missing or there is no projects folder", () => {
@@ -161,6 +163,67 @@ describe("question tool", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("synthetic user lines", () => {
+  test("synthetic: the start prompt and a send with the option write isSynthetic: true on their user lines; a send without it writes none", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sb-claude-synthetic-"));
+    const got = join(dir, "stdin.jsonl");
+    const bin = join(dir, "claude");
+    // keeps everything it is sent until stdin closes
+    writeFileSync(bin, `#!/bin/sh\ncat > "${got}"\n`);
+    chmodSync(bin, 0o755);
+    try {
+      const s = createClaudeAdapter({ bin }).start({ cwd: dir, scope: [dir], prompt: "from the daemon", synthetic: true }, () => {});
+      s.send("typed by the person");
+      s.send("from another task", undefined, { synthetic: true });
+      await s.close();
+      await s.exited;
+      const users = readFileSync(got, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((m) => m.type === "user");
+      expect(users.map((m) => [m.message.content, "isSynthetic" in m ? m.isSynthetic : "absent"])).toEqual([
+        ["from the daemon", true],
+        ["typed by the person", "absent"],
+        ["from another task", true],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(skipRecordings("packages/adapters/claude/fixtures/synthetic-user.jsonl"))("synthetic: the recording (Claude Code 2.1.341, haiku, 2026-12-10) — a note mid-turn stays in the turn, a note after a result starts a turn, and the line is the one userMessageLine writes", () => {
+    const rel = "packages/adapters/claude/fixtures/synthetic-user.jsonl";
+    assertRecordings(rel);
+    const lines = recordingText(rel).split("\n").filter(Boolean);
+    const sent = lines.filter((l) => l.startsWith("> ") && l.includes('"isSynthetic"'));
+    expect(sent).toHaveLength(2);
+    const [mid, afterResult] = sent;
+    // byte-for-byte what the recording sent (the "> " line)
+    const content = (l: string) => JSON.parse(l.slice(2)).message.content as string;
+    expect(userMessageLine(content(mid!), { synthetic: true }).trim()).toBe(mid!.slice(2));
+    expect(userMessageLine(content(afterResult!), { synthetic: true }).trim()).toBe(afterResult!.slice(2));
+    // the wire lines by position: the stdout ones, in order, with the sent ones among them
+    const out = lines.filter((l) => !l.startsWith("> "));
+    const at = (l: string) => lines.indexOf(l);
+    const isResult = (l: string) => l.includes('"type":"result"');
+    const isInit = (l: string) => l.includes('"subtype":"init"');
+    const midAt = at(mid!);
+    const firstResultAfterMid = lines.findIndex((l, i) => i > midAt && !l.startsWith("> ") && isResult(l));
+    // mid-turn: no new init between the note and the turn's result (the turn carried on)
+    expect(lines.slice(midAt + 1, firstResultAfterMid).some((l) => !l.startsWith("> ") && isInit(l))).toBe(false);
+    expect(JSON.parse(lines[firstResultAfterMid]!).result).toContain("MANGO");
+    // after a result: the note starts a new turn (a new init, then the result)
+    const afterAt = at(afterResult!);
+    const initAfter = lines.findIndex((l, i) => i > afterAt && !l.startsWith("> ") && isInit(l));
+    const resultAfter = lines.findIndex((l, i) => i > afterAt && !l.startsWith("> ") && isResult(l));
+    expect(initAfter).toBeGreaterThan(-1);
+    expect(initAfter).toBeLessThan(resultAfter);
+    expect(JSON.parse(lines[resultAfter]!).result).toContain("KIWI");
+    // every stdout line parses into schema-valid events, and each turn ends ok
+    const p = createClaudeParser();
+    const events = out.flatMap((l) => p.feed(l));
+    for (const e of events) AgentEvent.parse(e);
+    expect(events.filter((e) => e.t === "session.end").map((e) => (e.t === "session.end" ? e.status : ""))).toEqual(["ok", "ok", "ok", "ok"]);
   });
 });
 

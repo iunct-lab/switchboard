@@ -90,6 +90,16 @@ Only the main thread (the one without `parentThreadId`) decides the turn state a
 - Other server requests (`item/permissions/requestApproval`, other `mcpServer/elicitation/request` than the tool approval, `item/tool/call`, …) are answered with a JSON-RPC error `-32601`; the transcript gets a `status` note. They get mapped once a recording shows their shape.
 - Turns are serialized: the next `turn/start` / `turn/steer` is decided after the previous request was answered, and the turn id is taken from the `turn/start` **response** (which precedes `turn/started`). A `turn/steer` rejected because the turn just completed falls back to `turn/start`.
 
+## Sender marks on input (checked 2026-12-10, codex-cli 0.175.0)
+
+Codex has no per-message mark for a text the person did not type, so the adapter does not mark its turns (Claude Code's `isSynthetic`, docs/design/claude-stream-json.md). Checked on the generated protocol (`codex app-server generate-json-schema`, not a runtime recording):
+
+- `turn/start` params: `input` items have no origin field (the `UserInput` variants are text, image, local image, file id, URL, mention, skill, audio). Its optional `turnTrigger` (string or null) is "a source classification for the caller that starts this turn", and it is ignored when the request steers an active turn. Its values are not listed in the schema. `parentTurnId` / `rootTurnId` attribute delegated work to the turn that caused it. Switchboard sets none of them.
+- `turn/steer` params: `threadId`, `expectedTurnId`, `input`, `clientUserMessageId`. No source field.
+- `thread/start` has `threadSource` (an analytics classification of the thread), not a mark on a message.
+
+So Codex has no equivalent of `isSynthetic`. A text that is not the person's reaches Codex as an ordinary input item.
+
 ## Cost model
 
 The model is not on the wire in these recordings; the adapter uses the task's model, else `model = "…"` from `~/.codex/config.toml`, else leaves it unset. Codex reports **tokens only** (`inputTokens` incl. `cachedInputTokens`, `cacheWriteInputTokens`, `outputTokens`, `reasoningOutputTokens`). The adapter emits `usage(reported)` with `costUsd` unset; the ledger prices it from `pricing.json` (2026-09-06). The subscription's real constraint is `account/rateLimits/updated` (`usedPercent`, `resetsAt`, `planType`).

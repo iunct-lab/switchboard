@@ -319,7 +319,7 @@ describe("scheduler", () => {
       { taskId: "tsk_q_late", title: "tsk_q_late", runner: "claude", since: 2000, position: 2 },
     ]);
     expect(db.getTask("tsk_q_early")!.queuedAt).toBe(1000);
-    expect(db.takeQueued("tsk_q_early")).toEqual({ prompt: "first", attachmentIds: [], resume: false });
+    expect(db.takeQueued("tsk_q_early")).toEqual({ prompt: "first", attachmentIds: [], resume: false, synthetic: false });
     expect(db.takeQueued("tsk_q_early")).toBeNull();
     expect(db.takeQueued("tsk_q_none")).toBeNull();
     expect(sc.queue().queued).toEqual([{ taskId: "tsk_q_late", title: "tsk_q_late", runner: "claude", since: 2000, position: 1 }]);
@@ -698,6 +698,39 @@ describe("scheduler secret-scan", () => {
     scans.length = 0;
     await scanAllRepos({ workspaces: workspaces.slice(0, 1), metaPath: join(home, "meta"), gh, spawn, cursors: r.cursors });
     expect(scans.find((c) => c.at(-1) === "o/public")!.slice(3)).toEqual(["--since", new Date(1_000).toISOString(), "--recheck", "https://github.com/o/public/issues/1", "o/public"]);
+  });
+
+  test("secret-scan: a Switchboard-backlog workspace with no GitHub origin is a line of its own, not a failure", async () => {
+    scans.length = 0;
+    const path = join(home, "nogithub");
+    mkdirSync(path);
+    expect(Bun.spawnSync(["git", "init", "-q", path]).exitCode).toBe(0); // a real checkout with no origin
+    const r = await scanAllRepos({ workspaces: [{ name: "nogithub", path, backlog: "switchboard" }], metaPath: join(home, "meta"), gh, spawn });
+    expect(r.summary).toEqual({ repos: 0, hits: 0, failed: 0 });
+    expect(r.lines).toEqual(["nogithub: 対象外（GitHub のリポジトリが無い）"]);
+    expect(scans).toHaveLength(0);
+  });
+
+  test("secret-scan: a Switchboard-backlog workspace whose checkout is gone is still a failure", async () => {
+    scans.length = 0;
+    const path = join(home, "moved-away"); // never created: whether it had a GitHub origin is not known
+    const r = await scanAllRepos({ workspaces: [{ name: "moved", path, backlog: "switchboard" }], metaPath: join(home, "meta"), gh, spawn });
+    expect(r.summary).toEqual({ repos: 0, hits: 0, failed: 1 });
+    expect(r.lines).toEqual(["moved: 検査できなかった（リポジトリを特定できない）"]);
+  });
+
+  test("secret-scan: a Switchboard-backlog workspace whose origin is GitHub is scanned as that repository", async () => {
+    scans.length = 0;
+    const path = join(home, "sbgh");
+    mkdirSync(path);
+    expect(Bun.spawnSync(["git", "init", "-q", path]).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-C", path, "remote", "add", "origin", "https://github.com/o/sbgh.git"]).exitCode).toBe(0);
+    repoOfPath[path] = "o/sbgh";
+    answers["o/sbgh"] = { code: 0, stdout: "hits: 0 / scanned: 3\n", stderr: "" };
+    const r = await scanAllRepos({ workspaces: [{ name: "sbgh", path, backlog: "switchboard" }], metaPath: join(home, "meta"), gh, spawn });
+    expect(scans.map((c) => c.at(-1))).toEqual(["o/sbgh"]);
+    expect(r.lines).toEqual(["o/sbgh: 0 件（scanned 3）"]);
+    expect(r.summary).toEqual({ repos: 1, hits: 0, failed: 0 });
   });
 
   test("secret-scan: the note says how to clean up each kind and carries no value", async () => {

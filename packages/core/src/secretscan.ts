@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ScanCursors } from "@switchboard/protocol";
 import { CONFIG_FILE, publicCopyOf } from "../../../ops-kit/src/config.ts";
 import { type GhRunner, repoOf } from "./backlog-gh.ts";
+import { repoOfRemote } from "./flow.ts";
 
 /** Runs a command to the end; a command that cannot start answers like a failed one. */
 export type Spawn = (cmd: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -51,6 +52,21 @@ export function remedyLines(hits: readonly string[]): string[] {
 }
 
 /**
+ * True when git says the checkout has no `origin` (exit 2) or names one that is not a GitHub repository. Anything else
+ * that leaves the origin unknown is false, and the repository is looked up as before: a folder that is missing or is not
+ * a checkout (git's other exits), no git on the host.
+ */
+function originIsNotGithub(path: string): boolean {
+  try {
+    const r = Bun.spawnSync(["git", "-C", path, "remote", "get-url", "origin"], { stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode === 0) return repoOfRemote(r.stdout.toString()) === null;
+    return r.exitCode === 2; // "No such remote"
+  } catch {
+    return false; // no git on this host
+  }
+}
+
+/**
  * The counts of one firing: `repos` = repositories identified from the workspaces (a repository whose scan then
  * failed counts here too), `hits`, `failed` = scans that failed plus workspaces whose repository could not be identified.
  */
@@ -70,9 +86,11 @@ export interface ScanSummary {
  * A repository with a cursor is read from its time on (`--since`) and its earlier hits read again (`--recheck`); the
  * time is taken before the scan starts, so what is written during it is read again next time, never missed. A
  * repository that was not checked this time (its scan failed, or its workspace's repository could not be identified)
- * keeps its old cursor; one without a cursor is read whole.
+ * keeps its old cursor; one without a cursor is read whole. A workspace whose backlog is kept in Switchboard and whose
+ * checkout's `origin` is not a GitHub repository (or missing) has no GitHub Issues or PRs here: it is a line of its own
+ * and not a failure.
  */
-export async function scanAllRepos(opts: { workspaces: Array<{ name: string; path: string }>; metaPath: string; gh: GhRunner; spawn?: Spawn; cursors?: ScanCursors; now?: () => number }): Promise<{ lines: string[]; summary: ScanSummary; cursors: ScanCursors }> {
+export async function scanAllRepos(opts: { workspaces: Array<{ name: string; path: string; backlog?: "github" | "switchboard" }>; metaPath: string; gh: GhRunner; spawn?: Spawn; cursors?: ScanCursors; now?: () => number }): Promise<{ lines: string[]; summary: ScanSummary; cursors: ScanCursors }> {
   const spawn = opts.spawn ?? runSpawn;
   const now = opts.now ?? Date.now;
   const cursors: ScanCursors = { ...opts.cursors };
@@ -80,6 +98,10 @@ export async function scanAllRepos(opts: { workspaces: Array<{ name: string; pat
   const failed: string[] = [];
   const repos = new Set<string>();
   for (const ws of opts.workspaces) {
+    if (ws.backlog === "switchboard" && originIsNotGithub(ws.path)) {
+      lines.push(`${ws.name}: 対象外（GitHub のリポジトリが無い）`);
+      continue;
+    }
     try {
       repos.add((await repoOf(opts.gh, ws.path)).repo);
       // the checkout's own file only: one found further up belongs to another tree

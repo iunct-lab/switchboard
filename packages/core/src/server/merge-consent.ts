@@ -27,6 +27,12 @@ export const ownReposOf = (sc: Pick<ServerContext, "db" | "originRepoOf">, task:
 
 type ConsentContext = Pick<ServerContext, "db" | "originRepoOf" | "grantHeadOf" | "adapterMap" | "settings" | "choiceOf" | "suggestDir" | "judgeStop" | "tasks" | "pendingConsent" | "pricingTable" | "readModel" | "loginKindOf">;
 
+/**
+ * The line a read of a person's reply writes to the task's conversation, by its outcome. A tool that groups the past
+ * replies by these lines names the prefixes here and does not write the sentences itself.
+ */
+export const CONSENT_SAID = { recorded: "返信を許可として記録しました", failed: "返信から許可を読めませんでした", tooLong: "文が長すぎて許可を読めませんでした" } as const;
+
 /** How long the check waits for the read of `taskId`'s reply: twice the setting's turn time (the configured runner, then the fallback), up to `CONSENT_WAIT_CAP_MS`. */
 export const consentWaitMs = (sc: Pick<ServerContext, "settings">): number => Math.min(2 * sc.settings().judgeAndChoice.judgeTimeoutMs, CONSENT_WAIT_CAP_MS);
 
@@ -82,7 +88,7 @@ export function readyConsent(sc: ConsentContext, task: Task, text: string, read?
     const why = (e: unknown) => String((e as Error).message ?? e).replace(/\s+/g, " ").slice(0, 120);
     // a text past the reader's limit is not read (`readConsent`): said, so the person knows to say it shorter
     if (words.trim().length > CONSENT_CHARS.said) {
-      say("文が長すぎて許可を読めませんでした。短く言い直すか、決まった文で送ってください");
+      say(`${CONSENT_SAID.tooLong}。短く言い直すか、決まった文で送ってください`);
       return;
     }
     let grants: Awaited<ReturnType<typeof readConsent>>;
@@ -94,7 +100,7 @@ export function readyConsent(sc: ConsentContext, task: Task, text: string, read?
       };
       grants = (await readConsent({ said: words, asked, requested, numbersFrom: read?.full }, { adapters: sc.adapterMap, settings: { ...cfg, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback"), timeoutMs: jc.judgeTimeoutMs }));
     } catch (e) {
-      if (!sc.judgeStop.signal.aborted) say(`返信から許可を読めませんでした（${why(e)}）。決まった文でも送れます`);
+      if (!sc.judgeStop.signal.aborted) say(`${CONSENT_SAID.failed}（${why(e)}）。決まった文でも送れます`);
       return;
     }
     if (sc.judgeStop.signal.aborted || !grants.length) return;
@@ -107,7 +113,7 @@ export function readyConsent(sc: ConsentContext, task: Task, text: string, read?
         const head = rows.find((r) => r.kind === g.kind && r.target === g.target && r.change === (g.change === true))?.head;
         return `${SAID(g)}（${head ? `head ${head.slice(0, 7)}` : "head を読めず、まだ通りません"}）`;
       });
-      say(`返信を許可として記録しました: ${lines.join("、")}`);
+      say(`${CONSENT_SAID.recorded}: ${lines.join("、")}`);
     } catch (e) {
       // read, but the record failed: said as such, not as a read that failed
       if (!sc.judgeStop.signal.aborted) say(`返信から読んだ許可を記録できませんでした（${why(e)}）。決まった文でも送れます`);

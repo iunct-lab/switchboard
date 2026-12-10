@@ -10,6 +10,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { AgentEvent, McpServerConfig, PermissionDecision, StagedChange, StopRecord, Task } from "@switchboard/protocol";
 import { z } from "zod";
 import { lastAttempt, RETRY_DELAYS_MS, StopReport } from "./stops.ts";
+import type { RetryPlan } from "./stop-retry.ts";
 
 /**
  * Workspace MCP (proposal §3; per-task tokens are its local API auth).
@@ -98,7 +99,7 @@ export interface TaskBridge {
   /** Raise permission.ask on the task and resolve with the user's decision (or a Knowledge allow rule the user wrote). */
   askPermission(taskId: string, ask: Omit<Extract<AgentEvent, { t: "permission.ask" }>, "t" | "id">): Promise<PermissionDecision>;
   /** Record a stop the runner reported; refused when it reserves a retry the rule does not allow. */
-  recordStop(taskId: string, report: StopReport, by?: "runner" | "daemon"): { ok: true } | { ok: false; why: string };
+  recordStop(taskId: string, report: StopReport, by?: "runner" | "daemon"): { ok: true; retry?: RetryPlan } | { ok: false; why: string };
   /** The task's stop `reportId` as last recorded. */
   stopOf(taskId: string, reportId: string): StopRecord | undefined;
   /** Staged writes: nothing here touches the repository until the user applies it in the UI. */
@@ -832,11 +833,14 @@ export class WorkspaceMcp {
       async ({ text, stop }) => {
         if (!text && !stop) return { content: [{ type: "text", text: "text or stop is required" }], isError: true };
         if (text) this.bridge.record(taskId, { t: "message.delta", role: "assistant", text });
+        let reply = "noted";
         if (stop) {
           const r = this.bridge.recordStop(taskId, stop, "runner");
           if (!r.ok) return { content: [{ type: "text", text: r.why }], isError: true };
+          // the app sends the continuation once the interval has passed (stop-retry.ts): the runner ends its turn now
+          if (r.retry) reply = `アプリが ${r.retry.delayMs / 1000} 秒後に続きを送る（再試行 ${r.retry.attempt} 回目、残り ${r.retry.left} 回）。このターンを終えてください`;
         }
-        return { content: [{ type: "text", text: "noted" }] };
+        return { content: [{ type: "text", text: reply }] };
       },
     );
 

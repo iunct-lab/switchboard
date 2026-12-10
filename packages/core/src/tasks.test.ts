@@ -22,7 +22,7 @@ import { grantRecorder } from "./server/task-hooks.ts";
  * A lingering runner like `claude -p --input-format stream-json`: the first turn ends, the process stays, and the test
  * starts the next turn on the runner's own (what a background job's notification does) through `emit`.
  */
-type Fake = { emit: (ev: AgentEvent) => void; closes: number; exit: (code: number | null) => void; sent: string[]; prompt?: string };
+type Fake = { emit: (ev: AgentEvent) => void; closes: number; exit: (code: number | null) => void; sent: string[]; prompt?: string; abortEmits?: AgentEvent[] };
 function fakeAdapter(fakes: Fake[]): RunnerAdapter {
   return {
     id: "claude",
@@ -41,7 +41,10 @@ function fakeAdapter(fakes: Fake[]): RunnerAdapter {
       const session: RunnerSession = {
         send: (text) => void fake.sent.push(text),
         respondPermission: () => undefined,
-        abort: async () => resolveExit(null),
+        abort: async () => {
+          for (const ev of fake.abortEmits ?? []) emit(ev); // what the runner reports for the turn it cut, before it exits
+          resolveExit(null);
+        },
         close: async () => {
           fake.closes++;
           resolveExit(0);
@@ -653,6 +656,27 @@ describe("background jobs of a task whose turn ended", () => {
     await sleep(5);
     expect(db.getTask(t.id)).toMatchObject({ status: "aborted", background: null });
     expect(told).toEqual([t.id]);
+  });
+
+  test("an abort whose runner ends the cut turn as an error ends the task aborted", async () => {
+    const t = await finishedTask();
+    fakes[0]!.emit({ t: "session.start", runner: "claude", runnerSessionId: "s", cwd: "/" });
+    expect(db.getTask(t.id)!.status).toBe("running");
+    fakes[0]!.abortEmits = [{ t: "session.end", status: "error", summary: "interrupted" }];
+    const back = await tasks.abort(t.id);
+    expect(back.status).toBe("aborted");
+    expect(db.getTask(t.id)!.status).toBe("aborted");
+    expect(ends.at(-1)?.turn.end.status).toBe("aborted");
+  });
+
+  test("an abort that races a turn ending ok returns the finished task", async () => {
+    const t = await finishedTask();
+    fakes[0]!.emit({ t: "session.start", runner: "claude", runnerSessionId: "s", cwd: "/" });
+    expect(db.getTask(t.id)!.status).toBe("running");
+    fakes[0]!.abortEmits = [{ t: "session.end", status: "ok", summary: "finished first" }];
+    const back = await tasks.abort(t.id);
+    expect(back.status).toBe("done");
+    expect(db.getTask(t.id)!.status).toBe("done");
   });
 
   test("a runner that exits while the task waits on jobs ends it as done and tells the listeners", async () => {

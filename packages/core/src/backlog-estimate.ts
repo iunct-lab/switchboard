@@ -5,13 +5,15 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { spread, type Spread } from "./flow.ts";
+import { median, spread, type Spread } from "./flow.ts";
 import { implementTimes } from "./db/issue-work.ts";
 
 /** The closed PBIs read for the actuals are the last this many days; the flow report's `--days 45` is the same window. */
 export const ESTIMATE_DAYS = 45;
 /** Fewer closed PBIs with the same Story Points than this: no estimate, only the count. */
 export const ESTIMATE_MIN = 5;
+/** A closed PBI is an outlier when its implementation took more than this times the median of its Story Points (exactly this is within). */
+export const OUTLIER_RATIO = 2;
 
 /** A closed PBI's actual: its implementation run time, its split-into-Tasks run time (`splitMs`, 0 = not split), and how many Task Issues it was split into (0 = not split). */
 export type PbiActual = { number: number; storyPoints: number; taskIssues: number; implementMs: number; splitMs: number };
@@ -69,6 +71,42 @@ export type OpenPbi = { number: number; storyPoints: number | null; taskCount: n
 /** What `estimatesOf` gives an open PBI: its estimate, and its implementation's run time so far (`elapsed`, null = no implementation Task ran). */
 export type ItemEstimate = Estimate & { elapsed: { runMs: number; openSince: number | null } | null };
 
+/**
+ * An open or closed PBI judged against the closed PBIs of its Story Points: `judged` with the median and p25–p75 of their
+ * implementation run time, the ratio of its own to the median, and whether it is an outlier; otherwise `none` with the reason.
+ * `bundled`: the PBI was worked in a bundle Task (its run time is not its own). Pure: the caller reads the actuals.
+ */
+export type Judgement =
+  | { kind: "judged"; implementMs: number; p25: number; p50: number; p75: number; ratio: number; outlier: boolean; count: number; days: number }
+  | { kind: "none"; reason: "bundle" | "no-points" | "no-actual" | "few"; count: number; days: number };
+
+export function judgeOf(baselines: SpBaseline[], storyPoints: number | null, implementMs: number, bundled: boolean): Judgement {
+  const base = storyPoints === null ? undefined : baselines.find((b) => b.storyPoints === storyPoints);
+  const count = base?.count ?? 0;
+  if (bundled) return { kind: "none", reason: "bundle", count, days: ESTIMATE_DAYS };
+  if (storyPoints === null) return { kind: "none", reason: "no-points", count: 0, days: ESTIMATE_DAYS };
+  if (implementMs === 0) return { kind: "none", reason: "no-actual", count, days: ESTIMATE_DAYS };
+  if (!base || count < ESTIMATE_MIN) return { kind: "none", reason: "few", count, days: ESTIMATE_DAYS };
+  const s = base.implementMs;
+  const ratio = implementMs / s.p50!;
+  return { kind: "judged", implementMs, p25: s.p25!, p50: s.p50!, p75: s.p75!, ratio, outlier: ratio > OUTLIER_RATIO, count, days: ESTIMATE_DAYS };
+}
+
+/** The judged PBIs among `js`: how many had a ratio from half to twice the median (both ends in), of how many were judged. */
+export function withinShare(js: Judgement[]): { within: number; judged: number } {
+  const judged = js.filter((j): j is Extract<Judgement, { kind: "judged" }> => j.kind === "judged");
+  return { within: judged.filter((j) => j.ratio >= 1 / OUTLIER_RATIO && j.ratio <= OUTLIER_RATIO).length, judged: judged.length };
+}
+
+/** What a PBI's work counts, to set against the same Story Points' median: Task Issues, PRs, review rounds, implementation launches, and the waits for the person. */
+export type PbiProfile = { taskIssues: number; prs: number; reviews: number; implementLaunches: number; userWaits: number };
+const PROFILE_KEYS: Array<keyof PbiProfile> = ["taskIssues", "prs", "reviews", "implementLaunches", "userWaits"];
+
+/** Each count of `of` with the median of the same count over `same` (the PBIs of its Story Points); null when `same` is empty. */
+export function profileDiffs(of: PbiProfile, same: PbiProfile[]): Array<{ key: keyof PbiProfile; value: number; median: number | null }> {
+  return PROFILE_KEYS.map((key) => ({ key, value: of[key], median: median(same.map((p) => p[key])) }));
+}
+
 /** The actuals of the closed PBIs that have Story Points and an implementation run time (`times`: `implementTimes`); the others are no actual. */
 export function actualsOf(closed: ClosedPbi[], times: Map<number, { implementMs: number; splitMs: number }>): PbiActual[] {
   return closed.flatMap((p) => {
@@ -78,12 +116,21 @@ export function actualsOf(closed: ClosedPbi[], times: Map<number, { implementMs:
 }
 
 /**
- * The estimates of the open PBIs of one workspace. The actuals are the closed PBIs' implementation run time (`implementTimes`,
+ * The actuals of the closed PBIs of these workspaces (`actualsOf` over `implementTimes`), and the run times of the closed PBIs
+ * and of `others` (the open PBIs' numbers, for their own `elapsed`). The window (`ESTIMATE_DAYS`) is the caller's: `closed` is the window.
+ */
+export function closedActuals(sqlite: Database, workspaceIds: string[], closed: ClosedPbi[], others: number[] = []): { actuals: PbiActual[]; times: ReturnType<typeof implementTimes> } {
+  const times = implementTimes(sqlite, workspaceIds, [...closed.map((p) => p.number), ...others]);
+  return { actuals: actualsOf(closed, times), times };
+}
+
+/**
+ * The estimates of the open PBIs of one workspace. The actuals are the closed PBIs' implementation run time (`closedActuals`,
  * a closed PBI with none is no actual); `elapsed` is the open PBI's own. Reads only.
  */
 export function estimatesOf(sqlite: Database, workspaceId: string, closed: ClosedPbi[], open: OpenPbi[]): Map<number, ItemEstimate> {
-  const times = implementTimes(sqlite, [workspaceId], [...closed, ...open].map((p) => p.number));
-  const baselines = spBaselines(actualsOf(closed, times));
+  const { actuals, times } = closedActuals(sqlite, [workspaceId], closed, open.map((p) => p.number));
+  const baselines = spBaselines(actuals);
   return new Map(open.map((p) => {
     const t = times.get(p.number);
     const elapsed = t && (t.implementMs > 0 || t.openSince !== null) ? { runMs: t.implementMs, openSince: t.openSince } : null;

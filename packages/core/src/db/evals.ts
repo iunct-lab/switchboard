@@ -145,7 +145,7 @@ export class EvalQueries extends HistoryImportQueries {
         taskId: r.taskId, title: r.title, runner: r.runner, workspaceId: r.workspaceId, status: r.status, outcome: r.outcome, judgedResult: r.judgedResult, updatedAt: r.updatedAt, costUsd: r.costUsd,
         models: starts.get(r.taskId)?.models ?? [], efforts: starts.get(r.taskId)?.efforts ?? [], subagentEffort: r.subagentEffort,
         rules: rules ? { toolCalls: rules.metrics.toolCalls, toolFailures: rules.metrics.toolFailures, errors: rules.metrics.errors, userInstructions: rules.metrics.userInstructions, stops: rules.metrics.stops, decisionStops: rules.metrics.stopReasons.decision ?? 0, lastEnd: rules.metrics.lastEnd, daemonStops: rules.metrics.daemonStops, lastCutByDaemon: rules.metrics.lastCutByDaemon } : null,
-        judge: judge && values.length ? { average: Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 10) / 10, scores, rubric: judge.rubric, by: judge.by, ts: r.judgeTs ?? 0 } : null,
+        judge: judge && values.length ? { average: Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 10) / 10, min: Math.min(...values), scores, rubric: judge.rubric, by: judge.by, ts: r.judgeTs ?? 0 } : null,
         human: human ? { rating: human.rating, comment: human.comment, intent: human.intent, complexity: human.complexity, detour: human.detour, value: human.value } : null,
       };
     });

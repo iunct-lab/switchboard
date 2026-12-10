@@ -284,7 +284,7 @@ export const onGateLine = (line: string, i: Pick<BacklogItem, "number" | "autoHe
  * A Ready / in-progress PBI with a wait or a prerequisite not met: still open, not read, withdrawn,
  * in a cycle or not judged. backlog-next leaves it; its row's button does not.
  */
-const isWaiting = (i: BacklogItem) => i.waits.some((w) => w.state !== "met") || (!!i.waitsUntil && !i.waitsUntil.met) || i.prereqs.some((p) => p.state !== "met");
+export const isWaiting = (i: BacklogItem) => i.waits.some((w) => w.state !== "met") || (!!i.waitsUntil && !i.waitsUntil.met) || i.prereqs.some((p) => p.state !== "met");
 
 /**
  * The stages an automatic start of the item can start, as `candidates` chooses: one in progress goes on with 実装 when

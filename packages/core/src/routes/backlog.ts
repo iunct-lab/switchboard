@@ -17,6 +17,7 @@ import { appendCreated, entersQueueOnCreate, readQueue, saveQueue } from "../bac
 import { pendingRejection } from "../asks-rejected.ts";
 import { ACTION_FOR_STAGE, requestOf } from "../backlog-item.ts";
 import { turnTimes } from "../db/issue-work.ts";
+import { closedJudgement } from "../flow-outliers.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
 import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, canStartStoredBacklog } from "../backlog-stored.ts";
@@ -216,7 +217,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         // prerequisite holds no place, a place it kept out comes back, and the guard stops what the app just started
         // `unheld`: the PBIs whose claim the app does not count as work (a stage Task that ended left it); the guard counts the same
         const read = records ? await sc.storedBacklogReleased(ws) : null;
-        return records ? sc.json({ ...records, turns: read?.turns ?? [], unheld: read?.unheld ?? [] }) : sc.bad("まだ GitHub から取り込んでいません", 409);
+        // `replyWaiting`: the PBIs waiting for the person's reply, whose open PRs and In progress Tasks the guard does not count (the app's judgement leaves them out too)
+        return records ? sc.json({ ...records, turns: read?.turns ?? [], unheld: read?.unheld ?? [], replyWaiting: read?.replyWaiting ?? [] }) : sc.bad("まだ GitHub から取り込んでいません", 409);
       },
     },
     /**
@@ -276,7 +278,9 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         const projectFields = source && !syncsGithub(source) ? localProjectFields(ws.path, savedConfigFile(ws.id)) : detail.projectFields;
         // the base a change is judged and merged on: the branch, or where the local merges of it landed (landing.ts)
         const n = detail.issue.number;
-        const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, detail.issue.subIssues) } : null;
+        // a closed PBI's judgement is read only for one (an open PBI's page reads no closed PBIs)
+        const judged = asPage && detail.issue.state === "CLOSED" && detail.issue.labels.includes("type:pbi");
+        const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, detail.issue.subIssues), judgement: judged ? closedJudgement(sc.db, ws, n, Date.now()) : null } : null;
         return sc.json({ ...detail, projectFields, page, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null });
       },
       /**

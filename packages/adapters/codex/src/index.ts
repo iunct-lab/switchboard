@@ -540,9 +540,10 @@ class CodexSession implements RunnerSession {
     const thread = started?.thread;
     if (!thread) throw new Error(`${method} returned no thread`);
     this.threadId = thread.id;
-    // on Bedrock a usage without a model would be billed as the subscription: fall back to the model app-server runs
-    const model = this.opts.model ?? defaultModelFromConfig(this.o.codexHome);
-    this.parser.state.model = bedrockModelName(this.opts, model ?? (this.opts.bedrock ? started?.model : undefined));
+    // When the task names no model, use the one app-server says the thread runs (on every runner path, not only Bedrock:
+    // a usage without a model is priced as an estimate); config.toml is the fallback for a CLI that does not report one.
+    const model = this.opts.model ?? started?.model ?? defaultModelFromConfig(this.o.codexHome);
+    this.parser.state.model = bedrockModelName(this.opts, model);
     for (const ev of this.parser.threadStarted(thread)) this.direct(ev);
     this.enqueueTurn(this.opts.preamble ? `${this.opts.preamble}\n\n${this.opts.prompt}` : this.opts.prompt);
     for (const text of this.queue.splice(0)) this.enqueueTurn(text);

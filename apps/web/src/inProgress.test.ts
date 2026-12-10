@@ -178,10 +178,26 @@ test("overlapLine: the PR / Task the row's files overlap with, each linked; why 
   expect(overlapLine(item({ url, overlap: { hits: [{ ref: "PR #50", path: "src/a.ts", working: true, pbi: null }, { ref: "Task #60", path: "src/b.ts", working: true, pbi: null }], unknown: null } }), [])).toEqual({
     hits: [{ ref: "PR #50", number: 50, url: "https://github.com/o/r/pull/50", path: "src/a.ts", owner: null }, { ref: "Task #60", number: 60, url: "https://github.com/o/r/issues/60", path: "src/b.ts", owner: null }],
     unknown: null,
+    uncounted: [],
   });
-  expect(overlapLine(item({ url, overlap: { hits: [], unknown: "PR #51 の変更ファイルが記録に無い" } }), [])).toEqual({ hits: [], unknown: "PR #51 の変更ファイルが記録に無い" });
+  expect(overlapLine(item({ url, overlap: { hits: [], unknown: "PR #51 の変更ファイルが記録に無い" } }), [])).toEqual({ hits: [], unknown: "PR #51 の変更ファイルが記録に無い", uncounted: [] });
   // a path kept for a PBI that yielded earlier: the row names and links that PBI
   expect(overlapLine(item({ url, overlap: { hits: [{ ref: "Task #21", path: "src/a.ts", working: false, turn: 2, pbi: null }], unknown: null } }), [])!.hits).toEqual([{ ref: "順番待ち #2", number: 2, url: "https://github.com/o/r/issues/2", path: "src/a.ts", owner: null }]);
+});
+
+test("overlapLine: an uncounted side (waiting for a reply) is read apart from the hits, linked and with its owner; alone it is still a line", () => {
+  const url = "https://github.com/o/r/issues/1";
+  const pbi20 = { workspaceId: "ws_meta", number: 20, title: "", url: "https://github.com/o/r/issues/20" };
+  expect(overlapLine(item({ url, overlap: { hits: [], unknown: null, uncounted: [] } }), [])).toBeNull();
+  expect(overlapLine(item({ url, overlap: { hits: [], unknown: null, uncounted: [{ ref: "PR #50", path: "src/a.ts", pbi: 20 }] } }), [])).toEqual({
+    hits: [],
+    unknown: null,
+    uncounted: [{ ref: "PR #50", number: 50, url: "https://github.com/o/r/pull/50", path: "src/a.ts", owner: { pbi: pbi20, task: "unknown" } }],
+  });
+  // the hits stay apart from the uncounted side, and the uncounted side has no owner when its PR names no PBI
+  const both = overlapLine(item({ url, overlap: { hits: [{ ref: "Task #60", path: "src/b.ts", working: true, pbi: null }], unknown: null, uncounted: [{ ref: "PR #50", path: "src/a.ts", pbi: null }] } }), []);
+  expect(both!.hits.map((h) => h.ref)).toEqual(["Task #60"]);
+  expect(both!.uncounted).toEqual([{ ref: "PR #50", number: 50, url: "https://github.com/o/r/pull/50", path: "src/a.ts", owner: null }]);
 });
 
 test("overlap owner: a hit naming a PBI carries that PBI's stage Task, chosen as a wait's is; a hit without one stays a link", () => {

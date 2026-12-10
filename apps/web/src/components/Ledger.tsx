@@ -5,7 +5,7 @@ import { accountMark, quotaAsOf, quotaByRunner, quotaStale, resetLabel, windowLa
 import { countLabel, fmtMedianDuration, runnerRows } from "../runnerStats.ts";
 import { fmtUsd, OriginTag, pct, RunnerPill } from "./ui.tsx";
 import { jstDay } from "../time.ts";
-import { billingChoices, billingLabel, billingRows, ledgerReadKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
+import { billingChoices, billingLabel, billingRows, ledgerReadKey, modelRowKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
 import { ledgerRunners, listedRunners, runnerClass } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { insights as m } from "../i18n/insights.ts";
@@ -188,7 +188,7 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
             </thead>
             <tbody>
               {modelRows.map((row) => (
-                <tr key={`${row.runner}-${row.model ?? ""}-${row.billing}`}>
+                <tr key={modelRowKey(row)}>
                   <td>
                     <RunnerPill runner={row.runner} />
                   </td>

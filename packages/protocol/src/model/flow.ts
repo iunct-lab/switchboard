@@ -23,6 +23,8 @@ export const FlowPbi = z.object({
   stages: z.partialRecord(FlowStage, z.number().nullable()),
   /** Sum of `## 判断待ち` → the next `## 回答` on the PBI and its Tasks (ms). */
   userWaitMs: z.number(),
+  /** How many `## 判断待ち` comments the PBI and its Tasks have (each ask once; the wait itself is `userWaitMs`). */
+  userWaits: z.number(),
   /** Per PR: how many `[<name>] review` comments it got. */
   reviewRounds: z.array(z.number()),
   /** How many Task Issues (sub-issues) the PBI has; fewer when the list was cut. */
@@ -88,6 +90,59 @@ export const FlowWeek = z.object({
 export type FlowWeek = z.infer<typeof FlowWeek>;
 
 /**
+ * A closed PBI's implementation time against the closed PBIs of its Story Points (`Judgement` in backlog-estimate.ts): `judged`
+ * with the median and p25–p75 of those, the ratio to the median, and whether it is an outlier (more than twice); `none` with the reason.
+ */
+export const FlowJudgement = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("judged"), implementMs: z.number(), p25: z.number(), p50: z.number(), p75: z.number(), ratio: z.number(), outlier: z.boolean(), count: z.number(), days: z.number() }),
+  z.object({ kind: z.literal("none"), reason: z.enum(["bundle", "no-points", "no-actual", "few"]), count: z.number(), days: z.number() }),
+]);
+export type FlowJudgement = z.infer<typeof FlowJudgement>;
+
+/** p25 / p50 / p75 of a set of numbers (ms, counts or dollars); each null when the set is empty. */
+export const FlowSpread = z.object({ p25: z.number().nullable(), p50: z.number().nullable(), p75: z.number().nullable() });
+export type FlowSpread = z.infer<typeof FlowSpread>;
+
+/** One Story Points value of the closed PBIs of the window: how many, the spreads, and how many of them are outliers. */
+export const FlowSpRow = z.object({
+  storyPoints: z.number(),
+  count: z.number(),
+  implementMs: FlowSpread,
+  perTaskMs: FlowSpread,
+  splitMs: FlowSpread,
+  costUsd: FlowSpread,
+  outliers: z.number(),
+});
+export type FlowSpRow = z.infer<typeof FlowSpRow>;
+
+/** One repository's table over the judgement window (`days`): its Story Points rows, and how many judged PBIs were from half to twice the median. */
+export const FlowEstimate = z.object({
+  repo: z.string(),
+  workspaceId: z.string(),
+  days: z.number(),
+  rows: z.array(FlowSpRow),
+  within: z.number(),
+  judged: z.number(),
+});
+export type FlowEstimate = z.infer<typeof FlowEstimate>;
+
+/**
+ * One outlier: a closed PBI whose implementation took more than twice its Story Points' median. `diffs`: each count of its work with the
+ * median of the same count over the judged PBIs of its Story Points (`median` null when there is none).
+ */
+export const FlowOutlier = z.object({
+  repo: z.string(),
+  workspaceId: z.string(),
+  number: z.number(),
+  title: z.string(),
+  storyPoints: z.number(),
+  closedAt: z.string(),
+  judgement: FlowJudgement,
+  diffs: z.array(z.object({ key: z.enum(["taskIssues", "prs", "reviews", "implementLaunches", "userWaits"]), value: z.number(), median: z.number().nullable() })),
+});
+export type FlowOutlier = z.infer<typeof FlowOutlier>;
+
+/**
  * `GET /api/flow`: the last `days` days and the `days` before, over every registered workspace's repository, and
  * the five PBIs of the period that took longest (the sum of their known stages). A workspace GitHub could not be read for
  * is in `errors`; the others are still answered. A workspace with no imported repository is named in `unread`. Held in memory for an hour (`fetchedAt`), never stored.
@@ -103,6 +158,10 @@ export const FlowView = z.object({
   unread: z.array(z.string()),
   /** The weeks of the last `days` days, every repository read summed; not shown on the screen. */
   weeks: z.array(FlowWeek),
+  /** One per repository read with a database: the Story Points table of its PBIs closed in the judgement window (`days` of FlowEstimate). */
+  estimates: z.array(FlowEstimate),
+  /** The outliers of those repositories, newest first. */
+  outliers: z.array(FlowOutlier),
 });
 export type FlowView = z.infer<typeof FlowView>;
 

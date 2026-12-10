@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import type { BacklogIssueDetail } from "@switchboard/protocol";
+import type { BacklogIssueDetail, FlowOutlier } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { issueHref } from "../backlogSync.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
-import { issuePageSections, type IssueRow } from "../issuePage.ts";
+import { issuePageSections, type IssueRow, outlierOf } from "../issuePage.ts";
 import { jstStamp } from "../time.ts";
 import { Markdown } from "./Markdown.tsx";
 
@@ -21,6 +21,8 @@ export function IssueView(props: {
   read: IssueRead | null;
   /** The PBI's row of the backlog list: undefined = not read yet, null = the list has none, "failed" = the list could not be read. */
   row?: IssueRow;
+  /** The flow's record of this PBI when it is an outlier (null otherwise, or when the flow does not hold it). */
+  outlier?: FlowOutlier | null;
   onBack: () => void;
   onOpenTask?: (id: string) => void;
   onOpenIssue?: (workspaceId: string, number: number) => void;
@@ -49,7 +51,7 @@ export function IssueView(props: {
   const status = fields?.Status;
   const priority = fields?.Priority;
   const points = fields?.["Story Points"];
-  const sections = issuePageSections(read.detail, props.row);
+  const sections = issuePageSections(read.detail, props.row, Date.now(), props.outlier ?? null);
   const newestFirst = comments.map((c, i) => ({ c, i })).sort((a, b) => Date.parse(b.c.createdAt) - Date.parse(a.c.createdAt) || b.i - a.i).map((x) => x.c);
   return (
     <div className="issue-page">
@@ -68,6 +70,14 @@ export function IssueView(props: {
       {labels.length > 0 && <div className="issue-labels">{labels.map((l) => <span key={l} className="tag">{l}</span>)}</div>}
       <h3 className="issue-h">{t(m.pageState)}</h3>
       <div className="issue-state">{sections.state.map((line, i) => <div key={i}>{line}</div>)}</div>
+      {sections.judgement && (
+        <div className="hint" data-judgement>
+          {sections.judgement.outlier && <span className="warn">{t(m.pageOutlier)}</span>}
+          {sections.judgement.outlier && " "}
+          {sections.judgement.line}
+          {sections.judgement.diffs && <div>{sections.judgement.diffs}</div>}
+        </div>
+      )}
       <h3 className="issue-h">{t(m.pageStageTasks)}</h3>
       {sections.stageTasks.length === 0 && <p className="hint">{t(m.pageNone)}</p>}
       {sections.stageTasks.map((x) => (
@@ -104,13 +114,25 @@ export function IssueView(props: {
 export function IssuePage(props: { workspaceId: string; number: number; onBack: () => void; onOpenTask: (id: string) => void; onOpenIssue: (workspaceId: string, number: number) => void }) {
   const [read, setRead] = useState<IssueRead | null>(null);
   const [row, setRow] = useState<IssueRow>(undefined);
+  const [outlier, setOutlier] = useState<FlowOutlier | null>(null);
   useEffect(() => {
     let live = true;
     setRead(null);
     setRow(undefined);
+    setOutlier(null);
     api
       .backlogIssuePage(props.workspaceId, props.number)
-      .then((detail) => live && setRead({ kind: "issue", detail }))
+      .then((detail) => {
+        if (!live) return;
+        setRead({ kind: "issue", detail });
+        // only an outlier's difference line needs the flow (its one-hour hold); a read that fails or misses leaves the line out
+        const j = detail.page?.judgement;
+        if (j?.kind === "judged" && j.outlier)
+          api
+            .flow(false)
+            .then((v) => live && setOutlier(outlierOf(v, props.workspaceId, props.number, detail.issue.url)))
+            .catch(() => undefined);
+      })
       .catch((e: { status?: number; message?: string }) => live && setRead(e.status === 404 ? { kind: "missing" } : { kind: "failed", error: String(e.message ?? e) }));
     // the row is the list's own (computing one needs the whole list), so it comes after the page and fills the state in
     api
@@ -123,7 +145,7 @@ export function IssuePage(props: { workspaceId: string; number: number; onBack: 
   }, [props.workspaceId, props.number]);
   return (
     <main className="main issue-main">
-      <IssueView read={read} row={row} onBack={props.onBack} onOpenTask={props.onOpenTask} onOpenIssue={props.onOpenIssue} />
+      <IssueView read={read} row={row} outlier={outlier} onBack={props.onBack} onOpenTask={props.onOpenTask} onOpenIssue={props.onOpenIssue} />
     </main>
   );
 }

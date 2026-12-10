@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { BacklogItem, FlowView } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { waitSummary } from "../backlogView.ts";
-import { bottleneckLine, flowRows, slowRow } from "../flow.ts";
+import { bottleneckLine, flowRows, outlierRows, slowRow, spRows, withinLine } from "../flow.ts";
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
+import { OpenIssue } from "../issueLink.ts";
 import { jstStamp, jstTime } from "../time.ts";
 
 /**
@@ -30,6 +31,9 @@ export function Flow(props: { items: BacklogItem[]; now: number }) {
   useEffect(() => load(false), []);
 
   const bottleneck = view ? bottleneckLine(view) : null;
+  const openIssue = useContext(OpenIssue);
+  const outliers = view ? outlierRows(view) : [];
+  const estimates = view?.estimates ?? [];
   return (
     <section className="card flow" data-flow>
       <div className="row head">
@@ -117,6 +121,59 @@ export function Flow(props: { items: BacklogItem[]; now: number }) {
               </div>
             );
           })}
+          {estimates.length > 0 && (
+            <details data-flow-outliers>
+              <summary>{t(m.spHeading, { days: estimates[0]!.days })}</summary>
+              {estimates.map((e) => (
+                <div key={e.repo} data-flow-estimate={e.repo}>
+                  {estimates.length > 1 && <div className="hint">{e.repo}</div>}
+                  <div className="table-scroll">
+                    <table className="pricing flow-table">
+                      <thead>
+                        <tr>
+                          <th>{t(m.spCol)}</th>
+                          <th>{t(m.spCount)}</th>
+                          <th>{t(m.spImplement)}</th>
+                          <th>{t(m.spPerTask)}</th>
+                          <th>{t(m.spSplit)}</th>
+                          <th>{t(m.spCost)}</th>
+                          <th>{t(m.spOutliers)}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {spRows(e).map((r) => (
+                          <tr key={r.storyPoints}>
+                            <td>{r.storyPoints}</td>
+                            <td>{r.count}</td>
+                            <td>{r.implement}</td>
+                            <td>{r.perTask}</td>
+                            <td>{r.split}</td>
+                            <td>{r.cost}</td>
+                            <td>{r.outliers}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {withinLine(e) && <div className="hint">{withinLine(e)}</div>}
+                </div>
+              ))}
+              <div className="hint">{t(m.outliersHeading)}</div>
+              {outliers.length === 0 && <div className="muted">{t(m.noOutliers)}</div>}
+              {outliers.map((r) => (
+                <div key={r.key} className="row" data-flow-outlier>
+                  <button className="ghost link" onClick={() => openIssue(r.workspaceId, r.number)}>
+                    #{r.number}
+                  </button>{" "}
+                  <span className="t">{r.title}</span>
+                  {estimates.length > 1 && <span className="m">{r.repo}</span>}
+                  <span className="m">{r.sp}</span>
+                  <span className="m num">{r.implement}</span>
+                  <span className="m">{r.ratio}</span>
+                </div>
+              ))}
+            </details>
+          )}
         </>
       )}
       {view && view.current.closed + view.previous.closed === 0 && !view.errors.length && <div className="muted">{t(m.noClosed)}</div>}

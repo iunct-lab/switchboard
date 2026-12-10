@@ -15,6 +15,8 @@ import { foreignWorkspaceOf, RunnerConfigUnconfirmed, runnerConfigOf } from "../
 /** A reply held for a process's background jobs (see `LiveSession.heldReplies`). */
 export interface HeldReply {
   text: string;
+  /** Not the person's words (TaskSender other than `person`): handed over marked synthetic. */
+  synthetic?: boolean;
   /** The sender's last check, run right before the hand-over; one that throws is not handed over. */
   going?: () => void;
   /** Run once the reply is handed over. */
@@ -49,6 +51,8 @@ export interface LiveSession {
   idleTimer?: ReturnType<typeof setTimeout>;
   /** Background jobs the runner still has (the last `background` event). While any is left the process is not released. */
   background?: number;
+  /** Set only while a person's abort waits for the runner to end the turn it cuts: a turn that then ends as an error is `aborted`, not a failure. */
+  aborting?: boolean;
   /** When the runner last gave an event, or was last sent a turn (ms): what its silence is counted from (waits.ts). */
   lastEventAt: number;
   /** The hook the runner runs now, from its heartbeats (`hook.progress`): its name, the first heartbeat (or the start the runner gave), the last heartbeat (ms). Any other event clears it. Memory only: a heartbeat is not a record of the transcript. */

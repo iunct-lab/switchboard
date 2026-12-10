@@ -198,6 +198,10 @@ describe("itemMarks", () => {
     expect(keys(row({ overlap: { hits: [], unknown: "読めない" } as BacklogItem["overlap"] }))).toEqual(["overlap"]);
     expect(keys(row({ overlap: { hits: [], unknown: null } as BacklogItem["overlap"] }))).toEqual([]);
   });
+  test("uncounted: a 重なり mark is not set for an uncounted side alone; hits still set it", () => {
+    expect(keys(row({ overlap: { hits: [], unknown: null, uncounted: [{ ref: "PR #5", path: "a.ts", pbi: null }] } as BacklogItem["overlap"] }))).toEqual([]);
+    expect(keys(row({ overlap: { hits: [{ ref: "PR #6", path: "b.ts" }], unknown: null, uncounted: [{ ref: "PR #5", path: "a.ts", pbi: null }] } as BacklogItem["overlap"] }))).toEqual(["overlap"]);
+  });
   test("停止 N counts the shown stops; warn when one needs a person; a resolved one-off is not shown", () => {
     expect(itemMarks(row({ stopSummary: [stop("wait"), stop("wait", "resolved", 2)] }), false)).toEqual([{ key: "stops", label: "停止 2", warn: false }]);
     expect(itemMarks(row({ stopSummary: [stop("wait"), stop("decide")] }), false)).toEqual([{ key: "stops", label: "停止 2", warn: true }]);

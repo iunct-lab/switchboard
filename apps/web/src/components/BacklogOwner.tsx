@@ -1,7 +1,7 @@
 import { Fragment, useContext, type MouseEvent, type ReactNode } from "react";
 import type { BacklogItem } from "@switchboard/protocol";
 import { issueHref } from "../backlogSync.ts";
-import { overlapLine, type pbiOwner } from "../inProgress.ts";
+import { overlapLine, type OverlapPart, type pbiOwner } from "../inProgress.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { issueLinkTarget, OpenIssue } from "../issueLink.ts";
@@ -78,32 +78,50 @@ export function OwnerTask(props: { owner: ReturnType<typeof pbiOwner> & { starta
   );
 }
 
+/** The sides of an overlap, each a link, its path, and the PBI that moves it with that PBI's Task (`OwnerTask`), separated by the list separator. */
+function OverlapSides(props: { item: BacklogItem; sides: OverlapPart[]; onOpenTask: (id: string) => void }) {
+  return (
+    <>
+      {props.sides.map((h, n) => (
+        <Fragment key={`${h.ref}:${h.path}`}>
+          {n > 0 && t(m.listSep)}
+          <IssueLink workspaceId={props.item.workspaceId} number={h.number} url={h.url}>
+            {h.ref}
+          </IssueLink>
+          {t(m.paren, { text: h.path })}
+          {h.owner && <OwnerTask owner={h.owner} onOpenTask={props.onOpenTask} />}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 /**
  * A Ready / in-progress row's overlap with other work (`overlapLine`): the PR / Task whose files its Tasks name, each
  * followed by the PBI that moves it and that PBI's Task (`OwnerTask`), or why that cannot be judged, in the warning
- * colour. backlog-next leaves the row; the button still starts it.
+ * colour. The sides left out of the count (`uncounted`, their PBI waits for the person's reply) are a plain hint line.
+ * backlog-next leaves the row; the button still starts it.
  */
 export function Overlap(props: { item: BacklogItem; items: BacklogItem[]; onOpenTask: (id: string) => void }) {
   const line = overlapLine(props.item, props.items);
   if (!line) return null;
   return (
-    <div className="backlog-overlap hint warn" data-issue={props.item.url}>
-      {line.hits.length > 0 && (
-        <div>
-          {t(m.overlap)}{" "}
-          {line.hits.map((h, n) => (
-            <Fragment key={`${h.ref}:${h.path}`}>
-              {n > 0 && t(m.listSep)}
-              <IssueLink workspaceId={props.item.workspaceId} number={h.number} url={h.url}>
-                {h.ref}
-              </IssueLink>
-              {t(m.paren, { text: h.path })}
-              {h.owner && <OwnerTask owner={h.owner} onOpenTask={props.onOpenTask} />}
-            </Fragment>
-          ))}
+    <div className="backlog-overlap hint" data-issue={props.item.url}>
+      {(line.hits.length > 0 || line.unknown !== null) && (
+        <div className="warn">
+          {line.hits.length > 0 && (
+            <div>
+              {t(m.overlap)} <OverlapSides item={props.item} sides={line.hits} onOpenTask={props.onOpenTask} />
+            </div>
+          )}
+          {line.unknown !== null && <div>{t(m.overlapUnknown, { reason: line.unknown })}</div>}
         </div>
       )}
-      {line.unknown !== null && <div>{t(m.overlapUnknown, { reason: line.unknown })}</div>}
+      {line.uncounted.length > 0 && (
+        <div>
+          {t(m.overlapUncounted)} <OverlapSides item={props.item} sides={line.uncounted} onOpenTask={props.onOpenTask} />
+        </div>
+      )}
     </div>
   );
 }

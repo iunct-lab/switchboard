@@ -1,5 +1,6 @@
 /** A Task's events. */
 
+import type { Database } from "bun:sqlite";
 import { AskQuestion, REPLY_HELD, REPLY_QUEUED } from "@switchboard/protocol";
 import type { AgentEvent, EventEnvelope, StopRecord } from "@switchboard/protocol";
 import { TaskQueries } from "./tasks.ts";
@@ -211,24 +212,12 @@ export class EventQueries extends TaskQueries {
 
   /** The first thing the person asked in a task (its first user message), or null. One row, not the transcript: a long task has thousands of events. */
   firstUserText(taskId: string): string | null {
-    const r = this.sqlite.query("SELECT json_extract(json, '$.text') AS text FROM events WHERE task_id = ? AND json_extract(json, '$.t') = 'message.delta' AND json_extract(json, '$.role') = 'user' ORDER BY seq LIMIT 1").get(taskId) as { text: string | null } | null;
-    return r?.text ?? null;
+    return firstUserTextOf(this.sqlite, taskId);
   }
 
-  /**
-   * What the automatic judgement of a task's last reply is given besides the reply: the first request, and — when a turn
-   * ended before the last one — what the person sent to start the last turn (the last user message between the two newest
-   * `session.end`) and the reply that ended the turn before it. A few indexed rows, not the transcript.
-   */
+  /** What the automatic judgement of a task's last reply is given besides the reply (see `judgeContextOf`). */
   judgeContext(taskId: string): { firstRequest: string | null; lastRequest: string | null; previousReply: string | null } {
-    const firstRequest = this.firstUserText(taskId);
-    const end = '{"t":"session.end",';
-    const ends = this.sqlite.query("SELECT seq, json_extract(json, '$.summary') AS summary FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? ORDER BY seq DESC LIMIT 2").all(taskId, end, end) as Array<{ seq: number; summary: string | null }>;
-    if (ends.length < 2) return { firstRequest, lastRequest: null, previousReply: null };
-    const said = this.sqlite
-      .query("SELECT json_extract(json, '$.text') AS text FROM events WHERE task_id = ? AND seq > ? AND seq < ? AND json_extract(json, '$.t') = 'message.delta' AND json_extract(json, '$.role') = 'user' ORDER BY seq DESC LIMIT 1")
-      .get(taskId, ends[1]!.seq, ends[0]!.seq) as { text: string | null } | null;
-    return { firstRequest, lastRequest: said?.text ?? null, previousReply: ends[1]!.summary };
+    return judgeContextOf(this.sqlite, taskId);
   }
 
   /** The summary of the task's last `session.end` (the reply a person's next text answers), or null when it has none. */
@@ -237,4 +226,26 @@ export class EventQueries extends TaskQueries {
     const row = this.sqlite.query("SELECT json_extract(json, '$.summary') AS summary FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? ORDER BY seq DESC LIMIT 1").get(taskId, end, end) as { summary: string | null } | null;
     return row?.summary ?? null;
   }
+}
+
+function firstUserTextOf(sqlite: Database, taskId: string): string | null {
+  const r = sqlite.query("SELECT json_extract(json, '$.text') AS text FROM events WHERE task_id = ? AND json_extract(json, '$.t') = 'message.delta' AND json_extract(json, '$.role') = 'user' ORDER BY seq LIMIT 1").get(taskId) as { text: string | null } | null;
+  return r?.text ?? null;
+}
+
+/**
+ * What the automatic judgement of a task's last reply is given besides the reply: the first request, and — when a turn
+ * ended before the last one — what the person sent to start the last turn (the last user message between the two newest
+ * `session.end`) and the reply that ended the turn before it. A few indexed rows, not the transcript. The judge script
+ * (`scripts/judge-trial.ts`) reads the same rows through this function, so its inputs are the daemon's.
+ */
+export function judgeContextOf(sqlite: Database, taskId: string): { firstRequest: string | null; lastRequest: string | null; previousReply: string | null } {
+  const firstRequest = firstUserTextOf(sqlite, taskId);
+  const end = '{"t":"session.end",';
+  const ends = sqlite.query("SELECT seq, json_extract(json, '$.summary') AS summary FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? ORDER BY seq DESC LIMIT 2").all(taskId, end, end) as Array<{ seq: number; summary: string | null }>;
+  if (ends.length < 2) return { firstRequest, lastRequest: null, previousReply: null };
+  const said = sqlite
+    .query("SELECT json_extract(json, '$.text') AS text FROM events WHERE task_id = ? AND seq > ? AND seq < ? AND json_extract(json, '$.t') = 'message.delta' AND json_extract(json, '$.role') = 'user' ORDER BY seq DESC LIMIT 1")
+    .get(taskId, ends[1]!.seq, ends[0]!.seq) as { text: string | null } | null;
+  return { firstRequest, lastRequest: said?.text ?? null, previousReply: ends[1]!.summary };
 }

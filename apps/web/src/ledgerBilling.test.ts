@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { LedgerBilling, LedgerModelRow } from "@switchboard/protocol";
-import { billingChoices, billingLabel, billingRows, ledgerReadKey, rowsFor } from "./ledgerBilling.ts";
+import { billingChoices, billingLabel, billingRows, ledgerReadKey, modelRowKey, rowsFor } from "./ledgerBilling.ts";
 
-const row = (billing: LedgerBilling, model = "claude-opus-5-5", costUsd = 1): LedgerModelRow => ({ runner: "claude", model, billing, tasks: 1, tokens: 10, costUsd, billedUsd: 0, unpriced: false });
+const row = (billing: LedgerBilling, model = "claude-opus-5-5", costUsd = 1): LedgerModelRow => ({ runner: "claude", model, billing, tasks: 1, tokens: 10, costUsd, billedUsd: 0, unpriced: false, estimated: false });
 
 test("billingLabel: the three logins by Anthropic's names, the other runners' two kinds", () => {
   expect((["claude.ai", "console", "bedrock", "subscription", "api"] as const).map(billingLabel)).toEqual(["Claude アカウント", "Anthropic Console", "Bedrock", "契約", "API"]);
@@ -31,4 +31,10 @@ test("rowsFor: the rows read for a period and billing kind are shown only under 
   expect(rowsFor(read, ledgerReadKey(30, "console"))).toEqual([]);
   expect(rowsFor(read, ledgerReadKey(7, ""))).toEqual([]);
   expect(rowsFor(null, ledgerReadKey(7, ""))).toEqual([]);
+});
+
+test("modelRowKey: an estimated row and another row with no model, same runner and kind, get different keys", () => {
+  const unknown = { ...row("subscription"), runner: "codex" as const, model: null };
+  expect(modelRowKey({ ...unknown, estimated: true })).not.toBe(modelRowKey(unknown));
+  expect(modelRowKey(row("api"))).toBe("claude-claude-opus-5-5-api");
 });

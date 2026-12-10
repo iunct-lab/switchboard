@@ -25,6 +25,9 @@ export function billingRows(models: LedgerModelRow[], picked: LedgerBilling | ""
 }
 
 /** What one read of the ledger was for: the period and the billing kind picked. */
+/** The model table's row key: the server groups by runner × model × billing kind × estimated, so an estimate (model null) and another null-model row of the same runner and kind are two rows. */
+export const modelRowKey = (row: Pick<LedgerModelRow, "runner" | "model" | "billing" | "estimated">): string => `${row.runner}-${row.model ?? ""}-${row.billing}${row.estimated ? "-estimated" : ""}`;
+
 export const ledgerReadKey = (days: number, billing: LedgerBilling | ""): string => `${days}:${billing}`;
 
 /** Rows kept with what they were read for. */

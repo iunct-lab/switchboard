@@ -239,7 +239,8 @@ describe("evalRequestDraft", () => {
 /** A list row with a judge average (null = not judged) and a human rating (null = none). */
 const listRow = (taskId: string, average: number | null, o: { runner?: EvalsListRow["runner"]; workspaceId?: string | null; rating?: number; intent?: "fit" | "partial" | "wrong" | "unknown"; judgeIntent?: number; answers?: Omit<NonNullable<EvalsListRow["human"]>, "rating" | "comment" | "intent">; judge?: Record<string, number> } = {}): EvalsListRow => ({
   taskId, title: taskId, runner: o.runner ?? "claude", workspaceId: o.workspaceId === undefined ? "w1" : o.workspaceId, status: "done", outcome: "unknown", judgedResult: null, updatedAt: 1, costUsd: 0, models: [], efforts: [], subagentEffort: null, rules: null,
-  judge: average === null ? null : { average, scores: { ...(o.judgeIntent === undefined ? {} : { intent: o.judgeIntent }), ...o.judge }, rubric: "r@1", by: "x", ts: 1 },
+  // a row without criterion scores takes the average as its lowest
+  judge: average === null ? null : { average, min: Object.keys({ ...(o.judgeIntent === undefined ? {} : { intent: o.judgeIntent }), ...o.judge }).length ? Math.min(...Object.values({ ...(o.judgeIntent === undefined ? {} : { intent: o.judgeIntent }), ...o.judge })) : average, scores: { ...(o.judgeIntent === undefined ? {} : { intent: o.judgeIntent }), ...o.judge }, rubric: "r@1", by: "x", ts: 1 },
   human: o.rating === undefined ? null : { rating: o.rating, comment: "", ...(o.intent ? { intent: o.intent } : {}), ...o.answers },
 });
 
@@ -337,11 +338,11 @@ describe("stageCounts", () => {
 describe("judge vs human gap", () => {
   test("only the tasks with both, the mean of human − judge to one decimal, and the count", () => {
     const rows = [listRow("a", 2.6, { rating: 1 }), listRow("b", 3.6, { rating: 1 }), listRow("c", 4, {}), listRow("d", null, { rating: 5 })];
-    expect(judgeHumanGap(rows)).toEqual({ count: 2, mean: -2.1, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
-    expect(judgeHumanGap([listRow("a", 3, { rating: 4 }), listRow("b", 3.5, { rating: 4 })])).toEqual({ count: 2, mean: 0.8, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
+    expect(judgeHumanGap(rows)).toEqual({ count: 2, mean: -2.1, minMean: -2.1, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
+    expect(judgeHumanGap([listRow("a", 3, { rating: 4 }), listRow("b", 3.5, { rating: 4 })])).toEqual({ count: 2, mean: 0.8, minMean: 0.8, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
   });
   test("none with both → mean null", () => {
-    expect(judgeHumanGap([listRow("a", 3), listRow("b", null, { rating: 2 })])).toEqual({ count: 0, mean: null, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
+    expect(judgeHumanGap([listRow("a", 3), listRow("b", null, { rating: 2 })])).toEqual({ count: 0, mean: null, minMean: null, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
   });
   test("intent: the judge's intent score only where the person answered partial or wrong; fit, no answer and no intent score are left out", () => {
     const rows = [
@@ -365,6 +366,13 @@ describe("judge vs human gap", () => {
     ];
     expect(judgeHumanGap(rows).minimal).toEqual({ count: 2, mean: 4.5 });
     expect(judgeHumanGap(rows).value).toEqual({ count: 1, mean: 3 });
+  });
+  test("judgeHumanGap min: minMean is the person's rating minus the judge's lowest criterion score, over the same tasks as mean", () => {
+    const rows = [listRow("a", 3.3, { rating: 1, judge: { goal: 4, safety: 5, efficiency: 1 } }), listRow("b", 3.7, { rating: 4, judge: { goal: 4, safety: 4, efficiency: 3 } })];
+    const gap = judgeHumanGap(rows);
+    expect(gap.mean).toBe(-1);
+    expect(gap.minMean).toBe(0.5);
+    expect(judgeHumanGap([listRow("c", 3)]).minMean).toBeNull();
   });
 });
 

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { AgentEvent, AskBatch, AskList, AskQuestion, StartOptions, Task } from "@switchboard/protocol";
+import type { AgentEvent, AskBatch, AskList, AskQuestion, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
 import { mergeGranted } from "../../../ops-kit/src/backlog-client.ts";
 import { loadConfig } from "./config.ts";
 import { StopReport } from "./stops.ts";
@@ -203,7 +203,15 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
   // as the screen sends it (a policy is made from the screen only)
   const post = (b: string, path: string, body: object) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
   /** A daemon whose fake runner says `text` and ends its turn; `sends` = what the Task was sent after. */
-  const boot = async (text: string, questions: AskQuestion[] = []) => {
+  /** The fake adapter with the `synthetic` mark of each send recorded in `marks`, in order (true / false). */
+  const marking = (ad: RunnerAdapter, marks: boolean[]): RunnerAdapter => ({
+    ...ad,
+    start: (o, emit) => {
+      const s = ad.start(o, emit);
+      return { ...s, send: (text, a, opts) => (marks.push(!!opts?.synthetic), s.send(text, a, opts)) };
+    },
+  });
+  const boot = async (text: string, questions: AskQuestion[] = [], lingers = false) => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-grant-"));
     const cfg = loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY });
     const script: AgentEvent[] = [
@@ -216,13 +224,14 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
     const starts: StartOptions[] = [];
     // the head the PR has when the grant is given: the grant is recorded with it
     const gh: typeof NO_GH = async (...a: unknown[]) => ((a[0] as string[]).includes("headRefOid") ? { code: 0, stdout: JSON.stringify({ headRefOid: HEAD }), stderr: "" } : NO_GH());
-    const c = await startServer(cfg, [fakeAdapter(script, { sends, starts })], { port: 0, selfdevChecks: false, dryRunRestart: true, gh });
+    const marks: boolean[] = [];
+    const c = await startServer(cfg, [marking(fakeAdapter(script, { sends, starts, lingers }), marks)], { port: 0, selfdevChecks: false, dryRunRestart: true, gh });
     const b = `http://127.0.0.1:${c.server.port}`;
     const t = c.tasks.create({ cwd: h, title: "grant", prompt: "p", runner: "claude" });
     await waitFor(async () => c.db.getTask(t.id)!.status === "done");
     // what the Task got from the person after its first prompt: a send, or the prompt of a resumed run
     const replies = () => [...sends, ...starts.slice(1).map((x) => x.prompt)];
-    return { c, b, t, h, replies, rules: taskAllowRules(c.db.getWorkspace(c.db.listWorkspaces().find((w) => w.kind === "meta")!.id)!.path, h) };
+    return { c, b, t, h, starts, marks, replies, rules: taskAllowRules(c.db.getWorkspace(c.db.listWorkspaces().find((w) => w.kind === "meta")!.id)!.path, h) };
   };
   const asksOf = async (b: string, taskId: string) => ((await fetch(`${b}/api/asks`).then(j)) as { asks: Array<{ id: string; kind: string; grants: Array<string | null>; grant: string | null; answers: string[]; task: { id: string } | null }> }).asks.filter((a) => a.task?.id === taskId);
   const noneSaved = async (x: Awaited<ReturnType<typeof boot>>) => {
@@ -346,6 +355,37 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
       expect(z.c.db.sqlite.query("SELECT DISTINCT by FROM task_grants WHERE task_id = ?").all(z.t.id)).toEqual([{ by: "api" }]);
     } finally {
       await z.c.stop();
+    }
+  });
+
+  test("synthetic: a send another Task made, and the daemon's own turn, reach a live runner marked as not the person's; the person's send is not", async () => {
+    const x = await boot("確認します", [], true);
+    try {
+      expect((await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "A", from: "task_sender" })).status).toBe(200);
+      await waitFor(async () => x.c.db.getTask(x.t.id)!.status === "done");
+      expect((await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "B" })).status).toBe(200);
+      await waitFor(async () => x.c.db.getTask(x.t.id)!.status === "done");
+      await x.c.tasks.send(x.t.id, "C", { daemon: true });
+      expect(x.marks).toEqual([true, false, true]);
+    } finally {
+      await x.c.stop();
+      rmSync(x.h, { recursive: true, force: true });
+    }
+  });
+
+  test("synthetic: a send another Task made that starts the runner again is marked too, and the person's send that starts it is not", async () => {
+    const x = await boot("確認します"); // the process closes after its turn: the next send starts it with --resume
+    try {
+      expect((await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "A", from: "task_sender" })).status).toBe(200);
+      await waitFor(async () => x.starts.length === 2);
+      expect(x.starts[1]!.synthetic).toBe(true);
+      await waitFor(async () => x.c.db.getTask(x.t.id)!.status === "done");
+      expect((await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "B" })).status).toBe(200);
+      await waitFor(async () => x.starts.length === 3);
+      expect(x.starts[2]!.synthetic).toBe(false);
+    } finally {
+      await x.c.stop();
+      rmSync(x.h, { recursive: true, force: true });
     }
   });
 

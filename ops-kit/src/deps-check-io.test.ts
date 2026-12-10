@@ -1,6 +1,6 @@
 // test-reads: none
 import { expect, test } from "bun:test";
-import { openRequestsOf, realDepsCheckDeps, type KitRun } from "./deps-check-io.ts";
+import { declinedRequestsOf, openRequestsOf, realDepsCheckDeps, type KitRun } from "./deps-check-io.ts";
 import { fakeGh } from "./gh.ts";
 
 // a kit that answers from a table by the first two words of argv, and records every call
@@ -77,4 +77,28 @@ test("cli: deps-check --help prints its usage (exit 0)", async () => {
   const out: string[] = [];
   expect(await main(["deps-check", "--help"], fakeGh([]), (s) => out.push(s), () => {})).toBe(0);
   expect(out.join("\n")).toContain("--file-request: 当たれば題「依存の更新: <YYYY-MM>」");
+});
+
+test("not planned: only a request titled 依存の更新: and closed as not planned is read; a completed one is not", async () => {
+  const bodies: Record<string, { stateReason: string; body: string }> = {
+    "4546": { stateReason: "NOT_PLANNED", body: "| パッケージ | 今 | 候補 |\n|---|---|---|\n| typescript（全 workspace の devDependencies） | 5.9.3 | 7.0.2 |\n" },
+    "5040": { stateReason: "COMPLETED", body: "| パッケージ | 今 | 候補 |\n|---|---|---|\n| typescript | 5.9.3 | 7.0.2 |\n" },
+  };
+  const listed = { items: [{ number: 4546, title: "依存の更新: 2026-11" }, { number: 5040, title: "依存の更新: 2026-11" }, { number: 9, title: "別の要望" }] };
+  const calls: string[][] = [];
+  const kit: KitRun = async (argv) => {
+    calls.push(argv);
+    if (argv[1] === "list") return { code: 0, out: JSON.stringify(listed) };
+    return { code: 0, out: JSON.stringify({ issue: { number: Number(argv[2]), state: "CLOSED", ...bodies[argv[2]!] } }) };
+  };
+  expect(await declinedRequestsOf(kit)).toEqual([{ ref: "#4546", rows: [{ name: "typescript", candidate: "7.0.2" }] }]);
+  expect(calls[0]).toEqual(["backlog", "list", "--state", "closed", "--label", "type:request", "--search", "依存の更新:", "--json"]);
+  expect(calls.filter((c) => c[1] === "view").map((c) => c[2])).toEqual(["4546", "5040"]);
+});
+
+test("not planned: a list or a view that fails, or a list that is not JSON, gives null (the check goes on without them)", async () => {
+  expect(await declinedRequestsOf(fakeKit({ "backlog list": { code: 1, out: "" } }))).toBeNull();
+  const viewFails = fakeKit({ "backlog list": { code: 0, out: JSON.stringify({ items: [{ number: 4546, title: "依存の更新: 2026-11" }] }) }, "backlog view": { code: 2, out: "" } });
+  expect(await declinedRequestsOf(viewFails)).toBeNull();
+  expect(await declinedRequestsOf(fakeKit({ "backlog list": { code: 0, out: "not json" } }))).toBeNull();
 });
