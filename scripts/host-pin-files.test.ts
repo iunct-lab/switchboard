@@ -146,7 +146,32 @@ describe("verifyFiles", () => {
       throw new Error("no fetch");
     };
     expect(await verifyFiles("PLAYWRIGHT_VERSION", "1.66.0", never as never, never)).toEqual({ ok: true, shas: {}, how: "版だけ（npm）", unpublished: [] });
-    expect((await verifyFiles("BUN_VERSION", "1.5.0", never as never, never)).ok).toBe(false);
+    expect((await verifyFiles("NOPE_VERSION", "1.5.0", never as never, never)).ok).toBe(false);
+  });
+
+  test("verifyFiles: cosign は cosign_checksums.txt、Bun は SHASUMS256.txt を読んで照らす", async () => {
+    const cos = "https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-arm64";
+    const cosList = (arm: string) => `${"3".repeat(64)}  cosign-linux-amd64\n${arm}  cosign-linux-arm64\n`;
+    const cosign = await verifyFiles("COSIGN_VERSION", "3.1.6", bytes, async (u) => {
+      expect(u).toBe("https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign_checksums.txt");
+      return cosList(own(cos));
+    });
+    expect(cosign).toEqual({ ok: true, how: "公表値と一致", shas: { COSIGN_SHA256: own(cos) }, unpublished: [] });
+    const cosBad = await verifyFiles("COSIGN_VERSION", "3.1.6", bytes, async () => cosList("2".repeat(64)));
+    expect(cosBad.ok).toBe(false);
+    if (!cosBad.ok) expect(cosBad.why).toContain("COSIGN_SHA256");
+
+    const bun = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64.zip";
+    const bunOk = await verifyFiles("BUN_VERSION", "1.4.5", bytes, async (u) => {
+      expect(u).toBe("https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/SHASUMS256.txt");
+      return `${"4".repeat(64)}  bun-linux-x64.zip\n${own(bun)}  bun-linux-aarch64.zip\n`;
+    });
+    expect(bunOk).toEqual({ ok: true, how: "公表値と一致", shas: { BUN_SHA256: own(bun) }, unpublished: [] });
+    const bunBad = await verifyFiles("BUN_VERSION", "1.4.5", bytes, async () => `${"4".repeat(64)}  bun-linux-aarch64.zip\n`);
+    expect(bunBad.ok).toBe(false);
+    if (!bunBad.ok) expect(bunBad.why).toContain("BUN_SHA256");
+    // a list without the zip's line cannot be checked against
+    await expect(verifyFiles("BUN_VERSION", "1.4.5", bytes, async () => `${"4".repeat(64)}  bun-linux-x64.zip\n`)).rejects.toThrow("bun-linux-aarch64.zip");
   });
 });
 
@@ -201,8 +226,8 @@ describe("rewrite", () => {
       for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) expect(b[i]).toMatch(/^(ARG )?[A-Z0-9_]+_(VERSION|SHA256(_X86_64)?)=\S+$/);
     }
     // what is not in the table stays
-    expect(arg(after.dockerfile, "BUN_VERSION")).toBe(arg(before.dockerfile, "BUN_VERSION"));
-    expect(arg(after.devtools, "COSIGN_VERSION")).toBe(arg(before.devtools, "COSIGN_VERSION"));
+    expect(arg(after.dockerfile, "CLAUDE_VERSION")).toBe(arg(before.dockerfile, "CLAUDE_VERSION"));
+    expect(arg(after.dockerfile, "CLAUDE_VERSION")).toBeDefined();
   });
 
   test("rewrite: 置き換える行が無ければ throw", () => {
@@ -210,7 +235,7 @@ describe("rewrite", () => {
     const t = texts();
     expect(() => rewrite({ ...t, devtools: t.devtools.replace(/^UV_SHA256=.*\n/m, "") }, [{ name: "UV_VERSION", version: "0.14.0", shas }])).toThrow("UV_SHA256");
     expect(() => rewrite({ devtools: "", node: "", dockerfile: "" }, [{ name: "UV_VERSION", version: "0.14.0", shas }])).toThrow("UV_VERSION");
-    expect(() => rewrite(t, [{ name: "BUN_VERSION", version: "1.5.0", shas: {} }])).toThrow("BUN_VERSION");
+    expect(() => rewrite(t, [{ name: "NOPE_VERSION", version: "1.5.0", shas: {} }])).toThrow("NOPE_VERSION");
     // the same bytes for both CPUs would leave the image's x86-64 pin equal to its arm64 one
     expect(() => rewrite(t, [{ name: "UV_VERSION", version: "0.14.0", shas: { UV_SHA256: "a".repeat(64), UV_SHA256_X86_64: "a".repeat(64) } }])).toThrow("UV_SHA256_X86_64 が arm64");
     // every file that pins the version must still have its line (the other file's line is not enough)

@@ -181,7 +181,8 @@ export type BacklogWaitingSubIssue = z.infer<typeof BacklogWaitingSubIssue>;
  * it is not here: the page reads that from the list.
  */
 export const BacklogIssuePage = z.object({
-  stageTasks: z.array(z.object({ id: z.string(), title: z.string(), status: TaskStatus, action: BacklogAction.nullable(), createdAt: z.number() })),
+  /** `runMs`: the Task's run time (its turns, the wait between them left out); `openSince`: when its running turn began (ms), null when none runs. */
+  stageTasks: z.array(z.object({ id: z.string(), title: z.string(), status: TaskStatus, action: BacklogAction.nullable(), createdAt: z.number(), runMs: z.number(), openSince: z.number().nullable() })),
   children: z.array(z.object({ number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]), status: z.string().nullable() })),
 });
 export type BacklogIssuePage = z.infer<typeof BacklogIssuePage>;

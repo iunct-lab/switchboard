@@ -21,6 +21,7 @@ import { jstDateTime } from "../time.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { withoutEntries } from "../backlogQueue.ts";
+import { rowEstimate } from "../estimate.ts";
 import { allWaiting, keepOpen, queuePlaceInput, rowsOf, toggleSelected } from "../backlogSelect.ts";
 import { bundleGate, UNREAD } from "../bundle.ts";
 import { applyView, backlogInScope, inBacklogScope, itemMarks, loadView, PRIORITIES, resetView, saveView, SORTS, STAGES, TYPES, viewSummary, type BacklogView } from "../backlogView.ts";
@@ -705,6 +706,22 @@ function RowActions(props: { item: BacklogItem; now: number; starting: number | 
 }
 
 /**
+ * A row's SP · Priority, then its estimate after a ` · ` (amber once the run time is more than twice the estimate). Used by the
+ * list row, the board tile and a row's facts, so the estimate sits in the same span as the SP.
+ */
+function factsLine(i: BacklogItem, now: number) {
+  const head = [i.storyPoints !== null ? `SP ${i.storyPoints}` : null, i.priority].filter(Boolean).join(" · ");
+  const est = rowEstimate(i, now);
+  return (
+    <>
+      {head}
+      {est && (head ? " · " : "")}
+      {est && (est.over ? <span className="warn">{est.text}</span> : est.text)}
+    </>
+  );
+}
+
+/**
  * A row's facts after its title (the list row's and an opened board tile's): the workspace, the Task count,
  * 分解済み, SP · Priority, an in-progress row's moving / stopped and its last stage Task (a Ready row's too, and one
  * waiting for the person's reply). `compact` (an opened list row, whose title line already has the workspace,
@@ -717,7 +734,7 @@ export function ItemFacts(props: { item: BacklogItem; now: number; onOpenTask: (
       {!props.compact && <WorkspaceTag ws={{ id: i.workspaceId, name: i.workspaceName }} className="m workspace" />}
       {!props.compact && i.tasks && <span className="m num">Task {i.tasks.done}/{i.tasks.total}</span>}
       {readyPending(i) && <span className="m">{t(m.readyPending)}</span>}
-      {!props.compact && <span className="m">{[i.storyPoints !== null ? `SP ${i.storyPoints}` : null, i.priority].filter(Boolean).join(" · ")}</span>}
+      {!props.compact && <span className="m">{factsLine(i, now)}</span>}
       {i.stage === "in-progress" && <InProgressFacts item={i} now={now} onOpenTask={props.onOpenTask} />}
       {(i.stage === "ready" || (i.replyWaiting && i.stage !== "in-progress")) && <LastTask item={i} now={now} onOpenTask={props.onOpenTask} />}
     </>
@@ -776,7 +793,7 @@ function ListRow(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean
         </span>
         <WorkspaceTag ws={{ id: i.workspaceId, name: i.workspaceName }} className="m workspace" />
         {i.tasks && <span className="m num">Task {i.tasks.done}/{i.tasks.total}</span>}
-        <span className="m">{[i.storyPoints !== null ? `SP ${i.storyPoints}` : null, i.priority].filter(Boolean).join(" · ")}</span>
+        <span className="m">{factsLine(i, props.now)}</span>
         {itemMarks(i, props.auto).map((x) => (
           <span key={x.key} className={"mark" + (x.warn ? " warn" : "")} data-mark={x.key}>
             {x.label}
@@ -824,7 +841,6 @@ function Tile(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; n
         )}
       </details>
     );
-  const facts = [i.storyPoints !== null ? `SP ${i.storyPoints}` : null, i.priority].filter(Boolean).join(" · ");
   const label = t(open ? m.closeTile : m.openTile);
   return (
     <div className="backlog-tile" data-issue={i.url}>
@@ -840,7 +856,7 @@ function Tile(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; n
           <ItemFacts item={i} now={props.now} onOpenTask={props.onOpenTask} />
         ) : (
           <>
-            {facts && <span className="m">{facts}</span>}
+            {(i.storyPoints !== null || i.priority || rowEstimate(i, props.now)) && <span className="m">{factsLine(i, props.now)}</span>}
             {/* which of the row's sections (待ち・前提・重なり・停止・返事待ち) the item has, without opening it */}
             {itemMarks(i, props.auto).map((x) => (
               <span key={x.key} className={"mark" + (x.warn ? " warn" : "")} data-mark={x.key}>

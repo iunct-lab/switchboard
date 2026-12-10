@@ -3,7 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Backlog, BacklogIssueDetail, BacklogSource, RunnerAdapter, Task } from "@switchboard/protocol";
+import type { AgentEvent, Backlog, BacklogEstimate, BacklogIssuePage, BacklogIssueDetail, BacklogSource, RunnerAdapter, Task } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { IDLE_TIMEOUT_SECONDS, startServer, type CoreServer } from "./server.ts";
 import { Db } from "./db.ts";
@@ -631,4 +631,84 @@ test("storedIssueHeads reads each stored Issue's state and title as readStoredIs
     db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ---------- the estimate of an open PBI and the run time of a PBI's stage Tasks, from the stored closed PBIs ---------- */
+
+const MIN_MS = 60_000;
+const DAY_MS = 86_400_000;
+const estimateStart = (runnerSessionId = "s") => ({ t: "session.start", runnerSessionId, model: "m", effort: "e" }) as unknown as AgentEvent;
+const estimateEnd = () => ({ t: "session.end", summary: "done" }) as unknown as AgentEvent;
+
+/** A closed PBI of the meta workspace as an import stores it: its Story Points on its Project item, `taskIssues` sub-issues, closed `daysAgo` days ago. */
+function storeClosedPbi(n: number, storyPoints: number, taskIssues: number, daysAgo = 1): void {
+  const db = core!.db;
+  const source = db.getWorkspaceBacklogSource(metaId())!;
+  const closedAt = new Date(Date.now() - daysAgo * DAY_MS).toISOString();
+  const issue = { number: n, title: `PBI: closed ${n}`, url: `https://github.com/acme/app/issues/${n}`, state: "CLOSED", stateReason: "COMPLETED", body: "", labels: ["type:pbi"], milestone: null, parent: null, subIssues: Array.from({ length: taskIssues }, (_, k) => 90_000 + n * 10 + k), createdAt: closedAt, updatedAt: closedAt, closedAt };
+  const item = { issue: n, owner: "acme", project: 11, fields: { Status: "Done", "Story Points": storyPoints } };
+  db.putBacklogSnapshot(source, { records: [
+    { objectKind: "issue", externalId: `I_closed${n}`, remote: issue as never, fetchState: "fetched" },
+    { objectKind: "project-item", externalId: `PVT_closed${n}`, remote: item as never, fetchState: "fetched" },
+  ], cursor: db.getBacklogRepository(source)!.cursor, syncedAt: Date.now() });
+}
+
+/** A stage Task of `issue` in `workspaceId` whose turns are `[start, end]` pairs (end null = still running). */
+function runStageTask(id: string, issue: number, turns: Array<[number, number | null]>, opts: { workspaceId?: string; action?: string; createdAt?: number } = {}): void {
+  const db = core!.db;
+  const createdAt = opts.createdAt ?? turns[0]![0];
+  db.sqlite
+    .query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, created_at, updated_at, status_at, stage_issue, stage_action) VALUES (?, ?, ?, 'claude', '/w', '[]', 'done', ?, ?, ?, ?, ?)")
+    .run(id, opts.workspaceId ?? metaId(), `#${issue} ${opts.action ?? "実装"}: ${id}`, createdAt, createdAt, createdAt, issue, opts.action ?? "complete");
+  for (const [start, end] of turns) {
+    db.appendEventAt(id, estimateStart(), start);
+    if (end !== null) db.appendEventAt(id, estimateEnd(), end);
+  }
+}
+
+test("GET /api/backlog: an open PBI's estimate comes from the closed PBIs' run time and moves with them; it is read each time", async () => {
+  const base = await boot(fakeGh().gh);
+  const estimateOf304 = async () => ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.number === 304)!.estimate;
+  // 304: Ready, 2 Story Points, 2 Task Issues; no closed PBI of 2 Story Points yet
+  expect(await estimateOf304()).toEqual({ kind: "none", reason: "few", count: 0, days: 45, elapsed: null } satisfies BacklogEstimate);
+  // five closed PBIs of 2 Story Points, each split into 2 Task Issues; the implementation ran 20, 30, 40, 50, 60 minutes: 10 to 30 per Task Issue
+  [20, 30, 40, 50, 60].forEach((m, k) => {
+    storeClosedPbi(401 + k, 2, 2);
+    runStageTask(`impl-${401 + k}`, 401 + k, [[1_000, 1_000 + m * MIN_MS]]);
+  });
+  // a PBI closed before the window (46 days ago) is no actual, however long it ran
+  storeClosedPbi(410, 2, 2, 46);
+  runStageTask("impl-410", 410, [[1_000, 1_000 + 600 * MIN_MS]]);
+  // the median per Task Issue is 20 minutes, and 304 has 2 Task Issues: p50 40 minutes
+  expect(await estimateOf304()).toEqual({ kind: "range", p25: 30 * MIN_MS, p50: 40 * MIN_MS, p75: 50 * MIN_MS, basis: "tasks", taskCount: 2, perTaskP50: 20 * MIN_MS, count: 5, days: 45, elapsed: null });
+  // the implementation running now on 304 is its elapsed, from the running turn's start
+  runStageTask("impl-304", 304, [[2_000_000, 2_000_000 + 4 * MIN_MS], [9_000_000, null]]);
+  expect(await estimateOf304()).toMatchObject({ kind: "range", p50: 40 * MIN_MS, elapsed: { runMs: 4 * MIN_MS, openSince: 9_000_000 } });
+});
+
+test("the estimate counts only the actuals of its own workspace: another workspace's run time does not move it", async () => {
+  const base = await boot(fakeGh().gh);
+  [20, 30, 40, 50, 60].forEach((m, k) => {
+    storeClosedPbi(411 + k, 2, 2);
+    runStageTask(`mine-${411 + k}`, 411 + k, [[1_000, 1_000 + m * MIN_MS]]);
+  });
+  const before = (((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.number === 304)!.estimate);
+  expect(before).toMatchObject({ kind: "range", p50: 40 * MIN_MS });
+  // the same PBIs' implementation in another workspace (a 10-hour turn each): not an actual of this one
+  [411, 412, 413, 414, 415].forEach((n) => runStageTask(`other-${n}`, n, [[1_000, 1_000 + 10 * 60 * MIN_MS]], { workspaceId: "ws_other" }));
+  const after = (((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.number === 304)!.estimate);
+  expect(after).toEqual(before);
+});
+
+test("GET /api/backlog/:number?page=1: each stage Task carries its run time (the turns, the wait between them left out) and its running turn's start", async () => {
+  const base = await boot(fakeGh().gh);
+  const at = Date.now() - 60 * MIN_MS;
+  // two turns with 3 hours between them: 1 + 2 minutes
+  runStageTask("tsk_turns", 305, [[at, at + MIN_MS], [at + 3 * 60 * MIN_MS, at + 3 * 60 * MIN_MS + 2 * MIN_MS]], { createdAt: at + 1 });
+  // a turn still running since `at + 5 min`, after a finished one of 4 minutes
+  runStageTask("tsk_running", 305, [[at, at + 4 * MIN_MS], [at + 5 * MIN_MS, null]], { createdAt: at + 2 });
+  const page = (await (await fetch(`${base}/api/backlog/305?workspaceId=${metaId()}&page=1`)).json() as BacklogIssueDetail).page as BacklogIssuePage;
+  const times = Object.fromEntries(page.stageTasks.map((t) => [t.id, [t.runMs, t.openSince]]));
+  expect(times.tsk_turns).toEqual([3 * MIN_MS, null]);
+  expect(times.tsk_running).toEqual([4 * MIN_MS, at + 5 * MIN_MS]);
 });

@@ -484,6 +484,65 @@ describe("spawn plumbing", () => {
     expect(failed[0]).toMatchObject({ summary: expect.stringContaining("denied by the Claude Code auto mode classifier") });
   });
 
+  // Recorded on Claude Code 2.1.340 with the adapter's own arguments and environment and nothing else: the wire has no
+  // warning line, with and without the four telemetry variables, and the allowed Bash replays as an ok turn.
+  for (const [name, file] of [
+    ["the four telemetry variables", "auto-check-default.jsonl"],
+    ["without the four telemetry variables", "auto-check-default-no-telemetry.jsonl"],
+  ] as const) {
+    test.skipIf(skipRecordings(`packages/adapters/claude/fixtures/${file}`))(`auto mode's default launch (recorded on 2.1.340, ${name}): no warning line on the wire, the Bash is allowed and the turn ends ok`, () => {
+      assertRecordings(`packages/adapters/claude/fixtures/${file}`);
+      const text = recordingText(`packages/adapters/claude/fixtures/${file}`);
+      expect(text).not.toContain("auto_mode_check_ends");
+      const p = createClaudeParser();
+      const events = text.split("\n").flatMap((l) => p.feed(l));
+      for (const ev of events) AgentEvent.parse(ev);
+      expect(events.filter((e) => e.t === "permission.ask")).toEqual([]);
+      expect(events.filter((e) => e.t === "tool.result").map((e) => e.ok)).toEqual([true]);
+      expect(events.at(-1)).toMatchObject({ t: "session.end", status: "ok" });
+    });
+  }
+
+  // Recorded on Claude Code 2.1.340 with CLAUDE_CODE_AUTO_MODE_SERVER=0 (the built-in check): the warning is a system
+  // line that no event carries, so the turn replays as an ok end, with and without the four telemetry variables.
+  for (const [name, file] of [
+    ["the four telemetry variables", "auto-check-warning.jsonl"],
+    ["without the four telemetry variables", "auto-check-warning-no-telemetry.jsonl"],
+  ] as const) {
+    test.skipIf(skipRecordings(`packages/adapters/claude/fixtures/${file}`))(`auto mode's built-in check warning (recorded on 2.1.340, ${name}): the warning line is no event, the turn ends ok`, () => {
+      assertRecordings(`packages/adapters/claude/fixtures/${file}`);
+      const p = createClaudeParser();
+      const events = recordingText(`packages/adapters/claude/fixtures/${file}`).split("\n").flatMap((l) => p.feed(l));
+      for (const ev of events) AgentEvent.parse(ev);
+      expect(JSON.stringify(events)).not.toContain("safety check");
+      expect(events.at(-1)).toMatchObject({ t: "session.end", status: "ok", summary: "done" });
+    });
+  }
+
+  test.skipIf(skipRecordings("packages/adapters/claude/fixtures/auto-check-unchecked.jsonl"))("auto mode could not check (recorded on 2.1.340): the Bash is a failed tool.result with the CLI's words, and the turn ends as an error whose summary says the check could not run", () => {
+    assertRecordings("packages/adapters/claude/fixtures/auto-check-unchecked.jsonl");
+    const p = createClaudeParser();
+    const events = recordingText("packages/adapters/claude/fixtures/auto-check-unchecked.jsonl").split("\n").flatMap((l) => p.feed(l));
+    for (const ev of events) AgentEvent.parse(ev);
+    expect(events.filter((e) => e.t === "permission.ask")).toEqual([]);
+    expect(events).toContainEqual({ t: "status", text: "permission denied by runner: Bash" });
+    const failed = events.filter((e) => e.t === "tool.result" && !e.ok);
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ summary: expect.stringContaining("cannot determine the safety of Bash") });
+    expect(events.at(-1)).toMatchObject({ t: "session.end", status: "error", summary: expect.stringContaining("安全確認の仕組みが一時的に使えなかった") });
+  });
+
+  test.skipIf(skipRecordings("packages/adapters/claude/fixtures/auto-check-ask.jsonl"))("auto mode could not check three times in a row (recorded on 2.1.340): the first two are denials, the third and fourth ask the person with reason classifier", () => {
+    assertRecordings("packages/adapters/claude/fixtures/auto-check-ask.jsonl");
+    const p = createClaudeParser();
+    const events = recordingText("packages/adapters/claude/fixtures/auto-check-ask.jsonl").split("\n").flatMap((l) => p.feed(l));
+    for (const ev of events) AgentEvent.parse(ev);
+    const denialsAndAsks = events.filter((e) => e.t === "permission.ask" || (e.t === "status" && e.text === "permission denied by runner: Bash"));
+    expect(denialsAndAsks.map((e) => e.t)).toEqual(["status", "status", "permission.ask", "permission.ask"]);
+    for (const ask of denialsAndAsks.filter((e) => e.t === "permission.ask")) expect(ask).toMatchObject({ reason: "classifier", toolUseId: expect.stringMatching(/^toolu_/) });
+    expect(events.at(-1)).toMatchObject({ t: "session.end", status: "error" });
+  });
+
   test.skipIf(skipRecordings("packages/adapters/claude/fixtures/classifier-ask.jsonl"))("classifier (recorded on 2.1.314): the first two blocks are stops, the third and later ask the person", () => {
     assertRecordings("packages/adapters/claude/fixtures/classifier-ask.jsonl");
     const p = createClaudeParser();

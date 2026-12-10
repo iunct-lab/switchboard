@@ -33,6 +33,12 @@ export const CHOICE_RULES: Record<string, ChoiceRule> = {
   completeTask: { runner: "none" },
 };
 
+/**
+ * The runners that hand each Task of an 実装 to a model of their own (a subagent with a model the Task's prompt names). Only claude: the
+ * one place this condition is written; `completeTaskModelFor` and the rules of `applyChoices` read it.
+ */
+export const taskModelRunner = (runner: RunnerId): boolean => runner === "claude";
+
 /** What a row holds before anything is chosen: the runner's own model and effort. */
 const BLANK = { model: "", effort: "" } as const;
 
@@ -107,6 +113,16 @@ export function applyChoices(next: Settings, ops: ChoiceOp[], deps: ChoiceDeps):
   for (const [id, patch] of ops) {
     const head = headOf(id);
     const parent = CHOICE_RULES[head]!.parent;
+    // the 実装 row's runner, as the job runs now: its own, else the common row's (the row is not written yet)
+    const completeRunner = () => next.choices["kind:complete"]?.runner ?? choiceFor(next, "autoStart").runner!;
+    if (id === "completeTask" && patch) {
+      const model = patch.model === undefined ? undefined : cleanModel(patch.model);
+      if (model) {
+        // a model for the 実装 Task's subagent needs a 実装 row on a runner that takes one: the row is made from the common row when it has none
+        if (!taskModelRunner(completeRunner())) return { error: "completeTask needs an 実装 row on a runner that hands each Task to a model" };
+        next.choices["kind:complete"] ??= { ...choiceFor(next, "autoStart"), runner: completeRunner() };
+      }
+    }
     const r = applyChoice(id, savedChoice(next, id), parent ? choiceFor(next, parent) : undefined, patch, deps);
     if ("error" in r) return r;
     const empty = r.choice === null || (CHOICE_RULES[head]!.runner !== "choose" && r.choice.model === "" && r.choice.effort === "");
@@ -114,6 +130,8 @@ export function applyChoices(next: Settings, ops: ChoiceOp[], deps: ChoiceDeps):
     else next.choices[id] = r.choice!;
     if (r.choice === null && head === "kind") delete next.autoStart.byKind[id.slice(5) as AutoStartKind];
     if (r.runnerChanged && head === "kind") kindRunnerChanged.add(id.slice(5) as AutoStartKind);
+    // the 実装 row removed, or its runner changed to one that does not hand Tasks to a model: its Task model goes with it (no value stays hidden)
+    if (id === "kind:complete" && (r.choice === null || !taskModelRunner(r.choice.runner ?? choiceFor(next, "autoStart").runner!))) delete next.choices.completeTask;
   }
   return { kindRunnerChanged };
 }

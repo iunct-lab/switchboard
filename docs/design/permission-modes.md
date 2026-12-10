@@ -20,6 +20,12 @@ kind "after the classifier" rather than as an approval. No such allow has been o
 no Task has recorded such an ask as of 2026-10-30), so that count is 0 so far. Codex's automatic review and cloud Tasks
 are not counted (shown as unknown, not 0). The values are in [claude-otel.md](claude-otel.md).
 
+On Claude Code 2.1.340 (2026-12-10) a classifier that gave no verdict asked the person for its third and fourth calls
+(`auto-check-ask.jsonl`, run through a local proxy, not a Task), with `decision_reason_type: "classifier"`. That run was
+not a Task and is not counted above, so the count is unchanged. A judgement that could not be made ends the turn with an
+error, and the warning line appeared in the runs that set `CLAUDE_CODE_AUTO_MODE_SERVER=0` and not in the default launch
+([claude-stream-json.md](claude-stream-json.md), "Auto mode on 2.1.340: the built-in check, recorded").
+
 ## Modes per runner
 
 | runner | modes (`permissionMode`) | default | live switch |

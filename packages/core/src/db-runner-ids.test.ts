@@ -44,6 +44,7 @@ const SETTINGS_AFTER = {
   choices: {
     autoStart: { runner: "claude", model: "", effort: "" },
     completeTask: { model: "legacy", effort: "" },
+    "kind:complete": { runner: "claude", model: "", effort: "" }, // 0079: the 実装 row the Task model goes to, from the common row (claude)
     "default:claude": { runner: "claude", model: "m2", effort: "" },
     "default:custom:legacy": { runner: "custom:legacy", model: "m1", effort: "low" },
     "review:custom:legacy": { runner: "custom:legacy", model: "m", effort: "low" },

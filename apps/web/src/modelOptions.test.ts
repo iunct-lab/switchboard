@@ -36,15 +36,15 @@ describe("optionText", () => {
 });
 
 describe("taskModelOptions", () => {
-  test("complete task model: 同じ first, then the runner's models; a saved value off the list stays, marked so; one on the list is not doubled", () => {
+  test("complete task model: the empty choice (この会話で) first, then the runner's models; a saved value off the list stays, marked so; one on the list is not doubled", () => {
     expect(taskModelOptions(claude, "")).toEqual([
-      { value: "", label: "Task ごと: 同じ" },
-      { value: "claude-fable-5-1", label: "Task ごと: Fable 5.1" },
-      { value: "claude-haiku-4-5", label: "Task ごと: Haiku 4.5" },
+      { value: "", label: "Task ごとの実装: この会話で（サブエージェントなし）" },
+      { value: "claude-fable-5-1", label: "Task ごとの実装: Fable 5.1 のサブエージェント" },
+      { value: "claude-haiku-4-5", label: "Task ごとの実装: Haiku 4.5 のサブエージェント" },
     ]);
-    expect(taskModelOptions(claude, "claude-sonnet-5-5").at(-1)).toEqual({ value: "claude-sonnet-5-5", label: "Task ごと: claude-sonnet-5-5（一覧に無い）" });
+    expect(taskModelOptions(claude, "claude-sonnet-5-5").at(-1)).toEqual({ value: "claude-sonnet-5-5", label: "Task ごとの実装: claude-sonnet-5-5 のサブエージェント（一覧に無い）" });
     expect(taskModelOptions(claude, "claude-haiku-4-5")).toHaveLength(3);
-    expect(taskModelOptions(undefined, "")).toEqual([{ value: "", label: "Task ごと: 同じ" }]);
+    expect(taskModelOptions(undefined, "")).toEqual([{ value: "", label: "Task ごとの実装: この会話で（サブエージェントなし）" }]);
   });
   test("taskModelOptions offers the original ids on Bedrock", () => {
     const bedrock = { models: [{ value: "global.anthropic.claude-fable-5-1-v1:0", label: "Fable 5.1" }], listModels: [{ value: "claude-fable-5-1", label: "Fable 5.1" }] };

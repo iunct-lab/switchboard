@@ -66,8 +66,8 @@ test("an Issue kept here (no URL) has no link out; a 404 says it is not found an
 const withPage = (page: BacklogIssueDetail["page"]): BacklogIssueDetail => ({ ...detail(), page });
 const PAGE: BacklogIssueDetail["page"] = {
   stageTasks: [
-    { id: "task_a", title: "実装 #7", status: "done", action: "complete", createdAt: 2 },
-    { id: "task_b", title: "確認 #7", status: "waiting", action: "check", createdAt: 1 },
+    { id: "task_a", title: "実装 #7", status: "done", action: "complete", createdAt: 2, runMs: 7 * 60_000, openSince: null },
+    { id: "task_b", title: "確認 #7", status: "waiting", action: "check", createdAt: 1, runMs: 0, openSince: null },
   ],
   children: [
     { number: 11, title: "一つ目", state: "OPEN", status: "In progress" },
@@ -80,7 +80,7 @@ const row = (over: Partial<BacklogItem>): BacklogItem => ({ number: 7, workspace
 
 test("sections: the stage Tasks and children of the page, and the state in the list row's words", () => {
   const s = issuePageSections(withPage(PAGE), row({ activeTaskId: "task_b" }));
-  expect(s.stageTasks).toEqual([{ id: "task_a", label: "実装 #7", status: "完了" }, { id: "task_b", label: "確認 #7", status: "承認待ち" }]);
+  expect(s.stageTasks).toEqual([{ id: "task_a", label: "実装 #7", status: "完了", time: "7 分" }, { id: "task_b", label: "確認 #7", status: "承認待ち", time: "" }]);
   expect(s.children.map((c) => [c.number, c.status])).toEqual([[11, "In progress"], [12, "Backlog"], [13, "Done"]]);
   expect(s.state).toEqual(["実装中", "動いている"]);
   const waiting = issuePageSections(withPage(PAGE), row({ stage: "ready", waitsAt: "2026-12-01T00:00:00Z", waits: [{ kind: "pr", number: 9, state: "pending", reason: "overlap" }] as BacklogItem["waits"] }));
@@ -128,4 +128,29 @@ test("sections: a stage Task row opens that Task, a child's number opens that Is
   buttons.find((b) => b.text.startsWith("確認 #7"))!.click();
   buttons.find((b) => b.text === "#12")!.click();
   expect(calls).toEqual(["task:task_b", "issue:ws_1:12"]);
+});
+
+const MIN = 60_000;
+const est = (over: Partial<Extract<NonNullable<BacklogItem["estimate"]>, { kind: "range" }>>): NonNullable<BacklogItem["estimate"]> => ({ kind: "range", p25: 55 * MIN, p50: 85 * MIN, p75: 126 * MIN, basis: "tasks", taskCount: 3, perTaskP50: 28 * MIN, count: 215, days: 45, elapsed: null, ...over }) as NonNullable<BacklogItem["estimate"]>;
+
+test("PBI page with an estimate: the fact line has 見込み, the state has the basis line, a stage Task has its run time", () => {
+  const withEstimate = row({ stage: "ready", storyPoints: 5, estimate: est({}) });
+  const s = issuePageSections(withPage(PAGE), withEstimate, 0);
+  expect(s.estimate).toBe("見込み 約 85 分");
+  expect(s.state.at(-1)).toBe("実装の見込み: 約 85 分（55 分〜2.1 時間） — Task 3 件 × 1 件あたり約 28 分。直近 45 日の 215 件から");
+  expect(s.stageTasks[0]?.time).toBe("7 分");
+});
+
+test("PBI page with no estimate (fewer closed PBIs than the minimum): no fact, the state says 見込みなし and the count", () => {
+  const few = row({ stage: "ready", storyPoints: 5, estimate: { kind: "none", reason: "few", count: 4, days: 45, elapsed: null } as NonNullable<BacklogItem["estimate"]> });
+  const s = issuePageSections(withPage(PAGE), few, 0);
+  expect(s.estimate).toBeNull();
+  expect(s.state.at(-1)).toBe("実装の見込みなし — SP 5 の実績が 4 件");
+});
+
+test("PBI page before the Task split (no child Issues): the basis is the SP's own actuals", () => {
+  const noTasks = row({ stage: "ready", storyPoints: 5, estimate: est({ basis: "points", taskCount: 0, perTaskP50: null }) });
+  const s = issuePageSections(withPage({ stageTasks: [], children: [] }), noTasks, 0);
+  expect(s.estimate).toBe("見込み 約 85 分");
+  expect(s.state.at(-1)).toBe("実装の見込み: 約 85 分（55 分〜2.1 時間） — SP 5 の実績から。直近 45 日の 215 件から");
 });

@@ -346,7 +346,7 @@ describe("core daemon", () => {
     }
   });
 
-  test("complete task model: 同じ by default; PATCH saves any id as every model field does (Bedrock forms, another runner's, with 実装 on codex) and GET reads it; \"\" goes back to 同じ", async () => {
+  test("complete task model: 同じ by default; PATCH saves any id as every model field does (Bedrock forms, another runner's) and GET reads it; \"\" goes back to 同じ", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-task-model-"));
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT, { lingers: true, models: ["claude-opus-5-5", "claude-sonnet-5-5", "m-plain"] }), fakeAdapter(SCRIPT, { id: "codex", lingers: true, models: ["gpt-6"] })], { port: 0 });
     const b = `http://127.0.0.1:${c.server.port}`;
@@ -358,13 +358,15 @@ describe("core daemon", () => {
         expect((await patch(choicePatch("completeTask", { model: id }))).status).toBe(200);
         expect(choiceFor(await get(), "completeTask").model).toBe(id);
       }
-      // 実装 on codex, by its own choice or by 共通: still saved
+      // 実装 on codex: the Task model goes with the change, and a model is refused while the 実装 runs on codex
       expect((await patch(choicePatch("kind:complete", { runner: "codex" }))).status).toBe(200);
-      expect((await patch(choicePatch("completeTask", { model: "jp.anthropic.claude-sonnet-5-5" }))).status).toBe(200);
       expect(choiceFor(await get(), "kind:complete").runner).toBe("codex");
-      expect(choiceFor(await get(), "completeTask").model).toBe("jp.anthropic.claude-sonnet-5-5");
-      expect((await patch(choicePatch("autoStart", { runner: "codex" }))).status).toBe(200);
+      expect(choiceFor(await get(), "completeTask").model).toBe("");
+      expect((await patch(choicePatch("completeTask", { model: "jp.anthropic.claude-sonnet-5-5" }))).status).toBe(400);
+      expect((await patch(choicePatch("kind:complete", { runner: "claude" }))).status).toBe(200);
       expect((await patch(choicePatch("completeTask", { model: "claude-opus-5-5" }))).status).toBe(200);
+      expect((await patch(choicePatch("autoStart", { runner: "codex" }))).status).toBe(200); // the 実装 row keeps its own runner
+      expect(choiceFor(await get(), "completeTask").model).toBe("claude-opus-5-5");
       expect((await patch(choicePatch("completeTask", { model: "" }))).status).toBe(200);
       expect(choiceFor(await get(), "completeTask").model).toBe("");
     } finally {
@@ -780,6 +782,9 @@ describe("every choice id", () => {
         expect((await h.send(id, null)).status).toBe(200); // back to no row
         expect(choiceFor(await h.get(), id)).toEqual({ runner, model: "", effort: "" });
       }
+      // the 実装 row is on codex after the loop: a Task model is refused there, and saved once the 実装 runs on claude
+      expect((await h.send("completeTask", { model: " m-2 " })).status).toBe(400);
+      expect((await h.send("kind:complete", { runner: "claude" })).status).toBe(200);
       expect((await h.send("completeTask", { model: " m-2 " })).status).toBe(200);
       expect(choiceFor(await h.get(), "completeTask")).toEqual({ model: "m-2", effort: "" });
     } finally {

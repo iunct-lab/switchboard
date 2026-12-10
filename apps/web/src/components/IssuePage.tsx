@@ -62,6 +62,7 @@ export function IssueView(props: {
         {status != null && status !== "" && <span>{status}</span>}
         {priority != null && priority !== "" && <span>{priority}</span>}
         {points != null && points !== "" && <span>{t(m.pageSp, { n: String(points) })}</span>}
+        {sections.estimate && <span>{sections.estimate}</span>}
         <span>{fetchedAt === null ? t(m.pageNotFetched) : t(m.pageFetched, { time: jstStamp(fetchedAt) })}</span>
       </div>
       {labels.length > 0 && <div className="issue-labels">{labels.map((l) => <span key={l} className="tag">{l}</span>)}</div>}
@@ -72,6 +73,7 @@ export function IssueView(props: {
       {sections.stageTasks.map((x) => (
         <button key={x.id} className="ghost issue-row" onClick={() => props.onOpenTask?.(x.id)}>
           <span className="issue-row-title">{x.label}</span>
+          {x.time && <span className="m">{x.time}</span>}
           <span className="m">{x.status}</span>
         </button>
       ))}

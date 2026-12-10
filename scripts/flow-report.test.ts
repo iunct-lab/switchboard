@@ -3,6 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spTable } from "./flow-report.ts";
 
 const home = mkdtempSync(join(tmpdir(), "flow-report-test."));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -34,6 +35,32 @@ describe("flow-report's entry exits 2", () => {
     const r = await report(["--days", "7", "--repo", "acme/widgets"], { BACKLOG_URL: `http://127.0.0.1:${app.port}/api/backlog`, BACKLOG_WORKSPACE: "ws_local" });
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("acme/widgets のバックログはアプリに取り込まれていません");
+  });
+});
+
+describe("flow-report's Story Points table", () => {
+  const MIN = 60_000;
+  const none = { p25: null, p50: null, p75: null };
+  const actuals = [
+    { storyPoints: 3, count: 5, taskIssues: { p25: 1, p50: 2, p75: 3 }, costUsd: { p25: 1, p50: 2, p75: 3 } },
+    { storyPoints: 5, count: 1, taskIssues: none, costUsd: none },
+  ];
+  const baselines = [{ storyPoints: 3, count: 5, withTasks: 3, implementMs: { p25: 30 * MIN, p50: 44 * MIN, p75: 60 * MIN }, perTaskMs: { p25: 10 * MIN, p50: 20 * MIN, p75: 30 * MIN }, splitMs: { p25: 2 * MIN, p50: 3 * MIN, p75: 4 * MIN } }];
+
+  test("the header has the implementation, the per-Task and the split columns, and no wall-clock 稼働時間", () => {
+    const [head] = spTable(actuals as never, baselines as never);
+    expect(head).toBe("SP\t件数\tTask の数 p50 (p25〜p75)\t実装 p50 (p25〜p75)\tTask 1 件あたり p50\tTask 分解 p50 (p25〜p75)\t費用 p50 (p25〜p75)");
+    expect(head).not.toContain("稼働時間");
+  });
+
+  test("a Story Points value with a baseline shows its run times; one without shows - for them", () => {
+    const rows = spTable(actuals as never, baselines as never).slice(1);
+    expect(rows[0]).toBe("3\t5\t2 (1〜3)\t44m (30m〜60m)\t20m\t3m (2m〜4m)\t$2.00 ($1.00〜$3.00)");
+    expect(rows[1]).toBe("5\t1\t-\t-\t-\t-\t-");
+  });
+
+  test("with no DB (no baselines) the run-time columns are -", () => {
+    expect(spTable(actuals as never, []).slice(1)[0]).toBe("3\t5\t2 (1〜3)\t-\t-\t-\t$2.00 ($1.00〜$3.00)");
   });
 });
 

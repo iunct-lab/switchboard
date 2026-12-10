@@ -1194,8 +1194,8 @@ function KindRow(props: {
       <div className="row" style={{ alignItems: "center", gap: 6, justifyContent: "flex-start" }}>
         {name}
         <span className="muted">{t(settings.common)}</span>
-        {/* the Task ごと model chosen while 実装 follows 共通 stays in sight; 変える opens its select */}
-        {props.kind === "complete" && props.auto.runner === "claude" && props.taskModel && <span className="muted">{t(settings.taskModelChoice, { label: props.taskModel })}</span>}
+        {/* 共通 never hands a Task's implementation to a subagent: while 実装 follows 共通 on claude, the row says so; 変える opens its select */}
+        {props.kind === "complete" && props.auto.runner === "claude" && <span className="muted">{t(settings.taskModelHere)}</span>}
         <button className="ghost" disabled={props.disabled} onClick={() => setOpen(true)} title={t(settings.changeTitle)}>
           {t(settings.change)}
         </button>
@@ -1227,7 +1227,8 @@ function KindRow(props: {
         <select className="model-select" value={props.taskModel} disabled={props.disabled} aria-label={t(settings.taskModel)} title={t(settings.taskModelTitle)} onChange={(e) => void props.save(choicePatch("completeTask", { model: e.target.value }))}>
           {taskModelOptions(props.info(cRunner), props.taskModel).map((o) => (
             <option key={o.value} value={o.value}>
-              {o.label}
+              {/* a closed select shows its chosen option: "この会話で" alone, without the parenthesis, so it fits one line on a phone */}
+              {o.value === "" && !props.taskModel ? t(settings.taskModelHere) : o.label}
             </option>
           ))}
         </select>
