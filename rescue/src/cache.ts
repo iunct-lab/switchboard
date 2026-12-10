@@ -1,7 +1,7 @@
 /**
  * What else fills the host's disk besides /tmp: the working directories local CI and hand-run checks leave under ~/.cache when they are killed
- * before its `finally`, and its failure logs, one per PR; and the review clones the kit leaves under ~/.cache/ops-kit/review (a clone goes only
- * once `gh` says its PR is closed); and the screens audit's work directory, and on a machine of Switchboard's own any `mktemp`-named directory
+ * before its `finally`, and its failure logs, one per PR; and the review clones the kit leaves under ~/.cache/ops-kit/review (a clone goes once
+ * `gh` says its PR is closed, or, when the disk is short, once its work is over); and the screens audit's work directory, and on a machine of Switchboard's own any `mktemp`-named directory
  * a Task named by hand (`CACHE_WORK_OWNED`). Judged like /tmp (`inspect` / `inUse` in tmp.ts) and swept on the same timer.
  * Only `node:` here (and `bun:sqlite`, to read the Task rows read-only): sb-rescue shares no code with Switchboard.
  */
@@ -72,8 +72,49 @@ function ownerGitDir(dir: string): string | null {
 }
 
 /**
+ * The review clones whose work is over, read once from the database the daemon reads (read-only): a clone's jobs (the `cwd` under `reviewRoot`) are
+ * all not running, and each of their Tasks is `done`, `error` or `aborted` with no `resume_at` and no wait but `person` (a person's reply).
+ * A clone with no job row, a Task the database does not know, or a database that cannot be read is not in the set (it stays).
+ */
+export function idleReviewClones(sbHome: string, reviewRoot: string): (path: string) => boolean {
+  const idle = new Set<string>();
+  const prefix = reviewRoot.endsWith("/") ? reviewRoot : reviewRoot + "/";
+  let db: Database | null = null;
+  try {
+    db = new Database(dbPath(sbHome), { readonly: true });
+    const rows = db
+      .query("SELECT j.cwd AS cwd, j.status AS job_status, t.status AS task_status, t.resume_at AS resume_at, t.waits AS waits FROM jobs j LEFT JOIN tasks t ON t.id = j.task_id WHERE substr(j.cwd, 1, ?) = ?")
+      .all(prefix.length, prefix) as Array<{ cwd: string; job_status: string; task_status: string | null; resume_at: number | null; waits: string | null }>;
+    const byClone = new Map<string, boolean>();
+    for (const r of rows) {
+      const name = r.cwd.slice(prefix.length).split("/")[0]!;
+      const finished = r.job_status !== "running" && ["done", "error", "aborted"].includes(r.task_status ?? "") && r.resume_at === null && personOnlyWaits(r.waits);
+      byClone.set(name, (byClone.get(name) ?? true) && finished);
+    }
+    for (const [name, ok] of byClone) if (ok && name) idle.add(join(reviewRoot, name));
+  } catch (e) {
+    console.error("cache sweep: the database cannot be read for the review clones:", e); // nothing is judged idle: they stay
+  } finally {
+    db?.close();
+  }
+  return (path) => idle.has(path);
+}
+
+/** No wait, or only `person` waits (a reply from a person): the Task waits on nothing but the person. Anything unreadable is not. */
+function personOnlyWaits(waits: string | null): boolean {
+  if (waits === null || waits === "" || waits === "[]") return true;
+  try {
+    const list = JSON.parse(waits);
+    return Array.isArray(list) && list.every((w) => w?.kind === "person");
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Removes every local-CI leftover under `cacheDir` that is removable right now, and the old review clones under `<cacheDir>/ops-kit/review`
- * (a local change's worktree by age alone; a clone only when `prState` says its PR is closed, left alone `reviewStaleMs`), then lets the repositories they were worktrees
+ * (a local change's worktree by age alone; a clone only when `prState` says its PR is closed, left alone `reviewStaleMs`; and when `openIdle` says
+ * its work is over, a clone whose PR is open or not told, left alone `RECLAIM_STALE_MS`), then lets the repositories they were worktrees
  * of forget them (`git worktree prune`). A prune that fails is logged, not counted: the directory is gone either way.
  */
 export async function sweepCacheWork(
@@ -82,6 +123,7 @@ export async function sweepCacheWork(
   now = Date.now(),
   prState: (repo: string, n: number) => Promise<string | null> = (repo, n) => ghPrState(repo, n, cacheDir),
   reviewStaleMs = CACHE_WORK_STALE_MS,
+  openIdle?: (path: string) => boolean,
 ): Promise<TmpSweep> {
   const sweep: TmpSweep = { at: now, removed: 0, freedBytes: 0, skipped: 0 };
   if (!existsSync(cacheDir)) return sweep;
@@ -125,8 +167,12 @@ export async function sweepCacheWork(
         if (!gitDir) {
           if (!lstatSync(join(path, ".git"), { throwIfNoEntry: false })?.isDirectory()) continue; // a .git file that names no worktree, or none at all: not a gh clone
           const repo = await originRepo(path);
-          if (!repo || (await prState(repo, Number(REVIEW_CLONE.exec(name)![1]))) !== "closed") continue;
-          entry = inspect(reviewRoot, name, now, inUse(reviewRoot, judge.proc, deep), [REVIEW_CLONE], reviewStaleMs); // judged again after the wait
+          if (!repo) continue;
+          const state = await prState(repo, Number(REVIEW_CLONE.exec(name)![1]));
+          // a closed PR's clone goes by reviewStaleMs; an open or untold one only when its work is over (openIdle), and then an hour of rest
+          const closed = state === "closed";
+          if (!closed && !openIdle?.(path)) continue;
+          entry = inspect(reviewRoot, name, now, inUse(reviewRoot, judge.proc, deep), [REVIEW_CLONE], closed ? reviewStaleMs : RECLAIM_STALE_MS); // judged again after the wait
           if (!entry.removable) continue;
         }
         rmSync(path, { recursive: true, force: true });
@@ -149,8 +195,14 @@ export async function sweepCacheWork(
   return sweep;
 }
 
-/** A Task's folder under `<sbHome>/tmp` has to be left alone this long (itself and everything in it) before the reclaim takes it. Same value as a worktree's `WORKTREE_STALE_MS`. */
-export const TASK_TMP_STALE_MS = 24 * 60 * 60 * 1000;
+/**
+ * How long `reclaim` still leaves a cache entry alone: one being written by an install that does not hold it open yet (bun and
+ * uv write an entry, then link it) is not seen as in use, and an hour is far past any install.
+ */
+export const RECLAIM_STALE_MS = 60 * 60 * 1000;
+
+/** A Task's folder under `<sbHome>/tmp` has to be left alone this long (itself and everything in it) before the reclaim takes it. The same hour as `RECLAIM_STALE_MS`: the disk being short is the reason, not the age. */
+export const TASK_TMP_STALE_MS = RECLAIM_STALE_MS;
 
 /**
  * Removes the Task folders under `<sbHome>/tmp` that have no continuation: the Task's row is `done`, `error` or `aborted` with no `resume_at` and no
@@ -355,12 +407,6 @@ export async function sweepDocker(judge: TmpJudge, sh: (argv: string[]) => Promi
 }
 
 /**
- * How long `reclaim` still leaves a cache entry alone: one being written by an install that does not hold it open yet (bun and
- * uv write an entry, then link it) is not seen as in use, and an hour is far past any install.
- */
-export const RECLAIM_STALE_MS = 60 * 60 * 1000;
-
-/**
  * What the disk being short asks for: the Task folders with no continuation (`sweepTaskTmps`), what the caches and docker can make again, without waiting for their ages (cache
  * entries only RECLAIM_STALE_MS; the review clones of a closed PR and the containers stopped over a day ago keep their
  * condition: the PR closed, the stop a day old). What is in use stays (`inUse` with the command lines and mapped files too
@@ -382,7 +428,7 @@ export async function reclaim(
     ["task tmps", () => (sbHome ? sweepTaskTmps(sbHome, judge, now) : { at: now, removed: 0, freedBytes: 0, skipped: 0 })],
     ["caches", () => sweepCaches(home, judge, now, RECLAIM_STALE_MS, true)],
     ["npm", () => sweepNpm(home, judge, now, RECLAIM_STALE_MS, true)],
-    ["review clones", () => (judge.owned ? sweepCacheWork(cacheDir, judge, now, prState, 0) : { at: now, removed: 0, freedBytes: 0, skipped: 0 })],
+    ["review clones", () => (judge.owned ? sweepCacheWork(cacheDir, judge, now, prState, 0, sbHome ? idleReviewClones(sbHome, join(cacheDir, "ops-kit", "review")) : undefined) : { at: now, removed: 0, freedBytes: 0, skipped: 0 })],
     ["stopped containers", () => sweepStoppedContainers(judge, sh, now)], // before the images: the images they held go in the same prune
     ["docker", () => sweepDocker(judge, sh, now, DOCKER_RECLAIM)],
   ];
