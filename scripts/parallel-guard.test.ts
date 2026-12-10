@@ -425,6 +425,14 @@ describe("parallel-guard overlap", () => {
     expect((await overlap(ghBoard(REPO, g.run), 40, true, now)).verdict).toBe("defer");
   });
 
+  test("a Task with a claim before goes on past an open PR of another PBI (claimed before); one with no claim defers", async () => {
+    const pr = { number: 70, headRefName: "sb/20-x", body: "Closes #20", files: ["packages/core/src/db.ts"] };
+    const claimed = github({ bodies: { 31: db }, inProgress: [31], comments: { 31: [{ id: 5, body: "<!-- parallel-guard:task-claim -->\n着手（parallel-guard）" }] }, prs: [pr] });
+    expect(await overlap(ghBoard(REPO, claimed.run), 31, true, now)).toMatchObject({ verdict: "go", blocking: [] });
+    const bare = github({ bodies: { 31: db }, inProgress: [31], prs: [pr] });
+    expect(await overlap(ghBoard(REPO, bare.run), 31, true, now)).toMatchObject({ verdict: "defer", blocking: [{ ref: "PR #70" }] });
+  });
+
   test("a Task with no named path cannot be judged and leaves no claim behind", async () => {
     const g = github({ bodies: { 40: "適切な場所に" }, inProgress: [40] });
     await expect(overlap(ghBoard(REPO, g.run), 40, true, now)).rejects.toThrow("パスが無い");
@@ -517,7 +525,7 @@ describe("parallel-guard prereqs", () => {
       comments: [], unread: [],
       pulls: [{ number: 60, state, isDraft: false, labels: [], closes: [53], mergeCommit: state === "MERGED" ? "abc" : null, updatedAt: "2026-10-02T00:00:00Z", files: ["packages/core/src/other.ts"] }],
     });
-    const stored = (state: "MERGED" | "CLOSED") => overlap({ material: async (n: number) => storedMaterial(records(state), n) } as unknown as Parameters<typeof overlap>[0], 52, false, now);
+    const stored = (state: "MERGED" | "CLOSED") => overlap({ comments: async () => [], material: async (n: number) => storedMaterial(records(state), n) } as unknown as Parameters<typeof overlap>[0], 52, false, now);
     expect(await stored("MERGED")).toMatchObject({ verdict: "go", prereqs: [{ ref: "#53", stacked: true }] });
     expect((await stored("CLOSED")).verdict).toBe("wait");
   });
@@ -663,7 +671,8 @@ describe("parallel-guard from the app's stored records", () => {
     const g = github({ bodies: {} });
     const v = await overlap({ ...ghBoard(REPO, g.run), material: async () => storedMaterial(r, 11) }, 11, true, now);
     expect(v).toMatchObject({ paths: ["packages/core/src/db.ts"], verdict: "defer", blocking: [{ ref: "PR #71" }], prereqs: [{ ref: "#61", state: "met", sibling: false }] });
-    expect(g.calls.every((a) => a.includes("POST") || a.includes("DELETE"))).toBe(true);
+    // the Task's own comments are read for its claim (a claim left by an earlier go); nothing else is asked of GitHub
+    expect(g.calls.every((a) => a.includes("POST") || a.includes("DELETE") || a.some((x) => x.includes("/issues/11/comments")))).toBe(true);
     expect(g.comments[11] ?? []).toHaveLength(0); // it yields: the claim is withdrawn
     // a stored Task In progress on the file blocks as one read from GitHub does
     const t = records([issue(40, { body: db }), issue(60, { body: db, fields: inProgress })]);
@@ -1132,5 +1141,31 @@ describe("parallel-guard overlap turn", () => {
     const r = records([first, { pbi: 30, since: "2026-09-21T00:00:00Z", task: 31, paths: ["packages/core/src/a.ts"] }]);
     expect((await run(r, 21, true)).v.verdict).toBe("go");
     expect((await run(r, 31, true)).v.blocking.map((h) => h.turn)).toEqual([20]);
+  });
+});
+
+describe("parallel-guard reply", () => {
+  // PBI 10 holds PR 70 (its In progress Task 20) on the file; PBI 11's Task 31 names the same file
+  const db = "`packages/core/src/db.ts`";
+  const issue = (n: number, over: Partial<StoredRecords["issues"][number]> = {}): StoredRecords["issues"][number] => ({ number: n, title: "", url: "", state: "OPEN", stateReason: null, body: "", labels: ["type:task"], parent: null, subIssues: [], createdAt: fresh, updatedAt: fresh, closedAt: null, fields: null, ...over });
+  const pull = (n: number, closes: number[], files: string[]): StoredRecords["pulls"][number] => ({ number: n, state: "OPEN", isDraft: false, labels: [], closes, mergeCommit: null, updatedAt: fresh, files });
+  const records = (pulls: StoredRecords["pulls"], replyWaiting?: number[]): StoredRecords => ({
+    workspaceId: "w", service: "github", repository: REPO, project: { owner: "example", number: 8 }, fetchedAt: 1, top: [{ name: "packages", dir: true }], unread: [], comments: [], pulls,
+    issues: [
+      issue(10, { labels: ["type:pbi"], subIssues: [20] }),
+      issue(11, { labels: ["type:pbi"], subIssues: [31] }),
+      issue(20, { parent: 10, body: db, fields: { Status: "In progress" } }),
+      issue(31, { parent: 11, body: db }),
+    ],
+    ...(replyWaiting ? { replyWaiting } : {}),
+  });
+  const PULLS = [pull(70, [20], ["packages/core/src/db.ts"])];
+
+  test("reply: the PR of a PBI the app says waits for a reply is no other work for the guard in another PBI's Task; without that word it defers", async () => {
+    // a fresh Task each time: a claim left by an earlier go would make the Task resumed (see the claimed-before test)
+    const verdictOf = (r: StoredRecords) => { const g = github({ bodies: {} }); return overlap({ ...ghBoard(REPO, g.run), material: async () => storedMaterial(r, 31) }, 31, true, now); };
+    expect(await verdictOf(records(PULLS, [10]))).toMatchObject({ verdict: "go", blocking: [] });
+    expect(await verdictOf(records(PULLS))).toMatchObject({ verdict: "defer", blocking: [{ ref: "PR #70" }] });
+    expect(await verdictOf(records(PULLS, []))).toMatchObject({ verdict: "defer", blocking: [{ ref: "PR #70" }] });
   });
 });

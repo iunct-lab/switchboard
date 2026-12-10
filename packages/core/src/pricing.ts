@@ -37,7 +37,8 @@ export interface Usage {
  * (claude-sonnet-5-20260301 → claude-sonnet-5), then the longest priced name it starts with. A context-window tag
  * (claude-fable-5-1[1m]) is dropped first. The prefix match skips a version segment (claude-fable-5-2 is not
  * claude-fable-5): a newer minor is a different price tier, so it stays unpriced. Only when the runner reported no
- * model at all does the runner's alias (its default model) apply — a named but unknown model is unpriced.
+ * model at all does the runner's alias (its default model) apply — a named but unknown model is unpriced. That alias
+ * price is an estimate of an unknown model: `ledgerRowFor` books it without the alias's name.
  */
 export function resolveModel(table: PricingTable, read: ModelReader, model: string | null | undefined, runner: RunnerId): { name: string; price: PricingTable["models"][string] } | null {
   const hit = (m: string | undefined) => (m && table.models[m] ? { name: m, price: table.models[m]! } : null);
@@ -110,8 +111,10 @@ export function billedUsd(table: PricingTable, read: ModelReader, runner: Runner
 
 /**
  * The ledger row for one usage event: the runner's own cost when it reported one (`reported`), else the table's
- * API-equivalent figure (`priced`; `unpriced` = unknown model, cost 0). The runner's model name is what is recorded,
- * not the price row it resolved to. Shared by the live task path and the history importer so both books agree.
+ * API-equivalent figure (`priced` when the model's name is known; `estimated` when no name was given and the runner's
+ * alias priced it; `unpriced` = no price, cost 0). The model recorded is the one the usage or the Task named, never the
+ * price row it resolved to: a name the usage did not give is null, and its alias price is only the estimate of the cost.
+ * Shared by the live task path and the history importer so both books agree.
  * `login` = the runner's login when the usage happened (undefined = not known: pricing.json's `billing` decides); the
  * row keeps the billing kind, and what is charged follows from it. Without a table everything not known to be a plan's is charged.
  */
@@ -119,10 +122,11 @@ export function ledgerRowFor(table: PricingTable | undefined, read: ModelReader,
   const priced = ev.costUsd === undefined && table ? priceUsage(table, read, ev.model ?? task.model, task.runner, ev, ts) : null;
   const costUsd = ev.costUsd ?? priced?.costUsd ?? 0;
   const billing = billingOf(table ?? { version: 1, billing: {}, models: {}, aliases: {} }, read, task.runner, ev.model ?? task.model ?? priced?.model, login);
+  const named = ev.model ?? task.model ?? null;
   return {
     taskId: task.id,
     runner: task.runner,
-    model: ev.model ?? task.model ?? priced?.model ?? null,
+    model: named,
     inputTokens: ev.inputTokens,
     outputTokens: ev.outputTokens,
     cacheRead: ev.cacheReadTokens,
@@ -131,7 +135,7 @@ export function ledgerRowFor(table: PricingTable | undefined, read: ModelReader,
     costUsd,
     billedUsd: isCharged(billing) ? costUsd : 0,
     billing,
-    source: ev.costUsd !== undefined ? "reported" : priced?.priced ? "priced" : "unpriced",
+    source: ev.costUsd !== undefined ? "reported" : !priced?.priced ? "unpriced" : named ? "priced" : "estimated",
     ts,
   };
 }

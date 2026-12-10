@@ -26,7 +26,7 @@ export const LedgerRow = z.object({
   /** Actually charged USD (0 under a subscription). */
   billedUsd: z.number(),
   billing: LedgerBilling,
-  /** reported = runner gave the cost · priced = computed from the table · unpriced = unknown model (cost 0) */
+  /** reported = runner gave the cost · priced = computed from the table, under the model's name · estimated = computed from the runner's default model's price, the name not known (model null) · unpriced = no price (cost 0) */
   source: z.string(),
   ts: z.number(),
 });
@@ -61,9 +61,9 @@ export type LedgerSummary = z.infer<typeof LedgerSummary>;
 export const LedgerDaily = z.object({ day: z.string(), runner: RunnerId, costUsd: z.number(), billedUsd: z.number(), tokens: z.number() });
 export type LedgerDaily = z.infer<typeof LedgerDaily>;
 
-export const LedgerTaskRow = z.object({ taskId: z.string(), title: z.string(), runner: RunnerId, origin: TaskOrigin, model: z.string().nullable(), costUsd: z.number(), billedUsd: z.number(), tokens: z.number(), unpriced: z.boolean(), lastTs: z.number() });
+export const LedgerTaskRow = z.object({ taskId: z.string(), title: z.string(), runner: RunnerId, origin: TaskOrigin, model: z.string().nullable(), costUsd: z.number(), billedUsd: z.number(), tokens: z.number(), unpriced: z.boolean(), estimated: z.boolean(), lastTs: z.number() });
 export type LedgerTaskRow = z.infer<typeof LedgerTaskRow>;
 
-/** Ledger screen: the period's usage per runner × model × billing kind, costliest first. `tasks` = Tasks that used it; `unpriced` = a usage of the row had no price. */
-export const LedgerModelRow = z.object({ runner: RunnerId, model: z.string().nullable(), billing: LedgerBilling, tasks: z.number(), tokens: z.number(), costUsd: z.number(), billedUsd: z.number(), unpriced: z.boolean() });
+/** Ledger screen: the period's usage per runner × model × billing kind, costliest first. `tasks` = Tasks that used it; `unpriced` = a usage of the row had no price; `estimated` = the row's cost is the runner's default model's price, its model not known (a separate row from the named ones). */
+export const LedgerModelRow = z.object({ runner: RunnerId, model: z.string().nullable(), billing: LedgerBilling, tasks: z.number(), tokens: z.number(), costUsd: z.number(), billedUsd: z.number(), unpriced: z.boolean(), estimated: z.boolean() });
 export type LedgerModelRow = z.infer<typeof LedgerModelRow>;

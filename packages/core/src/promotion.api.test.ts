@@ -11,7 +11,7 @@ import { Db } from "./db.ts";
 import { loadConfig } from "./config.ts";
 import { JobError, jobCommand, requestJob, type JobDeps } from "./jobs.ts";
 import { promotionStep, diskNote, nextDrain, expireDrain, drainHeld, askedInFlight, sawRescueBusy, askedExpiry, drainNote, tagCiOf, tagCiPlan, TAG_CI_ATTEMPTS, TAG_CI_RETRY_MS, reportPromoteFailure, type PromotionDrain, type ReleaseState } from "./promotion.ts";
-import { CHECK, STOPPED, backlogNextSchedule, boot, endableClaude, fakeGh, holdingClaude, metaId, refreshed, releaseBody, releaseHold, releasedDaemon, runSchedule, scheduleLog, scheduleLogAll, settle, start, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
+import { CHECK, STOPPED, backlogNextSchedule, boot, endableClaude, fakeGh, holdingClaude, metaId, refreshed, releaseBody, releaseHold, releasedDaemon, runSchedule, scheduleLog, scheduleLogAll, settle, start, startServer, until, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -279,7 +279,8 @@ test("promote: a firing of the items whose waits cleared asks for the newer tag 
     await backlogNextSchedule(base);
     states.w778 = { ...states.w778, state: "MERGED" };
     await refreshed(base);
-    for (const end = Date.now() + 3000; r.promoted.length === 0 && Date.now() < end; ) await Bun.sleep(10);
+    // The log line is written after the promote request returns, so waiting for it also waits for `r.promoted`.
+    await until(async () => (await scheduleLogAll(base)).some((l) => l.includes("v0.2.0 の昇格を依頼 (待ちが解けた)")));
     expect(r.promoted).toEqual([r.sha]);
     expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining("v0.2.0 の昇格を依頼 (待ちが解けた)"));
     expect(claude.starts).toHaveLength(0);

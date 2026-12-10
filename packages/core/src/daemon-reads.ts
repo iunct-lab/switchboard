@@ -43,8 +43,11 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "packages/core/src/artifacts.ts": { sites: 1, reads: ["docs/design/scratch-apps.md"] },
   // codeRoot is the release root; webDist under it serves the screen (the type field and findRepoRoot's own line read nothing)
   "packages/core/src/config.ts": { sites: 6, reads: ["apps/web/dist/"] },
+  // the shipped price table, under the user's own next to the database: the one-time recount of review rows prices with the daemon's table
+  "packages/core/src/db/migrations/0081-job-ledger-model.ts": { sites: 1, reads: ["packages/core/config/pricing.json"] },
   // DAEMON_ROOT runs the release's merge gate as a job, with the release's bunfig.toml (a comment line and the copy child's own folder read nothing)
   "packages/core/src/jobs.ts": { sites: 3, reads: ["scripts/merge-gate.ts", "bunfig.toml"] },
+  "packages/core/src/report-query.ts": { sites: 2, reads: ["packages/core/src/report-query-child.ts", "bunfig.toml"] },
   // codeRoot's folder name is the version shown, and git asks its own data for the commit
   "packages/core/src/ops-stops.ts": { sites: 3, reads: [] },
   // processDir: the process definitions

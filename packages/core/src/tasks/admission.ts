@@ -172,7 +172,7 @@ export abstract class TaskAdmission extends TaskSessions {
         if (warning) this.record(task.id, { t: "status", text: warning });
         try {
           const { resume, preamble } = this.resumeArgs(task); // a queued reply continues the session the Task had
-          this.startOrFail(this.withResolvedMode(task), prompt, atts, resume, preamble);
+          this.startOrFail(this.withResolvedMode(task), prompt, atts, resume, preamble, taken.synthetic);
           this.notifyQueuedStart(next.id, { ok: true }, taken.resume);
         } catch (e) {
           // startOrFail wrote the error on the row; the next one may still start

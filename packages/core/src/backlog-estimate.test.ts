@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent } from "@switchboard/protocol";
-import { estimateOf, estimatesOf, spBaselines, type PbiActual } from "./backlog-estimate.ts";
+import { estimateOf, estimatesOf, judgeOf, profileDiffs, spBaselines, withinShare, type PbiActual, type PbiProfile } from "./backlog-estimate.ts";
 import { Db, abortOrphanedTasks } from "./db.ts";
-import { implementTimes, turnTimes, turnTimesSql } from "./db/issue-work.ts";
+import { bundledIssues, implementTasksOf, implementTimes, turnTimes, turnTimesSql } from "./db/issue-work.ts";
+import { delegatedNote, taskModelSkippedNote } from "./evals.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -149,6 +150,33 @@ test("implementTimes reports the start of a complete Task's running turn as open
   expect(implementTimes(db.sqlite, ["ws-a"], [9]).get(9)).toEqual({ implementMs: 0, splitMs: 0, openSince: 5_000 });
 });
 
+test("implementTasksOf reads the implementation Tasks' model, the model handed to (first three events only), judged result and cost", () => {
+  const status = (text: string) => ({ t: "status", text }) as unknown as AgentEvent;
+  const ledger = (taskId: string, cost: number) => db.sqlite.query("INSERT INTO ledger (task_id, runner, model, input_tokens, output_tokens, cache_read, cache_write, cost_usd, source, ts) VALUES (?, 'claude', 'model-a', 1, 1, 0, 0, ?, 'reported', 1)").run(taskId, cost);
+  addTask("pair", { issue: 7, action: "complete" });
+  db.sqlite.query("UPDATE tasks SET model = 'model-a', judged_result = 'finished' WHERE id = 'pair'").run();
+  db.appendEventAt("pair", status(delegatedNote("model-b")), 1_000);
+  ledger("pair", 2.5);
+  ledger("pair", 0.5);
+  addTask("plain", { issue: 7, action: "complete" });
+  db.appendEventAt("plain", status(taskModelSkippedNote("model-c", "runner")), 1_000);
+  addTask("late", { issue: 7, action: "complete" });
+  for (let i = 0; i < 3; i++) db.appendEventAt("late", status("other"), 1_000 + i);
+  db.appendEventAt("late", status(delegatedNote("model-d")), 1_100);
+  addTask("split", { issue: 7, action: "to-tasks" });
+  db.appendEventAt("split", status(delegatedNote("model-e")), 1_000);
+  addTask("other-ws", { workspace: "ws-b", issue: 7, action: "complete" });
+  addTask("other-pbi", { issue: 8, action: "complete" });
+  const rows = implementTasksOf(db.sqlite, ["ws-a"], [7]);
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  expect(Object.keys(byId).sort()).toEqual(["late", "pair", "plain"]);
+  expect(byId.pair).toEqual({ pbi: 7, id: "pair", model: "model-a", delegated: "model-b", judged: "finished", costUsd: 3 });
+  expect(byId.plain).toEqual({ pbi: 7, id: "plain", model: null, delegated: null, judged: null, costUsd: 0 });
+  expect(byId.late?.delegated).toBeNull();
+  expect(implementTasksOf(db.sqlite, [], [7])).toEqual([]);
+  expect(implementTasksOf(db.sqlite, ["ws-a"], [])).toEqual([]);
+});
+
 test("estimatesOf gives the same PBIs a different estimate in each workspace, from that workspace's own run time", () => {
   const closed = [1, 2, 3, 4, 5].map((n) => ({ number: n, storyPoints: 3, taskIssues: 0 }));
   for (const n of [1, 2, 3, 4, 5]) {
@@ -162,4 +190,53 @@ test("estimatesOf gives the same PBIs a different estimate in each workspace, fr
   const open = [{ number: 9, storyPoints: 3, taskCount: 0 }];
   expect(estimatesOf(db.sqlite, "ws-a", closed, open).get(9)).toMatchObject({ kind: "range", p50: 10 * MIN, count: 5, elapsed: null });
   expect(estimatesOf(db.sqlite, "ws-b", closed, open).get(9)).toMatchObject({ kind: "range", p50: HOUR, count: 5, elapsed: null });
+});
+
+// The outlier judgement: the same arithmetic, with no database. The closed PBIs of 3 Story Points: 10 to 50 minutes, median 30.
+
+test("judgeOf: exactly twice the median is within, more than twice is an outlier", () => {
+  const b = spBaselines(noTasks);
+  expect(judgeOf(b, 3, 60 * MIN, false)).toMatchObject({ kind: "judged", implementMs: 60 * MIN, p50: 30 * MIN, ratio: 2, outlier: false, count: 5, days: 45 });
+  expect(judgeOf(b, 3, 61 * MIN, false)).toMatchObject({ kind: "judged", ratio: 61 / 30, outlier: true });
+  expect(judgeOf(b, 3, 15 * MIN, false)).toMatchObject({ kind: "judged", ratio: 0.5, outlier: false });
+});
+
+test("judgeOf gives no judgement for a bundle, a PBI with no Story Points, no actual, or fewer than 5 of its Story Points", () => {
+  const b = spBaselines(noTasks);
+  expect(judgeOf(b, 3, 90 * MIN, true)).toEqual({ kind: "none", reason: "bundle", count: 5, days: 45 });
+  expect(judgeOf(b, null, 90 * MIN, false)).toEqual({ kind: "none", reason: "no-points", count: 0, days: 45 });
+  expect(judgeOf(b, 3, 0, false)).toEqual({ kind: "none", reason: "no-actual", count: 5, days: 45 });
+  expect(judgeOf(spBaselines(noTasks.slice(0, 4)), 3, 90 * MIN, false)).toEqual({ kind: "none", reason: "few", count: 4, days: 45 });
+});
+
+test("withinShare counts the judged PBIs whose ratio is from half to twice the median, both ends included", () => {
+  const b = spBaselines(noTasks);
+  const js = [judgeOf(b, 3, 15 * MIN, false), judgeOf(b, 3, 60 * MIN, false), judgeOf(b, 3, 90 * MIN, false), judgeOf(b, 3, 90 * MIN, true)];
+  expect(withinShare(js)).toEqual({ within: 2, judged: 3 });
+});
+
+test("profileDiffs gives each count's median over the same Story Points' PBIs, in the profile's order", () => {
+  const profile = (n: number): PbiProfile => ({ taskIssues: n, prs: n * 2, reviews: n * 3, implementLaunches: 1, userWaits: n % 2 });
+  const same = [1, 2, 3, 4, 5].map(profile);
+  const of = profile(6);
+  expect(profileDiffs(of, same)).toEqual([
+    { key: "taskIssues", value: 6, median: 3 },
+    { key: "prs", value: 12, median: 6 },
+    { key: "reviews", value: 18, median: 9 },
+    { key: "implementLaunches", value: 1, median: 1 },
+    { key: "userWaits", value: 0, median: 1 },
+  ]);
+});
+
+test("bundledIssues reads the Issue numbers of the bundle Tasks in these workspaces only", () => {
+  const insert = (id: string, workspace: string, prov: unknown) => {
+    db.sqlite.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, created_at, updated_at, status_at) VALUES (?, ?, ?, 'claude', '/w', '[]', 'done', 1, 1, 1)").run(id, workspace, id);
+    if (prov) db.setTaskProvenance(id, prov as never);
+  };
+  insert("bundle-a", "ws-a", { v: 1, process: { id: "p3-bundle", version: 1 }, processReason: null, issues: [7, 11] });
+  insert("bundle-b", "ws-b", { v: 1, process: { id: "p3-bundle", version: 1 }, processReason: null, issues: [8] });
+  insert("pipeline-a", "ws-a", { v: 1, process: { id: "p0-pipeline", version: 1 }, processReason: null, issues: [9] });
+  insert("plain-a", "ws-a", null);
+  expect([...bundledIssues(db.sqlite, ["ws-a"])].sort((a, b) => a - b)).toEqual([7, 11]);
+  expect(bundledIssues(db.sqlite, []).size).toBe(0);
 });

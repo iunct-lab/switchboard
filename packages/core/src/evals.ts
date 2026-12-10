@@ -270,10 +270,11 @@ export function stageCounts(rows: Array<{ workspaceId: string; issue: number; ev
   };
 }
 
-/** How far the person's rating sits from the judge: human − the judge's average over the tasks with both, mean to one decimal. Not used to correct anything. */
+/** How far the person's rating sits from the judge: human − the judge's average over the tasks with both, mean to one decimal (`mean`), and human − the judge's lowest criterion score over the same tasks (`minMean`). Not used to correct anything. */
 export function judgeHumanGap(rows: EvalsListRow[]): EvalsSummary["gap"] {
   const mean = (xs: number[]) => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : null);
   const diffs = rows.flatMap((r) => (r.judge && r.human ? [r.human.rating - r.judge.average] : []));
+  const minDiffs = rows.flatMap((r) => (r.judge && r.human ? [r.human.rating - r.judge.min] : []));
   // where the person's answer says the judge's criterion should be low, what the judge scored it; a judge row without that score is left out
   const scored = (criterion: string, missed: (h: NonNullable<EvalsListRow["human"]>) => boolean) => {
     const xs = rows.flatMap((r) => (r.human && missed(r.human) && r.judge?.scores[criterion] !== undefined ? [r.judge.scores[criterion]!] : []));
@@ -282,6 +283,7 @@ export function judgeHumanGap(rows: EvalsListRow[]): EvalsSummary["gap"] {
   return {
     count: diffs.length,
     mean: mean(diffs),
+    minMean: mean(minDiffs),
     intent: scored("intent", (h) => h.intent === "partial" || h.intent === "wrong"),
     minimal: scored("minimal", (h) => h.complexity === "some" || h.detour === "some"),
     value: scored("value", (h) => h.value === "unused"),

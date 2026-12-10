@@ -57,6 +57,12 @@ export function taskOf(prMd: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** Whether a `backlog view` output is a PBI: its `labels:` line carries `type:pbi`. */
+export function isPbiView(md: string): boolean {
+  const labels = md.split("\n").find((l) => l.startsWith("labels:"));
+  return labels !== undefined && labels.split(/[\s,]+/).includes("type:pbi");
+}
+
 /** The first `#N` under `## 親 PBI`. */
 export function parentOf(taskMd: string): number | null {
   let inside = false;
@@ -145,11 +151,19 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
     notes.push("task: none (the pull request names no Task)");
   } else {
     const taskMd = await io.view(task);
-    put("task.md", taskMd);
-    const pbi = parentOf(taskMd);
-    if (pbi === null) throw new Error(`Task #${task} の「## 親 PBI」に #N がありません`);
-    pbiMd = await io.view(pbi);
-    put("pbi.md", pbiMd);
+    if (isPbiView(taskMd)) {
+      // the pull request names a PBI itself (a bundle of its Tasks in one PR): the PBI is the material, there is no Task
+      put("task.md", `This pull request names PBI #${task} directly, not a Task. Read the PBI in \`pbi.md\`.\n`);
+      pbiMd = taskMd;
+      put("pbi.md", pbiMd);
+      notes.push(`task: none (the pull request names PBI #${task})`);
+    } else {
+      put("task.md", taskMd);
+      const pbi = parentOf(taskMd);
+      if (pbi === null) throw new Error(`Task #${task} の「## 親 PBI」に #N がありません`);
+      pbiMd = await io.view(pbi);
+      put("pbi.md", pbiMd);
+    }
   }
   const readme = join(out, "README.md");
   put("design-rules.md", existsSync(readme) ? designRulesOf(readFileSync(readme, "utf8")) : "");

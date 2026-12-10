@@ -3,10 +3,11 @@
  * and of the merged PRs GitHub holds (`createdAt`), and cuts them at the marks the skills leave. The Project's Status history is not read — a Status changed
  * through the API leaves no timeline event. A stage whose mark is missing is null, never guessed. docs/design/flow-metrics.md.
  */
-import { FlowStage, type CreatedIssue, type FlowPbi, type FlowPrRecord, type FlowProcessRow, type FlowStageSummary, type FlowSummary, type FlowView, type FlowWeek } from "@switchboard/protocol";
+import { FlowStage, type CreatedIssue, type FlowEstimate, type FlowOutlier, type FlowPbi, type FlowPrRecord, type FlowProcessRow, type FlowStageSummary, type FlowSummary, type FlowView, type FlowWeek } from "@switchboard/protocol";
 import type { Database } from "bun:sqlite";
 import { bundleTasks, deferredTasksSince, tasksOfIssues, type Db } from "./db.ts";
 import { readStoredRecords } from "./backlog-stored.ts";
+import { flowOutliers } from "./flow-outliers.ts";
 import { requestOf } from "./backlog-item.ts";
 import { questionsAnswered } from "./backlog-comments.ts";
 import type { GhRunner } from "./backlog-gh.ts";
@@ -123,6 +124,7 @@ export function flowOfPbi(raw: RawPbi, requestCreatedAt: string | null): Omit<Fl
     closedAt: raw.closedAt,
     stages,
     userWaitMs: [raw.comments, ...tasks.map((t) => t.comments)].reduce((sum, cs) => sum + userWait(cs), 0), // pair ask and answer within one Issue
+    userWaits: [raw.comments, ...tasks.map((t) => t.comments)].reduce((sum, cs) => sum + cs.filter((c) => ASK.test(c.body)).length, 0),
     reviewRounds: prs.map((p) => p.comments.filter((c) => REVIEW.test(c.body)).length),
     taskIssues: tasks.length,
     startAt: start,
@@ -513,6 +515,8 @@ export async function flowView(gh: GhRunner, workspaces: FlowWorkspace[], db: Db
     if (w.repository) byRepo.set(w.repository.toLowerCase(), [...(byRepo.get(w.repository.toLowerCase()) ?? []), w]);
   }
   const pbis: FlowPbi[] = [];
+  const estimates: FlowEstimate[] = [];
+  const outliers: FlowOutlier[] = [];
   let weeks = backlogGrowth([], [], "", days, now);
   for (const w of workspaces) if (!w.repository) unread.push(w.name);
   for (const [, ws] of byRepo) {
@@ -532,7 +536,13 @@ export async function flowView(gh: GhRunner, workspaces: FlowWorkspace[], db: Db
       for (const [i, w] of mine.entries()) for (const k of WEEK_COUNTS) weeks[i]![k] += w[k];
       const ids = ws.map((w) => w.id);
       const bundles = db ? bundleTasks(db.sqlite, ids) : [];
-      pbis.push(...reads.map((r) => withSwitchboardTasks(r, db?.sqlite ?? null, ids, bundles, prRepo)));
+      const groupPbis = reads.map((r) => withSwitchboardTasks(r, db?.sqlite ?? null, ids, bundles, prRepo));
+      pbis.push(...groupPbis);
+      const judged = flowOutliers(db?.sqlite ?? null, ids, ws[0]!.id, records.repository, records, groupPbis, now);
+      if (judged) {
+        estimates.push(judged.estimate);
+        outliers.push(...judged.outliers);
+      }
     } catch (e) {
       if (!(e instanceof FlowError)) throw e;
       for (const w of ws) errors.push({ workspace: w.name, message: e.message });
@@ -542,7 +552,8 @@ export async function flowView(gh: GhRunner, workspaces: FlowWorkspace[], db: Db
   const current = pbis.filter((p) => Date.parse(p.closedAt) >= edge);
   const previous = pbis.filter((p) => Date.parse(p.closedAt) < edge);
   const slowest = [...current].sort((a, b) => total(b) - total(a)).slice(0, SLOWEST);
-  return { days, fetchedAt: now, current: summarize(current), previous: summarize(previous), slowest, errors, unread, weeks };
+  outliers.sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt) || b.number - a.number);
+  return { days, fetchedAt: now, current: summarize(current), previous: summarize(previous), slowest, errors, unread, weeks, estimates, outliers };
 }
 
 /**

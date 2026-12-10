@@ -160,7 +160,7 @@ describe("rubric judge", () => {
       const t = await post(`${b}/api/tasks`, { cwd: h, title: "rubric", prompt: "依頼文", runner: "claude" }).then(j);
       await waitFor(async () => (await get(t.id)).status === "done");
       await waitFor(async () => calls.length === 1);
-      expect(calls[0]!.input).toMatchObject({ title: "rubric", prompt: "依頼文", rubric: { id: "switchboard-default", version: 7 }, skills: [] });
+      expect(calls[0]!.input).toMatchObject({ title: "rubric", prompt: "依頼文", rubric: { id: "switchboard-default", version: 8 }, skills: [] });
       expect(calls[0]!.input.metrics.toolCalls).toBe(1);
       expect(calls[0]!.opts.settings).toMatchObject({ runner: "codex", model: "gpt-6-luna" });
       expect((await evals(t.id)).judge).toBeNull();
@@ -168,9 +168,9 @@ describe("rubric judge", () => {
       calls[0]!.answer(4);
       await waitFor(async () => rows(t.id) === 1);
       const e = await evals(t.id);
-      expect(e.judge).toMatchObject({ scores: { goal: { score: 4, reason: "goal 4" }, safety: { score: 4 } }, summary: "総評 4", rubric: "switchboard-default@7", by: "codex:gpt-6-luna" });
+      expect(e.judge).toMatchObject({ scores: { goal: { score: 4, reason: "goal 4" }, safety: { score: 4 } }, summary: "総評 4", rubric: "switchboard-default@8", by: "codex:gpt-6-luna" });
       expect(Object.keys(e.judge.scores)).toHaveLength(8);
-      expect(c.db.getEval(t.id, "judge")).toMatchObject({ by: "codex:gpt-6-luna", rubric: "switchboard-default@7" });
+      expect(c.db.getEval(t.id, "judge")).toMatchObject({ by: "codex:gpt-6-luna", rubric: "switchboard-default@8" });
       await waitFor(async () => updated.includes(t.id));
       expect(ledgerRows(t.id)).toBe(before + 1);
       // (b) a second turn: judged again, the row is replaced, still one
@@ -426,6 +426,22 @@ describe("evals list", () => {
       rmSync(h, { recursive: true, force: true });
     }
   });
+  test("judge min: GET /api/evals gives the judge's lowest criterion score next to the average (4, 5, 1 → average 3.3, min 1)", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-evals-min-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script, { lingers: true })], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const get = async (id: string): Promise<Task> => (await fetch(`${b}/api/tasks/${id}`).then(j)).task;
+      const a = await send(`${b}/api/tasks`, "POST", { cwd: h, title: "min", prompt: "依頼文", runner: "claude" }).then(j);
+      await waitFor(async () => (await get(a.id)).status === "done");
+      c.db.upsertEval({ taskId: a.id, source: "judge", by: "codex:gpt-6-luna", rubric: "switchboard-default@1", json: { scores: { goal: { score: 4, reason: "" }, safety: { score: 5, reason: "" }, efficiency: { score: 1, reason: "" } }, summary: "総評", rubric: "switchboard-default@1", by: "codex:gpt-6-luna", ts: 1 }, ts: 1 });
+      const rows = (await fetch(`${b}/api/evals`).then(j)) as Array<Record<string, any>>;
+      expect(rows.find((r) => r.taskId === a.id)!.judge).toMatchObject({ average: 3.3, min: 1, scores: { goal: 4, safety: 5, efficiency: 1 } });
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
   test("GET /api/evals: models and efforts from session.start (distinct, in order, empty model skipped, an empty effort counted)", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-evals-models-"));
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(script, { lingers: true })], { port: 0, selfdevChecks: false, gh: NO_GH });
@@ -484,10 +500,10 @@ describe("evals list", () => {
       expect(all.weekStart).toBe(week);
       expect(all.sample.map((r: Record<string, any>) => r.taskId)).toEqual(["last1", "last2", "other"]);
       expect(all.sample[0]).toMatchObject({ judge: { average: 2, ts: week - 1 }, human: { rating: 1, intent: "wrong", value: "unused" } });
-      expect(all.gap).toEqual({ count: 2, mean: 0.5, intent: { count: 1, mean: 2 }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
+      expect(all.gap).toEqual({ count: 2, mean: 0.5, minMean: 0.5, intent: { count: 1, mean: 2 }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
       const w2 = await sum("?workspaceId=w2");
       expect(w2.sample.map((r: Record<string, any>) => r.taskId)).toEqual(["other"]);
-      expect(w2.gap).toEqual({ count: 0, mean: null, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
+      expect(w2.gap).toEqual({ count: 0, mean: null, minMean: null, intent: { count: 0, mean: null }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
       // the gap counts every rated task: 500 newer rated tasks without a judge do not push the judged ones out
       c.db.sqlite.transaction(() => {
         for (let i = 0; i < 500; i++) {
@@ -497,7 +513,7 @@ describe("evals list", () => {
           rate(id, 3);
         }
       })();
-      expect((await sum()).gap).toEqual({ count: 2, mean: 0.5, intent: { count: 1, mean: 2 }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
+      expect((await sum()).gap).toEqual({ count: 2, mean: 0.5, minMean: 0.5, intent: { count: 1, mean: 2 }, minimal: { count: 0, mean: null }, value: { count: 0, mean: null } });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

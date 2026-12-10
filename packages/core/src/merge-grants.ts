@@ -18,6 +18,8 @@ export const changeRepoOf = (workspaceId: string): string => `local:${workspaceI
  *   (server/task-hooks.ts); an answer to an Issue is marked the screen's by the same rule before a stage's start reads it.
  * - API: a send that named no sending Task and did not look like the screen's (a bare call of the API).
  * - `task:<id>`: the send said it came from that Task (`from`, which `ops-kit task send` always sets).
+ * The runner sees the same split: a text from `from` or from the daemon reaches the Task's Claude Code marked as not the person's
+ * (`isSynthetic`, TaskSender in tasks/sending.ts), on every way it is handed over.
  * This is advice against mistakes — a forgotten `from`, a text relayed from another Task, a bare call — and not a
  * boundary: the daemon on loopback trusts whoever reaches it, a Task runs as the same user, and it can send the
  * same request the screen sends (or write the record itself). OWNER means "nothing said otherwise", not "the person typed it".

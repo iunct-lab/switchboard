@@ -99,6 +99,8 @@ export function turnsAhead(turns: Turn[], pbi: number | null): Work[] {
     .filter((t) => t.pbi !== pbi && !(pbi !== null && t.yieldsTo?.includes(pbi)) && (!mine || t.since < mine.since || (t.since === mine.since && t.pbi < mine.pbi)))
     .map((t) => ({ ref: `Task #${t.task}`, task: t.task, paths: t.paths, updatedAt: t.since, turn: t.pbi }));
 }
+/** The other work without the PRs that have no Task at work (a Work with no `task`): a Task that claimed before is not held by those, only by the Tasks at work and the places ahead. */
+export const pastPrs = (others: Work[]): Work[] => others.filter((w) => w.task !== undefined || w.turn !== undefined);
 /** A prerequisite: `sibling` = a Task of the same PBI; `stacked` = that Task has a PR open (below in the stack) or merged (on the base), so it does not wait. */
 export interface Prereq { ref: string; state: ReturnType<typeof prereqState>; sibling: boolean; stacked?: true; fix?: string;
   /** `met` because only the person's own checks are left (`prereqOf`, the app's own rule). */ confirming?: boolean }
@@ -455,6 +457,21 @@ export async function ghMaterial(repo: string, task: number, run: Run = gh): Pro
 }
 
 /**
+ * The other work without what a PBI waiting for the person's reply holds (`resting`): a PR is left out when at least one
+ * of its linked Tasks has a parent and every such parent rests; a Task is left out when its parent rests. `dropped` is
+ * what was left out. A PR or a Task whose parent does not rest stays, as does one with no parent.
+ */
+export function withoutResting<P extends { linked: number[] }, T extends { number: number }>(m: { prs: P[]; working: T[] }, resting: (pbi: number) => boolean, parentOf: (task: number) => number | null): { prs: P[]; working: T[]; dropped: { prs: P[]; working: T[] } } {
+  const restsOf = (task: number) => { const p = parentOf(task); return p !== null && resting(p); };
+  const dropsPr = (pr: P) => { const parents = pr.linked.map((t) => parentOf(t)).filter((p): p is number => p !== null); return parents.length > 0 && parents.every(resting); };
+  return {
+    prs: m.prs.filter((pr) => !dropsPr(pr)),
+    working: m.working.filter((t) => !restsOf(t.number)),
+    dropped: { prs: m.prs.filter(dropsPr), working: m.working.filter((t) => restsOf(t.number)) },
+  };
+}
+
+/**
  * The same material from the app's stored records, read after the app sent and imported (`--fresh`): no GitHub
  * call. A Task not stored cannot be judged (an error, exit 2); a PR stored without all its files, only where it counts (`readOthers`).
  */
@@ -464,16 +481,18 @@ export function storedMaterial(r: StoredRecords, task: number, now = Date.now())
   if (!mine || r.unread.includes(task)) throw new Error(`Task #${task} がアプリに保存されていない（または最後の取込みで読めなかった）`);
   const parent = mine.parent === null ? undefined : issues.get(mine.parent);
   if (mine.parent !== null && (!parent || r.unread.includes(mine.parent))) throw new Error(`Task #${task} の親 #${mine.parent} がアプリに保存されていない（または最後の取込みで読めなかった）`);
-  const prs = r.pulls.filter((p) => p.state === "OPEN").map((p) => ({ number: p.number, linked: p.closes, updatedAt: p.updatedAt, files: p.files, isDraft: p.isDraft, labels: p.labels }));
   const pulls = new Map(r.pulls.map((p) => [p.number, p]));
   const linked = r.pulls.map((p) => ({ state: p.state, linked: p.closes }));
+  // a Task whose PBI waits for a date still ahead holds no file until then; nor does one whose PBI no session holds.
+  // A PBI whose last read was not complete may have a claim not stored yet: it counts as held, as the app counts it
+  const working = r.issues.filter((t) => t.state === "OPEN" && t.labels.includes("type:task") && !t.labels.includes("needs-decision") && t.fields?.Status === "In progress" && !(t.parent !== null && waitsForDate(r.comments.filter((c) => c.issue === t.parent), now)) && (t.parent === null || r.unread.includes(t.parent) || (!r.unheld?.includes(t.parent) && holder(r.comments.filter((c) => c.issue === t.parent).map((c, k) => ({ id: k, body: c.body }))) !== null)) && !waitsOnlyForCheck(t.number, linked));
+  // the PBIs the app says wait for a reply hold nothing: the same ones the app's own judgement leaves out (`replyWaiting`)
+  const kept = withoutResting({ prs: r.pulls.filter((p) => p.state === "OPEN").map((p) => ({ number: p.number, linked: p.closes, updatedAt: p.updatedAt, files: p.files, isDraft: p.isDraft, labels: p.labels })), working }, (n) => r.replyWaiting?.includes(n) ?? false, (t) => issues.get(t)?.parent ?? null);
   return {
     top: r.top.map((t) => ({ ...t })),
     issue: { body: mine.body, parent: parent ? { number: parent.number, body: parent.body, subIssues: parent.subIssues } : null },
-    prs,
-    // a Task whose PBI waits for a date still ahead holds no file until then; nor does one whose PBI no session holds.
-    // A PBI whose last read was not complete may have a claim not stored yet: it counts as held, as the app counts it
-    working: r.issues.filter((t) => t.state === "OPEN" && t.labels.includes("type:task") && !t.labels.includes("needs-decision") && t.fields?.Status === "In progress" && !(t.parent !== null && waitsForDate(r.comments.filter((c) => c.issue === t.parent), now)) && (t.parent === null || r.unread.includes(t.parent) || (!r.unheld?.includes(t.parent) && holder(r.comments.filter((c) => c.issue === t.parent).map((c, k) => ({ id: k, body: c.body }))) !== null)) && !waitsOnlyForCheck(t.number, linked)),
+    prs: kept.prs,
+    working: kept.working,
     shared: r.shared ?? [],
     turns: r.turns ?? [],
     landed: (parent?.subIssues ?? []).filter((n) => waitsOnlyForCheck(n, linked)),
@@ -579,6 +598,8 @@ async function readPrereqs(bodies: string[], siblings: Set<number>, inStack: Set
  * overlapping In progress Tasks, and withdraw the comment again if this Task has to yield.
  */
 export async function overlap(board: Board, task: number, claimed: boolean, now = new Date()) {
+  // read before this run writes its own claim: a claim already there means the Task went on once before (its place is kept)
+  const resumed = lastClaim(await board.comments(task)) !== undefined;
   const token = crypto.randomUUID();
   const claimId = claimed ? await board.post(task, `<!-- parallel-guard:task-claim ${token} -->\n着手（parallel-guard）。同じファイルに先に着手した Task があれば譲る`) : undefined;
   const back = () => (claimId !== undefined ? board.remove(task, claimId, token) : Promise.resolve());
@@ -590,7 +611,8 @@ export async function overlap(board: Board, task: number, claimed: boolean, now 
     await back();
     throw e;
   }
-  const { paths, turnPaths, others, prereqs, shared } = found;
+  const { paths, turnPaths, prereqs, shared } = found;
+  const others = resumed ? pastPrs(found.others) : found.others;
   if (paths.length === 0) {
     await back();
     throw new Error(`Task #${task} の本文に触るファイルのパスが無い（pbi-to-tasks で名指しする）`);

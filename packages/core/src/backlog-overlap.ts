@@ -4,7 +4,7 @@
  * (`withOverlap`), and the lines the screens show for it.
  */
 import type { BacklogIssueData, BacklogItem } from "@switchboard/protocol";
-import { holder, judgeWithTurns, othersOf, STALE_HOURS, topWith, turnsAhead, waitsOnlyForCheck, type Turn } from "../../../scripts/parallel-guard.ts";
+import { holder, judgeWithTurns, lastClaim, othersOf, pastPrs, STALE_HOURS, topWith, turnsAhead, waitsOnlyForCheck, withoutResting, type Turn } from "../../../scripts/parallel-guard.ts";
 import { overlaps, pathsIn, turnPathsIn } from "../../../ops-kit/src/task-paths.ts";
 import { readdirSync } from "node:fs";
 import { type Comment, PBI_COMPLETE_MARK } from "./backlog-comments.ts";
@@ -43,6 +43,16 @@ export function overlapLine(items: BacklogItem[]): string[] {
 }
 
 /**
+ * The other work that the items' PBIs would have hit but did not count, because each waits for the person's reply
+ * (`uncounted`), as one line: "返事待ちの相手は数えない: #N（PR #n: <path>・Task #m: <path>） #M（…）". Empty when none.
+ */
+export function uncountedLine(items: BacklogItem[]): string[] {
+  const named = items.filter((i) => (i.overlap?.uncounted.length ?? 0) > 0);
+  if (!named.length) return [];
+  return [`返事待ちの相手は数えない: ${named.map((i) => `#${i.number}（${i.overlap!.uncounted.map((u) => `${u.ref}: ${u.path}`).join("・")}）`).join(" ")}`];
+}
+
+/**
  * One line per other work (`overlap.hits`' ref) that stops the given items, the one stopping the most PBIs first (a PBI counted once; the same
  * count in the order of `ref`): "<ref> が <n> 件を止めている（作業中 | 作業していない）". The queue's log says it so a person sees whom to wait for or free.
  */
@@ -60,7 +70,7 @@ export function overlapHolderLines(items: BacklogItem[]): string[] {
 }
 
 /** Whether a line of `leftLines` is one of the overlap's: `overlapLine`'s or `overlapHolderLines`'. */
-export const isOverlapLine = (line: string) => /^(重なり|(?:Task|PR) #\d+ が \d+ 件を止めている)/.test(line);
+export const isOverlapLine = (line: string) => /^(重なり|(?:Task|PR) #\d+ が \d+ 件を止めている|返事待ちの相手は数えない)/.test(line);
 
 /** The overlap lines (`isOverlapLine`) of a `leftLines`, each under `head` (a workspace's name and a slot, as the log says it). */
 export const overlapLinesUnder = (head: string, lines: string[]): string[] => lines.filter(isOverlapLine).map((l) => `${head}${l}`);
@@ -211,7 +221,7 @@ export function ownerPbiOf(ref: string, pulls: StoredPull[], issues: Map<number,
  * Task when `commentsOf` is not given or its PBI's last read was not complete, `unread`), and every open
  * Task of a PBI whose stage Task runs now (`active`), before its Status says so. Not at work: an In progress Task of a PBI nobody works on, a Task of a PBI that waits
  * for a date, one that only waits for a check (`waitsOnlyForCheck`), the unstarted Tasks of a PBI whose stage Task only has
- * a resume planned. Then the places ahead of the PBI's own (`turnWorks`: a PBI that yielded goes before one that came
+ * a resume planned, and what a PBI that waits for the person's reply holds (`resting`: its open PRs and In progress Tasks). Then the places ahead of the PBI's own (`turnWorks`: a PBI that yielded goes before one that came
  * later; a hit on one carries `turn`). An overlap only on `sharedFiles` does not count. A PR whose files are not all
  * stored cannot be judged (`unknown`). `root` = the checkout, whose top level the paths in a Task's body are read against.
  *
@@ -225,7 +235,7 @@ export function ownerPbiOf(ref: string, pulls: StoredPull[], issues: Map<number,
  * the PBIs it waits for, `yieldsTo`, so with each waiting for the other neither place decides). The place comes back with the same `since` once the PBI can start. The judgement of
  * every item and the list returned (the guard in the Task reads it) use the kept places only.
  */
-export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIssueData>, startable: Map<number, number[]>, pulls: StoredPull[], statuses: Map<number, string | number | null>, root: string, opts: { active?: (pbi: number) => boolean; parked?: (pbi: number) => boolean; commentsOf?: (n: number) => Comment[]; unread?: (n: number) => boolean; ended?: (pbi: number, at: number) => boolean; claimTask?: (c: Comment) => ClaimTaskOf | null; sharedFiles?: string[]; notResumed?: (i: BacklogItem) => boolean } = {}): Turn[] {
+export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIssueData>, startable: Map<number, number[]>, pulls: StoredPull[], statuses: Map<number, string | number | null>, root: string, opts: { active?: (pbi: number) => boolean; parked?: (pbi: number) => boolean; commentsOf?: (n: number) => Comment[]; unread?: (n: number) => boolean; ended?: (pbi: number, at: number) => boolean; claimTask?: (c: Comment) => ClaimTaskOf | null; sharedFiles?: string[]; notResumed?: (i: BacklogItem) => boolean; resting?: (pbi: number) => boolean } = {}): Turn[] {
   const active = opts.active ?? (() => false);
   const mine = items.filter((i) => i.type === "pbi" && (i.stage === "ready" || i.stage === "in-progress"));
   if (!mine.length) return [];
@@ -258,7 +268,11 @@ export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIss
       return t && holds(t) && !inProgress.includes(t) ? [{ ...t, updatedAt: now.toISOString() }] : [];
     }));
   const working = [...inProgress, ...started];
+  // what a PBI waiting for the person's reply holds is no other work (`resting`); the names above are read from every open PR
+  const counted = withoutResting({ prs, working }, opts.resting ?? (() => false), (t) => issues.get(t)?.parent ?? null);
   // one PBI's Tasks judged against the other work and the places `ahead` of its own (`placesOnly`: against the places alone): null = nothing to judge
+  // a Task with a claim comment of its own went on once before (the guard's `lastClaim`; without comments, none)
+  const claimedBefore = (n: number) => !!opts.commentsOf && statuses.get(n) === "In progress" && lastClaim(opts.commentsOf(n).map((c, k) => ({ id: k, body: c.body }))) !== undefined;
   const judgeOf = (i: BacklogItem, ahead: Turn[], placesOnly = false) => {
     const subs = issues.get(i.number)?.subIssues ?? [];
     const todo = subs.filter((n) => issues.get(n)?.state === "OPEN" && !reviewOnly(n, pulls, statuses));
@@ -269,11 +283,17 @@ export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIss
     const startableNow = (startable.get(i.number) ?? []).filter((n) => todo.includes(n));
     const named = startableNow.filter((n) => taskPaths(n).length > 0);
     const free = named.length ? named : startableNow;
-    const { others, unknown } = placesOnly ? { others: [], unknown: [] } : othersOf(new Set<number>([i.number, ...subs]), { prs, working }, names, pathsFor);
+    const { others, unknown } = placesOnly ? { others: [], unknown: [] } : othersOf(new Set<number>([i.number, ...subs]), { prs: counted.prs, working: counted.working }, names, pathsFor);
     const against = [...others, ...turnsAhead(ahead, i.number)];
+    // a Task that claimed before, of a PBI at work, is not held by the PRs with no Task at work (`pastPrs`), nor by a Task with no claim of
+    // its own (it claims after this one and yields): the same as the guard in the Task (`judge` after claiming). The places ahead still hold it
+    const resumedAgainst = pastPrs(against).filter((w) => w.turn !== undefined || (w.task !== undefined && claimedBefore(w.task)));
     const judged = (free.length ? free.map((task) => ({ task: task as number | null, paths: taskPaths(task), turnPaths: taskTurnPaths(task) })) : [{ task: null, paths: all, turnPaths: todo.flatMap(taskTurnPaths) }])
-      .map((j) => ({ ...j, blocking: judgeWithTurns({ paths: j.paths, turnPaths: j.turnPaths }, against, now, opts.sharedFiles).blocking }));
-    return { judged, unknown };
+      .map((j) => ({ ...j, blocking: judgeWithTurns({ paths: j.paths, turnPaths: j.turnPaths }, j.task !== null && worked(i.number) && claimedBefore(j.task) ? resumedAgainst : against, now, opts.sharedFiles).blocking }));
+    // what the Tasks would have hit among the other work left out for a reply (`counted.dropped`): read only, it holds nothing
+    const lost = placesOnly ? [] : othersOf(new Set<number>([i.number, ...subs]), counted.dropped, names, pathsFor).others;
+    const uncounted = judged.flatMap((j) => judgeWithTurns({ paths: j.paths, turnPaths: j.turnPaths }, lost, now, opts.sharedFiles).blocking);
+    return { judged, unknown, uncounted };
   };
   // the places in the order they yielded; one whose PBI cannot start for the places kept before it (not for other work) is left out (it gets
   // the place back with the same `since` once it can), so a PBI waiting for a place that is not held is not held back by it
@@ -296,15 +316,17 @@ export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIss
   for (const i of mine) {
     const r = judgeOf(i, turns);
     if (!r) continue;
-    const { judged, unknown } = r;
+    const { judged, unknown, uncounted } = r;
     const go = judged.filter((j) => !j.blocking.length);
     const seen = new Set<string>();
     const hits = (go.length ? [] : judged.flatMap((j) => j.blocking))
       .filter((h) => !seen.has(`${h.ref} ${h.path}`) && !!seen.add(`${h.ref} ${h.path}`))
       .map((h) => ({ ref: h.ref, path: h.path, working: atWork(h), pbi: h.turn !== undefined ? null : ownerPbiOf(h.ref, pulls, issues), ...(h.turn !== undefined ? { turn: h.turn } : {}) }));
-    i.overlap = hits.length || unknown.length ? { hits, unknown: unknown.length ? unknown.map((n) => `PR #${n} の変更ファイルが記録に無い`).join("・") : null } : null;
+    const seenLost = new Set<string>();
+    const lost = uncounted.filter((h) => !seenLost.has(`${h.ref} ${h.path}`) && !!seenLost.add(`${h.ref} ${h.path}`)).map((h) => ({ ref: h.ref, path: h.path, pbi: ownerPbiOf(h.ref, pulls, issues) }));
+    i.overlap = hits.length || unknown.length || lost.length ? { hits, unknown: unknown.length ? unknown.map((n) => `PR #${n} の変更ファイルが記録に無い`).join("・") : null, uncounted: lost } : null;
     // a Task with no path named cannot be judged by the guard in the Task: it does not let the PBI go and is not named to start from
-    if (!i.overlap) i.freeTasks = go.flatMap((j) => (j.task !== null && j.paths.length ? [j.task] : []));
+    if (!isOverlapped(i)) i.freeTasks = go.flatMap((j) => (j.task !== null && j.paths.length ? [j.task] : []));
   }
   return turns;
 }

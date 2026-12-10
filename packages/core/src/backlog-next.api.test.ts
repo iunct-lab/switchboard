@@ -15,6 +15,7 @@ import { leftLines } from "./server/backlog-next.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import type { RawBacklogIssue } from "./backlog-item.ts";
 import { DECOMPOSED_READY, overlapReadyGh, FAKE_ORIGIN, appAnswered, backlogNextSchedule, boot, budgetGh, closeTried, resumeTried, commentingGh, decisions, decomposedGh, fakeGh, fixtureStage, holdingClaude, item, metaId, metaName, moreReadyGh, pages, refreshed, runSchedule, scheduleLog, scheduleLogAll, choiceSettings, shutdown, start, startedTasks, subTask, sweepAll, taskDecisionGh, threeWorkspaces, useBacklogDaemon } from "./api-test-harness.ts";
+import { isOverlapLine } from "./backlog-overlap.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -1166,4 +1167,20 @@ test("two workspaces of the same name each name their own held request", async (
   // each line begins with its own time, so the order of the two is not compared
   expect(naming).toHaveLength(2);
   expect(naming).toEqual(expect.arrayContaining([expect.stringContaining("#302（前回 tsk_a302）"), expect.stringContaining("#302（前回 tsk_b302）")]));
+});
+
+test("backlog-next: 返事待ちの相手は数えない is said once for the items it names, and is not in the overlap lines", () => {
+  // item 3 waits for a reply and its PR 90 is only uncounted; item 4 is held by PR 91 and also has PR 90 uncounted
+  const items = [
+    item({ number: 3, stage: "ready", overlap: { hits: [], unknown: null, uncounted: [{ ref: "PR #90", path: "src/a.ts", pbi: 2 }] } }),
+    item({ number: 4, stage: "ready", overlap: { hits: [{ ref: "PR #91", path: "src/b.ts", working: true, pbi: 5 }], unknown: null, uncounted: [{ ref: "PR #90", path: "src/a.ts", pbi: 2 }] } }),
+  ];
+  const lines = leftLines(null, items, "implement");
+  // the plan slot starts neither item: it does not say the line a second time
+  expect(leftLines(null, items, "plan").filter((l) => l.startsWith("返事待ちの相手は数えない"))).toEqual([]);
+  // the line is one of the overlap's, so the read after a start swaps it
+  expect(lines.filter((l) => l.startsWith("返事待ちの相手は数えない")).every(isOverlapLine)).toBe(true);
+  expect(lines.filter((l) => l.startsWith("返事待ちの相手は数えない: "))).toEqual(["返事待ちの相手は数えない: #3（PR #90: src/a.ts） #4（PR #90: src/a.ts）"]);
+  expect(lines.filter((l) => l.startsWith("重なり: ")).join("\n")).toBe("重なり: #4（PR #91: src/b.ts）");
+  expect(lines.filter((l) => /^PR #\d+ が \d+ 件を止めている/.test(l))).toEqual(["PR #91 が 1 件を止めている（作業中）"]);
 });

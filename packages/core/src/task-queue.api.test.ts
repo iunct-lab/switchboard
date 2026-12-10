@@ -162,6 +162,33 @@ describe("core daemon", () => {
       }
     }, 20000);
 
+    test("maxRunners synthetic: a reply another Task sent into a full queue starts with --resume marked, and the person's reply joined to it keeps the mark", async () => {
+      const fast = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
+      const starts: StartOptions[] = [];
+      const { c, home, b } = await boot([fakeAdapter(SCRIPT, { lingers: true }), fakeAdapter(fast, { id: "codex", starts })]);
+      try {
+        const done = await create(b, home, "done", "codex");
+        await waitFor(async () => (await statusOf(b, done.id)) === "done");
+        await patchRunners(b, 1);
+        const busy = await create(b, home, "busy");
+        await waitFor(async () => (await statusOf(b, busy.id)) === "waiting");
+        await c.tasks.releaseAndWait(done.id);
+        c.db.updateTask(done.id, { outcome: "finished", reviewedAt: Date.now(), archivedAt: Date.now() });
+        expect((await post(b, `/api/tasks/${done.id}/send`, { text: "from another", from: "task_sender" })).status).toBe(200);
+        expect(c.db.getTask(done.id)!.queuedAt).not.toBeNull();
+        // the person's reply joins the same wait: the wait keeps the mark (any turn in it that is not the person's)
+        expect((await post(b, `/api/tasks/${done.id}/send`, { text: "the person's" })).status).toBe(200);
+        await patchRunners(b, 2);
+        await waitFor(async () => starts.length === 2);
+        expect(starts[1]!.synthetic).toBe(true);
+        expect(starts[1]!.prompt).toContain("the person's");
+        expect(c.db.getTask(done.id)!.queuedAt).toBeNull();
+      } finally {
+        await c.stop();
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 20000);
+
     test("maxRunners 予算: 待ち列から始まる返信も予算の確認を通り、超えていれば待ち列に残して理由を 1 回だけ記録し、後ろの Task は始まり、予算を上げると始まる", async () => {
       const fast = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
       const starts: StartOptions[] = [];

@@ -231,19 +231,23 @@ export interface OverlapPart { ref: string; number: number; url: string; path: s
 
 /**
  * A Ready / in-progress row's overlap with other work (`item.overlap`): the PRs / Tasks whose files its Tasks name
- * (`hits`; backlog-next leaves the row, the button still starts it) and why it cannot be judged (`unknown`). null = none.
+ * (`hits`; backlog-next leaves the row, the button still starts it), why it cannot be judged (`unknown`), and the
+ * sides left out of the count because their PBI waits for the person's reply (`uncounted`; read only). null = none.
  */
-export function overlapLine(item: BacklogItem, items: BacklogItem[]): { hits: OverlapPart[]; unknown: string | null } | null {
+export function overlapLine(item: BacklogItem, items: BacklogItem[]): { hits: OverlapPart[]; unknown: string | null; uncounted: OverlapPart[] } | null {
   const o = item.overlap;
-  if (!o || (!o.hits.length && o.unknown === null)) return null;
+  const uncounted = o?.uncounted ?? [];
+  if (!o || (!o.hits.length && o.unknown === null && !uncounted.length)) return null;
   const at = (ref: string) => {
     const n = /#(\d+)$/.exec(ref)?.[1] ?? "";
     return item.url.replace(/\/issues\/\d+$/, `/${ref.startsWith("PR") ? "pull" : "issues"}/${n}`);
   };
   const numberOf = (ref: string) => Number(/#(\d+)$/.exec(ref)?.[1] ?? 0);
+  const side = (ref: string, path: string, pbi: number | null): OverlapPart => ({ ref, number: numberOf(ref), url: at(ref), path, owner: pbi != null ? pbiOwner(pbi, null, item, items) : null });
   // a path kept for a PBI that yielded earlier (`turn`): the row names that PBI, not its Task
   return {
-    hits: o.hits.map((h) => (h.turn !== undefined ? { ref: t(m.overlapTurn, { pbi: h.turn }), number: h.turn, url: at(`#${h.turn}`), path: h.path, owner: null } : { ref: h.ref, number: numberOf(h.ref), url: at(h.ref), path: h.path, owner: h.pbi != null ? pbiOwner(h.pbi, null, item, items) : null })),
+    hits: o.hits.map((h) => (h.turn !== undefined ? { ref: t(m.overlapTurn, { pbi: h.turn }), number: h.turn, url: at(`#${h.turn}`), path: h.path, owner: null } : side(h.ref, h.path, h.pbi))),
     unknown: o.unknown,
+    uncounted: uncounted.map((u) => side(u.ref, u.path, u.pbi)),
   };
 }

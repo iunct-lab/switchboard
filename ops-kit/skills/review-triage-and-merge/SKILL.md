@@ -26,7 +26,7 @@ gh pr view $N --comments --json comments -q '.comments[] | "---- \(.author.login
 | 振り分け | いつ | やること |
 |---|---|---|
 | **修正** | blocker。should-fix で Task の範囲内。non-blocking（nit・question）は採るかを実装者が決める（直す nit は同じ修正コミットに入る 1 行程度だけ） | `Not fixed:` が付いた指摘（直したはずが直っていない）もふつうの指摘として、この枝で直す。同じ論点に 2 回目の `Not fixed:` が付いたら、直す前に 3 の「同じ論点が続いたら」。ほかもこの枝で直す。回帰テストを先に書き、修正前に fail することを見る。指摘の行に `Test: _review/tests/<file>` があれば先にそれを、レビューの clone（`cross-runner-review` の 1 の `$R`）から worktree のテストの置き場へ写して（相対 import は直す）走らせ、修正前に落ちるのを見る（`_review/` の下に写さない）。書く前に `task-to-pr` の「足す前に」を通す（回帰テストは要る） |
-| **Issue 化** | 正しいが Task の範囲外（別の受け入れ条件、別の場所、リファクタ、将来の改善）。同じ PBI なら Task、別の価値なら PBI（元要望は「なし（PR #N のレビュー）」） | Issue を作り（`ops-kit backlog create`。Task なら `--parent <PBI>`）、返信に番号。PBI の決定ログにも 1 行。既にある次の Task に回すなら、その Task の本文（手順か「守る条件」の行）に足してから（`ops-kit backlog edit <Task> --rev <版> --body-file …`）、返信に Task の番号と「本文に足した」を書く |
+| **Issue 化** | 正しいが Task の範囲外（別の受け入れ条件、別の場所、リファクタ、将来の改善）。同じ PBI なら Task、別の価値なら PBI（元要望は「なし（PR #N のレビュー）」） | Issue を作り（`ops-kit backlog create`。Task なら `--parent <PBI>`）、返信に番号。PBI の決定ログにも 1 行。既にある次の Task に回すなら、その Task の本文（手順か「守る条件」の行）に足してから、返信に Task の番号と「本文に足した」を書く |
 | **対処不要** | 観点がずれている: 設計原則（設計ルール。場所は CLAUDE.md）や PBI の決定ログ・スコープ外に反する提案、互換層・一度しか使わない抽象・念のための切り替えの設定の追加（環境・運用で変わる値の上書きの口は除く。`pbi-to-tasks` の設計チェック）、レビュアーの誤読、実行環境の上で検証できない懸念、使われない経路・誰も踏まない端のケースへの備え（Issue にもしない。安全・データ・承認・守る条件に触るものは除く）。採らないと決めた non-blocking | 返信に**根拠**（ファイル・Issue・doc の名指し）。「意図的です」だけは不可。non-blocking の見送りは要約の「見送った nit・question」の表に 1 行（指摘と理由）で足りる |
 
 採る question は事実で答える。**レビュアーが正しくて自分の修正が間違いのこともある**。より小さく安全な直し方があればそちらに切り替える。優先度: blocker → should-fix → question → nit。blocker が「対処不要」になるのは誤読のときだけ（根拠を書く）。
@@ -76,7 +76,7 @@ gh stack rebase && gh stack push   # 単発なら git push
 
 修正が Task の手順・受け入れ条件から外れたら（別の直し方にした、範囲を広げた・削った）、見直しの前に Task のコメント（`ops-kit backlog comment <Task>`）に書き、PBI の決定ログ（`ops-kit backlog edit <PBI>`）に日付つきで 1 行書く。
 
-PR 本文は、見直しのたびには合わせず、マージ判定の前に 1 回だけ今の実装に合わせる: `gh pr view $N --json body -q .body > "$W/pr.md"` → 直す → `gh pr edit $N --body-file "$W/pr.md"`（`$W` は 4 の `mktemp -d`）。ローカルの変更では `ops-kit backlog view <変更> --json` の `.issue.body` と `.bodyRevision` を使い、`ops-kit backlog edit <変更> --body-file "$W/pr.md" --rev <版>`。修正を push したら（ローカルの変更ではコミットしたら）`cross-runner-review` の 4 を回す。
+PR 本文は、見直しのたびには合わせず、マージ判定の前に 1 回だけ今の実装に合わせる: `gh pr view $N --json body -q .body > "$W/pr.md"` → 直す → `gh pr edit $N --body-file "$W/pr.md"`（`$W` は 4 の `mktemp -d`）。ローカルの変更では本文（`ops-kit backlog view <変更> --json` の `.issue.body`）を `F=$(… --body-out)` で取って直し、`ops-kit backlog edit <変更> --body-file "$F" [--rev <版>]`。修正を push したら（ローカルの変更ではコミットしたら）`cross-runner-review` の 4 を回す。
 
 **1 回のレビューの修正は 1 コミットにまとめてから見直しを頼む**。直し方は、端のケースを広げる推測より、限界を書いた保守的な規則を選ぶ。文書に「〜だけ」「全部」のような網羅の主張を書かない。
 

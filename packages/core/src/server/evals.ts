@@ -67,7 +67,7 @@ export const judgeEvals = (sc: Pick<ServerContext, "rubricSeqNext" | "rubricSeq"
   const events = sc.db.listEvents(taskId);
   const lastSeq = events[events.length - 1]?.seq ?? 0;
   const jc = sc.settings().judgeAndChoice;
-  void (sc.opts.rubricJudge ?? judgeRubric)({ title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) }, { adapters: sc.adapterMap, settings: { ...sc.settings().judge, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback") })
+  void (sc.opts.rubricJudge ?? judgeRubric)({ title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, costUsd: sc.db.taskCost(taskId).costUsd, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) }, { adapters: sc.adapterMap, settings: { ...sc.settings().judge, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback") })
     .then((j) => {
       if (sc.judgeStop.signal.aborted) return;
       const cur = sc.db.getTask(taskId);

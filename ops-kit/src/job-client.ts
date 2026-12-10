@@ -23,7 +23,7 @@ export const JOB_USAGE = `  job request local-ci <PR> [--cwd <dir>] [--fixtures 
       request は仕事の id を job#<id> の 1 行で出し、続けて止まりの記録（アプリが Task に渡す止まりの報告の書式）に書く JSON の例を出す。待たずにそれを書いてターンを終えると、
       仕事が終わったときにアプリが結果の要約を添えて Task を再開する。--cwd の既定は今の作業フォルダ（Task のリポジトリの checkout）
   job request tag-ci [--cwd <dir>]
-      アプリにタグの CI（scripts/tag-ci.ts --sha <最新のタグのコミット>。そのコミットで CI の手順を全部回す）を仕事として頼む。PR は取らない。仕事の記録（そのコミットの合否）を、アプリが昇格の判定で読む。
+      アプリにタグの CI（scripts/tag-ci.ts を --sha なしで。定期実行と同じ動き: 最新のタグに結果の印が既にあれば何も回さず、無ければそのタグの CI の手順を全部回す）を仕事として頼む。PR は取らない。仕事の記録（今回判定したコミットの合否）を、アプリが昇格の判定で読む。
       request の出力と待ち方は local-ci と同じ
   job list [--json]
       頼まれた仕事（実行中と、終わって 7 日以内）。行: job#<id> 種類 PR 状態 Task

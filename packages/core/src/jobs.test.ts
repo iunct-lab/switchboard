@@ -8,6 +8,7 @@ import { choicePatch, choicePatches, Job, JobRequest, Settings, type ChoiceId, t
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { mergeRecordsOf } from "./merge-records.ts";
+import { loadPricing } from "./pricing.ts";
 import { DAEMON_MERGE_GATE, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
 import { choiceSettings, fakeAdapter } from "./api-test-harness.ts";
 import { startServer } from "./server.ts";
@@ -72,6 +73,8 @@ function fake(script: string) {
   const deps: JobDeps = { db, dir: join(root, "jobs"), env: { ...process.env, SWITCHBOARD_TASK_ID: "t1", SWITCHBOARD_SUPERVISED: "1" }, command: () => ({ argv: ["sh", "-c", script], tail: "" }), onFinish: done, pollMs: 50, claudeSandbox: () => true };
   return { deps, ended };
 }
+// the shipped price table, as the daemon loads it (a job's row is priced by it; without one every row is unpriced)
+const pricingTable = () => loadPricing([new URL("../config/pricing.json", import.meta.url).pathname]).table;
 const local = (cwd = repo): Extract<JobRequest, { kind: "local-ci" }> => ({ kind: "local-ci", taskId: "t1", pr: 12, cwd });
 
 describe("jobs", () => {
@@ -263,14 +266,55 @@ describe("jobs", () => {
     for (const [h, b] of [["main", "b".repeat(40)], ["a".repeat(40), "../x"], ["A".repeat(40), "b".repeat(40)], ["a".repeat(39), "b".repeat(40)]]) expect(await run(h!, b!)).toMatchObject({ head: null, base: null, result: null });
   });
 
-  test("the tag CI job's argv is Switchboard's scripts/tag-ci.ts run for the head it was asked for, with --repo for another repository's checkout; the app's job needs a registered workspace and the reserved taskId is no request's", () => {
+  test("the tag CI job's argv is Switchboard's scripts/tag-ci.ts: with --sha for the head it was asked for when the request names sha (the app's promotion), without it for a Task's request (the scheduled run), with --repo for another repository's checkout; the app's job needs a registered workspace and the reserved taskId is no request's", () => {
     const req = { kind: "tag-ci", taskId: "app", cwd: repo } as const;
     const head = "a".repeat(40);
-    expect(jobCommand({ ...req, head, other: { script: "/sb/scripts/tag-ci.ts", repo: "" } }).argv).toEqual(["bun", "/sb/scripts/tag-ci.ts", "--sha", head]);
-    expect(jobCommand({ ...req, head, other: { script: "/sb/scripts/tag-ci.ts", repo: "acme/other" } }).argv).toEqual(["bun", "/sb/scripts/tag-ci.ts", "--sha", head, "--repo", "acme/other"]);
+    expect(jobCommand({ ...req, head, sha: head, other: { script: "/sb/scripts/tag-ci.ts", repo: "" } }).argv).toEqual(["bun", "/sb/scripts/tag-ci.ts", "--sha", head]);
+    expect(jobCommand({ ...req, head, sha: head, other: { script: "/sb/scripts/tag-ci.ts", repo: "acme/other" } }).argv).toEqual(["bun", "/sb/scripts/tag-ci.ts", "--sha", head, "--repo", "acme/other"]);
+    expect(jobCommand({ ...req, head, other: { script: "/sb/scripts/tag-ci.ts", repo: "" } }).argv).toEqual(["bun", "/sb/scripts/tag-ci.ts"]);
+    expect(jobCommand({ ...req, head, other: { script: "/sb/scripts/tag-ci.ts", repo: "acme/other" } }).argv).toEqual(["bun", "/sb/scripts/tag-ci.ts", "--repo", "acme/other"]);
     // the repository above is not a registered workspace of `db`
     expect(() => requestJob(fake("true").deps, req, { app: true })).toThrow("not a checkout");
     expect(() => requestJob(fake("true").deps, req)).toThrow("予約");
+  });
+
+  test("tag-ci: a job without sha records the commit its run judged, as the real writeJobResult wrote it; a run that judged only a commit read back from a mark leaves no result", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchboard-tagci."));
+    try {
+      const meta = join(dir, "meta");
+      mkdirSync(join(meta, "scripts"), { recursive: true });
+      sh(meta, "git", "init", "-q");
+      writeFileSync(join(meta, "scripts", "tag-ci.ts"), "export {};\n");
+      sh(meta, "git", "add", "-A");
+      sh(meta, "git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "root");
+      sh(meta, "git", "tag", "v1.0.0");
+      const head = new TextDecoder().decode(Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: meta, stdout: "pipe" }).stdout).trim();
+      // the script that writes the record: the real `writeJobResult` of scripts/tag-ci.ts, called with the job's folder as `J`
+      const TAG_CI = join(import.meta.dir, "../../../scripts/tag-ci.ts");
+      const db3 = new Db(join(dir, "db.sqlite"));
+      try {
+        db3.insertTask(mkTask("t1", meta));
+        db3.upsertWorkspace({ name: "switchboard", path: meta, kind: "meta" });
+        const judged = async (entries: unknown[]) => {
+          const f = fake("true");
+          const deps: JobDeps = {
+            ...f.deps,
+            db: db3,
+            dir: join(dir, "jobs"),
+            command: () => ({ argv: [process.execPath, "-e", `import { writeJobResult } from ${JSON.stringify(TAG_CI)}; writeJobResult(process.env.J, ${JSON.stringify(entries)}, () => {});`], tail: "" }),
+          };
+          requestJob(deps, { kind: "tag-ci", taskId: "t1", cwd: meta });
+          return (await f.ended).result;
+        };
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: true }])).toEqual({ tagCi: { ok: true } });
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true }])).toEqual({ tagCi: { ok: false } });
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: false }])).toBeNull();
+      } finally {
+        db3.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a change's repository is recorded in lower case, as the records are read, so a workspace id with capitals still finds its jobs", () => {
@@ -1242,7 +1286,8 @@ describe("jobs", () => {
     writeFileSync(join(repo, "prompt.md"), "review");
     const system = `printf '%s\n' '{"type":"system","model":"x"}' > "$J/claude.jsonl"`;
     const run = async (runner: "claude" | "codex", choice: { model?: string; effort?: string }) => {
-      const { deps, ended } = fake(system);
+      // a Codex review writes its own events only (codex.jsonl), never a Claude one: its script names no model
+      const { deps, ended } = fake(runner === "claude" ? system : "true");
       deps.reviewChoice = () => choice;
       const job = requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner, as: "attack", cwd: repo, promptFile: "prompt.md", outFile: "out-model.md" });
       expect(job).toMatchObject({ model: choice.model || null, effort: choice.effort || null });
@@ -1270,6 +1315,7 @@ describe("jobs", () => {
     writeFileSync(join(repo, "prompt.md"), "review");
     for (const [runner, file, body] of [["claude", "claude.jsonl", jsonl(claudeResult)], ["codex", "codex.jsonl", jsonl(codexTurn(10, 4, 2))]] as const) {
       const { deps, ended } = fake(`printf '%s' '${body.replace(/'/g, "")}' > "$J/${file}"`);
+      deps.pricing = pricingTable;
       requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner, as: "attack", cwd: repo, promptFile: "prompt.md", outFile: "out.md" });
       await ended;
     }
@@ -1283,6 +1329,40 @@ describe("jobs", () => {
     requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner: "claude", as: "attack", cwd: repo, promptFile: "prompt.md", outFile: "out.md" });
     expect((await ended).status).toBe("pass");
     expect(ledger()).toHaveLength(2);
+    peek.close();
+  });
+
+  test("a review's ledger row names and prices the model it ran on: its own, else the CLI's default; none is null, priced at the runner's alias", async () => {
+    // one turn of 1M input and 1M output: gpt-5-nano costs 0.05 + 0.4 USD, the codex alias gpt-6-luna 0.1 + 0.5 USD
+    const turn = JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1_000_000, cached_input_tokens: 0, output_tokens: 1_000_000 } });
+    writeFileSync(join(repo, "prompt.md"), "review");
+    for (const id of ["t-model-own", "t-model-cli", "t-model-none"]) db.insertTask(mkTask(id, join(root, "task")));
+    const run = async (taskId: string, choice: { model?: string }, cliDefault: string | undefined) => {
+      const { deps, ended } = fake(`printf '%s\\n' '${turn}' > "$J/codex.jsonl"`);
+      deps.pricing = pricingTable;
+      deps.reviewChoice = () => choice;
+      deps.cliDefaultModel = () => cliDefault;
+      const job = requestJob(deps, { kind: "review", taskId, pr: 12, runner: "codex", as: "attack", cwd: repo, promptFile: "prompt.md", outFile: `out-${taskId}.md` });
+      await ended;
+      return job.id;
+    };
+    // the model it was started with, whatever the CLI's default is
+    const own = await run("t-model-own", { model: "gpt-5-nano" }, "gpt-6-luna");
+    // none given: the CLI's default is the model it ran on, and the job's record takes it
+    const cli = await run("t-model-cli", {}, "gpt-5-nano");
+    // none given and the default not readable: no name is written, the price is the alias's
+    const none = await run("t-model-none", {}, undefined);
+    expect(db.getJob(own)!.model).toBe("gpt-5-nano");
+    expect(db.getJob(cli)!.model).toBe("gpt-5-nano");
+    expect(db.getJob(none)!.model).toBeNull();
+    const peek = new Database(join(root, "db.sqlite"), { readonly: true });
+    const rows = (taskId: string) => peek.query("SELECT model, cost_usd AS costUsd, source FROM ledger WHERE task_id = ?").all(taskId) as { model: string | null; costUsd: number; source: string }[];
+    expect(rows("t-model-own")).toEqual([{ model: "gpt-5-nano", costUsd: expect.any(Number), source: "job" }]);
+    expect(rows("t-model-own")[0]!.costUsd).toBeCloseTo(0.45, 6);
+    expect(rows("t-model-cli")).toEqual([{ model: "gpt-5-nano", costUsd: expect.any(Number), source: "job" }]);
+    expect(rows("t-model-cli")[0]!.costUsd).toBeCloseTo(0.45, 6);
+    expect(rows("t-model-none")).toEqual([{ model: null, costUsd: expect.any(Number), source: "job" }]);
+    expect(rows("t-model-none")[0]!.costUsd).toBeCloseTo(0.6, 6);
     peek.close();
   });
 

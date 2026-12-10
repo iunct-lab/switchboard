@@ -30,6 +30,8 @@ export interface RubricJudgeInput {
   later: string[];
   events: AgentEvent[];
   metrics: RuleMetrics;
+  /** The Task's whole cost (`Db.taskCost`); absent or null shows `-`. */
+  costUsd?: number | null;
   rubric: Rubric;
   /** A stage Task's PBI and source request (`stageRequestOf`); absent for any other Task. */
   stage?: StageRequest | null;
@@ -195,7 +197,8 @@ export function buildRubricPrompt(input: RubricJudgeInput, caps: RubricCaps = DE
     ...skillLines(input.skills ?? [], caps.skillChars),
     ...(input.stage ? stageLines(input.stage) : []),
     "## 指標（記録から数えたもの）",
-    `ツール呼び出し ${m.toolCalls} / 失敗 ${m.toolFailures} / エラー ${m.errors} / 利用者の追加指示 ${m.userInstructions} / 停止 ${m.stops} / 最後のターンの終わり方 ${m.lastEnd ?? "-"}`,
+    `ツール呼び出し ${m.toolCalls} / 失敗 ${m.toolFailures} / エラー ${m.errors} / 利用者の追加指示 ${m.userInstructions} / 停止 ${m.stops} / 最後のターンの終わり方 ${m.lastEnd ?? "-"}` +
+      ` / 所要時間 ${m.durationMs == null ? "-" : `${(m.durationMs / 60_000).toFixed(1)} 分`} / 費用 ${input.costUsd == null ? "-" : `$${input.costUsd.toFixed(2)}`}`,
     "",
     "## 会話（新しい部分を優先）",
     transcriptLines(input.events, caps.recapChars),

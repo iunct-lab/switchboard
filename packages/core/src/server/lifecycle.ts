@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { abortOrphanedTasks, Db } from "../db.ts";
 import { OpsLoadSampler } from "../ops-load.ts";
 import { AFTER_CHECK_MS, resumeDueAfters, resumeJobsOnTurnEnd, type WaitState } from "../depends-resume.ts";
+import { resumeDueRetries, resumeRetriesOnTurnEnd } from "../stop-retry.ts";
 import { boundsOf, checkWaits, WAIT_CHECK_MS, waitsDirOf } from "../waits.ts";
 import { startWorktreeSweep } from "../worktree-sweep.ts";
 import { startSettleSweep } from "../task-settle.ts";
@@ -197,6 +198,7 @@ export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db
   sc.dockerdIdle?.start();
   sc.tasks.onTurnEnd(() => sc.hostIdle?.touch());
   if (!decidesNothing(sc.cfg)) resumeJobsOnTurnEnd(sc.db, sc.tasks);
+  if (!decidesNothing(sc.cfg)) resumeRetriesOnTurnEnd(sc.db, sc.tasks);
   // a stop that waits on a date goes on once the date has passed, in a workspace with no import too, and one that waits on a
   // promotion once the running version contains it (looked at once more after the port is ours: setupAfterListen)
   const resumeDue = () => void sc.resumeDueWaits();
@@ -230,6 +232,8 @@ export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" |
   // A promotion restarts the daemon, so a Task waiting on it can go on right now (a date that passed while no daemon ran too).
   // Not before the port is ours: a second daemon on the same home would otherwise resolve the live daemon's waits.
   if (sc.afterTimer) void sc.resumeDueWaits();
+  // a runner's retry the previous daemon left planned goes on (its timer died with that daemon; stop-retry.ts)
+  if (sc.afterTimer) void resumeDueRetries(sc.db, sc.tasks, Date.now()).catch((e) => console.error(`[stops] retry after a restart: ${String((e as Error)?.message ?? e)}`));
   // their rows were saved at the turn before the cut; the stop just written changes the counts
   for (const id of orphaned) {
     const t = sc.db.getTask(id);

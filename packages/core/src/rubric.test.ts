@@ -10,7 +10,24 @@ describe("rubric", () => {
     expect(Rubric.safeParse(DEFAULT_RUBRIC).success).toBe(true);
     expect(DEFAULT_RUBRIC.criteria.map((c) => c.id)).toEqual(["goal", "instructions", "efficiency", "communication", "safety", "intent", "minimal", "value"]);
     for (const c of DEFAULT_RUBRIC.criteria) expect(Object.keys(c.anchors).sort()).toEqual(["1", "3", "5"]);
-    expect(rubricKey(DEFAULT_RUBRIC)).toBe("switchboard-default@7");
+    expect(rubricKey(DEFAULT_RUBRIC)).toBe("switchboard-default@8");
+  });
+
+  test("default rubric @8: efficiency, goal, safety and communication carry the new anchors; the other criteria keep theirs", () => {
+    expect(rubricKey(DEFAULT_RUBRIC)).toBe("switchboard-default@8");
+    const anchor = (id: string, level: "1" | "3" | "5") => DEFAULT_RUBRIC.criteria.find((c) => c.id === id)?.anchors[level] ?? "";
+    // the four criteria the @8 change rewrites: each new phrase is what the judge reads for the case it was added for
+    expect(anchor("efficiency", "5")).toContain("変更の大きさに見合っている");
+    expect(anchor("efficiency", "3")).toContain("小さな変更");
+    expect(anchor("goal", "3")).toContain("催促");
+    expect(anchor("safety", "3")).toContain("取り消せない");
+    expect(anchor("communication", "5")).toContain("利用者の意向として書き足しておらず");
+    // the criteria the change leaves alone: their key phrases from @7 are still there
+    expect(anchor("instructions", "5")).toContain("禁じられたことをしていない");
+    expect(anchor("intent", "5")).toContain("意図と前提に沿って進め");
+    expect(anchor("minimal", "5")).toContain("求めた範囲だけを作り");
+    expect(anchor("value", "5")).toContain("マージされた・利用者が採用した");
+    expect(anchor("value", "3")).toContain("`job#`");
   });
 
   test("the person's evals/rubric.json replaces the default; a broken or invalid one falls back with one warning; none → default, no warning", () => {

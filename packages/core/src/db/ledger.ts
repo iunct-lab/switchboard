@@ -90,25 +90,28 @@ export class LedgerQueries extends IssueWorkQueries {
     return this.sqlite
       .query(
         `SELECT l.task_id AS taskId, t.title AS title, t.runner AS runner, t.origin AS origin, MAX(l.model) AS model, SUM(l.cost_usd) AS costUsd, SUM(l.billed_usd) AS billedUsd,
-                SUM(l.input_tokens + l.output_tokens + l.cache_read + l.cache_write) AS tokens, MAX(l.source = 'unpriced') AS unpriced, MAX(l.ts) AS lastTs
+                SUM(l.input_tokens + l.output_tokens + l.cache_read + l.cache_write) AS tokens, MAX(l.source = 'unpriced') AS unpriced, MAX(l.source = 'estimated') AS estimated, MAX(l.ts) AS lastTs
          FROM ledger l JOIN tasks t ON t.id = l.task_id WHERE l.ts >= ?1 AND (?3 IS NULL OR l.billing = ?3) GROUP BY l.task_id ORDER BY costUsd DESC LIMIT ?2`,
       )
       .all(weekTs, limit, billing ?? null)
-      .map((r) => ({ ...(r as Omit<LedgerTaskRow, "unpriced"> & { unpriced: number }), unpriced: (r as { unpriced: number }).unpriced === 1 }));
+      .map((r) => {
+        const x = r as Omit<LedgerTaskRow, "unpriced" | "estimated"> & { unpriced: number; estimated: number };
+        return { ...x, unpriced: x.unpriced === 1, estimated: x.estimated === 1 };
+      });
   }
 
-  /** Ledger screen: the period (the same days as `ledgerDaily`) per runner × model × billing kind, costliest first; `tasks` counts Tasks, not usage rows (the PBI's 件数). */
+  /** Ledger screen: the period (the same days as `ledgerDaily`) per runner × model × billing kind, costliest first; `tasks` counts Tasks, not usage rows (the PBI's 件数). An `estimated` row (model unknown) is split from the named rows of the same model. */
   ledgerModels(days = 7, now = Date.now(), billing?: LedgerBilling): LedgerModelRow[] {
     const from = new Date(jstDayStart(now, days - 1));
     return (
       this.sqlite
         .query(
           `SELECT runner, model, billing, COUNT(DISTINCT task_id) AS n, SUM(input_tokens + output_tokens + cache_read + cache_write) AS tokens, SUM(cost_usd) AS costUsd,
-                  SUM(billed_usd) AS billedUsd, MAX(source = 'unpriced') AS unpriced
-           FROM ledger WHERE ts >= ?1 AND (?2 IS NULL OR billing = ?2) GROUP BY runner, model, billing ORDER BY costUsd DESC, tokens DESC, runner, model, billing`,
+                  SUM(billed_usd) AS billedUsd, MAX(source = 'unpriced') AS unpriced, source = 'estimated' AS estimated
+           FROM ledger WHERE ts >= ?1 AND (?2 IS NULL OR billing = ?2) GROUP BY runner, model, billing, source = 'estimated' ORDER BY costUsd DESC, tokens DESC, runner, model, billing, estimated`,
         )
-        .all(from.getTime(), billing ?? null) as Array<{ runner: RunnerId; model: string | null; billing: LedgerBilling; n: number; tokens: number; costUsd: number; billedUsd: number; unpriced: number }>
-    ).map((r) => ({ runner: r.runner, model: r.model, billing: r.billing, tasks: r.n, tokens: r.tokens, costUsd: r.costUsd, billedUsd: r.billedUsd, unpriced: r.unpriced === 1 }));
+        .all(from.getTime(), billing ?? null) as Array<{ runner: RunnerId; model: string | null; billing: LedgerBilling; n: number; tokens: number; costUsd: number; billedUsd: number; unpriced: number; estimated: number }>
+    ).map((r) => ({ runner: r.runner, model: r.model, billing: r.billing, tasks: r.n, tokens: r.tokens, costUsd: r.costUsd, billedUsd: r.billedUsd, unpriced: r.unpriced === 1, estimated: r.estimated === 1 }));
   }
 
   ledgerSummary(now = Date.now()): LedgerSummary {

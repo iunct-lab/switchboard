@@ -50,7 +50,7 @@ describe("rubric judge", () => {
     const j = await judgeRubric(INPUT, { adapters: new Map([["codex", replayAdapter("codex", answer(GOOD, "gpt-6-luna"), { starts })], ["claude", replayAdapter("claude", [])]]), settings: SETTINGS, cwd: "/tmp/switchboard-home/suggest", onUsage: (runner, ev) => usage.push({ runner, model: ev.model }) });
     expect(Object.keys(j.scores).sort()).toEqual(["communication", "efficiency", "goal", "instructions", "safety"]);
     expect(j.scores.goal).toEqual({ score: 5, reason: "直して報告" });
-    expect(j).toMatchObject({ summary: "小さな修正を確実に終えた", by: "codex:gpt-6-luna", rubric: "switchboard-default@7" });
+    expect(j).toMatchObject({ summary: "小さな修正を確実に終えた", by: "codex:gpt-6-luna", rubric: "switchboard-default@8" });
     expect(j.ts).toBeGreaterThan(0);
     expect(starts[0]).toMatchObject({ cwd: "/tmp/switchboard-home/suggest", model: "gpt-6-luna", permissionMode: "read-only" });
     const prompt = starts[0]!.prompt;
@@ -106,6 +106,15 @@ describe("rubric judge", () => {
     const j = await judgeRubric(INPUT, { adapters: new Map([["codex", codex], ["claude", claude]]), settings: { enabled: true, runner: "claude", model: "claude-sonnet", effort: "", recapChars: 12_000, laterChars: 4_000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 }, cwd: "/tmp/x", fallback: { runner: "codex", model: "m" } });
     expect(j.by).toBe("codex:m");
     expect(codexStarts.map((s) => s.model)).toEqual(["m"]);
+  });
+
+  test("the counts line carries the duration and cost", () => {
+    // METRICS.durationMs is 5000 ms: 0.1 分 at one decimal; the cost is shown to the cent
+    expect(buildRubricPrompt({ ...INPUT, costUsd: 0.4567 })).toContain("最後のターンの終わり方 ok / 所要時間 0.1 分 / 費用 $0.46");
+    // no duration and no cost (the cost is optional) → `-` in both slots
+    const none = buildRubricPrompt({ ...INPUT, metrics: { ...METRICS, durationMs: null } });
+    expect(none).toContain("最後のターンの終わり方 ok / 所要時間 - / 費用 -");
+    expect(buildRubricPrompt({ ...INPUT, costUsd: null })).toContain("/ 費用 -");
   });
 
   test("the request section carries the person's later messages", () => {

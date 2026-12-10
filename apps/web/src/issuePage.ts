@@ -1,4 +1,4 @@
-import type { BacklogIssueDetail, BacklogItem } from "@switchboard/protocol";
+import type { BacklogIssueDetail, BacklogItem, FlowJudgement, FlowOutlier } from "@switchboard/protocol";
 import { decisionQuestion } from "./backlogSync.ts";
 import { STAGES } from "./backlogView.ts";
 import { t } from "./i18n.ts";
@@ -13,6 +13,18 @@ export type IssueSections = {
   /** `time`: the Task's run time so far (empty when no turn has run). */
   stageTasks: Array<{ id: string; label: string; status: string; time: string }>;
   children: Array<{ number: number; title: string; status: string }>;
+  /** The closed PBI's judgement under the state; null when the page has none (a PBI that is not closed). */
+  judgement: IssueJudgement | null;
+};
+
+/** A closed PBI's implementation time against its Story Points' closed PBIs. */
+export type IssueJudgement = {
+  /** More than twice the median: the page marks it. */
+  outlier: boolean;
+  /** The time, the range it is judged against and the ratio; or, when there is no judgement, why not. */
+  line: string;
+  /** The counts against the same SP's median; null unless it is an outlier and the flow holds it. */
+  diffs: string | null;
 };
 
 /**
@@ -22,7 +34,11 @@ export type IssueSections = {
  */
 export type IssueRow = BacklogItem | null | undefined | "failed";
 
-export function issuePageSections(detail: BacklogIssueDetail, row: IssueRow, now: number = Date.now()): IssueSections {
+/**
+ * `outlier` is the flow's record of this PBI when it is an outlier (`GET /api/flow`'s `outliers`); the page reads it only then,
+ * so it is null for every other PBI and for an outlier the flow does not hold (the difference line is then left out).
+ */
+export function issuePageSections(detail: BacklogIssueDetail, row: IssueRow, now: number = Date.now(), outlier: FlowOutlier | null = null): IssueSections {
   const page = detail.page;
   const stageTasks = (page?.stageTasks ?? []).map((x) => {
     const ran = runSoFar({ runMs: x.runMs, openSince: x.openSince }, now);
@@ -30,7 +46,35 @@ export function issuePageSections(detail: BacklogIssueDetail, row: IssueRow, now
   });
   const children = (page?.children ?? []).map((c) => ({ number: c.number, title: c.title, status: c.status ?? c.state }));
   const estimate = typeof row === "object" && row !== null ? factEstimate(row.estimate) : null;
-  return { estimate, state: stateLines(detail, row), stageTasks, children };
+  return { estimate, state: stateLines(detail, row), stageTasks, children, judgement: judgementLine(page?.judgement ?? null, detail.fields?.["Story Points"] ?? null, outlier) };
+}
+
+/** The judgement under the state: the time against the SP's median range and the ratio; a reason line when not judged. */
+function judgementLine(j: FlowJudgement | null, storyPoints: string | number | null, outlier: FlowOutlier | null): IssueJudgement | null {
+  if (!j) return null;
+  if (j.kind === "none") {
+    const reason =
+      j.reason === "bundle" ? t(m.pageJudgeBundle) : j.reason === "no-points" ? t(m.pageJudgeNoPoints) : j.reason === "no-actual" ? t(m.pageJudgeNoActual) : t(m.pageJudgeFew, { sp: String(storyPoints ?? "—"), count: j.count });
+    return { outlier: false, line: t(m.pageNotJudged, { reason }), diffs: null };
+  }
+  const line = t(m.pageJudged, { implement: fmtRunTime(j.implementMs), p50: fmtRunTime(j.p50), p25: fmtRunTime(j.p25), p75: fmtRunTime(j.p75), ratio: j.ratio.toFixed(1) });
+  return { outlier: j.outlier, line, diffs: j.outlier && outlier ? diffsLine(outlier) : null };
+}
+
+/**
+ * The flow's record of the outlier a page shows. The flow names one workspace per repository (its first), so a page opened
+ * through another workspace of the same repository is found by the repository in the Issue's URL.
+ */
+export function outlierOf(view: { outliers: FlowOutlier[] }, workspaceId: string, number: number, url: string): FlowOutlier | null {
+  const at = url.toLowerCase();
+  return view.outliers.find((o) => o.number === number && (o.workspaceId === workspaceId || at.includes(`/${o.repo.toLowerCase()}/`))) ?? null;
+}
+
+const DIFF_LABEL = { taskIssues: m.diffTaskIssues, prs: m.diffPrs, reviews: m.diffReviews, implementLaunches: m.diffImplementLaunches, userWaits: m.diffUserWaits } as const;
+
+function diffsLine(o: FlowOutlier): string {
+  const parts = o.diffs.map((d) => t(m.pageDiffCount, { label: t(DIFF_LABEL[d.key]), value: d.value, median: d.median ?? "—" }));
+  return t(m.pageDiffs, { list: parts.join(" · ") });
 }
 
 function stateLines(detail: BacklogIssueDetail, row: IssueRow): string[] {

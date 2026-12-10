@@ -3,7 +3,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spTable } from "./flow-report.ts";
+import { Database } from "bun:sqlite";
+import { outlierTable, pairTable, repoWorkspaces, spTable } from "./flow-report.ts";
+import { actualsByModelPair, MIXED, type PairPbi } from "../packages/core/src/model-pairs.ts";
 
 const home = mkdtempSync(join(tmpdir(), "flow-report-test."));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -61,6 +63,37 @@ describe("flow-report's Story Points table", () => {
 
   test("with no DB (no baselines) the run-time columns are -", () => {
     expect(spTable(actuals as never, []).slice(1)[0]).toBe("3\t5\t2 (1〜3)\t-\t-\t-\t$2.00 ($1.00〜$3.00)");
+  });
+});
+
+describe("flow-report's model-pair table", () => {
+  const MIN = 60_000;
+  const task = (model: string | null, delegated: string | null, judged: string | null, costUsd: number) => ({ model, delegated, judged, costUsd });
+  const pbi = (number: number, tasks: ReturnType<typeof task>[], minutes: number, prs: Array<{ number: number; reviews: number }>): PairPbi => ({ number, storyPoints: 3, tasks, implementMs: minutes * MIN, prs });
+  const rows = actualsByModelPair(
+    [
+      pbi(1, [task("model-a", null, "finished", 1)], 10, [{ number: 101, reviews: 2 }]),
+      pbi(2, [task("model-b", "model-c", null, 2)], 20, [{ number: 102, reviews: 1 }]),
+      pbi(3, [task("model-a", null, "finished", 1), task("model-b", "model-c", "finished", 2)], 30, []),
+    ],
+    new Set([102]),
+  );
+
+  test("the header names the pair, the reverted PRs and the judged result, and each pair and the mixed row follow it", () => {
+    const [head, ...body] = pairTable(rows);
+    expect(head).toBe("SP\t組（指揮 / 任せた先）\t件数\t実装 p50 (p25〜p75)\t費用 p50 (p25〜p75)\tレビュー/PR p50\t起動 p50\t戻した PR\t判定");
+    expect(body).toEqual([
+      "3\tmodel-a / 任せない\t1\t10m (10m〜10m)\t$1.00 ($1.00〜$1.00)\t2\t1\t0（1）\tfinished 1",
+      "3\tmodel-b / model-c\t1\t20m (20m〜20m)\t$2.00 ($2.00〜$2.00)\t1\t1\t1（1）\t未判定 1",
+      `3\t${MIXED}\t1\t30m (30m〜30m)\t$3.00 ($3.00〜$3.00)\t-\t2\t0（0）\tfinished 2`,
+    ]);
+  });
+
+  test("with the reverted PRs not read the column is 不明, and no row gives the header alone", () => {
+    expect(pairTable(actualsByModelPair([pbi(1, [task(null, null, null, 0)], 5, [])], null)).slice(1)).toEqual(["3\t既定 / 任せない\t1\t5m (5m〜5m)\t$0.00 ($0.00〜$0.00)\t-\t1\t不明\t未判定 1"]);
+    expect(pairTable([])).toHaveLength(1);
+    // a mean of review rounds (1, 2 and 2 over one PBI's PRs: 5/3) is cut to one decimal, not printed as a float
+    expect(pairTable(actualsByModelPair([pbi(1, [task("model-a", null, "finished", 1)], 5, [{ number: 1, reviews: 1 }, { number: 2, reviews: 2 }, { number: 3, reviews: 2 }])], null))[1]).toBe("3\tmodel-a / 任せない\t1\t5m (5m〜5m)\t$1.00 ($1.00〜$1.00)\t1.7\t1\t不明\tfinished 1");
   });
 });
 
@@ -125,5 +158,54 @@ describe("flow-report's review-rounds table", () => {
     expect(r.stdout).toContain("レビューと再チェック: 読めなかった（");
     expect(r.stdout).not.toContain("見直しの候補");
     expect(JSON.parse(readFileSync(out, "utf8")).reviews).toBeNull();
+  });
+});
+
+describe("flow-report's outlier table", () => {
+  const MIN = 60_000;
+  const head = "PBI\tSP\t閉じた日\t実装\t同じ SP の p50\t倍率\t違い（Task / PR / レビュー / 実装の起動 / 返事待ち）";
+  const outlier = {
+    repo: "o/r", workspaceId: "ws-a", number: 42, title: "t", storyPoints: 5, closedAt: "2026-12-01T10:00:00.000Z",
+    judgement: { kind: "judged", implementMs: 120 * MIN, p25: 30 * MIN, p50: 50 * MIN, p75: 70 * MIN, ratio: 2.4, outlier: true, count: 12, days: 45 },
+    diffs: [
+      { key: "taskIssues", value: 9, median: 3 },
+      { key: "prs", value: 4, median: 2 },
+      { key: "reviews", value: 7, median: null },
+      { key: "implementLaunches", value: 3, median: 1 },
+      { key: "userWaits", value: 2, median: 1 },
+    ],
+  };
+
+  test("the share line, the header, and a row with the ratio and the five differences (a missing median is -)", () => {
+    expect(outlierTable({ within: 3, judged: 4 }, [outlier] as never)).toEqual([
+      "範囲に入った割合: 3/4（中央値の 0.5〜2 倍）",
+      head,
+      "#42\t5\t2026-12-01\t2.0h\t50m\t2.40\t9（3） / 4（2） / 7（-） / 3（1） / 2（1）",
+    ]);
+  });
+
+  test("no outlier: the share line and the header, then one line that says there are none", () => {
+    expect(outlierTable({ within: 4, judged: 4 }, [])).toEqual([
+      "範囲に入った割合: 4/4（中央値の 0.5〜2 倍）",
+      head,
+      "外れた PBI は 0 件",
+    ]);
+  });
+});
+
+describe("flow-report's workspaces", () => {
+  test("the workspaces of the read workspace's repository, as the screen groups them: not another repository's, not one out of the flow", () => {
+    const db = new Database(":memory:");
+    db.run("CREATE TABLE workspaces (id TEXT PRIMARY KEY, backlog_source TEXT, dev_flow INTEGER NOT NULL DEFAULT 1)");
+    const add = (id: string, repository: string | null, devFlow = 1) => db.run("INSERT INTO workspaces VALUES (?, ?, ?)", [id, repository ? JSON.stringify({ repository }) : null, devFlow]);
+    add("ws_read", "acme/app");
+    add("ws_same", "Acme/App");
+    add("ws_other", "acme/other");
+    add("ws_off", "acme/app", 0);
+    add("ws_none", null);
+    expect(repoWorkspaces(db, "ws_read").sort()).toEqual(["ws_read", "ws_same"]);
+    // a workspace never imported has no repository to group by: itself alone
+    expect(repoWorkspaces(db, "ws_none")).toEqual(["ws_none"]);
+    db.close();
   });
 });

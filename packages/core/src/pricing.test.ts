@@ -215,6 +215,20 @@ describe("pricing", () => {
     expect(row).toMatchObject({ cacheWrite: 1_000_000, cacheWrite1h: 600_000, source: "priced" });
     expect(row.costUsd).toBeCloseTo(0.6 * 2 + 0.4 * 1.25, 6);
   });
+
+  test("a usage no model names is priced by the runner's alias as an estimate: the row keeps no name (estimated), and a named model keeps its name (priced)", () => {
+    const ev = { t: "usage" as const, source: "turn" as const, inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    // codex's alias is gpt-6-luna ($0.1 / 1M input): the cost stays, the name is not written
+    const estimated = ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, ev, 0);
+    expect(estimated).toMatchObject({ model: null, source: "estimated", costUsd: 0.1 });
+    // the usage's own name, or the Task's, is the row's name and prices it as priced
+    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, { ...ev, model: "gpt-6-luna" }, 0)).toMatchObject({ model: "gpt-6-luna", source: "priced", costUsd: 0.1 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: "gpt-6-luna" }, ev, 0)).toMatchObject({ model: "gpt-6-luna", source: "priced", costUsd: 0.1 });
+    // no alias price either: unpriced, cost 0, no name
+    expect(ledgerRowFor(table, read, { id: "t", runner: "custom:sample", model: null }, ev, 0)).toMatchObject({ model: null, source: "unpriced", costUsd: 0 });
+    // the runner's own cost wins over any name
+    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, { ...ev, costUsd: 3 }, 0)).toMatchObject({ model: null, source: "reported", costUsd: 3 });
+  });
 });
 
 describe("usageSince", () => {

@@ -91,6 +91,8 @@ export type JobDeps = {
   recheckRunner?: () => "other" | "same";
   /** The model and thinking effort a review of this runner runs with (production: the saved review model / effort, else the runner's saved Task defaults). Empty = the CLI's own. */
   reviewChoice?: (runner: RunnerId) => { model?: string; effort?: string };
+  /** The model the CLI runs when none is given (production: the runner adapter's `cliDefaultModel`). Undefined = not readable. */
+  cliDefaultModel?: (runner: RunnerId) => string | undefined;
   /** How long a review may print nothing before it is cut (seconds; default 900, SWITCHBOARD_JOB_REVIEW_IDLE_S). */
   reviewIdleS?: number;
   /** Called once when a job ends (pass / fail / aborted). */
@@ -142,10 +144,11 @@ const CODEX_TAIL = ` < "$JOB_PROMPT" | tee "$J/codex.jsonl" | jq -rR 'fromjson? 
 export function jobCommand(req: ResolvedJobRequest, idleS = 900, choice: { model?: string; effort?: string } = {}, home = homedir()): JobCommand {
   // this repository's PR runs the checkout's own script; another repository's, Switchboard's script from that repository's folder with `--repo`
   // (a change in another workspace runs it from that folder too, with `--change` and no `--repo`: `other.repo` is empty and must not be passed)
-  // the tag CI of the commit the job was asked for (its recorded head), run again even when its Release already carries a mark: the record of this job is what a promotion reads. It takes its own heavy slot (or builds off the host)
+  // the tag CI: with `sha` (the app's promotion) the commit it was asked for (its recorded head), run again even when its Release already carries a mark: the record of this job is what a promotion reads.
+  // Without `sha` (a Task's request) it is the scheduled run: the newest tag without a mark, walking back as the schedule does. It takes its own heavy slot (or builds off the host)
   // a merge verdict: the daemon's own `scripts/merge-gate.ts` (the code this daemon runs, not the Task's checkout's copy), started in the daemon's own folder (the job's cwd, see `requestJob`) so Bun reads no `bunfig.toml` or `.env` of the checkout, with the checkout named by `--cwd` as the folder it reads the PR's commits and settings in. The verdict goes to `$J/out`, the diagnostics to the log
   if (req.kind === "gate") return { argv: ["bun", "--no-env-file", DAEMON_MERGE_GATE, ...(req.change ? ["--change", String(req.pr)] : [String(req.pr)]), ...(req.repo ? ["--repo", req.repo] : []), ...(req.allowLarge ? ["--allow-large"] : []), ...(req.merge ? [`--${req.merge}`] : []), ...(req.scope ? ["--scope"] : []), ...(req.viewpoints ? ["--viewpoints"] : []), "--cwd", req.cwd], tail: ` > "$J/out"` };
-  if (req.kind === "tag-ci") return { argv: ["bun", req.other!.script, "--sha", req.head!, ...(req.other!.repo ? ["--repo", req.other!.repo] : [])], tail: "" };
+  if (req.kind === "tag-ci") return { argv: ["bun", req.other!.script, ...(req.sha ? ["--sha", req.head!] : []), ...(req.other!.repo ? ["--repo", req.other!.repo] : [])], tail: "" };
   if (req.kind === "local-ci") return { argv: ["bun", req.other?.script ?? "scripts/local-ci.ts", ...(req.change ? ["--change"] : []), String(req.pr), ...(req.other && !req.change ? ["--repo", req.other.repo] : []), ...(req.local ? ["--local"] : [])], tail: "" };
   // a review takes no heavy slot, only waits for the memory floor (the kit README, Heavy-process slots): local CI keeps its slot
   const head = ["ops-kit", "heavy", "--memory-only", "--name", `review ${req.runner}`, "--", "ops-kit", "idle-run", "--idle", String(idleS), "--"];
@@ -334,11 +337,27 @@ const pruneQuietly = (deps: JobDeps) => {
   }
 };
 
-/** A review's usage goes to the ledger under the Task that asked (source `job`), so what an audit cost can be told. Not readable = nothing booked; the job's end is not failed for it. */
-function recordUsage(deps: JobDeps, job: Job, jobDir: string, ts: number): void {
+/**
+ * The model a review job ran on: the one it was started with, else the one its events name (a Claude review's `system`
+ * line), else the CLI's own default. null = none of them says.
+ */
+function ranModel(deps: JobDeps, job: Job, jobDir: string): string | null {
+  return job.model ?? claudeJobModel(jobDir) ?? deps.cliDefaultModel?.(job.runner!) ?? null;
+}
+
+/**
+ * A review's usage goes to the ledger under the Task that asked (source `job`), so what an audit cost can be told.
+ * The row's model and price are the ones the job ran on (`ran`); a row whose price is not in the table stays `unpriced`.
+ * Not readable = nothing booked; the job's end is not failed for it.
+ */
+function recordUsage(deps: JobDeps, job: Job, jobDir: string, ts: number, ran: string | null): void {
   try {
     // the job's runner and model, not the Task's: an audit Task on one runner asks for a review by the other
-    for (const u of jobUsage(job.runner!, jobDir)) deps.db.insertLedger({ ...ledgerRowFor(deps.pricing?.(), deps.readModel ?? readBuiltinModel, { id: job.taskId, runner: job.runner!, model: null }, u, ts, deps.loginKind?.(job.runner!)), source: "job" });
+    for (const u of jobUsage(job.runner!, jobDir)) {
+      const row = ledgerRowFor(deps.pricing?.(), deps.readModel ?? readBuiltinModel, { id: job.taskId, runner: job.runner!, model: ran }, u, ts, deps.loginKind?.(job.runner!));
+      // the name is the one the usage or the job gives (null when neither does; `ledgerRowFor` writes no alias name), the alias price is kept
+      deps.db.insertLedger({ ...row, model: u.model ?? ran, source: row.source === "unpriced" ? "unpriced" : "job" });
+    }
   } catch (e) {
     console.error(`[jobs] usage of job#${job.id}: ${String((e as Error)?.message ?? e)}`);
   }
@@ -497,10 +516,10 @@ function adoptLateResults(deps: JobDeps): void {
   }
 }
 
-/** What a tag CI run leaves in its folder (`scripts/tag-ci.ts --sha`): the commits it judged, as this run (not a mark read back from a Release). */
+/** What a tag CI run leaves in its folder (`scripts/tag-ci.ts`, with or without `--sha`): the commits it judged, as this run (not a mark read back from a Release). */
 const TagCiFile = z.object({ judged: z.array(z.object({ sha: z.string().regex(SHA), ok: z.boolean() })) });
 
-/** A tag-ci job's result is the outcome of the commit the job was asked for (its head), when its run judged it. A run that judged nothing (recordings missing, the build not started, cut) leaves no result. */
+/** A tag-ci job's result is the outcome of the commit the job was asked for (its head), when its run judged it. A run that judged nothing (recordings missing, the build not started, cut, or the newest tag already marked in a job without `sha`) leaves no result. */
 function recordTagCi(deps: JobDeps, job: Job, jobDir: string): void {
   try {
     const f = TagCiFile.parse(JSON.parse(readFileSync(join(jobDir, "result.json"), "utf8")));
@@ -549,12 +568,10 @@ function finish(deps: JobDeps, id: number): Job | null {
   const summary = [`${status}（終了コード ${code ?? "なし"}）`, tailLines(log, 20), `ログ: ${log}`].filter(Boolean).join("\n");
   const endedAt = (deps.now ?? Date.now)();
   const job = deps.db.finishJob(id, { status, exitCode: code, summary, endedAt });
-  if (job?.kind === "review" && job.runner) recordUsage(deps, job, jobDir, endedAt);
-  // a Claude review started on the CLI's own model: its events name the model it ran on (Codex's say none, so its record stays null)
-  if (job?.kind === "review" && job.runner === "claude" && job.model === null) {
-    const model = claudeJobModel(jobDir);
-    if (model) deps.db.setJobModel(id, model);
-  }
+  const ran = job?.kind === "review" && job.runner ? ranModel(deps, job, jobDir) : null;
+  if (job?.kind === "review" && job.runner) recordUsage(deps, job, jobDir, endedAt, ran);
+  // a review started on the CLI's own model: the model it ran on goes into its record (its events, else the CLI's default)
+  if (job?.kind === "review" && job.runner && job.model === null && ran) deps.db.setJobModel(id, ran);
   if (job?.kind === "review" && status === "pass") recordReview(deps, job, jobDir);
   if (job?.kind === "local-ci") recordCi(deps, job, jobDir);
   if (job?.kind === "tag-ci") recordTagCi(deps, job, jobDir);

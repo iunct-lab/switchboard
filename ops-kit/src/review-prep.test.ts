@@ -13,7 +13,7 @@ const PR_BODY = "Closes #50。\n\n## 古い前提を持つ既存の箇所\nな�
 const TASK_MD = "#50 Task\n\n## 親 PBI\n\n#40\n\n## やること\nx #99\n";
 const PBI_MD = "#40 PBI\n\n## 元要望\n\n#30（本文）\n\n## スコープ外\nなし\n";
 
-function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: string; comments?: unknown[]; body?: string } = {}) {
+function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: string; comments?: unknown[]; body?: string; view?: (n: number) => string } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ops-kit.review-prep."));
   const out = join(root, "repo.review7");
   const calls: string[] = [];
@@ -44,6 +44,7 @@ function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: str
     },
     async view(n) {
       calls.push(`view ${n}`);
+      if (opts.view) return opts.view(n);
       return n === 50 ? TASK_MD : n === 40 ? PBI_MD : `#${n} request`;
     },
   };
@@ -168,6 +169,21 @@ describe("prepareReview", () => {
       expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("task: none");
       // no issue is read: neither a Task, a PBI nor the request behind it
       expect(s.calls.filter((c) => c.startsWith("view "))).toEqual([]);
+    } finally {
+      rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("a PR that names a PBI directly reads that PBI as the material, with no Task", async () => {
+    const pbiView = "#40 PBI: x [OPEN]\nlabels: bug, type:pbi  milestone: -  parent: -\n\n## 元要望\n\n#30（本文）\n";
+    const s = setup({ gate: true, viewpoints: "## 観点: size\n", body: "Closes #40。\n", view: (n) => (n === 40 ? pbiView : `#${n} request`) });
+    try {
+      await s.run();
+      expect(readFileSync(join(s.m, "pbi.md"), "utf8")).toBe(pbiView);
+      expect(readFileSync(join(s.m, "request.md"), "utf8")).toBe("#30 request");
+      expect(readFileSync(join(s.m, "task.md"), "utf8")).toContain("names PBI #40 directly, not a Task");
+      expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("task: none (the pull request names PBI #40)");
+      expect(s.calls.filter((c) => c.startsWith("view "))).toEqual(["view 40", "view 30"]);
     } finally {
       rmSync(s.root, { recursive: true, force: true });
     }

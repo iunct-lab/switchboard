@@ -25,7 +25,7 @@ afterEach(() => {
 
 const hit = (ref: string, pbi: number | null, working = false) => ({ ref, path: "packages/core/src/a.ts", working, pbi });
 const overlapped = (number: number, workspaceId: string, hits: NonNullable<BacklogItem["overlap"]>["hits"]) =>
-  item({ number, workspaceId, stage: "ready", tasks: { total: 1, done: 0, doneAt: null }, overlap: { hits, unknown: null } });
+  item({ number, workspaceId, stage: "ready", tasks: { total: 1, done: 0, doneAt: null }, overlap: { hits, unknown: null, uncounted: [] } });
 const ready = (number: number, workspaceId: string) => item({ number, workspaceId, stage: "ready", tasks: { total: 1, done: 0, doneAt: null } });
 
 describe("the stall's record", () => {

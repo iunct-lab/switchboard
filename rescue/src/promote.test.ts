@@ -162,8 +162,7 @@ test("restoring with too little disk", async () => {
   await snapshotDb(f.home, "room");
   const snapshot = listSnapshots(f.home)[0]!;
   const live = new Database(join(f.home, "switchboard.db"), { readonly: true });
-  const liveBytes1 = liveBytes(live);
-  const need = liveBytes1 + snapshotNeeds(live);
+  const need = snapshotNeeds(live);
   live.close();
   const rowsBefore = rows();
   const snapshotsBefore = listSnapshots(f.home);
@@ -171,24 +170,49 @@ test("restoring with too little disk", async () => {
   expect(pid).not.toBeNull();
   // what the pre-restore snapshot would prune when short (the snapshots past the newest two, not the chosen one) counts as room
   const room = () => listSnapshots(f.home).slice(KEEP_SNAPSHOTS - 1).filter((n) => n !== snapshot).reduce((sum, n) => sum + statSync(join(f.home, "snapshots", n)).size, 0);
-  await expect(restoreDb(ctx, snapshot, () => need - room() - 1)).rejects.toThrow(/not enough disk to restore the database: needs \d+ MB, \d+ MB free/);
+  // the free space as the disk reports it: what the snapshot prunes when short is gone from the disk once it has pruned
+  const freeOf = () => need - room();
+  await expect(restoreDb(ctx, snapshot, () => freeOf() - 1)).rejects.toThrow(/not enough disk to restore the database: needs \d+ MB, \d+ MB free/);
   expect(existsSync(join(f.home, "switchboard.db.restore"))).toBe(false);
   expect(rows()).toEqual(rowsBefore);
   expect(listSnapshots(f.home)).toEqual(snapshotsBefore);
   expect(ctx.sup.pid).toBe(pid); // the daemon was never stopped
   for (const label of ["a", "b", "c"]) await snapshotDb(f.home, label, snapshot);
-  // the expansion is written before anything is pruned: prunable snapshots, however large, are no room for it
-  const big = join(f.home, "snapshots", "2000-01-01T00-00-00-000Z-big.db.gz");
-  writeFileSync(big, Buffer.alloc(need * 2));
-  await expect(restoreDb(ctx, snapshot, () => liveBytes1 - 1)).rejects.toThrow(/not enough disk to restore the database: needs/);
+  expect(room()).toBeGreaterThan(0);
+  await expect(restoreDb(ctx, snapshot, () => freeOf() - 1)).rejects.toThrow(/not enough disk to restore/);
   expect(existsSync(join(f.home, "switchboard.db.restore"))).toBe(false);
   expect(ctx.sup.pid).toBe(pid);
-  expect(existsSync(big)).toBe(true); // and the check pruned nothing
-  rmSync(big);
-  expect(room()).toBeGreaterThan(0);
-  await expect(restoreDb(ctx, snapshot, () => need - room() - 1)).rejects.toThrow(/not enough disk to restore/);
-  expect(ctx.sup.pid).toBe(pid);
-  await restoreDb(ctx, snapshot, () => need - room()); // with the prunable ones counted it is exactly enough: it restores
+  await restoreDb(ctx, snapshot, freeOf); // with the prunable ones counted it is exactly enough: it restores
+  expect((await until(() => health(ctx.port), "daemon up after the restore")).ok).toBe(true);
+}, 30_000);
+
+test("the pre-restore snapshot is taken before the expansion", async () => {
+  const before = rows();
+  const snapshot = (await snapshotDb(f.home, "order"))!;
+  const db = new Database(join(f.home, "switchboard.db"));
+  db.exec("insert into notes values ('live-only')");
+  db.close();
+  const staged = join(f.home, "switchboard.db.restore");
+  // every free-space check the restore makes: the two before the daemon stops and the snapshot's own, after it
+  const seen: boolean[] = [];
+  const roomy = () => {
+    seen.push(existsSync(staged));
+    return 2 ** 50;
+  };
+  await restoreDb(ctx, snapshot, roomy);
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.includes(true)).toBe(false); // nothing was expanded yet when the snapshot of what was there was taken
+  expect(rows()).toEqual(before); // the chosen snapshot is back, without the row added after it was taken
+  const kept = listSnapshots(f.home).find((n) => n.includes("pre-restore"))!;
+  const copy = join(f.home, "kept.db");
+  writeFileSync(copy, Bun.gunzipSync(readFileSync(join(f.home, "snapshots", kept))));
+  const keptDb = new Database(copy, { readonly: true });
+  try {
+    expect((keptDb.query("select name from notes order by name").all() as Array<{ name: string }>).map((r) => r.name)).toEqual([...before, "live-only"].sort());
+  } finally {
+    keptDb.close();
+    rmSync(copy);
+  }
   expect((await until(() => health(ctx.port), "daemon up after the restore")).ok).toBe(true);
 }, 30_000);
 
@@ -306,10 +330,13 @@ test("a snapshot that does not unpack leaves the database alone and the daemon r
   const file = join(f.home, "snapshots", name);
   writeFileSync(file, readFileSync(file).subarray(0, 40));
   const before = rows();
+  const snapshotsBefore = listSnapshots(f.home);
   await expect(restoreDb(ctx, name)).rejects.toThrow();
   expect(existsSync(join(f.home, "switchboard.db.restore"))).toBe(false);
   expect(existsSync(join(f.home, "switchboard.db.restore.part"))).toBe(false);
   expect(rows()).toEqual(before);
+  // the pre-restore snapshot taken before the unpack is gone again (older ones it pruned on the way are not brought back)
+  expect(listSnapshots(f.home).filter((n) => !snapshotsBefore.includes(n))).toEqual([]);
   expect((await until(() => health(ctx.port), "daemon up after the failed restore")).ok).toBe(true);
 }, 30_000);
 

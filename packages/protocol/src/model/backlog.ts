@@ -269,8 +269,10 @@ export const BacklogItem = z.object({
    * kept for the PBI `turn`, which yielded on an overlap earlier and starts first (`ref` = its Task that names the path).
    * `pbi` = the PBI that moves the other side forward: a PR's is the parent of the first Issue it closes (`closes`) that
    * has one, a Task's is its parent. null = none found, or a hit with `turn` (a place waited for, not work under way).
+   * `uncounted` = the other side this PBI would have hit, left out of `hits` because its PBI waits for the person's reply
+   * (`withOverlap`'s `resting`). Read only: it does not hold the PBI back. Same fields as a hit's `ref` / `path` / `pbi`.
    */
-  overlap: z.object({ hits: z.array(z.object({ ref: z.string(), path: z.string(), working: z.boolean(), pbi: z.number().int().nullable(), turn: z.number().int().optional() })), unknown: z.string().nullable() }).nullable(),
+  overlap: z.object({ hits: z.array(z.object({ ref: z.string(), path: z.string(), working: z.boolean(), pbi: z.number().int().nullable(), turn: z.number().int().optional() })), unknown: z.string().nullable(), uncounted: z.array(z.object({ ref: z.string(), path: z.string(), pbi: z.number().int().nullable() })).default([]) }).nullable(),
   /**
    * The Tasks of the PBI the app judged free of overlaps and able to start now (not in review, no open PR of their own):
    * the 実装 prompt names them, so the session starts from one the guard in the Task lets go too. Absent = not judged, or

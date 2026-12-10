@@ -6,7 +6,8 @@ import { CloudSessionRef, isWorkingStatus } from "@switchboard/protocol";
 import { ledgerRowFor, usageSince } from "../pricing.ts";
 import { ARTIFACT_REFUSAL_HEADING, type ArtifactFence } from "../artifacts.ts";
 import { canTransition, IN_FLIGHT, InvalidTaskTransitionError, outcomeOf, STORED_OUTCOMES, TERMINAL } from "../task-status.ts";
-import { lastAttempt, meetEndedJobs, REPORT_LANGUAGE_LINE, openStops, outcomeFromStops, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
+import { lastAttempt, meetEndedJobs, REPORT_LANGUAGE_LINE, openStops, outcomeFromStops, RETRY_DELAYS_MS, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
+import { isRetryMark, plannedRetry, retryPlannedAction, type RetryPlan } from "../stop-retry.ts";
 import { type LiveSession, type TurnEnd, TaskManagerState } from "./state.ts";
 
 /** How soon a runner's event held back by a locked database is tried again. Each try can itself wait out busy_timeout. */
@@ -65,10 +66,12 @@ export abstract class TaskEvents extends TaskManagerState {
    * record of a new id copies the newest answer of the same op + target among this Task's stops, and only from a stop that said
    * the same grant. A stop reported again keeps its own
    * answer and takes none it was not there for — never one made up from the conversation. The same report twice (a note and a
-   * fence) is recorded once. A retry is reserved only by the bounded rule (`reserveStopRetry`) and only for the
-   * next attempt: one refused is recorded as waiting / exhausted with the reason, and the caller hears why.
+   * fence) is recorded once: a runner's retrying report that comes again before the planned continuation went is the same try.
+   * A retry is reserved only by the bounded rule (`reserveStopRetry`): one refused is recorded as waiting / exhausted with the
+   * reason, and the caller hears why. The app numbers a runner's try (the runner's own numbers are not read); the daemon's own
+   * retry names the next attempt.
    */
-  recordStop(taskId: string, report: StopReport, by: "runner" | "daemon" = "daemon"): { ok: true; stop: StopRecord } | { ok: false; why: string } {
+  recordStop(taskId: string, report: StopReport, by: "runner" | "daemon" = "daemon"): { ok: true; stop: StopRecord; retry?: RetryPlan } | { ok: false; why: string } {
     const task = this.mustGet(taskId);
     this.requireOwn(task);
     // the runner's own report (its fence, its task.note) during a tool approval's wait: the daemon's writes of a stop are not
@@ -96,15 +99,24 @@ export abstract class TaskEvents extends TaskManagerState {
     const { answer: _, ...rest } = report;
     // an action reported without a time keeps the one it was first recorded with
     const actions = rest.actions.map((a) => (a.at ? a : { ...a, at: prev?.actions.find((p) => p.attempt === a.attempt && p.what === a.what)?.at ?? now }));
-    const stop: StopRecord = { ...rest, actions, id, work: stopWork(task), answer: named || (prev ? prev.answer : placeAnswer) || null, at: now };
-    if (stop.state === "retrying") {
+    let stop: StopRecord = { ...rest, actions, id, work: stopWork(task), answer: named || (prev ? prev.answer : placeAnswer) || null, at: now };
+    let retry: RetryPlan | undefined;
+    // a mark the app wrote for its own try (sent / superseded) is a record kept, not a new try; the runner's report is never one
+    // the same report again before the planned continuation went (a note, then the turn's fence): the try the runner was told, not a new one
+    const samePlan = by === "runner" && stop.state === "retrying" && prev && prev.reason === stop.reason && prev.safety === stop.safety ? plannedRetry(prev) : null;
+    if (samePlan) return { ok: true, stop: prev!, retry: { attempt: samePlan.attempt, delayMs: samePlan.delayMs, left: samePlan.left } };
+    if (stop.state === "retrying" && !(by !== "runner" && isRetryMark(stop))) {
       const r = reserveStopRetry(prev, stop);
       if (!r.ok) {
         const refused: StopRecord = { ...stop, state: r.exhausted ? "exhausted" : "waiting", actions: [...(prev?.actions ?? []), { attempt: prev ? lastAttempt(prev) : 0, at: now, what: `再試行しない: ${r.why}`, ok: false }].slice(-20) };
         if (!(prev && prev.state === refused.state && prev.actions.at(-1)?.what === refused.actions.at(-1)?.what)) this.recordStopEvent(taskId, refused);
         return { ok: false, why: r.why };
       }
-      if (lastAttempt(stop) !== r.attempt) return { ok: false, why: `再試行 ${r.attempt - 1} 回目は予約済みです（次は ${r.attempt} 回目）` };
+      if (by === "runner") {
+        // the app numbers the runner's try and writes the continuation it plans (stop-retry.ts); the runner's own numbers are not read
+        stop = { ...stop, actions: [...stop.actions.map((a) => ({ ...a, attempt: Math.min(a.attempt, r.attempt) })), { attempt: r.attempt, at: now, what: retryPlannedAction(r.attempt), ok: null }].slice(-20) };
+        retry = { attempt: r.attempt, delayMs: r.delayMs, left: RETRY_DELAYS_MS.length - r.attempt };
+      } else if (lastAttempt(stop) !== r.attempt) return { ok: false, why: `再試行 ${r.attempt - 1} 回目は予約済みです（次は ${r.attempt} 回目）` };
     }
     if (by === "runner") {
       const live = this.live.get(taskId);
@@ -120,7 +132,7 @@ export abstract class TaskEvents extends TaskManagerState {
     }
     this.recordStopEvent(taskId, stop);
     for (const l of this.stopRecordedListeners) l(taskId, stop, prev);
-    return { ok: true, stop };
+    return { ok: true, stop, ...(retry ? { retry } : {}) };
   }
 
   /**
@@ -458,24 +470,27 @@ export abstract class TaskEvents extends TaskManagerState {
         }
         break;
       }
-      case "session.end":
+      case "session.end": {
+        // A turn the person cut (the abort waits for the runner) ends `aborted` even when the runner reports it as an error:
+        // the cut is not a failure, so the reply's error note and the usage-limit reading of the turn do not apply to it
+        const end = live.aborting && ev.status === "error" ? { ...ev, status: "aborted" as const } : ev;
         // Only an in-flight turn can end. A late session.end (e.g. the process being released) must not
         // rewrite a task that already finished.
         if (IN_FLIGHT.has(task.status)) {
           // a turn that asked through the question tool ends on the person's answer: 要対応 at once, not judged
           // a turn that ended ok with jobs left is `background`, not `done`; a failed or aborted one is shown as such (the mark stays)
-          this.transition(taskId, ev.status === "ok" ? (live.background ?? 0) > 0 ? "background" : "done" : ev.status === "aborted" ? "aborted" : "error", ev.status === "ok" && live.turnQuestion ? { outcome: "needs_action" } : {});
+          this.transition(taskId, end.status === "ok" ? (live.background ?? 0) > 0 ? "background" : "done" : end.status === "aborted" ? "aborted" : "error", end.status === "ok" && live.turnQuestion ? { outcome: "needs_action" } : {});
           // A shadow's turn that ended in error — a session the agent lost, an ADK error — is invisible from the
           // primary, which is where the person is looking; the copies stop matching from here on.
-          if (ev.status === "error" && task.shadowOf) this.record(task.shadowOf, { t: "status", text: `並走（${task.runner}）のターンがエラーで終わりました（${ev.summary ?? ""}）。ここから先の会話は並走と食い違います` });
+          if (end.status === "error" && task.shadowOf) this.record(task.shadowOf, { t: "status", text: `並走（${task.runner}）のターンがエラーで終わりました（${end.summary ?? ""}）。ここから先の会話は並走と食い違います` });
         }
         // Keep the process for quick follow-ups only when nothing is pending; a permission still open means the turn is not over.
-        if (ev.status !== "aborted" && live.pendingPermissions.size === 0 && this.live.get(taskId) === live) this.armIdle(taskId, live);
+        if (end.status !== "aborted" && live.pendingPermissions.size === 0 && this.live.get(taskId) === live) this.armIdle(taskId, live);
         // A turn ended only if one was in flight; the session.end that closing an idle process emits is not a turn.
         if (IN_FLIGHT.has(task.status)) {
           const after = this.db.getTask(taskId);
           const github = [...live.turnGithub.values()].at(-1);
-          const turn: TurnEnd = { end: ev, errors: live.turnErrors, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [ev.status === "error" ? ev.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) ?? (live.turnDiskStop && (live.turnDiskStop.evidence || "ディスクの空き切れ（Task の報告）")), diskStop: live.turnDiskStop?.id };
+          const turn: TurnEnd = { end, errors: live.turnErrors, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [end.status === "error" ? end.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) ?? (live.turnDiskStop && (live.turnDiskStop.evidence || "ディスクの空き切れ（Task の報告）")), diskStop: live.turnDiskStop?.id };
           live.turnCalls.clear();
           live.turnGithub.clear();
           live.turnDisk = undefined;
@@ -496,6 +511,7 @@ export abstract class TaskEvents extends TaskManagerState {
           }
         }
         break;
+      }
       case "background":
         live.background = ev.count;
         const hadBackground = task.background !== null;

@@ -20,7 +20,7 @@ import { type RawBacklogIssue, FLOW_LABEL, confirmationsOf, toItem, derivedPbisO
 import { holder } from "../../../scripts/parallel-guard.ts";
 import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
-import { notResumed, autoActionsOf } from "./backlog-pick.ts";
+import { awaitingReply, isUnblocked, isWaiting, notResumed, autoActionsOf } from "./backlog-pick.ts";
 import { reduceStops } from "./stops.ts";
 import { ANSWER_HEADING, type Comment, type SubTask, latestDecision, latestAnswer, proceedingOf, heldSince, taskDecision, latestReport } from "./backlog-comments.ts";
 import { type PbiWait, waitsOf, type WaitTarget, storedIssueTarget, readClosedTasks, withWaits, withConfirmDecisions, withPrereqs } from "./backlog-waits.ts";
@@ -131,7 +131,7 @@ function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: 
  * the last complete import was stored. A workspace never imported answers `fetchedAt: null` and no items — never an
  * empty list as if read.
  */
-export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "name" | "path">, opts: { released?: (oid: string) => boolean | null; runningSince?: number | null; importFailed?: boolean; now?: number; active?: (pbi: number) => boolean; parked?: (pbi: number) => boolean } = {}): { fetchedAt: number | null; items: BacklogItem[]; changes: Backlog["changes"]; turns?: Turn[]; unheld?: number[]; proceeding?: ProceedingQuestion[] } {
+export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "name" | "path">, opts: { released?: (oid: string) => boolean | null; runningSince?: number | null; importFailed?: boolean; now?: number; active?: (pbi: number) => boolean; parked?: (pbi: number) => boolean } = {}): { fetchedAt: number | null; items: BacklogItem[]; changes: Backlog["changes"]; turns?: Turn[]; unheld?: number[]; replyWaiting?: number[]; proceeding?: ProceedingQuestion[] } {
   const source = db.getWorkspaceBacklogSource(ws.id);
   const fetchedAt = source ? db.getBacklogRepository(source)?.lastSuccessfulSync ?? null : null;
   if (!source || fetchedAt === null) return { fetchedAt: null, items: [], changes: [] };
@@ -242,7 +242,25 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   withConfirmDecisions(items, targets);
   const startable = withPrereqs(items, issues, targets, opts.released ?? (() => null));
   for (const i of items) i.events = eventsOf({ item: i, issues, pulls, commentsOf, now, runningSince: opts.runningSince ?? null });
-  const turns = withOverlap(items, issues, startable, pulls, statuses, ws.path, { active: opts.active, parked: opts.parked, commentsOf, unread, ended, claimTask, notResumed: (i) => {
+  // a PBI that waits for the person's reply (its stage Task is over, no answer came, it waits for nothing else, no session, claim or stage Task holds it) holds
+  // nothing: read once per PBI, and only for those with an open PR or an In progress Task (the only ones a place of theirs is read for)
+  const itemOf = new Map(items.map((i) => [i.number, i]));
+  const restingOf = new Map<number, boolean>();
+  const resting = (n: number): boolean => {
+    const known = restingOf.get(n);
+    if (known !== undefined) return known;
+    const i = itemOf.get(n);
+    let rests = false;
+    // a stage Task with only a planned resume (`parked`: a usage limit's) still counts: its PBI resumes at that time, not on a reply
+    if (i && i.type === "pbi" && !opts.active?.(n) && !opts.parked?.(n) && i.claim === null) {
+      // the queue's own reply wait (`replyWaitingIn`): a PBI that waits for something else, or whose wait closed (the queue resumes it), is not one
+      const s = { ...withStageTask(db, i), activeTaskId: null };
+      rests = s.lastTask !== null && !isWaiting(s) && !isUnblocked(s) && awaitingReply(s);
+    }
+    restingOf.set(n, rests);
+    return rests;
+  };
+  const turns = withOverlap(items, issues, startable, pulls, statuses, ws.path, { active: opts.active, parked: opts.parked, commentsOf, unread, ended, claimTask, resting, notResumed: (i) => {
     // a PBI whose stage Tasks are not on record (`lastTask` null) keeps its place: nothing says the queue left it
     if (opts.active?.(i.number)) return false;
     const s = withStageTask(db, i);
@@ -254,7 +272,10 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   // a workspace whose Issues are a service's keeps its changes apart (changeSourceOf)
   const apart = changesApart(source);
   const changeIssues = apart ? shownRecords(db, localBacklogSource(ws.id)).flatMap((r) => (r.objectKind === "issue" && r.remote ? [r.remote as BacklogIssueData] : [])) : issues.values();
-  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart), turns, unheld, proceeding: proceedingOf(ws, issues, commentsOf, now) };
+  // the PBIs that wait for a reply among the parents of the open PRs' Tasks and of the In progress Tasks (what `resting` is read for)
+  const holding = [...pulls.filter((p) => p.state === "OPEN").flatMap((p) => p.closes), ...[...issues.values()].filter((t) => t.state === "OPEN" && statuses.get(t.number) === "In progress").map((t) => t.number)];
+  const replyWaiting = [...new Set(holding.map((t) => issues.get(t)?.parent ?? null).filter((p): p is number => p !== null))].filter(resting).sort((a, b) => a - b);
+  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart), turns, unheld, replyWaiting, proceeding: proceedingOf(ws, issues, commentsOf, now) };
 }
 
 /**

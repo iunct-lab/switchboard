@@ -2,7 +2,7 @@ import { CloudSession, cloudChildEnv } from "./cloud.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, ModelOption, ModelReading, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, LoginKind, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
+import type { AgentEvent, Attachment, ModelOption, ModelReading, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, LoginKind, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
 import { QUESTION_DEFERRED_REPLY } from "@switchboard/protocol";
 import { listClaudeCommands } from "./commands.ts";
 import { createClaudeParser, initializeLine, interruptLine, permissionResponseLine, setPermissionModeLine, userMessageLine } from "./parse.ts";
@@ -435,15 +435,15 @@ class ClaudeSession implements RunnerSession {
     });
     this.write(initializeLine());
     this.turnActive = true;
-    this.write(userMessageLine(opts.preamble ? `${opts.preamble}\n\n${opts.prompt}` : opts.prompt));
+    this.write(userMessageLine(opts.preamble ? `${opts.preamble}\n\n${opts.prompt}` : opts.prompt, { synthetic: opts.synthetic }));
     this.emit({ t: "message.delta", role: "user", text: opts.prompt });
   }
 
-  send(text: string): void {
+  send(text: string, _attachments?: Attachment[], opts?: { synthetic?: boolean }): void {
     if (this.closed || this.closing) throw new Error("runner process has exited; resume the task instead");
     this.emit({ t: "message.delta", role: "user", text });
     this.turnActive = true;
-    this.write(userMessageLine(text));
+    this.write(userMessageLine(text, { synthetic: opts?.synthetic }));
   }
 
   respondPermission(id: string, decision: PermissionDecision, reason?: string, by: "user" | "rule" = "user"): void {

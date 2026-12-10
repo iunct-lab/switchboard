@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent } from "@switchboard/protocol";
+import type { AgentEvent, RunnerId } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { NO_GH, NO_HISTORY, SCRIPT, fakeAdapter, home, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
@@ -79,7 +79,8 @@ describe("core daemon", () => {
       expect(daily).toHaveLength(1);
       expect(daily[0]).toMatchObject({ runner: "codex", billedUsd: 0 });
       const rows = await fetch(`${b6}/api/ledger/tasks`).then(j);
-      expect(rows[0]).toMatchObject({ taskId: t.id, model: "gpt-6-luna", unpriced: false });
+      // no model named by the usage or the Task: the alias prices it, the row keeps no name and is an estimate
+      expect(rows[0]).toMatchObject({ taskId: t.id, model: null, estimated: true, unpriced: false });
       const pricing = await fetch(`${b6}/api/ledger/pricing`).then(j);
       expect(pricing.models["gpt-6-luna"].input).toBe(0.1);
     } finally {
@@ -335,6 +336,89 @@ describe("ledger models", () => {
       expect((await fetch(`${b}/api/ledger/models`)).status).toBe(200); // absent = 7
       const month = (await fetch(`${b}/api/ledger/models?days=30`).then(j)) as Array<{ model: string | null; costUsd: number }>;
       expect(month.find((r) => r.model === "claude-opus-5-5")!.costUsd).toBe(12.5);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("GET /api/ledger/models: an estimated row (no model named) is its own row beside the named rows of the runner, and the costs still add up to the daily total", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-ledger-estimated-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask"))], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const now = Date.now();
+      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ taskId: "t1", runner: "codex", model: "gpt-6-luna", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "subscription", source: "priced", ts: now, ...over });
+      row({});
+      row({ taskId: "t2", model: null, source: "estimated", costUsd: 0.5 });
+      row({ taskId: "t2", model: null, source: "estimated", costUsd: 0.25 }); // the same Task's second estimated usage: still one Task
+      row({ taskId: "t3", model: null, source: "unpriced", costUsd: 0 }); // no price either: its own row, not the estimate's
+      const rows = (await fetch(`${b}/api/ledger/models?days=7`).then(j)) as Array<{ model: string | null; tasks: number; costUsd: number; unpriced: boolean; estimated: boolean }>;
+      expect(rows.map((r) => [r.model, r.tasks, r.costUsd, r.unpriced, r.estimated])).toEqual([
+        ["gpt-6-luna", 1, 1, false, false],
+        [null, 1, 0.75, false, true],
+        [null, 1, 0, true, false],
+      ]);
+      const daily = (await fetch(`${b}/api/ledger/daily?days=7`).then(j)) as Array<{ costUsd: number }>;
+      expect(rows.reduce((a, r) => a + r.costUsd, 0)).toBeCloseTo(daily.reduce((a, d) => a + d.costUsd, 0), 10);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("the judge's usage that names its model is recorded under that name and priced by it, whatever the judge's setting names", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-ledger-judge-"));
+    const judge = (_input: unknown, opts: { settings: { runner: RunnerId }; onUsage?: (r: RunnerId, ev: AgentEvent) => void }) => {
+      opts.onUsage?.(opts.settings.runner, { t: "usage", source: "reported", model: "gpt-6-sol", inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      return Promise.resolve({ result: "finished" as const, reason: "done", runner: opts.settings.runner, model: "gpt-6-sol" });
+    };
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask"))], { port: 0, selfdevChecks: false, gh: NO_GH, judge: judge as never });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const t = await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, title: "judged", prompt: "p", runner: "claude" }) }).then(j);
+      await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.judgedResult === "finished");
+      const judged = c.db.sqlite.query("SELECT model, source, cost_usd AS costUsd FROM ledger WHERE task_id = ? AND model = 'gpt-6-sol'").all(t.id);
+      expect(judged).toEqual([{ model: "gpt-6-sol", source: "priced", costUsd: 2 }]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("a review job whose model the price table lacks marks its Task and its model row unpriced", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-job-unpriced-"));
+    // the review's checkout and the Task's worktree of the same repository, apart: a review's checkout inside a Task's folder is refused
+    const repo = join(h, "repo");
+    const task = join(h, "task");
+    mkdirSync(repo);
+    const sh = (...argv: string[]) => {
+      const r = Bun.spawnSync(argv, { cwd: repo, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${r.stderr}`);
+    };
+    sh("git", "init", "-q");
+    sh("git", "remote", "add", "origin", "https://github.com/acme/app.git");
+    sh("git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "root");
+    sh("git", "worktree", "add", "-q", "--detach", task);
+    writeFileSync(join(repo, "prompt.md"), "review");
+    // the codex CLI's default model is one the price table lacks: a review that gives no model runs on it, and its usage is priced by the alias
+    const codex = { ...fakeAdapter([{ t: "session.start", runner: "codex", runnerSessionId: "c1", cwd: h }, { t: "session.end", status: "ok" }]), id: "codex" as const, cliDefaultModel: () => "zz-unpriced-model" };
+    const turn = '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100}}';
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: join(h, "home"), SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [codex], { port: 0, gh: NO_GH, jobCommand: () => ({ argv: ["sh", "-c", `printf '%s\\n' '${turn}' > "$J/codex.jsonl"`], tail: "" }) });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const post = (path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    try {
+      const t = await post("/api/tasks", { cwd: task, title: "unpriced review", prompt: "p", runner: "codex" }).then(j);
+      await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "done");
+      const r = await post("/api/jobs", { kind: "review", taskId: t.id, pr: 12, runner: "codex", as: "attack", cwd: repo, promptFile: "prompt.md", outFile: "out.md" });
+      expect(r.status).toBe(202);
+      const job = await j(r);
+      await waitFor(async () => c.db.getJob(job.id)?.status !== "running");
+      expect(c.db.getJob(job.id)!.model).toBe("zz-unpriced-model");
+      const tasks = await fetch(`${b}/api/ledger/tasks`).then(j);
+      expect(tasks.find((row: { taskId: string }) => row.taskId === t.id)).toMatchObject({ unpriced: true });
+      const models = await fetch(`${b}/api/ledger/models?days=7`).then(j);
+      expect(models.find((row: { model: string | null }) => row.model === "zz-unpriced-model")).toMatchObject({ runner: "codex", unpriced: true });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

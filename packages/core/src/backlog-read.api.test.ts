@@ -453,7 +453,7 @@ test("GET /api/backlog/:number?page=1: with GitHub out of reach it answers the s
   expect(detail.issue.body.length).toBeGreaterThan(0);
   expect(detail.fetchedAt).not.toBeNull();
   expect(detail.fields).toMatchObject({ Status: "In review" });
-  expect(Object.keys(detail.page!).sort()).toEqual(["children", "stageTasks"]);
+  expect(Object.keys(detail.page!).sort()).toEqual(["children", "judgement", "stageTasks"]);
   expect(detail.page!.stageTasks.map((t) => [t.id, t.action])).toEqual([["tsk_new", "complete"], ["tsk_old", "check"]]);
   expect(detail.page!.children.length).toBe(detail.issue.subIssues.length);
   expect(detail.page!.children.length).toBeGreaterThan(0);
@@ -539,7 +539,8 @@ test("GET /api/backlog/records: lint and the parallel guard read the stored reco
   expect(kitGh.calls).toHaveLength(0);
   // the guard on a stored Task (the fixture's Issue 30400 names no path): judged from the records, so it gets to the paths, never to gh
   const noGh = async (): Promise<string> => { throw new Error("no gh"); };
-  await expect(overlap({ ...ghBoard("acme/app", noGh), material: async () => storedMaterial(await readRecords(env, { fresh: false }), 30400) }, 30400, false)).rejects.toThrow("パスが無い");
+  // the claim is read through the board's comments; here the GitHub board's are stubbed (in the app the claim is read from the app, appBoard)
+  await expect(overlap({ ...ghBoard("acme/app", noGh), comments: async () => [], material: async () => storedMaterial(await readRecords(env, { fresh: false }), 30400) }, 30400, false)).rejects.toThrow("パスが無い");
   expect(fake.calls.length).toBe(asked);
   // --fresh with GitHub out of reach: the stored records, said to be not synced; lint checks them (0 or 1) and says so
   expect(await readRecords(env, { fresh: true })).toMatchObject({ ...fresh, unsynced: expect.stringContaining("GitHub 未同期") });
@@ -711,4 +712,23 @@ test("GET /api/backlog/:number?page=1: each stage Task carries its run time (the
   const times = Object.fromEntries(page.stageTasks.map((t) => [t.id, [t.runMs, t.openSince]]));
   expect(times.tsk_turns).toEqual([3 * MIN_MS, null]);
   expect(times.tsk_running).toEqual([4 * MIN_MS, at + 5 * MIN_MS]);
+});
+
+test("GET /api/backlog/:number?page=1: a closed PBI's judgement is its run time (of the repository's workspaces) against its Story Points' closed PBIs; an open PBI has none", async () => {
+  const base = await boot(fakeGh().gh);
+  // five closed PBIs of 2 Story Points ran 20 to 60 minutes, and a sixth ran 300: the median of the six is 45
+  [20, 30, 40, 50, 60, 300].forEach((m, k) => {
+    storeClosedPbi(421 + k, 2, 0);
+    runStageTask(`impl-${421 + k}`, 421 + k, [[1_000, 1_000 + m * MIN_MS]]);
+  });
+  // the same PBIs' run time in a workspace that is not in this repository's flow: not counted
+  [421, 422, 423, 424, 425, 426].forEach((n) => runStageTask(`other-${n}`, n, [[1_000, 1_000 + 600 * MIN_MS]], { workspaceId: "ws_other" }));
+  // a second workspace of the same repository ran 426 for an hour more: its run time is in the PBI's (the flow's workspaces of that repository)
+  const same = core!.db.upsertWorkspace({ id: "ws_same", name: "same", path: "/tmp/switchboard-same-repo", kind: "repo" });
+  core!.db.setWorkspaceBacklogSource(same.id, core!.db.getWorkspaceBacklogSource(metaId())!);
+  runStageTask("same-426", 426, [[1_000, 1_000 + 60 * MIN_MS]], { workspaceId: "ws_same" });
+  const judgementOf = async (n: number) => ((await (await fetch(`${base}/api/backlog/${n}?workspaceId=${metaId()}&page=1`)).json()) as BacklogIssueDetail).page!.judgement;
+  expect(await judgementOf(426)).toMatchObject({ kind: "judged", implementMs: 360 * MIN_MS, p50: 45 * MIN_MS, outlier: true, count: 6, days: 45 });
+  expect(await judgementOf(421)).toMatchObject({ kind: "judged", implementMs: 20 * MIN_MS, outlier: false });
+  expect(await judgementOf(304)).toBeNull(); // open
 });

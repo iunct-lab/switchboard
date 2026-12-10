@@ -13,7 +13,7 @@ import { reduceStops, REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { answerAsk, answerTask, nowOf, submitAnswer, failed } from "./server/asks.ts";
 import { grantRecorder } from "./server/task-hooks.ts";
 
-type Fake = { emit: (ev: AgentEvent) => void; sent: string[]; closeGate: Promise<void> | null };
+type Fake = { emit: (ev: AgentEvent) => void; sent: string[]; marks: boolean[]; closeGate: Promise<void> | null };
 let fakes: Fake[];
 const adapter: RunnerAdapter = {
   id: "claude",
@@ -23,14 +23,17 @@ const adapter: RunnerAdapter = {
   start(_opts, emit) {
     let done!: (c: number | null) => void;
     const exited = new Promise<number | null>((r) => (done = r));
-    const fake: Fake = { emit, sent: [], closeGate: null };
+    const fake: Fake = { emit, sent: [], marks: [], closeGate: null };
     fakes.push(fake);
     queueMicrotask(() => {
       emit({ t: "session.start", runner: "claude", runnerSessionId: "s", cwd: "/" });
       emit({ t: "session.end", status: "ok", summary: "待ちます" });
     });
     const session: RunnerSession = {
-      send: (text) => void fake.sent.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, "")),
+      send: (text, _atts, opts) => {
+        fake.sent.push(text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, ""));
+        fake.marks.push(!!opts?.synthetic);
+      },
       respondPermission: () => undefined,
       abort: async () => done(null),
       close: async () => {
@@ -172,5 +175,25 @@ describe("held reply through the answer route", () => {
     await sleep(5);
     expect(fakes[0]!.sent).toEqual(["マージはまだしないで"]);
     expect(grantRows()).toBe(0);
+  });
+
+  test("synthetic: a held reply another Task sent is handed over marked, joined to the person's held reply too; the person's alone is not", async () => {
+    const t = await heldTask();
+    await tasks.send(t.id, "自分の返信");
+    await tasks.send(t.id, "別の Task の文", { sender: "task", answers: () => false });
+    hold = null;
+    tasks.resumeAdmission();
+    await sleep(5);
+    expect(fakes[0]!.sent).toEqual(["自分の返信\n\n別の Task の文"]);
+    expect(fakes[0]!.marks).toEqual([true]);
+    // the next hold: only the person's reply waits, and it goes unmarked
+    fakes[0]!.emit({ t: "background", count: 1 });
+    hold = { wait: "昇格待ち", detail: "デーモンを入れ替えます" };
+    await tasks.send(t.id, "自分だけ");
+    hold = null;
+    tasks.resumeAdmission();
+    await sleep(5);
+    expect(fakes[0]!.sent[1]).toBe("自分だけ");
+    expect(fakes[0]!.marks).toEqual([true, false]);
   });
 });

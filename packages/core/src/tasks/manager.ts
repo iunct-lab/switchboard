@@ -357,7 +357,10 @@ export class TaskManager extends TaskSettings {
         await this.track(taskId, live.session.close());
         return task;
       }
+      live.aborting = true;
       await this.track(taskId, live.session.abort());
+      // the runner may have ended the turn it cut while the abort waited: read the Task as it is now
+      task = this.mustGet(taskId);
     }
     const ended = TERMINAL.has(task.status) ? task : this.setStatus(taskId, "aborted");
     this.drain();

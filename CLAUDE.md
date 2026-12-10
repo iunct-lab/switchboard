@@ -11,7 +11,7 @@
 - 認証に使える値（このマシンの AWS のプロファイル名・SSO のセッション名も）を Issue・PR に書かない（`issue-workflow` の「Issue・PR・コメントに書かない値」）。Switchboard が起動したランナーでは `gh` の前段（`ops-kit/bin/gh`、`docs/design/secret-guard.md`）が投稿の前に止める。既に書かれたものは、デーモンの毎日の予定「認証の値の検査」が登録済みのリポジトリとその公開先（`publicSync.target`）を前回からの差分で読み、当たりは片づけ方つきで判断待ちに出る。全件の検査（`bash scripts/setup/scan_issues.sh`）は private のリポジトリを Public に切り替える前の 1 回（`SWITCHBOARD_ACTIONS` が `on` のリポジトリでは週に 1 回 `.github/workflows/secret-scan.yml` も走る）
 - Story Points の目安: 尺度と目安は `issue-workflow` の「### Story Points」。このリポジトリで基準にする閉じた PBI は `private/CLAUDE.md`
 - 設計ルール: README の `## Design rules`（`## License` の手前まで）。ライセンスは Apache-2.0（依存を足すなら `bun pm licenses`）
-- コードの置き場所: 新しい API の経路・型・DB の問い合わせ・migration・機能の関数・テストをどのファイルに書くかは `docs/design/code-layout.md`（機能のファイルに書き、多くの機能が触るファイルを増やさない。ソースは 1 ファイル 1,000 行、テストは 2,000 行まで: `bun scripts/file-size.ts`）
+- コードの置き場所: 新しい API の経路・型・DB の問い合わせ・migration・機能の関数・テストをどのファイルに書くかは `docs/design/code-layout.md`（機能のファイルに書き、多くの機能が触るファイルを増やさない。ソース 1 ファイル 1,000 行、テスト 2,000 行を超えると警告（止めない）: `bun scripts/file-size.ts`）
 - 互換層の前提: 利用者は 1 人、外部クライアントは無い。旧形式を読む層は作らず、データは `packages/core/src/db/migrations/` の migration で 1 回移す
 - 並列ガード: `bun scripts/parallel-guard.ts`（`claim` / `overlap` / `release`。スキルの `<guard>`）。アプリが同期しているリポジトリでは `--repo` を付けなくてよい（付けてもアプリの保存に書く）。Task の外でほかのリポジトリの PBI を扱うときだけ `--repo` で名指しする
 - 言語: 公開に出る文書（README・公開する `docs/design/`・`aws/README.md`・`SECURITY.md`）は英語で、本文に Issue 番号 `#N` を書かない（公開側では開けない。根拠は日付と中身の文で書く）。確かめ方は `bun scripts/public-docs.ts check [file…]`（既定は `publicSync.exclude` を除いた `docs/` 以下・`aws/README.md`・`SECURITY.md`。README は含まないので `check README.md` と渡す）。画面の文言・コマンド・工程の prompt は原文のまま backtick かコードブロックに入れる。開発に入る入力（このファイル・スキル・Issue テンプレート・工程のプロンプト）と画面は日本語。ただしヘッダーのタブの名前（Home・Backlog・Schedules など）は英語で、タブを足すときもほかのタブに合わせる（2026-11-03 の利用者の指摘）。共通キットの `ops-kit/public/`（英語）は変えない。言語や体裁を揃える提案は、見た目でない実益の理由があるときだけ、その理由で Issue にする
@@ -69,7 +69,7 @@ bun test <file> -t "<name>"
 
 - main の作業ツリーでは作業しない（利用者の `bun run dev` か release のデーモンがそこを見ている。`packages/core` を触るとセッションごと再起動する）。`git worktree add --detach ../switchboard-<topic> origin/main` → `bun install`。PBI を丸ごとなら `../switchboard-pbi<PBI>`
 - 枝: `sb/<Task番号>-<topic>`。Task を積むときは `gh stack`（`stacked-pr-delivery`）
-- 作業ファイル: `W=$(mktemp -d "${TMPDIR:-/tmp}/switchboard.<用途>.XXXXXX")`。`/tmp` 直下に固定の名前で置かない（別のリポジトリのセッションとぶつかる）。`ops-kit/bin/deny-shared-tmp`（Claude Code の PreToolUse。Task にはデーモンが `--settings` で渡し（#773）、このリポジトリでは `.claude/settings.json` でも登録。Codex の Task は hook ではなく、`/tmp` を閉じたサンドボックスで止める（#787。上の形はどちらのランナーでもそのまま通る: Codex の Task ではアプリが渡す `$TMPDIR` の下に、`TMPDIR` が無ければ `/tmp` に作る。`/tmp/…` の直書きは Codex の Task で失敗する）。`docs/design/shared-tmp-guard.md`）が反するコマンドを止める。`/tmp` は RAM で、マシンの停止・作り直しと満杯の片付け（#1720）で消える。再開してから読むもの（Issue・PR 本文の下書き、レビューの材料）はすぐ投稿するか、消える前提で作り直せる形にする（#1988）
+- 作業ファイル: `W=$(mktemp -d "${TMPDIR:-/tmp}/switchboard.<用途>.XXXXXX")`。`/tmp` 直下に固定の名前で置かない（別のリポジトリのセッションとぶつかる）。`ops-kit/bin/deny-shared-tmp`（Claude Code の PreToolUse。Task にはデーモンが `--settings` で渡し（#773）、このリポジトリでは `.claude/settings.json` でも登録。Codex の Task は hook ではなく、`/tmp` を閉じたサンドボックスで止める（#787。上の形はどちらのランナーでもそのまま通る: Claude・Codex のどちらの Task にもアプリが `$TMPDIR` を渡すので、その下に作る。`/tmp/…` の直書きは Codex の Task で失敗する）。`docs/design/shared-tmp-guard.md`）が反するコマンドを止める。`/tmp` は RAM で、マシンの停止・作り直しと満杯の片付け（#1720）で消える。再開してから読むもの（Issue・PR 本文の下書き、レビューの材料）はすぐ投稿するか、消える前提で作り直せる形にする（#1988）
 
 ## コードのコメントと Issue 番号
 

@@ -138,7 +138,7 @@ Story Points は `issue-workflow` の「### Story Points」の基準表で付け
 
 ### 4. 要望 Issue に戻る
 
-`## 派生 PBI` に `- #N <題>（要望のどの部分か）— Priority` を並べ、`ops-kit backlog edit <req> --body-file "$W/req.md" --rev <版>` で更新。全部 Done で閉じる、と 1 行添える。
+`## 派生 PBI` に `- #N <題>（要望のどの部分か）— Priority` を並べ、`F=$(ops-kit backlog view <req> --fresh --body-out)` に足して `ops-kit backlog edit <req> --body-file "$F" [--rev <版>]`。全部 Done で閉じる、と 1 行添える。
 
 ### 5. lint
 

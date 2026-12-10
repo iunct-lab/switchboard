@@ -203,9 +203,9 @@ export abstract class TaskSessions extends TaskEvents {
    * from start() (a missing binary, a server that refused the session, no file descriptors left: EMFILE) leaves the
    * row saying why — error event, status error — instead of an idle task that never ran.
    */
-  protected startOrFail(task: Task, prompt: string, atts: Attachment[], resume?: string, preamble?: string) {
+  protected startOrFail(task: Task, prompt: string, atts: Attachment[], resume?: string, preamble?: string, synthetic = false) {
     try {
-      this.startSession(task, prompt, resume, preamble, atts);
+      this.startSession(task, prompt, resume, preamble, atts, synthetic);
     } catch (e) {
       this.record(task.id, { t: "error", message: String((e as Error).message ?? e) });
       // a Cloud Task lands on idle / error by whether it got a session; a local one is already error (startSession)
@@ -243,7 +243,7 @@ export abstract class TaskSessions extends TaskEvents {
     return updated;
   }
 
-  private startSession(task: Task, prompt: string, resumeSessionId: string | undefined, preamble?: string, attachments: Attachment[] = []) {
+  private startSession(task: Task, prompt: string, resumeSessionId: string | undefined, preamble?: string, attachments: Attachment[] = [], synthetic = false) {
     const adapter = this.adapters.get(task.runner);
     if (!adapter) throw new Error(`runner "${task.runner}" is not installed`);
     // A task moved from another machine whose folder is not here: say so on the task and fail like a start
@@ -376,7 +376,7 @@ export abstract class TaskSessions extends TaskEvents {
       // so are the records of its waits (`ops-kit wait`): without them the screen cannot say what a sandboxed Task waits for
       const waits = task.runner === "codex" ? this.waitsDirFor() : undefined;
       live.session = adapter.start(
-        { cwd: task.cwd, scope: [...task.scope, ...[heavy, waits].filter((d): d is string => !!d && !task.scope.includes(d))], prompt, model: task.model ?? undefined, permissionMode: task.permissionMode ?? undefined, effort: task.effort ?? undefined, subagentEffort: task.subagentEffort ?? undefined, subagentModel: task.subagentModel ?? undefined, resumeSessionId, fork, preamble, env, guards, allow, privateTmp, bedrock: this.bedrock?.(task), aliasModel: this.aliasModelOf?.(task), attachments, attachmentDir: this.attachments?.taskDir(task.id), mcpServers: servers, otel: this.otelFor?.(task.id), runnerTelemetry: this.runnerTelemetry?.() ?? false },
+        { cwd: task.cwd, scope: [...task.scope, ...[heavy, waits].filter((d): d is string => !!d && !task.scope.includes(d))], prompt, model: task.model ?? undefined, permissionMode: task.permissionMode ?? undefined, effort: task.effort ?? undefined, subagentEffort: task.subagentEffort ?? undefined, subagentModel: task.subagentModel ?? undefined, resumeSessionId, fork, preamble, env, guards, allow, privateTmp, bedrock: this.bedrock?.(task), aliasModel: this.aliasModelOf?.(task), attachments, synthetic, attachmentDir: this.attachments?.taskDir(task.id), mcpServers: servers, otel: this.otelFor?.(task.id), runnerTelemetry: this.runnerTelemetry?.() ?? false },
         (ev) => this.fromRunner(task.id, live, ev),
       );
       if (refused.length) this.db.clearArtifactRefusals(task.id, refused);

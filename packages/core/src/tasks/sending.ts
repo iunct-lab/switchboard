@@ -17,6 +17,13 @@ import type { TaskManager } from "./manager.ts";
 /** Every held reply was refused right before the hand-over: nothing goes, and each refusal already has its line. */
 class NothingHanded extends Error {}
 
+/**
+ * Who a turn is from. `person`: the person's own words (the screen, the API, the person's 今すぐ再開 and answers). `task`:
+ * another Task's words (`from` on the send route). `daemon`: a turn the daemon writes and sends itself. Every turn but
+ * `person` reaches the runner marked as not the person's (`synthetic`), on every way it is handed over.
+ */
+export type TaskSender = "person" | "task" | "daemon";
+
 /** A prompt or a reply on its way to a Task: checked, queued while no slot is free or a hold is on, then given to the runner. */
 export abstract class TaskSending extends TaskAdmission {
   /** Moves a wait's next look without counting as a change of the task: `updatedAt` stays, a `## 回答` during the wait stays newer. */
@@ -90,6 +97,9 @@ export abstract class TaskSending extends TaskAdmission {
    * while it waited for the runner's process to close. Any turn that needs a new process while the run slots or the
    * memory are short (a person's reply, an `asResume` or a `daemon` turn alike) waits in the queue instead of failing:
    * drain() starts it with --resume once there is room.
+   * `sender`: who the text is from (TaskSender). Unset = `daemon` for a daemon or asResume turn, else `person`. Any sender
+   * but `person` is handed over marked synthetic (the runner is told the text is not the person's), on the live process, a
+   * new one, the run-slot queue and a held reply alike.
    * `answers`: which of the Task's answerable stops this reply is the person's answer to (none given = all of them, as a
    * reply typed in the Task's conversation is). A reply to one question passes the stops of that question; a reply
    * another Task sent (`from` on the send route) is no person's answer and passes none, so it leaves every stop open.
@@ -98,7 +108,7 @@ export abstract class TaskSending extends TaskAdmission {
    * another turn forgot it too while `send` waited. `sent`: called
    * synchronously right after the hand-over, before the stops are marked answered — never when the hand-over failed.
    */
-  async send(taskId: string, text: string, opts: { asResume?: boolean; daemon?: boolean; mirror?: boolean; attachmentIds?: string[]; answers?: (s: StopRecord) => boolean; going?: () => void; sent?: () => void; dropped?: () => void } = {}): Promise<Task> {
+  async send(taskId: string, text: string, opts: { asResume?: boolean; daemon?: boolean; sender?: TaskSender; mirror?: boolean; attachmentIds?: string[]; answers?: (s: StopRecord) => boolean; going?: () => void; sent?: () => void; dropped?: () => void } = {}): Promise<Task> {
     // Everything that can refuse the turn (unknown task, a superseded resume, the budget) runs before any file moves:
     // a refused turn leaves the uploads in the inbox, reusable. Attachments are taken once, by the primary;
     // the shadow reads the same files (its scope is widened to them).
@@ -108,6 +118,7 @@ export abstract class TaskSending extends TaskAdmission {
     let forgotten = 0;
     const off = opts.going ? this.onPlanForgotten((id) => void (id === taskId && forgotten++)) : null;
     const person = !opts.asResume && !opts.daemon;
+    const synthetic = (opts.sender ?? (person ? "person" : "daemon")) !== "person";
     let task: Task;
     let held: boolean;
     let before: number;
@@ -134,7 +145,7 @@ export abstract class TaskSending extends TaskAdmission {
           throw e;
         }
       });
-      ({ task, held } = await this.dispatch(taskId, text, atts, !person, going, person ? { sent: opts.sent, dropped: opts.dropped, answers: opts.answers ?? (() => true) } : undefined));
+      ({ task, held } = await this.dispatch(taskId, text, atts, !person, going, person ? { sent: opts.sent, dropped: opts.dropped, answers: opts.answers ?? (() => true) } : undefined, synthetic));
     } finally {
       off?.();
       handed = true;
@@ -152,7 +163,7 @@ export abstract class TaskSending extends TaskAdmission {
         this.record(taskId, { t: "status", text: `並走（${shadow.runner}）は承認待ちのため返信を写しませんでした。承認に答えたあと、並走に直接送れます` });
       } else {
         this.recordAttachments(shadow.id, atts);
-        this.sendOne(shadow.id, text, { atts }).catch((e) => {
+        this.sendOne(shadow.id, text, { atts, synthetic }).catch((e) => {
           const msg = String((e as Error).message ?? e);
           this.record(shadow.id, { t: "status", text: `並走の返信を送れませんでした（${msg}）` });
           this.record(taskId, { t: "status", text: `並走（${shadow.runner}）に返信を写せませんでした（${msg}）。ここから先の会話は並走と食い違います` });
@@ -182,9 +193,9 @@ export abstract class TaskSending extends TaskAdmission {
    * turn (`asResume`) only goes out if the plan is still there after the wait — a reply or 中断 that landed meanwhile
    * wins (ResumeSupersededError, nothing sent).
    */
-  private async sendOne(taskId: string, text: string, opts: { asResume?: boolean; atts?: Attachment[] } = {}): Promise<Task> {
+  private async sendOne(taskId: string, text: string, opts: { asResume?: boolean; atts?: Attachment[]; synthetic?: boolean } = {}): Promise<Task> {
     await this.preflight(taskId, opts);
-    return (await this.dispatch(taskId, text, opts.atts ?? [], !!opts.asResume)).task;
+    return (await this.dispatch(taskId, text, opts.atts ?? [], !!opts.asResume, undefined, undefined, !!opts.synthetic)).task;
   }
 
   /**
@@ -255,8 +266,8 @@ export abstract class TaskSending extends TaskAdmission {
    * A reply that cannot start a process now waits in the queue (the row stays `idle` with `queued_at`, so a restart
    * keeps it). A Task already waiting gets the reply after its prompt; drain() starts it with --resume.
    */
-  private queueReply(task: Task, text: string, block: ReturnType<TaskManager["slotBlock"]>, atts: Attachment[], resume: boolean): Task {
-    this.db.queueReply(task.id, text, Date.now(), atts.map((a) => a.id), { resume });
+  private queueReply(task: Task, text: string, block: ReturnType<TaskManager["slotBlock"]>, atts: Attachment[], resume: boolean, synthetic: boolean): Task {
+    this.db.queueReply(task.id, text, Date.now(), atts.map((a) => a.id), { resume, synthetic });
     const position = this.db.listQueuedTasks().findIndex((t) => t.id === task.id) + 1;
     // the whole reply: the input box is cleared, and this line is where the text stays in the log until the Task starts
     this.record(task.id, { t: "status", text: `${REPLY_QUEUED}（${block?.wait ?? "待ち列にいます"}${block ? `、${block.detail}` : ""}、待ち ${position} 番目）: 「${text.trim()}」` });
@@ -268,9 +279,10 @@ export abstract class TaskSending extends TaskAdmission {
 
   /**
    * Hand the text to the runner: the live process, or a restart with --resume. `auto` = a turn nobody asked for (a resume, a daemon turn): if it waits in the queue it is marked so. `atts` = the turn's attachments: the
-   * scope must cover their folders, and the adapter gets them with the text (an ADK app sends the contents).
+   * scope must cover their folders, and the adapter gets them with the text (an ADK app sends the contents). `synthetic` = not the
+   * person's words (see TaskSender): carried to the live process, the queue and a new start alike.
    */
-  private async dispatch(taskId: string, text: string, atts: Attachment[], auto: boolean, going?: () => string | void, held?: Omit<HeldReply, "text" | "going">): Promise<{ task: Task; held: boolean }> {
+  private async dispatch(taskId: string, text: string, atts: Attachment[], auto: boolean, going?: () => string | void, held?: Omit<HeldReply, "text" | "going">, synthetic = false): Promise<{ task: Task; held: boolean }> {
     // the last check right before each hand-over below; a check that returns a text hands that one over (flushHeldReplies: the replies that passed)
     const go = () => {
       const t = going?.();
@@ -283,7 +295,7 @@ export abstract class TaskSending extends TaskAdmission {
     // a Task still in the queue starts from drain() with its first prompt: the reply goes after it
     if (task.queuedAt !== null) {
       go();
-      return { task: this.queueReply(task, text, this.startBlock(task), atts, auto), held: false };
+      return { task: this.queueReply(task, text, this.startBlock(task), atts, auto, synthetic), held: false };
     }
     const live = this.live.get(taskId);
     // a new turn is a new start: under the hold a process left open after its turn is closed and the reply waits (a turn
@@ -299,7 +311,7 @@ export abstract class TaskSending extends TaskAdmission {
         const records = this.db.listStopRecords([taskId]);
         const open = new Set([...answerableStops(records), ...wokenCutStops(records)].map(seen));
         const answers = held?.answers;
-        (live.heldReplies ??= []).push({ text, ...(going ? { going: () => void going() } : {}), ...held, ...(answers ? { answers: (s: StopRecord) => open.has(seen(s)) && answers(s) } : {}) });
+        (live.heldReplies ??= []).push({ text, synthetic, ...(going ? { going: () => void going() } : {}), ...held, ...(answers ? { answers: (s: StopRecord) => open.has(seen(s)) && answers(s) } : {}) });
         // the input box is cleared: this line is where the text stays in the log until the Task is queued
         this.record(taskId, { t: "status", text: `${REPLY_QUEUED}（${hold.wait}、${REPLY_HELD}、${hold.detail}）: 「${text.trim()}」` });
         this.broadcast({ type: "task.updated", task: this.mustGet(taskId) });
@@ -310,7 +322,7 @@ export abstract class TaskSending extends TaskAdmission {
       const hold = this.holdBlock();
       if (hold && (await this.release(taskId))) {
         go();
-        this.queueReply(this.mustGet(taskId), text, hold, atts, auto);
+        this.queueReply(this.mustGet(taskId), text, hold, atts, auto, synthetic);
         this.drain(); // the hold may have lifted while the process closed
         return { task: this.mustGet(taskId), held: false };
       }
@@ -333,7 +345,7 @@ export abstract class TaskSending extends TaskAdmission {
       live.lastEventAt = Date.now();
       const refused = plain ? [] : this.db.artifactRefusals(taskId);
       const refusals = artifactRefusalPrompt(refused, { tmp: (this.privateTmpRoot && trustedPrivateTmp(this.privateTmpRoot, taskId)) || tmpdir(), cwd: task.cwd });
-      live.session.send(plain ? text : `${REPORT_LANGUAGE_LINE}\n\n${refusals ? `${refusals}\n\n` : ""}${text}`, atts);
+      live.session.send(plain ? text : `${REPORT_LANGUAGE_LINE}\n\n${refusals ? `${refusals}\n\n` : ""}${text}`, atts, { synthetic });
       if (refused.length) this.db.clearArtifactRefusals(taskId, refused);
       return { task: this.setStatus(taskId, "running"), held: false };
     }
@@ -343,13 +355,13 @@ export abstract class TaskSending extends TaskAdmission {
     const block = this.startBlock(task);
     if (block !== null) {
       go();
-      return { task: this.queueReply(task, text, block, atts, auto), held: false };
+      return { task: this.queueReply(task, text, block, atts, auto, synthetic), held: false };
     }
     go();
     const { resume, preamble } = this.resumeArgs(task);
     const warning = this.memoryWarning(task);
     if (warning) this.record(taskId, { t: "status", text: warning });
-    this.startOrFail(this.withResolvedMode(task), text, atts, resume, preamble);
+    this.startOrFail(this.withResolvedMode(task), text, atts, resume, preamble, synthetic);
     return { task: this.mustGet(taskId), held: false };
   }
 
@@ -407,7 +419,8 @@ export abstract class TaskSending extends TaskAdmission {
       return passed.map((r) => r.text).join("\n\n");
     };
     const before = this.db.nextSeq(taskId);
-    this.dispatch(taskId, replies.map((r) => r.text).join("\n\n"), [], false, going)
+    // the joined text is marked when any of the replies is: a refused one may have set the mark, which only asks the runner again
+    this.dispatch(taskId, replies.map((r) => r.text).join("\n\n"), [], false, going, undefined, replies.some((r) => r.synthetic))
       .then(() => {
         for (const r of passed ?? []) {
           r.sent?.();

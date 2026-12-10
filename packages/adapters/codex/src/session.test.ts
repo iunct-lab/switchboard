@@ -257,6 +257,33 @@ describe("bedrock", () => {
     }
   });
 
+  test("off Bedrock, usage reports the model app-server says the thread runs, ahead of config.toml; a named model stays", async () => {
+    const reported = async (toml: string | undefined, model: string | undefined) => {
+      const home = mkdtempSync(join(tmpdir(), "sb-codex-thread-model-"));
+      if (toml !== undefined) writeFileSync(join(home, "config.toml"), toml);
+      const events: AgentEvent[] = [];
+      const s = createCodexAdapter({ bin: FAKE, codexHome: home }).start({ cwd: home, scope: [home], prompt: "p", permissionMode: "auto", ...(model === undefined ? {} : { model }) }, (e) => events.push(e));
+      try {
+        const deadline = Date.now() + 5000;
+        while (!events.some((e) => e.t === "permission.ask") && Date.now() < deadline) await Bun.sleep(20);
+        const ask = events.find((e) => e.t === "permission.ask");
+        if (ask?.t === "permission.ask") s.respondPermission(ask.id, "allow");
+        while (!events.some((e) => e.t === "usage") && Date.now() < deadline) await Bun.sleep(20);
+        return events.filter((e) => e.t === "usage").map((e) => (e.t === "usage" ? e.model : ""));
+      } finally {
+        await s.close();
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+    // no model named, no config.toml model: the model the thread reports (the fake answers gpt-6-luna)
+    expect(await reported(undefined, undefined)).toContain("gpt-6-luna");
+    // a config.toml model that differs loses to the one the thread reports
+    expect(await reported('model = "gpt-6-sol"\n', undefined)).toContain("gpt-6-luna");
+    expect(await reported('model = "gpt-6-sol"\n', undefined)).not.toContain("gpt-6-sol");
+    // a model the task names is kept as named
+    expect(await reported('model = "gpt-6-sol"\n', "gpt-6.2-sol")).toContain("gpt-6.2-sol");
+  });
+
   test("readCodexModel and the Bedrock id of a jp. id", () => {
     expect(readCodexModel("gpt-6-luna")).toEqual({ name: "gpt-6-luna", bedrock: false });
     expect(readCodexModel("openai.gpt-6-luna")).toEqual({ name: "gpt-6-luna", bedrock: true });

@@ -214,11 +214,11 @@ describe("flow-improvement limit", () => {
     expect(flowStopped([flowItem({ number: 15, ...progress, onHold: true })])).toBe(1);
   });
 
-  const overlapHit = { hits: [{ ref: "Task #9", path: "src/a.ts", working: true, pbi: null }], unknown: null };
+  const overlapHit = { hits: [{ ref: "Task #9", path: "src/a.ts", working: true, pbi: null }], unknown: null, uncounted: [] };
 
   test("an overlapped in-progress flow PBI does not count against flowLimit", () => {
     const next = flowItem({ number: 2, priority: "P1" });
-    for (const overlap of [overlapHit, { hits: [], unknown: "no files named" }]) {
+    for (const overlap of [overlapHit, { hits: [], unknown: "no files named", uncounted: [] }]) {
       const overlapped = flowItem({ number: 20, ...progress, overlap });
       expect(flowRunning([overlapped])).toBe(0);
       expect(flowStopped([overlapped])).toBe(1);

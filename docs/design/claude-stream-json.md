@@ -62,6 +62,9 @@ Switchboard's default launch does not set `CLAUDE_CODE_AUTO_MODE_SERVER`, and th
 
 ## Outbound messages (stdin)
 
+- User turn: `{"type":"user","message":{"role":"user","content":"..."}}`. A text that is not the person's (another task's `ops-kit task send`, or the daemon's own resume or follow-up) carries `"isSynthetic":true` before `message`: `{"type":"user","isSynthetic":true,"message":{"role":"user","content":"..."}}`. `userMessageLine(text, {synthetic: true})` writes it; the person's own turns and the first prompt of a plain start do not carry it. Recorded with Claude Code 2.1.341 on 2026-12-10 (`claude -p`, `--permission-mode default`, haiku, telemetry off as Switchboard sets it; `fixtures/synthetic-user.jsonl`, outside Git, account values replaced):
+  - Mid-turn: a synthetic line sent while a `Bash` call ran (25 s) did not end the turn. The Bash finished, the turn went on with no new `system/init` before its `result`, and the final answer followed the line's instruction (`DONE` then `MANGO`).
+  - After a `result`: a synthetic line starts a new turn (a new `system/init`, an assistant reply, then `result`). It reaches the model: a later ordinary turn asked which word the note had asked for answered with its word. Whether the model follows it varies: in the kept run it wrote the word; in an earlier run that was not kept as a fixture it declined, saying the text was not confirmed as the user's. What the runner does with the mark is its own decision; Switchboard only guarantees that the line carries it.
 - Allow: `{"type":"control_response","response":{"subtype":"success","request_id":R,"response":{"behavior":"allow","updatedInput":<input>}}}`
 - Deny: `... "response":{"behavior":"deny","message":"..."}`
 - Decline an `AskUserQuestion` (verified 2026-11-05 on 2.1.318, `fixtures/question-tool.jsonl`, outside Git; record your own outside Git with the `runner-adapter-recording` skill): it arrives as a

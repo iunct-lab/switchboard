@@ -55,6 +55,14 @@ export interface CoreConfig {
   runnerIdleMs: number;
   /** How long a review job may print nothing before `ops-kit idle-run` cuts it (seconds). Default 900, as cross-runner-review runs it. */
   jobReviewIdleS: number;
+  /** How long one report query may run, from its start, before its child process is killed (ms). SWITCHBOARD_REPORT_QUERY_MS, default 5,000. */
+  reportQueryMs: number;
+  /** The most rows one report query may answer; more answers 422 (SWITCHBOARD_REPORT_QUERY_ROWS, default 5,000). */
+  reportQueryRows: number;
+  /** The most bytes one report query's answer may hold; more kills the query and answers 422 (SWITCHBOARD_REPORT_QUERY_BYTES, default 4 MiB). */
+  reportQueryBytes: number;
+  /** The most resident memory (MB) one report query's child process may hold; more kills it and answers 422 (SWITCHBOARD_REPORT_QUERY_MEM_MB, default 256). */
+  reportQueryMemMb: number;
   /** How long sb-dockerd may run with no container and no docker client before the daemon stops it (ms). */
   dockerdIdleMs: number;
   /**
@@ -296,6 +304,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     webDist: join(codeRoot, "apps", "web", "dist"),
     runnerIdleMs: numberOr(env.SWITCHBOARD_RUNNER_IDLE_MS, 10 * 60 * 1000),
     jobReviewIdleS: numberOr(env.SWITCHBOARD_JOB_REVIEW_IDLE_S, 900),
+    reportQueryMs: positiveOr(env.SWITCHBOARD_REPORT_QUERY_MS, 5_000),
+    reportQueryRows: positiveOr(env.SWITCHBOARD_REPORT_QUERY_ROWS, 5_000),
+    reportQueryBytes: positiveOr(env.SWITCHBOARD_REPORT_QUERY_BYTES, 4 * 1024 * 1024),
+    reportQueryMemMb: positiveOr(env.SWITCHBOARD_REPORT_QUERY_MEM_MB, 256),
     dockerdIdleMs: positiveOr(env.SWITCHBOARD_DOCKERD_IDLE_MIN, 10) * 60_000,
     workspaceShellIdleMs: positiveOr(env.SWITCHBOARD_WORKSPACE_SHELL_IDLE_MIN, 30) * 60_000,
     knowledgeDir: env.SWITCHBOARD_KNOWLEDGE ? resolve(expandHome(env.SWITCHBOARD_KNOWLEDGE)) : join(homeIsTemp ? home : homedir(), "Knowledge"),

@@ -15,7 +15,7 @@ export { newId } from "./db/util.ts";
 export { CUSTOM_RUNNERS_KEY } from "./db/core.ts";
 export { SEND_DELAY_MS, inSendWindow, BacklogResolveError, applyBacklogField } from "./db/backlog.ts";
 export type { BacklogSnapshotEntry, BacklogOperationKind, BacklogArtifactPayload, BacklogOperationStatus, BacklogOverwritten, BacklogOperation, NewBacklogOperation, BacklogLocalEntry } from "./db/backlog.ts";
-export { eventsByPrefixSql, EVENTS_PAGE_MAX } from "./db/events.ts";
+export { eventsByPrefixSql, EVENTS_PAGE_MAX, judgeContextOf } from "./db/events.ts";
 export { ACCOUNT_SHOWN_CHARS } from "./db/quota.ts";
 export type { QuotaWindowRow } from "./db/quota.ts";
 export { displayPath } from "./db/history.ts";

@@ -330,6 +330,8 @@ export interface StoredBacklog {
   errorKind: BacklogErrorKind | null;
   /** The PBIs with a claim of /pbi-complete that this read does not count as work (a stage Task that ended left it; readStoredBacklog); absent where none are read. */
   unheld?: number[];
+  /** The open PBIs that wait for the person's reply (their stage Task is over, no answer came; readStoredBacklog): the places they hold are no other work for the overlap judgement; absent where none are read. */
+  replyWaiting?: number[];
 }
 
 /**

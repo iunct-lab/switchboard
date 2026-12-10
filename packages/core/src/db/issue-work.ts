@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import type { AgentEvent, CreatedIssue } from "@switchboard/protocol";
 import { taskDurationSql } from "./tasks.ts";
 import { EvalQueries } from "./evals.ts";
+import { delegatedModelOf } from "../evals.ts";
 
 /**
  * The Switchboard Tasks of these workspaces that worked on these Issues: a stage Task of the Issue (`stage_issue`) or a Task whose
@@ -55,6 +56,21 @@ export function bundleTasks(sqlite: Database, workspaceIds: string[]): Array<{ i
     )
     .all(...workspaceIds) as Array<{ id: string; createdAt: number; durationMs: number; costUsd: number; issues: string }>;
   return rows.map((r) => ({ ...r, issues: JSON.parse(r.issues) as number[], prs: createdPullsOf(sqlite, r.id) }));
+}
+
+/**
+ * The Issue numbers the bundle Tasks of these workspaces were started with (the provenance's `issues`, as `bundleTasks` reads
+ * them): a PBI in this set was worked in a bundle, so its run time is not its own. Reads only.
+ */
+export function bundledIssues(sqlite: Database, workspaceIds: string[]): Set<number> {
+  if (workspaceIds.length === 0) return new Set();
+  const rows = sqlite
+    .query(
+      `SELECT DISTINCT j.value AS issue FROM tasks t, json_each(t.provenance, '$.issues') j
+       WHERE t.workspace_id IN (${workspaceIds.map(() => "?").join(",")}) AND json_extract(t.provenance, '$.process.id') = 'p3-bundle' AND json_type(t.provenance, '$.issues') = 'array'`,
+    )
+    .all(...workspaceIds) as Array<{ issue: number }>;
+  return new Set(rows.map((r) => r.issue));
 }
 
 /** The words of a final report that put something off: matched as words, so a "スコープ外は無し" counts too. */
@@ -252,6 +268,37 @@ export function implementTimes(sqlite: Database, workspaceIds: string[], pbis: n
     } else pbi.splitMs += run?.runMs ?? 0;
   }
   return out;
+}
+
+/**
+ * The implementation Tasks (`stage_action` `complete`) of these PBIs in these workspaces, one row per Task: the model the Task
+ * ran on (`model`, null when not set), the model it handed each Task's implementation to (`delegated`: the `delegatedNote` line
+ * among the first three events, read by `delegatedModelOf`; null when there is none), the judged result and the cost (the ledger's
+ * total, as tasksOfIssues). `tasks.subagent_model` is not read: it is the setting's value, not the model a Task handed over to.
+ * Reads only. The stage Tasks of a bundle have no stage, so they are not here.
+ */
+export function implementTasksOf(sqlite: Database, workspaceIds: string[], pbis: number[]): Array<{ pbi: number; id: string; model: string | null; delegated: string | null; judged: string | null; costUsd: number }> {
+  if (workspaceIds.length === 0 || pbis.length === 0) return [];
+  const rows = sqlite
+    .query(
+      `SELECT t.id AS id, t.stage_issue AS pbi, NULLIF(t.model, '') AS model, t.judged_result AS judged,
+              COALESCE((SELECT SUM(cost_usd) FROM ledger l WHERE l.task_id = t.id), 0) AS costUsd
+       FROM tasks t WHERE t.workspace_id IN (${workspaceIds.map(() => "?").join(",")}) AND t.stage_action = 'complete' AND t.stage_issue IN (${pbis.map(() => "?").join(",")})
+       ORDER BY t.created_at, t.id`,
+    )
+    .all(...workspaceIds, ...pbis) as Array<{ id: string; pbi: number; model: string | null; judged: string | null; costUsd: number }>;
+  const ids = rows.map((r) => r.id);
+  const delegated = new Map<string, string>();
+  if (ids.length) {
+    const notes = sqlite
+      .query(`SELECT task_id AS taskId, json_extract(json, '$.text') AS text FROM events WHERE task_id IN (${ids.map(() => "?").join(",")}) AND seq <= 3 AND substr(json, 1, 22) = '{"t":"status","text":"' ORDER BY seq`)
+      .all(...ids) as Array<{ taskId: string; text: string }>;
+    for (const n of notes) {
+      const model = delegatedModelOf(n.text);
+      if (model !== null && !delegated.has(n.taskId)) delegated.set(n.taskId, model);
+    }
+  }
+  return rows.map((r) => ({ pbi: r.pbi, id: r.id, model: r.model, delegated: delegated.get(r.id) ?? null, judged: r.judged, costUsd: r.costUsd }));
 }
 
 /** What the Tasks did for Issues: the Tasks of an Issue, the Issues and pull requests a Task opened, what a report put off. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */

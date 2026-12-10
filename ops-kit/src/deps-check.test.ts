@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseConfig } from "./config.ts";
-import { buildBody, depsCheck, SANDBOX_LINE, directDeps, excludeFiled, findUvDirs, judge, newerVersion, parseBunAudit, parseBunOutdated, parsePipAudit, parseUvUpgrade, STALE_DAYS, titleOf, type Dep, type DepsCheckDeps, type OpenPr } from "./deps-check.ts";
+import { buildBody, declinedRowsOf, depsCheck, excludeDeclined, excludeFiled, SANDBOX_LINE, directDeps, findUvDirs, judge, newerVersion, parseBunAudit, parseBunOutdated, parsePipAudit, parseUvUpgrade, STALE_DAYS, titleOf, type Dep, type DepsCheckDeps, type OpenPr } from "./deps-check.ts";
 import { checkRequestBody } from "./request.ts";
 import { openLockPrs } from "./deps-check-io.ts";
 import { fakeGh, type FakeCall } from "./gh.ts";
@@ -132,7 +132,7 @@ test("depsCheck.extraConditions is optional in the config", () => {
 });
 
 // a repository with bun.lock, tools answering with the fixtures, and a fake backlog that records what was done
-function fake(o: { audit?: string; auditCode?: number; outdated?: string; open?: Array<{ ref: string; title: string }>; prs?: OpenPr[] | null; toolCode?: number; networkClosed?: boolean } = {}) {
+function fake(o: { audit?: string; auditCode?: number; outdated?: string; open?: Array<{ ref: string; title: string }>; prs?: OpenPr[] | null; declined?: Array<{ ref: string; rows: Array<{ name: string; candidate: string }> }> | null; toolCode?: number; networkClosed?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deps-check.test."));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "bun.lock"), "");
@@ -153,6 +153,7 @@ function fake(o: { audit?: string; auditCode?: number; outdated?: string; open?:
     },
     openPrs: async () => (o.prs === undefined ? [] : o.prs),
     openRequests: async () => o.open ?? [],
+    declinedRequests: async () => (o.declined === undefined ? [] : o.declined),
     fileRequest: async (title, body) => (log.push(`file ${title}`, body), "#99"),
     comment: async (ref, body) => void log.push(`comment ${ref}`, body),
     out: (s) => out.push(s),
@@ -410,6 +411,7 @@ function fakeUv(o: { pipAudit?: "ok" | "missing" | "garbled" | "exit2"; upgrade?
     },
     openPrs: async () => [],
     openRequests: async () => [],
+    declinedRequests: async () => [],
     fileRequest: async () => "#1",
     comment: async () => {},
     out: (s) => out.push(s),
@@ -642,4 +644,78 @@ test("uv: a pyproject.toml that cannot be read narrows nothing and is named in o
     expect(f.out.join("\n")).toMatch(/outdated 8 件/);
     f.done();
   }
+});
+
+// the table of a request closed as `not planned` (the first row names the package with a note in （）)
+const DECLINED_BODY = `## 要望
+
+依存を更新したい。
+
+| 場所 | パッケージ | 今 | 候補 | 理由 | 候補の公開日 | ライセンス |
+|---|---|---|---|---|---|---|
+| root | typescript（全 workspace の devDependencies） | 5.9.3 | 7.0.2 | outdated（major の遅れ） | 2026-07-08 | Apache-2.0 |
+| web | typescript | 5.9.3 | 7.0.2 | outdated（major の遅れ） | 2026-07-08 | Apache-2.0 |
+
+## 出典
+
+| a | b |
+|---|---|
+| x | y |
+`;
+const DECLINED = [{ ref: "#4546", rows: [{ name: "typescript", candidate: "7.0.2" }] }];
+const TS_AUDIT = JSON.stringify({ typescript: [{ id: 1, url: "https://github.com/advisories/GHSA-ts-test-0001", title: "t", severity: "high" }] });
+
+test("declinedRowsOf: the rows of the table with パッケージ and 候補, the name before （; no such table gives none", () => {
+  expect(declinedRowsOf(DECLINED_BODY)).toEqual([
+    { name: "typescript", candidate: "7.0.2" },
+    { name: "typescript", candidate: "7.0.2" },
+  ]);
+  expect(declinedRowsOf("## 要望\n\n依存を更新したい。\n")).toEqual([]);
+});
+
+test("not planned: a row a closed request declined (same name and candidate) is left out; the output says 既出", async () => {
+  const f = fake({ declined: DECLINED });
+  expect(await depsCheck({ fileRequest: false, extraConditions: [] }, f.deps)).toBe(0);
+  expect(f.out).toContain("既出: typescript（#4546 で やらない）");
+  expect(f.out.join("\n")).toContain("既出 1 件");
+  f.done();
+});
+
+test("not planned: a declined row is left out of a check that still hits; the body names it under 既出 and its table keeps only the hit", async () => {
+  // minimist's vulnerability is the only hit left: typescript's row is declined and so not in the table
+  const f = fake({ audit: AUDIT, auditCode: 1, declined: DECLINED });
+  expect(await depsCheck({ fileRequest: true, extraConditions: [] }, f.deps)).toBe(1);
+  expect(f.log[1]).toContain("既出: typescript（#4546 で やらない）");
+  expect(f.log[1]).not.toContain("| root | typescript |");
+  expect(f.log[1]).toContain("| minimist |");
+  f.done();
+});
+
+test("not planned: a vulnerability in the declined package keeps its row (the vulnerability is not declined)", async () => {
+  const f = fake({ audit: TS_AUDIT, auditCode: 1, declined: DECLINED });
+  expect(await depsCheck({ fileRequest: false, extraConditions: [] }, f.deps)).toBe(1);
+  expect(f.out.join("\n")).toContain("| root | typescript | 5.9.3 | 7.0.2 |");
+  f.done();
+});
+
+test("not planned: a candidate newer than the declined one stays in the table; a row with a vulnerability stays too", () => {
+  const declined = [{ ref: "#4546", rows: [{ name: "typescript", candidate: "7.0.2" }] }];
+  const newer = dep({ name: "typescript", current: "5.9.3", candidate: "7.1.0", reason: "outdated（major の遅れ）" });
+  expect(excludeDeclined([newer], declined)).toEqual({ rows: [newer], declined: [] });
+  const vulnerable = dep({ name: "typescript", current: "5.9.3", candidate: "7.0.2", reason: "脆弱性 GHSA-ts-test-0001（high）、outdated（major の遅れ）" });
+  expect(excludeDeclined([vulnerable], declined)).toEqual({ rows: [vulnerable], declined: [] });
+  const same = dep({ name: "typescript", current: "5.9.3", candidate: "7.0.2", reason: "outdated（major の遅れ）" });
+  expect(excludeDeclined([same], declined)).toEqual({ rows: [], declined: [{ name: "typescript", refs: ["#4546"] }] });
+});
+
+test("not planned: a request that cannot be read: the check goes on, and the body and the output say so", async () => {
+  const hit = fake({ declined: null });
+  expect(await depsCheck({ fileRequest: false, extraConditions: [] }, hit.deps)).toBe(1);
+  expect(hit.out.join("\n")).toContain("既出の確認が一部できない: 閉じた要望を読めなかった");
+  hit.done();
+  // the row is already handled by an open PR, so nothing is left to hit: the line is in the output
+  const none = fake({ declined: null, prs: [{ number: 5, files: [{ path: "package.json", patch: '-    "typescript": "5.9.3",\n+    "typescript": "7.0.2",' }] }] });
+  expect(await depsCheck({ fileRequest: false, extraConditions: [] }, none.deps)).toBe(0);
+  expect(none.out.join("\n")).toContain("既出の確認が一部できない: 閉じた要望を読めなかった");
+  none.done();
 });

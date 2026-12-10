@@ -1473,7 +1473,7 @@ test("delegated model note migration: the （試験） tail of the status note i
   expect(ruleMetrics(evs).delegatedModel).toBe("claude-sonnet-5-5");
   expect(JSON.stringify(evs[1]!.ev)).toContain(oldNote);
   expect(evs[2]!.ev).toEqual({ t: "status", text: "Task ごとの実装は  に任せます（試験）" });
-  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(10);
+  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(11);
   again.close();
 });
 
@@ -1491,7 +1491,7 @@ test("human answer migration: extra none becomes complexity and detour none, ext
   expect(again.getEval("a", "human")!.json).toEqual({ rating: 1, comment: "c", intent: "wrong", complexity: "none", detour: "none", value: "unused", by: "user", ts: 1 });
   expect(again.getEval("b", "human")!.json).toEqual({ rating: 3, comment: "", by: "user", ts: 2 });
   expect(again.getEval("c", "human")!.json).toEqual({ rating: 4, comment: "", by: "user", ts: 3 });
-  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(10);
+  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(11);
   again.close();
 });
 
@@ -1517,7 +1517,7 @@ test("repeated thinking status is folded once at open", () => {
   expect(kinds(again, "b")).toEqual(["thinking", "使用上限で止まりました", "使用上限で止まりました"]);
   // the task's last row stays: its last seq and ts do not move
   expect(again.listEvents("a").at(-1)!.seq).toBe(9);
-  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(10);
+  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(11);
   // once: a run written after it (an old daemon's copy restored, say) is not read again at the next open
   again.appendEvent("a", thinking);
   again.close();
@@ -1592,7 +1592,7 @@ test("queued_at / queued_prompt are written only by setQueued / takeQueued, and 
   expect(prompt("t_q")).toBe("p");
   db.queueReply("t_q", "again", 6, ["att_a"], { resume: false });
   db.queueReply("t_q", "more", 7, ["att_b"], { resume: false });
-  expect(db.takeQueued("t_q")).toEqual({ prompt: "p\n\nagain\n\nmore", attachmentIds: ["att_a", "att_b"], resume: false }); // ids follow the replies, the four columns are cleared
+  expect(db.takeQueued("t_q")).toEqual({ prompt: "p\n\nagain\n\nmore", attachmentIds: ["att_a", "att_b"], resume: false, synthetic: false }); // ids follow the replies, the columns are cleared
   expect(db.takeQueued("t_q")).toBeNull();
   // an automatic wait stays automatic only while every turn in it is: a person's reply makes it theirs
   db.queueReply("t_q", "auto", 8, [], { resume: true });
@@ -1606,6 +1606,13 @@ test("queued_at / queued_prompt are written only by setQueued / takeQueued, and 
   expect(db.takeQueued("t_q")).toMatchObject({ resume: false });
   db.queueReply("t_q", "auto", 12, [], { resume: true });
   expect(db.takeQueued("t_q")).toMatchObject({ resume: true });
+  expect(db.isQueuedResume("t_q")).toBe(false);
+  // a wait is marked not the person's while any turn in it is (synthetic); taking it out clears the mark
+  db.queueReply("t_q", "from another", 13, [], { resume: false, synthetic: true });
+  db.queueReply("t_q", "person", 14, [], { resume: false });
+  expect(db.takeQueued("t_q")).toMatchObject({ synthetic: true });
+  db.queueReply("t_q", "person", 15, [], { resume: false });
+  expect(db.takeQueued("t_q")).toMatchObject({ synthetic: false });
   expect(db.isQueuedResume("t_q")).toBe(false);
   db.setQueued("t_q", "p", 5, ["att_x"]);
   expect(db.updateTask("t_q", { status: "running" })!.queuedAt).toBeNull(); // started without takeQueued: the wait is gone

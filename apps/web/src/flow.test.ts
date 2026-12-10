@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { FlowStage, type FlowPbi, type FlowSummary, type FlowView } from "@switchboard/protocol";
-import { bottleneckLine, flowRows, slowRow, span } from "./flow.ts";
+import { FlowStage, type FlowEstimate, type FlowOutlier, type FlowPbi, type FlowSummary, type FlowView } from "@switchboard/protocol";
+import { bottleneckLine, flowRows, outlierRows, slowRow, span, spRows, withinLine } from "./flow.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -47,5 +47,44 @@ describe("flow screen", () => {
     expect(slowRow(pbi)).toEqual({ number: 7, title: "PBI: x", url: "https://github.com/o/r/issues/7", total: "4.5 時間", longest: "着手待ち 3 時間" });
     // no stage known at all: no time is told (an empty sum is not "1 分未満")
     expect(slowRow({ ...pbi, stages: { request: null, split: null } } as unknown as FlowPbi)).toMatchObject({ total: "—", longest: "—" });
+  });
+});
+
+const estimate = (over: Partial<FlowEstimate> = {}): FlowEstimate => ({
+  repo: "o/r",
+  workspaceId: "ws_1",
+  days: 45,
+  within: 474,
+  judged: 649,
+  rows: [
+    { storyPoints: 1, count: 29, implementMs: { p25: 7 * MIN, p50: 12 * MIN, p75: 16 * MIN }, perTaskMs: { p25: 10 * MIN, p50: 12 * MIN, p75: 14 * MIN }, splitMs: { p25: null, p50: 2 * MIN, p75: null }, costUsd: { p25: 1, p50: 2.3, p75: 3 }, outliers: 4 },
+    { storyPoints: 8, count: 0, implementMs: { p25: null, p50: null, p75: null }, perTaskMs: { p25: null, p50: null, p75: null }, splitMs: { p25: null, p50: null, p75: null }, costUsd: { p25: null, p50: null, p75: null }, outliers: 0 },
+  ],
+  ...over,
+});
+
+describe("flow section's table", () => {
+  test("a row: the implementation median with its p25–p75, the Task and split medians, the cost, and the outliers; an unknown median is a dash", () => {
+    const [one, none] = spRows(estimate());
+    expect(one).toEqual({ repo: "o/r", storyPoints: 1, count: 29, implement: "12 分（7 分〜16 分）", perTask: "12 分", split: "2 分", cost: "$2.30", outliers: "4 件" });
+    expect(none).toMatchObject({ storyPoints: 8, count: 0, implement: "—", perTask: "—", split: "—", cost: "—", outliers: "0 件" });
+  });
+
+  test("the share within half to twice the median, and no line when no PBI was judged", () => {
+    expect(withinLine(estimate())).toBe("中央値の 0.5〜2 倍に入った: 73%（474/649）");
+    expect(withinLine(estimate({ within: 0, judged: 0 }))).toBeNull();
+  });
+
+  test("the outliers, in the order the flow gives them (newest first); an outlier's line has the SP, the time and the ratio", () => {
+    const outlier = (number: number, implementMs: number, ratio: number): FlowOutlier => ({
+      repo: "o/r", workspaceId: "ws_1", number, title: `PBI ${number}`, storyPoints: 5, closedAt: "2026-12-05T00:00:00Z",
+      judgement: { kind: "judged", implementMs, p25: 0, p50: 0, p75: 0, ratio, outlier: true, count: 215, days: 45 }, diffs: [],
+    });
+    const v = { ...view(summary({}), summary({})), outliers: [outlier(7386, 4 * HOUR, 2.9), outlier(7328, 73 * MIN, 3.1)] } as FlowView;
+    expect(outlierRows(v)).toEqual([
+      { key: "o/r#7386", repo: "o/r", workspaceId: "ws_1", number: 7386, title: "PBI 7386", sp: "SP 5", implement: "4 時間", ratio: "2.9 倍" },
+      { key: "o/r#7328", repo: "o/r", workspaceId: "ws_1", number: 7328, title: "PBI 7328", sp: "SP 5", implement: "1.2 時間", ratio: "3.1 倍" },
+    ]);
+    expect(outlierRows({ ...v, outliers: [] } as FlowView)).toEqual([]);
   });
 });
