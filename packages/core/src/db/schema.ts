@@ -28,6 +28,8 @@ CREATE INDEX IF NOT EXISTS events_stop ON events (task_id) WHERE substr(json, 1,
 CREATE INDEX IF NOT EXISTS events_ask ON events (task_id) WHERE substr(json, 1, 22) = '{"t":"permission.ask",';
 CREATE INDEX IF NOT EXISTS events_resolved ON events (task_id) WHERE substr(json, 1, 27) = '{"t":"permission.resolved",';
 CREATE INDEX IF NOT EXISTS events_user_say ON events (task_id) WHERE substr(json, 1, 34) = '{"t":"message.delta","role":"user"';
+-- turnTimes: the session.start and session.end rows only, so a Task's run time is read without every event's json; the WHERE is that query's, word for word
+CREATE INDEX IF NOT EXISTS events_session ON events (task_id, seq) WHERE substr(json, 1, 16) IN ('{"t":"session.st', '{"t":"session.en');
 CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, runner TEXT NOT NULL, model TEXT,
   input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_1h INTEGER NOT NULL DEFAULT 0,

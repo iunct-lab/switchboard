@@ -473,9 +473,8 @@ describe("actuals by story points", () => {
       pbi(null, 99, { runMs: 1, costUsd: 1 }), pbi(3, 5, null),
     ]);
     expect(s.map((a) => [a.storyPoints, a.count])).toEqual([[3, 5], [5, 2]]); // smallest first; the null one is not counted
-    // SP 3: Task Issues [1, 2, 4, 9, 5] -> sorted 1 2 4 5 9; the one with no Tasks read is out of run time and cost
+    // SP 3: Task Issues [1, 2, 4, 9, 5] -> sorted 1 2 4 5 9; the one with no Tasks read is out of cost
     expect(s[0]!.taskIssues).toEqual({ p25: 2, p50: 4, p75: 5 });
-    expect(s[0]!.runMs).toEqual({ p25: 10 * MIN, p50: 25 * MIN, p75: 30 * MIN });
     expect(s[0]!.costUsd).toEqual({ p25: 1, p50: 2.5, p75: 3 });
     expect(s[1]!.taskIssues).toEqual({ p25: 6, p50: 7, p75: 8 });
     expect(s[1]!.costUsd).toEqual({ p25: 20, p50: 30, p75: 40 });

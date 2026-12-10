@@ -1404,6 +1404,7 @@ exit 0`);
     ".claude/CLAUDE.md": "# mine\n", ".claude/agents/a.md": "a\n", ".claude/commands/c.md": "c\n", ".codex/AGENTS.md": "# codex\n", ".codex/config.toml": "x = 1\n", ".aws/config": "[default]\n",
     ".switchboard/routing.yaml": "r: 1\n", ".switchboard/pricing.json": "{}\n", ".switchboard/mcp.yaml": "m: 1\n", ".switchboard/evals/rubric.json": "{}\n",
     ".switchboard/runner-archive.tsv": "p\ts\tk\td\n", ".switchboard/disk-history.tsv": "2026-11-01\t1\n", ".switchboard/releases/history.jsonl": "{}\n",
+    ".config/switchboard/offload.json": "{ \"use\": false }\n", ".config/ops-kit/heavy.json": "{ \"max\": 3 }\n",
   };
   const logins = [".claude/.credentials.json", ".codex/auth.json", ".config/gh/hosts.yml", ".aws/sso/cache/x.json", ".aws/cli/cache/y.json", ".switchboard/token"];
   const writeAll = (root: string, paths: string[], text = (p: string) => userData[p] ?? "secret") => { for (const p of paths) { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), text(p)); } };

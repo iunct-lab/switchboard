@@ -9,21 +9,23 @@ import { main, TOOL_RUNS, type Deps } from "./tool-run.ts";
 
 const ZIP = new TextEncoder().encode("the sam zip");
 const SHA = createHash("sha256").update(ZIP).digest("hex");
+const COSIGN = new TextEncoder().encode("the cosign binary");
+const COSIGN_SHA = createHash("sha256").update(COSIGN).digest("hex");
 
 /** A directory with the three pin files, an empty home, and fakes that record what was run and fetched. */
-function place(o: { answers?: Record<string, string>; env?: Record<string, string>; uid?: number; samSha?: string } = {}) {
+function place(o: { answers?: Record<string, string>; env?: Record<string, string>; uid?: number; samSha?: string; cosignSha?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), "switchboard.tool-run-test."));
   const dir = join(root, "tree");
   const home = join(root, "home");
   for (const p of ["container", "aws/host"]) mkdirSync(join(dir, p), { recursive: true });
   mkdirSync(home);
-  writeFileSync(join(dir, "container/Dockerfile"), "ARG NODE_VERSION=24.1.2\nARG GH_STACK_VERSION=v0.3.0\nARG COMPOSE_VERSION=5.8.0\n");
-  writeFileSync(join(dir, "aws/host/devtools.sh"), `SAM_VERSION=1.174.0\nSAM_SHA256=${o.samSha ?? SHA}\nPLAYWRIGHT_MCP_VERSION=0.0.86\n`);
+  writeFileSync(join(dir, "container/Dockerfile"), "ARG NODE_VERSION=24.1.2\nARG GH_STACK_VERSION=v0.3.0\nARG COMPOSE_VERSION=5.8.0\nARG BUN_VERSION=1.4.5\n");
+  writeFileSync(join(dir, "aws/host/devtools.sh"), `SAM_VERSION=1.174.0\nSAM_SHA256=${o.samSha ?? SHA}\nCOSIGN_VERSION=3.1.6\nCOSIGN_SHA256=${o.cosignSha ?? COSIGN_SHA}\nPLAYWRIGHT_MCP_VERSION=0.0.86\n`);
   writeFileSync(join(dir, "aws/host/node.sh"), "NODE_VERSION=24.1.2\n");
   const ran: string[][] = [];
   const fetched: string[] = [];
   const logs: string[] = [];
-  const answers: Record<string, string> = { node: "v24.1.2", "gh-stack": "gh stack version 0.3.0", sam: "SAM CLI, version 1.174.0", uname: "aarch64", unzip: "", ...o.answers };
+  const answers: Record<string, string> = { node: "v24.1.2", "gh-stack": "gh stack version 0.3.0", sam: "SAM CLI, version 1.174.0", cosign: "GitVersion: v3.1.6", bun: "1.4.5", uname: "aarch64", unzip: "", ...o.answers };
   const deps: Deps = {
     env: o.env ?? {},
     uid: o.uid ?? 1000,
@@ -33,7 +35,7 @@ function place(o: { answers?: Record<string, string>; env?: Record<string, strin
       const out = answers[argv[0]!.split("/").pop()!];
       return out === undefined ? { code: 127, out: "" } : { code: 0, out };
     },
-    fetchBytes: async (url) => (fetched.push(url), ZIP),
+    fetchBytes: async (url) => (fetched.push(url), url.endsWith("/cosign-linux-arm64") ? COSIGN : ZIP),
     log: (l) => logs.push(l),
     dir,
     tmp: root,
@@ -113,7 +115,7 @@ describe("tool-run", () => {
 
   test("知らない名前・名前なしは何も動かさず exit 2", async () => {
     const p = place();
-    expect(await main(["NODE_VERSION", "BUN_VERSION"], p.deps)).toBe(2);
+    expect(await main(["NODE_VERSION", "NOPE_VERSION"], p.deps)).toBe(2);
     expect(await main([], p.deps)).toBe(2);
     expect(p.ran).toEqual([]);
   });
@@ -133,6 +135,29 @@ describe("tool-run", () => {
     };
     expect(await main(["SAM_VERSION", "NODE_VERSION"], p.deps)).toBe(2);
     expect(p.logs).toEqual(["tool-run: 判定できない（github.com answered 503）"]);
+  });
+
+  test("cosign は COSIGN_SHA256 と照らして ok、Bun は image の bun --version を答えで照らす", async () => {
+    const p = place();
+    expect(await main(["COSIGN_VERSION", "BUN_VERSION"], p.deps)).toBe(0);
+    expect(p.logs).toEqual(["tool-run: COSIGN_VERSION cosign version => 3.1.6 ok", "tool-run: BUN_VERSION bun --version => 1.4.5 ok"]);
+    expect(p.fetched).toEqual(["https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-arm64"]);
+    expect(p.ran.some((a) => a[0]!.endsWith("/cosign") && a[1] === "version")).toBe(true);
+    // a bun that answers another version is ng, and the pin's line in the Dockerfile is what is read
+    const other = place({ answers: { bun: "1.4.4" } });
+    expect(await main(["BUN_VERSION"], other.deps)).toBe(1);
+    expect(other.logs).toEqual(["tool-run: BUN_VERSION bun --version => 1.4.4 ng"]);
+  });
+
+  test("cosign の sha256 が COSIGN_SHA256 と違えば展開せず実行もしない、arm64 でなければ取らない", async () => {
+    const bad = place({ cosignSha: "0".repeat(64) });
+    expect(await main(["COSIGN_VERSION"], bad.deps)).toBe(1);
+    expect(bad.ran.map((a) => a[0])).toEqual(["uname"]);
+    expect(bad.logs).toEqual(["tool-run: COSIGN_VERSION cosign version => 答えなし（sha256 が COSIGN_SHA256 と違う） ng"]);
+    const x86 = place({ answers: { uname: "x86_64" } });
+    expect(await main(["COSIGN_VERSION"], x86.deps)).toBe(1);
+    expect(x86.fetched).toEqual([]);
+    expect(x86.logs).toEqual(["tool-run: COSIGN_VERSION cosign version => 答えなし（arm64 の物を動かせない（x86_64）） ng"]);
   });
 
   test("TOOL_RUNS のキーは PIN_FILES のキーと同じ", () => {

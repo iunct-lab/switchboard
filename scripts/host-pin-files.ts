@@ -30,6 +30,10 @@ const uvUrl = (cpu: string) => (v: string) => `${GH}/astral-sh/uv/releases/downl
 const gitleaksUrl = (cpu: string) => (v: string) => `${GH}/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_${cpu}.tar.gz`;
 const gitleaksList = { list: (v: string) => `${GH}/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_checksums.txt` };
 const ghStackUrl = (cpu: string) => (v: string) => `${GH}/github/gh-stack/releases/download/v${v}/linux-${cpu}`;
+const cosignUrl = (v: string) => `${GH}/sigstore/cosign/releases/download/v${v}/cosign-linux-arm64`;
+const cosignList = { list: (v: string) => `${GH}/sigstore/cosign/releases/download/v${v}/cosign_checksums.txt` };
+const bunUrl = (v: string) => `${GH}/oven-sh/bun/releases/download/bun-v${v}/bun-linux-aarch64.zip`;
+const bunList = { list: (v: string) => `${GH}/oven-sh/bun/releases/download/bun-v${v}/SHASUMS256.txt` };
 
 /**
  * Each `*_VERSION` this script moves, with the files whose sha256 move with it. The one place where the tools differ.
@@ -71,6 +75,8 @@ export const PIN_FILES: Record<string, PinFile[]> = {
     { shaVar: "GH_STACK_SHA256", file: "dockerfile", url: ghStackUrl("arm64"), published: "github-digest" },
     { shaVar: "GH_STACK_SHA256_X86_64", file: "dockerfile", url: ghStackUrl("amd64"), published: "github-digest" },
   ],
+  COSIGN_VERSION: [{ shaVar: "COSIGN_SHA256", file: "devtools", url: cosignUrl, published: cosignList }],
+  BUN_VERSION: [{ shaVar: "BUN_SHA256", file: "devtools", url: bunUrl, published: bunList }],
   // only a version is pinned: npx checks npm's integrity
   PLAYWRIGHT_VERSION: [],
   PLAYWRIGHT_MCP_VERSION: [],
@@ -85,6 +91,8 @@ export const VERSION_FILES: Record<string, PinFileName[]> = {
   GITLEAKS_VERSION: ["devtools", "dockerfile"],
   SAM_VERSION: ["devtools"],
   GH_STACK_VERSION: ["devtools", "dockerfile"],
+  COSIGN_VERSION: ["devtools"],
+  BUN_VERSION: ["devtools", "dockerfile"],
   PLAYWRIGHT_VERSION: ["devtools", "dockerfile"],
   PLAYWRIGHT_MCP_VERSION: ["devtools"],
 };

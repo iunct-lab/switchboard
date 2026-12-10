@@ -16,6 +16,7 @@ import { readProjectFields } from "../backlog-send.ts";
 import { appendCreated, entersQueueOnCreate, readQueue, saveQueue } from "../backlog-queue.ts";
 import { pendingRejection } from "../asks-rejected.ts";
 import { ACTION_FOR_STAGE, requestOf } from "../backlog-item.ts";
+import { turnTimes } from "../db/issue-work.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
 import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, canStartStoredBacklog } from "../backlog-stored.ts";
@@ -58,6 +59,12 @@ function queueCreatedIn(sc: Pick<ServerContext, "db" | "prunedQueue" | "onQueueS
   } catch (e) {
     sc.scheduler.note(`キュー: 起票を末尾に入れられなかった（起票は保存済み）: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
   }
+}
+
+/** The stage Tasks of a PBI's page with their run time (`runMs`, the turns they ran) and the start of a running turn (`openSince`). */
+function withRunTimes<T extends { id: string }>(sqlite: Parameters<typeof turnTimes>[0], tasks: T[]): Array<T & { runMs: number; openSince: number | null }> {
+  const times = turnTimes(sqlite, tasks.map((t) => t.id));
+  return tasks.map((t) => ({ ...t, runMs: times.get(t.id)?.runMs ?? 0, openSince: times.get(t.id)?.openSince ?? null }));
 }
 
 /** The routes under /api/backlog. */
@@ -269,7 +276,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         const projectFields = source && !syncsGithub(source) ? localProjectFields(ws.path, savedConfigFile(ws.id)) : detail.projectFields;
         // the base a change is judged and merged on: the branch, or where the local merges of it landed (landing.ts)
         const n = detail.issue.number;
-        const page = asPage ? { stageTasks: sc.db.listStageTasks(ws.id, n), children: storedChildren(sc.db, ws, detail.issue.subIssues) } : null;
+        const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, detail.issue.subIssues) } : null;
         return sc.json({ ...detail, projectFields, page, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null });
       },
       /**

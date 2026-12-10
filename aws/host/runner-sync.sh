@@ -102,7 +102,7 @@ fi
 # a table, and host.test.ts holds the two together. Logins are not in it: they come from Parameter Store.
 SAVE=(.claude/projects .codex/sessions .switchboard/artifacts
   .switchboard/attachments .switchboard/fixtures Knowledge
-  .claude/CLAUDE.md .claude/agents .claude/commands .codex/AGENTS.md .codex/config.toml .aws/config .switchboard/claude-state.json
+  .claude/CLAUDE.md .claude/agents .claude/commands .codex/AGENTS.md .codex/config.toml .aws/config .config/switchboard .config/ops-kit .switchboard/claude-state.json
   .switchboard/routing.yaml .switchboard/pricing.json .switchboard/mcp.yaml .switchboard/evals
   .switchboard/runner-archive.tsv .switchboard/disk-history.tsv .switchboard/releases/history.jsonl
   .switchboard/work-keep.tar)

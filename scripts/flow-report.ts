@@ -18,7 +18,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { FlowStage } from "../packages/protocol/src/index.ts";
 import { runGh } from "../packages/core/src/backlog-gh.ts";
-import { actualsByStoryPoints, backlogGrowth, byProcess, fetchFlow, fetchRevertedPrs, FlowError, launchShare, type Spread, prRepoOf, summarize, weekStartOf, withSwitchboardTasks } from "../packages/core/src/flow.ts";
+import { actualsByStoryPoints, backlogGrowth, byProcess, fetchFlow, fetchRevertedPrs, FlowError, launchShare, type SpActuals, type Spread, prRepoOf, summarize, weekStartOf, withSwitchboardTasks } from "../packages/core/src/flow.ts";
+import { actualsOf, spBaselines, type SpBaseline } from "../packages/core/src/backlog-estimate.ts";
+import { implementTimes } from "../packages/core/src/db/issue-work.ts";
 import { bundleTasks, deferredTasksSince } from "../packages/core/src/db.ts";
 import { readRecords, type StoredRecords } from "../ops-kit/src/backlog-client.ts";
 import { extraReviewerOf } from "../ops-kit/src/config.ts";
@@ -36,6 +38,20 @@ const dur = (ms: number | null): string => {
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);
   return i < 0 ? undefined : process.argv[i + 1];
+}
+
+/**
+ * The Story Points table: the closed PBIs' count, Task Issues and cost (`actualsByStoryPoints`), and their run time from the same
+ * function the screen's estimate reads (`spBaselines` over `actualsOf`). A Story Points value with no baseline (no DB) shows `-`.
+ */
+export function spTable(actuals: SpActuals[], baselines: SpBaseline[]): string[] {
+  const range = (s: Spread, f: (n: number) => string) => (s.p50 === null ? "-" : `${f(s.p50)} (${f(s.p25!)}〜${f(s.p75!)})`);
+  const head = "SP\t件数\tTask の数 p50 (p25〜p75)\t実装 p50 (p25〜p75)\tTask 1 件あたり p50\tTask 分解 p50 (p25〜p75)\t費用 p50 (p25〜p75)";
+  return [head, ...actuals.map((a) => {
+    const b = baselines.find((x) => x.storyPoints === a.storyPoints);
+    const perTask = b?.perTaskMs.p50;
+    return [a.storyPoints, a.count, range(a.taskIssues, String), b ? range(b.implementMs, dur) : "-", perTask == null ? "-" : dur(perTask), b ? range(b.splitMs, dur) : "-", range(a.costUsd, (n) => `$${n.toFixed(2)}`)].join("\t");
+  })];
 }
 
 async function main(): Promise<number> {
@@ -87,11 +103,13 @@ async function main(): Promise<number> {
     const weeks = backlogGrowth(growth, known ? deferredTasksSince(db!, workspaces, weekStartOf(now - days * 86_400_000)) : [], records.repository, days, now);
     console.log("\n週\tPBI 起票\tPBI 閉鎖\t要望 起票\t要望 閉鎖\t純増\t先送り Task\tそこからの起票");
     for (const w of weeks) console.log(`${w.weekStart}\t${w.pbiOpened}\t${w.pbiClosed}\t${w.requestOpened}\t${w.requestClosed}\t${w.net > 0 ? "+" : ""}${w.net}\t${known ? w.deferredTasks : "-"}\t${known ? w.deferredIssues : "-"}`);
-    // the actuals by Story Points: how big a PBI of each size turned out to be
+    // the actuals by Story Points: how big a PBI of each size turned out to be, and how long it ran (the screen's estimate reads the same)
     const bySp = actualsByStoryPoints(pbis);
-    const range = (s: Spread, f: (n: number) => string) => (s.p50 === null ? "-" : `${f(s.p50)} (${f(s.p25!)}〜${f(s.p75!)})`);
-    console.log("\nSP\t件数\tTask の数 p50 (p25〜p75)\t費用 p50 (p25〜p75)\t稼働時間 p50 (p25〜p75)");
-    for (const a of bySp) console.log(`${a.storyPoints}\t${a.count}\t${range(a.taskIssues, String)}\t${range(a.costUsd, (n) => `$${n.toFixed(2)}`)}\t${range(a.runMs, dur)}`);
+    const times = db ? implementTimes(db, workspaces, pbis.map((p) => p.number)) : new Map();
+    const measured = actualsOf(pbis, times);
+    const baselines = spBaselines(measured);
+    console.log(`\n動いていた時間（ターンの合計。待ちを含まない）。実装の工程の Task がある PBI ${measured.length} 件`);
+    for (const line of spTable(bySp, baselines)) console.log(line);
     // the same PBIs by the way they were worked: a bundle Task's cost and PRs count once however many PBIs it took
     // the PRs a later PR reverted, read from the earliest merge on (the PRs' own range); none without a repository
     const since = mergedPrs.map((p) => p.mergedAt).filter((m): m is string => !!m).sort()[0] ?? new Date(Date.now() - days * 86_400_000).toISOString();
@@ -115,7 +133,7 @@ async function main(): Promise<number> {
       console.log(`\nレビューと再チェック: 読めなかった（${(e as Error).message.split("\n")[0]}）`);
     }
     const json = arg("--json");
-    if (json) writeFileSync(json, JSON.stringify({ repo: name, days, cutPbis, stages: sum.stages, bottleneck: sum.bottleneck, closed: sum.closed, storyPoints: sum.storyPoints, pbis, bySp, byProcess: byProc, weeks, reviews }, null, 2));
+    if (json) writeFileSync(json, JSON.stringify({ repo: name, days, cutPbis, stages: sum.stages, bottleneck: sum.bottleneck, closed: sum.closed, storyPoints: sum.storyPoints, pbis, bySp, baselines, byProcess: byProc, weeks, reviews }, null, 2));
     return 0;
   } catch (e) {
     if (!(e instanceof FlowError)) throw e;
@@ -126,4 +144,4 @@ async function main(): Promise<number> {
   }
 }
 
-process.exit(await main());
+if (import.meta.main) process.exit(await main());

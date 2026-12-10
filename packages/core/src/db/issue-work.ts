@@ -186,6 +186,74 @@ export function scheduledIssuesSince(sqlite: Database, since: number): Array<{ s
   return rows.map((r) => ({ schedule: r.title.replace(/[（(][^（(）)]*[）)]$/, "").trim(), issues: createdIssuesOf(sqlite, r.id) })).filter((r) => r.issues.length > 0);
 }
 
+/**
+ * The rows `turnTimes` reads for `n` Tasks: each `session.start` / `session.end` with the row after it among those. The WHERE is the
+ * events_session index's, word for word, so the query reads that partial index (the test reads this query's plan).
+ */
+export const turnTimesSql = (n: number): string =>
+  `SELECT task_id AS taskId, ts, substr(json, 1, 16) AS kind, LEAD(substr(json, 1, 16)) OVER w AS nextKind, LEAD(ts) OVER w AS nextTs, LEAD(seq) OVER w AS nextSeq,
+     LEAD(substr(json, 1, 37)) OVER w = '{"t":"session.end","status":"aborted"' AS nextAborted
+   FROM events WHERE task_id IN (${Array(n).fill("?").join(",")}) AND substr(json, 1, 16) IN ('{"t":"session.st', '{"t":"session.en')
+   WINDOW w AS (PARTITION BY task_id ORDER BY seq)`;
+
+/**
+ * How long each Task's runner was working, by its turns: a `session.start` and the `session.end` right after it in the Task's events
+ * make a turn, and the time between them is its run time, so a wait between turns (a usage limit, a reply) is not counted. An
+ * `aborted` end can be written long after the runner stopped (a daemon that died writes it when it starts again), so such a turn
+ * runs to the last event before its end that is not a `permission.resolved` (the restart writes those too), not to the end: the time
+ * the daemon was down is not run time. (Where the bodies were archived
+ * some rows are gone, so an aborted turn there can read shorter than it ran, never longer.) The last `session.start` with no row
+ * after it is the turn running now (`openSince`, its start time). A `session.start` followed by another `session.start` never ended,
+ * so it is not counted. `turns` is the number of closed turns. A Task with no `session.start` has no entry. Reads only.
+ */
+export function turnTimes(sqlite: Database, taskIds: string[]): Map<string, { runMs: number; turns: number; openSince: number | null }> {
+  const out = new Map<string, { runMs: number; turns: number; openSince: number | null }>();
+  if (taskIds.length === 0) return out;
+  const rows = sqlite.query(turnTimesSql(taskIds.length)).all(...taskIds) as Array<{ taskId: string; ts: number; kind: string; nextKind: string | null; nextTs: number | null; nextSeq: number | null; nextAborted: number | null }>;
+  // the restart also closes the permissions left open, right before the end it writes: those rows are not the runner's either
+  const before = sqlite.query(`SELECT ts FROM events WHERE task_id = ? AND seq < ? AND substr(json, 1, 27) != '{"t":"permission.resolved",' ORDER BY seq DESC LIMIT 1`);
+  for (const r of rows) {
+    if (r.kind !== '{"t":"session.st') continue;
+    const t = out.get(r.taskId) ?? { runMs: 0, turns: 0, openSince: null };
+    out.set(r.taskId, t);
+    if (r.nextKind === null) t.openSince = r.ts;
+    else if (r.nextKind === '{"t":"session.en') {
+      const endTs = r.nextAborted ? (before.get(r.taskId, r.nextSeq) as { ts: number }).ts : r.nextTs!;
+      t.runMs += endTs - r.ts;
+      t.turns++;
+    }
+  }
+  return out;
+}
+
+/**
+ * The run time of the stage Tasks that worked on these PBIs in these workspaces (`stage_issue`; a bundle Task has no stage and is
+ * not read): `implementMs` sums the `complete` Tasks (the implementation), `splitMs` the `to-tasks` Tasks (the split into Tasks), and
+ * `openSince` is the start of the oldest turn still running in a `complete` Task (turnTimes). Numbers repeat across repositories, so a
+ * caller passes one workspace's repository's PBIs. A PBI with no such Task is left out. Reads only.
+ */
+export function implementTimes(sqlite: Database, workspaceIds: string[], pbis: number[]): Map<number, { implementMs: number; splitMs: number; openSince: number | null }> {
+  const out = new Map<number, { implementMs: number; splitMs: number; openSince: number | null }>();
+  if (workspaceIds.length === 0 || pbis.length === 0) return out;
+  const tasks = sqlite
+    .query(
+      `SELECT id, stage_issue AS issue, stage_action AS action FROM tasks
+       WHERE workspace_id IN (${workspaceIds.map(() => "?").join(",")}) AND stage_issue IN (${pbis.map(() => "?").join(",")}) AND stage_action IN ('complete', 'to-tasks')`,
+    )
+    .all(...workspaceIds, ...pbis) as Array<{ id: string; issue: number; action: string }>;
+  const times = turnTimes(sqlite, tasks.map((t) => t.id));
+  for (const t of tasks) {
+    const pbi = out.get(t.issue) ?? { implementMs: 0, splitMs: 0, openSince: null };
+    out.set(t.issue, pbi);
+    const run = times.get(t.id);
+    if (t.action === "complete") {
+      pbi.implementMs += run?.runMs ?? 0;
+      if (run?.openSince != null) pbi.openSince = pbi.openSince === null ? run.openSince : Math.min(pbi.openSince, run.openSince);
+    } else pbi.splitMs += run?.runMs ?? 0;
+  }
+  return out;
+}
+
 /** What the Tasks did for Issues: the Tasks of an Issue, the Issues and pull requests a Task opened, what a report put off. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */
 export class IssueWorkQueries extends EvalQueries {
   /** The pull requests / Issues a task opened (`createdPullsOf` / `createdIssuesOf`), as methods so evals.ts, which db.ts imports, takes them from the Db it is given. */

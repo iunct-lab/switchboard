@@ -111,6 +111,21 @@ export type BacklogPrereq = z.infer<typeof BacklogPrereq>;
 export const BacklogEvent = z.object({ key: z.string(), at: z.number() });
 export type BacklogEvent = z.infer<typeof BacklogEvent>;
 
+/**
+ * The time an open PBI is expected to take to implement, read each time from the closed PBIs of the same workspace with the same
+ * Story Points (never stored). `kind` "range" = p25 / p50 / p75 in ms: from the Task Issue count times the median per Task Issue
+ * (`basis` "tasks", `perTaskP50`), or from the closed PBIs' run time (`basis` "points", no Task Issue). `kind` "none" = no estimate:
+ * `reason` "no-points" or "few" (fewer closed PBIs than the minimum; `count` of them). `days` = the window those are read from.
+ * `elapsed` = the implementation's run time so far (`runMs`: the turns it ran, not the wait) and when its running turn began
+ * (`openSince`, ms); null = no implementation Task ran yet.
+ */
+const EstimateElapsed = z.object({ runMs: z.number(), openSince: z.number().nullable() }).nullable();
+export const BacklogEstimate = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("range"), p25: z.number(), p50: z.number(), p75: z.number(), basis: z.enum(["tasks", "points"]), taskCount: z.number(), perTaskP50: z.number().nullable(), count: z.number(), days: z.number(), elapsed: EstimateElapsed }),
+  z.object({ kind: z.literal("none"), reason: z.enum(["no-points", "few"]), count: z.number(), days: z.number(), elapsed: EstimateElapsed }),
+]);
+export type BacklogEstimate = z.infer<typeof BacklogEstimate>;
+
 export const BacklogItem = z.object({
   number: z.number(),
   title: z.string(),
@@ -133,6 +148,8 @@ export const BacklogItem = z.object({
    * when none is closed.
    */
   tasks: z.object({ total: z.number(), done: z.number(), doneAt: z.string().nullable() }).nullable(),
+  /** The estimate of an open PBI (`BacklogEstimate`); null for a request. */
+  estimate: BacklogEstimate.nullable(),
   /**
    * The open question of a needs-decision item; always null until then. `issue` = the Issue it is asked on: the item
    * itself, or an open Task of an in-progress PBI — the answer is written there.

@@ -26,6 +26,7 @@ import { ANSWER_HEADING, type Comment, type SubTask, latestDecision, latestAnswe
 import { type PbiWait, waitsOf, type WaitTarget, storedIssueTarget, readClosedTasks, withWaits, withConfirmDecisions, withPrereqs } from "./backlog-waits.ts";
 import { autoStartHeld, eventsOf } from "./stage-start-gate.ts";
 import type { BacklogCreatePayload } from "./backlog-edit.ts";
+import { ESTIMATE_DAYS, estimatesOf } from "./backlog-estimate.ts";
 
 /**
  * What a stored record shows: an edit not sent yet over what GitHub answered, or one made here that GitHub does not have
@@ -217,6 +218,13 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   }
   // newest created first, as GitHub's list of Issues
   items.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.number - b.number);
+  // the open PBIs' estimates: the closed PBIs of the window are the actuals, their Story Points as the Project item shows them
+  const storyPoints = (n: number) => fields.get(n)?.[0]?.fieldValues.nodes.find((v) => v.field?.name === "Story Points")?.number ?? null;
+  const closed = [...issues.values()].filter((c) => c.state === "CLOSED" && c.labels.includes("type:pbi") && Date.parse(c.closedAt ?? "") >= now - ESTIMATE_DAYS * 86_400_000)
+    .map((c) => ({ number: c.number, storyPoints: storyPoints(c.number), taskIssues: c.subIssues.length }));
+  const open = items.filter((i) => i.type === "pbi");
+  const estimates = estimatesOf(db.sqlite, ws.id, closed, open.map((i) => ({ number: i.number, storyPoints: i.storyPoints, taskCount: i.tasks?.total ?? 0 })));
+  for (const i of open) i.estimate = estimates.get(i.number) ?? null;
   const asked = askedOf(items);
   const tasksOf = (n: number): SubTask[] =>
     (issues.get(n)?.subIssues ?? []).flatMap((m) => {

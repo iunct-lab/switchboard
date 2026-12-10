@@ -411,7 +411,7 @@ export function launchShare(pbis: FlowPbi[]): { repeated: number; known: number 
 
 
 /** Nearest rank. */
-const percentile = (xs: number[], p: number): number | null => (xs.length ? [...xs].sort((a, b) => a - b)[Math.ceil(p * xs.length) - 1]! : null);
+export const percentile = (xs: number[], p: number): number | null => (xs.length ? [...xs].sort((a, b) => a - b)[Math.ceil(p * xs.length) - 1]! : null);
 
 export function summarize(pbis: FlowPbi[]): FlowSummary {
   const stages = {} as Record<FlowStage, FlowStageSummary>;
@@ -471,19 +471,20 @@ export function byProcess(pbis: FlowPbi[], prs: StoredFlowPr[], reverted: Set<nu
 
 /** p25 / p50 / p75 of a set of numbers (nearest rank for p25 and p75, as `percentile`); null when it is empty. */
 export type Spread = { p25: number | null; p50: number | null; p75: number | null };
-export type SpActuals = { storyPoints: number; count: number; taskIssues: Spread; runMs: Spread; costUsd: Spread };
-const spread = (xs: number[]): Spread => ({ p25: percentile(xs, 0.25), p50: median(xs), p75: percentile(xs, 0.75) });
+export type SpActuals = { storyPoints: number; count: number; taskIssues: Spread; costUsd: Spread };
+export const spread = (xs: number[]): Spread => ({ p25: percentile(xs, 0.25), p50: median(xs), p75: percentile(xs, 0.75) });
 
 /**
  * The closed PBIs by Story Points (smallest first; a PBI with none is left out): how many, and the spread of the Task
- * Issues, the Switchboard Tasks' run time and cost. `runMs` / `costUsd` leave out a PBI whose `tasks` were not read.
+ * Issues and the Switchboard Tasks' cost. The run time is not here: the screen's estimate reads it (`backlog-estimate.ts`).
+ * `costUsd` leaves out a PBI whose `tasks` were not read.
  */
 export function actualsByStoryPoints(pbis: FlowPbi[]): SpActuals[] {
   const points = [...new Set(pbis.flatMap((p) => p.storyPoints ?? []))].sort((a, b) => a - b);
   return points.map((sp) => {
     const of = pbis.filter((p) => p.storyPoints === sp);
     const tasks = of.flatMap((p) => p.tasks ?? []);
-    return { storyPoints: sp, count: of.length, taskIssues: spread(of.map((p) => p.taskIssues)), runMs: spread(tasks.map((t) => t.runMs)), costUsd: spread(tasks.map((t) => t.costUsd)) };
+    return { storyPoints: sp, count: of.length, taskIssues: spread(of.map((p) => p.taskIssues)), costUsd: spread(tasks.map((t) => t.costUsd)) };
   });
 }
 

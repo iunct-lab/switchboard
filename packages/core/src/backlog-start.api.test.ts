@@ -289,23 +289,63 @@ test("complete task model: with a model chosen the 実装 Task's prompt hands ea
   expect(notes(ct.id)).toEqual([]);
 });
 
-test("complete task model: an 実装 Task that starts on codex (its kind's runner changed after the model was saved) gets neither the paragraph nor the note", async () => {
+test("complete task model: the 実装 row's runner changed to codex takes the Task model with it; going back to claude does not bring it back", async () => {
   const claude = holdingClaude();
   const codex = holdingClaude();
   const base = await boot(fakeGh().gh, [{ ...claude.adapter, models: [{ value: "claude-sonnet-5-5", label: "Sonnet 5.5" }] }, { ...codex.adapter, id: "codex" }]);
   const patch = (body: unknown) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(body) });
   expect((await patch(choicePatch("completeTask", { model: "claude-sonnet-5-5" }))).status).toBe(200);
-  expect((await patch(choicePatch("kind:complete", { runner: "codex" }))).status).toBe(200); // the saved model stays
+  expect((await patch(choicePatch("kind:complete", { runner: "codex" }))).status).toBe(200); // the Task model is removed with the row's runner
+  const saved = await (await fetch(`${base}/api/settings`)).json() as { choices: Record<string, unknown> };
+  expect(saved.choices).not.toHaveProperty("completeTask");
+  expect((await patch(choicePatch("kind:complete", { runner: "claude" }))).status).toBe(200);
+  const back = await (await fetch(`${base}/api/settings`)).json() as { choices: Record<string, unknown> };
+  expect(back.choices).not.toHaveProperty("completeTask"); // not back: the model was dropped, not hidden
   const r = await start(base, 305, { action: "complete" });
   expect(r.status).toBe(201);
   const t = (await r.json()) as Task;
-  for (let i = 0; !codex.starts.length && i < 100; i++) await Bun.sleep(10);
-  expect(t.runner).toBe("codex");
-  expect(codex.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true, runner: "codex" }));
-  expect(codex.starts[0]!.aliasModel).toBeUndefined();
+  for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
+  expect(t.runner).toBe("claude");
+  expect(claude.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true }));
+  expect(claude.starts[0]!.aliasModel).toBeUndefined();
   const notes = core!.db.listEvents(t.id).flatMap((e) => (e.ev.t === "status" ? [e.ev.text] : []));
-  expect(notes).toEqual([taskModelSkippedNote("claude-sonnet-5-5", "runner")]);
-  expect(delegatedModelOf(notes[0]!)).toBeNull(); // not read as a model handed over
+  expect(notes).toEqual([]);
+});
+
+test("complete task model: 「共通に戻す」 removes the 実装 row and the Task model with it; the next 実装 Task starts with no subagent paragraph", async () => {
+  const claude = holdingClaude();
+  const base = await boot(fakeGh().gh, [{ ...claude.adapter, models: [{ value: "claude-sonnet-5-5", label: "Sonnet 5.5" }] }]);
+  const patch = (body: unknown) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(body) });
+  expect((await patch(choicePatch("completeTask", { model: "claude-sonnet-5-5" }))).status).toBe(200);
+  expect((await patch(choicePatch("kind:complete", null))).status).toBe(200); // 「共通に戻す」
+  const saved = await (await fetch(`${base}/api/settings`)).json() as { choices: Record<string, unknown> };
+  expect(saved.choices).not.toHaveProperty("completeTask");
+  expect(saved.choices).not.toHaveProperty("kind:complete");
+  const r = await start(base, 305, { action: "complete" });
+  expect(r.status).toBe(201);
+  for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
+  expect(claude.starts[0]!.prompt).not.toContain("Agent ツールの model");
+  expect(claude.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true }));
+});
+
+test("complete task model: the Task model is made with the 実装 row from the common row (claude), and is refused with a 400 when the common row is codex", async () => {
+  const claude = holdingClaude();
+  const codex = holdingClaude();
+  const base = await boot(fakeGh().gh, [{ ...claude.adapter, models: [{ value: "claude-sonnet-5-5", label: "Sonnet 5.5" }] }, { ...codex.adapter, id: "codex" }]);
+  const patch = (body: unknown) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(body) });
+  // no 実装 row yet: the common row (claude, no model: what a new instance ships with) is copied into it with the Task model
+  expect((await patch(choicePatch("completeTask", { model: "claude-sonnet-5-5" }))).status).toBe(200);
+  const made = await (await fetch(`${base}/api/settings`)).json() as { choices: Record<string, unknown> };
+  expect(made.choices["kind:complete"]).toEqual({ runner: "claude", model: "", effort: "" });
+  expect(made.choices.completeTask).toEqual({ model: "claude-sonnet-5-5", effort: "" });
+  expect((await patch(choicePatch("kind:complete", null))).status).toBe(200);
+  // the common row on codex: a Task model cannot be saved (the 実装 Task would not use it), and nothing is saved
+  expect((await patch(choicePatch("autoStart", { runner: "codex" }))).status).toBe(200);
+  const refused = await patch(choicePatch("completeTask", { model: "claude-sonnet-5-5" }));
+  expect(refused.status).toBe(400);
+  const after = await (await fetch(`${base}/api/settings`)).json() as { choices: Record<string, unknown> };
+  expect(after.choices).not.toHaveProperty("completeTask");
+  expect(after.choices).not.toHaveProperty("kind:complete");
 });
 
 // settings → stage start → StartOptions.aliasModel → the real aliasModelEnv, at the start and at the resume after it

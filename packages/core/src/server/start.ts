@@ -11,6 +11,7 @@ import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { syncsGithub } from "../backlog-gh.ts";
 import { selfResumedStageTask } from "../depends-resume.ts";
+import { taskModelRunner } from "../settings-choice.ts";
 import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, startTitle } from "../backlog-prompt.ts";
 import { screenAnswer } from "../backlog-edit.ts";
 import { readAutoHeld } from "../backlog-stored.ts";
@@ -141,7 +142,7 @@ export const completeTaskModelFor = (sc: Pick<ServerContext, "settings" | "decid
   const model = choiceFor(sc.settings(), "completeTask").model;
   if (!model) return null;
   const decided = sc.decidedRunner("complete", runner);
-  if (!decided || sc.autoRunner(decided).runner !== "claude") return { skipped: model, why: "runner" };
+  if (!decided || !taskModelRunner(sc.autoRunner(decided).runner)) return { skipped: model, why: "runner" };
   const alias = sc.readModel("claude", model).alias;
   return alias ? { model, alias } : { skipped: model, why: "no-alias" };
 };

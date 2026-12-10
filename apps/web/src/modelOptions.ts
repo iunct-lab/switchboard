@@ -28,12 +28,12 @@ export function modelOptions(runner: Pick<RunnerInfo, "models" | "cliDefaultMode
 }
 
 /**
- * The choices of 実装's Task ごとのモデル: 同じ ("" = the Task's own model does each Task) first, then the
- * runner's list; a saved value no longer on the list stays, marked so.
+ * The choices of 実装's Task ごとの実装: この会話で ("" = no subagent, the Task's own model does each Task) first, then a
+ * subagent of each model on the runner's list; a saved value no longer on the list stays, marked so.
  */
 export function taskModelOptions(runner: Pick<RunnerInfo, "models" | "listModels"> | undefined, current: string): ModelChoice[] {
   const models = runner?.listModels ?? runner?.models ?? [];
-  const out: ModelChoice[] = [{ value: "", label: t(settings.taskModelSame) }];
+  const out: ModelChoice[] = [{ value: "", label: t(settings.taskModelHereOption) }];
   for (const m of models) out.push({ value: m.value, label: t(settings.taskModelChoice, { label: m.label }) });
   if (current && !models.some((m) => m.value === current)) out.push({ value: current, label: t(settings.taskModelMissing, { value: current }) });
   return out;

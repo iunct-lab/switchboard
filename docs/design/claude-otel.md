@@ -96,6 +96,14 @@ Answered deny, the `tool_decision` had `decision: "reject"`, `source: "user_reje
 stop shows on stream-json only. The key between a decision and the person's answer is `tool_use_id`, as in the recorded
 stop; no turn-and-tool-name guess is needed. An allow to such an ask has not been observed.
 
+On 2.1.340 (2026-12-10) the same ask came from a classifier that gave no verdict (`auto-check-ask.jsonl`, through a local
+proxy with `CLAUDE_CODE_AUTO_MODE_SERVER=0`): the third and fourth calls were `can_use_tool` with `decision_reason_type:
+"classifier"` and `decision_reason` "3 consecutive actions were blocked. …" and "4 consecutive actions were blocked. …",
+as above. The first two were denials (`permission_denied`) with the decision reason "Auto mode could not evaluate this
+action and is blocking it for safety". OpenTelemetry was not captured in that run, so the `tool_decision` for these calls
+is not known for 2.1.340. The 2.1.314 recordings above stand for 2.1.314. The shapes and the runs are in
+[claude-stream-json.md](claude-stream-json.md) ("Auto mode on 2.1.340: the built-in check, recorded").
+
 ## In Switchboard
 
 - The daemon hands each local Task `StartOptions.otel`: the endpoint `<the daemon's loopback URL>/otel/<taskId>/v1/logs`

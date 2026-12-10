@@ -12,6 +12,7 @@ import { parseStopReport, reduceStops, REPORT_LANGUAGE_LINE } from "./stops.ts";
 import { ResumeSupersededError } from "./tasks/state.ts";
 import { TaskManager } from "./tasks/manager.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
+import { assertRecordings, recordingText, skipRecordings } from "../../../scripts/recordings.ts";
 
 // Fixed example: a Wednesday night stop over the 5-hour quota, resetting the next morning in Tokyo.
 const BANNER = "You've hit your session limit · resets 4:10am (Asia/Tokyo)";
@@ -171,6 +172,14 @@ function fakeAdapter(turns: AgentEvent[][], starts: StartOptions[], sends: strin
     },
   };
 }
+
+describe("rate limit: a judgement that could not be made is not a usage limit", () => {
+  test.skipIf(skipRecordings("packages/adapters/claude/fixtures/auto-check-unchecked.jsonl"))("the turn's summary of auto-check-unchecked.jsonl (Claude Code 2.1.340) is not read as a limit", () => {
+    assertRecordings("packages/adapters/claude/fixtures/auto-check-unchecked.jsonl");
+    const result = recordingText("packages/adapters/claude/fixtures/auto-check-unchecked.jsonl").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.type === "result");
+    expect(detectLimitStop("claude", [result.result], [], STOP_TS)).toBeUndefined();
+  });
+});
 
 describe("rate limit: RateLimitResumer", () => {
   let home: string;

@@ -323,6 +323,7 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
     updatedAt: raw.updatedAt,
     commentedAt: null,
     tasks,
+    estimate: null,
     decision: null,
     activeTaskId: null,
     projectStatus: status,
