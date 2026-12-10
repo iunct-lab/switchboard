@@ -1,9 +1,9 @@
 // test-reads: rescue/
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CACHE_STALE_MS, CACHE_WORK_STALE_MS, DOCKER_PRUNE, DOCKER_RECLAIM, RECLAIM_STALE_MS, reclaim, sweepCaches, sweepCacheWork, sweepDocker, sweepNpm, sweepStoppedContainers, sweepTaskTmps } from "./cache.ts";
 import { run } from "./releases.ts";
 
@@ -535,8 +535,8 @@ test("task tmp: reclaim takes the folders of finished Tasks with no continuation
   ];
   const keep = ["t-running", "t-background", "t-resume", "t-waits", "t-recent", "t-nodb"];
   const sb = taskHome(rows, [...rows.map((r) => ({ id: r.id })), { id: "t-nodb" }]);
-  writeFileSync(join(sb, "tmp", "t-recent", "g"), "y"); // one file 1 hour ago
-  utimesSync(join(sb, "tmp", "t-recent", "g"), (Date.now() - 3600 * 1000) / 1000, (Date.now() - 3600 * 1000) / 1000);
+  writeFileSync(join(sb, "tmp", "t-recent", "g"), "y"); // one file 30 minutes ago: under the hour the reclaim leaves alone
+  utimesSync(join(sb, "tmp", "t-recent", "g"), (Date.now() - 30 * 60 * 1000) / 1000, (Date.now() - 30 * 60 * 1000) / 1000);
   utimesSync(join(sb, "tmp", "t-recent"), (Date.now() - 48 * 3600 * 1000) / 1000, (Date.now() - 48 * 3600 * 1000) / 1000); // the folder itself is old: only the file inside keeps it
   // a worktree in HOME: only commits of the default branch, no change, node_modules, untouched for 48 hours
   const wt = join(home, "repos", "app-topic");
@@ -551,6 +551,93 @@ test("task tmp: reclaim takes the folders of finished Tasks with no continuation
   expect(existsSync(join(wt, "node_modules", "x", "i.js"))).toBe(true);
   expect(existsSync(join(wt, ".git"))).toBe(true);
   expect((await reclaim(home, cache, { owned: true }, async () => "")).removed).toBe(0); // without sbHome the kind is not asked
+});
+
+test("task tmp: an hour after its last touch a finished Task's folder goes, a sparse 1 GiB file and all; one touched 30 minutes ago stays", async () => {
+  const sb = taskHome([{ id: "t-big", status: "done" }, { id: "t-new", status: "done" }], [{ id: "t-big", hours: 2 }, { id: "t-new", hours: 0.5 }]);
+  const fd = openSync(join(sb, "tmp", "t-big", "big.bin"), "w");
+  ftruncateSync(fd, 1024 ** 3); // a GiB of length, no disk used
+  closeSync(fd);
+  age(join(sb, "tmp", "t-big"), (Date.now() - 2 * 3600 * 1000) / 1000);
+  const r = await reclaim(home, cache, { owned: true }, async () => "", Date.now(), undefined, sb);
+  expect(readdirSync(join(sb, "tmp"))).toEqual(["t-new"]);
+  expect(r.removed).toBe(1);
+});
+
+/** The jobs the review clones read (`cwd`, `status`, `task_id`) in the database the daemon reads: one row per [clone name under the review folder, status, Task id]. */
+function jobRows(sb: string, rows: Array<[name: string, status: string, task: string]>) {
+  const db = new Database(join(sb, "switchboard.db"));
+  db.run("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, cwd TEXT NOT NULL, status TEXT NOT NULL)");
+  for (const [name, status, task] of rows) db.query("INSERT INTO jobs (task_id, cwd, status) VALUES (?, ?, ?)").run(task, join(cache, "ops-kit", "review", name), status);
+  db.close();
+}
+
+test("review clones: an open PR's clone goes an hour after its work is over; a running job, a wait that is not a person's, no job row, a recent touch, a Task still running, and a PR nobody can tell stay; the age sweep takes none of them", async () => {
+  const sb = taskHome(
+    [
+      { id: "t-done", status: "done" },
+      { id: "t-person", status: "done", waits: '[{"kind":"person","key":"person","label":"利用者の対応"}]' },
+      { id: "t-depends", status: "done", waits: '[{"kind":"depends","key":"issue#1","label":"Issue #1"}]' },
+      { id: "t-stop", status: "done", waits: '[{"kind":"stop","key":"t-stop/x:user","label":"user: pc1"}]' },
+      { id: "t-mixed", status: "done", waits: '[{"kind":"person","key":"person"},{"kind":"depends","key":"issue#2"}]' },
+      { id: "t-running", status: "running" },
+      { id: "t-resume", status: "done", resume_at: 1 },
+    ],
+    [],
+  );
+  jobRows(sb, [
+    ["app.review40", "done", "t-done"],
+    ["app.review40", "done", "t-person"], // two Tasks' jobs, both finished: goes
+    ["app.review41", "done", "t-depends"],
+    ["app.review42", "done", "t-stop"],
+    ["app.review43", "running", "t-done"], // a job still running
+    // app.review44: no job row at all
+    ["app.review45", "done", "t-resume"],
+    ["app.review46", "done", "t-mixed"],
+    ["app.review47", "done", "t-done"], // touched 30 minutes ago
+    ["app.review48", "done", "t-done"], // GitHub does not say
+    ["app.review49", "done", "t-running"], // the Task is still running
+  ]);
+  const rootDir = join(cache, "ops-kit", "review");
+  for (const n of [40, 41, 42, 43, 44, 45, 46, 47, 48, 49]) {
+    const d = await clone(`app.review${n}`, "https://github.com/acme/app", { fresh: true });
+    age(d, (Date.now() - (n === 47 ? 30 * 60 * 1000 : 2 * 3600 * 1000)) / 1000);
+  }
+  const state = async (_repo: string, n: number) => (n === 48 ? null : "open");
+  const r = await reclaim(home, cache, { owned: true }, async () => "", Date.now(), state, sb);
+  const left = ["app.review41", "app.review42", "app.review43", "app.review44", "app.review45", "app.review46", "app.review47", "app.review49"];
+  expect(reviews()).toEqual(left);
+  expect(r.removed).toBe(2); // review40 and review48
+  expect(r.skipped).toBe(0);
+  // by age alone, an old open clone is never taken, whatever its Tasks
+  for (const n of [41, 42, 43, 44, 45, 46, 49]) age(join(rootDir, `app.review${n}`), (Date.now() - 25 * 3600 * 1000) / 1000);
+  expect((await sweepCacheWork(cache, { owned: true }, Date.now(), state)).removed).toBe(0);
+  expect(reviews()).toEqual(left);
+});
+
+test("review clones: a database that cannot be read keeps an open PR's clone, though its Tasks are finished and it is old", async () => {
+  const sb = taskHome([{ id: "t-done", status: "done" }], []);
+  jobRows(sb, [["app.review50", "done", "t-done"]]);
+  const d = await clone("app.review50", "https://github.com/acme/app", { fresh: true });
+  age(d, (Date.now() - 2 * 3600 * 1000) / 1000);
+  writeFileSync(join(sb, "switchboard.db"), "not a database".repeat(100));
+  await reclaim(home, cache, { owned: true }, async () => "", Date.now(), async () => "open", sb);
+  expect(reviews()).toEqual(["app.review50"]);
+});
+
+test("reclaim: the transcripts, the database, the snapshots, the releases and a repository's files stay when an open PR's clone goes", async () => {
+  const sb = taskHome([{ id: "t-done", status: "done" }], []);
+  jobRows(sb, [["app.review60", "done", "t-done"]]);
+  const d = await clone("app.review60", "https://github.com/acme/app", { fresh: true });
+  age(d, (Date.now() - 2 * 3600 * 1000) / 1000);
+  const keep = [".claude/projects/p/s.jsonl", ".codex/sessions/x.jsonl", ".switchboard/snapshots/s1.db.gz", ".switchboard/releases/r1/f", "repos/app-topic/src/a.ts"];
+  for (const rel of keep) {
+    mkdirSync(dirname(join(home, rel)), { recursive: true });
+    writeFileSync(join(home, rel), "x");
+  }
+  await reclaim(home, cache, { owned: true }, async () => "", Date.now(), async () => "open", sb);
+  expect(reviews()).toEqual([]);
+  for (const rel of [...keep, ".switchboard/switchboard.db"]) expect(existsSync(join(home, rel))).toBe(true);
 });
 
 test("task tmp: a database that is missing or damaged removes nothing", async () => {
