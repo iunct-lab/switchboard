@@ -68,7 +68,7 @@ test("artifact: the 出典 names the throwaway app, its Task and where its copy 
 test("artifact: /api/feedback with an artifact source puts its copy in the 出典; an unknown artifact is 404 and starts nothing", async () => {
   const base = await boot();
   const t = await (await post(base, { text: "元の Task" })).json() as Task;
-  core.db.insertArtifact({ id: "art_fb", taskId: t.id, title: "board.html", kind: "file", source: "/w/board.html", entry: "board.html", mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 1, appRequestTaskId: null });
+  core.db.insertArtifact({ id: "art_fb", taskId: t.id, title: "board.html", kind: "file", source: "/w/board.html", entry: "board.html", mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 1, appRequestTaskId: null, pinnedAt: null });
   for (let i = 0; starts.length < 1 && i < 100; i++) await Bun.sleep(10);
   const r = await post(base, { text: "使い捨てアプリ「board.html」を一般機能にしたい。", source: { kind: "artifact", artifactId: "art_fb" } });
   expect(r.status).toBe(201);
@@ -83,7 +83,7 @@ test("artifact: /api/feedback with an artifact source puts its copy in the 出�
 test("app-use: read on 3 separate days, the app starts one request Task; the 4th day does not start another", async () => {
   const base = await boot();
   const origin = await (await post(base, { text: "元の Task" })).json() as Task;
-  core.db.insertArtifact({ id: "art_app", taskId: origin.id, title: "進み具合のボード", kind: "file", source: "/w/b.html", entry: "b.html", mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null });
+  core.db.insertArtifact({ id: "art_app", taskId: origin.id, title: "進み具合のボード", kind: "file", source: "/w/b.html", entry: "b.html", mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null, pinnedAt: null });
   const use = async (day: string) => {
     setSystemTime(new Date(`${day}T12:00:00`));
     try {

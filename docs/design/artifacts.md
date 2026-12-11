@@ -43,11 +43,13 @@ file, 50 MB and 1000 files per folder; over is 413 and nothing is kept. Any fold
 | `POST /api/tasks/:id/artifacts` `{source, title?}` | register (201) |
 | `DELETE /api/artifacts/:id` | remove (undoable) |
 | `POST /api/artifacts/:id/restore` | undo a removal |
+| `POST /api/artifacts/:id/pin` / `DELETE /api/artifacts/:id/pin` | pin an HTML report to Insights' band / take the pin off (both answer the artifact; 400 for a non-HTML artifact, 404 when removed or unknown) |
 | `POST /api/artifacts/:id/refresh` | copy the original again (410 if gone, 400 for a URL) |
 | `POST /api/artifacts/:id/view` | `{url: "/artifacts/<key>/<entry>"}`, or `/artifacts/<key>/` for a folder with no `entry` (400 for a URL) |
 | `GET /artifacts/:key/*` | the copy's files, outside `/api` (below) |
-| `GET /api/reports?q=&before=&limit=` | every task's HTML artifacts, newest first (Across Tasks, below) |
-| `GET /api/artifacts?q=&before=&limit=` | every task's artifacts of every kind, newest first (Across Tasks, below) |
+| `GET /api/reports?q=&before=&workspaceId=&limit=` | every task's HTML artifacts, newest first; `workspaceId` keeps one workspace's Tasks (Across Tasks, below) |
+| `GET /api/artifacts?q=&before=&workspaceId=&limit=` | every task's artifacts of every kind, newest first; `workspaceId` keeps one workspace's Tasks (Across Tasks, below) |
+| `GET /api/reports/pinned?workspaceId=` | the pinned reports, in the order they were pinned; `workspaceId` keeps one workspace's Tasks (Pinned reports, below) |
 
 ## How it opens (`viewOf` in `apps/web/src/artifacts.ts`)
 
@@ -102,8 +104,8 @@ In this section a report is narrower than at the top of this file: an HTML artif
 `mime` `text/html` (or XHTML), not removed. No flag, column or table marks one. Two lists read the same query
 (`listArtifactsAcross` in `packages/core/src/db/artifacts.ts`, the parameters read by `acrossQuery` in `routes/shared.ts`):
 
-- `GET /api/reports?q=&before=&limit=` — the reports.
-- `GET /api/artifacts?q=&before=&limit=` — every artifact of every kind (file, folder, URL) that is not removed, so a
+- `GET /api/reports?q=&before=&workspaceId=&limit=` — the reports.
+- `GET /api/artifacts?q=&before=&workspaceId=&limit=` — every artifact of every kind (file, folder, URL) that is not removed, so a
   report made by a Task nobody remembers is found without finding the Task first.
 
 Both are newest first by `updated_at` (one taken again rises), then by id. `limit` is an integer 1..100, default 20 when
@@ -120,7 +122,7 @@ Where they show:
 
 - **Insights** — the header tab that was Evals until 2026-10-18 (the view's name stays `evals`): a
   `レポート` section above the per-task evaluations (`apps/web/src/components/Reports.tsx`). A row is the title ·
-  `MM/DD HH:MM · <the schedule's or the Task's title>` · `Task を開く` · ×. The newest report (or the one Home was pressed on)
+  `MM/DD HH:MM · <the schedule's or the Task's title>` · `留める` / `外す` (the `レポート` list only; a pinned one says `外す`) · `Task を開く` · ×. The newest report (or the one Home was pressed on)
   is open on arrival and a row switches to another, in place, with the same sandboxed body as the Task's `成果物` tab
   (`ArtifactBody`, exported from `Artifacts.tsx`); × removes through `DELETE /api/artifacts/:id`
   with the same `元に戻す`; `Task を開く` opens that Task on its `成果物` tab with that report selected (`View`
@@ -134,11 +136,45 @@ Where they show:
   ← `戻る`, × and `Task を開く` are the same as for a report. A read that a newer one replaced is dropped, failed or not, and
   `さらに表示` reads one page at a time.
 - **Home** — under `今日のコスト`, the heading `レポート` with `成果物をすべて見る` beside it (Insights in `すべての成果物`), and one row:
-  the newest report (`GET /api/reports?limit=1`, read once per visit), opening Insights with it (`View`
+  the newest report in the header's Workspace (`GET /api/reports?limit=1&workspaceId=`, read once per visit and again when the
+  Workspace changes), opening Insights with it (`View`
   `{ name: "evals", report }`). With artifacts but no report, the heading and its link without the row; with neither,
   nothing.
 
 Retention is the artifact's own (removed = 24 h of undo, then swept); nothing is kept per report.
+
+## Pinned reports
+
+A report the person pins (`POST /api/artifacts/:id/pin`) is listed by `GET /api/reports/pinned` in the order it was
+pinned, and the Insights screen shows those as its band. The pin is the column `pinned_at` on the artifact's own row
+(ms; NULL = not pinned, added by migration 0082). There is no table, no setting and no limit on how many.
+
+- The pin lives with the row. A re-registration of the same path (same id, the copy replaced), a refresh, a removal and
+  its undo keep it, because `updateArtifact` never writes `pinned_at`. It is lost only by `DELETE .../pin`, or by the
+  boot sweep after the removal's 24 hours.
+- A work machine's delta does not move it: the uplink leaves `pinned_at` out of an `artifacts` row, so an upsert keeps
+  the instance's pin, and a new row from a work machine comes in unpinned.
+- Only an HTML report can be pinned (`mime` `text/html` or XHTML, a file or a folder with its page). Pinning one that is
+  already pinned keeps its first time. A removed or unknown artifact is 404.
+- A pinned report never comes due as a throwaway app (`markAppUse`, see `scratch-apps.md`). Unpinned, the next counted
+  day follows the ordinary rule again.
+- The list is not paged: a person pins a few reports, and the list is read once each time Insights opens. Its rows are
+  `ReportRow`, as `GET /api/reports` gives them.
+
+Where they show (`apps/web/src/components/Insights.tsx`, `Reports.tsx`, `insightsPages.ts`):
+
+- The `レポート` list's rows (not `すべての成果物`) have `留める`; a pinned row says `外す`. Either press reads the list again and
+  then the band, and a failure is said on the line below the list. A removal (×) and its `元に戻す` also refresh the band.
+- The band is one row above the screen, scrolling sideways: `一覧` first, then the pinned reports' titles in the order they were
+  pinned. With no pinned report there is no band at all. The band reads `GET /api/reports/pinned` for the header's Workspace
+  scope, and again after each pin, unpin, removal or undo. The two lists read the same scope (`workspaceId`, blank = every
+  workspace), so a row the list shows is one the band shows once it is pinned.
+- A band item opens its report as a page of its own, at `/insights/p/<artifact id>`: the band, then the report fills what is left
+  of the screen (the same sandboxed body as elsewhere, with no card or list around it). Reload, another tab and the browser's back
+  and forward return to that page; `一覧` goes back to the list.
+- The header's Insights opens the page looked at last, if it is still pinned in the header's Workspace scope. That address is
+  remembered per browser (localStorage, so a phone and a PC keep their own), and `一覧` forgets it; a page the scope hides is kept,
+  so it opens again once the scope shows it. An address of a report that is not pinned, or was removed, shows the list.
 
 ### The daemon's own copy (`addCopy`, 2026-11-03)
 
@@ -210,8 +246,9 @@ Checked by `packages/core/src/backlog-send-artifacts.test.ts` "issue artifacts" 
 
 Watching the original, embedding a URL, an ADK agent's own `artifact(file)` events (still attachments), reading old formats, a
 Workspace MCP tool for the registration (the fence reaches every runner). Across Tasks: searching inside the artifacts'
-contents (the title, the path and the Task's title come first), folders or tags to arrange them, a header tab of its own
-(the header tabs stay as they are), finding files that were never registered.
+contents (the title, the path and the Task's title come first), folders or tags to arrange them (the band keeps the order the
+reports were pinned in), a header tab of its own for pinned reports (they are a band on Insights; the header tabs stay as they
+are), finding files that were never registered.
 
 ## Verified
 

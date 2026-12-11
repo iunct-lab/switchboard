@@ -83,6 +83,12 @@ export function judgeAverage(e: TaskEvals): number | null {
   return Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10;
 }
 
+/** The lowest score, beside the mean so one weak criterion is not averaged away; null without a judge row or without scores. */
+export function judgeMin(e: TaskEvals): number | null {
+  const scores = e.judge ? Object.values(e.judge.scores).map((s) => s.score) : [];
+  return scores.length ? Math.min(...scores) : null;
+}
+
 /** The person's own rating as the Brief shows it: `4 / 5`, with the note after a dot; null without one. */
 export function humanLabel(e: TaskEvals): string | null {
   if (!e.human) return null;
@@ -105,13 +111,14 @@ export function humanAnswerMark(h: HumanAnswers | null | undefined): string {
   ].filter(Boolean).join(" ");
 }
 
-/** The human − judge gap as Insights shows it: the signed mean to one decimal and the count, or that none is rated yet. */
+/** The human − judge gap as Insights shows it: the signed mean to one decimal and the count, then the same against the judge's lowest score, or that none is rated yet. */
 export function gapLabel(gap: EvalsSummary["gap"]): string {
   if (!gap.count || gap.mean === null) return t(m.noHumanRating);
-  const sign = gap.mean > 0 ? "+" : gap.mean < 0 ? "−" : "";
-  const line = t(m.gap, { gap: `${sign}${Math.abs(gap.mean).toFixed(1)}`, count: gap.count });
+  const signed = (x: number) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(1)}`;
+  const line = t(m.gap, { gap: signed(gap.mean), count: gap.count });
+  const low = gap.minMean === null ? [] : [t(m.gapMin, { gap: signed(gap.minMean) })];
   const parts = ([[gap.intent, m.gapIntent], [gap.minimal, m.gapMinimal], [gap.value, m.gapValue]] as const).flatMap(([g, msg]) => (g.count && g.mean !== null ? [t(msg, { count: g.count, mean: g.mean.toFixed(1) })] : []));
-  return [line, ...parts].join(" ／ ");
+  return [line, ...low, ...parts].join(" ／ ");
 }
 
 /** The models the task ran on as the Brief shows them: the one, or every one in the order used with （混在） after; null when not known. */
@@ -163,12 +170,13 @@ export function firstSortDir(key: EvalsSortKey): "asc" | "desc" {
  * The text of a row's cells that are not plain numbers; "-" where the task has no such eval. `model` is every model the
  * task ran on in the order first used (the list is distinct, so its last entry is not always the one running at
  * the end); `mixed` = two or more. `effort` is the same for the thinking depths the task started with: the runner's
- * label of each, "—" when it never started.
+ * label of each, "—" when it never started. `judge` is the mean, then the lowest score after a slash; `judgeMinWarn` = the lowest is 2 or below (the cell's amber).
  */
-export function evalCells(row: EvalsListRow, runner?: Pick<RunnerInfo, "efforts">): { judge: string; human: string; end: string; model: string; mixed: boolean; effort: string; effortMixed: boolean; subagentEffort: string } {
+export function evalCells(row: EvalsListRow, runner?: Pick<RunnerInfo, "efforts">): { judge: string; judgeMinWarn: boolean; human: string; end: string; model: string; mixed: boolean; effort: string; effortMixed: boolean; subagentEffort: string } {
   const efforts = row.efforts.map((e) => effortLabel(e, runner));
   return {
-    judge: row.judge ? row.judge.average.toFixed(1) : "-",
+    judge: row.judge ? `${row.judge.average.toFixed(1)} / ${row.judge.min}` : "-",
+    judgeMinWarn: !!row.judge && row.judge.min <= 2,
     human: row.human ? [`${row.human.rating} / 5`, humanAnswerMark(row.human)].filter(Boolean).join(" ") : "-",
     end: endLabel(row.rules?.lastEnd ?? null),
     model: row.models.length ? row.models.join(" → ") : "-",

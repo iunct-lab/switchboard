@@ -101,7 +101,7 @@ export class ArtifactStore {
     const now = Date.now();
     if (src.kind === "url") {
       if (same) return same;
-      const a: Artifact = { id: newId("art"), taskId: task.id, title: input.title?.trim() || urlTitle(src.url), kind: "url", source: src.url, entry: null, mime: "text/uri-list", size: 0, removedAt: null, createdAt: now, updatedAt: now, appDays: 0, appRequestTaskId: null };
+      const a: Artifact = { id: newId("art"), taskId: task.id, title: input.title?.trim() || urlTitle(src.url), kind: "url", source: src.url, entry: null, mime: "text/uri-list", size: 0, removedAt: null, createdAt: now, updatedAt: now, appDays: 0, appRequestTaskId: null, pinnedAt: null };
       this.db.insertArtifact(a);
       return a;
     }
@@ -155,6 +155,7 @@ export class ArtifactStore {
       updatedAt: now,
       appDays: same?.appDays ?? 0,
       appRequestTaskId: same?.appRequestTaskId ?? null,
+      pinnedAt: same?.pinnedAt ?? null,
     };
     if (same) this.db.updateArtifact(a);
     else this.db.insertArtifact(a);
@@ -189,7 +190,7 @@ export class ArtifactStore {
    * The page read the API through the screen on the local day `day`. A new day counts once; a removed artifact
    * is not counted. `due` = this call reached the {@link APP_REQUEST_DAYS}th day (or a later one, when starting the
    * request failed before) and no request was started yet: only the call that adds a day can be due, so two reads on
-   * the same day never start two requests.
+   * the same day never start two requests. A pinned report never comes due (the person keeps it as a page on purpose).
    */
   markAppUse(id: string, day: string): { appDays: number; appRequestTaskId: string | null; due: boolean } {
     const r = this.db.markArtifactAppUse(id, day);
@@ -197,7 +198,29 @@ export class ArtifactStore {
       const a = this.mustGet(id);
       return { appDays: a.appDays, appRequestTaskId: a.appRequestTaskId, due: false };
     }
-    return { appDays: r.appDays, appRequestTaskId: r.appRequestTaskId, due: r.counted && r.appDays >= APP_REQUEST_DAYS && r.appRequestTaskId === null };
+    return { appDays: r.appDays, appRequestTaskId: r.appRequestTaskId, due: r.counted && r.appDays >= APP_REQUEST_DAYS && r.appRequestTaskId === null && !r.pinned };
+  }
+
+  /**
+   * Pin an HTML report to Insights' band. A pinned one keeps the time of its first pin and is returned as it is. Only an
+   * HTML page (a file, or a folder with its page) can be pinned: anything else is 400; a removed or unknown one is 404.
+   */
+  pin(id: string): Artifact {
+    const a = this.live(id);
+    const html = (a.kind === "file" || a.kind === "dir") && (a.mime === "text/html" || a.mime === "application/xhtml+xml");
+    if (!html) throw new ArtifactError("only an HTML report can be pinned", 400);
+    if (a.pinnedAt !== null) return a;
+    const pinnedAt = Date.now();
+    this.db.setArtifactPinned(a.id, pinnedAt);
+    return { ...a, pinnedAt };
+  }
+
+  /** Take the pin off; a report that is not pinned is returned as it is. */
+  unpin(id: string): Artifact {
+    const a = this.live(id);
+    if (a.pinnedAt === null) return a;
+    this.db.setArtifactPinned(a.id, null);
+    return { ...a, pinnedAt: null };
   }
 
   /** The request Task started for the app; it is started once per artifact. */
@@ -272,6 +295,13 @@ export class ArtifactStore {
   private mustGet(id: string): Artifact {
     const a = this.db.getArtifact(id);
     if (!a) throw new ArtifactError(`artifact ${id} not found`, 404);
+    return a;
+  }
+
+  /** The artifact, if it is in the list (not removed); otherwise the same 404 `remove` gives. */
+  private live(id: string): Artifact {
+    const a = this.mustGet(id);
+    if (a.removedAt !== null) throw new ArtifactError(`artifact ${id} is removed`, 404);
     return a;
   }
 

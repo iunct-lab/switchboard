@@ -1,11 +1,13 @@
 // test-reads: packages/core/fixtures/ scripts/parallel-guard.ts
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
+import type { Artifact as ArtifactRow } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
-import { NO_GH, NO_HISTORY, fakeAdapter, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
+import { Db } from "./db.ts";
+import { NO_GH, NO_HISTORY, base, core, fakeAdapter, home, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
 
 useCoreDaemon();
 
@@ -327,3 +329,131 @@ describe("artifact fence", () => {
     });
   });
 });
+
+describe("pinned reports", () => {
+  const mk = (id: string, cwd: string, workspaceId: string | null = null): Task => {
+    const at = Date.now();
+    return { id, workspaceId, title: id, stage: null, runner: "claude", cwd, scope: [cwd], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: at, createdAt: at, updatedAt: at } as unknown as Task;
+  };
+  const send = (method: string, path: string) => fetch(`${base}${path}`, { method });
+  const addTo = (task: string, source: string) => fetch(`${base}/api/tasks/${task}/artifacts`, { method: "POST", body: JSON.stringify({ source }) }).then(j) as Promise<ArtifactRow>;
+  /** The pinned list, narrowed to the Tasks this file made (the daemon is shared by the file's tests). */
+  const pinnedOf = async (task: string, q = "") => ((await j(await fetch(`${base}/api/reports/pinned${q}`))) as ArtifactRow[]).filter((r) => r.taskId === task);
+  const work = (name: string) => {
+    const dir = join(home, name);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+
+  test("pin and unpin: a pinned HTML report is listed in the order it was pinned and leaves on unpin; a pin keeps its first time", async () => {
+    const cwd = work("pin-a");
+    core.db.insertTask(mk("tsk_pin_a", cwd));
+    writeFileSync(join(cwd, "a.html"), "<p>a</p>");
+    writeFileSync(join(cwd, "b.html"), "<p>b</p>");
+    const a = await addTo("tsk_pin_a", join(cwd, "a.html"));
+    const b = await addTo("tsk_pin_a", join(cwd, "b.html"));
+    expect(a.pinnedAt).toBeNull();
+    const pa = await j(await send("POST", `/api/artifacts/${a.id}/pin`));
+    const firstAt = pa.pinnedAt as number;
+    expect(pa.id).toBe(a.id);
+    expect(typeof firstAt).toBe("number");
+    await Bun.sleep(5);
+    await send("POST", `/api/artifacts/${b.id}/pin`);
+    expect((await pinnedOf("tsk_pin_a")).map((r) => r.id)).toEqual([a.id, b.id]);
+    // pinned again: the first time stays
+    expect((await j(await send("POST", `/api/artifacts/${a.id}/pin`))).pinnedAt).toBe(firstAt);
+    expect((await send("DELETE", `/api/artifacts/${a.id}/pin`)).status).toBe(200);
+    expect((await pinnedOf("tsk_pin_a")).map((r) => r.id)).toEqual([b.id]);
+    expect(core.db.getArtifact(a.id)!.pinnedAt).toBeNull();
+  });
+
+  test("only an HTML report can be pinned: a text file, a URL are 400; a removed or unknown one is 404", async () => {
+    const cwd = work("pin-bad");
+    core.db.insertTask(mk("tsk_pin_bad", cwd));
+    writeFileSync(join(cwd, "n.txt"), "plain");
+    writeFileSync(join(cwd, "h.html"), "<p>h</p>");
+    const txt = await addTo("tsk_pin_bad", join(cwd, "n.txt"));
+    const url = await addTo("tsk_pin_bad", "https://example.com/report");
+    const html = await addTo("tsk_pin_bad", join(cwd, "h.html"));
+    expect((await send("POST", `/api/artifacts/${txt.id}/pin`)).status).toBe(400);
+    expect((await send("POST", `/api/artifacts/${url.id}/pin`)).status).toBe(400);
+    expect((await send("POST", `/api/artifacts/${html.id}/pin`)).status).toBe(200);
+    expect((await send("DELETE", `/api/artifacts/${html.id}`)).status).toBe(200);
+    expect((await send("POST", `/api/artifacts/${html.id}/pin`)).status).toBe(404);
+    expect((await send("POST", "/api/artifacts/art_nope/pin")).status).toBe(404);
+    expect((await send("DELETE", "/api/artifacts/art_nope/pin")).status).toBe(404);
+  });
+
+  test("a pinned report stays through a re-registration of its path, a removal and its undo, 100 more reports, and a database opened anew", async () => {
+    const cwd = work("pin-keep");
+    core.db.insertTask(mk("tsk_pin_keep", cwd));
+    writeFileSync(join(cwd, "k.html"), "<h1>v1</h1>");
+    const a = await addTo("tsk_pin_keep", join(cwd, "k.html"));
+    await send("POST", `/api/artifacts/${a.id}/pin`);
+    const pinnedAt = core.db.getArtifact(a.id)!.pinnedAt;
+    // the same path registered again: the same id, the new content, still pinned
+    writeFileSync(join(cwd, "k.html"), "<h1>v2</h1>");
+    const again = await addTo("tsk_pin_keep", join(cwd, "k.html"));
+    expect(again.id).toBe(a.id);
+    expect(again.pinnedAt).toBe(pinnedAt);
+    expect(readFileSync(join(home, "artifacts", "tsk_pin_keep", a.id, "k.html"), "utf8")).toBe("<h1>v2</h1>");
+    // removed and undone: still pinned
+    await send("DELETE", `/api/artifacts/${a.id}`);
+    expect(await pinnedOf("tsk_pin_keep")).toEqual([]);
+    expect((await send("POST", `/api/artifacts/${a.id}/restore`)).status).toBe(200);
+    expect((await pinnedOf("tsk_pin_keep")).map((r) => r.id)).toEqual([a.id]);
+    // 100 more reports after it: it is still in the band
+    for (let i = 0; i < 100; i++) core.db.insertArtifact({ id: `art_pin_many_${i}`, taskId: "tsk_pin_keep", title: `m${i}`, kind: "file", source: `/x/m${i}.html`, entry: `m${i}.html`, mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 10_000 + i, appDays: 0, appRequestTaskId: null, pinnedAt: null });
+    expect((await pinnedOf("tsk_pin_keep")).map((r) => r.id)).toEqual([a.id]);
+    // the database opened anew reads it too
+    const db = new Db(join(home, "switchboard.db"));
+    try {
+      expect(db.listPinnedReports().filter((r) => r.taskId === "tsk_pin_keep").map((r) => r.id)).toEqual([a.id]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the pinned list keeps one workspace when asked, and both when not", async () => {
+    const c1 = work("pin-ws1");
+    const c2 = work("pin-ws2");
+    core.db.insertTask(mk("tsk_pin_w1", c1, "ws_pin_1"));
+    core.db.insertTask(mk("tsk_pin_w2", c2, "ws_pin_2"));
+    writeFileSync(join(c1, "w.html"), "<p>1</p>");
+    writeFileSync(join(c2, "w.html"), "<p>2</p>");
+    const x = await addTo("tsk_pin_w1", join(c1, "w.html"));
+    const y = await addTo("tsk_pin_w2", join(c2, "w.html"));
+    await send("POST", `/api/artifacts/${x.id}/pin`);
+    await send("POST", `/api/artifacts/${y.id}/pin`);
+    const t = Date.now();
+    core.db.setArtifactPinned(x.id, t);
+    core.db.setArtifactPinned(y.id, t);
+    const ids = async (q: string) => ((await j(await fetch(`${base}/api/reports/pinned${q}`))) as ArtifactRow[]).filter((r) => r.taskId === "tsk_pin_w1" || r.taskId === "tsk_pin_w2").map((r) => r.id);
+    expect(await ids("?workspaceId=ws_pin_1")).toEqual([x.id]);
+    expect(await ids("?workspaceId=ws_pin_2")).toEqual([y.id]);
+    // Both pins get the same pinned_at, so the list orders them by id, which is random: compare sorted.
+    expect((await ids("")).sort()).toEqual([x.id, y.id].sort());
+  });
+
+  test("the reports list and the list of every artifact keep one workspace when asked, so a row pinned under a scope is in that scope's band", async () => {
+    const c1 = work("list-ws1");
+    const c2 = work("list-ws2");
+    core.db.insertTask(mk("tsk_list_w1", c1, "ws_list_1"));
+    core.db.insertTask(mk("tsk_list_w2", c2, "ws_list_2"));
+    writeFileSync(join(c1, "w.html"), "<p>1</p>");
+    writeFileSync(join(c2, "w.html"), "<p>2</p>");
+    const x = await addTo("tsk_list_w1", join(c1, "w.html"));
+    const y = await addTo("tsk_list_w2", join(c2, "w.html"));
+    const mine = (rows: ArtifactRow[]) => rows.filter((r) => r.taskId === "tsk_list_w1" || r.taskId === "tsk_list_w2").map((r) => r.id).sort();
+    for (const path of ["/api/reports", "/api/artifacts"]) {
+      const ids = async (q: string) => mine((await j(await fetch(`${base}${path}?limit=100${q}`))) as ArtifactRow[]);
+      expect(await ids("&workspaceId=ws_list_1")).toEqual([x.id]);
+      expect(await ids("&workspaceId=ws_list_2")).toEqual([y.id]);
+      expect(await ids("")).toEqual([x.id, y.id].sort());
+    }
+    // every row the scoped list shows is one the scoped band takes
+    for (const r of (await j(await fetch(`${base}/api/reports?limit=100&workspaceId=ws_list_1`))) as ArtifactRow[]) await send("POST", `/api/artifacts/${r.id}/pin`);
+    expect(mine((await j(await fetch(`${base}/api/reports/pinned?workspaceId=ws_list_1`))) as ArtifactRow[])).toEqual([x.id]);
+  });
+});
+

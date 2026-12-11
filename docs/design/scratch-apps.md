@@ -20,12 +20,13 @@ refused. Instead it asks the screen around it with `postMessage`, and the screen
 - The screen answers only the frame of the artifact it shows; a message from any other window or frame is ignored.
 - Opened on its own (the `新しいタブ` button, no screen around it), nothing answers; the client below fails after 3 seconds.
 
-The bridge reads what the Task's agent can already read on localhost; it gives the page no new rights.
+The bridge reads what the Task's agent can already read on localhost. The one read that reaches more than the `/api` paths
+is the report query below, within the same rights.
 
 ## Writes: one confirm per request
 
 A throwaway page is not tested, so a wrong button must not become an operation nobody saw. Every write (`POST`, `PUT`,
-`PATCH`, `DELETE`) waits for the person:
+`PATCH`, `DELETE`) waits for the person, except `POST /api/reports/query`, which only reads (see the next section):
 
 - The screen posts `{ type: "switchboard-api-pending", id }` to the frame at once (the client stops its 3-second timer),
   then shows a dialog over the artifact: the artifact's title, the method and path, the body (its first 2,000
@@ -80,6 +81,8 @@ each local day once per artifact (`appDays` on the artifact).
   meta workspace, and the request starts on the next counting day after the setting is turned on.
 - The request Task reads the page from the copy's folder, which stays as the artifact's copy. A removed artifact is
   not counted and starts no request. Turning the app into a feature is the ordinary request → PBI → Task flow.
+- A page the person pinned to Insights (`artifacts.md`, "Pinned reports") is kept as a page on purpose: its days still
+  count, but it never comes due, so no request starts for it. Unpinned, the next counted day follows the rule above.
 
 ## The client: copy these lines into the page
 
@@ -110,6 +113,44 @@ function sbOpen(path) {
 `sbApi("/api/tasks").then(rows => …)` reads; `sbApi("/api/tasks/" + id + "/abort", "POST")` asks the person first. A
 refusal, a failed call, or `やめる` (status 0, `利用者が断った`) rejects with the status on the error.
 `sbOpen("/task/" + id)` moves the screen to that Task (`id` as `/api/tasks` gives it).
+
+## Reading the data: one query
+
+A page that needs a figure the paths below do not give (a count over a period, a figure per workspace) asks the one
+report query instead: `POST /api/reports/query` with the body `{ sql, params }`, where `sql` is one SELECT and
+`params` are the values its `?` marks take (strings, numbers or null). The answer is `{ columns, rows }`, each row an
+array in the order of `columns`.
+
+```js
+sbApi("/api/reports/query", "POST", { sql: "SELECT id, name FROM workspaces WHERE id = ?", params: [id] })
+  .then((r) => r.rows.map((row) => Object.fromEntries(r.columns.map((c, i) => [c, row[i]]))));
+```
+
+- The query only reads. A `;` inside `sql` (also inside a string) is a 400, and so is any statement that is not a
+  SELECT: the values go in `params`, not in the text. Only a `;` at the very end is dropped.
+- A table or column that is not readable is a 403, whatever the query calls it. Aliases, subqueries, CTEs and views
+  do not help, because the check is SQLite's own and sees the real names. What may be read is the list `REPORT_READABLE`
+  in `packages/core/src/report-query.ts`: the Tasks, their events and their ledger, the backlog's records, the schedules,
+  the quotas and the artifacts, among others. Left out on purpose are the settings, the sign-in and passkey records,
+  the grants and their answers, merge grants, the staged writes, the attachments, the Task diffs, and every column that
+  holds a credential, a runner or cloud session, or a prompt not yet sent. A table added later is unreadable until it
+  is added to that list. The list is the reference; this page does not copy it.
+- A query has a time limit, a row limit, a limit on the size of its answer and a limit on the memory of the process
+  that runs it. The four are set by the environment variables `SWITCHBOARD_REPORT_QUERY_MS`,
+  `SWITCHBOARD_REPORT_QUERY_ROWS`, `SWITCHBOARD_REPORT_QUERY_BYTES` and `SWITCHBOARD_REPORT_QUERY_MEM_MB`, with their
+  defaults in `packages/core/src/config.ts`. A query over a limit answers 422 with `limit` set to `time`, `rows`,
+  `bytes` or `memory`.
+- The query runs in a child process, one at a time, so a slow query does not hold the daemon's other answers. A query that
+  arrives while many others already wait answers 429. Failures are `{ error }` with the status: 400, 403, 422, 429, or 500 when the
+  child gives no answer.
+- The bridge's limit (20 requests per 10 seconds) counts this request too.
+- A page that has read rows can send them out: the artifact frame does not block outgoing requests, the same as a page
+  that reads `/api/tasks`. The query does not change this.
+
+The sample page `docs/design/scratch-apps/pbi-lead-time.html` uses this query. It shows, per workspace, the time each
+closed PBI took, and it reads again only when it is opened, when the Workspace is changed, and when its `読み直す` button is
+pressed. Register it as a
+Task's artifact (the `switchboard-artifact` fence, `artifacts.md`) and open it from the artifact tab.
 
 ## What is worth reading
 

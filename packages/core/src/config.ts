@@ -41,6 +41,11 @@ export interface CoreConfig {
    */
   candidate: boolean;
   /**
+   * The snapshot sb-rescue took for the promotion whose switch started this daemon (SWITCHBOARD_PROMOTION_SNAPSHOT), a file
+   * name in `<home>/snapshots`. Only a name of that shape is kept; undefined for a candidate and when unset.
+   */
+  promotionSnapshot: string | undefined;
+  /**
    * Whether the environment turns on setting a work machine up from the screen (SWITCHBOARD_WORK_MACHINE_SETUP=on, exactly).
    * Never on a candidate. Not a setting: the screen and the API cannot change it, and the routes under /api/work-machines answer 404 without it.
    */
@@ -291,6 +296,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     reposDir: env.SWITCHBOARD_REPOS_DIR ? resolve(env.SWITCHBOARD_REPOS_DIR) : dirname(repoRoot),
     codeRoot,
     candidate: env.SWITCHBOARD_CANDIDATE === "1",
+    promotionSnapshot: env.SWITCHBOARD_CANDIDATE !== "1" && /^[\w-]+\.db\.gz$/.test(env.SWITCHBOARD_PROMOTION_SNAPSHOT ?? "") ? env.SWITCHBOARD_PROMOTION_SNAPSHOT : undefined,
     workMachineSetup: env.SWITCHBOARD_WORK_MACHINE_SETUP === "on" && env.SWITCHBOARD_CANDIDATE !== "1",
     rescueUrl: env.SWITCHBOARD_RESCUE_URL || undefined,
     rescuePageUrl: env.SWITCHBOARD_RESCUE_URL ? (env.SWITCHBOARD_WEB_URL ? `${env.SWITCHBOARD_WEB_URL.replace(/\/+$/, "")}/rescue/` : env.SWITCHBOARD_RESCUE_URL) : undefined,

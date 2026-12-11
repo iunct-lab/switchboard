@@ -24,10 +24,16 @@ export function billingRows(models: LedgerModelRow[], picked: LedgerBilling | ""
   return picked === "" ? models : models.filter((r) => r.billing === picked);
 }
 
-/** What one read of the ledger was for: the period and the billing kind picked. */
 /** The model table's row key: the server groups by runner × model × billing kind × estimated, so an estimate (model null) and another null-model row of the same runner and kind are two rows. */
 export const modelRowKey = (row: Pick<LedgerModelRow, "runner" | "model" | "billing" | "estimated">): string => `${row.runner}-${row.model ?? ""}-${row.billing}${row.estimated ? "-estimated" : ""}`;
 
+/** The mark beside a model row's API cost: an unpriced row shows no amount at all (its mark wins), an estimate shows its amount with the mark 見立て. */
+export function costMark(row: Pick<LedgerModelRow, "unpriced" | "estimated">): "unpriced" | "estimated" | null {
+  if (row.unpriced) return "unpriced";
+  return row.estimated ? "estimated" : null;
+}
+
+/** What one read of the ledger was for: the period and the billing kind picked. */
 export const ledgerReadKey = (days: number, billing: LedgerBilling | ""): string => `${days}:${billing}`;
 
 /** Rows kept with what they were read for. */

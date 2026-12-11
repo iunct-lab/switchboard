@@ -1,6 +1,6 @@
 // test-reads: rescue/
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commitFile, daemonSource, freePort, health, makeRepo, until } from "./fixture.ts";
 import { buildRelease, switchTo } from "./releases.ts";
@@ -46,4 +46,24 @@ test("exit 75 respawns at once; a crash loop ends in `failed` without touching t
   await until(() => sup.state === "failed", "gives up");
   expect(sup.logTail().some((l) => l.includes("gave up after 2 retries"))).toBe(true);
   expect(sup.running).toBe(again);
+});
+
+test("nextStartSnapshot goes to the one start after it is set; a crash retry of that start does not get it", async () => {
+  const port = await freePort();
+  const log = join(f.root, "snapshot-starts.log");
+  // the first start that gets a snapshot name crashes once; its retry must see no name
+  const seen = `require("node:fs").appendFileSync(${JSON.stringify(log)}, (process.env.SWITCHBOARD_PROMOTION_SNAPSHOT ?? "-") + String.fromCharCode(10));
+if (process.env.SWITCHBOARD_PROMOTION_SNAPSHOT) setTimeout(() => process.exit(1), 300);`;
+  const release = await buildRelease(f.repo, await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v3", seen), "v3 records its snapshot"), f.home);
+  switchTo(f.home, release);
+  const sup = new Supervisor({ home: f.home, repo: f.repo, port, backoffMs: 20, retries: 2 });
+  sups.push(sup);
+  sup.nextStartSnapshot = "2026-12-10T19-08-45-000Z-before-abc1234.db.gz";
+  sup.start();
+  const starts = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+  await until(() => starts().length >= 2, "the retry started");
+  await until(() => health(port), "retry up");
+  expect(starts()).toEqual(["2026-12-10T19-08-45-000Z-before-abc1234.db.gz", "-"]);
+  expect(sup.nextStartSnapshot).toBeNull();
+  expect(sup.state).toBe("running");
 });

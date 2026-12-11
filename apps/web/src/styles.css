@@ -195,6 +195,8 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .kv > span:not(.fm-row):nth-child(even) { min-width: 0; overflow-wrap: anywhere; }
 .kv .num { text-align: right; }
 .kv .num.warn { color: var(--amber); }
+/* the judge's lowest criterion score (Brief's rubric line, Insights' table cell and its mobile row): only its own span, not every .warn */
+.judge-min.warn { color: var(--amber); }
 .meter { display: block; height: 5px; background: var(--bg2); border-radius: 3px; overflow: hidden; margin-top: 5px; }
 .meter i { display: block; height: 100%; background: var(--acc); }
 .meter.warn i { background: var(--amber); }
@@ -970,6 +972,15 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 /* the line beside the title gives way first: a long Task title is cut, not the artifact's (phones: the title gets its own line) */
 .reports .row .m { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 767px) { .reports .row { flex-wrap: wrap; } .reports .row .t { flex-basis: 100%; } .reports .row .m { flex: 1; max-width: none; } }
+/* Insights' band of pinned reports (components/Insights.tsx): one row that scrolls sideways; a title is not wrapped. */
+.insights-band { display: flex; gap: 6px; overflow-x: auto; flex: none; }
+.insights-band-item { flex: none; white-space: nowrap; }
+.insights-band-item.on { color: var(--ink); border-color: var(--line2); font-weight: 500; }
+/* a pinned report's page: the band, then the report takes what is left of the screen (its frame and text scroll inside) */
+.main.insights-paged { overflow: hidden; min-height: 0; padding: 6px 12px 12px; gap: 6px; }
+.insights-paged .art-body.page { flex: 1 1 auto; min-height: 0; }
+.insights-paged .art-frame { flex: 1 1 auto; min-height: 0; border: 0; border-radius: 0; }
+.insights-paged .art-text { flex: 1 1 auto; min-height: 0; overflow: auto; }
 /* Ledger's 使用量（枠） and Home's rows: a window the runner has not reported for a day is faded. */
 .stale { opacity: .6; }
 .usage .row.sub { margin-top: 8px; }

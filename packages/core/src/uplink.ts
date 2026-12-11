@@ -611,6 +611,8 @@ export async function applyDelta(db: Db, cfg: CoreConfig, file: string, from: De
           } else if (table === "routing_log" && typeof r.workspace_id === "string") {
             row.workspace_id = workspaces[r.workspace_id] ?? null;
           }
+          // a pin is this instance's: the column is left out of a delta's row, so an upsert keeps the pin that is here
+          if (table === "artifacts") delete row.pinned_at;
           if (table === "ledger" || table === "routing_log") {
             row.src_id = r.id;
             delete row.id;

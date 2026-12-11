@@ -1,7 +1,7 @@
 /**
- * The backlog queue's stall: a firing that could start nothing (the queue enabled, none of its PBIs' 実装 Tasks running,
- * nothing left for the usage limit), since when it lasts, and what other work holds the queued PBIs back. The queue keeps
- * it (`BacklogQueue.stall`); what the person is told of it is made from that record.
+ * The backlog queue's stall: a firing that could start nothing (the queue enabled, fewer of its stage Tasks running than
+ * its concurrency, nothing left for the usage limit or a workspace's limit), since when it lasts, and what other work holds
+ * the queued PBIs back. The queue keeps it (`BacklogQueue.stall`); what the person is told of it is made from that record.
  */
 import type { Ask, BacklogItem, BacklogQueue, QueueStallHolder } from "@switchboard/protocol";
 import { policyPbi, unanswered } from "./asks.ts";
@@ -54,17 +54,21 @@ const PERSON_KINDS: Partial<Record<Ask["kind"], string>> = { decision: "判断�
 
 type PbiRef = { number: number; title: string; url: string };
 
-/** `キューが <h> 時間 <m> 分止まっています` (no hours under one). */
-const stalledFor = (ms: number): string => {
+/** `<h> 時間 <m> 分` (no hours under one). */
+const elapsed = (ms: number): string => {
   const min = Math.floor(ms / 60_000);
   const h = Math.floor(min / 60);
-  return `キューが ${h ? `${h} 時間 ` : ""}${min % 60} 分止まっています`;
+  return `${h ? `${h} 時間 ` : ""}${min % 60} 分`;
 };
+/** `キューが <h> 時間 <m> 分止まっています` (no stage Task running), or `キューの枠が <n> つ空いたまま <h> 時間 <m> 分、次が始まっていません`. */
+const stalledFor = (ms: number, running: number, free: number): string =>
+  running > 0 ? `キューの枠が ${free} つ空いたまま ${elapsed(ms)}、次が始まっていません` : `キューが ${elapsed(ms)}止まっています`;
 
 /**
  * The notice of a stalled queue (`notice:queue-stall@<since>`), or null: only while the queue is enabled, its stall
- * (`BacklogQueue.stall`) has lasted `limitMs`, and none of its 実装 Tasks runs (`running`) — each is read again here, so
- * one that changed since the last firing takes it away. It names the holders holding the most PBIs (top 3) and the
+ * (`BacklogQueue.stall`) has lasted `limitMs`, and fewer of its stage Tasks run (`running`) than its concurrency — each is
+ * read again here, so one that changed since the last firing takes it away. Its first line names the free places while
+ * some are free. It names the holders holding the most PBIs (top 3) and the
  * questions the person has to answer (`needs: "person"`, open or held, a decision / check / stop / approval, and a stop
  * `staleGrant` marks though it waits by itself) of a PBI in the queue or of a holder's PBI, the most held first: held =
  * the PBIs its PBI's holders hold in its workspace and those that wait for its PBI (`unblocks` / `waiting`), each once, and the PBI itself when it is in the queue (it cannot start before the answer).
@@ -86,7 +90,8 @@ export function queueStallAsk(input: {
 }): Ask | null {
   const { queue, now } = input;
   const stall = queue.stall;
-  if (!queue.enabled || !stall || input.running > 0 || now - stall.since < input.limitMs) return null;
+  if (!queue.enabled || !stall || input.running >= queue.concurrency || now - stall.since < input.limitMs) return null;
+  const free = queue.concurrency - input.running;
   const where = (id: string) => ({ id, name: input.workspaceName(id) ?? id });
   const holders = [...stall.holders].sort((a, b) => b.held.length - a.held.length).slice(0, STALL_HOLDERS_SHOWN).map((h) => ({
     workspace: where(h.workspaceId),
@@ -124,7 +129,7 @@ export function queueStallAsk(input: {
     }];
   });
   person.sort((a, b) => b.held - a.held || a.at - b.at);
-  const title = stalledFor(now - stall.since);
+  const title = stalledFor(now - stall.since, input.running, free);
   return {
     ...unanswered,
     id: `notice:queue-stall@${stall.since}`,
@@ -137,7 +142,7 @@ export function queueStallAsk(input: {
     pbi: null,
     issue: null,
     task: null,
-    reason: "始められる PBI が無い（実装の Task 0 件）",
+    reason: input.running === 0 ? "始められる PBI が無い（実装の Task 0 件）" : `始められる PBI が無い（工程 Task ${input.running} 件 / 同時に動かす数 ${queue.concurrency}）`,
     question: title,
     choices: [],
     recommendation: null,

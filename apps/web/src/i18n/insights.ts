@@ -18,6 +18,10 @@ export const insights = msgs({
   seconds: { ja: "{n} 秒", en: "{n} s" },
   minutes: { ja: "{n} 分", en: "{n} min" },
 
+  // components/Insights.tsx: the band of pinned reports above the screen
+  bandLabel: { ja: "留めたレポート", en: "Pinned reports" },
+  bandList: { ja: "一覧", en: "List" },
+
   // Ledger.tsx
   periodTotal: { ja: "期間合計", en: "Period total" },
   apiDays: { ja: "API 換算（{days} 日）", en: "API-equivalent ({days} days)" },
@@ -71,6 +75,9 @@ export const insights = msgs({
   billedShort: { ja: " (実 {usd})", en: " (billed {usd})" },
   kTokens: { ja: "{n}k トークン", en: "{n}k tokens" },
   priceUnknown: { ja: " · 価格不明", en: " · price unknown" },
+  estimated: { ja: "見立て", en: "estimate" },
+  estimatedHint: { ja: "見立て = モデルが分からず、ランナーの既定のモデルの価格で数えた金額", en: "estimate = the model is not known, so the amount is counted at the runner's default model's price" },
+  estimatedShort: { ja: " · 見立て", en: " · estimate" },
   priceTable: { ja: "価格表（データ）", en: "Price table (data)" },
   input: { ja: "入力", en: "Input" },
   output: { ja: "出力", en: "Output" },
@@ -197,6 +204,7 @@ export const insights = msgs({
   gapMinimal: { ja: "作り込み・代案ありの {count} 件の判定の最小性: {mean}", en: "Judge minimality where it added or detoured ({count}): {mean}" },
   gapValue: { ja: "使われていない {count} 件の判定の価値: {mean}", en: "Judge value where outputs were not used ({count}): {mean}" },
   gap: { ja: "人 − 判定: {gap}（{count} 件）", en: "Person − judge: {gap} (count: {count})" },
+  gapMin: { ja: "人 − 判定の最低点: {gap}", en: "Person − judge's lowest: {gap}" },
   mixedModels: { ja: "{models}（混在）", en: "{models} (mixed)" },
 
   // Evals.tsx
@@ -206,7 +214,8 @@ export const insights = msgs({
   colStatus: { ja: "状態", en: "Status" },
   colTools: { ja: "ツール", en: "Tools" },
   colRubric: { ja: "ルーブリック", en: "Rubric" },
-  colRubricTitle: { ja: "観点の平均（1〜5）", en: "Mean of the criteria (1–5)" },
+  colRubricTitle: { ja: "観点の平均 / 最低（1〜5）", en: "Mean / lowest of the criteria (1–5)" },
+  rubricMin: { ja: "最低", en: "min" },
   colHuman: { ja: "自分の評価", en: "Your rating" },
   colCost: { ja: "費用", en: "Cost" },
   colUpdated: { ja: "更新", en: "Updated" },
@@ -222,7 +231,7 @@ export const insights = msgs({
   allEfforts: { ja: "すべての思考の深さ", en: "All thinking efforts" },
   cliDefault: { ja: "CLI 既定", en: "CLI default" },
   rows: { ja: "{n} 件", en: "Rows: {n}" },
-  sortHint: { ja: "見出しを押すと並べ替え（もう一度で逆順）。失敗・エラー・停止、平均 2.5 以下、自分の評価 2 以下は amber。", en: "Click a heading to sort (again to reverse). Failures, errors, stops, a mean of 2.5 or below and your rating of 2 or below are amber." },
+  sortHint: { ja: "見出しを押すと並べ替え（もう一度で逆順）。失敗・エラー・停止、平均 2.5 以下、自分の評価 2 以下で行を amber。ルーブリックの最低が 2 以下は、その値だけ amber。", en: "Click a heading to sort (again to reverse). Failures, errors, stops, a mean of 2.5 or below and your rating of 2 or below mark the row amber; a lowest rubric score of 2 or below is amber in its own cell." },
   noTasks: { ja: "Task がありません", en: "No Tasks" },
   noMatch: { ja: "条件に合う Task がありません", en: "No Tasks match" },
   judgedDiffers: { ja: "判定と違う", en: "Differs from the judge" },
@@ -249,6 +258,8 @@ export const insights = msgs({
   emptyReports: { ja: "定期タスクや Task が HTML を成果物に登録すると、ここに新しい順に並びます。", en: "HTML that scheduled tasks or Tasks register as artifacts is listed here, newest first." },
   openOnTabTitle: { ja: "Task「{title}」の成果物タブで開く", en: "Open on the Artifacts tab of the Task \"{title}\"" },
   openTask: { ja: "Task を開く", en: "Open the Task" },
+  pin: { ja: "留める", en: "Pin" },
+  unpin: { ja: "外す", en: "Unpin" },
   removeLabel: { ja: "{title} を消す", en: "Remove {title}" },
   remove: { ja: "消す", en: "Remove" },
   showMore: { ja: "さらに表示", en: "Show more" },

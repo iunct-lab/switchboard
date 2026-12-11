@@ -227,6 +227,8 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   let usageHeld = false;
   // a stage Task waits for a date or a promotion the app itself sends its turn for: not a person's stop, so not a stall
   let selfWait = false;
+  // a PBI left at its workspace's limit (`limits`) is held by a setting, not by a stall: no stall is recorded for it
+  let capHeld = false;
   const reread = new Set<string>();
   // a workspace at its limit says its wait once a firing
   const limitSaid = new Set<string>();
@@ -245,6 +247,7 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
         // at its limit, the workspace's next implementation waits (said once a firing); its 計画 is not counted and goes on
         const cap = live.limits[ws.id];
         const capped = cap !== undefined && sc.queueRunningIn(live, ws.id) >= cap;
+        if (capped && impl) capHeld = true;
         if (capped && impl && !limitSaid.has(ws.id)) {
           limitSaid.add(ws.id);
           lines.push(`${ws.name}: workspace の上限 ${cap} に達している: #${impl.item.number} は待つ`);
@@ -308,9 +311,13 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   const running = sc.queueRunning(after);
   const nothing = !startedAny && after.enabled && running < after.concurrency;
   if (nothing) lines.push("進められる項目が無い");
-  // a queue whose items all wait behind a limit of 0 starts nothing by its setting, not by a stall
-  const beyondZero = after.items.some((e) => after.limits[e.workspaceId] !== 0);
-  finish({ stalled: nothing && running === 0 && !usageHeld && !selfWait && beyondZero, holders: stallHolders(read.map(({ ws, items }) => ({ workspaceId: ws.id, items }))) });
+  // a stall needs a next one left: a queued PBI no stage Task holds, as the pick sees it (`activeStageIssues`, what
+  // `activeTaskId` is set from: a Task running or waiting, one with its resume planned, a 状況確認 too — and of a PBI this
+  // firing did not read), outside a limit of 0. A queue whose items are all held by their Tasks, or all wait behind a
+  // limit of 0, starts nothing with nothing for the person to answer
+  const active = new Set([...new Set(after.items.map((e) => e.workspaceId))].flatMap((w) => [...sc.db.activeStageIssues(w)].map((n) => sc.queueKey(w, n))));
+  const left = after.items.some((e) => after.limits[e.workspaceId] !== 0 && !(e.number !== null && active.has(sc.queueKey(e.workspaceId, e.number))));
+  finish({ stalled: nothing && !usageHeld && !selfWait && !capHeld && left, holders: stallHolders(read.map(({ ws, items }) => ({ workspaceId: ws.id, items }))) });
 };
 
 /**

@@ -29,7 +29,7 @@
     "journeys": {
       "launch": {
         "requests": 14,
-        "layoutCount": 6,
+        "layoutCount": 7,
         "recalcStyleCount": 8,
         "layoutShift": 0.0467
       },

@@ -4,6 +4,7 @@
  * back to that frame only (`docs/design/scratch-apps.md`). A read is what the Task's agent can already read. A write
  * (POST / PUT / PATCH / DELETE) waits for the person to see it and press 実行する, once per request (no "don't ask
  * again"): a throwaway page is not tested, so its mistake must not become an operation unseen (`ui-layers.md`).
+ * One POST is a read and passes without the dialog: the report query (`BRIDGE_QUERY_PATH`).
  */
 
 import { viewFromPath, viewPath } from "./route.ts";
@@ -12,7 +13,7 @@ import { viewFromPath, viewPath } from "./route.ts";
 export type BridgeRequest = { type: "switchboard-api"; id: string; method: string; path: string; body?: unknown };
 /** What the screen posts back to the frame that asked. */
 export type BridgeResult = { type: "switchboard-api-result"; id: string; ok: boolean; status: number; body: unknown };
-/** Posted at once for a write that waits for the person: the client stops its 3-second "no screen around me" timer. */
+/** Posted at once for a write that waits for the person, and for the report query, whose answer takes a while: the client stops its 3-second "no screen around me" timer. */
 export type BridgePending = { type: "switchboard-api-pending"; id: string };
 /** What the frame posts to move the screen to one of Switchboard's own screens (a Task, a header tab). No answer. */
 export type NavigateRequest = { type: "switchboard-navigate"; path: string };
@@ -21,6 +22,11 @@ export const BRIDGE_MAX = 20;
 export const BRIDGE_WINDOW_MS = 10_000;
 const MAX_PATH = 2_000;
 const WRITES = ["POST", "PUT", "PATCH", "DELETE"];
+/**
+ * The one POST that only reads: the report query, whose SQL travels in the body (a path over 2,000 characters is
+ * refused). Matched exactly and without a query: any other POST, or this path with a query, is still a write.
+ */
+export const BRIDGE_QUERY_PATH = "/api/reports/query";
 /** The answer a write gets when the person presses やめる (or Esc, or outside the dialog). */
 // ui-strings: value "利用者が断った" — sent to the artifact frame (docs/design/scratch-apps.md); compared by the artifact's code
 export const DECLINED = "利用者が断った";
@@ -61,9 +67,10 @@ export function parseNavigateRequest(data: unknown): string | null {
   return view && viewPath(view) === path ? path : null;
 }
 
-export type ParsedRequest = { ok: true; req: BridgeRequest; confirm: boolean } | { ok: false; status: number; why: string };
+/** `pending`: the answer may take a while, so the screen says so at once (true only for the report query POST, which shows no dialog). */
+export type ParsedRequest = { ok: true; req: BridgeRequest; confirm: boolean; pending: boolean } | { ok: false; status: number; why: string };
 
-/** Checks a posted message: a path under `/api/` that does not climb out of it; a GET is read, a write is confirmed first. */
+/** Checks a posted message: a path under `/api/` that does not climb out of it; a GET is read, a write is confirmed first (but see `BRIDGE_QUERY_PATH`). */
 // ui-strings: value "要求の形が違います" "パスが長すぎます" "/api/ の下だけを読めます" "パスに空白・制御文字・# は使えません" "パスを読めません" "パスに使えない文字があります" "パスの形が違います" "取り次ぎでは refresh（GitHub からの取り込み）を使えません" "本文を JSON にできません" — API errors handed to the artifact's code, not switched (docs/design/ui-language.md)
 export function parseBridgeRequest(data: unknown): ParsedRequest {
   // every `why` here, and the limiter's error below, is sent to the artifact frame as an API error, like the daemon's own errors
@@ -97,7 +104,7 @@ export function parseBridgeRequest(data: unknown): ParsedRequest {
   }
   if (called !== decoded) return bad("パスの形が違います");
   if (q >= 0 && new URLSearchParams(path.slice(q + 1)).has("refresh")) return bad("取り次ぎでは refresh（GitHub からの取り込み）を使えません");
-  if (method === "GET") return { ok: true, req: { type: "switchboard-api", id: d.id, method, path }, confirm: false };
+  if (method === "GET") return { ok: true, req: { type: "switchboard-api", id: d.id, method, path }, confirm: false, pending: false };
   if (BRIDGE_REFUSED.some((r) => r.test(decoded))) return { ok: false, status: 403, why: "この操作は使い捨ての画面からはできません" };
   // postMessage carries what JSON cannot (a cycle, a BigInt): refuse it here, before the confirm shows it
   try {
@@ -105,7 +112,10 @@ export function parseBridgeRequest(data: unknown): ParsedRequest {
   } catch {
     return bad("本文を JSON にできません");
   }
-  return { ok: true, req: { type: "switchboard-api", id: d.id, method, path, ...(d.body !== undefined ? { body: d.body } : {}) }, confirm: true };
+  const req: BridgeRequest = { type: "switchboard-api", id: d.id, method, path, ...(d.body !== undefined ? { body: d.body } : {}) };
+  // the report query reads, so it passes without a dialog (its answer is awaited, so the screen is told at once)
+  if (method === "POST" && path === BRIDGE_QUERY_PATH) return { ok: true, req, confirm: false, pending: true };
+  return { ok: true, req, confirm: true, pending: false };
 }
 
 /** At most `max` requests per `windowMs` (a sliding window); one per shown artifact. */
@@ -126,7 +136,7 @@ export class BridgeLimiter {
 export type BridgeDeps = {
   /** The windows of the frames this bridge answers; anything else posting is ignored. */
   frames: () => readonly unknown[];
-  /** Calls the API (a GET, or a write the person has let through). */
+  /** Calls the API (a GET, the report query POST, or a write the person has let through). */
   call: (req: BridgeRequest) => Promise<{ status: number; body: unknown }>;
   /** Shows the write to the person; true = 実行する. Called one at a time: the next waits until this one is closed. */
   confirm: (req: BridgeRequest) => Promise<boolean>;
@@ -164,8 +174,8 @@ export function createBridge(deps: BridgeDeps): (ev: { source: unknown; data: un
     if (!limiter.take(now())) return send(429, { error: `取り次ぎは ${BRIDGE_WINDOW_MS / 1000} 秒に ${BRIDGE_MAX} 件までです` });
     const p = parseBridgeRequest(d);
     if (!p.ok) return send(p.status, { error: p.why });
+    if (p.confirm || p.pending) deps.reply(ev.source, { type: "switchboard-api-pending", id });
     if (p.confirm) {
-      deps.reply(ev.source, { type: "switchboard-api-pending", id });
       const yes = await confirmInTurn(p.req).catch(() => false);
       if (!yes) return send(0, { error: DECLINED });
     }

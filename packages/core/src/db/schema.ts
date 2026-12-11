@@ -84,7 +84,7 @@ CREATE INDEX IF NOT EXISTS attachments_task ON attachments (task_id);
 CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, entry TEXT, mime TEXT NOT NULL,
   size INTEGER NOT NULL, removed_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-  app_days INTEGER NOT NULL DEFAULT 0, app_last_day TEXT, app_request_task_id TEXT
+  app_days INTEGER NOT NULL DEFAULT 0, app_last_day TEXT, app_request_task_id TEXT, pinned_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS artifacts_task ON artifacts (task_id);
 CREATE TABLE IF NOT EXISTS perf_samples (

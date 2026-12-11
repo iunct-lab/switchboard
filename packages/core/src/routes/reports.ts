@@ -13,10 +13,15 @@ const ReportQueryInput = z.object({
 export function reportsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | "cfg">): Routes {
   return {
     // Across Tasks, newest first: the HTML artifacts of every task and every artifact. Both read
-    // the same q / before / limit (acrossQuery) and the same query, so the two lists filter and page alike.
+    // the same q / before / workspaceId / limit (acrossQuery) and the same query, so the two lists filter and page alike.
     "/api/reports": (req) => {
       const o = acrossQuery(new URL(req.url), sc.db);
       return typeof o === "string" ? sc.bad(o) : sc.json(sc.db.listArtifactsAcross({ ...o, htmlOnly: true }));
+    },
+    // The pinned reports, in the order they were pinned. `workspaceId` keeps one workspace's Tasks; absent, every one.
+    "/api/reports/pinned": (req) => {
+      const workspaceId = new URL(req.url).searchParams.get("workspaceId") || undefined;
+      return sc.json(sc.db.listPinnedReports(workspaceId));
     },
     // A read-only query of the tables and columns a report may read. The body is `{ sql, params? }`. The answer is
     // `{ columns, rows }` (each row an array in the order of `columns`), or `{ error }` with 400, 403 or 500, with 422 and `limit` (time, rows, bytes or memory) when the query is over a limit,

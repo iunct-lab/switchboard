@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PBI lead time</title>
+<style>
+  body { margin: 0; padding: 16px; font: 15px/1.5 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; color: #1d1d1f; background: #fff; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  select, button { font: inherit; padding: 6px 10px; max-width: 100%; }
+  .note { font-size: 13px; color: #555; margin: 8px 0; }
+  .err { color: #b00020; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+  th, td { border-bottom: 1px solid #e5e5e5; padding: 6px 4px; text-align: left; overflow-wrap: anywhere; }
+  th { font-weight: 600; background: #f6f6f6; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main class="mock">
+<h1>PBI の掛かった時間</h1>
+<div class="bar">
+  <label>Workspace <select id="ws"></select></label>
+  <button id="reload" type="button">読み直す</button>
+</div>
+<p class="note" id="status">読み込んでいます…</p>
+<table>
+  <thead>
+    <tr><th style="width:24%">PBI</th><th style="width:30%">終わった日</th><th style="width:30%">掛かった時間</th><th style="width:16%" class="num">工程 Task</th></tr>
+  </thead>
+  <tbody id="rows"></tbody>
+</table>
+</main>
+<script>
+// The client from docs/design/scratch-apps.md, unchanged.
+function sbApi(path, method = "GET", body) {
+  return new Promise((resolve, reject) => {
+    const id = Math.random().toString(36).slice(2);
+    const timer = setTimeout(() => { removeEventListener("message", on); reject(new Error("Switchboard の画面の中で開いてください")); }, 3000);
+    function on(e) {
+      const d = e.data;
+      if (e.source !== parent || !d || d.id !== id) return;
+      if (d.type === "switchboard-api-pending") return clearTimeout(timer); // a write: the person is asked; wait for them
+      if (d.type !== "switchboard-api-result") return;
+      clearTimeout(timer); removeEventListener("message", on);
+      d.ok ? resolve(d.body) : reject(Object.assign(new Error((d.body && d.body.error) || "HTTP " + d.status), { status: d.status }));
+    }
+    addEventListener("message", on);
+    parent.postMessage({ type: "switchboard-api", id, method, path, body }, "*");
+  });
+}
+
+// One SELECT per question. A PBI is closed when one of its `complete` Tasks is done and finished. The elapsed time runs
+// from the first stage Task of the PBI to the end of the last closing one.
+const WORKSPACES_SQL = "SELECT id, name FROM workspaces ORDER BY name";
+const PBI_SQL = `
+WITH stage AS (
+  SELECT stage_issue AS pbi, MIN(created_at) AS first_at, COUNT(*) AS tasks
+  FROM tasks
+  WHERE workspace_id = ? AND stage_issue IS NOT NULL AND stage_action IS NOT NULL AND shadow_of IS NULL
+  GROUP BY stage_issue
+),
+closed AS (
+  SELECT stage_issue AS pbi, MAX(status_at) AS done_at
+  FROM tasks
+  WHERE workspace_id = ? AND stage_issue IS NOT NULL AND stage_action = 'complete'
+    AND status = 'done' AND outcome = 'finished' AND shadow_of IS NULL
+  GROUP BY stage_issue
+)
+SELECT c.pbi, c.done_at, c.done_at - s.first_at AS elapsed_ms, s.tasks
+FROM closed c JOIN stage s ON s.pbi = c.pbi
+ORDER BY c.done_at DESC`;
+
+const $ = (id) => document.getElementById(id);
+
+async function query(sql, params) {
+  const r = await sbApi("/api/reports/query", "POST", { sql, params });
+  return r.rows.map((row) => Object.fromEntries(r.columns.map((c, i) => [c, row[i]])));
+}
+
+function elapsedText(ms) {
+  const h = Math.floor(ms / 3600000);
+  if (h >= 24) return `${Math.floor(h / 24)} 日 ${h % 24} 時間`;
+  return `${h} 時間 ${Math.floor((ms % 3600000) / 60000)} 分`;
+}
+
+function cell(text, cls) {
+  const td = document.createElement("td");
+  if (cls) td.className = cls;
+  td.textContent = text;
+  return td;
+}
+
+// Counts the loads: an answer that comes back after a newer load began is dropped, so two Workspaces never share the table.
+let loads = 0;
+
+async function loadTable() {
+  const mine = ++loads;
+  const status = $("status");
+  const tbody = $("rows");
+  tbody.replaceChildren();
+  const ws = $("ws").value;
+  if (!ws) { status.textContent = "Workspace がありません"; return; }
+  status.textContent = "読み込んでいます…";
+  status.classList.remove("err");
+  try {
+    const rows = await query(PBI_SQL, [ws, ws]);
+    if (mine !== loads) return;
+    for (const r of rows) {
+      const tr = document.createElement("tr");
+      tr.append(cell("PBI " + r.pbi), cell(new Date(r.done_at).toLocaleDateString("ja-JP")), cell(elapsedText(r.elapsed_ms)), cell(String(r.tasks), "num"));
+      tbody.append(tr);
+    }
+    status.textContent = rows.length ? `閉じた PBI ${rows.length} 件（新しい順）` : "閉じた PBI はまだありません";
+  } catch (e) {
+    if (mine !== loads) return;
+    status.textContent = e.message;
+    status.classList.add("err");
+  }
+}
+
+async function start() {
+  try {
+    const list = await query(WORKSPACES_SQL, []);
+    const sel = $("ws");
+    for (const w of list) {
+      const o = document.createElement("option");
+      o.value = w.id;
+      o.textContent = w.name;
+      sel.append(o);
+    }
+    await loadTable();
+  } catch (e) {
+    $("status").textContent = e.message;
+    $("status").classList.add("err");
+  }
+}
+
+$("ws").addEventListener("change", loadTable);
+$("reload").addEventListener("click", loadTable);
+start();
+</script>
+</body>
+</html>

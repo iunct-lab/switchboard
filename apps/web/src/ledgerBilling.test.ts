@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { LedgerBilling, LedgerModelRow } from "@switchboard/protocol";
-import { billingChoices, billingLabel, billingRows, ledgerReadKey, modelRowKey, rowsFor } from "./ledgerBilling.ts";
+import { billingChoices, billingLabel, billingRows, costMark, ledgerReadKey, modelRowKey, rowsFor } from "./ledgerBilling.ts";
 
 const row = (billing: LedgerBilling, model = "claude-opus-5-5", costUsd = 1): LedgerModelRow => ({ runner: "claude", model, billing, tasks: 1, tokens: 10, costUsd, billedUsd: 0, unpriced: false, estimated: false });
 
@@ -31,6 +31,13 @@ test("rowsFor: the rows read for a period and billing kind are shown only under 
   expect(rowsFor(read, ledgerReadKey(30, "console"))).toEqual([]);
   expect(rowsFor(read, ledgerReadKey(7, ""))).toEqual([]);
   expect(rowsFor(null, ledgerReadKey(7, ""))).toEqual([]);
+});
+
+test("costMark: an estimate is marked 見立て, an unpriced row is marked unpriced (it wins), any other row has no mark", () => {
+  expect(costMark({ estimated: true, unpriced: false })).toBe("estimated");
+  expect(costMark({ estimated: false, unpriced: true })).toBe("unpriced");
+  expect(costMark({ estimated: true, unpriced: true })).toBe("unpriced");
+  expect(costMark({ estimated: false, unpriced: false })).toBeNull();
 });
 
 test("modelRowKey: an estimated row and another row with no model, same runner and kind, get different keys", () => {

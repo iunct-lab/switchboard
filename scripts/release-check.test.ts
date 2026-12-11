@@ -388,7 +388,9 @@ outsideTest("the check's daemon writes nothing of its own under the user's HOME 
     stdout: "pipe",
     stderr: "pipe",
   });
+  const errText = new Response(p.stderr).text();
   let out = "";
+  let err = "";
   const reader = p.stdout.getReader();
   const timer = setTimeout(() => p.kill("SIGKILL"), 60_000);
   try {
@@ -401,8 +403,10 @@ outsideTest("the check's daemon writes nothing of its own under the user's HOME 
     clearTimeout(timer);
     p.kill("SIGTERM");
     await p.exited;
+    err = await errText;
   }
-  expect(out).toContain("meta workspace");
+  const started = out.includes("meta workspace");
+  expect({ started, exit: started ? null : p.exitCode, signal: started ? null : p.signalCode, stderr: started ? "" : err.slice(-2000) }).toEqual({ started: true, exit: null, signal: null, stderr: "" });
   expect(existsSync(join(userHome, "Knowledge"))).toBe(false);
 }, 90_000);
 

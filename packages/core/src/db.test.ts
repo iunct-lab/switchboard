@@ -1,7 +1,7 @@
 // test-reads: packages/core/src/db/migrations/
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -1653,6 +1653,28 @@ test("snapshotBeforeMigrate: with less free disk than copyRoom needs it throws n
   const probe = new Database(path, { readonly: true }), need = copyRoom(probe); probe.close();
   await expect(snapshotBeforeMigrate(path, dir, new Date(), () => need - 1)).rejects.toThrow(/needs \d+ MB, \d+ MB free/);
   expect(readdirSync(join(dir, "snapshots"))).toEqual([]); expect((await snapshotBeforeMigrate(path, dir, new Date(), () => need))!.endsWith(".db.gz")).toBe(true);
+});
+
+test("snapshotBeforeMigrate with a stand-in: a migration whose stand-in file is in snapshots/ writes no copy and returns the stand-in's name; a missing one is copied as before; a missing one with too little disk throws", async () => {
+  const path = join(dir, "switchboard.db"); oldDb(path);
+  const standIn = "2026-12-10T19-08-45-000Z-before-e3ef30d.db.gz";
+  mkdirSync(join(dir, "snapshots"), { recursive: true });
+  await Bun.write(join(dir, "snapshots", standIn), "stands in for the copy from before the migration");
+  expect(await snapshotBeforeMigrate(path, dir, new Date("2026-12-10T19:09:00.000Z"), undefined, standIn)).toBe(standIn);
+  expect(readdirSync(join(dir, "snapshots"))).toEqual([standIn]); // no before-migrate copy was written
+  expect(needsMigration(path)).toBe(true); // the caller migrates next
+  new Db(path).close();
+  expect(needsMigration(path)).toBe(false);
+
+  const other = join(dir, "other"); mkdirSync(other); oldDb(join(other, "switchboard.db"));
+  const missing = "2026-12-10T19-08-45-000Z-before-gone.db.gz";
+  expect(await snapshotBeforeMigrate(join(other, "switchboard.db"), other, new Date("2026-12-10T19:09:00.000Z"), undefined, missing)).toMatch(/-before-migrate\.db\.gz$/);
+  expect(readdirSync(join(other, "snapshots")).some((n) => n.endsWith("-before-migrate.db.gz"))).toBe(true);
+
+  const short = join(dir, "short"); mkdirSync(short); oldDb(join(short, "switchboard.db"));
+  const probe = new Database(join(short, "switchboard.db"), { readonly: true }), need = copyRoom(probe); probe.close();
+  await expect(snapshotBeforeMigrate(join(short, "switchboard.db"), short, new Date(), () => need - 1, missing)).rejects.toThrow(/needs \d+ MB, \d+ MB free/);
+  expect(existsSync(join(short, "snapshots")) ? readdirSync(join(short, "snapshots")) : []).toEqual([]);
 });
 
 test("a Db opened with a longer busyTimeoutMs waits out another connection's write lock held past the default 5 s", async () => {

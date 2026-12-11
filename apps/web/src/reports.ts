@@ -31,8 +31,8 @@ export function artifactMeta(r: Pick<ReportRow, "kind" | "mime" | "updatedAt" | 
   return `${kindLabel(r)} · ${reportMeta(r)}`;
 }
 
-/** A read of a list across Tasks: the page size, the words to filter by, and the previous page's last id. */
-export type AcrossQuery = { limit?: number; q?: string; before?: string };
+/** A read of a list across Tasks: the page size, the words to filter by, the previous page's last id, and the header's Workspace (none = every one). */
+export type AcrossQuery = { limit?: number; q?: string; before?: string; workspaceId?: string };
 
 /** The query string of a read across Tasks; the words are trimmed and left out when blank. */
 export function acrossParams(o: AcrossQuery): string {
@@ -41,6 +41,7 @@ export function acrossParams(o: AcrossQuery): string {
   const q = o.q?.trim();
   if (q) p.set("q", q);
   if (o.before) p.set("before", o.before);
+  if (o.workspaceId) p.set("workspaceId", o.workspaceId);
   const s = p.toString();
   return s ? `?${s}` : "";
 }

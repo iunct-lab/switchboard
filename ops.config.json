@@ -93,6 +93,7 @@
       "docs/design/releases-and-rescue.md",
       "docs/design/schedule-samples.md",
       "docs/design/scratch-apps.md",
+      "docs/design/scratch-apps/pbi-lead-time.html",
       "docs/design/secret-guard.md",
       "docs/design/self-dev.md",
       "docs/design/shared-tmp-guard.md",

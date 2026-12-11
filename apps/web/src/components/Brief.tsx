@@ -15,7 +15,7 @@ import { EffortSelect } from "./EffortSelect.tsx";
 import { AttachmentGallery } from "./Attachments.tsx";
 import { firstInstruction, foldTranscript } from "../transcript.ts";
 import { HumanEvalForm, humanEvalKey } from "./HumanEvalForm.tsx";
-import { humanAnswerMark, humanLabel, judgeAverage, judgeRows, metricRows, modelsLabel } from "../evals.ts";
+import { humanAnswerMark, humanLabel, judgeAverage, judgeMin, judgeRows, metricRows, modelsLabel } from "../evals.ts";
 import { jstDateTime } from "../time.ts";
 import { t } from "../i18n.ts";
 import { modelSuggestionNote } from "../routingNote.ts";
@@ -171,6 +171,7 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
   // Another task's counts never show under this one: cleared on a task change, and a response for an earlier request is dropped.
   const [evals, setEvals] = useState<TaskEvals | null>(null);
   const answerMark = humanAnswerMark(evals?.human);
+  const judgeLow = evals ? judgeMin(evals) : null;
   const evalsSeq = useRef(0);
   // 再評価: asked in the background; this task's evals.updated (→ evalsRev) brings the new row — also after a
   // failed scoring, which the daemon announces the same way. The timer is the way out if that message never comes.
@@ -532,7 +533,13 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
             <div className="kv" style={{ marginTop: 8 }}>
               <span>{t(m.rubric)}</span>
               <span className="num">
-                {judging ? t(m.judging) : evals.judge ? t(m.judgeAverage, { avg: judgeAverage(evals) ?? "-", by: evals.judge.by, rubric: evals.judge.rubric }) : t(m.notJudged)}{" "}
+                {judging ? t(m.judging) : evals.judge ? (
+                  <>
+                    {t(m.judgeAverage, { avg: judgeAverage(evals) ?? "-" })}{" "}
+                    <span className={judgeLow !== null && judgeLow <= 2 ? "judge-min warn" : "judge-min"}>{judgeLow ?? "-"}</span>{" "}
+                    {t(m.judgeAverageTail, { by: evals.judge.by, rubric: evals.judge.rubric })}
+                  </>
+                ) : t(m.notJudged)}{" "}
                 <button className="ghost" disabled={busy || judging} onClick={rejudge} title={t(m.rejudgeTitle)}>
                   {t(m.rejudge)}
                 </button>

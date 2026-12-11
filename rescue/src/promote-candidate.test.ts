@@ -7,13 +7,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeF
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { commitFile, daemonSource, freePort, makeRepo } from "./fixture.ts";
-import { promote, snapshotDb, tryCandidate, type Ctx } from "./promote.ts";
+import { prepareCandidateHome, promote, snapshotDb, tryCandidate, type Ctx } from "./promote.ts";
 import { buildRelease, readHistory, switchTo } from "./releases.ts";
 import { Supervisor } from "./supervisor.ts";
 
 let f: Awaited<ReturnType<typeof makeRepo>>;
 let ctx: Ctx;
 let home: string;
+/** What promoteHeld does before the candidate: its home made, and the snapshot's copy of the database moved into it. */
+const snapshotIntoCandidate = (label: string) => snapshotDb(home, label, undefined, undefined, undefined, undefined, join(prepareCandidateHome(home), "switchboard.db"));
 const saved = { knowledge: process.env.SWITCHBOARD_KNOWLEDGE, db: process.env.SWITCHBOARD_DB };
 
 const newDb = (path: string) => {
@@ -51,7 +53,8 @@ test("the candidate's Knowledge folder is inside its throwaway home", async () =
   // sb-rescue's own value, and the default the candidate would take from a home that is no temp folder, are the user's notes
   process.env.SWITCHBOARD_KNOWLEDGE = join(home, "the-users-Knowledge");
   try {
-    const reason = await tryCandidate(ctx, sha, await snapshotDb(home, "knowledge"), 8000);
+    await snapshotIntoCandidate("knowledge");
+    const reason = await tryCandidate(ctx, sha, 8000);
     expect(/KNOWLEDGE=(.*)/.exec(reason ?? "")?.[1]).toBe(join(home, `candidate-${process.pid}`, "Knowledge"));
   } finally {
     delete process.env.SWITCHBOARD_KNOWLEDGE;
@@ -65,7 +68,8 @@ test("a candidate home left under this process id by a killed run does not stop 
   try {
     const sha = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("same-pid"), "same pid");
     await buildRelease(f.repo, sha, home);
-    expect(await tryCandidate(ctx, sha, await snapshotDb(home, "same-pid"), 8000)).toBeNull();
+    await snapshotIntoCandidate("same-pid");
+    expect(await tryCandidate(ctx, sha, 8000)).toBeNull();
   } finally {
     rmSync(left, { recursive: true, force: true });
   }
@@ -95,12 +99,12 @@ test("with SWITCHBOARD_DB set, checking a candidate leaves the live database as 
   try {
     const sha = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("moved-db"), "moved db");
     await buildRelease(f.repo, sha, home);
-    const snapshot = await snapshotDb(home, "moved-db");
+    await snapshotIntoCandidate("moved-db");
     const after = new Database(live);
     after.exec("insert into notes values ('written after the snapshot')");
     after.close();
     const inode = statSync(live).ino;
-    expect(await tryCandidate(ctx, sha, snapshot, 8000)).toBeNull();
+    expect(await tryCandidate(ctx, sha, 8000)).toBeNull();
     const db = new Database(live, { readonly: true });
     const rows = db.query("select name from notes").all();
     db.close();
