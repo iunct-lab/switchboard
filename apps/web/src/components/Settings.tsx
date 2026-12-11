@@ -8,7 +8,7 @@ import { type SettingsResponse } from "../api/settings.ts";
 import { type WorkspaceClone } from "../api/workspaces.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { optionText, taskModelOptions } from "../modelOptions.ts";
-import { AutoDirectToggle, DevelopSelfToggle } from "./SettingsToggles.tsx";
+import { AlternateDriveToggle, AutoDirectToggle, DevelopSelfToggle } from "./SettingsToggles.tsx";
 import { LoginSettings } from "./LoginSettings.tsx";
 import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ReleaseAutoFields } from "./ReleaseAutoFields.tsx";
@@ -264,8 +264,15 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         {/* the limit of Tasks running at once: over it a Task waits for a run slot; the daemon starts the waiting ones as soon as it is raised */}
         <NumberField label={t(settings.maxRunnersLabel)} hint={t(settings.maxRunnersHint)} value={s.maxRunners} def={d.maxRunners} min={MAX_RUNNERS.min} max={MAX_RUNNERS.max} disabled={saving} onSave={(v) => save({ maxRunners: v })} />
         <div className="muted">{t(settings.maxRunnersHint)}</div>
-        <AutoDirectToggle checked={s.autoDirect} disabled={saving} onChange={(on) => void save({ autoDirect: on })} />
-        <DefaultNote on={d.autoDirect} />
+        {/* each toggle with its note in its own block: the note is inline, so the next toggle would run on in its line */}
+        <div>
+          <AutoDirectToggle checked={s.autoDirect} disabled={saving} onChange={(on) => void save({ autoDirect: on })} />
+          <DefaultNote on={d.autoDirect} />
+        </div>
+        <div>
+          <AlternateDriveToggle checked={s.alternateDrive} disabled={saving} onChange={(on) => void save({ alternateDrive: on })} />
+          <DefaultNote on={d.alternateDrive} />
+        </div>
         {reset.sweep}
       </SettingsCard>
       {/* the tunables: saved on blur / Enter; 既定に戻す puts back the values this card shows (RESETTABLE_CARDS) */}

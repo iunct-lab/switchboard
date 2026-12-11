@@ -17,6 +17,9 @@ import { GrantQueries } from "./grants.ts";
 export const taskDurationSql = (idColumn: string): string =>
   `MAX(COALESCE((SELECT ts FROM events e WHERE e.task_id = ${idColumn} AND substr(e.json, 1, 14) <> '{"t":"status",' ORDER BY e.seq DESC LIMIT 1), (SELECT MAX(ts) FROM events e WHERE e.task_id = ${idColumn}), t.updated_at) - t.created_at, 0)`;
 
+/** The start of the processReason of a Task that the `alternateDrive` setting chose its process for (startStage in server/start.ts). */
+export const ALTERNATE_MARK = "設定で交互: ";
+
 /** A Task waiting for a free run slot: idle with `queued_at` set. */
 const QUEUED_SQL = "(status = 'idle' AND queued_at IS NOT NULL)";
 
@@ -76,6 +79,13 @@ export class TaskQueries extends GrantQueries {
   getTaskProvenance(id: string): Provenance | null {
     const r = this.sqlite.query("SELECT provenance FROM tasks WHERE id = ?").get(id) as { provenance: string | null } | null;
     return r?.provenance ? safeJson<Provenance | null>(r.provenance, null) : null;
+  }
+
+  /** The process id of the newest Task that the `alternateDrive` setting chose (its processReason starts with ALTERNATE_MARK); null = none yet. */
+  lastAlternatedProcess(): "p4-drive" | "p0-pipeline" | null {
+    // rowid breaks a tie on created_at: one queue pass can start two in the same millisecond, and the one inserted last is the last turn
+    const r = this.sqlite.query("SELECT json_extract(provenance, '$.process.id') AS id FROM tasks WHERE json_extract(provenance, '$.processReason') LIKE ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(`${ALTERNATE_MARK}%`) as { id: string | null } | null;
+    return r?.id === "p4-drive" || r?.id === "p0-pipeline" ? r.id : null;
   }
 
   /**

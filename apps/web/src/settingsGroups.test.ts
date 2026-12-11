@@ -122,7 +122,7 @@ describe("SETTINGS_GROUPS", () => {
     // (maxRunners was saved by its own component before and is a box of バックログを進める now)
     // (the review's rows save in ReviewJobCells.tsx; recheckRunner, reviewModel and reviewEffort were added with them)
     const keys = new Set([...(source + reviewCells).matchAll(/save\(\{ ?(\w+):/g)].map((m) => m[1]));
-    expect([...keys].sort()).toEqual(["autoDirect", "autoResume", "autoStart", "bedrock", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "titles"]);
+    expect([...keys].sort()).toEqual(["alternateDrive", "autoDirect", "autoResume", "autoStart", "bedrock", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "titles"]);
   });
 
   test("レビュー is a row of どの仕事をどのランナーで and saves reviewRunner with its two choices", () => {
