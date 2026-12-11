@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterTime, appBoard, claim, ghBoard, ghMaterial, holder, judge, lastClaim, overlap, prereqVerdict, readOthers, release, releaseArgs, releaseBody, STALE_HOURS, storedMaterial, turnsAhead, waitConditions, waitsOnlyForCheck, type Work } from "./parallel-guard";
 import { linkedIssues } from "./task-paths";
 import { pathsIn } from "../ops-kit/src/task-paths";
+import { sharedFilesOf } from "../ops-kit/src/config";
 import type { StoredRecords } from "../ops-kit/src/backlog-client";
 import { readProgressTable } from "../packages/core/src/pbi-progress.table";
 
@@ -1079,6 +1080,13 @@ describe("parallel-guard shared files", () => {
     // my directory meets the other's shared file and another file under it: the second one still holds
     const dir = judge({ paths: ["packages/core/src/"] }, [other([server, asks])], now, [server]);
     expect([dir.verdict, dir.blocking.map((h) => h.path), dir.shared!.map((h) => h.path)]).toEqual(["defer", [asks], [server]]);
+  });
+
+  test("this repository's sharedFiles lets two Tasks that both name only the stylesheet go, and reports it as shared", () => {
+    const styles = "apps/web/src/styles.css";
+    const shared = sharedFilesOf(import.meta.dir);
+    expect(shared).toContain(styles);
+    expect(judge({ paths: [styles] }, [other([styles])], now, shared)).toEqual({ verdict: "go", blocking: [], stale: [], shared: [{ ref: "Task #60", path: styles, updatedAt: fresh }] });
   });
 
   test("the guard's verdict from the stored records carries the app's list", async () => {

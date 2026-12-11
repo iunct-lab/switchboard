@@ -217,6 +217,20 @@ describe("jobs", () => {
     expect(await run(`echo 'not json' > "$J/result.json"`)).toMatchObject({ result: null });
   });
 
+  test("a local-ci job's result keeps the tests its pass ran: a list of files, or null for every test", async () => {
+    const H = "a".repeat(40);
+    const B = "b".repeat(40);
+    const run = async (script: string) => {
+      const { deps, ended } = fake(script);
+      requestJob(deps, local());
+      return ended;
+    };
+    expect(await run(`printf '{"head":"${H}","base":"${B}","ci":{"outcome":"pass","tests":["scripts/local-ci.test.ts"]}}' > "$J/result.json"`)).toMatchObject({ status: "pass", result: { ci: { outcome: "pass", tests: ["scripts/local-ci.test.ts"] } } });
+    expect(await run(`printf '{"head":"${H}","base":"${B}","ci":{"outcome":"pass","tests":null}}' > "$J/result.json"`)).toMatchObject({ status: "pass", result: { ci: { outcome: "pass", tests: null } } });
+    // a record from before the list was written has none: no tests key, not an empty list
+    expect((await run(`printf '{"head":"${H}","base":"${B}","ci":{"outcome":"pass"}}' > "$J/result.json"`)).result?.ci).toEqual({ outcome: "pass" });
+  });
+
   test("a result collected after the daemon restarted is taken into the aborted job", () => {
     const dir = join(root, "jobs-late");
     rmSync(dir, { recursive: true, force: true });

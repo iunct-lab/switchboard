@@ -14,9 +14,17 @@ export interface MergeRecords {
   direct: boolean;
 }
 
+/** The list of tests a local CI pass leaves (`result.ci.tests`) is not read by a verdict: each run of a PR would carry its list on every read. The app keeps it. */
+function withoutTests<T extends { result: Job["result"] }>(j: T): T {
+  const ci = j.result?.ci;
+  if (!j.result || !ci || !("tests" in ci)) return j;
+  const { tests: _tests, ...rest } = ci;
+  return { ...j, result: { ...j.result, ci: rest } };
+}
+
 export function mergeRecordsOf(db: Pick<Db, "jobsOf" | "hasMergeGrant" | "getTask" | "createdPullsOf">, q: { repo: string; prs: number[]; taskId?: string; head?: string }): MergeRecords {
   const repo = q.repo.toLowerCase();
-  const jobs = db.jobsOf(repo, q.prs).map(({ summary: _summary, cwd: _cwd, ...rest }) => rest);
+  const jobs = db.jobsOf(repo, q.prs).map(({ summary: _summary, cwd: _cwd, ...rest }) => withoutTests(rest));
   const pr = q.prs[0];
   const granted = q.taskId && q.head && pr !== undefined ? db.hasMergeGrant(q.taskId, repo, "answer", pr, q.head) : null;
   const direct = !!q.taskId && pr !== undefined && db.getTask(q.taskId)?.stage?.action === "direct" && db.createdPullsOf(q.taskId).some((c) => c.repo.toLowerCase() === repo && c.number === pr);
@@ -75,7 +83,7 @@ export function mergeHistoryOf(db: Pick<Db, "jobsOf" | "ownerMergeGrantsOf" | "f
   const numbers = [...touched].sort((a, b) => a - b);
   const runners = new Map<string, string | null>();
   const runnerOf = (taskId: string) => (runners.has(taskId) ? runners.get(taskId)! : (runners.set(taskId, db.getTask(taskId)?.runner ?? null), runners.get(taskId)!));
-  const jobs = db.jobsOf(repo, numbers).map(({ summary: _summary, cwd: _cwd, ...rest }) => ({ ...rest, taskRunner: runnerOf(rest.taskId) }));
+  const jobs = db.jobsOf(repo, numbers).map(({ summary: _summary, cwd: _cwd, ...rest }) => ({ ...withoutTests(rest), taskRunner: runnerOf(rest.taskId) }));
   const comments: BacklogCommentData[] = [];
   for (const s of sources.values()) {
     for (const r of db.listBacklogRecords(s, "comment")) {

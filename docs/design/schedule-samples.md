@@ -283,7 +283,7 @@ steps of the `pbi-complete` skill, and a repair Task for a line that failed. It 
     | {number, title, lines: [.postMerge[] | {n, kind, after, text}]}]' > "$W/checking.json"
   ```
   With no item, report that nothing is being checked and end. A line that also carries a user-check mark is not in
-  `postMerge` (it is the person's to answer), and a PBI that is not `checking` is not touched.
+  `postMerge` (it is the person's to answer), and a PBI that is not `checking` is not touched. The `（マージの後: <種類>）` lines that a check before closing (step 6 of `pbi-complete`) marks are collected and checked here in the same way.
 - **Check each line by the command of its own check** (the part of the line after `検証:`), never by a script written
   for the run. Read the PBI's body (`ops-kit backlog view <n> --workspace "$WS" --fresh`) for the rest of the line.
   A line whose check names no command cannot be checked: leave it (see "A line that could not be checked").
@@ -306,7 +306,8 @@ steps of the `pbi-complete` skill, and a repair Task for a line that failed. It 
     with that reason, so the report names it on every run until its date is fixed.
 - **A met line** is ticked (`- [x]`) in the PBI's body, with the proof at the end of the line: the command and its
   output, the URL of the picture. Only a line with proof is ticked. A PBI whose criteria are all ticked and which has
-  no user check left is closed by step 6 of `pbi-complete`; one with a user check left is set to In review (if it
+  no user check left is closed by step 6 of `pbi-complete`, from its item 2 on (the lines the check before closing
+  confirmed are not confirmed again); one with a user check left is set to In review (if it
   is not already) and stays open. The PBI's
   `## 結果` is written as that step says.
 - **An unmet line** is not ticked. Write a comment `## 確認の結果` on the PBI: what was done and how it differed from

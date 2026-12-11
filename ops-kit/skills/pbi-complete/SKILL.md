@@ -189,10 +189,22 @@ Task の外では監督者を直接回す。
 
 ## 6. PBI を閉じる
 
-1. 受け入れ条件の各行を `- [x]` にし、行末に証跡の在りか（`issue-workflow` の記録の義務 4。満たせなかった行も、在りかを書けない行としてそこに従う）。`（利用者確認: …）` と確かめていない `（マージの後: …）` の行は除く（4）
-2. `## 結果`（1 と一緒に書く）: 受け入れ条件ごとの検証、レビュー件数、Story Points の妥当性、残したもの（Issue 番号）
+PBI の PR が全部マージされた後、閉じる前に、受け入れ条件の確認を必ず通す（どの PBI でも。Story Points・Task の数・行の種類で省かない）。確認中から戻った PBI（対象の行が全部、確認の記録 ` — 確認: job#` つきの `- [x]`）は繰り返さず 6-2 へ。
+
+- (a) `ops-kit backlog view <PBI> --fresh` の後 `ops-kit pbi-confirm lines <PBI>`。exit 0 → (c)（`--job` 無し）。3 → (b)。2 → 原因を直して (a)
+- (b) マージ後の main の新しい clone（レビューの clone と同じ作り方と `<依存の準備>`）で `ops-kit pbi-confirm prep <PBI> --cwd <clone>`。exit 0 → (c)（`--job` 無し）。2 → (a)。3 → 下
+<!-- when task=in -->
+出力の `ops-kit job request review <PBI> --as confirm …` を打ち、`job#<id>` を止まりの理由（reason `depends`）に書いてターンを終える。再開したら (c) を `--job <id>` で。
+<!-- end when -->
+<!-- when task=out -->
+アプリの Task の外では確認の仕事を頼めない。PBI は閉じずに、Task で頼み直すと報告する。
+<!-- end when -->
+- (c) `ops-kit pbi-confirm apply <PBI>`。exit 0 → 6-2 へ。1 → 起票された不備の Task（出力に番号。無ければ引数を直して (c) をやり直す）を `pbi-to-tasks` で触る場所まで書いて実装・マージし（上の 4・5）、(a) から。3 → `（マージの後:` の行だけなら確認中として 6-4 へ。印の無い確かめられない行は、自分で検証を実行してコマンドと出力を PBI のコメントに残し (a) から。2 → 出力の理由を読み、結果が揃っていなければ (b) から
+
+1. 受け入れ条件のチェックと行末の証跡は `ops-kit pbi-confirm apply` が書く（確認の仕事の記録を指す）。自分では書かない。`（利用者確認: …）` の行は今どおり
+2. `## 結果`: 受け入れ条件ごとの検証、レビュー件数、Story Points の妥当性、残したもの（Issue 番号）
 3. 認証の値の後からの検査（`ops-kit scan-issues`）は PBI を閉じるたびには走らせない（`issue-workflow` の「Issue・PR・コメントに書かない値」の「後からの検査」）
-4. 確認中（`issue-workflow` の「マージの後の行」）なら閉じず Status を `In review` にして終える。マージの後の行は、この Task では確かめに行かない（`issue-workflow` の「確認中の行を確かめる者と、満たさなかったとき」）。利用者の確認待ちの項目があれば Status は In review のまま open。確認待ちは `ops-kit backlog list --label needs-decision --fresh` で PBI と その Task を探す（`## 判断待ち` に回答が無いもの）と、PBI の受け入れ条件に `- [ ]` のまま残っている `（利用者確認: …）` の行（`issue-workflow` の「利用者確認の項目」。「判断待ちへの回答で確かめる行」は、名指しした判断待ちが全部回答済みならその決まりでチェックして確認待ちに数えない）。どちらも無く、1 で在りかの無い行（満たせなかった行を含む）が残っておらず、Task も全部閉じていれば `ops-kit backlog edit <PBI> --state closed`、`ops-kit backlog set <PBI> Status Done`（マージした PR の Task が open のままなら、先に `review-triage-and-merge` の 6 の 1 のとおり閉じる。PR が `Refs #<Task>` の Task は閉じず、Status を `In progress` に戻して、残りの手順を終えてから PBI を閉じる）。`## 回答` に「違う」の理由があれば、それを直す Task を切る（`pbi-to-tasks`）
+4. 確認中（`issue-workflow` の「マージの後の行」）なら閉じず Status を `In review` にして終える。マージの後の行は、この Task では確かめに行かない（`issue-workflow` の「確認中の行を確かめる者と、満たさなかったとき」）。利用者の確認待ちの項目があれば Status は In review のまま open。確認待ちは `ops-kit backlog list --label needs-decision --fresh` で PBI と その Task を探す（`## 判断待ち` に回答が無いもの）と、PBI の受け入れ条件に `- [ ]` のまま残っている `（利用者確認: …）` の行（`issue-workflow` の「利用者確認の項目」。「判断待ちへの回答で確かめる行」は、名指しした判断待ちが全部回答済みならその決まりでチェックして確認待ちに数えない）。どちらも無く、受け入れ条件の行が全部 `- [x]` で（(c) の apply が exit 0。確認中の行は後から確かめてチェックされた）、Task も全部閉じていれば `ops-kit backlog edit <PBI> --state closed`、`ops-kit backlog set <PBI> Status Done`（マージした PR の Task が open のままなら、先に `review-triage-and-merge` の 6 の 1 のとおり閉じる。PR が `Refs #<Task>` の Task は閉じず、Status を `In progress` に戻して、残りの手順を終えてから PBI を閉じる）。`## 回答` に「違う」の理由があれば、それを直す Task を切る（`pbi-to-tasks`）
 5. 元要望 Issue の `## 派生 PBI` の行に Done と書き、派生が全部 Done ならその Issue も閉じる（`ops-kit backlog edit <req> --state closed`）。要望の `## 出典` の経路が「公開側 Issue <URL>」なら、派生が全部 Done（か「やらない」）になったとき、公開側の Issue に結果を 3 行（何が変わったか / それを含む公開側の同期の PR か「まだ同期されていない」/ やらないならその理由）書いて閉じる（`gh issue close <URL> --reason completed`。やらないなら `--reason "not planned"`）。Private の Issue の番号・URL・内部の情報は書かない
 6. `<guard> release <PBI> "完了"`（並列ガードを使ったとき。閉じないで終わるときも理由を書いて release する。外さないと次の /pbi-complete が止まる）。PBI の worktree を `git worktree remove`、この PBI で作ったスクラッチ（`mktemp -d` が返した実際のパス）だけを `rm -rf`（glob は並行している別のセッションのものも消す）。**main の作業ツリーの更新は `ops-kit pull-main`**（pull できなければ理由の 1 行を報告の `main:` に書く）。CLAUDE.md が既定を変えている（再起動するので利用者の OK を取る、など）ならそれに従い、OK 待ちなら走らせない。動いているコードの更新（昇格・再起動）は CLAUDE.md が書く手順に従い、再起動するなら利用者の OK を取ってから
 
@@ -201,7 +213,7 @@ Task の外では監督者を直接回す。
 ```
 PBI #<n>「<題>」: Task <k> 件 → PR #a, #b, #c をマージ（main <sha>）
 | Task | PR | レビュー | 修正 / Issue 化 / 対処不要 |
-受け入れ条件: <満たした n / 全 m>。未達: <行と理由>
+受け入れ条件: <確認済み n / 全 m（apply の job#）>。未達: <行と理由>
 確認中: マージの後の行 <n> 件（<種類>）。確認中でなければこの行は書かない
 残したもの: #.., #..（Issue 化した指摘）
 後回し: #<Task>（<理由>。再開の条件）/ なし

@@ -1,6 +1,6 @@
 // test-reads: none
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Job, Task } from "@switchboard/protocol";
@@ -86,6 +86,42 @@ describe("/api/jobs recheck", () => {
       expect(first.head).toBeTruthy();
       expect(second.head).toBe(first.head);
       expect(core.db.getJob(first.id)!.head).toBe(second.head);
+    } finally {
+      await core.stop();
+    }
+  }, 20000);
+});
+
+// A confirm (`as: "confirm"`) through the daemon's route: its pr is the PBI's number, its output's `### Lines` is kept as the job's result.
+describe("/api/jobs confirm", () => {
+  test("a confirm is the main reviewer's unless the runner is named, its lines are kept as the result, and no review result is recorded", async () => {
+    const home = join(root, "home-confirm");
+    const out = join(root, "confirm-out.md");
+    writeFileSync(out, ["[codex] confirm", "", "### Lines", "- 1: confirmed — `a.test.ts` の 3 pass", "- 2: unmet — 文が無い", "- 3: cannot — [画面] 撮れない", ""].join("\n"));
+    const core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["sh", "-c", `cat '${out}' > "$JOB_OUT"`], tail: "" }) });
+    try {
+      core.db.insertTask(claudeTask("t-confirm"));
+      const base = `http://127.0.0.1:${core.server.port}`;
+      const ask = async (extra: Record<string, unknown> = {}) => {
+        const r = await fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify({ kind: "review", taskId: "t-confirm", pr: 7761, cwd: repo, promptFile: "prompt.md", outFile: "out-confirm.md", as: "confirm", ...extra }) });
+        expect(r.status).toBe(202);
+        const job = (await j(r)) as Job;
+        for (let i = 0; i < 100 && core.db.getJob(job.id)!.status === "running"; i++) await Bun.sleep(20);
+        return core.db.getJob(job.id)!;
+      };
+      // no runner named: the main reviewer (codex for a claude Task under the default setting)
+      const plain = await ask();
+      expect(plain).toMatchObject({ as: "confirm", pr: 7761, runner: "codex", status: "pass" });
+      expect(plain.result?.confirm).toEqual({ lines: [{ n: 1, verdict: "confirmed", where: "`a.test.ts` の 3 pass" }, { n: 2, verdict: "unmet", where: "文が無い" }, { n: 3, verdict: "cannot", where: "[画面] 撮れない" }] });
+      // the output's lines are not a review: no findings, no `review` result
+      expect(plain.result?.review).toBeUndefined();
+      expect(readFileSync(join(repo, "out-confirm.md"), "utf8")).toContain("### Lines");
+      // another runner is accepted by name, as attack is: a confirm is not a stand-in that needs a reason on record
+      const named = await ask({ runner: "claude" });
+      expect(named).toMatchObject({ as: "confirm", runner: "claude", status: "pass" });
+      expect(named.result?.confirm?.lines).toHaveLength(3);
+      // both are kept under the PBI's number
+      expect(core.db.jobsOf("acme/app", [7761]).length).toBe(2);
     } finally {
       await core.stop();
     }

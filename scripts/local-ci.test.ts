@@ -1152,6 +1152,51 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
         expect(lines.join("\n")).toContain("仕事の記録に結果を残せない");
       });
     });
+
+    // the checkout names its steps: the test step is told by its run, as the narrowing tells it
+    const step = (run: string, name = "Test") => ({ name, run, code: 0, seconds: 1, tail: "" });
+    const chosen = (files: string[] | null) => ({ files, total: 600, reason: "変更から選んだ" });
+
+    test("a pass leaves the tests its test step ran in ci.tests: the selection's files when the step ran them, null when the step ran every test", async () => {
+      await withJob(async (dir) => {
+        const d = x();
+        const files = ["scripts/local-ci.test.ts", "packages/core/src/jobs.test.ts"];
+        const [narrowed] = narrowTestStep([{ name: "Test", run: "bun test" }], files);
+        expect(await notify(t, pass({ results: [step(narrowed!.run)], selection: chosen(files) }), d, async () => undefined)).toBe(true);
+        expect(written(dir)).toEqual({ head: SHA, base: BASE, ci: { outcome: "pass", tests: files } });
+        // --all: no selection, the step ran every test
+        expect(await notify(t, pass({ results: [step("bun test")] }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "pass", tests: null });
+        // a selection that could not judge runs every test
+        expect(await notify(t, pass({ results: [step("bun test")], selection: { ...chosen(null), unjudged: true } }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "pass", tests: null });
+        // a selection that chose no file: the step ran nothing, an empty list
+        const [none] = narrowTestStep([{ name: "Test", run: "bun test" }], []);
+        expect(await notify(t, pass({ results: [step(none!.run)], selection: chosen([]) }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "pass", tests: [] });
+      });
+    });
+
+    test("no ci.tests (no record, not an empty list) for a fail, a run without the test step, a step that ran something else than the record would say, and a pass that took known failures off", async () => {
+      await withJob(async (dir) => {
+        const d = x();
+        const files = ["a.test.ts"];
+        const [narrowed] = narrowTestStep([{ name: "Test", run: "bun test" }], files);
+        expect(await notify(t, pass({ ok: false, results: [step(narrowed!.run)], selection: chosen(files) }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "fail" });
+        expect(await notify(t, pass({ results: [step("bun run typecheck", "bun test")], selection: chosen(files) }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "pass" });
+        // a step named bun test whose run is narrower than every test is not recorded as every test
+        expect(await notify(t, pass({ results: [step("bun test packages/a", "bun test")] }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "pass" });
+        // the step ran other files than the selection names
+        expect(await notify(t, pass({ results: [step("bun test './b.test.ts'")], selection: chosen(files) }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "pass" });
+        // a pass only because registered failures were taken off: a file in the list failed
+        expect(await notify(t, pass({ results: [step("bun test")], known: { subtracted: [{ test: "a.test.ts > x", issue: 1, until: "2099-01-01" }], expired: [] } }), d, async () => undefined)).toBe(true);
+        expect(written(dir).ci).toEqual({ outcome: "pass" });
+      });
+    });
   });
 
   test("resolveTarget: default, --repo, and the TargetError cases", async () => {
@@ -2172,7 +2217,7 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
           delete process.env.J;
           const done = await collect(r77);
           expect(done.code).toBe(0);
-          expect(JSON.parse(readFileSync(join(folder, "result.json"), "utf8"))).toEqual({ head: SHA, base: BASE, ci: { outcome: "pass" } });
+          expect(JSON.parse(readFileSync(join(folder, "result.json"), "utf8"))).toEqual({ head: SHA, base: BASE, ci: { outcome: "pass", tests: null } });
           // the folder was pruned: the mark is written, no folder comes back
           process.env.J = join(home, "jobs", "78");
           const r78 = await cutOff();

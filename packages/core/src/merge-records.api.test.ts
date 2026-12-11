@@ -56,6 +56,25 @@ describe("GET /api/merge-records", () => {
     }
   });
 
+  test("the verdict's read leaves out a local CI result's list of tests, which the job keeps", async () => {
+    const x = await boot();
+    try {
+      const t = x.task("direct");
+      x.opened(t.id, 13);
+      const job = x.c.db.insertJob({ kind: "local-ci", taskId: t.id, pr: 13, runner: null, cwd: "/c", startedAt: 2, repo: "acme/app", head: HEAD, as: null, kinds: [] });
+      x.c.db.setJobResult(job.id, { head: HEAD, base: OTHER, result: { ci: { outcome: "pass", stepsHash: "h1", tests: ["scripts/local-ci.test.ts", "packages/core/src/jobs.test.ts"] } } });
+      x.c.db.finishJob(job.id, { status: "pass", exitCode: 0, summary: "s", endedAt: 3 });
+      const a = await get(x.b, "repo=acme/app&pr=13").then(j);
+      expect(a.jobs.find((r: { id: number }) => r.id === job.id)?.result).toEqual({ ci: { outcome: "pass", stepsHash: "h1" } });
+      const h = await fetch(`${x.b}/api/merge-records/history?repo=acme/app&since=1`).then(j);
+      expect(h.jobs.find((r: { id: number }) => r.id === job.id)?.result).toEqual({ ci: { outcome: "pass", stepsHash: "h1" } });
+      // the app's own record keeps the list
+      expect(x.c.db.getJob(job.id)!.result?.ci?.tests).toEqual(["scripts/local-ci.test.ts", "packages/core/src/jobs.test.ts"]);
+    } finally {
+      await x.stop();
+    }
+  });
+
   test("a call made while the person's reply is still being read waits for the read and then answers granted: true", async () => {
     const pendingConsent = new Map<string, Promise<void>>();
     let granted = false;
@@ -128,6 +147,21 @@ describe("GET /api/merge-records", () => {
       expect(titled.titles!.sort()).toEqual(["PBI: audit — Acme/App#12", "PBI: audit — Acme/App#14"]);
       expect((await fetch(`${x.b}/api/merge-records/history?repo=acme/app`)).status).toBe(400);
       expect((await fetch(`${x.b}/api/merge-records/history?repo=acme/app&since=1&titlePrefix=${"x".repeat(201)}`)).status).toBe(400);
+    } finally {
+      await x.stop();
+    }
+  });
+
+  test("history keeps a confirm job's record of its lines, also when the job's PR number is a PBI's (asked for the PBI, not a PR)", async () => {
+    const x = await boot();
+    try {
+      const t = x.task("complete");
+      const since = Date.parse("2026-11-01T00:00:00Z");
+      const job = x.c.db.insertJob({ kind: "review", taskId: t.id, pr: 77, runner: "claude", cwd: "/c", startedAt: since + 1_000, repo: "acme/app", head: HEAD, as: "confirm", kinds: [] });
+      x.c.db.setJobResult(job.id, { head: HEAD, result: { confirm: { lines: [{ n: 1, verdict: "met", where: "read the diff" }] } } });
+      x.c.db.finishJob(job.id, { status: "pass", exitCode: 0, summary: "s", endedAt: since + 2_000 });
+      const h = await mergeHistory({ MERGE_RECORDS_URL: x.b, MERGE_RECORDS_TOKEN_FILE: x.tokenFile }, { repo: "Acme/App", sinceMs: since });
+      expect(h.jobs.find((r) => r.id === job.id)).toMatchObject({ pr: 77, as: "confirm", result: { confirm: { lines: [{ n: 1, verdict: "met", where: "read the diff" }] } } });
     } finally {
       await x.stop();
     }

@@ -10,6 +10,7 @@ import { RECHECK_KINDS } from "../../../scripts/merge-gate.ts";
 import { offloadUse } from "../../../scripts/local-ci-offload.ts";
 import { heavyStateDir } from "../../../ops-kit/src/heavy.ts";
 import { REVIEWER_ISOLATION, reviewPrompt } from "../../../ops-kit/src/review-note.ts";
+import { confirmResult } from "./job-confirm.ts";
 import { storedEnds } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
 import { TASK_MARK } from "./detached.ts";
@@ -487,6 +488,12 @@ export function deliverReview(job: Job, jobDir: string): void {
 function recordReview(deps: JobDeps, job: Job, jobDir: string): void {
   try {
     const text = readFileSync(join(jobDir, "out.md"), "utf8");
+    // a confirm's lines are its own result: it has no findings, so it does not go through `reviewResult`
+    if (job.as === "confirm") {
+      const confirm = confirmResult(text);
+      if (confirm) deps.db.setJobResult(job.id, { result: { confirm } });
+      return;
+    }
     const result = job.as === "arbiter" ? arbiterResult(text) : reviewResult(text) ?? (job.as === "audit" ? auditResult(text) : null);
     if (result) deps.db.setJobResult(job.id, { result: { review: result } });
   } catch {
@@ -496,7 +503,7 @@ function recordReview(deps: JobDeps, job: Job, jobDir: string): void {
 
 /** What a local CI run leaves in its folder (`scripts/local-ci.ts`'s `writeJobResult`): the head and base it tested and its outcome. */
 const SHA = /^[0-9a-f]{40}$/;
-const CiFile = z.object({ head: z.string().regex(SHA), base: z.string().regex(SHA), ci: JobCi });
+export const CiFile = z.object({ head: z.string().regex(SHA), base: z.string().regex(SHA), ci: JobCi });
 
 /** A local-ci job's result is read once from the file its run left in the job's folder. A missing or unreadable file leaves no result; the job's end is not failed for it. */
 function recordCi(deps: JobDeps, job: Job, jobDir: string): void {
@@ -652,10 +659,10 @@ const LIMIT_UTILIZATION = 0.9;
  * Why a review asked of a runner that is not the main reviewer is refused, or null when the record backs the reason it names
  * (`as`): a fallback needs the main reviewer's usage-limit window at its limit now, or a main review job of this PR that ended at
  * the limit; a recheck, an arbiter and an exhaust round need a main review job of this PR (one asked with no reason, or its stand-in) that has ended; an audit needs the PR stored as merged. An attack names its
- * own runner and is not checked here.
+ * own runner and is not checked here; a confirm (`as: confirm`) names none of a record either, so no check is made for it.
  */
 export function reviewPurposeRefusal(deps: JobDeps, cwd: string, req: JobRequest, primary: "codex" | "claude"): string | null {
-  if (req.kind !== "review" || !req.as || req.as === "attack") return null;
+  if (req.kind !== "review" || !req.as || req.as === "attack" || req.as === "confirm") return null;
   const now = (deps.now ?? Date.now)();
   const workspaces = deps.db.listWorkspaces();
   const ws = workspaces.find((w) => sameRepository(w.path, cwd));
@@ -702,7 +709,7 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
     const setting = deps.reviewRunner?.() ?? "other";
     const primary = primaryReviewer(taskRunner, setting);
     if (!req.runner && !primary) throw new JobError(`この Task のランナー（${taskRunner}）からは主レビュアーを決められません。--runner codex|claude で名指ししてください`, 400);
-    if (req.as && req.as !== "recheck" && req.as !== "arbiter" && req.as !== "exhaust" && !req.runner) throw new JobError("as（主レビューでない回の理由）は runner の名指しが要ります", 400);
+    if (req.as && req.as !== "recheck" && req.as !== "arbiter" && req.as !== "exhaust" && req.as !== "confirm" && !req.runner) throw new JobError("as（主レビューでない回の理由）は runner の名指しが要ります", 400);
     if (req.runner && primary && req.runner !== primary && !req.as) {
       throw new JobError(`設定（レビューのランナー: ${setting}）では、この Task（${taskRunner}）の主レビュアーは ${primary} です。主レビューは --runner ${primary} で頼んでください。主レビュアーでないランナーに頼むのは、理由を --as で名指ししたときだけです（fallback = 主レビュアーが使用上限、recheck = 再チェック、audit = マージ後の監査、attack = 攻める側のレビュー、arbiter = 監督者の裁定、exhaust = 同じ論点の出し切り）`, 400);
     }
@@ -846,8 +853,8 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "tag-ci" ? { head: head! } : {}) };
   if (resolved.kind === "review") Object.assign(env, { JOB_OUT: resolved.outFile, TMPDIR: resolved.tmpDir });
   // what the reviewer reads: the Task's instructions (left as written) and the note of the runner that reviews, in the job's folder.
-  // An arbiter writes rulings, not findings: it is told how it runs, not the reviewers' rules
-  const prompt = resolved.kind === "review" ? reviewPrompt(readFileSync(resolved.promptFile, "utf8"), resolved.runner, resolved.readOnly, resolved.as !== "arbiter") : null;
+  // An arbiter writes rulings and a confirm writes lines, not findings: they are told how they run, not the reviewers' rules
+  const prompt = resolved.kind === "review" ? reviewPrompt(readFileSync(resolved.promptFile, "utf8"), resolved.runner, resolved.readOnly, resolved.as !== "arbiter" && resolved.as !== "confirm") : null;
   if (prompt !== null) env.JOB_PROMPT = join(jobDir, "prompt.md");
   const { argv, tail } = deps.command ? deps.command(resolved) : jobCommand(resolved, deps.reviewIdleS, choice, deps.env.HOME || homedir());
   env.J = jobDir;
