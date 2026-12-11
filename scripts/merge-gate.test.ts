@@ -1,10 +1,10 @@
 // test-reads: scripts/merge-gate.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ASK_KINDS, askQuestion, bodySection, recheckWay, gatePaths, checksFromRuns, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, main, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, SECURITY_KINDS, readGitlabPr, readPr as readPrWith, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
+import { ASK_KINDS, askQuestion, grantLines, bodySection, recheckWay, gatePaths, checksFromRuns, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, main, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, SECURITY_KINDS, readGitlabPr, readPr as readPrWith, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
 import { VIEWPOINTS } from "./review-viewpoints";
 import { Db } from "../packages/core/src/db";
 import { mergeRecordsOf } from "../packages/core/src/merge-records";
-import { changeRepoOf, grantHeadKey } from "../packages/core/src/merge-grants";
+import { changeRepoOf, grantHeadKey, parseMergeGrants } from "../packages/core/src/merge-grants";
 import { noteMergeGrant } from "../packages/core/src/server/task-hooks";
 import recorded from "./merge-gate.recorded.json";
 import { ciOf, openFindingsOf } from "./merge-gate-records";
@@ -2183,7 +2183,7 @@ describe("merge command merges only on verdict merge", () => {
     const HEADS: Record<number, string> = { 5: "5".repeat(40), 6: "6".repeat(40), 7: "7".repeat(40) };
     const BRANCH: Record<number, string> = { 5: "feat/a", 6: "feat/b", 7: "feat/c" };
     // `movedAt`: the stack read (0 = the judgement's) from which `moved` has its new head; `ownLags`: the stack keeps the old head, the PR has the new one
-    type O = { dirty?: number; moved?: number; movedAt?: number; ownLags?: boolean; unreadable?: number; numbered?: boolean; stackBase?: string; draft?: number; merged?: number; inserted?: boolean; direct?: number; stacks?: number; rebased?: number; lastReadFails?: boolean; headReadFails?: boolean; repoReadFails?: boolean; retargeted?: number; stateNow?: Record<number, string> };
+    type O = { gate?: number[]; dirty?: number; moved?: number; movedAt?: number; ownLags?: boolean; unreadable?: number; numbered?: boolean; stackBase?: string; draft?: number; merged?: number; inserted?: boolean; direct?: number; stacks?: number; rebased?: number; lastReadFails?: boolean; headReadFails?: boolean; repoReadFails?: boolean; retargeted?: number; stateNow?: Record<number, string> };
     const stack = async (args: string[], o: O = {}) => {
       const calls: string[][] = [];
       const out: string[] = [];
@@ -2213,7 +2213,8 @@ describe("merge command merges only on verdict merge", () => {
           const pr = Number(a[2]);
           if (o.rebased === pr) return JSON.stringify(view({ baseRefName: "feat/other", headRefName: branchOf(pr), headRefOid: HEADS[pr] }));
           if (o.unreadable === pr) throw new Error("network");
-          return JSON.stringify(view({ baseRefName: baseOf(pr), headRefName: branchOf(pr), headRefOid: HEADS[pr], ...(o.dirty === pr ? { mergeStateStatus: "DIRTY" } : {}), }));
+          // `gate`: the PRs that change the gate (their permission is asked)
+          return JSON.stringify(view({ baseRefName: baseOf(pr), headRefName: branchOf(pr), headRefOid: HEADS[pr], ...(o.dirty === pr ? { mergeStateStatus: "DIRTY" } : {}), ...(o.gate?.includes(pr) ? { files: [{ path: "scripts/merge-gate.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }] } : {}) }));
         }
         // the judgement reads the default branch by the REST api (not gh's GraphQL `repo view`); mergePr reads it again by `repo view`
         if (a.includes(".default_branch")) return "main\n";
@@ -2311,6 +2312,17 @@ describe("merge command merges only on verdict merge", () => {
       expect(middle.json.stack.map((x: { pr: number }) => x.pr)).toEqual([5, 6]);
     });
 
+    test("grant: a stack whose two PRs ask names both in the output, one fixed sentence to a line, bottom first, and the app reads both; none asks, no grant", async () => {
+      const r = await stack(["7", "--merge-stack"], { gate: [5, 6] });
+      expect(r.code).toBe(1);
+      expect(r.json.grant).toBe("PR #5 をマージしてよい\nPR #6 をマージしてよい");
+      expect(parseMergeGrants(r.json.grant)).toEqual([
+        { kind: "answer", target: 5, repo: null },
+        { kind: "answer", target: 6, repo: null },
+      ]);
+      expect((await stack(["7", "--merge-stack"])).json).not.toHaveProperty("grant");
+    });
+
     test("without a merge flag the run judges the named PR alone, as before, and reads no stack", async () => {
       const r = await stack(["7"], { dirty: 5 });
       expect(r.code).toBe(0);
@@ -2396,6 +2408,26 @@ describe("merge command merges only on verdict merge", () => {
     expect(other).toContain("判定した head の PR 本文が読めなかった");
     expect(other).not.toContain("読み方を変えた");
     expect(other).not.toContain("feat: gate reads less");
+  });
+
+  test("grant: a stop that asks names its PR in one fixed sentence, which the app reads; a stop that asks nothing has no grant", async () => {
+    const body = "## 概要\n\n読み方を変えた。\n\n## ゲートの変更\n\n- 緩くなる\n";
+    const ask = { files: [{ path: "scripts/merge-gate.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }] };
+    const records = appWith([reviewJob(SHA, { pr: 7, repo: REPO }), reviewJob(SHA, { pr: 7, repo: REPO, as: "attack" })]);
+    const out = async (v: Record<string, unknown>) => {
+      const lines: string[] = [];
+      const run = async (a: string[]) => {
+        if (a[0] === "pr" && a[1] === "view") return JSON.stringify(a.includes("title,body,headRefOid") ? { title: "feat: gate reads less", body, headRefOid: SHA } : v);
+        return JSON.stringify(a[1]?.includes("/actions/runs") ? runs : {});
+      };
+      const code = await main(["7", "--allow-large"], run, (l) => lines.push(l), () => {}, () => REPO, undefined, undefined, records);
+      return { code, json: JSON.parse(lines.join("\n")) };
+    };
+    const asked = await out(view(ask));
+    expect(asked.code).toBe(1);
+    expect(asked.json.grant).toBe("PR #7 をマージしてよい");
+    expect(parseMergeGrants(asked.json.grant)).toEqual([{ kind: "answer", target: 7, repo: null }]);
+    expect((await out(view())).json).not.toHaveProperty("grant");
   });
 
   test("a failed merge is exit 1 with gh's first line", async () => {
@@ -2608,6 +2640,14 @@ describe("GitLab MR", () => {
       expect(await main(["7", "--scope", "--merge"], noGh, (s) => out.push(s), quiet, () => undefined, scoped.sh, dir, scoped.backlog)).toBe(0);
       expect(scoped.calls.some((c) => c.at(-1) === `${M}/merge`)).toBe(false);
       expect(out.join("\n")).not.toContain("verdict");
+      // grant: an MR that stops asking names its one fixed sentence in the output, as a PR does; one that asks nothing has none
+      const asking = gitlab({ files: ["src/auth/x.ts"], jobs: [reviewJob(HEAD, OF), reviewJob(HEAD, { ...OF, as: "attack" })] });
+      const asked: string[] = [];
+      expect(await main(["7"], noGh, (s) => asked.push(s), quiet, () => undefined, asking.sh, dir, asking.backlog)).toBe(1);
+      expect(JSON.parse(asked[0]!).grant).toBe("PR #7 をマージしてよい");
+      const plain: string[] = [];
+      expect(await main(["7"], noGh, (s) => plain.push(s), quiet, () => undefined, gitlab().sh, dir, gitlab().backlog)).toBe(0);
+      expect(JSON.parse(plain[0]!)).not.toHaveProperty("grant");
     } finally {
       require("node:fs").rmSync(dir, { recursive: true, force: true });
     }
@@ -2789,6 +2829,9 @@ describe("local change", () => {
     expect(g.j.recheck).toEqual([]);
     expect(g.j.reasons).toEqual(["[聞く] 検査の上限・許可リストを上げる: scripts/perf-budget.json local.journeys.launch.layoutCount: 7 → 10"]);
     expect(g.j.question).toContain("検査の上限・許可リストを上げる");
+    // grant: the change that asks names its one fixed sentence, the one the question ends with
+    expect(g.j.question).toEndWith(g.j.grant as string);
+    expect(parseMergeGrants(g.j.grant as string)).toHaveLength(1);
     const lifted = await gate(r, [REVIEW, pass(r)], ["--allow-large"], "OPEN", { granted: true });
     expect(lifted.code).toBe(0);
     expect(lifted.j.reasons).toEqual([]);

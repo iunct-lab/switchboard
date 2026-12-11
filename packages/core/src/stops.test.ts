@@ -360,9 +360,21 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     expect(Buffer.byteLength(stopRecoveryPrompt([], { ...NONE, stage: true }))).toBeLessThanOrEqual(4664);
   });
 
-  test("stopRecoveryPrompt says the two operations with a fixed sentence take the refusing side's sentence as the grant", () => {
+  test("stopRecoveryPrompt says a grant copies the refusing side's grant line, and holds no fixed sentence of its own", () => {
     for (const cond of [NONE, ALL, { ...NONE, workspaceMcp: true }]) {
-      expect(stopRecoveryPrompt([], cond)).toContain("マージ判定の外のマージ・聞く理由の解除は、拒んだ側の出力が示す決まった文（聞く理由は「PR #<n> をマージしてよい」、判定の外のマージは「PR #<n> を判定の外でマージしてよい」）をそのまま grant に書く。");
+      const p = stopRecoveryPrompt([], cond);
+      expect(p).toContain("拒んだ側の出力が grant に書く行を示していれば、その行をそのまま写す。");
+      expect(p).toContain("利用者が選べば、その許可文が返信として 1 回だけ届く。");
+      expect(p).not.toContain("判定の外でマージしてよい");
+    }
+  });
+
+  test("stopRecoveryPrompt: a retry is reported as retrying and the turn ends, a wait is ops-kit wait (not sleep), and no delay, count or grant format is in the prompt", () => {
+    for (const cond of [NONE, ALL, { ...NONE, workspaceMcp: true }]) {
+      const p = stopRecoveryPrompt([], cond);
+      expect(p).toContain("再実行するときは state \"retrying\" で報告してターンを終える（間隔と回数はアプリが決め、続きを送る）。");
+      expect(p).toContain("until / while と sleep の繰り返しでは待たない");
+      for (const w of ["5 秒後", "30 秒後", "試行番号", "1 行 1 文", "決まった文でない行", "判定の外でマージしてよい"]) expect({ w, has: p.includes(w) }).toEqual({ w, has: false });
     }
   });
 
@@ -401,7 +413,8 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     const [s] = reduceStops([tried(1)]);
     const p = stopRecoveryPrompt([s!], NONE);
     expect(p).toContain("```switchboard-stop");
-    expect(p).toContain("最大 2 回（5 秒後、30 秒後）");
+    expect(p).toContain("再実行するときは state \"retrying\" で報告してターンを終える");
+    expect(p).not.toContain("5 秒後");
     expect(p).toContain("- 操作「gh pr merge」、対象「PR #12」: transient（止まったのは 1 回、retrying、再試行の残り 1 回）");
     expect(stopRecoveryPrompt([], ALL)).not.toContain("まだ解けていない");
   });
@@ -439,12 +452,9 @@ describe("reserveStopRetry / stopRecoveryPrompt", () => {
     }
   });
 
-  test("stop grant: the prompt says the grants one piece of work needs go one sentence to a line, all of them", () => {
+  test("stop grant: the prompt says the grant names only the refused operation, and no value or secret goes in", () => {
     const p = stopRecoveryPrompt([], ALL);
-    expect(p).toContain("同じ作業で要る許可（スタックの PR ごとの聞く理由の解除・判定の外のマージなど）は 1 行 1 文で全部並べ、行をまとめたり省いたりしない。");
-    expect(p).toContain("聞く理由の文を書く grant には決まった文でない行（条件・説明・自由な形の許可文）を混ぜない（1 行でも混じると聞く理由の文は読まれない。判定の外のマージの決まった文は並べてよい）。");
-    // the fixed sentences are still written as they are, and no value or secret goes in
-    expect(p).toContain("をそのまま grant に書く。");
+    expect(p).toContain("拒まれた操作だけを名指しした許可文を \"grant\" に書く（値や秘密は書かない）。");
     // an example of a grant is not part of the prompt: the refused operation names it
     expect(p).not.toContain("登録することだけ許可します");
     expect(p).toContain("値や秘密は書かない");

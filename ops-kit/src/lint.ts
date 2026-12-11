@@ -37,9 +37,9 @@ export function lintQuery(withProject: boolean, projectOwner = ""): string {
 
 /** The kinds of a `（マージの後: <種類> …）` mark. Core keeps the same four for the app's reading. */
 export const POST_MERGE_KINDS = ["画面", "E2E", "実ランナー", "観測"] as const;
-const POST_MERGE_MARK = "（マージの後:";
+export const POST_MERGE_MARK = "（マージの後:";
 /** A code span of any number of backticks (the same rule core reads criteria with). */
-const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
+export const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
 const OBSERVE_DUE = /期日\s+\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})\s*以降/;
 
 /**

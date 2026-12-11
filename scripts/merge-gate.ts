@@ -728,6 +728,11 @@ const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0,
 /** What the question says of the PR; every part is what was read (a part not read is absent). `subject`: how the person names it in the sentence that grants it (`PR #12`). */
 export interface AskContext { subject: string; taskTitle?: string; prTitle?: string; body?: string }
 
+/** The fixed sentence that grants one PR (or local change) its merge after the ask: `parseMergeGrants` reads it as the answer that lifts the ask. */
+const grantOf = (subject: string): string => `${subject} をマージしてよい`;
+/** The lines a stop's `grant` holds: the sentence of each PR asked, one to a line (a message of only those lines is read sentence by sentence). */
+export const grantLines = (subjects: string[]): string => subjects.map(grantOf).join("\n");
+
 /**
  * The question to the person for a verdict that asks (`ask`): the Task's title, what was implemented (the first paragraph of the
  * body's `## 概要`), the files each asked kind met with what the kind means, what changes in the gate (the body's `## ゲートの変更`
@@ -746,7 +751,7 @@ export function askQuestion(j: Pick<Judgement, "ask" | "askPaths">, c: AskContex
     "触れるもの:",
     ...j.ask.map((k) => `- ${ASK_MEANING[k]}（${k}）: ${(j.askPaths?.[k] ?? []).join(", ")}`),
     c.body === undefined ? "ゲートの何が変わるかは、判定した head の PR 本文が読めなかったので分からない。読み直してから聞く" : change ? `何が変わるか（PR 本文の \`## ${GATE_CHANGE_HEADING}\`）:\n${change}` : `ゲートの何が変わるかが PR 本文に書かれていない（\`## ${GATE_CHANGE_HEADING}\` の節が無いか、空）。実装した Task に書かせてから聞く`,
-    `許可するなら、次の 1 文をそのまま返信する: ${c.subject} をマージしてよい`,
+    `許可するなら、次の 1 文をそのまま返信する: ${grantOf(c.subject)}`,
   ].join("\n");
 }
 
@@ -1666,10 +1671,15 @@ export async function main(args: string[], run: Run = gh, log = console.log, err
     if (!contexts.has(pr)) contexts.set(pr, askContextOf(pr, f, run, repo, stored));
     return { question: askQuestion(x, await contexts.get(pr)!) };
   };
+  // the grant lines of a stop: the PRs whose permission is still asked, bottom first (the stack's order), each in the sentence the question ends with
+  const grantOfStop = (): { grant?: string } => {
+    const asked = [...lower.map((l) => ({ pr: l.pr, f: l.facts, x: l.j })), { pr: n, f: facts, x: j }].filter((i) => stillAsked(i.x));
+    return asked.length > 0 ? { grant: grantLines(asked.map((i) => i.f.subject ?? `PR #${i.pr}`)) } : {};
+  };
   const show = async () => {
     all = lower.every((l) => l.j.verdict === "merge") && j.verdict === "merge";
-    if (lower.length === 0) log(JSON.stringify({ ...j, ...await questionOf(n, facts, j), ...readNote(facts.read) }, null, 2));
-    else log(JSON.stringify({ verdict: all ? "merge" : "stop", stack: [...await Promise.all(lower.map(async (l) => ({ pr: l.pr, ...l.j, ...await questionOf(l.pr, l.facts, l.j), ...readNote(l.facts.read) }))), { pr: n, ...j, ...await questionOf(n, facts, j), ...readNote(facts.read) }] }, null, 2));
+    if (lower.length === 0) log(JSON.stringify({ ...j, ...await questionOf(n, facts, j), ...grantOfStop(), ...readNote(facts.read) }, null, 2));
+    else log(JSON.stringify({ verdict: all ? "merge" : "stop", stack: [...await Promise.all(lower.map(async (l) => ({ pr: l.pr, ...l.j, ...await questionOf(l.pr, l.facts, l.j), ...readNote(l.facts.read) }))), { pr: n, ...j, ...await questionOf(n, facts, j), ...readNote(facts.read) }], ...grantOfStop() }, null, 2));
   };
   await show();
   const record = (merged: boolean) => writeGateResult(backlog.env, { head: facts.head, verdict: all ? "merge" : "stop", judged: [...lower.map((l) => ({ pr: l.pr, j: l.j, head: l.facts.head })), { pr: null, j, head: facts.head }], topPr: n, allowLarge, merged, read: facts.read }, err);
@@ -1748,7 +1758,8 @@ async function changeMain(args: string[], at: number, log: (s: string) => void, 
   const j = judge(facts, { allowLarge: args.includes("--allow-large") });
   // the change's own title and body stand for the PR's; the Task's title is the stored Issue's
   const taskTitles = (facts.task?.numbers ?? []).flatMap((t) => records.issues.find((i) => i.number === t)?.title ?? []);
-  const question = stillAsked(j) ? { question: askQuestion(j, { subject: facts.subject ?? `変更 L${value}`, prTitle: detail.issue.title, body: detail.issue.body, ...(taskTitles.length > 0 ? { taskTitle: taskTitles.join(" / ") } : {}) }) } : {};
+  const subject = facts.subject ?? `変更 L${value}`;
+  const question = stillAsked(j) ? { question: askQuestion(j, { subject, prTitle: detail.issue.title, body: detail.issue.body, ...(taskTitles.length > 0 ? { taskTitle: taskTitles.join(" / ") } : {}) }), grant: grantLines([subject]) } : {};
   log(JSON.stringify({ ...j, ...question }, null, 2));
   writeGateResult(backlog.env, { head: facts.head, verdict: j.verdict, judged: [{ pr: null, j }], allowLarge: args.includes("--allow-large"), merged: false }, err);
   return j.verdict === "merge" ? 0 : 1;
@@ -1777,7 +1788,8 @@ async function gitlabMain(n: number, target: ForgeTarget, args: string[], modes:
   }
   const j = judge(facts, { allowLarge: args.includes("--allow-large") });
   // an MR's title and body are not read here: the question says what it does not have
-  log(JSON.stringify({ ...j, ...(stillAsked(j) ? { question: askQuestion(j, { subject: facts.subject ?? `PR #${n}` }) } : {}) }, null, 2));
+  const subject = facts.subject ?? `PR #${n}`;
+  log(JSON.stringify({ ...j, ...(stillAsked(j) ? { question: askQuestion(j, { subject }), grant: grantLines([subject]) } : {}) }, null, 2));
   const record = (merged: boolean) => writeGateResult(backlog.env, { head: facts.head, verdict: j.verdict, judged: [{ pr: null, j }], allowLarge: args.includes("--allow-large"), merged }, err);
   record(false);
   if (j.verdict !== "merge") return 1;

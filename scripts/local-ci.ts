@@ -299,11 +299,17 @@ async function ciRecordOf(records: Records | undefined, repo: string, pr: number
 /**
  * What a run that posted its result leaves for the job that ran it: `$J/result.json` (head, base and the outcome), which the daemon reads
  * when the job ends. Only a job has `J`; a run from a terminal leaves nothing. A write that fails is said and does not fail the run.
+ * `tests`: what the pass's test step ran, told by the step's `run` (the key the narrowing uses), not by its name, which the checkout sets: a run that is
+ * `bun test` itself ran every test (`null`); a run that is `bun test` of the selection's files ran those. Any other run, a fail, or a pass that took
+ * registered known failures off leaves none (= no record): a list is only written when it is what ran and passed.
  */
-export function writeJobResult(dir: string | undefined, r: { ok: boolean; sha: string; base: string; source?: StepsSource }, log: (l: string) => void = console.error): void {
+export function writeJobResult(dir: string | undefined, r: { ok: boolean; sha: string; base: string; source?: StepsSource; results?: StepResult[]; selection?: TestSelection; known?: { subtracted: unknown[] } }, log: (l: string) => void = console.error): void {
   if (!dir) return;
   try {
-    const ci = { outcome: r.ok ? "pass" : "fail", ...(r.source ? { stepsHash: r.source.hash } : {}) };
+    const ran = (run: string) => r.results?.some((x) => x.run.trim() === run) ?? false;
+    const files = r.selection?.files;
+    const tests = !r.ok || r.known?.subtracted.length ? undefined : ran("bun test") ? null : files && ran(testRun(files)) ? files : undefined;
+    const ci = { outcome: r.ok ? "pass" : "fail", ...(r.source ? { stepsHash: r.source.hash } : {}), ...(tests !== undefined ? { tests } : {}) };
     writeFileSync(join(dir, "result.json"), JSON.stringify({ head: r.sha, base: r.base, ci }));
   } catch (e) {
     log(`仕事の記録に結果を残せない: ${e instanceof Error ? e.message : String(e)}`);

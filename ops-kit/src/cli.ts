@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKLOG_USAGE, githubWait, reportGithubFailure, readRecords, repoName, runBacklog, triageUsage } from "./backlog-client.ts";
 import { JOB_USAGE, runJob } from "./job-client.ts";
+import { PBI_CONFIRM_USAGE, runPbiConfirm } from "./pbi-confirm.ts";
 import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
 import { runTask, TASK_USAGE } from "./task-client.ts";
 import { bootstrap } from "./bootstrap.ts";
-import { defaultConfig, findConfig, loadConfig, loadPublicSync, mergeGateOf, wordCheckOf, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, type OpsConfig } from "./config.ts";
+import { defaultConfig, findConfig, loadConfig, loadPublicSync, mergeGateOf, wordCheckOf, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, sharedFilesOf, type OpsConfig } from "./config.ts";
 import { postGithubCall } from "./gh-calls.ts";
 import { realGh, repoOf, type GhClient } from "./gh.ts";
 import { exportCopy } from "./export-copy.ts";
@@ -34,6 +35,7 @@ import { depsCheck } from "./deps-check.ts";
 import { realDepsCheckDeps } from "./deps-check-io.ts";
 import { check, spawnRun, sync, withStaleNote } from "./public-sync.ts";
 import { wordCheck } from "./word-check.ts";
+import { formatHotspots, gitHotspots, hotspotsJson, sharedCandidates, sharedMarks, storedNamed } from "./hotspots.ts";
 import { checkRequestBody, createRequest } from "./request.ts";
 import { scanIssues } from "./scan.ts";
 import { findSecrets, hostAws } from "./secrets.ts";
@@ -54,6 +56,13 @@ const WORD_CHECK_USAGE = `  word-check [--source <ref> | --worktree]
       公開に出すツリー（public-sync と同じ関数で作る）に、設定の wordCheck.wordsFile の語（export-copy と同じ関数で、大文字小文字を区別せず、パスと行。部分一致なので <語>Listed も ws_<語> も当たり。lockfile の integrity の値（sha512- と続く 88 字）は数えない。本文は UTF-8、先頭の印があれば UTF-16 で読み、ほかに NUL を含むファイルはパスだけ）がいくつあるかを数え、wordCheck.baseline と比べる。何も書き換えない
       baseline より多ければ当たり（<path>:<行>: <語>）を全部出して exit 1。少なければ baseline を下げる設定の直し方を出して exit 0。同じなら exit 0
       設定（ops.config.json）が無い・wordCheck が無い・語のファイルが無い（公開側の写しなど）ときは何も検査せず exit 0。--source の既定は HEAD（publicSync もそのコミットのものを読む）、--worktree は未コミットの変更を含む作業ツリー。ファイルは git のオブジェクトから読む（export-ignore のファイルも数え、リンクは辿らない）。exit 2 = 設定が読めない・JSON でない、語のファイルがリポジトリの中のファイルでない、git の失敗`;
+
+const HOTSPOTS_USAGE = `  hotspots [--days <n>] [--top <n>] [--workspace <id>] [--json <file>]
+      既定の枝（origin/HEAD、無ければ HEAD）のコミットのうち、過去 <n> 日（既定 30）のものを、ファイルごとに触ったコミット数の多い順に出す（マージのコミットは数えない）。コード・テスト・文書（*.test.* と test/・tests/・__tests__/ の下がテスト、*.md と docs/ の下が文書、ほかがコード）を節ごとに上位 <n>（既定 20）行まで。変更行は追加 + 削除（バイナリは 0）。名前の変わったファイルは新しい名前で数える
+      sharedFiles（設定、無ければ空）に入っている行には [shared] を付ける。sharedFiles に無く、コードの上位の行のうち 1 コミットあたりの変更行の中央値が 5 行以下のものは候補として別に出す（条件は出力の最後の 1 行）
+      Tasks と並列: アプリに保存した Task（type:task の Issue）のうち、過去 <n> 日に作られたものが、そのファイルを名指しした数（並列ガードと同じ読み方。検証・完了条件の節に書いたパスは数えない）。並列の * は、名指した Task のうち 2 つ以上が同じ時期に開いていたもの（作った時刻から閉じた時刻まで、閉じていなければ今まで、が重なる）。アプリの保存が無いとき（BACKLOG_URL が無い、取り込んでいない、届かない）は理由を 1 行出し、この 2 列を出さずに git の集計だけを出す（exit は変わらない）。GitHub は呼ばない。--workspace <id> は保存する workspace（既定はこのリポジトリ、BACKLOG_WORKSPACE）
+      --json <file>: 表と同じ行を JSON で書く（Tasks・concurrent は保存が無いとき null、理由は namedReason）。数えるだけで何も止めない。exit 0 = 出した、2 = 使い方の誤り・git が読めない
+`;
 
 const DEPS_CHECK_USAGE = `  deps-check [--file-request]
       依存の脆弱性（bun audit / pip-audit）・major の遅れ・現在の版の公開から 90 日以上（bun outdated・bun info / uv lock --upgrade --dry-run・PyPI）を検査して表にする。bun.lock のあるリポジトリと、uv.lock のあるディレクトリ（root に限らない）向け。両方あれば表は 1 つで、場所の列で分ける
@@ -97,6 +106,7 @@ const USAGE = `使い方: bun ops-kit/src/cli.ts <command> [--config <ops.config
 
 ${BACKLOG_USAGE}
 ${JOB_USAGE}
+${PBI_CONFIRM_USAGE}
 ${DRIVE_USAGE}
 ${TASK_USAGE}
 
@@ -109,6 +119,7 @@ ${TASK_USAGE}
 ${SCAN_TEXT_USAGE}
 ${ISSUE_REFS_USAGE}
 ${WORD_CHECK_USAGE}
+${HOTSPOTS_USAGE}
   scan-issues [<owner/name>] [--since <ISO 8601>] [--recheck <URL>]...
       リポジトリの Issue・PR の題と本文、コメント、PR のレビューコメントとレビュー本文を全部、同じ検査に通す。出力は <URL>: <種類>（<行> 行目）と、最後に hits: <当たり> / scanned: <読んだ文の数>
       --since はその時刻より後に更新されたものだけを読む。--recheck は前回の当たりの場所（URL）を差分の外でも読み直す（何回でも）
@@ -333,6 +344,13 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       return 0;
     }
     return runDrive(rest, env, { out, err });
+  }
+  if (command === "pbi-confirm") {
+    if (rest[0] === "--help" || rest[0] === "-h") {
+      out(PBI_CONFIRM_USAGE);
+      return 0;
+    }
+    return runPbiConfirm(rest, env, { out, err });
   }
   if (command === "job") {
     if (rest[0] === "--help" || rest[0] === "-h") {
@@ -813,6 +831,41 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       return r.code;
     } catch (e) {
       err(`word-check: ${(e as Error).message}`);
+      return 2;
+    }
+  }
+  if (command === "hotspots") {
+    if (rest[0] === "--help" || rest[0] === "-h") {
+      out(HOTSPOTS_USAGE);
+      return 0;
+    }
+    let days = 30;
+    let top = 20;
+    let json: string | undefined;
+    let workspace: string | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      const v = rest[i + 1];
+      if (rest[i] === "--days" && /^[1-9]\d*$/.test(v ?? "")) days = Number(rest[++i]);
+      else if (rest[i] === "--top" && /^[1-9]\d*$/.test(v ?? "")) top = Number(rest[++i]);
+      else if (rest[i] === "--json" && v !== undefined && !v.startsWith("--")) json = rest[++i];
+      else if (rest[i] === "--workspace" && v !== undefined && !v.startsWith("--")) workspace = rest[++i];
+      else return usage(err, "hotspots [--days <n>] [--top <n>] [--workspace <id>] [--json <file>]", 2);
+    }
+    try {
+      const toplevel = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { stdout: "pipe", stderr: "pipe" });
+      if (toplevel.exitCode !== 0) throw new Error(`git rev-parse: ${toplevel.stderr.toString().trim()}`);
+      const root = toplevel.stdout.toString().trim();
+      const rows = gitHotspots(root, { days });
+      const shared = sharedFilesOf(root, configPath && resolve(configPath));
+      const marked = sharedMarks(rows, shared);
+      const now = Date.now();
+      const named = await storedNamed(env, { root, workspace, since: now - days * 86_400_000, now });
+      const shown = { top, candidates: sharedCandidates(rows, shared, top), days, named };
+      out(formatHotspots(marked, shown));
+      if (json) writeFileSync(json, JSON.stringify(hotspotsJson(marked, shown), null, 2) + "\n");
+      return 0;
+    } catch (e) {
+      err(`hotspots: ${(e as Error).message}`);
       return 2;
     }
   }

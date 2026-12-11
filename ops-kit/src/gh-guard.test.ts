@@ -1096,6 +1096,13 @@ describe("merge-answer: the gate's yes mark is no longer stopped (the gate reads
     expect([merge.code, merge.err]).toEqual([1, expect.stringContaining("判定の外でマージするには")]);
   });
 
+  test("the refusal of a merge outside the gate writes its grant line: the PR's number, the other repository's name first", async () => {
+    const own = await post(["pr", "merge", "13", "--rebase"]);
+    expect(own.err).toContain("停止の grant に書く行: PR #13 を判定の外でマージしてよい");
+    const other = await post(["pr", "merge", "5", "-R", "acme/lib", "--rebase"]);
+    expect(other.err).toContain("停止の grant に書く行: acme/lib の PR #5 を判定の外でマージしてよい");
+  });
+
   test("mergeHeadOf: the head a merge names, and where gh pr merge takes one", () => {
     const h = "A".repeat(40);
     const api = ["api", "-X", "PUT", "repos/o/a/pulls/12/merge"];

@@ -683,7 +683,7 @@ test("skills: the backlog is read and written only through ops-kit backlog", () 
     ["task-to-pr", "着手コメント（ブランチ"],
     ["task-to-pr", 'Status "In review"'],
     ["task-to-pr", "PR: #<n>"],
-    ["pbi-complete", "1 で在りかの無い行（満たせなかった行を含む）が残っておらず、Task も全部閉じていれば"],
+    ["pbi-complete", "受け入れ条件の行が全部 `- [x]` で（(c) の apply が exit 0。確認中の行は後から確かめてチェックされた）、Task も全部閉じていれば"],
     ["pbi-complete", "PBI の Status が Ready でなければ"],
     ["cross-runner-review", "転記したら Task の Issue に 1 行"],
     ["pbi-complete", "後回し: <PR #n / Task #n> と <path> が重なる」とコメント"],
@@ -733,18 +733,21 @@ test("skills: the five delivery skills say what a workspace without a remote doe
   expect(read("stacked-pr-delivery")).toContain("積まない");
 });
 
-test("skills: a PBI closes only when every acceptance criterion links its evidence, said in issue-workflow and pointed to from pbi-complete", () => {
+test("skills: a PBI closes only when the confirmation before closing ticks every criterion, said in issue-workflow and pointed to from pbi-complete", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
   const rules = read("issue-workflow");
   const duty = rules.slice(rules.indexOf("4. **完了時（PBI）**"), rules.indexOf("5. **Milestone**"));
-  for (const word of ["証跡の在りか", "結果コメントか PR の URL", "コマンドと出力", "`## 回答` のコメントの URL", "在りかを書けない行は `- [ ]` のまま理由を書き", "その PBI は閉じない", "「利用者確認の項目」"]) expect({ word, said: duty.includes(word) }).toEqual({ word, said: true });
+  for (const word of ["証跡の在りか", "`ops-kit pbi-confirm apply` が書く", "`## 回答` のコメントが跡になる", "確かめられなかった行は `- [ ]` のまま理由を書き", "その PBI は閉じない", "「利用者確認の項目」"]) expect({ word, said: duty.includes(word) }).toEqual({ word, said: true });
   const steps = read("pbi-complete");
   const close = steps.slice(steps.indexOf("## 6. PBI を閉じる"), steps.indexOf("## 報告"));
+  // the confirmation comes first in the step, before its numbered items: lines, then the session for what is left, then apply
+  const first = close.slice(0, close.indexOf("\n1. "));
+  for (const word of ["閉じる前に、受け入れ条件の確認を必ず通す", "`ops-kit pbi-confirm lines <PBI>`", "`ops-kit pbi-confirm prep <PBI> --cwd <clone>`", "`ops-kit pbi-confirm apply <PBI>`"]) expect({ word, said: first.includes(word) }).toEqual({ word, said: true });
   const one = close.slice(close.indexOf("\n1. "), close.indexOf("\n2. "));
-  expect(one).toContain("`issue-workflow` の記録の義務 4");
+  expect(one).toContain("`ops-kit pbi-confirm apply` が書く");
   expect(one).not.toContain("テスト名 / コマンドと出力 / 画面で見た事実");
   const four = close.slice(close.indexOf("\n4. "), close.indexOf("\n5. "));
-  expect(four).toContain("1 で在りかの無い行（満たせなかった行を含む）が残っておらず");
+  expect(four).toContain("受け入れ条件の行が全部 `- [x]` で（(c) の apply が exit 0");
 });
 
 test("skills: a 利用者確認 line checked by answering decisions names them and is checked once they are all answered, not asked again", () => {
