@@ -89,6 +89,8 @@ describe("resetCard", () => {
     expect(resetCard("release", defaults)).toEqual({ release: null });
     expect(resetCard("outbound", defaults)).toEqual({ outbound: null });
     expect(resetCard("sweep", defaults).maxRunners).toBeNull();
+    expect(resetCard("sweep", defaults).alternateDrive).toBeNull();
+    expect(defaults.alternateDrive).toBe(false);
   });
   test("the self-improvement cap of 「バックログを進める」 goes back by its default, not by the whole key", () => {
     const sweep = resetCard("sweep", defaults);

@@ -10,11 +10,13 @@ import { loadProcess } from "../process-defs.ts";
 import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { syncsGithub } from "../backlog-gh.ts";
+import { githubRepoOf } from "../jobs.ts";
+import { ALTERNATE_MARK } from "../db/tasks.ts";
 import { selfResumedStageTask } from "../depends-resume.ts";
 import { taskModelRunner } from "../settings-choice.ts";
 import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, startTitle } from "../backlog-prompt.ts";
 import { screenAnswer } from "../backlog-edit.ts";
-import { readAutoHeld } from "../backlog-stored.ts";
+import { readAutoHeld, readStoredIssue } from "../backlog-stored.ts";
 import type { ServerContext } from "./context.ts";
 
 /**
@@ -157,6 +159,39 @@ export const activeStageTask = (sc: Pick<ServerContext, "db">, workspaceId: stri
 export const autoHeldOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: BacklogItem, action: BacklogAction): { previousTaskId: string } | null => readAutoHeld(sc.db, ws.id, item, action);
 
 /**
+ * The one Task a start under the drive process (p4-drive) names, or why the PBI cannot be driven. The start button's route and the
+ * alternation of `alternateDrive` (startStage) both come here, so the same PBI gets the same answer. A workspace whose PR the app
+ * cannot carry (no GitHub origin, or its changes are the app's own) and a PBI that does not have exactly one listed Task are refused.
+ */
+export const driveTaskOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: BacklogItem): { task: number } | { why: string; status: 409 } => {
+  // the drive asks a PR's local CI and merge verdict by number: a workspace with no GitHub origin (another repository), or whose
+  // changes are the app's own (a local backlog without a forge), cannot be carried
+  const local = ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id));
+  if (local || (ws.kind !== "meta" && !githubRepoOf(ws.path))) return { why: "進行型で始められるのは GitHub の PR を出すリポジトリだけです（この workspace は GitHub の origin が無いか、変更をアプリが持ちます）", status: 409 };
+  // the Tasks waiting to be listed under the PBI count too (the row's count has them)
+  const detail = readStoredIssue(sc.db, ws, item.number);
+  const subs = detail?.issue.subIssues ?? [];
+  const count = subs.length + (detail?.waitingSubIssues.length ?? 0);
+  if (item.type !== "pbi" || count !== 1) return { why: `進行型で始められるのは Task が 1 件の PBI だけです（#${item.number} は Task ${count} 件）`, status: 409 };
+  if (subs.length !== 1) return { why: `#${item.number} の Task がまだ一覧に載っていません（載ってから始めてください）`, status: 409 };
+  return { task: subs[0]! };
+};
+
+/**
+ * The turn of `alternateDrive`: a Ready PBI's implementation takes the process after the last one the setting chose (p4-drive, then
+ * p0-pipeline). null = the pipeline as before, not counted in the turns: the PBI cannot be driven, or the record cannot be read.
+ */
+const alternatedDriveOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: BacklogItem): { task: number; next: "p4-drive" | "p0-pipeline" } | null => {
+  try {
+    const d = driveTaskOf(sc, ws, item);
+    if (!("task" in d)) return null;
+    return { task: d.task, next: sc.db.lastAlternatedProcess() === "p4-drive" ? "p0-pipeline" : "p4-drive" };
+  } catch {
+    return null;
+  }
+};
+
+/**
  * Starts one stage Task of an Issue: the button, backlog-next and the resume after an answer all come here, so
  * the same Issue never has two. A running / waiting one is answered instead of a second; a stage Task waiting for a
  * date or a promotion that the app itself sends its turn for is answered too, with what it awaits (`awaits`);
@@ -168,7 +203,7 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   item: BacklogItem;
   action: BacklogAction;
   resume?: true;
-  /** A start under the drive process (p4-drive): the PBI's only Task, which the entry names. Only the start button's route gives it. */
+  /** A start under the drive process (p4-drive): the PBI's only Task, which the entry names. The start button's route gives it; the alternation of `alternateDrive` picks it below. */
   drive?: { task: number };
   /** Why this candidate (backlog-next: `chooseProcess`'s); the buttons leave it out and are recorded as the button / the stage. */
   processReason?: string;
@@ -215,12 +250,16 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   // the person's newest answer on the screen goes in as their words
   const source = action === "check" ? null : sc.db.getWorkspaceBacklogSource(ws.id);
   const answer = source ? screenAnswer(sc.db, source, item.number) : null;
+  // alternateDrive: a Ready PBI's implementation starts under the drive process and the pipeline in turn (a start the setting does not cover is left as it is)
+  const turn = input.action === "complete" && item.stage === "ready" && !input.drive && sc.settings().alternateDrive ? alternatedDriveOf(sc, ws, item) : null;
+  const drive = turn?.next === "p4-drive" ? { task: turn.task } : input.drive;
+  const processReason = turn ? `${ALTERNATE_MARK}${turn.next}${input.processReason ? `（${input.processReason}）` : ""}` : input.processReason;
   // the stage runs under the pipeline candidate (docs/design/process-kernel.md, K4); its definition is the meta checkout's, like the skills, not the running release's.
   // A checkout without it (behind, or mid-edit) answers like any other reason a stage cannot start, so a button gets its 409 and a sweep skips the item
   // 直行で直す runs under the direct candidate, the stages under the pipeline
   let def;
   try {
-    def = loadProcess(input.drive ? "p4-drive" : action === "direct" ? "p1-direct" : "p0-pipeline", input.meta.path);
+    def = loadProcess(drive ? "p4-drive" : action === "direct" ? "p1-direct" : "p0-pipeline", input.meta.path);
   } catch (e) {
     return orGiveBack({ error: `候補の定義を読めません: ${(e as Error).message ?? e}`, status: 409 });
   }
@@ -239,8 +278,8 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   };
   if (action === "direct") return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDirectPrompt(item, { other, review: sc.settings().reviewRunner, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, runner }, def), process: def.id, processReason: input.processReason ?? "direct button", ...input.extra })));
   const { taskAlias, note } = taskModelParts(action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : null);
-  if (input.drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: input.drive!.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskAlias, runner }, def), process: def.id, processReason: input.processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
-  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, taskAlias, runner }, def), process: def.id, processReason: input.processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
+  if (drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: drive.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskAlias, runner }, def), process: def.id, processReason: processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
+  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, taskAlias, runner }, def), process: def.id, processReason: processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
 };
 
 // the login GitHub refused (the import's failure kind): a stage is not started on it, a stored edit could not be sent either

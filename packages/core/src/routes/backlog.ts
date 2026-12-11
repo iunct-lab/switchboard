@@ -9,8 +9,7 @@ import { cleanModel } from "../model-id.ts";
 import { noticeTargets } from "../backlog-sync.ts";
 import { heldLine } from "../lease.ts";
 import { DEV_FLOW_OFF } from "../server/helpers.ts";
-import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, checkLocalFields, checkLocalParent, localForgeOf, localProjectFields } from "../backlog-local.ts";
-import { githubRepoOf } from "../jobs.ts";
+import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, checkLocalFields, checkLocalParent, localProjectFields } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { readProjectFields } from "../backlog-send.ts";
 import { appendCreated, entersQueueOnCreate, readQueue, saveQueue } from "../backlog-queue.ts";
@@ -69,7 +68,7 @@ function withRunTimes<T extends { id: string }>(sqlite: Parameters<typeof turnTi
 }
 
 /** The routes under /api/backlog. */
-export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "scheduler">): Routes {
+export function backlogRoutes(sc: Pick<ServerContext, "driveTaskOf" | "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "scheduler">): Routes {
   return {
     /**
      * Open requests and PBIs of every registered workspace's repository and the stage each is at, as the
@@ -488,17 +487,9 @@ export function backlogRoutes(sc: Pick<ServerContext, "callingTask" | "grantSour
         let drive: { task: number } | undefined;
         if (wantProcess) {
           if (action !== "complete") return sc.bad("進行型で始められるのは実装（complete）だけです", 409);
-          // the drive asks a PR's local CI and merge verdict by number: a workspace with no GitHub origin (another repository), or whose
-          // changes are the app's own (a local backlog without a forge), cannot be carried, so it is refused here with why
-          const local = ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id));
-          if (local || (ws.kind !== "meta" && !githubRepoOf(ws.path))) return sc.bad("進行型で始められるのは GitHub の PR を出すリポジトリだけです（この workspace は GitHub の origin が無いか、変更をアプリが持ちます）", 409);
-          // the Tasks waiting to be listed under the PBI count too (the row's count has them)
-          const detail = readStoredIssue(sc.db, ws, n);
-          const subs = detail?.issue.subIssues ?? [];
-          const count = subs.length + (detail?.waitingSubIssues.length ?? 0);
-          if (item.type !== "pbi" || count !== 1) return sc.bad(`進行型で始められるのは Task が 1 件の PBI だけです（#${n} は Task ${count} 件）`, 409);
-          if (subs.length !== 1) return sc.bad(`#${n} の Task がまだ一覧に載っていません（載ってから始めてください）`, 409);
-          drive = { task: subs[0]! };
+          const d = sc.driveTaskOf(ws, item);
+          if ("why" in d) return sc.bad(d.why, d.status);
+          drive = d;
         }
         const r = await sc.startStage({ ws, meta: meta!, item, action, resume: resume || undefined, ...(drive ? { drive } : {}), ...(wantRunner ? { extra: { runner: wantRunner, model: wantModel, effort: wantEffort } } : {}) });
         if ("active" in r) return sc.json({ error: r.awaits ? `#${n} の工程 Task ${r.active.id} が待っています（${r.awaits.join("・")}）。先に進めるならその Task に返信してください` : `#${n} の工程 Task が実行中です`, taskId: r.active.id }, 409);

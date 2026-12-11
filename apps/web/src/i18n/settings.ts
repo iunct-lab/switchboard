@@ -281,6 +281,8 @@ export const settings = msgs({
   unitDays: { ja: "日", en: "days" },
   autoDirectToggle: { ja: "小さい要望は自動で直行にする", en: "Start small requests directly, automatically" },
   autoDirectHint: { ja: "off にすると、自動処理はどのリポジトリの要望も PBI にします。行の「直行で直す」は押せます", en: "When off, automatic processing makes every repository's requests into PBIs. The row's Fix directly button still works." },
+  alternateDriveToggle: { ja: "Task 1 件の PBI を 1 件おきに進行型で始める", en: "Start every other one-Task PBI in the drive process" },
+  alternateDriveHint: { ja: "on にすると、GitHub の PR を出すリポジトリの Task 1 件の PBI の実装を、ボタンでも自動でも 1 件おきに進行型（p4-drive）で始めます。Task が 2 件以上の PBI と、PR を出さないリポジトリは今の工程のまま", en: "When on, the implementation of a one-Task PBI in a repository that opens PRs starts in the drive process (p4-drive) every other time, whether from the button or automatically. PBIs with two or more Tasks, and repositories that do not open PRs, keep the current process." },
   sweep: { ja: "バックログを進める", en: "Advance the backlog" },
   allocModeNew: { ja: "新規", en: "New" },
   allocModeContinuing: { ja: "継続", en: "Continuing" },

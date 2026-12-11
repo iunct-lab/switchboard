@@ -344,6 +344,8 @@ export const Settings = z.object({
   developSelf: z.boolean().default(true),
   /** Whether the backlog's automatic processing starts a small request in the direct candidate by its `auto` criteria, in every registered workspace alike. false: it never does, anywhere (the row's button is separate). */
   autoDirect: z.boolean().default(true),
+  /** Whether the implementation of a Ready PBI with one Task starts alternately under the drive process (p4-drive) and the pipeline (p0-pipeline), one each in turn. false: every start is the pipeline. Chosen in `startStage` only. */
+  alternateDrive: z.boolean().default(false),
   /** LLM runner suggestions. Off by default: switching it on spends the runner's quota on every task creation. */
   routing: RoutingSettings.prefault({}),
   /** Judge each finished turn as done / needs action. On by default: it spends the runner's quota once per turn. */
@@ -472,6 +474,7 @@ export const SettingsPatch = z.object({
   shadowRunner: RunnerId.nullable().optional(),
   developSelf: z.boolean().nullable().optional(),
   autoDirect: z.boolean().nullable().optional(),
+  alternateDrive: z.boolean().nullable().optional(),
   /** Partial: `{ outbound: { classifierLog: true } }` leaves the other value alone. */
   outbound: z.object({ classifierLog: z.boolean(), runnerTelemetry: z.boolean() }).partial().nullable().optional(),
   /** Partial: `{ routing: { llm: { enabled: true } } }` leaves the other value alone. */

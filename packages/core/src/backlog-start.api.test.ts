@@ -18,8 +18,9 @@ import { readBuiltinModel } from "./model-id.ts";
 /** The Agent tool alias the daemon passes the prompt for a Task model (read as claude reads it). */
 const aliasOf = (model: string) => readBuiltinModel("claude", model).alias;
 import { canStartStoredBacklog } from "./backlog-stored.ts";
+import { driveOf } from "./server/pr-drive.ts";
 import type { GhRunner } from "./backlog-gh.ts";
-import { DECOMPOSED_READY, FAKE_ORIGIN, backlogNextSchedule, boot, choiceSettings, closeTried, decomposedGh, fakeAdapter, fakeGh, holdingClaude, SCRIPT, importedAs, limitedGh, metaId, openTaskAndConfirmationGh, overlapReadyGh, patch, queued, refreshed, runSchedule, scheduleLogAll, start, startedTasks, threeWorkspaces, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
+import { DECOMPOSED_READY, FAKE_ORIGIN, backlogNextSchedule, boot, choiceSettings, closeTried, decomposedGh, fakeAdapter, fakeGh, holdingClaude, SCRIPT, importedAs, limitedGh, metaId, openTaskAndConfirmationGh, overlapReadyGh, patch, queued, refreshed, runSchedule, scheduleLogAll, start, startedTasks, putQueue, until, threeWorkspaces, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -1212,5 +1213,130 @@ describe("p4-drive: the start button's 進行型", () => {
     const r = await start(base, 304, { action: "complete", process: "p4-drive" });
     expect(r.status).toBe(409);
     expect(await r.text()).toContain("Task 2 件");
+  });
+
+  describe("設定で 1 件おきに進行型", () => {
+    const setAlternate = (base: string, on: boolean) => fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ alternateDrive: on }) });
+    const provenanceOf = (base: string, id: string) => fetch(`${base}/api/tasks/${id}/provenance`).then((x) => x.json()) as Promise<{ process: { id: string } | null; processReason: string | null }>;
+    /** The stage Task the queue (or a button) made for one PBI of a workspace (default: the meta). */
+    const waitStageTask = async (number: number, workspaceId = metaId()): Promise<Task> => {
+      let t: Task | undefined;
+      await until(() => (t = core!.db.listTasks().find((x) => x.workspaceId === workspaceId && x.stage?.issue === number)) !== undefined);
+      return t!;
+    };
+
+    test("off: a Ready PBI's implementation starts on the pipeline as before", async () => {
+      const base = await boot(oneTask(), holdingClaude().adapter);
+      expect((await setAlternate(base, false)).status).toBe(200);
+      const r = await start(base, 304, { action: "complete" });
+      expect(r.status).toBe(201);
+      expect(await provenanceOf(base, ((await r.json()) as Task).id)).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "backlog stage complete" });
+      // the queue's automatic start (auto) is the pipeline too
+      expect((await putQueue(base, { items: [{ workspaceId: metaId(), number: 309 }], enabled: true, concurrency: 5 })).status).toBe(200);
+      const queued = await waitStageTask(309);
+      expect(await provenanceOf(base, queued.id)).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "backlog stage complete" });
+    });
+
+    test("on: Ready PBIs' implementations alternate p4-drive and p0-pipeline, and the setting reads back", async () => {
+      const claude = holdingClaude();
+      const base = await boot(oneTask(), claude.adapter);
+      expect((await setAlternate(base, true)).status).toBe(200);
+      expect(await fetch(`${base}/api/settings`).then((x) => x.json())).toMatchObject({ alternateDrive: true });
+      const made: Task[] = [];
+      for (const n of [304, 309, 310]) {
+        const r = await start(base, n, { action: "complete" });
+        expect(r.status).toBe(201);
+        made.push(await r.json() as Task);
+      }
+      expect(await Promise.all(made.map((t) => provenanceOf(base, t.id)))).toMatchObject([
+        { process: { id: "p4-drive" }, processReason: "設定で交互: p4-drive" },
+        { process: { id: "p0-pipeline" }, processReason: "設定で交互: p0-pipeline" },
+        { process: { id: "p4-drive" }, processReason: "設定で交互: p4-drive" },
+      ]);
+      for (let i = 0; claude.starts.length < 3 && i < 100; i++) await Bun.sleep(10);
+      expect(claude.starts.some((s) => s.prompt.includes("PBI #304 の Task #3041 を実装して PR を 1 本出し"))).toBe(true);
+    });
+
+    test("on: button and queue starts alternate across workspaces, and a p4-drive Task is driveOf", async () => {
+      const claude = holdingClaude();
+      const { base, ids, dirs } = await threeWorkspaces(claude.adapter, undefined, oneTask());
+      // the drive asks the PR's jobs by the checkout's GitHub origin: both repositories have one
+      for (const name of ["lib", "app"]) for (const a of [["init", "-q"], ["remote", "add", "origin", `https://github.com/acme/${name}.git`]]) Bun.spawnSync(["git", ...a], { cwd: dirs[name]! });
+      expect((await setAlternate(base, true)).status).toBe(200);
+      const kinds: Array<[string, Task]> = [];
+      // 1 the button, meta 304: the first turn is the drive
+      const b1 = await start(base, 304, { action: "complete" });
+      expect(b1.status).toBe(201);
+      kinds.push(["p4", await b1.json() as Task]);
+      // 2 the queue, lib 304: the pipeline
+      expect((await putQueue(base, { items: [{ workspaceId: ids.lib!, number: 304 }], enabled: true, concurrency: 5 })).status).toBe(200);
+      kinds.push(["p0", await waitStageTask(304, ids.lib!)]);
+      await putQueue(base, { enabled: false, items: [] });
+      // 3 the button, app 304: the drive again
+      const b3 = await start(base, 304, { workspaceId: ids.app!, action: "complete" });
+      expect(b3.status).toBe(201);
+      kinds.push(["p4", await b3.json() as Task]);
+      // 4 the queue, meta 309: the pipeline
+      expect((await putQueue(base, { items: [{ workspaceId: metaId(), number: 309 }], enabled: true, concurrency: 5 })).status).toBe(200);
+      kinds.push(["p0", await waitStageTask(309)]);
+      const made = await Promise.all(kinds.map(async ([k, t]) => [k, await provenanceOf(base, t.id)] as const));
+      expect(made.map(([k, p]) => [k, p.process?.id, p.processReason])).toEqual([
+        ["p4", "p4-drive", "設定で交互: p4-drive"],
+        ["p0", "p0-pipeline", "設定で交互: p0-pipeline"],
+        ["p4", "p4-drive", "設定で交互: p4-drive"],
+        ["p0", "p0-pipeline", "設定で交互: p0-pipeline"],
+      ]);
+      // the p4-drive Tasks are the drive's: driveOf reads them as the drive's
+      for (const [k, t] of kinds) expect(driveOf({ db: core!.db }, t.id)).toBe(k === "p4");
+    });
+
+    test("on: a resume of an in-progress PBI is the pipeline and does not take a turn", async () => {
+      // 305 gets one listed Task (its summary says one too, the import makes up the rest from it), so it could be driven
+      const inner = oneTask();
+      const withTask305: GhRunner = async (args, cwd) => {
+        const r = await inner(args, cwd);
+        if (r.stdout.includes('"subIssuesSummary"')) {
+          const page = JSON.parse(r.stdout) as { data?: { repository?: { issues?: { nodes: { number: number; subIssuesSummary: unknown }[] } } } };
+          for (const node of page.data?.repository?.issues?.nodes ?? []) if (node.number === 305) node.subIssuesSummary = { total: 1, completed: 0 };
+          return { ...r, stdout: JSON.stringify(page) };
+        }
+        if (!args.find((x) => x.startsWith("query="))?.includes("comments(last:")) return r;
+        const body = JSON.parse(r.stdout);
+        body.data.repository.i305 = { ...body.data.repository.i305, subIssues: { nodes: [{ number: 3051, state: "OPEN", labels: { nodes: [{ name: "type:task" }] }, body: "触る場所: `src/d.ts`", comments: { nodes: [] } }] } };
+        return { ...r, stdout: JSON.stringify(body) };
+      };
+      const base = await boot(withTask305, holdingClaude().adapter);
+      expect((await setAlternate(base, true)).status).toBe(200);
+      // 305 is in progress: its complete resumes it, which the alternation leaves alone
+      const resumed = await start(base, 305, { action: "complete" });
+      expect(resumed.status).toBe(201);
+      expect(await provenanceOf(base, ((await resumed.json()) as Task).id)).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "backlog stage complete" });
+      const first = await start(base, 304, { action: "complete" });
+      expect(await provenanceOf(base, ((await first.json()) as Task).id)).toMatchObject({ process: { id: "p4-drive" }, processReason: "設定で交互: p4-drive" });
+    });
+
+    test("on: a start the setting does not cover is the pipeline and is not counted in the turns", async () => {
+      // PBI 304 has two Tasks, so it cannot be driven: it stays on the pipeline, and the next drivable PBI is the first p4-drive
+      const base = await boot(twoTasks(), holdingClaude().adapter);
+      expect((await setAlternate(base, true)).status).toBe(200);
+      const two = await start(base, 304, { action: "complete" });
+      expect(two.status).toBe(201);
+      expect(await provenanceOf(base, ((await two.json()) as Task).id)).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "backlog stage complete" });
+      const next = await start(base, 309, { action: "complete" });
+      expect(next.status).toBe(201);
+      expect(await provenanceOf(base, ((await next.json()) as Task).id)).toMatchObject({ process: { id: "p4-drive" }, processReason: "設定で交互: p4-drive" });
+    });
+
+    test("on: a workspace with no GitHub origin starts on the pipeline and is not counted in the turns", async () => {
+      // lib has no origin, so it cannot be driven: no 409, the pipeline, and the next drivable PBI is the first p4-drive
+      const { base, ids } = await threeWorkspaces(holdingClaude().adapter, undefined, oneTask());
+      expect((await setAlternate(base, true)).status).toBe(200);
+      const noOrigin = await start(base, 304, { workspaceId: ids.lib!, action: "complete" });
+      expect(noOrigin.status).toBe(201);
+      expect(await provenanceOf(base, ((await noOrigin.json()) as Task).id)).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "backlog stage complete" });
+      const next = await start(base, 304, { action: "complete" });
+      expect(next.status).toBe(201);
+      expect(await provenanceOf(base, ((await next.json()) as Task).id)).toMatchObject({ process: { id: "p4-drive" }, processReason: "設定で交互: p4-drive" });
+    });
   });
 });
