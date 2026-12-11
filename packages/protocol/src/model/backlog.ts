@@ -390,8 +390,8 @@ export const BacklogQueue = z.object({
   /** When `lastNote` was written (ms). null = never. */
   lastNoteAt: z.number().nullable(),
   /**
-   * The queue could start nothing: enabled, none of its PBIs' 実装 Tasks running, and a firing that started nothing and
-   * left nothing for the usage limit. `since` = the first such firing (ms; kept while it lasts), `holders` = what holds
+   * The queue could start nothing: enabled, fewer of its stage Tasks running than its concurrency, and a firing that started
+   * nothing, left a queued PBI not running, and left nothing for the usage limit or a workspace's limit. `since` = the first such firing (ms; kept while it lasts), `holders` = what holds
    * the PBIs back at the latest one, the most held first (at most 10). null = not stalled.
    */
   stall: z.object({ since: z.number(), holders: z.array(QueueStallHolder) }).nullable(),

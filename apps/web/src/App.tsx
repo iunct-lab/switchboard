@@ -34,7 +34,7 @@ import { Brief } from "./components/Brief.tsx";
 import { Home } from "./components/Home.tsx";
 import { workspaceRowId } from "./components/WorkspaceCard.tsx";
 import { Ledger } from "./components/Ledger.tsx";
-import { Evals } from "./components/Evals.tsx";
+import { Insights } from "./components/Insights.tsx";
 import { Resources } from "./components/Resources.tsx";
 import { Schedules } from "./components/Schedules.tsx";
 import { FeedbackDialog, OPEN_FEEDBACK_EVENT, type FeedbackPrefill } from "./components/Feedback.tsx";
@@ -47,6 +47,7 @@ import { RecentCheck } from "./components/RecentCheck.tsx";
 import { usePageDropGuard } from "./components/Attachments.tsx";
 import { screenLabel, type View } from "./screen.ts";
 import { pathToWrite, viewFromPath } from "./route.ts";
+import { insightsOpen, readLastPage } from "./insightsPages.ts";
 import { OpenIssue } from "./issueLink.ts";
 import { rememberRunnerLabels } from "./runners.ts";
 import type { FeedbackTarget } from "./feedbackTarget.ts";
@@ -138,6 +139,11 @@ export function App() {
     addEventListener(OPEN_FEEDBACK_EVENT, onOpen);
     return () => removeEventListener(OPEN_FEEDBACK_EVENT, onOpen);
   }, []);
+  // the header's Insights: the page looked at last while it is still pinned in this scope, else the list (a failed read is the list)
+  const openInsights = async () => {
+    const ids = await api.pinnedReports(scope ?? undefined).then((rows) => rows.map((r) => r.id), () => []);
+    setView({ name: "evals", page: insightsOpen(readLastPage((k) => localStorage.getItem(k)), ids) ?? undefined });
+  };
   // 改善要望にする: the daemon drafts the request from the task's evaluations; the dialog opens with it
   const improveFromEvals = (taskId: string) => {
     api
@@ -634,7 +640,7 @@ export function App() {
           <button className={view.name === "ledger" ? "on" : ""} onClick={() => setView({ name: "ledger" })}>
             {t(app.ledger)}
           </button>
-          <button className={view.name === "evals" ? "on" : ""} onClick={() => setView({ name: "evals" })}>
+          <button className={view.name === "evals" ? "on" : ""} onClick={() => void openInsights()}>
             {t(app.insights)}
           </button>
           {backlogTab && (
@@ -861,7 +867,7 @@ export function App() {
           );
         })()}
         {view.name === "ledger" && <Ledger ledger={ledger} runners={health?.runners ?? []} onOpenTask={openTask} onOpenInsights={() => setView({ name: "evals" })} onError={setError} />}
-        {view.name === "evals" && <Evals workspaces={workspaces} workspaceScope={scope} runners={health?.runners} onOpenTask={openTask} onRateTask={rateTask} onError={setError} rev={evalsAnyRev} onImprove={improveFromEvals} openReport={view.report} scope={view.artifacts ? "all" : "reports"} onScope={(s) => setView({ name: "evals", artifacts: s === "all" })} onOpenArtifact={(taskId, artifactId) => setView({ name: "task", id: taskId, artifact: artifactId })} />}
+        {view.name === "evals" && <Insights workspaces={workspaces} workspaceScope={scope} runners={health?.runners} onOpenTask={openTask} onRateTask={rateTask} onError={setError} rev={evalsAnyRev} onImprove={improveFromEvals} openReport={view.report} scope={view.artifacts ? "all" : "reports"} onScope={(s) => setView({ name: "evals", artifacts: s === "all" })} onOpenArtifact={(taskId, artifactId) => setView({ name: "task", id: taskId, artifact: artifactId })} page={view.page ?? null} onPage={(id) => setView({ name: "evals", page: id ?? undefined })} onPageGone={() => { replaceNext.current = true; setView({ name: "evals" }); }} />}
         {view.name === "issue" && <IssuePage key={`${view.workspaceId}/${view.number}`} workspaceId={view.workspaceId} number={view.number} onBack={() => setView({ name: "backlog" })} onOpenTask={openTask} onOpenIssue={(workspaceId, number) => setView({ name: "issue", workspaceId, number })} />}
         {view.name === "backlog" && <Backlog scope={scope} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} />}
         {view.name === "approvals" && (

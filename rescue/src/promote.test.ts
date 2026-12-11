@@ -1,11 +1,12 @@
 // test-reads: rescue/ ops-kit/bin/ops-kit ops-kit/src/cli.ts ops-kit/src/heavy.ts packages/core/src/daemon-reads.ts
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import * as zlib from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitFile, daemonSource, freePort, health, makeRepo, until } from "./fixture.ts";
-import { CONFIRM_LIMIT_MS, DiskShortError, checkDaemon, checkFeatures, KEEP_SNAPSHOTS, listSnapshots, liveBytes, promote, restoreDb, rollback, snapshotDb, snapshotNeeds, tryCandidate, type Ctx } from "./promote.ts";
+import { CONFIRM_LIMIT_MS, DiskShortError, checkDaemon, checkFeatures, KEEP_SNAPSHOTS, listSnapshots, liveBytes, prepareCandidateHome, promote, pruneSnapshots, restoreDb, rollback, snapshotDb, snapshotNeeds, tryCandidate, type Ctx } from "./promote.ts";
 import { appendHistory, buildRelease, currentOf, daemonReadsOf, previousOf, readHistory, releasesDir, restartNeeded, run, switchTo } from "./releases.ts";
 import { startRescue } from "./server.ts";
 import { Supervisor } from "./supervisor.ts";
@@ -481,19 +482,9 @@ test("a promotion whose candidate cannot be set up is rejected with the reason i
   }
 }, 30_000);
 
-test("candidate: the unpacked database is checked for room first; short of it nothing is unpacked and the reason names need and free", async () => {
-  const sha = currentOf(f.home)!;
-  const snapshot = await snapshotDb(f.home, "candidate-room");
-  const seen: string[] = [];
-  const r = await tryCandidate(ctx, sha, snapshot, 8000, (dir) => (seen.push(dir), 4096));
-  expect(r).toMatch(/^the candidate's database does not fit: needs \d+ MB, 0 MB free$/);
-  expect(seen).toEqual([f.home]); // asked about the disk the home is on
-  expect(readdirSync(f.home).filter((n) => n.startsWith("candidate-"))).toEqual([]);
-}, 30_000);
-
 test("candidate: with room its home is under the sb-rescue home and is gone afterwards; one whose process is gone is swept at the start", async () => {
   const sha = currentOf(f.home)!;
-  const snapshot = await snapshotDb(f.home, "candidate-ok");
+  await snapshotIntoCandidate("candidate-ok");
   const orphan = join(f.home, "candidate-99999999");
   mkdirSync(orphan);
   writeFileSync(join(orphan, "switchboard.db"), "left by a killed run");
@@ -501,7 +492,7 @@ test("candidate: with room its home is under the sb-rescue home and is gone afte
   let during = false;
   const watch = setInterval(() => (during ||= existsSync(mine)), 20);
   try {
-    expect(await tryCandidate(ctx, sha, snapshot, 8000, () => Number.MAX_SAFE_INTEGER)).toBeNull();
+    expect(await tryCandidate(ctx, sha, 8000)).toBeNull();
   } finally {
     clearInterval(watch);
   }
@@ -509,6 +500,102 @@ test("candidate: with room its home is under the sb-rescue home and is gone afte
   expect(existsSync(mine)).toBe(false);
   expect(existsSync(orphan)).toBe(false);
 }, 30_000);
+
+/** What promoteHeld does before the candidate: its home made, and the snapshot's copy of the database moved into it. */
+const snapshotIntoCandidate = (label: string) => snapshotDb(f.home, label, undefined, undefined, undefined, undefined, join(prepareCandidateHome(f.home), "switchboard.db"));
+
+test("a promotion writes one whole copy of the database: the candidate boots on the snapshot's copy, and a row it adds is in neither the live database nor the snapshot", async () => {
+  // bulk, so a whole copy is big enough to tell from the gzip; the rows of this test are kept out of the other tests
+  const live = new Database(join(f.home, "switchboard.db"));
+  live.exec("create table copied (x); insert into copied select hex(zeroblob(2000)) from (with recursive c(n) as (select 1 union all select n + 1 from c where n < 500) select n from c)");
+  live.close();
+  // what a whole copy of the database is written by: VACUUM INTO, or the gunzip of a snapshot into the candidate's home
+  const vacuums = spyOn(Database.prototype, "exec");
+  const gunzips = spyOn(zlib, "createGunzip");
+  const candidateRow = `if (process.env.SWITCHBOARD_CANDIDATE) { const { Database } = require("bun:sqlite"); const db = new Database(process.env.SWITCHBOARD_HOME + "/switchboard.db"); db.exec("insert into notes values ('candidate-only')"); db.close(); }`;
+  const good = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v-copy", candidateRow), "one copy");
+  let r: Awaited<ReturnType<typeof promote>>;
+  let copies: number;
+  try {
+    r = await promote(ctx, good, FAST);
+  } finally {
+    copies = vacuums.mock.calls.filter(([sql]) => String(sql).startsWith("VACUUM INTO")).length + gunzips.mock.calls.length; // before the mocks are restored: that clears them
+    vacuums.mockRestore();
+    gunzips.mockRestore();
+  }
+  expect(r).toMatchObject({ action: "promote", ok: true, to: good });
+  expect(copies).toBe(1);
+  expect(rows()).not.toContain("candidate-only");
+  const snapshot = listSnapshots(f.home).find((s) => s.includes(`before-${good.slice(0, 7)}`))!;
+  const copy = Database.deserialize(unzipped(snapshot));
+  expect((copy.query("select name from notes order by name").all() as Array<{ name: string }>).map((x) => x.name)).not.toContain("candidate-only");
+  copy.close();
+}, 60_000);
+
+test("a snapshot that needs exactly the room the disk has is taken; one byte less refuses the promotion with the snapshot's reason", async () => {
+  const live = new Database(join(f.home, "switchboard.db"), { readonly: true });
+  const need = snapshotNeeds(live);
+  live.close();
+  const good = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v-exact", ""), "exact room");
+  const cur = currentOf(f.home);
+  const short = await promote({ ...ctx, freeBytes: () => need - 1 }, good, FAST);
+  expect(short).toMatchObject({ action: "rejected", ok: false, to: good, from: cur });
+  expect(short.reason).toMatch(/^could not take the database snapshot: not enough disk/);
+  expect(currentOf(f.home)).toBe(cur);
+  const exact = await promote({ ...ctx, freeBytes: () => need }, good, FAST);
+  expect(exact).toMatchObject({ action: "promote", ok: true, to: good });
+}, 60_000);
+
+test("a candidate that is rejected takes its own snapshot away: the list is what it was, with KEEP_SNAPSHOTS kept", async () => {
+  pruneSnapshots(f.home);
+  while (listSnapshots(f.home).length < KEEP_SNAPSHOTS) {
+    await snapshotDb(f.home, `keep${listSnapshots(f.home).length}`);
+    await Bun.sleep(5);
+  }
+  const before = listSnapshots(f.home);
+  expect(before.length).toBe(KEEP_SNAPSHOTS);
+  const refused = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v-refused", `throw new Error("refused at boot");`), "refused at boot");
+  const r = await promote(ctx, refused, FAST);
+  expect(r).toMatchObject({ action: "rejected", ok: false, to: refused });
+  expect(r.reason).toContain("refused at boot");
+  expect(listSnapshots(f.home)).toEqual(before);
+}, 60_000);
+
+test("short of room, a promotion deletes no older snapshot to make it: it is refused and the list is what it was", async () => {
+  pruneSnapshots(f.home);
+  while (listSnapshots(f.home).length < KEEP_SNAPSHOTS) {
+    await snapshotDb(f.home, `keep${listSnapshots(f.home).length}`);
+    await Bun.sleep(5);
+  }
+  const before = listSnapshots(f.home);
+  // the disk would be enough once the oldest is gone
+  const freeBytes = () => (listSnapshots(f.home).length >= KEEP_SNAPSHOTS ? 0 : Number.MAX_SAFE_INTEGER);
+  const good = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v-short", ""), "short of room");
+  const r = await promote({ ...ctx, freeBytes }, good, FAST);
+  expect(r).toMatchObject({ action: "rejected", ok: false, to: good });
+  expect(r.reason).toMatch(/^could not take the database snapshot: not enough disk/);
+  expect(listSnapshots(f.home)).toEqual(before);
+}, 60_000);
+
+test("a leftover candidate home that cannot be removed rejects the promotion without leaving the moved copy of the database on disk", async () => {
+  const stuck = join(f.home, "candidate-99999998"); // a gone process's leftover: the promotion's start logs it, the candidate's start throws
+  mkdirSync(join(stuck, "locked", "inner"), { recursive: true });
+  chmodSync(join(stuck, "locked"), 0);
+  const mine = join(f.home, `candidate-${process.pid}`);
+  try {
+    const good = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v-stuck", ""), "stuck leftover");
+    const had = listSnapshots(f.home);
+    const r = await promote(ctx, good, FAST);
+    expect(r).toMatchObject({ action: "rejected", ok: false });
+    expect(r.reason).toStartWith("could not start the candidate: ");
+    expect(existsSync(join(mine, "switchboard.db"))).toBe(false);
+    expect(listSnapshots(f.home)).toEqual(had);
+  } finally {
+    chmodSync(join(stuck, "locked"), 0o700);
+    rmSync(stuck, { recursive: true, force: true });
+    rmSync(mine, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test("from a source repository (no git): promote by tag builds from the tarball, the page lists tags, rollback goes back; a wrong tarball is rejected without a build", async () => {
   const short = (sha: string) => sha.slice(0, 7);
@@ -611,6 +698,20 @@ test("from a source repository (no git): promote by tag builds from the tarball,
     api.stop(true);
   }
 }, 120_000);
+
+test("a promotion that restarts the daemon starts the new version with its own snapshot's name; the candidate gets none", async () => {
+  const log = join(f.root, "promotion-starts.log");
+  // each start records its kind and SWITCHBOARD_PROMOTION_SNAPSHOT (or "-") to a file outside the homes, which the candidate's home does not hold
+  const record = `require("node:fs").appendFileSync(${JSON.stringify(log)}, [process.env.SWITCHBOARD_CANDIDATE ? "candidate" : "daemon", process.env.SWITCHBOARD_PROMOTION_SNAPSHOT ?? "-"].join(" ") + String.fromCharCode(10));`;
+  const v = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("v-start", record), "records its start");
+  const r = await promote(ctx, v, FAST);
+  expect(r).toMatchObject({ action: "promote", ok: true, to: v });
+  const snapshot = listSnapshots(f.home).find((s) => s.includes(`before-${v.slice(0, 7)}`))!;
+  expect(snapshot).toBeDefined();
+  const lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
+  expect(lines.filter((l) => l.startsWith("candidate "))).toEqual(["candidate -"]); // a candidate is started by promote, not by the supervisor
+  expect(lines.filter((l) => l.startsWith("daemon "))).toEqual([`daemon ${snapshot}`]); // the one start after the switch
+}, 30_000);
 
 // A release whose difference from the running daemon's is only the Web UI is read again by the daemon (SIGHUP), not restarted.
 // These tests share one repository and one running daemon, one after the other: what the daemon started from moves only with a restart.
@@ -748,6 +849,7 @@ test("a Web UI only release is read again by the running daemon: same process, n
   const r = await promote(g.ctx, w1, webTimes);
   expect(r).toMatchObject({ action: "promote-web", ok: true, from: g.v1, to: w1 });
   expect(g.ctx.sup.running).toBe(g.v1); // the daemon was not started again
+  expect(g.ctx.sup.nextStartSnapshot).toBeNull(); // nothing was restarted, so no start is named a promotion's snapshot
   const h = (await health(g.ctx.port))!;
   expect([h.pid, h.webRelease, currentOf(g.home), previousOf(g.home)]).toEqual([pid, w1, w1, g.v1]);
   expect(await rootPage(g.ctx.port)).toBe("UI one");

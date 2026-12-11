@@ -32,7 +32,14 @@ export interface Screen {
   layout?: "list" | "board" | "queue";
   /** An expression run once after the screen is open and read, before it is measured (a click that selects rows, say). */
   prepare?: string;
+  /** Named with this screen's name too: `--screens insights` picks `insights-pinned` and `insights-page` as well. */
+  under?: string;
+  /** The pinned reports are taken off on the copy before this screen opens (the screen shows none; the copy is disposable). */
+  clearPins?: boolean;
 }
+
+/** Whether `--screens` picks the screen (by its name, or by the screen it sits under). */
+export const wanted = (s: Screen, names: string[] | null): boolean => !names || names.includes(s.name) || (s.under !== undefined && names.includes(s.under));
 
 /** Waits until the page has what the next click needs, then runs `body`: a screen reads the daemon after it opens. */
 const afterRows = (selector: string, body: string) => `(async () => { for (let i = 0; i < 100 && !document.querySelector(${JSON.stringify(selector)}); i++) await new Promise((r) => setTimeout(r, 100)); ${body} })()`;
@@ -53,6 +60,15 @@ const OPEN_LIST = afterRows(".rail-tasks", "const b = document.querySelector('.r
 /** The Task screen's 状況 tab, opened (found by its name: a Task that waits has 「いま」 before 会話). */
 const OPEN_OVERVIEW = afterRows(".subtabs button", "const tab = [...document.querySelectorAll('.subtabs button')].find((b) => b.textContent.trim() === '状況'); tab?.click(); await new Promise((r) => setTimeout(r, 1200)); if (!document.querySelector('.overview:not([hidden]) .ov-card')) throw new Error('the 状況 tab did not open');");
 
+/** Five reports pinned in the band, one at a time: each press waits until the band has taken it (the list is read first). */
+const PIN_FIVE = afterRows("[data-pin]", "for (let k = 0; k < 5; k++) { const before = document.querySelectorAll('.insights-band-item').length; const b = document.querySelector('[data-pin=\"pin\"]'); if (!b) throw new Error('no report left to pin'); b.click(); for (let i = 0; i < 100 && document.querySelectorAll('.insights-band-item').length <= before; i++) await new Promise((r) => setTimeout(r, 100)); if (document.querySelectorAll('.insights-band-item').length <= before) throw new Error('the band did not take the pinned report'); } if (document.querySelectorAll('.insights-band-item').length !== 6) throw new Error('the band does not show 5 pinned reports');");
+/**
+ * The first pinned report of the band opened as its page. The frame must take what the screen's panel leaves under the
+ * band (the panel's height less its padding, the gap and the band), within 8 px; the panel is measured, not the window,
+ * because a banner, the status bar and a bar below the panel differ from one screen state to another. A page with no frame throws.
+ */
+const OPEN_PINNED_PAGE = afterRows(".insights-band-item", "const first = document.querySelectorAll('.insights-band-item')[1]; if (!first) throw new Error('no pinned report in the band'); first.click(); for (let i = 0; i < 100 && !document.querySelector('.insights-paged .art-frame'); i++) await new Promise((r) => setTimeout(r, 100)); const frame = document.querySelector('.insights-paged .art-frame'); if (!frame) throw new Error('the pinned page has no frame'); await new Promise((r) => setTimeout(r, 300)); const band = document.querySelector('.insights-band').getBoundingClientRect(); const main = document.querySelector('.insights-paged'); const st = getComputedStyle(main); const want = main.clientHeight - (parseFloat(st.paddingTop) || 0) - (parseFloat(st.paddingBottom) || 0) - (parseFloat(st.rowGap) || 0) - band.height; const got = frame.getBoundingClientRect().height; if (Math.abs(got - want) > 8) throw new Error('the frame is ' + Math.round(got) + ' px, the panel leaves ' + Math.round(want) + ' px');");
+
 /** The header's screens and the Backlog's three layouts; `issue` is the page of the open PBI with the most comments; `task` opens the newest stage Task (`taskId`), `task-now` the newest Task that waits on the person or is on hold (`nowTaskId`; it opens on 「いま」). */
 export function screens(taskId: string | null, nowTaskId: string | null = null, issue: { workspaceId: string; number: number } | null = null): Screen[] {
   return [
@@ -61,7 +77,9 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
     ...(taskId ? [{ name: "task", path: `/task/${taskId}` }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
     ...(nowTaskId ? [{ name: "task-now", path: `/task/${nowTaskId}` }] : []),
     { name: "ledger", path: "/ledger" },
-    { name: "insights", path: "/insights" },
+    { name: "insights", path: "/insights", clearPins: true },
+    { name: "insights-pinned", path: "/insights", under: "insights", clearPins: true, prepare: PIN_FIVE },
+    { name: "insights-page", path: "/insights", under: "insights", prepare: OPEN_PINNED_PAGE },
     { name: "backlog-list", path: "/backlog", layout: "list" as const },
     { name: "backlog-board", path: "/backlog", layout: "board" as const },
     { name: "backlog-queue", path: "/backlog", layout: "queue" as const },
@@ -76,6 +94,12 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
     { name: "approvals", path: "/approvals" },
     { name: "settings", path: "/settings" },
   ];
+}
+
+/** Takes every pinned report off on the copy, so the screen that shows none does not follow a pinned one (widths run one after the other). */
+export async function clearPins(base: string): Promise<void> {
+  const rows = (await (await fetch(`${base}/api/reports/pinned`)).json()) as Array<{ id: string }>;
+  for (const r of rows) await fetch(`${base}/api/artifacts/${encodeURIComponent(r.id)}/pin`, { method: "DELETE" });
 }
 
 /** The PBI with the most comments among the newest 20 that have any (the page's body and comments need something to show); null when none has. */
@@ -348,7 +372,7 @@ async function main() {
     const nowTask = core.db.listTasks().filter((t) => t.executionMode !== "cloud" && ["needs", "waits"].includes(taskLane(t))).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
     // only when the page is shot: picking it reads up to 21 Issues
     const issue = !args.screens || args.screens.includes("backlog-issue") ? await commentedPbi(base) : null;
-    const list = screens(task, nowTask, issue).filter((s) => !args.screens || args.screens.includes(s.name)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
+    const list = screens(task, nowTask, issue).filter((s) => wanted(s, args.screens)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
     chrome = Bun.spawn([chromeBin, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
     const until = async <T>(f: () => T | Promise<T>, label: string): Promise<NonNullable<T>> => {
       for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {
@@ -395,6 +419,7 @@ async function main() {
       await call("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.mobile });
       await call("Emulation.setTouchEmulationEnabled", { enabled: size.mobile });
       for (const s of list) {
+        if (s.clearPins) await clearPins(base);
         const why = await openScreen(openSteps(s, base));
         if (why !== null) {
           console.log(`${w} ${s.name}: 用意できなかったので撮らない（${why}）`);
@@ -420,6 +445,7 @@ async function main() {
       if (plan) {
         release = RELEASE_WITH_NEW_VERSION;
         try {
+          if (plan.screen.clearPins) await clearPins(base);
           const why = await openScreen(plan.steps);
           if (why !== null) {
             console.log(`${w} ヘッダー（新しい版あり、${plan.screen.name}）: 用意できなかったので撮らない（${why}）`);

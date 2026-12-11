@@ -58,6 +58,15 @@ describe("screen URLs", () => {
     for (const p of ["/nope", "/knowledge", "/task/", "/task", "/task/a/b", "/task/%E0%A4%A", "/evals", "//backlog", ""]) expect(viewFromPath(p)).toBeNull();
   });
 
+  test("a pinned report opened as a page has a path of its own; the same report round-trips; the list keeps /insights", () => {
+    const page = { name: "evals", page: "art_1/x?y" } as const;
+    expect(viewPath(page)).toBe("/insights/p/art_1%2Fx%3Fy");
+    expect(viewFromPath(viewPath(page))).toEqual(page);
+    expect(viewPath({ name: "evals", page: "art_1", artifacts: true })).toBe("/insights/p/art_1"); // the scope is not in the path
+    expect(viewFromPath("/insights")).toEqual({ name: "evals" });
+    for (const p of ["/insights/p", "/insights/p/", "/insights/p/a/b", "/insights/x"]) expect(viewFromPath(p)).toBeNull();
+  });
+
   test("the daemon's own paths are never read as a screen (the service worker's LIVE set)", () => {
     const sw = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
     const live = sw.match(/const LIVE = \/\^\\\/\(([^)]+)\)/)?.[1]?.split("|") ?? [];
@@ -83,6 +92,12 @@ describe("when the address bar is written", () => {
     expect(pathToWrite({ name: "task", id: "t1", artifact: "a1" }, "/task/t1")).toBeNull(); // 全画面's own history entry stays the one on top
     expect(pathToWrite({ name: "backlog" }, "/backlog/")).toBeNull();
     expect(pathToWrite({ name: "evals", artifacts: true }, "/insights")).toBeNull();
+  });
+
+  test("a pinned report's page and the list are two screens: each writes its own path, the same one writes nothing", () => {
+    expect(pathToWrite({ name: "evals", page: "a1" }, "/insights")).toBe("/insights/p/a1");
+    expect(pathToWrite({ name: "evals" }, "/insights/p/a1")).toBe("/insights");
+    expect(pathToWrite({ name: "evals", page: "a1" }, "/insights/p/a1")).toBeNull();
   });
 
   test("a path that is no screen is written over with Home", () => {

@@ -20,6 +20,8 @@ import { commitEventsArchive, prepareEventsArchive, readUploaded } from "./event
 import { settings } from "./server/settings.ts";
 
 const cfg = loadConfig();
+// the name is for this one start: the Tasks, jobs and daemons started from here must not inherit it
+delete process.env.SWITCHBOARD_PROMOTION_SNAPSHOT;
 // The wait stays on the connection, so it covers opening (the auto_vacuum pragma, migrate) and commit's IMMEDIATE
 // transaction alike. Commit runs after the upload: failing on a lock there leaves the next run to write the archive
 // again, so it waits too. Waiting takes no lock of its own, so the daemon's writes are not held up by it.
@@ -157,13 +159,15 @@ if (cmd === "work-machine") {
 // The first open of the database on a start moves its schema: when that changes it, a snapshot is taken first (the
 // rescue page's "restore the database" offers it), and a failure to take it stops the start. A promotion candidate takes
 // none: its database is a throwaway copy with nothing to restore, and a second full copy of it in its home (sb-rescue's
-// `candidate-<pid>`, which sb-rescue checks has room for one copy) would need room nobody reserved.
+// `candidate-<pid>`, which sb-rescue checks has room for one copy) would need room nobody reserved. The start right after a
+// promotion's switch takes the promotion's own snapshot as that copy (`promotionSnapshot`), when the file is there.
 // A daemon started inside a running daemon's Task or job stops before the snapshot and the first open migrate its database.
 refuseRunningDaemonDb(cfg.dbPath, process.env);
 // Before anything opens (and so creates) the database: only a HOME with no database yet starts with developSelf off.
 seedNewHome(cfg.dbPath);
-const migrationSnapshot = cfg.candidate ? null : await snapshotBeforeMigrate(cfg.dbPath, cfg.home);
-if (migrationSnapshot) console.log(`schema migration: snapshot ${migrationSnapshot} taken first`);
+const migrationSnapshot = cfg.candidate ? null : await snapshotBeforeMigrate(cfg.dbPath, cfg.home, undefined, undefined, cfg.promotionSnapshot);
+if (migrationSnapshot && migrationSnapshot === cfg.promotionSnapshot) console.log(`schema migration: the promotion's snapshot ${migrationSnapshot} is the copy from before it`);
+else if (migrationSnapshot) console.log(`schema migration: snapshot ${migrationSnapshot} taken first`);
 
 // Adapters are plugins: any subset may be missing. Missing binaries / unreachable servers are reported, not fatal.
 // The ADK / AG-UI servers added in Settings (docs/design/custom-adapter.md) are read once here and run as

@@ -61,6 +61,7 @@ describe("the stall's record", () => {
   });
 });
 
+const HOUR = 3_600_000;
 const QUEUE_ACTIONS = BacklogAction.options.filter((a) => a !== "check");
 const workspace = (name: string): Workspace => {
   const path = join(home, name);
@@ -68,13 +69,16 @@ const workspace = (name: string): Workspace => {
   return db.upsertWorkspace({ name, path, kind: name === "meta" ? "meta" : "repo" });
 };
 /** queueOnce with the backlog `items` gives per workspace, `running` 実装 Tasks, `usage` per action, and a start that always starts. */
-const fire = async (world: { items: Map<string, BacklogItem[]>; running: number; usage: (a: BacklogAction) => string; meta: Workspace; started: number[] }) => {
+/** A PBI's 実装 Task at work, as the queue's count of running stage Tasks reads it from the DB. */
+const runningStage = (id: string, workspaceId: string, issue: number, over: Partial<Task> = {}): Task => ({ id, workspaceId, title: `#${issue} 実装`, runner: "claude", cwd: home, scope: [home], status: "running", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: { issue, action: "complete", auto: true }, statusAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now(), ...over });
+const fire = async (world: { items: Map<string, BacklogItem[]>; running: number; runningIn?: number; usage: (a: BacklogAction) => string; meta: Workspace; started: number[] }) => {
   const sc = {
     prunedQueue: () => readQueue(db),
     scheduler: { note: () => undefined, notes: () => undefined },
     db,
     metaWorkspace: () => world.meta,
     queueRunning: () => world.running,
+    queueRunningIn: () => world.runningIn ?? 0,
     QUEUE_ACTIONS,
     queueUsage: world.usage,
     backlogReads: () => true,
@@ -114,9 +118,13 @@ describe("queueOnce keeps the stall", () => {
     expect(await fire(world)).toBeNull();
     expect(world.started).toEqual([3]);
 
-    // nothing more to start, but its Task runs: no stall
+    // nothing more to start, one Task runs with a place of the concurrency (2) free: still a stall
     items.set(a.id, [overlapped(1, a.id, [hit("PR #9", 40)])]);
     expect(world.running).toBe(1);
+    expect(await fire(world)).not.toBeNull();
+
+    // the places full: no stall
+    world.running = 2;
     expect(await fire(world)).toBeNull();
 
     // nothing running again: stalled; turned off, the stall is gone
@@ -124,6 +132,67 @@ describe("queueOnce keeps the stall", () => {
     expect(await fire(world)).not.toBeNull();
     saveQueue(db, { enabled: false });
     expect(readQueue(db).stall).toBeNull();
+  });
+
+  test("a Task running is a stall while a place is free, not once the concurrency is full", async () => {
+    const meta = workspace("meta");
+    const a = workspace("a");
+    saveQueue(db, { enabled: true, concurrency: 3, items: [{ workspaceId: a.id, number: 1 }] });
+    const items = new Map([[a.id, [overlapped(1, a.id, [hit("PR #9", 40)])]]]);
+    const world = { items, running: 1, usage: () => "", meta, started: [] as number[] };
+    expect(await fire(world)).not.toBeNull();
+    // the concurrency lowered to the one running: its places are full, no stall
+    saveQueue(db, { enabled: true, concurrency: 1, items: [{ workspaceId: a.id, number: 1 }] });
+    expect(await fire(world)).toBeNull();
+  });
+
+  test("a queue whose every PBI has its stage Task running records no stall, though places are free", async () => {
+    const meta = workspace("meta");
+    const a = workspace("a");
+    saveQueue(db, { enabled: true, concurrency: 3, items: [{ workspaceId: a.id, number: 1 }] });
+    // the queue's one PBI runs: no next one is left to start, so the free places are no stall — also when the firing
+    // leaves the PBI out of what it reads (a stored conflict)
+    const one = { ...ready(1, a.id), activeTaskId: "tsk_1" };
+    db.insertTask(runningStage("tsk_1", a.id, 1));
+    const items = new Map<string, BacklogItem[]>([[a.id, [{ ...one, sync: { ...one.sync, conflicts: [{ field: "body" } as never] } }]]]);
+    const world = { items, running: 1, usage: () => "", meta, started: [] as number[] };
+    expect(await fire(world)).toBeNull();
+    items.set(a.id, [one]);
+    expect(await fire(world)).toBeNull();
+    expect(world.started).toEqual([]);
+    // a second queued PBI that cannot start is left behind it: a stall
+    saveQueue(db, { enabled: true, concurrency: 3, items: [{ workspaceId: a.id, number: 1 }, { workspaceId: a.id, number: 2 }] });
+    items.set(a.id, [...items.get(a.id)!, overlapped(2, a.id, [hit("PR #9", 40)])]);
+    expect(await fire(world)).not.toBeNull();
+  });
+
+  test("a queued PBI its Task holds as the pick sees it — a resume planned, a 状況確認 at work — is not one left", async () => {
+    const meta = workspace("meta");
+    const a = workspace("a");
+    saveQueue(db, { enabled: true, concurrency: 3, items: [{ workspaceId: a.id, number: 1 }, { workspaceId: a.id, number: 2 }, { workspaceId: a.id, number: 3 }] });
+    // PBI 1 runs; PBI 2's 実装 Task stopped with its resume planned; PBI 3 has a 状況確認 at work: the pick skips all three
+    db.insertTask(runningStage("tsk_1", a.id, 1));
+    db.insertTask(runningStage("tsk_2", a.id, 2, { status: "error", resumeAt: Date.now() + 3 * HOUR, resumeReason: "limit" }));
+    db.insertTask(runningStage("tsk_3", a.id, 3, { stage: { issue: 3, action: "check", auto: true } }));
+    const held = [1, 2, 3].map((n) => ({ ...ready(n, a.id), activeTaskId: `tsk_${n}` }));
+    const world = { items: new Map<string, BacklogItem[]>([[a.id, held]]), running: 1, usage: () => "", meta, started: [] as number[] };
+    expect(await fire(world)).toBeNull();
+    expect(world.started).toEqual([]);
+  });
+
+  test("a PBI held at its workspace's limit records no stall", async () => {
+    const meta = workspace("meta");
+    const a = workspace("a");
+    saveQueue(db, { enabled: true, concurrency: 3, limits: { [a.id]: 1 }, items: [{ workspaceId: a.id, number: 1 }, { workspaceId: a.id, number: 3 }] });
+    const items = new Map([[a.id, [overlapped(1, a.id, [hit("PR #9", 40)]), ready(3, a.id)]]]);
+    // the workspace's one implementation runs: its PBI 3 waits at the limit, and that is no stall
+    const world = { items, running: 1, runningIn: 1, usage: () => "", meta, started: [] as number[] };
+    expect(await fire(world)).toBeNull();
+    expect(world.started).toEqual([]);
+    // the same PBI with no implementation of the workspace running starts: the limit held it
+    world.runningIn = 0;
+    expect(await fire(world)).toBeNull();
+    expect(world.started).toEqual([3]);
   });
 
   test("a firing held only by the usage limit records no stall", async () => {
@@ -147,7 +216,6 @@ describe("queueOnce keeps the stall", () => {
   });
 });
 
-const HOUR = 3_600_000;
 /** The notice as `GET /api/asks` makes it, from the queue as stored now. */
 const stallAsk = (over: Partial<Parameters<typeof queueStallAsk>[0]> & { now: number }) =>
   queueStallAsk({ queue: readQueue(db), running: 0, limitMs: HOUR, asks: [], pbiOf: () => null, refUrl: () => null, staleGrant: () => false, workspaceName: (id) => `name of ${id}`, ...over });
@@ -222,6 +290,14 @@ describe("the stall's notice", () => {
     const again = stallAsk({ now: 3 * HOUR });
     expect(again?.id).toBe(first.id);
     expect(again?.question).toBe("キューが 2 時間 59 分止まっています");
+  });
+
+  test("the notice names the free places while a Task runs, and none once the concurrency is full", () => {
+    saveQueue(db, { enabled: true, concurrency: 3, items: [{ workspaceId: "ws_a", number: 1 }] });
+    noteQueue(db, ["進められる項目が無い"], 1_000, nextStall(readQueue(db).stall, { stalled: true, holders: [] }, 1_000));
+    const got = stallAsk({ now: 1_000 + HOUR + 20 * 60_000, running: 1 })!;
+    expect(got).toMatchObject({ id: "notice:queue-stall@1000", question: "キューの枠が 2 つ空いたまま 1 時間 20 分、次が始まっていません", reason: "始められる PBI が無い（工程 Task 1 件 / 同時に動かす数 3）" });
+    expect(stallAsk({ now: 1_000 + HOUR + 20 * 60_000, running: 3 })).toBeNull();
   });
 
   test("the ask names the top holders and what waits for the person", () => {
@@ -356,6 +432,19 @@ describe("the stall's notice", () => {
     expect(stallAsk({ now: next + HOUR })).not.toBeNull();
     saveQueue(db, { enabled: false });
     expect(stallAsk({ now: next + HOUR })).toBeNull();
+  });
+
+  test("the record of a stall with a place free raises the notice until the places fill", async () => {
+    const meta = workspace("meta");
+    const a = workspace("a");
+    saveQueue(db, { enabled: true, concurrency: 3, items: [{ workspaceId: a.id, number: 1 }] });
+    const items = new Map([[a.id, [overlapped(1, a.id, [hit("PR #9", 40)])]]]);
+    const world = { items, running: 1, usage: () => "", meta, started: [] as number[] };
+    const since = (await fire(world))!.since;
+    expect(stallAsk({ now: since + HOUR, running: 1 })?.id).toBe(`notice:queue-stall@${since}`);
+    // the places fill on the same record: no notice, and the record stays for the next firing
+    expect(stallAsk({ now: since + HOUR, running: 3 })).toBeNull();
+    expect(readQueue(db).stall?.since).toBe(since);
   });
 
   test("a usage limit alone raises none", async () => {

@@ -3,7 +3,8 @@ import type { View } from "./screen.ts";
 /**
  * Each screen's URL: a Task, a Workspace's terminal and every header tab open from their own path, so a reload, a second tab and the
  * browser's back / forward keep the place. `/approvals` is the PWA's start_url. Only the screen is in the URL —
- * an open artifact and Insights' report / artifacts are not. The daemon answers an unknown path with index.html.
+ * an open artifact and Insights' report / artifacts are not; a pinned report opened as a page is (`/insights/p/<id>`).
+ * The daemon answers an unknown path with index.html.
  */
 const PATHS = {
   home: "/",
@@ -19,6 +20,7 @@ const PATHS = {
 const TASK = "/task/";
 const TERMINAL = "/terminal/";
 const ISSUE = "/backlog/";
+const INSIGHTS_PAGE = "/insights/p/";
 
 /** The one path segment after a prefix, decoded; null when it is empty, has more segments or a malformed %-escape. */
 function idAfter(path: string, prefix: string): string | null {
@@ -48,6 +50,7 @@ export function viewPath(v: View): string {
   if (v.name === "task") return `${TASK}${encodeURIComponent(v.id)}`;
   if (v.name === "terminal") return `${TERMINAL}${encodeURIComponent(v.workspaceId)}`;
   if (v.name === "issue") return `${ISSUE}${encodeURIComponent(v.workspaceId)}/${v.number}`;
+  if (v.name === "evals" && v.page) return `${INSIGHTS_PAGE}${encodeURIComponent(v.page)}`;
   return PATHS[v.name];
 }
 
@@ -65,6 +68,10 @@ export function viewFromPath(pathname: string): View | null {
   if (path.startsWith(ISSUE)) {
     const issue = issueAfter(path);
     return issue === null ? null : { name: "issue", ...issue };
+  }
+  if (path.startsWith(INSIGHTS_PAGE)) {
+    const page = idAfter(path, INSIGHTS_PAGE);
+    return page === null ? null : { name: "evals", page };
   }
   const name = (Object.keys(PATHS) as (keyof typeof PATHS)[]).find((k) => PATHS[k] === path);
   return name ? ({ name } as View) : null;

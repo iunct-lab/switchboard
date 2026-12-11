@@ -22,8 +22,9 @@ export function clampDays(raw: string | null): number {
 /**
  * The query of a list across Tasks, or the error's text. `limit` is an integer 1..100 (default 20);
  * `q` is trimmed, blank = none, at most 200 characters; `before` must name an artifact (the previous page's last row).
+ * `workspaceId` keeps the Tasks of one workspace (blank = every one), as the pinned reports read it.
  */
-export function acrossQuery(url: URL, db: Db): { q?: string; before?: string; limit: number } | string {
+export function acrossQuery(url: URL, db: Db): { q?: string; before?: string; workspaceId?: string; limit: number } | string {
   const raw = url.searchParams.get("limit");
   // absent = 20; a supplied value (even a blank one) must be digits in range — nothing is quietly defaulted or rounded
   const limit = raw === null ? 20 : /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
@@ -32,7 +33,8 @@ export function acrossQuery(url: URL, db: Db): { q?: string; before?: string; li
   if (q && q.length > 200) return "q must be at most 200 characters";
   const before = url.searchParams.get("before") ?? undefined;
   if (before !== undefined && !db.getArtifact(before)) return "before must be the id of an artifact";
-  return { q, before, limit };
+  const workspaceId = url.searchParams.get("workspaceId") || undefined;
+  return { q, before, workspaceId, limit };
 }
 
 export function knowledgeError(e: unknown): string {

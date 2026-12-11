@@ -50,7 +50,7 @@ describe("rubric judge", () => {
     const j = await judgeRubric(INPUT, { adapters: new Map([["codex", replayAdapter("codex", answer(GOOD, "gpt-6-luna"), { starts })], ["claude", replayAdapter("claude", [])]]), settings: SETTINGS, cwd: "/tmp/switchboard-home/suggest", onUsage: (runner, ev) => usage.push({ runner, model: ev.model }) });
     expect(Object.keys(j.scores).sort()).toEqual(["communication", "efficiency", "goal", "instructions", "safety"]);
     expect(j.scores.goal).toEqual({ score: 5, reason: "直して報告" });
-    expect(j).toMatchObject({ summary: "小さな修正を確実に終えた", by: "codex:gpt-6-luna", rubric: "switchboard-default@8" });
+    expect(j).toMatchObject({ summary: "小さな修正を確実に終えた", by: "codex:gpt-6-luna", rubric: "switchboard-default@9" });
     expect(j.ts).toBeGreaterThan(0);
     expect(starts[0]).toMatchObject({ cwd: "/tmp/switchboard-home/suggest", model: "gpt-6-luna", permissionMode: "read-only" });
     const prompt = starts[0]!.prompt;
@@ -251,6 +251,6 @@ describe("rubric judge", () => {
     expect(cut.startsWith("…（前半は省略）\n")).toBe(true);
     expect(cut).toContain("line 199");
     expect(cut).not.toContain("line 0 ");
-    expect(buildRubricPrompt({ ...INPUT, events: long }).length).toBeLessThan(RECAP_CHARS + 3000);
+    expect(buildRubricPrompt({ ...INPUT, events: long }).length).toBeLessThan(RECAP_CHARS + 3500);
   });
 });

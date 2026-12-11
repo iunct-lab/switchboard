@@ -226,6 +226,18 @@ describe("artifacts", () => {
 });
 
 describe("app-use", () => {
+  test("a pinned report is never due as an app; once unpinned, the next counted day is due again as before", async () => {
+    writeFileSync(join(work, "pinned-app.html"), "<p>pinned</p>");
+    const a: Artifact = await j(await add("pinned-app.html"));
+    await post(`/api/artifacts/${a.id}/pin`);
+    expect(core.artifacts.markAppUse(a.id, "2026-11-01")).toEqual({ appDays: 1, appRequestTaskId: null, due: false });
+    expect(core.artifacts.markAppUse(a.id, "2026-11-02")).toEqual({ appDays: 2, appRequestTaskId: null, due: false });
+    expect(core.artifacts.markAppUse(a.id, "2026-11-03")).toEqual({ appDays: 3, appRequestTaskId: null, due: false });
+    // the days still count while it is pinned; unpinned, the next day that counts is due, as an unpinned one would be
+    await fetch(`${base}/api/artifacts/${a.id}/pin`, { method: "DELETE" });
+    expect(core.artifacts.markAppUse(a.id, "2026-11-04")).toEqual({ appDays: 4, appRequestTaskId: null, due: true });
+  });
+
   test("a day counts once; only the call that reaches the 3rd day is due, a later day is not once a request is set; a removed artifact does not count", async () => {
     writeFileSync(join(work, "app.html"), "<p>app</p>");
     const a: Artifact = await j(await add("app.html"));
@@ -546,7 +558,7 @@ describe("artifacts across tasks", () => {
     for (let i = 0; i < 1000; i++) {
       const id = `art_many_${String(i).padStart(4, "0")}`;
       // three rows share each updated_at, so the id breaks the ties across a page boundary
-      core.db.insertArtifact({ id, taskId: "tsk_many", title: `m${i}.txt`, kind: "file", source: `/x/m${i}.txt`, entry: `m${i}.txt`, mime: "text/plain", size: 1, removedAt: null, createdAt: at, updatedAt: at + Math.floor(i / 3), appDays: 0, appRequestTaskId: null });
+      core.db.insertArtifact({ id, taskId: "tsk_many", title: `m${i}.txt`, kind: "file", source: `/x/m${i}.txt`, entry: `m${i}.txt`, mime: "text/plain", size: 1, removedAt: null, createdAt: at, updatedAt: at + Math.floor(i / 3), appDays: 0, appRequestTaskId: null, pinnedAt: null });
     }
     const seen: string[] = [];
     let before = "";
@@ -667,7 +679,7 @@ describe("app-use on an instance that does not develop Switchboard", () => {
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       c.db.insertTask(mkTask("tsk_dev", h));
-      c.db.insertArtifact({ id: "art_dev", taskId: "tsk_dev", title: "ボード", kind: "file", source: "/w/b.html", entry: "b.html", mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null });
+      c.db.insertArtifact({ id: "art_dev", taskId: "tsk_dev", title: "ボード", kind: "file", source: "/w/b.html", entry: "b.html", mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null, pinnedAt: null });
       const use = async (day: string) => {
         setSystemTime(new Date(`${day}T12:00:00`));
         try {

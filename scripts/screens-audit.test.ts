@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluateValue, extraRows, frameCount, headerPlan, judge, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, type Box } from "./screens-audit.ts";
+import { evaluateValue, extraRows, frameCount, headerPlan, judge, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, wanted, type Box } from "./screens-audit.ts";
 
 const box = (over: Partial<Box>): Box => ({ left: 0, right: 100, width: 100, contentWidth: 100, height: 20, textLines: 1, fontSize: 13, text: "", inHeaderTabs: false, hidden: false, inSideScroller: false, ...over });
 
@@ -65,7 +65,7 @@ describe("screens-audit", () => {
   });
 
   test("screens: every header tab and the Backlog's three layouts; the Task only when there is one", () => {
-    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "task", "task-overview", "ledger", "insights", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "resources", "schedules", "approvals", "settings"]);
+    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "task", "task-overview", "ledger", "insights", "insights-pinned", "insights-page", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "resources", "schedules", "approvals", "settings"]);
     expect(screens(null).map((s) => s.name)).not.toContain("task");
     // the PBI's page only when there is a PBI with comments to open it on
     expect(screens(null).map((s) => s.name)).not.toContain("backlog-issue");
@@ -77,9 +77,17 @@ describe("screens-audit", () => {
     expect(screens(null).find((s) => s.name === "backlog-queue")).toEqual({ name: "backlog-queue", path: "/backlog", layout: "queue" });
     // the selected states open on the layout they select in, and only they have something to run before the measuring
     const prepared = screens(null).filter((s) => s.prepare);
-    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"]]);
-    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, true, false, false]);
+    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["insights-pinned", undefined], ["insights-page", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"]]);
+    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, false, false, true, false, false]);
     expect(prepared.every((s) => !s.prepare!.includes("data-bundle-start") && !s.prepare!.includes("data-drive-start"))).toBe(true);
+  });
+
+  test("--screens insights picks the three Insights screens; a name picks one; the pinned screens clear the copy's pins first", () => {
+    const all = screens(null);
+    expect(all.filter((s) => wanted(s, ["insights"])).map((s) => s.name)).toEqual(["insights", "insights-pinned", "insights-page"]);
+    expect(all.filter((s) => wanted(s, ["insights-page"])).map((s) => s.name)).toEqual(["insights-page"]);
+    expect(all.filter((s) => wanted(s, null)).length).toBe(all.length);
+    expect(all.filter((s) => s.clearPins).map((s) => s.name)).toEqual(["insights", "insights-pinned"]);
   });
 
   test("frameCount pages through with 60 px shown twice, at least one, at most the cap", () => {

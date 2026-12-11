@@ -5,7 +5,7 @@ import { accountMark, quotaAsOf, quotaByRunner, quotaStale, resetLabel, windowLa
 import { countLabel, fmtMedianDuration, runnerRows } from "../runnerStats.ts";
 import { fmtUsd, OriginTag, pct, RunnerPill } from "./ui.tsx";
 import { jstDay } from "../time.ts";
-import { billingChoices, billingLabel, billingRows, ledgerReadKey, modelRowKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
+import { billingChoices, billingLabel, billingRows, costMark, ledgerReadKey, modelRowKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
 import { ledgerRunners, listedRunners, runnerClass } from "../runners.ts";
 import { t } from "../i18n.ts";
 import { insights as m } from "../i18n/insights.ts";
@@ -173,6 +173,8 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
         {models === null && <div className="muted">{t(m.loading)}</div>}
         {models && modelRows.length === 0 && <div className="muted">{t(m.noRecords)}</div>}
         {models && modelRows.length > 0 && (
+          <>
+          {modelRows.some((r) => r.estimated) && <div className="hint">{t(m.estimatedHint)}</div>}
           <div className="table-scroll">
           <table className="pricing">
             <thead>
@@ -187,22 +189,40 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
               </tr>
             </thead>
             <tbody>
-              {modelRows.map((row) => (
-                <tr key={modelRowKey(row)}>
-                  <td>
-                    <RunnerPill runner={row.runner} />
-                  </td>
-                  <td className="mono">{row.model ?? t(m.unknownModel)}</td>
-                  <td>{billingLabel(row.billing)}</td>
-                  <td className="num">{row.tasks}</td>
-                  <td className="num">{Math.round(row.tokens / 1000)}k</td>
-                  <td className="num">{row.unpriced ? <span className="warn">{t(m.notInPriceTable)}</span> : fmtUsd(row.costUsd)}</td>
-                  <td className="num">{fmtUsd(row.billedUsd)}</td>
-                </tr>
-              ))}
+              {modelRows.map((row) => {
+                const mark = costMark(row);
+                return (
+                  <tr key={modelRowKey(row)}>
+                    <td>
+                      <RunnerPill runner={row.runner} />
+                    </td>
+                    <td className="mono">{row.model ?? t(m.unknownModel)}</td>
+                    <td>{billingLabel(row.billing)}</td>
+                    <td className="num">{row.tasks}</td>
+                    <td className="num">{Math.round(row.tokens / 1000)}k</td>
+                    <td className="num">
+                      {mark === "unpriced" ? (
+                        <span className="warn">{t(m.notInPriceTable)}</span>
+                      ) : (
+                        <>
+                          {fmtUsd(row.costUsd)}
+                          {mark === "estimated" && (
+                            <>
+                              {" "}
+                              <span className="warn">{t(m.estimated)}</span>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </td>
+                    <td className="num">{fmtUsd(row.billedUsd)}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           </div>
+          </>
         )}
       </section>
 
@@ -323,6 +343,7 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
               {fmtUsd(row.costUsd)}
               {row.billedUsd > 0 && t(m.billedShort, { usd: fmtUsd(row.billedUsd) })} · {t(m.kTokens, { n: Math.round(row.tokens / 1000) })}
               {row.unpriced && <span className="warn">{t(m.priceUnknown)}</span>}
+              {row.estimated && <span className="warn">{t(m.estimatedShort)}</span>}
             </span>
           </button>
         ))}

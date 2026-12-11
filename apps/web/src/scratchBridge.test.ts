@@ -6,7 +6,7 @@ const get = (path: string, extra: Record<string, unknown> = {}) => ({ type: "swi
 
 describe("parseBridgeRequest", () => {
   test("a GET under /api/ passes, with its query", () => {
-    expect(parseBridgeRequest(get("/api/tasks"))).toEqual({ ok: true, req: { type: "switchboard-api", id: "r1", method: "GET", path: "/api/tasks" }, confirm: false });
+    expect(parseBridgeRequest(get("/api/tasks"))).toEqual({ ok: true, req: { type: "switchboard-api", id: "r1", method: "GET", path: "/api/tasks" }, confirm: false, pending: false });
     expect(parseBridgeRequest(get("/api/tasks?archived=1")).ok).toBe(true);
   });
 
@@ -16,10 +16,26 @@ describe("parseBridgeRequest", () => {
         ok: true,
         req: { type: "switchboard-api", id: "r1", method: method.toUpperCase(), path: "/api/backlog/12/start", body: { a: 1 } },
         confirm: true,
+        pending: false,
       });
     const noBody = parseBridgeRequest(get("/api/tasks/x/abort", { method: "POST" }));
     expect(noBody).toMatchObject({ ok: true, confirm: true });
     expect(noBody.ok && noBody.req).not.toHaveProperty("body");
+  });
+
+  test("the report query POST passes without a confirm and is pending; the same path with a query, or any other POST, is still a write", () => {
+    const body = { sql: "select 1" };
+    expect(parseBridgeRequest(get("/api/reports/query", { method: "post", body }))).toEqual({
+      ok: true,
+      req: { type: "switchboard-api", id: "r1", method: "POST", path: "/api/reports/query", body },
+      confirm: false,
+      pending: true,
+    });
+    for (const path of ["/api/reports/query/x", "/api/reports/query?x=1", "/api/reports", "/api/reports/query%2F"])
+      expect(parseBridgeRequest(get(path, { method: "POST", body }))).toMatchObject({ ok: true, confirm: true, pending: false });
+    expect(parseBridgeRequest(get("/api/reports/query", { method: "PUT", body }))).toMatchObject({ ok: true, confirm: true, pending: false });
+    expect(parseBridgeRequest(get("/api/reports/query?refresh=1", { method: "POST", body }))).toMatchObject({ ok: false, status: 400 });
+    expect(parseBridgeRequest(get("/api/reports/query", { method: "POST", body: { n: 1n } }))).toMatchObject({ ok: false, status: 400 });
   });
 
   test("any other method is refused with 405", () => {
@@ -88,6 +104,10 @@ describe("parseBridgeRequest", () => {
 const nav = (path: unknown) => ({ type: "switchboard-navigate", path });
 
 describe("parseNavigateRequest", () => {
+  test("a pinned report's page in Insights passes; a page with no id or with more segments does not", () => {
+    expect(parseNavigateRequest(nav("/insights/p/art_1"))).toBe("/insights/p/art_1");
+    for (const path of ["/insights/p/", "/insights/p/a/b"]) expect(parseNavigateRequest(nav(path))).toBeNull();
+  });
   test("a Task's path and each header tab's path pass as they are", () => {
     for (const path of ["/task/task_x", "/task/a_b-1", "/", "/backlog", "/schedules", "/insights", "/settings", "/approvals", "/ledger", "/resources"])
       expect(parseNavigateRequest(nav(path))).toBe(path);
@@ -242,6 +262,47 @@ describe("createBridge", () => {
     const s = setup();
     for (let i = 0; i < BRIDGE_MAX + 1; i++) await s.bridge({ source: s.frame, data: nav("/backlog") });
     expect(s.moved.length).toBe(BRIDGE_MAX);
+  });
+
+  test("the report query POST is read without a confirm: pending is posted before the call, then the result", async () => {
+    let asked = 0;
+    let pendingAtCall = -1;
+    const s = setup(
+      async () => ((pendingAtCall = s.pending.length), { status: 200, body: { rows: [1] } }),
+      async () => (asked++, true),
+    );
+    await s.bridge({ source: s.frame, data: get("/api/reports/query", { method: "POST", body: { sql: "select 1" } }) });
+    expect(asked).toBe(0);
+    expect(pendingAtCall).toBe(1);
+    expect(s.pending).toEqual([{ type: "switchboard-api-pending", id: "r1" }]);
+    expect(s.calls).toMatchObject([{ method: "POST", path: "/api/reports/query", body: { sql: "select 1" } }]);
+    expect(s.sent.map((x) => x.result)).toEqual([{ type: "switchboard-api-result", id: "r1", ok: true, status: 200, body: { rows: [1] } }]);
+  });
+
+  test("the 21st report query POST in 10 s gets 429 and is not called", async () => {
+    const s = setup();
+    for (let i = 0; i < BRIDGE_MAX; i++) await s.bridge({ source: s.frame, data: get("/api/reports/query", { method: "POST", body: { sql: "select 1" } }) });
+    await s.bridge({ source: s.frame, data: get("/api/reports/query", { method: "POST", body: { sql: "select 1" } }) });
+    expect(s.calls.length).toBe(BRIDGE_MAX);
+    expect(s.sent.at(-1)?.result).toMatchObject({ ok: false, status: 429 });
+  });
+
+  test("a POST that only looks like the report query, or a bad body on it, is a write or refused: not called without a dialog", async () => {
+    for (const path of ["/api/reports/query/x", "/api/reports/query?x=1", "/api/reports", "/api/reports/query?refresh=1"]) {
+      let asked = 0;
+      const s = setup(undefined, async () => (asked++, false));
+      await s.bridge({ source: s.frame, data: get(path, { method: "POST", body: { sql: "select 1" } }) });
+      expect(s.calls).toEqual([]);
+      expect(s.pending.length).toBe(asked);
+      expect(s.sent.at(-1)?.result.status).toBe(path.includes("refresh") ? 400 : 0);
+    }
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    const s = setup();
+    await s.bridge({ source: s.frame, data: get("/api/reports/query", { method: "POST", body: cycle }) });
+    expect(s.calls).toEqual([]);
+    expect(s.pending).toEqual([]);
+    expect(s.sent.map((x) => x.result.status)).toEqual([400]);
   });
 
   test("the 21st request in 10 s gets 429 without a read; after 10 s it is read again", async () => {

@@ -16,7 +16,7 @@ const SHOWN = 5;
  * — newest first, opened in place with the same sandboxed body as a Task's 成果物 tab; × removes with 元に戻す,
  * and a row leads to its Task's 成果物 tab. The words typed filter on the daemon, so rows not read yet are found too.
  */
-export function Reports(props: { scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; openId?: string; onOpenTask: (taskId: string, artifactId: string) => void; onError: (msg: string) => void }) {
+export function Reports(props: { /** The header's Workspace scope (null = all): the list shows what the band of pinned reports shows, so a report pinned here appears in the band. */ workspaceScope: string | null; scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; openId?: string; onOpenTask: (taskId: string, artifactId: string) => void; onError: (msg: string) => void; /** a report was pinned, unpinned or removed here: Insights' band is read again */ onPinsChanged?: () => void }) {
   const [rows, setRows] = useState<ReportRow[] | null>(null);
   const [more, setMore] = useState(false);
   const [shown, setShown] = useState(SHOWN);
@@ -31,12 +31,16 @@ export function Reports(props: { scope: "reports" | "all"; onScope: (scope: "rep
   const undoTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const all = props.scope === "all";
-  // other words or the other scope: a new list, folded again to its first rows
-  useEffect(() => setShown(SHOWN), [term, all]);
+  const workspaceId = props.workspaceScope ?? undefined;
+  // other words, the other scope or another Workspace: a new list, folded again to its first rows
+  useEffect(() => setShown(SHOWN), [term, all, workspaceId]);
   // what is on screen now: a read that a × or 元に戻す starts after the scope or the words changed uses these, not its render's
-  const now = useRef({ all, term });
-  now.current = { all, term };
-  const read = (o: AcrossQuery) => (now.current.all ? api.allArtifacts(o) : api.reports(o));
+  const now = useRef({ all, term, workspaceId });
+  now.current = { all, term, workspaceId };
+  const read = (o: AcrossQuery) => {
+    const scoped = { ...o, workspaceId: now.current.workspaceId };
+    return now.current.all ? api.allArtifacts(scoped) : api.reports(scoped);
+  };
   /** Read from the top with the current words and scope; null when a newer read replaced this one (also when it failed). */
   const load = async () => {
     const n = ++seq.current;
@@ -86,8 +90,8 @@ export function Reports(props: { scope: "reports" | "all"; onScope: (scope: "rep
         setErr(t(all ? m.readArtifactsFailed : m.readReportsFailed, { error: String((e as Error).message ?? e) }));
       },
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- read again when the scope or the words change; openId changes select below
-  }, [props.scope, term]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read again when the scope, the Workspace or the words change; openId changes select below
+  }, [props.scope, term, workspaceId]);
   useEffect(
     () => () => {
       seq.current++;
@@ -99,6 +103,23 @@ export function Reports(props: { scope: "reports" | "all"; onScope: (scope: "rep
     if (props.openId) setSel(props.openId);
   }, [props.openId]);
 
+  /** 留める / 外す on a report (not in すべての成果物): the list is read again, then the band; a failure stays on the line below the list. */
+  const pin = async (r: ReportRow) => {
+    setErr(null);
+    try {
+      if (r.pinnedAt === null) await api.pinArtifact(r.id);
+      else await api.unpinArtifact(r.id);
+    } catch (e) {
+      setErr(String((e as Error).message ?? e));
+      return;
+    }
+    try {
+      await load();
+    } catch (e) {
+      setErr(t(m.reloadFailed, { error: String((e as Error).message ?? e) }));
+    }
+    props.onPinsChanged?.();
+  };
   const remove = async (r: ReportRow) => {
     setErr(null);
     try {
@@ -107,6 +128,7 @@ export function Reports(props: { scope: "reports" | "all"; onScope: (scope: "rep
       setErr(String((e as Error).message ?? e));
       return;
     }
+    props.onPinsChanged?.();
     // removed: 元に戻す is on offer from here, even if the list cannot be read again
     setUndo(r);
     clearTimeout(undoTimer.current);
@@ -125,6 +147,7 @@ export function Reports(props: { scope: "reports" | "all"; onScope: (scope: "rep
     clearTimeout(undoTimer.current);
     try {
       await api.restoreArtifact(r.id);
+      props.onPinsChanged?.();
       await load();
       setSel(r.id);
     } catch (e) {
@@ -157,6 +180,11 @@ export function Reports(props: { scope: "reports" | "all"; onScope: (scope: "rep
                 {r.title}
               </button>
               <span className="m">{all ? artifactMeta(r) : reportMeta(r)}</span>
+              {!all && (
+                <button className="ghost" data-pin={r.pinnedAt === null ? "pin" : "unpin"} onClick={() => void pin(r)}>
+                  {t(r.pinnedAt === null ? m.pin : m.unpin)}
+                </button>
+              )}
               <button className="ghost" onClick={() => props.onOpenTask(r.taskId, r.id)} title={t(m.openOnTabTitle, { title: r.taskTitle })}>
                 {t(m.openTask)}
               </button>

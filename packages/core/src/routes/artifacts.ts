@@ -46,6 +46,11 @@ export function artifactsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | 
         return sc.json({ appDays: use.appDays, appRequestTaskId: r.task.id });
       },
     },
+    // Pin a report to Insights' band (an HTML page only), or take the pin off. Both answer the artifact.
+    "/api/artifacts/:id/pin": {
+      POST: (req) => sc.artifactResult(() => sc.json(sc.artifacts.pin(String(req.params.id)))),
+      DELETE: (req) => sc.artifactResult(() => sc.json(sc.artifacts.unpin(String(req.params.id)))),
+    },
     "/api/artifacts/:id/restore": {
       POST: (req) => sc.artifactResult(() => sc.json(sc.artifacts.restore(String(req.params.id)))),
     },

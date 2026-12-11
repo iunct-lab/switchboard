@@ -89,11 +89,16 @@ export const notEnoughDisk = (what: string, need: number, free: number) => `not 
 /**
  * Before the schema is moved on, a copy of the database in sb-rescue's snapshot folder and form (`<home>/snapshots/<ISO>-before-migrate.db.gz`,
  * the rescue page's "restore the database" lists it). Null when nothing needs migrating. Throws when the copy cannot be
- * made (including when the disk is too full for it): the caller must not migrate without a way back. Old snapshots are pruned by sb-rescue's next `snapshotDb`.
+ * made (including when the disk is too full for it): the caller must not migrate without a way back. Old snapshots are
+ * pruned by sb-rescue when a promotion is kept (`pruneSnapshots`).
+ * `standIn` is the snapshot sb-rescue took for the promotion whose switch started this daemon: when that file is in
+ * `<home>/snapshots`, it is the copy from before the migration and nothing is written; its name is returned instead.
+ * Without it (or when the file is missing) the copy is made as before.
  */
-export async function snapshotBeforeMigrate(path: string, home: string, now = new Date(), freeBytes: (dir: string) => number = freeOn): Promise<string | null> {
+export async function snapshotBeforeMigrate(path: string, home: string, now = new Date(), freeBytes: (dir: string) => number = freeOn, standIn?: string): Promise<string | null> {
   if (!needsMigration(path)) return null;
   const dir = join(home, "snapshots");
+  if (standIn && existsSync(join(dir, standIn))) return standIn;
   mkdirSync(dir, { recursive: true });
   const name = `${now.toISOString().replace(/[:.]/g, "-")}-before-migrate.db`;
   const copy = join(dir, `${name}.tmp`);

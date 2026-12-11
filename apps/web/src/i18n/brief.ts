@@ -100,7 +100,9 @@ export const brief = msgs({
   evalsAfterTurn: { ja: "ターンが終わると集計します。", en: "Counted when a turn ends." },
   rubric: { ja: "ルーブリック", en: "Rubric" },
   judging: { ja: "判定中…", en: "Judging…" },
-  judgeAverage: { ja: "平均 {avg} / 5 · {by} · {rubric}", en: "Average {avg} / 5 · {by} · {rubric}" },
+  // the lowest score goes between these two: `平均 3.6 · 最低 1 / 5 · claude:… · switchboard-default@8`
+  judgeAverage: { ja: "平均 {avg} · 最低", en: "Average {avg} · min" },
+  judgeAverageTail: { ja: "/ 5 · {by} · {rubric}", en: "/ 5 · {by} · {rubric}" },
   notJudged: { ja: "まだ判定していません", en: "Not judged yet" },
   rejudgeTitle: { ja: "今の会話でルーブリックの採点をやり直します（判定のランナーの 1 ターン）", en: "Scores the rubric again on the current conversation (one turn of the judging runner)" },
   rejudge: { ja: "再評価", en: "Re-evaluate" },

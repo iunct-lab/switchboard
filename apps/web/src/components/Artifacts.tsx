@@ -163,7 +163,11 @@ export function Artifacts(props: { taskId: string; openId?: string; /** bumped b
 }
 
 /** One artifact opened in place (frame / image / text, 全画面, 取り直す). Also the body of a report on Insights. */
-export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: () => void }) {
+/**
+ * `page`: the artifact is a page of its own (a pinned report opened from Insights): no meta row and no frame border, the
+ * body takes the rest of the screen. The same body, frame and confirm as everywhere else.
+ */
+export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: () => void; page?: boolean }) {
   const { a } = props;
   const how = viewOf(a);
   const md = isMarkdown(a);
@@ -351,33 +355,35 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
     : <pre className="art-text">{text ?? t(m.loading)}</pre>;
 
   return (
-    <div className="art-body">
-      <div className="art-meta hint">
-        <span className="mono" title={a.source}>{a.source}</span>
-        {md && <MdViewToggle />}
-        {/* the file's own text even while a .md shows its preview */}
-        {(copy === "url" || (copy === "content" && readOk)) && <CopyButton text={() => (copy === "url" ? a.source : (text ?? ""))} onError={setErr} />}
-        {a.kind !== "url" && how !== "external" && url && !frameUnavailable(readStatus) && (
-          <button className="art-full-open" onClick={openFull}>
-            {t(m.fullScreen)}
-          </button>
-        )}
-        {a.kind !== "url" && (
-          <button className="ghost" onClick={refresh} disabled={refreshing}>
-            {refreshing ? t(m.refreshing) : t(m.refresh)}
-          </button>
-        )}
-        {app.offer && (
-          <button className="ghost art-app-request" title={t(m.appRequestTitle)} onClick={openAppRequest}>
-            {t(m.appRequest)}
-          </button>
-        )}
-        {app.taskId && (
-          <a className="art-app-task" href={viewPath({ name: "task", id: app.taskId })} onClick={openTaskPath(app.taskId)}>
-            {t(m.appRequestStarted)}
-          </a>
-        )}
-      </div>
+    <div className={props.page ? "art-body page" : "art-body"}>
+      {!props.page && (
+        <div className="art-meta hint">
+          <span className="mono" title={a.source}>{a.source}</span>
+          {md && <MdViewToggle />}
+          {/* the file's own text even while a .md shows its preview */}
+          {(copy === "url" || (copy === "content" && readOk)) && <CopyButton text={() => (copy === "url" ? a.source : (text ?? ""))} onError={setErr} />}
+          {a.kind !== "url" && how !== "external" && url && !frameUnavailable(readStatus) && (
+            <button className="art-full-open" onClick={openFull}>
+              {t(m.fullScreen)}
+            </button>
+          )}
+          {a.kind !== "url" && (
+            <button className="ghost" onClick={refresh} disabled={refreshing}>
+              {refreshing ? t(m.refreshing) : t(m.refresh)}
+            </button>
+          )}
+          {app.offer && (
+            <button className="ghost art-app-request" title={t(m.appRequestTitle)} onClick={openAppRequest}>
+              {t(m.appRequest)}
+            </button>
+          )}
+          {app.taskId && (
+            <a className="art-app-task" href={viewPath({ name: "task", id: app.taskId })} onClick={openTaskPath(app.taskId)}>
+              {t(m.appRequestStarted)}
+            </a>
+          )}
+        </div>
+      )}
       {err && (
         <div className="warn" role="alert">
           {err}

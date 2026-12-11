@@ -410,7 +410,7 @@ describe("uplink", () => {
     writeFileSync(join(repo, "local.txt"), "this machine's own file\n");
     writeFileSync(join(repo, "report.md"), "this machine's own report\n");
     core!.db.insertTask(task("t-pc", { machine: "pc1", workspaceId: meta().id, cwd: repo, scope: [repo] }));
-    core!.db.insertArtifact({ id: "ar1", taskId: "t-pc", title: "report", kind: "file", source: join(repo, "report.md"), entry: "report.md", mime: "text/markdown", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null });
+    core!.db.insertArtifact({ id: "ar1", taskId: "t-pc", title: "report", kind: "file", source: join(repo, "report.md"), entry: "report.md", mime: "text/markdown", size: 1, removedAt: null, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null, pinnedAt: null });
     const artifactsDir = loadConfig({ SWITCHBOARD_HOME: join(home, "sb") }).artifactsDir;
     const copy = join(artifactsDir, "t-pc", "ar1", "report.md");
     mkdirSync(join(artifactsDir, "t-pc", "ar1"), { recursive: true });

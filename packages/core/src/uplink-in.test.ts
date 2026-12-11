@@ -139,12 +139,24 @@ describe("applyDelta, on what it is given", () => {
     expect([here.db.getTask("t-b"), here.db.sqlite.query("SELECT count(*) AS n FROM artifacts").get(), listApplied(here.db)]).toEqual([null, { n: 0 }, []]);
     // a row like that, however it got in: the start's sweep passes it over and still removes the others
     here.db.insertTask(task("t-b"));
-    const row = { taskId: "t-b", title: "r", kind: "file" as const, source: "/pc/r.md", entry: "r.md", mime: "text/plain", size: 1, removedAt: 1, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null };
+    const row = { taskId: "t-b", title: "r", kind: "file" as const, source: "/pc/r.md", entry: "r.md", mime: "text/plain", size: 1, removedAt: 1, createdAt: 1, updatedAt: 1, appDays: 0, appRequestTaskId: null, pinnedAt: null };
     here.db.insertArtifact({ ...row, id: "../x" });
     here.db.insertArtifact({ ...row, id: "ar2" });
     const store = new ArtifactStore(here.db, here.cfg.artifactsDir, { privateTmp: () => join(here.root, "tmp"), deny: [], tmpRoots: [] });
     expect(store.sweep(1_000_000_000_000)).toBe(1);
     expect(here.db.sqlite.query("SELECT id FROM artifacts").all()).toEqual([{ id: "../x" }]);
+  });
+
+  test("a pinned artifact here stays pinned when a newer row of it comes in from a work machine, whose own pin is not taken", async () => {
+    const here = home();
+    // the Task came from the work machine, so its rows are the work machine's to send
+    here.db.insertTask(task("t-p", { machine: "pc1" } as Partial<Task>));
+    const row = { task_id: "t-p", title: "r", kind: "file", source: "/pc/r.html", entry: "r.html", mime: "text/html", size: 1, removed_at: null, created_at: 1, app_days: 0, app_request_task_id: null };
+    here.db.insertArtifact({ id: "ar-p", taskId: "t-p", title: "r", kind: "file", source: "/pc/r.html", entry: "r.html", mime: "text/html", size: 1, removedAt: null, createdAt: 1, updatedAt: 1_000, appDays: 0, appRequestTaskId: null, pinnedAt: 7_000 });
+    // the work machine re-registered it later (newer), and its own row has no pin (or one of its own, which is not taken)
+    const delta = await forged(here.root, { tables: { tasks: [{ id: "t-p", title: "t-p", runner: "claude", cwd: "/pc", scope: "[]", status: "done", status_at: 1, created_at: 1, updated_at: 1 }], artifacts: [{ ...row, id: "ar-p", title: "r2", updated_at: 9_000, pinned_at: 3_000 }] } });
+    expect(await applyDelta(here.db, here.cfg, delta, PC)).toMatchObject({ status: "applied", rows: { artifacts: 1 } });
+    expect(here.db.getArtifact("ar-p")).toMatchObject({ title: "r2", updatedAt: 9_000, pinnedAt: 7_000 });
   });
 
   test("a file whose place goes through a link into another Task's folder refuses the delta, and the other Task's file is as it was", async () => {

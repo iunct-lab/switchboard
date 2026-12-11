@@ -34,6 +34,12 @@ export class Supervisor {
   private failures = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
+  /**
+   * The snapshot a promotion took, named to the one start that follows its switch (SWITCHBOARD_PROMOTION_SNAPSHOT): the
+   * daemon then takes that copy as the one from before its migration. start() takes it and clears it, so a crash retry
+   * or an exit-75 restart does not get it: by then the database may have moved on.
+   */
+  nextStartSnapshot: string | null = null;
 
   constructor(private o: SupervisorOptions) {}
 
@@ -53,6 +59,8 @@ export class Supervisor {
 
   start(): void {
     if (this.proc) return;
+    const snapshot = this.nextStartSnapshot;
+    this.nextStartSnapshot = null;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const link = join(releasesDir(this.o.home), "current");
@@ -72,6 +80,8 @@ export class Supervisor {
     // (the kit's deny-shared-tmp, which blocks every Bash when it is missing) and kit are named under it.
     Object.assign(env, { SWITCHBOARD_SUPERVISED: "1", SWITCHBOARD_HOME: this.o.home, SWITCHBOARD_PORT: String(this.o.port), SWITCHBOARD_REPO_ROOT: this.o.repo });
     if (this.o.rescueUrl) env.SWITCHBOARD_RESCUE_URL = this.o.rescueUrl;
+    if (snapshot) env.SWITCHBOARD_PROMOTION_SNAPSHOT = snapshot;
+    else delete env.SWITCHBOARD_PROMOTION_SNAPSHOT; // inherited from sb-rescue's own environment, it would name a copy of another promotion
     const fd = openSync(this.logPath, "a");
     this.note(`starting ${this.running} on port ${this.o.port}`);
     const startedAt = Date.now();

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { EvalsListRow, EvalsSummary, RunnerId, RunnerInfo, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { contextLines, evalsListQuery, requestRowLines, stageTableRows, evalCells, evalFilterOptions, evalRowWarn, filterEvalRows, judgedDiffers, firstSortDir, gapLabel, sortEvalRows, type EvalsSortKey } from "../evals.ts";
@@ -39,7 +39,7 @@ const COLUMNS: Array<{ key: EvalsSortKey | null; label: string; title?: string }
  * The Insights screen: the reports across Tasks on top, then every task's evaluations side by side — the
  * daemon filters, the screen sorts; a row opens the Task.
  */
-export function Evals(props: { workspaces: Workspace[]; /** The header's Workspace scope: a Workspace id, or null for all. */ workspaceScope: string | null; runners?: RunnerInfo[]; onOpenTask: (id: string) => void; /** 評価をお願い: the Task with its Brief open at 自分の評価 */ onRateTask: (id: string) => void; onError: (msg: string) => void; /** bumped on every evals.updated: a judge or a rating that finished while the screen is open */ rev?: number; /** 改善要望にする */ onImprove?: (taskId: string) => void; /** the report to open first (Home's line) */ openReport?: string; /** the レポート section's list: the HTML ones or every artifact */ scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; /** a report's Task, with that artifact selected on its 成果物 tab */ onOpenArtifact: (taskId: string, artifactId: string) => void }) {
+export function Evals(props: { workspaces: Workspace[]; /** The header's Workspace scope: a Workspace id, or null for all. */ workspaceScope: string | null; runners?: RunnerInfo[]; onOpenTask: (id: string) => void; /** 評価をお願い: the Task with its Brief open at 自分の評価 */ onRateTask: (id: string) => void; onError: (msg: string) => void; /** bumped on every evals.updated: a judge or a rating that finished while the screen is open */ rev?: number; /** 改善要望にする */ onImprove?: (taskId: string) => void; /** the report to open first (Home's line) */ openReport?: string; /** the レポート section's list: the HTML ones or every artifact */ scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; /** a report's Task, with that artifact selected on its 成果物 tab */ onOpenArtifact: (taskId: string, artifactId: string) => void; /** the top of the screen (Insights' band of pinned reports) */ lead?: ReactNode; /** the pinned reports were read again by Insights (a pin or an unpin on this screen) */ onPinsChanged?: () => void }) {
   const [rows, setRows] = useState<EvalsListRow[] | null>(null);
   const [failed, setFailed] = useState(false);
   const workspaceId = props.workspaceScope ?? "";
@@ -99,7 +99,8 @@ export function Evals(props: { workspaces: Workspace[]; /** The header's Workspa
   const wsName = (id: string | null) => (id ? (props.workspaces.find((w) => w.id === id)?.name ?? id) : "");
   return (
     <main className="main ledger evals-screen">
-      <Reports openId={props.openReport} scope={props.scope} onScope={props.onScope} onOpenTask={props.onOpenArtifact} onError={props.onError} />
+      {props.lead}
+      <Reports workspaceScope={props.workspaceScope} openId={props.openReport} scope={props.scope} onScope={props.onScope} onOpenTask={props.onOpenArtifact} onError={props.onError} onPinsChanged={props.onPinsChanged} />
       <Ops onOpenTask={props.onOpenTask} />
       <Balance onError={props.onError} />
       <Sources />
@@ -160,7 +161,7 @@ export function Evals(props: { workspaces: Workspace[]; /** The header's Workspa
                     </div>
                     <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <RunnerPill runner={r.runner as RunnerId} />
-                      <span>{t(m.colRubric)} {r.judge ? r.judge.average.toFixed(1) : "-"}</span>
+                      <span>{t(m.colRubric)} {r.judge ? <>{r.judge.average.toFixed(1)} / {t(m.rubricMin)} <span className={r.judge.min <= 2 ? "judge-min warn" : "judge-min"}>{r.judge.min}</span></> : "-"}</span>
                       <span>{t(m.colHuman)} {r.human ? `${r.human.rating} / 5` : t(m.notYet)}</span>
                     </div>
                     {lines(contextLines(r.context))}
@@ -322,8 +323,8 @@ export function Evals(props: { workspaces: Workspace[]; /** The header's Workspa
                     <td className={`num${r.rules && r.rules.stops > 0 ? " warn" : ""}`}>{r.rules ? r.rules.stops : "-"}</td>
                     <td className={`num${r.rules && r.rules.daemonStops > 0 ? " warn" : ""}`}>{r.rules ? r.rules.daemonStops : "-"}</td>
                     <td>{cells.end}</td>
-                    <td className={`num${r.judge && r.judge.average <= 2.5 ? " warn" : ""}`} title={r.judge ? `${r.judge.by} · ${r.judge.rubric}` : undefined}>
-                      {cells.judge}
+                    <td className="num" title={r.judge ? `${r.judge.by} · ${r.judge.rubric}` : undefined}>
+                      {r.judge ? <>{r.judge.average.toFixed(1)} / <span className={cells.judgeMinWarn ? "judge-min warn" : "judge-min"}>{r.judge.min}</span></> : "-"}
                     </td>
                     <td className={`num${r.human && r.human.rating <= 2 ? " warn" : ""}`} title={r.human?.comment || undefined}>
                       {cells.human}

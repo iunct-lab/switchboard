@@ -35,7 +35,7 @@ function reports(o: { on?: boolean; secret?: boolean } = {}) {
   task("t_other", "#99 別の PBI", null);
   let at = 10;
   const artifact = (id: string, taskId: string, title: string, entry: string | null, extra: { kind?: "file" | "dir" | "url"; source?: string; removed?: boolean; text?: string } = {}) => {
-    db.insertArtifact({ id, taskId, title, kind: extra.kind ?? "file", source: extra.source ?? `/w/${entry}`, entry, mime: "text/plain", size: 1, removedAt: extra.removed ? 5 : null, createdAt: at, updatedAt: at++, appDays: 0, appRequestTaskId: null });
+    db.insertArtifact({ id, taskId, title, kind: extra.kind ?? "file", source: extra.source ?? `/w/${entry}`, entry, mime: "text/plain", size: 1, removedAt: extra.removed ? 5 : null, createdAt: at, updatedAt: at++, appDays: 0, appRequestTaskId: null, pinnedAt: null });
     if (entry) {
       mkdirs(join(artifactsDir, taskId, id), { recursive: true });
       writeFile(join(artifactsDir, taskId, id, entry), extra.text ?? `# ${title}\n`);
@@ -91,7 +91,7 @@ test("issue artifacts: a second workspace of the same repository that did not as
   const quiet = db.upsertWorkspace({ name: "app-private", path: join(dir, "app-private"), kind: "repo" });
   db.setWorkspaceBacklogSource(quiet.id, S);
   db.sqlite.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, status_at, created_at, updated_at, stage_issue) VALUES ('t_quiet', ?, '#13 内輪の調べ', 'claude', '/w', '[]', 'done', 1, 1, 1, NULL)").run(quiet.id);
-  db.insertArtifact({ id: "art_quiet", taskId: "t_quiet", title: "内輪のメモ", kind: "file", source: "/w/memo.md", entry: "memo.md", mime: "text/plain", size: 1, removedAt: null, createdAt: 50, updatedAt: 50, appDays: 0, appRequestTaskId: null });
+  db.insertArtifact({ id: "art_quiet", taskId: "t_quiet", title: "内輪のメモ", kind: "file", source: "/w/memo.md", entry: "memo.md", mime: "text/plain", size: 1, removedAt: null, createdAt: 50, updatedAt: 50, appDays: 0, appRequestTaskId: null, pinnedAt: null });
   const ids = () => artifactOperations(db, S, "I_12", 12, [13]).map((x) => (x.payload as { artifactId: string }).artifactId);
   expect(ids()).toEqual(["art_md", "art_html", "art_link"]);
   // the workspace's own mark is what sends them
@@ -105,7 +105,7 @@ test("issue artifacts: names are made plain and distinct", () => {
   expect(artifactName("  画面 (案 #2) [draft] \"x\"  ")).toBe("画面 案 2 draft x");
   expect(artifactName("a".repeat(150))).toHaveLength(100);
   reports();
-  db.insertArtifact({ id: "art_same", taskId: "t_pbi", title: "結果のレポート", kind: "url", source: "https://example.com/2", entry: null, mime: "text/uri-list", size: 0, removedAt: null, createdAt: 99, updatedAt: 99, appDays: 0, appRequestTaskId: null });
+  db.insertArtifact({ id: "art_same", taskId: "t_pbi", title: "結果のレポート", kind: "url", source: "https://example.com/2", entry: null, mime: "text/uri-list", size: 0, removedAt: null, createdAt: 99, updatedAt: 99, appDays: 0, appRequestTaskId: null, pinnedAt: null });
   expect(artifactOperations(db, S, "I_12", 12, [13]).map((x) => (x.payload as { name: string }).name)).toEqual(["結果のレポート", "画面 案 2", "art_link", "結果のレポート 2"]);
 });
 
@@ -113,7 +113,7 @@ test("issue artifacts: a numbered name of a 100-character title keeps its number
   reports();
   const long = "a".repeat(120);
   for (const [id, at] of [["art_long1", 100], ["art_long2", 101]] as const)
-    db.insertArtifact({ id, taskId: "t_pbi", title: long, kind: "url", source: `https://example.com/${id}`, entry: null, mime: "text/uri-list", size: 0, removedAt: null, createdAt: at, updatedAt: at, appDays: 0, appRequestTaskId: null });
+    db.insertArtifact({ id, taskId: "t_pbi", title: long, kind: "url", source: `https://example.com/${id}`, entry: null, mime: "text/uri-list", size: 0, removedAt: null, createdAt: at, updatedAt: at, appDays: 0, appRequestTaskId: null, pinnedAt: null });
   const names = artifactOperations(db, S, "I_12", 12, [13]).map((x) => (x.payload as { name: string }).name).slice(-2);
   expect(names).toEqual(["a".repeat(100), `${"a".repeat(98)} 2`]);
   // what the send passes to gh: the same names, still two

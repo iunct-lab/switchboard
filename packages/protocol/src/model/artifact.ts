@@ -20,6 +20,8 @@ export const Artifact = z.object({
   /** Throwaway apps: the local days the page read the API through the screen, and the request Task Switchboard started for it. */
   appDays: z.number(),
   appRequestTaskId: z.string().nullable(),
+  /** When the person pinned it to Insights' band (ms); null = not pinned. Kept across a re-registration, a refresh and a removal. */
+  pinnedAt: z.number().nullable(),
 });
 export type Artifact = z.infer<typeof Artifact>;
 

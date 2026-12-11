@@ -29,4 +29,7 @@ test("acrossParams: the words typed go into the query, trimmed; a blank one is l
   expect(acrossParams({ q: "   " })).toBe("");
   expect(acrossParams({})).toBe("");
   expect(acrossParams({ limit: 50, q: "a b", before: "art_9" })).toBe("?limit=50&q=a+b&before=art_9");
+  // the header's Workspace narrows the list as it narrows the band; none is left out
+  expect(acrossParams({ limit: 50, workspaceId: "ws_1" })).toBe("?limit=50&workspaceId=ws_1");
+  expect(acrossParams({ workspaceId: "" })).toBe("");
 });

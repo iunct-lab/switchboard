@@ -109,12 +109,16 @@ async function transform(from: string, to: string, step: NodeJS.ReadWriteStream)
   }
 }
 
-/** Every finished `.db` in the folder goes to `.db.gz`: the one just taken, and any a killed run left (a copy from before this format too). */
-async function compressSnapshots(home: string): Promise<void> {
+/**
+ * Every finished `.db` in the folder goes to `.db.gz`: the one just taken, and any a killed run left (a copy from before this
+ * format too). `move`: that copy is moved to `move.to` instead of removed, once its own gzip is whole.
+ */
+async function compressSnapshots(home: string, move?: { file: string; to: string }): Promise<void> {
   for (const f of readdirSync(snapshotsDir(home)).filter((n) => n.endsWith(".db")).sort()) {
     const db = join(snapshotsDir(home), f);
     await transform(db, `${db}.gz`, createGzip({ level: constants.Z_BEST_SPEED }));
-    rmSync(db, { force: true });
+    if (move && f === move.file) renameSync(db, move.to);
+    else rmSync(db, { force: true });
   }
 }
 
@@ -130,7 +134,7 @@ const SNAPSHOT_ROOM = 1.25;
 export function snapshotNeeds(db: Database): number {
   return Math.ceil(liveBytes(db) * SNAPSHOT_ROOM);
 }
-/** The live pages of the database times the page size: what a whole copy of it (VACUUM INTO, or the candidate's unpacked one) takes. */
+/** The live pages of the database times the page size: what a whole copy of it (VACUUM INTO; the candidate runs on that copy) takes. */
 export function liveBytes(db: Database): number {
   const n = (pragma: string) => (db.query(`PRAGMA ${pragma}`).get() as Record<string, number>)[pragma]!;
   return (n("page_count") - n("freelist_count")) * n("page_size");
@@ -171,8 +175,10 @@ export const SNAPSHOT_RECLAIM_WAIT_MS = 10 * 60 * 1000;
 /**
  * A consistent copy of the live database (VACUUM INTO reads through the WAL), gzipped: a database compresses to about a
  * quarter, and three of them were most of what grew on the disk. Null when there is no database yet.
+ * `copyTo`: the whole copy is moved there once it is gzipped (not removed), and nothing is pruned: the caller owns the
+ * copy and the snapshot, and prunes with `pruneSnapshots` once its promotion is kept.
  */
-export async function snapshotDb(home: string, label: string, protect?: string, freeBytes: (dir: string) => number = freeOn, reclaimFn?: () => Promise<unknown>, reclaimWaitMs = SNAPSHOT_RECLAIM_WAIT_MS): Promise<string | null> {
+export async function snapshotDb(home: string, label: string, protect?: string, freeBytes: (dir: string) => number = freeOn, reclaimFn?: () => Promise<unknown>, reclaimWaitMs = SNAPSHOT_RECLAIM_WAIT_MS, copyTo?: string): Promise<string | null> {
   if (!existsSync(dbPath(home))) return null;
   mkdirSync(snapshotsDir(home), { recursive: true });
   // what a run killed halfway left: never finished, nothing reads it
@@ -183,8 +189,9 @@ export async function snapshotDb(home: string, label: string, protect?: string, 
   try {
     const need = snapshotNeeds(db);
     if (freeBytes(snapshotsDir(home)) < need) {
-      // what a success would delete anyway goes first, so the newest ones are not touched
-      for (const old of listSnapshots(home).slice(KEEP_SNAPSHOTS - 1)) if (old !== protect) rmSync(join(snapshotsDir(home), old), { force: true });
+      // what a success would delete anyway goes first, so the newest ones are not touched. Not for a promotion (`copyTo`):
+      // it may still be rejected, and a rejection must not cost a snapshot to go back to
+      if (!copyTo) for (const old of listSnapshots(home).slice(KEEP_SNAPSHOTS - 1)) if (old !== protect) rmSync(join(snapshotsDir(home), old), { force: true });
       let free = freeBytes(snapshotsDir(home));
       if (free < need && reclaimFn) {
         // once: the sweeps free what the daemon's Tasks no longer use; a second pass would find the same
@@ -211,13 +218,22 @@ export async function snapshotDb(home: string, label: string, protect?: string, 
     db.close();
   }
   try {
-    await compressSnapshots(home);
+    await compressSnapshots(home, copyTo ? { file: name, to: copyTo } : undefined);
   } catch (e) {
     rmSync(join(snapshotsDir(home), name), { force: true }); // a whole copy of the database must not stay on a disk that may be why this failed
+    if (copyTo) {
+      rmSync(copyTo, { force: true });
+      rmSync(join(snapshotsDir(home), `${name}.gz`), { force: true }); // the move failed after the gzip: the rejection leaves no snapshot
+    }
     throw e;
   }
-  for (const old of listSnapshots(home).slice(KEEP_SNAPSHOTS)) if (old !== protect) rmSync(join(snapshotsDir(home), old), { force: true });
+  if (!copyTo) pruneSnapshots(home, protect);
   return `${name}.gz`;
+}
+
+/** Drops the snapshots beyond the newest KEEP_SNAPSHOTS, except `protect`. */
+export function pruneSnapshots(home: string, protect?: string): void {
+  for (const old of listSnapshots(home).slice(KEEP_SNAPSHOTS)) if (old !== protect) rmSync(join(snapshotsDir(home), old), { force: true });
 }
 
 /** Newest first (the names start with an ISO timestamp). */
@@ -394,7 +410,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-/** The candidate's throwaway home: on the disk under the sb-rescue home (the unpacked database is too big for a RAM temp folder). */
+/** The candidate's throwaway home: on the disk under the sb-rescue home (the whole copy of the database is too big for a RAM temp folder). */
 const candidateDir = (home: string) => join(home, `candidate-${process.pid}`);
 
 /**
@@ -428,30 +444,27 @@ export function sweepCandidates(home: string, own = false): string[] {
 }
 
 /**
- * Boot the release on a spare port, a throwaway home and a copy of the snapshot. Null = it works. The room for the unpacked
- * database is checked before anything is unpacked: short of it, nothing is written and the reason says what was needed.
+ * The candidate's home, made empty: the snapshot's copy of the database is moved into it (`snapshotDb`'s `copyTo`) before the
+ * candidate starts, so one whole copy is written per promotion and the candidate runs on that one. Returns the home.
  */
-export async function tryCandidate(ctx: Ctx, sha: string, snapshot: string | null, candidateMs: number, freeBytes: (dir: string) => number = freeOn): Promise<string | null> {
-  sweepCandidates(ctx.home);
-  if (snapshot && existsSync(dbPath(ctx.home))) {
-    let need: number;
-    const live = new Database(dbPath(ctx.home), { readonly: true });
-    try {
-      need = liveBytes(live);
-    } finally {
-      live.close();
-    }
-    const free = freeBytes(ctx.home);
-    if (free < need) return `the candidate's database does not fit: needs ${mb(need)}, ${mb(free)} free`;
-  }
+export function prepareCandidateHome(home: string): string {
+  const dir = candidateDir(home);
+  rmSync(dir, { recursive: true, force: true }); // this pid's own leftover (a killed sb-rescue whose pid came back): one operation runs at a time
+  mkdirSync(dir, { mode: 0o700 }); // it holds a whole copy of the database
+  return dir;
+}
+
+/**
+ * Boot the release on a spare port, in the home `prepareCandidateHome` made, with the database that is in it (none = an
+ * empty one). Null = it works.
+ */
+export async function tryCandidate(ctx: Ctx, sha: string, candidateMs: number): Promise<string | null> {
   const home = candidateDir(ctx.home);
-  rmSync(home, { recursive: true, force: true }); // this pid's own leftover (a killed sb-rescue whose pid came back): one operation runs at a time
-  mkdirSync(home, { mode: 0o700 }); // it holds a whole copy of the database
   const dir = join(releasesDir(ctx.home), sha);
   let port: number;
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
-    if (snapshot) await transform(join(snapshotsDir(ctx.home), snapshot), join(home, "switchboard.db"), createGunzip()); // not dbPath: SWITCHBOARD_DB names the live database
+    sweepCandidates(ctx.home); // inside: the home already holds the copy, which a throw here must not leave behind
     port = await freePort();
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
@@ -609,23 +622,47 @@ async function promoteHeld(ctx: Ctx, rev: string, times: Required<Omit<PromoteTi
     return appendHistory(ctx.home, { action: "rejected", from, to: expectSha ?? rev, ok: false, reason: `could not build the release: ${String((e as Error).message ?? e)}` });
   }
   if (sha === from) return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: "this release is already current" });
-  let snapshot: string | null;
+  // the candidate's home comes first: the snapshot's copy of the database is written straight into it (`copyTo`), so the
+  // candidate boots on that copy and no second copy is written
+  let cand: string;
   try {
-    snapshot = await snapshotDb(ctx.home, `before-${sha.slice(0, 7)}`, undefined, ctx.freeBytes, ctx.reclaim);
-  } catch (e) {
-    return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: `could not take the database snapshot: ${String((e as Error).message ?? e)}`, ...(e instanceof DiskShortError ? { disk: { needBytes: e.needBytes, freeBytes: e.freeBytes } } : {}) });
-  }
-  let refused: string | null;
-  try {
-    refused = await tryCandidate(ctx, sha, snapshot, candidateMs);
+    cand = prepareCandidateHome(ctx.home);
   } catch (e) {
     return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: `could not start the candidate: ${String((e as Error).message ?? e)}` });
   }
-  if (refused) return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: refused });
+  let snapshot: string | null;
+  try {
+    snapshot = await snapshotDb(ctx.home, `before-${sha.slice(0, 7)}`, undefined, ctx.freeBytes, ctx.reclaim, SNAPSHOT_RECLAIM_WAIT_MS, join(cand, "switchboard.db"));
+  } catch (e) {
+    rmSync(cand, { recursive: true, force: true });
+    return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: `could not take the database snapshot: ${String((e as Error).message ?? e)}`, ...(e instanceof DiskShortError ? { disk: { needBytes: e.needBytes, freeBytes: e.freeBytes } } : {}) });
+  }
+  // A rejection after the snapshot takes its own snapshot away (nothing is pruned for it: the list is what it was); a
+  // promotion that is kept prunes the old ones beyond KEEP_SNAPSHOTS (the snapshot itself deleted none, even short of room)
+  const dropSnapshot = () => {
+    if (snapshot) rmSync(join(snapshotsDir(ctx.home), snapshot), { force: true });
+  };
+  const keepSnapshot = () => {
+    if (snapshot) pruneSnapshots(ctx.home);
+  };
+  let refused: string | null;
+  try {
+    refused = await tryCandidate(ctx, sha, candidateMs);
+  } catch (e) {
+    dropSnapshot();
+    return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: `could not start the candidate: ${String((e as Error).message ?? e)}` });
+  }
+  if (refused) {
+    dropSnapshot();
+    return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: refused });
+  }
   // the heavy part is over: the reload and its checks are the running daemon's own work
   await slot?.release();
   const quiet = from !== null && (await switchesWithoutRestart(ctx, sha, readsMs)).ok;
-  if (!quiet && ifNoRestart) throw new Error(`${sha.slice(0, 7)} needs a restart now; asked without one, so nothing was switched`);
+  if (!quiet && ifNoRestart) {
+    dropSnapshot();
+    throw new Error(`${sha.slice(0, 7)} needs a restart now; asked without one, so nothing was switched`);
+  }
   if (quiet && from) {
     // What differs from what the daemon started from is the Web UI and the default settings, which it reads again, or files it does not read: it keeps its tasks.
     switchTo(ctx.home, sha);
@@ -634,6 +671,7 @@ async function promoteHeld(ctx: Ctx, rev: string, times: Required<Omit<PromoteTi
     const failedWeb = reloaded ? await confirmWeb(ctx, sha, webMs, pid) : "no daemon process to reload";
     if (!failedWeb) {
       const removed = pruneReleases(ctx.home, [ctx.sup.running]).length;
+      keepSnapshot();
       return appendHistory(ctx.home, { action: "promote-web", from, to: sha, ok: true, reason: `checked on a spare port, then read again by the running daemon (no restart) on port ${ctx.port}${snapshot ? `; database snapshot ${snapshot}` : ""}${removed ? `; removed ${removed} old releases` : ""}` });
     }
     // Asked without a restart: the tasks that run are not this promotion's to stop, whatever went wrong with the reload.
@@ -648,6 +686,7 @@ async function promoteHeld(ctx: Ctx, rev: string, times: Required<Omit<PromoteTi
         back = (await webReleaseOf(ctx.port, ctx.home)) === from;
         if (!back) await Bun.sleep(200);
       }
+      dropSnapshot();
       return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: `the reload was not confirmed (${failedWeb}); the links were put back and the daemon was not restarted${back ? "" : `, but it did not report ${from.slice(0, 7)} as its web release again within ${Math.round(webMs / 1000)} s: restart it from the rescue page if the screens are wrong`}` });
     }
     // Going back restarts the daemon, as after a restart: only a fresh process is sure to serve the older release again
@@ -656,16 +695,21 @@ async function promoteHeld(ctx: Ctx, rev: string, times: Required<Omit<PromoteTi
     // promotion by hand, which accepted a restart), or when the process that got the reload is already gone.
     restoreLinks(ctx.home, from, before);
     await ctx.sup.restart();
+    keepSnapshot();
     return appendHistory(ctx.home, { action: "auto-rollback", from: sha, to: from, ok: false, reason: `went back by itself (restarted on the older release): ${failedWeb}` });
   }
   switchTo(ctx.home, sha);
+  // the one start after the switch takes the snapshot as the copy from before its migration (core's snapshotBeforeMigrate)
+  ctx.sup.nextStartSnapshot = snapshot;
   await ctx.sup.restart();
   const failed = await confirm(ctx, confirmMs, settleMs);
   if (!failed) {
     // Only a confirmed promotion removes anything: a rejection or rollback must not shrink what can be gone back to.
     const removed = pruneReleases(ctx.home, [ctx.sup.running]).length;
+    keepSnapshot();
     return appendHistory(ctx.home, { action: "promote", from, to: sha, ok: true, reason: `checked on a spare port, then confirmed on port ${ctx.port}${snapshot ? `; database snapshot ${snapshot}` : ""}${removed ? `; removed ${removed} old releases` : ""}` });
   }
+  keepSnapshot();
   if (!from) return appendHistory(ctx.home, { action: "promote", from, to: sha, ok: false, reason: `${failed}; there is no earlier release to go back to` });
   restoreLinks(ctx.home, from, before);
   await ctx.sup.restart();

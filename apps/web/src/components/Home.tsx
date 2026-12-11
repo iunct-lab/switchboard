@@ -74,17 +74,19 @@ export function Home(props: {
   onOpenArtifacts: () => void;
 }) {
   // The newest report across Tasks, read once per visit to Home, and whether any artifact exists: the
-  // レポート heading and its link to every artifact show when either does; nothing at all when neither does.
+  // レポート heading and its link to every artifact show when either does; nothing at all when neither does. Both are read
+  // in the header's Workspace, as Insights' lists are: the report this row names is one the list it opens holds.
   const [latestReport, setLatestReport] = useState<ReportRow | null>(null);
   const [anyArtifact, setAnyArtifact] = useState(false);
+  const reportScope = props.initialWorkspace?.id;
   useEffect(() => {
     let alive = true;
-    api.reports({ limit: 1 }).then((r) => alive && setLatestReport(r[0] ?? null), () => undefined);
-    api.allArtifacts({ limit: 1 }).then((r) => alive && setAnyArtifact(r.length > 0), () => undefined);
+    api.reports({ limit: 1, workspaceId: reportScope }).then((r) => alive && setLatestReport(r[0] ?? null), () => undefined);
+    api.allArtifacts({ limit: 1, workspaceId: reportScope }).then((r) => alive && setAnyArtifact(r.length > 0), () => undefined);
     return () => {
       alive = false;
     };
-  }, []);
+  }, [reportScope]);
   const active = useMemo(() => props.tasks.filter((x) => taskLane(x) === "active"), [props.tasks]);
   const sendReply = (id: string) => async (text: string) => { await api.send(id, text); };
   // a wait past its limit moves to 要対応 as time passes: the lanes are read again each minute a draw happens in

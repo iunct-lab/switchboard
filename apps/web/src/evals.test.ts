@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import type { EvalContext, EvalsListRow, EvalsRequestRow, JudgeEval, RuleEval, TaskEvals } from "@switchboard/protocol";
 import type { EvalsSortKey } from "./evals.ts";
-import { contextLines, evalsListQuery, EVAL_STAGES, requestRowLines, stageTableRows, toggleStage, endLabel, evalCells, evalFilterOptions, evalRowWarn, filterEvalRows, firstSortDir, fmtDuration, gapLabel, HUMAN_QUESTIONS, humanAnswerMark, humanLabel, judgeAverage, judgedDiffers, judgeRows, metricRows, modelsLabel, sortEvalRows } from "./evals.ts";
+import { contextLines, evalsListQuery, EVAL_STAGES, requestRowLines, stageTableRows, toggleStage, endLabel, evalCells, evalFilterOptions, evalRowWarn, filterEvalRows, firstSortDir, fmtDuration, gapLabel, HUMAN_QUESTIONS, humanAnswerMark, humanLabel, judgeAverage, judgeMin, judgedDiffers, judgeRows, metricRows, modelsLabel, sortEvalRows } from "./evals.ts";
 
 const rules = (over: Partial<RuleEval["metrics"]> = {}): RuleEval => ({
   metrics: { turns: 2, toolCalls: 7, toolFailures: 0, errors: 0, asks: 1, denials: 0, stops: 0, stopReasons: {}, userInstructions: 1, lastEnd: "ok", daemonStops: 0, lastCutByDaemon: false, durationMs: 184_000, classifier: null, delegatedModel: null, ...over },
@@ -89,6 +89,14 @@ describe("judge rows", () => {
     expect(judgeAverage(evals(null, judge({})))).toBeNull();
     expect(judgeAverage(evals(null))).toBeNull();
   });
+
+  test("judgeMin: the lowest score, the mean kept beside it; null without a judge row or scores", () => {
+    const e = evals(null, judge({ goal: { score: 4, reason: "" }, safety: { score: 5, reason: "" }, efficiency: { score: 1, reason: "" } }));
+    expect(judgeMin(e)).toBe(1);
+    expect(judgeAverage(e)).toBe(3.3);
+    expect(judgeMin(evals(null, judge({})))).toBeNull();
+    expect(judgeMin(evals(null))).toBeNull();
+  });
 });
 
 describe("human label", () => {
@@ -116,7 +124,7 @@ describe("evals list rows", () => {
     taskId, title: taskId, runner: "claude", workspaceId: null, status: "done", outcome: "finished", judgedResult: null, updatedAt: 1, costUsd: 0, models: [], efforts: [], subagentEffort: null,
     rules: { toolCalls: 3, toolFailures: 0, errors: 0, userInstructions: 0, stops: 0, lastEnd: "ok", daemonStops: 0, lastCutByDaemon: false }, judge: null, human: null, ...over,
   });
-  const rows = [row("a", { updatedAt: 3, judge: { average: 4.2, scores: {}, rubric: "r@1", by: "x" } }), row("b", { updatedAt: 2, rules: null }), row("c", { updatedAt: 1, judge: { average: 2.0, scores: {}, rubric: "r@1", by: "x" }, rules: { toolCalls: 1, toolFailures: 2, errors: 0, userInstructions: 1, stops: 0, lastEnd: "error", daemonStops: 0, lastCutByDaemon: false } })];
+  const rows = [row("a", { updatedAt: 3, judge: { average: 4.2, min: 3, scores: {}, rubric: "r@1", by: "x", ts: 1 } }), row("b", { updatedAt: 2, rules: null }), row("c", { updatedAt: 1, judge: { average: 2.0, min: 1, scores: {}, rubric: "r@1", by: "x", ts: 1 }, rules: { toolCalls: 1, toolFailures: 2, errors: 0, userInstructions: 1, stops: 0, lastEnd: "error", daemonStops: 0, lastCutByDaemon: false } })];
 
   test("sortEvalRows: by a key both ways, rows without the value last either way, equal values keep their order", () => {
     expect(sortEvalRows(rows, "judge", "asc").map((r) => r.taskId)).toEqual(["c", "a", "b"]);
@@ -153,12 +161,20 @@ describe("evals list rows", () => {
     expect(evalCells(row("s")).human).toBe("-");
   });
   test("evalCells and evalRowWarn", () => {
-    expect(evalCells(rows[0]!)).toEqual({ judge: "4.2", human: "-", end: "正常", model: "-", mixed: false, effort: "—", effortMixed: false, subagentEffort: "-" });
-    expect(evalCells(rows[1]!)).toEqual({ judge: "-", human: "-", end: "-", model: "-", mixed: false, effort: "—", effortMixed: false, subagentEffort: "-" });
+    expect(evalCells(rows[0]!)).toEqual({ judge: "4.2 / 3", judgeMinWarn: false, human: "-", end: "正常", model: "-", mixed: false, effort: "—", effortMixed: false, subagentEffort: "-" });
+    expect(evalCells(rows[1]!)).toEqual({ judge: "-", judgeMinWarn: false, human: "-", end: "-", model: "-", mixed: false, effort: "—", effortMixed: false, subagentEffort: "-" });
     expect(evalCells(row("h", { human: { rating: 2, comment: "" } })).human).toBe("2 / 5");
     expect(rows.map(evalRowWarn)).toEqual([false, false, true]);
     expect(evalRowWarn(row("h", { human: { rating: 2, comment: "" } }))).toBe(true);
-    expect(evalRowWarn(row("j", { judge: { average: 2.5, scores: {}, rubric: "r@1", by: "x" } }))).toBe(true);
+    expect(evalRowWarn(row("j", { judge: { average: 2.5, min: 2, scores: {}, rubric: "r@1", by: "x", ts: 1 } }))).toBe(true);
+  });
+
+  test("evalCells min: the mean / the lowest, the lowest amber at 2 or below; a 3 or more is not", () => {
+    const judged = (average: number, min: number) => row("m", { judge: { average, min, scores: {}, rubric: "r@1", by: "x", ts: 1 } });
+    expect(evalCells(judged(3.3, 1))).toMatchObject({ judge: "3.3 / 1", judgeMinWarn: true });
+    expect(evalCells(judged(2, 2))).toMatchObject({ judge: "2.0 / 2", judgeMinWarn: true });
+    expect(evalCells(judged(4.2, 3))).toMatchObject({ judge: "4.2 / 3", judgeMinWarn: false });
+    expect(evalCells(row("n"))).toMatchObject({ judge: "-", judgeMinWarn: false });
   });
 
   test("evalCells: every model in the order first used (混在 with two or more) and the efforts started with by the runner's label", () => {
@@ -216,15 +232,19 @@ describe("subagentEffort on the Evals list", () => {
 describe("gapLabel", () => {
   const none = { count: 0, mean: null };
   test("none rated → the line says so; otherwise the signed mean to one decimal and the count", () => {
-    expect(gapLabel({ count: 0, mean: null, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人の評価がまだありません");
-    expect(gapLabel({ count: 12, mean: 0.4, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: +0.4（12 件）");
-    expect(gapLabel({ count: 2, mean: -2.1, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: −2.1（2 件）");
-    expect(gapLabel({ count: 1, mean: 0, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: 0.0（1 件）");
-    expect(gapLabel({ count: 3, mean: 1, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: +1.0（3 件）");
-    expect(gapLabel({ count: 3, mean: 1, intent: { count: 2, mean: 3.5 }, minimal: none, value: none })).toBe("人 − 判定: +1.0（3 件） ／ 意図がずれた 2 件の判定の意図: 3.5");
+    expect(gapLabel({ count: 0, mean: null, minMean: null, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人の評価がまだありません");
+    expect(gapLabel({ count: 12, mean: 0.4, minMean: null, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: +0.4（12 件）");
+    expect(gapLabel({ count: 2, mean: -2.1, minMean: null, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: −2.1（2 件）");
+    expect(gapLabel({ count: 1, mean: 0, minMean: null, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: 0.0（1 件）");
+    expect(gapLabel({ count: 3, mean: 1, minMean: null, intent: { count: 0, mean: null }, minimal: none, value: none })).toBe("人 − 判定: +1.0（3 件）");
+    expect(gapLabel({ count: 3, mean: 1, minMean: null, intent: { count: 2, mean: 3.5 }, minimal: none, value: none })).toBe("人 − 判定: +1.0（3 件） ／ 意図がずれた 2 件の判定の意図: 3.5");
+  });
+  test("minMean: the person against the judge's lowest score follows the mean, signed to one decimal; none when there is no judge row", () => {
+    expect(gapLabel({ count: 2, mean: -1, minMean: 0.5, intent: none, minimal: none, value: none })).toBe("人 − 判定: −1.0（2 件） ／ 人 − 判定の最低点: +0.5");
+    expect(gapLabel({ count: 2, mean: -1, minMean: -2, intent: none, minimal: none, value: none })).toBe("人 − 判定: −1.0（2 件） ／ 人 − 判定の最低点: −2.0");
   });
   test("the judge's minimal and value where the person said it added, detoured or went unused follow the intent part", () => {
-    expect(gapLabel({ count: 3, mean: -1, intent: none, minimal: { count: 2, mean: 4.5 }, value: { count: 1, mean: 4 } })).toBe("人 − 判定: −1.0（3 件） ／ 作り込み・代案ありの 2 件の判定の最小性: 4.5 ／ 使われていない 1 件の判定の価値: 4.0");
+    expect(gapLabel({ count: 3, mean: -1, minMean: null, intent: none, minimal: { count: 2, mean: 4.5 }, value: { count: 1, mean: 4 } })).toBe("人 − 判定: −1.0（3 件） ／ 作り込み・代案ありの 2 件の判定の最小性: 4.5 ／ 使われていない 1 件の判定の価値: 4.0");
   });
 });
 
@@ -243,7 +263,7 @@ console.log(JSON.stringify([
   rows.find((r) => r.label === "Stops")?.value,
   rows.map((r) => r.label).slice(0, 3),
   fmtDuration(3_725_000),
-  gapLabel({ count: 1, mean: 0.5, intent: { count: 2, mean: 3.5 }, minimal: { count: 0, mean: null }, value: { count: 1, mean: 4 } }),
+  gapLabel({ count: 1, mean: 0.5, minMean: null, intent: { count: 2, mean: 3.5 }, minimal: { count: 0, mean: null }, value: { count: 1, mean: 4 } }),
   modelsLabel({ models: ["a", "b"] }),
   endLabel("aborted"),
   reasonLabel.promote,
