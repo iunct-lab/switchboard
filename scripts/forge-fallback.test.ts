@@ -69,7 +69,7 @@ async function setup(o: { task?: string; github?: Github; openPr?: number } = {}
   } });
   const root = `http://127.0.0.1:${core.server.port}`;
   const url = `${root}/api/backlog`;
-  const ws = (await (await fetch(`${root}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: repo }) })).json()) as Workspace;
+  const ws = (await (await fetch(`${root}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ backlog: "github", path: repo }) })).json()) as Workspace;
   const source = { service: "github" as const, host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } };
   core.db.setWorkspaceBacklogSource(ws.id, source);
   const issue = (number: number, title: string, labels: string[], body: string, parent: number | null, subIssues: number[] = []) => ({ objectKind: "issue" as const, externalId: `I_${number}`, fetchState: "fetched" as const, remote: { number, title, url: "", state: "OPEN" as const, stateReason: null, body, labels, milestone: null, parent, subIssues, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", closedAt: null } });

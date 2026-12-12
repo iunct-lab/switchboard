@@ -240,7 +240,7 @@ git -C solo-wt add staged.txt
 echo changed >> solo-wt/README
 echo untracked > solo-wt/untracked.txt
 ' || fail "the repositories in the old environment"
-for spec in '{"path":"/home/old/proj-dev"}' '{"path":"/home/old/solo"}' '{"path":"/home/old/proj","backlog":"switchboard"}'; do
+for spec in '{"path":"/home/old/proj-dev","backlog":"github"}' '{"path":"/home/old/solo","backlog":"github"}' '{"path":"/home/old/proj","backlog":"switchboard"}'; do
   curl -fsS -X POST -H 'content-type: application/json' -d "$spec" "$BASE/api/workspaces" >/dev/null || fail "POST /api/workspaces $spec in the old environment"
 done
 TASK=$(curl -fsS -X POST -H 'content-type: application/json' \

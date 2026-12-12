@@ -764,6 +764,8 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
     // through `..` or a link, is refused, so a request cannot have the daemon truncate a file elsewhere
     const out = resolve(cwd, req.outFile);
     if (!within(cwd, prompt) || !within(cwd, out)) throw new JobError("promptFile and outFile must be inside cwd", 400);
+    // an empty or blank instruction starts no review: the reviewer would have nothing to do. Checked here, before any job row is recorded
+    if (readFileSync(prompt, "utf8").trim() === "") throw new JobError(`promptFile is empty: ${req.promptFile}（指示が空のレビューは起動しません。指示を作るコマンドの失敗を確かめてください）`, 400);
     files.JOB_PROMPT = prompt;
     files.JOB_OUT = out;
     // the reviewer writes its tests under `_review/tests/`: a `_review` that leads out of the checkout through a link is refused, as the prompt and output are

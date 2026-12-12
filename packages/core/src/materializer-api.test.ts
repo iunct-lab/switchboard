@@ -42,7 +42,7 @@ test("API materialization", async () => {
     mkdirSync(repo);
     const handwritten = "# handwritten\n";
     writeFileSync(join(repo, "CLAUDE.md"), handwritten + readFileSync(join(user, ".claude", "CLAUDE.md"), "utf8"));
-    const ws = await (await fetch(base + "/api/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: repo }) })).json();
+    const ws = await (await fetch(base + "/api/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ backlog: "github", path: repo }) })).json();
     const cleanup = await (await fetch(base + "/api/materialize/preview?workspaceId=" + ws.id)).json();
     expect(cleanup.files[0].next).toBe(handwritten);
     expect(cleanup.files[0].sources).toEqual([]);

@@ -139,19 +139,19 @@ export class WorkspaceClones {
    * Checks the target, then clones in the background; a repository the caller cannot push to is added as someone else's:
    * its backlog is here, and it writes nothing back to `full_name`, the name it has now (a renamed one answers
    * under the old name too). `ownCopy` also creates a private `<owner or you>/<name>` and makes it the clone's origin and
-   * gh's default, the backlog as asked (GitHub when absent). `owner` is where it is created (empty = your account);
+   * gh's default, the backlog as asked (required: the route refuses a request without one). `owner` is where it is created (empty = your account);
    * an org is checked first (you are an active member, and may create private repositories there) and refused
    * before anything is cloned, created or pushed. A path that a workspace keeps stays as it is. Throws
    * CloneError for what the request got wrong.
    */
-  async start(repo: { owner: string; name: string }, opts: { backlog?: "github" | "switchboard"; ownCopy?: boolean; owner?: string }): Promise<WorkspaceClone> {
+  async start(repo: { owner: string; name: string }, opts: { backlog: "github" | "switchboard"; ownCopy?: boolean; owner?: string }): Promise<WorkspaceClone> {
     const full = `${repo.owner}/${repo.name}`;
     const cwd = this.reposDir;
     const path = join(cwd, repo.name);
     if (existsSync(path) || this.rows.get(path)?.state === "cloning") throw new CloneError(`${path} は既にあります。上書きしません`, 409);
     // a workspace still registered at this path (its directory was deleted) keeps its backlog, as the path form says
     const had = this.db.listWorkspaces().find((w) => w.path === path);
-    if (had && opts.backlog !== undefined && had.backlog !== opts.backlog) throw new CloneError(`この workspace のバックログは ${had.backlog} に置いています。切り替えは GitHub 同期の有効・無効で行います`, 409);
+    if (had && had.backlog !== opts.backlog) throw new CloneError(`この workspace のバックログは ${had.backlog} に置いています。切り替えは GitHub 同期の有効・無効で行います`, 409);
     // reserved before the first await, so a second request for the same name is 409 and runs nothing
     const row: WorkspaceClone = { repo: full, path, state: "cloning", startedAt: Date.now() };
     this.rows.set(path, row);
@@ -199,7 +199,7 @@ export class WorkspaceClones {
     return started;
   }
 
-  private async run(row: WorkspaceClone, repo: { name: string }, cwd: string, opts: { backlog?: "github" | "switchboard" }, upstream: string | null, mine: string | null): Promise<void> {
+  private async run(row: WorkspaceClone, repo: { name: string }, cwd: string, opts: { backlog: "github" | "switchboard" }, upstream: string | null, mine: string | null): Promise<void> {
     let created = false;
     try {
       const r = await this.gh(["repo", "clone", row.repo, row.path], cwd);
@@ -211,7 +211,7 @@ export class WorkspaceClones {
         created = true;
         await pushToOwnCopy(row.path, mine, this.gh);
       }
-      const backlog = upstream && !mine ? "switchboard" : (opts.backlog ?? "github");
+      const backlog = upstream && !mine ? "switchboard" : opts.backlog;
       registerWorkspace(this.db, { path: row.path, name: repo.name, backlog, had: this.db.listWorkspaces().find((w) => w.path === row.path), ...(upstream ? { upstream } : {}) });
       this.rows.delete(row.path);
     } catch (e) {

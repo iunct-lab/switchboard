@@ -585,7 +585,7 @@ describe("core daemon", () => {
     try {
       const named: string[][] = [];
       for (const name of ["alpha", "beta"]) {
-        const ws = await post("/api/workspaces", { path: join(h, name), name });
+        const ws = await post("/api/workspaces", { backlog: "github", path: join(h, name), name });
         const t = await post("/api/tasks", { workspaceId: ws.id, cwd: join(h, name), title: "t", prompt: "p", runner: "claude" });
         await waitFor(async () => (await fetch(`${b}/api/tasks/${t.id}`).then(j)).task.status === "done");
         named.push((await fetch(`${b}/api/tasks/${t.id}`).then(j)).mcpServers);

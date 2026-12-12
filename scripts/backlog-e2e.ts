@@ -114,7 +114,7 @@ const imports = importing(sending(gh), () => openPulls);
 const gated: GhRunner = async (args, cwd) => (projectUnreadable && cwd === libDir && args.some((a) => a.includes("ProjectV2FieldCommon{ name dataType }")) ? { code: 0, stdout: '{"data":{"repositoryOwner":{"projectV2":null}}}', stderr: "" } : imports(args, cwd));
 const core = await startServer(cfg, [adapter, { ...adapter, id: "codex" }], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: gated, tagCi: async () => "pass" });
 const base = `http://127.0.0.1:${core.server.port}`;
-await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: libDir, name: "lib" }) });
+await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: libDir, name: "lib" }) });
 await fetch(`${base}/api/backlog?refresh=1`); // both workspaces imported before the screen first reads what is stored
 const metaName = core.db.listWorkspaces().find((w) => w.kind === "meta")!.name;
 const libId = core.db.listWorkspaces().find((w) => w.name === "lib")!.id;

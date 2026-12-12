@@ -74,7 +74,7 @@ let buf='';for await (const chunk of Bun.stdin.stream()) {buf+=new TextDecoder()
   core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_REPO_ROOT: home, SWITCHBOARD_CLAUDE_PROJECTS: join(home, "none"), SWITCHBOARD_CODEX_HOME: join(home, "codex"), SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_HISTORY_POLL_MS: "0" }), [createClaudeAdapter({ bin: cli, claudeHome: join(home, "claude-config") }), other], { port, selfdevChecks: false, gh: async () => ({ code: 1, stdout: "", stderr: "fixture" }), judge: async () => { throw new Error("fixture judge disabled"); }, rubricJudge: async () => { throw new Error("fixture rubric judge disabled"); }, titleSuggester: async () => { throw new Error("fixture title suggester disabled"); } });
   const base = `http://127.0.0.1:${core.server.port}`;
   const post = async (path: string, body: object) => { const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); assert(r.ok, "fixture API"); return r.json(); };
-  const workspaces = await Promise.all([a, b, unknown].map(path => post("/api/workspaces", { path })));
+  const workspaces = await Promise.all([a, b, unknown].map(path => post("/api/workspaces", { backlog: "github", path })));
   const profile = join(home, "chrome");
   chrome = Bun.spawn([process.env.CHROME_BIN ?? "/usr/local/bin/chromium", "--headless=new", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1200,900", "about:blank"], { stdout: "ignore", stderr: "ignore" });
   const debug = await until(() => { try { return readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { return null; } }, "Chrome");

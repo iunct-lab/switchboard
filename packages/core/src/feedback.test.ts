@@ -292,7 +292,7 @@ test("no detected runner returns 409", async () => {
 test("a request for another workspace is filed in that repository and its Project", async () => {
   const base = await boot();
   const dir = mkdtempSync(join(home, "lib-"));
-  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dir, name: "lib" }) })).json()) as { id: string };
+  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dir, name: "lib" }) })).json()) as { id: string };
   await fetch(`${base}/api/workspaces/${lib.id}`, { method: "PATCH", body: JSON.stringify({ projectVar: "LIB_PROJECT_URL" }) });
   const meta = core.db.listWorkspaces().find((w) => w.kind === "meta")!;
   const r = await post(base, { text: "lib の要望", workspaceId: lib.id, screen: "Backlog" });
@@ -317,7 +317,7 @@ test("a request for another workspace is filed in that repository and its Projec
 
 const addLib = async (base: string) => {
   const dir = mkdtempSync(join(home, "lib-"));
-  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dir, name: "lib" }) })).json()) as { id: string };
+  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dir, name: "lib" }) })).json()) as { id: string };
   return { dir, lib: core.db.getWorkspace(lib.id)! };
 };
 
@@ -524,6 +524,22 @@ test("request and fix prompts by workspace kind: the PR rules of GitHub go only 
   expect(fix({ localBacklog: true })).toContain("- PR の本文に上の利用者の言葉を引用し");
 });
 
+test("localForge: fix and baseline pass push through to the change rules of a GitHub workspace", () => {
+  const when = new Date("2026-09-19T00:00:00Z");
+  const other = { meta: "/work/switchboard", setup: { config: true, kit: [], copies: [] } };
+  const fix = (push?: boolean) => buildFixPrompt({ brief: "やってほしいこと:\n", text: "直して", when, localForge: true, other, push });
+  const baseline = (push?: boolean) => buildBaselinePrompt("旅行の予定を共有する", { other, local: false, localForge: true, push, review: "other" }, loadProcess("p2-baseline"));
+  for (const prompt of [fix(true), baseline(true)]) {
+    expect(prompt).toContain("bun /work/switchboard/scripts/local-merge.ts --push");
+    expect(prompt).not.toContain("gh stack submit");
+    expect(prompt).not.toContain("merge-gate.ts --repo");
+  }
+  for (const prompt of [fix(), baseline()]) {
+    expect(prompt).toContain("/work/switchboard/scripts/local-merge.ts");
+    expect(prompt).not.toContain("--push");
+  }
+});
+
 test("request, fix and baseline prompts name the kit's skills where the Task's runner reads them", () => {
   const when = new Date("2026-09-19T00:00:00Z");
   const request = (runner: "claude" | "codex") => buildFeedbackPrompt({ text: "`.claude/skills/request-to-backlog/SKILL.md` を直して", when, runner });
@@ -582,7 +598,7 @@ test("developSelf off: a request for Switchboard answers the upstream form", asy
 test("developSelf off: a request for another workspace still starts a Task", async () => {
   const base = await boot();
   const dir = mkdtempSync(join(home, "lib-"));
-  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dir, name: "lib" }) })).json()) as { id: string };
+  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dir, name: "lib" }) })).json()) as { id: string };
   await developSelf(base, false);
   const r = await post(base, { text: "lib の要望", workspaceId: lib.id });
   expect(r.status).toBe(201);

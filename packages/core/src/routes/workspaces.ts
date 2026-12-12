@@ -28,9 +28,9 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
     "/api/workspaces": {
       GET: () => sc.json(sc.db.listWorkspaces()),
       /**
-       * `backlog`: `switchboard` keeps the workspace's backlog in Switchboard only: its source is set now and
-       * stored as an empty import, so it reads as current and nothing asks GitHub. Absent = `github` (a path already
-       * registered keeps its own). A path already registered with the other one is 409 (switching is turning the GitHub sync on or off).
+       * `backlog` is required (400 when absent; the caller always says which): `switchboard` keeps the workspace's backlog
+       * in Switchboard only: its source is set now and stored as an empty import, so it reads as current and nothing asks
+       * GitHub. `github` syncs it with GitHub. A path already registered with the other one is 409 (switching is turning the GitHub sync on or off).
        * `ownCopy` (with `repo`): someone else's repository is also copied to a new private `<owner>/<name>`, the
        * clone's origin; 400 on a repository you can push to, 409 when `<owner>/<name>` is already there. `ownCopyOwner`
        * (with `ownCopy`) is where: empty or absent = your account, else an org you are in and may create private
@@ -38,8 +38,9 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
        */
       POST: sc.strong(async (req, srv) => {
         const body = await sc.readJson(req, (x) => x as { path?: string; name?: string; repo?: string; backlog?: unknown; ownCopy?: unknown; ownCopyOwner?: unknown });
-        // absent = github; any other value (null too) is refused
-        const backlogAt = body.backlog === undefined ? "github" : body.backlog;
+        // required: a caller that leaves it out is refused, not given a default (any other value, null too, is refused as well)
+        if (body.backlog === undefined) return sc.bad('backlog は "github" か "switchboard" で指定してください');
+        const backlogAt = body.backlog;
         if (backlogAt !== "github" && backlogAt !== "switchboard") return sc.bad('backlog must be "github" or "switchboard"');
         if (body.ownCopy !== undefined && typeof body.ownCopy !== "boolean") return sc.bad("ownCopy must be a boolean");
         if (body.ownCopy && body.repo === undefined) return sc.bad("ownCopy は repo と一緒に指定してください");
@@ -50,7 +51,7 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
           const repo = typeof body.repo === "string" ? parseGithubRepo(body.repo) : null;
           if (!repo) return sc.bad("repo は owner/name か https://github.com/owner/name の形で指定してください");
           try {
-            const row = await sc.clones.start(repo, { backlog: body.backlog === undefined ? undefined : backlogAt, ownCopy: body.ownCopy === true, owner: typeof body.ownCopyOwner === "string" ? body.ownCopyOwner : "" });
+            const row = await sc.clones.start(repo, { backlog: backlogAt, ownCopy: body.ownCopy === true, owner: typeof body.ownCopyOwner === "string" ? body.ownCopyOwner : "" });
             sc.logOp(req, srv, "workspace.clone", { detail: { repo: row.repo, path: row.path, ...(body.ownCopy ? { ownCopy: true } : {}), ...(body.ownCopyOwner ? { owner: body.ownCopyOwner } : {}) } });
             return sc.json({ repo: row.repo, path: row.path, state: row.state }, 202);
           } catch (e) {
@@ -60,7 +61,7 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
         }
         if (!body.path || !existsSync(body.path)) return sc.bad("path must exist");
         const had = sc.db.listWorkspaces().find((w) => w.path === body.path);
-        if (had && body.backlog !== undefined && had.backlog !== backlogAt) return sc.bad(`この workspace のバックログは ${had.backlog} に置いています。切り替えは GitHub 同期の有効・無効で行います`, 409);
+        if (had && had.backlog !== backlogAt) return sc.bad(`この workspace のバックログは ${had.backlog} に置いています。切り替えは GitHub 同期の有効・無効で行います`, 409);
         const ws = registerWorkspace(sc.db, { path: body.path, name: body.name ?? basename(body.path), backlog: backlogAt, had });
         sc.logOp(req, srv, "workspace.add", { detail: { path: body.path, backlog: backlogAt } });
         sc.broadcast({ type: "workspaces.updated" });

@@ -525,6 +525,12 @@ describe("jobs", () => {
     expect(reviewResult("a\n### Findings\n- none\n")).toEqual({ findings: [], firstLine: "a" });
   });
 
+  test("reviewResult: an output with an Approach section after Findings reads only the Findings lines, and the section's prose is not a finding", () => {
+    const out = ["x", "### Findings", "- [should-fix] `a.ts:4` — ok", "### Approach", "Read the paths from git diff --raw -z instead of the patch headers; the blocker-free cases go with it.", "### Notes", "- n"].join("\n");
+    expect(reviewResult(out)).toEqual({ findings: [{ severity: "should-fix", path: "a.ts", line: 4 }], firstLine: "x" });
+    expect(reviewResult(["x", "### Findings", "- none", "### Approach", "- none"].join("\n"))).toEqual({ findings: [], firstLine: "x" });
+  });
+
   test("an audit job (as audit) keeps the first line of its output, which has no Findings section; another review's such output records none", async () => {
     writeFileSync(join(repo, "prompt.md"), "audit");
     const audits = dbWithStoredPr("audit-first-line.sqlite", 12);
@@ -696,6 +702,16 @@ describe("jobs", () => {
     const r = at(...many)!;
     expect(r.findings).toHaveLength(200);
     expect(r.unreadable).toBe(1);
+  });
+
+  test("a review's promptFile that is empty or blank is refused before a job row is recorded", () => {
+    const { deps } = fake("true");
+    for (const [name, body] of [["empty.md", ""], ["blank.md", " \n\t\n"]] as const) {
+      writeFileSync(join(repo, name), body);
+      const before = deps.db.listJobs(Number.MAX_SAFE_INTEGER).length;
+      expect(() => requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner: "codex", cwd: repo, promptFile: name, outFile: "out.md" })).toThrow("promptFile is empty");
+      expect(deps.db.listJobs(Number.MAX_SAFE_INTEGER).length).toBe(before);
+    }
   });
 
   test("a review's prompt must exist; its command reads the prompt and writes the out file", () => {

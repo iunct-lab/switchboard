@@ -89,7 +89,7 @@ test("start: another workspace's Issue runs there, uses the skills synced into i
   const fake = fakeGh();
   const base = await boot(fake.gh, claude.adapter);
   const dir = mkdtempSync(join(home!, "lib-"));
-  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dir, name: "lib" }) })).json()) as { id: string };
+  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dir, name: "lib" }) })).json()) as { id: string };
   await fetch(`${base}/api/workspaces/${lib.id}`, { method: "PATCH", body: JSON.stringify({ projectVar: "LIB_PROJECT_URL" }) });
   await refreshed(base);
   const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
@@ -460,7 +460,7 @@ test("decision: answering another workspace's Issue is kept for that repository"
   const gh: GhRunner = async (args, cwd) => (cwd === dir.lib && args[0] === "repo" ? { code: 0, stdout: "acme/lib true\n", stderr: "" } : fake.gh(args, cwd));
   const base = await boot(gh);
   dir.lib = mkdtempSync(join(home!, "lib-"));
-  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dir.lib, name: "lib" }) })).json()) as { id: string };
+  const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dir.lib, name: "lib" }) })).json()) as { id: string };
   await refreshed(base);
   // as the web UI sends it (its page's origin): such an answer is kept as the screen's
   const r = await fetch(`${base}/api/backlog/306/answer`, { method: "POST", headers: { origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: lib.id, text: "A で" }) });
@@ -575,7 +575,7 @@ test("start: direct on a Release install is 409 on the meta workspace and 201 on
   });
   try {
     const base = `http://127.0.0.1:${c.server.port}`;
-    const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: libDir, name: "lib" }) })).json()) as { id: string };
+    const lib = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: libDir, name: "lib" }) })).json()) as { id: string };
     await refreshed(base);
     const meta = c.db.listWorkspaces().find((w) => w.kind === "meta")!;
     const direct = (workspaceId: string) => fetch(`${base}/api/backlog/302/start`, { method: "POST", body: JSON.stringify({ workspaceId, action: "direct" }) });

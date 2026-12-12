@@ -427,7 +427,7 @@ describe("sb_session cookie", () => {
     const spy = spyOn(console, "log");
     try {
       const h = { authorization: `Bearer ${core.token}`, "content-type": "application/json" };
-      expect((await fetch(`${base}/api/workspaces`, { method: "POST", headers: h, body: JSON.stringify({ path: tmpdir() }) })).status).toBe(201);
+      expect((await fetch(`${base}/api/workspaces`, { method: "POST", headers: h, body: JSON.stringify({ backlog: "github", path: tmpdir() }) })).status).toBe(201);
       expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: h, body: JSON.stringify({ shadowRunner: null }) })).status).toBe(200);
       const added = core.db.listWorkspaces().find((w) => w.path === tmpdir())!;
       expect((await fetch(`${base}/api/workspaces/${added.id}/rules`, { method: "PUT", headers: h, body: JSON.stringify({ rules: "テスト: make test" }) })).status).toBe(200);
@@ -822,7 +822,7 @@ describe("sb_session cookie", () => {
         const calls: Array<[string, number, (h: Record<string, string>) => Promise<Response>]> = [
           ["restart", 200, (h) => post("/api/daemon/restart", h, { force: true })], // dry run (a task is running)
           ["promote", 409, (h) => post("/api/daemon/promote", h)], // no rescueUrl
-          ["workspaces", 201, (h) => post("/api/workspaces", h, { path: home })],
+          ["workspaces", 201, (h) => post("/api/workspaces", h, { backlog: "github", path: home })],
           ["settings", 200, (h) => post("/api/settings", h, {}, "PATCH")],
           ["danger task", 201, (h) => post("/api/tasks", h, { cwd: home, title: "d", prompt: "p", runner: "claude", permissionMode: "bypass" })],
           ["danger switch", 200, (h) => post(`/api/tasks/${task.id}/permission-mode`, h, { mode: "bypass" })],

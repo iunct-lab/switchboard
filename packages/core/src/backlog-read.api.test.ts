@@ -73,7 +73,7 @@ test("developSelf off: the meta workspace is not read, others are", async () => 
   const base = await boot(fake.gh);
   const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
   const lib = mkdtempSync(join(home!, "lib-"));
-  const other = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: lib, name: "lib" }) })).json()) as { id: string };
+  const other = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: lib, name: "lib" }) })).json()) as { id: string };
   const patch = (developSelf: boolean) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ developSelf }) });
   const callsAt = (path: string) => fake.cwds.filter((c) => c === path).length;
   expect(((await (await fetch(`${base}/api/settings`)).json()) as { developSelf: boolean }).developSelf).toBe(true);
@@ -183,7 +183,7 @@ test("GET /api/backlog: a Project the token cannot read is an error of that work
   const stored = await refreshed(base);
   const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
   const lib = mkdtempSync(join(home!, "lib-"));
-  const other = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: lib, name: "lib" }) })).json()) as { id: string };
+  const other = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: lib, name: "lib" }) })).json()) as { id: string };
   broken = meta.path;
   const message = "Project acme/11 を読めない（トークンの権限）";
   // the ways GitHub says so: a null Project and no error, a NOT_FOUND and exit 1 (both measured 2026-09-28), a FORBIDDEN
@@ -242,7 +242,7 @@ test("GET /api/backlog: an answer without pageInfo, or a node of an unexpected s
   const base = await boot(gh);
   dirs.noPage = mkdtempSync(join(home!, "nopage-"));
   dirs.badNode = mkdtempSync(join(home!, "badnode-"));
-  for (const [path, name] of [[dirs.noPage, "nopage"], [dirs.badNode, "badnode"]]) await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path, name }) });
+  for (const [path, name] of [[dirs.noPage, "nopage"], [dirs.badNode, "badnode"]]) await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path, name }) });
   const body = await refreshed(base);
   expect(body.items).toHaveLength(7); // the meta workspace's
   expect(body.errors.map((e) => e.workspaceName).sort()).toEqual(["badnode", "nopage"]);
@@ -252,7 +252,7 @@ test("GET /api/backlog: an answer without pageInfo, or a node of an unexpected s
 test("GET /api/backlog: a registered directory that is gone is an error of that workspace; the others still come", async () => {
   const base = await boot(fakeGh().gh);
   const gone = mkdtempSync(join(home!, "gone-"));
-  await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: gone, name: "gone" }) });
+  await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: gone, name: "gone" }) });
   rmSync(gone, { recursive: true });
   const body = await (await fetch(`${base}/api/backlog`)).json() as Backlog;
   expect(body.items).toHaveLength(7);
@@ -270,7 +270,7 @@ test("GET /api/backlog: every registered workspace; one that fails does not hide
   const base = await boot(gh);
   dirs.lib = mkdtempSync(join(home!, "lib-"));
   dirs.broken = mkdtempSync(join(home!, "broken-"));
-  const add = async (path: string, name: string) => (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path, name }) })).json()) as { id: string };
+  const add = async (path: string, name: string) => (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path, name }) })).json()) as { id: string };
   const lib = await add(dirs.lib, "lib");
   const broken = await add(dirs.broken, "broken");
   const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
@@ -311,7 +311,7 @@ test("GET /api/backlog?refresh=1: workspaces are imported in parallel; the refre
   };
   const base = await boot(gh);
   dirs.lib = mkdtempSync(join(home!, "lib-"));
-  await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dirs.lib, name: "lib" }) });
+  await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dirs.lib, name: "lib" }) });
 
   const t0 = performance.now();
   const body = await (await fetch(`${base}/api/backlog?refresh=1`)).json() as Backlog;
@@ -326,7 +326,7 @@ test("GET /api/backlog: a stage Task on the meta workspace marks the meta's #n o
   const { adapter } = holdingClaude();
   const base = await boot(fake.gh, adapter);
   const lib = mkdtempSync(join(home!, "lib-"));
-  await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: lib, name: "lib" }) });
+  await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: lib, name: "lib" }) });
   await refreshed(base);
   expect((await start(base, 304, { action: "complete" })).status).toBe(201);
   const body = await (await fetch(`${base}/api/backlog`)).json() as Backlog;
@@ -349,7 +349,7 @@ const endingClaude: RunnerAdapter = {
 test("GET /api/backlog: an in-progress item carries its Project Status, the Issue's updatedAt, and its last stage Task — a finished one and a failed one", async () => {
   const base = await boot(fakeGh().gh, endingClaude);
   const lib = mkdtempSync(join(home!, "lib-"));
-  const libId = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: lib, name: "lib" }) })).json()) as { id: string }).id;
+  const libId = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: lib, name: "lib" }) })).json()) as { id: string }).id;
   await refreshed(base);
   /** A Task created now and left finished; the newest one of an Issue is its last. */
   const run = async (workspaceId: string, title: string, prompt: string) => {
@@ -424,7 +424,7 @@ test("stage Tasks are found by their stage column: a renamed one still counts, a
   expect(await item(306)).toMatchObject({ activeTaskId: null, lastTask: null });
   // (c) the same number in another workspace is another Issue
   const lib = mkdtempSync(join(home!, "lib-"));
-  const libId = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: lib, name: "lib" }) })).json()) as { id: string }).id;
+  const libId = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: lib, name: "lib" }) })).json()) as { id: string }).id;
   core!.db.insertTask({ ...core!.db.getTask(manual.id)!, id: "tsk_lib303", workspaceId: libId, cwd: lib, title: "lib の Task", stage: { issue: 304, action: "complete" }, status: "running", createdAt: Date.now() + 2, updatedAt: Date.now() + 2 });
   expect(await item(304)).toMatchObject({ activeTaskId: null, lastTask: null });
   expect(await item(304, libId)).toMatchObject({ activeTaskId: "tsk_lib303", lastTask: { id: "tsk_lib303" } });
@@ -558,7 +558,7 @@ test("GET /api/backlog/records: lint and the parallel guard read the stored reco
   expect(await opsKit(["lint", "--fresh", "--config", join(import.meta.dir, "../../../ops.config.json")], kitGh, () => {}, () => {}, async () => {}, env)).toBe(2);
   // a workspace never imported answers 409, never an empty set of records
   const lib = mkdtempSync(join(home!, "lib-"));
-  const libId = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: lib, name: "lib" }) })).json()) as { id: string }).id;
+  const libId = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: lib, name: "lib" }) })).json()) as { id: string }).id;
   expect((await fetch(`${base}/api/backlog/records?workspaceId=${libId}`)).status).toBe(409);
   expect((await fetch(`${base}/api/backlog/records?workspaceId=nope`)).status).toBe(404);
 });

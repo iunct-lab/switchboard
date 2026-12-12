@@ -7,9 +7,10 @@
  * round already named, and the minutes until the pass. Read-only, nothing is stored. All of it comes from the app's records
  * (`GET /api/merge-records/history`, one call: the review jobs and their findings, the stored comments of the PRs) and main's
  * commits (this clone's `git log`): GitHub is not asked for this repository's PRs. The first line says when the records begin.
- * After the table, three lines count how the loop runs: the PRs that asked for the arbiter 3 times or more, the arbiter runs that began
- * while a main review or an attack on the same head was still running, and the main reviews that ran on the head of an earlier passing
- * main review of the same PR that recorded its findings (`loopCounts`; `--json` has them as `loops`). Tab-separated. The kinds only a user's answer lifts have no row (no recheck runs for them).
+ * After the table, four lines count how the loop runs: the PRs that asked for the arbiter 3 times or more, the PRs that asked for the
+ * exhaust round 2 times or more, the arbiter runs that began while a main review or an attack on the same head was still running, and
+ * the main reviews that ran on the head of an earlier passing main review of the same PR that recorded its findings (`loopCounts`;
+ * `--json` has them as `loops`). Tab-separated. The kinds only a user's answer lifts have no row (no recheck runs for them).
  * Exit 0 = printed / 2 = could not read or bad arguments.
  */
 import { writeFileSync } from "node:fs";
@@ -71,7 +72,7 @@ const reviewOf = (j: MergeHistoryJob): JobReview | undefined => {
 
 /**
  * The rounds of every PR in the jobs. A review job that passed and left its findings is one round: of the rule `review` when it
- * is the main review (`as` none, `fallback` at a usage limit, or `exhaust`, the round that lists the rest of the cases at one place), of each recheck kind it names when
+ * is the main review (`as` none, `fallback` at a usage limit, or `exhaust`, the round that lists the rest of the cases at the places of one point), of each recheck kind it names when
  * it ran as `recheck` (a job of several kinds is one round of each kind, counting all its findings; the gate no longer reads these, they stay
  * for the rounds already recorded), and of the rule `arbiter` when it ran as `arbiter` (it has no findings: a round to count the supervisor's turns by);
  * an audit or an attacking review is not a round. A finding whose place could not be read (no path) is not counted.
@@ -202,11 +203,12 @@ export function roundRows(rounds: Round[], triage: TriageRow[], passes: Pass[], 
 const isMainReview = (j: MergeHistoryJob) => j.kind === "review" && (j.as === null || j.as === "fallback");
 const isArbiter = (j: MergeHistoryJob) => j.kind === "review" && j.as === "arbiter";
 
-export interface LoopCounts { arbiterThreePlus: number; arbiterWhileReview: number; reviewSameHead: number }
+export interface LoopCounts { arbiterThreePlus: number; exhaustTwicePlus: number; arbiterWhileReview: number; reviewSameHead: number }
 
 /**
- * Three counts of how the review loop ran, over the jobs begun in the period (a PR is `repo` and `pr`):
- * `arbiterThreePlus` the PRs with 3 or more arbiter jobs; `arbiterWhileReview` the arbiter jobs that began while a main review (`as` none or
+ * Four counts of how the review loop ran, over the jobs begun in the period (a PR is `repo` and `pr`):
+ * `arbiterThreePlus` the PRs with 3 or more arbiter jobs; `exhaustTwicePlus` the PRs with 2 or more exhaust rounds (`as` exhaust);
+ * `arbiterWhileReview` the arbiter jobs that began while a main review (`as` none or
  * `fallback`) or an attack of the same PR and head, begun earlier, had not ended; `reviewSameHead` the main reviews whose PR had an earlier
  * main review that ended with a pass on the same head and recorded its findings (a round with no commit between; a pass with no Findings
  * section read nothing, and a run again on its head is no repeat).
@@ -217,17 +219,20 @@ export function loopCounts(jobs: MergeHistoryJob[], period: Period): LoopCounts 
   const mine = jobs.filter((j) => j.kind === "review" && inPeriod(j));
   const arbiters = mine.filter(isArbiter);
   const arbiterThreePlus = [...groupBy(arbiters, prKey).values()].filter((xs) => xs.length >= 3).length;
+  const exhausts = mine.filter((j) => j.as === "exhaust");
+  const exhaustTwicePlus = [...groupBy(exhausts, prKey).values()].filter((xs) => xs.length >= 2).length;
   const arbiterWhileReview = arbiters.filter((a) => a.head !== null && jobs.some((r) =>
     r.kind === "review" && (isMainReview(r) || r.as === "attack") && prKey(r) === prKey(a) && r.head === a.head
     && r.startedAt < a.startedAt && (r.endedAt === null || r.endedAt > a.startedAt))).length;
   const reviewSameHead = mine.filter((j) => isMainReview(j) && j.head !== null && jobs.some((p) =>
     isMainReview(p) && p.status === "pass" && reviewOf(p) !== undefined && prKey(p) === prKey(j) && p.head === j.head && p.endedAt !== null && p.endedAt <= j.startedAt)).length;
-  return { arbiterThreePlus, arbiterWhileReview, reviewSameHead };
+  return { arbiterThreePlus, exhaustTwicePlus, arbiterWhileReview, reviewSameHead };
 }
 
-/** The three lines under the table. */
+/** The four lines under the table. */
 export const formatLoopCounts = (c: LoopCounts): string[] => [
   `裁定を 3 回以上頼んだ PR\t${c.arbiterThreePlus}`,
+  `出し切りを 2 回以上頼んだ PR\t${c.exhaustTwicePlus}`,
   `主レビュー・攻める側の回が走っている間に始まった裁定\t${c.arbiterWhileReview}`,
   `コミットなしで回った主レビュー\t${c.reviewSameHead}`,
 ];

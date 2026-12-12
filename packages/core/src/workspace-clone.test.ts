@@ -111,7 +111,7 @@ async function boot(fake: { push?: boolean | "missing"; cloneFails?: string; hol
 
 test("workspace clone: owner/name clones next to the checkout and registers it", async () => {
   const t = await boot();
-  const r = await t.send("POST", "/api/workspaces", { repo: "acme/app" });
+  const r = await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" });
   expect(r.status).toBe(202);
   const path = join(root!, "app");
   expect(r.body).toEqual({ repo: "acme/app", path, state: "cloning" });
@@ -120,12 +120,12 @@ test("workspace clone: owner/name clones next to the checkout and registers it",
   expect(((await t.send("GET", "/api/workspaces")).body as Workspace[]).find((w) => w.path === path)?.name).toBe("app");
   expect((await t.send("GET", "/api/workspaces/clones")).body).toEqual([]);
   // the URL form too
-  expect((await t.send("POST", "/api/workspaces", { repo: "https://github.com/acme/web.git" })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "https://github.com/acme/web.git" })).status).toBe(202);
 }, 30_000);
 
 test("workspace clone: with SWITCHBOARD_REPOS_DIR (the container's ~/repos) the clone goes there, not next to the checkout", async () => {
   const t = await boot({ reposDir: "repos" });
-  const r = await t.send("POST", "/api/workspaces", { repo: "acme/app" });
+  const r = await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" });
   const path = join(root!, "repos", "app");
   expect(r.body).toEqual({ repo: "acme/app", path, state: "cloning" });
   await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.path === path));
@@ -135,16 +135,30 @@ test("workspace clone: with SWITCHBOARD_REPOS_DIR (the container's ~/repos) the 
 test("workspace clone: refuses options, other hosts, .. and extra slashes with 400", async () => {
   const t = await boot();
   for (const repo of ["-x/app", "acme/-app", "acme/..", "acme/.", "acme/.git", "acme/...", "../app", "acme/app/extra", "https://gitlab.com/acme/app", "http://github.com/acme/app", "acme", "", "acme/app;rm", 5]) {
-    expect((await t.send("POST", "/api/workspaces", { repo })).status).toBe(400);
+    expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo })).status).toBe(400);
   }
-  expect((await t.send("POST", "/api/workspaces", { repo: "acme/app", path: "/tmp" })).status).toBe(400);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app", path: "/tmp" })).status).toBe(400);
   expect(t.calls).toEqual([]);
+}, 30_000);
+
+test("workspace clone: a request without backlog is 400 in both forms, and makes no workspace and no clone", async () => {
+  const t = await boot();
+  const dir = join(root!, "lib");
+  mkdirSync(dir, { recursive: true });
+  const workspaces = async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).length;
+  const before = await workspaces();
+  expect((await t.send("POST", "/api/workspaces", { repo: "acme/app" })).status).toBe(400);
+  expect((await t.send("POST", "/api/workspaces", { path: dir })).status).toBe(400);
+  expect(t.calls).toEqual([]);
+  expect(existsSync(join(root!, "app"))).toBe(false);
+  expect((await t.send("GET", "/api/workspaces/clones")).body).toEqual([]);
+  expect(await workspaces()).toBe(before);
 }, 30_000);
 
 test("workspace clone: an existing directory is 409 and nothing runs", async () => {
   const t = await boot();
   mkdirSync(join(root!, "app"));
-  expect((await t.send("POST", "/api/workspaces", { repo: "acme/app" })).status).toBe(409);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" })).status).toBe(409);
   expect(t.calls).toEqual([]);
 }, 30_000);
 
@@ -171,7 +185,7 @@ const refsOf = (bare: string) => gitOut(bare, "for-each-ref", "--format=%(refnam
 
 test("workspace clone: ownCopy creates a private repository, pushes every branch and tag, and makes it origin and the default", async () => {
   const t = await boot({ push: false, git: "full" });
-  expect((await t.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true })).status).toBe(202);
   await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "lib"));
   const path = join(root!, "lib");
   // asked who you are and whether the name is free before cloning, created private after the clone
@@ -200,7 +214,7 @@ test("workspace clone: ownCopy creates a private repository, pushes every branch
 
 test("workspace clone: ownCopy with an existing repository of yours is 409 and creates nothing", async () => {
   const t = await boot({ push: false, git: "full", mine: "exists" });
-  const r = await t.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true });
+  const r = await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true });
   expect(r.status).toBe(409);
   expect((r.body as { error: string }).error).toContain("me/lib が既にあります");
   expect(t.calls.filter((a) => a[0] === "repo")).toEqual([]);
@@ -208,14 +222,14 @@ test("workspace clone: ownCopy with an existing repository of yours is 409 and c
   expect((await t.send("GET", "/api/workspaces/clones")).body).toEqual([]);
   // an answer that is not a 404 is not taken as free either
   const u = await boot({ push: false, git: "full", mine: "error" });
-  expect((await u.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true })).status).toBe(502);
+  expect((await u.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true })).status).toBe(502);
   expect(u.calls.filter((a) => a[0] === "repo")).toEqual([]);
 }, 30_000);
 
 test("workspace clone: ownCopy into an org creates there, and an empty or own login destination is your account", async () => {
   for (const org of ["admin", "member", "member-unknown"] as const) {
     const t = await boot({ push: false, git: "full", org });
-    expect((await t.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true, ownCopyOwner: "my-org" })).status).toBe(202);
+    expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true, ownCopyOwner: "my-org" })).status).toBe(202);
     await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "lib"));
     expect(t.calls.find((a) => a[1] === "create")).toEqual(["repo", "create", "my-org/lib", "--private"]);
     expect(t.calls.find((a) => a[1] === "set-default")).toEqual(["repo", "set-default", "my-org/lib"]);
@@ -229,7 +243,7 @@ test("workspace clone: ownCopy into an org creates there, and an empty or own lo
   }
   for (const ownCopyOwner of ["ME", ""]) {
     const own = await boot({ push: false, git: "full" });
-    expect((await own.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true, ownCopyOwner })).status).toBe(202);
+    expect((await own.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true, ownCopyOwner })).status).toBe(202);
     await own.until(async () => ((await own.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "lib"));
     expect([ownCopyOwner, own.calls.find((a) => a[1] === "create")]).toEqual([ownCopyOwner, ["repo", "create", "me/lib", "--private"]]);
     expect(own.calls.some((a) => a[1]!.includes("orgs/"))).toBe(false);
@@ -249,7 +263,7 @@ test("workspace clone: ownCopy into an org that cannot be used is refused before
   ];
   for (const [fake, status, reason] of cases) {
     const t = await boot({ push: false, git: "full", ...fake });
-    const r = await t.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true, ownCopyOwner: "my-org" });
+    const r = await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true, ownCopyOwner: "my-org" });
     expect([fake, r.status]).toEqual([fake, status]);
     expect((r.body as { error: string }).error).toContain(reason);
     expect(t.calls.filter((a) => a[0] === "repo")).toEqual([]);
@@ -264,7 +278,7 @@ test("workspace clone: ownCopy into an org that cannot be used is refused before
 
 test("workspace clone: ownCopyOwner of a wrong shape, or without ownCopy, is 400", async () => {
   const t = await boot({ push: false, git: "full", org: "admin" });
-  for (const body of [{ repo: "other/lib", ownCopy: true, ownCopyOwner: "a/b" }, { repo: "other/lib", ownCopy: true, ownCopyOwner: "-x" }, { repo: "other/lib", ownCopy: true, ownCopyOwner: 5 }, { repo: "other/lib", ownCopyOwner: "my-org" }, { repo: "other/lib", ownCopy: false, ownCopyOwner: "my-org" }]) {
+  for (const body of [{ backlog: "github", repo: "other/lib", ownCopy: true, ownCopyOwner: "a/b" }, { backlog: "github", repo: "other/lib", ownCopy: true, ownCopyOwner: "-x" }, { backlog: "github", repo: "other/lib", ownCopy: true, ownCopyOwner: 5 }, { backlog: "github", repo: "other/lib", ownCopyOwner: "my-org" }, { backlog: "github", repo: "other/lib", ownCopy: false, ownCopyOwner: "my-org" }]) {
     expect([body, (await t.send("POST", "/api/workspaces", body)).status]).toEqual([body, 400]);
   }
   expect(t.calls).toEqual([]);
@@ -272,10 +286,14 @@ test("workspace clone: ownCopyOwner of a wrong shape, or without ownCopy, is 400
 
 test("workspace clone: ownCopy on a repository you can push to is 400", async () => {
   const t = await boot({ git: "full" });
-  expect((await t.send("POST", "/api/workspaces", { repo: "acme/app", ownCopy: true })).status).toBe(400);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app", ownCopy: true })).status).toBe(400);
   expect(t.calls.filter((a) => a[0] === "repo" || a[1] === "user")).toEqual([]);
   expect((await t.send("GET", "/api/workspaces/clones")).body).toEqual([]);
-  for (const body of [{ repo: "other/lib", ownCopy: "yes" }, { path: root!, ownCopy: true }]) expect((await t.send("POST", "/api/workspaces", body)).status).toBe(400);
+  for (const [body, error] of [[{ backlog: "github", repo: "other/lib", ownCopy: "yes" }, "ownCopy must be a boolean"], [{ backlog: "github", path: root!, ownCopy: true }, "ownCopy は repo と一緒に指定してください"]] as const) {
+    const r = await t.send("POST", "/api/workspaces", body);
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(r.body)).toContain(error);
+  }
 }, 30_000);
 
 test("workspace clone: ownCopy keeps the backlog choice", async () => {
@@ -289,7 +307,7 @@ test("workspace clone: ownCopy keeps the backlog choice", async () => {
 
 test("workspace clone: ownCopy that fails is failed with the reason, names what it made, and registers nothing", async () => {
   const t = await boot({ push: false, git: "full", createFails: "HTTP 422: name already exists on this account" });
-  expect((await t.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true })).status).toBe(202);
   await t.until(async () => ((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[]).some((c) => c.state === "failed"));
   const failed = ((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[])[0]!.error!;
   expect(failed).toContain("gh repo create: HTTP 422");
@@ -299,7 +317,7 @@ test("workspace clone: ownCopy that fails is failed with the reason, names what 
 
 test("workspace clone: ownCopy whose push fails after the create names the repository left behind", async () => {
   const t = await boot({ push: false, git: "full", createMakesNothing: true });
-  expect((await t.send("POST", "/api/workspaces", { repo: "other/lib", ownCopy: true })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib", ownCopy: true })).status).toBe(202);
   await t.until(async () => ((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[]).some((c) => c.state === "failed"));
   const failed = ((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[])[0]!.error!;
   expect(failed).toContain("git push");
@@ -311,7 +329,7 @@ test("workspace clone: ownCopy whose push fails after the create names the repos
 test("workspace clone: a repository you cannot push to is added as a foreign workspace", async () => {
   const t = await boot({ push: false, git: "clone" });
   // the backlog stays here whatever was asked
-  expect((await t.send("POST", "/api/workspaces", { repo: "other/lib", backlog: "github" })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib" })).status).toBe(202);
   await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "lib"));
   const path = join(root!, "lib");
   expect(gitOut(path, "remote")).toBe("upstream");
@@ -324,7 +342,7 @@ test("workspace clone: a repository you cannot push to is added as a foreign wor
 
 test("workspace clone: a renamed repository is marked with its name now, the one gh repo view answers", async () => {
   const t = await boot({ push: false, git: "clone", renamedTo: "other/new" });
-  await t.send("POST", "/api/workspaces", { repo: "other/old" });
+  await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/old" });
   await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "old"));
   expect(gitOut(join(root!, "old"), "config", "--get-all", "ops-kit.noWrite")).toBe("other/new");
   expect(((await t.send("GET", "/api/workspaces")).body as Workspace[]).find((w) => w.name === "old")?.upstream).toBe("other/new");
@@ -332,22 +350,22 @@ test("workspace clone: a renamed repository is marked with its name now, the one
 
 test("workspace clone: upstream survives registering the path again, and your own repository cannot take a foreign one's path", async () => {
   const t = await boot({ push: false, git: "clone" });
-  await t.send("POST", "/api/workspaces", { repo: "other/lib" });
+  await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib" });
   await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "lib"));
   const path = join(root!, "lib");
-  expect(((await t.send("POST", "/api/workspaces", { path })).body as Workspace).upstream).toBe("other/lib");
+  expect(((await t.send("POST", "/api/workspaces", { backlog: "switchboard", path })).body as Workspace).upstream).toBe("other/lib");
   rmSync(path, { recursive: true });
   t.setPush(true);
-  expect((await t.send("POST", "/api/workspaces", { repo: "me/lib" })).status).toBe(409);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "switchboard", repo: "me/lib" })).status).toBe(409);
   t.setPush(false);
-  expect((await t.send("POST", "/api/workspaces", { repo: "other/lib" })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "switchboard", repo: "other/lib" })).status).toBe(202);
   await t.until(async () => existsSync(path) && ((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[]).length === 0);
   expect(((await t.send("GET", "/api/workspaces")).body as Workspace[]).find((w) => w.path === path)?.upstream).toBe("other/lib");
 }, 30_000);
 
 test("workspace clone: your own repository has no upstream", async () => {
   const t = await boot({ git: "clone" });
-  await t.send("POST", "/api/workspaces", { repo: "acme/app" });
+  await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" });
   await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "app"));
   expect(gitOut(join(root!, "app"), "remote")).toBe("origin");
   expect(gitOut(join(root!, "app"), "config", "--get-all", "ops-kit.noWrite")).toBe("");
@@ -356,7 +374,7 @@ test("workspace clone: your own repository has no upstream", async () => {
 
 test("workspace clone: someone's fork leaves one upstream, the repository that was added", async () => {
   const t = await boot({ push: false, git: "fork" });
-  await t.send("POST", "/api/workspaces", { repo: "other/lib" });
+  await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib" });
   await t.until(async () => ((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "lib"));
   const path = join(root!, "lib");
   expect(gitOut(path, "remote")).toBe("upstream");
@@ -365,7 +383,7 @@ test("workspace clone: someone's fork leaves one upstream, the repository that w
 
 test("workspace clone: a foreign clone git cannot detach is failed with the reason and not registered", async () => {
   const t = await boot({ push: false }); // the fake's clone is not a git repository
-  expect((await t.send("POST", "/api/workspaces", { repo: "other/lib" })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib" })).status).toBe(202);
   await t.until(async () => ((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[]).some((c) => c.state === "failed"));
   expect(((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[])[0]?.error).toBeTruthy();
   expect(((await t.send("GET", "/api/workspaces")).body as Workspace[]).some((w) => w.name === "lib")).toBe(false);
@@ -374,22 +392,22 @@ test("workspace clone: a foreign clone git cannot detach is failed with the reas
 test("workspace clone: a foreign repository cannot take over a workspace that syncs with GitHub", async () => {
   const t = await boot({ push: false, git: "clone" });
   mkdirSync(join(root!, "lib"));
-  await t.send("POST", "/api/workspaces", { path: join(root!, "lib") });
+  await t.send("POST", "/api/workspaces", { backlog: "github", path: join(root!, "lib") });
   rmSync(join(root!, "lib"), { recursive: true });
-  expect((await t.send("POST", "/api/workspaces", { repo: "other/lib" })).status).toBe(409);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "other/lib" })).status).toBe(409);
   expect(t.cloneCalls()).toBe(0);
   expect((await t.send("GET", "/api/workspaces/clones")).body).toEqual([]);
 }, 30_000);
 
 test("workspace clone: a missing repository is 404", async () => {
   const t = await boot({ push: "missing" });
-  expect((await t.send("POST", "/api/workspaces", { repo: "acme/nope" })).status).toBe(404);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/nope" })).status).toBe(404);
   expect(t.cloneCalls()).toBe(0);
 }, 30_000);
 
 test("workspace clone: a failed clone is listed with the reason", async () => {
   const t = await boot({ cloneFails: "fatal: repository not found" });
-  expect((await t.send("POST", "/api/workspaces", { repo: "acme/app" })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" })).status).toBe(202);
   await t.until(async () => ((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[]).some((c) => c.state === "failed"));
   const [row] = (await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[];
   expect(row).toMatchObject({ repo: "acme/app", state: "failed", error: "fatal: repository not found" });
@@ -407,7 +425,7 @@ test("workspace clone: backlog switchboard registers a local backlog", async () 
 
 test("workspace clone: the 202 answers cloning even when the clone fails at once", async () => {
   const t = await boot({ cloneFails: "fatal: no" });
-  const r = await t.send("POST", "/api/workspaces", { repo: "acme/app" });
+  const r = await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" });
   expect(r.status).toBe(202);
   expect((r.body as { state: string }).state).toBe("cloning");
 }, 30_000);
@@ -415,17 +433,17 @@ test("workspace clone: the 202 answers cloning even when the clone fails at once
 test("workspace clone: the clone runs without holding the request", async () => {
   let release!: () => void;
   const t = await boot({ hold: new Promise<void>((r) => (release = r)) });
-  expect((await t.send("POST", "/api/workspaces", { repo: "acme/app" })).status).toBe(202);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" })).status).toBe(202);
   expect(((await t.send("GET", "/api/workspaces/clones")).body as WorkspaceClone[])[0]?.state).toBe("cloning");
   // the same one again while it clones
-  expect((await t.send("POST", "/api/workspaces", { repo: "acme/app" })).status).toBe(409);
+  expect((await t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" })).status).toBe(409);
   release();
   await t.until(async () => ((await t.send("GET", "/api/workspaces/clones")).body as unknown[]).length === 0);
 }, 30_000);
 
 test("workspace clone: two simultaneous requests for one name clone once", async () => {
   const t = await boot();
-  const rs = await Promise.all([t.send("POST", "/api/workspaces", { repo: "acme/app" }), t.send("POST", "/api/workspaces", { repo: "acme/app" })]);
+  const rs = await Promise.all([t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" }), t.send("POST", "/api/workspaces", { backlog: "github", repo: "acme/app" })]);
   expect(rs.map((r) => r.status).sort()).toEqual([202, 409]);
   await t.until(async () => ((await t.send("GET", "/api/workspaces/clones")).body as unknown[]).length === 0);
   expect(t.cloneCalls()).toBe(1);
@@ -434,7 +452,7 @@ test("workspace clone: two simultaneous requests for one name clone once", async
 test("workspace clone: a registered workspace at the path keeps its backlog (409 on the other)", async () => {
   const t = await boot();
   mkdirSync(join(root!, "app"));
-  const ws = (await t.send("POST", "/api/workspaces", { path: join(root!, "app") })).body as Workspace;
+  const ws = (await t.send("POST", "/api/workspaces", { backlog: "github", path: join(root!, "app") })).body as Workspace;
   rmSync(join(root!, "app"), { recursive: true });
   expect((await t.send("POST", "/api/workspaces", { repo: "acme/app", backlog: "switchboard" })).status).toBe(409);
   expect(t.cloneCalls()).toBe(0);

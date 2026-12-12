@@ -278,7 +278,7 @@ fi
 
 PR を出した直後、主レビューを頼むのと同じ時点で `bun scripts/merge-gate.ts <PR>`（`--merge` なし。ローカルの変更では `--change <変更>`）を流し、出力の JSON の `attack`（当たったパスの一覧）が空でなく、reasons に攻める側のレビューが無いという行があれば、主レビューと同時にもう 1 回、攻める側のレビューを頼む。`attack` が無い PR では頼まない。スタックではその PR を出した直後に頼み、最後にまとめない。主レビューの `prompt.md` に混ぜない。
 
-- 材料は 1 の同じ clone と `_review/`。指示は `ops-kit review-attack prompt > "$M/attack-prompt.md" && [ -s "$M/attack-prompt.md" ]`。失敗か空なら頼まず止まって報告する
+- 材料は 1 の同じ clone と `_review/`。指示は `ops-kit review-attack prompt > "$M/attack-prompt.md"`。失敗したら頼まず止まって報告する
 - レビュアーは主レビュアーと同じランナーの新しいセッション。上限なら設定によらず（0 と別に）待たずにもう一方のランナーの新しいセッションで代替し、両方が上限のときだけ `usage-limit` で待つ（2026-11-24 の利用者の指摘）
 <!-- when task=in -->
 - 仕事として頼む（理由は `--as attack`。2 と同じ止まり方）: `ops-kit job request review $N --runner <主レビュアーのランナー> --as attack --cwd "$R" --prompt "$M/attack-prompt.md" --out "$M/attack.md"`。代替は `--runner <もう一方>`（`--as attack` のまま）
@@ -374,7 +374,7 @@ ops-kit review-handled $N --kind review > "$M/handled.md"; [ -s "$M/handled.md" 
 <!-- when mergeGate=on -->
 <マージ判定> $N --viewpoints > "$M/viewpoints.md"; grep -q . "$M/viewpoints.md" || rm -f "$M/viewpoints.md"   # ローカルの変更では --change <変更>
 <!-- end when -->
-ops-kit review-arbiter prompt > "$M/arbiter-prompt.md" && [ -s "$M/arbiter-prompt.md" ]   # 失敗か空なら止まって報告する
+ops-kit review-arbiter prompt > "$M/arbiter-prompt.md"   # 失敗したら止まって報告する
 rm -f "$M/arbiter.md"
 ```
 
@@ -413,12 +413,12 @@ ops-kit review-arbiter check "$M/arbiter.md"; echo $?
 
 レビュアーの側の裁定（`[reviewer]`、内の `[in]`）は、直して push し、4 の見直しが確かめる（指摘を閉じるために監督者は頼み直さない）。直っていなければ見直しがふつうの指摘として挙げ直し、`Not fixed:` の流れになる。ただし、マージ判定が `[再チェック <kind>]` を出す PR は、修正で差分が変わると前の監督者の記録が新しい head を覆わないので、見直しの後に新しい head で監督者を頼み直す（再チェックを外すため）。
 
-### 出し切りの回（同じ論点に 2 回目の `Not fixed:` が付いたとき）
+### 出し切りの回（出し切りは論点ごとに 1 回）
 
-`review-triage-and-merge` の 3「同じ論点が続いたら」から来る。次の修正を積む前に、その論点の場所だけについて、残りの壊れるケースを 1 つの新しいセッションに全部出させる（落ちるテストつき。PR 全体は読み直させない）。指示は道具で作る。`<path:line>` は論点の場所、`<前の指摘のファイル>` は前の回のその論点の指摘の行を書いたファイル:
+`review-triage-and-merge` の 3「同じ論点が続いたら」から来る。次の修正を積む前に、その論点の場所（前の回の指摘の場所を全部）だけについて、残りの壊れるケースを 1 つの新しいセッションに全部出させる（落ちるテストつき）。`<前の指摘のファイル>` は前の回のその論点の指摘の行を書いたファイル:
 
 ```bash
-ops-kit review-exhaust prompt <path:line> <前の指摘のファイル> > "$M/exhaust-prompt.md" && [ -s "$M/exhaust-prompt.md" ]   # 失敗か空なら止まって報告する
+ops-kit review-exhaust prompt <path:line>... <前の指摘のファイル> > "$M/exhaust-prompt.md"   # 失敗したら止まって報告する
 rm -f "$M/exhaust.md"
 ```
 
@@ -433,4 +433,4 @@ ops-kit job request review $N --as exhaust --cwd "$R" --prompt "$M/exhaust-promp
 アプリの Task の外では 2 と同じ直接の実行で、`$M/prompt.md` を `$M/exhaust-prompt.md` に、出力を `$M/exhaust.md` に替える。
 <!-- end when -->
 
-出力に `### Findings` が無ければ転記せず、2 と同じく一度だけやり直す。転記は 3 の `post_review` で、4 つ目の引数に `（出し切りの回）` を付ける（`post_review $N <runner> "$M/exhaust.md" '（出し切りの回）' <仕事の id>`）。出た指摘は主レビューの 1 回の指摘と同じに振り分ける。出力 `_review/exhaust.md` は 6 の監督者の材料になり、監督者がこの回の指摘を 1 回で内か外かに裁く（内は全部直してから修正を 1 コミットで積む。外は Issue にして閉じる）。出し切りの回は主レビューの代わりにならず、修正の後の見直し（4）は別に回る。
+出力に `### Findings` が無ければ転記せず、2 と同じく一度だけやり直す。転記は 3 の `post_review` で、4 つ目の引数に `（出し切りの回）` を付ける。出た指摘は主レビューの 1 回の指摘と同じに振り分ける。出力 `_review/exhaust.md` は 6 の監督者の材料になり、監督者がこの回の指摘を 1 回で内か外かに裁く（内は全部直してから修正を 1 コミットで積む。外は Issue にして閉じる）。`### Approach`（ケースをまとめて無くす案）は `review-triage-and-merge` の 3 が方針に使う。出し切りの回は主レビューの代わりにならず、修正の後の見直し（4）は別に回る。

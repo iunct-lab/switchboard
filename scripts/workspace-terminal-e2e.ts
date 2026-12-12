@@ -54,7 +54,7 @@ const adapter: RunnerAdapter = {
 const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_REPO_ROOT: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
 const core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true });
 const base = `http://127.0.0.1:${core.server.port}`;
-const registered = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: workspacePath }) });
+const registered = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ backlog: "github", path: workspacePath }) });
 assert(registered.ok, `register the Workspace: ${registered.status}`);
 const workspace = (await registered.json()) as { id: string; name: string };
 // Five more Workspaces, so the band's chips are wider than a phone and the strip scrolls.
@@ -64,7 +64,7 @@ for (const n of [2, 3, 4, 5, 6]) {
   mkdirSync(dir);
   const init = Bun.spawnSync(["git", "init", "-q", "-b", "main", dir], { stdout: "ignore", stderr: "pipe" });
   assert(init.exitCode === 0, `git init ${dir}: ${init.stderr}`);
-  const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir }) });
+  const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ backlog: "github", path: dir }) });
   assert(r.ok, `register Workspace ${n}: ${r.status}`);
   extra.push((await r.json()) as { id: string; name: string });
 }
@@ -164,7 +164,7 @@ try {
     mkdirSync(dir);
     const init = Bun.spawnSync(["git", "init", "-q", "-b", "main", dir], { stdout: "ignore", stderr: "pipe" });
     assert(init.exitCode === 0, `git init ${dir}: ${init.stderr}`);
-    const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir }) });
+    const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ backlog: "github", path: dir }) });
     assert(r.ok, `register long Workspace ${n}: ${r.status}`);
     longNames.push((await r.json()) as { id: string; name: string });
   }

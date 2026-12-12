@@ -175,7 +175,7 @@ const step = (name: string, ok: boolean, detail = "") => {
 let failed = false;
 
 try {
-  step("add", (await send("POST", "/api/workspaces", ownCopy ? { repo: REPO, ownCopy: true } : { repo: REPO })).status === 202);
+  step("add", (await send("POST", "/api/workspaces", ownCopy ? { backlog: "github", repo: REPO, ownCopy: true } : { backlog: "github", repo: REPO })).status === 202);
   let ws: Workspace | undefined;
   for (let i = 0; i < 500 && !ws; i++) {
     ws = (await send<Workspace[]>("GET", "/api/workspaces")).body.find((w) => (kept ? w.name === "app" : w.upstream === REPO));
