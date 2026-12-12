@@ -102,7 +102,7 @@ describe("POST /api/tasks without cwd and workspaceId", () => {
     const repos: Workspace[] = [];
     for (const name of ["alpha", "beta"]) {
       mkdirSync(join(h, name), { recursive: true });
-      repos.push(await post("/api/workspaces", { path: join(h, name), name }).then(j));
+      repos.push(await post("/api/workspaces", { backlog: "github", path: join(h, name), name }).then(j));
     }
     return { c, b, home: h, post, repos, done: async () => (await c.stop(), rmSync(h, { recursive: true, force: true })) };
   }

@@ -29,8 +29,8 @@ export interface OtherRepo {
  * branch: only then it is told about PRs or local changes, the merge gate, the recheck, local CI, release tags and
  * rolling back. A Task that only writes Issues (a request, a decomposition, a status check) gets none of that.
  */
-export function otherRepoRules(other: OtherRepo, opts: { local?: boolean; localForge?: boolean; merges: boolean }): string {
-  const { local = false, localForge = false, merges } = opts;
+export function otherRepoRules(other: OtherRepo, opts: { local?: boolean; localForge?: boolean; push?: boolean; merges: boolean }): string {
+  const { local = false, localForge = false, push, merges } = opts;
   const { meta, setup } = other;
   const projectUrl = `SWITCHBOARD_PROJECT_URL=$(gh variable get ${other.projectVar ?? "SWITCHBOARD_PROJECT_URL"})`;
   // a backlog kept in Switchboard only: no GitHub Issue, Project or its variable, so none of the setup scripts for them
@@ -47,7 +47,7 @@ export function otherRepoRules(other: OtherRepo, opts: { local?: boolean; localF
     ? `このリポジトリの \`scripts/setup/\` の ${setup.copies.join("、")} は共通キットを呼ばない写しなので使わない。代わりに ${meta} の \`scripts/setup/\` の同じ名前の入口に \`${projectUrl}\` を付けて使う。`
     : "";
   const project = local ? localBacklogRules({ localForge, merges }, `${meta}/`) : own ? "" : `Project の URL はリポジトリ変数 \`${other.projectVar ?? "SWITCHBOARD_PROJECT_URL"}\` にあり、Project を触るスクリプトには \`${projectUrl}\` を付けて渡す。`;
-  return `スキル（\`.claude/skills/…\`）は Switchboard がこのリポジトリに置いたもの（Git 管理外）を使ってください。${scripts}${saved}${copies}スキルは Switchboard 向けに書かれているので、次のように読み替えてください: スキル中の「このリポジトリ」「開発リポジトリ」はこのリポジトリ。${project}${localForge || !merges ? "" : `${local ? "\`scripts/merge-gate.ts\`・\`scripts/local-ci.ts\`" : "\`scripts/merge-gate.ts\`・\`scripts/parallel-guard.ts\`・\`scripts/local-ci.ts\`"} の既定の対象は実行する場所（環境変数・作業ツリー・スクリプトの clone）で変わるので、必ず \`--repo <このリポジトリの owner/name>\` を付けて実行し、その判定に従う（自分で条件を確かめて代わりにしない）。再チェックの手順は \`${meta}/docs/merge-gate.md\` の「Recheck」（その中の \`-R <owner/name>\` と \`origin\` はこのリポジトリ。印は必ずこのリポジトリの PR に付ける）。CI は既定でローカル CI で、Actions は入れたリポジトリでだけ動く。Actions の run が無い・全部 skip・始まらないときは判定がローカル CI の pass を数えるので、このリポジトリの作業ツリーから \`bun ${meta}/scripts/local-ci.ts <PR> --repo <このリポジトリの owner/name>\` で CI を回す（作業ツリーの origin が \`--repo\` と違えば何も投稿せず exit 2）。回すのはスタックの一番上で 1 回（全部の PR の指摘の処理が済んでから。いつ回し、どう数えるかは \`${meta}/docs/merge-gate.md\` の「When to run local CI and how it counts」）。PR をマージするたびに、マージした PR ごとに \`bun ${meta}/scripts/release-tag.ts --pr <PR> --repo <このリポジトリの owner/name>\` でそのマージにタグと Release を付け（付け先はその PR のマージコミット。PR が MERGED でなければ何も付けず exit 1 なので、マージに失敗したらタグは付かない。付け先を \`origin/main\` などの動く値で渡さない。タグの無い前のマージもその Release に入る）、出力を PBI の結果に書く。main をタグの状態に戻すときは \`bun ${meta}/scripts/rollback-pr.ts <tag> --repo <このリポジトリの owner/name>\` で PR を作り、ふつうの PR と同じくレビューと merge-gate を通してマージする。`}ビルド・テスト・ブランチ・コミットの決まりは、このリポジトリの CLAUDE.md / AGENTS.md / README がスキルと食い違えばこのリポジトリの方に従う。Switchboard のリポジトリ自体は変更しない。`;
+  return `スキル（\`.claude/skills/…\`）は Switchboard がこのリポジトリに置いたもの（Git 管理外）を使ってください。${scripts}${saved}${copies}スキルは Switchboard 向けに書かれているので、次のように読み替えてください: スキル中の「このリポジトリ」「開発リポジトリ」はこのリポジトリ。${project}${!merges ? "" : localForge ? (local ? "" : localChangeRules(`${meta}/`, { push })) : `${local ? "\`scripts/merge-gate.ts\`・\`scripts/local-ci.ts\`" : "\`scripts/merge-gate.ts\`・\`scripts/parallel-guard.ts\`・\`scripts/local-ci.ts\`"} の既定の対象は実行する場所（環境変数・作業ツリー・スクリプトの clone）で変わるので、必ず \`--repo <このリポジトリの owner/name>\` を付けて実行し、その判定に従う（自分で条件を確かめて代わりにしない）。再チェックの手順は \`${meta}/docs/merge-gate.md\` の「Recheck」（その中の \`-R <owner/name>\` と \`origin\` はこのリポジトリ。印は必ずこのリポジトリの PR に付ける）。CI は既定でローカル CI で、Actions は入れたリポジトリでだけ動く。Actions の run が無い・全部 skip・始まらないときは判定がローカル CI の pass を数えるので、このリポジトリの作業ツリーから \`bun ${meta}/scripts/local-ci.ts <PR> --repo <このリポジトリの owner/name>\` で CI を回す（作業ツリーの origin が \`--repo\` と違えば何も投稿せず exit 2）。回すのはスタックの一番上で 1 回（全部の PR の指摘の処理が済んでから。いつ回し、どう数えるかは \`${meta}/docs/merge-gate.md\` の「When to run local CI and how it counts」）。PR をマージするたびに、マージした PR ごとに \`bun ${meta}/scripts/release-tag.ts --pr <PR> --repo <このリポジトリの owner/name>\` でそのマージにタグと Release を付け（付け先はその PR のマージコミット。PR が MERGED でなければ何も付けず exit 1 なので、マージに失敗したらタグは付かない。付け先を \`origin/main\` などの動く値で渡さない。タグの無い前のマージもその Release に入る）、出力を PBI の結果に書く。main をタグの状態に戻すときは \`bun ${meta}/scripts/rollback-pr.ts <tag> --repo <このリポジトリの owner/name>\` で PR を作り、ふつうの PR と同じくレビューと merge-gate を通してマージする。`}ビルド・テスト・ブランチ・コミットの決まりは、このリポジトリの CLAUDE.md / AGENTS.md / README がスキルと食い違えばこのリポジトリの方に従う。Switchboard のリポジトリ自体は変更しない。`;
 }
 
 /**
@@ -67,12 +67,29 @@ export const localBacklogRules = (opts: { localForge?: boolean; merges: boolean 
   !opts.merges ? LOCAL_ISSUE_RULES : opts.localForge ? LOCAL_ISSUE_RULES + localChangeRules(root) : LOCAL_BACKLOG_RULES;
 
 /**
+ * The first sentences of localChangeRules. Without `push` the change stays in the app and the remote is not used; with
+ * `push` the same change also goes to origin as a backup of its branch, and main is sent by local-merge.ts after the merge.
+ */
+const localChangeHead = (root: string, push: boolean) =>
+  push
+    ? `この workspace の変更はアプリに置く（origin は控えと main の送信に使う）。PR の代わりにローカルの「変更」で、レビュー・ローカル CI・マージ判定・マージを行う（各スキルの「ローカルの変更では」の行）。\`gh pr\` / \`gh stack\`・リリースタグ・\`ops-kit pull-main\`・\`git fetch\` は使わない。作業の枝は控えとして \`git push origin <枝>\` してよい（PR は作らない）。main は Task が push しない: \`local-merge.ts\` がマージの後に fast-forward で送る（force push はしない）。\`local-merge.ts\` が「未送信」と出したら \`bun ${root}scripts/local-merge.ts --push\` で再試行し、「origin の main が外で進んだ」と止まったら上書きせず、止まりの理由 \`decision\` で利用者に報告する。`
+    : `この workspace の変更はアプリに置く（リモートは使わない）。PR の代わりにローカルの「変更」で、レビュー・ローカル CI・マージ判定・マージを行う（各スキルの「ローカルの変更では」の行）。\`gh pr\` / \`gh stack\` / \`git push\` / \`git fetch\`・リリースタグ・\`ops-kit pull-main\` は使わない。`;
+
+/**
  * What a Task does instead of PRs on a checkout whose changes the app keeps (the kit's `forgeOf` is its local
  * service: no remote, or `forge` names it): the skills' 「ローカルの変更では」 lines, with `scripts` = where the
  * Switchboard checkout is (`` in its own, `<meta>/` in another's): its scripts and docs/merge-gate.md.
+ * `push`: the change's branch may also go to origin as a backup, and main is sent after the merge (see localChangeHead).
  */
-export const localChangeRules = (root: string) =>
-  `この workspace の変更はアプリに置く（リモートは使わない）。PR の代わりにローカルの「変更」で、レビュー・ローカル CI・マージ判定・マージを行う（各スキルの「ローカルの変更では」の行）。\`gh pr\` / \`gh stack\` / \`git push\` / \`git fetch\`・リリースタグ・\`ops-kit pull-main\` は使わない。枝は \`git checkout -b sb/<Task>-<topic>\` で 1 本ずつ（積まず、マージしてから次の枝を main から切る）。変更は \`ops-kit backlog create --title <題> --body-file <本文> --head <枝> --base main\`（本文の 1 行 \`Backlog-Task: <Task>\`。閉じるキーワードと \`#<番号>\` は書かない）。ローカル CI はアプリの仕事として \`ops-kit job request local-ci <変更> --change\` で頼み、\`job#<id>\` を止まりの理由（depends）に書いてターンを終える（マージ判定が CI の合格と数えるのは仕事の記録だけで、シェルで回した結果は数えない）。マージ判定は \`bun ${root}scripts/merge-gate.ts --change <変更>\`、マージは \`bun ${root}scripts/local-merge.ts <変更>\`（判定をもう一度通し、Task も閉じる）。どれも \`--repo\` は付けない。マージ判定が \`[再チェック <kind>]\` で止めたら、\`${root}docs/merge-gate.md\` の「Recheck」を、PR の情報を \`ops-kit backlog view <変更>\`、差分を \`git diff main...<枝>\` に読み替えて回す。再チェックはアプリの仕事として、監督者に頼む（\`ops-kit job request review <変更> --change --as arbiter --prompt <指示> --out <出力>\`。指示は \`ops-kit review-arbiter prompt\`）。判定は仕事の記録を読み、変更へのコメントは読まない。聞く理由は利用者の許可の記録（「変更 L<n> をマージしてよい」）で外れる。\`[merge-ask]\` / \`[merge-answer]\` の印は付けない。リリースタグは無いので、決定ログの「戻すなら <tag>」は「戻すなら: タグなし（変更 #<変更> の mergeCommit の前）」と書く。`;
+export const localChangeRules = (root: string, opts: { push?: boolean } = {}) =>
+  `${localChangeHead(root, !!opts.push)}入口とスキルの文の PR の手順（PR を出す・開いている PR・PR を名指しするマージ判定とローカル CI・PR のマージ・スタック・依頼の範囲の「リリースタグ」）は、下の変更の手順に読み替える（開いている PR は開いている変更、タグは付けない）。枝は \`git checkout -b sb/<Task>-<topic>\` で 1 本ずつ（積まず、マージしてから次の枝を main から切る）。変更は \`ops-kit backlog create --title <題> --body-file <本文> --head <枝> --base main\`（本文の 1 行 \`Backlog-Task: <Task>\`。閉じるキーワードと \`#<番号>\` は書かない）。ローカル CI はアプリの仕事として \`ops-kit job request local-ci <変更> --change\` で頼み、\`job#<id>\` を止まりの理由（depends）に書いてターンを終える（マージ判定が CI の合格と数えるのは仕事の記録だけで、シェルで回した結果は数えない）。マージ判定は \`bun ${root}scripts/merge-gate.ts --change <変更>\`、マージは \`bun ${root}scripts/local-merge.ts <変更>\`（判定をもう一度通し、Task も閉じる）。どれも \`--repo\` は付けない。マージ判定が \`[再チェック <kind>]\` で止めたら、\`${root}docs/merge-gate.md\` の「Recheck」を、PR の情報を \`ops-kit backlog view <変更> --change\`、差分を \`git diff main...<枝>\` に読み替えて回す。再チェックはアプリの仕事として、監督者に頼む（\`ops-kit job request review <変更> --change --as arbiter --prompt <指示> --out <出力>\`。指示は \`ops-kit review-arbiter prompt\`）。判定は仕事の記録を読み、変更へのコメントは読まない。聞く理由は利用者の許可の記録（「変更 L<n> をマージしてよい」）で外れる。\`[merge-ask]\` / \`[merge-answer]\` の印は付けない。リリースタグは無いので、決定ログの「戻すなら <tag>」は「戻すなら: タグなし（変更 #<変更> の mergeCommit の前）」と書く。`;
+
+/**
+ * Switchboard's own GitHub workspace (no `other`, not a local backlog) whose changes the app keeps: the change rules,
+ * which `otherRepoRules` gives another workspace. Nothing for a Task that does not merge, or for the PR path.
+ */
+const ownChangeRules = (opts: { localForge?: boolean; push?: boolean }, merges: boolean): string =>
+  merges && opts.localForge ? `\n\n${localChangeRules("", { push: opts.push })}` : "";
 
 /** The form of a ## 状況, the same in a 状況確認 and in a resume of a stalled PBI. */
 const REPORT_FORMAT = "`## 状況` で始まるコメントを 1 件書いてください。中身は `### 済んだこと` / `### 残り` / `### 止まっている理由`（動いているなら「動いている」とその Task）/ `### 次にやること`。";
@@ -100,7 +117,7 @@ export const completeScope = (review: ReviewSetting) => "この依頼は、マ�
 export const PIPELINE_ENTRIES = ["to-pbi", "to-tasks", "to-tasks-ready", "complete", "complete-other", "complete-resume", "check", "close"] as const;
 
 /** The stage Task's first prompt: the entry's text from `def` (the pipeline candidate; `opts` are explained above `PIPELINE_ENTRIES`), then what the daemon adds around it (the answer to read, the scope of a complete, where the Issue is). */
-export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
+export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const merges = actionMerges(action);
@@ -121,7 +138,7 @@ export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pic
   const body = alias ? `${rendered}\n\n${taskModelParagraph(alias)}` : rendered;
   const elsewhere = opts.local
     ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, localForge: !!opts.localForge, merges }) : localBacklogRules({ localForge: opts.localForge, merges })}`
-    : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges })}` : "";
+    : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges, localForge: !!opts.localForge, push: opts.push })}` : ownChangeRules(opts, merges);
   const scope = action === "complete" ? completeScope(opts.review ?? "other") : "";
   const said = action !== "check" ? saidOf(opts.answer) : "";
   // the person's answer goes after the runner's reading of the app's own text: their words are never rewritten
@@ -168,12 +185,12 @@ function saidOf(answer: { issue: number; text: string } | null | undefined): str
  * then the answer to read, the rules of a local backlog or of another repository and the screen answer as a stage Task
  * has them. No PBI or Task Issue: the entry itself says what it leaves on the request.
  */
-export function buildDirectPrompt(item: Pick<BacklogItem, "number">, opts: { other?: OtherRepo; local?: boolean; localForge?: boolean; answer?: { issue: number; text: string } | null; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p1-direct")): string {
+export function buildDirectPrompt(item: Pick<BacklogItem, "number">, opts: { other?: OtherRepo; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p1-direct")): string {
   const n = item.number;
   const body = renderEntry(def, "direct", { signal: `#${n}`, reviewer: REVIEWER_WORDS[opts.review ?? "other"] }, entryConditions({ runner: opts.runner ?? "claude", review: opts.review ?? "other", local: !!opts.local }));
   const elsewhere = opts.local
     ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, localForge: !!opts.localForge, merges: true }) : localBacklogRules({ localForge: opts.localForge, merges: true })}`
-    : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: true })}` : "";
+    : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: true, localForge: !!opts.localForge, push: opts.push })}` : ownChangeRules(opts, true);
   const inOther = opts.other ? `\n\n${directOther(opts.other)}` : "";
   return `${skillPathsFor(`${body}\n\n対象: #${n}。${readFirst(n, false)}${elsewhere}${inOther}`, opts.runner ?? "claude")}${saidOf(opts.answer)}`;
 }
@@ -206,13 +223,14 @@ function directOther(other: OtherRepo): string {
  * merges) and where the invariants are; the type check, the tests and promotion are the repository's own CLAUDE.md / AGENTS.md.
  * With a local backlog it adds how the Task-number lines read for a bundle, which has no Task Issue.
  */
-export function buildBundlePrompt(pbis: number[], opts: { review?: ReviewSetting; runner?: RunnerId; other?: OtherRepo; local?: boolean; localForge?: boolean } = {}, def: ProcessDef = loadProcess("p3-bundle")): string {
+export function buildBundlePrompt(pbis: number[], opts: { review?: ReviewSetting; runner?: RunnerId; other?: OtherRepo; local?: boolean; localForge?: boolean; push?: boolean } = {}, def: ProcessDef = loadProcess("p3-bundle")): string {
   const body = renderEntry(def, "bundle", { pbis: pbis.map((n) => "#" + n).join(", "), reviewer: REVIEWER_WORDS[opts.review ?? "other"] });
   const elsewhere = opts.local
     ? `\n\n選んだ PBI はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, localForge: !!opts.localForge, merges: true }) : localBacklogRules({ localForge: opts.localForge, merges: true })}`
-    : opts.other ? `\n\n選んだ PBI はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: true })}` : "";
+    : opts.other ? `\n\n選んだ PBI はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: true, localForge: !!opts.localForge, push: opts.push })}` : ownChangeRules(opts, true);
   const inOther = opts.other ? `\n\n${bundleOther(opts.other)}` : "";
-  const noTask = opts.local ? `\n\n${BUNDLE_NO_TASK}` : "";
+  // a change names its Task with `Backlog-Task:`, which a bundle has none of: the same reading as a local backlog's PR
+  const noTask = opts.local || opts.localForge ? `\n\n${BUNDLE_NO_TASK}` : "";
   return skillPathsFor(`${body}${elsewhere}${inOther}${noTask}`, opts.runner ?? "claude");
 }
 

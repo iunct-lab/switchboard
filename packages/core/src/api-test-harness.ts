@@ -542,7 +542,7 @@ export async function threeWorkspaces(adapter: RunnerAdapter, broken?: "lib", in
   const ids: Record<string, string> = { switchboard: backlogState.core!.db.listWorkspaces().find((w) => w.kind === "meta")!.id };
   for (const name of names) {
     dirs[name] = mkdtempSync(join(backlogState.home!, `${name}-`));
-    ids[name] = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dirs[name], name }) })).json()) as { id: string }).id;
+    ids[name] = ((await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dirs[name], name }) })).json()) as { id: string }).id;
   }
   return { base, ids, dirs };
 }

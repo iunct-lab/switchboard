@@ -53,7 +53,7 @@ cpSync(join(import.meta.dir, "../ops-kit/processes"), join(repo, "ops-kit/proces
 const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0", SWITCHBOARD_REPO_ROOT: repo });
 const core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: importing(sending(gh)) });
 const base = `http://127.0.0.1:${core.server.port}`;
-await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: libDir, name: "lib" }) });
+await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: libDir, name: "lib" }) });
 await fetch(`${base}/api/backlog?refresh=1`);
 const libId = core.db.listWorkspaces().find((w) => w.name === "lib")!.id;
 const metaId = core.db.listWorkspaces().find((w) => w.kind === "meta")!.id;
@@ -362,7 +362,7 @@ try {
   const extraDir = join(home, "extra");
   mkdirSync(extraDir);
   await openHome();
-  const added = await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: extraDir, name: "extra" }) });
+  const added = await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: extraDir, name: "extra" }) });
   assert(added.status === 200 || added.status === 201, `POST /api/workspaces: ${added.status}`);
   const extraId = (await added.json() as { id: string }).id;
   const openFromBacklog = async () => {

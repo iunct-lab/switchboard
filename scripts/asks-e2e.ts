@@ -225,7 +225,7 @@ stop(d, "input", "resolved");
 // a second Workspace whose one Task waits on a tool approval
 const secondDir = join(home, "second");
 mkdirSync(secondDir);
-const second = await post("/api/workspaces", { path: secondDir, name: "second" });
+const second = await post("/api/workspaces", { backlog: "github", path: secondDir, name: "second" });
 assert(second.id && second.name === "second", `second Workspace: ${JSON.stringify(second)}`);
 const s2 = await task("2 つ目の Workspace の Task", "claude", "write", (s) => s === "waiting", second.id);
 

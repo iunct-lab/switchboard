@@ -68,7 +68,7 @@ test("startServer without opts.gh: import, backlog, ledger and GitHub status nev
   for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/app.git"]]) {
     expect(Bun.spawnSync(["git", ...args], { cwd: repo }).exitCode).toBe(0);
   }
-  const reg = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { ...auth, origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ path: repo }) });
+  const reg = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { ...auth, origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ backlog: "github", path: repo }) });
   expect(reg.status).toBeLessThan(300);
 
   for (const path of ["/api/backlog?refresh=1", "/api/backlog", "/api/ledger/summary", "/api/github/status"]) {

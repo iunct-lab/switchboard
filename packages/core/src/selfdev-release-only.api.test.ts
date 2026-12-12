@@ -52,7 +52,7 @@ async function boot(releaseOnly: boolean): Promise<Booted> {
   const c = await startServer(cfg, [chooser(asked)], { port: 0, selfdevChecks: true, gh: NO_GH });
   const b = `http://127.0.0.1:${c.server.port}`;
   const post = (path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const repo = (await post("/api/workspaces", { path: join(h, "other"), name: "other" }).then(j)) as Workspace;
+  const repo = (await post("/api/workspaces", { backlog: "github", path: join(h, "other"), name: "other" }).then(j)) as Workspace;
   const meta = c.db.listWorkspaces().find((w) => w.kind === "meta")!;
   return { c, b, h, asked, meta, repo, post };
 }

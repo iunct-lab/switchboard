@@ -24,7 +24,7 @@ describe("core daemon", () => {
     mkdirSync(other);
     {
       writeFileSync(join(other, "docker-compose.yml"), "services: {}\n");
-      const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: other, name: "sample-agent-repo" }) });
+      const r = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ backlog: "github", path: other, name: "sample-agent-repo" }) });
       expect(r.status).toBe(201);
       const added = (await r.json()) as { id: string };
       const brief = await fetch(`${base}/api/workspaces/${added.id}/brief`).then(j);

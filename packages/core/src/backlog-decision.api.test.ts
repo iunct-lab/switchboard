@@ -519,7 +519,7 @@ test("confirm: two confirmations of one PBI at once, from two checkouts of its r
   const base = await boot(fake.gh);
   // a second checkout of the same repository registered as another workspace answers the other one
   const other = mkdtempSync(join(home!, "checkout-"));
-  const { id } = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: other, name: "app2" }) })).json()) as { id: string };
+  const { id } = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: other, name: "app2" }) })).json()) as { id: string };
   await refreshed(base);
   const [a, b] = await Promise.all([
     confirmPost(base, { confirm: { n: 2, ok: true } }),

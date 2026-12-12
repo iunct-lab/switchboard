@@ -1180,9 +1180,18 @@ test("skills: what keeps a review from going round — the conditions decided wh
   // a point raised again after its fix: back to the policy before the next fix, reachable from the unattended flow
   const triage = read("review-triage-and-merge");
   const again = triage.slice(triage.indexOf("### 同じ論点が続いたら（直す前に）"), triage.indexOf("### 修正する"));
-  for (const word of ["同じ形にできるならそうする", "PBI の決定ログに書く", "Task の手順を方針（内のケースを全部入れたもの）に合わせて直す", "1 件ずつ直す", "2 回目の `Not fixed:`", "ops-kit review-exhaust prompt", "--as exhaust"]) expect(again).toContain(word);
+  for (const word of ["同じ形にできるならそうする", "PBI の決定ログに書く", "Task の手順を方針（内のケースを全部入れたもの）に合わせて直す", "1 件ずつ直す", "2 回目の `Not fixed:`", "ops-kit review-exhaust prompt", "--as exhaust", "出し切りが済んだ後", "`### Approach`"]) expect(again).toContain(word);
   expect(read("pbi-complete").split("「同じ論点が続いたら」").length - 1).toBe(1);
   expect(again).not.toContain("`## 判断待ち` を出して止める");
+  expect(read("cross-runner-review")).toContain("出し切りは論点ごとに 1 回");
+  // only a point with no exhaust round yet is sent to one: the trigger and the table row say so
+  expect(again.split("\n").find((l) => l.startsWith("きっかけ:"))).toContain("出し切りがまだ無い");
+  expect(triage.split("\n").find((l) => l.startsWith("| **修正** |"))).toContain("出し切りがまだ無い");
+  // the exhaust, arbiter and attack instructions are no longer checked for an empty file (the app refuses an empty prompt)
+  for (const task of ["in", "out"] as const) {
+    const copy = renderConditions(read("cross-runner-review"), { runner: "claude", review: "same", recheck: "same", reviewer: "claude", task, backlog: "github", mergeGate: "on", extra: "off" }, "cross-runner-review");
+    for (const line of ['[ -s "$M/exhaust-prompt.md" ]', '[ -s "$M/arbiter-prompt.md" ]', '[ -s "$M/attack-prompt.md" ]']) expect(copy).not.toContain(line);
+  }
   // nits left as they are: one table in the summary the handled list picks up by its heading
   expect(triage).toContain("| 見送った nit・question（[レビュアー] `path:line` と 1 文の引用） | 根拠 |");
   expect(triage).toContain(`1 行目は必ず \`${TRIAGE_HEADING}\``);

@@ -90,7 +90,7 @@ let buf='';for await(const chunk of Bun.stdin.stream()){buf+=new TextDecoder().d
   core = await boot();
   const base = `http://127.0.0.1:${core.server.port}`;
   const post = async (path: string, body: object) => { const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); assert(r.ok, "fixture API"); return r.json(); };
-  const workspace = await post("/api/workspaces", { path: repo });
+  const workspace = await post("/api/workspaces", { backlog: "github", path: repo });
   const profile = join(home, "chrome");
   chrome = Bun.spawn([process.env.CHROME_BIN ?? "/usr/local/bin/chromium", "--headless=new", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1200,900", "about:blank"], { stdout: "ignore", stderr: "ignore" });
   const debug = await until(() => { try { return readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { return null; } }, "Chrome");

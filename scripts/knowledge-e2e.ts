@@ -30,7 +30,7 @@ async function verify() {
   spawnSync("git", ["-C", fixture, "add", "CLAUDE.md"]);
   spawnSync("git", ["-C", fixture, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]);
   const post = async (path: string, data: unknown) => (await fetch(base+path, { method: "POST", headers: {"content-type":"application/json"}, body:JSON.stringify(data) })).json();
-  const workspace = await post("/api/workspaces", { name: "fixture-repository", path: fixture, kind: "repo" });
+  const workspace = await post("/api/workspaces", { backlog: "github", name: "fixture-repository", path: fixture, kind: "repo" });
   await post("/api/knowledge/doc", { path: "rules/global.md", content: "---\ntitle: Global test\ntargets: [claude, agents-md]\n---\nGLOBAL_TEST\n" });
   await post("/api/knowledge/doc", { path: "rules/scoped.md", content: `---\ntitle: Repo test\nrepo: ${fixture}\ntargets: [claude]\n---\nREPO_ONLY\n` });
   const profile = join(scratch, "chrome");
@@ -73,7 +73,7 @@ async function verify() {
     if (process.env.SCREENSHOT) await Bun.write(process.env.SCREENSHOT,Buffer.from((await call("Page.captureScreenshot",{format:"png"})).data,"base64"));
     const other = join(scratch, "other-repo");
     mkdirSync(other);
-    const otherWs = await post("/api/workspaces", { path: other, name: "other-fixture" });
+    const otherWs = await post("/api/workspaces", { backlog: "github", path: other, name: "other-fixture" });
     // Refresh workspace options, then changing the cleanup scope must invalidate its pending confirmation.
     await call("Page.reload");
     await call("Page.navigate",{url:`${base}/settings`});

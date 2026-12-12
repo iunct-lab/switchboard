@@ -59,7 +59,7 @@ describe("dev UI through the Vite proxy (apps/web/vite.config.ts)", () => {
   });
 
   test("a POST from the dev page reaches the daemon", async () => {
-    const r = await fetch(`${page}/api/workspaces`, { method: "POST", headers: { ...browser, "content-type": "application/json" }, body: JSON.stringify({ path: home, name: "w" }) });
+    const r = await fetch(`${page}/api/workspaces`, { method: "POST", headers: { ...browser, "content-type": "application/json" }, body: JSON.stringify({ backlog: "github", path: home, name: "w" }) });
     expect(r.status).toBe(201);
     expect((await fetch(`${page}/api/workspaces`, { headers: browser })).status).toBe(200);
   });

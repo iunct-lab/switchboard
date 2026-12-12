@@ -49,7 +49,7 @@ export const JobResult = z.object({
   }).optional(),
 });
 export type JobResult = z.infer<typeof JobResult>;
-/** Why a review is not the plain main review (`JobRequest`'s `as`): another runner for `fallback` / `audit`; `recheck` is read by the runner the recheck setting names; `attack` is a second review, by the runner `attackReviewer` names or by the other one when that one is at its usage limit; `arbiter` is the single ruling on findings the implementer disputed, read by the runner the recheck setting names, like a recheck; `exhaust` is the round after a finding's second `Not fixed:`, which lists the rest of the cases that break at that one place: the main reviewer reads it, and its findings stand as the main review's without replacing an earlier round; `confirm` checks the acceptance lines of a PBI before it closes (its `pr` is the PBI's number), read by the main reviewer unless the runner is named, its output kept as `result.confirm`. */
+/** Why a review is not the plain main review (`JobRequest`'s `as`): another runner for `fallback` / `audit`; `recheck` is read by the runner the recheck setting names; `attack` is a second review, by the runner `attackReviewer` names or by the other one when that one is at its usage limit; `arbiter` is the single ruling on findings the implementer disputed, read by the runner the recheck setting names, like a recheck; `exhaust` is the round after a finding's second `Not fixed:`, which lists the rest of the cases that break at the places of that one point (asked once per point): the main reviewer reads it, and its findings stand as the main review's without replacing an earlier round; `confirm` checks the acceptance lines of a PBI before it closes (its `pr` is the PBI's number), read by the main reviewer unless the runner is named, its output kept as `result.confirm`. */
 export const ReviewAs = z.enum(["fallback", "recheck", "audit", "attack", "arbiter", "exhaust", "confirm"]);
 export type ReviewAs = z.infer<typeof ReviewAs>;
 
@@ -106,7 +106,7 @@ export const JobRequest = z.discriminatedUnion("kind", [
     runner: z.enum(["codex", "claude"]).optional(),
     /**
      * Why this is not the plain main review: it stands in for one at its usage limit (`fallback`), it is the second
-     * reader of a recheck (`recheck`), it reads a merged PR again (`audit`), or it is the attacking-side review, by the runner `attackReviewer` names or the other one at that one's usage limit (`attack`), or it is the round that lists the rest of the cases at one place (`exhaust`, the main reviewer's), or it checks a PBI's acceptance lines (`confirm`, with the PBI's number as `pr`). Without it, only the main reviewer runs.
+     * reader of a recheck (`recheck`), it reads a merged PR again (`audit`), or it is the attacking-side review, by the runner `attackReviewer` names or the other one at that one's usage limit (`attack`), or it is the round that lists the rest of the cases at the places of one point (`exhaust`, the main reviewer's), or it checks a PBI's acceptance lines (`confirm`, with the PBI's number as `pr`). Without it, only the main reviewer runs.
      */
     as: ReviewAs.optional(),
     /** The kinds a recheck reads (`as: "recheck"`, each one a recheck kind). Without them the review is recorded with none, and satisfies no kind's recheck. */

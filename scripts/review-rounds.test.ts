@@ -375,7 +375,14 @@ describe("loopCounts", () => {
     const late = (j: MergeHistory["jobs"][number]) => ({ ...j, startedAt: j.startedAt + 2 * 86_400_000 });
     const jobs = [at(1, 5, 0, 5), late(at(2, 5, 10, 15))];
     expect(loopCounts(jobs, period).reviewSameHead).toBe(0);
-    expect(formatLoopCounts({ arbiterThreePlus: 1, arbiterWhileReview: 2, reviewSameHead: 3 }).map((l) => l.split("\t")[1])).toEqual(["1", "2", "3"]);
+    expect(formatLoopCounts({ arbiterThreePlus: 1, exhaustTwicePlus: 2, arbiterWhileReview: 3, reviewSameHead: 4 }).map((l) => l.split("\t")[1])).toEqual(["1", "2", "3", "4"]);
+  });
+
+  test("exhaustTwicePlus counts the PRs with 2 exhaust jobs begun in the period, not 1, and a second one begun outside it apart", () => {
+    const exh = (id: number, pr: number, start: number) => arb(id, pr, start, start + 1, { as: "exhaust" });
+    const late = (j: MergeHistory["jobs"][number]) => ({ ...j, startedAt: j.startedAt + 2 * 86_400_000 });
+    const jobs = [exh(1, 5, 0), exh(2, 5, 10), exh(3, 6, 0), exh(4, 7, 0), late(exh(5, 7, 10))];
+    expect(loopCounts(jobs, period).exhaustTwicePlus).toBe(1);
   });
 });
 
@@ -426,8 +433,8 @@ describe("readTable and main", () => {
     } finally {
       console.log = log;
     }
-    expect(out.slice(-3).map((l) => l.split("\t")[1])).toEqual(["0", "0", "1"]);
-    expect(JSON.parse(readFileSync(file, "utf8")).loops).toEqual({ arbiterThreePlus: 0, arbiterWhileReview: 0, reviewSameHead: 1 });
+    expect(out.slice(-4).map((l) => l.split("\t")[1])).toEqual(["0", "0", "0", "1"]);
+    expect(JSON.parse(readFileSync(file, "utf8")).loops).toEqual({ arbiterThreePlus: 0, exhaustTwicePlus: 0, arbiterWhileReview: 0, reviewSameHead: 1 });
   });
 
   test("bad arguments exit 2", async () => {

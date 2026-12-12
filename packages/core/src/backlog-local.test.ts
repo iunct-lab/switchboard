@@ -87,12 +87,12 @@ test("a workspace without GitHub registers, reads as imported and never calls gh
   const all = (await (await fetch(`${base}/api/workspaces`)).json()) as Workspace[];
   expect(all.find((w) => w.id === ws.id)?.backlog).toBe("switchboard");
   expect(all.find((w) => w.kind === "meta")?.backlog).toBe("github");
-  // a body with another place is 400; the same path again with the other place is 409 (switching is PATCH /api/workspaces/:id with backlog: "switchboard"), with none it stays
+  // a body with another place is 400; the same path again with the other place is 409 (switching is PATCH /api/workspaces/:id with backlog: "switchboard"), with none it is 400
   expect((await add(dir("x"), "gitlab")).status).toBe(400);
   const nulled = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir("y"), backlog: null }) });
   expect(nulled.status).toBe(400);
   expect((await add(path, "github")).status).toBe(409);
-  expect(((await (await add(path)).json()) as Workspace).backlog).toBe("switchboard");
+  expect((await add(path)).status).toBe(400);
 });
 
 test("two local workspaces keep their records apart", async () => {
@@ -354,11 +354,11 @@ test("a local workspace's Task gets BACKLOG_WORKSPACE; a GitHub one does not", a
 
 test("PATCH backlog switchboard turns sync off and keeps the source", async () => {
   const { base, add, dir, send } = await boot();
-  const gh = (await (await add(dir("gh"))).json()) as Workspace;
+  const gh = (await (await add(dir("gh"), "github")).json()) as Workspace;
   const source = { service: "github" as const, host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } };
   core!.db.setWorkspaceBacklogSource(gh.id, source);
   core!.db.putBacklogSnapshot(source, { records: [], cursor: null, syncedAt: Date.now() });
-  const never = (await (await add(dir("never"))).json()) as Workspace;
+  const never = (await (await add(dir("never"), "github")).json()) as Workspace;
   // on already: nothing changes (turning it on is backlog-enable.test.ts)
   expect((await send("PATCH", `/api/workspaces/${gh.id}`, { backlog: "github" })).status).toBe(200);
   expect(core!.db.getWorkspaceBacklogSource(gh.id)).toEqual(source);
@@ -378,7 +378,7 @@ test("PATCH backlog switchboard turns sync off and keeps the source", async () =
 
 test("GET /api/backlog/syncs answers the rows of GET /api/backlog's syncs and nothing else", async () => {
   const { base, add, dir } = await boot();
-  const gh = (await (await add(dir("gh"))).json()) as Workspace;
+  const gh = (await (await add(dir("gh"), "github")).json()) as Workspace;
   const source = { service: "github" as const, host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } };
   core!.db.setWorkspaceBacklogSource(gh.id, source);
   core!.db.putBacklogSnapshot(source, { records: [], cursor: null, syncedAt: 1_700_000_000_000 });
@@ -493,7 +493,7 @@ test("a merged change's record is written once: another merge is 409, the same o
   expect((await merge(2, record)).status).toBe(202);
   expect((await merge(2, { ...record, mergeCommit: tips.main })).status).toBe(409);
   // the same on a GitHub workspace's change (?change=1)
-  const gh = (await (await add(dir("gh"))).json()) as Workspace;
+  const gh = (await (await add(dir("gh"), "github")).json()) as Workspace;
   gitRepo(gh.path);
   core!.db.setWorkspaceBacklogSource(gh.id, { service: "github", host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } });
   github.down = true;
@@ -521,7 +521,7 @@ test("changes: every open one newest first, then the newest 10 closed", async ()
 
 test("change in a github workspace: kept apart from GitHub's Issues, numbered from 1, never sent", async () => {
   const { base, add, dir, send } = await boot();
-  const gh = (await (await add(dir("gh"))).json()) as Workspace;
+  const gh = (await (await add(dir("gh"), "github")).json()) as Workspace;
   const tips = gitRepo(gh.path);
   const source = { service: "github" as const, host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } };
   core!.db.setWorkspaceBacklogSource(gh.id, source);
@@ -588,7 +588,7 @@ test("localForgeOf: no origin is the app's; an origin is not; a forge naming the
 
 test("choice: a GitHub workspace's field values are fixed to the config's spelling or refused before they are stored", async () => {
   const { add, dir, send, create, local, view } = await boot();
-  const gh = (await (await add(dir("gh"))).json()) as Workspace;
+  const gh = (await (await add(dir("gh"), "github")).json()) as Workspace;
   const source = { service: "github" as const, host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } };
   core!.db.setWorkspaceBacklogSource(gh.id, source);
   core!.db.putBacklogSnapshot(source, { records: [{ objectKind: "issue", externalId: "gh:issue:1", fetchState: "fetched", remote: { number: 1, title: "A", url: "", state: "OPEN", stateReason: null, body: "", labels: [], milestone: null, parent: null, subIssues: [], createdAt: "2026-10-22T00:00:00Z", updatedAt: "2026-10-22T00:00:00Z", closedAt: null } }], cursor: null, syncedAt: Date.now() });
@@ -655,7 +655,7 @@ test("a repository with no ops.config.json takes the choices of the settings kep
   expect((await send("PATCH", "/api/backlog/1", { workspaceId: ws.id, fields: { Phase: "Phase 0" } })).status).toBe(422);
   expect((await view(ws, 1)).projectFields.map((f) => f.name)).toEqual(["Status", "Priority", "Story Points"]);
   // a backlog on GitHub: the choices' spelling is fixed from the saved settings too
-  const gh = (await (await add(dir("gh-kept"))).json()) as Workspace;
+  const gh = (await (await add(dir("gh-kept"), "github")).json()) as Workspace;
   const source = { service: "github" as const, host: "github.com", repository: "acme/kept", project: { owner: "acme", number: 1 } };
   core!.db.setWorkspaceBacklogSource(gh.id, source);
   await save(gh, kept);

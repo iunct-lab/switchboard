@@ -135,7 +135,7 @@ test("re-enabling sends what was made and edited while off; a conflict is held",
   const g = github([10]);
   g.items.set("PVTI_I_10", { issue: "I_10", fields: { Status: "Backlog" } });
   const { send, view, settled, dir } = await boot(g.gh);
-  const ws = (await send("POST", "/api/workspaces", { path: dir("app") })).body as Workspace;
+  const ws = (await send("POST", "/api/workspaces", { backlog: "github", path: dir("app") })).body as Workspace;
   await send("POST", "/api/backlog/sync", { workspaceId: ws.id });
   expect((await view(ws, 10)).fields).toEqual({ Status: "Backlog" });
   expect((await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "switchboard" })).status).toBe(200);
@@ -201,7 +201,7 @@ test("turned off halfway and on again through another checkout, the turning on g
   expect((await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "github" })).status).toBe(202);
   await settled(ws, (s) => s.enabling?.done === 2);
   // another checkout of the same repository, then both turned off
-  const other = (await send("POST", "/api/workspaces", { path: dir("other") })).body as Workspace;
+  const other = (await send("POST", "/api/workspaces", { backlog: "github", path: dir("other") })).body as Workspace;
   await send("POST", "/api/backlog/sync", { workspaceId: other.id });
   expect((await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "switchboard" })).status).toBe(200);
   expect((await send("GET", "/api/workspaces")).body.filter((w: Workspace) => [ws.id, other.id].includes(w.id)).map((w: Workspace) => w.backlog)).toEqual(["switchboard", "switchboard"]);
@@ -334,7 +334,7 @@ test("a create GitHub refused is tried again at the next press", async () => {
 test("a body edited while off that names an Issue made then is sent with GitHub's number", async () => {
   const g = github([10]);
   const { send, view, settled, dir } = await boot(g.gh);
-  const ws = (await send("POST", "/api/workspaces", { path: dir("app") })).body as Workspace;
+  const ws = (await send("POST", "/api/workspaces", { backlog: "github", path: dir("app") })).body as Workspace;
   await send("POST", "/api/backlog/sync", { workspaceId: ws.id });
   expect((await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "switchboard" })).status).toBe(200);
   expect((await send("POST", "/api/backlog", { workspaceId: ws.id, title: "Task: 無効の間", labels: ["type:task"] })).body.number).toBe(11);

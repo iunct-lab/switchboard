@@ -179,8 +179,8 @@ ${DEPS_CHECK_USAGE}
       割れた指摘・実装者がコミットを積まずに閉じた blocker・should-fix・出し切りの回の指摘を 1 回で裁定する監督者のサブエージェントのための道具。prompt は指示（材料 _review/ だけを読み PR を読み直さない・観点が見られたか・指摘ごとに書かれたルールで裁定・拠れるルールが無ければ実装者の側。Not fixed: の指摘は、実装者が直すなら裁かず、コミットを積まずに閉じたなら裁く）を出す（引数は取らない）。
       出力は ### Rulings（- [implementer|reviewer|in|out] path:line — rule: <path:line か節の名前|none>。in・out は出し切りの回の指摘で、受け入れ条件・守る条件の内か外か）と ### Viewpoints（観点ごとに covered|missing）。
       check は出力を読み、rule が none の reviewer・in の行と、implementer・out の行は閉じた側として読む。reviewer・in の側の行か missing の観点があればその行を出して exit 1、無ければ exit 0、節が無い・読めない行があれば exit 2（使い方の誤りも 2）。設定ファイルは要らない
-  review-exhaust prompt <path:line> <前の指摘のファイル>
-      同じ論点に「直っていない」が 2 回目に付いたとき、その論点だけの残りの壊れるケースを全部（落ちるテストつきで）出させる回（ops-kit job request review --as exhaust）の指示を出す。<path:line> は論点の場所、ファイルは前の回のその論点の指摘の行（指示にそのまま載せる）。PR 全体は読み直させない。出力は主レビューと同じ ### Findings（Disputes: / Not fixed: は付けない）。設定ファイルは要らない。exit 2 = 場所の形が違う・ファイルが読めない・使い方の誤り
+  review-exhaust prompt <path:line>... <前の指摘のファイル>
+      同じ論点に「直っていない」が 2 回目に付いたとき、その論点の場所（1 つ以上。同じ論点の別の行を前の回が挙げていれば全部）の残りの壊れるケースを全部（落ちるテストつきで）と、1 つの作りの変更で無くせる案を出させる回（ops-kit job request review --as exhaust）の指示を出す。<path:line>... は論点の場所、ファイルは前の回のその論点の指摘の行（指示にそのまま載せる）。PR 全体は読み直させず、場所の関数・呼び元・読む値だけを見させる。出力は主レビューと同じ ### Findings（Disputes: / Not fixed: は付けない）と ### Approach（無ければ - none）。設定ファイルは要らない。exit 2 = 場所の形が違う・場所が無い・ファイルが読めない・使い方の誤り
   review-compare prompt
   review-compare check <ファイル>
   review-compare leftovers <ファイル> --source <経路> --out <ディレクトリ>
@@ -432,8 +432,10 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
     return 0;
   }
   if (command === "review-exhaust") {
-    const [sub, place, file, ...extra] = rest;
-    if (sub !== "prompt" || !place || !file || extra.length > 0 || !isPlace(place)) return usage(err, "review-exhaust prompt <path:line> <前の指摘のファイル>", 2);
+    const [sub, ...args] = rest;
+    const file = args.at(-1);
+    const places = args.slice(0, -1);
+    if (sub !== "prompt" || places.length === 0 || !file || !places.every(isPlace)) return usage(err, "review-exhaust prompt <path:line>... <前の指摘のファイル>", 2);
     let earlier: string;
     try {
       earlier = readFileSync(file, "utf8");
@@ -441,7 +443,7 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       err((e as Error).message);
       return 2;
     }
-    out(exhaustPrompt(place, earlier));
+    out(exhaustPrompt(places, earlier));
     return 0;
   }
   if (command === "review-arbiter") {

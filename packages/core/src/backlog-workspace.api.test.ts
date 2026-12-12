@@ -189,7 +189,7 @@ test("a workspace registered over the API and given its projectVar is in GET /ap
   await new Promise<void>((r) => (ws.onopen = () => r()));
   const dir = mkdtempSync(join(home!, "new-"));
   Bun.spawnSync(["git", "init", "-q", dir]);
-  const created = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ path: dir, name: "fresh" }) })).json()) as { id: string };
+  const created = (await (await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: dir, name: "fresh" }) })).json()) as { id: string };
   for (let i = 0; seen.length < 1 && i < 100; i++) await Bun.sleep(10);
   expect(seen).toHaveLength(1);
   expect((await fetch(`${base}/api/workspaces/${created.id}`, { method: "PATCH", body: JSON.stringify({ projectVar: "FRESH_PROJECT_URL" }) })).status).toBe(200);

@@ -183,7 +183,7 @@ describe("history import: Claude Code sessions run in a terminal, from ~/.claude
       // the repo is not a workspace yet: seen, not imported
       expect(c.history.scan()).toMatchObject({ files: 1, created: 0, appended: 0, skippedForeign: 1, skippedOtherHost: 0, errors: [] });
       expect(await fetch(`${b}/api/tasks`).then(j)).toEqual([]);
-      const ws = await post(`${b}/api/workspaces`, { path: repo });
+      const ws = await post(`${b}/api/workspaces`, { backlog: "github", path: repo });
       const r = await post(`${b}/api/history/import`);
       expect(r).toMatchObject({ files: 1, created: 1, appended: 0, skippedForeign: 0, errors: [] });
       const tasks = await fetch(`${b}/api/tasks`).then(j);
@@ -285,7 +285,7 @@ describe("history import: Claude Code sessions run in a terminal, from ~/.claude
     const c = await daemon(h, projects, fakeAdapter(script, { lingers: true }));
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
-      await post(`${b}/api/workspaces`, { path: repo });
+      await post(`${b}/api/workspaces`, { backlog: "github", path: repo });
       await new Promise((r) => setTimeout(r, 20)); // let the boot pass (next tick) run over the still-empty folder first
       // (a) only sdk-cli records (+ the title): another host's session, or ours before its task recorded the session id
       const sdkOnly = FIXTURE.split("\n").filter((l) => l && (JSON.parse(l).entrypoint === "sdk-cli" || JSON.parse(l).type === "ai-title")).join("\n") + "\n";
@@ -325,7 +325,7 @@ describe("history import: Claude Code sessions run in a terminal, from ~/.claude
       expect(c.history.scan()).toMatchObject({ created: 0, appended: 1, skippedOtherHost: 0, skippedForeign: 1 });
       expect((await fetch(`${b}/api/tasks/${live.id}`).then(j)).events.length).toBeGreaterThan(script.length);
       // the workspace arrives later: the foreign session comes in on the next pass
-      await post(`${b}/api/workspaces`, { path: other });
+      await post(`${b}/api/workspaces`, { backlog: "github", path: other });
       expect(c.history.scan()).toMatchObject({ created: 1, skippedForeign: 0 });
       const imported = ((await fetch(`${b}/api/tasks`).then(j)) as TaskSummary[]).find((t) => t.origin === "terminal")!;
       expect((await fetch(`${b}/api/tasks/${imported.id}`).then(j)).task).toMatchObject({ cwd: other, runnerSessionId: "44444444-4444-4444-8444-444444444444" });
@@ -344,7 +344,7 @@ describe("history import: Claude Code sessions run in a terminal, from ~/.claude
     const c = await daemon(h, projects, fakeAdapter(script, { starts, modes: ["auto", "bypass"], dangerModes: ["bypass"], defaultMode: "auto" }));
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
-      await post(`${b}/api/workspaces`, { path: repo }); // registered as typed (the symlinked form)
+      await post(`${b}/api/workspaces`, { backlog: "github", path: repo }); // registered as typed (the symlinked form)
       const file = join(pdir, `${SESSION}.jsonl`);
       writeFileSync(file, FIXTURE.replaceAll("/work/repo", real).replaceAll('"permissionMode":"acceptEdits"', '"permissionMode":"bypass"'));
       age(file);

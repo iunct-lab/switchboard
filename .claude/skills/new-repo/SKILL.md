@@ -108,7 +108,7 @@ git rev-parse HEAD                                                       # 期�
 ```bash
 B=${BACKLOG_URL%/api/backlog}
 K=$(cat "$BACKLOG_TOKEN_FILE")
-ID=$(curl -s -X POST $B/api/workspaces -H "authorization: Bearer $K" -H 'content-type: application/json' -d '{"path":"<dir>"}' | jq -r .id)
+ID=$(curl -s -X POST $B/api/workspaces -H "authorization: Bearer $K" -H 'content-type: application/json' -d '{"path":"<dir>","backlog":"github"}' | jq -r .id)
 echo "$ID"                                                                # 期待: workspace の id（null や空でない）
 curl -s -X PATCH $B/api/workspaces/$ID -H "authorization: Bearer $K" -H 'content-type: application/json' -d '{"projectVar":"<PREFIX>_PROJECT_URL"}' | jq -r .projectVar
 ```
@@ -154,7 +154,7 @@ cd <dir> && git init -b main && git add -A && git commit -m "chore: 雛形から
 
 CI の手順は `ops.config.json` の `ci.steps`（`{"ci":{"steps":[{"name":"test","run":"<テストのコマンド>"}]}}`。`.github/workflows/ci.yml` は読まれない）。雛形には無く、無い間は `local-ci.ts --change` が「CI の手順が無い」で止まり、マージ判定が merge を返さない。テストのコマンドが 1 で決まっていれば初期コミットに足す。テストが無い間は、テストを足す最初の変更で、上の 3 行の置き換えと `ci.steps` の追加を一緒にする（ローカル CI はその変更の `ops.config.json` を読む）。
 
-登録は 4 のとおり。ただし `POST /api/workspaces` の本文に `"backlog":"switchboard"` を足す（`-d '{"path":"<dir>","backlog":"switchboard"}'`。無いと既定の `github` で登録され、バックログが GitHub に向く）。`projectVar` の PATCH は**しない**（Project が無い）。バックログは Switchboard に置かれ、取込みの確認（`/api/backlog?refresh=1`）は要らない。返りが workspace の id なら済み。
+登録は 4 のとおり。ただし `POST /api/workspaces` の本文に `"backlog":"switchboard"` を足す（`-d '{"path":"<dir>","backlog":"switchboard"}'`。無いと 400 で断られる）。`projectVar` の PATCH は**しない**（Project が無い）。バックログは Switchboard に置かれ、取込みの確認（`/api/backlog?refresh=1`）は要らない。返りが workspace の id なら済み。
 
 5 は GitHub 由来を飛ばす。`docs/design/new-repo.md` の表の「The Project URL」（変数）と「The backlog screen」の Project 由来の取込みは対象外、「The merge judgement」は最初の変更で `--change` で確かめる（`merge-gate.ts --change <変更>`）。残るのは `lint_backlog.sh` の代わりの `ops-kit lint --fresh`（新しい workspace を名指しして `<dir>` で走らせる: `cd <dir> && env -u GH_REPO BACKLOG_WORKSPACE=$ID ops-kit lint --fresh`。自分の Task の `GH_REPO` / `BACKLOG_WORKSPACE` を継ぐと元のバックログを検査する。最後の行 `violations: 0`）、スキル、CLAUDE.md の 4 項目（雛形の節名は `docs/design/new-repo.md` の表と同じ）。
 
