@@ -22,7 +22,7 @@ export function clampDays(raw: string | null): number {
 /**
  * The query of a list across Tasks, or the error's text. `limit` is an integer 1..100 (default 20);
  * `q` is trimmed, blank = none, at most 200 characters; `before` must name an artifact (the previous page's last row).
- * `workspaceId` keeps the Tasks of one workspace (blank = every one), as the pinned reports read it.
+ * `workspaceId` keeps the Tasks of one workspace (blank = every one).
  */
 export function acrossQuery(url: URL, db: Db): { q?: string; before?: string; workspaceId?: string; limit: number } | string {
   const raw = url.searchParams.get("limit");

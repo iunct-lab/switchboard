@@ -3,7 +3,7 @@ import type { Ask, AskAnswer, PendingApproval, TaskStopMark, TaskSummary, Worksp
 import { IssueLink } from "./BacklogOwner.tsx";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
-import { alwaysShown, askTaskId, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, fixWaitLine, fixWaitRows, hasChoices, isReplyAsk, issueOpenHref, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, waitRowTarget, type NeedsItem } from "../asks.ts";
+import { alwaysShown, askTaskId, answerButtons, askHead, askCardParts, carriesGrant, deferredLine, fixWaitLine, fixWaitRows, hasChoices, isReplyAsk, issueOpenLink, KIND_LABEL, needsItems, questionHead, takesReply, unlistedApprovals, waitersLine, waitingAskRows, waitRowTarget, type NeedsItem } from "../asks.ts";
 import { ago } from "../inProgress.ts";
 import { jstStamp } from "../time.ts";
 import { repliesFor } from "../presetReplies.ts";
@@ -95,7 +95,7 @@ function NeedsRow(props: Props & { item: NeedsItem }) {
   const lead = item.row ? item.row.lead : parts.question ?? a.reason;
   const taskId = item.asks.map(askTaskId).find((id) => id !== null) ?? null;
   const task = taskId ? props.tasks.find((x) => x.id === taskId) : undefined;
-  const href = taskId ? null : item.asks.map(issueOpenHref).find((h) => h !== null) ?? null;
+  const link = taskId ? null : item.asks.map(issueOpenLink).find((l) => l !== null) ?? null;
   const title = item.row ? item.row.title.text : a.task?.title ?? parts.title?.text ?? KIND_LABEL[a.kind];
   // the reason names a line made for a Task with no question of its own (返事待ち / 失敗); the rest are named by their kind
   const kinds = isReplyAsk(a) ? [a.reason ?? KIND_LABEL[a.kind]] : [...new Set(item.asks.map((x) => KIND_LABEL[x.kind]))];
@@ -181,10 +181,10 @@ function NeedsRow(props: Props & { item: NeedsItem }) {
           <button className="ghost link" onClick={() => props.onOpenTask(taskId)}>
             {t(home.needsOpenTalk)}
           </button>
-        ) : href ? (
-          <a className="ghost link" href={href} target="_blank" rel="noreferrer">
+        ) : link ? (
+          <IssueLink {...link} className="ghost link">
             {t(home.needsOpenIssue)}
-          </a>
+          </IssueLink>
         ) : (
           // a line with neither a Task nor an Issue (a daemon's notice): its card on the 判断待ち screen says what to do
           <button className="ghost link" onClick={props.onOpenAsks}>
@@ -325,7 +325,7 @@ export function FixWaitList(props: { asks: Ask[]; workspaces: Workspace[]; onOpe
                 </div>
               )}
               <div className="m fixwait-sent">
-                {a.rejected && t(home.fixWaitSent, { at: jstStamp(a.rejected.at) })} · {a.source.url ? <a href={a.source.url} target="_blank" rel="noreferrer">{a.source.label}</a> : a.source.label}
+                {a.rejected && t(home.fixWaitSent, { at: jstStamp(a.rejected.at) })} · {a.source.url ? <IssueLink workspaceId={a.workspace?.id ?? null} url={a.source.url}>{a.source.label}</IssueLink> : a.source.label}
               </div>
               {line && <div className="m fixwait-line">{line}</div>}
               {taskId && (

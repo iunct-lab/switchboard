@@ -115,3 +115,17 @@ test("resumeNow: a note goes as the trimmed text of the body; empty or blank sen
     Object.assign(g, saved);
   }
 });
+
+test("pinnedReports: the pins are read without the header's Workspace, so switching it does not hide them", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const saved = { fetch: g.fetch, localStorage: g.localStorage };
+  const urls: string[] = [];
+  g.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  g.fetch = async (url: string) => (urls.push(url), Response.json([]));
+  try {
+    expect(await api.pinnedReports()).toEqual([]);
+    expect(urls).toEqual(["/api/reports/pinned"]);
+  } finally {
+    Object.assign(g, saved);
+  }
+});

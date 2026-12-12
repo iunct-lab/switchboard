@@ -1,7 +1,7 @@
-import { BacklogPullRequestData, isWorkingStatus, type BacklogIssueData, type EventEnvelope, type OverviewBacklog, type OverviewChild, type OverviewNotable, type OverviewTurn, type Task, type TaskOverview } from "@switchboard/protocol";
+import { isWorkingStatus, type BacklogIssueData, type EventEnvelope, type OverviewBacklog, type OverviewChild, type OverviewNotable, type OverviewTurn, type Task, type TaskOverview } from "@switchboard/protocol";
 import { aimOf, criteria } from "./backlog-item.ts";
 import { withoutMarker } from "./backlog-merge.ts";
-import { issueRecord, shown, storedIssueHeads } from "./backlog-stored.ts";
+import { childPulls, issueRecord, shown, storedIssueHeads } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
 import { isAutomaticUserText } from "./evals.ts";
 
@@ -96,15 +96,12 @@ export function storedBacklogOf(db: Db, task: Task, events: EventEnvelope[]): Ov
   if (!ws || !source || !rec || !value) return null;
   const issue = { issue: value, fetchedAt: rec.fetchedAt };
   const heads = storedIssueHeads(db, ws);
-  const pulls = db.listBacklogRecords(source, "pull-request").flatMap((r) => {
-    const v = r.fetchState === "fetched" && r.remote ? BacklogPullRequestData.safeParse(r.remote) : null;
-    return v?.success ? [v.data] : [];
-  });
+  const pullsOf = childPulls(db, source);
   const children = value.subIssues.map((n) => ({
     number: n,
     title: heads.get(n)?.title ?? `#${n}`,
     closed: heads.get(n)?.state === "CLOSED",
-    pulls: pulls.filter((p) => p.closes.includes(n)).map((p) => ({ number: p.number, state: p.state })).sort((a, b) => a.number - b.number),
+    pulls: pullsOf(n),
   }));
   return backlogOf(issue, children, events);
 }

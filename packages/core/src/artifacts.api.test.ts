@@ -414,7 +414,7 @@ describe("pinned reports", () => {
     }
   });
 
-  test("the pinned list keeps one workspace when asked, and both when not", async () => {
+  test("the pinned list is every workspace's pins: the band does not follow the header's Workspace", async () => {
     const c1 = work("pin-ws1");
     const c2 = work("pin-ws2");
     core.db.insertTask(mk("tsk_pin_w1", c1, "ws_pin_1"));
@@ -429,13 +429,11 @@ describe("pinned reports", () => {
     core.db.setArtifactPinned(x.id, t);
     core.db.setArtifactPinned(y.id, t);
     const ids = async (q: string) => ((await j(await fetch(`${base}/api/reports/pinned${q}`))) as ArtifactRow[]).filter((r) => r.taskId === "tsk_pin_w1" || r.taskId === "tsk_pin_w2").map((r) => r.id);
-    expect(await ids("?workspaceId=ws_pin_1")).toEqual([x.id]);
-    expect(await ids("?workspaceId=ws_pin_2")).toEqual([y.id]);
     // Both pins get the same pinned_at, so the list orders them by id, which is random: compare sorted.
     expect((await ids("")).sort()).toEqual([x.id, y.id].sort());
   });
 
-  test("the reports list and the list of every artifact keep one workspace when asked, so a row pinned under a scope is in that scope's band", async () => {
+  test("the reports list and the list of every artifact keep one workspace when asked, and a row pinned under a scope is in the band whatever the scope", async () => {
     const c1 = work("list-ws1");
     const c2 = work("list-ws2");
     core.db.insertTask(mk("tsk_list_w1", c1, "ws_list_1"));
@@ -451,9 +449,9 @@ describe("pinned reports", () => {
       expect(await ids("&workspaceId=ws_list_2")).toEqual([y.id]);
       expect(await ids("")).toEqual([x.id, y.id].sort());
     }
-    // every row the scoped list shows is one the scoped band takes
+    // every row the scoped list shows can be pinned, and the band (which reads every workspace) then takes it
     for (const r of (await j(await fetch(`${base}/api/reports?limit=100&workspaceId=ws_list_1`))) as ArtifactRow[]) await send("POST", `/api/artifacts/${r.id}/pin`);
-    expect(mine((await j(await fetch(`${base}/api/reports/pinned?workspaceId=ws_list_1`))) as ArtifactRow[])).toEqual([x.id]);
+    expect(mine((await j(await fetch(`${base}/api/reports/pinned`))) as ArtifactRow[])).toEqual([x.id]);
   });
 });
 

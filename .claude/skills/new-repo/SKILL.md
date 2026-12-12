@@ -5,6 +5,8 @@ description: 新しいリポジトリを雛形から作り、GitHub 側（リポ
 
 # 新しいリポジトリを作る（雛形 → GitHub 側 → 初期コミット → 登録 → 開始条件 → 報告）
 
+このスキルが名指しする Switchboard のファイル（`docs/design/…`・`ops-kit/…`）は `$SWITCHBOARD_REPO_ROOT` の下にある（Task の作業フォルダは新しいリポジトリのフォルダのことがあり、相対のパスでは読めない）。
+
 何が要り、どこまで揃えば開始してよいかの正本は `docs/design/new-repo.md`（The three layers・Differences by purpose・What stays manual・Conditions to start）。ここは**それを実行する順番とコマンド**だけで、条件は写さない。雛形は `ops-kit/template/`（`ops-kit/README.md` の「Templates (new repositories)」にファイルとプレースホルダの表）。手順をスクリプトやデーモンのコードにしない。失敗しても作ったものを消さず、作ったものを報告して止まる（削除は人が行う）。
 
 前提: 自分は Switchboard の Task で、`$SWITCHBOARD_REPO_ROOT` が Switchboard のチェックアウトを指す。
@@ -23,7 +25,7 @@ description: 新しいリポジトリを雛形から作り、GitHub 側（リポ
 | Phase | 使うか。使うなら `ops-kit/fixtures/config-with-phase.json` の `phase` / `milestone` を `ops.config.json` に、`pbi.yml` に Phase の dropdown を足す。使わないなら何もしない |
 | テストの 3 コマンド | 型検査 `__TEST_TYPECHECK__` / 全体 `__TEST_ALL__`（`ci.yml` の `run:` にも入る。別の言語ならその step に書き換える）/ 1 件 `__TEST_ONE__` |
 | 互換の前提・動いている実物と反映の OK | `__COMPAT__` / `__LIVE_CHECK__` / `__DEPLOY_OK__`。用途ごとの違いは `docs/design/new-repo.md` の「Differences by purpose」の表から選ぶ |
-| 置き場所 | `<dir>` = `$(dirname "$SWITCHBOARD_REPO_ROOT")/<name>`（Switchboard のチェックアウトの隣） |
+| 置き場所 | `<dir>` = プロンプトが名指しする置き場所 `<place>/<name>`（「GitHub から追加」と同じ `reposDir`。プロンプトに無ければ利用者に聞く）。雛形の写し元 `$SWITCHBOARD_REPO_ROOT/ops-kit/template/` は変えない |
 | project-autoadd | `docs/design/new-repo.md` の「What stays manual」の 3 に従う。既定は置かない（PAT の登録と更新が要る。雛形に入っていて Project の変数があると動き、PAT が無いと失敗する）。置かないなら 3 で `.github/workflows/project-autoadd.yml` を消す。置くなら PAT をリポジトリのシークレットに登録する旨を 6 で報告する |
 | そのほか | `__KIT_REPO__`（Switchboard のリポジトリの `owner/name`）、`__TASK_CHECK__`、`__QUOTA_CHECK__`（この環境の値） |
 

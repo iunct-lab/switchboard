@@ -43,7 +43,7 @@ const groupTitle = (id: string) => t(settingsGroup(id).title);
  * changes (a partial PATCH /api/settings), so a value takes effect on the next use. The per-Task choices (mode, model,
  * budget, shadow for one Task) stay on the Home form; what is saved here is only what they start from.
  */
-export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n: number } | null; health: Health | null; workspaces: Workspace[]; clones: WorkspaceClone[]; onAddWorkspaceFromGithub: (repo: string, backlog: "github" | "switchboard", ownCopy: boolean, ownCopyOwner: string) => Promise<void>; onAddWorkspace: (path: string, backlog: "github" | "switchboard") => Promise<void>; onTaskStarted: (task: Task) => void; knowledgeRev: number; runnerOk: Set<RunnerId>; onRunners: (runners: RunnerInfo[]) => void; onError: (msg: string) => void }) {
+export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n: number } | null; health: Health | null; workspaces: Workspace[]; clones: WorkspaceClone[]; onAddWorkspaceFromGithub: (repo: string, backlog: "github" | "switchboard", ownCopy: boolean, ownCopyOwner: string) => Promise<void>; onAddWorkspace: (path: string, backlog: "github" | "switchboard") => Promise<void>; onTaskStarted: (task: Task) => void; onOpenTask: (id: string) => void; knowledgeRev: number; runnerOk: Set<RunnerId>; onRunners: (runners: RunnerInfo[]) => void; onError: (msg: string) => void }) {
   const [s, setS] = useState<SettingsResponse | null>(null);
   const [saving, setSaving] = useState(false);
   // 端末通知: the browser's permission is the only switch; asked for only from the button
@@ -414,7 +414,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
       </SettingsCard>
 
       <SettingsCard title={t(settings.release)} id="release" className="tunables">
-        <ReleasePanel />
+        <ReleasePanel onTaskStarted={props.onTaskStarted} onOpenTask={props.onOpenTask} />
         {/* how a new version is found and how far it goes by itself: saved like the other tunables, 既定に戻す puts the three back */}
         <NumberField label={t(settings.releaseCheckMinutes)} unit={t(settings.unitMinutes)} hint={t(settings.releaseCheckMinutesHint)} value={s.release.checkMinutes} def={d.release.checkMinutes} min={1} max={1440} disabled={saving} onSave={(v) => save({ release: { checkMinutes: v } })} />
         <ReleaseAutoFields release={s.release} defaults={d.release} disabled={saving} onSave={(release) => void save({ release })} />

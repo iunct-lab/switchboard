@@ -182,7 +182,7 @@ export function confirmDays(item: BacklogItem, now: number): number | null {
 /** What the Flow section says about waiting now (from the marks above): PBIs with a 期日 to come, and with a confirmation to answer. */
 export interface WaitSummary {
   until: { count: number; next: number | null };
-  confirm: { count: number; longest: { number: number; url: string; days: number } | null };
+  confirm: { count: number; longest: { workspaceId: string; number: number; url: string; days: number } | null };
 }
 
 /** Counts the open PBIs that carry a 期日 mark or a 確認待ち mark (same functions, same needs-decision exception); the longest wait ties to the smaller number. */
@@ -199,7 +199,7 @@ export function waitSummary(items: BacklogItem[], now: number): WaitSummary {
     if (days !== null) {
       out.confirm.count++;
       const l = out.confirm.longest;
-      if (!l || days > l.days || (days === l.days && item.number < l.number)) out.confirm.longest = { number: item.number, url: item.url, days };
+      if (!l || days > l.days || (days === l.days && item.number < l.number)) out.confirm.longest = { workspaceId: item.workspaceId, number: item.number, url: item.url, days };
     }
   }
   return out;

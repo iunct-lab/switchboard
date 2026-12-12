@@ -588,6 +588,12 @@ label.toggle.off { opacity: .45; cursor: default; }
 .backlog .backlog-report { margin: 0 0 8px 16px; }
 .backlog .sync[data-sync="conflict"], .backlog .sync[data-sync="error"] { color: var(--amber); }
 .backlog .backlog-syncline { margin: 0 0 4px 16px; overflow-wrap: anywhere; }
+.backlog .backlog-children { margin: 0 0 8px 16px; }
+.backlog .backlog-children .hint { margin: 0 0 2px; }
+/* a child Task row wraps its title and its Status · PR words; the title takes the room, the words wrap under it on a phone */
+.issue-row.child-task { flex-wrap: wrap; }
+.issue-row.child-task .issue-row-title { flex: 1 1 12em; }
+.issue-row.child-task .child-task-state { flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .backlog .backlog-editor { margin: 0 0 8px 16px; }
 .backlog .backlog-sync .backlog-editor { margin: 0 0 4px 16px; overflow-wrap: anywhere; }
 .backlog .backlog-sync .backlog-edit { color: var(--ink); font-size: 13px; }
@@ -693,7 +699,7 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 }
 .backlog .backlog-tile-detail { margin-top: 4px; min-width: 0; overflow-wrap: anywhere; }
 .backlog .backlog-tile .row .m { white-space: normal; }
-.backlog .backlog-tile-detail :is(.backlog-syncline, .backlog-report) { margin-left: 0; }
+.backlog .backlog-tile-detail :is(.backlog-syncline, .backlog-report, .backlog-children) { margin-left: 0; }
 /* a list row: one line of what matters; the title is 2 lines at most, the rest (opened with ▶) is indented under it */
 .backlog .backlog-listrow > .row.backlog-item { gap: 2px 12px; }
 .backlog .backlog-listrow > .row.backlog-item > .t { flex: 1 1 22em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
@@ -701,7 +707,7 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .backlog .backlog-row-detail .row { flex-wrap: wrap; justify-content: flex-start; gap: 2px 12px; }
 .backlog .backlog-row-facts:empty { display: none; }
 .backlog .backlog-row-facts button.link { text-align: left; }
-.backlog .backlog-row-detail :is(.backlog-syncline, .backlog-report, .backlog-editor) { margin-left: 0; }
+.backlog .backlog-row-detail :is(.backlog-syncline, .backlog-report, .backlog-children, .backlog-editor) { margin-left: 0; }
 .backlog .backlog-board-tabs { display: none; }
 /* by width only: a landscape phone 768px or wider keeps the columns. The stage tabs (only the strip scrolls) show
    one column at a time; a tile's title is 2 lines. */
@@ -1190,7 +1196,7 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .issue-page .md td, .issue-page .md th { min-width: 9em; overflow-wrap: normal; vertical-align: top; }
 .issue-title { margin: 4px 0; font-size: 16px; line-height: 1.4; }
 .issue-num { color: var(--ink3); font-weight: 400; }
-.issue-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; }
+.issue-facts, .issue-up { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; }
 .issue-facts .tag { margin-left: 0; font-size: 11px; }
 .issue-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .issue-labels .tag { margin-left: 0; }

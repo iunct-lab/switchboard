@@ -5,6 +5,7 @@ import { home } from "./i18n/home.ts";
 import { task as m } from "./i18n/task.ts";
 import { waitSpan, waitWhat } from "./taskList.ts";
 import { overviewRows } from "./taskOverview.ts";
+import { issueLinkTarget, type IssueRef } from "./issueLink.ts";
 
 /**
  * The tab a Task opens on: 「いま」 for one that waits on the person or is on hold (the lanes 要対応 and 待機中), the
@@ -58,8 +59,8 @@ export function askJobRows(ask: Pick<Ask, "conditions">, jobs: TaskOverview["job
   return rows;
 }
 
-/** Where a step of the way opens: a Task of the app (its screen), or a page outside (a PR, an Issue: a new tab). */
-export type ChainLink = { taskId: string } | { url: string };
+/** Where a step of the way opens: a Task of the app (its screen), or an Issue or PR (`issueLinkTarget`: the Issue's page in the app, a PR on GitHub). */
+export type ChainLink = { taskId: string } | { issue: IssueRef };
 
 /** One step of the way, as a line: its words, and where it opens with the button's words (null = it opens nowhere). */
 export interface ChainRow {
@@ -96,15 +97,26 @@ function waitWord(key: string, label: string): string {
 /** A page outside opens only when it is a web address: a stored value that is anything else opens nowhere. */
 const webUrl = (url: string | null): string | null => (url !== null && /^https?:\/\//i.test(url) ? url : null);
 
-function stepRow(step: ChainStep, i: number, now: number): ChainRow {
+/**
+ * An Issue step's place: the Issue's page in the app when the Task's workspace and the number are known (the number from the
+ * step, else the url's), a PR or a web address stays on GitHub; null when the step opens nowhere.
+ */
+function issueStep(workspaceId: string | null, number: number | undefined, url: string | null): ChainLink | null {
+  const ref: IssueRef = { workspaceId, number, url: webUrl(url) ?? "" };
+  return ref.url || issueLinkTarget(ref).kind === "app" ? { issue: ref } : null;
+}
+
+function stepRow(step: ChainStep, i: number, now: number, workspaceId: string | null): ChainRow {
   const key = `${i}:${step.kind}`;
   switch (step.kind) {
     case "task":
       return { key, text: t(m.chainTask, { title: step.title, state: laneWord(step.state), span: waitSpan(now - step.since) }), link: { taskId: step.taskId }, linkLabel: t(m.chainOpen) };
     case "wait": {
       const what = waitWord(step.wait.key, step.wait.label);
-      const url = webUrl(step.url);
-      return { key, text: t(m.chainWaiting, { what, span: waitSpan(now - step.wait.since) }), link: url ? { url } : null, linkLabel: url ? t(m.chainOpen) : null };
+      // an Issue's wait (`issue#<n>`) opens by its number, also with no url (a backlog kept here)
+      const issueOf = /^issue#(\d+)$/.exec(step.wait.key);
+      const link = issueStep(workspaceId, issueOf ? Number(issueOf[1]) : undefined, step.url);
+      return { key, text: t(m.chainWaiting, { what, span: waitSpan(now - step.wait.since) }), link, linkLabel: link ? t(m.chainOpen) : null };
     }
     case "job": {
       const state = step.position !== null ? t(m.chainJobQueued, { n: step.position }) : jobStateWord(step.status);
@@ -113,14 +125,13 @@ function stepRow(step: ChainStep, i: number, now: number): ChainRow {
     case "holder":
       return { key, text: step.title ? t(m.chainHolderTask, { name: step.name, title: step.title }) : t(m.chainHolder, { name: step.name }), link: step.taskId ? { taskId: step.taskId } : null, linkLabel: step.taskId ? t(m.chainOpen) : null };
     case "ask": {
-      const url = webUrl(step.url);
-      const link = step.taskId ? { taskId: step.taskId } : url ? { url } : null;
+      const link = step.taskId ? { taskId: step.taskId } : issueStep(workspaceId, undefined, step.url);
       return { key, text: t(m.chainAsk), link, linkLabel: link ? t(m.chainToAsk) : null };
     }
     case "pbi": {
-      const url = webUrl(step.url);
+      const link = issueStep(workspaceId, step.number, step.url);
       const text = step.status === null ? t(m.chainPbiNoStatus, { n: step.number, title: step.title, unchecked: step.unchecked }) : t(m.chainPbi, { n: step.number, title: step.title, status: step.status, unchecked: step.unchecked });
-      return { key, text, link: url ? { url } : null, linkLabel: url ? t(m.chainToPbi) : null };
+      return { key, text, link, linkLabel: link ? t(m.chainToPbi) : null };
     }
     case "end":
       return { key, text: step.why === "unknown" ? t(m.chainEndUnknown) : step.why === "loop" ? t(m.chainEndLoop) : t(m.chainEndDepth), link: null, linkLabel: null };
@@ -132,16 +143,16 @@ function stepRow(step: ChainStep, i: number, now: number): ChainRow {
  * source on top: a step is worded from its kind and values, and opens where its `taskId` or `url` says, nowhere else.
  * The line under them is the Task itself, stopped on the wait.
  */
-export function chainRows(chains: WaitChain[], now: number): ChainBlock[] {
+export function chainRows(chains: WaitChain[], now: number, workspaceId: string | null): ChainBlock[] {
   return chains.map((c) => {
     const label = c.steps.find((s) => s.kind === "wait")?.wait.label ?? c.key;
-    return { key: c.key, rows: [...c.steps].reverse().map((s, i) => stepRow(s, i, now)), self: t(m.chainSelf, { what: waitWord(c.key, label) }) };
+    return { key: c.key, rows: [...c.steps].reverse().map((s, i) => stepRow(s, i, now, workspaceId)), self: t(m.chainSelf, { what: waitWord(c.key, label) }) };
   });
 }
 
 /** The ways that start from the PBI the Task ran (`from: "pbi"`), as lines; the Task's own waits' ways are `chainRows` of the rest. */
-export function pbiHoldRows(chains: WaitChain[], now: number): ChainBlock[] {
-  return chainRows(chains.filter((c) => c.from === "pbi"), now);
+export function pbiHoldRows(chains: WaitChain[], now: number, workspaceId: string | null): ChainBlock[] {
+  return chainRows(chains.filter((c) => c.from === "pbi"), now, workspaceId);
 }
 
 /** A wait the person is asked about because it did not go as it should (the mark of the question, as the daemon made it). */
@@ -172,7 +183,7 @@ const CAUSE_WORD: Record<string, () => string> = { slow: () => t(m.oddSlow), "id
  * how long the Task has waited and, when the stop's `usual` has records for that kind, how long it usually takes. Empty =
  * none of the Task's questions is such a wait.
  */
-export function oddWaits(asks: Ask[], task: Pick<Task, "id" | "waits">, now: number, mark?: Pick<TaskStopMark, "usual"> | null, chains: WaitChain[] = []): OddWait[] {
+export function oddWaits(asks: Ask[], task: Pick<Task, "id" | "waits"> & Partial<Pick<Task, "workspaceId">>, now: number, mark?: Pick<TaskStopMark, "usual"> | null, chains: WaitChain[] = []): OddWait[] {
   return asks
     .filter((x) => x.task?.id === task.id && x.state === "open" && x.needs === "person" && (x.wait?.unexpected || x.id.startsWith("waitover:") || x.id.startsWith("waitmet:")))
     .map((a) => {
@@ -182,7 +193,7 @@ export function oddWaits(asks: Ask[], task: Pick<Task, "id" | "waits">, now: num
       const met = a.id.startsWith("waitmet:") && !rec;
       const since = u?.since ?? rec?.since ?? (met ? a.at : undefined);
       const time = since === undefined ? null : u ? t(m.oddTime, { waited: waitSpan(now - since), usual: waitSpan(u.medianMs) }) : t(m.oddTimeOnly, { waited: waitSpan(now - since) });
-      const first = key === null ? undefined : chainRows(chains.filter((c) => c.key === key), now)[0]?.rows.find((r) => r.link !== null && !("taskId" in r.link && r.link.taskId === task.id));
+      const first = key === null ? undefined : chainRows(chains.filter((c) => c.key === key), now, task.workspaceId ?? null)[0]?.rows.find((r) => r.link !== null && !("taskId" in r.link && r.link.taskId === task.id));
       const odd = a.wait?.unexpected;
       return {
         askId: a.id,

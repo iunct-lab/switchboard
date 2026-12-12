@@ -13,6 +13,11 @@ describe("which page Insights opens from the header", () => {
     expect(insightsOpen("a", [])).toBeNull(); // every pin was unpinned
     expect(insightsOpen(null, ["a", "b"])).toBeNull(); // the list was the last screen
   });
+
+  test("a page pinned under another workspace (outside the header's scope) is still the page the header opens", () => {
+    // the band reads every pin, not the header's workspace, so the pinned ids include the other workspace's report
+    expect(insightsOpen("w2", ["w1", "w2"])).toBe("w2");
+  });
 });
 
 describe("the band above Insights", () => {

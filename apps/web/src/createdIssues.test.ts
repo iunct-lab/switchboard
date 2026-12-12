@@ -21,6 +21,11 @@ test("a Task that opened no Issue shows no section", () => {
   expect(html([])).toBe("");
 });
 
+test("the Issue's number opens its page in the app, in the row's workspace", () => {
+  expect(html([row(5, "依頼", "request", null)])).toContain('href="/backlog/ws_meta/5"');
+  expect(html([row(6, "依頼", "request", null, "ws_other")])).toContain('href="/backlog/ws_other/6"');
+});
+
 test("one request: PBI にする and 直行で直す", () => {
   const req = row(6001, "要望: 一覧を更新順に並べる", "request", { stage: "request" });
   const h = html([req]);

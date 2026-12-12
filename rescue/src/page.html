@@ -21,6 +21,7 @@
   select { width: 100%; font-size: 13px; text-overflow: ellipsis; }
   ul { list-style: none; margin: 0; padding: 0; } li { padding: 6px 0; border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); overflow-wrap: anywhere; } li:first-child { border-top: 0; }
   .dim { opacity: .65; font-size: 12px; }
+  .do-target { outline: 3px solid #e0a800; outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -351,8 +352,21 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") refresh();
   poll();
 });
-refresh();
-loadTmp();
+// #do=<id> (Switchboard's links to a remedy) only scrolls to that button and marks it; it never presses it.
+// The ids are named from outside the page (the web's remedyAction URLs), so renaming one breaks those links.
+const DO_TARGETS = ["restart", "rollback", "tmp-clean"];
+function showDoTarget() {
+  for (const e of document.querySelectorAll(".do-target")) e.classList.remove("do-target");
+  const m = /^#do=(.+)$/.exec(location.hash);
+  if (!m || !DO_TARGETS.includes(m[1])) return;
+  const b = $(m[1]);
+  if (!b) return;
+  b.classList.add("do-target");
+  b.scrollIntoView({ block: "center" });
+}
+window.addEventListener("hashchange", showDoTarget);
+// after the first render of both (the layout they fill decides where the button sits)
+Promise.allSettled([refresh(), loadTmp()]).then(showDoTarget);
 poll();
 </script>
 </body>

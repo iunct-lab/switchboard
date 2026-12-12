@@ -4,6 +4,7 @@ import { api } from "../api/index.ts";
 import { interventionRows, populationLine, reasonRows, unknownLine } from "../interventions.ts";
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
+import { IssueLink } from "./BacklogOwner.tsx";
 
 /**
  * 介入（直近 7 日 / 30 日）: how often a person had to step in (approve, decide, restart), against the period before, and
@@ -95,10 +96,10 @@ export function Interventions(props: { inView: (workspaceId: string | null) => b
               {[...r.links.map((l) => ({ l, period: "now" })), ...r.linksBefore.map((l) => ({ l, period: "before" }))].map(({ l, period }) => (
                 <span key={`${period}:${l.taskId}:${l.at}`} className="m" data-evidence={period}>
                   {period === "before" ? t(m.evidenceBefore) : ""}
-                  {l.url && l.issue !== null && (
-                    <a href={l.url} target="_blank" rel="noreferrer">
+                  {l.issue !== null && (l.url || l.workspaceId !== null) && (
+                    <IssueLink workspaceId={l.workspaceId} number={l.issue} url={l.url ?? ""}>
                       #{l.issue}
-                    </a>
+                    </IssueLink>
                   )}{" "}
                   <button className="ghost link" title={l.evidence} onClick={() => props.onOpenTask(l.taskId)}>
                     Task

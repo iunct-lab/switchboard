@@ -63,6 +63,7 @@ try {
   const dialogs: string[] = [];
   let interceptionError: unknown;
   let statusAsks = 0;
+  let posts = 0; // every POST the page sends
   const call = (method: string, params: object = {}): Promise<any> => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
   ws.onmessage = (event) => {
     const m = JSON.parse(String(event.data));
@@ -77,6 +78,7 @@ try {
       })().catch((e) => { interceptionError = e; });
     }
     if (m.method === "Network.requestWillBeSent" && new URL(m.params.request.url).pathname.endsWith("/api/status")) statusAsks++;
+    if (m.method === "Network.requestWillBeSent" && m.params.request.method === "POST") posts++;
     if (m.method === "Page.javascriptDialogOpening") { dialogs.push(m.params.message); void call("Page.handleJavaScriptDialog", { accept: true }); }
   };
   const evaluate = async (expression: string) => (await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
@@ -103,6 +105,23 @@ try {
   assert(tmpSmall === 0, `${tmpSmall} button(s) are shorter than 44px with the disk section listed`);
   // tmp-clean and tmp-force are not pressed: the bundle reads this host's real /tmp; bun test rescue removes on a fake one
   say(`disk at 390px: "${await evaluate(`document.getElementById("disk-usage").textContent`)}", sweeps: "${await evaluate(`[...document.querySelectorAll("#sweeps li")].map((li) => li.textContent).join(" / ")`)}", "${await evaluate(`document.getElementById("tmp-usage").textContent`)}", first: "${await evaluate(`document.querySelector("#tmp-list li").textContent`)}", button: "${await evaluate(`document.getElementById("tmp-clean").textContent`)}", force: "${await evaluate(`document.getElementById("tmp-force").textContent`)}"`);
+
+  // #do=<id> scrolls to that button and marks it, and presses nothing: no POST, no dialog
+  await call("Network.enable");
+  const postsBefore = posts;
+  const dialogsBeforeDo = dialogs.length;
+  // a fresh load with the hash (the way a Switchboard link opens the page), not a fragment-only change of the open page
+  await call("Page.navigate", { url: "about:blank" });
+  await call("Page.navigate", { url: `${base}/#do=tmp-clean` });
+  await until(() => evaluate(`document.getElementById("tmp-clean").classList.contains("do-target")`), "#do=tmp-clean marks the button");
+  const inView = await evaluate(`(() => { const r = document.getElementById("tmp-clean").getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`);
+  assert(inView, "#do=tmp-clean did not scroll the button into view");
+  await call("Page.navigate", { url: `${base}/#do=stop` }); // a fragment-only change (hashchange); not a target: the mark from the last hash goes
+  await until(() => evaluate(`document.querySelectorAll(".do-target").length === 0`), "#do=stop marks nothing");
+  await Bun.sleep(300); // a refresh or the tab's load after the hash change, while the page is idle
+  assert(posts === postsBefore, `opening #do= sent ${posts - postsBefore} POST(s)`);
+  assert(dialogs.length === dialogsBeforeDo, `opening #do= opened ${dialogs.length - dialogsBeforeDo} dialog(s)`);
+  say(`do hash: #do=tmp-clean marks #tmp-clean (do-target) and scrolls it into view; #do=stop marks nothing; ${posts - postsBefore} POST, ${dialogs.length - dialogsBeforeDo} dialogs`);
 
   await evaluate(`document.getElementById("rollback").click()`);
   assert((await until(() => health(port), "v1 back", 30_000)).version === "v1", "rollback did not bring v1 up");

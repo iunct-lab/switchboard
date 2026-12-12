@@ -43,6 +43,9 @@ function madeUpPbi(marks = true): RawPbi {
   };
 }
 
+// `withSwitchboardTasks` gives the PBI without its workspace; the flow sets it, so the fixtures here do too.
+const inW = (p: ReturnType<typeof withSwitchboardTasks>) => ({ ...p, workspaceId: "w" });
+
 describe("flow", () => {
   test("stages of a closed PBI", () => {
     const f = flowOfPbi(madeUpPbi(), at("08:50"));
@@ -333,7 +336,7 @@ describe("switchboard tasks", () => {
     const pr = (number: number, mergedSec: number, comments: RawComment[] = []): StoredFlowPr => ({ number, createdAt: sec(1), mergedAt: sec(mergedSec), comments, closes: [] });
     const merged = [pr(5, 40, [{ createdAt: sec(20), body: "[codex] review" }, { createdAt: sec(21), body: "[claude] review" }]), pr(6, 90)];
     const of = (n: number, sp: number, closedSec: number) =>
-      withSwitchboardTasks({ pbi: { repo: "o/r", number: n, title: "", url: "", storyPoints: sp, closedAt: sec(closedSec), stages: {}, userWaitMs: 0, reviewRounds: [], tasks: null, process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [n] }, db.sqlite, ["w"], bundles);
+      inW(withSwitchboardTasks({ pbi: { repo: "o/r", number: n, title: "", url: "", storyPoints: sp, closedAt: sec(closedSec), stages: {}, userWaitMs: 0, reviewRounds: [], tasks: null, process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [n] }, db.sqlite, ["w"], bundles));
     const rows = byProcess([of(7, 2, 100), of(8, 3, 100), of(9, 5, 100), of(10, 1, 100), of(11, 1, 100)], merged, new Set([5, 77]));
     expect(rows.map((r) => r.process)).toEqual(["p0-pipeline", "p3-bundle"]); // a type with no PBI is left out
     expect(rows[0]).toMatchObject({ process: "p0-pipeline", pbis: 2, few: true });
@@ -345,10 +348,10 @@ describe("switchboard tasks", () => {
     // the cost per SP is of the PBIs that have Story Points only; a type whose Tasks were not read has no cost, not $0
     const noSp = withSwitchboardTasks({ pbi: { repo: "o/r", number: 10, storyPoints: null, closedAt: sec(100), process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [10] }, db.sqlite, ["w"], bundles);
     db.insertLedger({ taskId: "p10", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 100, billedUsd: 100, billing: "console", source: "api", ts: 2000 } as never);
-    const withCost = withSwitchboardTasks({ pbi: { repo: "o/r", number: 10, storyPoints: null, closedAt: sec(100), process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [10] }, db.sqlite, ["w"], bundles);
+    const withCost = inW(withSwitchboardTasks({ pbi: { repo: "o/r", number: 10, storyPoints: null, closedAt: sec(100), process: null, startAt: null, mainAt: null, prs: [] } as never, issues: [10] }, db.sqlite, ["w"], bundles));
     expect(byProcess([of(11, 1, 100), withCost], [], null)[0]).toMatchObject({ process: "p0-pipeline", costUsd: 100, costPerSp: 0, storyPoints: 1 });
     expect(noSp.tasks!.costUsd).toBe(0);
-    const unread = withSwitchboardTasks({ pbi: { repo: "o/r", number: 11, storyPoints: 1, closedAt: sec(100), process: null, tasks: null, startAt: null, mainAt: null, prs: [] } as never, issues: [11] }, null, ["w"]);
+    const unread = inW(withSwitchboardTasks({ pbi: { repo: "o/r", number: 11, storyPoints: 1, closedAt: sec(100), process: null, tasks: null, startAt: null, mainAt: null, prs: [] } as never, issues: [11] }, null, ["w"]));
     expect(byProcess([unread], [], null)[0]).toMatchObject({ process: null, costUsd: null, costPerSp: null });
   });
 
@@ -358,7 +361,7 @@ describe("switchboard tasks", () => {
     db.insertTask(task("t1", "#7 Task に分解: PBI", 7, "w", "to-tasks"));
     db.insertTask(task("c1", "#8 実装: Task", 8, "w", "complete")); // a Task's number, not the PBI's
     const read = { pbi: { repo: "o/r", number: 7, title: "", url: "", storyPoints: 3, closedAt: "", stages: {}, userWaitMs: 0, reviewRounds: [], tasks: null } as never, issues: [7, 8] };
-    const p = withSwitchboardTasks(read, db.sqlite, ["w"]);
+    const p = inW(withSwitchboardTasks(read, db.sqlite, ["w"]));
     expect(p.tasks).toMatchObject({ count: 5, implementLaunches: 3 });
     const once = { ...p, number: 9, tasks: { ...p.tasks!, implementLaunches: 1 } };
     expect(launchShare([p, once, { ...p, number: 10, tasks: null }])).toEqual({ repeated: 1, known: 2 });
@@ -698,6 +701,7 @@ describe("flow view", () => {
       expect(v.current.stages.close).toEqual({ p50: 50 * MIN, p90: 90 * MIN, count: 2 });
       expect(v.previous.stages.close.p50).toBe(10 * MIN);
       expect(v.slowest.map((p) => p.number)).toEqual([20, 10]); // longest first, current period only
+      expect(v.slowest.map((p) => p.workspaceId)).toEqual([s.list[0]!.id, s.list[0]!.id]); // each row names its workspace (the link to its Backlog page)
       expect(v.slowest[0]!.url).toBe("https://github.com/o/r/issues/20");
     } finally {
       s.done();

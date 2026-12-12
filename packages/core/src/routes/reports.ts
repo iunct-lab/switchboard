@@ -18,11 +18,8 @@ export function reportsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | "c
       const o = acrossQuery(new URL(req.url), sc.db);
       return typeof o === "string" ? sc.bad(o) : sc.json(sc.db.listArtifactsAcross({ ...o, htmlOnly: true }));
     },
-    // The pinned reports, in the order they were pinned. `workspaceId` keeps one workspace's Tasks; absent, every one.
-    "/api/reports/pinned": (req) => {
-      const workspaceId = new URL(req.url).searchParams.get("workspaceId") || undefined;
-      return sc.json(sc.db.listPinnedReports(workspaceId));
-    },
+    // The pinned reports, in the order they were pinned, from every workspace (the band does not follow the header's Workspace).
+    "/api/reports/pinned": () => sc.json(sc.db.listPinnedReports()),
     // A read-only query of the tables and columns a report may read. The body is `{ sql, params? }`. The answer is
     // `{ columns, rows }` (each row an array in the order of `columns`), or `{ error }` with 400, 403 or 500, with 422 and `limit` (time, rows, bytes or memory) when the query is over a limit,
     // or with 429 when too many queries already wait.

@@ -53,7 +53,7 @@ export const autoRunner = (sc: Pick<ServerContext, "settings" | "db" | "adapterM
  * A `prompt` given as a function is written for the runner the Task starts on (known only here, after 上限のときの代わり),
  * and again for its shadow's runner.
  */
-export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "settings" | "adapterMap" | "decidedRunner" | "autoRunner" | "tasks" | "attachments" | "createRouted">, req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string }): Promise<{ task: Task } | { error: string; status: number }> => {
+export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "settings" | "adapterMap" | "decidedRunner" | "autoRunner" | "tasks" | "attachments" | "createRouted">, req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; cwd?: string; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string }): Promise<{ task: Task } | { error: string; status: number }> => {
   const meta = req.ws ?? sc.metaWorkspace();
   if (!meta) return { error: "meta workspace がありません", status: 409 };
   if (!existsSync(meta.path)) return { error: "workspace directory does not exist", status: 409 };
@@ -82,7 +82,7 @@ export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "s
   const permissionMode = mode && !sc.tasks.checkPermissionMode(runner, mode) && !sc.adapterMap.get(runner)?.permissionModes?.find((m) => m.value === mode)?.danger ? mode : "";
   const budgetUsd = own?.budgetUsd;
   const input = {
-    workspaceId: meta.id, cwd: meta.path, runner, title: req.title, prompt: typeof req.prompt === "function" ? req.prompt(runner) : req.prompt, ...(typeof req.prompt === "function" ? { promptFor: req.prompt } : {}), attachmentIds: req.attachmentIds, scheduleId: req.scheduleId,
+    workspaceId: meta.id, cwd: req.cwd ?? meta.path, runner, title: req.title, prompt: typeof req.prompt === "function" ? req.prompt(runner) : req.prompt, ...(typeof req.prompt === "function" ? { promptFor: req.prompt } : {}), attachmentIds: req.attachmentIds, scheduleId: req.scheduleId,
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(permissionMode ? { permissionMode } : {}),

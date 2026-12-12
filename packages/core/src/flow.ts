@@ -86,7 +86,7 @@ export function prRecord(p: RawPr): FlowPrRecord {
   return { number: p.number, reviews: p.comments.filter((c) => REVIEW.test(c.body)).length };
 }
 
-export function flowOfPbi(raw: RawPbi, requestCreatedAt: string | null): Omit<FlowPbi, "tasks" | "process" | "repo" | "url"> {
+export function flowOfPbi(raw: RawPbi, requestCreatedAt: string | null): Omit<FlowPbi, "tasks" | "process" | "repo" | "url" | "workspaceId"> {
   const tasks = raw.subIssues;
   // A PR can close several sibling Tasks; count it once.
   const prs = [...new Map(tasks.flatMap((t) => t.pullRequests).map((p) => [p.number, p])).values()];
@@ -169,7 +169,7 @@ export function repoOfRemote(url: string): string | null {
   return m ? m[1]!.toLowerCase() : null;
 }
 
-export type FlowRead = { pbi: FlowPbi; issues: number[] };
+export type FlowRead = { pbi: Omit<FlowPbi, "workspaceId">; issues: number[] };
 
 async function graphql(gh: GhRunner, cwd: string, query: string, vars: Record<string, string> = {}): Promise<any> {
   const args = ["api", "graphql", "-f", `query=${query}`, ...Object.entries(vars).flatMap(([k, v]) => ["-f", `${k}=${v}`])];
@@ -385,7 +385,7 @@ export function backlogGrowth(counts: GrowthCounts[], deferred: Array<{ endedAt:
  * the one a bundle Task's PRs are kept from; null = none is read. A bundle Task is counted in full on each PBI it took (its cost is
  * the PBI's too); `byProcess` counts it once per process.
  */
-export function withSwitchboardTasks(read: FlowRead, db: Database | null, workspaceIds: string[], bundles: ReturnType<typeof bundleTasks> = [], prRepo: string | null = read.pbi.repo): FlowPbi {
+export function withSwitchboardTasks(read: FlowRead, db: Database | null, workspaceIds: string[], bundles: ReturnType<typeof bundleTasks> = [], prRepo: string | null = read.pbi.repo): Omit<FlowPbi, "workspaceId"> {
   if (!db) return read.pbi;
   const rows = tasksOfIssues(db, read.issues, workspaceIds);
   const implementLaunches = rows.filter((r) => r.stageIssue === read.pbi.number && r.stageAction === "complete").length;
@@ -536,7 +536,7 @@ export async function flowView(gh: GhRunner, workspaces: FlowWorkspace[], db: Db
       for (const [i, w] of mine.entries()) for (const k of WEEK_COUNTS) weeks[i]![k] += w[k];
       const ids = ws.map((w) => w.id);
       const bundles = db ? bundleTasks(db.sqlite, ids) : [];
-      const groupPbis = reads.map((r) => withSwitchboardTasks(r, db?.sqlite ?? null, ids, bundles, prRepo));
+      const groupPbis = reads.map((r) => ({ ...withSwitchboardTasks(r, db?.sqlite ?? null, ids, bundles, prRepo), workspaceId: ws[0]!.id }));
       pbis.push(...groupPbis);
       const judged = flowOutliers(db?.sqlite ?? null, ids, ws[0]!.id, records.repository, records, groupPbis, now);
       if (judged) {

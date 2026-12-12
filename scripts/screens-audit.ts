@@ -54,6 +54,9 @@ const SELECT_ONE = afterRows("[data-select]", "document.querySelector('[data-sel
 /** The first row ticked, then the PR-after-daemon button, which opens its confirmation; 「始める」 is not pressed. */
 const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...document.querySelectorAll('[data-select]')]) { b.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelector('[data-select-drive]:not([disabled])')) break; b.click(); } document.querySelector('[data-select-drive]:not([disabled])')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('dialog[data-drive-confirm][open]')) throw new Error('the drive confirmation did not open (no PBI with exactly one Task in this data)');`);
 
+/** The Backlog row with the most child Tasks (the `Task d/t` count), opened: its child Tasks show under it. A list with none throws. */
+const OPEN_MOST_CHILDREN = afterRows(".backlog-listrow", `let best = null; let most = 0; for (const r of document.querySelectorAll('.backlog-listrow')) { const n = Number(/\\/(\\d+)/.exec(r.querySelector('.num')?.textContent ?? '')?.[1] ?? 0); if (n > most) { most = n; best = r; } } if (!best) throw new Error('no PBI with child Tasks in this data'); best.querySelector('[data-open-row]').click(); for (let i = 0; i < 100 && !document.querySelector('.child-task'); i++) await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('.child-task')) throw new Error('the child Tasks did not show');`);
+
 /** The Tasks list: on a phone it is behind the 一覧 button (the rail opens), on a PC the column is already there. */
 const OPEN_LIST = afterRows(".rail-tasks", "const b = document.querySelector('.rail-tasks'); if (getComputedStyle(b).display !== 'none') { b.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('.rail.open')) throw new Error('the list did not open'); }");
 
@@ -88,6 +91,7 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
     { name: "backlog-bundle-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_BUNDLE_CONFIRM },
     { name: "backlog-drive-selected", path: "/backlog", layout: "list" as const, prepare: SELECT_ONE },
     { name: "backlog-drive-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_DRIVE_CONFIRM },
+    { name: "backlog-list-children", path: "/backlog", layout: "list" as const, prepare: OPEN_MOST_CHILDREN },
     ...(issue ? [{ name: "backlog-issue", path: `/backlog/${encodeURIComponent(issue.workspaceId)}/${issue.number}` }] : []),
     { name: "resources", path: "/resources" },
     { name: "schedules", path: "/schedules" },

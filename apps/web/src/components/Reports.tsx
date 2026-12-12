@@ -16,7 +16,7 @@ const SHOWN = 5;
  * — newest first, opened in place with the same sandboxed body as a Task's 成果物 tab; × removes with 元に戻す,
  * and a row leads to its Task's 成果物 tab. The words typed filter on the daemon, so rows not read yet are found too.
  */
-export function Reports(props: { /** The header's Workspace scope (null = all): the list shows what the band of pinned reports shows, so a report pinned here appears in the band. */ workspaceScope: string | null; scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; openId?: string; onOpenTask: (taskId: string, artifactId: string) => void; onError: (msg: string) => void; /** a report was pinned, unpinned or removed here: Insights' band is read again */ onPinsChanged?: () => void }) {
+export function Reports(props: { /** The header's Workspace scope (null = all). The band of pinned reports is not scoped, so a report pinned here appears in the band whatever the scope. */ workspaceScope: string | null; scope: "reports" | "all"; onScope: (scope: "reports" | "all") => void; openId?: string; onOpenTask: (taskId: string, artifactId: string) => void; onError: (msg: string) => void; /** a report was pinned, unpinned or removed here: Insights' band is read again */ onPinsChanged?: () => void }) {
   const [rows, setRows] = useState<ReportRow[] | null>(null);
   const [more, setMore] = useState(false);
   const [shown, setShown] = useState(SHOWN);

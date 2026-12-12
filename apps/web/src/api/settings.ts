@@ -1,4 +1,4 @@
-import type { CustomRunner, ModelCandidates, RunnerInfo, Settings, SettingsPatch } from "@switchboard/protocol";
+import type { CustomRunner, ModelCandidates, RemedyOp, RunnerInfo, Settings, SettingsPatch } from "@switchboard/protocol";
 import { saveDevelopSelf } from "../composeDetails.ts";
 import { req } from "./request.ts";
 
@@ -20,6 +20,8 @@ export const settingsApi = {
     if (typeof localStorage !== "undefined" && typeof saved.developSelf === "boolean") saveDevelopSelf(localStorage, saved.developSelf);
     return saved;
   },
+  /** 対処の登録・外す (`Settings.remedies`): only this error key is sent; `op` null removes its remedy. */
+  setRemedy: (key: string, op: RemedyOp | null) => req<SettingsResponse>("/api/settings", { method: "PATCH", body: JSON.stringify({ remedies: { [key]: op } }) }),
   /** 「CLI の表を読む」: the installed CLIs' models neither listed nor hidden, or why a table could not be read. Reads the tables (the claude executable is about 240 MB), so only on the button. */
   modelCandidates: () => req<ModelCandidates>("/api/settings/model-candidates"),
 };

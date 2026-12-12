@@ -1,5 +1,5 @@
 import { createContext, Fragment, useContext, useEffect, useRef, useState } from "react";
-import type { Artifact, Backlog as BacklogData, BacklogAction, BacklogIssueDetail, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, BacklogSyncInfo, Task, Workspace } from "@switchboard/protocol";
+import type { Artifact, Backlog as BacklogData, BacklogAction, BacklogIssueDetail, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, BacklogSyncInfo, Task, Workspace } from "@switchboard/protocol";
 import { resolveScope, type Scope } from "../scope.ts"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { api } from "../api/index.ts";
 import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, heldEditName, syncSummary, draftKey, editOf, formAfterRead, GUARANTEE_A, githubSyncText, heldIssueText, loadDraft, savedWords, syncLine, textDraftKey, valueText, workspaceErrorGuide, type EditForm } from "../backlogSync.ts";
@@ -17,6 +17,7 @@ import { BundleDoor, BundleHoldLine, useBundleHolds } from "./BundleSection.tsx"
 import { WorkspaceTag } from "./ui.tsx";
 import { SelectBar, SelectBox, Selection } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask, Overlap } from "./BacklogOwner.tsx";
+import { ChildTasks } from "./ChildTasks.tsx";
 import { jstDateTime } from "../time.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
@@ -748,6 +749,19 @@ export function ItemFacts(props: { item: BacklogItem; now: number; onOpenTask: (
  */
 export function ItemDetail(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; starting: number | null; onStart: (pbi: number) => void; onOpenTask: (id: string) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { item: i } = props;
+  // the children are read when the row opens, and only for a PBI that has any (the list does not carry them)
+  const hasChildren = (i.tasks?.total ?? 0) > 0;
+  const [children, setChildren] = useState<{ read: BacklogIssuePage["children"] | null; failed: string | null }>({ read: null, failed: null });
+  useEffect(() => {
+    if (!hasChildren) return;
+    let live = true;
+    setChildren({ read: null, failed: null });
+    api.backlogIssuePage(i.workspaceId, i.number).then(
+      (d) => live && setChildren({ read: d.page?.children ?? [], failed: null }),
+      (e: unknown) => live && setChildren({ read: null, failed: e instanceof Error ? e.message : String(e) }),
+    );
+    return () => { live = false; };
+  }, [hasChildren, i.workspaceId, i.number]);
   return (
     <>
       <div className="backlog-syncline">
@@ -755,6 +769,16 @@ export function ItemDetail(props: { item: BacklogItem; items: BacklogItem[]; aut
       </div>
       {/* the screen the PBI decided, as a question's mockups; nothing without a **画面イメージ** line */}
       <Mockups list={i.mockups} />
+      {hasChildren && (
+        children.failed ? <div className="hint backlog-children">{t(m.readFailedWith, { error: children.failed })}</div>
+        : children.read === null ? <div className="hint backlog-children">{t(m.loading)}</div>
+        : children.read.length > 0 && (
+          <div className="backlog-children">
+            <div className="hint">{t(m.pageChildren)}</div>
+            <ChildTasks workspaceId={i.workspaceId} pbiUrl={i.url} children={children.read} />
+          </div>
+        )
+      )}
       {i.stage === "in-progress" && i.report && (
         <div className="backlog-report">
           <div className="hint">{t(m.reportAt, { at: jstDateTime(Date.parse(i.report.at)) })}</div>

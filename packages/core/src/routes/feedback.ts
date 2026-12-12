@@ -1,5 +1,5 @@
 import { FeedbackInput, type RunnerId } from "@switchboard/protocol";
-import { buildFixPrompt, fixTitle } from "../feedback.ts";
+import { buildFixPrompt, buildInvestigatePrompt, fixTitle, investigateTitle } from "../feedback.ts";
 import { workspaceBrief } from "../brief.ts";
 import { localForgeOf } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
@@ -7,7 +7,7 @@ import { DEV_FLOW_OFF, otherRepo } from "../server/helpers.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 
 /** The routes under /api/feedback. */
-export function feedbackRoutes(sc: Pick<ServerContext, "bad" | "db" | "backlogReads" | "startRequestTask" | "json" | "settings" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "startMetaTask" | "adapterMap">): Routes {
+export function feedbackRoutes(sc: Pick<ServerContext, "bad" | "db" | "backlogReads" | "startRequestTask" | "json" | "settings" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "startMetaTask" | "adapterMap" | "upstreamFor">): Routes {
   return {
     "/api/feedback": {
       POST: async (req) => {
@@ -21,6 +21,21 @@ export function feedbackRoutes(sc: Pick<ServerContext, "bad" | "db" | "backlogRe
         const meta = sc.metaWorkspace();
         // no meta workspace: startMetaTask answers 409; the brief only needs one to exist
         if (!meta) return sc.bad("meta workspace がありません", 409);
+        // an error is Switchboard's own: always the meta workspace, and not gated by developSelf (the Task makes no PR).
+        // Its permanent fix follows startRequestTask's rule: without developSelf the request is the person's to file upstream.
+        if (parsed.data.mode === "investigate") {
+          const when = new Date();
+          // the form is left empty: the request the Task writes goes in it, not the raw error (which stays inside the prompt's fence)
+          const upstream = sc.backlogReads(meta) ? undefined : sc.upstreamFor(meta, "");
+          const r = await sc.startMetaTask({
+            kind: "investigate",
+            ws: meta,
+            title: investigateTitle(parsed.data.text),
+            prompt: (runner: RunnerId) => buildInvestigatePrompt({ text: parsed.data.text, when, screen: parsed.data.screen, upstream, runner }),
+            attachmentIds: parsed.data.attachmentIds,
+          });
+          return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
+        }
         const ws = parsed.data.workspaceId ? sc.db.getWorkspace(parsed.data.workspaceId) : meta;
         if (!ws) return sc.bad("workspace not found", 404);
         if (!sc.backlogReads(ws)) return sc.bad(ws.devFlow === false ? DEV_FLOW_OFF : sc.DEVELOP_SELF_OFF, 409);

@@ -58,10 +58,10 @@ export function bottleneckLine(view: FlowView): string | null {
 }
 
 /** A PBI of the slowest list: the sum of its known stages and the stage that took longest. */
-export function slowRow(p: FlowPbi): { number: number; title: string; url: string; total: string; longest: string } {
+export function slowRow(p: FlowPbi): { workspaceId: string; number: number; title: string; url: string; total: string; longest: string } {
   const known = STAGES.flatMap((st) => (p.stages[st] === null || p.stages[st] === undefined ? [] : [[st, p.stages[st]!] as const]));
   const top = known.reduce<(typeof known)[number] | null>((a, b) => (a && a[1] >= b[1] ? a : b), null);
-  return { number: p.number, title: p.title, url: p.url, total: known.length ? span(known.reduce((s, [, v]) => s + v, 0)) : "—", longest: top ? `${STAGE_LABEL[top[0]]} ${span(top[1])}` : "—" };
+  return { workspaceId: p.workspaceId, number: p.number, title: p.title, url: p.url, total: known.length ? span(known.reduce((s, [, v]) => s + v, 0)) : "—", longest: top ? `${STAGE_LABEL[top[0]]} ${span(top[1])}` : "—" };
 }
 
 /** One Story Points row of a repository's table: the implementation's median with its p25–p75, and the other medians (a dash when unknown). */

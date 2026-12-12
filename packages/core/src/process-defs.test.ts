@@ -271,3 +271,11 @@ test("conditions: entryConditions gives runner, review, reviewer, task and backl
   expect(entryConditions({ runner: "codex", review: "same", local: true })).toEqual({ runner: "codex", review: "same", reviewer: "codex", task: "in", backlog: "app" });
   expect(entryConditions({ runner: "custom:sample", review: "other", local: false })).toEqual({ review: "other", task: "in", backlog: "github" });
 });
+
+test("otherRepoRules: CI is local by default, and Actions is only what a repository turned on, so the old 'Actions does not start' reading is gone", () => {
+  const other = { meta: "/work/switchboard", setup: { config: false, kit: [], copies: [] } };
+  const rules = otherRepoRules(other, { merges: true });
+  expect(rules).not.toContain("Actions が始まらない");
+  expect(rules).toContain("CI は既定でローカル CI で、Actions は入れたリポジトリでだけ動く");
+  expect(rules).toContain("始まらないときは判定がローカル CI の pass を数えるので");
+});

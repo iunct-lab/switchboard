@@ -8,6 +8,7 @@ import { ArtifactBody } from "./Artifacts.tsx";
 import { DeviceAuth } from "./DeviceAuth.tsx";
 import { WaitGroups, type WaitFailure } from "./WaitGroups.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
+import type { IssueRef } from "../issueLink.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
@@ -17,7 +18,7 @@ import { WorkspaceTag } from "./ui.tsx";
 import { asksInScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
-import { askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenHref, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
+import { askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
 /** The 「次回も使う」 form of a card: the range, target, conditions and expiry, and what would be saved. */
 function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setForm: Dispatch<SetStateAction<PolicyForm | null>>; policy: PolicyInput | undefined; answerText: string }) {
@@ -228,28 +229,18 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
       </div>
       {x.unblocks.length + x.waiting.length > 0 && (
         <div className="hint ask-unblocks-list">
-          {unblockLinks([...x.unblocks, ...x.waiting]).map((u) =>
-            u.href ? (
-              <a key={u.number} href={u.href} target="_blank" rel="noreferrer">
-                #{u.number} {u.title}
-              </a>
-            ) : (
-              <span key={u.number}>
-                #{u.number} {u.title}
-              </span>
-            ),
-          )}
+          {unblockLinks([...x.unblocks, ...x.waiting], x.workspace?.id ?? null).map((u) => (
+            <IssueLink key={u.number} workspaceId={u.workspaceId} number={u.number} url={u.url}>
+              #{u.number} {u.title}
+            </IssueLink>
+          ))}
         </div>
       )}
       {/* what it is about and the question, before the answer buttons: a card read from its buttons up */}
       {parts.title && (
         <div className="ask-title">
-          {waitCardPage(x) ? (
-            <IssueLink {...waitCardPage(x)!}>{parts.title.text}</IssueLink>
-          ) : parts.title.href ? (
-            <a href={parts.title.href} target="_blank" rel="noreferrer">
-              {parts.title.text}
-            </a>
+          {waitCardPage(x) ?? parts.title.link ? (
+            <IssueLink {...(waitCardPage(x) ?? parts.title.link!)}>{parts.title.text}</IssueLink>
           ) : (
             parts.title.text
           )}
@@ -319,10 +310,8 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
             <div key={f.label} className="ask-fact">
               <dt>{f.label}</dt>
               <dd>
-                {f.href ? (
-                  <a href={f.href} target="_blank" rel="noreferrer">
-                    {f.value}
-                  </a>
+                {f.link ? (
+                  <IssueLink {...f.link}>{f.value}</IssueLink>
                 ) : (
                   f.value
                 )}
@@ -338,7 +327,7 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
 
 /**
  * The lines of a stalled queue's notice (queueStall.ts), on Home's card and on the notice's card here: what waits for the
- * person, each opening its Task (else its Issue), then what holds the queue, each opening its PR / Issue in a new tab.
+ * person, each opening its Task (else its Issue), then what holds the queue, each opening its Issue's page here (a PR on GitHub).
  */
 export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; shown?: number; onOpenAsks?: () => void }) {
   const { person, more, holders } = stallRows(props.ask, { shown: props.shown });
@@ -361,10 +350,8 @@ export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; s
             <button className="ghost link" onClick={() => props.onOpenTask(r.taskId!)}>
               {t(hm.stallOpenTask)}
             </button>
-          ) : r.href ? (
-            <a href={r.href} target="_blank" rel="noreferrer">
-              {t(hm.stallOpenIssue)}
-            </a>
+          ) : r.link ? (
+            <IssueLink {...r.link}>{t(hm.stallOpenIssue)}</IssueLink>
           ) : (
             r.openAsks &&
             props.onOpenAsks && (
@@ -387,11 +374,7 @@ export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; s
             <WorkspaceTag ws={r.workspace} />
             {r.text}
           </span>
-          {r.href && (
-            <a href={r.href} target="_blank" rel="noreferrer">
-              {t(hm.stallOpen)}
-            </a>
-          )}
+          {r.link && <IssueLink {...r.link}>{t(hm.stallOpen)}</IssueLink>}
         </div>
       ))}
     </div>
@@ -401,12 +384,14 @@ export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; s
 /** Where a question's card leads to, as links (not answers): the Task's conversation and the Issue, each once however many questions share it. */
 function AskLinks(props: { asks: Ask[]; onOpenTask: (id: string) => void }) {
   const tasks = new Map<string, string>();
-  const issues = new Set<string>();
+  const issues = new Map<string, IssueRef>();
   for (const x of props.asks) {
     const id = askTaskId(x);
     if (id && !tasks.has(id)) tasks.set(id, x.task?.title ?? id);
-    const href = issueOpenHref(x);
-    if (href) issues.add(href);
+    const link = issueOpenLink(x);
+    // by workspace and number: a backlog kept here gives every Issue the url ""
+    const key = link ? `${link.workspaceId ?? ""}#${link.number}:${link.url}` : "";
+    if (link && !issues.has(key)) issues.set(key, link);
   }
   if (tasks.size === 0 && issues.size === 0) return null;
   return (
@@ -416,10 +401,10 @@ function AskLinks(props: { asks: Ask[]; onOpenTask: (id: string) => void }) {
           {tasks.size > 1 ? `${t(m.seeTaskTalk)}: ${title}` : t(m.seeTaskTalk)}
         </button>
       ))}
-      {[...issues].map((href) => (
-        <a key={href} className="ghost link" href={href} target="_blank" rel="noreferrer">
+      {[...issues].map(([url, link]) => (
+        <IssueLink key={url} {...link} className="ghost link">
           {t(m.openIssue)}
-        </a>
+        </IssueLink>
       ))}
     </div>
   );

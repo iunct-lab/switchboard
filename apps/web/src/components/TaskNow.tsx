@@ -8,16 +8,14 @@ import { task as m } from "../i18n/task.ts";
 import { OverviewReader, refreshOutcome, unchangedMessage } from "../taskOverview.ts";
 import { askJobRows, chainRows, nowRows, oddWaits, pbiHoldRows, type ChainBlock, type ChainRow } from "../taskNow.ts";
 import { TaskAsks } from "./TaskAsks.tsx";
+import { IssueLink } from "./BacklogOwner.tsx";
 
 /** One step's open button: a Task of the app opens on its own screen, a page outside in a new tab; none when the step opens nowhere. */
 function OpenLink(props: { row: ChainRow; onOpenTask?: (id: string) => void }) {
   const { link, linkLabel } = props.row;
   if (!link || !linkLabel) return null;
-  return "taskId" in link ? (
-    <button className="ghost link" onClick={() => props.onOpenTask?.(link.taskId)}>{linkLabel}</button>
-  ) : (
-    <a className="link" href={link.url} target="_blank" rel="noreferrer noopener">{linkLabel}</a>
-  );
+  if ("issue" in link) return <IssueLink {...link.issue} className="link">{linkLabel}</IssueLink>;
+  return <button className="ghost link" onClick={() => props.onOpenTask?.(link.taskId)}>{linkLabel}</button>;
 }
 
 /** One way as the lines with the source on top, and the line of the Task itself under them. */
@@ -93,9 +91,9 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
   const odds = oddWaits(asks, props.task, now, props.stopMark, o?.chains);
   // the way to what holds it: for a Task on hold, and for one the person is asked about for a wait that did not go as it should
   const own = (o?.chains ?? []).filter((c) => c.from === "task");
-  const chains = taskLane(props.task, props.stopMark ?? undefined, now) === "waits" || odds.length > 0 ? chainRows(own, now) : [];
+  const chains = taskLane(props.task, props.stopMark ?? undefined, now) === "waits" || odds.length > 0 ? chainRows(own, now, props.task.workspaceId) : [];
   // the way from the wait of the PBI the Task ran (the app's records, never the summary's sentences)
-  const pbiHold = pbiHoldRows(o?.chains ?? [], now);
+  const pbiHold = pbiHoldRows(o?.chains ?? [], now, props.task.workspaceId);
   return (
     <div className="task-now" hidden={props.hidden}>
       {/* the shown one of the two tells the screen whether its one-press replies stand beside a question's choices */}

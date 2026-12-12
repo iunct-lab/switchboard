@@ -1,3 +1,4 @@
+import { issueLinkTarget } from "./issueLink.ts";
 import { describe, expect, test } from "bun:test";
 import type { Ask, AskBatch } from "@switchboard/protocol";
 import { createElement } from "react";
@@ -7,7 +8,7 @@ import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
 import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { asksInScope } from "./scope.ts";
-import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenHref, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
+import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
   id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null,
@@ -178,11 +179,11 @@ test("askFacts: every fact is there, a null one says 不明; the recommendation 
   );
   const by = Object.fromEntries(full.map((f) => [f.label, f]));
   expect(by["対象リポジトリ"]!.value).toBe("switchboard");
-  expect(by["PBI"]).toEqual({ label: "PBI", value: "#3 PBI: 判断待ち", href: "https://github.com/o/r/issues/3" });
+  expect(by["PBI"]).toEqual({ label: "PBI", value: "#3 PBI: 判断待ち", link: { workspaceId: "ws", number: 3, url: "https://github.com/o/r/issues/3" } });
   expect(by["Task"]!.value).toBe("#3 実装");
   expect(by["選択肢"]!.value).toBe("A: 置き換える\nB: 新しい画面");
   expect(by["推奨と根拠"]!.value).toBe("A — 画面を増やさない");
-  expect(by["元の記録"]).toEqual({ label: "元の記録", value: "#9 の ## 判断待ち", href: "https://github.com/o/r/issues/9" });
+  expect(by["元の記録"]).toEqual({ label: "元の記録", value: "#9 の ## 判断待ち", link: { workspaceId: "ws", url: "https://github.com/o/r/issues/9" } });
   expect(askFacts(ask({ recommendation: { choice: "A", why: "" } })).find((f) => f.label === "推奨と根拠")!.value).toBe("A");
   // a question tool's check: its options carry ` (Recommended)`, so no 推奨と根拠 that would say 不明
   const q = { header: null, question: "PR #1 をマージしてよいか", options: [{ label: "マージする (Recommended)", description: null }], multiSelect: false };
@@ -480,7 +481,7 @@ test("askCardParts: the PBI (else the Task) as the title, the question above, kn
   expect(some.question).toBe("どちらにするか");
   expect(some.facts.map((f) => f.label)).toEqual(["Task", "停止理由", "元の記録"]);
   const withPbi = askCardParts(ask({ pbi: { number: 3, title: "PBI: 判断待ち", url: "https://github.com/o/r/issues/3" }, task: { id: "tk", title: "#3 実装" } }));
-  expect(withPbi.title).toEqual({ text: "#3 PBI: 判断待ち", href: "https://github.com/o/r/issues/3" });
+  expect(withPbi.title).toEqual({ text: "#3 PBI: 判断待ち", link: { workspaceId: null, number: 3, url: "https://github.com/o/r/issues/3" } });
 });
 
 test("askCardParts: a notice the person confirms has its content and what confirming does unfolded, not among the folded facts; a notice with nothing to confirm keeps them as facts", () => {
@@ -513,20 +514,27 @@ test("questionHead: a short question whole; a long one cut at six lines or about
   expect(Array.from(emoji.head).at(-3)).toBe("😀");
 });
 
-test("unblockLinks / issueOpenHref: an Issue with no url (a workspace without GitHub sync) gets no link; one with a url keeps it", () => {
+test("the PBI links of a card and of its unblock list open the app's page of the Ask's workspace", () => {
+  const a = ask({ workspace: { id: "ws_a", name: "a" }, pbi: { number: 3, title: "PBI", url: "https://github.com/o/r/issues/3" }, unblocks: [{ number: 4, title: "次", url: "https://github.com/o/r/issues/4" }] });
+  expect(issueLinkTarget(askCardParts(a).title!.link!)).toEqual({ kind: "app", path: "/backlog/ws_a/3", workspaceId: "ws_a", number: 3 });
+  expect(issueLinkTarget(unblockLinks(a.unblocks, "ws_a")[0]!)).toEqual({ kind: "app", path: "/backlog/ws_a/4", workspaceId: "ws_a", number: 4 });
+  expect(issueLinkTarget(issueOpenLink(ask({ route: "issue", workspace: { id: "ws_a", name: "a" }, issue: { number: 5, url: "https://github.com/o/r/issues/5" } }))!)).toEqual({ kind: "app", path: "/backlog/ws_a/5", workspaceId: "ws_a", number: 5 });
+});
+
+test("unblockLinks / issueOpenLink: an Issue is a link in the Ask's workspace, with its number; a route of none has none", () => {
   const unblocks = [
     { number: 1, title: "local", url: "" },
     { number: 2, title: "remote", url: "https://github.com/o/r/issues/2" },
   ];
-  expect(unblockLinks(unblocks)).toEqual([
-    { number: 1, title: "local", href: null },
-    { number: 2, title: "remote", href: "https://github.com/o/r/issues/2" },
+  expect(unblockLinks(unblocks, "ws_a")).toEqual([
+    { workspaceId: "ws_a", number: 1, title: "local", url: "" },
+    { workspaceId: "ws_a", number: 2, title: "remote", url: "https://github.com/o/r/issues/2" },
   ]);
-  expect(issueOpenHref(ask({ route: "issue", issue: { number: 1, url: "" } }))).toBeNull();
-  expect(issueOpenHref(ask({ route: "issue", issue: { number: 2, url: "https://github.com/o/r/issues/2" } }))).toBe("https://github.com/o/r/issues/2");
+  expect(issueOpenLink(ask({ route: "issue", workspace: { id: "ws_a", name: "a" }, issue: { number: 1, url: "" } }))).toEqual({ workspaceId: "ws_a", number: 1, url: "" });
+  expect(issueOpenLink(ask({ route: "issue", workspace: null, issue: { number: 2, url: "https://github.com/o/r/issues/2" } }))).toEqual({ workspaceId: null, number: 2, url: "https://github.com/o/r/issues/2" });
   // a decision answered on the backlog: its Issue is the link to open
-  expect(issueOpenHref(ask({ kind: "decision", route: "backlog", issue: { number: 3, url: "https://github.com/o/r/issues/3" } }))).toBe("https://github.com/o/r/issues/3");
-  expect(issueOpenHref(ask({ route: "none", issue: { number: 2, url: "https://github.com/o/r/issues/2" } }))).toBeNull();
+  expect(issueOpenLink(ask({ kind: "decision", route: "backlog", workspace: { id: "ws_a", name: "a" }, issue: { number: 3, url: "https://github.com/o/r/issues/3" } }))).toEqual({ workspaceId: "ws_a", number: 3, url: "https://github.com/o/r/issues/3" });
+  expect(issueOpenLink(ask({ route: "none", issue: { number: 2, url: "https://github.com/o/r/issues/2" } }))).toBeNull();
 });
 
 test("question tool card: the answer area has no 「次回も使う」 form, and the first question's text is not said again in its fieldset (the card has it once, line breaks kept)", () => {
@@ -569,7 +577,7 @@ test("askRows: the questions of one PBI are one row; the same number in another 
   const rows = askRows(asks);
   expect(rows.map((r) => [r.key, r.asks.length])).toEqual([["w1:pbi:822", 6], ["w2:pbi:822", 1], ["ask:n1", 1], ["ask:n2", 1]]);
   expect(rows[0]!.kinds).toEqual(["confirmation", "stop"]);
-  expect(rows[0]!.title).toEqual({ text: "#822 PBI 822", href: "https://github.com/o/r/issues/822" });
+  expect(rows[0]!.title).toEqual({ text: "#822 PBI 822", link: { workspaceId: "w1", number: 822, url: "https://github.com/o/r/issues/822" } });
   expect(rows[2]!.title).toEqual({ text: "お知らせ 1" });
   // a notice whose content is unknown still names what it is
   expect(askRows([ask({ id: "n0", kind: "notice", question: null })])[0]!.title.text).toBe(KIND_LABEL.notice);

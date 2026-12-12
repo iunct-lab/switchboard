@@ -27,6 +27,8 @@ import { loginRoute, runnerLoginLabel, sessionLabel, sessionRefreshDelay, STUCK_
 import { drainBanner, newVersionLink, rebuildLink, releaseRereadMs, rescueLink, type ReleaseStatus } from "./release.ts";
 import { archiveBanner } from "./archive.ts";
 import { uplinkSkippedBanner } from "./machine.ts";
+import { InvestigateButton } from "./components/InvestigateButton.tsx";
+import { ErrorRemedy } from "./components/ErrorRemedy.tsx";
 import { watchHealth } from "./healthWatch.ts";
 import { Backlog } from "./components/Backlog.tsx";
 import { IssuePage } from "./components/IssuePage.tsx";
@@ -139,9 +141,9 @@ export function App() {
     addEventListener(OPEN_FEEDBACK_EVENT, onOpen);
     return () => removeEventListener(OPEN_FEEDBACK_EVENT, onOpen);
   }, []);
-  // the header's Insights: the page looked at last while it is still pinned in this scope, else the list (a failed read is the list)
+  // the header's Insights: the page looked at last while it is still pinned (in any Workspace), else the list (a failed read is the list)
   const openInsights = async () => {
-    const ids = await api.pinnedReports(scope ?? undefined).then((rows) => rows.map((r) => r.id), () => []);
+    const ids = await api.pinnedReports().then((rows) => rows.map((r) => r.id), () => []);
     setView({ name: "evals", page: insightsOpen(readLastPage((k) => localStorage.getItem(k)), ids) ?? undefined });
   };
   // 改善要望にする: the daemon drafts the request from the task's evaluations; the dialog opens with it
@@ -520,6 +522,11 @@ export function App() {
     setTasks((prev) => upsertSummary(prev, task));
     setDetails((prev) => (prev[task.id] ? { ...prev, [task.id]: { ...prev[task.id]!, task } } : prev));
   }, [reader]);
+  /** A Task a banner's 「調査を頼む」 started: into the list and the open detail, then on screen. */
+  const startedTask = useCallback((task: Task) => {
+    upsertTask(task);
+    openTask(task.id);
+  }, [upsertTask, openTask]);
   // Archived Tasks are read only when the rail asks to show them; Home leaves them out
   const live = useMemo(() => tasks.filter((t) => t.archivedAt === null), [tasks]);
   // The last stop of each Task: read again when a stop candidate (a stopped Task not 確認済み) comes or moves status
@@ -725,11 +732,13 @@ export function App() {
       {health?.archive && (
         <div className="banner error archive-failed" role="alert">
           <span>{archiveBanner(health.archive)}</span>
+          <InvestigateButton row={{ kind: "archive", text: archiveBanner(health.archive) }} screen={screenLabel(view, currentTask)} onStarted={startedTask} onOpen={openTask} /><ErrorRemedy text={archiveBanner(health.archive)} />
         </div>
       )}
       {uplinkSkippedBanner(health?.uplinkSkipped) && (
         <div className="banner error uplink-skipped" role="alert">
           <span>{uplinkSkippedBanner(health?.uplinkSkipped)}</span>
+          <InvestigateButton row={{ kind: "uplink", text: uplinkSkippedBanner(health?.uplinkSkipped) ?? "" }} screen={screenLabel(view, currentTask)} onStarted={startedTask} onOpen={openTask} /><ErrorRemedy text={uplinkSkippedBanner(health?.uplinkSkipped) ?? ""} />
         </div>
       )}
       {drain && (
@@ -755,10 +764,14 @@ export function App() {
 
       {error && (
         <div className="banner error" role="alert">
-          {error}
-          <button className="ghost" onClick={() => setError(null)}>
-            {t(home.close)}
-          </button>
+          <span>{error}</span>
+          {/* one group at the right, as the other bands keep their buttons */}
+          <span>
+            <InvestigateButton row={{ kind: "error", text: error }} screen={screenLabel(view, currentTask)} onStarted={startedTask} onOpen={openTask} /><ErrorRemedy text={error} />
+            <button className="ghost" onClick={() => setError(null)}>
+              {t(home.close)}
+            </button>
+          </span>
         </div>
       )}
 
@@ -900,7 +913,7 @@ export function App() {
             onTaskStarted={(task) => {
               upsertTask(task);
               openTask(task.id);
-            }} knowledgeRev={knowledgeRev} runnerOk={runnerOk} onRunners={(runners) => setHealth((h) => (h ? { ...h, runners } : h))} onError={setError} />}
+            }} onOpenTask={openTask} knowledgeRev={knowledgeRev} runnerOk={runnerOk} onRunners={(runners) => setHealth((h) => (h ? { ...h, runners } : h))} onError={setError} />}
           </>
         )}
       </div>

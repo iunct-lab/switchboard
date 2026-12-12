@@ -811,3 +811,42 @@ describe("every choice id", () => {
     }
   }, 60000);
 });
+
+describe("remedies", () => {
+  test("settings: remedies take only the fixed operations, a bad value leaves the saved ones as they were", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-remedies-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0 });
+    const b = `http://${"127.0.0.1"}:${c.server.port}`;
+    const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const saved = async () => (await fetch(`${b}/api/settings`).then(j)).remedies;
+    try {
+      expect(await saved()).toEqual({});
+      // (a) a command string, an object, and an empty key are refused, and nothing is saved
+      expect((await patch({ remedies: { k: "rm -rf /" } })).status).toBe(400);
+      expect((await patch({ remedies: { k: { op: "daemon-restart" } } })).status).toBe(400);
+      expect((await patch({ remedies: { "": "daemon-restart" } })).status).toBe(400);
+      expect(await saved()).toEqual({});
+      // (b) a fixed operation is saved as its value
+      expect((await patch({ remedies: { k: "rescue-tmp-clean" } })).status).toBe(200);
+      expect(await saved()).toEqual({ k: "rescue-tmp-clean" });
+      // (c) null removes that key
+      expect((await patch({ remedies: { k: null } })).status).toBe(200);
+      expect(await saved()).toEqual({});
+      // (d) another key's save does not remove the key already there
+      expect((await patch({ remedies: { a: "daemon-restart" } })).status).toBe(200);
+      expect((await patch({ remedies: { b: "rescue-restart" } })).status).toBe(200);
+      expect(await saved()).toEqual({ a: "daemon-restart", b: "rescue-restart" });
+      // (e) with remedies saved, a refused value (a key over 500 characters, an unknown operation) leaves them as they were
+      expect((await patch({ remedies: { ["x".repeat(501)]: "daemon-restart" } })).status).toBe(400);
+      expect((await patch({ remedies: { a: "rescue-reset-db" } })).status).toBe(400);
+      expect(await saved()).toEqual({ a: "daemon-restart", b: "rescue-restart" });
+      expect((await patch({ remedies: { ["x".repeat(500)]: "daemon-restart" } })).status).toBe(200);
+      // (f) the whole field's null goes back to no remedies
+      expect((await patch({ remedies: null })).status).toBe(200);
+      expect(await saved()).toEqual({});
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  }, 20000);
+});

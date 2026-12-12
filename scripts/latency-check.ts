@@ -2,7 +2,8 @@
  * bun scripts/latency-check.ts [--file-request] — hours (JST) of the last 24 hours in which GET /api/health took over
  * 2 s five times or more, with the routes that took longest in that hour (docs/design/ops-metrics.md "API の所要時間").
  * Exit 0 = no slow hour / 1 = some / 2 = cannot tell (no database, no table, unreadable). Read-only: api_requests is read
- * through bun:sqlite readonly, and only ts / method / route / ms.
+ * through bun:sqlite readonly, and only ts / method / route / ms, plus daemon_runs.started_at. A GET /api/health within
+ * STARTUP_MS after a daemon start is not counted: the delay right after a restart or promotion is not a stall.
  *
  * --file-request (the daily schedule): on exit 1 also file one request with a fixed title, or comment on the open
  * request with that title (scripts/file-request.ts). The exit code is the same with or without it.
@@ -15,6 +16,7 @@ import { commentRequest, FILE_DEPS, type FileDeps, fileRequest } from "./file-re
 
 export const SLOW_MS = 2000;
 export const SLOW_PER_HOUR = 5;
+export const STARTUP_MS = 60_000;
 export const TOP_ROUTES = 5;
 export const WINDOW_MS = 24 * 3_600_000;
 const HEALTH = "/api/health";
@@ -45,14 +47,18 @@ function jstHour(ts: number): string {
 /** The hours of the last 24 with SLOW_PER_HOUR or more slow health checks, newest first. */
 export function slowHours(db: Database, now = Date.now()): SlowHour[] {
   const rows = db.query("SELECT ts, method, route, ms FROM api_requests WHERE ts >= ?").all(now - WINDOW_MS) as Array<{ ts: number; method: string; route: string; ms: number }>;
+  const starts = (db.query("SELECT started_at FROM daemon_runs WHERE started_at >= ?").all(now - WINDOW_MS - STARTUP_MS) as Array<{ started_at: number }>).map((s) => s.started_at);
+  const sinceStart = (ts: number) => starts.some((s) => ts - s >= 0 && ts - s < STARTUP_MS);
   const byHour = new Map<string, { slow: number; maxMs: number; routes: Map<string, RouteLoad> }>();
   for (const r of rows) {
     const key = jstHour(r.ts);
     const h = byHour.get(key) ?? { slow: 0, maxMs: 0, routes: new Map() };
     byHour.set(key, h);
     if (r.method === "GET" && r.route === HEALTH) {
-      if (r.ms > SLOW_MS) h.slow++;
-      h.maxMs = Math.max(h.maxMs, r.ms);
+      if (!sinceStart(r.ts)) {
+        if (r.ms > SLOW_MS) h.slow++;
+        h.maxMs = Math.max(h.maxMs, r.ms);
+      }
       continue;
     }
     const k = `${r.method} ${r.route}`;

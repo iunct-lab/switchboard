@@ -69,6 +69,11 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
           if (!sc.adapterMap.has(runner as RunnerId)) return sc.bad(`runner "${runner}" is not installed`);
           next.autoResume[runner] = true;
         }
+        // Remedies: each key takes one fixed operation (the zod enum refuses anything else); null removes that key
+        for (const [key, op] of Object.entries(data.remedies ?? {})) {
+          if (op === null) delete next.remedies[key];
+          else next.remedies[key] = op;
+        }
         // Amazon Bedrock: only a runner whose adapter has `bedrockModel` can be switched; null goes back to its own login
         for (const [runner, v] of Object.entries(data.bedrock ?? {})) {
           if (v === null) {

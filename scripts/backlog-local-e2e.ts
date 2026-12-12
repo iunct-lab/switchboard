@@ -170,19 +170,17 @@ try {
   await call("Log.enable");
   await call("Page.enable");
 
-  // (1) 設定: the path, 「GitHub と連携しない」, 追加
+  // (1) 設定: the path, the backlog box left on (its default), 追加
   await openHome();
-  check("the GitHub-less box is off by default", (await evaluate(`(${localBox}).checked`)) === false);
+  check("the GitHub-less box is on by default", (await evaluate(`(${localBox}).checked`)) === true);
   await evaluate(`(() => { const e = ${pathField}; e.focus(); e.select(); })()`);
   await call("Input.insertText", { text: repo });
-  await press(localBox, "GitHub と連携しない");
-  await until(() => evaluate(`(${localBox}).checked`), "the box checked");
   await shot("1-home-add");
   await press(`[...(${addCard})?.querySelectorAll('button') ?? []].find(b => b.textContent.trim() === '追加')`, "追加");
   ws = await until(() => core!.db.listWorkspaces().find((w) => w.path === repo), "the workspace registered");
   check("the workspace is registered without GitHub", ws.backlog === "switchboard" && core!.db.getWorkspaceBacklogSource(ws.id)?.service === "switchboard", ws);
-  await until(async () => (await evaluate(`(${pathField}).value`)) === "" && (await evaluate(`(${localBox}).checked`)) === false, "the form cleared");
-  check("after adding, the path and the box are cleared", true);
+  await until(async () => (await evaluate(`(${pathField}).value`)) === "" && (await evaluate(`(${localBox}).checked`)) === true, "the form cleared");
+  check("after adding, the path is cleared and the box is back on", true);
 
   // (2) a request through the kit → the Backlog lists it under 要望のまま
   const made = await kit("create", "--title", "要望: ローカルで回す", "--label", "type:request", "--body-file", bodyFile("req.md", "## 要望\nGitHub 無しで回したい\n\n## 出典\n- 誰の言葉: エージェント\n- いつ: E2E"));

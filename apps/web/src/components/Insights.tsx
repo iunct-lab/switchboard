@@ -10,7 +10,7 @@ import { insights as m } from "../i18n/insights.ts";
 type EvalsProps = ComponentProps<typeof Evals>;
 
 /**
- * Insights with its band of pinned reports on top (no band when none is pinned in the header's Workspace). A pinned
+ * Insights with its band of pinned reports on top (no band when none is pinned; the header's Workspace does not narrow it). A pinned
  * report opened from the band is the whole screen below the band, in the same body as a Task's 成果物; otherwise the
  * Insights screen as it was, with the band above it.
  */
@@ -21,24 +21,23 @@ export function Insights(props: Omit<EvalsProps, "lead" | "onPinsChanged"> & { p
   const [pinsRev, setPinsRev] = useState(0);
   useEffect(() => {
     let live = true;
-    api.pinnedReports(workspaceScope ?? undefined).then(
+    api.pinnedReports().then(
       (r) => live && setPins(r),
       () => live && setPins([]),
     );
     return () => {
       live = false;
     };
-  }, [workspaceScope, pinsRev]);
+  }, [pinsRev]);
 
   const pageRow = page !== null && pins !== null ? (pins.find((r) => r.id === page) ?? null) : null;
-  // a page that is not pinned in this scope (unpinned, removed, another Workspace) is the list: the view itself goes back to
+  // a page that is not pinned (unpinned, removed) is the list: the view itself goes back to
   // the list without a history entry, so back does not stop on it and the address never names a screen other than the one shown
   const pageMissing = page !== null && pins !== null && pageRow === null;
   useEffect(() => {
     if (pageMissing) onPageGone();
   }, [pageMissing]);
-  // the page shown is the one Insights' header button opens next; the list is remembered only when 一覧 is pressed, so a page
-  // the scope hides is opened again once the scope shows it
+  // the page shown is the one Insights' header button opens next; the list is remembered only when 一覧 is pressed
   const shownId = pageRow?.id ?? null;
   useEffect(() => {
     if (shownId !== null) writeLastPage(shownId);

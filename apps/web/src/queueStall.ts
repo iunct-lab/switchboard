@@ -1,6 +1,7 @@
 import type { Ask } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { home } from "./i18n/home.ts";
+import type { IssueRef } from "./issueLink.ts";
 
 /** The id every notice of a stalled backlog queue starts with (`notice:queue-stall@<since>`). */
 const STALL_PREFIX = "notice:queue-stall@";
@@ -17,13 +18,26 @@ export type StallPersonRow = {
   text: string;
   count: string;
   badge: string | null;
-  href: string | null;
+  /** The PBI's Issue (the app's page), null when the PBI has no url. */
+  link: IssueRef | null;
   taskId: string | null;
   /** No Task and no link to open: Home sends the person to the questions. */
   openAsks: boolean;
   workspace: { id: string; name: string } | null;
 };
-export type StallHolderRow = { text: string; href: string | null; workspace: { id: string; name: string } | null };
+export type StallHolderRow = { text: string; link: IssueRef | null; workspace: { id: string; name: string } | null };
+
+/**
+ * A holder's link: an Issue (`#n …` / `Task #n …`) opens its page by the ref's number, also with no url (a backlog kept here);
+ * a PR goes to its url on GitHub; nothing when there is no url to go to.
+ */
+function holderLink(h: { workspace: { id: string }; ref: string; url: string | null }): IssueRef | null {
+  if (h.url === null) return null;
+  const m = /^(?:(PR|Task) )?#(\d+)/.exec(h.ref);
+  const number = m && m[1] !== "PR" ? Number(m[2]) : undefined;
+  if (h.url === "" && number === undefined) return null;
+  return { workspaceId: h.workspace.id, ...(number === undefined ? {} : { number }), url: h.url };
+}
 
 /**
  * The lines of a stalled queue's notice, as Home and the questions' card show them: what waits for the person
@@ -44,7 +58,7 @@ export function stallRows(a: Ask, opts?: { shown?: number }): { person: StallPer
     text: t(home.stallPersonRow, { pbi: p.pbi.number, label: p.label }),
     count: t(home.stallPersonCount, { n: p.held }),
     badge: p.headMoved ? t(home.stallHeadMoved) : null,
-    href: p.url,
+    link: p.url === null ? null : { workspaceId: p.workspace.id, number: p.pbi.number, url: p.url },
     taskId: p.taskId,
     openAsks: p.taskId === null && p.url === null,
     workspace: wsOf(p),
@@ -54,7 +68,7 @@ export function stallRows(a: Ask, opts?: { shown?: number }): { person: StallPer
     more: s.person.length - person.length,
     holders: s.holders.map((h) => ({
       text: h.working === null ? t(home.stallHolderRow, { ref: h.ref, n: h.held }) : t(home.stallHolderRowWork, { ref: h.ref, n: h.held, work: t(h.working ? home.stallWorking : home.stallIdle) }),
-      href: h.url,
+      link: holderLink(h),
       workspace: wsOf(h),
     })),
   };

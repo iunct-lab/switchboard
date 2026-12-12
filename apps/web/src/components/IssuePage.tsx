@@ -6,6 +6,9 @@ import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { issuePageSections, type IssueRow, outlierOf } from "../issuePage.ts";
 import { jstStamp } from "../time.ts";
+import { ChildTasks } from "./ChildTasks.tsx";
+import { pullLinks } from "../childTasks.ts";
+import { GithubLink, IssueLink } from "./BacklogOwner.tsx";
 import { Markdown } from "./Markdown.tsx";
 
 /** What the page shows of one read: the Issue, nothing stored under that number (404), or a read that failed. */
@@ -52,6 +55,7 @@ export function IssueView(props: {
   const priority = fields?.Priority;
   const points = fields?.["Story Points"];
   const sections = issuePageSections(read.detail, props.row, Date.now(), props.outlier ?? null);
+  const pulls = pullLinks(read.detail.page?.pulls ?? [], issue.url);
   const newestFirst = comments.map((c, i) => ({ c, i })).sort((a, b) => Date.parse(b.c.createdAt) - Date.parse(a.c.createdAt) || b.i - a.i).map((x) => x.c);
   return (
     <div className="issue-page">
@@ -67,6 +71,19 @@ export function IssueView(props: {
         {sections.estimate && <span>{sections.estimate}</span>}
         <span>{fetchedAt === null ? t(m.pageNotFetched) : t(m.pageFetched, { time: jstStamp(fetchedAt) })}</span>
       </div>
+      {(issue.parent !== null || pulls.length > 0) && (
+        <div className="issue-up m">
+          {issue.parent !== null && (
+            <IssueLink workspaceId={read.detail.workspaceId} number={issue.parent} url="" className="issue-parent">
+              {t(m.pageParent, { n: issue.parent })}
+            </IssueLink>
+          )}
+          {pulls.length > 0 && <span>{t(m.pagePulls)}</span>}
+          {pulls.map((p) => (
+            <GithubLink key={p.number} url={p.href ?? ""}>{t(m.childPull, { n: p.number, state: p.state })}</GithubLink>
+          ))}
+        </div>
+      )}
       {labels.length > 0 && <div className="issue-labels">{labels.map((l) => <span key={l} className="tag">{l}</span>)}</div>}
       <h3 className="issue-h">{t(m.pageState)}</h3>
       <div className="issue-state">{sections.state.map((line, i) => <div key={i}>{line}</div>)}</div>
@@ -89,13 +106,7 @@ export function IssueView(props: {
       ))}
       <h3 className="issue-h">{t(m.pageChildren)}</h3>
       {sections.children.length === 0 && <p className="hint">{t(m.pageNone)}</p>}
-      {sections.children.map((c) => (
-        <div key={c.number} className="issue-row">
-          <button className="ghost link issue-num-link" onClick={() => props.onOpenIssue?.(read.detail.workspaceId, c.number)}>#{c.number}</button>
-          <span className="issue-row-title">{c.title}</span>
-          <span className="m">{c.status}</span>
-        </div>
-      ))}
+      <ChildTasks workspaceId={read.detail.workspaceId} pbiUrl={issue.url} children={sections.children} />
       <h3 className="issue-h">{t(m.pageBody)}</h3>
       {issue.body.trim() ? <Markdown text={issue.body} /> : <p className="hint">{t(m.pageNoBody)}</p>}
       <h3 className="issue-h">{t(m.pageComments)}</h3>

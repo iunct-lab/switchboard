@@ -4,9 +4,12 @@ import { pendingForce, promoteTarget, releasePanel, rescueLink, shortSha, type P
 import { t } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
 import { HostTools } from "./HostTools.tsx";
+import { InvestigateButton } from "./InvestigateButton.tsx";
+import { ErrorRemedy } from "./ErrorRemedy.tsx";
+import type { Task } from "@switchboard/protocol";
 
 /** Which version runs, whether HEAD is newer, and the button that promotes it. Under sb-rescue only; elsewhere one line. */
-export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => void }) {
+export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => void; /** a 「調査を頼む」 that started a Task opens it through this */ onTaskStarted?: (task: Task) => void; /** its 「調査の Task を開く」 opens the Task by id */ onOpenTask?: (id: string) => void }) {
   const [release, setRelease] = useState<ReleaseStatus | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   // the version the person pressed the button for, while running Tasks hold it (see pendingForce)
@@ -63,7 +66,10 @@ export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => voi
   return (
     <div id="release-panel" ref={root}>
       {view.lines.map((l, i) => (
-        <div key={i} className={l.warn ? "hint warn" : "hint"}>{l.text}</div>
+        <div key={i} className={l.warn ? "hint warn" : "hint"}>
+          {l.text}
+          {l.warn && props.onTaskStarted && props.onOpenTask && (<><InvestigateButton row={{ kind: "release", text: l.text }} screen="Settings" onStarted={props.onTaskStarted} onOpen={props.onOpenTask} /><ErrorRemedy text={l.text} /></>)}
+        </div>
       ))}
       {target?.taskLink && (
         <div className="hint">

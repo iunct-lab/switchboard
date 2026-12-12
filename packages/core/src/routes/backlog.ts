@@ -19,7 +19,7 @@ import { turnTimes } from "../db/issue-work.ts";
 import { closedJudgement } from "../flow-outliers.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
-import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, canStartStoredBacklog } from "../backlog-stored.ts";
+import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childPulls, canStartStoredBacklog } from "../backlog-stored.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -279,7 +279,10 @@ export function backlogRoutes(sc: Pick<ServerContext, "driveTaskOf" | "callingTa
         const n = detail.issue.number;
         // a closed PBI's judgement is read only for one (an open PBI's page reads no closed PBIs)
         const judged = asPage && detail.issue.state === "CLOSED" && detail.issue.labels.includes("type:pbi");
-        const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, detail.issue.subIssues), judgement: judged ? closedJudgement(sc.db, ws, n, Date.now()) : null } : null;
+        // the children as the row counts them: the sub-issue list, then a numbered child Task the list does not hold yet (one with no
+        // number has no page to open and is left out)
+        const childNumbers = [...detail.issue.subIssues, ...detail.waitingSubIssues.map((w) => w.number).filter((c) => c > 0 && !detail.issue.subIssues.includes(c))];
+        const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, childNumbers), pulls: source ? childPulls(sc.db, source)(n) : [], judgement: judged ? closedJudgement(sc.db, ws, n, Date.now()) : null } : null;
         return sc.json({ ...detail, projectFields, page, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null });
       },
       /**

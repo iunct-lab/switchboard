@@ -43,8 +43,9 @@ describe("flow screen", () => {
   });
 
   test("a slow PBI shows its total and its longest stage", () => {
-    const pbi = { repo: "o/r", number: 7, title: "PBI: x", url: "https://github.com/o/r/issues/7", stages: { request: null, split: HOUR, wait: 3 * HOUR, build: 30 * MIN } } as unknown as FlowPbi;
-    expect(slowRow(pbi)).toEqual({ number: 7, title: "PBI: x", url: "https://github.com/o/r/issues/7", total: "4.5 時間", longest: "着手待ち 3 時間" });
+    const pbi = { repo: "o/r", workspaceId: "ws_1", number: 7, title: "PBI: x", url: "https://github.com/o/r/issues/7", stages: { request: null, split: HOUR, wait: 3 * HOUR, build: 30 * MIN } } as unknown as FlowPbi;
+    // the workspace goes with the row, so the screen opens the PBI's page in the app (the same workspace as its Backlog row)
+    expect(slowRow(pbi)).toEqual({ workspaceId: "ws_1", number: 7, title: "PBI: x", url: "https://github.com/o/r/issues/7", total: "4.5 時間", longest: "着手待ち 3 時間" });
     // no stage known at all: no time is told (an empty sum is not "1 分未満")
     expect(slowRow({ ...pbi, stages: { request: null, split: null } } as unknown as FlowPbi)).toMatchObject({ total: "—", longest: "—" });
   });

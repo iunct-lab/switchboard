@@ -18,6 +18,8 @@ export const FlowPbi = z.object({
   number: z.number(),
   title: z.string(),
   url: z.string(),
+  /** The workspace whose Backlog the PBI is in (the id of the workspace its repository was read from). */
+  workspaceId: z.string(),
   storyPoints: z.number().nullable(),
   closedAt: z.string(),
   stages: z.partialRecord(FlowStage, z.number().nullable()),

@@ -10,6 +10,15 @@ import { common as m } from "../i18n/common.ts";
 /** The id of a Workspace's row in Settings: the Workspace band's 設定 scrolls to it. */
 export const workspaceRowId = (id: string): string => `workspace-row-${id}`;
 
+/** The backlog a workspace added from the form gets: kept in Switchboard when the box is on (on by default), else on GitHub. */
+export function addedBacklog(localBacklog: boolean): "github" | "switchboard" {
+  return localBacklog ? "switchboard" : "github";
+}
+
+/** Where a repository made from 新しく作る lives: on this machine only (the default), or a private one on GitHub. */
+export type NewRepoRemote = "none" | "github";
+export const NEW_REPO_REMOTE_DEFAULT: NewRepoRemote = "none";
+
 /** A foreign repository: its runner config shown as text until confirmed, then 元の更新を取り込む. */
 function ForeignRow(props: { workspace: Workspace; onTaskStarted: (task: Task) => void; onError: (msg: string) => void }) {
   const { workspace: w, onError } = props;
@@ -226,19 +235,45 @@ export function OwnCopyFields(props: { ownCopy: boolean; owner: string; repo: st
 }
 
 /**
+ * The name, the purpose and where a repository made from 新しく作る lives (the button is the caller's). The first choice is
+ * this machine only: GitHub is used only when the second is picked.
+ */
+export function NewRepoFields(props: { name: string; purpose: string; remote: NewRepoRemote; onName: (v: string) => void; onPurpose: (v: string) => void; onRemote: (v: NewRepoRemote) => void }) {
+  const option = (value: NewRepoRemote, label: string, hint: string) => (
+    <label className="hint" style={{ display: "block" }}>
+      <input type="radio" name="new-repo-remote" value={value} checked={props.remote === value} onChange={() => props.onRemote(value)} /> {label}
+      <span style={{ display: "block", paddingLeft: 22 }}>{hint}</span>
+    </label>
+  );
+  return (
+    <>
+      <div className="row">
+        <input value={props.name} onChange={(e) => props.onName(e.target.value)} aria-label={t(m.newRepoNameLabel)} placeholder={t(m.newRepoNamePlaceholder)} pattern="[A-Za-z0-9._-]{1,100}" />
+        <input value={props.purpose} onChange={(e) => props.onPurpose(e.target.value)} aria-label={t(m.newRepoPurposeLabel)} placeholder={t(m.newRepoPurposePlaceholder)} style={{ flex: 1 }} />
+      </div>
+      <div className="hint">{t(m.newRepoRemoteHeading)}</div>
+      {option("none", t(m.newRepoLocal), t(m.newRepoLocalHint))}
+      {option("github", t(m.newRepoGithub), t(m.newRepoGithubHint))}
+    </>
+  );
+}
+
+/**
  * Workspace: the registered repositories and the ways to add one, in one place. 新しく作る asks a Task to create
  * and register a repository (the steps are the skill's, not the daemon's); GitHub から clones one of the owner's own next
  * to the checkout; ホストのディレクトリ registers a directory that already exists.
  */
 export function WorkspaceCard(props: { workspaces: Workspace[]; clones: WorkspaceClone[]; onAddWorkspaceFromGithub: (repo: string, backlog: "github" | "switchboard", ownCopy: boolean, ownCopyOwner: string) => Promise<void>; onAddWorkspace: (path: string, backlog: "github" | "switchboard") => Promise<void>; onTaskStarted: (task: Task) => void; onError: (msg: string) => void }) {
-  const [method, setMethod] = useState<"github" | "new" | "path">("github");
+  const [method, setMethod] = useState<"github" | "new" | "path">("path");
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [newPath, setNewPath] = useState("");
   const [repo, setRepo] = useState("");
-  // a workspace without GitHub: its backlog kept in Switchboard; off by default
-  const [localBacklog, setLocalBacklog] = useState(false);
+  // a workspace without GitHub: its backlog kept in Switchboard; on by default
+  const [localBacklog, setLocalBacklog] = useState(true);
+  // where a repository made from 新しく作る lives; GitHub is not used by default
+  const [remote, setRemote] = useState<NewRepoRemote>(NEW_REPO_REMOTE_DEFAULT);
   // 他者のリポジトリを自分の GitHub の非公開のコピーにもする印: always offered (whether it is yours is not known before adding); off by default and put back after an add
   const [ownCopy, setOwnCopy] = useState(false);
   // where that copy goes: empty means the owner's own account
@@ -249,9 +284,12 @@ export function WorkspaceCard(props: { workspaces: Workspace[]; clones: Workspac
   const [launching, setLaunching] = useState<string | null>(null);
   const fail = (e: unknown) => props.onError(String((e as Error).message ?? e));
   const localBacklogBox = (
-    <label className="hint">
-      <input type="checkbox" checked={localBacklog} onChange={(e) => setLocalBacklog(e.target.checked)} /> {t(m.localBacklog)}
-    </label>
+    <>
+      <label className="hint">
+        <input type="checkbox" checked={localBacklog} onChange={(e) => setLocalBacklog(e.target.checked)} /> {t(m.localBacklog)}
+      </label>
+      <span className="hint" style={{ display: "block", paddingLeft: 22 }}>{t(m.localBacklogHint)}</span>
+    </>
   );
   return (
     <details className="card" id="workspace">
@@ -293,9 +331,9 @@ export function WorkspaceCard(props: { workspaces: Workspace[]; clones: Workspac
       ))}
       <h5>{t(m.addHeading)}</h5>
       <div className="row">
-        <button className={method === "github" ? undefined : "ghost"} onClick={() => setMethod("github")}>{t(m.fromGithub)}</button>
-        <button className={method === "new" ? undefined : "ghost"} onClick={() => setMethod("new")}>{t(m.createNew)}</button>
         <button className={method === "path" ? undefined : "ghost"} onClick={() => setMethod("path")}>{t(m.addHostDir)}</button>
+        <button className={method === "new" ? undefined : "ghost"} onClick={() => setMethod("new")}>{t(m.createNew)}</button>
+        <button className={method === "github" ? undefined : "ghost"} onClick={() => setMethod("github")}>{t(m.fromGithub)}</button>
       </div>
       {method === "github" ? (
         <>
@@ -305,11 +343,12 @@ export function WorkspaceCard(props: { workspaces: Workspace[]; clones: Workspac
               disabled={!repo.trim()}
               onClick={() =>
                 props
-                  .onAddWorkspaceFromGithub(repo.trim(), localBacklog ? "switchboard" : "github", ownCopy, copyOwner)
+                  .onAddWorkspaceFromGithub(repo.trim(), addedBacklog(localBacklog), ownCopy, copyOwner)
                   .then(() => {
                     setRepo((now) => (now === repo ? "" : now));
                     setOwnCopy(false);
                     setCopyOwner("");
+                    setLocalBacklog(true);
                   })
                   .catch(fail)
               }
@@ -318,33 +357,32 @@ export function WorkspaceCard(props: { workspaces: Workspace[]; clones: Workspac
             </button>
           </div>
           <OwnCopyFields ownCopy={ownCopy} owner={copyOwner} repo={repo} onOwnCopy={setOwnCopy} onOwner={setCopyOwner} />
-          {props.clones.map((c) => (
-            <div key={c.path} className="hint">{cloneRowText(c)}</div>
-          ))}
           {localBacklogBox}
         </>
       ) : method === "new" ? (
-        <div className="row">
-          <input value={name} onChange={(e) => setName(e.target.value)} aria-label={t(m.newRepoNameLabel)} placeholder={t(m.newRepoNamePlaceholder)} pattern="[A-Za-z0-9._-]{1,100}" />
-          <input value={purpose} onChange={(e) => setPurpose(e.target.value)} aria-label={t(m.newRepoPurposeLabel)} placeholder={t(m.newRepoPurposePlaceholder)} style={{ flex: 1 }} />
-          <button
-            disabled={busy || !name.trim() || !purpose.trim()}
-            onClick={() => {
-              setBusy(true);
-              api
-                .newRepo(name.trim(), purpose.trim())
-                .then((task) => {
-                  setName("");
-                  setPurpose("");
-                  props.onTaskStarted(task);
-                })
-                .catch(fail)
-                .finally(() => setBusy(false));
-            }}
-          >
-            {t(m.askToCreate)}
-          </button>
-        </div>
+        <>
+          <NewRepoFields name={name} purpose={purpose} remote={remote} onName={setName} onPurpose={setPurpose} onRemote={setRemote} />
+          <div className="row">
+            <button
+              disabled={busy || !name.trim() || !purpose.trim()}
+              onClick={() => {
+                setBusy(true);
+                api
+                  .newRepo(name.trim(), purpose.trim(), remote)
+                  .then((task) => {
+                    setName("");
+                    setPurpose("");
+                    setRemote(NEW_REPO_REMOTE_DEFAULT);
+                    props.onTaskStarted(task);
+                  })
+                  .catch(fail)
+                  .finally(() => setBusy(false));
+              }}
+            >
+              {t(m.askToCreate)}
+            </button>
+          </div>
+        </>
       ) : (
         <>
           <div className="row">
@@ -353,10 +391,10 @@ export function WorkspaceCard(props: { workspaces: Workspace[]; clones: Workspac
               disabled={!newPath.trim()}
               onClick={() =>
                 props
-                  .onAddWorkspace(newPath.trim(), localBacklog ? "switchboard" : "github")
+                  .onAddWorkspace(newPath.trim(), addedBacklog(localBacklog))
                   .then(() => {
                     setNewPath("");
-                    setLocalBacklog(false);
+                    setLocalBacklog(true);
                   })
                   .catch(fail)
               }
@@ -367,6 +405,9 @@ export function WorkspaceCard(props: { workspaces: Workspace[]; clones: Workspac
           {localBacklogBox}
         </>
       )}
+      {props.clones.map((c) => (
+        <div key={c.path} className="hint">{cloneRowText(c)}</div>
+      ))}
     </details>
   );
 }

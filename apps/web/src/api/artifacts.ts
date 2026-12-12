@@ -18,8 +18,8 @@ export const artifactsApi = {
   viewArtifact: (id: string) => req<{ url: string }>(`/api/artifacts/${id}/view`, { method: "POST" }),
   /** A throwaway app read the API through the screen: the days counted, and the request Task Switchboard started for it on the 3rd. */
   artifactAppUse: (id: string) => req<AppUse>(`/api/artifacts/${id}/app-use`, { method: "POST" }),
-  /** The reports pinned to Insights, in the order they were pinned; the Workspace's own when one is given. */
-  pinnedReports: (workspaceId?: string) => req<ReportRow[]>(`/api/reports/pinned${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
+  /** The reports pinned to Insights, in the order they were pinned: every Workspace's, since the header's Workspace narrows the list, not the pins. */
+  pinnedReports: () => req<ReportRow[]>("/api/reports/pinned"),
   pinArtifact: (id: string) => req<Artifact>(`/api/artifacts/${id}/pin`, { method: "POST" }),
   unpinArtifact: (id: string) => req<Artifact>(`/api/artifacts/${id}/pin`, { method: "DELETE" }),
   /** Reports across Tasks: every task's HTML artifacts, newest first. */

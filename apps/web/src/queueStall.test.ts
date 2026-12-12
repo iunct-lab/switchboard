@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { issueLinkTarget } from "./issueLink.ts";
 import type { Ask } from "@switchboard/protocol";
 import { STALL_RECHECK_GRACE_MS, readStall, stallAskOf, stallReused, STALL_REUSE_MS, stallRecheckIn, stallRows } from "./queueStall.ts";
 
@@ -36,13 +37,13 @@ test("stallAskOf picks the stalled queue's notice and nothing else", () => {
 test("stall rows say the holders and the person's waits", () => {
   const rows = stallRows(stalled);
   expect(rows.person).toEqual([
-    { text: "#5796 止まり: PR #5838 のマージの許可", count: "13 件待ち", badge: "回答の後に head が動いた", href: "https://github.com/o/r/issues/5797", taskId: "task_1", openAsks: false, workspace: null },
-    { text: "#5664 判断待ち: 進め方の問い", count: "8 件待ち", badge: null, href: "https://github.com/o/r/issues/5664", taskId: null, openAsks: false, workspace: null },
+    { text: "#5796 止まり: PR #5838 のマージの許可", count: "13 件待ち", badge: "回答の後に head が動いた", link: { workspaceId: "w1", number: 5796, url: "https://github.com/o/r/issues/5797" }, taskId: "task_1", openAsks: false, workspace: null },
+    { text: "#5664 判断待ち: 進め方の問い", count: "8 件待ち", badge: null, link: { workspaceId: "w1", number: 5664, url: "https://github.com/o/r/issues/5664" }, taskId: null, openAsks: false, workspace: null },
   ]);
   expect(rows.holders).toEqual([
-    { text: "#4045 の順番 — 16 件", href: "https://github.com/o/r/issues/4045", workspace: null },
-    { text: "PR #5845 — 9 件（作業していない）", href: "https://github.com/o/r/pull/5845", workspace: null },
-    { text: "Task #5841 — 4 件（作業中）", href: null, workspace: null },
+    { text: "#4045 の順番 — 16 件", link: { workspaceId: "w1", number: 4045, url: "https://github.com/o/r/issues/4045" }, workspace: null },
+    { text: "PR #5845 — 9 件（作業していない）", link: { workspaceId: "w1", url: "https://github.com/o/r/pull/5845" }, workspace: null },
+    { text: "Task #5841 — 4 件（作業中）", link: null, workspace: null },
   ]);
   expect(rows.more).toBe(0);
   expect(stallRows(ask({ id: "notice:x", kind: "notice" }))).toEqual({ person: [], more: 0, holders: [] });
@@ -119,4 +120,15 @@ test("stallReused: a read of the queue stands for 30 s with its clock, and is ma
   expect(stallReused({ at: 1000, due: 100_000 }, 20_000)).toEqual({ wait: 80_000 });
   expect(stallReused({ at: 1000, due: null }, 31_000)).toBeNull();
   expect(stallReused({ at: 1000, due: 10_000 }, 20_000)).toBeNull();
+});
+
+test("a holder in a backlog kept here (no url) opens its Issue's page by the ref's number; a PR with no url has no link", () => {
+  const kept = ask({ ...stalled, stall: { ...stalled.stall!, holders: [
+    { workspace: { id: "w1", name: "one" }, ref: "#41 の順番", url: "", pbi: null, held: 2, working: null },
+    { workspace: { id: "w1", name: "one" }, ref: "PR #9", url: "", pbi: null, held: 1, working: false },
+  ] } });
+  const [issue, pr] = stallRows(kept).holders;
+  expect(issue!.link).toEqual({ workspaceId: "w1", number: 41, url: "" });
+  expect(issueLinkTarget(issue!.link!)).toMatchObject({ kind: "app", path: "/backlog/w1/41" });
+  expect(pr!.link).toBeNull();
 });
