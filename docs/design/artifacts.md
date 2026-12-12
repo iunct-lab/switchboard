@@ -49,7 +49,7 @@ file, 50 MB and 1000 files per folder; over is 413 and nothing is kept. Any fold
 | `GET /artifacts/:key/*` | the copy's files, outside `/api` (below) |
 | `GET /api/reports?q=&before=&workspaceId=&limit=` | every task's HTML artifacts, newest first; `workspaceId` keeps one workspace's Tasks (Across Tasks, below) |
 | `GET /api/artifacts?q=&before=&workspaceId=&limit=` | every task's artifacts of every kind, newest first; `workspaceId` keeps one workspace's Tasks (Across Tasks, below) |
-| `GET /api/reports/pinned?workspaceId=` | the pinned reports, in the order they were pinned; `workspaceId` keeps one workspace's Tasks (Pinned reports, below) |
+| `GET /api/reports/pinned` | the pinned reports of every workspace, in the order they were pinned (Pinned reports, below) |
 
 ## How it opens (`viewOf` in `apps/web/src/artifacts.ts`)
 
@@ -166,15 +166,15 @@ Where they show (`apps/web/src/components/Insights.tsx`, `Reports.tsx`, `insight
 - The `レポート` list's rows (not `すべての成果物`) have `留める`; a pinned row says `外す`. Either press reads the list again and
   then the band, and a failure is said on the line below the list. A removal (×) and its `元に戻す` also refresh the band.
 - The band is one row above the screen, scrolling sideways: `一覧` first, then the pinned reports' titles in the order they were
-  pinned. With no pinned report there is no band at all. The band reads `GET /api/reports/pinned` for the header's Workspace
-  scope, and again after each pin, unpin, removal or undo. The two lists read the same scope (`workspaceId`, blank = every
-  workspace), so a row the list shows is one the band shows once it is pinned.
+  pinned. With no pinned report there is no band at all. The band reads `GET /api/reports/pinned` whatever the header's
+  Workspace is (it is not filtered by it), and again after each pin, unpin, removal or undo. The reports list and the list of
+  every artifact keep the header's Workspace (`workspaceId`), so a pinned row stays in the band whichever workspace is shown.
 - A band item opens its report as a page of its own, at `/insights/p/<artifact id>`: the band, then the report fills what is left
   of the screen (the same sandboxed body as elsewhere, with no card or list around it). Reload, another tab and the browser's back
   and forward return to that page; `一覧` goes back to the list.
-- The header's Insights opens the page looked at last, if it is still pinned in the header's Workspace scope. That address is
-  remembered per browser (localStorage, so a phone and a PC keep their own), and `一覧` forgets it; a page the scope hides is kept,
-  so it opens again once the scope shows it. An address of a report that is not pinned, or was removed, shows the list.
+- The header's Insights opens the page looked at last, if it is still pinned (whatever the header's Workspace is). That address is
+  remembered per browser (localStorage, so a phone and a PC keep their own), and `一覧` forgets it. An address of a report that
+  is not pinned, or was removed, shows the list.
 
 ### The daemon's own copy (`addCopy`, 2026-11-03)
 

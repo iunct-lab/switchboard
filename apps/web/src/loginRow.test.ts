@@ -45,7 +45,7 @@ test("gh's login goes to its own path; a runner's stays under /api/runners", () 
 });
 
 test("gh's row: login while logged out, logout with the account once in, no button without gh", () => {
-  expect(githubRowView({ login: "none" })).toEqual({ id: "gh", label: "GitHub", text: "ログインしていません（clone とバックログに要ります）", action: "login" });
+  expect(githubRowView({ login: "none" })).toEqual({ id: "gh", label: "GitHub", text: "ログインしていません（GitHub を使う Workspace の clone とバックログに要ります）", action: "login" });
   expect(githubRowView({ login: "ok", account: "octocat" })).toEqual({ id: "gh", label: "GitHub", text: "octocat でログイン中", action: "logout" });
   expect(githubRowView({ login: "ok" })).toMatchObject({ text: "ログイン中", action: "logout" });
   expect(githubRowView({ login: "missing" })).toMatchObject({ action: null });

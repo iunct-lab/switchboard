@@ -57,6 +57,7 @@ test("the head names the Issue: number, title, type, Status, Priority, points, t
 
 test("an Issue kept here (no URL) has no link out; a 404 says it is not found and keeps the way back", () => {
   expect(html({ kind: "issue", detail: detail({ url: "" }) })).not.toContain("GitHub で開く");
+  expect(html({ kind: "issue", detail: detail() })).toContain("GitHub で開く");
   const missing = html({ kind: "missing" });
   expect(missing).toContain("見つからない");
   expect(missing).toContain("← Backlog");
@@ -70,10 +71,11 @@ const PAGE: BacklogIssueDetail["page"] = {
     { id: "task_b", title: "確認 #7", status: "waiting", action: "check", createdAt: 1, runMs: 0, openSince: null },
   ],
   children: [
-    { number: 11, title: "一つ目", state: "OPEN", status: "In progress" },
-    { number: 12, title: "二つ目", state: "OPEN", status: "Backlog" },
-    { number: 13, title: "三つ目", state: "CLOSED", status: "Done" },
+    { number: 11, title: "一つ目", state: "OPEN", status: "In progress", pulls: [] },
+    { number: 12, title: "二つ目", state: "OPEN", status: "Backlog", pulls: [] },
+    { number: 13, title: "三つ目", state: "CLOSED", status: "Done", pulls: [] },
   ],
+  pulls: [],
   judgement: null,
 };
 // the fields of a list row that the state reads; the rest is not looked at
@@ -127,8 +129,10 @@ test("sections: a stage Task row opens that Task, a child's number opens that Is
   });
   const buttons = clickables(tree);
   buttons.find((b) => b.text.startsWith("確認 #7"))!.click();
-  buttons.find((b) => b.text === "#12")!.click();
-  expect(calls).toEqual(["task:task_b", "issue:ws_1:12"]);
+  expect(calls).toEqual(["task:task_b"]);
+  // a child's number is a link to its page in the app (IssueLink; the App's OpenIssue handles a plain click)
+  const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withPage(PAGE) }, row: null, onBack: () => undefined }));
+  expect(out).toContain('<a class="issue-num-link" href="/backlog/ws_1/12">#12</a>');
 });
 
 const MIN = 60_000;
@@ -215,4 +219,15 @@ test("the flow's record of an outlier's page: found through any workspace of the
   expect(outlierOf(view, "ws_second", 12, "https://github.com/acme/app/issues/12")?.repo).toBe("Acme/App");
   expect(outlierOf(view, "ws_second", 12, "https://github.com/acme/app-two/issues/12")).toBeNull();
   expect(outlierOf(view, "ws_second", 13, "https://github.com/acme/app/issues/13")).toBeNull();
+});
+
+test("a Task's page links up to its parent PBI in the app and lists its own PRs on GitHub; a PBI with no parent has no such line", () => {
+  const task = { ...detail({ number: 12, url: "https://github.com/o/r/issues/12", labels: ["type:task"], parent: 7 }), page: { ...PAGE!, children: [], pulls: [{ number: 40, state: "MERGED" as const }] } };
+  const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: task }, row: null, onBack: () => undefined }));
+  expect(out).toContain('<a class="issue-parent" href="/backlog/ws_1/7">親: #7</a>');
+  expect(out).toContain('href="https://github.com/o/r/pull/40"');
+  expect(out).toContain("PR #40 · マージ済み");
+  const pbi = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withPage(PAGE) }, row: null, onBack: () => undefined }));
+  expect(pbi).not.toContain("issue-up");
+  expect(pbi).not.toContain("親: #");
 });

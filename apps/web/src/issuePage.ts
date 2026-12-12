@@ -1,4 +1,4 @@
-import type { BacklogIssueDetail, BacklogItem, FlowJudgement, FlowOutlier } from "@switchboard/protocol";
+import type { BacklogIssueDetail, BacklogIssuePage, BacklogItem, FlowJudgement, FlowOutlier } from "@switchboard/protocol";
 import { decisionQuestion } from "./backlogSync.ts";
 import { STAGES } from "./backlogView.ts";
 import { t } from "./i18n.ts";
@@ -12,7 +12,8 @@ export type IssueSections = {
   state: string[];
   /** `time`: the Task's run time so far (empty when no turn has run). */
   stageTasks: Array<{ id: string; label: string; status: string; time: string }>;
-  children: Array<{ number: number; title: string; status: string }>;
+  /** The page's children as they are (`ChildTasks` shows them; a child with no Status shows its state). */
+  children: BacklogIssuePage["children"];
   /** The closed PBI's judgement under the state; null when the page has none (a PBI that is not closed). */
   judgement: IssueJudgement | null;
 };
@@ -44,7 +45,7 @@ export function issuePageSections(detail: BacklogIssueDetail, row: IssueRow, now
     const ran = runSoFar({ runMs: x.runMs, openSince: x.openSince }, now);
     return { id: x.id, label: x.title, status: TASK_STATUS[x.status], time: x.runMs > 0 || x.openSince !== null ? fmtRunTime(ran) : "" };
   });
-  const children = (page?.children ?? []).map((c) => ({ number: c.number, title: c.title, status: c.status ?? c.state }));
+  const children = page?.children ?? [];
   const estimate = typeof row === "object" && row !== null ? factEstimate(row.estimate) : null;
   return { estimate, state: stateLines(detail, row), stageTasks, children, judgement: judgementLine(page?.judgement ?? null, detail.fields?.["Story Points"] ?? null, outlier) };
 }

@@ -46,6 +46,8 @@ describe("interventions screen", () => {
     // this period's most first, then what only the one before had; the change is told against the one before
     expect(rows.map((r) => [r.label, r.count, r.before, r.change])).toEqual([["判断待ち", 3, 0, "+3"], ["依存の待ち", 1, 2, "-1"], ["認証", 0, 1, "-1"]]);
     expect(rows[2]!.links).toEqual([]);
+    // each evidence carries its workspace, so the Issue's link opens its page in the app (and no url is needed for it)
+    expect(rows[1]!.links[0]).toMatchObject({ workspaceId: "a", issue: 7 });
     expect(rows[2]!.linksBefore.map((l) => l.issue)).toEqual([5]); // a reason only the one before had: its stops are the ones to look at
     expect(rows[1]).toMatchObject({ notAutoResumed: 1, notAutoResumedBefore: 1 });
     expect(rows[1]!.linksBefore.map((l) => l.issue)).toEqual([8, 9]); // and the one before's stops stay reachable when this period had the reason too

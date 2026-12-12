@@ -14,6 +14,8 @@ The prefix is not a constant in the UI: `GET /api/workspaces/:id/brief` (`packag
    - **Under sb-rescue** (`SWITCHBOARD_RESCUE_URL`, the daemon runs from an immutable release — `docs/design/releases-and-rescue.md`): edits to the working tree do not reach the running daemon at all, and the button becomes **`この版を昇格`**. sb-rescue builds the commit, boots it on a spare port against a copy of the database, switches only if that works, and goes back by itself if the new daemon is not confirmed within 300 s (a crash goes back at once). A restart request (exit 75) restarts the same release.
    The UI receives `daemon.restarting`, keeps its state, and reconnects over WebSocket (`connectEvents` backs off up to 8 s); after 45 s without a daemon it drops the banner and points at the log.
 
+   An error line's remedy (`apps/web/src/components/ErrorRemedy.tsx`, "daemon-restart") sends the same restart with `{ force: true }` only after its confirmation names the working Tasks (running, waiting, or with a background process left, as the daemon's gate counts them); the daemon's gate is then skipped by design, and the confirmation holds the person to that check.
+
 `apps/web` changes never need a restart: Vite HMR applies them. Only `packages/core` / `packages/adapters` / `packages/protocol` do.
 
 ## Not covered

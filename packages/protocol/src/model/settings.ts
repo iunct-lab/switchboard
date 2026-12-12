@@ -87,7 +87,7 @@ export type TitlesSettings = z.infer<typeof TitlesSettings>;
  * The kinds of Task that start by themselves: the feedback modes (`FeedbackInput.mode`) and the backlog stages
  * (`BacklogAction`), under their own names.
  */
-export const AutoStartKind = z.enum(["fix", "request", "to-pbi", "to-tasks", "complete", "check", "close", "direct", "new-repo", "upstream-sync", "adopt-repo", "baseline", "bundle", "work-machine-add", "work-machine-remove"]);
+export const AutoStartKind = z.enum(["fix", "request", "to-pbi", "to-tasks", "complete", "check", "close", "direct", "new-repo", "upstream-sync", "adopt-repo", "baseline", "bundle", "work-machine-add", "work-machine-remove", "investigate"]);
 export type AutoStartKind = z.infer<typeof AutoStartKind>;
 
 /**
@@ -121,6 +121,7 @@ export const AutoStartSettings = z
         "work-machine-add": AutoStartChoice.optional(),
         "work-machine-remove": AutoStartChoice.optional(),
         bundle: AutoStartChoice.optional(),
+        investigate: AutoStartChoice.optional(),
       })
       .prefault({}),
     /**
@@ -323,6 +324,16 @@ export const RunnerChoicePatch = z.object({ runner: RunnerId, model: z.string(),
 /** The runner a `review:` / `default:` / `subagent:` id names. */
 export const runnerOfChoice = (id: ChoiceId): RunnerId => id.slice(id.indexOf(":") + 1) as RunnerId;
 
+/**
+ * The fixed operations an error's remedy can be (`Settings.remedies`). Removing a value from this list is a
+ * breaking change for stored settings: a saved value that no longer parses fails `Settings.safeParse` and the whole
+ * settings object falls back to its defaults, so a PR that removes one must also add a migration that clears the stored value.
+ */
+export const RemedyOp = z.enum(["daemon-restart", "rescue-restart", "rescue-rollback", "rescue-tmp-clean"]);
+export type RemedyOp = z.infer<typeof RemedyOp>;
+/** An error's key (the screen's `errorKey`); the server only checks its length, not its shape. */
+export const RemedyKey = z.string().min(1).max(500);
+
 /** Daemon settings the UI can change. Stored in sqlite; `~/.switchboard` files stay for the other knobs. */
 export const Settings = z.object({
   /** runner → permission mode used when a task is created without one. Absent = the adapter's own default. */
@@ -334,6 +345,8 @@ export const Settings = z.object({
   choices: z.partialRecord(ChoiceIdSchema, RunnerChoice).default({}),
   /** runner → resume a task stopped on the usage limit once it lifts. Absent = off. */
   autoResume: z.record(z.string(), z.boolean()).default({}),
+  /** error key → the fixed operation it offers. The key is made by the screen's `errorKey`; absent = no remedy. */
+  remedies: z.record(RemedyKey, RemedyOp).default({}),
   /** Shadow run: runner every new task is mirrored to unless the creation says otherwise; null = off. */
   shadowRunner: RunnerId.nullable().default(null),
   /**
@@ -461,6 +474,8 @@ export const SettingsPatch = z.object({
   /** id → the fields of that job's choice to change; null removes the row (the job holds what it ships with). */
   choices: z.partialRecord(ChoiceIdSchema, RunnerChoicePatch.nullable()).nullable().optional(),
   autoResume: z.record(z.string(), z.boolean().nullable()).nullable().optional(),
+  /** error key → operation; null removes that key's remedy. */
+  remedies: z.record(RemedyKey, RemedyOp.nullable()).nullable().optional(),
   /** null = back to the runner's own login. */
   bedrock: z.record(z.string(), z.object({ region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/) }).nullable()).nullable().optional(),
   /** The whole list per runner; null = back to the adapter's bundled list. */
@@ -502,6 +517,7 @@ export const SettingsPatch = z.object({
           "adopt-repo": autoStartChoicePatch,
           baseline: autoStartChoicePatch,
           bundle: autoStartChoicePatch,
+          investigate: autoStartChoicePatch,
           "work-machine-add": autoStartChoicePatch,
           "work-machine-remove": autoStartChoicePatch,
         })

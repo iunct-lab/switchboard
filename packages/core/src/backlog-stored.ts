@@ -447,14 +447,28 @@ export function storedIssueReader(db: Db): StoredIssueReader {
   };
 }
 
-/** The child Issues of a PBI's page as stored (number, title, state, Project Status); a number with no stored Issue is left out. */
+/**
+ * The pull requests that close an Issue, as stored (number and state, by number), for a function of the Issue's number. Read from
+ * the stored PR records; a PR not stored as read is left out. Shared by the Task overview and a PBI's page.
+ */
+export function childPulls(db: Db, source: BacklogSource): (issue: number) => Array<{ number: number; state: "OPEN" | "CLOSED" | "MERGED" }> {
+  const pulls = db.listBacklogRecords(source, "pull-request").flatMap((r) => {
+    const v = r.fetchState === "fetched" && r.remote ? PullSchema.safeParse(r.remote) : null;
+    return v?.success ? [v.data] : [];
+  });
+  return (issue) => pulls.filter((p) => p.closes.includes(issue)).map((p) => ({ number: p.number, state: p.state })).sort((a, b) => a.number - b.number);
+}
+
+/** The child Issues of a PBI's page as stored (number, title, state, Project Status, the PRs that close them); a number with no stored Issue is left out. */
 export function storedChildren(db: Db, ws: Pick<BacklogWorkspace, "id">, numbers: number[]): BacklogIssuePage["children"] {
   const reader = storedIssueReader(db);
+  const source = db.getWorkspaceBacklogSource(ws.id);
+  const pullsOf = source ? childPulls(db, source) : () => [];
   return numbers.flatMap((n) => {
     const issue = reader.issue(ws.id, n);
     if (!issue) return [];
     const status = reader.fields(ws.id, n)?.Status;
-    return [{ number: n, title: issue.title, state: issue.state, status: typeof status === "string" ? status : null }];
+    return [{ number: n, title: issue.title, state: issue.state, status: typeof status === "string" ? status : null, pulls: pullsOf(n) }];
   });
 }
 

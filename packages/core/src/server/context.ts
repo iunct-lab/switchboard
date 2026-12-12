@@ -198,7 +198,7 @@ export interface ServerContext {
   readonly evalsFor: (t: Task) => TaskEvals;
   readonly decidedRunner: (kind: AutoStartKind, runner?: RunnerId) => RunnerId | null;
   readonly autoRunner: (decided: RunnerId) => { runner: RunnerId; note?: string; deferUntil?: number; deferNote?: string; };
-  readonly startMetaTask: (req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string; }) => Promise<{ task: Task; } | { error: string; status: number; }>;
+  readonly startMetaTask: (req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; cwd?: string; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string; }) => Promise<{ task: Task; } | { error: string; status: number; }>;
   readonly upstreamFor: (ws: Workspace, text: string) => { url: string | null; text: string; };
   readonly startRequestTask: (input: { text: string; screen?: string; attachmentIds?: string[]; workspaceId?: string; source?: FeedbackInput["source"]; auto?: boolean; }) => Promise<{ task: Task; } | { upstream: { url: string | null; text: string; }; } | { error: string; status: number; }>;
   readonly completeTaskModelFor: (runner?: RunnerId) => TaskModelUse;

@@ -4,7 +4,7 @@ import { issueHref } from "../backlogSync.ts";
 import { overlapLine, type OverlapPart, type pbiOwner } from "../inProgress.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
-import { issueLinkTarget, OpenIssue } from "../issueLink.ts";
+import { issueLinkTarget, OpenIssue, type IssueRef } from "../issueLink.ts";
 
 /** An Issue's number or title: a link to GitHub, the plain text for an Issue with no page there (the list opens it by 編集). */
 export function GithubLink(props: { url: string; className?: string; children: ReactNode }) {
@@ -21,10 +21,17 @@ export function GithubLink(props: { url: string; className?: string; children: R
 const plainClick = (e: MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 
 /** An Issue's number or title in the Backlog screen: a link to its page in the app (`issueLinkTarget`); a PR stays a GitHub link. */
-export function IssueLink(props: { workspaceId: string; number: number; url: string; className?: string; title?: string; children: ReactNode }) {
+export function IssueLink(props: IssueRef & { className?: string; title?: string; newTab?: boolean; children: ReactNode }) {
   const open = useContext(OpenIssue);
   const target = issueLinkTarget(props);
   if (target.kind === "github") return <GithubLink url={target.href} className={props.className}>{props.children}</GithubLink>;
+  // `newTab`: from inside a dialog, the page opens in a new tab and leaves the dialog (and what is written in it) as it is
+  if (props.newTab)
+    return (
+      <a className={props.className} title={props.title} href={target.path} target="_blank" rel="noreferrer">
+        {props.children}
+      </a>
+    );
   return (
     <a
       className={props.className}
@@ -33,7 +40,7 @@ export function IssueLink(props: { workspaceId: string; number: number; url: str
       onClick={(e) => {
         if (!plainClick(e)) return;
         e.preventDefault();
-        open(props.workspaceId, props.number);
+        open(target.workspaceId, target.number);
       }}
     >
       {props.children}

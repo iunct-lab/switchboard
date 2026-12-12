@@ -58,9 +58,8 @@ export class ArtifactQueries extends RoutingQueries {
    * Artifacts across tasks (for the reports list and the list of every artifact): not removed, newest first by `updated_at` so a
    * refreshed one rises, with the task's title and the schedule's when a schedule started the task. `htmlOnly` keeps
    * the HTML files and folders (the reports). `q` is a literal part of the title, the original path or the task's
-   * title. `before` is the id of the previous page's last row. `workspaceId` keeps the Tasks of that workspace, as
-   * `listPinnedReports` does, so the list and the band of pinned reports show the same workspace. The task's own state
-   * (archived, how old) is not read.
+   * title. `before` is the id of the previous page's last row. `workspaceId` keeps the Tasks of that workspace (the band
+   * of pinned reports is not kept: it shows every pin). The task's own state (archived, how old) is not read.
    */
   listArtifactsAcross(o: { htmlOnly: boolean; q?: string; before?: string; workspaceId?: string; limit: number }): ReportRow[] {
     const where = ["a.removed_at IS NULL"];
@@ -91,23 +90,18 @@ export class ArtifactQueries extends RoutingQueries {
   }
 
   /**
-   * The pinned reports: an HTML artifact not removed, in the order they were pinned (the band's order). `workspaceId` keeps
-   * the Tasks of that workspace. No limit: a person pins a few, and a row is read once per Insights open.
+   * The pinned reports: an HTML artifact not removed, in the order they were pinned (the band's order). Not filtered by
+   * the header's Workspace: a report's Workspace is the one of the Task that made it, and the band shows every pin. No
+   * limit: a person pins a few, and a row is read once per Insights open.
    */
-  listPinnedReports(workspaceId?: string): ReportRow[] {
-    const where = ["a.removed_at IS NULL", "a.pinned_at IS NOT NULL"];
-    const args: string[] = [];
-    if (workspaceId) {
-      args.push(workspaceId);
-      where.push("t.workspace_id = ?");
-    }
+  listPinnedReports(): ReportRow[] {
     return this.sqlite
       .query(
         `SELECT a.*, t.title AS task_title, s.title AS schedule_title FROM artifacts a
          JOIN tasks t ON t.id = a.task_id LEFT JOIN schedules s ON s.id = t.schedule_id
-         WHERE ${where.join(" AND ")} ORDER BY a.pinned_at, a.id`,
+         WHERE a.removed_at IS NULL AND a.pinned_at IS NOT NULL ORDER BY a.pinned_at, a.id`,
       )
-      .all(...args)
+      .all()
       .map(rowToReport);
   }
 

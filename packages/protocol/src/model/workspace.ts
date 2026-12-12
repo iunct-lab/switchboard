@@ -69,10 +69,15 @@ export const Workspace = z.object({
 });
 export type Workspace = z.infer<typeof Workspace>;
 
-/** 新しいリポジトリ: the name and what it is for. Everything else is decided in the Task's conversation. */
+/**
+ * 新しいリポジトリ: the name and what it is for. Everything else is decided in the Task's conversation.
+ * remote: "none" = this machine only (no GitHub repository, Project or gh; the backlog is Switchboard's), "github" = a private
+ * GitHub repository with its Project. Required: the screen always sends it.
+ */
 export const NewRepoInput = z.object({
   name: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
   purpose: z.string().trim().min(1).max(2_000),
+  remote: z.enum(["none", "github"]),
 });
 export type NewRepoInput = z.infer<typeof NewRepoInput>;
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BacklogIssueDetail, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { BACKLOG_CHANGED_EVENT, createWord, loadNewIssueDraft, NEW_ISSUE_DRAFT_EVENT, newIssueDraftKey, savedWords, type NewIssueDraft } from "../backlogSync.ts";
-import { GithubLink } from "./BacklogOwner.tsx";
+import { IssueLink } from "./BacklogOwner.tsx";
 import { saveTarget } from "../compose.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
@@ -21,9 +21,9 @@ function Made(props: { workspaceId: string; localId: string; title: string; kept
   return (
     <div className="hint backlog-made" data-local={props.localId}>
       {n > 0 ? (
-        <GithubLink url={detail!.issue.url}>
+        <IssueLink workspaceId={props.workspaceId} number={n} url={detail!.issue.url} newTab>
           #{n}
-        </GithubLink>
+        </IssueLink>
       ) : (
         t(m.noNumber)
       )}{" "}

@@ -5,8 +5,8 @@ export const FeedbackInput = z.object({
   attachmentIds: z.array(z.string()).optional(),
   /** The screen the feedback was sent from, as the UI names it: Home, Task「<title>」(<id>), … */
   screen: z.string().max(200).optional(),
-  /** request = register it as a request (request-to-backlog); fix = start a Task that fixes it now. */
-  mode: z.enum(["request", "fix"]).default("request"),
+  /** request = register it as a request (request-to-backlog); fix = start a Task that fixes it now; investigate = start a Task that finds the cause of an error text (`text`) and makes no PR. */
+  mode: z.enum(["request", "fix", "investigate"]).default("request"),
   /** Where a request is filed, or where a すぐ直す Task runs: the workspace whose repository it is. Omitted = the meta workspace. */
   workspaceId: z.string().optional(),
   /** Evals: the request was drafted from a task's evaluations; the task goes into the request's 出典. An artifact: from a throwaway app. */

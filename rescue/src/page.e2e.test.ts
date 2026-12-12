@@ -14,7 +14,7 @@ const chrome = [process.env.CHROME_BIN, ...["google-chrome", "chromium", "chromi
 const inCi = process.env.CI === "true";
 if (!chrome && !inCi) console.warn("rescue page E2E: no Chrome found (set CHROME_BIN): skipped");
 
-test.skipIf(!chrome && !inCi)("the rescue page works in a browser at 390px while Switchboard is down: promote, crash loop, rollback, rejection, restore, agent", async () => {
+test.skipIf(!chrome && !inCi)("the rescue page works in a browser at 390px while Switchboard is down: promote, crash loop, rollback, rejection, restore, agent, do hash", async () => {
   if (!chrome) throw new Error("rescue page E2E: no Chrome found in a CI run (set CHROME_BIN): the check did not run");
   const script = resolve(import.meta.dir, "..", "..", "scripts", "rescue-e2e.ts");
   // the supervisor's variables are dropped by the script itself for the bundle it starts; CHROME_BIN is the one it reads

@@ -799,7 +799,7 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
     // gh pr merge is given the granted head, whatever the PR's head is after the check
     const pr = await inTree("scripts/merge-gate.ts", env, ["pr", "merge", "12"], false, {}, GRANTED_HEAD, moved);
     expect([pr.code, pr.calls]).toEqual([0, [["pr", "merge", "-R", "acme/app", "--match-head-commit", GRANTED_HEAD, "12"]]]);
-  });
+  }, 30_000); // time assumption (a flake): about 20 guard processes, 3.7 s alone, over the 5 s default under load (5003 ms failed; docs/design/perf.md "Test flakiness")
 
   test("the grant holds for the head the PR had when it was given: a commit pushed after it asks again", async () => {
     const moved = "b".repeat(40);

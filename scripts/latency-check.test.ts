@@ -14,12 +14,13 @@ const AT = Date.parse("2026-10-27T14:10:00Z");
 type Row = { ts: number; method: string; route: string; status: number; ms: number; bytes: number | null };
 const row = (method: string, route: string, ms: number, ts = AT): Row => ({ ts, method, route, status: 200, ms, bytes: null });
 
-function withDb<T>(rows: Row[], fn: (db: Database) => T): T {
+function withDb<T>(rows: Row[], fn: (db: Database) => T, opts: { starts?: number[] } = {}): T {
   const dir = mkdtempSync(join(tmpdir(), "switchboard.latency-test."));
   const path = join(dir, "switchboard.db");
   try {
     const w = new Db(path);
     w.insertApiRequests(rows, NOW);
+    for (const s of opts.starts ?? []) w.sqlite.query("INSERT INTO daemon_runs (started_at) VALUES (?)").run(s);
     w.close();
     const db = new Database(path, { readonly: true });
     try {
@@ -127,5 +128,32 @@ describe("latency-check", () => {
       expect(text).not.toMatch(/\b[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}\b/i);
     }
     expect(r.body).toContain("## 出典\n- 誰の言葉: 定期の検査\n");
+  });
+});
+
+describe("startup", () => {
+  // the daemon started 5 s before AT (the hour of the rows below)
+  const START = AT - 5_000;
+  const health = (ms: number, ts: number) => row("GET", "/api/health", ms, ts);
+
+  test("(a) 6 slow health checks 5 s after a start do not make the hour", () => {
+    const rows = Array.from({ length: 6 }, (_, i) => health(2500, START + 5_000 + i));
+    expect(withDb(rows, (db) => slowHours(db, NOW), { starts: [START] })).toEqual([]);
+  });
+
+  test("(b) 4 right after a start and 2 two minutes after it do not make the hour", () => {
+    const rows = [
+      ...Array.from({ length: 4 }, (_, i) => health(2500, START + 1_000 + i * 1_000)),
+      health(2500, START + 120_000),
+      health(2500, START + 121_000),
+    ];
+    expect(withDb(rows, (db) => slowHours(db, NOW), { starts: [START] })).toEqual([]);
+  });
+
+  test("(c) 5 slow health checks 120 s after a start make the hour; maxMs leaves out the one right after the start", () => {
+    const rows = [health(9000, START + 2_000), ...Array.from({ length: 5 }, (_, i) => health(2500, START + 120_000 + i * 1_000))];
+    const hours = withDb(rows, (db) => slowHours(db, NOW), { starts: [START] });
+    expect(hours).toHaveLength(1);
+    expect(hours[0]).toMatchObject({ hour: "2026-10-27 23", slow: 5, maxMs: 2500 });
   });
 });

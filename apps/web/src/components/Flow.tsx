@@ -6,6 +6,7 @@ import { bottleneckLine, flowRows, outlierRows, slowRow, spRows, withinLine } fr
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
 import { OpenIssue } from "../issueLink.ts";
+import { IssueLink } from "./BacklogOwner.tsx";
 import { jstStamp, jstTime } from "../time.ts";
 
 /**
@@ -54,9 +55,9 @@ export function Flow(props: { items: BacklogItem[]; now: number }) {
               {wait.confirm.longest && (
                 <>
                   {t(m.waitLongestPre)}
-                  <a href={wait.confirm.longest.url} target="_blank" rel="noreferrer">
+                  <IssueLink workspaceId={wait.confirm.longest.workspaceId} number={wait.confirm.longest.number} url={wait.confirm.longest.url}>
                     #{wait.confirm.longest.number}
-                  </a>
+                  </IssueLink>
                   {t(m.waitLongestPost, { days: wait.confirm.longest.days })}
                 </>
               )}
@@ -111,9 +112,9 @@ export function Flow(props: { items: BacklogItem[]; now: number }) {
             return (
               <div key={`${p.repo}#${p.number}`} className="row" data-flow-pbi>
                 <span className="t">
-                  <a href={r.url} target="_blank" rel="noreferrer">
+                  <IssueLink workspaceId={r.workspaceId} number={r.number} url={r.url}>
                     #{r.number}
-                  </a>{" "}
+                  </IssueLink>{" "}
                   {r.title}
                 </span>
                 <span className="m num">{r.total}</span>

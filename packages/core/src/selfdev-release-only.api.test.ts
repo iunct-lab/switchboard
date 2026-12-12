@@ -1,8 +1,8 @@
 // test-reads: none
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentEvent, RunnerAdapter, StartOptions, Task, Workspace } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { NO_GH, NO_HISTORY, j, startServer, waitFor } from "./api-test-harness.ts";
@@ -25,9 +25,10 @@ function chooser(asked: string[]): RunnerAdapter {
     start(opts: StartOptions, emit) {
       let resolveExit!: (c: number | null) => void;
       const exited = new Promise<number | null>((r) => (resolveExit = r));
+      // a new-repo Task's prompt is kept too, so a test can read the place and the skill it was given
       const events = opts.prompt.includes("## 候補の Workspace")
         ? (asked.push(opts.prompt), text(JSON.stringify({ workspaceId: opts.prompt.match(/- id: (\S+) \//)![1], reason: "最初の候補" })))
-        : text("done");
+        : (opts.prompt.includes("新しいリポジトリは") && asked.push(opts.prompt), text("done"));
       queueMicrotask(() => (events.forEach(emit), resolveExit(0)));
       return { send: () => undefined, respondPermission: () => undefined, abort: async () => resolveExit(0), close: async () => resolveExit(0), exited };
     },
@@ -47,7 +48,7 @@ async function boot(releaseOnly: boolean): Promise<Booted> {
   if (releaseOnly) symlinkSync(release, tree);
   mkdirSync(join(h, "other"), { recursive: true });
   const asked: string[] = [];
-  const cfg = { ...loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), repoRoot: tree, releaseOnly };
+  const cfg = { ...loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), repoRoot: tree, releaseOnly, reposDir: dirname(tree) };
   const c = await startServer(cfg, [chooser(asked)], { port: 0, selfdevChecks: true, gh: NO_GH });
   const b = `http://127.0.0.1:${c.server.port}`;
   const post = (path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -154,4 +155,67 @@ test("release-only: 自動 does not choose the meta row", async () => {
 
 test("release-only: GET /api/health says so", async () => {
   expect((await fetch(`${booted.release!.b}/api/health`).then(j)).releaseOnly).toBe(true);
+});
+
+test("release-only: new-repo runs its Task in <reposDir>/<name>, outside the release folders; the same name again is 409", async () => {
+  const x = booted.release!;
+  const before = x.c.db.listTasks().length;
+  const r = await x.post("/api/new-repo", { name: "demo-new", purpose: "監視", remote: "github" });
+  expect(r.status).toBe(201);
+  const task = (await r.json()) as Task;
+  const dir = join(x.h, "releases", "demo-new");
+  expect(task).toMatchObject({ workspaceId: x.meta.id });
+  expect(realpathSync(task.cwd)).toBe(realpathSync(dir));
+  expect(realpathSync(task.cwd)).not.toBe(realpathSync(join(x.h, "releases", "current")));
+  expect(task.cwd).not.toContain("a".repeat(40));
+  // the prompt names the skill by its path under the release link, and the place where the repository goes
+  await waitFor(async () => x.asked.some((p) => p.includes("新しいリポジトリは")));
+  const prompt = x.asked.find((p) => p.includes("新しいリポジトリは"))!;
+  expect(prompt).toContain(`${join(x.h, "releases", "current", ".claude/skills/new-repo/SKILL.md")} に従って`);
+  expect(prompt).toContain(`新しいリポジトリは \`${join(x.h, "releases")}/<名前>\` に置く`);
+  // a folder of the same name is never written over: 409 and no second Task
+  const again = await x.post("/api/new-repo", { name: "demo-new", purpose: "x", remote: "github" });
+  expect(again.status).toBe(409);
+  expect(existsSync(dir)).toBe(true);
+  expect(x.c.db.listTasks().length).toBe(before + 1);
+  // a name that would be the parent or the place itself is 400
+  expect((await x.post("/api/new-repo", { name: "..", purpose: "x", remote: "github" })).status).toBe(400);
+  expect((await x.post("/api/new-repo", { name: ".", purpose: "x", remote: "github" })).status).toBe(400);
+});
+
+test("new-repo outside a Release: no folder is made, and the Task runs on the meta workspace path", async () => {
+  const y = booted.clone!;
+  const r = await y.post("/api/new-repo", { name: "demo-clone", purpose: "監視", remote: "github" });
+  expect(r.status).toBe(201);
+  expect(((await r.json()) as Task).cwd).toBe(y.meta.path);
+  expect(existsSync(join(y.h, "demo-clone"))).toBe(false);
+});
+
+test("release-only: a new-repo Task whose runner fails to start keeps the folder it can be continued in", async () => {
+  const h = mkdtempSync(join(tmpdir(), "switchboard-test-new-repo-fail-"));
+  const release = join(h, "releases", "a".repeat(40));
+  const tree = join(h, "releases", "current");
+  mkdirSync(release, { recursive: true });
+  symlinkSync(release, tree);
+  const broken: RunnerAdapter = {
+    id: "claude",
+    async detect() {
+      return { available: true, version: "2.0.0" };
+    },
+    start() {
+      throw new Error("spawn failed");
+    },
+  };
+  const cfg = { ...loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), repoRoot: tree, releaseOnly: true, reposDir: dirname(tree) };
+  const c = await startServer(cfg, [broken], { port: 0, selfdevChecks: false, gh: NO_GH });
+  try {
+    const r = await fetch(`http://127.0.0.1:${c.server.port}/api/new-repo`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "demo", purpose: "x", remote: "github" }) });
+    expect(r.status).toBe(409);
+    const tasks = c.db.listTasks();
+    expect(tasks.map((t) => t.cwd)).toEqual([join(h, "releases", "demo")]);
+    expect(existsSync(join(h, "releases", "demo"))).toBe(true);
+  } finally {
+    await c.stop();
+    rmSync(h, { recursive: true, force: true });
+  }
 });

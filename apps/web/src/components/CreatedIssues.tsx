@@ -5,7 +5,7 @@ import { createdRowButtons, createdRowStage, startCreatedRow } from "../createdI
 import { t } from "../i18n.ts";
 import { task as m } from "../i18n/task.ts";
 import { activeTaskLine } from "../inProgress.ts";
-import { GithubLink } from "./BacklogOwner.tsx";
+import { IssueLink } from "./BacklogOwner.tsx";
 
 /**
  * この Task が作った Issue: the open requests and PBIs the Task opened, under the conversation, each with its stage and
@@ -30,7 +30,7 @@ export function CreatedIssues(props: { rows: CreatedIssueRow[]; onStarted: (task
         return (
           <div key={`${r.workspaceId}#${r.number}`} className="created-issue" data-issue={r.url}>
             <span className="t">
-              <GithubLink url={r.url}>#{r.number}</GithubLink> {r.title}
+              <IssueLink workspaceId={r.workspaceId} number={r.number} url={r.url}>#{r.number}</IssueLink> {r.title}
               {stage && <span className="pill">{stage}</span>}
             </span>
             {(active || buttons.length > 0) && (

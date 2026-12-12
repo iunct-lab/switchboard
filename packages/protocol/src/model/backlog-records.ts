@@ -178,13 +178,16 @@ export type BacklogWaitingSubIssue = z.infer<typeof BacklogWaitingSubIssue>;
 
 /**
  * What a PBI's page reads besides the Issue (`GET /api/backlog/:number?page=1`), all from what is stored: the stage Tasks that ran
- * on it (newest first, archived ones too) and its child Issues as stored (one not stored is left out). Its row as the list shows
+ * on it (newest first, archived ones too), its child Issues as stored (one not stored is left out; a numbered child Task its parent's
+ * sub-issue list does not hold yet is in, as the row counts it) and the PRs that close it. Its row as the list shows
  * it is not here: the page reads that from the list.
  */
 export const BacklogIssuePage = z.object({
   /** `runMs`: the Task's run time (its turns, the wait between them left out); `openSince`: when its running turn began (ms), null when none runs. */
   stageTasks: z.array(z.object({ id: z.string(), title: z.string(), status: TaskStatus, action: BacklogAction.nullable(), createdAt: z.number(), runMs: z.number(), openSince: z.number().nullable() })),
-  children: z.array(z.object({ number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]), status: z.string().nullable() })),
+  children: z.array(z.object({ number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]), status: z.string().nullable(), pulls: z.array(z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED", "MERGED"]) })) })),
+  /** The PRs that close this Issue as stored (number and state, by number), the same as a child's `pulls`. */
+  pulls: z.array(z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED", "MERGED"]) })),
   /** A closed PBI's implementation time against its Story Points' closed PBIs (the same judgement as the flow's outliers); null for any other Issue. */
   judgement: FlowJudgement.nullable(),
 });

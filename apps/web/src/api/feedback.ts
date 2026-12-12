@@ -10,4 +10,6 @@ export interface FeedbackUpstream { upstream: { url: string | null; text: string
 /** The calls of this group; `api` (index.ts) holds every group's. */
 export const feedbackApi = {
   feedback: (text: string, attachmentIds?: string[], screen?: string, mode: "request" | "fix" = "request", workspaceId?: string, source?: FeedbackSource) => req<Task | FeedbackUpstream>("/api/feedback", { method: "POST", body: JSON.stringify({ text, attachmentIds, screen, mode, workspaceId, source }) }),
+  /** 「調査を頼む」: starts the Task that finds the cause of an error text on the meta workspace (no PR for a temporary remedy). */
+  investigate: (text: string, screen: string) => req<Task>("/api/feedback", { method: "POST", body: JSON.stringify({ text, screen, mode: "investigate" }) }),
 };

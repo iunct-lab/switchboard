@@ -1,6 +1,6 @@
 import type { Ask, AskAnswer, AskBatch, PendingApproval, PolicyInput, PolicyScope, StopSummary, Task, WaitKind } from "@switchboard/protocol";
 import { choiceKey, isRecommendedChoice, isWorkingStatus } from "@switchboard/protocol";
-import { issueHref } from "./backlogSync.ts";
+import type { IssueRef } from "./issueLink.ts";
 import { jstClock, jstDay } from "./time.ts";
 import { t } from "./i18n.ts";
 import { panels as pm } from "./i18n/panels.ts";
@@ -180,7 +180,7 @@ export function waitGroups(asks: Ask[]): Array<{ kind: WaitKind; label: string; 
 /** One line of the 判断待ち screen: the questions of one Workspace that wait on the same PBI (else the same Task). */
 export interface AskRow {
   key: string;
-  title: { text: string; href?: string };
+  title: { text: string; link?: IssueRef };
   /** The first question, else the first stop's reason. */
   lead: string | null;
   kinds: Ask["kind"][];
@@ -269,7 +269,7 @@ export const quickRows = (rows: AskRow[]): AskRow[] => rows.filter((r) => r.quic
 export const UNKNOWN = t(m.unknown);
 
 /** The facts of one question card, in the PBI's order; a value the records do not have says 不明. Choices and conditions only when there are some. */
-export function askFacts(a: Ask): Array<{ label: string; value: string; href?: string }> {
+export function askFacts(a: Ask): Array<{ label: string; value: string; link?: IssueRef }> {
   const r = a.recommendation;
   // a daemon's notice has no PBI, Task or choice: what it is about, why, what to do, and what put it there
   if (a.kind === "notice")
@@ -281,7 +281,7 @@ export function askFacts(a: Ask): Array<{ label: string; value: string; href?: s
     ];
   return [
     { label: t(m.factRepo), value: a.workspace?.name ?? UNKNOWN },
-    a.pbi ? { label: "PBI", value: `#${a.pbi.number} ${a.pbi.title}`, href: a.pbi.url } : { label: "PBI", value: UNKNOWN },
+    a.pbi ? { label: "PBI", value: `#${a.pbi.number} ${a.pbi.title}`, link: { workspaceId: a.workspace?.id ?? null, number: a.pbi.number, url: a.pbi.url } } : { label: "PBI", value: UNKNOWN },
     { label: "Task", value: a.task ? (a.task.title ?? a.task.id) : UNKNOWN },
     { label: t(m.factReason), value: a.reason ?? UNKNOWN },
     { label: t(m.factQuestion), value: a.question ?? UNKNOWN },
@@ -290,7 +290,7 @@ export function askFacts(a: Ask): Array<{ label: string; value: string; href?: s
     ...(a.kind === "check" ? [] : [{ label: t(m.factRecommendation), value: r ? (r.why ? `${r.choice} — ${r.why}` : r.choice) : UNKNOWN }]),
     { label: t(m.factAfter), value: a.next ?? UNKNOWN },
     ...(a.conditions.length ? [{ label: t(m.factConditions), value: a.conditions.map((c) => `${c.key}: ${c.value}${c.met ? t(m.conditionMet) : ""}`).join("\n") }] : []),
-    a.source.url ? { label: t(m.factRecord), value: a.source.label, href: a.source.url } : { label: t(m.factRecord), value: a.source.label },
+    a.source.url ? { label: t(m.factRecord), value: a.source.label, link: { workspaceId: a.workspace?.id ?? null, url: a.source.url } } : { label: t(m.factRecord), value: a.source.label },
   ];
 }
 
@@ -492,10 +492,10 @@ export function resumeLabel(a: Pick<Ask, "state" | "resume">): { text: string; t
 export const notResumed = (r: { ask: Pick<Ask, "state" | "resume"> | null }): string | null => (r.ask?.resume?.state === "failed" ? resumeLabel(r.ask)!.text : null);
 
 /** The Issues an Ask unblocks, each with its link — null when the Issue has no url (a workspace without GitHub sync). */
-export const unblockLinks = (unblocks: Ask["unblocks"]): Array<{ number: number; title: string; href: string | null }> => unblocks.map((u) => ({ number: u.number, title: u.title, href: issueHref(u.url) }));
+export const unblockLinks = (unblocks: Ask["unblocks"], workspaceId: string | null): Array<IssueRef & { number: number; title: string }> => unblocks.map((u) => ({ workspaceId, number: u.number, title: u.title, url: u.url }));
 
-/** Where "open the Issue" goes: the url of the Issue the Ask has (a decision's or a confirmation's PBI, a stage Task's Issue) unless it routes nowhere, else null (no link to show). */
-export const issueOpenHref = (x: Pick<Ask, "route" | "issue">): string | null => (x.route !== "none" && x.issue ? issueHref(x.issue.url) : null);
+/** Where "open the Issue" goes: the Issue the Ask has (a decision's or a confirmation's PBI, a stage Task's Issue) in the Ask's workspace unless it routes nowhere, else null (no link to show). */
+export const issueOpenLink = (x: Pick<Ask, "route" | "issue" | "workspace">): IssueRef | null => (x.route !== "none" && x.issue ? { workspaceId: x.workspace?.id ?? null, number: x.issue.number, url: x.issue.url } : null);
 
 /** How many other PBIs wait on the question; null = none. */
 export const unblocksLine = (a: Pick<Ask, "unblocks">) => (a.unblocks.length ? t(m.unblocks, { count: a.unblocks.length }) : null);
@@ -670,7 +670,7 @@ const FROM_SOURCES = ["最後の返答から", "マージ判定の記録"];
  * content and what confirming does — shown above the answer buttons and never among the folded facts: a safety
  * confirmation's substance is not behind a closed section while its button is in view (README, Design rules).
  */
-export function askCardParts(a: Ask): { title: { text: string; href?: string } | null; question: string | null; from: string | null; confirm: Array<{ label: string; value: string }>; facts: Array<{ label: string; value: string; href?: string }>; unknown: string[] } {
+export function askCardParts(a: Ask): { title: { text: string; link?: IssueRef } | null; question: string | null; from: string | null; confirm: Array<{ label: string; value: string }>; facts: Array<{ label: string; value: string; link?: IssueRef }>; unknown: string[] } {
   const all = askFacts(a);
   const questionLabel = a.kind === "notice" ? t(m.kindNotice) : t(m.factQuestion);
   const q = all.find((f) => f.label === questionLabel);
@@ -679,7 +679,7 @@ export function askCardParts(a: Ask): { title: { text: string; href?: string } |
   // a question taken out of a last reply, and the merge gate's: the source is read right under the question, so it is not a fact again
   const from = FROM_SOURCES.includes(a.source.label) ? t(m.askFrom, { label: a.source.label }) : null;
   const rest = all.filter((f) => f !== q && !confirm.includes(f) && !(from && f.label === t(m.factRecord)));
-  const title = a.kind === "notice" ? null : a.pbi ? { text: `#${a.pbi.number} ${a.pbi.title}`, href: a.pbi.url } : a.task ? { text: a.task.title ?? a.task.id } : null;
+  const title = a.kind === "notice" ? null : a.pbi ? { text: `#${a.pbi.number} ${a.pbi.title}`, link: { workspaceId: a.workspace?.id ?? null, number: a.pbi.number, url: a.pbi.url } } : a.task ? { text: a.task.title ?? a.task.id } : null;
   return {
     title,
     question: q && q.value !== UNKNOWN ? q.value : null,

@@ -453,7 +453,7 @@ test("GET /api/backlog/:number?page=1: with GitHub out of reach it answers the s
   expect(detail.issue.body.length).toBeGreaterThan(0);
   expect(detail.fetchedAt).not.toBeNull();
   expect(detail.fields).toMatchObject({ Status: "In review" });
-  expect(Object.keys(detail.page!).sort()).toEqual(["children", "judgement", "stageTasks"]);
+  expect(Object.keys(detail.page!).sort()).toEqual(["children", "judgement", "pulls", "stageTasks"]);
   expect(detail.page!.stageTasks.map((t) => [t.id, t.action])).toEqual([["tsk_new", "complete"], ["tsk_old", "check"]]);
   expect(detail.page!.children.length).toBe(detail.issue.subIssues.length);
   expect(detail.page!.children.length).toBeGreaterThan(0);
@@ -712,6 +712,31 @@ test("GET /api/backlog/:number?page=1: each stage Task carries its run time (the
   const times = Object.fromEntries(page.stageTasks.map((t) => [t.id, [t.runMs, t.openSince]]));
   expect(times.tsk_turns).toEqual([3 * MIN_MS, null]);
   expect(times.tsk_running).toEqual([4 * MIN_MS, at + 5 * MIN_MS]);
+});
+
+test("GET /api/backlog/:number?page=1: a child carries the PRs that close it as stored (number and state, by number); a child no stored PR closes has none", async () => {
+  const base = await boot(fakeGh().gh);
+  const source = core!.db.getWorkspaceBacklogSource(metaId())!;
+  const pr = (n: number, state: "OPEN" | "CLOSED" | "MERGED", closes: number[]) => ({ objectKind: "pull-request" as const, externalId: `PR_c${n}`, fetchState: "fetched" as const, remote: { number: n, state, isDraft: false, labels: [], closes, mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null } as never });
+  // 8101 (merged) and 8100 (open) close 30500; 8100 also closes 30501 with a closed one; 8103 closes 30502 but was never read as current
+  core!.db.putBacklogSnapshot(source, { records: [pr(8101, "MERGED", [30500]), pr(8100, "OPEN", [30500, 30501]), pr(8102, "CLOSED", [30501]), { objectKind: "pull-request", externalId: "PR_c8103", fetchState: "forbidden", remote: null }], cursor: null, syncedAt: Date.now() });
+  const page = ((await (await fetch(`${base}/api/backlog/305?workspaceId=${metaId()}&page=1`)).json()) as BacklogIssueDetail).page!;
+  expect(page.children.map((c) => [c.number, c.pulls])).toEqual([
+    [30500, [{ number: 8100, state: "OPEN" }, { number: 8101, state: "MERGED" }]],
+    [30501, [{ number: 8100, state: "OPEN" }, { number: 8102, state: "CLOSED" }]],
+    [30502, []],
+  ]);
+});
+
+test("GET /api/backlog/:number?page=1: a numbered child Task its parent's sub-issue list does not hold yet is a child too (the row counts it); the page carries the PRs that close the Issue itself", async () => {
+  const base = await boot(fakeGh().gh);
+  const source = core!.db.getWorkspaceBacklogSource(metaId())!;
+  const issue = (n: number, parent: number) => ({ objectKind: "issue" as const, externalId: `I_w${n}`, fetchState: "fetched" as const, remote: { number: n, title: `待ち ${n}`, url: `https://github.com/acme/meta/issues/${n}`, state: "OPEN", stateReason: null, body: "", labels: ["type:task"], milestone: null, parent, subIssues: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z", closedAt: null } as never });
+  const pr = { objectKind: "pull-request" as const, externalId: "PR_w8200", fetchState: "fetched" as const, remote: { number: 8200, state: "OPEN", isDraft: false, labels: [], closes: [305], mergeCommit: null, updatedAt: "2026-10-01T00:00:00Z", files: [], closedAt: null, mergedAt: null, head: null } as never };
+  core!.db.putBacklogSnapshot(source, { records: [issue(30509, 305), pr], cursor: null, syncedAt: Date.now() });
+  const page = ((await (await fetch(`${base}/api/backlog/305?workspaceId=${metaId()}&page=1`)).json()) as BacklogIssueDetail).page!;
+  expect(page.children.map((c) => c.number)).toEqual([30500, 30501, 30502, 30509]);
+  expect(page.pulls).toEqual([{ number: 8200, state: "OPEN" }]);
 });
 
 test("GET /api/backlog/:number?page=1: a closed PBI's judgement is its run time (of the repository's workspaces) against its Story Points' closed PBIs; an open PBI has none", async () => {

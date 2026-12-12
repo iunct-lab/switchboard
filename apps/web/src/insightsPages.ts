@@ -26,7 +26,7 @@ export function writeLastPage(id: string | null): void {
 }
 
 /**
- * The page Insights opens from the header: the last one looked at, when it is still pinned in the scope; else the list
+ * The page Insights opens from the header: the last one looked at, when it is still pinned; else the list
  * (null). A page that was unpinned or removed is no page any more.
  */
 export function insightsOpen(last: string | null, pinnedIds: string[]): string | null {

@@ -147,7 +147,7 @@ Runners are detected on `PATH`. Install them with the vendors' official installe
 The shortest path from an install to a Ready PBI, on one repository of your own, without a GitHub Project:
 
 1. Install it as in "Use it" above and open `http://localhost:47831/`.
-2. Open Settings. In the Workspace card under `追加`, choose `ホストにあるディレクトリを追加`, enter the path of your repository, tick `GitHub と連携しない` and press `追加`. Issues and the Project are kept inside Switchboard, so you need no GitHub Project and no repository variables.
+2. Open Settings. In the Workspace card under `追加`, choose `ホストにあるディレクトリを追加`, enter the path of your repository, leave `バックログを Switchboard に置く（GitHub と連携しない）` ticked (it is on by default) and press `追加`. Issues and the Project are kept inside Switchboard, so you need no GitHub Project and no repository variables.
 3. Press `＋ 指示` (from Backlog with your repository's tab picked, it starts on that repository; on the `すべて` tab it starts on `自動`, which files in Switchboard itself), choose your repository in the form, write the request and press `バックログに積む`. A Task on your runner files the request, writes the PBI and its Tasks, and the PBI shows up under Ready.
 4. If that Task stops on the way, the row waits in its stage and its button starts the stage again: `PBI にする` on a request under `要望のまま`, `Task に分解` on a PBI under `分解待ち`. Each one also runs on to Ready.
 

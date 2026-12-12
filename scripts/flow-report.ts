@@ -137,7 +137,7 @@ async function main(): Promise<number> {
     // repositories, so a Task counts only from these
     const workspaces = db ? repoWorkspaces(db, records.workspaceId) : [records.workspaceId];
     const bundles = db ? bundleTasks(db, workspaces) : [];
-    const pbis = read.map((r) => withSwitchboardTasks(r, db, workspaces, bundles, repo));
+    const pbis = read.map((r) => ({ ...withSwitchboardTasks(r, db, workspaces, bundles, repo), workspaceId: records.workspaceId }));
     const sum = summarize(pbis);
     console.log(`${name}: 直近 ${days} 日に閉じた PBI ${sum.closed} 件、Story Points 合計 ${sum.storyPoints}`);
     console.log("\n段\t中央値\tp90\t件数");

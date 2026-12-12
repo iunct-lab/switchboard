@@ -611,7 +611,8 @@ try {
   await clickIn(readyRow(304), "実装する");
   const refused = await until(() => evaluate(`[...document.querySelectorAll('.banner.error[role="alert"]')].map((b) => b.textContent).find((t) => t.includes('重なり')) ?? null`) as Promise<string | null>, "#304's overlap refusal in the error banner");
   assert(refused.includes("重なり: #304（PR #950: src/overlap.ts）") && prompts.length === startedBefore && !!(await evaluate(read)), `overlap button: ${refused} prompts ${prompts.length - startedBefore}`);
-  await evaluate(`[...document.querySelectorAll('.banner.error[role="alert"]')].find((b) => b.textContent.includes('重なり'))?.querySelector('button')?.click()`);
+  // the band also has 「調査を頼む」: 閉じる is found by its name, not as the first button
+  await evaluate(`[...([...document.querySelectorAll('.banner.error[role="alert"]')].find((b) => b.textContent.includes('重なり'))?.querySelectorAll('button') ?? [])].find((x) => x.textContent.trim() === '閉じる')?.click()`);
   // (e) 閉じる on `#307`, its check Task stopped above → the close Task's screen, its prompt asks for pbi-complete's
   // step 6; back on the backlog the row is 実行中 without 閉じられる
   // the list still has the check Task as running until it is read again

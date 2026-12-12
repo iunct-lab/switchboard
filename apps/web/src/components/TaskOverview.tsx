@@ -3,6 +3,7 @@ import type { Task, TaskOverview as Overview } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { t } from "../i18n.ts";
 import { task as m } from "../i18n/task.ts";
+import { IssueLink } from "./BacklogOwner.tsx";
 import { OverviewReader, overviewRows, refreshOutcome, unchangedMessage } from "../taskOverview.ts";
 
 /** The 状況 tab of a Task: what it is (the Backlog's own words), what it is doing, what broke the course, the numbers, the turns. */
@@ -88,7 +89,7 @@ export function TaskOverview(props: { task: Task; hidden: boolean }) {
                     <li key={c.number} className={`ov-child ${c.mark}`}>
                       <span className="ov-mark">{c.markWord}</span>
                       <span className="ov-text">
-                        <span className="num">#{c.number}</span> {c.title}
+                        <IssueLink workspaceId={props.task.workspaceId} number={c.number} url="" className="num">#{c.number}</IssueLink> {c.title}
                         <span className="muted ov-sub">{[...c.pulls, c.touched].join(" · ")}</span>
                       </span>
                     </li>

@@ -49,7 +49,7 @@ function recordsOf(pbis: Array<{ number: number; storyPoints: number | null; clo
 function pbiOf(number: number, storyPoints: number | null, closedAt: number, p: { taskIssues?: number; reviews?: number[]; launches?: number; waits?: number; process?: FlowPbi["process"] } = {}): FlowPbi {
   const reviews = p.reviews ?? [1];
   return {
-    repo: "o/r", number, title: `PBI ${number}`, url: "", storyPoints, closedAt: iso(closedAt), stages: {}, userWaitMs: 0, userWaits: p.waits ?? 0,
+    repo: "o/r", number, title: `PBI ${number}`, url: "", workspaceId: "ws", storyPoints, closedAt: iso(closedAt), stages: {}, userWaitMs: 0, userWaits: p.waits ?? 0,
     reviewRounds: reviews, taskIssues: p.taskIssues ?? 2,
     tasks: { count: 1, runMs: 0, costUsd: 1, implementLaunches: p.launches ?? 1, items: [], bundleStartAt: null, bundlePrs: [] },
     process: p.process ?? null, startAt: null, mainAt: null, prs: reviews.map((r, i) => ({ number: number * 10 + i, reviews: r })),

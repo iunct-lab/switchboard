@@ -65,7 +65,7 @@ describe("screens-audit", () => {
   });
 
   test("screens: every header tab and the Backlog's three layouts; the Task only when there is one", () => {
-    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "task", "task-overview", "ledger", "insights", "insights-pinned", "insights-page", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "resources", "schedules", "approvals", "settings"]);
+    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "task", "task-overview", "ledger", "insights", "insights-pinned", "insights-page", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "backlog-list-children", "resources", "schedules", "approvals", "settings"]);
     expect(screens(null).map((s) => s.name)).not.toContain("task");
     // the PBI's page only when there is a PBI with comments to open it on
     expect(screens(null).map((s) => s.name)).not.toContain("backlog-issue");
@@ -77,8 +77,8 @@ describe("screens-audit", () => {
     expect(screens(null).find((s) => s.name === "backlog-queue")).toEqual({ name: "backlog-queue", path: "/backlog", layout: "queue" });
     // the selected states open on the layout they select in, and only they have something to run before the measuring
     const prepared = screens(null).filter((s) => s.prepare);
-    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["insights-pinned", undefined], ["insights-page", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"]]);
-    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, false, false, true, false, false]);
+    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["insights-pinned", undefined], ["insights-page", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"], ["backlog-list-children", "list"]]);
+    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, false, false, true, false, false, false]);
     expect(prepared.every((s) => !s.prepare!.includes("data-bundle-start") && !s.prepare!.includes("data-drive-start"))).toBe(true);
   });
 

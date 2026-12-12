@@ -37,8 +37,8 @@ export const backlog = msgs({
   projectVarLead: { ja: "{name} の Project の URL がリポジトリ変数 {variable} にありません。次のどちらかで始められます", en: "{name} has no Project URL in the repository variable {variable}. Start in one of these ways" },
   projectVarSetup: { ja: "Project を用意する: 手順に従って Project を作り、変数に URL を設定してから「再読込」を押す", en: "Set up a Project: follow the steps to make a Project, set its URL in the variable, then press Reload" },
   projectVarLocal: {
-    ja: "GitHub と連携しないで使う: 設定の「Workspace」で「ホストのパス」を選び「GitHub と連携しない」に印を付けて自分のリポジトリを追加するか、設定の「GitHub 同期」でこの workspace の同期を無効にする",
-    en: "Use it without GitHub: in Settings' Workspace, choose the host path, check \"no GitHub\" and add your repository, or turn off this workspace's sync in Settings' GitHub sync",
+    ja: "GitHub と連携しないで使う: 設定の「Workspace」で「ホストにあるディレクトリを追加」を選び「バックログを Switchboard に置く」の印を付けたまま（既定でオン）自分のリポジトリを追加するか、設定の「GitHub 同期」でこの workspace の同期を無効にする",
+    en: "Use it without GitHub: in Settings' Workspace, choose \"Add a directory on the host\", leave \"Keep the backlog in Switchboard\" checked (on by default) and add your repository, or turn off this workspace's sync in Settings' GitHub sync",
   },
   workspaceReadFailed: { ja: "{name} を読めませんでした: {error}", en: "Could not read {name}: {error}" },
   headingKeptHere: { ja: "Switchboard に保存", en: "Saved in Switchboard" },
@@ -114,6 +114,14 @@ export const backlog = msgs({
   pageStageTasks: { ja: "工程の Task", en: "Stage Tasks" },
   pageChildren: { ja: "子の Task（Issue）", en: "Child Tasks (Issues)" },
   pageNone: { ja: "なし", en: "None" },
+  // IssuePage.tsx: the way up to the parent PBI, and the Issue's own PRs
+  pageParent: { ja: "親: #{n}", en: "Parent: #{n}" },
+  pagePulls: { ja: "PR", en: "PRs" },
+  // childTasks.ts / ChildTasks.tsx: a child Task's PR (its state's word; the PR's line is `PR #n · state`)
+  childPull: { ja: "PR #{n} · {state}", en: "PR #{n} · {state}" },
+  childPullOpen: { ja: "開いている", en: "Open" },
+  childPullMerged: { ja: "マージ済み", en: "Merged" },
+  childPullClosed: { ja: "閉じた", en: "Closed" },
   // estimate.ts: the implementation's time as a row and the page say it
   runMinutes: { ja: "{n} 分", en: "{n} min" },
   runHours: { ja: "{h} 時間", en: "{h} h" },

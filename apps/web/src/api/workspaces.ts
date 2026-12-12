@@ -9,10 +9,10 @@ export type RunnerConfigView = { upstream: string; files: { path: string; conten
 /** The calls of this group; `api` (index.ts) holds every group's. */
 export const workspacesApi = {
   workspaces: () => req<Workspace[]>("/api/workspaces"),
-  /** `backlog`: `switchboard` keeps the workspace's Issues and Project in Switchboard only; PRs stay with the repository. */
-  addWorkspace: (path: string, backlog: "github" | "switchboard" = "github") => req<Workspace>("/api/workspaces", { method: "POST", body: JSON.stringify({ path, backlog }) }),
+  /** `backlog`: `switchboard` keeps the workspace's Issues and Project in Switchboard only; PRs stay with the repository. Required: the caller always says which. */
+  addWorkspace: (path: string, backlog: "github" | "switchboard") => req<Workspace>("/api/workspaces", { method: "POST", body: JSON.stringify({ path, backlog }) }),
   /** A GitHub repository added by name: answers at once (202); the clone goes on in the daemon, see `workspaceClones`. */
-  addWorkspaceFromGithub: (repo: string, backlog: "github" | "switchboard" = "github", ownCopy = false, ownCopyOwner = "") => {
+  addWorkspaceFromGithub: (repo: string, backlog: "github" | "switchboard", ownCopy = false, ownCopyOwner = "") => {
     const owner = ownCopyOwner.trim();
     return req<{ repo: string; path: string; state: "cloning" }>("/api/workspaces", { method: "POST", body: JSON.stringify({ repo, backlog, ownCopy, ...(ownCopy && owner ? { ownCopyOwner: owner } : {}) }) });
   },
@@ -47,5 +47,5 @@ export const workspacesApi = {
   setWorkspaceAllocation: (id: string, allocation: Partial<WorkspaceAllocation>) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ allocation }) }),
   setWorkspaceProjectVar: (id: string, projectVar: string | null) => req<Workspace>(`/api/workspaces/${id}`, { method: "PATCH", body: JSON.stringify({ projectVar }) }),
   workspaceBrief: (id: string) => req<{ workspaceId: string; text: string }>(`/api/workspaces/${id}/brief`),
-  newRepo: (name: string, purpose: string) => req<Task>("/api/new-repo", { method: "POST", body: JSON.stringify({ name, purpose }) }),
+  newRepo: (name: string, purpose: string, remote: "none" | "github") => req<Task>("/api/new-repo", { method: "POST", body: JSON.stringify({ name, purpose, remote }) }),
 };
