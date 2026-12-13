@@ -1,8 +1,8 @@
 [Unit]
-Description=Daily encrypted history archive to S3
+Description=Hourly check: write today's encrypted history archive to S3 unless it is already up
 
 [Timer]
-OnCalendar=daily
+OnCalendar=hourly
 Persistent=true
 
 [Install]
