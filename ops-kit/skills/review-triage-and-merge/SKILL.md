@@ -39,7 +39,7 @@ gh pr view $N --comments --json comments -q '.comments[] | "---- \(.author.login
 <!-- when mergeGate=on -->
 - コミットを積まずに閉じた blocker・should-fix（対処不要・Issue 化）がある。主レビューも見直しも回さず、すぐ頼む
 <!-- end when -->
-- 差分が 500 行（`task-to-pr` の Task の粒度の上限）を超える PR は、1 回目のレビューの後
+- 差分が 500 行（`task-to-pr` の Task の粒度の目安）を超える PR は、1 回目のレビューの後
 
 `cross-runner-review` の 6 の監督者を頼む（同じ head の主レビュー・攻める側の仕事が終わってから）。裁定ごとに振り分ける:
 
@@ -112,7 +112,7 @@ exit 1 は、名指しされた行だけが送られなかった印。その行�
 <!-- when extra=on -->
 | <extra> | .. | .. | .. | .. | .. |
 <!-- end when -->
-主な修正: <1〜3 行>  Issue 化: #.., #..  対処不要の根拠: <1〜2 行>
+主な修正: <何をどう直したか>  Issue 化: #.., #..  対処不要の根拠: <指摘ごとの根拠>
 | 見送った nit・question（[レビュアー] `path:line` と 1 文の引用） | 根拠 |
 | .. | .. |
 ## マージ判断

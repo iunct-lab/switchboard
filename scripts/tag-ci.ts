@@ -65,7 +65,7 @@ import { derivedPbisOf } from "../packages/core/src/backlog-item.ts";
 import { forgeTargetOf, originOf } from "../ops-kit/src/forge.ts";
 import { withHeavySlot } from "../ops-kit/src/heavy.ts";
 import { findSecrets, hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
-import { FILE_DEPS, fileDepsFor, type Filed, type OpenRequest, closeRequest, commentRequest, fileRequest, openRequests, requestText } from "./file-request.ts";
+import { FILE_DEPS, fileDepsFor, type Filed, type OpenRequest, closeRequest, commentRequest, filedLocalId, filedNumber, fileRequest, openRequests, requestText } from "./file-request.ts";
 import { BYTES_RECORDS_PATH, COUNTS_RECORDS_PATH, envOf, RECORDS_BRANCH, RECORDS_PATH } from "./perf-ratchet.ts";
 import { requireRecordings } from "./recordings.ts";
 import { must, repairReleases, withReleaseLock } from "./release-tag.ts";
@@ -804,6 +804,33 @@ export interface FollowDeps {
   walking?: boolean;
 }
 
+/**
+ * The run's file: a title filed earlier in the same run is not filed again, and the earlier request is returned as open.
+ * The open list can lag behind a request just filed (GitHub's list), so the run remembers its own titles; across runs the
+ * list is up to date and fileRequest's own check holds. A filing that throws after its output named the new request (it can
+ * fail after creating it, setting the Project Status) is remembered too; one that throws before creating anything is not,
+ * so the run's next call still files it.
+ */
+export function fileOncePerRun(file: (req: { title: string; body: string }, out: (o: string) => void) => Promise<Filed>): (req: { title: string; body: string }) => Promise<Filed> {
+  const filed = new Map<string, string>();
+  return async (req) => {
+    const earlier = filed.get(req.title);
+    if (earlier !== undefined) return { open: earlier };
+    let out = "";
+    let r: Filed;
+    try {
+      r = await file(req, (o) => void (out += o));
+    } catch (e) {
+      const n = filedNumber(out);
+      const created = n !== null ? `#${n}` : filedLocalId(out);
+      if (created !== null) filed.set(req.title, created);
+      throw e;
+    }
+    filed.set(req.title, "open" in r ? r.open : r.filed !== null ? `#${r.filed}` : (r.localId ?? "番号不明"));
+    return r;
+  };
+}
+
 /** Every result resultSection wrote in a Release's body, oldest first: the mark, and for a fail its step and lines (null when none were written). */
 function resultsIn(releaseBody: string): Array<{ result: "pass" | "fail"; sha: string; failed: { step: string; fails: string[] } | null; cause: Cause | null }> {
   const marks = [...releaseBody.matchAll(new RegExp(TAG_CI_RESULT.source, "gm"))];
@@ -1079,7 +1106,7 @@ if (import.meta.main) {
   // fileRequest's own output goes to stderr: stdout is the JSON only
   // with --repo the request goes to that repository (currentRepo reads GH_REPO)
   const fdeps = process.argv.includes("--repo") ? fileDepsFor(t.repo) : FILE_DEPS;
-  const file = (req: { title: string; body: string }) => fileRequest(req, { ...fdeps, out: (o) => process.stderr.write(o) });
+  const file = fileOncePerRun((req, out) => fileRequest(req, { ...fdeps, out: (o) => { out(o); process.stderr.write(o); } }));
   const report = async (entries: TagCiEntry[], walking = false) => {
     try {
       await followUp(entries, t.repo, t.root, !process.argv.includes("--repo"), { sh, log, file, comment: (ref, body) => commentRequest(ref, body, fdeps), close: (ref, body) => closeRequest(ref, body, fdeps), open: () => openRequests(fdeps), text: (ref) => requestText(ref, fdeps), print: log, walking });

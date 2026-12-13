@@ -41,3 +41,13 @@ describe("REVIEW_RULES scope", () => {
     }
   });
 });
+
+describe("REVIEW_RULES follow-up viewpoints", () => {
+  test("a follow-up round finishes the viewpoints against the whole diff at this head and lists each under Viewpoints covered", () => {
+    const lines = REVIEW_RULES.split("\n");
+    const followUp = lines.find((l) => l.startsWith("Follow-up rounds."))!;
+    expect(followUp).toContain("The viewpoints in `_review/viewpoints.md` are the exception");
+    expect(followUp).toContain("against the whole diff (`_review/diff.patch`, made again at this head)");
+    expect(followUp).toContain("list it under `### Viewpoints covered`, even when an earlier round covered it at another head");
+  });
+});

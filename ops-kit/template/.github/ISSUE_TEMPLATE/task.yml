@@ -1,5 +1,5 @@
 name: Task
-description: 実装可能な単位。触る場所・手順・検証・完了条件が書けるもの。1 Task = 1 PR、差分 500 行以内（.claude/skills/issue-workflow）
+description: 実装可能な単位。触る場所・手順・検証・完了条件が書けるもの。1 Task = 1 PR、差分の目安 500 行（.claude/skills/issue-workflow）
 title: "Task: "
 labels: ["type:task"]
 body:

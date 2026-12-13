@@ -122,7 +122,7 @@ AVAIL=$(df -Pk "$REVIEW_ROOT" | awk 'NR==2{print $4}')
 
 材料は `ops-kit review-prep` が作る（clone・依存の準備・`_review/` の材料・下の指示の `prompt.md`。`--out` は消して作り直す。依存の準備の失敗は PR に書く）。監督者（6）もこの clone と `_review/` を使う（4 の見直しと 6 の後まで残す）。
 <!-- when mergeGate=on -->
-マージ判定があるリポジトリでは `scope.md`・`viewpoints.md`（その PR に求める観点。見られたかは監督者（6）が確かめる）・観点があれば `request.md`（元要望）も作る。
+マージ判定があるリポジトリでは `scope.md`・`viewpoints.md`（その PR に求める観点。見られたかは監督者（6）が確かめる）・PBI に元要望があれば `request.md`（元要望）も作る。
 <!-- end when -->
 
 ```bash
@@ -188,7 +188,7 @@ Output exactly this Markdown, nothing else:
 - [blocker|should-fix|nit|question] `path/from/repo/root.ts:LINE` — one sentence. Scenario: what input/state leads to what wrong result. Evidence: a test that shows the break, or the written rule relied on (`path:line` or section) — on blocker and should-fix lines only. Test: _review/tests/<file> — when you wrote a test that shows the break, leave it there and name it (before any `Disputes:` or `Not fixed:`); the implementer runs it before fixing.
 (one line per finding; LINE is a line in the new file; write `- none` if there are no findings)
 ### Intent and design
-(3–8 sentences: what the PR is for, whether it stays inside the Task, contradictions found or "none")
+(what the PR is for, whether it stays inside the Task, contradictions found or "none")
 ### Security / License / Personal data
 - security: none | finding
 - license: none | finding
@@ -334,6 +334,10 @@ git -C "$R" range-diff "$(git -C "$R" merge-base "$OLD" "origin/$BASE_REF")..$OL
 { printf '\n# git diff %s %s (after a rebase this also carries base changes; the range-diff above has only this PR commits)\n' "$OLD" "$NEW"; git -C "$R" diff "$OLD" "$NEW"; } >> "$M/fix.range-diff"
 git -C "$R" checkout -q "$NEW"
 ( cd "$R" && <依存の準備> ) || echo "依存の準備が失敗"   # 1 と同じ
+gh pr diff $N > "$M/diff.patch"   # ローカルの変更では git -C "$R" diff "$BASE_REF...$NEW" > "$M/diff.patch"
+<!-- when mergeGate=on -->
+<マージ判定> $N --viewpoints > "$M/viewpoints.md"; grep -q . "$M/viewpoints.md" || rm -f "$M/viewpoints.md"   # ローカルの変更では --change <変更>
+<!-- end when -->
 ops-kit review-handled $N --kind review > "$M/handled.md"; [ -s "$M/handled.md" ] || rm -f "$M/handled.md"
 PREV=_review/<runner>.md   # 前回のレビューが実際に書かれたファイル
 { cat "$M/prompt.md"; echo; echo "This is a follow-up round (see Follow-up rounds below). The PR was already reviewed at $OLD; your previous review is $PREV."; \
@@ -375,7 +379,7 @@ ops-kit review-handled $N --kind review > "$M/handled.md"; [ -s "$M/handled.md" 
 <!-- when mergeGate=on -->
 <マージ判定> $N --viewpoints > "$M/viewpoints.md"; grep -q . "$M/viewpoints.md" || rm -f "$M/viewpoints.md"   # ローカルの変更では --change <変更>
 <!-- end when -->
-ops-kit review-arbiter prompt > "$M/arbiter-prompt.md"   # 失敗したら止まって報告する
+ops-kit review-arbiter prompt "$M" > "$M/arbiter-prompt.md"   # 失敗したら止まって報告する
 rm -f "$M/arbiter.md"
 ```
 

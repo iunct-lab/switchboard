@@ -91,6 +91,11 @@ export function filedNumber(out: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** The localId in request_issue.sh's output (the app stored the request and GitHub has not numbered it yet), or null. */
+export function filedLocalId(out: string): string | null {
+  return /localId (\S+?)(?:[。）)]|$)/m.exec(out)?.[1] ?? null;
+}
+
 export async function fileRequest(req: { title: string; body: string }, deps: FileDeps = FILE_DEPS): Promise<Filed> {
   const existing = alreadyFiled(req.title, await openRequests(deps));
   if (existing !== null) return { open: existing }; // the caller says so (its own wording)
@@ -101,7 +106,7 @@ export async function fileRequest(req: { title: string; body: string }, deps: Fi
     (deps.out ?? ((o: string) => process.stdout.write(o)))(filed.out);
     // It can fail after the Issue exists (setting the Project Status): its output above then names the Issue.
     if (filed.code !== 0) throw new Error(`request_issue.sh exit ${filed.code}。上に「要望を作成: #N」があれば Issue はできている`);
-    const local = /localId (\S+?)(?:[。）)]|$)/m.exec(filed.out)?.[1];
+    const local = filedLocalId(filed.out);
     return { filed: filedNumber(filed.out), ...(local ? { localId: local } : {}) };
   } finally {
     rmSync(dir, { recursive: true, force: true });

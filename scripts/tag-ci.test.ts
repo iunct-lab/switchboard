@@ -9,7 +9,7 @@ import type { Filed, OpenRequest } from "./file-request";
 import { stepWithIdle } from "./local-ci";
 import { ciSteps } from "./ci";
 import { OffloadStartError, stepsOf, type Offload } from "./local-ci-offload";
-import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, perfStreakTitle, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, reuseInput, runTmp, tagCi, tagCiExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, perfStreakTitle, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, fileOncePerRun, reuseInput, runTmp, tagCi, tagCiExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
 import type { OffloadRecord } from "./offload-record";
 import { RECORD_FAILED_EXIT } from "./release-check";
 import { failLines } from "./tag-ci-container.ts";
@@ -829,6 +829,71 @@ describe("tag-ci requests", () => {
     await followUp(entries, "o/r", "/repo", true, q.d, "2026-10-30", NO_HOST);
     expect(q.open.length).toBe(1);
     expect(q.comments.map((c) => c.body)).toEqual([expect.stringContaining("最後に通ったタグ: v2.0.0")]);
+  });
+
+  test("files a title once per run", async () => {
+    let n = 0;
+    const file = fileOncePerRun(async (): Promise<Filed> => ({ filed: 100 + n++ }));
+    expect(await file({ title: "要望: a", body: "x" })).toEqual({ filed: 100 });
+    expect(await file({ title: "要望: a", body: "x" })).toEqual({ open: "#100" });
+    expect(await file({ title: "要望: b", body: "x" })).toEqual({ filed: 101 });
+    expect(n).toBe(2);
+  });
+
+  test("a filing that throws after creating the request is not filed again in the same run", async () => {
+    // the Issue can exist although filing failed (setting the Project Status), and the open list may not show it yet
+    let n = 0;
+    const file = fileOncePerRun(async (_req, out): Promise<Filed> => {
+      n++;
+      out(">> 要望を作成: #100 https://github.com/o/r/issues/100\n");
+      throw new Error("request_issue.sh exit 1");
+    });
+    await expect(file({ title: "要望: a", body: "x" })).rejects.toThrow("exit 1");
+    expect(await file({ title: "要望: a", body: "x" })).toEqual({ open: "#100" });
+    expect(n).toBe(1);
+  });
+
+  test("a filing that throws before creating anything is filed by the run's next call", async () => {
+    let n = 0;
+    const file = fileOncePerRun(async (): Promise<Filed> => {
+      if (n++ === 0) throw new Error("gh api exit 1");
+      return { filed: 100 };
+    });
+    await expect(file({ title: "要望: a", body: "x" })).rejects.toThrow("exit 1");
+    expect(await file({ title: "要望: a", body: "x" })).toEqual({ filed: 100 });
+    expect(n).toBe(2);
+  });
+
+  test("followUp twice in one run files once", async () => {
+    // one run: a fresh fake and cache each time, so what the first run wrote does not reach the second
+    const runTwice = async (wrap: boolean) => {
+      const f = fake([{ tag: "v3.0.0", body: "- c", fail: testFail }, { tag: "v2.0.0", body: "- b" }, { tag: "v1.0.0", body: "- a\n\n[tag-ci] pass " + shaOf("v1.0.0") }]);
+      const q = requests(f);
+      const cache = mkdtempSync(join(tmpdir(), "sb-tag-ci-test-"));
+      // GitHub's open list lags: a request just filed is not in it, so fileRequest's own check never sees it
+      const filedTitles: string[] = [];
+      const lagging = async (req: { title: string; body: string }): Promise<Filed> => {
+        filedTitles.push(req.title);
+        q.bodies.push(req.body);
+        return { filed: 99 + filedTitles.length };
+      };
+      const logs: string[] = [];
+      const d: FollowDeps = { ...q.d, file: wrap ? fileOncePerRun(lagging) : lagging, log: (l) => void logs.push(l) };
+      try {
+        const entries = await tagCi({ ...f.d, onNewest: (e) => followUp(e, "o/r", "/repo", true, d, "2026-10-30", NO_HOST) }, "o/r", "/repo", cache, NO_HOST);
+        await followUp(entries, "o/r", "/repo", true, d, "2026-10-30", NO_HOST);
+      } finally {
+        rmSync(cache, { recursive: true, force: true });
+      }
+      return { filedTitles, requestLogs: logs.filter((l) => l.startsWith("要望を立てた")) };
+    };
+    // without the wrapper the same two calls file twice
+    const raw = await runTwice(false);
+    expect(raw.filedTitles).toHaveLength(2);
+    expect(raw.requestLogs).toHaveLength(2);
+    const once = await runTwice(true);
+    expect(once.filedTitles).toHaveLength(1);
+    expect(once.requestLogs).toHaveLength(1);
   });
 
   test("a failing newest tag files a request with the tag, step, lines, last pass and commits", async () => {
