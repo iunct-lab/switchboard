@@ -159,6 +159,9 @@ try {
   ok("(b) turn reply", JSON.stringify(turn.text));
 
   // (c) the head copies the conversation as Markdown: headings, one line per tool, no tool result
+  // on a phone the head's operations sit under ⋯ (the group opens with a tap, and stays open)
+  await evaluate(`document.querySelector('.task-meta.open') || document.querySelector('.task-more').click()`);
+  await until(() => evaluate(`!!document.querySelector('.task-meta.open button.copy')`), "the head's ⋯ opens");
   const md = (await press(".task-head", "会話をコピー")).text;
   const expected = ["### YOU\n\ndone", `### claude\n\n${FIRST}`, "- Bash seq 300 ✓", "### claude\n\n二通目", "- Read README.md ✓", "### claude\n\n三通目", "— 完了 —"].join("\n\n");
   assert(md === expected, `markdown: ${JSON.stringify(md)}`);

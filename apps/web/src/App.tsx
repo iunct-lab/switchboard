@@ -66,6 +66,8 @@ const HEALTH_RETRY_MS = 3_000;
 export function App() {
   usePageDropGuard(); // a file dropped outside a dropzone must not navigate the tab away
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  // a phone shows the status bar in one line; a tap opens it to read all of it (styles.css, .statusbar.open)
+  const [statusOpen, setStatusOpen] = useState(false);
   // 改善要望にする: the draft the dialog opens with, from a task's evaluations
   const [feedbackPrefill, setFeedbackPrefill] = useState<FeedbackPrefill | undefined>();
   const [health, setHealth] = useState<Health | null>(null);
@@ -920,7 +922,7 @@ export function App() {
 
       <FeedbackDialog open={feedbackOpen} screen={screenLabel(view, currentTask, view.name === "terminal" ? workspaces.find((w) => w.id === view.workspaceId)?.name : undefined)} health={health} workspaces={workspaces} runnerOk={runnerOk} workspace={feedbackPrefill?.source ? undefined : scopeTarget} prefill={feedbackPrefill} onCreate={async (input) => { await createTask(input); setFeedbackOpen(false); }} onOpenSettings={() => { setFeedbackOpen(false); setView({ name: "settings" }); }} onClose={() => setFeedbackOpen(false)} onSent={(task) => { upsertTask(task); openTask(task.id); }} onError={setError} />
 
-      <footer className="statusbar">
+      <footer className={`statusbar${statusOpen ? " open" : ""}`} onClick={() => setStatusOpen(!statusOpen)}>
         {health?.session && (
           <span title={sessionLabel(health.session, Date.now()).title}>
             <b>{sessionLabel(health.session, Date.now()).text}</b>

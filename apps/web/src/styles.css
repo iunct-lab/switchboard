@@ -237,7 +237,12 @@ select.model-select { max-width: 100%; min-width: 0; font-size: 12px; }
 /* A long title would make the stuck head cover the conversation: it is cut at two lines (the rail's row has it in full on
    hover), and the controls keep their own width and go to the next line instead of being squeezed into a column. */
 .task .task-head { flex-wrap: wrap; }
-.task .task-head > :not(h2, .hint) { flex: none; white-space: nowrap; }
+.task .task-head > :not(h2, .hint, .task-meta) { flex: none; white-space: nowrap; }
+/* the head's operations sit in a group (the phone folds it under ⋯); on a PC the group is no box: its items are the head's.
+   The group itself is not nowrap: its hints (the times, the judge's reason) inherit white-space and must still wrap */
+.task-more { display: none; }
+.task .task-meta { display: contents; }
+.task .task-meta > :not(.hint) { flex: none; white-space: nowrap; }
 .task .task-head .switched-from-cloud { flex-basis: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; margin: 0; }
 .task .task-head h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .task h2 { margin: 0; font-size: 16px; font-weight: 700; }
@@ -338,12 +343,29 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .statusbar > span:last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .statusbar b { color: var(--ink2); font-weight: 500; }
 .statusbar b.warn { color: var(--amber); }
-/* a phone held upright: the bar scrolls sideways instead of hiding what does not fit */
-/* phones: no sideways scroll of its own (it showed a scrollbar under the page). The items wrap, and the data
-   location takes a line of its own, cut with … — never squeezed to nothing by the items before it */
+/* phones held upright: one line, cut with … (no sideways scroll of its own, no scrollbar under the page); a tap opens
+   the bar (.open), and then the items wrap and the last one (the data location) shows in full */
 @media (max-width: 767px) {
-  .statusbar { height: auto; min-height: 24px; flex-wrap: wrap; row-gap: 2px; padding: 3px 12px; }
-  .statusbar > span:last-child { flex: 1 1 100%; }
+  .statusbar { display: block; height: 24px; line-height: 24px; text-overflow: ellipsis; }
+  .statusbar > span { display: inline; margin-right: 18px; }
+  .statusbar.open { display: flex; height: auto; min-height: 24px; flex-wrap: wrap; row-gap: 2px; padding: 3px 12px; line-height: 1.4; }
+  .statusbar.open > span { margin-right: 0; }
+  .statusbar.open > span:last-child { flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere; }
+}
+/* a phone held upright: the head's first row is the title, the status and ⋯ (one line); the times, tags, the reason and the
+   operations open under it as a band of their own with ⋯ and close with the next tap (.task-meta.open). A landscape phone
+   keeps the head as it is: its open band would cover 詳細 under the bottom bar. */
+@media (max-width: 767px) {
+  .task-more { display: inline-block; min-height: 44px; min-width: 44px; }
+  /* the title row is the title, the status and ⋯ only: the title gives way to a long status word, and a zero-height break
+     before the tabs sends the preview / text switch to the tabs' row. The two 6px row gaps around the break keep the 12px
+     between the rows that the head had */
+  .task .task-head { row-gap: 6px; }
+  .task .task-head h2 { flex: 1 1 0; min-width: 0; }
+  .task .task-head > .task-tabs::before { content: ""; flex-basis: 100%; height: 0; }
+  .task .task-meta { display: none; }
+  /* min-width 0: the opened band is the row's width, so the reason's one line is cut with … instead of widening the screen */
+  .task .task-meta.open { display: flex; flex-wrap: wrap; flex-basis: 100%; min-width: 0; gap: 6px 12px; align-items: baseline; }
 }
 
 .suggestion { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }

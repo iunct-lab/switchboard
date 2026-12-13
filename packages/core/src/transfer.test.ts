@@ -371,8 +371,8 @@ describe("export stage", () => {
     const { cfg } = fakeHistory(join(tmp, "ga"));
     const before = sbExports();
     const running = exportHistory(cfg, join(tmp, "ga.tar.zst"));
-    // The database snapshot is staged before the first file is written, i.e. before exportHistory first yields.
-    expect(readdirSync(join(cfg.home, `export-${process.pid}`))).toEqual(["switchboard.db"]);
+    // The stage is made before exportHistory first yields, and the database is not copied into it (its pages stream out).
+    expect(readdirSync(join(cfg.home, `export-${process.pid}`))).toEqual([]);
     expect(statSync(join(cfg.home, `export-${process.pid}`)).mode & 0o777).toBe(0o700);
     expect(sbExports()).toBe(before);
     await running;
@@ -389,36 +389,50 @@ describe("export stage", () => {
     }
   };
 
-  test("not enough disk for the database copy: it throws needs/free, writes no copy and leaves no export-<pid> or package", async () => {
+  test("not enough disk for the export: it needs the last output plus 0.3 of the live pages, throws needs/free, and leaves no export-<pid> or package", async () => {
     const { cfg } = fakeHistory(join(tmp, "nd"));
+    const P = liveOf(cfg);
     const probe = new Database(cfg.dbPath, { readonly: true });
     const pragma = (p: string) => (probe.query(`PRAGMA ${p}`).get() as Record<string, number>)[p]!;
-    const P = liveBytes(probe);
     expect(P).toBe((pragma("page_count") - pragma("freelist_count")) * pragma("page_size")); // the live pages, not 0
     expect(copyRoom(probe)).toBe(Math.ceil(P * 1.25));
     probe.close();
+    const need = P + Math.ceil(0.3 * P); // no record of a last export: the live pages stand in for the output
     const out = join(tmp, "nd.tar.zst");
-    await expect(exportHistory(cfg, out, { freeBytes: () => 2 * P - 1 })).rejects.toThrow(/not enough disk for the export: needs \d+ MB, \d+ MB free/);
+    await expect(exportHistory(cfg, out, { freeBytes: () => need - 1 })).rejects.toThrow(/not enough disk for the export: needs \d+ MB, \d+ MB free/);
     expect(readdirSync(cfg.home).filter((f) => /^export-\d+$/.test(f))).toEqual([]);
     expect(existsSync(out)).toBe(false);
-    await exportHistory(cfg, out, { freeBytes: () => 2 * P }); // enough: as before
+    await exportHistory(cfg, out, { freeBytes: () => need }); // exactly enough
     expect(existsSync(out)).toBe(true);
   });
 
-  test("not enough disk: the last output's size is added to the live pages; without a record the live pages stand in for it", async () => {
+  test("not enough disk: the last output's size is added to 0.3 of the live pages; without a record the live pages stand in for it", async () => {
     const { cfg } = fakeHistory(join(tmp, "nd2"));
     const P = liveOf(cfg);
+    const wal = Math.ceil(0.3 * P);
     const O = 50 * (1 << 20);
     writeFileSync(join(cfg.home, "export-last-bytes"), `${O}\n`);
     const out = join(tmp, "nd2.tar.zst");
-    await expect(exportHistory(cfg, out, { freeBytes: () => P + O - 1 })).rejects.toThrow(/needs \d+ MB, \d+ MB free/);
+    await expect(exportHistory(cfg, out, { freeBytes: () => O + wal - 1 })).rejects.toThrow(/needs \d+ MB, \d+ MB free/);
     expect(readdirSync(cfg.home).filter((f) => f.startsWith("export-") && f !== "export-last-bytes")).toEqual([]);
     expect(existsSync(out)).toBe(false);
-    await exportHistory(cfg, out, { freeBytes: () => P + O }); // exactly enough
+    await exportHistory(cfg, out, { freeBytes: () => O + wal }); // exactly enough
     expect(existsSync(out)).toBe(true);
     rmSync(join(cfg.home, "export-last-bytes"));
-    await expect(exportHistory(cfg, join(tmp, "nd2b.tar.zst"), { freeBytes: () => 2 * P - 1 })).rejects.toThrow(/not enough disk/);
+    await expect(exportHistory(cfg, join(tmp, "nd2b.tar.zst"), { freeBytes: () => P + wal - 1 })).rejects.toThrow(/not enough disk/);
     expect(existsSync(join(tmp, "nd2b.tar.zst"))).toBe(false);
+  });
+
+  test("without sqlite3 on PATH the export stops with 'sqlite3 is not installed' and leaves no package or stage", async () => {
+    // A child process: Bun.which reads PATH once at startup, so the empty PATH has to be in the child's environment.
+    const { cfg, env } = fakeHistory(join(tmp, "nosql"));
+    const out = join(tmp, "nosql.tar.zst");
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "export", out], { env: { ...process.env, ...env, PATH: "" }, stdout: "ignore", stderr: "pipe" });
+    const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(code).not.toBe(0);
+    expect(err).toContain("sqlite3 is not installed");
+    expect(existsSync(out)).toBe(false);
+    expect(readdirSync(cfg.home).filter((f) => /^export-\d+$/.test(f))).toEqual([]);
   });
 
   test("not enough disk: a successful export records its size, and the sweep of stale stages keeps the record", async () => {
@@ -457,6 +471,142 @@ describe("export stage", () => {
     await exportHistory(cfg, join(tmp, "la.tar.zst"));
     expect(readdirSync(alive)).toEqual(["switchboard.db"]);
   });
+});
+
+describe("export of the database's pages", () => {
+  const MIB = 1 << 20;
+
+  test("a workspace whose folder has a non-ASCII name is read from the pages' transaction and carried", async () => {
+    const { cfg } = fakeHistory(join(tmp, "utf8"));
+    const repo = join(tmp, "プロジェクト");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "f.txt"), "x\n");
+    const sql = new Database(cfg.dbPath);
+    sql.run("INSERT INTO workspaces (id, name, path, kind, created_at) VALUES ('w1', 'repo', ?, 'repo', 1)", [repo]);
+    sql.close();
+    const m = await exportHistory(cfg, join(tmp, "utf8.tar.zst"), { home: "/nowhere" });
+    expect(m.notCarried).toEqual([]);
+    expect(m.repos).toEqual([{ entry: "repos/0", kind: "files", from: repo }]);
+  });
+
+  test("a user's sqliterc does not change the lines the export reads", async () => {
+    // The CLI reads the sqliterc in the passwd home, which a test must not write: a wrapper on PATH passes `-init <rc>`
+    // first, as that file would be read, and the export's own `-init` comes after it.
+    const { cfg, env } = fakeHistory(join(tmp, "rc"));
+    const bin = join(tmp, "rc-bin");
+    mkdirSync(bin);
+    const rc = join(tmp, "rc-sqliterc");
+    writeFileSync(rc, ".headers on\n.mode box\n");
+    writeFileSync(join(bin, "sqlite3"), `#!/bin/sh\nexec ${Bun.which("sqlite3")} -init ${rc} "$@"\n`);
+    chmodSync(join(bin, "sqlite3"), 0o755);
+    const out = join(tmp, "rc.tar.zst");
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "export", out], { env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}` }, stdout: "ignore", stderr: "pipe" });
+    const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(err).toBe("");
+    expect(code).toBe(0);
+    expect(existsSync(out)).toBe(true);
+    expect(existsSync(cfg.dbPath)).toBe(true);
+  });
+
+  test("a 100 MB database goes out with no copy of it on disk: the disk's peak is 0.3 of the live pages plus the output, and switchboard.db never appears in the stage", async () => {
+    const { cfg } = fakeHistory(join(tmp, "big"));
+    const w = new Database(cfg.dbPath);
+    const ins = w.query("INSERT INTO events (task_id, seq, ts, json) VALUES ('t1', ?, 0, ?)");
+    const body = "x".repeat(MIB);
+    w.exec("BEGIN");
+    for (let i = 0; i < 110; i++) ins.run(5000 + i, body);
+    w.exec("COMMIT");
+    w.close(); // checkpointed into the file: a copy of it would be P bytes
+    const probe = new Database(cfg.dbPath, { readonly: true });
+    const P = liveBytes(probe);
+    probe.close();
+    expect(P).toBeGreaterThanOrEqual(100 * MIB);
+    const outDir = join(tmp, "big-out");
+    mkdirSync(outDir);
+    const out = join(outDir, "big.tar.zst");
+    const stage = join(cfg.home, `export-${process.pid}`);
+    // Bytes on disk under a folder, the database's own file left out (it is the source). A file removed while it is
+    // summed is skipped: the stage's files come and go during the export.
+    const bytes = (dir: string) => {
+      let sum = 0;
+      try {
+        for (const rel of walk(dir)) if (!(dir === cfg.home && rel === "switchboard.db")) sum += statSync(join(dir, rel)).size;
+      } catch {
+        // a file went away mid-walk
+      }
+      return sum;
+    };
+    let peak = 0;
+    let samples = 0;
+    let dbSeen = false;
+    const timer = setInterval(() => {
+      samples++;
+      if (existsSync(join(stage, "switchboard.db"))) dbSeen = true;
+      peak = Math.max(peak, bytes(cfg.home) + bytes(outDir));
+    }, 10);
+    try {
+      await exportHistory(cfg, out, { withoutRepos: true });
+    } finally {
+      clearInterval(timer);
+    }
+    const outSize = statSync(out).size;
+    expect(samples).toBeGreaterThan(3); // the export ran long enough to be sampled
+    expect(dbSeen).toBe(false);
+    expect(peak).toBeLessThanOrEqual(Math.ceil(0.3 * P) + outSize);
+  }, 60_000);
+
+  test("a copy written while another connection keeps writing imports back with the snapshot's rows, and each table's contents match", async () => {
+    const { cfg } = fakeHistory(join(tmp, "live"));
+    const w = new Database(cfg.dbPath); // stays open: its commits stay in the WAL while the export reads
+    w.run("INSERT INTO knowledge_fts (path, title, body) VALUES ('a.md', 'title', 'some body text')");
+    const ins = w.query("INSERT INTO events (task_id, seq, ts, json) VALUES ('t1', ?, 0, ?)");
+    const BASE = 100_000;
+    let next = 0;
+    let writing = true;
+    const writer = (async () => {
+      while (writing) {
+        ins.run(BASE + next, `{"n":${next}}`);
+        next++;
+        await Bun.sleep(1);
+      }
+    })();
+    const out = join(tmp, "live.tar.zst");
+    let m: Manifest;
+    try {
+      m = await exportHistory(cfg, out);
+    } finally {
+      writing = false;
+      await writer;
+    }
+    w.close(); // the last commit checkpoints into the file
+    expect(m.counts.tasks).toBe(2);
+    const b = emptyHome(join(tmp, "live-b"));
+    await importHistory(b, out);
+    const got = new Database(b.dbPath, { readonly: true });
+    const src = new Database(cfg.dbPath, { readonly: true });
+    try {
+      expect((got.query("PRAGMA integrity_check").get() as Record<string, string>).integrity_check).toBe("ok");
+      // Rows the writer committed during the export may or may not be in the snapshot; it is a prefix of them (seq
+      // only grows), so the imported events are the source's rows up to the last one imported.
+      const k = (got.query("SELECT count(*) AS n FROM events WHERE seq >= ?").get(BASE) as { n: number }).n;
+      expect(k).toBeLessThanOrEqual(next);
+      // Rows as JSON, sorted, so the order a table is read in does not matter (a table may have no rowid).
+      const hashOf = (db: Database, table: string, where = "1 = 1") => {
+        const rows = (db.query(`SELECT * FROM "${table}" WHERE ${where}`).all() as unknown[]).map((r) => JSON.stringify(r)).sort();
+        return `${rows.length}:${new Bun.CryptoHasher("sha256").update(rows.join("\n")).digest("hex")}`;
+      };
+      const names = (src.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name);
+      expect(names).toContain("knowledge_fts");
+      expect(names).toContain("knowledge_fts_data"); // the FTS5 shadow tables are compared too
+      for (const name of names) {
+        const want = name === "events" ? hashOf(src, name, `seq < ${BASE + k}`) : hashOf(src, name);
+        expect({ table: name, hash: hashOf(got, name) }).toEqual({ table: name, hash: want });
+      }
+    } finally {
+      got.close();
+      src.close();
+    }
+  }, 60_000);
 });
 
 /** An empty HOME on the "other machine": same env keys, another root. */

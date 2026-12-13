@@ -201,16 +201,19 @@ export function teleportView(p: TeleportProgress | null | undefined): { text: st
   }
 }
 
-/** A Local Task imported from a Cloud Task: in the sticky head, so it is seen without scrolling; `switched` adds the line
- *  for the screen "ローカルで続ける" just switched to. */
-export function CloudSourceTag(props: { source: Task; switched: boolean; onOpen: () => void }) {
+/** A Local Task imported from a Cloud Task. The mark and the link sit with the head's other tags (under ⋯ on a phone); the switch line is the head's own (CloudSwitchedLine). */
+export function CloudSourceTag(props: { onOpen: () => void }) {
   return (
     <>
       <span className="tag" title={t(m.cloudSourceTitle)}>{t(m.cloudSource)}</span>
       <button className="ghost" onClick={props.onOpen}>{t(m.openCloudSource)}</button>
-      {props.switched && <p className="hint switched-from-cloud" role="status">{t(m.switchedFromCloud, { title: props.source.title })}</p>}
     </>
   );
+}
+
+/** Right after the switch from a Cloud Task: a line of its own in the head, seen without opening ⋯. */
+export function CloudSwitchedLine(props: { source: Task }) {
+  return <p className="hint switched-from-cloud" role="status">{t(m.switchedFromCloud, { title: props.source.title })}</p>;
 }
 
 /** Cloud is operated in the official UI; a launcher reference proves no workload outcome. */

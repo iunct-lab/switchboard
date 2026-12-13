@@ -194,7 +194,7 @@ One file made by `bun packages/core/src/main.ts export <out>` (a tar compressed 
 
 ```text
 manifest.json      version (2), the name of the exporting machine (`host`), HOME, creation time, counts (tasks and the number of files in each folder; null if the source is missing), each file's sha256 and permissions, empty folders
-switchboard.db     a snapshot of the DB (VACUUM INTO. A consistent state including the WAL. The same method as sb-rescue)
+switchboard.db     the DB's pages, read by sqlite3 from sqlite_dbpage in one read transaction (a consistent state including the WAL; the pages are streamed into the package and no copy of the DB is made on disk)
 claude/projects/   ~/.claude/projects (including those other than registered Workspaces)
 codex/sessions/    ~/.codex/sessions
 attachments/       ~/.switchboard/attachments
@@ -204,8 +204,8 @@ repos/<n>/         each registered workspace's folder: a git repository as a bun
 
 The manifest also lists the carried folders (`repos`) and what was not carried with the reason (`notCarried`). `import` places no folder; `move-in` (the container's `up.sh --import`) places them (`docs/design/local-container.md`, section 9).
 
-It reads files one by one from the source and streams them into tar → zstd → (age). The only copy it makes is the DB snapshot, and it never holds the whole thing in memory (handling everything in memory would get the daily archive of gigabytes of history oom-killed on a machine with a few GB of memory).
-The working directory (the DB snapshot) is not the RAM-backed /tmp but `~/.switchboard/export-<pid>`. What cleanup did not remove after an oom-kill or the like is removed by the next export at its start, as an `export-*` whose owner process is gone.
+It reads files one by one from the source and streams them into tar → zstd → (age). It makes no copy of the DB: the DB's pages are read by `sqlite3` and streamed into the package, and nothing holds the whole thing in memory (handling everything in memory would get the daily archive of gigabytes of history oom-killed on a machine with a few GB of memory).
+The working directory (which holds the repositories being packed; the DB is not copied into it) is not the RAM-backed /tmp but `~/.switchboard/export-<pid>`. What cleanup did not remove after an oom-kill or the like is removed by the next export at its start, as an `export-*` whose owner process is gone.
 
 The daily archive (`sb-archive`, `aws/host/archive.sh`) writes its result as one line to `~/.switchboard/archive.status`. If it failed, if it started and has not finished in 2 hours (cleanup does not run after an oom-kill or the like), or if it has not succeeded for 48 hours, the daemon's `/api/health` `archive` shows a red banner at the top of the Web UI. It goes away on the next success.
 
@@ -245,7 +245,7 @@ Claude Code itself also deletes transcripts older than 30 days by default (`clea
 
 ### Procedure
 
-1. **Export.** **Stop the daemon first, and close the terminal's Claude / Codex.** The DB becomes a consistent copy with VACUUM INTO, but the runners' logs and attachments are copied one after another afterwards, so if things are running the DB and the files can disagree (for example, if an attachment moves to a Task after the DB was copied, the row exists but the file does not)
+1. **Export.** **Stop the daemon first, and close the terminal's Claude / Codex.** The DB's pages are read in one read transaction (a consistent state, with no copy on disk), but the runners' logs and attachments are copied one after another afterwards, so if things are running the DB and the files can disagree (for example, if an attachment moves to a Task after the DB was read, the row exists but the file does not). The export needs the `sqlite3` CLI on `PATH`
 
    ```bash
    age-keygen -o ~/switchboard-migration.key        # 鍵は利用者が持つ。公開鍵（age1…）が表示される

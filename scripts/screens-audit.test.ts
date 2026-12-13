@@ -56,7 +56,8 @@ describe("screens-audit", () => {
   });
 
   test("parseArgs: the defaults, each flag, and an unknown flag or width refused", () => {
-    expect(parseArgs([])).toEqual({ home: null, out: null, screens: null, widths: ["phone", "pc"], scope: null, maxFrames: 8 });
+    expect(parseArgs([])).toEqual({ home: null, out: null, screens: null, widths: ["phone", "phone-short", "pc"], scope: null, maxFrames: 8 });
+    expect(parseArgs(["--widths", "phone-short"]).widths).toEqual(["phone-short"]);
     expect(parseArgs(["--home", "/h", "--out", "/o", "--screens", "home,schedules", "--widths", "phone", "--scope", "ws_1", "--max-frames", "20"])).toEqual({ home: "/h", out: "/o", screens: ["home", "schedules"], widths: ["phone"], scope: "ws_1", maxFrames: 20 });
     expect(() => parseArgs(["--max-frames", "0"])).toThrow("whole number");
     expect(() => parseArgs(["--widths", "tablet"])).toThrow("unknown width");

@@ -5,7 +5,7 @@ import { OLDER_PAGE, type TaskDetail } from "../api/tasks.ts";
 import { journeyCancel, journeyEnd, journeyStart } from "../perf.ts";
 import { eventsArchiveNotice } from "../events-archive.ts";
 import { foldTranscript, itemText, spanText, toolInputText, toolResultText, transcriptMarkdown, turnReply, type Item, type PermissionAsk } from "../transcript.ts";
-import { CloudSessionNotice, CloudSourceTag, CopyButton, MachineTag, OriginTag, BackgroundTag, ResumeTag, RunnerPill, ShadowTag, WaitTag } from "./ui.tsx";
+import { CloudSessionNotice, CloudSourceTag, CloudSwitchedLine, CopyButton, MachineTag, OriginTag, BackgroundTag, ResumeTag, RunnerPill, ShadowTag, WaitTag } from "./ui.tsx";
 import { readOnlyReason } from "../machine.ts";
 import { Terminal } from "./Terminal.tsx";
 import { DeviceAuth } from "./DeviceAuth.tsx";
@@ -108,6 +108,8 @@ export function TaskView(props: {
     return ends;
   }, [transcript.items]);
   const [reasonOpen, setReasonOpen] = useState(false);
+  // the phone's ⋯ opens the head's meta group (times, tags, the operations); a Task of its own starts closed
+  const [metaOpen, setMetaOpen] = useState(false);
   const [text, setText] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   // 最新へ: shown only while the conversation's end is below the view; 48px of slack counts as the end. Measured
@@ -308,6 +310,7 @@ export function TaskView(props: {
     setDiff(null);
     setOpenFile(null);
     setImportDetail(null);
+    setMetaOpen(false);
     setPicked(false); setTab(firstTab(props.task, props.detail?.task.id === props.task.id ? props.detail.pbiHold : null)); setTerminalOpened(false); setOverviewOpened(false);
   }, [props.task.id]);
   // The artifact to show on the 成果物 tab: from Insights' report list (the effect below) or a row of the
@@ -367,6 +370,8 @@ export function TaskView(props: {
           <h2 title={t(m.clickToEdit)} style={{ cursor: "text" }} onClick={() => setEditingTitle(true)}>{props.task.title}</h2>
         )}
         <span className={`status ${props.task.status}`}>{headStatus}</span>
+        <button className="ghost task-more" aria-expanded={metaOpen} aria-label={t(m.moreActions)} onClick={() => setMetaOpen(!metaOpen)}>⋯</button>
+        <div className={`task-meta${metaOpen ? " open" : ""}`}>
         <span className="hint task-times">{`${times.started} · ${times.since}`}</span>
         <OriginTag origin={props.task.origin} />
         <MachineTag machine={props.task.machine} />
@@ -374,7 +379,11 @@ export function TaskView(props: {
         <BackgroundTag background={props.task.background} />
         <WaitTag task={props.task} />
         <ShadowTag task={props.task} />
-        {props.detail?.sourceCloudTask && <CloudSourceTag source={props.detail.sourceCloudTask} switched={!!props.switchedFromCloud} onOpen={() => props.onOpenTask?.(props.detail!.sourceCloudTask!.id)} />}
+        {props.detail?.sourceCloudTask && <CloudSourceTag onOpen={() => props.onOpenTask?.(props.detail!.sourceCloudTask!.id)} />}
+        </div>
+        {/* right after the Cloud mark, as before the group: on a PC the head's order is the same */}
+        {props.detail?.sourceCloudTask && props.switchedFromCloud && <CloudSwitchedLine source={props.detail.sourceCloudTask} />}
+        <div className={`task-meta${metaOpen ? " open" : ""}`}>
         <select className="outcome" value={props.task.outcome} disabled={busy || !outcomeIsSettable(props.task.status)} onChange={(e) => setOutcome({ outcome: e.target.value as StoredOutcome })} title={outcomeIsSettable(props.task.status) ? t(m.outcomeTitle) : outcomeIsDerived(props.task.status) ? t(m.outcomeDerivedTitle) : t(m.outcomeLaterTitle)}>
           {outcomeOptions(props.task.outcome).map((o) => (
             <option key={o.value} value={o.value} disabled={o.disabled}>
@@ -396,12 +405,15 @@ export function TaskView(props: {
             {judgement.text}
           </span>
         )}
+        </div>
         {outcomeErr && <span className="hint" role="alert">{outcomeErr}</span>}
+        <div className={`task-meta${metaOpen ? " open" : ""}`}>
         {transcript.lastStatus && busy && <span className="hint">{transcript.lastStatus}</span>}
         {tab === "chat" && <CopyButton label={t(m.copyConversation)} text={() => transcriptMarkdown(transcript.items, props.task.runner)} partial={busy} onError={props.onError} />}
         <button className="ghost brief-toggle" onClick={props.onBrief}>
           {t(m.details)}
         </button>
+        </div>
         {/* the switch rides with the tabs: one item of the wrapping head, so a run's status line and the 完了-only
             buttons coming and going break the head's first line as before and do not push the switch to a line of its own */}
         <div className="task-tabs">

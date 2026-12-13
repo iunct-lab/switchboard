@@ -267,6 +267,8 @@ try {
 
     // The Brief: hidden beside the chat on a phone, 詳細 lays it over the screen and 閉じる goes back.
     assert(!(await visible(".side")), `${label}: the Brief shows before 詳細`);
+    // the head's 詳細 sits under ⋯ on a portrait phone: open the group first (it stays open for the next 詳細)
+    if (!(await visible(".task-meta.open")) && (await visible(".task-more"))) await tap(`document.querySelector('.task-more')`, true);
     await tap(`document.querySelector('.brief-toggle')`, true);
     await until(() => visible(".side"), `${label}: 詳細 opens the Brief`);
     const brief = await evaluate(`(() => { const s = document.querySelector('.side'); const r = s.getBoundingClientRect(); return { text: s.textContent.includes('Task の概要') && s.textContent.includes('Claude'), width: Math.round(r.width) }; })()`);

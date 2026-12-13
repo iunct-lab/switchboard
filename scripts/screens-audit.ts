@@ -1,14 +1,15 @@
 /**
  * Every screen, photographed on a phone held upright and on a PC: run after `bun run --cwd apps/web build`.
  *
- *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--scope <workspaceId>] [--widths phone,pc] [--max-frames 8]
+ *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--scope <workspaceId>] [--widths phone,phone-short,pc] [--max-frames 8]
  *
  * A candidate daemon (SWITCHBOARD_CANDIDATE=1: nothing it holds is sent or resumed; no runner; a gh that answers
  * nothing, so the stored backlog only) runs on a copy of the data: `--home` names a SWITCHBOARD_HOME to use as it is;
  * without it `~/.switchboard/switchboard.db` (sqlite .backup), its artifacts and attachments, and `~/Knowledge` are copied
  * under `~/.cache` (not `/tmp`, which is RAM) and removed at the end (the pictures stay; the work directory goes too when nothing is left in it).
  * It refuses a build older than what it reads (`BUILD_INPUTS`: a rebase or an edit not built would show the old screens).
- * Each screen is opened at 390×844 (phone, touch) and 1280×900 (pc), and the widest element that scrolls down is moved
+ * Each screen is opened at 390×844 (phone, touch), 390×664 (phone-short: the same phone with the browser's own toolbars
+ * taken off its height, an estimate: 844 less the toolbars is about 664) and 1280×900 (pc), and the widest element that scrolls down is moved
  * one screen at a time, each frame saved as `<width>-<screen>-<n>.png` in `--out`. One line per screen counts what
  * is wrong whatever it looks like (`judge`): elements reaching past the right edge, and text squeezed into a column
  * of one character; and rows a bar (`header`) takes beyond what its items need (`extraRows`), the header measured
@@ -19,9 +20,11 @@ import { homedir } from "node:os";
 import { taskLane } from "../packages/protocol/src/index.ts";
 import { join, resolve } from "node:path";
 
-export type Width = "phone" | "pc";
+export type Width = "phone" | "phone-short" | "pc";
 export const WIDTHS: Record<Width, { width: number; height: number; mobile: boolean }> = {
   phone: { width: 390, height: 844, mobile: true },
+  // 664 = 844 less the browser's toolbars (an estimate, not measured on a device); the short height a phone's browser leaves
+  "phone-short": { width: 390, height: 664, mobile: true },
   pc: { width: 1280, height: 900, mobile: false },
 };
 
@@ -170,7 +173,7 @@ export interface Args {
 
 /** The command line; an unknown flag or width throws. */
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { home: null, out: null, screens: null, widths: ["phone", "pc"], scope: null, maxFrames: 8 };
+  const args: Args = { home: null, out: null, screens: null, widths: ["phone", "phone-short", "pc"], scope: null, maxFrames: 8 };
   for (let i = 0; i < argv.length; i++) {
     const [flag, value] = [argv[i]!, argv[i + 1]];
     if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
@@ -185,7 +188,7 @@ export function parseArgs(argv: string[]): Args {
     }
     else if (flag === "--widths") {
       const ws = value.split(",").filter(Boolean);
-      for (const w of ws) if (!(w in WIDTHS)) throw new Error(`unknown width: ${w} (phone, pc)`);
+      for (const w of ws) if (!(w in WIDTHS)) throw new Error(`unknown width: ${w} (phone, phone-short, pc)`);
       args.widths = ws as Width[];
     } else throw new Error(`unknown flag: ${flag}`);
     i++;
