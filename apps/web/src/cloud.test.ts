@@ -107,10 +107,12 @@ test("an imported Local Task shows its Cloud source in the sticky head, and the 
   expect(opened).not.toContain("切り替わりました"); expect(opened).not.toContain("Cloudから取り込んだLocalセッションです"); // the card after the conversation is gone
   const switched = render(task, true);
   expect(head(switched)).toContain('class="hint switched-from-cloud" role="status"'); expect(head(switched)).toContain("Cloud Task「Cloud」から、取り込んだLocal Taskに切り替わりました");
+  // on a PC the meta groups are no boxes, so the markup's order is the screen's: the line follows the mark, before the operations
+  expect(switched.indexOf("switched-from-cloud")).toBeGreaterThan(switched.indexOf("元Cloud Taskを開く")); expect(switched.indexOf("switched-from-cloud")).toBeLessThan(switched.indexOf('class="outcome"'));
   const plain = render(null, true);
   expect(plain).not.toContain("Cloudから取込み"); expect(plain).not.toContain("元Cloud Taskを開く"); expect(plain).not.toContain("切り替わりました");
   const opens: string[] = [];
-  const tag = CloudSourceTag({ source: task, switched: false, onOpen: () => opens.push(task.id) });
+  const tag = CloudSourceTag({ onOpen: () => opens.push(task.id) });
   const button = (tag.props as { children: { type: string; props: { onClick: () => void } }[] }).children.find((c) => c?.type === "button")!;
   button.props.onClick();
   expect(opens).toEqual([task.id]);

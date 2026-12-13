@@ -6,17 +6,24 @@
  * tab is the element hit at its centre and switches to the terminal, 会話 back; (e) the task's instruction is read in full
  * in the Brief (beside the chat on a PC, after 詳細 on a phone) and the chat stays at its end; (f) 最新へ is absent at the
  * end, shows inside the scroll area once scrolled to the top, and one click brings the end back and hides it; (d) nothing scrolls
- * sideways; and at 390 × 844 (c) the head takes at most a third of the screen's height. Prints one `ok` line per check; a failure throws.
- * SCREENSHOT_DIR=<dir> saves each size scrolled to the end. Not in CI, like copy-e2e: it needs Chrome.
+ * sideways; and at 390 × 844 and 390 × 664 (a phone with the browser's bar: the short one) (c) the head takes at most a third
+ * of the screen's height. On a phone the head is one row (title, status, ⋯) and the operations sit under ⋯: at 390 × 664 at
+ * the end (g) the conversation's visible height is at least 360px, (h) ⋯ opens the operations on screen and hit at their
+ * centres, and a second tap closes it back to (g)'s height; (i) the stuck head's title and tabs keep their height at the end and
+ * at the top; (j) the status bar is one line and a tap opens it in full. A PC has no ⋯ (1280 × 800 checks it).
+ * Prints one `ok` line per check; a failure throws.
+ * SCREENSHOT_DIR=<dir> saves each size scrolled to the end, and 390 × 664 with ⋯ open. Not in CI, like copy-e2e: it needs Chrome.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../packages/core/src/config.ts";
 import { startServer } from "../packages/core/src/server.ts";
 import type { AgentEvent, RunnerAdapter } from "@switchboard/protocol";
 
-const home = mkdtempSync(join(tmpdir(), "sb-task-scroll-e2e-"));
+// not under the OS temp directory: a data directory there shows the app's temporary-directory notice, which takes a line of the phone's screen
+mkdirSync(join(homedir(), ".cache"), { recursive: true });
+const home = mkdtempSync(join(homedir(), ".cache", "sb-task-scroll-e2e-"));
 const TITLE = `task-scroll ${"とても長い題名の Task ".repeat(20)}`; // wraps to many lines on a phone: the stuck head must still stay short
 const PROMPT = ["最初の指示 長い Task の見出しを確かめる", "1 行目: 見出しは末尾でも見える", "2 行目: 指示文は上へ戻らずに読める", "3 行目: 最新へ で末尾に戻る", "4 行目: スマホ幅でも同じ", "5 行目: 横にはみ出さない"].join("\n");
 const TURNS = 60;
@@ -51,7 +58,12 @@ async function until<T>(fn: () => T | Promise<T>, label: string): Promise<NonNul
   while (Date.now() < end) { const value = await fn(); if (value) return value as NonNullable<T>; await Bun.sleep(50); }
   throw new Error(`Timeout: ${label}`);
 }
-await fetch(`${base}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: cfg.repoRoot, title: TITLE, prompt: PROMPT, runner: "claude" }) });
+const created = await (await fetch(`${base}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: cfg.repoRoot, title: TITLE, prompt: PROMPT, runner: "claude" }) })).json() as { id: string };
+// the judge is off in a fresh home: the judge's reason is written as the judge would, long enough to need wrapping on a
+// PC and the … on a phone, so the head's judgement line (under ⋯ on a phone) is there to be checked
+const REASON = "PR のマージの許可を待っています。レビューの指摘は直して push しました。".repeat(4);
+await until(() => core.db.getTask(created.id)?.status === "done" || null, "the fake run ends");
+{ const t = core.db.getTask(created.id)!; core.db.updateTask(created.id, { judgedResult: "finished", judgedReason: REASON, judgedBy: "claude:fake", updatedAt: t.updatedAt }); }
 
 /** A CDP connection to the page. */
 async function connect(url: string) {
@@ -106,7 +118,7 @@ try {
   await call("Log.enable");
   await call("Page.enable");
 
-  for (const [width, height, mobile] of [[1280, 800, false], [390, 844, true]] as const) {
+  for (const [width, height, mobile] of [[1280, 800, false], [390, 844, true], [390, 664, true]] as const) {
     const size = `${width}x${height}`;
     await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
     await call("Page.navigate", { url: base });
@@ -140,7 +152,84 @@ try {
     await evaluate(`(() => { const m = document.querySelector('.main.task'); m.scrollTop = m.scrollHeight; })()`); // the terminal tab in (b) shrank the scroll
     await frames();
     assert(await atEnd(), `${size}: not at the end before (e)`);
+    if (mobile && height === 664) {
+      // (g) the conversation's visible height at the end: from the head's bottom to the bottom of .main (the composer under the
+      // conversation is inside .main too, so the transcript's own visible box is read as well); ⋯ is closed here
+      const measureG = () => evaluate(`(() => {
+        const m = document.querySelector('.main.task').getBoundingClientRect(), h = document.querySelector('.task-head').getBoundingClientRect(), t = document.querySelector('.transcript').getBoundingClientRect();
+        return { main: Math.round(m.bottom - h.bottom), transcript: Math.round(Math.min(t.bottom, m.bottom) - Math.max(t.top, h.bottom)) };
+      })()`) as Promise<{ main: number; transcript: number }>;
+      const closed = await measureG();
+      assert(closed.main >= 360, `${size}: the conversation is ${closed.main}px tall at the end, under 360px`);
+      ok(`(g) ${size} conversation height at the end`, `${closed.main}px (the transcript alone ${closed.transcript}px), ⋯ closed`);
+
+      // (h) ⋯ opens the operations under the title, each on screen and hit at its centre; a second tap closes it back to (g)'s height
+      await evaluate(`document.querySelector('.task-more').click()`);
+      await until(() => evaluate(`!!document.querySelector('.task-meta.open')`), `${size}: ⋯ opens`);
+      await frames();
+      const shown = await evaluate(`(() => {
+        const out = {};
+        for (const sel of ['.review-toggle', '.archive-toggle', '.brief-toggle', 'select.outcome', 'button.copy[aria-label="会話をコピー"]', '.judged']) {
+          const e = document.querySelector(sel);
+          if (!e) { out[sel] = 'missing'; continue; }
+          const r = e.getBoundingClientRect(), at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          out[sel] = e.checkVisibility() && r.width > 0 && r.top >= 0 && r.bottom <= innerHeight && (at === e || e.contains(at)) ? 'ok' : 'hidden or covered by ' + (at?.className || at?.tagName);
+        }
+        return out;
+      })()`) as Record<string, string>;
+      // the archive button is there only for a finished Task
+      const bad = Object.entries(shown).filter(([sel, v]) => v !== "ok" && !(sel === ".archive-toggle" && v === "missing"));
+      assert(bad.length === 0, `${size}: under ⋯: ${JSON.stringify(bad)}`);
+      assert(await evaluate(`document.querySelector('.task-more').getAttribute('aria-expanded') === 'true'`), `${size}: ⋯ is not marked open`);
+      if (process.env.SCREENSHOT_DIR) {
+        const shot = await call("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(process.env.SCREENSHOT_DIR, `task-scroll-${size}-more.png`), Buffer.from(shot.data, "base64"));
+      }
+      // opened, the band is the row's width: the judge's long reason is cut with …, not widening the screen
+      const wide = await evaluate(`({ page: document.documentElement.scrollWidth, main: document.querySelector('.main.task').scrollWidth, client: document.querySelector('.main.task').clientWidth })`) as { page: number; main: number; client: number };
+      assert(wide.page <= width && wide.main <= wide.client, `${size}: ⋯ open scrolls sideways ${JSON.stringify(wide)}`);
+      ok(`(h) ${size} ⋯ opens the operations`, { ...shown, wide });
+      await evaluate(`document.querySelector('.task-more').click()`);
+      await until(() => evaluate(`!document.querySelector('.task-meta.open')`), `${size}: ⋯ closes`);
+      await frames();
+      await evaluate(`(() => { const m = document.querySelector('.main.task'); m.scrollTop = m.scrollHeight; })()`);
+      await frames();
+      const back = await measureG();
+      assert(Math.abs(back.main - closed.main) <= 1, `${size}: closing ⋯ gives ${back.main}px, not ${closed.main}px`);
+      ok(`(h) ${size} second tap closes ⋯`, `${back.main}px again`);
+
+      // (i) the stuck head keeps its title and tabs in place at the end and at the top
+      const stuck = () => evaluate(`(() => ({ title: Math.round(document.querySelector('.task-head h2').getBoundingClientRect().top), tabs: Math.round(document.querySelector('.task-head .subtabs').getBoundingClientRect().top) }))()`) as Promise<{ title: number; tabs: number }>;
+      const atEndPos = await stuck();
+      await evaluate(`document.querySelector('.main.task').scrollTop = 0`);
+      await frames();
+      const atTop = await stuck();
+      assert(atTop.title === atEndPos.title && atTop.tabs === atEndPos.tabs, `${size}: the head moves: end ${JSON.stringify(atEndPos)}, top ${JSON.stringify(atTop)}`);
+      ok(`(i) ${size} the stuck head at the top and the end`, { title: atTop.title, tabs: atTop.tabs });
+      await evaluate(`(() => { const m = document.querySelector('.main.task'); m.scrollTop = m.scrollHeight; })()`);
+      await frames();
+
+      // (j) the status bar is one line; a tap opens it, and then its last item (the data location) shows in full
+      const barH = () => evaluate(`Math.round(document.querySelector('.statusbar').getBoundingClientRect().height)`) as Promise<number>;
+      const closedBar = await barH();
+      assert(closedBar <= 25, `${size}: the status bar is ${closedBar}px tall closed`);
+      // closed, the last item (the data location) is cut at the edge, not squeezed to nothing by the items before it
+      const closedLast = await evaluate(`Math.round(document.querySelector('.statusbar').lastElementChild.getBoundingClientRect().width)`) as number;
+      assert(closedLast >= 40, `${size}: the status bar's last item is ${closedLast}px wide closed`);
+      await evaluate(`document.querySelector('.statusbar').click()`);
+      await frames();
+      const openBar = await barH();
+      const last = await evaluate(`(() => { const e = document.querySelector('.statusbar').lastElementChild; return { w: e.scrollWidth <= e.clientWidth, h: e.scrollHeight <= e.clientHeight }; })()`) as { w: boolean; h: boolean };
+      assert(openBar > 25 && last.w && last.h, `${size}: the opened status bar is ${openBar}px, last item cut: ${JSON.stringify(last)}`);
+      await evaluate(`document.querySelector('.statusbar').click()`);
+      await frames();
+      assert((await barH()) <= 25, `${size}: the status bar does not close again`);
+      ok(`(j) ${size} status bar one line`, `${closedBar}px closed (last item ${closedLast}px wide) → ${openBar}px open, last item in full`);
+      await evaluate(`(() => { const m = document.querySelector('.main.task'); m.scrollTop = m.scrollHeight; })()`);
+      await frames();
+    }
     if (mobile) {
+      await evaluate(`document.querySelector('.task-meta.open') || document.querySelector('.task-more').click()`); // 詳細 sits under ⋯
       await evaluate(`document.querySelector('.task-head .brief-toggle').click()`);
       await until(() => evaluate(`document.querySelector('.side')?.classList.contains('open')`), `${size}: 詳細 opens the Brief`);
     }
@@ -160,6 +249,7 @@ try {
       await until(() => evaluate(`!document.querySelector('.side')?.classList.contains('open')`), `${size}: 閉じる`);
     }
     assert(await atEnd(), `${size}: reading the instruction moved the chat off its end`);
+    if (mobile) await evaluate(`document.querySelector('.task-meta.open') && document.querySelector('.task-more').click()`); // ⋯ closed again: the head's height is checked closed (c)
     ok(`(e) ${size} instruction in the Brief`, `${shown.text.split("\n").length} lines${mobile ? ", 詳細 → 閉じる" : ""}, still at the end`);
 
     // (f) 最新へ: not there at the end; scrolled to the top it shows inside `.main`, and one click brings the end back
@@ -199,7 +289,13 @@ try {
     assert(widths.page <= width && widths.main <= widths.client, `${size}: scrolls sideways ${JSON.stringify(widths)}`);
     ok(`(d) ${size} no sideways scroll`, widths);
 
-    if (!mobile) continue;
+    if (!mobile) {
+      // a PC has no ⋯: the head's operations stay in the head as before
+      const pc = await evaluate(`({ more: getComputedStyle(document.querySelector('.task-more')).display, review: !!document.querySelector('.review-toggle')?.checkVisibility() })`) as { more: string; review: boolean };
+      assert(pc.more === "none" && pc.review, `${size}: the PC head ${JSON.stringify(pc)}`);
+      ok(`(pc) ${size} no ⋯, 確認済み in the head`, pc);
+      continue;
+    }
     // (c) the stuck head is at most a third of a phone's screen
     const head = await evaluate(`document.querySelector('.task-head').getBoundingClientRect().height`) as number;
     assert(head <= height / 3, `${size}: the head is ${head}px tall, more than ${height / 3}px`);

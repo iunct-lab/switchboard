@@ -49,12 +49,14 @@ function packageDirs(cfg: CoreConfig) {
 
 /**
  * `encryptTo`: an age recipient (public key); the package is then readable only with the matching identity.
- * Files go into the package one at a time, straight from their sources: tar → zstd → (age) → `out`. Only the database
- * snapshot is staged, and no more than one read chunk is held at once, so the history never sits in memory or in a
- * copy as a whole (a 3.8 GB host was oom-killed doing that).
+ * Files go into the package one at a time, straight from their sources: tar → zstd → (age) → `out`. The database's pages
+ * come from `sqlite3` (packDatabase) and are not copied to disk either; the stage holds only the repositories being
+ * packed, and no more than one read chunk is held at once, so the history never sits in memory or in a copy as a whole
+ * (a 3.8 GB host was oom-killed doing that).
  */
 export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryptTo?: string; /** the history only, without the workspaces' folders (the daily archive, whose import places no repositories) */ withoutRepos?: boolean; /** tests: called before each file is opened */ beforePack?: (path: string) => void; /** tests: free bytes on the disk holding a folder */ freeBytes?: (dir: string) => number; /** tests: the HOME written in the manifest, whose data folder the workspaces' folders are told apart from (this machine's by default) */ home?: string } = {}): Promise<Manifest> {
   const ageBin = opts.encryptTo ? ageBinary() : null;
+  const sqliteBin = existsSync(cfg.dbPath) ? sqliteBinary() : "";
   // wx: never overwrite (a mistyped <out> must not replace the database or a previous export); 0600: transcripts are private.
   const fd = openSync(out, "wx", 0o600);
   const written = fstatSync(fd); // the package itself, when <out> is inside a folder being exported
@@ -63,6 +65,8 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
   const stage = join(cfg.home, `export-${process.pid}`);
   let zstd: ZstdCompress | undefined;
   let child: ChildProcess | null = null;
+  let pages: ChildProcess | null = null;
+  let dbWorkspaces: WorkspaceRow[] | null = null;
   let sink: Writable | undefined;
   let failed = false;
   try {
@@ -121,25 +125,31 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
     if (existsSync(cfg.dbPath)) {
       // Read-only, not `new Db`: opening a Db runs the schema and the migrations, which take the write lock. The daemon holding
       // it past busy_timeout failed the 2026-10-24 00:00 archive with "database is locked"; a snapshot read waits for no writer.
+      const dbMode = statSync(cfg.dbPath).mode & 0o777;
       const db = new Database(cfg.dbPath, { readonly: true });
       try {
         db.exec(`PRAGMA busy_timeout = ${SNAPSHOT_BUSY_TIMEOUT_MS}`); // Bun's default is 0: a checkpoint in progress would fail at once
-        // Before the copy is written: the copy P and the package O (the last one's size, P when none is recorded) must fit.
-        // On one disk they add up; with <out> on another disk each is checked where it goes. The stage goes in the finally.
+        // Before the pages are read: the live pages P, the package O (the last one's size, P when none is recorded), and the
+        // WAL that may grow by EXPORT_WAL_SHARE × P while the read transaction is open. On one disk they add up; with <out>
+        // on another disk each is checked where it goes.
         const free = opts.freeBytes ?? freeOn;
         const P = liveBytes(db);
         const O = lastExportBytes(cfg.home) ?? P;
-        const short = statSync(cfg.home).dev === statSync(dirname(out)).dev ? [[P + O, cfg.home]] : [[P, cfg.home], [O, dirname(out)]];
+        const wal = Math.ceil(EXPORT_WAL_SHARE * P);
+        const short = statSync(cfg.home).dev === statSync(dirname(out)).dev ? [[O + wal, cfg.home]] : [[wal, cfg.home], [O, dirname(out)]];
         for (const [need, dir] of short as Array<[number, string]>) {
           const has = free(dir);
           if (has < need) throw new Error(notEnoughDisk("the export", need, has));
         }
-        db.exec(`VACUUM INTO '${join(stage, DB_ENTRY).replace(/'/g, "''")}'`);
       } finally {
         db.close();
       }
-      counts.tasks = countTasks(join(stage, DB_ENTRY));
-      if (!(await pack(DB_ENTRY, join(stage, DB_ENTRY)))) throw new Error(`the database snapshot ${join(stage, DB_ENTRY)} is gone`);
+      pages = spawn(sqliteBin, ["-init", "/dev/null", "-bail", "-readonly", cfg.dbPath], { stdio: ["pipe", "pipe", "pipe"] });
+      const copy = await packDatabase(pages, write);
+      counts.tasks = copy.tasks;
+      files[DB_ENTRY] = copy.sha256;
+      modes[DB_ENTRY] = dbMode;
+      dbWorkspaces = copy.workspaces;
     }
     for (const [key, { entry, source }] of Object.entries(packageDirs(cfg)) as Array<[keyof typeof counts, { entry: string; source: string }]>) {
       if (!existsSync(source)) continue;
@@ -153,9 +163,9 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
     // package and removed, so the stage never holds more than one repository.
     const repos: Manifest["repos"] = [];
     const notCarried: NotCarried[] = [];
-    if (!opts.withoutRepos && existsSync(join(stage, DB_ENTRY))) {
+    if (!opts.withoutRepos && dbWorkspaces) {
       const covered = new Set<string>(); // folders already carried (a workspace may be a linked worktree of another one)
-      for (const path of workspaceRepoPaths(join(stage, DB_ENTRY), opts.home ?? homedir())) {
+      for (const path of repoPathsFromRows(dbWorkspaces, opts.home ?? homedir())) {
         if (covered.has(path)) continue;
         const kind = folderKind(path, cfg.home);
         if ("why" in kind) {
@@ -222,6 +232,7 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
     failed = true;
     zstd?.destroy();
     child?.kill();
+    pages?.kill();
     rmSync(out, { force: true }); // never leave a partial package that looks like a finished one
     throw e;
   } finally {
@@ -241,25 +252,105 @@ export async function exportHistory(cfg: CoreConfig, out: string, opts: { encryp
 
 const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 
-/**
- * The folders of the database's workspaces that are repositories (or plain folders) to carry: not one inside the
- * data folder, and not the meta workspace of an install from a Release (releases/current) when the data folder is
- * somewhere else. Both follow the HOME rewrite with the rest of it. Used by the export and by `planMoveIn`.
- */
+/** A row of the workspaces table: the folder's path, and whether it is the meta workspace (not a repository). */
+export type WorkspaceRow = { path: string; meta: boolean };
+
+/** The folders of the database's `dbPath` workspaces to carry; see `repoPathsFromRows`. Used by `planMoveIn`. */
 export function workspaceRepoPaths(dbPath: string, oldHome: string): string[] {
   const db = new Database(dbPath, { readonly: true });
-  let rows: Array<{ path: string; meta: boolean }>;
+  let rows: WorkspaceRow[];
   try {
     // the meta workspace is told apart from a repository by its kind
-    rows = (db.query("SELECT path, kind = 'meta' AS meta FROM workspaces").all() as Array<{ path: string; meta: number }>)
-      .map((r) => ({ path: trimSlash(r.path), meta: r.meta === 1 }))
-      .filter((r) => r.path.startsWith("/"));
+    rows = (db.query("SELECT path, kind = 'meta' AS meta FROM workspaces").all() as Array<{ path: string; meta: number }>).map((r) => ({ path: r.path, meta: r.meta === 1 }));
   } finally {
     db.close();
   }
+  return repoPathsFromRows(rows, oldHome);
+}
+
+/**
+ * The folders of the workspaces (`rows`) that are repositories (or plain folders) to carry: not one inside the data
+ * folder, and not the meta workspace of an install from a Release (releases/current) when the data folder is somewhere
+ * else. Both follow the HOME rewrite with the rest of it. The export passes the rows it read with the pages.
+ */
+export function repoPathsFromRows(rows: WorkspaceRow[], oldHome: string): string[] {
   const data = `${trimSlash(oldHome)}/.switchboard`;
   const inData = (p: string) => p === data || p.startsWith(`${data}/`);
-  return [...new Set(rows.filter((r) => !inData(r.path) && !(r.meta && r.path.endsWith("/releases/current"))).map((r) => r.path))];
+  const paths = rows.map((r) => ({ path: trimSlash(r.path), meta: r.meta })).filter((r) => r.path.startsWith("/"));
+  return [...new Set(paths.filter((r) => !inData(r.path) && !(r.meta && r.path.endsWith("/releases/current"))).map((r) => r.path))];
+}
+
+/** Pages of the database that go out of `EXPORT_WAL_SHARE` × the live pages of WAL growth during an export (the disk check). */
+const EXPORT_WAL_SHARE = 0.3;
+
+/**
+ * The database's pages, read by `sqlite3 -readonly` (`child`) from `sqlite_dbpage` in one read transaction: its output
+ * is four header lines (page_size, page_count, counts.tasks, the workspaces as JSON), then one hex line per page. The
+ * tar entry's size is page_size × page_count of that transaction, and each page goes into `write` as it is read, so the
+ * database is never copied to disk or held whole. The counts and the workspace rows are read in the same transaction as
+ * the pages. bun:sqlite has no `sqlite_dbpage`, and `serialize()` would hold the whole database in memory.
+ */
+async function packDatabase(child: ChildProcess, write: (b: Uint8Array) => Promise<void>): Promise<{ tasks: number; workspaces: WorkspaceRow[]; sha256: string }> {
+  const script = [
+    `.timeout ${SNAPSHOT_BUSY_TIMEOUT_MS}`,
+    "BEGIN;",
+    "PRAGMA page_size;",
+    "PRAGMA page_count;",
+    "SELECT count(*) FROM tasks;",
+    "SELECT json_group_array(json_object('path', path, 'meta', kind = 'meta')) FROM workspaces;",
+    "SELECT hex(data) FROM sqlite_dbpage;",
+    "COMMIT;",
+  ].join("\n");
+  let stderr = "";
+  child.stderr?.on("data", (b: Buffer) => (stderr += b.toString()));
+  child.stdin?.on("error", () => undefined); // sqlite3 may stop reading early: its exit code and stderr say why
+  child.stdin?.end(`${script}\n`);
+  const exited = new Promise<number | null>((ok, bad) => {
+    child.once("error", bad);
+    child.once("close", ok);
+  });
+  exited.catch(() => undefined); // awaited below; this only keeps an early failure from being reported as unhandled
+  const hash = new Bun.CryptoHasher("sha256");
+  const head: string[] = [];
+  let size = 0;
+  let pageSize = 0;
+  let tasks = 0;
+  let workspaces: WorkspaceRow[] = [];
+  let written = 0;
+  const line = async (text: Buffer) => {
+    if (head.length < 4) {
+      head.push(text.toString("utf8")); // the workspaces row is JSON in UTF-8
+      if (head.length < 4) return;
+      pageSize = Number(head[0]);
+      size = pageSize * Number(head[1]);
+      tasks = Number(head[2]);
+      workspaces = (JSON.parse(head[3]!) as Array<{ path: string; meta: number | boolean }>).map((r) => ({ path: r.path, meta: Boolean(r.meta) }));
+      if (!Number.isSafeInteger(size) || !Number.isSafeInteger(tasks)) throw new Error(`sqlite3 printed no usable header: ${head.join(" | ")}`);
+      await write(tarHeader(DB_ENTRY, size));
+      return;
+    }
+    const page = Buffer.from(text.toString("latin1"), "hex");
+    if (page.length !== pageSize) throw new Error(`a page of the database came out as ${page.length} bytes, not ${pageSize}`);
+    hash.update(page);
+    written += page.length;
+    await write(page);
+  };
+  let pending: Buffer = Buffer.alloc(0);
+  for await (const chunk of child.stdout!) {
+    const buf: Buffer = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    let at = 0;
+    for (let nl = buf.indexOf(0x0a, at); nl !== -1; nl = buf.indexOf(0x0a, at)) {
+      await line(buf.subarray(at, nl));
+      at = nl + 1;
+    }
+    pending = buf.subarray(at);
+  }
+  if (pending.length) await line(pending);
+  const code = await exited;
+  if (code !== 0) throw new Error(`sqlite3 failed (${code}): ${stderr.trim()}`);
+  if (head.length < 4 || written !== size) throw new Error(`the database's pages came to ${written} bytes, its header says ${size}`);
+  await write(new Uint8Array(tarPad(size)));
+  return { tasks, workspaces, sha256: hash.digest("hex") };
 }
 
 /** How a workspace's folder is carried: a repository (its top), any other folder as files, or not at all and why. */
@@ -654,6 +745,13 @@ const AGE_MAGIC = "age-encryption.org/";
 export function ageBinary(): string {
   const bin = Bun.which("age");
   if (!bin) throw new Error("age is not installed (brew install age / apt install age)");
+  return bin;
+}
+
+/** The sqlite3 CLI, which reads the pages of the database for the export. There is no fallback: a copy made by VACUUM INTO is what the export must not write. */
+export function sqliteBinary(): string {
+  const bin = Bun.which("sqlite3");
+  if (!bin) throw new Error("sqlite3 is not installed (apt install sqlite3 / dnf install sqlite / brew install sqlite)");
   return bin;
 }
 

@@ -33,7 +33,7 @@ bun run --cwd apps/web build
 ops-kit heavy --name "screens-audit" -- bun scripts/screens-audit.ts --screens backlog-queue,schedules --out "$(mktemp -d "${TMPDIR:-/tmp}/switchboard.shots-<PR>.XXXXXX")"
 ```
 
-- 実データを `~/.cache` の下に写した候補のデーモン（`SWITCHBOARD_CANDIDATE=1`、ランナーなし、gh は届かない）で、スマホ縦 390×844 と PC 1280×900 を、中でスクロールする要素を 1 画面ずつ送って `<width>-<screen>-<n>.png` に撮る。画面の名前は `scripts/screens-audit.ts` の `screens()`
+- 実データを `~/.cache` の下に写した候補のデーモン（`SWITCHBOARD_CANDIDATE=1`、ランナーなし、gh は届かない）で、スマホ縦 390×844・390×664（ブラウザのツールバーを引いた高さの目安）と PC 1280×900 を、中でスクロールする要素を 1 画面ずつ送って `<width>-<screen>-<n>.png` に撮る。画面の名前は `scripts/screens-audit.ts` の `screens()`
 - 画面ごとの 1 行（はみ出しの数・1 字幅の縦書きの数）は目安。0 でも崩れはありうるので、画像を全部開いて見る。スマホ縦を先に見る
 - PBI に画面イメージがあれば、画面イメージを同じ幅で開いて並べる
 - 見た画像は PR の本文に貼る（`feedback-assets` の枝。CLAUDE.md の「画像」）

@@ -316,6 +316,7 @@ export const task = msgs({
   unarchive: { ja: "アーカイブを戻す", en: "Unarchive" },
   copyConversation: { ja: "会話をコピー", en: "Copy conversation" },
   details: { ja: "詳細", en: "Details" },
+  moreActions: { ja: "操作と詳細", en: "Actions and details" },
   tabNow: { ja: "いま", en: "Now" },
   tabChat: { ja: "会話", en: "Conversation" },
   tabDiff: { ja: "差分", en: "Diff" },

@@ -238,7 +238,12 @@ let buf='';for await(const chunk of Bun.stdin.stream()){buf+=new TextDecoder().d
   // The same question answered in the terminal: Switchboard then ends the CLI and opens the Local Task by itself.
   await start("prompt"); await answerInTerminal("y");
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); // a phone's width
-  try { await localScreen(); await until(switchedVisible, "switch line visible without scrolling at 390px"); }
+  try {
+    await localScreen(); await until(switchedVisible, "switch line visible without scrolling at 390px");
+    // the Cloud mark and its link sit under ⋯ there: the title's row keeps the title readable
+    const titleWidth = await evaluate(`Math.round(document.querySelector('.task-head h2').getBoundingClientRect().width)`) as number;
+    assert(titleWidth >= 100, `the imported Task's title is ${titleWidth}px wide at 390px`);
+  }
   finally { await call("Emulation.clearDeviceMetricsOverride"); }
   cases++; await ended(false);
   assert(entries().filter(e => e.answer === "y").length === 1 && entries().filter(e => e.stdin === "/exit").length === 2, "one answer from the person, /rename and /exit from the daemon"); cases++;
