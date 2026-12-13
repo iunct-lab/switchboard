@@ -552,7 +552,7 @@ export function TaskView(props: {
           <button disabled={budgetChoosing} onClick={cutNewTask} title={t(m.budgetCutTitle)}>{t(m.budgetCut)}</button>
         </div>
       )}
-      {!cloud && <div className="composer">
+      {!cloud && <div className="composer" data-keyboard-area>
         <div className={`dropzone ${drop.dropping ? "dropping" : ""}`} {...drop.handlers}>
           <PresetPicker scene="task" taskId={props.task.id} workspaceId={props.task.workspaceId} text={text} onText={(s) => setText(s)} onError={props.onError}>
             <SlashPicker runner={props.task.origin === "terminal" ? null : props.task.runner} workspaceId={props.task.workspaceId} text={text} onText={setText}>

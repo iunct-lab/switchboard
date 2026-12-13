@@ -336,6 +336,8 @@ export interface ServerContext {
   readonly waitTimer: NodeJS.Timeout;
   readonly stopWorktreeSweep: (() => void) | null;
   readonly stopSettleSweep: (() => void) | null;
+  /** Stops the daily shrink of the sent backlog operations (backlog-read.ts startSentShrink). */
+  readonly stopSentShrink: (() => void) | null;
   readonly isMeta: (t: { workspaceId: string | null; }) => boolean;
   readonly selfDevOn: (t: { workspaceId: string | null; }) => boolean;
   restarting: boolean;

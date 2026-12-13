@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluateValue, extraRows, frameCount, headerPlan, judge, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, wanted, type Box } from "./screens-audit.ts";
+import { evaluateValue, extraRows, frameCount, headerPlan, judge, keyboardSteps, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, WIDTHS, wanted, type Box } from "./screens-audit.ts";
 
 const box = (over: Partial<Box>): Box => ({ left: 0, right: 100, width: 100, contentWidth: 100, height: 20, textLines: 1, fontSize: 13, text: "", inHeaderTabs: false, hidden: false, inSideScroller: false, ...over });
 
@@ -63,6 +63,22 @@ describe("screens-audit", () => {
     expect(() => parseArgs(["--widths", "tablet"])).toThrow("unknown width");
     expect(() => parseArgs(["--size", "1"])).toThrow("unknown flag");
     expect(() => parseArgs(["--out"])).toThrow("needs a value");
+  });
+
+  test("parseArgs: the keyboard and Pixel 7 sizes are named by --widths, and the default leaves them out", () => {
+    expect(parseArgs(["--widths", "phone-keyboard,pixel7,pixel7-keyboard"]).widths).toEqual(["phone-keyboard", "pixel7", "pixel7-keyboard"]);
+    expect(parseArgs([]).widths).not.toContain("phone-keyboard");
+    expect(WIDTHS["phone-keyboard"]).toEqual({ width: 390, height: 844, mobile: true, visibleHeight: 450 });
+    expect(WIDTHS.pixel7).toEqual({ width: 412, height: 915, mobile: true });
+    expect(WIDTHS["pixel7-keyboard"]).toEqual({ width: 412, height: 915, mobile: true, visibleHeight: 521 });
+  });
+
+  test("keyboardSteps focuses the field first, then sets the visible height and resizes, and says when the state does not come up", () => {
+    const [focus, up] = keyboardSteps(".composer textarea", 450);
+    expect(focus).toMatchObject({ settle: 300 });
+    expect("prepare" in focus! && focus.prepare).toContain('".composer textarea"');
+    expect("prepare" in up! && up.prepare).toContain("window.__vvH = 450");
+    expect("prepare" in up! && up.prepare).toContain("window.__kb");
   });
 
   test("screens: every header tab and the Backlog's three layouts; the Task only when there is one", () => {

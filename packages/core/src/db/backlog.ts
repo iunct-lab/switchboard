@@ -646,6 +646,33 @@ export class BacklogQueries extends WorkspaceQueries {
     })();
   }
 
+  /**
+   * Shrinks the operations sent (`done`, last updated before `before`) in one transaction, to what is still read. A `set`
+   * of an Issue or a Project item is deleted: nothing reads one once sent. A comment (and a comment's `set`) keeps its row
+   * with `payload` = null and `base` = null. A create keeps `title` and `parent` only (heldParentRefusal reads them).
+   * Kept whole: an app's answer (a comment whose body starts with `answerHeading`), a create made with `former` (the
+   * enabling of GitHub sync reads it), a set with an `overwritten` still to be chosen on, an operation of a work machine
+   * (`m:` id), and every operation not sent. A row shrunk already is left alone, so a second run changes nothing.
+   * Frees the pages of what was deleted (incremental_vacuum) when anything changed.
+   */
+  shrinkSentBacklogOperations(before: number, answerHeading: string): { deleted: number; shrunk: number } {
+    const counts = this.sqlite.transaction(() => {
+      const sent = "status = 'done' AND updated_at < ?1 AND substr(id, 1, 2) != 'm:'";
+      const deleted = this.sqlite.query(`DELETE FROM backlog_operations WHERE ${sent} AND kind = 'set' AND target_kind != 'comment' AND overwritten IS NULL`).run(before).changes;
+      const notAnswer = "COALESCE(ltrim(json_extract(payload, '$.body'), char(9, 10, 13, 32)), '') NOT LIKE ?2 || '%'";
+      const comments = this.sqlite
+        .query(`UPDATE backlog_operations SET payload = 'null', base = NULL WHERE ${sent} AND (kind = 'comment' OR (kind = 'set' AND target_kind = 'comment')) AND overwritten IS NULL AND ${notAnswer} AND NOT (payload = 'null' AND base IS NULL)`)
+        .run(before, answerHeading).changes;
+      const keep = "json_object('title', json_extract(payload, '$.title'), 'parent', json_extract(payload, '$.parent'))";
+      const creates = this.sqlite
+        .query(`UPDATE backlog_operations SET payload = ${keep} WHERE ${sent} AND kind = 'create' AND json_extract(payload, '$.former') IS NULL AND payload != ${keep}`)
+        .run(before).changes;
+      return { deleted, shrunk: comments + creates };
+    })();
+    if (counts.deleted + counts.shrunk > 0) this.sqlite.exec("PRAGMA incremental_vacuum");
+    return counts;
+  }
+
   /** The value the last `set` of a field still to send makes; undefined when there is none. */
   lastBacklogSetValue(repo: BacklogRepositoryKey, targetKind: BacklogObjectKind, target: string, field: string): unknown {
     const r = this.sqlite

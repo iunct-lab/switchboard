@@ -268,6 +268,9 @@ try {
   // The temporary-directory banner of this run's home is not on a real instance: hidden while measuring, then shown again.
   const keyboard = await evaluate(`(() => { const banners = [...document.querySelectorAll('.banner')]; banners.forEach((b) => (b.style.display = 'none')); document.querySelector('.terminal-pane').scrollIntoView({ block: "start" }); const r = { keysBottom: document.querySelector('.terminal-pane .term-keys').getBoundingClientRect().bottom, edge: window.innerHeight * 0.56 }; banners.forEach((b) => (b.style.display = '')); return r; })()`) as { keysBottom: number; edge: number };
   assert(keyboard.keysBottom <= keyboard.edge, `the row of keys ends below the keyboard's top edge (${keyboard.keysBottom}px > ${keyboard.edge}px)`);
+  // With the keyboard up (the visible area 450px, apps/web keyboard.ts): the app takes that height and the row of keys still ends above it.
+  const keysWithKeyboard = await evaluate(`(() => { const banners = [...document.querySelectorAll('.banner')]; banners.forEach((b) => (b.style.display = 'none')); const p = VisualViewport.prototype; const o = Object.getOwnPropertyDescriptor(p, 'height'); Object.defineProperty(p, 'height', { configurable: true, get: () => 450 }); window.visualViewport.dispatchEvent(new Event('resize')); document.querySelector('.terminal-pane').scrollIntoView({ block: "start" }); const bottom = document.querySelector('.terminal-pane .term-keys').getBoundingClientRect().bottom; Object.defineProperty(p, 'height', o); window.visualViewport.dispatchEvent(new Event('resize')); banners.forEach((b) => (b.style.display = '')); return bottom; })()`) as number;
+  assert(keysWithKeyboard <= 450, `the row of keys ends below the visible area with the keyboard up (${keysWithKeyboard}px > 450px)`);
   await typeInTerminal("cat -v", true);
   await Bun.sleep(300);
   await pressKey("↓");
