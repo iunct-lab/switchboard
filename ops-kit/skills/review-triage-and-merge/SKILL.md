@@ -136,7 +136,7 @@ exit 1 は、名指しされた行だけが送られなかった印。その行�
   （追加のレビュアーは未着でもよく、届いたら転記して比較する）
 <!-- end when -->
 - [ ] security / license / personal data / public readers の 4 項目が主レビューにあり、finding は処理済み。攻める側のレビューが要る PR（マージ判定の JSON の `attack` が空でない）は、その仕事の記録が今の head にあり、指摘も処理済み
-- [ ] CI 緑: `gh run list --commit "$(ops-kit backlog view $N --pull --fresh --json | jq -r .pull.head)"`。**Actions が始まらない**（run が数秒で failure、ジョブのステップが 0 件）ときは待たず、ローカル CI を仕事に頼み（`ops-kit job request local-ci <PR>`）、その記録をマージ判定が CI の成功と数えるならそれで進める（テストが実際に落ちた CI の代わりにはならない）
+- [ ] CI 緑: `gh run list --commit "$(ops-kit backlog view $N --pull --fresh --json | jq -r .pull.head)"` に run が無いか全部 skip なら Actions を使わないリポジトリ（キットの workflow は `<PREFIX>_ACTIONS` が `on` でなければこうなる）で、CI はローカル CI: 今の head でマージ判定が CI の成功と数える pass の記録を見て、無ければ頼む（`ops-kit job request local-ci <PR>`。Task の外は CLAUDE.md の `<ローカル CI>`）。run があればその結果を見る。**Actions が始まらない**（run が数秒で failure、ジョブのステップが 0 件）ときも待たずローカル CI で進める（テストが実際に落ちた CI の代わりにはならない）
 - [ ] PR 本文が今の差分と一致（修正で変わったなら `gh pr edit` で直す。レビュアーの指摘を避けるために PR の説明を書き換えない）
 - [ ] Task の DoD が事実として満たされている（テスト / typecheck / 実構成、および Task が名指しした doc）
 - [ ] `git diff --stat origin/main...HEAD` に迷いファイル（作業ファイル、fixture の絶対パス）が無く、`ops-kit backlog view $N --pull` の `mergeStateStatus` が CLEAN

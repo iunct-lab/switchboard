@@ -1529,16 +1529,16 @@ describe("tag-ci: the build off the host", () => {
     expect([...first]).toEqual([undefined]);
     // off the host: the list is read from that ref of the host's clone and goes in the build's script
     const shown: string[] = [];
-    const listAt = (ref: string) => `export const STILL_OVER: Record<string, number> = {\n  "apps/web/src/A.tsx": ${ref === "v1.0.0" ? 1100 : 1200},\n};\n`;
+    const listAt = (ref: string) => JSON.stringify({ fileSize: { roots: ["apps/web/src"], extensions: [".tsx"], sourceLimit: 1000, testLimit: 2000, stillOver: { "apps/web/src/A.tsx": ref === "v1.0.0" ? 1100 : 1200 } } });
     for (const tags of [[{ tag: "v2.0.0", body: "" }, { tag: "v1.0.0", body: "" }], [{ tag: "v1.0.0", body: "" }]]) {
       const o = fakeOffload();
       const h = offloaded(tags, o);
       shown.length = 0;
       await tagCi({ ...h.d, sh: async (cmd, cwd, input) => (cmd.includes("show") ? (shown.push(cmd.at(-1)!), listAt(cmd.at(-1)!.split(":")[0]!)) : h.d.sh(cmd, cwd, input)) }, "o/r", "/repo", CACHE, NO_HOST);
       if (tags.length === 2) {
-        expect(shown).toEqual(["v1.0.0:scripts/file-size.ts"]);
+        expect(shown).toEqual(["v1.0.0:ops.config.json"]);
         expect(o.started[0]!.script).toContain(`export FILE_SIZE_BASE_LIST='{"apps/web/src/A.tsx":1100}'\n`);
-      } else expect(shown).toEqual(["origin/main:scripts/file-size.ts"]);
+      } else expect(shown).toEqual(["origin/main:ops.config.json"]);
     }
   });
 

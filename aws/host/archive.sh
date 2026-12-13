@@ -10,7 +10,8 @@ set -euo pipefail
 # On the disk, not in /tmp (RAM on this host); a run killed before its trap (oom-kill) leaves it to the next run.
 OUT="$HOME/.switchboard/archive-out"
 # One line the daemon reads to show a failed or stopped archive: running <epoch> / ok <epoch> <key> / failed <epoch> <code>
-# (code 3: the archive went up, but some task's events did not; code 4: the old runner records did not go up, none removed)
+# (code 3: the archive went up, but some task's events did not; code 4: the old runner records did not go up, none removed;
+# code 5: the export failed, so nothing went up to archive/, and the old transcripts and the events still moved)
 STATUS="$HOME/.switchboard/archive.status"
 # One line a day: how full the root disk is and what fills it, one column per place of the budget in
 # docs/design/host-disk.md ("ルートディスクの予算"). Written by the EXIT trap, after the runner records moved (on a day that
@@ -60,12 +61,31 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 echo "running $(date +%s)" > "$STATUS"
 KEY="$(aws ssm get-parameter --name /switchboard/archive-age-pubkey --query Parameter.Value --output text)"
 NAME="switchboard-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.age"
+# The export's room check reads ~/.switchboard/export-last-bytes (transfer.ts). A rebuild does not bring that file back (only the
+# database comes from Litestream), so until it is written again the check takes the package to be as large as the database. Fill it from the newest archive in S3:
+# the same bytes the last successful export wrote. Nothing is written when S3 cannot say, and the export then checks with that default, as before.
+seed_last_bytes() {
+  local LAST="$HOME/.switchboard/export-last-bytes" SIZE
+  [ -e "$LAST" ] && return 0
+  SIZE="$(aws s3api list-objects-v2 --bucket "$SB_DATA_BUCKET" --prefix archive/switchboard- --query 'sort_by(Contents,&LastModified)[-1].Size' --output text 2>/dev/null)" \
+    || { echo "archive: the newest archive in S3 could not be listed; the export checks with its default" >&2; return 1; }
+  case "$SIZE" in ''|*[!0-9]*) echo "archive: no archive in S3 to take the export's size from; the export checks with its default" >&2; return 1;; esac
+  printf '%s\n' "$SIZE" > "$LAST.tmp" && mv "$LAST.tmp" "$LAST"
+}
+seed_last_bytes || true
 # from the release sb-rescue runs, not the working tree agents edit; the checkout only before the first release
 CODE="$HOME/.switchboard/releases/current"
 [ -d "$CODE" ] || CODE="$SB_REPO_DIR"
 # the history only: the workspaces' repositories stay out (a restore imports the history, it places no repositories)
-bun "$CODE/packages/core/src/main.ts" export "$OUT/$NAME" --encrypt "$KEY" --without-repos
-aws s3 cp "$OUT/$NAME" "s3://$SB_DATA_BUCKET/archive/$NAME" --only-show-errors
+# A failed export (no room, a broken database) does not stop the runs below: they move the old records off the disk. Exit 5 at the end.
+EXPORT_FAILED=0
+bun "$CODE/packages/core/src/main.ts" export "$OUT/$NAME" --encrypt "$KEY" --without-repos || EXPORT_FAILED=1
+if [ "$EXPORT_FAILED" -eq 0 ]; then
+  aws s3 cp "$OUT/$NAME" "s3://$SB_DATA_BUCKET/archive/$NAME" --only-show-errors
+else
+  echo "archive: the export failed; nothing went up to archive/ today" >&2
+fi
+export_done() { [ "$EXPORT_FAILED" -eq 0 ] || exit 5; }
 # --- runner records (Claude's ~/.claude/projects, Codex's ~/.codex/sessions) beyond the newest budget (a tenth of the disk) ---
 # One encrypted file per run to history/runner/ (no lifecycle), removed from the disk only once it is uploaded, each file
 # listed in runner-archive.tsv (path, session id, key, date, mtime and size at the move: runner-sync restore leaves a file
@@ -134,6 +154,7 @@ runner_done() { [ "$RUNNER_FAILED" -eq 0 ] || exit 4; }
 
 # A release from before the events-archive command reads an unknown command as "start the daemon": not a second one on the same database
 if ! grep -q '"events-archive"' "$CODE/packages/core/src/main.ts"; then
+  export_done
   runner_done
   echo "ok $(date +%s) archive/$NAME" > "$STATUS"; echo "archive: s3://$SB_DATA_BUCKET/archive/$NAME (no events-archive in $CODE)"; exit 0
 fi
@@ -149,6 +170,7 @@ while IFS=$'\t' read -r TASK FILE; do
   fi
 done < <(jq -r '.[] | "\(.taskId)\t\(.file)"' "$OUT/events/manifest.json")
 bun "$CODE/packages/core/src/main.ts" events-archive commit "$OUT/events"
+export_done
 [ "$MISSED" -eq 0 ] || exit 3
 runner_done
 echo "ok $(date +%s) archive/$NAME" > "$STATUS"

@@ -2,6 +2,8 @@
 
 Switchboard is one daemon that starts the coding-agent CLIs you already have, turns what they emit into one event vocabulary, and serves a browser UI over the top. This page lists the parts, where you can extend it, and where its data lives.
 
+The code is the source of truth for what Switchboard does; the design documents under `docs/design/` keep the background (why, measured numbers, rejected options, the user's decisions, outside products' behavior the code cannot show) and the procedures, so read the code for the current behavior.
+
 ## Components
 
 - **Daemon** (`packages/core/`). A Bun process that serves the HTTP and WebSocket API and the built Web UI. It holds the sqlite store, the task lifecycle, the ledger (usage and cost), runner routing, knowledge and the scheduler. It also serves the Workspace MCP endpoint that gives a runner guarded access to a repository.

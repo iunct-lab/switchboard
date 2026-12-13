@@ -25,7 +25,7 @@ export function arbiterPrompt(): string {
     "   - a blocker or should-fix the implementer closed without pushing a commit (`handled.md`: the reply says not needed, or says it becomes an Issue);",
     "   - a finding of the exhaust round (`_review/exhaust.md`, when there is one).",
     "   A finding marked `Not fixed:` that the implementer fixes is not ruled on and gets no line: it is an ordinary finding. One the implementer closed without pushing a commit is the second kind above, and is ruled on.",
-    "   Decide each by a rule that is written down, never by which side argued better: the README's Design rules, the PBI's acceptance criteria, out of scope and decision log, or a `docs/design` file at the place of the finding. Name the rule as `path:line` or the name of its section. If no written rule supports the reviewer, rule for the implementer and write `none`.",
+    "   Decide each by a rule that is written down, never by which side argued better: the README's Design rules, the PBI's acceptance criteria, out of scope and decision log, or a `docs/design` file at the place of the finding (not a paragraph that only restates what the code does). Name the rule as `path:line` or the name of its section. If no written rule supports the reviewer, rule for the implementer and write `none`.",
     "   The side of the first two kinds is `implementer` or `reviewer`. The side of a finding of the exhaust round is `in` (inside an acceptance criterion or a condition to keep: name that criterion or condition as the rule) or `out` (outside both: write `none`).",
     "",
     "Output, and nothing before the first line of the first section:",

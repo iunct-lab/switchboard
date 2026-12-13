@@ -6,8 +6,9 @@ const j = (v: unknown) => JSON.stringify(v);
 const PERF = "scripts/perf-budget.json";
 const LICENSES = "scripts/licenses.allow.json";
 const KNOWN = "known-failures.json";
-const SIZE = "scripts/file-size.ts";
-const sizeFile = (source: number, test: number) => `export const ROOTS = ["a"];\nexport const SOURCE_LIMIT = ${source};\nexport const TEST_LIMIT = ${test};\nexport const STILL_OVER = { "x.ts": 1 };\n`;
+const CONF = "ops.config.json";
+const sizeConf = (sourceLimit: number, testLimit: number, extra: Record<string, unknown> = {}) =>
+  j({ envPrefix: "SWITCHBOARD", fileSize: { roots: ["packages/core/src"], extensions: [".ts"], sourceLimit, testLimit, stillOver: { "x.ts": 1 } }, ...extra });
 const budget = (layoutCount: number, extra: Record<string, unknown> = {}) => j({ local: { journeys: { launch: { requests: 13, layoutCount } } }, exceptions: [], ...extra });
 
 describe("limitsRaised raises", () => {
@@ -36,9 +37,20 @@ describe("limitsRaised raises", () => {
     expect(limitsRaised(KNOWN, j([e("2026-12-01")]), j([e("2027-01-01")]))).toEqual([`${KNOWN} a.test.ts > t until: 2026-12-01 → 2027-01-01`]);
   });
 
-  test("file-size: SOURCE_LIMIT and TEST_LIMIT raised, STILL_OVER ignored", () => {
-    expect(limitsRaised(SIZE, sizeFile(1000, 2000), sizeFile(1200, 2500))).toEqual([`${SIZE} SOURCE_LIMIT: 1000 → 1200`, `${SIZE} TEST_LIMIT: 2000 → 2500`]);
-    expect(limitsRaised(SIZE, sizeFile(1000, 2000), sizeFile(1000, 2000).replace('"x.ts": 1', '"x.ts": 9, "y.ts": 5'))).toEqual([]);
+  test("fileSize: sourceLimit and testLimit raised; stillOver and the rest of the file are not limits", () => {
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), sizeConf(1200, 2500))).toEqual([`${CONF} fileSize.sourceLimit: 1000 → 1200`, `${CONF} fileSize.testLimit: 2000 → 2500`]);
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), sizeConf(1000, 2000).replace('"x.ts": 1', '"x.ts": 9, "y.ts": 5'))).toEqual([]);
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), sizeConf(1000, 2000, { mergeGate: "scripts/merge-gate.ts" }))).toEqual([]);
+  });
+
+  test("fileSize: a base without the key allows nothing; a file added adds its limits", () => {
+    expect(limitsRaised(CONF, j({ envPrefix: "SWITCHBOARD" }), sizeConf(1000, 2000))).toEqual([`${CONF} fileSize.sourceLimit: (なし) → 1000`, `${CONF} fileSize.testLimit: (なし) → 2000`]);
+    expect(limitsRaised(CONF, null, sizeConf(1000, 2000))).toHaveLength(2);
+  });
+
+  test("fileSize: a head that drops the base's limits (the key or the whole file) raises them", () => {
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), j({ envPrefix: "SWITCHBOARD" }))).toEqual([`${CONF} fileSize.sourceLimit: 1000 → (なし)`, `${CONF} fileSize.testLimit: 2000 → (なし)`]);
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), null)).toEqual([`${CONF} fileSize.sourceLimit: 1000 → (なし)`, `${CONF} fileSize.testLimit: 2000 → (なし)`]);
   });
 
   test("a new file adds everything it holds", () => {
@@ -55,8 +67,13 @@ describe("limitsRaised lowering only", () => {
     const e = (until: string) => ({ test: "t", issue: 3, until });
     expect(limitsRaised(KNOWN, j([e("2027-01-01")]), j([e("2026-12-01")]))).toEqual([]);
     expect(limitsRaised(KNOWN, j([e("2027-01-01")]), "[]")).toEqual([]);
-    expect(limitsRaised(SIZE, sizeFile(1000, 2000), sizeFile(800, 1500))).toEqual([]);
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), sizeConf(800, 1500))).toEqual([]);
     expect(limitsRaised(PERF, budget(5), null)).toEqual([]);
+  });
+
+  test("fileSize: an ops.config.json without fileSize on both sides raises nothing when its other keys change, or when it is removed", () => {
+    expect(limitsRaised(CONF, j({ envPrefix: "APP", sharedFiles: [] }), j({ envPrefix: "APP", sharedFiles: ["src/routes.ts"] }))).toEqual([]);
+    expect(limitsRaised(CONF, j({ envPrefix: "APP" }), null)).toEqual([]);
   });
 });
 
@@ -69,7 +86,9 @@ describe("limitsRaised unreadable asks", () => {
     expect(limitsRaised(PERF, budget(5), budget(5).replace('"layoutCount":5', '"layoutCount":"1000"'))).toEqual(line(PERF));
     expect(limitsRaised(LICENSES, j({ allowed: [], exceptions: [] }), j({ allowed: "MIT", exceptions: [] }))).toEqual(line(LICENSES));
     expect(limitsRaised(KNOWN, "[]", "{}")).toEqual(line(KNOWN));
-    expect(limitsRaised(SIZE, sizeFile(1000, 2000), "export const SOURCE_LIMIT = Infinity;\n")).toEqual(line(SIZE));
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), "{ not json")).toEqual(line(CONF));
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), j({ fileSize: { sourceLimit: "1000", testLimit: 2000, roots: [], extensions: [], stillOver: {} } }))).toEqual(line(CONF));
+    expect(limitsRaised(CONF, sizeConf(1000, 2000), j({ fileSize: { testLimit: 2000 } }))).toEqual(line(CONF));
   });
 
   test("a side that cannot be read counts as raised; an added file has no base and a removed one no head", async () => {

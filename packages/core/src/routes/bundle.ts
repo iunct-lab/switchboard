@@ -1,7 +1,7 @@
 import { BundleInput, type RunnerId } from "@switchboard/protocol";
 import { buildBundlePrompt } from "../backlog-prompt.ts";
 import { readStoredIssue } from "../backlog-stored.ts";
-import { localForgeOf } from "../backlog-local.ts";
+import { changesInApp } from "../backlog-local.ts";
 import { loadProcess, type ProcessDef } from "../process-defs.ts";
 import { bundleHolds, holdForBundle, releaseBundle } from "../server/bundle.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -33,12 +33,13 @@ export function bundleRoutes(sc: Pick<ServerContext, "json" | "bad" | "db" | "sc
         const held = bundleHolds(sc).find((h) => h.workspaceId === ws.id || h.workspaceId === "不明");
         if (held || starting.has(ws.id)) return sc.bad(held ? `${ws.name} の束の作業中です（Task ${held.taskId}）。止めを解いてから始める` : "束を始めている途中です", 409);
         // a definition that cannot be read or rendered starts nothing, like a stage's
+        const changes = changesInApp(ws, savedConfigFile(ws.id));
         let def: ProcessDef;
         let prompt: (runner: RunnerId) => string;
         try {
           const read = loadProcess("p3-bundle", meta.path);
           def = read;
-          prompt = (runner) => buildBundlePrompt(parsed.data.pbis, { review: sc.settings().reviewRunner, runner, other: otherRepo(meta, ws), local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)) }, read);
+          prompt = (runner) => buildBundlePrompt(parsed.data.pbis, { review: sc.settings().reviewRunner, runner, other: otherRepo(meta, ws), local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push }, read);
           prompt("claude");
         } catch (e) {
           return sc.bad(`候補の定義を読めません: ${(e as Error).message ?? e}`, 409);

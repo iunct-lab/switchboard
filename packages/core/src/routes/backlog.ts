@@ -99,8 +99,13 @@ export function backlogRoutes(sc: Pick<ServerContext, "driveTaskOf" | "callingTa
               // now (its own wait, or its own call just now): never on the caller's word, and never for a login or
               // permission failure, which waiting does not mend (forge-outage.ts)
               if (source.service !== "github") return sc.bad("PR の代わりのローカルの変更は GitHub の workspace だけです", 422);
-              const outage = await githubOutage({ gh: sc.opts.gh, waitUntil: sc.backlog.waitUntil({ id: workspaceId }) }, sc.db.getWorkspace(workspaceId)!.path);
-              if (!outage.unusable) return sc.bad(outageRefusal(outage), 409);
+              // on the setting path the change is the delivery itself, never a stand-in for a PR
+              if (input.change.pr !== undefined && sc.db.getWorkspace(workspaceId)!.localChanges) return sc.bad("変更の道の workspace の変更は PR の代わりではありません（pr は付けられません）", 422);
+              // the workspace's setting (Workspace.localChanges) keeps its changes here whatever GitHub does, and then the outage is not asked
+              if (!sc.db.getWorkspace(workspaceId)!.localChanges) {
+                const outage = await githubOutage({ gh: sc.opts.gh, waitUntil: sc.backlog.waitUntil({ id: workspaceId }) }, sc.db.getWorkspace(workspaceId)!.path);
+                if (!outage.unusable) return sc.bad(outageRefusal(outage), 409);
+              }
               checkLocalChange(sc.db, kept, sc.db.getWorkspace(workspaceId)!.path, input.change);
               const made = createStoredIssue(sc.db, kept, input, Date.now(), sc.callingTask(req, srv));
               applyLocalOperations(sc.db, kept);
@@ -283,7 +288,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "driveTaskOf" | "callingTa
         // number has no page to open and is left out)
         const childNumbers = [...detail.issue.subIssues, ...detail.waitingSubIssues.map((w) => w.number).filter((c) => c > 0 && !detail.issue.subIssues.includes(c))];
         const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, childNumbers), pulls: source ? childPulls(sc.db, source)(n) : [], judgement: judged ? closedJudgement(sc.db, ws, n, Date.now()) : null } : null;
-        return sc.json({ ...detail, projectFields, page, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null });
+        return sc.json({ ...detail, projectFields, page, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null, localChanges: ws.localChanges });
       },
       /**
        * Edits it: stored here at once (202, the operations) and sent to GitHub later. Or, with `resolve` alone,

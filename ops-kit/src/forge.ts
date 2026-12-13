@@ -28,7 +28,7 @@ export const LOCAL_SERVICE = "app";
 /**
  * The repository's service from `<dir>/ops.config.json` (only `forge` is read). None there: LOCAL_SERVICE when the
  * checkout has no `origin` (its changes, their review and CI live in the app), else DEFAULT_SERVICE. Throws on a
- * malformed `forge`. forgeTargetOf keeps GitHub for a checkout without `forge` (the backlog's import reads it so).
+ * malformed `forge`, and on `forge: app` in a checkout with an origin (its changes are on the remote; the setting `localChanges` decides). forgeTargetOf keeps GitHub for a checkout without `forge` (the backlog's import reads it so).
  */
 export function forgeOf(dir: string, fallback?: string): string {
   const file = configFileOf(dir, fallback);
@@ -40,7 +40,12 @@ export function forgeOf(dir: string, fallback?: string): string {
       return true;
     }
   })();
-  return named || originOf(dir) !== null ? forgeConfigOf(dir, fallback).service : LOCAL_SERVICE;
+  const origin = originOf(dir) !== null;
+  if (!named && !origin) return LOCAL_SERVICE;
+  const service = forgeConfigOf(dir, fallback).service;
+  // a checkout with a remote keeps its changes on the remote: the app is not its service (the Workspace's setting 「変更の道」 is the switch)
+  if (service === LOCAL_SERVICE && origin) throw new ForgeUnsupported("origin のあるリポジトリは forge を app にできません（アプリの中の変更は Workspace の設定「変更の道」で選びます）");
+  return service;
 }
 
 /**

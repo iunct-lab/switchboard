@@ -1258,7 +1258,8 @@ describe("merge-gate readPr", () => {
     const v = { ...view, files: [{ path: "scripts/promote.ts", additions: 1, deletions: 0, changeType: "MODIFIED" }, { path: "ops.config.json", additions: 1, deletions: 0, changeType: "MODIFIED" }], headRefOid: HEAD, baseRefOid: BASE };
     const owner = (body: string) => ({ body, createdAt: "2026-09-24T11:30:00Z", author: { login: "x" }, authorAssociation: "OWNER" });
     const comments = [owner("[claude] review\n\n### Findings\n- none"), owner("[claude] attack\n\n### Findings\n- none"), owner(`[recheck] responsibility pass ${HEAD}`), owner(`[local-ci] pass ${HEAD} base=${BASE}\n\n結果`)];
-    const run = (withComments: unknown[]) => async (args: string[]) => JSON.stringify(args[0] === "pr" ? { ...v, comments: withComments } : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : {});
+    // ops.config.json is read for its file sizes limits: the same on both sides, so it raises none
+    const run = (withComments: unknown[]) => async (args: string[]) => args.some((a) => a.includes("/contents/ops.config.json")) ? JSON.stringify({ fileSize: { sourceLimit: 1000, testLimit: 2000 } }) : JSON.stringify(args[0] === "pr" ? { ...v, comments: withComments } : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : {});
     const judged = async (jobs: MergeRecordJob[]) => judge(await readPr(1, run(comments), REPO, { root: process.cwd(), url: "unused" }, undefined, async () => jobs), off);
     const none = await judged([]);
     expect(none.verdict).toBe("stop");
@@ -2688,7 +2689,7 @@ describe("local change", () => {
   type Stored = { number: number; labels: string[]; body: string; parent: number | null };
   /** `github`: the workspace's Issues are GitHub's (`issues`, as last imported) and the change is numbered apart from them; `pr`: the PR it stands in for. */
   /** `granted` / `direct`: what the app records of the change's head and its Task; `records`: the app's own answer to the records call, instead. */
-  type World = { github?: boolean; issues?: Stored[]; pr?: number; body?: string; granted?: boolean; direct?: boolean; workspace?: string; records?: (q: URLSearchParams) => { granted: boolean | null; direct: boolean } };
+  type World = { github?: boolean; issues?: Stored[]; pr?: number; body?: string; granted?: boolean; direct?: boolean; workspace?: string; localChanges?: boolean; records?: (q: URLSearchParams) => { granted: boolean | null; direct: boolean } };
   function app(r: Repo, items: Item[], state = "OPEN", w: World = {}) {
     const comments = items.filter((x) => !isJob(x)) as { body: string; createdAt: string }[];
     const jobs = items.filter(isJob).map((j) => (j.head === "HEAD" ? { ...j, head: r.tip("sb/5-x") } : j));
@@ -2712,7 +2713,7 @@ describe("local change", () => {
         ? { syncs: [{ workspaceId: "ws_local", backlog: service, repository: w.github ? "acme/app" : "ws_local", syncedAt: 1, syncing: false, sync: { state: "synced", reason: null, pendingCount: 0 } }], items: [] }
         : path.startsWith("/records")
           ? { workspaceId: "ws_local", service, repository: w.github ? "acme/app" : "ws_local", project: { owner: "o", number: 0 }, fetchedAt: 1, top: [{ name: "src", dir: true }, { name: "a.ts", dir: false }], unread: [], pulls: [], comments: [], issues: (w.issues ?? []).map((i) => ({ title: "t", url: "", state: "OPEN", stateReason: null, subIssues: [], createdAt: "", updatedAt: "", closedAt: null, fields: null, ...i })) }
-          : { workspaceId: w.workspace ?? "ws_local", issue: { number: 7, title: "変更", state, labels: [], milestone: null, parent: null, subIssues: [], body: w.body ?? "", url: "", change: { head: "sb/5-x", base: "main", mergeCommit: null, mergedAt: null, reviewedHead: null, pr: w.pr ?? null, reportedAt: null } }, changeRefs: { head: r.tip("sb/5-x"), base: r.tip("main") }, comments: comments.map((c, i) => ({ id: `sb:${i}`, ...c })), fields: null, fetchedAt: 1, localId: null, pending: 0, held: [], sync: { state: "synced", reason: null, lastSuccessfulSync: 1 } };
+          : { workspaceId: w.workspace ?? "ws_local", issue: { number: 7, title: "変更", state, labels: [], milestone: null, parent: null, subIssues: [], body: w.body ?? "", url: "", change: { head: "sb/5-x", base: "main", mergeCommit: null, mergedAt: null, reviewedHead: null, pr: w.pr ?? null, reportedAt: null } }, changeRefs: { head: r.tip("sb/5-x"), base: r.tip("main") }, localChanges: w.localChanges === true, comments: comments.map((c, i) => ({ id: `sb:${i}`, ...c })), fields: null, fetchedAt: 1, localId: null, pending: 0, held: [], sync: { state: "synced", reason: null, lastSuccessfulSync: 1 } };
       return new Response(JSON.stringify(body));
     };
     return { fetch, calls, posts, asked };
@@ -2806,6 +2807,20 @@ describe("local change", () => {
     const unreviewed = await gate(r, [pass(r)]);
     expect(unreviewed.code).toBe(1);
     expect(unreviewed.j.reasons).toEqual([expect.stringContaining("主レビューの仕事の記録が無い")]);
+  });
+
+  test("localChanges: a branch on origin stops the gate only when the workspace does not keep the change itself (threadsUnknown)", async () => {
+    const r = fresh();
+    // the branch was pushed to origin (its remote-tracking ref)
+    r.git("update-ref", "refs/remotes/origin/sb/5-x", r.tip("sb/5-x"));
+    // the setting on: the change is kept here and no PR is made for it, so the origin branch is no reason to stop
+    const kept = await gate(r, [REVIEW, pass(r)], [], "OPEN", { github: true, localChanges: true, body: CLOSES, issues: TASK("触る場所: `src/b.ts`") });
+    expect(kept.j.reasons.join("\n")).not.toContain("origin に push 済み");
+    expect(kept.code).toBe(0);
+    // the setting off: a PR of it may exist that nothing stored has, so it stops
+    const off = await gate(r, [REVIEW, pass(r)], [], "OPEN", { github: true, localChanges: false, body: CLOSES, issues: TASK("触る場所: `src/b.ts`") });
+    expect(off.code).toBe(1);
+    expect(off.j.reasons).toEqual([expect.stringContaining("origin に push 済み")]);
   });
 
   test("readChange instructions and limits", async () => {

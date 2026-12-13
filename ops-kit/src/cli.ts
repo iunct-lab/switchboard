@@ -7,7 +7,7 @@ import { PBI_CONFIRM_USAGE, runPbiConfirm } from "./pbi-confirm.ts";
 import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
 import { runTask, TASK_USAGE } from "./task-client.ts";
 import { bootstrap } from "./bootstrap.ts";
-import { defaultConfig, findConfig, loadConfig, loadPublicSync, mergeGateOf, wordCheckOf, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, sharedFilesOf, type OpsConfig } from "./config.ts";
+import { defaultConfig, fileSizeOf, findConfig, loadConfig, loadPublicSync, mergeGateOf, wordCheckOf, projectOf, publicCopyRefusal, reviewInstallOf, resolveProject, sectionName, sharedFilesOf, type OpsConfig } from "./config.ts";
 import { postGithubCall } from "./gh-calls.ts";
 import { realGh, repoOf, type GhClient } from "./gh.ts";
 import { exportCopy } from "./export-copy.ts";
@@ -35,6 +35,7 @@ import { depsCheck } from "./deps-check.ts";
 import { realDepsCheckDeps } from "./deps-check-io.ts";
 import { check, spawnRun, sync, withStaleNote } from "./public-sync.ts";
 import { wordCheck } from "./word-check.ts";
+import { runFileSize } from "./file-size.ts";
 import { formatHotspots, gitHotspots, hotspotsJson, sharedCandidates, sharedMarks, storedNamed } from "./hotspots.ts";
 import { checkRequestBody, createRequest } from "./request.ts";
 import { scanIssues } from "./scan.ts";
@@ -56,6 +57,11 @@ const WORD_CHECK_USAGE = `  word-check [--source <ref> | --worktree]
       公開に出すツリー（public-sync と同じ関数で作る）に、設定の wordCheck.wordsFile の語（export-copy と同じ関数で、大文字小文字を区別せず、パスと行。部分一致なので <語>Listed も ws_<語> も当たり。lockfile の integrity の値（sha512- と続く 88 字）は数えない。本文は UTF-8、先頭の印があれば UTF-16 で読み、ほかに NUL を含むファイルはパスだけ）がいくつあるかを数え、wordCheck.baseline と比べる。何も書き換えない
       baseline より多ければ当たり（<path>:<行>: <語>）を全部出して exit 1。少なければ baseline を下げる設定の直し方を出して exit 0。同じなら exit 0
       設定（ops.config.json）が無い・wordCheck が無い・語のファイルが無い（公開側の写しなど）ときは何も検査せず exit 0。--source の既定は HEAD（publicSync もそのコミットのものを読む）、--worktree は未コミットの変更を含む作業ツリー。ファイルは git のオブジェクトから読む（export-ignore のファイルも数え、リンクは辿らない）。exit 2 = 設定が読めない・JSON でない、語のファイルがリポジトリの中のファイルでない、git の失敗`;
+
+const FILE_SIZE_USAGE = `  file-size
+      設定の fileSize（ops.config.json）の roots の下で extensions の拡張子のファイルの行数を数え、sourceLimit（ソース）・testLimit（テスト。名前に .test. か .spec. がある、_test.<拡張子> で終わる、test_ で始まる）を超えたものと、fileSize.stillOver（上限を超えたまま残すファイルの行数）との違いを warning: file-size: の行で出す。stillOver は下がるだけ: base（FILE_SIZE_BASE_REF、無ければ origin/HEAD、無ければ origin/main）の ops.config.json の一覧と比べ、足す・上げるを警告する（base に ops.config.json か fileSize が無ければ空の一覧と比べる）。FILE_SIZE_BASE_LIST（JSON）があればそれと比べる。警告だけで止めない（exit 0）
+      base を読めない・その一覧が JSON でない・FILE_SIZE_BASE_LIST が形の違う JSON のときは理由を 1 行出して exit 1。設定が無ければ skipped の 1 行で exit 0。設定が OPS_KIT_CONFIG から来たとき（チェックアウトに ops.config.json が無い）は base と比べず、そう 1 行出して exit 0。exit 2 = 設定が読めない・roots が読めない
+`;
 
 const HOTSPOTS_USAGE = `  hotspots [--days <n>] [--top <n>] [--workspace <id>] [--json <file>]
       既定の枝（origin/HEAD、無ければ HEAD）のコミットのうち、過去 <n> 日（既定 30）のものを、ファイルごとに触ったコミット数の多い順に出す（マージのコミットは数えない）。コード・テスト・文書（*.test.* と test/・tests/・__tests__/ の下がテスト、*.md と docs/ の下が文書、ほかがコード）を節ごとに上位 <n>（既定 20）行まで。変更行は追加 + 削除（バイナリは 0）。名前の変わったファイルは新しい名前で数える
@@ -119,6 +125,7 @@ ${TASK_USAGE}
 ${SCAN_TEXT_USAGE}
 ${ISSUE_REFS_USAGE}
 ${WORD_CHECK_USAGE}
+${FILE_SIZE_USAGE}
 ${HOTSPOTS_USAGE}
   scan-issues [<owner/name>] [--since <ISO 8601>] [--recheck <URL>]...
       リポジトリの Issue・PR の題と本文、コメント、PR のレビューコメントとレビュー本文を全部、同じ検査に通す。出力は <URL>: <種類>（<行> 行目）と、最後に hits: <当たり> / scanned: <読んだ文の数>
@@ -810,6 +817,26 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       return hits > 0 ? 1 : 0;
     } catch (e) {
       err(`issue-refs: ${(e as Error).message}`);
+      return 2;
+    }
+  }
+  if (command === "file-size") {
+    if (rest[0] === "--help" || rest[0] === "-h") {
+      out(FILE_SIZE_USAGE);
+      return 0;
+    }
+    if (rest.length) return usage(err, "file-size", 2);
+    try {
+      const found = fileSizeOf(undefined, configPath);
+      if (!found) {
+        out("file-size: skipped (no fileSize in the settings)");
+        return 0;
+      }
+      const r = runFileSize(found.root, found.fileSize, { fromCheckout: found.fromCheckout, env });
+      for (const l of r.lines) out(l);
+      return r.code;
+    } catch (e) {
+      err(`file-size: ${(e as Error).message}`);
       return 2;
     }
   }

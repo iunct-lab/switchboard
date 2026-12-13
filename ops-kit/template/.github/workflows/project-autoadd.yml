@@ -18,7 +18,7 @@ jobs:
   add-to-project:
     runs-on: ubuntu-latest
     # Project 未設定（bootstrap_project.sh 実行前）はスキップして失敗にしない。
-    if: ${{ vars[format('{0}_PROJECT_URL', '__PREFIX__')] != '' }}
+    if: ${{ vars[format('{0}_ACTIONS', '__PREFIX__')] == 'on' && vars[format('{0}_PROJECT_URL', '__PREFIX__')] != '' }}
     steps:
       - uses: actions/add-to-project@v2.0.0
         with:

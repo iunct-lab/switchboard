@@ -58,7 +58,7 @@ const STARTED = "/sb/tmp/sb-started";
  * PLAYWRIGHT_BROWSERS_PATH are passed) the work tree as one commit with `origin` (a URL, no credentials), the install (only a tree with a `package.json`),
  * and every step in `bash -e -c` between its marks, stopping at the first that fails (a `keepGoing` step does not stop it).
  * `fixtures`: the build has the recordings in the user's `~/.switchboard/fixtures`; `required` exports SWITCHBOARD_FIXTURES so that a missing recording fails a test.
- * `fileSizeBase`: the base's list of scripts/file-size.ts (`STILL_OVER`), read by the host: exported as FILE_SIZE_BASE_LIST, since the build has no base ref to read it from.
+ * `fileSizeBase`: the base's fileSize.stillOver of ops.config.json, read by the host: exported as FILE_SIZE_BASE_LIST, since the build has no base ref to read it from.
  * The host's AWS names reach the build as the user's `~/.aws/config`, written by the build's setup from `--names` (`runBuild`); the script holds none of them.
  * Nothing of this host's environment goes in (no token, no recordings' place). docs/design/local-ci-offload.md.
  * Why the mount namespace: the steps' user could read the build role's credentials from `/codebuild/output/tmp/env.sh`, so the steps start inside a namespace where that directory is empty.

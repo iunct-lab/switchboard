@@ -1,7 +1,7 @@
-// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/processes/ ops-kit/template/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md CLAUDE.md
+// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/processes/ ops-kit/template/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md CLAUDE.md .github/ISSUE_TEMPLATE/task.yml
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { type Dirent, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { ANSWER_ON_RECORD } from "./ask-line.ts";
@@ -769,7 +769,31 @@ test("skills: task-to-pr: a change greps the other places that say the same fact
   const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
   const rules = skill.slice(skill.indexOf("### 3. 実装の規律"), skill.indexOf("### 4. テスト"));
   expect(rules).toContain("同じ事実を書いているほかの文書・スキル・コード内コメントを `grep -rn` し、食い違うものは同じ PR で直す");
+  expect(rules).toContain("ただし設計文書の実装の説明の段落は直さず消す（`issue-workflow` の「設計文書に書くもの」）");
   expect(rules).toContain("直さず残すものは「変えなかったこと」に書く");
+});
+
+test("skills: the design-document rule is defined once, in issue-workflow, and the others point to it by its name", () => {
+  const definition = "今のコードが何をするかの言い直し";
+  const holders = readdirSync(skills).filter((name) => readFileSync(join(skills, name, "SKILL.md"), "utf8").includes(definition));
+  expect(holders).toEqual(["issue-workflow"]);
+  const issueWorkflow = readFileSync(join(skills, "issue-workflow", "SKILL.md"), "utf8");
+  expect(issueWorkflow.split("\n").filter((line) => line === "### 設計文書に書くもの").length).toBe(1);
+  for (const name of ["task-to-pr", "pbi-to-tasks"]) {
+    expect(readFileSync(join(skills, name, "SKILL.md"), "utf8")).toContain("設計文書に書くもの");
+  }
+  // the reviewer line and the arbiter line are pinned one by one, so removing either turns this red
+  const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
+  expect(review).toContain("(`issue-workflow`, 設計文書に書くもの) and now disagrees with it: `[nit]`, the paragraph is deleted.");
+  expect(review).toContain("設計文書の実装の説明の段落は、拠れるルールに数えない（`issue-workflow` の「設計文書に書くもの」）");
+  const kitRoot = join(import.meta.dir, "..");
+  const dodRule = "今の挙動を言い直すだけの行は作らない（`issue-workflow` の「設計文書に書くもの」）";
+  expect(issueWorkflow).toContain("触る doc のファイルと書く背景・手順を名指ししたときだけ（`### 設計文書に書くもの`）");
+  expect(issueWorkflow).toContain("文書の行（「`docs/design/…` に〜が書かれている」）は、背景か手順を書くときだけ作る（`### 設計文書に書くもの`）");
+  expect(readFileSync(join(kitRoot, "template/.github/ISSUE_TEMPLATE/task.yml"), "utf8")).toContain(dodRule);
+  // the public copy replaces the repository's Issue forms with the kit's own set, so its task.yml is checked only where it exists
+  const repoTask = join(kitRoot, "../.github/ISSUE_TEMPLATE/task.yml");
+  if (existsSync(repoTask)) expect(readFileSync(repoTask, "utf8")).toContain(dodRule);
 });
 
 test("skills: task-to-pr: an added test is seen red by breaking the implementation once, and the PR names the break", () => {

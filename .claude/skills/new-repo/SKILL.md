@@ -26,7 +26,7 @@ description: 新しいリポジトリを雛形から作り、GitHub 側（リポ
 | テストの 3 コマンド | 型検査 `__TEST_TYPECHECK__` / 全体 `__TEST_ALL__`（`ci.yml` の `run:` にも入る。別の言語ならその step に書き換える）/ 1 件 `__TEST_ONE__` |
 | 互換の前提・動いている実物と反映の OK | `__COMPAT__` / `__LIVE_CHECK__` / `__DEPLOY_OK__`。用途ごとの違いは `docs/design/new-repo.md` の「Differences by purpose」の表から選ぶ |
 | 置き場所 | `<dir>` = プロンプトが名指しする置き場所 `<place>/<name>`（「GitHub から追加」と同じ `reposDir`。プロンプトに無ければ利用者に聞く）。雛形の写し元 `$SWITCHBOARD_REPO_ROOT/ops-kit/template/` は変えない |
-| project-autoadd | `docs/design/new-repo.md` の「What stays manual」の 3 に従う。既定は置かない（PAT の登録と更新が要る。雛形に入っていて Project の変数があると動き、PAT が無いと失敗する）。置かないなら 3 で `.github/workflows/project-autoadd.yml` を消す。置くなら PAT をリポジトリのシークレットに登録する旨を 6 で報告する |
+| project-autoadd | `docs/design/new-repo.md` の「What stays manual」の 3 に従う。既定は置かない（PAT の登録と更新が要る。雛形に入っていて `<PREFIX>_ACTIONS` が `on` で Project の変数があると動き、PAT が無いと失敗する）。置かないなら 3 で `.github/workflows/project-autoadd.yml` を消す。置くなら PAT をリポジトリのシークレットに登録する旨を 6 で報告する |
 | そのほか | `__KIT_REPO__`（Switchboard のリポジトリの `owner/name`）、`__TASK_CHECK__`、`__QUOTA_CHECK__`（この環境の値） |
 
 期待: 上の全部に値がある。足りないものは聞く（推測で埋めない）。
@@ -60,7 +60,7 @@ gh repo view <owner>/<name> --json projectsV2 -q '.projectsV2.Nodes[].number'   
 
 ```bash
 gh variable set <PREFIX>_PROJECT_URL -R <owner>/<name> --body <URL>
-gh variable set <PREFIX>_ACTIONS -R <owner>/<name> --body on            # ci.yml と labels.yml はこの変数が on のリポジトリでだけ動く
+gh variable set <PREFIX>_ACTIONS -R <owner>/<name> --body on            # 雛形の workflow はこの変数が on のリポジトリでだけ動く
 gh variable get <PREFIX>_PROJECT_URL -R <owner>/<name>                  # 期待: <URL>
 ```
 

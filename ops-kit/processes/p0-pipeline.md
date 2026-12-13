@@ -36,11 +36,21 @@ PBI #{{n}} は Task（sub-issue {{subIssues}} 件）に分解済みですが、P
 
 ## entry complete-resume
 
+<!-- when changes=pr -->
 PBI #{{n}} は実装中のまま止まっています。sub-issue の Task（状態・PR）、関連する PR、受け入れ条件を確かめ、Issue #{{n}} に {{reportFormat}}利用者の判断が要るもの（要件の読み・受け入れ条件の利用者確認など。設計は決めて決定ログに書く）があれば、.claude/skills/issue-workflow/SKILL.md の「判断待ちの出し方」で `## 判断待ち` を出して止めてください。無ければ続けて .claude/skills/pbi-complete/SKILL.md に従い、PBI #{{n}} を完了させてください。
+<!-- end when -->
+<!-- when changes=app -->
+PBI #{{n}} は実装中のまま止まっています。sub-issue の Task（状態・変更）、関連する変更、受け入れ条件を確かめ、Issue #{{n}} に {{reportFormat}}利用者の判断が要るもの（要件の読み・受け入れ条件の利用者確認など。設計は決めて決定ログに書く）があれば、.claude/skills/issue-workflow/SKILL.md の「判断待ちの出し方」で `## 判断待ち` を出して止めてください。無ければ続けて .claude/skills/pbi-complete/SKILL.md に従い、PBI #{{n}} を完了させてください。
+<!-- end when -->
 
 ## entry check
 
+<!-- when changes=pr -->
 PBI #{{n}} の今の状況を確認してください。sub-issue の Task（状態・PR）、関連する PR（`gh pr list -R <このリポジトリの owner/name> --state all --search "#{{n}}"` と各 Task の PR。状態・レビュー・CI）、PBI の受け入れ条件（それぞれ満たされているか、検証の結果）、決定ログ・コメントを読み、Issue #{{n}} に {{reportFormat}}利用者の判断が要るもの（受け入れ条件の利用者確認など）があれば、.claude/skills/issue-workflow/SKILL.md の「判断待ちの出し方」で `## 判断待ち` を出してください。コードの変更・PR の作成やマージ・Issue のクローズ・Project の Status の変更はしないでください。これまでの `## 回答` は状況の材料として読むだけにし、その続きの作業はしないでください。
+<!-- end when -->
+<!-- when changes=app -->
+PBI #{{n}} の今の状況を確認してください。sub-issue の Task（状態・変更）、関連する変更（アプリの変更。各 Task の変更の状態・レビュー・CI。`ops-kit backlog view <変更> --change` で読む）、PBI の受け入れ条件（それぞれ満たされているか、検証の結果）、決定ログ・コメントを読み、Issue #{{n}} に {{reportFormat}}利用者の判断が要るもの（受け入れ条件の利用者確認など）があれば、.claude/skills/issue-workflow/SKILL.md の「判断待ちの出し方」で `## 判断待ち` を出してください。コードの変更・変更の作成やマージ・Issue のクローズ・Project の Status の変更はしないでください。これまでの `## 回答` は状況の材料として読むだけにし、その続きの作業はしないでください。
+<!-- end when -->
 
 ## entry close
 

@@ -1,8 +1,10 @@
 {
   "envPrefix": "__PREFIX__",
+  "sharedFiles": [],
   "fields": {
     "priority": ["P0", "P1", "P2", "P3"]
   },
+  "fileSize": { "roots": [], "extensions": [], "sourceLimit": 1000, "testLimit": 2000, "stillOver": {} },
   "sections": {
     "pbi": ["ユーザーストーリー", "到達点 / 受け入れ条件", "スコープ外", {"name": "元要望", "hint": "要望 Issue の番号。無ければ「なし（理由）」"}],
     "task": ["親 PBI", "やること", "手順", "検証", "完了条件"],

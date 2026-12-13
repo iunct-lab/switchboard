@@ -7,7 +7,7 @@ import { deferNote, fallbackNote, fallbackRunner, RESUME_MARGIN_MS } from "../ra
 import { heldLine } from "../lease.ts";
 import { DEV_FLOW_OFF, otherRepo } from "./helpers.ts";
 import { loadProcess } from "../process-defs.ts";
-import { localForgeOf } from "../backlog-local.ts";
+import { changesInApp } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { syncsGithub } from "../backlog-gh.ts";
 import { githubRepoOf } from "../jobs.ts";
@@ -161,12 +161,12 @@ export const autoHeldOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: B
 /**
  * The one Task a start under the drive process (p4-drive) names, or why the PBI cannot be driven. The start button's route and the
  * alternation of `alternateDrive` (startStage) both come here, so the same PBI gets the same answer. A workspace whose PR the app
- * cannot carry (no GitHub origin, or its changes are the app's own) and a PBI that does not have exactly one listed Task are refused.
+ * cannot carry (no GitHub origin, or its changes are the app's own: `changesInApp`) and a PBI that does not have exactly one listed Task are refused.
  */
 export const driveTaskOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: BacklogItem): { task: number } | { why: string; status: 409 } => {
   // the drive asks a PR's local CI and merge verdict by number: a workspace with no GitHub origin (another repository), or whose
   // changes are the app's own (a local backlog without a forge), cannot be carried
-  const local = ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id));
+  const local = changesInApp(ws, savedConfigFile(ws.id)).local;
   if (local || (ws.kind !== "meta" && !githubRepoOf(ws.path))) return { why: "進行型で始められるのは GitHub の PR を出すリポジトリだけです（この workspace は GitHub の origin が無いか、変更をアプリが持ちます）", status: 409 };
   // the Tasks waiting to be listed under the PBI count too (the row's count has them)
   const detail = readStoredIssue(sc.db, ws, item.number);
@@ -276,10 +276,11 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
     if (answer && "task" in r && !sc.db.mergeGrantSourceSpent(answer.id)) await sc.noteMergeGrant(r.task.id, answer.text, { source: answer.id, via: "screen", heads: answer.heads, ...(answer.parts ? { parts: answer.parts } : {}) });
     return r;
   };
-  if (action === "direct") return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDirectPrompt(item, { other, review: sc.settings().reviewRunner, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, runner }, def), process: def.id, processReason: input.processReason ?? "direct button", ...input.extra })));
+  const changes = changesInApp(ws, savedConfigFile(ws.id));
+  if (action === "direct") return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDirectPrompt(item, { other, review: sc.settings().reviewRunner, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, runner }, def), process: def.id, processReason: input.processReason ?? "direct button", ...input.extra })));
   const { taskAlias, note } = taskModelParts(action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : null);
   if (drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: drive.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskAlias, runner }, def), process: def.id, processReason: processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
-  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: ws.backlog === "switchboard" && localForgeOf(ws.path, savedConfigFile(ws.id)), answer, taskAlias, runner }, def), process: def.id, processReason: processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
+  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, taskAlias, runner }, def), process: def.id, processReason: processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
 };
 
 // the login GitHub refused (the import's failure kind): a stage is not started on it, a stored edit could not be sent either

@@ -18,7 +18,7 @@ import type { CoreConfig } from "./config.ts";
  * result column is left out too: the places that may read it are fixed by a test (judge-readers.test.ts).
  */
 export const REPORT_READABLE: Readonly<Record<string, readonly string[]>> = {
-  workspaces: ["id", "name", "path", "kind", "created_at", "backlog_source", "upstream", "issue_artifacts", "sweep_implement", "sweep_plan", "alloc_share", "alloc_mode", "dev_flow", "queue_created"],
+  workspaces: ["id", "name", "path", "kind", "created_at", "backlog_source", "upstream", "issue_artifacts", "sweep_implement", "sweep_plan", "alloc_share", "alloc_mode", "dev_flow", "queue_created", "local_changes"],
   tasks: ["id", "workspace_id", "title", "runner", "cwd", "scope", "status", "model", "routing", "budget_usd", "schedule_id", "permission_mode", "effort", "subagent_effort", "subagent_model", "origin", "resume_at", "resume_reason", "resume_window", "resume_since", "resume_planned_at", "queued_at", "shadow_of", "fork_of", "fork_seq", "fork_turn", "shadow_stopped", "workspace_reason", "outcome", "reviewed_at", "archived_at", "judged_reason", "judged_by", "judging_at", "stage_issue", "stage_action", "status_at", "title_pending", "created_at", "updated_at", "provenance", "execution_mode", "background", "waits", "events_archived_at", "events_archived_count", "events_archived_max_seq", "machine", "queued_resume", "stage_auto", "artifact_refusals", "judged_ask", "stop_unread"],
   events: ["task_id", "seq", "ts", "json"],
   ledger: ["id", "task_id", "runner", "model", "input_tokens", "output_tokens", "cache_read", "cache_write", "cache_write_1h", "cost_usd", "billed_usd", "source", "ts", "reported_total", "billing", "src_id"],

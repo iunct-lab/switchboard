@@ -34,7 +34,7 @@ const SITE = /import\.meta\.(dir|dirname|url|path|file|filename)|findRepoRoot\(|
  */
 export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> = {
   // the template's choices for a workspace without its own file; the `cwd = process.cwd()` defaults find the nearest ops.config.json, the release root's when a caller passes none
-  "ops-kit/src/config.ts": { sites: 15, reads: ["ops-kit/template/ops.config.json", "ops.config.json"] },
+  "ops-kit/src/config.ts": { sites: 16, reads: ["ops-kit/template/ops.config.json", "ops.config.json"] },
   // `cwd` only names the folder git asks for the origin remote in (git's own data, no file of the tree)
   "ops-kit/src/gh.ts": { sites: 1, reads: [] },
   // the working folder is written into the slot holder's record, nothing is read from it
@@ -70,8 +70,6 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "packages/core/src/skillsync.ts": { sites: 1, reads: ["ops-kit/skills/"] },
   // fileRequest runs request_issue.sh, which runs the kit's cli.ts with the release root's ops.config.json
   "scripts/file-request.ts": { sites: 2, reads: ["ops-kit/src/cli.ts", "scripts/setup/request_issue.sh", "ops.config.json"] },
-  // the root is used only when the file is run as a command, which the daemon does not do
-  "scripts/file-size.ts": { sites: 1, reads: [] },
   // scriptRoot is main's, and the daemon's local CI jobs run the checkout's copy of this script, not the release's
   "scripts/local-ci.ts": { sites: 2, reads: [] },
   // bunfig.toml; the gate job passes --cwd, so the process.cwd() defaults are the checkout

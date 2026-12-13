@@ -275,7 +275,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   // the PBIs that wait for a reply among the parents of the open PRs' Tasks and of the In progress Tasks (what `resting` is read for)
   const holding = [...pulls.filter((p) => p.state === "OPEN").flatMap((p) => p.closes), ...[...issues.values()].filter((t) => t.state === "OPEN" && statuses.get(t.number) === "In progress").map((t) => t.number)];
   const replyWaiting = [...new Set(holding.map((t) => issues.get(t)?.parent ?? null).filter((p): p is number => p !== null))].filter(resting).sort((a, b) => a - b);
-  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart), turns, unheld, replyWaiting, proceeding: proceedingOf(ws, issues, commentsOf, now) };
+  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart || db.getWorkspace(ws.id)?.localChanges === true), turns, unheld, replyWaiting, proceeding: proceedingOf(ws, issues, commentsOf, now) };
 }
 
 /**
@@ -353,7 +353,8 @@ function storedIssueStates(records: BacklogRecord[]): Map<number, BacklogIssueDa
 /**
  * The local changes among a workspace's Issues: every open one, then the newest 10 closed; newest first each. Where they
  * stand in for a service's PRs (`apart`), a merged one whose summary is not on the service yet stays listed past the 10:
- * the report after the service is back reads them here.
+ * the report after the service is back reads them here. So does a merged one of a workspace with the setting `localChanges`
+ * that origin does not have yet (`reportedAt` is set once it is sent): the record check of a later push reads it.
  */
 function changesOf(workspaceId: string, issues: Iterable<BacklogIssueData>, apart = false): Backlog["changes"] {
   const all = [...issues].flatMap((i) => (i.change ? [{ workspaceId, number: i.number, title: i.title, state: i.state, head: i.change.head, base: i.change.base, mergeCommit: i.change.mergeCommit, mergedAt: i.change.mergedAt, updatedAt: i.updatedAt, pr: i.change.pr ?? null, reportedAt: i.change.reportedAt ?? null }] : []));
