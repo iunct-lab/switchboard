@@ -1,12 +1,13 @@
 /**
  * Every screen, photographed on a phone held upright and on a PC: run after `bun run --cwd apps/web build`.
  *
- *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--scope <workspaceId>] [--widths phone,phone-short,pc,phone-keyboard,pixel7,pixel7-keyboard] [--max-frames 8]
+ *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--scope <workspaceId>] [--widths phone,phone-short,pc,phone-keyboard,pixel7,pixel7-keyboard] [--max-frames 8] [--events-days <n|all>]
  *
  * A candidate daemon (SWITCHBOARD_CANDIDATE=1: nothing it holds is sent or resumed; no runner; a gh that answers
  * nothing, so the stored backlog only) runs on a copy of the data: `--home` names a SWITCHBOARD_HOME to use as it is;
- * without it `~/.switchboard/switchboard.db` (sqlite .backup), its artifacts and attachments, and `~/Knowledge` are copied
- * under `~/.cache` (not `/tmp`, which is RAM) and removed at the end (the pictures stay; the work directory goes too when nothing is left in it).
+ * without it `~/.switchboard/switchboard.db` (`copyDbForScreens` in `scripts/db-copy.ts`: every table whole, but `events`
+ * only for the Tasks updated in the last `--events-days` days, 7 by default, `all` for every event), its artifacts and
+ * attachments, and `~/Knowledge` are copied under `~/.cache` (not `/tmp`, which is RAM) and removed at the end (the pictures stay; the work directory goes too when nothing is left in it).
  * It refuses a build older than what it reads (`BUILD_INPUTS`: a rebase or an edit not built would show the old screens).
  * Each screen is opened at 390×844 (phone, touch), 390×664 (phone-short: the same phone with the browser's own toolbars
  * taken off its height, an estimate: 844 less the toolbars is about 664) and 1280×900 (pc), and the widest element that scrolls down is moved
@@ -21,6 +22,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { taskLane } from "../packages/protocol/src/index.ts";
 import { join, resolve } from "node:path";
+import { copyDbForScreens, parseEventsDays } from "./db-copy.ts";
 
 export type Width = "phone" | "phone-short" | "phone-keyboard" | "pc" | "pixel7" | "pixel7-keyboard";
 /** `visibleHeight`: the keyboard is up, so the visible area is this tall and the page keeps its height (an estimate of an iPhone's keyboard and toolbar, not measured on a device). */
@@ -198,11 +200,13 @@ export interface Args {
   scope: string | null;
   /** The most frames per screen and width (8 = about 6,000 px of a phone panel); a longer screen is cut there, and says so. */
   maxFrames: number;
+  /** The days of events the copy of the database keeps (`all`: every event). */
+  eventsDays: number | "all";
 }
 
 /** The command line; an unknown flag or width throws. */
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { home: null, out: null, screens: null, widths: ["phone", "phone-short", "pc"], scope: null, maxFrames: 8 };
+  const args: Args = { home: null, out: null, screens: null, widths: ["phone", "phone-short", "pc"], scope: null, maxFrames: 8, eventsDays: 7 };
   for (let i = 0; i < argv.length; i++) {
     const [flag, value] = [argv[i]!, argv[i + 1]];
     if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
@@ -210,6 +214,7 @@ export function parseArgs(argv: string[]): Args {
     else if (flag === "--out") args.out = value;
     else if (flag === "--screens") args.screens = value.split(",").filter(Boolean);
     else if (flag === "--scope") args.scope = value;
+    else if (flag === "--events-days") args.eventsDays = parseEventsDays(value);
     else if (flag === "--max-frames") {
       const n = Number(value);
       if (!Number.isInteger(n) || n < 1) throw new Error(`--max-frames needs a whole number of 1 or more: ${value}`);
@@ -385,10 +390,7 @@ async function main() {
       mkdirSync(home);
       const live = join(homedir(), ".switchboard");
       const db = join(live, "switchboard.db");
-      if (existsSync(db)) {
-        const r = Bun.spawnSync(["sqlite3", db, `.backup '${join(home, "switchboard.db")}'`]);
-        if (r.exitCode !== 0) throw new Error(`copying the data: ${r.stderr.toString()}`);
-      }
+      copyDbForScreens(db, join(home, "switchboard.db"), { eventsDays: args.eventsDays });
       // what the screens show besides the database (Knowledge's notes, Insights' reports, attachments): copied too, so the
       // copy's start finds them (a missing note's index entry would be dropped) and nothing of the real ones is written
       for (const [from, to] of [[join(live, "artifacts"), join(home, "artifacts")], [join(live, "attachments"), join(home, "attachments")], [join(homedir(), "Knowledge"), join(home, "knowledge")]] as const)
@@ -520,7 +522,7 @@ async function main() {
     chrome?.kill();
     await core?.stop();
     rmSync(profile, { recursive: true, force: true });
-    // the copy of the data made here goes (about 1 GB); the pictures stay
+    // the copy of the data made here goes (its events cut to the recent Tasks); the pictures stay
     if (!args.home) rmSync(join(work, "home"), { recursive: true, force: true });
     removeIfEmpty(work);
   }
