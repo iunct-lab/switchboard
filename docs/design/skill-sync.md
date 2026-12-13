@@ -192,7 +192,7 @@ The branches of the form "if CLAUDE.md names it … otherwise …" are kept: wha
 | `forge` | `ops-kit/skills/pbi-complete/SKILL.md` | `Stacked PR（gh stack）で積み` | both | keep | the description names stacked PRs although a repository without a remote uses local changes; whether the repository has a remote is not one of the conditions, and the body says what to do instead (the `ローカルの変更では` paragraphs) |
 | `forge` | `ops-kit/skills/stacked-pr-delivery/SKILL.md` | `ローカルの変更では` | both | keep | same: the paragraph for a repository without a remote stays next to the PR steps |
 | `forge` | `ops-kit/skills/cross-runner-review/SKILL.md` | `ローカルの変更では` | both | keep | same |
-| `repository` | `CLAUDE.md` | `Actions が始まらない` | both | keep | the repository's own tracked file: whether Actions run and whether a build off the host exists are its values; the app never rewrites tracked files |
+| `repository` | `CLAUDE.md` | `Actions を使わないリポジトリ` | both | keep | the repository's own tracked file: whether Actions run and whether a build off the host exists are its values; the app never rewrites tracked files |
 
 ## Copies of the operations tools (scripts/setup)
 

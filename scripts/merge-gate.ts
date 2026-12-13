@@ -173,6 +173,7 @@ export interface PrFacts {
   /**
    * A local change in a GitHub workspace whose branch was pushed to origin (it has a remote-tracking ref): a PR of it may
    * exist that the stored records do not have yet, with review threads nobody can read now. Not merged here. Absent = not so.
+   * Never set for a change the workspace's setting `localChanges` keeps here (no PR is made for it; `readChange`).
    */
   threadsUnknown?: string;
   mergeState: string;
@@ -1253,7 +1254,8 @@ export async function readChange(d: ChangeDetail, root: string, records?: Stored
   // not from what the Task said when it made the change
   const apart = records !== undefined && records.service !== "switchboard";
   const pr = d.issue.change.pr ?? (apart ? standsInFor(d, records!) : undefined);
-  const pushed = apart && !pr && (await git("rev-parse", "--verify", "-q", `refs/remotes/origin/${d.issue.change.head}`).then((o) => o.trim() !== "", () => false));
+  // a change kept here by the workspace's setting (`localChanges`) has no PR to be told of: its branch on origin is no reason to stop
+  const pushed = apart && !pr && !d.localChanges && (await git("rev-parse", "--verify", "-q", `refs/remotes/origin/${d.issue.change.head}`).then((o) => o.trim() !== "", () => false));
   return {
     files,
     checks: local.pass ? [{ name: LOCAL_CHANGE_CI, conclusion: "SUCCESS" }] : [],

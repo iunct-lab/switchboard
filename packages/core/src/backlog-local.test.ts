@@ -578,7 +578,7 @@ test("localForgeOf: no origin is the app's; an origin is not; a forge naming the
     Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "https://github.com/example/app.git"]);
     expect(localForgeOf(dir)).toBe(false);
     writeFileSync(join(dir, "ops.config.json"), JSON.stringify({ forge: { service: "app" } }));
-    expect(localForgeOf(dir)).toBe(true);
+    expect(localForgeOf(dir)).toBe(false);
     writeFileSync(join(dir, "ops.config.json"), "{");
     expect(localForgeOf(dir)).toBe(false);
   } finally {

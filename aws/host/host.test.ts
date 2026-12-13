@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import { loadUplink } from "../../packages/core/src/config";
+import { lastExportBytes } from "../../packages/core/src/transfer";
 
 /**
  * aws/host: the host scripts run against fake `aws`, `sudo`, `systemctl`, `shutdown` and `curl` on PATH, so no
@@ -691,8 +692,8 @@ ${clone}`);
     expect(status()).toMatch(new RegExp(`^ok \\d+ archive/${exported.split("/").pop()!.replaceAll(".", "\\.")}$`));
     expect(existsSync(join(sb, "archive-out"))).toBe(false);
 
-    expect(archive({ BUN_EXIT: "1" }).code).not.toBe(0);
-    expect(status()).toMatch(/^failed \d+ 1$/);
+    expect(archive({ BUN_EXIT: "1" }).code).toBe(5);
+    expect(status()).toMatch(/^failed \d+ 5$/);
     expect(calls().some((c) => c.startsWith("aws s3 cp"))).toBe(false);
     expect(existsSync(join(sb, "archive-out"))).toBe(false);
 
@@ -714,6 +715,40 @@ ${clone}`);
     fake("bun", `kill -9 $PPID`);
     archive();
     expect(status()).toMatch(/^running \d+$/);
+  });
+
+  test("the daily archive fills in export-last-bytes from the newest archive in S3, and the export reads it", () => {
+    const home = join(dir, "home-seed");
+    const sb = join(home, ".switchboard");
+    const last = join(sb, "export-last-bytes");
+    mkdirSync(sb, { recursive: true });
+    // the newest of two archives: LIST_OUT is the size the listing returns (LIST_EXIT fails the listing)
+    fake("aws", `echo "aws $*" >> "${log}"; [ "$1" = ssm ] && { echo age1recipient; exit 0; }; case "$*" in *list-objects-v2*) echo "$LIST_OUT"; exit "\${LIST_EXIT:-0}";; esac; exit 0`);
+    // the export records what the record said when it started, and writes its package
+    fake("bun", `echo "bun $*" >> "${log}"; [ "$2" = export ] && { echo "record: [$(cat "$HOME/.switchboard/export-last-bytes" 2>/dev/null)]" >> "${log}"; echo pkg > "$3"; }; exit 0`);
+    const archive = (env: Record<string, string> = {}) => run("archive.sh", [], { HOME: home, LIST_OUT: "", ...env });
+    const listed = () => calls().some((c) => c.startsWith("aws s3api list-objects-v2 --bucket bucket --prefix archive/switchboard-"));
+
+    // no record (after a rebuild): the newest S3 archive's size is written before the export reads it
+    expect(archive({ LIST_OUT: "633548521" }).code).toBe(0);
+    expect(listed()).toBe(true);
+    expect(calls()).toContain("record: [633548521]");
+    expect(lastExportBytes(sb)).toBe(633548521); // the export's own reader takes what the script wrote
+
+    // a record is there: the listing is not asked
+    expect(archive({ LIST_OUT: "999" }).code).toBe(0);
+    expect(listed()).toBe(false);
+    expect(calls()).toContain("record: [633548521]");
+    expect(readFileSync(last, "utf8")).toBe("633548521\n");
+
+    // no record and the listing fails, or has no archive ("None"): nothing is written, and the export still runs
+    rmSync(last);
+    expect(archive({ LIST_OUT: "", LIST_EXIT: "254" }).code).toBe(0);
+    expect(existsSync(last)).toBe(false);
+    expect(calls()).toContain("record: []");
+    expect(archive({ LIST_OUT: "None" }).code).toBe(0);
+    expect(existsSync(last)).toBe(false);
+    expect(readFileSync(join(sb, "archive.status"), "utf8")).toMatch(/^ok /);
   });
 
   describe("old tasks' events to history/events", () => {
@@ -880,6 +915,26 @@ ${clone}`);
           expect(c.some((l) => l.includes("events-archive commit"))).toBe(true);
         } finally { rmSync(join(dir, "bin", "df"), { force: true }); }
       }
+    });
+
+    test("a day the export fails: the records and the events still move, nothing goes to archive/, and exit 5", () => {
+      setup();
+      mkdirSync(join(home(), ".switchboard", "releases", "current", "packages", "core", "src"), { recursive: true });
+      writeFileSync(join(home(), ".switchboard", "releases", "current", "packages", "core", "src", "main.ts"), `if (cmd === "events-archive") {}`);
+      fake("bun", `echo "bun $*" >> "${log}"; [ "$1" = -e ] && { for i in $RUNNING_IDS; do echo "$i"; done; exit 0; }
+        case "$2 $3" in "export "*) echo pkg > "$3"; exit 1;;
+          "events-archive prepare") mkdir -p "$4"; echo a > "$4/task_a.5.jsonl.zst.age"
+            echo '[{"taskId":"task_a","file":"task_a.5.jsonl.zst.age","count":5,"maxSeq":5,"sha256":"x"}]' > "$4/manifest.json";; esac; exit 0`);
+      const r = archive();
+      expect(r.code).toBe(5);
+      expect(existsSync(join(home(), `.claude/projects/-w/${OLD}.jsonl`))).toBe(false); // moved although the export failed
+      expect(list()).toContain(OLD);
+      const c = calls();
+      expect(c.some((l) => l.startsWith("aws s3 cp"))).toBe(false);
+      const ev = c.findIndex((l) => l.startsWith("aws s3api put-object") && l.includes("history/events/"));
+      expect(ev).toBeGreaterThan(-1);
+      expect(c.findIndex((l) => l.includes("events-archive commit"))).toBeGreaterThan(ev);
+      expect(readFileSync(join(sb(), "archive.status"), "utf8").trim()).toMatch(/^failed \d+ 5$/);
     });
 
     test("a record older than 25 days moves even when it is inside the budget", () => {

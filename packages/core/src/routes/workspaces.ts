@@ -5,14 +5,15 @@ import { adoptTitle, baselineTitle, buildAdoptPrompt, buildBaselinePrompt } from
 import { workspaceBrief } from "../brief.ts";
 import { findSecrets, hostAws } from "../../../../ops-kit/src/secrets.ts";
 import { loadProcess, type ProcessDef } from "../process-defs.ts";
-import { localForgeOf } from "../backlog-local.ts";
+import { changesInApp, openChangeNumbers, openPullNumbers, unreportedChangeNumbers } from "../backlog-local.ts";
+import { originOf } from "../../../../ops-kit/src/forge.ts";
 import { savedConfigFile, writeConfigFiles } from "../workspace-config.ts";
 import { configView, saveWorkspaceConfig } from "../server/workspace-config.ts";
 import { enableGithubSync } from "../backlog-enable.ts";
 import { RUNNER_CONFIG_PATHS, runnerConfigOf } from "../runner-config.ts";
 import { CloneError, parseGithubRepo, registerWorkspace } from "../workspace-clone.ts";
 import { copyDeletable, inspectRemoval } from "../workspace-remove.ts";
-import { localBacklogSource, syncsGithub, BacklogError } from "../backlog-gh.ts";
+import { changeSourceOf, changesApart, localBacklogSource, syncsGithub, BacklogError } from "../backlog-gh.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { otherRepo } from "../server/helpers.ts";
 
@@ -117,10 +118,10 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
       PATCH: async (req, srv) => {
         const id = String(req.params.id);
         if (!sc.db.getWorkspace(id)) return sc.bad("not found", 404);
-        const body = await sc.readJson(req, (x) => x as { projectVar?: unknown; backlog?: unknown; sweep?: unknown; allocation?: unknown; issueArtifacts?: unknown; devFlow?: unknown; queueCreated?: unknown });
+        const body = await sc.readJson(req, (x) => x as { projectVar?: unknown; backlog?: unknown; sweep?: unknown; allocation?: unknown; issueArtifacts?: unknown; devFlow?: unknown; queueCreated?: unknown; localChanges?: unknown });
         // a closed PBI's reports on its GitHub Issue: on its own, and turned on only where the Issues are GitHub's and synced
         if (body.issueArtifacts !== undefined) {
-          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.devFlow !== undefined || body.queueCreated !== undefined) return sc.bad("issueArtifacts is changed on its own");
+          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.devFlow !== undefined || body.queueCreated !== undefined || body.localChanges !== undefined) return sc.bad("issueArtifacts is changed on its own");
           if (typeof body.issueArtifacts !== "boolean") return sc.bad("issueArtifacts must be a boolean");
           const source = sc.db.getWorkspaceBacklogSource(id);
           if (body.issueArtifacts && (source?.service !== "github" || !syncsGithub(source))) return sc.bad("GitHub 同期を有効にしてから付けてください", 409);
@@ -129,9 +130,37 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
           sc.broadcast({ type: "workspaces.updated" });
           return sc.json(ws);
         }
+        // whether the changes are kept in the app (`L<n>`, no GitHub outage in the way): on its own. Turning it on needs a remote
+        // to switch from, no PR open and no outage-time merge left to report; turning it off needs no change open
+        if (body.localChanges !== undefined) {
+          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.issueArtifacts !== undefined || body.devFlow !== undefined || body.queueCreated !== undefined) return sc.bad("localChanges is changed on its own");
+          if (typeof body.localChanges !== "boolean") return sc.bad("localChanges must be a boolean");
+          const before = sc.db.getWorkspace(id)!;
+          if (before.localChanges === body.localChanges) return sc.json(before);
+          const source = sc.db.getWorkspaceBacklogSource(id);
+          if (body.localChanges) {
+            if (originOf(before.path) === null) return sc.bad("origin の無いリポジトリの変更は既にアプリにあります", 422);
+            const pulls = source ? openPullNumbers(sc.db, source) : [];
+            if (pulls.length) return sc.bad(`開いた PR（${pulls.map((n) => `#${n}`).join(", ")}）があります。閉じてから切り替えてください`, 409);
+            // a merge made while GitHub was out is reported (its Tasks closed) by forge-resync; on the setting path the mark means
+            // "on origin", and it would be set before the report ran
+            const kept = source && changesApart(source) ? changeSourceOf(sc.db, id) : null;
+            const unreported = kept ? unreportedChangeNumbers(sc.db, kept, before.path) : [];
+            if (unreported.length) return sc.bad(`GitHub に戻していないマージ済みの変更（${unreported.map((n) => `L${n}`).join(", ")}）があります。bun scripts/forge-resync.ts で GitHub に送り、--report の後に切り替えてください`, 409);
+          } else {
+            const kept = changeSourceOf(sc.db, id);
+            const changes = kept ? openChangeNumbers(sc.db, kept) : [];
+            if (changes.length) return sc.bad(`開いた変更（${changes.map((n) => `L${n}`).join(", ")}）があります。閉じてから切り替えてください`, 409);
+          }
+          const ws = sc.db.setWorkspaceLocalChanges(id, body.localChanges);
+          if (!ws) return sc.bad("not found", 404); // removed while the body was read
+          sc.broadcast({ type: "workspaces.updated" });
+          sc.logOp(req, srv, "workspace.localChanges", { detail: { localChanges: body.localChanges } });
+          return sc.json(ws);
+        }
         // whether the development flow is used: on its own
         if (body.devFlow !== undefined) {
-          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.issueArtifacts !== undefined || body.queueCreated !== undefined) return sc.bad("devFlow is changed on its own");
+          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.issueArtifacts !== undefined || body.queueCreated !== undefined || body.localChanges !== undefined) return sc.bad("devFlow is changed on its own");
           if (typeof body.devFlow !== "boolean") return sc.bad("devFlow must be a boolean");
           const ws = sc.db.setWorkspaceDevFlow(id, body.devFlow);
           if (!ws) return sc.bad("not found", 404); // removed while the body was read
@@ -141,7 +170,7 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
         }
         // whether what the app creates goes to the end of the queue: on its own
         if (body.queueCreated !== undefined) {
-          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.issueArtifacts !== undefined || body.devFlow !== undefined) return sc.bad("queueCreated is changed on its own");
+          if (body.projectVar !== undefined || body.backlog !== undefined || body.sweep !== undefined || body.allocation !== undefined || body.issueArtifacts !== undefined || body.devFlow !== undefined || body.localChanges !== undefined) return sc.bad("queueCreated is changed on its own");
           if (typeof body.queueCreated !== "boolean") return sc.bad("queueCreated must be a boolean");
           const ws = sc.db.setWorkspaceQueueCreated(id, body.queueCreated);
           if (!ws) return sc.bad("not found", 404); // removed while the body was read
@@ -345,13 +374,14 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
         const other = otherRepo(meta, ws);
         if (!other) return sc.bad("not found", 404);
         const local = ws.backlog === "switchboard";
+        const changes = changesInApp(ws, savedConfigFile(ws.id));
         // a definition that cannot be read or rendered (no entry, another hole) starts nothing, like a stage's
         let def: ProcessDef;
         let prompt: (runner: RunnerId) => string;
         try {
           const read = loadProcess("p2-baseline", meta.path);
           def = read;
-          prompt = (runner) => buildBaselinePrompt(parsed.data.concept, { other, local, localForge: local && localForgeOf(ws.path, savedConfigFile(ws.id)), review: sc.settings().reviewRunner, runner }, read);
+          prompt = (runner) => buildBaselinePrompt(parsed.data.concept, { other, local, localForge: changes.local, push: changes.push, review: sc.settings().reviewRunner, runner }, read);
           prompt("claude"); // a definition that cannot be rendered is refused here, before a Task exists
         } catch (e) {
           return sc.bad(`候補の定義を読めません: ${(e as Error).message ?? e}`, 409);

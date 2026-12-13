@@ -28,6 +28,16 @@
     "origin": {"name": "元要望", "pattern": "^(#[0-9]+([^0-9].*)?|なし[（(].+[）)].*)$", "hint": "`#N（要望のどの部分か）` か `なし（理由）`"}
   },
   "wordCheck": { "wordsFile": "private/product-words.txt", "baseline": 0 },
+  "fileSize": {
+    "roots": ["packages/core/src", "packages/protocol/src", "apps/web/src"],
+    "extensions": [".ts", ".tsx"],
+    "sourceLimit": 1000,
+    "testLimit": 2000,
+    "stillOver": {
+      "apps/web/src/components/Backlog.tsx": 1231,
+      "apps/web/src/components/Settings.tsx": 1354
+    }
+  },
   "publicSync": {
     "target": "iunct-lab/switchboard",
     "include": [
@@ -112,6 +122,7 @@
       "ops-kit/",
       "ops-kit/README.md",
       "ops-kit/invariants.md",
+      "ops-kit/parallel-layout.md",
       "ops-kit/src/fixtures/review-compare-round.md",
       "ops-kit/processes/p0-pipeline.md",
       "ops-kit/processes/p1-direct.md",

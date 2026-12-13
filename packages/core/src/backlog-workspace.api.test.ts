@@ -1,6 +1,6 @@
 // test-reads: packages/core/fixtures/ ops.config.json scripts/parallel-guard.ts ops-kit/processes/p0-pipeline.md
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Backlog } from "@switchboard/protocol";
@@ -11,7 +11,7 @@ import { otherRepoRules } from "./backlog-prompt.ts";
 import { type GhRunner, projectOf } from "./backlog-gh.ts";
 import { flowWorkspaces } from "./server/backlog-read.ts";
 import { DEV_FLOW_OFF } from "./server/helpers.ts";
-import { FAKE_ORIGIN, boot, fakeGh, holdingClaude, refreshed, useBacklogDaemon } from "./api-test-harness.ts";
+import { FAKE_ORIGIN, NO_HISTORY, boot, fakeGh, holdingClaude, refreshed, useBacklogDaemon } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -226,4 +226,58 @@ test("GET /api/backlog before the first import: no items, the workspace in error
   const after = await refreshed(base, false);
   expect(after.errors).toEqual([]);
   expect(after.items.length).toBeGreaterThan(0);
+});
+
+test("local change: a GitHub workspace without the setting asks GitHub's outage first (409 when it is in use); with the setting it makes the change at once (202, L<n>) and its detail says localChanges", async () => {
+  const h = mkdtempSync(join(tmpdir(), "switchboard-test-local-change-"));
+  const repo = join(h, "app");
+  mkdirSync(repo);
+  const git = (...args: string[]) => {
+    const r = Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false", ...args]);
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  };
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "a");
+  git("checkout", "-q", "-b", "sb/9-x");
+  git("commit", "-q", "--allow-empty", "-m", "b");
+  git("checkout", "-q", "main");
+  git("remote", "add", "origin", "https://github.com/acme/app.git");
+  const calls: string[][] = [];
+  // GitHub answers: the outage check reads it as usable, so a change for a GitHub workspace is refused (409) as today
+  const gh: GhRunner = async (args) => {
+    calls.push(args);
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+  const h2 = mkdtempSync(join(tmpdir(), "switchboard-test-local-change-home-"));
+  const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h2, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [], { port: 0, selfdevChecks: false, gh });
+  try {
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const ws = c.db.upsertWorkspace({ name: "app", path: repo, kind: "repo" });
+    c.db.setWorkspaceBacklogSource(ws.id, { service: "github", host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } });
+    const create = () => fetch(`${b}/api/backlog`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspaceId: ws.id, title: "変更", change: { head: "sb/9-x", base: "main" } }) });
+    const outageCalls = () => calls.filter((a) => a.includes("rate_limit")).length;
+    // no setting: today's refusal, and the outage check was asked
+    const before = outageCalls();
+    const refused = await create();
+    expect(refused.status).toBe(409);
+    expect(outageCalls()).toBeGreaterThan(before);
+    // the setting on: the change is made without asking GitHub
+    expect((await fetch(`${b}/api/workspaces/${ws.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ localChanges: true }) })).status).toBe(200);
+    const asked = outageCalls();
+    // on the setting path a change is the delivery itself, never a PR's stand-in: a pr is refused
+    const withPr = await fetch(`${b}/api/backlog`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ workspaceId: ws.id, title: "変更", change: { head: "sb/9-x", base: "main", pr: 12 } }) });
+    expect(withPr.status).toBe(422);
+    const made = await create();
+    expect(made.status).toBe(202);
+    const body = (await made.json()) as { number: number | null };
+    expect(outageCalls()).toBe(asked);
+    expect(body.number).toBeGreaterThan(0);
+    const detail = (await (await fetch(`${b}/api/backlog/${body.number}?workspaceId=${ws.id}&change=1`)).json()) as { localChanges: boolean; issue: { change: { head: string } } };
+    expect(detail.localChanges).toBe(true);
+    expect(detail.issue.change.head).toBe("sb/9-x");
+  } finally {
+    await c.stop();
+    rmSync(h, { recursive: true, force: true });
+    rmSync(h2, { recursive: true, force: true });
+  }
 });

@@ -62,6 +62,11 @@ export const Workspace = z.object({
    */
   devFlow: z.boolean().default(true),
   /**
+   * Whether the changes of this workspace are kept in the app (`L<n>`) instead of GitHub PRs, so a GitHub outage does not stop
+   * them. Off unless the person turns it on; refused without a remote (origin) and while a PR or a change is open (the switch).
+   */
+  localChanges: z.boolean().default(false),
+  /**
    * Whether what the app creates (a request or PBI written here: the screen's feedback, the screen's new Issue, a Task's `ops-kit backlog create`)
    * goes to the end of the queue as it is created. Off unless the person turns it on; a value the person sets, not a rule.
    */

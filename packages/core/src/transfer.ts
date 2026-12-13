@@ -472,7 +472,7 @@ const CHUNK = 1 << 20;
 
 /** The size of the last successful export, kept beside the database (not in a folder the caller clears): the next export's room check reads it. */
 const EXPORT_LAST = "export-last-bytes";
-function lastExportBytes(home: string): number | null {
+export function lastExportBytes(home: string): number | null {
   try {
     const text = readFileSync(join(home, EXPORT_LAST), "utf8").trim();
     return /^\d+$/.test(text) ? Number(text) : null;

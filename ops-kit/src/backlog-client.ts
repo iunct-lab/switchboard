@@ -891,6 +891,8 @@ export interface Detail {
   issue: { number: number; title: string; state: string; stateReason?: string | null; labels: string[]; milestone: string | null; parent: number | null; subIssues: number[]; body: string; url: string; change?: { head: string; base: string; mergeCommit: string | null; mergedAt: string | null; reviewedHead: string | null; pr?: number | null; reportedAt?: string | null } };
   /** A local change's branch tips now; absent / null otherwise. */
   changeRefs?: { head: string | null; base: string | null } | null;
+  /** The workspace keeps its changes in the app (its setting `localChanges`); absent on GitHub's own. */
+  localChanges?: boolean;
   /** `recorded`: a `## 回答` the app has its own record of writing; absent in GitHub's own (without BACKLOG_URL), where nothing is on record. */
   comments: Array<{ id: string; body: string; createdAt: string; screen?: true; recorded?: true }>;
   fields: Record<string, string | number | null> | null;

@@ -1,5 +1,5 @@
 /**
- * CI on this machine when GitHub Actions does not start: `bun scripts/local-ci.ts <PR>` runs the `run:` steps of
+ * CI of a repository that does not use GitHub Actions (also used when Actions does not start): `bun scripts/local-ci.ts <PR>` runs the `run:` steps of
  * .github/workflows/ci.yml — its `bun scripts/ci.ts` step as that checkout's scripts/ci.ts steps, the ones Actions runs
  * — on what Actions' pull_request run tests: the PR's latest head merged into its base branch's latest tip, merged
  * here (GitHub's pull/<n>/merge is not needed) — in a throwaway worktree under ~/.cache (not /tmp: a small RAM
@@ -59,7 +59,7 @@ import { homeOf } from "../packages/core/src/config.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
 import { isTest } from "./test-select.ts";
 import { BUILD_LOG_KEEP_MS, bootId, buildFiles, buildSpoke, clearPending, hostOffload, offloadReason, type Offload, type Pending, pendingDirOf, pendingFor, readPendingFile, recordLive, runBuild, writePending } from "./local-ci-offload.ts";
-import { listedIn } from "./file-size.ts";
+import { FILE_SIZE_WARNING, stillOverIn } from "../ops-kit/src/file-size.ts";
 import { knownLines, readKnownFailures, subtractKnown, type Subtracted } from "./known-failures.ts";
 
 export type { Step };
@@ -70,8 +70,10 @@ export const LOCAL_CI_RESULT = /^\[local-ci\] (pass|fail) ([0-9a-f]{40}) base=([
 /** `log` = where the whole output of a step that failed was kept, `fails` = its failLines; passing steps keep nothing. */
 /** `warned`: the file sizes check's findings in a step that passed (it warns instead of failing), at most 20: the comment carries them, the verdict does not count them. */
 export interface StepResult extends Step { code: number; seconds: number; tail: string; log?: string; fails?: string[]; warned?: string[] }
-/** How scripts/file-size.ts begins each finding: the mark by which its lines are told from any other program's warnings in the same step. */
-export const FILE_SIZE_WARNING = "warning: file-size: ";
+/** The file sizes step: the kit's command (ops-kit/src/file-size.ts), which the CI runs in the checkout (scripts/ci.ts). */
+export const FILE_SIZE_RUN = "bun ops-kit/src/cli.ts file-size";
+/** The two spellings of the file sizes step: this repository runs the kit from its tree, a repository with the kit on its PATH runs the command. */
+export const FILE_SIZE_RUNS = [FILE_SIZE_RUN, "ops-kit file-size"];
 /**
  * The file sizes check's own findings in a step that passed: the lines it marks (`FILE_SIZE_WARNING`), which name
  * repository paths and line counts. No other line of the step is read, so another program's warning — which can name
@@ -111,15 +113,15 @@ export function withoutPerf(steps: Step[]): Step[] {
   return [...steps.slice(0, build), ...steps.slice(last + 1)].filter((s) => s.name !== "fetch main");
 }
 
-/** The base's list of over-limit files (`STILL_OVER` of scripts/file-size.ts at `ref` in `dir`), or undefined with a line of the log saying why there is none. */
+/** The base's fileSize.stillOver (the over-limit files and their ceilings) of `ops.config.json` at `ref` in `dir`, or undefined with a line of the log saying why there is none. A base without `fileSize` has none, which is a list. */
 export async function fileSizeBaseOf(dir: string, ref: string, d: Pick<Deps, "sh" | "log">): Promise<Record<string, number> | undefined> {
-  const text = await d.sh(["git", "-C", dir, "show", `${ref}:scripts/file-size.ts`]).catch((e: unknown) => {
-    d.log(`file sizes: ${ref}:scripts/file-size.ts を読めない: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`);
+  const text = await d.sh(["git", "-C", dir, "show", `${ref}:ops.config.json`]).catch((e: unknown) => {
+    d.log(`file sizes: ${ref}:ops.config.json を読めない: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`);
     return undefined;
   });
   if (text === undefined) return undefined;
-  const list = listedIn(text);
-  if (!list) d.log(`file sizes: ${ref}:scripts/file-size.ts に STILL_OVER が無い`);
+  const list = stillOverIn(text);
+  if (!list) d.log(`file sizes: ${ref}:ops.config.json の fileSize.stillOver が読めない`);
   return list ?? undefined;
 }
 
@@ -486,7 +488,7 @@ export async function incrementalBase(pr: number, repo: string, repoRoot: string
 }
 
 /** The checks of the whole tree that cost seconds and that the added commits can break as easily as the first ones: an incremental run keeps each one the CI has. */
-export const INCREMENTAL_ALSO = ["bun ops-kit/src/cli.ts issue-refs", "bun scripts/file-size.ts", "bun run licenses:check", "bun scripts/public-docs.ts check", "bun ops-kit/src/cli.ts word-check"];
+export const INCREMENTAL_ALSO = ["bun ops-kit/src/cli.ts issue-refs", ...FILE_SIZE_RUNS, "bun run licenses:check", "bun scripts/public-docs.ts check", "bun ops-kit/src/cli.ts word-check"];
 
 /**
  * The steps of an incremental run: the install, the type check and `bun test` given `files` (none when the CI lacks one
@@ -740,9 +742,9 @@ export async function runCheckout(dir: string, env: Record<string, string>, labe
   // sb-offload: every step in one build, whatever the CI's step names are; here only the work tree is made and the result read (no step, no slot)
   else {
     d.log(`▶ 外: ${steps.map((s) => s.name).join(" → ")}`);
-    // the build has no base ref: the base's list of scripts/file-size.ts goes with it (none when it cannot be read here: the step
+    // the build has no base ref: the base's fileSize.stillOver goes with it (none when it cannot be read here: the step
     // then fails off the host, and why it could not be read here is this line of the host's log)
-    const base = steps.some((s) => s.run.includes("scripts/file-size.ts")) ? await fileSizeBaseOf(dir, env.FILE_SIZE_BASE_REF || "origin/main", d) : undefined;
+    const base = steps.some((s) => FILE_SIZE_RUNS.some((r) => s.run.includes(r))) ? await fileSizeBaseOf(dir, env.FILE_SIZE_BASE_REF || "origin/main", d) : undefined;
     const r = await runBuild(offload, steps, dir, { caller: withPerf ? "tag-ci" : "local-ci", ...(repo ? { repo } : {}), ...(withPerf ? { perf: true as const } : {}), ...(baseTree ? { baseTree } : {}), ...(x.imageRoot ? { imageRoot: x.imageRoot } : {}), ...(base ? { fileSizeBase: base } : {}), ...(withPerf && x.reuse ? { reuse: { ...x.reuse, pass: true as const } } : {}), ...(started ? { started: (build) => started(build, steps, !!inc, ci.source) } : {}) });
     if (r.reused) d.log(`外: 前のビルド ${r.reused.build}（${r.reused.at} に開始）の通った結果を使った。回し直すなら SWITCHBOARD_OFFLOAD_REUSE_HOURS=0`);
     // not a step's failure: the first step would otherwise carry sb-offload's own exit as if the code had failed

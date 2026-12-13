@@ -7,7 +7,7 @@
  */
 import type { FileStatus } from "./merge-gate";
 
-export const LIMIT_FILES = ["scripts/perf-budget.json", "scripts/licenses.allow.json", "known-failures.json", "scripts/file-size.ts"];
+export const LIMIT_FILES = ["scripts/perf-budget.json", "scripts/licenses.allow.json", "known-failures.json", "ops.config.json"];
 
 const UNREADABLE = "読めない（上げたとして聞く）";
 const NONE = "(なし)";
@@ -18,6 +18,16 @@ function leaves(v: unknown, prefix: string, out: Map<string, unknown>): Map<stri
   if (!isObject(v)) out.set(prefix, v);
   else for (const [k, x] of Object.entries(v)) if (prefix || k !== "exceptions") leaves(x, prefix ? `${prefix}.${k}` : k, out);
   return out;
+}
+
+/** `fileSize.<name>` of an `ops.config.json` text: the number, null when the file has no `fileSize`, undefined when it is not such a file (the settings require both limits). */
+function sizeLimitOf(text: string, name: string): number | null | undefined {
+  const json = parseJson(text, undefined);
+  if (!isObject(json)) return undefined;
+  if (json.fileSize === undefined) return null;
+  if (!isObject(json.fileSize)) return undefined;
+  const n = json.fileSize[name];
+  return typeof n === "number" ? n : undefined;
 }
 
 /** The entries of a list that the base does not have (by `key`), and those whose `until` (YYYY-MM-DD) is later than the base's. */
@@ -45,22 +55,24 @@ function parseJson(text: string | null, empty: unknown): unknown {
 
 /**
  * What a PR raises in one limit file, one line each: `<path> <key>: <before> → <after>`. `base` / `head` are the file's text
- * before and after; null = the file does not exist there (a new file adds everything it holds, a removed one raises nothing).
+ * before and after; null = the file does not exist there (a new file adds everything it holds, a removed one raises nothing,
+ * except an `ops.config.json` whose base held `fileSize`).
  */
 export function limitsRaised(path: string, base: string | null, head: string | null): string[] {
-  if (head === null) return [];
   const unreadable = [`${path}: ${UNREADABLE}`];
-  if (path === "scripts/file-size.ts") {
-    const limit = (text: string | null, name: string) => (text === null ? NONE : new RegExp(`^export const ${name} = (\\d+);`, "m").exec(text)?.[1]);
+  if (path === "ops.config.json") {
+    // the file sizes limits (`fileSize`): a side without the key has none, so adding them raises and dropping them (the key
+    // or the whole file) raises too — the check then sees nothing; a file without them on both sides holds no limit
     const out: string[] = [];
-    for (const name of ["SOURCE_LIMIT", "TEST_LIMIT"]) {
-      const was = limit(base, name);
-      const now = limit(head, name);
+    for (const name of ["sourceLimit", "testLimit"]) {
+      const was = base === null ? null : sizeLimitOf(base, name);
+      const now = head === null ? null : sizeLimitOf(head, name);
       if (was === undefined || now === undefined) return unreadable;
-      if (was === NONE || Number(now) > Number(was)) out.push(`${path} ${name}: ${was} → ${now}`);
+      if (now === null ? was !== null : was === null || now > was) out.push(`${path} fileSize.${name}: ${was ?? NONE} → ${now ?? NONE}`);
     }
     return out;
   }
+  if (head === null) return [];
   const before = parseJson(base, path === "scripts/perf-budget.json" || path === "scripts/licenses.allow.json" ? {} : []);
   const after = parseJson(head, undefined);
   if (path === "known-failures.json") {

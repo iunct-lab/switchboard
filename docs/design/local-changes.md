@@ -3,17 +3,19 @@
 A workspace whose backlog is kept in Switchboard only, and whose repository has no remote, can still go from a request
 to a merge into `main`: a Task's branch becomes a *change* kept in Switchboard instead of a pull request, the main reviewer
 reviews it, the local CI and the merge gate judge it by the same rules as a PR, and a script merges it the way GitHub's
-Rebase and merge does. Nothing calls GitHub, fetches or pushes.
+Rebase and merge does. Nothing calls GitHub, fetches or pushes (the setting below is the one place a push goes out).
 
 ## Which workspaces
 
 - The backlog is kept here (the workspace's `backlog` is `switchboard`), and
 - the kit's `forgeOf` (`ops-kit/src/forge.ts`) names the app's own service, `app` (`LOCAL_SERVICE`): the checkout has
-  neither a `forge` in `ops.config.json` nor an `origin`, or its `forge` says `{ "service": "app" }`.
+  neither a `forge` in `ops.config.json` nor an `origin` (`forgeOf` refuses `{ "service": "app" }` on a checkout with an origin).
+
+A GitHub workspace (or any with a remote) also keeps its changes in the app when its setting `localChanges` (default off) is on: its branches are pushed to the origin, its Issues stay where they are, and the stage prompts get `localForge` and `push` from `changesInApp` (`backlog-local.ts`). The setting is refused without an origin (422), when turning it on while a PR is open (409), while a merge made during a GitHub outage is still on the base unreported (409: send it with forge-resync and run its report first), and when turning it off while a change is open (409).
 
 The stage prompts of such a workspace (`buildStartPrompt`'s `localForge`, `packages/core/src/backlog-prompt.ts`) tell the Task
 to use changes instead of PRs, and each delivery skill has a `ローカルの変更では` paragraph next to the step it replaces.
-A workspace with a remote keeps its PRs.
+Any other workspace with a remote keeps its PRs.
 
 ## The change
 
@@ -68,6 +70,18 @@ merge commit, author dates kept), fast-forwards the base (only from the tip it j
 stops it), deletes the branch (only at the head it judged), closes the change with its merge commit and closes the
 Tasks it names (`Backlog-Task: n`, `Closes #n`, the branch `sb/<n>-`). Anything that stops before the base moves
 changes nothing. After that, what is left is reported and the base stays.
+
+With the setting `localChanges` (a workspace with an origin that keeps its changes in the app), the merge goes to origin
+too. Before the rebase, `git ls-remote origin refs/heads/<base>` is read: an answer that is not an ancestor of the judged
+base stops the merge with both shas, nothing changed (a missing object counts as not an ancestor; no answer goes on). The
+outage is not asked. The Tasks close at once. After the record, the base is pushed as a fast-forward
+(`git push origin <tip>:refs/heads/<base>`, never a force), and only when every commit origin lacks belongs to a
+`[local-merge]` record (a commit made on the base by hand is not sent: exit 1, the merge is kept). Git's refusal of a push
+that is not a fast-forward stops with the same line and keeps the merge; another failure (the network, a hook or a rule
+of origin) leaves the merge, names what is unsent, and `bun scripts/local-merge.ts --push` sends it later (only from the
+workspace's own repository: elsewhere it exits 2). Once origin has a merge, its change is marked reported, so forge-resync
+has nothing to send for it; until then the app keeps listing it past its newest 10 closed changes. The work branch leaves
+origin once the judged commits are there.
 
 ## End to end
 

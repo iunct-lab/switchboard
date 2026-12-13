@@ -2,14 +2,13 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { ciExit, ciSteps } from "./ci";
 import { withHeavySlot } from "../ops-kit/src/heavy";
 import { RECORDS_HEADER } from "./perf-ratchet";
 import type { MergeRecordJob } from "../ops-kit/src/merge-records";
-import { warnedLines, checkoutSteps, fileSizeBaseOf, parseBuild, setupFailure, quote, existingPass, failLines, incrementalBase, incrementalSteps, INCREMENTAL_ALSO, LOCAL_CI_RESULT, localCi, main, mainFork, narrowTestStep, notify, readTarget, remoteRepo, reportResult, resultComment, resolveTarget, reusablePass, runCheckout, selectTests, SHARED_ENTRY, sh as realSh, stepEnv, stepWithIdle, TargetError, withoutPerf, collectPending, type Deps, type LocalCiResult, checkoutCi, CI_STEPS_PLACES, imageRootFor, stepsHash, newestCiRecord, writeJobResult } from "./local-ci";
+import { FILE_SIZE_RUN, warnedLines, checkoutSteps, fileSizeBaseOf, parseBuild, setupFailure, quote, existingPass, failLines, incrementalBase, incrementalSteps, INCREMENTAL_ALSO, LOCAL_CI_RESULT, localCi, main, mainFork, narrowTestStep, notify, readTarget, remoteRepo, reportResult, resultComment, resolveTarget, reusablePass, runCheckout, selectTests, SHARED_ENTRY, sh as realSh, stepEnv, stepWithIdle, TargetError, withoutPerf, collectPending, type Deps, type LocalCiResult, checkoutCi, CI_STEPS_PLACES, imageRootFor, stepsHash, newestCiRecord, writeJobResult } from "./local-ci";
 import { buildFiles, ciScript, stepsOf, hostOffload as realHostOffload, runBuild, OffloadStartError, pendingDirOf, recordLive, writePending, pendingFor, type Offload, type Pending } from "./local-ci-offload";
-import { listedIn } from "./file-size";
 import { ciAtTips } from "./merge-gate-records";
 import { markerSeconds, perfVerdict, stepSeconds, testsOf } from "./local-ci-notes";
 import { recordBundle, recordBytes, recordCounts } from "./local-ci-records";
@@ -252,7 +251,7 @@ describe("local-ci", () => {
     };
     const names = (ran: string[]) => ran.map((r) => (r.startsWith("bun test") ? "bun test" : r));
     // the CI's order: the tree checks an added commit can break (issue numbers in comments, file sizes, the public docs) stay in
-    const INCREMENTAL_RUNS = ["bun install --frozen-lockfile", "bun ops-kit/src/cli.ts issue-refs", "bun ops-kit/src/cli.ts word-check", "bun scripts/file-size.ts", "bun run licenses:check", "bun run typecheck", "bun scripts/public-docs.ts check", "bun test './a.test.ts'"];
+    const INCREMENTAL_RUNS = ["bun install --frozen-lockfile", "bun ops-kit/src/cli.ts issue-refs", "bun ops-kit/src/cli.ts word-check", FILE_SIZE_RUN, "bun run licenses:check", "bun run typecheck", "bun scripts/public-docs.ts check", "bun test './a.test.ts'"];
 
     test("a commit added after the pass: the tests are chosen from its files only, and only install, type check and that bun test run", async () => {
       const { d, ran, calls } = incDeps("selected: 1\na.test.ts  a.ts → a.test.ts");
@@ -1809,43 +1808,48 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
       }
     });
 
-    test("fileSizeBaseOf: the base ref's list, or none with a line of the host's log saying why (a ref it cannot read, a text with no STILL_OVER)", async () => {
+    test("fileSizeBaseOf: the base ref's fileSize.stillOver, an empty list for a base without fileSize, or none with a line of the host's log saying why (a ref it cannot read, a text that is not JSON)", async () => {
       const logged: string[] = [];
       const at = (show: (ref: string) => string) => ({ sh: async (cmd: string[]) => show(cmd.at(-1)!), log: (l: string) => void logged.push(l) });
-      expect(await fileSizeBaseOf("/w", "origin/main", at(() => 'export const STILL_OVER: Record<string, number> = {\n  "a.ts": 1200,\n};\n'))).toEqual({ "a.ts": 1200 });
+      const sized = (stillOver: Record<string, number>) => JSON.stringify({ fileSize: { roots: ["a"], extensions: [".ts"], sourceLimit: 1000, testLimit: 2000, stillOver } });
+      expect(await fileSizeBaseOf("/w", "origin/main", at(() => sized({ "a.ts": 1200 })))).toEqual({ "a.ts": 1200 });
       expect(logged).toEqual([]);
+      expect(await fileSizeBaseOf("/w", "v0.9", at(() => JSON.stringify({ envPrefix: "SWITCHBOARD" })))).toEqual({});
       expect(await fileSizeBaseOf("/w", "no-such", at(() => { throw new Error("git show failed: fatal: invalid object name 'no-such'.\nmore"); }))).toBeUndefined();
-      expect(await fileSizeBaseOf("/w", "v1.0.0", at(() => "export const ROOTS = [];\n"))).toBeUndefined();
-      expect(logged).toEqual(["file sizes: no-such:scripts/file-size.ts を読めない: git show failed: fatal: invalid object name 'no-such'.", "file sizes: v1.0.0:scripts/file-size.ts に STILL_OVER が無い"]);
+      expect(await fileSizeBaseOf("/w", "v1.0.0", at(() => "{ not json"))).toBeUndefined();
+      expect(logged).toEqual(["file sizes: no-such:ops.config.json を読めない: git show failed: fatal: invalid object name 'no-such'.", "file sizes: v1.0.0:ops.config.json の fileSize.stillOver が読めない"]);
     });
 
-    test("an off-host build's file sizes step compares with the base's list: the host reads it from the base ref, ciScript exports it and the real scripts/file-size.ts warns about a raised ceiling in a tree with no base", async () => {
-      // the parts joined as they are: runCheckout's reading of the base, ciScript's script run in bash, scripts/file-size.ts; only the host's git is a fake
+    test("fileSize: an off-host build's file sizes step compares with the base's list: the host reads fileSize.stillOver from the base ref, ciScript exports it and the real kit command warns about a raised ceiling in a tree with no base", async () => {
+      // the parts joined as they are: runCheckout's reading of the base, ciScript's script run in bash, ops-kit's file-size command; only the host's git is a fake
       const dir = mkdtempSync(join(CACHE, "file-size-base-"));
       try {
         const work = join(dir, "work");
-        for (const d of ["scripts", "packages/core/src", "packages/protocol/src", "apps/web/src"]) mkdirSync(join(work, d), { recursive: true });
+        for (const d of ["packages/core/src", "packages/protocol/src", "apps/web/src"]) mkdirSync(join(work, d), { recursive: true });
         mkdirSync(join(dir, "home"));
         mkdirSync(join(dir, "tmp"));
-        const script = readFileSync(join(import.meta.dir, "file-size.ts"), "utf8");
-        const base = listedIn(script)!;
-        const [raised, ceiling] = Object.entries(base)[0]!;
-        // the change: one ceiling raised by one, with its file grown to it, so that only the comparison with the base can fail it
-        const list = { ...base, [raised]: ceiling + 1 };
-        writeFileSync(join(work, "scripts/file-size.ts"), script.replace(/^(export const STILL_OVER\b[^=]*=\s*\{)[\s\S]*?^\};/m, (_, head: string) => `${head}\n${Object.entries(list).map(([p, n]) => `  "${p}": ${n},`).join("\n")}\n};`));
-        for (const [p, n] of Object.entries(list)) {
-          mkdirSync(join(work, p, ".."), { recursive: true });
-          writeFileSync(join(work, p), "x\n".repeat(n));
-        }
-        writeFileSync(join(work, "package.json"), '{"name":"x"}');
-        writeFileSync(join(work, "ops.config.json"), JSON.stringify({ ci: { steps: [{ name: "file sizes", run: "bun scripts/file-size.ts" }] } }));
+        // the kit's command reads the repository's own kit and dependencies: linked in, so that the build runs the real code
+        symlinkSync(join(import.meta.dir, "..", "ops-kit"), join(work, "ops-kit"));
+        symlinkSync(join(import.meta.dir, "..", "node_modules"), join(work, "node_modules"));
+        const settings = (stillOver: Record<string, number>) =>
+          JSON.stringify({
+            ci: { steps: [{ name: "file sizes", run: FILE_SIZE_RUN }] },
+            fileSize: { roots: ["packages/core/src", "packages/protocol/src", "apps/web/src"], extensions: [".ts", ".tsx"], sourceLimit: 1000, testLimit: 2000, stillOver },
+          });
+        // the base lists one file at 1200 lines; the change raises its ceiling to 1201 and adds one at 1100, with the files grown to them,
+        // so only the comparison with the base can warn about either
+        const base = { "packages/core/src/big.ts": 1200 };
+        const list = { "packages/core/src/big.ts": 1201, "packages/core/src/new.ts": 1100 };
+        writeFileSync(join(work, "ops.config.json"), settings(list));
+        writeFileSync(join(work, "packages/core/src/big.ts"), "x\n".repeat(1201));
+        writeFileSync(join(work, "packages/core/src/new.ts"), "x\n".repeat(1100));
         const asked: string[] = [];
         const outputs = new Map<string, { code: number; output: string }>();
         const scripts: string[] = [];
         const d: Omit<Deps, "slot"> = {
-          // the host's clone has the base: what `git show <ref>:scripts/file-size.ts` gives there
+          // the host's clone has the base: what `git show <ref>:ops.config.json` gives there
           sh: async (cmd) => {
-            if (cmd.includes("show")) return (asked.push(cmd.at(-1)!), script);
+            if (cmd.includes("show")) return (asked.push(cmd.at(-1)!), settings(base));
             throw new Error(`no command here: ${cmd.join(" ")}`);
           },
           step: async () => {
@@ -1864,12 +1868,13 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
           },
         };
         const r = await runCheckout(work, {}, "file-size-base", d, dir, undefined, undefined, false);
-        expect(asked).toEqual(["origin/main:scripts/file-size.ts"]);
+        expect(asked).toEqual(["origin/main:ops.config.json"]);
         expect(stepsOf(scripts[0]!)).toContain(`export FILE_SIZE_BASE_LIST='${JSON.stringify(base)}'\n`);
         expect(r.results.map((x) => [x.name, x.code])).toEqual([["file sizes", 0]]);
         // the step passes and its warning lines stay with the result: the comment shows them, the verdict does not count them
         const warned = r.results[0]!.warned ?? [];
-        expect(warned.some((l) => l.startsWith(`warning: file-size: ${raised}: its ceiling ${ceiling + 1} > the base's ${ceiling}`))).toBe(true);
+        expect(warned.some((l) => l.startsWith("warning: file-size: packages/core/src/big.ts: its ceiling 1201 > the base's 1200"))).toBe(true);
+        expect(warned.some((l) => l.startsWith("warning: file-size: packages/core/src/new.ts: added to fileSize.stillOver"))).toBe(true);
         const text = resultComment({ sha: "a".repeat(40), base: "main", results: r.results, ok: true });
         expect(text.split("\n")[0]).toBe(`[local-ci] pass ${"a".repeat(40)} base=main`);
         expect(text).toContain("警告（file sizes。合否には数えない）:");
@@ -1884,7 +1889,38 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
         const others = [`warning: unable to access '${home}/.config/git/attributes': Permission denied`, "warning: src/b.ts: something another program says", "warning: ignoring an unreadable file", `${mark}src/c.ts: under ${home}`, `${mark}src/d.ts: token ghp_${"a".repeat(36)}`];
         expect(warnedLines([findings[0], ...others, findings[1]].join("\n"), home)).toEqual(findings);
         // a build given no list (test-changed's, or a base that cannot be read) has no FILE_SIZE_BASE_LIST
-        expect(builtSteps([{ name: "file sizes", run: "bun scripts/file-size.ts" }], {})).not.toContain("FILE_SIZE_BASE_LIST");
+        expect(builtSteps([{ name: "file sizes", run: FILE_SIZE_RUN }], {})).not.toContain("FILE_SIZE_BASE_LIST");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("fileSize: a step spelled `ops-kit file-size` (the kit on the PATH) is handed the base's list too", async () => {
+      const dir = mkdtempSync(join(CACHE, "file-size-spelling-"));
+      try {
+        const work = join(dir, "work");
+        mkdirSync(work, { recursive: true });
+        const base = { "src/big.ts": 1200 };
+        writeFileSync(join(work, "ops.config.json"), JSON.stringify({ ci: { steps: [{ name: "file sizes", run: "ops-kit file-size" }] } }));
+        const asked: string[] = [];
+        const scripts: string[] = [];
+        const d: Omit<Deps, "slot"> = {
+          sh: async (cmd) => {
+            if (cmd.includes("show")) return (asked.push(cmd.at(-1)!), JSON.stringify({ fileSize: { roots: [], extensions: [], sourceLimit: 1000, testLimit: 2000, stillOver: base } }));
+            throw new Error(`no command here: ${cmd.join(" ")}`);
+          },
+          step: async () => {
+            throw new Error("a step ran on the host");
+          },
+          log: () => undefined,
+          offload: {
+            start: async (s) => (scripts.push(s), { build: "build-1" }),
+            collect: async () => ({ code: 0, output: "" }),
+          },
+        };
+        await runCheckout(work, {}, "file-size-spelling", d, dir, undefined, undefined, false);
+        expect(asked).toEqual(["origin/main:ops.config.json"]);
+        expect(stepsOf(scripts[0]!)).toContain(`export FILE_SIZE_BASE_LIST='${JSON.stringify(base)}'\n`);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

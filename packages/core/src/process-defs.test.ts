@@ -21,13 +21,13 @@ test("the kit's candidates are read: p0-pipeline has the 8 stage entries, p1-dir
 });
 
 test("p1-direct's entry makes no PBI or Task Issue and leaves one line on the request", () => {
-  const text = renderEntry(loadProcess("p1-direct"), "direct", { signal: "#1", reviewer: "別のランナー" });
+  const text = renderEntry(loadProcess("p1-direct"), "direct", { signal: "#1", reviewer: "別のランナー" }, { changes: "pr" });
   expect(text).toContain("PBI・Task Issue は作らない");
   expect(text).toContain("`直行: PR #<番号>`");
 });
 
 test("p1-direct's entry carries the work through review and merge, closes the request, and has a way back", () => {
-  const text = renderEntry(loadProcess("p1-direct"), "direct", { signal: "#1", reviewer: "別のランナー" });
+  const text = renderEntry(loadProcess("p1-direct"), "direct", { signal: "#1", reviewer: "別のランナー" }, { changes: "pr" });
   expect(text).toContain("cross-runner-review");
   expect(text).toContain("merge-gate.ts <PR> --merge");
   // review is left to the merge-gate verdict: it runs the gate first and reviews only when the reason says 主レビュー
@@ -49,7 +49,7 @@ test("p1-direct's entry carries the work through review and merge, closes the re
 test("p2-baseline: one entry that takes the concept as data, plans in docs/concept.md instead of Issues, and keeps the review, the merge gate and the invariants", () => {
   const def = loadProcess("p2-baseline");
   expect(Object.keys(def.entries)).toEqual(["baseline"]);
-  const text = renderEntry(def, "baseline", { concept: "````text\n旅行の予定を同行者と共有する\n````", reviewer: "別のランナー" });
+  const text = renderEntry(def, "baseline", { concept: "````text\n旅行の予定を同行者と共有する\n````", reviewer: "別のランナー" }, { changes: "pr" });
   expect(text).not.toContain("{{");
   expect(text).toContain("旅行の予定を同行者と共有する");
   expect(text).toContain("要望・PBI・Task の Issue は作らない");
@@ -95,7 +95,7 @@ test("p2-baseline: one entry that takes the concept as data, plans in docs/conce
   // the four steps, resumed from the document's state
   for (const step of ["**構想の文書**", "**答え**", "**ロードマップ**", "**卒業**"]) expect(text).toContain(step);
   // a concept is required: rendering without it is refused, not sent with a literal hole
-  expect(() => renderEntry(def, "baseline", {})).toThrow("uses {{concept}}, which was not given");
+  expect(() => renderEntry(def, "baseline", {}, { changes: "pr" })).toThrow("uses {{concept}}, which was not given");
 });
 
 test("p2-baseline is never chosen by the backlog's automatic processing, whatever the request", () => {
@@ -112,17 +112,17 @@ test("p3-bundle: loads without auto and renders the bundle entry", () => {
   const def = loadProcess("p3-bundle");
   expect(def.auto).toBeNull();
   expect(Object.keys(def.entries)).toEqual(["bundle"]);
-  const text = renderEntry(def, "bundle", { pbis: "#1, #2", reviewer: "レビュアーの印" });
+  const text = renderEntry(def, "bundle", { pbis: "#1, #2", reviewer: "レビュアーの印" }, { changes: "pr" });
   expect(text).not.toContain("{{");
   expect(text).toContain("#1, #2");
   expect(text).toContain("レビュアーの印");
   for (const step of ["集める", "切る", "入れる", "合わせる", "攻める", "入れ切る", "確かめる"]) expect(text).toContain(`**${step}**`);
   // a bundle needs the PBIs: rendering without them is refused, not sent with a literal hole
-  expect(() => renderEntry(def, "bundle", { reviewer: "別のランナー" })).toThrow("uses {{pbis}}, which was not given");
+  expect(() => renderEntry(def, "bundle", { reviewer: "別のランナー" }, { changes: "pr" })).toThrow("uses {{pbis}}, which was not given");
 });
 
 test("p3-bundle: the entry names no Switchboard-only tool for tests or promotion", () => {
-  const text = renderEntry(loadProcess("p3-bundle"), "bundle", { pbis: "#1, #2", reviewer: "別のランナー" });
+  const text = renderEntry(loadProcess("p3-bundle"), "bundle", { pbis: "#1, #2", reviewer: "別のランナー" }, { changes: "pr" });
   expect(text).not.toContain("scripts/test-changed.ts");
   expect(text).not.toContain("scripts/promote.ts");
   expect(text).toContain("リポジトリの CLAUDE.md / AGENTS.md に昇格の決まりがあるときだけ");
@@ -176,7 +176,7 @@ test("buildBundlePrompt: for another repository no Switchboard-only path stands 
 
 test("buildBundlePrompt: without another repository nothing is added", () => {
   const def = loadProcess("p3-bundle");
-  expect(buildBundlePrompt([1, 2])).toBe(renderEntry(def, "bundle", { pbis: "#1, #2", reviewer: REVIEWER_WORDS.other }));
+  expect(buildBundlePrompt([1, 2])).toBe(renderEntry(def, "bundle", { pbis: "#1, #2", reviewer: REVIEWER_WORDS.other }, { changes: "pr" }));
   expect(buildBundlePrompt([1, 2])).not.toContain("/work/");
 });
 
@@ -266,10 +266,11 @@ test("conditions: an entry that uses mergeGate, which the callers do not know, s
   expect(() => buildStartPrompt({ number: 1 }, "to-pbi", {}, def)).toThrow("mergeGate");
 });
 
-test("conditions: entryConditions gives runner, review, reviewer, task and backlog, and no runner for one that is not a condition", () => {
-  expect(entryConditions({ runner: "claude", review: "other", local: false })).toEqual({ runner: "claude", review: "other", reviewer: "codex", task: "in", backlog: "github" });
-  expect(entryConditions({ runner: "codex", review: "same", local: true })).toEqual({ runner: "codex", review: "same", reviewer: "codex", task: "in", backlog: "app" });
-  expect(entryConditions({ runner: "custom:sample", review: "other", local: false })).toEqual({ review: "other", task: "in", backlog: "github" });
+test("conditions: entryConditions gives runner, review, reviewer, task, backlog and changes, and no runner for one that is not a condition", () => {
+  expect(entryConditions({ runner: "claude", review: "other", local: false })).toEqual({ runner: "claude", review: "other", reviewer: "codex", task: "in", backlog: "github", changes: "pr" });
+  expect(entryConditions({ runner: "codex", review: "same", local: true })).toEqual({ runner: "codex", review: "same", reviewer: "codex", task: "in", backlog: "app", changes: "pr" });
+  expect(entryConditions({ runner: "codex", review: "same", local: true, localForge: true })).toEqual({ runner: "codex", review: "same", reviewer: "codex", task: "in", backlog: "app", changes: "app" });
+  expect(entryConditions({ runner: "custom:sample", review: "other", local: false })).toEqual({ review: "other", task: "in", backlog: "github", changes: "pr" });
 });
 
 test("otherRepoRules: CI is local by default, and Actions is only what a repository turned on, so the old 'Actions does not start' reading is gone", () => {

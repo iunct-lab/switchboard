@@ -103,6 +103,20 @@ describe("forge", () => {
     await expect(runForgeOperation({ kind: "verification", target: { ...github, repository: null }, payload: { pr: 9, body: "c" } }, { github: impl })).rejects.toThrow("リポジトリ");
   });
 
+  test("forgeOf: a checkout with an origin and forge app throws (the change way is the workspace's setting); with no origin, forge app is the app", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ops-kit-forge-app-origin-"));
+    try {
+      Bun.spawnSync(["git", "init", "-q", dir]);
+      writeFileSync(join(dir, "ops.config.json"), JSON.stringify({ forge: { service: "app" } }));
+      expect(forgeOf(dir)).toBe(LOCAL_SERVICE);
+      Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "https://github.com/example/app.git"]);
+      expect(() => forgeOf(dir)).toThrow(/forge を app にできません/);
+      expect(() => forgeOf(dir)).toThrow(ForgeUnsupported);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a checkout with no origin and no forge is the app; a forge named still wins; forgeTargetOf stays GitHub", () => {
     const dir = mkdtempSync(join(tmpdir(), "ops-kit-forge-local-"));
     try {
@@ -114,10 +128,10 @@ describe("forge", () => {
       expect(forgeTargetOf(dir, null).service).toBe("github");
       writeFileSync(join(dir, "ops.config.json"), JSON.stringify({ forge: { service: "github" } }));
       expect(forgeOf(dir)).toBe("github");
-      // an origin with forge naming the app: the app's too
+      // an origin with forge naming the app: refused (the change way is the workspace's setting)
       Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "https://github.com/example/app.git"]);
       writeFileSync(join(dir, "ops.config.json"), JSON.stringify({ forge: { service: LOCAL_SERVICE } }));
-      expect(forgeOf(dir)).toBe(LOCAL_SERVICE);
+      expect(() => forgeOf(dir)).toThrow(ForgeUnsupported);
       writeFileSync(join(dir, "ops.config.json"), JSON.stringify({ envPrefix: "X" }));
       expect(forgeOf(dir)).toBe("github");
       writeFileSync(join(dir, "ops.config.json"), "{");

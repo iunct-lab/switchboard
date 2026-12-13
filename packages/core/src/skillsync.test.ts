@@ -888,7 +888,11 @@ describe("the kit's skills as a Task reads them", () => {
     // Raised to 205_300 (+300 bytes; the copy measures 205,138): the review prompt says that a change an earlier round asked for is not a mix-in, and has a line for a problem the change did not make under `### Read outside the diff`.
     // Raised to 205_900 (+600 bytes; the copy measures 205,739): the design check of pbi-to-tasks has a row for a change that moves or folds an operation's place, which names what would fall out of reach with the real amount of data and asks before it is built.
     // Raised to 207_600 (+1,700 bytes; the copy measures 207,509): pbi-complete's step 6 starts with the confirmation of the acceptance lines before a PBI closes (lines, the session for what is left, apply, and where each exit code goes); the rule it replaces (the implementer writes each line's evidence) was shorter.
-    expect(bytes).toBeLessThanOrEqual(207_600);
+    // Raised to 208_100 (+500 bytes; the copy measures 207,947 after, 207,509 before): the CI sentences in pbi-complete and
+    // review-triage-and-merge are swapped so that a repository that does not use Actions (its Actions setting is off) is named first,
+    // with local CI as its CI; the same rules, with the condition written in each sentence.
+    // Raised to 209_500 (+1,400 bytes; the copy measures 209,462): one definition of what a design document holds and what it leaves to the code (issue-workflow), with pointers to it from task-to-pr, pbi-to-tasks and cross-runner-review and the Task's done-criteria rule; the rule that it narrows (fixing design-document paragraphs that restate the code) was not made shorter.
+    expect(bytes).toBeLessThanOrEqual(209_500);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

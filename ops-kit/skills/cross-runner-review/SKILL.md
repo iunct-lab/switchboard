@@ -157,6 +157,7 @@ Judge the PR on these, in this order:
    決定ログ, or the existing shape of neighbouring code. Flag compatibility layers, one-use abstractions,
    just-in-case feature or path toggles (not overrides for values that depend on the environment or usage, such as sizes, counts, periods, intervals, limits — the design check expects those to be derived or overridable),
    per-adapter branches, new tables/endpoints where an existing one would do.
+   A design-document paragraph that only restates what the code does (`issue-workflow`, 設計文書に書くもの) and now disagrees with it: `[nit]`, the paragraph is deleted. A contradiction with anything else it holds (background, numbers, rules, steps, decisions) is still a finding.
    Conditions to keep: when the PBI's 決定ログ lists 守る条件 with their entry points, and the Task has a `守る条件:` line, check
    that the diff keeps each of the Task's conditions at every listed entry point and that the test the Task names for it
    joins the real implementations of both sides (only an outside service faked). Report as `[should-fix]` a listed entry
@@ -355,7 +356,7 @@ exit 124 の扱いは 2 と同じ。**`### Findings` の無い出力は転記し
 
 ## 6. 監督者（割れた論点を裁く。`[再チェック <kind>]` を外す）
 
-使いどころは、`review-triage-and-merge` の 2 の「収束しないとき」と 3 の「同じ論点が続いたら」と、マージ判定の `[再チェック <kind>]`（`pbi-complete` の 5）。PR を読み直す回ではない。監督者は新しいサブエージェントで、これまでの回の材料だけを読み、次の指摘ごとに、書かれたルール（README の Design rules、PBI の受け入れ条件・スコープ外・決定ログ、指摘の場所の `docs/design/*.md`）で裁く（拠れるルールが無ければ実装者の側）。観点があれば、それが見られたかも答える。
+使いどころは、`review-triage-and-merge` の 2 の「収束しないとき」と 3 の「同じ論点が続いたら」と、マージ判定の `[再チェック <kind>]`（`pbi-complete` の 5）。PR を読み直す回ではない。監督者は新しいサブエージェントで、これまでの回の材料だけを読み、次の指摘ごとに、書かれたルール（README の Design rules、PBI の受け入れ条件・スコープ外・決定ログ、指摘の場所の `docs/design/*.md`）で裁く（拠れるルールが無ければ実装者の側）。設計文書の実装の説明の段落は、拠れるルールに数えない（`issue-workflow` の「設計文書に書くもの」）。観点があれば、それが見られたかも答える。
 - `Disputes:` が付いた指摘（実装者の答えにレビュアーが従わなかったもの）と、実装者がコミットを積まずに閉じた blocker・should-fix（対処不要・Issue 化）: 実装者とレビュアーのどちらの側か（`[implementer|reviewer]`）
 - 出し切りの回（下）の指摘: 受け入れ条件か守る条件の内か外か（`[in|out]`）
 - `Not fixed:` が付いた指摘は、実装者が直すなら裁かない（ふつうの指摘として直す）。コミットを積まずに閉じたときだけ、上の 1 つ目として裁く

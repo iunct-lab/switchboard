@@ -13,7 +13,7 @@ import { workPhase } from "../task-status.ts";
 import { releaseBody } from "../../../../scripts/parallel-guard.ts";
 import { commentStoredIssue, editStoredIssue } from "../backlog-edit.ts";
 import { buildStartPrompt } from "../backlog-prompt.ts";
-import { localForgeOf } from "../backlog-local.ts";
+import { changesInApp } from "../backlog-local.ts";
 import { confirmationsOf, criteria, postMergeOf } from "../backlog-item.ts";
 import { readStoredIssue } from "../backlog-stored.ts";
 import { loadProcess } from "../process-defs.ts";
@@ -120,9 +120,10 @@ function pipelineEntry(sc: Pick<ServerContext, "db" | "metaWorkspace" | "setting
   const meta = sc.metaWorkspace();
   if (pbi === null || !ws || !meta) return null;
   const local = ws.backlog === "switchboard";
+  const changes = changesInApp(ws, savedConfigFile(ws.id));
   const taskModel = sc.completeTaskModelFor(task.runner);
   try {
-    return buildStartPrompt({ number: pbi }, "complete", { resume: true, review: sc.settings().reviewRunner, other: otherRepo(meta, ws), local, localForge: local && localForgeOf(ws.path, savedConfigFile(ws.id)), runner: task.runner, taskAlias: taskModel && "alias" in taskModel ? taskModel.alias : undefined }, loadProcess("p0-pipeline", meta.path));
+    return buildStartPrompt({ number: pbi }, "complete", { resume: true, review: sc.settings().reviewRunner, other: otherRepo(meta, ws), local, localForge: changes.local, push: changes.push, runner: task.runner, taskAlias: taskModel && "alias" in taskModel ? taskModel.alias : undefined }, loadProcess("p0-pipeline", meta.path));
   } catch (e) {
     console.error(`[drive] ${task.id}: the pipeline entry could not be rendered: ${String((e as Error)?.message ?? e)}`);
     return null;

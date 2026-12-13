@@ -31,7 +31,7 @@ export const ciSteps: Step[] = [
   { name: "no issue numbers in code comments", run: "bun ops-kit/src/cli.ts issue-refs" },
   // A word of the list in the settings' wordCheck (a name that must not be in the product) in the tree that goes public, over the baseline, fails. Fewer than the baseline passes and says to lower it
   { name: "word check on the public tree", run: "bun ops-kit/src/cli.ts word-check" },
-  // main, for the two steps that compare with it: file sizes (the ceilings of STILL_OVER against the base's list) and the perf
+  // main, for the two steps that compare with it: file sizes (the ceilings of fileSize.stillOver against the base's list) and the perf
   // steps below (the bundle and the ceilings against main's tip). Before file sizes, so that Actions' shallow checkout has
   // origin/main by then. A PR's local CI drops this step with the perf ones (withoutPerf in scripts/local-ci.ts): it gives file
   // sizes the default branch's tip it fetched (FILE_SIZE_BASE_REF), and off the host that ref's list (FILE_SIZE_BASE_LIST).
@@ -48,9 +48,9 @@ if ! git rev-parse --git-dir >/dev/null 2>&1; then echo "not a git work tree: ma
 if [ "$(git rev-parse --is-shallow-repository)" = true ]; then depth=--depth=1; else depth=; fi
 git fetch $depth origin +refs/heads/main:refs/remotes/origin/main`, // the tag CI compares perf (PERF_BASE_REF) and file sizes (FILE_SIZE_BASE_REF) with the tag before, not this tip
   },
-  // A file of the product's code (packages/core/src, packages/protocol/src, apps/web/src) over 1,000 lines, or a test
-  // file there over 2,000, is warned about (the step exits 0): one feature's change stays in that feature's file. The files still over are listed in the script.
-  { name: "file sizes", run: "bun scripts/file-size.ts" },
+  // A file of the product's code (the roots of fileSize in ops.config.json) over its limit (sourceLimit, testLimit there) is
+  // warned about (the step exits 0): one feature's change stays in that feature's file. The files still over are listed in fileSize.stillOver.
+  { name: "file sizes", run: "bun ops-kit/src/cli.ts file-size" },
   { name: "bun run licenses:check", run: "bun run licenses:check" },
   // typecheck は Codex から型を生成する（scripts/codex_types.ts）ので CI を回す環境にも Codex CLI が要る。入っていれば飛ばし（Codex のあるホストのローカル CI）、無ければ入れる（公開側の Actions。ログインは要らない）
   { name: "Codex CLI for typecheck", run: "if command -v codex >/dev/null; then exit 0; fi\nnpm install -g @openai/codex" },

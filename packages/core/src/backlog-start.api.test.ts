@@ -1180,6 +1180,23 @@ describe("p4-drive: the start button's 進行型", () => {
     expect(core!.db.listTasks()).toHaveLength(0);
   });
 
+  test("a workspace whose setting localChanges keeps its changes in the app is refused, and its 実装 gets the change rules with push, not the PR rules or the local Issue rules", async () => {
+    const claude = holdingClaude();
+    const { base, ids, dirs } = await threeWorkspaces(claude.adapter, undefined, oneTask());
+    for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/lib.git"]]) Bun.spawnSync(["git", ...a], { cwd: dirs.lib! });
+    expect((await fetch(`${base}/api/workspaces/${ids.lib}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ localChanges: true }) })).status).toBe(200);
+    const refused = await start(base, 304, { workspaceId: ids.lib!, action: "complete", process: "p4-drive" });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain("GitHub の PR を出すリポジトリだけ");
+    // the same PBI by the pipeline: the call site passes the setting through (local stays off: the Issues are GitHub's)
+    expect((await start(base, 304, { workspaceId: ids.lib!, action: "complete" })).status).toBe(201);
+    for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
+    const prompt = claude.starts[0]!.prompt;
+    expect(prompt).toContain("local-merge.ts --push");
+    expect(prompt).not.toContain("GitHub にこの Issue は無い");
+    expect(prompt).not.toContain("release-tag.ts --pr");
+  });
+
   test("another registered workspace's PBI (not the meta one) starts too, in that workspace", async () => {
     const claude = holdingClaude();
     const { base, ids, dirs } = await threeWorkspaces(claude.adapter, undefined, oneTask());

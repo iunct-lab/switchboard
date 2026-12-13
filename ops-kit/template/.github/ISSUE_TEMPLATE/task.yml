@@ -42,7 +42,7 @@ body:
     id: dod
     attributes:
       label: 完了条件 (DoD)
-      description: 文書更新は、Task が触る doc のファイルと書く中身を名指ししたときだけ完了条件に加える。運用だけの Task には加えない。アプリが持つ可変の値は写さない。
+      description: 文書更新は、Task が触る doc のファイルと書く中身を名指ししたときだけ完了条件に加える。書く中身は背景か手順だけにし、今の挙動を言い直すだけの行は作らない（`issue-workflow` の「設計文書に書くもの」）。運用だけの Task には加えない。アプリが持つ可変の値は写さない。
       options:
         - label: 回帰テストを追加した（修正なら「修正前で fail」を確認した）
         - label: "typecheck・test が green（`__TEST_ALL__`）"

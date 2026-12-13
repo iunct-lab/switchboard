@@ -51,6 +51,22 @@ export const WordCheck = z
 export type WordCheck = z.infer<typeof WordCheck>;
 
 /**
+ * `ops-kit file-size`: the sizes of the files under `roots` with `extensions`. A source file has at most `sourceLimit` lines and
+ * a test file at most `testLimit`. `stillOver` names the files over their limit with the ceiling each may keep: a ceiling only goes
+ * down (the base's list is what it is compared with).
+ */
+export const FileSize = z
+  .object({
+    roots: z.array(z.string().min(1)),
+    extensions: z.array(z.string().regex(/^\./, "拡張子は . で始める")),
+    sourceLimit: z.number().int().positive(),
+    testLimit: z.number().int().positive(),
+    stillOver: z.record(z.string().min(1), z.number().int().positive()),
+  })
+  .strict();
+export type FileSize = z.infer<typeof FileSize>;
+
+/**
  * Where a repository lives: read by `forgeOf` / `forgeTargetOf` in `forge.ts`. Separate from a workspace's runner
  * settings. GitLab names its host and project (`group/name`, subgroups too): nothing finds them the way `gh`
  * finds GitHub's. Any other service names neither (they are its implementation's to find).
@@ -137,6 +153,8 @@ export const OpsConfig = z
     storyPoints: z.unknown().optional(),
     publicSync: PublicSync.optional(),
     wordCheck: WordCheck.optional(),
+    /** `ops-kit file-size`: the size limits and the files over them (`fileSize`, read by `fileSizeOf`). */
+    fileSize: FileSize.optional(),
     /** The service the repository lives on (`forge.ts`); omitted = GitHub. */
     forge: ForgeConfig.optional(),
     /** The local CI's steps; omitted = `.github/workflows/ci.yml`'s. */
@@ -325,6 +343,43 @@ export function wordCheckOf(cwd = process.cwd(), path?: string): { wordCheck: Wo
   const r = WordCheck.safeParse(json.wordCheck);
   if (!r.success) throw new Error(`${file} が不正です:\n${r.error.issues.map((i) => `  wordCheck.${i.path.join(".") || "(root)"}: ${i.message}`).join("\n")}`);
   return { wordCheck: r.data, root: dirname(file) };
+}
+
+/**
+ * `fileSize` of the settings the checkout at `cwd` runs with: the nearest `ops.config.json`, else the file `OPS_KIT_CONFIG` names
+ * (`fromCheckout` false: the checkout has none, so its history holds no list to compare with). Null when there is no such file or
+ * it has no such key. Throws like `wordCheckOf` when the file cannot be read or the key is malformed.
+ */
+export function fileSizeOf(cwd = process.cwd(), path?: string): { fileSize: FileSize; root: string; fromCheckout: boolean } | null {
+  let file: string;
+  let fromCheckout = true;
+  try {
+    file = findConfig(path, cwd, "");
+  } catch {
+    const other = process.env[CONFIG_ENV];
+    if (!other || !existsSync(other)) return null;
+    file = resolve(other);
+    fromCheckout = false;
+  }
+  let json: { fileSize?: unknown } | null;
+  try {
+    json = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new Error(`${file} を読めません: ${(e as Error).message}`);
+  }
+  if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error(`${file} が不正です: オブジェクトではありません`);
+  if (json.fileSize === undefined) return null;
+  const r = FileSize.safeParse(json.fileSize);
+  if (!r.success) throw new Error(`${file} が不正です:\n${r.error.issues.map((i) => `  fileSize.${i.path.join(".") || "(root)"}: ${i.message}`).join("\n")}`);
+  return { fileSize: r.data, root: fromCheckout ? dirname(file) : checkoutRoot(cwd), fromCheckout };
+}
+
+/** The nearest folder at or above `cwd` that holds `.git` (the checkout's root), else `cwd`: roots are paths from the checkout's root. */
+function checkoutRoot(cwd: string): string {
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    if (dirname(dir) === dir) return resolve(cwd);
+  }
 }
 
 /** `mergeGate` of the nearest `ops.config.json` (only that string is read, as publicCopyOf does); null when there is none. */

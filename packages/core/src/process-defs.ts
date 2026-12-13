@@ -137,8 +137,10 @@ export type ReviewSetting = keyof typeof REVIEWER_WORDS;
  * conditions), the review setting and the main reviewer that follows from them, that the reader is the app's Task, and
  * where the backlog is. `mergeGate` and `extra` come from the repository's own settings, which the caller does not
  * hold, so they are not given: an entry that uses them is refused by `renderConditions`.
+ * `changes` is `app` when the change the Task makes is kept in the app (`localForge`: a local backlog without a remote,
+ * or a GitHub workspace whose setting keeps its changes here), `pr` otherwise.
  */
-export function entryConditions(o: { runner: RunnerId; review: ReviewSetting; local: boolean }): Conditions {
+export function entryConditions(o: { runner: RunnerId; review: ReviewSetting; local: boolean; localForge?: boolean }): Conditions {
   const reviewer = primaryReviewer(o.runner, o.review);
   return {
     ...(o.runner === "claude" || o.runner === "codex" ? { runner: o.runner } : {}),
@@ -146,5 +148,6 @@ export function entryConditions(o: { runner: RunnerId; review: ReviewSetting; lo
     ...(reviewer ? { reviewer } : {}),
     task: "in",
     backlog: o.local ? "app" : "github",
+    changes: o.localForge ? "app" : "pr",
   };
 }

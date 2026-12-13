@@ -37,7 +37,7 @@ export const BacklogEditInput = z
     cancel: z.object({ operation: z.string().min(1) }).strict().optional(),
     /** Takes back an `unknown` / `failed` operation of the Issue: nothing is sent for it; `reason` is kept with it. */
     withdraw: z.object({ operation: z.string().min(1), reason: z.string().min(1).max(200) }).strict().optional(),
-    /** A local change merged: the tip its base was moved to, and when. Or `reportedAt` alone: its summary was left on GitHub. */
+    /** A local change merged: the tip its base was moved to, and when. Or `reportedAt` alone: its summary was left on GitHub (with the setting `localChanges`: origin has it). */
     change: z.union([
       z.object({ mergeCommit: z.string().regex(/^[0-9a-f]{40}$/), mergedAt: z.string().min(1), reviewedHead: z.string().regex(/^[0-9a-f]{40}$/) }).strict(),
       z.object({ reportedAt: z.string().min(1) }).strict(),

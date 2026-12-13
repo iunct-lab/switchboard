@@ -28,6 +28,8 @@ export const CONDITION_KEYS = {
   backlog: ["github", "app"],
   /** Whether the repository's `ops.config.json` names a merge gate. */
   mergeGate: ["on", "off"],
+  /** Whether the reader's change is a PR of the repository (`pr`) or a change the app keeps (`app`: the `--change` steps, no PR). */
+  changes: ["pr", "app"],
   /** Whether the repository's `ops.config.json` names an extra reviewer. */
   extra: ["on", "off"],
 } as const;

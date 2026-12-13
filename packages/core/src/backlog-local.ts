@@ -3,15 +3,17 @@
  * is applied to the stored records at once, as if the service had answered it. The edit functions in backlog-edit.ts are the
  * same for every workspace; only where their operations go differs (BacklogSync.send).
  */
-import type { BacklogCommentData, BacklogIssueData, BacklogObjectKind, BacklogProjectField, BacklogProjectItemData, BacklogPullRequestData, BacklogSource } from "@switchboard/protocol";
+import type { BacklogCommentData, BacklogIssueData, BacklogObjectKind, BacklogProjectField, BacklogProjectItemData, BacklogSource, Workspace } from "@switchboard/protocol";
 import { applyBacklogField, type BacklogOperation, type BacklogSnapshotEntry, type Db } from "./db.ts";
 import { BacklogEditError, type BacklogCreatePayload } from "./backlog-edit.ts";
+import { BacklogPullRequestData } from "@switchboard/protocol";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { landedTip } from "./landing.ts";
 import { CONFIG_FILE, STORY_POINTS, configFileOf, defaultConfig, loadConfig, type OpsConfig } from "../../../ops-kit/src/config.ts";
 import { STATUS_OPTIONS } from "../../../ops-kit/src/bootstrap.ts";
 import { fieldChoice, fieldChoices, UsageError } from "../../../ops-kit/src/set.ts";
-import { forgeOf, LOCAL_SERVICE } from "../../../ops-kit/src/forge.ts";
+import { forgeOf, LOCAL_SERVICE, originOf } from "../../../ops-kit/src/forge.ts";
 
 /**
  * Applies the workspace's queued operations, oldest first, in one transaction (a failure applies none): a `create` gets
@@ -233,4 +235,41 @@ export function localForgeOf(dir: string, saved = ""): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Where a workspace's changes are kept, for the stage prompts (`buildStartPrompt`'s `localForge` and `push`). `push` = the
+ * setting is on and the checkout has an origin: the change's branch goes to the origin, the app keeps the change's record.
+ * `local` = the changes are kept in the app (the setting, or no remote with the backlog kept here). It is never the
+ * prompt's `local` (the Issues are in the app): that one stays `ws.backlog === "switchboard"`.
+ */
+export function changesInApp(ws: Pick<Workspace, "id" | "path" | "localChanges" | "backlog">, saved = ""): { local: boolean; push: boolean } {
+  const push = ws.localChanges && originOf(ws.path) !== null;
+  return { local: push || (ws.backlog === "switchboard" && localForgeOf(ws.path, saved)), push };
+}
+
+/** The numbers of a backlog's open local changes (`change` set, OPEN) among its stored Issues. */
+export function openChangeNumbers(db: Db, source: BacklogSource): number[] {
+  return db.listBacklogRecords(source, "issue").map((r) => (r.remote ?? r.local) as BacklogIssueData | null).flatMap((v) => (v?.state === "OPEN" && v.change ? [v.number] : []));
+}
+
+/**
+ * The numbers of a backlog's merged local changes that are not reported yet (`reportedAt` empty) and are still on the
+ * checkout's base (`landedTip`): merges made while GitHub could not be used, whose Tasks close only once GitHub's main has
+ * them. A merge whose landing was dropped (`forge-resync.ts --drop-landing`) is not on the base and never will be reported.
+ */
+export function unreportedChangeNumbers(db: Db, source: BacklogSource, dir: string): number[] {
+  return db.listBacklogRecords(source, "issue").map((r) => (r.remote ?? r.local) as BacklogIssueData | null).flatMap((v) => {
+    if (!v?.change?.mergeCommit || v.change.reportedAt) return [];
+    const tip = landedTip(dir, v.change.base)?.sha;
+    return tip && spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", v.change.mergeCommit, tip]).status === 0 ? [v.number] : [];
+  });
+}
+
+/** The numbers of a backlog's open PRs, read from its fetched pull-request records. */
+export function openPullNumbers(db: Db, source: BacklogSource): number[] {
+  return db.listBacklogRecords(source, "pull-request").flatMap((r) => {
+    const v = r.fetchState === "fetched" && r.remote ? BacklogPullRequestData.safeParse(r.remote) : null;
+    return v?.success && v.data.state === "OPEN" ? [v.data.number] : [];
+  });
 }

@@ -23,7 +23,7 @@ The replay tests read recordings kept outside Git (see the README's Develop sect
 
 1. Create a GitHub Project of your own and set the repository variable that matches `envPrefix` in `ops.config.json`: `gh variable set <PREFIX>_PROJECT_URL --repo <owner/name> --body <Project URL>`. A variable of the same name in the environment takes precedence, so update it too.
 2. Check the fields and the required sections in `ops.config.json`, then run `bun ops-kit/src/cli.ts bootstrap <Project title>` to create the fields.
-3. If you want new Issues added to the Project automatically, copy `ops-kit/template/.github/workflows/project-autoadd.yml` to `.github/workflows/`, replace `__PREFIX__` with your `envPrefix`, and set the `<PREFIX>_PROJECT_URL` variable and a repository secret `<PREFIX>_PROJECT_TOKEN` that can write the Project. The workflow never runs code from a PR.
+3. If you want new Issues added to the Project automatically, copy `ops-kit/template/.github/workflows/project-autoadd.yml` to `.github/workflows/`, replace `__PREFIX__` with your `envPrefix`, and set the `<PREFIX>_ACTIONS` variable to `on`, the `<PREFIX>_PROJECT_URL` variable and a repository secret `<PREFIX>_PROJECT_TOKEN` that can write the Project. The workflow never runs code from a PR.
 4. Keep `publicSync` in `ops.config.json`. Its `target` is the upstream public repository, and the kit's tools, the `gh` front end and the app's backlog refuse writes when a clone's default write target is that repository. If you publish to a public repository of your own, change `target` to it; you have no permission to `public-sync` to upstream. If a write is refused, see [the kit's note](../ops-kit/README.md#when-writes-to-the-public-side-are-refused).
 
 ## 4. Issue and PR templates
@@ -35,13 +35,13 @@ Replace the request-only forms in `.github/ISSUE_TEMPLATE/` with the development
 Delete `.github/workflows/close-pull-requests.yml` so PRs on your fork are accepted. Then:
 
 - Rewrite the `How this repository works` section of `README.md`, `SECURITY.md` and the links in the Issue forms to your own policy and reporting address.
-- Enable Actions and Issues on the fork, and set the variable that `ci.yml` checks to `on` (`gh variable set <PREFIX>_ACTIONS --repo <owner/name> --body on`). Without the variable, jobs are skipped. If you change `envPrefix`, change the same condition in every workflow under `.github/workflows/` to `<PREFIX>_ACTIONS`.
+- Enable Actions and Issues on the fork, and set the variable that every workflow except the manual-only `host.yml` checks to `on` (`gh variable set <PREFIX>_ACTIONS --repo <owner/name> --body on`). Without the variable, jobs are skipped. If you change `envPrefix`, change the same condition in every workflow under `.github/workflows/` to `<PREFIX>_ACTIONS`.
 
 ## 6. Switchboard's own workflows
 
 Use the workflows in `.github/workflows/` as they are, where you want them:
 
-- `release-tag.yml`: set the repository variable `SWITCHBOARD_RELEASE_TAGS=on` to create a tag and a Release on every push to main, without waiting for CI (`scripts/release-tag.ts`). With `SWITCHBOARD_ACTIONS=off` the job is skipped and the tag is cut by hand (`bun scripts/release-tag.ts --pr <n>`). Check that Actions has write permission.
+- `release-tag.yml`: set the repository variables `SWITCHBOARD_RELEASE_TAGS=on` and `SWITCHBOARD_ACTIONS=on` to create a tag and a Release on every push to main, without waiting for CI (`scripts/release-tag.ts`). Unless both are `on` the job is skipped and the tag is cut by hand (`bun scripts/release-tag.ts --pr <n>`). Check that Actions has write permission.
 - `host.yml`: for the EC2 setup, follow [the AWS guide](../aws/README.md) for the first deployment into your own AWS and point the OIDC trust at your fork. Set the repository variables `SWITCHBOARD_AWS_REGION`, `SWITCHBOARD_HOST_STACK` (the region and stack name only if they differ from the defaults), `SWITCHBOARD_HOST_ROLE_ARN` (the GitHubOidcRole output) and `SWITCHBOARD_HOST_PARAMS` (parameter overrides without secrets). Token values are read from SSM; the stack decides their names.
 
 ## 7. Your own values in `CLAUDE.md`

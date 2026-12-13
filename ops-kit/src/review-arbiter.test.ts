@@ -13,6 +13,7 @@ describe("review-arbiter prompt", () => {
     for (const f of ["handled.md", "viewpoints.md", "tests/", "pbi.md", "design-rules.md", "docs/design", "_review/exhaust.md"]) expect(p).toContain(f);
     expect(p).toContain("do not read the whole diff");
     expect(p).toContain("rule for the implementer and write `none`");
+    expect(p).toContain("(not a paragraph that only restates what the code does)");
     expect(p).toContain("covered");
     expect(p).toContain("- [implementer|reviewer|in|out] `path:line` — rule: ");
     expect(p).toContain("A finding marked `Not fixed:` that the implementer fixes is not ruled on and gets no line");

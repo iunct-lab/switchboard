@@ -17,7 +17,16 @@
  * where the workspace keeps its changes itself; in a GitHub workspace by `forge-resync.ts --report`, once GitHub's main
  * has the commits (a Task is not Done on GitHub before its code is there).
  * A conflict, a stop, a dirty worktree of the base or a base that moved changes nothing (exit 1). Once the merge landed,
- * a failure of the app is said with what is left (exit 1); it is not taken back. No fetch, no push, no gh.
+ * a failure of the app is said with what is left (exit 1); it is not taken back. No fetch, no gh.
+ * A change the workspace's setting `localChanges` keeps here (the setting is on: `changesInApp` in the app) is not merged
+ * while origin's base is ahead of the base judged (`git ls-remote origin refs/heads/<base>`; an answer that is not an ancestor
+ * of the judged base, a missing object included, stops it with both shas, nothing changed; no answer goes on). The outage is
+ * not asked for it: GitHub is not in the way of a change kept here. Its Tasks are closed at once, not by forge-resync. After the
+ * record, the base is sent to origin: `pushMain` runs `git push origin <tip>:refs/heads/<base>`, a fast-forward only, never a
+ * force form. A rejected push says origin moved on (exit 1; the merge stays), another failure says what is unsent (exit 3).
+ * On success the work branch is deleted from origin when it still has the judged head. `--push [--base main]` sends the local
+ * merges that origin lacks (`landedTip`) the same way; nothing to send exits 0, a workspace without the setting exits 2.
+ * Where a GitHub workspace's merge lands is as above (the landing ref): the setting only sends it.
  * `<n> --record <tip> --reviewed <head>` (both 40 hex) only writes that record again, for a merge that landed but whose record
  * the app refused: no judgement, no rebase, no base move, no branch deleted. It writes only while the change is still open
  * and `tip` is on the base (its landing ref where the merge lands there); otherwise it exits 1 and writes nothing.
@@ -25,7 +34,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { client, runBacklog, type Detail } from "../ops-kit/src/backlog-client.ts";
+import { appKey, client, readRecords, runBacklog, type Detail } from "../ops-kit/src/backlog-client.ts";
 import { newestCiRecord, sh } from "./local-ci.ts";
 import { isSha } from "./merge-gate-records.ts";
 import { appJobs, appRecords, judge, readChange, readChangeDetail, readChangeRecords, requestGate } from "./merge-gate.ts";
@@ -33,7 +42,7 @@ import type { StoredRecords } from "../ops-kit/src/backlog-client.ts";
 import { linkedIssues } from "./task-paths.ts";
 import { landedTip, landingRef } from "../packages/core/src/landing.ts";
 
-const USAGE = "usage: bun scripts/local-merge.ts <n> [--allow-large] | bun scripts/local-merge.ts <n> --record <tip> --reviewed <head>";
+const USAGE = "usage: bun scripts/local-merge.ts <n> [--allow-large] | bun scripts/local-merge.ts <n> --record <tip> --reviewed <head> | bun scripts/local-merge.ts --push [--base main]";
 const BACKLOG_TASK = /^Backlog-Task: (\d+)\s*$/gm;
 /** The record local-merge leaves on a change it merged: the commits `base..tip` are that change's, as judged. */
 export const LOCAL_MERGE = /^\[local-merge\] merged ([0-9a-f]{40}) base=([0-9a-f]{40})\b/;
@@ -65,6 +74,94 @@ export async function worktreeOf(root: string, branch: string): Promise<string |
     else if (line === `branch refs/heads/${branch}`) return path;
   }
   return undefined;
+}
+
+/** git (or any command) in `cwd` with no prompt: no answer is a failure, nothing waits for a login. */
+async function run(cwd: string, cmd: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { code, stdout, stderr };
+}
+
+/** Whether `a` is an ancestor of `b` (or the same). A commit git does not have counts as not one. */
+async function isAncestor(root: string, a: string, b: string): Promise<boolean> {
+  return (await run(root, ["git", "merge-base", "--is-ancestor", a, b])).code === 0;
+}
+
+/** The sha of `refs/heads/<branch>` on origin (`git ls-remote`, nothing fetched): null when origin gives no answer or no such branch. */
+export async function remoteTip(root: string, branch: string): Promise<string | null> {
+  const r = await run(root, ["git", "ls-remote", "origin", `refs/heads/${branch}`]);
+  const sha = r.code === 0 ? (r.stdout.trim().split(/\s+/)[0] ?? "") : "";
+  return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+}
+
+/**
+ * What `pushMain` did: `sent`, `same` (origin has it already, or is ahead of it: nothing to send), `moved` (origin's base is
+ * not behind `tip`: `remote` is its sha, or null when unknown), `unjudged` (a commit origin lacks is no recorded local
+ * merge's: nothing is pushed; `commits` are `<short> <subject>`), or `failed` with git's first line.
+ */
+export type PushMain = { result: "sent" } | { result: "same" } | { result: "moved"; remote: string | null } | { result: "unjudged"; commits: string[] } | { result: "failed"; reason: string };
+
+/**
+ * Marks reported the merged changes into `base` of the workspace that origin's `base` now has (`tip` and its ancestors): on the setting path
+ * `reportedAt` says the merge is on origin. Until then the app's list keeps the change past its newest 10 closed, so the
+ * record check of a later push still finds it. Returns what could not be written.
+ */
+async function markSent(root: string, api: ReturnType<typeof client>, workspace: string, base: string, tip: string): Promise<string[]> {
+  const { listChanges } = await import("./forge-resync.ts");
+  const left: string[] = [];
+  try {
+    for (const c of await listChanges(api, workspace)) {
+      if (!c.mergeCommit || c.reportedAt !== null || c.base !== base || !(await isAncestor(root, c.mergeCommit, tip))) continue;
+      await api("PATCH", `/${c.number}?change=1`, { workspaceId: workspace, change: { reportedAt: new Date().toISOString() } }).catch((e: Error) => left.push(`変更 #${c.number} を送った印（${e.message.split("\n")[0]}）`));
+    }
+  } catch (e) {
+    left.push(`送った変更の印（${(e as Error).message.split("\n")[0]}）`);
+  }
+  return left;
+}
+
+/**
+ * The commits between origin's `remote` and `tip` that no `[local-merge]` record covers (forge-resync's `verifyLocal` over
+ * the app's records): a commit made on the base by hand, which no gate judged, is never sent. Null = every one is a recorded merge's.
+ * Imported when it runs: forge-resync imports this file.
+ */
+async function unjudgedCommits(root: string, remote: string, tip: string, app: { env: Record<string, string | undefined>; fetch?: MergeOpts["fetch"] }): Promise<string[] | null> {
+  const { mergedRanges, spawn, verifyLocal } = await import("./forge-resync.ts");
+  const v = await verifyLocal(spawn, root, tip, remote, await mergedRanges(root, app.env, app.fetch));
+  return v.ok ? null : v.commits;
+}
+
+/**
+ * Sends `tip` to origin's `refs/heads/<base>`, a fast-forward only: origin's sha must be an ancestor of `tip` (else origin moved
+ * on, and nothing is pushed), and the push has no force form, so git refuses one that is not a fast-forward too.
+ */
+export async function pushMain(root: string, base: string, tip: string, app: { env: Record<string, string | undefined>; fetch?: MergeOpts["fetch"] }): Promise<PushMain> {
+  const remote = await remoteTip(root, base);
+  if (remote === tip || (remote && (await isAncestor(root, tip, remote)))) return { result: "same" };
+  if (remote && !(await isAncestor(root, remote, tip))) return { result: "moved", remote };
+  // what is sent is only what a gate judged: origin's sha is needed to say which commits those are
+  if (!remote) return { result: "failed", reason: `origin の ${base} を読めない（届かないか、枝が無い）` };
+  let stray: string[] | null;
+  try {
+    stray = await unjudgedCommits(root, remote, tip, app);
+  } catch (e) {
+    return { result: "failed", reason: `マージの記録を読めない: ${(e as Error).message.split("\n")[0]}` };
+  }
+  if (stray) return { result: "unjudged", commits: stray };
+  const pushed = await run(root, ["git", "push", "origin", `${tip}:refs/heads/${base}`]);
+  if (pushed.code === 0) return { result: "sent" };
+  // only git's own refusal of a push that is not a fast-forward; a hook's or a rule's `[remote rejected]` is a failure with its reason
+  if (/\((non-fast-forward|fetch first)\)/.test(pushed.stderr)) return { result: "moved", remote: await remoteTip(root, base) };
+  return { result: "failed", reason: pushed.stderr.trim().split("\n")[0] || `git push が exit ${pushed.code}` };
+}
+
+/** How many commits `tip` has that origin's `base` does not, for the message: origin's sha when it answers, else the last known one; `?` when neither is known. */
+async function unsentCount(root: string, base: string, tip: string): Promise<string> {
+  const from = (await remoteTip(root, base)) ?? (await run(root, ["git", "rev-parse", "-q", "--verify", `refs/remotes/origin/${base}`])).stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(from)) return "?";
+  const count = await run(root, ["git", "rev-list", "--count", tip, `^${from}`]);
+  return count.code === 0 ? count.stdout.trim() : "?";
 }
 
 /**
@@ -102,6 +199,8 @@ interface MergeRecord {
   head: string;
   mergedAt: string;
   apart: boolean;
+  /** the workspace keeps the change itself (`localChanges`): its merge goes to origin here, so nothing is left for forge-resync */
+  localChanges: boolean;
   detail: { issue: { body: string } };
   headName: string;
   log: (s: string) => void;
@@ -111,7 +210,7 @@ interface MergeRecord {
 
 /** Records a landed merge on its change (the mark, the closed state) and closes the Tasks it closes; returns what could not be written. */
 async function recordMerge(api: ReturnType<typeof client>, r: MergeRecord): Promise<string[]> {
-  const { n, workspace, tip, base, head, mergedAt, apart, detail, headName, log, marked } = r;
+  const { n, workspace, tip, base, head, mergedAt, apart, localChanges, detail, headName, log, marked } = r;
   const left: string[] = [];
   try {
     // which commits are this change's: forge-resync sends the local merges only when every commit is named by such a record
@@ -123,8 +222,8 @@ async function recordMerge(api: ReturnType<typeof client>, r: MergeRecord): Prom
   }
   // in a GitHub workspace the Tasks are closed once GitHub's main has the commits (forge-resync.ts --report): a close
   // kept here would be sent as soon as GitHub is back, before the code
-  if (apart) log(`閉じる Task（${closedBy(0, detail.issue.body, headName).map((t) => `#${t}`).join(", ") || "無し"}）は、GitHub の main に入ってから forge-resync.ts --report が閉じる`);
-  for (const t of apart ? [] : closedBy(n, detail.issue.body, headName)) {
+  if (apart && !localChanges) log(`閉じる Task（${closedBy(0, detail.issue.body, headName).map((t) => `#${t}`).join(", ") || "無し"}）は、GitHub の main に入ってから forge-resync.ts --report が閉じる`);
+  for (const t of apart && !localChanges ? [] : closedBy(n, detail.issue.body, headName)) {
     try {
       // its Status with it: a closed Task left In review on the board reads as not done
       await api("PATCH", `/${t}`, { workspaceId: workspace, state: "CLOSED", fields: { Status: "Done" } });
@@ -194,7 +293,7 @@ async function recordOnly(n: number, r: { tip: string; head: string }, cwd: stri
   // when the base moved, not when the record was written again: the rebased tip's committer date
   const mergedAt = new Date((await sh(["git", "-C", root, "log", "-1", "--format=%cI", r.tip])).trim()).toISOString();
   const marked = detail.comments.some((c) => c.body.trim() === localMergeMark(r.tip, judged).trim());
-  const left = await recordMerge(api, { n, workspace, tip: r.tip, base: judged, head: r.head, mergedAt, apart, detail, headName: change.head, log, marked });
+  const left = await recordMerge(api, { n, workspace, tip: r.tip, base: judged, head: r.head, mergedAt, apart, localChanges: detail.localChanges === true, detail, headName: change.head, log, marked });
   if (left.length) {
     err(`記録が残った: ${left.join(" / ")}`);
     return 1;
@@ -203,10 +302,55 @@ async function recordOnly(n: number, r: { tip: string; head: string }, cwd: stri
   return 0;
 }
 
+/**
+ * `--push [--base main]`: sends the local merges origin lacks (`landedTip`: what the merges of this workspace landed on) the same
+ * way a merge does (`pushMain`). Only a workspace that keeps its changes by the setting `localChanges`. 0 = sent or nothing to
+ * send / 1 = origin moved on (nothing pushed) / 2 = not run (the setting is off, no base, the app not reached) / 3 = not sent.
+ */
+async function pushLanded(rest: string[], cwd: string, o: MergeOpts, log: (s: string) => void, err: (s: string) => void): Promise<number> {
+  const base = rest.length === 0 ? "main" : rest.length === 2 && rest[0] === "--base" ? rest[1]! : undefined;
+  if (!base) return err(USAGE), 2;
+  let root: string;
+  let workspaceId: string;
+  let on: boolean;
+  try {
+    root = (await run(cwd, ["git", "rev-parse", "--show-toplevel"])).stdout.trim();
+    workspaceId = o.env.BACKLOG_WORKSPACE ?? "";
+    if (!workspaceId) throw new Error("BACKLOG_WORKSPACE が無い（アプリの Task の中で実行する）");
+    const appBase = (o.env.BACKLOG_URL ?? "").replace(/\/api\/backlog\/?$/, "");
+    const res = await (o.fetch ?? fetch)(`${appBase}/api/workspaces`, { headers: { authorization: `Bearer ${appKey(o.env)}` } });
+    const list = (await res.json()) as Array<{ id: string; path?: string; localChanges?: boolean }>;
+    if (!res.ok || !Array.isArray(list)) throw new Error(`アプリの答え ${res.status}`);
+    const ws = list.find((w) => w.id === workspaceId);
+    on = ws?.localChanges === true;
+    // the setting is that workspace's: only its repository (its checkout or a worktree of it) is sent
+    const common = async (dir: string) => (await run(dir, ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout.trim();
+    if (on && (!ws?.path || (await common(ws.path)) !== (await common(root)))) throw new Error(`ここ（${root}）は Workspace ${workspaceId} のリポジトリではない`);
+  } catch (e) {
+    err(`判定できなかった: ${(e as Error).message}。何も送っていない`);
+    return 2;
+  }
+  if (!on) return err("この Workspace は変更をアプリに持っていない（設定「変更の道」がオフ）。local-merge.ts --push は送らない"), 2;
+  const landed = landedTip(root, base);
+  if (!landed) return err(`${base} が無い。何も送っていない`), 2;
+  const sent = await pushMain(root, base, landed.sha, o);
+  if (sent.result === "unjudged") return err(`${base} に判定を通っていないコミットがある（${sent.commits.join(" / ")}）。送らない`), 1;
+  if (sent.result === "same" || sent.result === "sent") {
+    log(sent.result === "same" ? `未送信なし（origin の ${base} は ${landed.sha} まで届いている）` : `origin の ${base} に送った ${landed.sha}`);
+    const left = await markSent(root, client(o.env, o.fetch ?? fetch), workspaceId, base, landed.sha);
+    if (left.length) return err(`送った。印の更新が残った: ${left.join(" / ")}`), 1;
+    return 0;
+  }
+  if (sent.result === "moved") return err(`origin の ${base} が外で進んだ（origin ${sent.remote ?? "?"} / このマシン ${landed.sha}）。上書きしない`), 1;
+  err(`未送信 ${await unsentCount(root, base, landed.sha)} コミット（${sent.reason}）。次のマージか bun scripts/local-merge.ts --push で送る`);
+  return 3;
+}
+
 /** The command: 0 = merged and every state written / 1 = stopped (nothing changed), or the app's update failed after the merge / 2 = not judged. */
 export async function main(args: string[], cwd: string, o: MergeOpts): Promise<number> {
   const log = o.log ?? console.log;
   const err = o.err ?? console.error;
+  if (args[0] === "--push") return pushLanded(args.slice(1), cwd, o, log, err);
   const n = Number(args[0]);
   const rest = args.slice(1);
   const record = rest[0] === "--record" && rest[2] === "--reviewed" && rest.length === 4 && rest.slice(1).every((a, i) => i % 2 === 1 || /^[0-9a-f]{40}$/.test(a)) ? { tip: rest[1]!, head: rest[3]! } : undefined;
@@ -247,6 +391,7 @@ export async function main(args: string[], cwd: string, o: MergeOpts): Promise<n
   const apart = records.service !== "switchboard";
 
   const git = (...a: string[]) => sh(["git", "-C", root, ...a]);
+  // the setting keeps the change here (`localChanges`): the origin is then what the merge goes to, and GitHub is not asked
   const { head: headName, base: baseName } = detail.issue.change;
   const { head, base } = detail.changeRefs as { head: string; base: string };
   const workspace = detail.workspaceId;
@@ -256,7 +401,7 @@ export async function main(args: string[], cwd: string, o: MergeOpts): Promise<n
   }
   const api = client(o.env, o.fetch ?? fetch);
   // a change that stands in for a pull request is merged here only while GitHub cannot be used, as the app sees it now
-  if (apart) {
+  if (apart && !detail.localChanges) {
     let outage: { unusable?: boolean; detail?: string; reason?: string };
     try {
       outage = (await api("GET", `/outage?workspaceId=${encodeURIComponent(workspace)}`)) as typeof outage;
@@ -285,6 +430,15 @@ export async function main(args: string[], cwd: string, o: MergeOpts): Promise<n
     err(`${baseName} を checkout している作業ツリー（${baseTree}）に未コミットの変更がある。何も変えていない`);
     return 1;
   }
+  // the setting: origin's base must not be ahead of the base judged (what would be overwritten, were the push forced)
+  if (detail.localChanges) {
+    const remote = await remoteTip(root, baseName);
+    if (remote && !(await isAncestor(root, remote, base))) {
+      err(`origin の ${baseName} が外で進んだ（origin ${remote} / このマシン ${base}）。上書きしない`);
+      err("何も変えていない（origin に入っているコミットを取り込んでから判定し直す）");
+      return 1;
+    }
+  }
 
   // the rebase, apart from every worktree of the person's
   const cache = o.cache ?? join(homedir(), ".cache");
@@ -302,8 +456,8 @@ export async function main(args: string[], cwd: string, o: MergeOpts): Promise<n
     }
     tip = (await sh(["git", "-C", dir, "rev-parse", "HEAD"])).trim();
   } finally {
-    await git("worktree", "remove", "--force", dir).catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
+    await git("worktree", "prune").catch(() => undefined);
   }
 
   // the base to the new tip: only from the base that was judged (one that moved since is not overwritten)
@@ -315,7 +469,7 @@ export async function main(args: string[], cwd: string, o: MergeOpts): Promise<n
     return 1;
   }
   log(`${baseName}: ${base.slice(0, 7)} → ${tip.slice(0, 7)}（${headName} のコミットを rebase で並べた）`);
-  if (toLanding) log(`${landingRef(baseName)} に置いた。枝 ${baseName} とその作業ツリーは動かしていない（GitHub へは forge-resync.ts、作業ツリーはそのあと ops-kit pull-main）`);
+  if (toLanding) log(`${landingRef(baseName)} に置いた。枝 ${baseName} とその作業ツリーは動かしていない（${detail.localChanges ? "origin へはこのあと送る" : "GitHub へは forge-resync.ts"}、作業ツリーはそのあと ops-kit pull-main）`);
 
   // from here the base has moved: what fails is said with what is left, and the base stays
   const left: string[] = [];
@@ -330,13 +484,36 @@ export async function main(args: string[], cwd: string, o: MergeOpts): Promise<n
     left.push(`枝 ${headName} の削除（${(e as Error).message.split("\n")[0]}）`);
   }
   const mergedAt = (o.now ?? (() => new Date()))().toISOString();
-  left.push(...(await recordMerge(api, { n, workspace, tip, base, head, mergedAt, apart, detail, headName, log })));
+  left.push(...(await recordMerge(api, { n, workspace, tip, base, head, mergedAt, apart, localChanges: detail.localChanges === true, detail, headName, log })));
+  // the setting: the base goes to origin after the record, as a fast-forward. A refusal keeps the merge (it is said, not taken back)
+  let code = 0;
+  if (detail.localChanges) {
+    const sent = await pushMain(root, baseName, tip, o);
+    if (sent.result === "unjudged") {
+      err(`${baseName} に判定を通っていないコミットがある（${sent.commits.join(" / ")}）。origin には送らない。${baseName} は ${tip.slice(0, 7)} のまま（マージは取り消していない）`);
+      code = 1;
+    } else if (sent.result === "moved") {
+      err(`origin の ${baseName} が外で進んだ（origin ${sent.remote ?? "?"} / このマシン ${tip}）。上書きしない。${baseName} は ${tip.slice(0, 7)} のまま（マージは取り消していない）`);
+      code = 1;
+    } else if (sent.result === "failed") {
+      err(`未送信 ${await unsentCount(root, baseName, tip)} コミット（${sent.reason}）。次のマージか bun scripts/local-merge.ts --push で送る`);
+      code = 3;
+    } else {
+      if (sent.result === "sent") log(`origin の ${baseName} に送った ${tip}`);
+      left.push(...(await markSent(root, api, workspace, baseName, tip)));
+      // the work branch on origin goes once origin's base has the judged commits, only at the judged head
+      if ((await remoteTip(root, headName)) === head) {
+        const gone = await run(root, ["git", "push", "origin", "--delete", headName]);
+        if (gone.code !== 0) left.push(`origin の枝 ${headName} の削除（${gone.stderr.trim().split("\n")[0] || `exit ${gone.code}`}）`);
+      }
+    }
+  }
   if (left.length) {
     err(`${baseName} は入った。状態の更新が残った: ${left.join(" / ")}`);
     return 1;
   }
   log(`変更 #${n} をマージした（${tip}）`);
-  return 0;
+  return code;
 }
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2), process.cwd(), { env: process.env }));
