@@ -404,7 +404,7 @@ export function Compose(props: {
   };
 
   return (
-    <section className="card compose" data-compose>
+    <section className="card compose" data-compose data-keyboard-area>
       <div className="row head">
         <h5>{t(home.newTaskHeading)}</h5>
         <span className="hint">{t(home.shortcutsHint)}</span>
@@ -466,7 +466,7 @@ export function Compose(props: {
         {!cloud && <AttachmentBar items={attach.items} onRemove={attach.remove} busy={attach.busy} />}
         {props.capture && !cloud && <CaptureRow disabled={locked} onCapture={() => void capture()} />}
       </div>
-      <div className="row">
+      <div className="row" data-keyboard-end>
         <div className="runners">
           {listedRunners(props.health?.runners).map((r) => {
             const ok = props.runnerOk.has(r);

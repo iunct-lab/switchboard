@@ -1,7 +1,7 @@
 /**
  * Every screen, photographed on a phone held upright and on a PC: run after `bun run --cwd apps/web build`.
  *
- *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--scope <workspaceId>] [--widths phone,phone-short,pc] [--max-frames 8]
+ *   bun scripts/screens-audit.ts [--home <dir>] [--out <dir>] [--screens home,backlog-queue,…] [--scope <workspaceId>] [--widths phone,phone-short,pc,phone-keyboard,pixel7,pixel7-keyboard] [--max-frames 8]
  *
  * A candidate daemon (SWITCHBOARD_CANDIDATE=1: nothing it holds is sent or resumed; no runner; a gh that answers
  * nothing, so the stored backlog only) runs on a copy of the data: `--home` names a SWITCHBOARD_HOME to use as it is;
@@ -14,18 +14,24 @@
  * is wrong whatever it looks like (`judge`): elements reaching past the right edge, and text squeezed into a column
  * of one character; and rows a bar (`header`) takes beyond what its items need (`extraRows`), the header measured
  * once more per width with 新しい版 in it (`<width>-header-new-version.png`). The rest is for a person to look at — open the pictures. CHROME_BIN overrides Chrome.
+ * Not in the default: `phone-keyboard` (390×844 with the visible area 450 while the keyboard is up), `pixel7` (412×915) and
+ * `pixel7-keyboard` (412×915, visible 521). A keyboard size shoots only the screens with a field (`Screen.focus`), once, as the visible area.
  */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { taskLane } from "../packages/protocol/src/index.ts";
 import { join, resolve } from "node:path";
 
-export type Width = "phone" | "phone-short" | "pc";
-export const WIDTHS: Record<Width, { width: number; height: number; mobile: boolean }> = {
+export type Width = "phone" | "phone-short" | "phone-keyboard" | "pc" | "pixel7" | "pixel7-keyboard";
+/** `visibleHeight`: the keyboard is up, so the visible area is this tall and the page keeps its height (an estimate of an iPhone's keyboard and toolbar, not measured on a device). */
+export const WIDTHS: Record<Width, { width: number; height: number; mobile: boolean; visibleHeight?: number }> = {
   phone: { width: 390, height: 844, mobile: true },
   // 664 = 844 less the browser's toolbars (an estimate, not measured on a device); the short height a phone's browser leaves
   "phone-short": { width: 390, height: 664, mobile: true },
+  "phone-keyboard": { width: 390, height: 844, mobile: true, visibleHeight: 450 },
   pc: { width: 1280, height: 900, mobile: false },
+  pixel7: { width: 412, height: 915, mobile: true },
+  "pixel7-keyboard": { width: 412, height: 915, mobile: true, visibleHeight: 521 },
 };
 
 /** A screen: its path, and the Backlog layout to keep before it opens (the 表示 is kept in the browser). */
@@ -39,6 +45,8 @@ export interface Screen {
   under?: string;
   /** The pinned reports are taken off on the copy before this screen opens (the screen shows none; the copy is disposable). */
   clearPins?: boolean;
+  /** The field (a selector) the keyboard is up for: a keyboard size focuses it before the picture. */
+  focus?: string;
 }
 
 /** Whether `--screens` picks the screen (by its name, or by the screen it sits under). */
@@ -78,9 +86,9 @@ const OPEN_PINNED_PAGE = afterRows(".insights-band-item", "const first = documen
 /** The header's screens and the Backlog's three layouts; `issue` is the page of the open PBI with the most comments; `task` opens the newest stage Task (`taskId`), `task-now` the newest Task that waits on the person or is on hold (`nowTaskId`; it opens on 「いま」). */
 export function screens(taskId: string | null, nowTaskId: string | null = null, issue: { workspaceId: string; number: number } | null = null): Screen[] {
   return [
-    { name: "home", path: "/" },
+    { name: "home", path: "/", focus: ".compose textarea" },
     { name: "rail", path: "/", prepare: OPEN_LIST },
-    ...(taskId ? [{ name: "task", path: `/task/${taskId}` }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
+    ...(taskId ? [{ name: "task", path: `/task/${taskId}`, focus: ".composer textarea" }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
     ...(nowTaskId ? [{ name: "task-now", path: `/task/${nowTaskId}` }] : []),
     { name: "ledger", path: "/ledger" },
     { name: "insights", path: "/insights", clearPins: true },
@@ -154,6 +162,27 @@ export function openSteps(s: Screen, base: string): Step[] {
   ];
 }
 
+/**
+ * Added to every document before its own scripts, for a keyboard size: the visible area's height is `window.__vvH` once a
+ * keyboard step sets it (before that, the browser's own), and its scale is 1. A new document gets it again; it is removed before the next width.
+ */
+export const VISUAL_VIEWPORT_OVERRIDE = `(() => { const native = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get; Object.defineProperty(VisualViewport.prototype, 'height', { configurable: true, get() { return window.__vvH ?? native.call(this); } }); Object.defineProperty(VisualViewport.prototype, 'scale', { configurable: true, get() { return 1; } }); })()`;
+
+/**
+ * The keyboard coming up on a phone, in the order iOS does it: the page is loaded at its full height, the field is focused
+ * and scrolled to the bottom of the page, then the visible area shrinks to `visible` px and the browser says so (`resize`).
+ * `apps/web/src/keyboard.ts` takes the state from that event. Whether the state came up is recorded in the line (a field whose
+ * group is already inside the visible area keeps its layout, by design), not taken as a failure.
+ */
+export function keyboardSteps(field: string, visible: number): Step[] {
+  const sel = JSON.stringify(field);
+  return [
+    { prepare: afterRows(field, `const el = document.querySelector(${sel}); if (!el) throw new Error('the field is not on the page'); el.focus(); el.scrollIntoView({ block: 'end' }); await new Promise((r) => setTimeout(r, 300)); if (document.activeElement !== el) throw new Error('the field did not take the focus');`), settle: 300 },
+    // a field whose group is already inside the visible area keeps its layout (keyboard.ts): that is recorded, not failed
+    { prepare: `(() => { window.__vvH = ${visible}; visualViewport.dispatchEvent(new Event('resize')); window.__kb = document.documentElement.dataset.keyboard !== undefined; })()`, settle: 300 },
+  ];
+}
+
 /** The screen the header is pictured on (the first one pictured at this width; one left out is not) and how to open it; null when none was pictured. */
 export function headerPlan(list: Screen[], unprepared: string[], w: Width, base: string): { screen: Screen; steps: Step[] } | null {
   const screen = list.find((s) => !unprepared.includes(`${w} ${s.name}`));
@@ -188,7 +217,7 @@ export function parseArgs(argv: string[]): Args {
     }
     else if (flag === "--widths") {
       const ws = value.split(",").filter(Boolean);
-      for (const w of ws) if (!(w in WIDTHS)) throw new Error(`unknown width: ${w} (phone, phone-short, pc)`);
+      for (const w of ws) if (!(w in WIDTHS)) throw new Error(`unknown width: ${w} (${Object.keys(WIDTHS).join(", ")})`);
       args.widths = ws as Width[];
     } else throw new Error(`unknown flag: ${flag}`);
     i++;
@@ -402,7 +431,7 @@ async function main() {
       else if (m.method === "Fetch.requestPaused")
         ws!.send(JSON.stringify({ id: ++seq, method: "Fetch.fulfillRequest", params: { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "application/json" }], body: Buffer.from(JSON.stringify(release)).toString("base64") } }));
     };
-    const call = (method: string, params: object = {}) => new Promise<EvaluateAnswer & { result?: { data?: string } }>((r) => { const id = ++seq; pending.set(id, r); ws!.send(JSON.stringify({ id, method, params })); });
+    const call = (method: string, params: object = {}) => new Promise<EvaluateAnswer & { result?: { data?: string; identifier?: string } }>((r) => { const id = ++seq; pending.set(id, r); ws!.send(JSON.stringify({ id, method, params })); });
     // an expression that throws is an error here, not an empty result (a prepared screen's is caught by `openScreen` below, which returns its first line; the screen loop and the header each print that line and leave the picture out; any other ends the audit)
     const evaluate = async <T>(expression: string) => evaluateValue<T>(await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }));
     // opens a screen by its steps; a `prepare` that throws is a state that cannot come up on this data (a bundle hold standing, too few PBIs): its first line comes back and nothing is measured as if it had
@@ -425,9 +454,16 @@ async function main() {
       const size = WIDTHS[w];
       await call("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.mobile });
       await call("Emulation.setTouchEmulationEnabled", { enabled: size.mobile });
+      // a keyboard size: the visible area's height and scale come from the override on every new document (removed below)
+      const visible = size.visibleHeight;
+      const override = visible !== undefined ? (await call("Page.addScriptToEvaluateOnNewDocument", { source: VISUAL_VIEWPORT_OVERRIDE })).result?.identifier : undefined;
       for (const s of list) {
+        if (visible !== undefined && !s.focus) {
+          console.log(`${w} ${s.name}: キーボードが出る状態は入力欄のある画面（home・task）だけなので撮らない`);
+          continue;
+        }
         if (s.clearPins) await clearPins(base);
-        const why = await openScreen(openSteps(s, base));
+        const why = await openScreen(visible !== undefined && s.focus ? [...openSteps(s, base), ...keyboardSteps(s.focus, visible)] : openSteps(s, base));
         if (why !== null) {
           console.log(`${w} ${s.name}: 用意できなかったので撮らない（${why}）`);
           unprepared.push(`${w} ${s.name}`);
@@ -435,6 +471,14 @@ async function main() {
         }
         const verdict = judge(await evaluate<Box[]>(MEASURE), size.width);
         const extra = ((await evaluate<Band[]>(MEASURE_BANDS)) ?? []).reduce((n, b) => n + extraRows(b), 0);
+        if (visible !== undefined) {
+          // the keyboard is up: the picture is the visible area only, from the top (the page keeps its height under it, and is not scrolled)
+          const shot = await call("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: size.width, height: visible, scale: 1 } });
+          await Bun.write(join(out, `${w}-${s.name}-0.png`), Buffer.from(shot.result!.data!, "base64"));
+          const entered = (await evaluate<boolean>("window.__kb === true")) === true;
+          console.log(`${w} ${s.name}: はみ出し ${verdict.overflow} / 1 字幅の縦書き ${verdict.squeezed} / 帯の余分な段 ${extra} / 1 枚（見えている範囲 ${visible} px、${entered ? "キーボードの並びに入った" : "並びは変えない（入力欄とその行が見えている範囲の中にある）"}）`);
+          continue;
+        }
         const sc = await evaluate<{ sh: number; ch: number }>(SCROLLER);
         const needed = frameCount(sc?.sh ?? size.height, sc?.ch ?? size.height, Number.MAX_SAFE_INTEGER);
         const frames = Math.min(needed, args.maxFrames);
@@ -446,9 +490,11 @@ async function main() {
         }
         console.log(`${w} ${s.name}: はみ出し ${verdict.overflow} / 1 字幅の縦書き ${verdict.squeezed} / 帯の余分な段 ${extra} / ${frames} 枚${needed > frames ? `（全体は ${needed} 枚分。--max-frames ${needed} で全部）` : ""}`);
       }
+      if (override) await call("Page.removeScriptToEvaluateOnNewDocument", { identifier: override });
       // the header once more with 新しい版 in it (the screens' own answer has none): its rows and a picture
-      // on a screen that was pictured at this width (one left out above is not shown here either)
-      const plan = headerPlan(list, unprepared, w, base);
+      // on a screen that was pictured at this width (one left out above is not shown here either). Not at a keyboard size:
+      // the keyboard hides the header, so its rows are not the header's
+      const plan = visible === undefined ? headerPlan(list, unprepared, w, base) : null;
       if (plan) {
         release = RELEASE_WITH_NEW_VERSION;
         try {

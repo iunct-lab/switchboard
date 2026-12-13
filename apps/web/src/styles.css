@@ -38,7 +38,15 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .hint b { color: var(--ink2); font-weight: 500; }
 
 /* a column, not a fixed 3-row grid: banners between the chrome and the body used to take the body's row and push it out of view */
-.app { height: 100%; display: flex; flex-direction: column; }
+.app { height: var(--app-height, 100%); display: flex; flex-direction: column; }
+/* while the keyboard is up (keyboard.ts), the phone layout's bars the keyboard leaves no room for go; they come back when
+   it closes. Phones only (the same query as the phone layout below): in the wider grid the rail is a column, and hiding it
+   would drop the main column into the rail's 220px track. The open 一覧 is the rail itself (its search box takes the keyboard),
+   so it stays. The open Brief, fixed under the header, then starts at the top. */
+@media (max-width: 767px), (max-height: 480px) and (pointer: coarse) {
+  html[data-keyboard] .chrome, html[data-keyboard] .scope-band.bottom, html[data-keyboard] .rail:not(.open), html[data-keyboard] .statusbar { display: none; }
+  html[data-keyboard] .body > .side.open { top: 0; }
+}
 .app > * { flex: none; }
 .app > .body { flex: 1; min-height: 0; }
 .chrome { position: relative; height: 36px; background: var(--chrome); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 14px; padding: 0 12px; font-size: 12px; }
@@ -831,9 +839,9 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .term-keys { display: flex; gap: 4px; overflow-x: auto; flex: none; }
   .term-keys button { flex: none; min-width: 40px; min-height: 40px; }
   .terminal-host { min-height: 160px; }
-  /* A Task's terminal is a fixed 40svh (the phone's keyboard covers about 44% and does not shrink the layout), so the row of keys under it stays above the keyboard. */
+  /* A Task's terminal is 40% of the app's height: the app takes the visible height while the keyboard is up (keyboard.ts), so the row of keys under it stays above the keyboard. */
   .main.task .terminal-pane { flex: none; }
-  .main.task .terminal-host { flex: none; height: 40svh; }
+  .main.task .terminal-host { flex: none; height: calc(var(--app-height, 100svh) * .4); }
   .rail-approvals, .rail-tasks { margin: 0; flex: 1; min-height: 44px; }
   .ask-facts { grid-template-columns: minmax(0, 1fr); }
   .ask-fact dd { margin-bottom: 4px; }

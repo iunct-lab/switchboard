@@ -105,7 +105,7 @@ export function Terminal(props: { target: TerminalTarget; teleport?: boolean; on
   }, [key, props.teleport, session]);
 
   return (
-    <div className="terminal">
+    <div className="terminal" data-keyboard-area>
       <div className="terminal-host" ref={host} />
       <div className="term-keys">
         {TERM_KEYS.map((k) => (

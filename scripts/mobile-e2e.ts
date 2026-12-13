@@ -310,6 +310,119 @@ try {
     results[label] = { sideways: sideways.over, started: text };
   }
 
+  // The keyboard is up: the page keeps its height and only the visible area shrinks (iOS), here to 450px. The app takes
+  // the visible height and the bars the keyboard leaves no room for go; the composer and its send button stay in view.
+  // Entering the state with a composer that is already in view changes nothing (the layout and the conversation's place stay).
+  {
+    const label = "keyboard 390x844";
+    await size(390, 844, true);
+    await tap(`document.querySelector('.rail-tasks')`, true);
+    await until(() => visible(".rail-list"), `${label}: the list opens`);
+    await tap(railTask("mobile-a"), true);
+    await until(async () => (await heading()) === "mobile-a" && !(await visible(".rail-list")), `${label}: mobile-a opens`);
+    // The visible area as iOS reports it: the prototype's height and offsetTop are replaced, then a resize is dispatched.
+    const setVisibleArea = (height: number, offsetTop = 0) => evaluate(`(() => {
+      const proto = VisualViewport.prototype;
+      window.__origVV ??= { height: Object.getOwnPropertyDescriptor(proto, 'height'), offsetTop: Object.getOwnPropertyDescriptor(proto, 'offsetTop') };
+      Object.defineProperty(proto, 'height', { configurable: true, get: () => ${height} });
+      Object.defineProperty(proto, 'offsetTop', { configurable: true, get: () => ${offsetTop} });
+      window.visualViewport.dispatchEvent(new Event('resize'));
+    })()`);
+    const restoreVisibleArea = () => evaluate(`(() => {
+      const o = window.__origVV;
+      Object.defineProperty(VisualViewport.prototype, 'height', o.height);
+      Object.defineProperty(VisualViewport.prototype, 'offsetTop', o.offsetTop);
+      window.visualViewport.dispatchEvent(new Event('resize'));
+    })()`);
+    // The temporary home's banner (this run's daemon, not a real instance) takes 137px of the screen: hidden while measuring, as workspace-terminal-e2e does.
+    const hideBanners = (hide: boolean) => evaluate(`[...document.querySelectorAll('.banner')].forEach((b) => (b.style.display = ${hide ? "'none'" : "''"}))`);
+    await hideBanners(true);
+    const BARS = [".chrome", ".scope-band.bottom", ".rail", ".statusbar"];
+    const shownBars = () => evaluate(`[${BARS.map((s) => JSON.stringify(s)).join(",")}].filter((s) => !!document.querySelector(s)?.checkVisibility())`) as Promise<string[]>;
+    const keyboardOn = () => evaluate(`document.documentElement.hasAttribute('data-keyboard')`) as Promise<boolean>;
+    const appHeight = () => evaluate(`document.querySelector('.app').getBoundingClientRect().height`) as Promise<number>;
+    /** The task screen's composer and send button against the visible area (bottom ≤ 450 and below the task's head), and the conversation's visible height. */
+    const taskLayout = () => evaluate(`(() => {
+      const main = document.querySelector('.main.task').getBoundingClientRect();
+      const top = document.querySelector('.task-head').getBoundingClientRect().bottom;
+      const ta = document.querySelector('.composer textarea').getBoundingClientRect();
+      const send = [...document.querySelectorAll('.composer button.pri')].pop().getBoundingClientRect();
+      const conv = document.querySelector('.transcript').getBoundingClientRect();
+      const inside = (r) => r.bottom <= 450 && r.bottom <= main.bottom && r.top >= top;
+      return { textareaBottom: ta.bottom, sendBottom: send.bottom, inside: inside(ta) && inside(send), conversation: Math.round(Math.min(conv.bottom, ta.top) - Math.max(conv.top, top)) };
+    })()`) as Promise<{ textareaBottom: number; sendBottom: number; inside: boolean; conversation: number }>;
+
+    // 1, 3: the keyboard opens with the composer focused (the tap focuses it, as a phone does).
+    const barsBefore = await shownBars();
+    await tap(`document.querySelector('.composer textarea')`, true);
+    await setVisibleArea(450);
+    await Bun.sleep(200); // the asserts below say what the app did (no wait that would hide the numbers)
+    // no scrolling here: the field was focused at the full height, and the app itself must bring its send button back into view
+    const open = await taskLayout();
+    assert(open.inside, `${label}: the composer or the send button is not in the visible area: ${JSON.stringify(open)}`);
+    assert(open.conversation >= 120, `${label}: the conversation is ${open.conversation}px tall, under 120`);
+    assert((await appHeight()) === 450, `${label}: the app is ${await appHeight()}px, not 450`);
+    const barsOpen = await shownBars();
+    assert(barsOpen.length === 0, `${label}: bars still shown with the keyboard up: ${JSON.stringify(barsOpen)} (were ${JSON.stringify(barsBefore)})`);
+
+    // 4: the keyboard closes: the app is the whole screen again and the bars come back.
+    await restoreVisibleArea();
+    await until(async () => !(await keyboardOn()), `${label}: the keyboard closes`);
+    assert((await appHeight()) === 844, `${label}: the app is ${await appHeight()}px after the keyboard closes, not 844`);
+    assert(JSON.stringify(await shownBars()) === JSON.stringify(barsBefore), `${label}: bars after closing ${JSON.stringify(await shownBars())}, before ${JSON.stringify(barsBefore)}`);
+
+    // 6: a composer already in the visible area keeps the layout and the conversation's place when the keyboard opens.
+    await tap(`document.querySelector('.composer textarea')`, true);
+    const seen = await taskLayout();
+    const scrollBefore = await evaluate(`document.querySelector('.transcript').scrollTop`) as number;
+    // the gate reads the whole composer (its buttons under the box), so the visible area must reach its bottom
+    const groupBottom = await evaluate(`document.querySelector('.composer').getBoundingClientRect().bottom`) as number;
+    const offsetTop = Math.max(0, Math.ceil(groupBottom - 700 + 5));
+    await setVisibleArea(700, offsetTop);
+    await Bun.sleep(200);
+    assert(!(await keyboardOn()), `${label}: the composer is in view (bottom ${groupBottom} ≤ ${offsetTop + 700}) but the layout changed`);
+    assert((await appHeight()) === 844, `${label}: the app changed height to ${await appHeight()}`);
+    assert((await evaluate(`document.querySelector('.transcript').scrollTop`) as number) === scrollBefore, `${label}: the conversation scrolled`);
+    await restoreVisibleArea();
+    results[label] = { textareaBottom: open.textareaBottom, sendBottom: open.sendBottom, conversation: open.conversation, bars: barsOpen, inViewKeeps: true };
+
+    // 2: Home's new-task form: its composer and 今すぐ始める are in the visible area (scrolled to, if need be).
+    await tap(`[...document.querySelectorAll('.tabs button')].find(b => b.textContent === 'Home')`, true);
+    await until(() => evaluate(`!!document.querySelector('.main.home .compose textarea')`), `${label}: Home opens`);
+    // Home's runner row grows once its data arrives (about 150ms after it opens): wait for the form's height to hold, so a
+    // late reflow unrelated to the keyboard does not move the start row after the app has scrolled it into view.
+    let formHeight = -1;
+    let heldSince = Date.now();
+    await until(async () => {
+      const h = await evaluate(`document.querySelector('.compose').getBoundingClientRect().height`) as number;
+      if (h !== formHeight) { formHeight = h; heldSince = Date.now(); }
+      return Date.now() - heldSince >= 600;
+    }, `${label}: Home's form settles`);
+    await tap(`document.querySelector('.compose textarea')`, true);
+    await setVisibleArea(450);
+    await Bun.sleep(200); // the state is set only when the start row is out of view (keyboard.ts), and then the app scrolls it back: either way the two must be in view below, without scrolling here (1px: scrollIntoView rounds the scroll offset to whole pixels, so the button can end 0.36px below the scroller)
+    const home = await evaluate(`(() => { const ta = document.querySelector('.compose textarea').getBoundingClientRect(); const go = document.querySelector('.compose > .row > button.pri').getBoundingClientRect(); return { kb: document.documentElement.hasAttribute('data-keyboard'), mainBottom: document.querySelector('.main.home').getBoundingClientRect().bottom, app: document.querySelector('.app').getBoundingClientRect().height, textareaBottom: ta.bottom, goBottom: go.bottom, inside: ta.bottom <= 450 && go.bottom <= 450 + 1 && go.bottom <= document.querySelector('.main.home').getBoundingClientRect().bottom + 1 && ta.top >= 0 }; })()`) as { textareaBottom: number; goBottom: number; inside: boolean };
+    assert(home.inside, `${label}: Home's composer or 今すぐ始める is not in the visible area: ${JSON.stringify(home)}`);
+    await restoreVisibleArea();
+    results[`${label} home`] = home;
+
+    // The open 一覧 is the rail itself: typing in its search box keeps it (the keyboard hides only the closed rail's buttons).
+    await tap(`document.querySelector('.rail-tasks')`, true);
+    await until(() => visible(".rail-list"), `${label}: the list opens`);
+    await evaluate(`document.querySelector('.rail-search').focus()`);
+    // below the box's bottom, so the keyboard state is entered (with few Tasks the box sits above 450)
+    const boxBottom = await evaluate(`document.querySelector('.rail-search').getBoundingClientRect().bottom`) as number;
+    await setVisibleArea(Math.min(450, Math.floor(boxBottom) - 10));
+    await Bun.sleep(200);
+    const search = await evaluate(`(() => { const e = document.querySelector('.rail-search'); return { kb: document.documentElement.hasAttribute('data-keyboard'), shown: e.checkVisibility(), bottom: e.getBoundingClientRect().bottom }; })()`) as { kb: boolean; shown: boolean; bottom: number };
+    assert(search.kb && search.shown, `${label}: the open list's search box is hidden with the keyboard up: ${JSON.stringify(search)}`);
+    await restoreVisibleArea();
+    await tap(`document.querySelector('.rail-tasks')`, true);
+    await until(async () => !(await visible(".rail-list")), `${label}: the list closes`);
+    results[`${label} list search`] = search;
+    await hideBanners(false);
+  }
+
   // Knowledge: the list, the note and its details one under another; a note picked from the list can be read.
   for (const [width, height] of [[390, 844], [844, 390]] as const) {
     const label = `knowledge ${width}x${height}`;
