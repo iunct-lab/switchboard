@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "./cli.ts";
-import { arbiterPrompt, checkRulings, NOTE_ROW_SHAPES, RULINGS_HEADING, VIEWPOINTS_HEADING } from "./review-arbiter.ts";
+import { arbiterPrompt, checkRulings, NOTE_ROW_SHAPES, RULINGS_HEADING, roundOutputs, VIEWPOINTS_HEADING } from "./review-arbiter.ts";
 
 const ok = `${RULINGS_HEADING}\n- [implementer] \`a.ts:1\` — rule: README Design rules\n\n${VIEWPOINTS_HEADING}\n- error paths — covered\n`;
 
 describe("review-arbiter prompt", () => {
   test("one round: material only, viewpoints, rule-based ruling, implementer when no rule, the two sections, the sides, and Not fixed: is not ruled on", () => {
-    const p = arbiterPrompt();
+    const p = arbiterPrompt(["claude.md", "attack.md"]);
     for (const f of ["handled.md", "viewpoints.md", "tests/", "pbi.md", "design-rules.md", "docs/design", "_review/exhaust.md"]) expect(p).toContain(f);
     expect(p).toContain("do not read the whole diff");
     expect(p).toContain("rule for the implementer and write `none`");
@@ -26,6 +26,31 @@ describe("review-arbiter prompt", () => {
     expect(p).toContain("for display only");
     // there is no second round
     for (const gone of ["fix.range-diff", "[fixed", "second and last round"]) expect({ gone, found: p.includes(gone) }).toEqual({ gone, found: false });
+  });
+});
+
+describe("review-arbiter round outputs", () => {
+  test("roundOutputs names the files whose first non-empty line is ### Findings, in name order; the prompt lists them, and says none when there are none", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ops-kit.arbiter.rounds."));
+    try {
+      writeFileSync(join(dir, "claude.md"), "### Findings\n- none\n");
+      writeFileSync(join(dir, "fix-review-1.md"), "\n\n### Findings\n- none\n");
+      writeFileSync(join(dir, "attack.md"), "### Findings\n- none\n");
+      writeFileSync(join(dir, "prompt.md"), "You are a reviewer.\n### Findings\n");
+      writeFileSync(join(dir, "arbiter.md"), "### Rulings\n- none\n");
+      expect(roundOutputs(dir)).toEqual(["attack.md", "claude.md", "fix-review-1.md"]);
+      const p = arbiterPrompt(roundOutputs(dir));
+      expect(p).toContain("the output of each round, which are these files: `attack.md`, `claude.md`, `fix-review-1.md`");
+      expect(p).not.toContain("`prompt.md`");
+      expect(p).not.toContain("`arbiter.md`");
+      expect(arbiterPrompt([])).toContain("which are these files: `none`");
+      expect(arbiterPrompt([])).toContain("read the `_review/*.md` files yourself");
+      // An output with a line before `### Findings` is not listed, so even a non-empty list sends the arbiter to the other files first.
+      expect(p).toContain("An output with text before `### Findings` is not in that list");
+      expect(p).toContain("A viewpoint is `covered` only when");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -121,7 +146,7 @@ describe("review-arbiter check", () => {
   });
 
   test("the prompt names a place for notes, and an output that uses it reads", () => {
-    expect(arbiterPrompt()).toContain("under a `### Notes` heading");
+    expect(arbiterPrompt([])).toContain("under a `### Notes` heading");
     expect(checkRulings(`${ok}\n### Notes\n- [x] read \`handled.md\`\nviewpoints.md — missing\n`)).toEqual({ closed: ["a.ts:1"], reviewerSide: [], missing: [], unreadable: [] });
   });
 
@@ -150,12 +175,17 @@ describe("review-arbiter check", () => {
       expect((await run("nothing\n")).code).toBe(2);
       expect(await main(["review-arbiter", "check", join(dir, "none.md")], undefined, () => {}, () => {})).toBe(2);
       expect(await main(["review-arbiter", "check"], undefined, () => {}, () => {})).toBe(2);
+      // the folder is required: no argument, and a path that is not a folder, are usage errors
+      expect(await main(["review-arbiter", "prompt"], undefined, () => {}, () => {})).toBe(2);
+      expect(await main(["review-arbiter", "prompt", join(dir, "none.md")], undefined, () => {}, () => {})).toBe(2);
+      writeFileSync(join(dir, "claude.md"), "### Findings\n- none\n");
       const p: string[] = [];
-      expect(await main(["review-arbiter", "prompt"], undefined, (s) => p.push(s))).toBe(0);
+      expect(await main(["review-arbiter", "prompt", dir], undefined, (s) => p.push(s))).toBe(0);
       expect(p.join("")).toContain("Not fixed:");
+      expect(p.join("")).toContain("`claude.md`");
       // the second round is gone: the flag is a usage error
       expect(await main(["review-arbiter", "prompt", "--follow-up"], undefined, () => {}, () => {})).toBe(2);
-      expect(await main(["review-arbiter", "prompt", "x"], undefined, () => {}, () => {})).toBe(2);
+      expect(await main(["review-arbiter", "prompt", dir, "x"], undefined, () => {}, () => {})).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

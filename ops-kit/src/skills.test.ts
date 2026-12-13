@@ -149,7 +149,7 @@ test("cross-runner-review: viewpoints — a repository with a merge gate hands t
   const on = render("on");
   const prompt = on.slice(on.indexOf('cat > "$M/prompt.md"'), on.indexOf("\nPROMPT\n"));
   // only the main review gets the viewpoints: a recheck reuses step 1 and reads its own kind's instructions
-  expect(on).toContain("`viewpoints.md`（その PR に求める観点。見られたかは監督者（6）が確かめる）・観点があれば `request.md`（元要望）");
+  expect(on).toContain("`viewpoints.md`（その PR に求める観点。見られたかは監督者（6）が確かめる）・PBI に元要望があれば `request.md`（元要望）");
   expect(prompt).toContain("When `_review/viewpoints.md` exists, also read it and, when it exists, `request.md`");
   // the reviewer's output names each viewpoint it read, after the sections every review writes
   expect(prompt.indexOf("\n### Viewpoints covered\n")).toBeGreaterThan(prompt.indexOf("### Read outside the diff"));
@@ -285,7 +285,7 @@ test("arbiter: the skills hand a split finding and the model-read rechecks to th
     // section 6 exists, the comparison round (5) and its command are gone, and the instruction and the check are the kit's commands
     expect(copy).toContain("## 6. 監督者");
     expect(copy).not.toContain("## 5. main との比較");
-    for (const word of ["ops-kit review-arbiter prompt >", "ops-kit review-arbiter check", "`[<runner>] arbiter`"]) expect({ word, has: copy.includes(word) }).toEqual({ word, has: true });
+    for (const word of ["ops-kit review-arbiter prompt \"$M\" >", "ops-kit review-arbiter check", "`[<runner>] arbiter`"]) expect({ word, has: copy.includes(word) }).toEqual({ word, has: true });
     for (const word of ["review-compare", "[<runner>] compare"]) expect({ word, has: copy.includes(word) }).toEqual({ word, has: false });
     // a review run as recheck lifts nothing now: no request line asks for one
     expect(copy.split("\n").filter((l) => l.includes("ops-kit job request review") && l.includes("--as recheck"))).toEqual([]);
@@ -1355,4 +1355,23 @@ test("skills: a design choice is decided by the agent and not asked; an ask says
   for (const name of ["pbi-complete", "task-to-pr"]) expect({ name, asksDesign: read(name).includes("設計の選択") }).toEqual({ name, asksDesign: false });
   const processes = join(import.meta.dir, "..", "processes");
   for (const name of readdirSync(processes).filter((f) => f.endsWith(".md"))) expect({ name, asksDesign: /判断が要るもの（[^）]*設計の選択/.test(readFileSync(join(processes, name), "utf8")) }).toEqual({ name, asksDesign: false });
+});
+
+test("cross-runner-review: step 4 makes the viewpoints again at the new head, with the whole diff, in a repository with a merge gate; the other copy does not", () => {
+  const text = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
+  const render = (mergeGate: "on" | "off") => renderConditions(text, { runner: "claude", review: "same", recheck: "same", reviewer: "claude", task: "in", backlog: "github", mergeGate, extra: "off" }, "cross-runner-review");
+  const on = render("on");
+  const step4 = on.slice(on.indexOf("## 4. 修正後の見直し"), on.indexOf("## 6. 監督者"));
+  // the follow-up round reads the viewpoints of this head, and the viewpoints need the whole PR diff, not only the fix
+  expect(step4).toContain('gh pr diff $N > "$M/diff.patch"');
+  expect(step4).toContain('<マージ判定> $N --viewpoints > "$M/viewpoints.md"');
+  expect(step4.indexOf('gh pr diff $N > "$M/diff.patch"')).toBeGreaterThan(step4.indexOf('git -C "$R" checkout -q "$NEW"'));
+  expect(step4.indexOf('--viewpoints > "$M/viewpoints.md"')).toBeGreaterThan(step4.indexOf('git -C "$R" checkout -q "$NEW"'));
+  expect(step4.indexOf('--viewpoints > "$M/viewpoints.md"')).toBeLessThan(step4.indexOf('> "$M/prompt-fix.md"'));
+  // step 6 keeps its own line: the source has the command in these two places only
+  expect(on.slice(on.indexOf("## 6. 監督者"))).toContain('<マージ判定> $N --viewpoints > "$M/viewpoints.md"');
+  expect(text.split("\n").filter((l) => l.includes("--viewpoints")).length).toBe(2);
+  const off = render("off");
+  expect(off.split("\n").filter((l) => l.includes("--viewpoints"))).toEqual([]);
+  expect(off).not.toContain("### Viewpoints covered");
 });

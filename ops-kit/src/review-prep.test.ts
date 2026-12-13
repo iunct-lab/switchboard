@@ -123,12 +123,12 @@ describe("prepareReview", () => {
     }
   });
 
-  test("a gate with nothing to say leaves scope and viewpoints out; a failed install is written and the material goes on", async () => {
+  test("a gate with nothing to say leaves scope and viewpoints out but still reads the request (a fix can bring a viewpoint, and the follow-up round makes only the viewpoints again); a failed install is written and the material goes on", async () => {
     const s = setup({ gate: true, viewpoints: "", install: "fail" });
     try {
       await s.run();
       expect(existsSync(join(s.m, "viewpoints.md"))).toBe(false);
-      expect(existsSync(join(s.m, "request.md"))).toBe(false);
+      expect(readFileSync(join(s.m, "request.md"), "utf8")).toBe("#30 request");
       expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("failed (exit 1)");
     } finally {
       rmSync(s.root, { recursive: true, force: true });

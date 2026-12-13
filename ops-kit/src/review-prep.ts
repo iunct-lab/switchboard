@@ -190,10 +190,10 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
       return r.out.trim() !== "";
     };
     await ask("--scope", "scope.md");
-    if (await ask("--viewpoints", "viewpoints.md")) {
-      const req = pbiMd === null ? null : requestOf(pbiMd);
-      if (req !== null) put("request.md", await io.view(req));
-    }
+    await ask("--viewpoints", "viewpoints.md");
+    // read even with no viewpoint now: a fix can bring one, and the follow-up round (step 4) makes only the viewpoints again
+    const req = pbiMd === null ? null : requestOf(pbiMd);
+    if (req !== null) put("request.md", await io.view(req));
   }
   put("prompt.md", prompt);
   put("prep.md", notes.join("\n") + "\n");

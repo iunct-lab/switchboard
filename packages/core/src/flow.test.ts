@@ -764,7 +764,7 @@ describe("flow view", () => {
     try {
       const src = new Map(s.list.map((w) => [w.id, w.repository]));
       const list = () => s.list.map((w) => ({ ...w, repository: src.get(w.id) ?? null }));
-      const cache = new FlowCache((now) => flowView(fake(calls, SPECS, NOW), list(), s.db, 30, now), () => flowScope(list()));
+      const cache = new FlowCache((now) => flowView(fake(calls, SPECS, NOW), list(), s.db, 30, now), () => flowScope(list()), 3_600_000, () => NOW);
       expect((await cache.get()).unread).toEqual(["b"]);
       const b = s.list.find((w) => w.name === "b")!;
       s.db.setWorkspaceBacklogSource(b.id, SRC("o/a")); // its import finished: the same repository, so its Tasks now count
@@ -781,7 +781,7 @@ describe("flow view", () => {
     try {
       const src = new Map(s.list.map((w) => [w.id, w.repository]));
       const list = () => s.list.map((w) => ({ ...w, repository: src.get(w.id) ?? null }));
-      const cache = new FlowCache((now) => flowView(fake(calls, SPECS, NOW), list(), s.db, 30, now), () => flowScope(list()));
+      const cache = new FlowCache((now) => flowView(fake(calls, SPECS, NOW), list(), s.db, 30, now), () => flowScope(list()), 3_600_000, () => NOW);
       await cache.get();
       const first = calls.length;
       await cache.get();

@@ -4,22 +4,45 @@
  * and for each finding of the exhaust round, says whose side the written rules take (or whether it is in scope). The instruction (`arbiterPrompt`) and the reader of its output (`checkRulings`) are here, in one file, so the shape
  * of a line is written once. Printed by `ops-kit review-arbiter prompt`; checked by `ops-kit review-arbiter check <file>`.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 export const RULINGS_HEADING = "### Rulings";
 export const VIEWPOINTS_HEADING = "### Viewpoints";
 const NOTES_HEADING = "### Notes";
 
-const MATERIAL =
-  "Material, in `_review/`: `handled.md` (earlier findings with the implementer's replies), the output of each round of the review, `viewpoints.md` (the viewpoints the review was to look at), `tests/` (the tests the change added), `exhaust.md` (the output of the exhaust round, when there is one), `pbi.md` (the PBI: acceptance criteria, out of scope, decision log), `design-rules.md` (the repository's design rules) and the `docs/design` files that concern the places the findings point at.";
+const FINDINGS_HEADING = "### Findings";
 
-export function arbiterPrompt(): string {
+/**
+ * The names of the round outputs in `dir` (the `_review` folder): its `*.md` files whose first non-empty line is `### Findings`,
+ * in name order. A prompt or a ruling is not one: its first line is something else.
+ */
+export function roundOutputs(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith(".md"))
+    .map((e) => e.name)
+    .filter((name) => readFileSync(join(dir, name), "utf8").split("\n").find((l) => l.trim() !== "")?.trim() === FINDINGS_HEADING)
+    .sort();
+}
+
+const material = (outputs: string[]) =>
+  "Material, in `_review/`: `handled.md` (earlier findings with the implementer's replies), the output of each round, which are these files: " +
+  (outputs.length ? outputs.map((n) => `\`${n}\``).join(", ") : "`none`") +
+  ", `viewpoints.md` (the viewpoints the review was to look at), `tests/` (the tests the change added), `exhaust.md` (the output of the exhaust round, when there is one), `pbi.md` (the PBI: acceptance criteria, out of scope, decision log), `design-rules.md` (the repository's design rules) and the `docs/design` files that concern the places the findings point at." +
+  (outputs.length
+    ? " An output with text before `### Findings` is not in that list, so before you answer a viewpoint `missing`, also read the other `_review/*.md` files that hold a `### Findings` section."
+    : " No round output was found, so before you answer a viewpoint `missing`, read the `_review/*.md` files yourself.");
+
+/** `outputs`: the names of the round outputs in `_review/` (`roundOutputs`). */
+export function arbiterPrompt(outputs: string[]): string {
   return [
     "You are the arbiter of a review. Rule once. Do not hold a debate, and do not review the pull request again: do not read the whole diff and do not look for new findings.",
     "",
-    MATERIAL,
+    material(outputs),
     "",
     "Read only that material; if a point needs the code, read the lines a finding names and no more.",
     "",
-    "1. Viewpoints: for each viewpoint in `viewpoints.md`, say whether the earlier rounds looked at it (`covered`) or not (`missing`). A viewpoint is `covered` only when a round's output names it or a finding or a test shows it was read.",
+    "1. Viewpoints: for each viewpoint in `viewpoints.md`, say whether the earlier rounds looked at it (`covered`) or not (`missing`). A viewpoint is `covered` only when a round's output names it under `### Viewpoints covered`, or a finding or a test shows it was read.",
     "2. Rulings: rule on these findings, and no others:",
     "   - a finding marked `Disputes:` (the reviewer raised it again against the implementer's answer);",
     "   - a blocker or should-fix the implementer closed without pushing a commit (`handled.md`: the reply says not needed, or says it becomes an Issue);",
