@@ -96,6 +96,13 @@ test("p2-baseline: one entry that takes the concept as data, plans in docs/conce
   for (const step of ["**構想の文書**", "**答え**", "**ロードマップ**", "**卒業**"]) expect(text).toContain(step);
   // a concept is required: rendering without it is refused, not sent with a literal hole
   expect(() => renderEntry(def, "baseline", {}, { changes: "pr" })).toThrow("uses {{concept}}, which was not given");
+  // the layout table in the concept's architecture, its way of thinking, and the skeleton's shared files and size check
+  expect(text).toContain("置き場所の表");
+  expect(text).toContain("ops-kit/parallel-layout.md");
+  expect(text).toContain("sharedFiles");
+  expect(text).toContain("ops-kit file-size");
+  const app = renderEntry(def, "baseline", { concept: "````text\n旅行の予定を同行者と共有する\n````", reviewer: "別のランナー" }, { changes: "app" });
+  for (const words of ["置き場所の表", "ops-kit/parallel-layout.md", "sharedFiles", "ops-kit file-size"]) expect(app).toContain(words);
 });
 
 test("p2-baseline is never chosen by the backlog's automatic processing, whatever the request", () => {

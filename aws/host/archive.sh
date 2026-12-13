@@ -3,6 +3,9 @@
 # Nothing is deleted here: the bucket's lifecycle expires archives after 30 days (aws/template.yaml).
 # Then the events of tasks finished more than the Settings number of days ago (default 30) go to s3://<Data>/history/events/ for good, and only those that arrived
 # are cut down in the database (docs/design/cloud-hosting.md). A failed upload exits 3 and is tried again next day.
+# The timer runs every hour: a day whose archive did not go up yet (an export that failed, e.g. for want of disk) is tried again
+# by the next run the same day; once that day's archive is up (archive.day), the later runs of the day do nothing, also when
+# a later step failed (its events and runner records wait for the next day).
 # Runners' records beyond the newest budget (a tenth of the disk) go to s3://<Data>/history/runner/ and off the disk; a failed one exits 4.
 set -euo pipefail
 # shellcheck source=/dev/null
@@ -13,6 +16,11 @@ OUT="$HOME/.switchboard/archive-out"
 # (code 3: the archive went up, but some task's events did not; code 4: the old runner records did not go up, none removed;
 # code 5: the export failed, so nothing went up to archive/, and the old transcripts and the events still moved)
 STATUS="$HOME/.switchboard/archive.status"
+# The UTC day whose archive is up, written right after the upload (a later step that fails or is killed does not undo it).
+# The day is the one the run started on, so a run that crosses 00:00 UTC does not count for the new day.
+DAY_FILE="$HOME/.switchboard/archive.day"
+DAY="$(date -u +%F)"
+if [ "$(head -n 1 "$DAY_FILE" 2>/dev/null)" = "$DAY" ]; then echo "archive: today's archive is already up ($DAY)"; exit 0; fi
 # One line a day: how full the root disk is and what fills it, one column per place of the budget in
 # docs/design/host-disk.md ("ルートディスクの予算"). Written by the EXIT trap, after the runner records moved (on a day that
 # got that far), so the transcripts column is what stays on the disk; a later run of the same day replaces the line (a rerun
@@ -58,7 +66,10 @@ disk_record() {
 # a status line that cannot be written does not stop the cleanup or the line (disk_record is defined above, before any step can fail)
 trap 'code=$?; [ $code -eq 0 ] || { echo "failed $(date +%s) $code" > "$STATUS"; } 2>/dev/null || true; rm -rf "$OUT" || true; disk_record || echo "archive: disk usage not recorded" >&2' EXIT
 rm -rf "$OUT"; mkdir -p "$OUT"
-echo "running $(date +%s)" > "$STATUS"
+# a retry after a run killed midway keeps that run's start, so a line that keeps being left unfinished still reads as stuck
+SINCE="$(date +%s)"; PREV="$(head -n 1 "$STATUS" 2>/dev/null)" || true
+[[ $PREV =~ ^running\ ([0-9]+)$ ]] && SINCE="${BASH_REMATCH[1]}"
+echo "running $SINCE" > "$STATUS"
 KEY="$(aws ssm get-parameter --name /switchboard/archive-age-pubkey --query Parameter.Value --output text)"
 NAME="switchboard-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.age"
 # The export's room check reads ~/.switchboard/export-last-bytes (transfer.ts). A rebuild does not bring that file back (only the
@@ -82,6 +93,7 @@ EXPORT_FAILED=0
 bun "$CODE/packages/core/src/main.ts" export "$OUT/$NAME" --encrypt "$KEY" --without-repos || EXPORT_FAILED=1
 if [ "$EXPORT_FAILED" -eq 0 ]; then
   aws s3 cp "$OUT/$NAME" "s3://$SB_DATA_BUCKET/archive/$NAME" --only-show-errors
+  echo "$DAY" > "$DAY_FILE"
 else
   echo "archive: the export failed; nothing went up to archive/ today" >&2
 fi

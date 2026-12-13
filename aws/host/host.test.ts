@@ -26,6 +26,10 @@ function run(script: string, args: string[], env: Record<string, string> = {}) {
   const p = Bun.spawnSync(["bash", join(HERE, script), ...args], { env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, SB_HOST_ENV: join(dir, "host.env"), ...env }, stderr: "pipe", stdout: "pipe" });
   return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
 }
+// archive.sh skips a day whose archive is up (archive.day). A test that runs it again on the same day starts each run from no record.
+function freshArchiveStatus(home: string) {
+  for (const f of ["archive.status", "archive.day"]) rmSync(join(home, ".switchboard", f), { force: true });
+}
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "switchboard-test-host-"));
@@ -345,7 +349,7 @@ case "$1 $3" in
 esac
 [ "$1" = clone ] || exit 1
 ${clone}`);
-    const r = run("host-update.sh", [], { SB_BIN_DIR: join(root, "bin"), SB_HOST_CLONE: join(root, "opt", "switchboard-host"), SB_RELEASES_DIR: join(root, "rel"), ...env });
+    const r = run("host-update.sh", [], { SB_BIN_DIR: join(root, "bin"), SB_HOST_CLONE: join(root, "opt", "switchboard-host"), SB_RELEASES_DIR: join(root, "rel"), SB_UNIT_DIR: join(dir, "units"), ...env });
     rmSync(join(dir, "bin", "git")); // the later tests (sb-offload) use the real one
     return { ...r, root };
   }
@@ -491,7 +495,7 @@ ${clone}`);
     // every bounded step is cut to the budget, never `timeout 0` (no limit)
     const src = readFileSync(join(HERE, "host-update.sh"), "utf8");
     expect(src).not.toMatch(/^[^#]*timeout [0-9]/m);
-    expect(src.match(/timeout "\$\(cap \d+\)"/g)?.length).toBe(4);
+    expect(src.match(/timeout "\$\(cap \d+\)"/g)?.length).toBe(6);  // the four steps of the fetch and trial, and the two systemctl calls for the timers
   });
 
   test("bootstrap writes the host user's home to the host env file for sb-host-update", () => {
@@ -541,6 +545,68 @@ ${clone}`);
     expect(readFileSync(join(r.root, "bin", "sb-host-update"), "utf8")).toBe(": new host-update\n");
     expect(readFileSync(join(r.root, "bin", "sb-offload"), "utf8")).toBe(": new offload\n");
     expect(existsSync(join(r.root, "bin", "sb-runner-sync"))).toBe(false);
+  });
+
+  // timers: the installed units are in dir/units (SB_UNIT_DIR, which hostUpdate sets); a timer is replaced only where one is installed
+  const UNITS = () => join(dir, "units");
+  function units(files: Record<string, string>) {
+    rmSync(UNITS(), { recursive: true, force: true });
+    mkdirSync(UNITS());
+    for (const [f, body] of Object.entries(files)) writeFileSync(join(UNITS(), f), body);
+  }
+  const systemctlCalls = () => calls().filter((l) => l.startsWith("systemctl "));
+  const timersTree = `${newTree}; echo 'NEW archive timer' > "$d/aws/host/sb-archive.timer"; echo 'NEW runner timer' > "$d/aws/host/sb-runner-sync.timer"`;
+
+  test("sb-host-update replaces a differing timer, then reloads systemd and restarts it once", () => {
+    units({ "sb-archive.timer": "OLD archive timer\n", "sb-runner-sync.timer": "NEW runner timer\n" });
+    const r = hostUpdate(timersTree);
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(UNITS(), "sb-archive.timer"), "utf8")).toBe("NEW archive timer\n");
+    expect(statSync(join(UNITS(), "sb-archive.timer")).mode & 0o777).toBe(0o644);
+    expect(readFileSync(join(UNITS(), "sb-runner-sync.timer"), "utf8")).toBe("NEW runner timer\n");
+    expect(systemctlCalls()).toEqual(["systemctl daemon-reload", "systemctl restart sb-archive.timer"]);
+    expect(r.out).toContain("sb-host-update: timer sb-archive.timer installed");
+  });
+
+  test("sb-host-update calls no systemctl when the installed timers already match the tree", () => {
+    units({ "sb-archive.timer": "NEW archive timer\n", "sb-runner-sync.timer": "NEW runner timer\n" });
+    const r = hostUpdate(timersTree);
+    expect(r.code).toBe(0);
+    expect(systemctlCalls()).toEqual([]);
+  });
+
+  test("sb-host-update does not write a timer that has no installed unit", () => {
+    units({ "sb-runner-sync.timer": "OLD runner timer\n" });
+    const r = hostUpdate(timersTree);
+    expect(r.code).toBe(0);
+    expect(existsSync(join(UNITS(), "sb-archive.timer"))).toBe(false);
+    expect(readFileSync(join(UNITS(), "sb-runner-sync.timer"), "utf8")).toBe("NEW runner timer\n");
+    expect(systemctlCalls()).toEqual(["systemctl daemon-reload", "systemctl restart sb-runner-sync.timer"]);
+  });
+
+  test("sb-host-update keeps the installed timers when the tree fails verify_tree", () => {
+    units({ "sb-archive.timer": "OLD archive timer\n", "sb-runner-sync.timer": "OLD runner timer\n" });
+    const r = hostUpdate(`${timersTree}; echo 'exit 3' > "$d/aws/host/sb-env.sh"`);
+    expect(r.code).toBe(0);
+    expect(r.err).toContain("sb-env.sh trial run exited 3; keeping the installed scripts");
+    expect(readFileSync(join(UNITS(), "sb-archive.timer"), "utf8")).toBe("OLD archive timer\n");
+    expect(readFileSync(join(UNITS(), "sb-runner-sync.timer"), "utf8")).toBe("OLD runner timer\n");
+    expect(systemctlCalls()).toEqual([]);
+  });
+
+  test("sb-host-update exits 0 and says on stderr when systemctl fails, the scripts still installed", () => {
+    units({ "sb-archive.timer": "OLD archive timer\n" });
+    fake("systemctl", `echo "systemctl $*" >> "${log}"; exit 1`);
+    try {
+      const r = hostUpdate(timersTree);
+      expect(r.code).toBe(0);
+      expect(r.err).toContain("sb-host-update: timers not reloaded (exit 1)");
+      expect(r.out).toContain("sb-host-update: abc1234 from main");
+      expect(readFileSync(join(r.root, "bin", "sb-env"), "utf8")).toBe(": new sb-env\n");
+      expect(systemctlCalls()).toEqual(["systemctl daemon-reload"]);
+    } finally {
+      fake("systemctl", `echo "systemctl $*" >> "${join(dir, "calls.log")}"`);
+    }
   });
 
   test("the scripts sb-host-update installs as root are the ones docs/design/cloud-hosting.md lists", () => {
@@ -593,7 +659,7 @@ ${clone}`);
       expect(unit.split("\n")).toContain(line);
     }
     expect(unit).not.toMatch(/^KillMode=/m); // the default: whatever is left after sb-rescue gets SIGTERM, not SIGKILL (dev servers)
-    expect(readFileSync(join(HERE, "sb-archive.timer"), "utf8")).toContain("OnCalendar=daily");
+    expect(readFileSync(join(HERE, "sb-archive.timer"), "utf8")).toContain("OnCalendar=hourly");
   });
 
   test("no author-specific user or path in the host files", () => {
@@ -652,7 +718,9 @@ ${clone}`);
     const file = join(sb, "disk-history.tsv");
     writeFileSync(join(dir, "du.log"), ""); // the log is shared by the file's archive tests: start this test's runs from empty
 
+    freshArchiveStatus(home);
     expect(run("archive.sh", [], { HOME: home }).code).toBe(0);
+    freshArchiveStatus(home);
     expect(run("archive.sh", [], { HOME: home }).code).toBe(0);
     expect(readFileSync(join(dir, "du.log"), "utf8")).toContain("-xsk /usr /var /opt"); // the record asked for the system folders, and the fake left them alone
     const lines = readFileSync(file, "utf8").trim().split("\n");
@@ -669,6 +737,7 @@ ${clone}`);
 
     rmSync(file);
     mkdirSync(file); // cannot be appended to
+    freshArchiveStatus(home);
     expect(run("archive.sh", [], { HOME: home }).code).toBe(0);
     expect(readFileSync(join(sb, "archive.status"), "utf8")).toMatch(/^ok /);
   });
@@ -681,7 +750,10 @@ ${clone}`);
     fake("aws", `echo "aws $*" >> "${log}"; [ "$1" = ssm ] && echo age1recipient; exit 0`);
     // bun main.ts export <out> --encrypt <key>: records where it was told to write, writes there, exits $BUN_EXIT
     fake("bun", `echo "bun $*" >> "${log}"; [ -e "$(dirname "$3")/stale" ] && echo "stale still there" >> "${log}"; echo pkg > "$3"; exit "\${BUN_EXIT:-0}"`);
-    const archive = (env: Record<string, string> = {}) => run("archive.sh", [], { HOME: home, ...env });
+    const archive = (env: Record<string, string> = {}) => {
+      freshArchiveStatus(home);
+      return run("archive.sh", [], { HOME: home, ...env });
+    };
     const status = () => readFileSync(join(sb, "archive.status"), "utf8").trim();
 
     expect(archive().code).toBe(0);
@@ -726,7 +798,10 @@ ${clone}`);
     fake("aws", `echo "aws $*" >> "${log}"; [ "$1" = ssm ] && { echo age1recipient; exit 0; }; case "$*" in *list-objects-v2*) echo "$LIST_OUT"; exit "\${LIST_EXIT:-0}";; esac; exit 0`);
     // the export records what the record said when it started, and writes its package
     fake("bun", `echo "bun $*" >> "${log}"; [ "$2" = export ] && { echo "record: [$(cat "$HOME/.switchboard/export-last-bytes" 2>/dev/null)]" >> "${log}"; echo pkg > "$3"; }; exit 0`);
-    const archive = (env: Record<string, string> = {}) => run("archive.sh", [], { HOME: home, LIST_OUT: "", ...env });
+    const archive = (env: Record<string, string> = {}) => {
+      freshArchiveStatus(home);
+      return run("archive.sh", [], { HOME: home, LIST_OUT: "", ...env });
+    };
     const listed = () => calls().some((c) => c.startsWith("aws s3api list-objects-v2 --bucket bucket --prefix archive/switchboard-"));
 
     // no record (after a rebuild): the newest S3 archive's size is written before the export reads it
@@ -749,6 +824,82 @@ ${clone}`);
     expect(archive({ LIST_OUT: "None" }).code).toBe(0);
     expect(existsSync(last)).toBe(false);
     expect(readFileSync(join(sb, "archive.status"), "utf8")).toMatch(/^ok /);
+  });
+
+  test("the daily archive is tried again the same day after a failed export, and a day whose archive is up does nothing", () => {
+    const home = join(dir, "home-retry");
+    const sb = join(home, ".switchboard");
+    mkdirSync(sb, { recursive: true });
+    fake("aws", `echo "aws $*" >> "${log}"; [ "$1" = ssm ] && echo age1recipient; exit 0`);
+    fake("bun", `echo "bun $*" >> "${log}"; echo pkg > "$3"; exit "\${BUN_EXIT:-0}"`);
+    const archive = (env: Record<string, string> = {}) => run("archive.sh", [], { HOME: home, ...env });
+    const status = () => readFileSync(join(sb, "archive.status"), "utf8").trim();
+    const uploads = () => calls().filter((c) => c.startsWith("aws s3 cp")).length;
+
+    // the export fails (as when the disk is short for it): nothing goes up, and the day is recorded as failed (code 5)
+    expect(archive({ BUN_EXIT: "1" }).code).not.toBe(0);
+    expect(status()).toMatch(/^failed \d+ 5$/);
+    expect(uploads()).toBe(0);
+    // the next run of the same day goes through
+    expect(archive().code).toBe(0);
+    expect(status()).toMatch(/^ok \d+ archive\//);
+    expect(uploads()).toBe(1);
+    const disk = readFileSync(join(sb, "disk-history.tsv"), "utf8");
+    // the day is up: the later run exports nothing, uploads nothing, and writes no status or disk line
+    const again = archive();
+    expect(again.code).toBe(0);
+    expect(again.out).toContain("already up");
+    expect(calls()).toEqual([]);
+    expect(status()).toMatch(/^ok \d+ archive\//);
+    expect(readFileSync(join(sb, "disk-history.tsv"), "utf8")).toBe(disk);
+  });
+
+  test("the daily archive counts a day by its UTC date, also under Asia/Tokyo, and skips only a day whose archive is up", () => {
+    const home = join(dir, "home-retry-date");
+    const sb = join(home, ".switchboard");
+    mkdirSync(sb, { recursive: true });
+    fake("aws", `echo "aws $*" >> "${log}"; [ "$1" = ssm ] && echo age1recipient; exit 0`);
+    fake("bun", `echo "bun $*" >> "${log}"; echo pkg > "$3"; exit 0`);
+    const now = new Date();
+    const utcDay = (offset: number) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset)).toISOString().slice(0, 10);
+    // archive.day is the record; the status line does not decide (a failed 1 or a running line with today's day up is still done)
+    const cases: [string | null, string, boolean][] = [
+      [utcDay(0), `ok ${Math.floor(Date.now() / 1000)} archive/x`, false], // today (UTC) is up
+      [utcDay(0), `failed ${Math.floor(Date.now() / 1000)} 1`, false], // up, then a later step failed: not uploaded again
+      [utcDay(-1), `ok ${Math.floor(Date.now() / 1000)} archive/x`, true], // yesterday's archive: today runs
+      [utcDay(1), `ok ${Math.floor(Date.now() / 1000)} archive/x`, true], // another day (the Tokyo date late in the UTC day): runs
+      [null, `failed ${Math.floor(Date.now() / 1000)} 1`, true], // nothing up yet: runs
+    ];
+    for (const env of [{}, { TZ: "Asia/Tokyo" }]) {
+      for (const [day, line, runs] of cases) {
+        rmSync(log, { force: true });
+        writeFileSync(join(sb, "archive.status"), `${line}\n`);
+        if (day === null) rmSync(join(sb, "archive.day"), { force: true });
+        else writeFileSync(join(sb, "archive.day"), `${day}\n`);
+        const r = run("archive.sh", [], { HOME: home, ...env });
+        expect([day, r.code]).toEqual([day, 0]);
+        if (runs) {
+          expect(calls().some((c) => c.startsWith("aws s3 cp"))).toBe(true);
+          expect(readFileSync(join(sb, "archive.day"), "utf8")).toBe(`${utcDay(0)}\n`);
+        } else {
+          expect(r.out).toContain("already up");
+          expect(calls()).toEqual([]);
+          expect(readFileSync(join(sb, "archive.status"), "utf8")).toBe(`${line}\n`);
+        }
+      }
+    }
+  });
+
+  test("the daily archive is one oneshot service that the hourly timer starts, so a second start waits and is not a second run", () => {
+    const svc = readFileSync(join(HERE, "sb-archive.service"), "utf8").split("\n");
+    expect(svc).toContain("Type=oneshot");
+    expect(svc).toContain("ExecStart=/usr/local/bin/sb-archive");
+    const timer = readFileSync(join(HERE, "sb-archive.timer"), "utf8");
+    expect(timer).toContain("OnCalendar=hourly");
+    expect(timer).not.toMatch(/^Unit=/m); // the timer starts the service of the same name, and no other unit
+    // what names sb-archive in aws/host: the service, and the two installs (bootstrap.sh enables the units, host-update.sh installs the script)
+    const mentions = readdirSync(HERE).filter((f) => !f.endsWith(".test.ts") && readFileSync(join(HERE, f), "utf8").includes("sb-archive")).sort();
+    expect(mentions).toEqual(["bootstrap.sh", "host-update.sh", "sb-archive.service"]);
   });
 
   describe("old tasks' events to history/events", () => {
@@ -775,7 +926,10 @@ ${clone}`);
          case "$*" in *"$\{PUT_FAIL:-@@}"*) echo "An error occurred (AccessDenied) when calling the PutObject operation" >&2; exit 254;;
            *"$\{PUT_EXISTS:-@@}"*) echo "An error occurred (PreconditionFailed) when calling the PutObject operation" >&2; exit 254;; esac; exit 0`,
       );
-    const archive = (env: Record<string, string> = {}) => run("archive.sh", [], { HOME: home(), ...env });
+    const archive = (env: Record<string, string> = {}) => {
+      freshArchiveStatus(home());
+      return run("archive.sh", [], { HOME: home(), ...env });
+    };
     const code = () => join(home(), ".switchboard", "releases", "current");
     const release = (main: string) => {
       mkdirSync(join(code(), "packages", "core", "src"), { recursive: true });
@@ -857,7 +1011,10 @@ ${clone}`);
     // tar / age are fakes only here; later tests use the real ones
     afterAll(() => { for (const n of ["tar", "age"]) rmSync(join(dir, "bin", n), { force: true }); });
     // the newest 1 MiB stays (the 3-day-old file); everything past it moves
-    const archive = (env: Record<string, string> = {}) => run("archive.sh", [], { HOME: home(), RUNNING_IDS: RUNNING, SB_RUNNER_KEEP_MB: "1", ...env });
+    const archive = (env: Record<string, string> = {}) => {
+      freshArchiveStatus(home());
+      return run("archive.sh", [], { HOME: home(), RUNNING_IDS: RUNNING, SB_RUNNER_KEEP_MB: "1", ...env });
+    };
     const list = () => (existsSync(join(sb(), "runner-archive.tsv")) ? readFileSync(join(sb(), "runner-archive.tsv"), "utf8") : "");
 
     test("old runner records go to history/runner and are listed, then removed", () => {

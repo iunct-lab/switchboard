@@ -6,9 +6,9 @@
 # checked out in this root-owned clone; otherwise main's head, said on stderr. The host user's directories supply that
 # name and nothing else: it must be 40 hex digits, and nothing in them is run here. A tree whose scripts do not parse, or
 # whose sb-env fails a trial run into a temporary file, is not installed: the installed scripts stay.
-# Only the scripts: the units and sb-rescue itself still come with 作り直す. A failed fetch keeps the installed scripts
-# and lets the start go on.
-# SB_BIN_DIR, SB_HOST_CLONE, SB_RELEASES_DIR, SB_HOST_ENV and SB_HOST_UPDATE_BUDGET are for the tests.
+# Only the scripts and the timers (sb-archive.timer, sb-runner-sync.timer): the service unit and sb-rescue itself still
+# come with 作り直す. A failed fetch keeps the installed scripts and lets the start go on.
+# SB_BIN_DIR, SB_HOST_CLONE, SB_RELEASES_DIR, SB_HOST_ENV, SB_UNIT_DIR and SB_HOST_UPDATE_BUDGET are for the tests.
 set -euo pipefail
 export PATH="$PATH:/usr/sbin:/sbin"
 BIN="${SB_BIN_DIR:-/usr/local/bin}"
@@ -24,6 +24,9 @@ TRIAL_MIN=5
 # a step's own limit, or what is left of the budget when that is less (at least 1: `timeout 0` would not limit at all)
 cap() { local l=$((BUDGET - SECONDS)); if [ "$l" -lt "$1" ]; then echo $((l > 1 ? l : 1)); else echo "$1"; fi; }
 SCRIPTS="sb-stop.sh:sb-stop sb-env.sh:sb-env archive.sh:sb-archive runner-sync.sh:sb-runner-sync offload.sh:sb-offload pre-rebuild.sh:sb-pre-rebuild node.sh:sb-node"
+# timers from the same tree (no placeholders, so copied as they are); only replaced where the installed unit exists
+TIMERS="sb-archive.timer sb-runner-sync.timer"
+UNIT_DIR="${SB_UNIT_DIR:-/etc/systemd/system}"
 
 # Security updates: 作り直す runs UserData's bootstrap, but that comes from the stack's GitHubRepo, which can lag
 # behind (a renamed repository keeps its old name until an instance-replacing deploy), and the pinned AMI brings its
@@ -84,6 +87,28 @@ verify_tree() {
   timeout "$(cap 60)" bash "$h/sb-env.sh" "$tmp" >/dev/null 2>&1 || rc=$?
   rm -f "$tmp"
   [ "$rc" -eq 0 ] || { echo "sb-env.sh trial run exited $rc"; return 1; }
+}
+
+# the timers of the verified tree: one that is not empty, whose installed unit exists and differs, is replaced, then systemd reloads and restarts
+# the changed ones. Nothing is enabled here. A failure is said on stderr and the start goes on with the units installed.
+update_timers() {
+  local h="$1" t changed="" rc=0
+  for t in $TIMERS; do
+    [ -s "$h/$t" ] && [ -f "$UNIT_DIR/$t" ] || continue
+    cmp -s "$h/$t" "$UNIT_DIR/$t" && continue
+    # written beside it, then renamed over it: a write that fails (a full disk) leaves the installed unit, not an empty one
+    if install -m 644 "$h/$t" "$UNIT_DIR/.new.$t" && mv -f "$UNIT_DIR/.new.$t" "$UNIT_DIR/$t"; then
+      changed="$changed $t"
+      echo "sb-host-update: timer $t installed"
+    else
+      rm -f "$UNIT_DIR/.new.$t"; echo "sb-host-update: timer $t not installed" >&2
+    fi
+  done
+  [ -n "$changed" ] || return 0
+  # inside the unit's start, like the other steps: a hung systemctl does not use up the rest of it
+  timeout "$(cap 20)" systemctl daemon-reload && timeout "$(cap 20)" systemctl restart $changed || rc=$?
+  [ "$rc" -eq 0 ] || echo "sb-host-update: timers not reloaded (exit $rc)" >&2
+  return 0
 }
 
 update_scripts() {
@@ -164,6 +189,7 @@ update_scripts() {
     dst="${src#*:}" src="${src%%:*}"
     if [ -f "$h/$src" ]; then install -m 755 "$h/$src" "$BIN/$dst"; else echo "sb-host-update: main has no aws/host/$src; $dst left as it was" >&2; fi
   done
+  update_timers "$h"
   sha="$(git -C "$CLONE" rev-parse --short HEAD 2>/dev/null || echo '?')"
   echo "sb-host-update: $sha from $from"
 }
