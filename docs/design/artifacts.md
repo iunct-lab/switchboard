@@ -61,6 +61,8 @@ file, 50 MB and 1000 files per folder; over is 413 and nothing is kept. Any fold
 | a folder with no page (`entry` NULL) | the listing page (below), served at `/artifacts/<key>/` |
 | a URL, PDF, anything else | a new browser tab (a URL) / a new tab and a download link |
 
+The bar's `ダウンロード` saves a file the tab shows as its stored copy, and a folder as one zip of its copy (`?download=zip`, below).
+
 The listing of a folder with no page is one HTML document built by `listingPage` in `packages/core/src/artifacts.ts` when
 `GET /artifacts/<key>/` is asked, from the files of the copy (`ArtifactStore.listing`: name order, symlinks skipped, as the copy was
 made). Its head says `N ファイル · <total size>`; each file is a row with a link (each path segment percent-encoded) and its size,
@@ -89,6 +91,10 @@ The daemon's UI origin can call the whole local API (loopback asks no token), so
   count toward the failure limit; the access log writes `/artifacts/<key>` for the key.
 - Files, and the listing, are confined to the artifact's copy (the listing is built from the copy only, and carries the same headers as a page): the path is decoded once and then `..` (also as `%2e%2e`), a backslash, NUL, an absolute path and a symlink out are 404; an encoded `/` is just a `/` inside the folder.
 - A script inside the page that calls `/api` or `/ws` sends `Origin: null`; `sameOrigin` (`auth.ts`) refuses it (403).
+- A folder's copy can be downloaded as one zip: `GET /artifacts/<key>/?download=zip` (the root only, same key). It is the only response that is an
+  `attachment` (`content-disposition: attachment`, `application/zip`, the file named by the title); it keeps the sandbox CSP and the other page headers,
+  and it is not a page: the zip holds the copy's files as they are, symlinks left out, names relative to the copy root. A file artifact, or a folder without the
+  query, answers as before. The zip is built in memory with `node:zlib` (`deflateRawSync`, `crc32`), no dependency: `Bun.Archive` writes only tar.
 
 The page can still read and, once confirmed, write the API through the screen that shows it (the artifact bridge, `scratch-apps.md`): the frame
 stays opaque, it posts a request to its parent, and the screen (`ArtifactBody`) answers only a message whose

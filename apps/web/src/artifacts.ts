@@ -26,6 +26,16 @@ export function copyKind(a: Pick<Artifact, "kind" | "mime">): "content" | "url" 
   return how === "text" || how === "frame" ? "content" : null;
 }
 
+/**
+ * ダウンロード on the artifact's bar: a file the tab shows itself (a page, an image, text, Markdown) as the stored copy,
+ * not what the preview draws; a folder as one zip of its copy. A file only the browser opens has its own ダウンロード
+ * under the bar; a link has no copy.
+ */
+export function downloadOf(a: Pick<Artifact, "kind" | "mime">): "file" | "zip" | null {
+  if (a.kind === "dir") return "zip";
+  return a.kind === "file" && viewOf(a) !== "external" ? "file" : null;
+}
+
 /** A Markdown file: shown as text, with the プレビュー / テキスト switch. A URL artifact never is. */
 export function isMarkdown(a: Pick<Artifact, "kind" | "mime">): boolean {
   return a.kind !== "url" && a.mime.toLowerCase() === "text/markdown";

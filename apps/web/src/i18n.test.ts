@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { common } from "./i18n/common.ts";
 import { home } from "./i18n/home.ts";
-import { STATUS_FILTERS } from "./taskList.ts";
+import { RAIL_FACETS } from "./railFilter.ts";
 import { browserLang, LANG_KEY, missingText, readLang, t, type Msg } from "./i18n.ts";
 
 const dir = new URL("./i18n/", import.meta.url);
@@ -71,7 +71,7 @@ describe("the four lanes in Home and the rail", () => {
     }
   });
   test("in ja no heading or filter says 待ち: waiting is only what the Task itself waits on", () => {
-    const shown = [...Object.keys(word).map((k) => t(heads[k as keyof typeof heads], { lane: t(word[k as keyof typeof word], undefined, "ja"), count: 2, n: 2 }, "ja")), ...STATUS_FILTERS.map((f) => f.label)];
+    const shown = [...Object.keys(word).map((k) => t(heads[k as keyof typeof heads], { lane: t(word[k as keyof typeof word], undefined, "ja"), count: 2, n: 2 }, "ja")), ...RAIL_FACETS.flatMap((f) => [f.label, ...f.options.map((o) => o.label)])];
     for (const s of shown) expect(s, s).not.toContain("待ち");
   });
 });

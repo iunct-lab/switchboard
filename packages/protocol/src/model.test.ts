@@ -9,7 +9,7 @@ import { BacklogHeldEdit } from "./model/backlog-records.ts";
 import { BacklogSyncConflict } from "./model/backlog.ts";
 import { FlowPbi } from "./model/flow.ts";
 import { Settings } from "./model/settings.ts";
-import { CloudSessionRef, CreateTaskInput } from "./model/task.ts";
+import { CloudSessionRef, CreateTaskInput, taskSummary, type Task } from "./model/task.ts";
 
 test("creation defaults Local and preserves explicit Cloud", () => {
   expect(CreateTaskInput.parse({ title: "task", prompt: "explain" }).executionMode).toBe("local");
@@ -103,5 +103,22 @@ describe("Settings keeps every job's runner / model / effort in `choices` and no
   test("the walk does find a model field where there is one", () => {
     expect(modelFields(z.object({ group: z.object({ fooModel: z.string().default("") }).prefault({}) }), "s")).toEqual(["s.group.fooModel"]);
     expect(modelFields(z.object({ rows: z.record(z.string(), z.object({ model: z.string() })) }), "s")).toEqual(["s.rows[].model"]);
+  });
+});
+
+describe("taskSummary auto", () => {
+  // a Task with only the fields taskSummary() reads; the rest of the record is not needed here
+  const task = (over: Record<string, unknown>) => ({ id: "tk_auto", title: "t", status: "done", origin: "switchboard", scheduleId: null, stage: null, ...over }) as unknown as Task;
+
+  test("true for a scheduled run, a self-started stage, and a release review", () => {
+    expect(taskSummary(task({ scheduleId: "sch_1" })).auto).toBe(true);
+    expect(taskSummary(task({ stage: { issue: 1, action: "complete", auto: true } })).auto).toBe(true);
+    expect(taskSummary(task({ origin: "release-review" })).auto).toBe(true);
+  });
+
+  test("false for a button-started stage, a new Task, and a terminal import", () => {
+    expect(taskSummary(task({ stage: { issue: 1, action: "complete" } })).auto).toBe(false);
+    expect(taskSummary(task({ stage: null })).auto).toBe(false);
+    expect(taskSummary(task({ origin: "terminal" })).auto).toBe(false);
   });
 });

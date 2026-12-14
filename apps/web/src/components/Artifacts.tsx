@@ -3,7 +3,7 @@ import type { Artifact } from "@switchboard/protocol";
 import { type AppUse } from "../api/artifacts.ts";
 import { api } from "../api/index.ts";
 import { apiRaw } from "../api/request.ts";
-import { appRequestDraft, appRequestOf, copyKind, frameUnavailable, isMarkdown, pickArtifact, viewOf } from "../artifacts.ts";
+import { appRequestDraft, appRequestOf, copyKind, downloadOf, frameUnavailable, isMarkdown, pickArtifact, viewOf } from "../artifacts.ts";
 import { requestFeedback } from "./Feedback.tsx";
 import { viewPath } from "../route.ts";
 import { t } from "../i18n.ts";
@@ -172,6 +172,7 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
   const how = viewOf(a);
   const md = isMarkdown(a);
   const copy = copyKind(a);
+  const bar = downloadOf(a);
   const read = how === "text" || copy === "content"; // a page or an SVG is read as text too, for コピー; the frame still loads its url
   const [mdView] = useMdView();
   const [url, setUrl] = useState<string | null>(null);
@@ -300,7 +301,8 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
   }, [a.id, a.updatedAt, props.shown]);
 
   // The key in a url lasts an hour and the page may have sat for longer: a new tab or a download asks for a fresh one.
-  const openFresh = async (download: boolean) => {
+  // a folder's zip is the same copy's root with ?download=zip; the key is the second part of the path
+  const openFresh = async (download: false | "file" | "zip") => {
     const w = download ? null : window.open("about:blank", "_blank");
     if (w) w.opener = null;
     try {
@@ -308,8 +310,13 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
       if (w) w.location.href = fresh;
       else {
         const link = document.createElement("a");
-        link.href = fresh;
-        link.download = a.entry ?? a.title;
+        if (download === "zip") {
+          link.href = `/artifacts/${fresh.split("/")[2]}/?download=zip`;
+          link.download = `${a.title}.zip`;
+        } else {
+          link.href = fresh;
+          link.download = a.entry ?? a.title;
+        }
         link.click();
       }
     } catch (e) {
@@ -365,6 +372,11 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
           {a.kind !== "url" && how !== "external" && url && !frameUnavailable(readStatus) && (
             <button className="art-full-open" onClick={openFull}>
               {t(m.fullScreen)}
+            </button>
+          )}
+          {bar && (
+            <button className="ghost" onClick={() => openFresh(bar)}>
+              {t(m.download)}
             </button>
           )}
           {a.kind !== "url" && (
@@ -431,7 +443,7 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
           <button className="btn" onClick={() => openFresh(false)}>
             {t(m.openNewTab)}
           </button>
-          <button className="btn ghost" onClick={() => openFresh(true)}>
+          <button className="btn ghost" onClick={() => openFresh("file")}>
             {t(m.download)}
           </button>
         </div>

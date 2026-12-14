@@ -301,9 +301,10 @@ export function App() {
     if (!authorized) return;
     api.workspaces().then(setWorkspaces).catch(() => undefined);
     const rev = stopRevNow.current;
-    api
-      .tasks()
-      .then((t) => {
+    // the rail's kept condition may have asked for the archived ones on mount (its effect runs before this one)
+    Promise.all([api.tasks(), archivedShown.current ? api.tasks({ archived: true }).catch(() => []) : []])
+      .then(([list, archived]) => {
+        const t = [...list, ...archived];
         setTasks(t);
         takeStopsFromList(t, rev);
         setListed(true);

@@ -171,6 +171,13 @@ export const TaskSummary = Task.pick({
   runner: true,
   executionMode: true,
   machine: true,
+}).extend({
+  /**
+   * Started by itself: a schedule's run (also one started by hand with the schedule's run-now, as it carries the schedule),
+   * a stage the daemon started on its own, or a release review. False for a stage or feedback button, a new Task, and a
+   * terminal import. A shadow run's copy carries none of these, so the rail reads its primary's.
+   */
+  auto: z.boolean(),
 });
 export type TaskSummary = z.infer<typeof TaskSummary>;
 
@@ -201,6 +208,7 @@ export function taskSummary(t: Task): TaskSummary {
     executionMode: t.executionMode,
     // set only on a Task whose record came from another machine
     machine: t.machine ?? null,
+    auto: t.scheduleId !== null || t.stage?.auto === true || t.origin === "release-review",
   };
 }
 

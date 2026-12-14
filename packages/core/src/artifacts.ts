@@ -1,10 +1,11 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Artifact, Task } from "@switchboard/protocol";
 import { z } from "zod";
 import { mimeFor, safeName } from "./attachments.ts";
 import { Db, newId } from "./db.ts";
+import { zipFiles } from "./zip.ts";
 
 /** One file at most this big; a folder at most this much in total and this many files. Over → 413, nothing is kept. */
 export const MAX_ARTIFACT_FILE_BYTES = 20 * 1024 * 1024;
@@ -184,6 +185,20 @@ export class ArtifactStore {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * The copy of a folder artifact as a zip (every file of the copy, symlinks left out, names relative to the copy's
+   * root), or null when it is not a folder or its copy is gone. Built in memory: a copy is capped at
+   * {@link MAX_ARTIFACT_DIR_BYTES} and {@link MAX_ARTIFACT_DIR_FILES}.
+   */
+  zipOf(a: Artifact): Uint8Array<ArrayBuffer> | null {
+    if (a.kind !== "dir") return null;
+    const root = this.folderOf(a);
+    if (!existsSync(root)) return null;
+    return zipFiles(
+      walkFiles(root).map((f) => ({ name: f.rel.split(sep).join("/"), data: readFileSync(f.from), mtime: statSync(f.from).mtime })),
+    );
   }
 
   /**

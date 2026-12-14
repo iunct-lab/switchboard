@@ -6,7 +6,8 @@ import { MachineTag, OriginTag, BackgroundTag, ResumeTag, ShadowTag, WaitTag } f
 import { outcomeLabel, terminalMark, waitingRows, waitOwnerLine, waitText } from "../attention.ts";
 import { deferredRowLine, waitRowTarget } from "../asks.ts";
 import { taskTimes } from "../inProgress.ts";
-import { dotClass, filterTasks, PAGE, railRows, STATUS_FILTERS, taskDot, waitingAskRowsOf, waitPartLine, waitParts, type StatusFilter, type WaitPart } from "../taskList.ts";
+import { dotClass, filterTasks, PAGE, RAIL_RECENT_SHOWN, railRows, taskDot, waitingAskRowsOf, waitPartLine, waitParts, type WaitPart } from "../taskList.ts";
+import { clearRailFilter, loadRailFilter, RAIL_FACETS, railFilterChips, removeRailChip, saveRailFilter, toggleRailValue, type RailFilter } from "../railFilter.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { common } from "../i18n/common.ts";
@@ -17,6 +18,9 @@ const timesLine = (t: TaskSummary) => {
   const x = taskTimes(t, Date.now());
   return `${x.started} · ${x.since}`;
 };
+
+/** The browser's storage for the rail's condition; none where there is no localStorage (a server render, a test). */
+const railStore = (): Storage | undefined => (typeof localStorage === "undefined" ? undefined : localStorage);
 
 /** How many of the 待機中 rows the list draws before 「ほか N 件」. */
 export const RAIL_WAITING_SHOWN = 5;
@@ -30,11 +34,25 @@ function TerminalMark(props: { status: TerminalStatus | undefined }) {
 export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; currentTaskId?: string; needs: number; scope: Scope; /** the questions Home reads (`useAsksRead`); the 待機中 filter's question rows are drawn from them */ asks: Ask[] | null; approvalsOpen: boolean; onApprovals: () => void; listOpen: boolean; onToggleList: () => void; onOpenTask: (id: string) => void; onHome: () => void; onFeedback: () => void; onShowArchived: () => void; terminals: Record<string, TerminalStatus>; stopMarks: Record<string, TaskStopMark> | null; /** moves on each stop record (`App`) */ stopRev?: number }) {
   // the Tasks group: searched and filtered in what the page holds, drawn PAGE rows at a time
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState<StatusFilter>("recent");
-  const [archived, setArchived] = useState(false);
+  const [filter, setFilter] = useState<RailFilter>(() => loadRailFilter(railStore()));
+  // 全部: every Task, not only the newest RAIL_RECENT_SHOWN (kept until the search or the condition changes)
+  const [all, setAll] = useState(false);
   const [shown, setShown] = useState(PAGE);
   const [waitAll, setWaitAll] = useState(false);
-  useEffect(() => setShown(PAGE), [q, status, archived, props.scope]);
+  useEffect(() => {
+    setShown(PAGE);
+    setAll(false);
+  }, [q, filter, props.scope]);
+  // a facet that holds the archived Tasks loads them from the daemon on its first pick, and on mount when the kept condition has it
+  useEffect(() => {
+    if (RAIL_FACETS.some((f) => f.fetchesArchived && (filter[f.key]?.length ?? 0) > 0)) props.onShowArchived();
+  }, []);
+  const changeFilter = (next: RailFilter) => {
+    if (RAIL_FACETS.some((f) => f.fetchesArchived && !filter[f.key]?.length && (next[f.key]?.length ?? 0) > 0)) props.onShowArchived();
+    setFilter(next);
+    const store = railStore();
+    if (store) saveRailFilter(store, next);
+  };
   // a wait past its limit moves its Task from 待機中 to 要対応 as time passes, so the lanes are read at each draw
   const now = Date.now();
   const peers = peersOf(props.tasks);
@@ -45,8 +63,10 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
     const wait = taskDot(x, props.stopMarks?.[x.id], now, peers) === "hold" ? (waitParts(x, props.stopMarks?.[x.id], now).map(partLine).join("\n") || outcomeLabel(x.outcome)) : null;
     return [x.title, wsName.get(x.workspaceId ?? ""), wait, timesLine(x), x.cwd, x.origin === "terminal" ? t(home.terminalImported) : null].filter(Boolean).join("\n");
   };
-  const { rows, paged } = railRows(filterTasks(props.tasks, { q, status, archived, marks: props.stopMarks, now }), { q, status, archived });
-  const askRows = waitingAskRowsOf(props.tasks, props.asks ?? [], { q, status, archived, marks: props.stopMarks, now });
+  const matched = filterTasks(props.tasks, { q, filter, marks: props.stopMarks, now });
+  const { rows, paged } = railRows(matched, { q, filter, all });
+  const askRows = waitingAskRowsOf(props.tasks, props.asks ?? [], { q, filter, marks: props.stopMarks, now });
+  const chips = railFilterChips(filter);
   // the groups above and the counts leave the archived ones out
   const live = props.tasks.filter((t) => t.archivedAt === null);
   // 待機中 as Home counts it (`waitingRows`): a Task past its wait's limit is 要対応 and is not one of these
@@ -118,28 +138,44 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
         </>
       )}
       <div className="grp">Tasks</div>
-      <input className="rail-search" aria-label={t(home.searchLabel)} placeholder={t(home.search)} value={q} onChange={(e) => setQ(e.target.value)} />
-      <div className="rail-filters">
-        <select aria-label={t(home.status)} value={status} onChange={(e) => setStatus(e.target.value as StatusFilter)}>
-          {STATUS_FILTERS.map((f) => (
-            <option key={f.value} value={f.value}>
-              {f.label}
-            </option>
-          ))}
-        </select>
-        <label>
-          <input
-            type="checkbox"
-            aria-label={t(home.showArchived)}
-            checked={archived}
-            onChange={(e) => {
-              setArchived(e.target.checked);
-              if (e.target.checked) props.onShowArchived();
-            }}
-          />{" "}
-          {t(home.archived)}
-        </label>
+      <div className="rail-bar">
+        <input className="rail-search" aria-label={t(home.searchLabel)} placeholder={t(home.search)} value={q} onChange={(e) => setQ(e.target.value)} />
+        <details className="rail-filter">
+          <summary>
+            {t(home.railFilter)}
+            {chips.length > 0 ? ` ${chips.length}` : ""}
+          </summary>
+          <div className="rail-filter-body">
+            {RAIL_FACETS.map((f) => (
+              <div key={f.key} className="rail-facet">
+                <span className="rail-facet-label">{f.label}</span>
+                <div className="chips">
+                  {f.options.map((o) => {
+                    const on = (filter[f.key] ?? []).includes(o.value);
+                    return (
+                      <button key={o.value} className={`chip${on ? " on" : ""}`} aria-pressed={on} onClick={() => changeFilter(toggleRailValue(filter, f.key, o.value))}>
+                        {o.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
       </div>
+      {chips.length > 0 && (
+        <div className="rail-chips">
+          {chips.map((c) => (
+            <button key={`${c.facet}:${c.value}`} className="chip on" onClick={() => changeFilter(removeRailChip(filter, c))}>
+              {c.label} ×
+            </button>
+          ))}
+          <button className="ghost" onClick={() => changeFilter(clearRailFilter())}>
+            {t(home.railFilterClear)}
+          </button>
+        </div>
+      )}
       {props.tasks.length === 0 && <div className="it muted">{t(home.noTasks)}</div>}
       {props.tasks.length > 0 && rows.length === 0 && askRows.length === 0 && <div className="it muted">{t(home.noMatch)}</div>}
       {rows.slice(0, paged ? shown : undefined).map((x) => (
@@ -156,6 +192,11 @@ export function Rail(props: { workspaces: Workspace[]; tasks: TaskSummary[]; cur
           <span className={`dot ${taskDot(x, props.stopMarks?.[x.id], now, peers)}`} />
         </button>
       ))}
+      {!paged && matched.length > RAIL_RECENT_SHOWN && (
+        <button className="ghost rail-show-all" onClick={() => setAll(true)}>
+          {t(home.railShowAll)}
+        </button>
+      )}
       {/* the question rows of 待機中, as Home's: the Task's row if it has one, else the PBI's link */}
       {askRows.map((r) => {
         const target = waitRowTarget(r);

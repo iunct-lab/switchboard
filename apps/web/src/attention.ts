@@ -41,7 +41,7 @@ export function marksFromList(list: TaskListItem[]): Record<string, TaskStopMark
  * daemon's queue (`queuedAt`). A Task running in the background keeps its own word. Home, the Task screen's head and the
  * Schedules queue say it with this one function.
  */
-export function activeLabel(x: TaskSummary): string | null {
+export function activeLabel(x: Pick<TaskSummary, "status" | "queuedAt">): string | null {
   if (x.status === "running") return t(m.running);
   if (x.status === "waiting") return t(m.statusWaiting);
   if (x.status === "background") return t(m.statusBackground);

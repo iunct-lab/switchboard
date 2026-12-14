@@ -26,6 +26,7 @@ The original framing is about different people: beginners want a low floor, expe
 - No feature is removed for the sake of a lower floor. Only where it is shown changes; what can be done stays the same.
 - Moving or folding a section so that, with the real amount of data, an operation falls below the scroll or behind "show more" counts as removing that feature. A change that moves a section or an operation names what would become hard to reach and asks the person before it is built.
 - A feature that does not work in the current setup (one instance on a remote machine such as EC2, the browser on a different device) or that is unused may be removed, but only when the user decides so for that candidate. The agent never removes one on its own judgment. This is separate from the rule above: removing a feature to lower the floor stays forbidden.
+- Filters and sorts that gain choices over time are drawn from one table of their choices: the floor holds only the button that opens the panel and the values picked, never a control per choice, so a new choice adds a row to the panel and the floor does not grow.
 
 ## How a backlog item states it
 

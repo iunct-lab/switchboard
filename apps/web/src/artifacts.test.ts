@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appRequestDraft, appRequestOf, artifactsLabel, copyKind, frameUnavailable, isMarkdown, pickArtifact, viewOf } from "./artifacts.ts";
+import { appRequestDraft, appRequestOf, artifactsLabel, copyKind, frameUnavailable, isMarkdown, pickArtifact, viewOf, downloadOf } from "./artifacts.ts";
 
 const f = (mime: string, kind: "file" | "dir" | "url" = "file") => viewOf({ kind, mime });
 
@@ -64,4 +64,12 @@ test("frameUnavailable: an error reading the page keeps the frame from showing t
   expect(frameUnavailable(200)).toBe(false);
   expect(frameUnavailable(404)).toBe(true);
   expect(frameUnavailable(403)).toBe(true);
+});
+
+test("downloadOf: a file the screen opens as itself, a folder as a zip, nothing for links or what is handed to the browser", () => {
+  const d = (mime: string, kind: "file" | "dir" | "url" = "file") => downloadOf({ kind, mime });
+  expect([d("text/html"), d("image/svg+xml"), d("image/png"), d("text/plain"), d("text/markdown"), d("application/json")]).toEqual(["file", "file", "file", "file", "file", "file"]);
+  expect([d("text/html", "dir"), d("application/octet-stream", "dir")]).toEqual(["zip", "zip"]);
+  expect([d("application/pdf"), d("application/octet-stream")]).toEqual([null, null]);
+  expect([d("text/html", "url"), d("text/plain", "url")]).toEqual([null, null]);
 });

@@ -36,8 +36,6 @@ export const common = msgs({
   shaNone: { ja: "なし", en: "none" },
 
   // taskList.ts: the rail's state filter
-  filterRecent: { ja: "最近", en: "Recent" },
-  filterAll: { ja: "全部", en: "All" },
   laneNeeds: { ja: "要対応", en: "Needs action" },
   laneActive: { ja: "実行中", en: "Running" },
   laneWaits: { ja: "待機中", en: "On hold" },

@@ -1,10 +1,11 @@
 /**
  * Run after `bun run --cwd apps/web build`: bun scripts/tasklist-e2e.ts. Requires Chrome (CHROME_BIN overrides).
  * The rail's Task list with 120 Tasks (task-001〜task-010 end in error): 50 rows, 100 after 「さらに表示」, the
- * search and the state filter narrow it, アーカイブ on a stopped Task takes it out of the list without reading the
- * archived ones, 「アーカイブ済みを表示」 reads them once (GET /api/tasks?archived=1, counted over CDP), and
+ * search and the 絞り込み panel's state chip narrow it, アーカイブ on a stopped Task takes it out of the list without reading the
+ * archived ones, its アーカイブ済み chip reads them once (GET /api/tasks?archived=1, counted over CDP), and
  * 「アーカイブを戻す」 brings it back. With the archived ones shown, a Task archived while the page is cut off (its
- * WebSocket held closed) is in the list after the reconnect. SCREENSHOT=<file.png> saves the rail with the search.
+ * WebSocket held closed) is in the list after the reconnect, and
+ * the kept アーカイブ済み chip reads them again after a reload. SCREENSHOT=<file.png> saves the rail with the search.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,8 +81,11 @@ try {
     until(() => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false;
       Object.getOwnPropertyDescriptor(${proto}.prototype, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event(${JSON.stringify(event)}, { bubbles: true })); return true; })()`), selector);
   const search = (q: string) => setValue('.rail input[aria-label="Task を検索"]', "HTMLInputElement", q, "input");
-  const status = (s: string) => setValue('.rail select[aria-label="状態"]', "HTMLSelectElement", s, "change");
-  const toggleArchived = () => click(`document.querySelector('.rail input[aria-label="アーカイブ済みを表示"]')`, "アーカイブ済みを表示");
+  // a chip of the 絞り込み panel (opened first); picking it again takes it off
+  const chip = (label: string) => click(`(() => { const d = document.querySelector('.rail details.rail-filter'); if (d) d.open = true;
+    return [...document.querySelectorAll('.rail .rail-filter-body button')].find((b) => b.textContent === ${JSON.stringify(label)}); })()`, label);
+  const showAll = () => click(`document.querySelector('.rail button.rail-show-all')`, "全部を表示");
+  const toggleArchived = () => chip("アーカイブ済み");
 
   await call("Runtime.enable");
   await call("Log.enable");
@@ -93,11 +97,11 @@ try {
     window.WebSocket = class extends W { constructor(url, p) { super(window.__hold ? String(url).replace(/\\/ws$/, "/ws-held") : url, p); window.__ws.push(this); } };` });
   await call("Page.navigate", { url: `${base}/` });
 
-  // (a) the default 「最近」: the newest 10 and no 「さらに表示」; 「全部」: 50 rows, newest first; 「さらに表示」 → 100
+  // (a) no condition: the newest 10 and no 「さらに表示」; 「全部を表示」: 50 rows, newest first; 「さらに表示」 → 100
   const r = await rowsAre(10, "(a) 最近");
   assert(r[0] === "task-120" && r[9] === "task-111", `(a) 最近 ${r[0]} … ${r[9]}`);
   assert(!(await evaluate(`!!document.querySelector('.rail button.rail-more')`)), "(a) 最近 has no さらに表示");
-  await status("all");
+  await showAll();
   const a = await rowsAre(50, "(a) first page");
   assert(a[0] === "task-120" && a[49] === "task-071", `(a) ${a[0]} … ${a[49]}`);
   await click(`document.querySelector('.rail button.rail-more')`, "さらに表示");
@@ -109,10 +113,10 @@ try {
   if (process.env.SCREENSHOT) await Bun.write(process.env.SCREENSHOT, Buffer.from((await call("Page.captureScreenshot", { format: "png" })).data, "base64"));
   // (c) the state filter: 要対応 → task-001〜010 (the ones that ended in error)
   await search("");
-  await status("needs");
+  await chip("要対応");
   const c = await rowsAre(10, "(c) 要対応");
   assert(c.every((t) => Number(t.slice(5)) <= 10), `(c) ${c}`);
-  await status("all");
+  await chip("要対応");
   await search("task-005");
   await rowsAre(1, "(d) task-005 found");
   // (d) open task-005, アーカイブ → out of the list; the archived ones are not read
@@ -121,7 +125,7 @@ try {
   await rowsAre(0, "(d) archived");
   assert((await tasks("?archived=1")).map((t) => t.title).join() === "task-005", "(d) stored");
   assert(archivedReads() === 0, `(d) ?archived=1 read ${archivedReads()} times`);
-  // (e) アーカイブ済みを表示 → read once, task-005 there
+  // (e) the アーカイブ済み chip → read once, task-005 there
   await toggleArchived();
   await rowsAre(1, "(e) archived shown");
   assert(archivedReads() === 1, `(e) ?archived=1 read ${archivedReads()} times`);
@@ -144,9 +148,13 @@ try {
   await evaluate(`window.__hold = false`);
   const g = await rowsAre(1, "(g) after the reconnect");
   assert(g[0] === "task-006", `(g) ${g}`);
+  // (h) the アーカイブ済み chip is kept in the browser: after a reload the rail reads the archived ones again and lists task-006
+  await call("Page.reload");
+  const h = await rowsAre(1, "(h) kept condition after a reload");
+  assert(h[0] === "task-006", `(h) ${h}`);
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
-  console.log(JSON.stringify({ a: [a.length, a[0], a[49]], more: 100, search: b.length, stopped: c.length, archivedReads: archivedReads(), restored: f, reconnect: g, consoleErrors: errors.length }));
+  console.log(JSON.stringify({ a: [a.length, a[0], a[49]], more: 100, search: b.length, stopped: c.length, archivedReads: archivedReads(), restored: f, reconnect: g, reload: h, consoleErrors: errors.length }));
 } finally {
   ws?.close();
   chrome.kill();
