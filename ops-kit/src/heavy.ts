@@ -286,8 +286,8 @@ export const HEAVY_HISTORY_KEEP = 500;
 const HISTORY_TRIM_AT = HEAVY_HISTORY_KEEP * 2;
 
 // the exit a job's result stands for: the command's exit (`ops-kit heavy`), `{ exitCode }`, or local-ci's `{ ok }`; a job
-// that gives nothing (undefined) ended well. Any other result (tag-ci's list of tags) says nothing of success: null, so it
-// is not counted among the successful runs of its kind
+// that gives nothing (undefined) ended well. Any other result says nothing of success: null, so it is not counted among
+// the successful runs of its kind, unless the caller gives its own `exitOf` (HeavyOptions) for its result
 function exitOf(result: unknown): number | null {
   if (result === undefined) return 0;
   if (typeof result === "number") return result;
@@ -348,7 +348,7 @@ export function readHeavyHistory(home: string): HeavyHistoryEntry[] {
   return out.slice(-HEAVY_HISTORY_KEEP);
 }
 
-export type HeavyOptions = { home?: string; mem?: () => number | undefined; pollMs?: number; log?: (line: string) => void; taskId?: string | null; memoryOnly?: boolean; minFreeMb?: number };
+export type HeavyOptions = { home?: string; mem?: () => number | undefined; pollMs?: number; log?: (line: string) => void; taskId?: string | null; memoryOnly?: boolean; minFreeMb?: number; exitOf?: (result: unknown) => number | null };
 
 /**
  * Runs `fn` holding one of the machine's slots. Waits, polling every `pollMs`, while every slot is held or the free memory
@@ -430,7 +430,7 @@ export async function withHeavySlot<T>(name: string, fn: () => Promise<T>, o: He
     let exitCode: number | null = null;
     try {
       const result = await fn();
-      exitCode = exitOf(result);
+      exitCode = (o.exitOf ?? exitOf)(result);
       return result;
     } finally {
       appendHeavyHistory(home, { name: `${name} (入れ子)`, taskId, queuedAt: at, startedAt: at, endedAt: new Date().toISOString(), exitCode }, log);
@@ -454,7 +454,7 @@ export async function withHeavySlot<T>(name: string, fn: () => Promise<T>, o: He
   let exitCode: number | null = null;
   try {
     const result = await fn();
-    exitCode = exitOf(result);
+    exitCode = (o.exitOf ?? exitOf)(result);
     return result;
   } finally {
     appendHeavyHistory(home, { name, taskId, queuedAt: me.queuedAt, startedAt: me.startedAt, endedAt: new Date().toISOString(), exitCode }, log);

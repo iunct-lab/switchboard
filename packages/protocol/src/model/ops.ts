@@ -45,12 +45,13 @@ export const RunVerdict = z.enum(["none", "normal", "long"]);
 export type RunVerdict = z.infer<typeof RunVerdict>;
 /**
  * A job holding one of the machine's heavy-process slots (`ops-kit heavy`). `taskTitle` null: outside a Task, or a Task this daemon does not know.
- * `typicalMs`: the median time of the finished runs of its kind that ended with exit 0 (null: fewer than 3); `samples`: how many there were.
+ * `typicalMs`: the median time of the finished runs of its kind that ended with exit 0 (null: fewer than 3); `samples`: how many there were (the similar runs' count when `similar`).
+ * `similar`: `typicalMs` is the median of the similar runs (the first two words of the name) because its own kind has none; the verdict does not use it.
  */
-export const ResourceRun = z.object({ pid: z.number(), name: z.string(), cwd: z.string(), taskId: z.string().nullable(), taskTitle: z.string().nullable(), queuedAt: z.string(), startedAt: z.string(), typicalMs: z.number().nullable(), samples: z.number(), verdict: RunVerdict });
+export const ResourceRun = z.object({ pid: z.number(), name: z.string(), cwd: z.string(), taskId: z.string().nullable(), taskTitle: z.string().nullable(), queuedAt: z.string(), startedAt: z.string(), typicalMs: z.number().nullable(), samples: z.number(), similar: z.boolean(), verdict: RunVerdict });
 export type ResourceRun = z.infer<typeof ResourceRun>;
 /** A job waiting for a slot (`slot`) or for the free memory to rise above the floor (`memory`). `memoryOnly`: it takes no slot, so it does not count in when the slots are free. */
-export const ResourceWait = z.object({ pid: z.number(), name: z.string(), cwd: z.string(), taskId: z.string().nullable(), taskTitle: z.string().nullable(), queuedAt: z.string(), reason: z.enum(["slot", "memory"]), memoryOnly: z.boolean(), typicalMs: z.number().nullable(), samples: z.number() });
+export const ResourceWait = z.object({ pid: z.number(), name: z.string(), cwd: z.string(), taskId: z.string().nullable(), taskTitle: z.string().nullable(), queuedAt: z.string(), reason: z.enum(["slot", "memory"]), memoryOnly: z.boolean(), typicalMs: z.number().nullable(), samples: z.number(), similar: z.boolean() });
 export type ResourceWait = z.infer<typeof ResourceWait>;
 /** A Task that waits for free memory (not for a run slot): the Task start's own judgment, in the queue's order. */
 export const TaskWait = z.object({ taskId: z.string(), taskTitle: z.string().nullable(), queuedAt: z.string(), reason: z.literal("memory") });
@@ -61,12 +62,12 @@ export type OpsJob = z.infer<typeof OpsJob>;
 /**
  * `GET /api/ops/resources`: now. `memory` null: no /proc/meminfo (macOS). `consumers` is the latest minute of
  * ops_load_groups (null: none in the last 7 days), largest RSS first. `eta`: ms from now until everything holding a slot and
- * waiting for one would be done (`beside` runs and `memoryOnly` waits take no slot and are left out) by their kinds' medians (null: nothing running or waiting); `unknown` runs had no median and are left out.
+ * waiting for one would be done (`beside` runs and `memoryOnly` waits take no slot and are left out) by their kinds' medians (null: nothing running or waiting); `unknown` runs had no median and are left out; `similar` runs took their similar runs' median (see ResourceRun.similar).
  */
 export const OpsResources = z.object({
   memory: z.object({ availableBytes: z.number(), totalBytes: z.number(), swapUsedBytes: z.number(), floorBytes: z.number(), safetyBytes: z.number() }).nullable(),
   slots: z.object({ max: z.number(), running: z.array(ResourceRun), beside: z.array(ResourceRun), waiting: z.array(ResourceWait) }),
-  eta: z.object({ etaMs: z.number().nullable(), unknown: z.number() }),
+  eta: z.object({ etaMs: z.number().nullable(), unknown: z.number(), similar: z.number() }),
   /** The Tasks waiting for free memory (below the start's safety valve), in the queue's order. A wait for the run count is not in it. */
   taskWaits: z.array(TaskWait),
   consumers: z
