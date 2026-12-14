@@ -25,6 +25,19 @@ import { QUEUE_USAGE, queuePlaceReport } from "./backlog-queue-cmd.ts";
 /** triage's usage, one text for the list and the errors: `<phase>` is read only when the configuration has fields.phase. */
 export const triageUsage = (phase: boolean) => `triage <issue> <priority> ${phase ? "[<phase>] " : ""}[<parent>] [<status>]`;
 
+/**
+ * triage's arguments after the word `triage`, read the same way by the Task's `backlog` and by the top-level command.
+ * `<phase>` is in its place only when the configuration has fields.phase; omitted or "" there leaves Phase untouched.
+ * Without a Phase, an empty value in that place is skipped, so "" can stand for a missing parent.
+ */
+export function parseTriageArgs(args: string[], hasPhase: boolean): { ref?: string; priority?: string; phase?: string; parent?: string; status?: string; extra: string[] } {
+  const [ref, priority, ...tail] = args;
+  if (!hasPhase && tail[0] === "" && tail.length > 2) tail.shift();
+  const taken = hasPhase ? tail.shift() : undefined;
+  const [parent, status, ...extra] = tail;
+  return { ref, priority, phase: taken || undefined, parent, status, extra };
+}
+
 export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [--state open|closed|all] [--fresh] [--json]
       保存済みの Issue を、取得の時刻と同期の状態つきで出す（行: #番号 type OPEN|CLOSED Status 題）。GitHub には問い合わせない
       --search: 題の部分一致（大文字小文字を区別しない）/ --label: すべてを持つもの / --state: 既定 open
@@ -54,7 +67,7 @@ export const BACKLOG_USAGE = `  backlog list [--search <語>] [--label <l>]... [
       キューの先頭（--first）か末尾（--last）へ、名指しの PBI を名指しの順に 1 回で動かす（アプリの Task の中だけ）。キュー全体は送らない
       キューに無い PBI は足して動かす。工程 Task が動いている行は動かない（「前に動かない行」と出る）。名指しが続いて並ばなかったら、その番号を出して 1
   backlog ${triageUsage(true)}
-      <phase> は設定に fields.phase があるときだけ渡す（無い設定では "" を渡しても読み飛ばす）
+      <phase> は設定に fields.phase があるときだけ読む。省くか "" なら Phase は触らない（無い設定では "" を読み飛ばす）
       編集はアプリに保存して返り、アプリが後で GitHub に送る（GitHub 連携の無い workspace ではその場で確定し、作成で番号が付く。
       BACKLOG_URL が無ければ GitHub にその場で書く）。認証に使える値を含む文は送らない
       --fresh: アプリに送信と取込みを済ませてから答えさせる（着手・マージの判断の前、最新の回答を読むとき）。
@@ -550,12 +563,8 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
         return 0;
       }
       case "triage": {
-        const [ref, priority, ...tail] = args;
-        // a repository without a Phase: "" in its place means none; <parent> and <status> follow
-        if (!opts.phase && tail[0] === "" && tail.length > 2) tail.shift();
-        const phase = opts.phase ? tail.shift() : undefined;
-        const [parent, status, ...extra] = tail;
-        if (!ref || !priority || (opts.phase && !phase) || extra.length) throw new Refused(`backlog ${triageUsage(!!opts.phase)}`);
+        const { ref, priority, phase, parent, status, extra } = parseTriageArgs(args, !!opts.phase);
+        if (!ref || !priority || extra.length) throw new Refused(`backlog ${triageUsage(!!opts.phase)}`);
         noSecrets(priority, phase, status);
         if (direct) {
           const c = await choose({ Priority: priority, ...(phase !== undefined && { Phase: phase }), Status: status || "Backlog" });

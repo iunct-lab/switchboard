@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentEvent, Task } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
-import type { judgeRubric } from "./rubric-judge.ts";
+import { mainInstructionFiles, type judgeRubric } from "./rubric-judge.ts";
 import { weekStartUtc } from "./evals.ts";
 import { NO_GH, NO_HISTORY, SCRIPT, fakeAdapter, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
 
@@ -136,6 +136,54 @@ describe("rubric judge", () => {
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("instruction files from main: the judge reads the committed text of the workspace's default branch, not the working tree; no workspace or no git → no files and the judge still runs", async () => {
+    const g = mkdtempSync(join(tmpdir(), "switchboard-rubric-instr-"));
+    const h = mkdtempSync(join(tmpdir(), "switchboard-rubric-"));
+    const { calls, rubricJudge } = handRubricJudge();
+    const git = (cwd: string, ...args: string[]) => {
+      const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" } });
+      if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+    };
+    const origin = join(g, "origin.git");
+    const seed = join(g, "seed");
+    const clone = join(g, "app");
+    const plain = join(g, "plain");
+    mkdirSync(seed, { recursive: true });
+    mkdirSync(plain, { recursive: true });
+    git(g, "init", "-q", "--bare", origin);
+    git(g, "-C", origin, "symbolic-ref", "HEAD", "refs/heads/main");
+    git(seed, "init", "-q", "-b", "main");
+    writeFileSync(join(seed, "CLAUDE.md"), "コミットした規則\n");
+    git(seed, "add", "CLAUDE.md");
+    git(seed, "commit", "-q", "-m", "rules");
+    git(seed, "push", "-q", origin, "main");
+    git(g, "clone", "-q", origin, clone);
+    // rewritten in the working tree and never committed: the judge must not be shown it
+    writeFileSync(join(clone, "CLAUDE.md"), "作業ツリーで書き換えた規則\n");
+    // a folder that is not a clone at all
+    writeFileSync(join(plain, "CLAUDE.md"), "git の無いフォルダの規則\n");
+    const c = await daemon(h, rubricJudge);
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const ws = (await post(`${b}/api/workspaces`, { path: clone, name: "app", backlog: "switchboard" }).then(j)) as { id: string };
+      await post(`${b}/api/tasks`, { cwd: clone, workspaceId: ws.id, title: "instructions", prompt: "依頼文", runner: "claude" }).then(j);
+      await waitFor(async () => calls.length === 1);
+      expect(calls[0]!.input.instructions).toEqual([{ name: "CLAUDE.md", text: "コミットした規則\n" }]);
+      expect(readFileSync(join(clone, "CLAUDE.md"), "utf8")).toBe("作業ツリーで書き換えた規則\n");
+      await post(`${b}/api/tasks`, { cwd: plain, title: "plain", prompt: "依頼文", runner: "claude" }).then(j);
+      await waitFor(async () => calls.length === 2);
+      expect(calls[1]!.input.instructions).toEqual([]);
+      // the reader itself: a folder without git, a repository without origin/HEAD or origin/main, a missing path
+      expect(await mainInstructionFiles(plain)).toEqual([]);
+      expect(await mainInstructionFiles(seed)).toEqual([]);
+      expect(await mainInstructionFiles(join(g, "missing"))).toEqual([]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+      rmSync(g, { recursive: true, force: true });
     }
   });
 

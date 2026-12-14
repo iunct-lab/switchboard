@@ -108,13 +108,16 @@ describe("rubric judge", () => {
     expect(codexStarts.map((s) => s.model)).toEqual(["m"]);
   });
 
-  test("the counts line carries the duration and cost", () => {
+  test("the counts line carries the duration, cost and delegated model", () => {
     // METRICS.durationMs is 5000 ms: 0.1 分 at one decimal; the cost is shown to the cent
     expect(buildRubricPrompt({ ...INPUT, costUsd: 0.4567 })).toContain("最後のターンの終わり方 ok / 所要時間 0.1 分 / 費用 $0.46");
     // no duration and no cost (the cost is optional) → `-` in both slots
     const none = buildRubricPrompt({ ...INPUT, metrics: { ...METRICS, durationMs: null } });
     expect(none).toContain("最後のターンの終わり方 ok / 所要時間 - / 費用 -");
     expect(buildRubricPrompt({ ...INPUT, costUsd: null })).toContain("/ 費用 -");
+    // the delegated model the rule metrics counted; `-` when the Task did not delegate
+    expect(buildRubricPrompt({ ...INPUT, metrics: { ...METRICS, delegatedModel: "claude-haiku-5-5" } })).toContain("委任先のモデル claude-haiku-5-5");
+    expect(buildRubricPrompt(INPUT)).toContain("委任先のモデル -");
   });
 
   test("the request section carries the person's later messages", () => {
@@ -221,6 +224,31 @@ describe("rubric judge", () => {
     expect(prompt).not.toContain("### c");
     expect(prompt).not.toContain("ZZ");
     expect(buildRubricPrompt({ ...INPUT, skills }, { ...caps, skillChars: SKILL_CHARS })).not.toContain("上限のため");
+  });
+
+  test("instruction files: the section after the skills and before the metrics, capped by skillChars on its own, and the sentence names what is there", () => {
+    const skills = [{ name: "a", text: "S".repeat(30) }];
+    const files = [{ name: "CLAUDE.md", text: "あ".repeat(30) }, { name: "AGENTS.md", text: "Z".repeat(30) }];
+    const caps = { recapChars: RECAP_CHARS, laterChars: LATER_CHARS, laterEachChars: 600, skillChars: 40 };
+    const prompt = buildRubricPrompt({ ...INPUT, skills, instructions: files }, caps);
+    const lines = prompt.split("\n");
+    const at = (l: string) => lines.findIndex((x) => x.startsWith(l));
+    expect(at("## リポジトリの指示ファイル")).toBeGreaterThan(at("### a"));
+    expect(at("## 指標（記録から数えたもの）")).toBeGreaterThan(at("## リポジトリの指示ファイル"));
+    // the skills keep their whole text under their own cap, and the files get a cap of their own (not what the skills left)
+    expect(prompt).toContain(`### a\n${"S".repeat(30)}\n\n## リポジトリの指示ファイル`);
+    expect(prompt).toContain(`### CLAUDE.md\n${"あ".repeat(30)}\n### AGENTS.md\n${"Z".repeat(10)}\n（上限のため、指示ファイルの本文の残り 20 字を省いた）`);
+    expect(prompt).not.toContain("Z".repeat(11));
+    expect(prompt).toContain("依頼が名指ししたスキルとリポジトリの指示ファイルの本文が下にある");
+    const only = buildRubricPrompt({ ...INPUT, instructions: files }, caps);
+    expect(only).toContain("リポジトリの指示ファイルの本文が下にある");
+    expect(only).not.toContain("## 依頼が名指ししたスキル");
+    expect(only).toContain("## リポジトリの指示ファイル");
+    for (const none of [buildRubricPrompt(INPUT), buildRubricPrompt({ ...INPUT, instructions: [] })]) {
+      expect(none).not.toContain("リポジトリの指示ファイル");
+      expect(none).not.toContain("本文が下にある");
+      expect(none).not.toContain("###");
+    }
   });
 
   test("a named skill is read from the kit's skills as the daemon loaded them, never from the Task's directory: one the kit does not have is left out, and a later edit of the source does not reach the loaded text", () => {

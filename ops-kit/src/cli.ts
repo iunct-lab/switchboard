@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { BACKLOG_USAGE, githubWait, reportGithubFailure, readRecords, repoName, runBacklog, triageUsage } from "./backlog-client.ts";
+import { BACKLOG_USAGE, githubWait, parseTriageArgs, reportGithubFailure, readRecords, repoName, runBacklog, triageUsage } from "./backlog-client.ts";
 import { JOB_USAGE, runJob } from "./job-client.ts";
 import { PBI_CONFIRM_USAGE, runPbiConfirm } from "./pbi-confirm.ts";
 import { DRIVE_USAGE, runDrive } from "./drive-client.ts";
@@ -84,7 +84,7 @@ const USAGE = `使い方: bun ops-kit/src/cli.ts <command> [--config <ops.config
       BACKLOG_URL がある（アプリの Task の中）なら GitHub に書かずアプリに保存する（backlog set / backlog triage と同じ。triage も）
   ${triageUsage(true)}
       Issue を Project に入れ、Priority /（Phase）/ Status と親（Task の親 PBI）を設定する
-      <phase> は設定に fields.phase があるときだけ渡す。<parent> を飛ばすなら "" を渡す。<status> の既定は Backlog
+      <phase> は設定に fields.phase があるときだけ読む。省くか "" なら Phase は触らない。<parent> を飛ばすなら "" を渡す。<status> の既定は Backlog
   reconcile-project [--dry-run]
       open の Issue / PR のうち Project に無いものだけを追加する（フィールドは付けない。既にある item は触らない）。
       Actions の project-autoadd が動かないときの代わり。--dry-run は追加するものを出すだけ
@@ -969,12 +969,8 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
         return 0;
       }
       case "triage": {
-        const [issue, priority, ...tail] = rest;
-        // a repository without a Phase: "" in its place means none; <parent> and <status> follow
-        if (!cfg.fields.phase && tail[0] === "" && tail.length > 2) tail.shift();
-        const phase = cfg.fields.phase ? tail.shift() : undefined;
-        const [parent, status, ...extra] = tail;
-        if (!issue || !priority || (cfg.fields.phase && !phase) || extra.length) {
+        const { ref: issue, priority, phase, parent, status, extra } = parseTriageArgs(rest, !!cfg.fields.phase);
+        if (!issue || !priority || extra.length) {
           return usage(err, triageUsage(!!cfg.fields.phase));
         }
         await triage(gh, cfg, issueNumber(issue), { priority, phase, parent: parent ? issueNumber(parent) : undefined, status: status || undefined }, out);

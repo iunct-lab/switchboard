@@ -245,7 +245,7 @@ test("a daemon older than the kit (404 on /syncs) still serves set and view thro
   expect([view.code, view.out]).toEqual([0, expect.stringContaining("Done")]);
 });
 
-test("triage without a Phase: an empty Phase position is skipped and parent / status are read; with a Phase it is a usage error (exit 1)", async () => {
+test("triage: an empty or omitted Phase position leaves Phase untouched, with a Phase in the config and without one; parent / status are read", async () => {
   const ok = app((m, p) => (m === "GET" ? { body: p === "/syncs" ? LIST : { issue: { number: 3, body: "", subIssues: [] } } } : { status: 202, body: { localId: "L1", operations: ["o"] } }));
   expect((await run(["triage", "3", "P2", "", "891", "Ready"], ok, {}, false)).code).toBe(0);
   expect((await run(["triage", "3", "P2", "", "Ready"], ok, {}, false)).code).toBe(0);
@@ -253,9 +253,15 @@ test("triage without a Phase: an empty Phase position is skipped and parent / st
     { workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Ready" }, parent: 891 },
     { workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Ready" } },
   ]);
-  const phased = await run(["triage", "3", "P2", "", "891", "Ready"], ok);
-  expect(phased.code).toBe(1);
-  expect(phased.err).toContain(triageUsage(true));
+  // with a Phase in the configuration: a Phase position of "" or none leaves Phase untouched; a given Phase is written
+  const writesOf = async (argv: string[]) => {
+    const before = ok.calls.filter((c) => c.method !== "GET").length;
+    expect((await run(argv, ok)).code).toBe(0);
+    return ok.calls.filter((c) => c.method !== "GET").slice(before).map((c) => c.body);
+  };
+  expect(await writesOf(["triage", "3", "P2", "", "891", "Ready"])).toEqual([{ workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Ready" }, parent: 891 }]);
+  expect(await writesOf(["triage", "3", "P2"])).toEqual([{ workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Backlog" } }]);
+  expect(await writesOf(["triage", "3", "P2", "Phase 1"])).toEqual([{ workspaceId: "ws1", project: true, fields: { Priority: "P2", Phase: "Phase 1", Status: "Backlog" } }]);
 });
 
 test("create and edit go as the Task's: the proof headers are read from the app for each call, and a call outside a Task carries none", async () => {

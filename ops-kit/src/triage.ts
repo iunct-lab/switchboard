@@ -4,7 +4,7 @@ import { ensureItem, projectFragment, selectProject, UsageError, type IssueRef }
 
 export interface TriageInput {
   priority: string;
-  /** Required when the config has `fields.phase`, refused when it does not. */
+  /** Optional when the config has `fields.phase` (left untouched when omitted); refused when it does not. */
   phase?: string;
   /** A Task's parent PBI (a PBI gets none: the Backlog view is `no:parent-issue`). */
   parent?: number;
@@ -20,9 +20,7 @@ const FIELDS_Q = "fields(first:50){ nodes{ ... on ProjectV2SingleSelectField{ id
 export async function triage(gh: GhClient, cfg: OpsConfig, num: number, input: TriageInput, log: (s: string) => void = console.log): Promise<void> {
   // The choices are the Project's (a value it lacks is skipped with a note, as below): the same entry is used with
   // <envPrefix>_PROJECT_URL for another repository's Project, whose choices are not this config's.
-  if (cfg.fields.phase) {
-    if (input.phase === undefined) throw new UsageError("この設定には Phase があるので phase を渡してください");
-  } else if (input.phase !== undefined) {
+  if (!cfg.fields.phase && input.phase !== undefined) {
     throw new UsageError("この設定には Phase が無いので phase は渡せません");
   }
   const want: Array<[string, string]> = [

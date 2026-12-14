@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, parseConfig } from "./config.ts";
 import { fakeGh, type FakeCall } from "./gh.ts";
-import { UsageError } from "./set.ts";
 import { reconcileProject, triage } from "./triage.ts";
 
 const fixtures = join(import.meta.dir, "../fixtures");
@@ -69,12 +68,12 @@ describe("triage", () => {
     expect(log.filter((l) => /Area|Kind/.test(l))).toEqual([]);
   });
 
-  test("a missing phase is refused before calling GitHub; a value the config does not list goes to the Project, which decides", async () => {
-    const gh = fakeGh([]);
-    const p = triage(gh, withPhase, 1, { priority: "P1" });
-    await expect(p).rejects.toThrow(/phase を渡して/);
-    await expect(p).rejects.toBeInstanceOf(UsageError);
-    expect(gh.calls).toHaveLength(0);
+  test("a missing phase leaves Phase untouched: Priority and Status are written with no Phase option; a value the config does not list goes to the Project, which decides", async () => {
+    const gh = fakeGh([read(), () => ({})]);
+    const omitted: string[] = [];
+    await triage(gh, withPhase, 72, { priority: "P3" }, (s) => omitted.push(s));
+    expect(g(gh.calls[1]).vars).toEqual({ p: "P1", i: "IT1", f0: "P", o0: "P:P3", f1: "S", o1: "S:Backlog" });
+    expect(omitted.some((l) => l.includes("Phase"))).toBe(false);
     // another repository's Project (through <envPrefix>_PROJECT_URL) has its own choices: a value it lacks is skipped
     const other = fakeGh([read({ fields: [select("P", "Priority", ["urgent"]), ...fields.slice(3)] }), () => ({})]);
     const log: string[] = [];
