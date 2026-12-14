@@ -452,7 +452,8 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .art-add input { flex: 1; min-width: 0; }
 .art-undo { display: flex; align-items: center; gap: 8px; }
 .art-body { flex: 1 0 auto; display: flex; flex-direction: column; gap: 6px; }
-.art-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* wraps only when the buttons alone are wider than the row: the title (flex: 1, basis 0) never forces a second row */
+.art-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .art-meta .mono, .art-full-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .art-meta button { flex: none; }
 .art-frame { flex: 1; min-height: 240px; width: 100%; border: 1px solid var(--line, #8883); border-radius: 4px; background: #fff; }
@@ -749,9 +750,20 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .backlog .backlog-tile .t { -webkit-line-clamp: 2; }
 }
 .rail-approvals { margin-bottom: 8px; }
-.rail-search { width: 100%; font: inherit; padding: 4px 8px; margin-bottom: 4px; }
-.rail-filters { display: flex; gap: 4px; align-items: center; padding: 0 8px 4px; font-size: 11px; color: var(--ink3); }
-.rail-filters select { font: inherit; }
+/* the search box and the 絞り込み button on one line; the open panel takes a line of its own under them */
+.rail-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
+.rail-search { flex: 1 1 0; min-width: 0; font: inherit; padding: 4px 8px; }
+.rail-filter { flex: none; }
+.rail-filter[open] { flex-basis: 100%; }
+.rail-filter > summary { list-style: none; cursor: pointer; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink2); font-size: 12px; white-space: nowrap; }
+.rail-filter-body { display: grid; gap: 6px; margin-top: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+.rail-facet { display: grid; gap: 4px; }
+.rail-facet-label { font-size: 11px; color: var(--ink3); }
+.rail .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.rail .chip { padding: 2px 8px; font-size: 12px; }
+.rail .chip.on { background: var(--sel); border-color: var(--acc); }
+.rail-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; font-size: 11px; color: var(--ink3); }
+.rail-chips .chip { padding: 2px 8px; font-size: 12px; }
 .badge { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--amber); color: #fff; font: 600 11px/18px var(--mono); text-align: center; }
 .approval .t { font-weight: 600; text-align: left; padding: 0; }
 .approval-detail { margin: 8px 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
@@ -836,6 +848,7 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .rail { flex: none; flex-direction: row; border-right: 0; border-top: 1px solid var(--line); padding: 6px 8px; }
   .rail .rail-list { display: none; }
   .rail .rail-feedback { flex: none; margin: 0; border-top: 0; min-height: 44px; } /* 「＋ 指示」 is the third of the lower band's buttons */
+  .rail :is(.rail-filter > summary, .rail-filter-body button, .rail-chips button) { min-height: 44px; }
   .term-keys { display: flex; gap: 4px; overflow-x: auto; flex: none; }
   .term-keys button { flex: none; min-width: 40px; min-height: 40px; }
   .terminal-host { min-height: 160px; }

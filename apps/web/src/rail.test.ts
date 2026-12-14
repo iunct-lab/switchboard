@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { taskSummary, type Ask, type Task, type TaskStopMark, type TaskSummary } from "@switchboard/protocol";
 import { Rail } from "./components/Rail.tsx";
+import { RAIL_FACETS, type RailFacet } from "./railFilter.ts";
 import { attentionGroups, waitText } from "./attention.ts";
 import { needsTotal } from "./asks.ts";
 import { approvalsInScope, asksInScope, scopeOptions, tasksInScope } from "./scope.ts";
@@ -107,4 +108,17 @@ test("rail: 60 Tasks are 10 rows under Tasks by default, with no 「さらに表
   expect(list).toContain("title-r59");
   expect(list).not.toContain("title-r49");
   expect(list).not.toContain("さらに表示");
+});
+
+test("rail: a facet added to the table is drawn in the 絞り込み panel with no change to the rail", () => {
+  const trial: RailFacet = { key: "trial", label: "試しの面", options: [{ value: "x", label: "試しの値" }], match: () => true };
+  RAIL_FACETS.push(trial);
+  try {
+    const html = draw([needy("a")], 0);
+    const panel = html.slice(html.indexOf("rail-filter-body"));
+    expect(panel).toContain(">試しの面<");
+    expect(panel).toContain(">試しの値<");
+  } finally {
+    RAIL_FACETS.splice(RAIL_FACETS.indexOf(trial), 1);
+  }
 });

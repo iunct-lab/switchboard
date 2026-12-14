@@ -1,4 +1,5 @@
 import { artifactMime, checkViewKey, listingPage, localDate, servedMime, withCharset, VIEW_KEY_MS, viewKey } from "../artifacts.ts";
+import { extValue } from "../attachments.ts";
 import { otherMachineOf, ranElsewhereLine } from "../machine.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { acrossQuery } from "./shared.ts";
@@ -11,6 +12,12 @@ const PAGE_HEADERS = {
   "cache-control": "private, max-age=300",
   "referrer-policy": "no-referrer",
 };
+
+/** The headers of a zip download: an attachment named by the report's title (`/`, `\`, control characters and lone surrogates become `_`). */
+function zipHeaders(title: string): Record<string, string> {
+  const name = `${title.replace(/[\/\\\x00-\x1f\x7f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "_")}.zip`;
+  return { "content-type": "application/zip", "content-disposition": `attachment; filename="artifact.zip"; filename*=UTF-8''${extValue(name)}` };
+}
 
 /** The routes under /api/artifacts. */
 export function artifactsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | "artifactResult" | "artifacts" | "startRequestTask" | "refused">): Routes {
@@ -76,6 +83,12 @@ export function artifactsRoutes(sc: Pick<ServerContext, "db" | "bad" | "json" | 
         const a = sc.artifacts.get(k.id);
         if (!a || a.removedAt !== null) return sc.bad("not found", 404);
         const path = rest.join("/");
+        // a folder's copy as one zip, on request only: the download the person asked for, not a page; the listing and the files are unchanged
+        if (a.kind === "dir" && path === "" && url.searchParams.get("download") === "zip") {
+          const zip = sc.artifacts.zipOf(a);
+          if (!zip) return sc.bad("not found", 404);
+          return new Response(zip, { headers: { ...PAGE_HEADERS, ...zipHeaders(a.title) } });
+        }
         if (a.kind === "dir" && a.entry === null && path === "") {
           const files = sc.artifacts.listing(a);
           if (!files) return sc.bad("not found", 404);

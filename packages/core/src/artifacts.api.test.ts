@@ -1,11 +1,13 @@
 // test-reads: packages/core/fixtures/ scripts/parallel-guard.ts
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
 import type { Artifact as ArtifactRow } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
+import { viewKey } from "./artifacts.ts";
+import { extValue } from "./attachments.ts";
 import { Db } from "./db.ts";
 import { NO_GH, NO_HISTORY, base, core, fakeAdapter, home, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
 
@@ -330,20 +332,23 @@ describe("artifact fence", () => {
   });
 });
 
+const work = (name: string) => {
+  const dir = join(home, name);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
+/** A Task row for the artifact tests (no runner is started for it). */
+const mk = (id: string, cwd: string, workspaceId: string | null = null): Task => {
+  const at = Date.now();
+  return { id, workspaceId, title: id, stage: null, runner: "claude", cwd, scope: [cwd], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: at, createdAt: at, updatedAt: at } as unknown as Task;
+};
+
 describe("pinned reports", () => {
-  const mk = (id: string, cwd: string, workspaceId: string | null = null): Task => {
-    const at = Date.now();
-    return { id, workspaceId, title: id, stage: null, runner: "claude", cwd, scope: [cwd], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: at, createdAt: at, updatedAt: at } as unknown as Task;
-  };
   const send = (method: string, path: string) => fetch(`${base}${path}`, { method });
   const addTo = (task: string, source: string) => fetch(`${base}/api/tasks/${task}/artifacts`, { method: "POST", body: JSON.stringify({ source }) }).then(j) as Promise<ArtifactRow>;
   /** The pinned list, narrowed to the Tasks this file made (the daemon is shared by the file's tests). */
   const pinnedOf = async (task: string, q = "") => ((await j(await fetch(`${base}/api/reports/pinned${q}`))) as ArtifactRow[]).filter((r) => r.taskId === task);
-  const work = (name: string) => {
-    const dir = join(home, name);
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  };
 
   test("pin and unpin: a pinned HTML report is listed in the order it was pinned and leaves on unpin; a pin keeps its first time", async () => {
     const cwd = work("pin-a");
@@ -455,3 +460,71 @@ describe("pinned reports", () => {
   });
 });
 
+
+describe("a folder report as one zip", () => {
+  const post = (path: string, body?: unknown) => fetch(`${base}${path}`, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+  const zipPath = (key: string) => `/artifacts/${key}/?download=zip`;
+  /** The entries of a zip body, extracted to a fresh directory (the names are UTF-8). */
+  function entriesOf(bytes: Uint8Array): string[] {
+    const dir = mkdtempSync(join(tmpdir(), "switchboard-zip-entries."));
+    try {
+      const zip = join(dir, "r.zip");
+      writeFileSync(zip, bytes);
+      const ex = join(dir, "x");
+      const r = Bun.spawnSync(["unzip", "-q", zip, "-d", ex], { env: { ...process.env, LANG: "C.UTF-8", LC_ALL: "C.UTF-8" }, stdout: "pipe", stderr: "pipe" });
+      expect(r.exitCode).toBe(0);
+      return Array.from(new Bun.Glob("**/*").scanSync({ cwd: ex, onlyFiles: true })).sort();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("zip: the folder's copy downloads as one zip of its files, as an attachment named by the title; a symlink in the copy is not in it", async () => {
+    const cwd = work("zip-a");
+    core.db.insertTask(mk("tsk_zip_a", cwd));
+    mkdirSync(join(cwd, "rep", "sub"), { recursive: true });
+    writeFileSync(join(cwd, "rep", "index.html"), "<h1>週報</h1>");
+    writeFileSync(join(cwd, "rep", "sub", "データ.txt"), "日本語の中身".repeat(50));
+    writeFileSync(join(cwd, "rep", "empty.txt"), "");
+    const a: ArtifactRow = await j(await post("/api/tasks/tsk_zip_a/artifacts", { source: join(cwd, "rep"), title: "週報/一月\\会議" }));
+    expect(a.kind).toBe("dir");
+    // a link inside the copy to a file outside it: the zip must not carry what it points at
+    const outside = join(cwd, "secret.txt");
+    writeFileSync(outside, "outside the report");
+    symlinkSync(outside, join(home, "artifacts", "tsk_zip_a", a.id, "leak.txt"));
+    const { url } = (await j(await post(`/api/artifacts/${a.id}/view`))) as { url: string };
+    const res = await fetch(`${base}${zipPath(url.split("/")[2]!)}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/zip");
+    expect(res.headers.get("content-disposition")).toStartWith("attachment; ");
+    expect(res.headers.get("content-disposition")).toContain("filename*=UTF-8''" + extValue("週報_一月_会議.zip"));
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(entriesOf(bytes)).toEqual(["empty.txt", "index.html", "sub/データ.txt"]);
+  });
+
+  test("zip: a file report, a forged key, an expired key and a removed report answer as they do without the query", async () => {
+    const cwd = work("zip-b");
+    core.db.insertTask(mk("tsk_zip_b", cwd));
+    writeFileSync(join(cwd, "one.html"), "<p>one</p>");
+    const f: ArtifactRow = await j(await post("/api/tasks/tsk_zip_b/artifacts", { source: join(cwd, "one.html") }));
+    const { url } = (await j(await post(`/api/artifacts/${f.id}/view`))) as { url: string };
+    const key = url.split("/")[2]!;
+    const file = await fetch(`${base}${url}?download=zip`);
+    expect(file.status).toBe(200);
+    expect(file.headers.get("content-type")).not.toBe("application/zip");
+    expect(file.headers.get("content-disposition")).toBe("inline");
+    expect(await file.text()).toBe("<p>one</p>");
+
+    const dir = await j(await post("/api/tasks/tsk_zip_b/artifacts", { source: cwd, title: "dir-b" })) as ArtifactRow;
+    expect(dir.kind).toBe("dir");
+    const forged = await fetch(`${base}${zipPath(key.slice(0, -1) + (key.endsWith("a") ? "b" : "a"))}`);
+    expect(forged.status).toBe(403);
+    const expired = viewKey(dir.id, Date.now() - 1000);
+    expect((await fetch(`${base}${zipPath(expired)}`)).status).toBe(410);
+
+    const { url: dirUrl } = (await j(await post(`/api/artifacts/${dir.id}/view`))) as { url: string };
+    expect((await fetch(`${base}${dirUrl}?download=zip`)).status).toBe(200);
+    expect((await fetch(`${base}/api/artifacts/${dir.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await fetch(`${base}${dirUrl}?download=zip`)).status).toBe(404);
+  });
+});

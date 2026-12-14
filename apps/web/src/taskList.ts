@@ -1,49 +1,34 @@
-import { peersOf, type Ask, taskLane, taskSummary, type StopMarkCondition, type Task, type TaskLane, type TaskStopMark, type TaskSummary, type WaitPeers, type Workspace } from "@switchboard/protocol";
+import { peersOf, type Ask, taskLane, taskSummary, type StopMarkCondition, type Task, type TaskStopMark, type TaskSummary, type WaitPeers, type Workspace } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
-import { common } from "./i18n/common.ts";
 import { home } from "./i18n/home.ts";
 import { REASON_LABEL } from "./interventions.ts";
 import { jstStamp } from "./time.ts";
 import { waitingRows } from "./attention.ts";
-import type { AskRow } from "./asks.ts";
-
-/** The rail's state filter: fixed choices, not saved. */
-export type StatusFilter = "recent" | "all" | TaskLane;
-
-export const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
-  { value: "recent", label: t(common.filterRecent) },
-  { value: "all", label: t(common.filterAll) },
-  { value: "needs", label: t(common.laneNeeds) },
-  { value: "active", label: t(common.laneActive) },
-  { value: "waits", label: t(common.laneWaits) },
-  { value: "ended", label: t(common.laneEnded) },
-];
+import { waitRowTarget, type AskRow } from "./asks.ts";
+import { applyRailFilter, RAIL_FACETS, railFilterActive, type RailFilter } from "./railFilter.ts";
 
 /** Rows the rail draws at once, and how many more each 「さらに表示」 adds. */
 export const PAGE = 50;
 
-/** Tasks the rail lists while the search is empty, the state is 最近 and the archive is closed. */
+/** Tasks the rail lists while the search is empty and no condition is picked (the newest; 全部 lists every one). */
 export const RAIL_RECENT_SHOWN = 10;
 
 /**
- * The rows the rail draws: by default (no search, 最近, not archived) the newest RAIL_RECENT_SHOWN by `updatedAt` and no
- * 「さらに表示」; a search, another state or the archive gives every match in PAGE-sized steps.
+ * The rows the rail draws: by default (no search, no condition, not 全部) the newest RAIL_RECENT_SHOWN by `updatedAt` and no
+ * 「さらに表示」; a search, a condition or 全部 gives every match in PAGE-sized steps.
  */
-export function railRows(rows: TaskSummary[], f: { q: string; status: StatusFilter; archived: boolean }): { rows: TaskSummary[]; paged: boolean } {
-  if (f.q.trim() === "" && f.status === "recent" && !f.archived) return { rows: [...rows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RAIL_RECENT_SHOWN), paged: false };
+export function railRows(rows: TaskSummary[], f: { q: string; filter: RailFilter; all: boolean }): { rows: TaskSummary[]; paged: boolean } {
+  if (f.q.trim() === "" && !railFilterActive(f.filter) && !f.all) return { rows: [...rows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RAIL_RECENT_SHOWN), paged: false };
   return { rows, paged: true };
 }
 
-const inStatus = (t: TaskSummary, s: StatusFilter, mark: TaskStopMark | undefined, now: number, peers?: WaitPeers) => s === "recent" || s === "all" || taskLane(t, mark, now, peers) === s;
-
 /**
- * The rail's Task list: the archived ones or the others, in the chosen state, whose title or cwd holds `q`
- * (case-insensitive). Searched in what the page already holds: the list follows task.updated, so nothing is asked again.
+ * The rail's Task list: the Tasks the rail's facets pass (`applyRailFilter`) and whose title or cwd holds `q`. Searched in
+ * what the page already holds: the list follows task.updated, so nothing is asked again.
  */
-export function filterTasks(tasks: TaskSummary[], f: { q: string; status: StatusFilter; archived: boolean; marks: Record<string, TaskStopMark> | null; now: number }): TaskSummary[] {
-  const q = f.q.trim().toLowerCase();
-  const peers = peersOf(tasks);
-  return tasks.filter((t) => (t.archivedAt !== null) === f.archived && inStatus(t, f.status, f.marks?.[t.id], f.now, peers) && (!q || t.title.toLowerCase().includes(q) || t.cwd.toLowerCase().includes(q)));
+export function filterTasks(tasks: TaskSummary[], f: { q: string; filter: RailFilter; marks: Record<string, TaskStopMark> | null; now: number }): TaskSummary[] {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  return applyRailFilter(tasks, f.filter, f.q, { marks: f.marks, now: f.now, peers: peersOf(tasks), byId: (id) => byId.get(id) });
 }
 
 /**
@@ -51,12 +36,25 @@ export function filterTasks(tasks: TaskSummary[], f: { q: string; status: Status
  * (`waitingRows`), narrowed by the rail's own search the way its Tasks are. Never with the archived ones, and none
  * for another state. Unnarrowed, Tasks and these rows are `waitingCount` of them.
  */
-export function waitingAskRowsOf(tasks: TaskSummary[], asks: Ask[], f: { q: string; status: StatusFilter; archived: boolean; marks: Record<string, TaskStopMark> | null; now: number }): AskRow[] {
-  if (f.status !== "waits" || f.archived) return [];
+export function waitingAskRowsOf(tasks: TaskSummary[], asks: Ask[], f: { q: string; filter: RailFilter; marks: Record<string, TaskStopMark> | null; now: number }): AskRow[] {
+  if (!f.filter.state?.includes("waits") || (f.filter.archive ?? []).length > 0) return [];
   const q = f.q.trim().toLowerCase();
   // the Tasks not archived, as Home and the 判断待ち screen pass them: an archived Task the rail holds once its アーカイブ box
   // was ticked is listed nowhere, so it must not hide its question row
-  return waitingRows(tasks.filter((t) => t.archivedAt === null), f.marks, asks, f.now).asks.filter((r) => (!q || r.title.text.toLowerCase().includes(q)));
+  const live = tasks.filter((t) => t.archivedAt === null);
+  const rows = waitingRows(live, f.marks, asks, f.now).asks.filter((r) => (!q || r.title.text.toLowerCase().includes(q)));
+  // the other picked facets (始め方 …) narrow a row by its Task as they narrow the Task rows (only those: an archived Task's
+  // row stays, as above); a row whose Task the page does not hold cannot be told by them, so it is left out while one is picked
+  const { state: _state, archive: _archive, ...others } = f.filter;
+  if (!railFilterActive(others)) return rows;
+  const picked = RAIL_FACETS.filter((x) => (others[x.key]?.length ?? 0) > 0);
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const ctx = { marks: f.marks, now: f.now, peers: peersOf(tasks), byId: (id: string) => byId.get(id) };
+  return rows.filter((r) => {
+    const target = waitRowTarget(r);
+    const task = target && "taskId" in target ? byId.get(target.taskId) : undefined;
+    return task !== undefined && applyRailFilter([task], others, "", ctx, picked).length === 1;
+  });
 }
 
 /** The rail dot of a Task: a Task that only waits on something else (lane `waits`) is `hold`, not the idle grey of a finished one. */
