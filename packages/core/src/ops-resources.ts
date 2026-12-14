@@ -2,7 +2,8 @@
 // slots and who waits for them (`ops-kit heavy`'s files), and the latest minute of the load sampler's task × kind RSS.
 // Read when asked, nothing on a timer, and no walk of /proc's processes: the sampler already did that this minute.
 // Each run is compared with the finished runs of its kind in `ops-kit heavy`'s history: the median time, whether
-// this one is past twice of it, and when everything running and waiting would be done.
+// this one is past twice of it, and when everything running and waiting would be done. A run with no finished runs
+// of its own kind takes the median of its similar runs (the same command's first two words) for that estimate.
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { LoadKind, OpsResources, RunVerdict } from "@switchboard/protocol";
@@ -53,14 +54,26 @@ export const runKind = (name: string) => name.replace(/\d+/g, "#");
 /** A kind's finished runs: `samples` is how many ended with exit 0, `typicalMs` their median time (null below MIN_SAMPLES). */
 export type Typical = { typicalMs: number | null; samples: number };
 
+/** The similar runs of a run: its kind's first two words (`bun test ./x.test.ts` and `bun test ./y.test.ts` are both `bun test`). */
+export const similarKind = (name: string) => runKind(name).split(" ").slice(0, 2).join(" ");
+
 /** The median time of each kind's runs that ended with exit 0 (a failed run stops early or late, and says nothing of a usual one). */
 export function typicalByKind(history: Pick<HeavyHistoryEntry, "name" | "startedAt" | "endedAt" | "exitCode">[]): Map<string, Typical> {
+  return typicalBy(history, runKind);
+}
+
+/** The same count as `typicalByKind`, grouped by `similarKind`. */
+export function typicalBySimilar(history: Pick<HeavyHistoryEntry, "name" | "startedAt" | "endedAt" | "exitCode">[]): Map<string, Typical> {
+  return typicalBy(history, similarKind);
+}
+
+function typicalBy(history: Pick<HeavyHistoryEntry, "name" | "startedAt" | "endedAt" | "exitCode">[], keyOf: (name: string) => string): Map<string, Typical> {
   const times = new Map<string, number[]>();
   for (const e of history) {
     if (e.exitCode !== 0) continue;
     const ms = Date.parse(e.endedAt) - Date.parse(e.startedAt);
     if (!Number.isFinite(ms) || ms < 0) continue;
-    const kind = runKind(e.name);
+    const kind = keyOf(e.name);
     times.set(kind, [...(times.get(kind) ?? []), ms]);
   }
   const out = new Map<string, Typical>();
@@ -80,10 +93,22 @@ export function verdict(elapsedMs: number, typical: Typical | undefined): RunVer
 }
 
 /**
+ * A run's median for the screen and the estimate: its own kind's, else the median of its similar runs (`similar` true).
+ * Only the own kind's value decides the verdict, so a similar run's median never makes a run `long`.
+ */
+export function typicalFor(kinds: Map<string, Typical>, similarKinds: Map<string, Typical>, name: string): Typical & { similar: boolean } {
+  const own = kinds.get(runKind(name));
+  if (own && own.typicalMs !== null) return { ...own, similar: false };
+  const sim = similarKinds.get(similarKind(name));
+  if (sim && sim.typicalMs !== null) return { typicalMs: sim.typicalMs, samples: sim.samples, similar: true };
+  return { typicalMs: null, samples: own?.samples ?? 0, similar: false };
+}
+
+/**
  * When everything running and waiting for a slot would be done (a wait of a job that takes no slot, `memoryOnly`, is left out), in ms from `now`: each slot is free when its running run has had its
  * median (0 once past it), and the waiting runs, oldest first, each take the slot free earliest for their kind's median.
- * Runs with no median are counted in `unknown` and left out. Nothing running or waiting gives `etaMs` null. The free
- * memory's return is not in it: when it rises depends on other Tasks.
+ * A run with no median of its own kind uses its similar runs' (counted in `similar`). Runs with neither are counted in `unknown` and left out.
+ * Nothing running or waiting gives `etaMs` null. The free memory's return is not in it: when it rises depends on other Tasks.
  */
 export function estimateDone(
   running: Array<{ name: string; startedAt: string }>,
@@ -91,15 +116,18 @@ export function estimateDone(
   max: number,
   typical: Map<string, Typical>,
   now: number,
-): { etaMs: number | null; unknown: number } {
+  similarTypical: Map<string, Typical> = new Map(),
+): { etaMs: number | null; unknown: number; similar: number } {
   // a job that takes no slot (`memoryOnly`) does not use the slots' time: it is not waited for here
   const waiting = allWaiting.filter((w) => !w.memoryOnly);
-  if (!running.length && !waiting.length) return { etaMs: null, unknown: 0 };
+  if (!running.length && !waiting.length) return { etaMs: null, unknown: 0, similar: 0 };
   let unknown = 0;
+  let similar = 0;
   const median = (name: string) => {
-    const t = typical.get(runKind(name))?.typicalMs ?? null;
-    if (t === null) unknown++;
-    return t;
+    const t = typicalFor(typical, similarTypical, name);
+    if (t.typicalMs === null) unknown++;
+    else if (t.similar) similar++;
+    return t.typicalMs;
   };
   const free = running.map((r) => Math.max((median(r.name) ?? 0) - (now - Date.parse(r.startedAt)), 0));
   while (free.length < max) free.push(0);
@@ -109,30 +137,34 @@ export function estimateDone(
     const i = free.indexOf(Math.min(...free));
     free[i] = free[i]! + t;
   }
-  return { etaMs: Math.max(...free), unknown };
+  return { etaMs: Math.max(...free), unknown, similar };
 }
 
 // the history's medians, read again only when the file changes (it changes once per finished run; the screen asks every 5 s)
-let cached: { path: string; mtimeMs: number; size: number; typical: Map<string, Typical> } | undefined;
-function typicalFromHistory(home: string): Map<string, Typical> {
+type Medians = { kinds: Map<string, Typical>; similar: Map<string, Typical> };
+let cached: { path: string; mtimeMs: number; size: number; typical: Medians } | undefined;
+function typicalFromHistory(home: string): Medians {
   const path = heavyHistoryPath(home);
   let st: { mtimeMs: number; size: number };
   try {
     st = statSync(path);
   } catch {
-    return new Map();
+    return { kinds: new Map(), similar: new Map() };
   }
   if (cached && cached.path === path && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.typical;
-  const typical = typicalByKind(readHeavyHistory(home));
+  const history = readHeavyHistory(home);
+  const typical = { kinds: typicalByKind(history), similar: typicalBySimilar(history) };
   cached = { path, mtimeMs: st.mtimeMs, size: st.size, typical };
   return typical;
 }
 
 export function opsResources(db: Db, opts: { home: string; procRoot?: string; now?: number; queueWait?: () => "slot" | "memory" | "promotion" | null }): OpsResources {
   const heavy = readHeavyState(opts.home);
-  const typical = typicalFromHistory(opts.home);
+  const { kinds, similar } = typicalFromHistory(opts.home);
   const now = opts.now ?? Date.now();
-  const of = (name: string) => typical.get(runKind(name)) ?? { typicalMs: null, samples: 0 };
+  const of = (name: string) => typicalFor(kinds, similar, name);
+  // the verdict compares with the run's own kind only (`typicalFor` may give a similar run's median)
+  const ownVerdict = (r: { name: string; startedAt: string }) => verdict(now - Date.parse(r.startedAt), kinds.get(runKind(r.name)));
   const mem = readMemInfo(opts.procRoot);
   const latest = db.sqlite.query("SELECT MAX(ts) AS ts FROM ops_load_groups").get() as { ts: number | null } | null;
   const rows = latest?.ts
@@ -155,11 +187,11 @@ export function opsResources(db: Db, opts: { home: string; procRoot?: string; no
     memory: mem && { ...mem, floorBytes: heavy.config.minFreeMb * MB, safetyBytes: readTaskMinFreeMb(opts.home) * MB },
     slots: {
       max: heavy.config.max,
-      running: heavy.running.map((r) => ({ ...r, taskTitle: title(r.taskId), ...of(r.name), verdict: verdict(now - Date.parse(r.startedAt), of(r.name)) })),
-      beside: heavy.beside.map((r) => ({ ...r, taskTitle: title(r.taskId), ...of(r.name), verdict: verdict(now - Date.parse(r.startedAt), of(r.name)) })),
+      running: heavy.running.map((r) => ({ ...r, taskTitle: title(r.taskId), ...of(r.name), verdict: ownVerdict(r) })),
+      beside: heavy.beside.map((r) => ({ ...r, taskTitle: title(r.taskId), ...of(r.name), verdict: ownVerdict(r) })),
       waiting: heavy.waiting.map((w) => ({ ...w, memoryOnly: w.memoryOnly === true, taskTitle: title(w.taskId), ...of(w.name) })),
     },
-    eta: estimateDone(heavy.running, heavy.waiting, heavy.config.max, typical, now),
+    eta: estimateDone(heavy.running, heavy.waiting, heavy.config.max, kinds, now, similar),
     // the Tasks the start holds back for memory: the reason is TaskManager's own (`slotBlock`), not compared again here
     taskWaits:
       opts.queueWait?.() === "memory" ? db.listQueuedTasks().map((t) => ({ taskId: t.id, taskTitle: title(t.id), queuedAt: new Date(t.queuedAt ?? t.createdAt).toISOString(), reason: "memory" as const })) : [],

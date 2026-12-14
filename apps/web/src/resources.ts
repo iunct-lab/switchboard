@@ -82,9 +82,11 @@ function duration(ms: number): string {
   return m < 60 ? t(common.resMinutes, { n: m }) : t(common.resHoursMinutes, { h: Math.floor(m / 60), m: m % 60 });
 }
 
-/** A run's usual time: 「14 分 · 28 件」 (the median of its kind's successful runs and how many), or 「実績なし」 under 3 of them. */
-export function typicalLabel(row: Pick<ResourceRun | ResourceWait, "typicalMs" | "samples">): string {
-  return row.typicalMs === null ? t(common.resNoHistory) : t(common.resTypical, { time: duration(row.typicalMs), n: row.samples });
+/** A run's usual time: 「14 分 · 28 件」 (the median of its kind's successful runs and how many), or 「実績なし」 under 3 of them. A similar run's median reads 「約 3 秒（似た実行 · 171 件）」. */
+export function typicalLabel(row: Pick<ResourceRun | ResourceWait, "typicalMs" | "samples" | "similar">): string {
+  if (row.typicalMs === null) return t(common.resNoHistory);
+  // a median under a second reads 「1 秒」, not 「0 秒」 (which looks like no estimate)
+  return t(row.similar ? common.resTypicalSimilar : common.resTypical, { time: duration(Math.max(row.typicalMs, 1000)), n: row.samples });
 }
 
 /** The running run against its usual time, in words (not by color alone). */
@@ -99,7 +101,8 @@ export function verdictLabel(run: Pick<ResourceRun, "verdict">): string {
 export function etaLine(eta: OpsResources["eta"], jobs: number): { value: string; note: string | null } {
   if (eta.etaMs === null) return { value: t(common.resNoWaits), note: null };
   if (eta.unknown >= jobs) return { value: t(common.resNoHistory), note: t(common.resUnknownAll, { n: eta.unknown }) };
-  return { value: eta.etaMs < 60_000 ? t(common.resUnderMinute) : t(common.resAbout, { time: duration(eta.etaMs) }), note: eta.unknown > 0 ? t(common.resUnknownSome, { n: eta.unknown }) : null };
+  const notes = [eta.unknown > 0 ? t(common.resUnknownSome, { n: eta.unknown }) : null, eta.similar > 0 ? t(common.resSimilarSome, { n: eta.similar }) : null];
+  return { value: eta.etaMs < 60_000 ? t(common.resUnderMinute) : t(common.resAbout, { time: duration(eta.etaMs) }), note: notes.filter((x) => x !== null).join(" · ") || null };
 }
 
 /** The 「重い処理の枠」 card's waiting count and the 「全部終わるまでの目安」: from the heavy slots only. A Task waiting for free memory (`taskWaits`) is not a slot's wait and counts in neither. */

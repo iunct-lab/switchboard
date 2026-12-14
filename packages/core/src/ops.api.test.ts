@@ -179,6 +179,30 @@ describe("ops github-calls", () => {
 });
 
 describe("ops resources", () => {
+  test("similar: a run with no history of its own shows the similar runs' median, judged by its own kind only, and counts in the ETA", () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-ops-resources-similar-"));
+    const db = new Db(join(h, "x.db"));
+    try {
+      const state = join(h, ".local", "state", "ops-kit", "heavy");
+      mkdirSync(state, { recursive: true });
+      mkdirSync(join(h, ".config", "ops-kit"), { recursive: true });
+      writeFileSync(join(h, ".config", "ops-kit", "heavy.json"), JSON.stringify({ max: 1, minFreeMb: 0 }));
+      const live = process.pid;
+      writeFileSync(join(state, "slot-0.json"), JSON.stringify({ pid: live, name: "bun test ./new.test.ts", cwd: "/w", taskId: null, queuedAt: "2026-11-03T10:00:00.000Z", startedAt: "2026-11-03T10:00:00.000Z", token: "a" }));
+      writeFileSync(join(state, `wait-${live}-b.json`), JSON.stringify({ pid: live, name: "bun test ./other.test.ts", cwd: "/w", taskId: null, queuedAt: "2026-11-03T10:01:00.000Z", reason: "slot" }));
+      // three files' runs of one minute each: none of them has 3 of its own, "bun test" has 3
+      const entry = (name: string) => JSON.stringify({ name, taskId: null, queuedAt: "2026-11-02T00:00:00.000Z", startedAt: "2026-11-02T00:00:00.000Z", endedAt: "2026-11-02T00:01:00.000Z", exitCode: 0 });
+      writeFileSync(join(state, "history.jsonl"), `${["./a.test.ts", "./b.test.ts", "./c.test.ts"].map((f) => entry(`bun test ${f}`)).join("\n")}\n`);
+      const r = OpsResources.parse(opsResources(db, { home: h, procRoot: join(h, "none"), now: Date.parse("2026-11-03T10:10:00.000Z") })); // 10 times the similar median
+      expect(r.slots.running.map((x) => [x.typicalMs, x.samples, x.similar, x.verdict])).toEqual([[60_000, 3, true, "none"]]);
+      expect(r.slots.waiting.map((x) => [x.typicalMs, x.samples, x.similar])).toEqual([[60_000, 3, true]]);
+      expect(r.eta).toEqual({ etaMs: 60_000, unknown: 0, similar: 2 });
+    } finally {
+      db.close();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
   test("now: free memory and the floor, the slots with their Tasks, who waits (outside a Task too), the latest minute's RSS — without walking /proc's processes", () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-ops-resources-"));
     const db = new Db(join(h, "x.db"));
@@ -228,9 +252,9 @@ describe("ops resources", () => {
       const r = OpsResources.parse(raw);
       expect(r.memory).toEqual({ availableBytes: 1_000_000 * 1024, totalBytes: 3_921_000 * 1024, swapUsedBytes: 100_000 * 1024, floorBytes: 1536 * 1024 * 1024, safetyBytes: 300 * 1024 * 1024 });
       expect(r.slots.max).toBe(1);
-      expect(r.slots.running).toEqual([{ pid: live, name: "local-ci 3639", cwd: "/w", taskId: "t_ci", taskTitle: "PBI の local-ci", queuedAt: "2026-11-03T10:00:00.000Z", startedAt: "2026-11-03T10:00:05.000Z", typicalMs: 600_000, samples: 497, verdict: "long" }]);
-      expect(r.slots.waiting).toEqual([{ pid: live, name: "bun test", cwd: "/w", taskId: null, taskTitle: null, queuedAt: "2026-11-03T10:01:00.000Z", reason: "slot", memoryOnly: false, typicalMs: 1_200_000, samples: 3 }]);
-      expect(r.eta).toEqual({ etaMs: 1_200_000, unknown: 0 }); // the local-ci is past its median: the bun test's 20 minutes
+      expect(r.slots.running).toEqual([{ pid: live, name: "local-ci 3639", cwd: "/w", taskId: "t_ci", taskTitle: "PBI の local-ci", queuedAt: "2026-11-03T10:00:00.000Z", startedAt: "2026-11-03T10:00:05.000Z", typicalMs: 600_000, samples: 497, similar: false, verdict: "long" }]);
+      expect(r.slots.waiting).toEqual([{ pid: live, name: "bun test", cwd: "/w", taskId: null, taskTitle: null, queuedAt: "2026-11-03T10:01:00.000Z", reason: "slot", memoryOnly: false, typicalMs: 1_200_000, samples: 3, similar: false }]);
+      expect(r.eta).toEqual({ etaMs: 1_200_000, unknown: 0, similar: 0 }); // the local-ci is past its median: the bun test's 20 minutes
       expect(r.consumers!.at).toBe(now - 60_000);
       expect(r.consumers!.groups.map((g) => `${g.taskId}/${g.taskTitle}/${g.kind}/${g.rssBytes}/${g.procs}`)).toEqual([
         "t_ci/PBI の local-ci/test/700000000/4",
@@ -249,7 +273,7 @@ describe("ops resources", () => {
       // no ops-kit heavy on this machine yet: the defaults and no jobs
       const empty = mkdtempSync(join(tmpdir(), "switchboard-ops-resources-empty-"));
       expect(opsResources(db, { home: empty, procRoot: proc }).slots).toEqual({ max: 1, running: [], beside: [], waiting: [] });
-      expect(opsResources(db, { home: empty, procRoot: proc }).eta).toEqual({ etaMs: null, unknown: 0 });
+      expect(opsResources(db, { home: empty, procRoot: proc }).eta).toEqual({ etaMs: null, unknown: 0, similar: 0 });
       rmSync(empty, { recursive: true, force: true });
     } finally {
       procs.mockRestore();

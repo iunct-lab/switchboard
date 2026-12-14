@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { withHeavySlot } from "../ops-kit/src/heavy";
+import { readHeavyHistory, withHeavySlot } from "../ops-kit/src/heavy";
 import { NO_HOST } from "../ops-kit/src/secrets";
 import type { Filed, OpenRequest } from "./file-request";
 import { stepWithIdle } from "./local-ci";
 import { ciSteps } from "./ci";
 import { OffloadStartError, stepsOf, type Offload } from "./local-ci-offload";
-import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, perfStreakTitle, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, fileOncePerRun, reuseInput, runTmp, tagCi, tagCiExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, perfStreakTitle, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, fileOncePerRun, reuseInput, runTmp, tagCi, tagCiExit, tagCiHeavyExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
 import type { OffloadRecord } from "./offload-record";
 import { RECORD_FAILED_EXIT } from "./release-check";
 import { failLines } from "./tag-ci-container.ts";
@@ -1986,6 +1986,38 @@ describe("tag-ci: the build off the host", () => {
       expect(o.execs).toEqual([]);
       expect(w.f.bodies.get("v1.0.0")).toContain("このタグに container/e2e-release.sh が無い");
     });
+  });
+});
+
+describe("tag-ci: heavy history exit", () => {
+  // the walk runs through the real withHeavySlot (a temp home); the history's exit codes of the run
+  async function historyOf(tags: Parameters<typeof fake>[0]) {
+    const home = mkdtempSync(join(CACHE, "home-"));
+    const o = { home, mem: () => undefined, pollMs: 10, log: () => undefined };
+    const f = fake(tags);
+    const d: TagCiDeps = { ...f.d, slot: (name, fn, exit) => withHeavySlot(name, fn, { ...o, exitOf: exit }) };
+    await tagCi(d, "o/r", "/repo", CACHE, NO_HOST);
+    return readHeavyHistory(home).filter((e) => e.name === "tag-ci o/r").map((e) => e.exitCode);
+  }
+
+  test("heavy history exit: every tag tried passed, so 0", async () => {
+    expect(await historyOf([{ tag: "v1.0.0", body: "- #1 x" }])).toEqual([0]);
+  });
+
+  test("heavy history exit: a tag tried failed, so 1", async () => {
+    expect(await historyOf([{ tag: "v1.0.0", body: "", fail: testFail }])).toEqual([1]);
+  });
+
+  test("heavy history exit: no tag tried (its result is already written), so null", async () => {
+    expect(await historyOf([{ tag: "v1.0.0", body: `x\n[tag-ci] pass ${shaOf("v1.0.0")}` }])).toEqual([null]);
+  });
+
+  test("heavy history exit: tagCiHeavyExit reads only the entries that ran", () => {
+    expect(tagCiHeavyExit([{ tag: "v1", sha: "a", result: "pass", ran: false }])).toBeNull();
+    expect(tagCiHeavyExit([{ tag: "v2", sha: "b", result: "fail", ran: true }, { tag: "v1", sha: "a", result: "pass", ran: false }])).toBe(1);
+    // the newest failed, an older one passed: the walk failed, whichever entry is read last
+    expect(tagCiHeavyExit([{ tag: "v2", sha: "b", result: "fail", ran: true }, { tag: "v1", sha: "a", result: "pass", ran: true }])).toBe(1);
+    expect(tagCiHeavyExit([{ tag: "v2", sha: "b", result: "pass", ran: true }, { tag: "v1", sha: "a", result: "fail", ran: true }])).toBe(1);
   });
 });
 

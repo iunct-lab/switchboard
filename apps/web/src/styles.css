@@ -500,6 +500,9 @@ table.pricing { width: 100%; border-collapse: collapse; font-size: 12px; }
 .table-scroll > table.pricing th { white-space: nowrap; }
 .table-scroll > table.pricing td { max-width: 24em; overflow-wrap: anywhere; }
 .table-scroll > table.pricing td:not(:first-child) button { white-space: nowrap; }
+/* a title link (button.link) in a column after the first wraps inside its own cell: the nowrap above is for the
+   action buttons, which must not stack one letter to a line. Same specificity as the rule above; this comes later and wins */
+.table-scroll > table.pricing td button.link { white-space: normal; text-align: left; }
 .table-scroll > table.pricing td:first-child button { white-space: normal; text-align: left; }
 @media (max-width: 767px) {
   .table-scroll > table.pricing td { max-width: 12em; }

@@ -5,8 +5,8 @@ import { atLabel, consumerRows, etaLine, jobRow, latestAnswer, memoryLine, runOw
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 const memory: NonNullable<OpsResources["memory"]> = { availableBytes: 1 * GB, totalBytes: 3.7 * GB, swapUsedBytes: 1.1 * GB, floorBytes: 1.5 * GB, safetyBytes: 2 * GB };
-const run = (o: Partial<ResourceRun>): ResourceRun => ({ pid: 1, name: "local-ci 3320", cwd: "/w", taskId: "t1", taskTitle: "キャッシュの読みを直す", queuedAt: "2026-11-03T10:00:00Z", startedAt: "2026-11-03T10:00:00Z", typicalMs: null, samples: 0, verdict: "none", ...o });
-const wait = (o: Partial<ResourceWait>): ResourceWait => ({ pid: 2, name: "review codex", cwd: "/w", taskId: "t2", taskTitle: "リソース画面の実装", queuedAt: "2026-11-03T10:05:00Z", reason: "slot", memoryOnly: false, typicalMs: null, samples: 0, ...o });
+const run = (o: Partial<ResourceRun>): ResourceRun => ({ pid: 1, name: "local-ci 3320", cwd: "/w", taskId: "t1", taskTitle: "キャッシュの読みを直す", queuedAt: "2026-11-03T10:00:00Z", startedAt: "2026-11-03T10:00:00Z", typicalMs: null, samples: 0, similar: false, verdict: "none", ...o });
+const wait = (o: Partial<ResourceWait>): ResourceWait => ({ pid: 2, name: "review codex", cwd: "/w", taskId: "t2", taskTitle: "リソース画面の実装", queuedAt: "2026-11-03T10:05:00Z", reason: "slot", memoryOnly: false, typicalMs: null, samples: 0, similar: false, ...o });
 
 test("resources: a slot wait names the holder's Task and run, a memory wait the free memory and the floor", () => {
   expect(waitLine(wait({}), [run({})], memory)).toBe("枠: キャッシュの読みを直す の local-ci 3320");
@@ -38,7 +38,7 @@ test("resources: a Task waiting for free memory names the free bytes against the
 });
 
 test("resources: the slots card's waiting count and the ETA leave out the Tasks waiting for free memory", () => {
-  const base = { slots: { max: 2, running: [run({})], beside: [], waiting: [wait({}), wait({ reason: "memory" })] }, eta: { etaMs: 5 * 60_000, unknown: 3 } }; // every one of the 3 jobs has no record: one more counted job would change the line
+  const base = { slots: { max: 2, running: [run({})], beside: [], waiting: [wait({}), wait({ reason: "memory" })] }, eta: { etaMs: 5 * 60_000, unknown: 3, similar: 0 } }; // every one of the 3 jobs has no record: one more counted job would change the line
   const withTasks = { ...base, taskWaits: [{ taskId: "t9", taskTitle: "待つ Task", queuedAt: "2026-11-03T10:06:00Z", reason: "memory" as const }] };
   expect(slotsSummary(base).waiting).toBe(slotsSummary(withTasks).waiting);
   expect(slotsSummary(base).eta).toEqual(slotsSummary(withTasks).eta);
@@ -119,13 +119,26 @@ test("resources: the usual time and the verdict of a run", () => {
   expect(verdictLabel(run({ verdict: "long" }))).toBe("普段の 2 倍より長い");
 });
 
+test("resources: a similar run's usual time says it is the similar runs' median, with their count", () => {
+  expect(typicalLabel(run({ typicalMs: 3_000, samples: 171, similar: true }))).toBe("約 3 秒（似た実行 · 171 件）");
+  expect(typicalLabel(run({ typicalMs: 340, samples: 98, similar: true }))).toBe("約 1 秒（似た実行 · 98 件）"); // under a second: not 「約 0 秒」
+  expect(typicalLabel(wait({ typicalMs: 75 * 60_000, samples: 3, similar: false }))).toBe("1 時間 15 分 · 3 件"); // its own kind: no label
+  expect(typicalLabel(wait({ typicalMs: null, samples: 0, similar: true }))).toBe("実績なし"); // no median, similar or not
+});
+
 test("resources: eta line", () => {
-  expect(etaLine({ etaMs: 38 * 60_000, unknown: 0 }, 2)).toEqual({ value: "約 38 分", note: null });
-  expect(etaLine({ etaMs: 38 * 60_000, unknown: 1 }, 3)).toEqual({ value: "約 38 分", note: "実績の無い 1 件を除く" });
-  expect(etaLine({ etaMs: 20_000, unknown: 0 }, 1)).toEqual({ value: "1 分以内", note: null });
-  expect(etaLine({ etaMs: 0, unknown: 1 }, 2)).toEqual({ value: "1 分以内", note: "実績の無い 1 件を除く" }); // the known one is past its median
-  expect(etaLine({ etaMs: 0, unknown: 3 }, 3)).toEqual({ value: "実績なし", note: "実績の無い 3 件" }); // nothing known: not 「1 分以内」
-  expect(etaLine({ etaMs: null, unknown: 0 }, 0)).toEqual({ value: "待ちはありません", note: null }); // nothing running or waiting
+  expect(etaLine({ etaMs: 38 * 60_000, unknown: 0, similar: 0 }, 2)).toEqual({ value: "約 38 分", note: null });
+  expect(etaLine({ etaMs: 38 * 60_000, unknown: 1, similar: 0 }, 3)).toEqual({ value: "約 38 分", note: "実績の無い 1 件を除く" });
+  expect(etaLine({ etaMs: 20_000, unknown: 0, similar: 0 }, 1)).toEqual({ value: "1 分以内", note: null });
+  expect(etaLine({ etaMs: 0, unknown: 1, similar: 0 }, 2)).toEqual({ value: "1 分以内", note: "実績の無い 1 件を除く" }); // the known one is past its median
+  expect(etaLine({ etaMs: 0, unknown: 3, similar: 0 }, 3)).toEqual({ value: "実績なし", note: "実績の無い 3 件" }); // nothing known: not 「1 分以内」
+  expect(etaLine({ etaMs: null, unknown: 0, similar: 0 }, 0)).toEqual({ value: "待ちはありません", note: null }); // nothing running or waiting
+});
+
+test("resources: etaLine similar notes the similar estimates alone, and with the unknown ones joined by a middle dot", () => {
+  expect(etaLine({ etaMs: 5 * 60_000, unknown: 0, similar: 2 }, 3)).toEqual({ value: "約 5 分", note: "似た実行からの目安 2 件を含む" });
+  expect(etaLine({ etaMs: 5 * 60_000, unknown: 1, similar: 2 }, 4)).toEqual({ value: "約 5 分", note: "実績の無い 1 件を除く · 似た実行からの目安 2 件を含む" });
+  expect(etaLine({ etaMs: 5 * 60_000, unknown: 1, similar: 0 }, 4)).toEqual({ value: "約 5 分", note: "実績の無い 1 件を除く" }); // no similar: the note stays as before
 });
 
 test("resources: a job's row — its kind with the review's runner, its status in words, how long it ran or has run", () => {

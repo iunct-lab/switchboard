@@ -460,6 +460,18 @@ test("heavy: a finished run is in the history", async () => {
   });
 });
 
+test("heavy: exitOf gives the history line's exit for a result that says nothing by itself", async () => {
+  await scratch(async (home) => {
+    const o = { home, mem: () => undefined, pollMs: 10, log: () => {}, taskId: null };
+    await withHeavySlot("tag-ci exitOf", async () => [{ tag: "v1", result: "pass" }], { ...o, exitOf: () => 0 });
+    await withHeavySlot("tag-ci exitOf fail", async () => [{ tag: "v1", result: "fail" }], { ...o, exitOf: () => 1 });
+    expect(readHeavyHistory(home).map((e) => [e.name, e.exitCode])).toEqual([
+      ["tag-ci exitOf", 0],
+      ["tag-ci exitOf fail", 1],
+    ]);
+  });
+});
+
 test("heavy: the history keeps the newest 500", async () => {
   await scratch(async (home) => {
     mkdirSync(heavyStateDir(home), { recursive: true });

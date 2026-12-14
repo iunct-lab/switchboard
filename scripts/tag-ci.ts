@@ -257,7 +257,7 @@ export async function judgesNewest(sha: string | undefined, root: string, sh: (c
   return newest !== undefined && (await sh(["git", "-C", root, "rev-parse", `${newest}^{commit}`])).trim() === sha;
 }
 
-export interface TagCiDeps extends Omit<Deps, "sh"> {
+export interface TagCiDeps extends Omit<Deps, "sh" | "slot"> {
   /** Today (UTC, YYYY-MM-DD) for the registry's `until`; tests give theirs. */
   today?: string;
   /** Runs a command; throws on a non-zero exit. `input` goes to its stdin. */
@@ -282,6 +282,8 @@ export interface TagCiDeps extends Omit<Deps, "sh"> {
   follows?: () => Promise<boolean>;
   /** `--sha`: only the tag at this commit is judged, even when its Release already has a result (the app's job needs a result of its own run), and the walk does not go back to older tags. */
   sha?: string;
+  /** The heavy slot the run holds (`withHeavySlot`); `exit` gives the exit the run's history line records (`tagCiHeavyExit`). */
+  slot: <T>(name: string, fn: () => Promise<T>, exit?: (result: unknown) => number | null) => Promise<T>;
 }
 
 /** The tags run in one go: a step of the walk takes minutes, and a run that is cut leaves no result. */
@@ -607,7 +609,7 @@ async function walkTags(d: TagCiDeps, repo: string, root: string, cache: string,
       }
     }
     return out;
-  });
+  }, (result) => tagCiHeavyExit(result as TagCiEntry[]));
 }
 
 /**
@@ -687,6 +689,13 @@ export function writeJobResult(dir: string | undefined, entries: TagCiEntry[], l
 
 /** 0 = the newest tag passed, 1 = it failed, 2 = nothing judged. */
 export const tagCiExit = (entries: TagCiEntry[]): number => (entries[0] === undefined ? 2 : entries[0].result === "pass" ? 0 : 1);
+
+/** The exit the run's `ops-kit heavy` history line records: null when no tag was run here (a result already written is not a run), 0 when every tag run passed, else 1. */
+export function tagCiHeavyExit(entries: TagCiEntry[]): number | null {
+  const ran = entries.filter((e) => e.ran);
+  if (ran.length === 0) return null;
+  return ran.every((e) => e.result === "pass") ? 0 : 1;
+}
 
 /** What `releaseCheckFollow` did: nothing to check, one check that judged (pass or fail), or one that could not judge. */
 export type CheckFollow = "none" | "checked" | "undecided";
@@ -1133,7 +1142,7 @@ if (import.meta.main) {
   // asked after the walk's fetch of the tags (a tag made since the job was asked for is in the list by then), once
   let followed: Promise<boolean> | undefined;
   const follows = () => (followed ??= judgesNewest(a.sha, t.root, sh));
-  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: (e) => report(e, true), onSkip, repair, ...(self ? { sync, onPerfStreak, containerE2E: true as const } : {}), ...(offload ? { offload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn) => withHeavySlot(name, fn) }, t.repo, t.root);
+  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: (e) => report(e, true), onSkip, repair, ...(self ? { sync, onPerfStreak, containerE2E: true as const } : {}), ...(offload ? { offload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn, exit) => withHeavySlot(name, fn, { exitOf: exit }) }, t.repo, t.root);
   console.log(JSON.stringify(entries));
   writeJobResult(process.env.J, entries, log);
   if (await follows()) await report(entries);

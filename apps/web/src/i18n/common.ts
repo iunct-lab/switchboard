@@ -218,6 +218,8 @@ export const common = msgs({
   resHoursMinutes: { ja: "{h} 時間 {m} 分", en: "{h} h {m} min" },
   resNoHistory: { ja: "実績なし", en: "No history" },
   resTypical: { ja: "{time} · {n} 件", en: "{time} · runs: {n}" },
+  resTypicalSimilar: { ja: "約 {time}（似た実行 · {n} 件）", en: "About {time} (similar runs · {n})" },
+  resSimilarSome: { ja: "似た実行からの目安 {n} 件を含む", en: "Including estimates from similar runs: {n}" },
   resVerdictNormal: { ja: "普段どおり", en: "As usual" },
   resVerdictLong: { ja: "普段の 2 倍より長い", en: "Over twice the usual" },
   resNoWaits: { ja: "待ちはありません", en: "Nothing waiting" },
