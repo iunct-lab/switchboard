@@ -1,7 +1,7 @@
 import type { RunnerId, AgentEvent, Task, TaskEvals } from "@switchboard/protocol";
 import { judgeTurn } from "../judge.ts";
 import { personMessages, RULES_BY, rulesEvalOf, stageRequestOf } from "../evals.ts";
-import { judgeRubric, trustedNamedSkills } from "../rubric-judge.ts";
+import { judgeRubric, mainInstructionFiles, trustedNamedSkills } from "../rubric-judge.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { storedIssueReader } from "../backlog-stored.ts";
 import { IN_FLIGHT, TURN_DONE } from "../task-status.ts";
@@ -67,7 +67,10 @@ export const judgeEvals = (sc: Pick<ServerContext, "rubricSeqNext" | "rubricSeq"
   const events = sc.db.listEvents(taskId);
   const lastSeq = events[events.length - 1]?.seq ?? 0;
   const jc = sc.settings().judgeAndChoice;
-  void (sc.opts.rubricJudge ?? judgeRubric)({ title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, costUsd: sc.db.taskCost(taskId).costUsd, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) }, { adapters: sc.adapterMap, settings: { ...sc.settings().judge, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback") })
+  const repoPath = t.workspaceId ? sc.db.getWorkspace(t.workspaceId)?.path : undefined;
+  const input = { title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, costUsd: sc.db.taskCost(taskId).costUsd, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) };
+  void (repoPath ? mainInstructionFiles(repoPath) : Promise.resolve([]))
+    .then((instructions) => (sc.opts.rubricJudge ?? judgeRubric)({ ...input, instructions }, { adapters: sc.adapterMap, settings: { ...sc.settings().judge, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback") }))
     .then((j) => {
       if (sc.judgeStop.signal.aborted) return;
       const cur = sc.db.getTask(taskId);

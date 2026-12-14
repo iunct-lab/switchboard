@@ -107,7 +107,7 @@ describe("cli", () => {
     expect(r.gh.calls).toHaveLength(2);
   });
 
-  test("triage without a Phase in the config: an empty Phase position is skipped and the parent and status follow; with a Phase it stays a usage error", async () => {
+  test("triage without a Phase in the config: an empty Phase position is skipped and the parent and status follow; with a Phase in the config an omitted Phase leaves it untouched", async () => {
     const noPhase = join(import.meta.dir, "../fixtures/config-no-phase.json");
     const fields = ["Area:one", "Kind:bug", "Priority:high", "Status:Ready"].map((s) => {
       const [name, opt] = s.split(":");
@@ -122,9 +122,23 @@ describe("cli", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("   Status = Ready");
     expect(r.out).toContain("   parent = #891");
-    const withPhase = await run(["triage", "3", "P1", "", "891", "Ready", "--config", config]);
-    expect(withPhase.code).toBe(1);
-    expect(withPhase.err).toContain(triageUsage(true));
+    // with a Phase in the configuration, an omitted Phase ("" here) leaves the Phase field alone; the parent and status still read
+    const phaseFields = ["Priority:P1", "Phase:Phase 0", "Status:Ready"].map((s) => {
+      const [name, opt] = s.split(":");
+      return { id: name, name, options: [{ id: `${name}:${opt}`, name: opt }] };
+    });
+    const withPhase = await run(["triage", "3", "P1", "", "891", "Ready", "--config", config], [
+      () => ({ repositoryOwner: { projectV2: { id: "P1", fields: { nodes: phaseFields } } }, repository: { issue: { id: "I1", projectItems: { nodes: [{ id: "IT1", project: { number: 1 } }] } }, parent: { id: "I891" } } }),
+      () => ({}),
+      () => ({}),
+    ]);
+    expect(withPhase.err).toBe("");
+    expect(withPhase.code).toBe(0);
+    expect(withPhase.out).toContain("   Priority = P1");
+    expect(withPhase.out).toContain("   Status = Ready");
+    expect(withPhase.out).toContain("   parent = #891");
+    // a kept "" would reach the Project as a Phase value it lacks: that shows as a skipped Phase note
+    expect(withPhase.out).not.toContain("Phase");
   });
 
   test("triage's usage is one text in the list and in the error; scan-text --help prints its usage and exits 0", async () => {
