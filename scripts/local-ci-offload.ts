@@ -252,13 +252,14 @@ export function offloadUse(home: string): boolean {
 }
 
 /**
- * The real build when `sb-offload` is on PATH (the cloud host) and the machine's setting (`offloadUse`) does not say `use: false`, else none. Its environment has no GitHub token and no recordings' place.
+ * The real build when `sb-offload` is on PATH (the cloud host) and, unless `o.setting` is `false`, the machine's setting (`offloadUse`) does not say `use: false`, else none. `o.setting: false` is for what is downloaded and run off the host whatever the setting says: the setting only chooses where tests and CI run.
+ * Its environment has no GitHub token and no recordings' place.
  * The recordings go by `--fixtures`: `SWITCHBOARD_FIXTURES` here when given (the run needs them: `required`), else `~/.switchboard/fixtures` when it exists.
  */
-export function hostOffload(): Offload | undefined {
+export function hostOffload(o: { setting?: boolean } = {}): Offload | undefined {
   const bin = Bun.which("sb-offload", { PATH: process.env.PATH ?? "" });
   if (!bin) return undefined;
-  if (!offloadUse(process.env.HOME || homedir())) return undefined;
+  if (o.setting !== false && !offloadUse(process.env.HOME || homedir())) return undefined;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !["GH_TOKEN", "GITHUB_TOKEN", "SWITCHBOARD_FIXTURES"].includes(k))) as Record<string, string>;
   const given = process.env.SWITCHBOARD_FIXTURES;
   const usual = join(process.env.HOME || homedir(), ".switchboard", "fixtures");

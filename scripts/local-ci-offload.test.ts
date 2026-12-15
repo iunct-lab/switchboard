@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ciScript, hostOffload, offloadSettingPath, stepsOf } from "./local-ci-offload";
+import { pinsOffload } from "./bump-host-pins";
 import { parseBuild, setupFailure } from "./local-ci";
 
 describe("ciScript mount mask", () => {
@@ -189,6 +190,13 @@ describe("offload setting", () => {
 
   test("offload setting: use false gives no off-host build though sb-offload is on PATH", async () => {
     await withHome('{ "use": false }', () => expect(hostOffload()).toBeUndefined());
+  });
+
+  test("offload setting: the pin bump's own offload gets the off-host build under use false", async () => {
+    await withHome('{ "use": false }', () => {
+      expect(hostOffload()).toBeUndefined();
+      expect(pinsOffload()).toBeDefined();
+    });
   });
 
   test("offload setting: no file gives the off-host build as before", async () => {
