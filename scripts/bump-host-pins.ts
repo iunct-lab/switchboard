@@ -27,11 +27,14 @@ export interface Deps {
   now: () => Date;
   log: (line: string) => void;
   repo: string;
-  /** where what was downloaded is run (the off-host build); none on a machine without `sb-offload`. Asked only when a pull request is to be made, and may throw (a setting that cannot be read) */
+  /** where what was downloaded is run (the off-host build); none on a machine without `sb-offload`. Asked only when a pull request is to be made; a throw is told as "cannot tell" */
   offload: () => Offload | undefined;
 }
 
 export const BRANCH = "host-pins/bump";
+
+/** the script's own `offload`: the off-host build whenever `sb-offload` is on PATH, without reading the machine's setting (it only chooses where tests and CI run) */
+export const pinsOffload = (): Offload | undefined => hostOffload({ setting: false });
 
 const PATHS: Record<PinFileName, string> = { devtools: "aws/host/devtools.sh", node: "aws/host/node.sh", dockerfile: "container/Dockerfile" };
 const DAY_MS = 86_400_000;
@@ -197,7 +200,7 @@ export async function main(args: string[], deps: Deps): Promise<0 | 1 | 2> {
     return 2;
   }
 
-  // asked only now: an open pull request (above) is gone on with without it. What is downloaded is run in one place only; there is no way to run it on this host
+  // asked only now: an open pull request (above) is gone on with without it. What is downloaded is run in one place only; there is no way to run it on this host. The machine's setting (offload.json) is not asked here: it only chooses where tests and CI run, and the downloaded versions run off the host whatever it says
   let offload: Offload | undefined;
   try {
     offload = deps.offload();
@@ -286,7 +289,7 @@ if (import.meta.main) {
       now: () => new Date(),
       log: console.log,
       repo: repo.out,
-      offload: hostOffload,
+      offload: pinsOffload,
     }),
   );
 }
