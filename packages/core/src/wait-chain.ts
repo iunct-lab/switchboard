@@ -4,7 +4,7 @@
  * cannot be followed ends in an `end` step. Words are not made here; each step is a kind and values.
  */
 import { taskLane, type ChainStep, type Job, type Task, type WaitChain, type WaitRecord } from "@switchboard/protocol";
-import type { BacklogCommentData, BacklogIssueData, BacklogProjectItemData, BacklogPullRequestData, BacklogSource } from "@switchboard/protocol";
+import type { BacklogCommentData, BacklogIssueData, BacklogProjectItemData, BacklogPullRequestData, BacklogSource, RunVerdict } from "@switchboard/protocol";
 import type { HeavyRun, HeavyWait } from "../../../ops-kit/src/heavy.ts";
 import { homedir } from "node:os";
 import { readHeavyState } from "../../../ops-kit/src/heavy.ts";
@@ -14,7 +14,7 @@ import type { Comment } from "./backlog-comments.ts";
 import { waitsOf } from "./backlog-waits.ts";
 import { shown, storedEnds } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
-import { runKind } from "./ops-resources.ts";
+import { runKind, runVerdict } from "./ops-resources.ts";
 import { WAIT_KEY } from "./stops.ts";
 
 /** How many Tasks a way goes through at most: a wait moving on to the Task that holds it is one. */
@@ -36,12 +36,28 @@ export interface ChainFacts {
   /** The stored PBI of an Issue or a Task number (a Task: its parent); null = none is stored. */
   pbiOf(workspaceId: string | null, n: number): ChainPbi | null;
   jobOf(id: number): Job | null;
+  /** A job's verdict (the Resources screen's, on its run): `none` when the job is not running, has no run, or its history is too short. */
+  verdictOf(job: Job): RunVerdict;
   /** null = the slots' state cannot be read; the way then shows no place in line rather than failing. `beside` = the runs without a slot (`--memory-only`). */
   heavy(): { running: HeavyRun[]; beside: HeavyRun[]; waiting: HeavyWait[] } | null;
 }
 
 /** The job kinds' names in the heavy slots' runs: a recheck is a review. */
 const slotName = (kind: Job["kind"]): string => (kind === "recheck" ? "review" : kind);
+
+/**
+ * Whether a heavy-slot entry (a running or waiting run, or a run beside the slots) is this job's: the same Task and the job kind's name.
+ * A review or a recheck with a runner matches its runner's run (`review <runner>`), so two reviews of one Task by different runners are
+ * told apart. A local-ci run is named for its PR (`local-ci <repo>#<PR>`), so one named with a number is this job's only for that PR.
+ */
+const isJobRun = (job: Job, name: string, taskId: string | null): boolean => {
+  if (taskId !== job.taskId) return false;
+  const review = job.kind === "review" || job.kind === "recheck";
+  if (review && job.runner) return runKind(name) === `review ${job.runner}`;
+  if (!runKind(name).startsWith(slotName(job.kind))) return false;
+  const pr = /#(\d+)$/.exec(name);
+  return job.kind !== "local-ci" || !pr || Number(pr[1]) === job.pr;
+};
 
 const waitStep = (w: WaitRecord, url: string | null): ChainStep => ({ kind: "wait", wait: { kind: w.kind, key: w.key, label: w.label, since: w.since }, url });
 const followed = (t: Task): WaitRecord[] => (t.waits ?? []).filter((w) => FOLLOWED.has(w.kind));
@@ -55,7 +71,7 @@ export function jobPlace(job: Job, facts: Pick<ChainFacts, "heavy">): number | n
   if (job.status !== "running") return null;
   const heavy = facts.heavy();
   if (!heavy) return null;
-  const mine = (q: HeavyWait) => q.taskId === job.taskId && runKind(q.name).startsWith(slotName(job.kind));
+  const mine = (q: HeavyWait) => isJobRun(job, q.name, q.taskId);
   if (heavy.waiting.some((q) => q.memoryOnly && mine(q))) return null;
   const queue = heavy.waiting.filter((q) => !q.memoryOnly).sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
   const at = queue.findIndex(mine);
@@ -63,9 +79,8 @@ export function jobPlace(job: Job, facts: Pick<ChainFacts, "heavy">): number | n
 }
 
 /**
- * A running job's run: the entries of the slots (`running`, `beside`) and the waiters that match the job by `jobPlace`'s rule
- * (its Task and its kind's name), and for a review or a recheck also its runner (the run is named `review <runner>`, so two reviews of
- * one Task by different runners are told apart; a review with no runner named matches both). The run is returned only when exactly one
+ * A running job's run: the entries of the slots (`running`, `beside`) and the waiters that match the job by `isJobRun` (its Task and
+ * its kind's name; a review's runner; a local-ci run's PR). The run is returned only when exactly one
  * entry matches and it holds a slot or runs beside them. A waiter among the matches, or more than one match, gives null: the row
  * shows no verdict then, since no one run can be said to be this job's. null also when the job is not running or the slots' state cannot be read.
  */
@@ -73,15 +88,12 @@ export function jobRun(job: Job, facts: Pick<ChainFacts, "heavy">): HeavyRun | n
   if (job.status !== "running") return null;
   const heavy = facts.heavy();
   if (!heavy) return null;
-  const review = job.kind === "review" || job.kind === "recheck";
-  const mine = (name: string, taskId: string | null) =>
-    taskId === job.taskId && (review && job.runner ? runKind(name) === `review ${job.runner}` : runKind(name).startsWith(slotName(job.kind)));
   const entries: Array<{ name: string; taskId: string | null; run: HeavyRun | null }> = [
     ...heavy.running.map((r) => ({ name: r.name, taskId: r.taskId, run: r })),
     ...heavy.beside.map((r) => ({ name: r.name, taskId: r.taskId, run: r })),
     ...heavy.waiting.map((w) => ({ name: w.name, taskId: w.taskId, run: null })),
   ];
-  const hits = entries.filter((e) => mine(e.name, e.taskId));
+  const hits = entries.filter((e) => isJobRun(job, e.name, e.taskId));
   return hits.length === 1 ? hits[0]!.run : null;
 }
 
@@ -91,7 +103,7 @@ export function jobRun(job: Job, facts: Pick<ChainFacts, "heavy">): HeavyRun | n
 function jobSteps(w: WaitRecord, facts: ChainFacts): ChainStep[] {
   const job = /^job#(\d+)$/.exec(w.key) ? facts.jobOf(Number(w.key.slice(4))) : null;
   if (!job) return [waitStep(w, null), { kind: "end", why: "unknown" }];
-  const base = { kind: "job" as const, id: job.id, jobKind: job.kind, pr: job.pr, status: job.status, since: job.startedAt };
+  const base = { kind: "job" as const, id: job.id, jobKind: job.kind, pr: job.pr, status: job.status, since: job.startedAt, endedAt: job.endedAt, verdict: facts.verdictOf(job) };
   const position = jobPlace(job, facts);
   if (position === null) return [{ ...base, position: null }];
   const { running } = facts.heavy()!;
@@ -199,9 +211,13 @@ export function pbiHoldOf(db: Db, task: Task, now = Date.now()): { pbi: number; 
  */
 export function chainFactsOf(db: Db, home = homedir()): ChainFacts {
   let heavy: { running: HeavyRun[]; beside: HeavyRun[]; waiting: HeavyWait[] } | null | undefined;
-  return {
+  const facts: ChainFacts = {
     taskOf: (id) => db.getTask(id) ?? null,
     jobOf: (id) => db.getJob(id),
+    verdictOf: (job) => {
+      const run = jobRun(job, facts);
+      return run ? runVerdict(home, run, Date.now()) : "none";
+    },
     heavy: () => {
       if (heavy !== undefined) return heavy;
       try {
@@ -244,4 +260,5 @@ export function chainFactsOf(db: Db, home = homedir()): ChainFacts {
       return { taskId: row?.id ?? null, pbi: parent ?? own[0] ?? null, url: kind === "pr" ? urlOf("pull", n) : issue?.url || urlOf("issues", n), decision: asking ? { url: asking.url || urlOf("issues", asking.number) } : null };
     },
   };
+  return facts;
 }

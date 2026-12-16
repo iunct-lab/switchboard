@@ -205,7 +205,7 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   resume?: true;
   /** A start under the drive process (p4-drive): the PBI's only Task, which the entry names. The start button's route gives it; the alternation of `alternateDrive` picks it below. */
   drive?: { task: number };
-  /** Why this candidate (backlog-next: `chooseProcess`'s); the buttons leave it out and are recorded as the button / the stage. */
+  /** Why this candidate (backlog-next: the reason `pickNext` gives); the buttons leave it out and are recorded as the button / the stage. */
   processReason?: string;
   /**
    * A start the app makes by itself (the queue, the schedule, the resume after an answer). Only this one is held when nothing

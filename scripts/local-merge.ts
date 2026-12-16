@@ -40,14 +40,12 @@ import { newestCiRecord, sh } from "./local-ci.ts";
 import { isSha } from "./merge-gate-records.ts";
 import { appJobs, appRecords, judge, readChange, readChangeDetail, readChangeRecords, requestGate } from "./merge-gate.ts";
 import type { StoredRecords } from "../ops-kit/src/backlog-client.ts";
-import { linkedIssues } from "./task-paths.ts";
+import { changeTasksOf, LOCAL_MERGE, localMergeMark } from "../packages/core/src/change-tasks.ts";
 import { landedTip, landingRef } from "../packages/core/src/landing.ts";
 
 const USAGE = "usage: bun scripts/local-merge.ts <n> [--allow-large] | bun scripts/local-merge.ts <n> --record <tip> --reviewed <head> | bun scripts/local-merge.ts --push [--base main]";
-const BACKLOG_TASK = /^Backlog-Task: (\d+)\s*$/gm;
-/** The record local-merge leaves on a change it merged: the commits `base..tip` are that change's, as judged. */
-export const LOCAL_MERGE = /^\[local-merge\] merged ([0-9a-f]{40}) base=([0-9a-f]{40})\b/;
-export const localMergeMark = (tip: string, base: string) => `[local-merge] merged ${tip} base=${base}`;
+/** The mark local-merge leaves on a change (change-tasks.ts), re-exported for forge-resync. */
+export { LOCAL_MERGE };
 /** The identity the rebase commits as (local-ci's): the clone's settings do not decide it; the author stays the commit's. */
 const IDENTITY = ["-c", "user.name=local-merge", "-c", "user.email=local-merge@localhost", "-c", "commit.gpgSign=false"];
 
@@ -62,10 +60,7 @@ export interface MergeOpts {
 }
 
 /** The Issues a change closes: its body's `Closes #n` and `Backlog-Task: n`, and its branch `sb/<n>-`; not itself. */
-export function closedBy(n: number, body: string, head: string): number[] {
-  const all = [...linkedIssues({ body, headRefName: head }), ...[...body.matchAll(BACKLOG_TASK)].map((m) => Number(m[1]))];
-  return [...new Set(all)].filter((x) => x !== n).sort((a, b) => a - b);
-}
+export const closedBy = changeTasksOf;
 
 /** The worktree that has `branch` checked out, or undefined (`git worktree list --porcelain`). */
 export async function worktreeOf(root: string, branch: string): Promise<string | undefined> {

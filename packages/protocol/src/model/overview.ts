@@ -88,7 +88,7 @@ export type StoredTaskSummary = z.infer<typeof StoredTaskSummary>;
 export const ChainStep = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("task"), taskId: z.string(), title: z.string(), state: z.enum(["needs", "active", "waits", "ended"]), since: z.number() }),
   z.object({ kind: z.literal("wait"), wait: z.object({ kind: WaitKind, key: z.string(), label: z.string(), since: z.number() }), url: z.string().nullable() }),
-  z.object({ kind: z.literal("job"), id: z.number().int(), jobKind: JobKind, pr: z.number().int(), status: JobStatus, position: z.number().int().nullable(), since: z.number() }),
+  z.object({ kind: z.literal("job"), id: z.number().int(), jobKind: JobKind, pr: z.number().int(), status: JobStatus, position: z.number().int().nullable(), since: z.number(), endedAt: z.number().nullable(), verdict: z.enum(["none", "normal", "long"]) }),
   z.object({ kind: z.literal("holder"), name: z.string(), taskId: z.string().nullable(), title: z.string().nullable(), since: z.number() }),
   z.object({ kind: z.literal("ask"), taskId: z.string().nullable(), url: z.string().nullable() }),
   z.object({ kind: z.literal("pbi"), number: z.number().int(), title: z.string(), url: z.string().nullable(), status: z.string().nullable(), unchecked: z.number().int() }),

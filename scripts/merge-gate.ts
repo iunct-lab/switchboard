@@ -64,10 +64,10 @@ const SECURITY_WORD_FILES = glob(["**/.env*", "**/.gitleaks.toml"]);
 export const SECURITY_GROUPS: Record<Exclude<SecurityKind, "security:docs" | "security:tests" | "security:words">, Bun.Glob[]> = {
   "security:lockfile": glob(["**/{bun.lock,package-lock.json,pnpm-lock.yaml,yarn.lock,uv.lock,poetry.lock,go.sum,Cargo.lock}", "**/requirements*.txt"]),
   "security:github": glob([".github/**"]),
-  // the gate and local CI decide merges like CI does, local-merge makes them and forge-resync pushes the sync branch that becomes a PR:
+  // the gate and local CI decide merges like CI does, local-merge makes them (change-tasks.ts holds its record and the Tasks it closes) and forge-resync pushes the sync branch that becomes a PR:
   // a small change to them is still the user's to approve. The lines that decide stay in gates; the files that support
   // them (notes, records, the outside build, the --report of a local change) are gate-support, read by a recheck
-  "security:gates": glob(["scripts/merge-gate.ts", "scripts/merge-gate-limits.ts", "scripts/local-ci.ts", "scripts/local-merge.ts", "scripts/forge-resync.ts"]),
+  "security:gates": glob(["scripts/merge-gate.ts", "scripts/merge-gate-limits.ts", "scripts/local-ci.ts", "scripts/local-merge.ts", "scripts/forge-resync.ts", "packages/core/src/change-tasks.ts"]),
   "security:gate-support": glob(["scripts/local-ci-notes.ts", "scripts/local-ci-records.ts", "scripts/local-ci-offload.ts", "scripts/forge-resync-report.ts"]),
   // Switchboard's own (a --repo without aws/host never meets it): the cloud host runs main's host scripts as root at
   // every start (sb-host-update)
@@ -673,8 +673,15 @@ export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
     reasons.push(`この head（か、この PR のコミットが同じ差分で入った head）で合格した攻める側のレビューの仕事の記録が無い: ${named.join(", ")}`);
   }
   // the newest round's own findings, read from the job record: a thread resolved or an answer in a comment does not lift them, and neither does --allow-large
-  for (const [who, open] of [["主レビュー", f.reviewOpen], ["攻める側のレビュー", f.attackOpen]] as const) {
-    if (open?.length) reasons.push(`${who}の最後の回（仕事の記録）に blocker・should-fix が ${open.reduce((n, x) => n + (x.unreadable ?? 1), 0)} 件残っている: ${open.map((x) => x.unreadable ? `（形が読めない ${x.unreadable} 件）` : x.path ? `${x.path}:${x.line}` : "（場所なし）").join(", ")}（直したなら今の head で見直しを頼む。割れた指摘は監督者の合格で外れる）`);
+  for (const [who, open, again] of [["主レビュー", f.reviewOpen, "見直し"], ["攻める側のレビュー", f.attackOpen, "攻める側の回"]] as const) {
+    if (!open?.length) continue;
+    // a line with a place can be lifted by the arbiter's pass; a line the record could not keep (no place) only a new round of the same side replaces
+    const unread = open.reduce((n, x) => n + (x.unreadable ?? 0), 0);
+    const tails = [
+      ...(open.some((x) => !x.unreadable) ? ["直したなら今の head で見直しを頼む。割れた指摘は監督者の合格で外れる"] : []),
+      ...(unread > 0 ? [`形が読めない ${unread} 件: 出力の形が崩れた行。${again} を今の head でもう 1 回頼むと置き換わる。監督者では外れない`] : []),
+    ];
+    reasons.push(`${who}の最後の回（仕事の記録）に blocker・should-fix が ${open.reduce((n, x) => n + (x.unreadable ?? 1), 0)} 件残っている: ${open.map((x) => x.unreadable ? `（形が読めない ${x.unreadable} 件）` : x.path ? `${x.path}:${x.line}` : "（場所なし）").join(", ")}${tails.map((t) => `（${t}）`).join("")}`);
   }
   const unstableForLocalCi = f.mergeState === "UNSTABLE" && f.localCi === true;
   if (f.mergeState === "BLOCKED" && f.localCi) {

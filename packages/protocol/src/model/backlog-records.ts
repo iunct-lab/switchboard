@@ -182,10 +182,27 @@ export type BacklogWaitingSubIssue = z.infer<typeof BacklogWaitingSubIssue>;
  * sub-issue list does not hold yet is in, as the row counts it) and the PRs that close it. Its row as the list shows
  * it is not here: the page reads that from the list.
  */
+/**
+ * A local change's diff (`GET /api/backlog/:number?change=1&diff=1`): the files its branch changes against the base, with
+ * each file's patch. `folded` = more than 500 changed lines (the screen folds it). `error` = why no diff is read (the branch
+ * or the merge record is gone); then `files` is empty.
+ */
+export const ChangeDiff = z.object({
+  files: z.array(z.object({ path: z.string(), oldPath: z.string().nullable(), additions: z.number(), deletions: z.number(), patch: z.string(), folded: z.boolean() })),
+  error: z.string().nullable(),
+});
+export type ChangeDiff = z.infer<typeof ChangeDiff>;
+
+/** The local changes that close a Task, as the Task's page and the PBI's child rows show them: `merged` = its merge is recorded. */
+export const ChangeLink = z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED"]), merged: z.boolean() });
+export type ChangeLink = z.infer<typeof ChangeLink>;
+
 export const BacklogIssuePage = z.object({
   /** `runMs`: the Task's run time (its turns, the wait between them left out); `openSince`: when its running turn began (ms), null when none runs. */
   stageTasks: z.array(z.object({ id: z.string(), title: z.string(), status: TaskStatus, action: BacklogAction.nullable(), createdAt: z.number(), runMs: z.number(), openSince: z.number().nullable() })),
-  children: z.array(z.object({ number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]), status: z.string().nullable(), pulls: z.array(z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED", "MERGED"]) })) })),
+  children: z.array(z.object({ number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]), status: z.string().nullable(), pulls: z.array(z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED", "MERGED"]) })), changes: z.array(ChangeLink) })),
+  /** The local changes that close this Issue (`shownChangeTasks`): the open ones first, then by number, newest first; [] for one none closes. */
+  changes: z.array(ChangeLink),
   /** The PRs that close this Issue as stored (number and state, by number), the same as a child's `pulls`. */
   pulls: z.array(z.object({ number: z.number(), state: z.enum(["OPEN", "CLOSED", "MERGED"]) })),
   /** A closed PBI's implementation time against its Story Points' closed PBIs (the same judgement as the flow's outliers); null for any other Issue. */
@@ -211,7 +228,7 @@ export const BacklogIssueDetail = z.object({
    * recorded): the answers that count, with the words the app was given as `body` (not the service's copy, which
    * can be rewritten there). Absent on a `## 回答` that is only a comment on the service, and on any other comment.
    */
-  comments: z.array(BacklogCommentData.extend({ id: z.string(), seq: z.number().nullable().default(null), screen: z.literal(true).optional(), recorded: z.literal(true).optional() })),
+  comments: z.array(BacklogCommentData.extend({ id: z.string(), seq: z.number().nullable().default(null), screen: z.literal(true).optional(), recorded: z.literal(true).optional(), recordedQuestion: z.literal(true).optional() })),
   fields: z.record(z.string(), z.union([z.string(), z.number(), z.null()])).nullable(),
   /** The fields of the Project a value can be written to: what the edit form offers; `fields` is checked against them. */
   projectFields: z.array(BacklogProjectField).default([]),
@@ -231,6 +248,10 @@ export const BacklogIssueDetail = z.object({
   changeRefs: z.object({ head: z.string().nullable(), base: z.string().nullable() }).nullable().default(null),
   /** Its child Tasks kept here and not in GitHub's list of its sub-issues yet; they count in `tasks.total`. */
   waitingSubIssues: z.array(BacklogWaitingSubIssue).default([]),
+  /** A local change's Tasks (`change=1`): the Issues it closes, with the parent PBI; [] for a change that names none. */
+  changeTasks: z.array(z.object({ number: z.number(), title: z.string(), parent: z.number().nullable() })).default([]),
+  /** A local change's diff (`change=1&diff=1`); null otherwise. */
+  diff: ChangeDiff.nullable().default(null),
   /** What a PBI's page reads; only with `?page=1`, null otherwise. */
   page: BacklogIssuePage.nullable().default(null),
 });

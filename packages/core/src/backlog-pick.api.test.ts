@@ -4,12 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogAction, BacklogItem, TaskStatus } from "@switchboard/protocol";
-import { listProcesses, loadProcess, parseProcessDef } from "./process-defs.ts";
+import { loadProcess, parseProcessDef } from "./process-defs.ts";
 import { type CoreServer } from "./server.ts";
 import { fmtTime } from "./ratelimit.ts";
 import { buildStartPrompt } from "./backlog-prompt.ts";
 import { pickNext, dueSoonIssues, dueSoonOf, unchangedIn, gateHeldIn, heldIn, awaitingReply, isAnswered, plannedResumeLine, checksOnlyLine, checkingLine, isReplyWaiting, replyWaitingIn, stopHeld } from "./backlog-pick.ts";
-import { toItem, requestTextChars, chooseProcess, type RawBacklogIssue } from "./backlog-item.ts";
+import { toItem, type RawBacklogIssue } from "./backlog-item.ts";
 import { STOPPED, appAnswered, backlogNextSchedule, boot, fixtureStage, holdingClaude, item, metaId, raw, runSchedule, scheduleLogAll, subTask, taskDecisionGh, useBacklogDaemon, wait } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
@@ -45,7 +45,7 @@ describe("pickNext: a PBI of a known failure near its end goes before Priority",
     item({ number: 2, stage: "ready", priority: "P1", origin: 50 }),
     item({ number: 3, stage: "ready", priority: "P3" }),
   ];
-  const pick = (until: string) => pickNext(items, "implement", undefined, undefined, [], dueSoonIssues([{ test: "a.test.ts > t", issue: 50, until }], NOW))!.item.number;
+  const pick = (until: string) => pickNext(items, "implement", undefined, undefined, dueSoonIssues([{ test: "a.test.ts > t", issue: 50, until }], NOW))!.item.number;
   test("the day before `until` and after it: its PBI first; two days before: Priority as before", () => {
     expect(pick("2026-11-15")).toBe(2);
     expect(pick("2026-11-14")).toBe(2);
@@ -54,10 +54,10 @@ describe("pickNext: a PBI of a known failure near its end goes before Priority",
   });
   test("the Issue itself counts, and an answered in-progress PBI still goes first", () => {
     const due = dueSoonIssues([{ test: "a.test.ts > t", issue: 3, until: "2026-11-15" }], NOW);
-    expect(pickNext(items, "implement", undefined, undefined, [], due)).toMatchObject({ item: { number: 3 } });
+    expect(pickNext(items, "implement", undefined, undefined, due)).toMatchObject({ item: { number: 3 } });
     const t = Date.parse("2026-11-13T00:00:00Z");
     const answered = item({ number: 9, stage: "in-progress", priority: "P3", answeredAt: "2026-11-14T00:00:00Z", lastTask: { id: "tsk_old", status: "done", statusAt: t, createdAt: t, updatedAt: t, action: "complete", outcome: "unknown", reviewedAt: null, resumeAt: null, started: true } });
-    expect(pickNext([...items, answered], "implement", undefined, undefined, [], new Set([2]))!.item.number).toBe(9);
+    expect(pickNext([...items, answered], "implement", undefined, undefined, new Set([2]))!.item.number).toBe(9);
   });
   test("dueSoonOf reads the checkout's registry; an absent or broken file is no tier", () => {
     const dir = mkdtempSync(join(tmpdir(), "sb-known-"));
@@ -90,30 +90,27 @@ test("pickNext queue: the queue's order over Priority, only the queued items (bo
   expect(pickNext(items, "implement")).toMatchObject({ item: { number: 1 } });
 });
 
-test("pickNext: a request goes to 直行で直す or PBI にする by chooseProcess; one a direct Task ran on is left unless it came back", () => {
+test("pickNext: a request goes to PBI にする (p0-pipeline), whatever its size; one a direct Task ran on is left unless it came back", () => {
   const at = "2026-09-28T00:00:00Z";
   const direct = (status: TaskStatus) => ({ id: "tsk_direct", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "direct" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true });
-  const defs = listProcesses();
   const items = [
     item({ number: 1, stage: "request", type: "request", priority: "P0", lastTask: direct("done"), commentedAt: "2026-09-28T01:00:00Z" }),
     item({ number: 2, stage: "request", type: "request", priority: "P0", lastTask: direct("error") }),
-    item({ number: 3, stage: "request", type: "request", priority: "P3", bodyChars: 5000 }),
+    item({ number: 3, stage: "request", type: "request", priority: "P3" }),
   ];
-  // the one a direct Task ran on (done or failed) is not made a PBI; the large one is
-  expect(pickNext(items, "plan", undefined, undefined, defs)).toMatchObject({ item: { number: 3 }, action: "to-pbi", reason: expect.stringContaining("auto pipeline") });
-  expect(pickNext(items.slice(0, 2), "plan", undefined, undefined, defs)).toBeNull();
-  // a small one starts directly, with the reason; without the definitions every request is a PBI にする
-  const small = item({ number: 4, stage: "request", type: "request", bodyChars: 100 });
-  expect(pickNext([small], "plan", undefined, undefined, defs)).toMatchObject({ action: "direct", reason: expect.stringContaining("auto direct") });
-  expect(pickNext([small], "plan")?.action).toBe("to-pbi");
-  // brought back by the direct Task: the pipeline takes it, whatever its size
-  const back = item({ number: 1, stage: "request", type: "request", bodyChars: 100, labels: ["direct-returned"], lastTask: direct("done") });
-  expect(pickNext([back], "plan", undefined, undefined, defs)).toMatchObject({ action: "to-pbi", reason: "direct returned" });
-  expect(pickNext([item({ number: 5, stage: "ready" })], "implement", undefined, undefined, defs)?.reason).toBeUndefined();
+  // the one a direct Task ran on (done or failed) is not made a PBI; the other is, with its reason
+  expect(pickNext(items, "plan")).toMatchObject({ item: { number: 3 }, action: "to-pbi", reason: "auto pipeline" });
+  expect(pickNext(items.slice(0, 2), "plan")).toBeNull();
+  // a short request starts in the pipeline too: no request starts in p1-direct by itself
+  expect(pickNext([item({ number: 4, stage: "request", type: "request" })], "plan")).toMatchObject({ action: "to-pbi", reason: "auto pipeline" });
+  // brought back by the direct Task: the pipeline takes it, with its reason
+  const back = item({ number: 1, stage: "request", type: "request", labels: ["direct-returned"], lastTask: direct("done") });
+  expect(pickNext([back], "plan")).toMatchObject({ action: "to-pbi", reason: "direct returned" });
+  expect(pickNext([item({ number: 5, stage: "ready" })], "implement")?.reason).toBeUndefined();
   // a direct Task that never started (queued at the limit, its start cancelled) does not hold the request
-  const unstarted = item({ number: 6, stage: "request", type: "request", bodyChars: 100, lastTask: { ...direct("idle"), started: false } });
-  expect(pickNext([unstarted], "plan", undefined, undefined, defs)).toMatchObject({ item: { number: 6 }, action: "direct" });
-  expect(pickNext([{ ...unstarted, lastTask: direct("idle") }], "plan", undefined, undefined, defs)).toBeNull();
+  const unstarted = item({ number: 6, stage: "request", type: "request", lastTask: { ...direct("idle"), started: false } });
+  expect(pickNext([unstarted], "plan")).toMatchObject({ item: { number: 6 }, action: "to-pbi" });
+  expect(pickNext([{ ...unstarted, lastTask: direct("idle") }], "plan")).toBeNull();
 });
 
 test("buildStartPrompt: to-tasks on a PBI that already has Tasks asks to make it Ready without decomposing again", () => {
@@ -596,45 +593,10 @@ test("a stop that came again with nothing changed holds the item through an unre
   expect(stopHeld({ ...base, stopSummary: [moved], prereqs: [{ number: 12, kind: "issue", need: "done", state: "met", via: [], confirming: false }] })).toBe(true);
 });
 
-describe("chooseProcess: the candidate a request starts in", () => {
-  const defs = (max: number) => [
-    parseProcessDef("---\nid: p0-pipeline\nversion: 1\ntitle: p0\n---\n", "p0.md"),
-    parseProcessDef(`---\nid: p1-direct\nversion: 1\ntitle: p1\nauto: { maxBodyChars: ${max}, excludeLabels: [needs-decision, flow-improvement] }\n---\n`, "p1.md"),
-  ];
-  const small = item({ type: "request", stage: "request", bodyChars: 120, labels: ["type:request"] });
-  const big = item({ type: "request", stage: "request", bodyChars: 2000, labels: ["type:request"] });
-
-  test("a small request goes direct and a large one to the pipeline, each with its reason", () => {
-    expect(chooseProcess(small, defs(600))).toEqual({ process: "p1-direct", reason: "auto direct: 本文 120 字 ≤ 600" });
-    const c = chooseProcess(big, defs(600));
-    expect(c.process).toBe("p0-pipeline");
-    expect(c.reason).toBe("auto pipeline: p1-direct: 本文 2000 字 > 600");
-  });
-
-  test("changing only the definition's maxBodyChars changes the choice of the same request", () => {
-    expect(chooseProcess(big, defs(600)).process).toBe("p0-pipeline");
-    expect(chooseProcess(big, defs(5000)).process).toBe("p1-direct");
-    expect(chooseProcess(small, defs(100)).process).toBe("p0-pipeline");
-  });
-
-  test("an excluded label keeps it out of the candidate; direct-returned goes to the pipeline", () => {
-    const flagged = item({ ...small, labels: ["type:request", "needs-decision"] });
-    expect(chooseProcess(flagged, defs(600))).toEqual({ process: "p0-pipeline", reason: "auto pipeline: p1-direct: ラベル needs-decision" });
-    expect(chooseProcess(item({ ...small, labels: ["direct-returned"] }), defs(600))).toEqual({ process: "p0-pipeline", reason: "direct returned" });
-  });
-
+describe("toItem: a request's 出典 and the Project's Kind", () => {
   const ws = { id: "ws_meta", name: "switchboard" };
   const asItem = (body: string) => toItem(raw(["type:request"], body), 11, ws)!;
   const req = (text: string, extra = "") => `## 要望\n\n${text}\n\n## 原文\n\n\`\`\`text\n元の文\n\`\`\`\n${extra}`;
-
-  test("two requests with the same 要望 and a different 解釈メモ length start in the same candidate", () => {
-    const short = asItem(req("ボタンの色を直す"));
-    const long = asItem(req("ボタンの色を直す", `\n## 解釈メモ\n\n${"あ".repeat(2000)}\n`));
-    expect(long.bodyChars).toBeGreaterThan(600);
-    expect(long.requestChars).toBe(short.requestChars);
-    expect(chooseProcess(long, defs(600))).toEqual(chooseProcess(short, defs(600)));
-    expect(chooseProcess(long, defs(600)).process).toBe("p1-direct");
-  });
 
   test("pickNext allocation: toItem carries the 出典's speaker (null when none)", () => {
     expect(asItem(req("x", "\n## 出典\n- 誰の言葉: 定期の検査\n")).requestFrom).toBe("定期の検査");
@@ -645,29 +607,5 @@ describe("chooseProcess: the candidate a request starts in", () => {
     const withKind: RawBacklogIssue = { ...raw(["type:pbi"], ""), projectItems: { nodes: [{ project: { number: 11 }, fieldValues: { nodes: [{ name: "Ready", field: { name: "Status" } }, { name: "deps", field: { name: "Kind" } }] } }] } };
     expect(toItem(withKind, 11, ws)!.kind).toBe("deps");
     expect(toItem(raw(["type:pbi"], "", "Ready"), 11, ws)!.kind).toBeNull();
-  });
-
-  test("a request's own words are counted without the fence lines; a body with no 要望 section is counted whole", () => {
-    expect(requestTextChars("## 要望\n\n```text\nabc\n```\n")).toBe(3);
-    expect(requestTextChars("## 原文\nabc")).toBeNull();
-    // a `## 要望` line quoted inside a fence is not the section, and an empty section has no words: both fall back to the body
-    const quoted = asItem("## 原文\n\n```text\n## 要望\nabc\n```\n" + "x".repeat(900));
-    expect(quoted.requestChars).toBeNull();
-    expect(chooseProcess(quoted, defs(600)).process).toBe("p0-pipeline");
-    expect(requestTextChars("## 要望\n\n```text\n```\n## 解釈メモ\nabc")).toBeNull();
-    const plain = asItem("x".repeat(700));
-    expect(plain.requestChars).toBeNull();
-    expect(chooseProcess(plain, defs(600))).toEqual({ process: "p0-pipeline", reason: "auto pipeline: p1-direct: 本文 700 字 > 600" });
-  });
-
-  test("the reason names the request's own words and their length", () => {
-    expect(chooseProcess(asItem("## 要望\n\nabcde\n"), defs(600)).reason).toBe("auto direct: 要望の文 5 字 ≤ 600");
-    expect(chooseProcess(asItem(`## 要望\n\n${"a".repeat(700)}\n`), defs(600)).reason).toBe("auto pipeline: p1-direct: 要望の文 700 字 > 600");
-  });
-
-  test("the kit's own definitions: p1-direct has the criteria and p0-pipeline has none", () => {
-    const kit = listProcesses();
-    expect(chooseProcess(small, kit).process).toBe("p1-direct");
-    expect(chooseProcess(item({ ...small, labels: ["flow-improvement"] }), kit).process).toBe("p0-pipeline");
   });
 });

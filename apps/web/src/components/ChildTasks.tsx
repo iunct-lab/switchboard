@@ -8,7 +8,7 @@ import { GithubLink, IssueLink } from "./BacklogOwner.tsx";
  * A PBI's child Tasks, one row each: the number (the app's page of it), the title, the Status and the PRs (GitHub). Shared by
  * the PBI's Issue page and the Backlog's opened row; nothing (not even a heading) when there are no children.
  */
-export function ChildTasks(props: { workspaceId: string; pbiUrl: string; children: BacklogIssuePage["children"] }) {
+export function ChildTasks(props: { workspaceId: string; pbiUrl: string; children: BacklogIssuePage["children"]; onOpenChange?: (workspaceId: string, number: number) => void }) {
   const rows = childTaskRows(props.children, props.pbiUrl);
   if (rows.length === 0) return null;
   return (
@@ -23,6 +23,14 @@ export function ChildTasks(props: { workspaceId: string; pbiUrl: string; childre
               <span key={p.number}>
                 {" · "}
                 <GithubLink url={p.href ?? ""}>{t(m.childPull, { n: p.number, state: p.state })}</GithubLink>
+              </span>
+            ))}
+            {/* a change's link needs the page's handler: the Backlog's opened row passes none and shows no changes */}
+            {props.onOpenChange && r.changes.map((c) => (
+              <span key={c.number}>
+                {" · "}
+                <button className="ghost link child-task-change" data-change={c.number} onClick={() => props.onOpenChange?.(props.workspaceId, c.number)}>L{c.number}</button>
+                {` ${c.state}`}
               </span>
             ))}
           </span>

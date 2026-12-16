@@ -3,7 +3,6 @@ import { existsSync } from "node:fs";
 import { type BacklogQueue, type BacklogQueueEntry, BacklogAction, type BacklogItem, type Task, type Workspace } from "@switchboard/protocol";
 import { noteQueue, numbered, numbersOf, pruneClosed, QUEUE_KEY, readQueue, withDerived } from "../backlog-queue.ts";
 import { pickNext, notGateHeld, onGateLine, GATE_LINE, dueSoonOf, isUnblocked, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, flowStopped, flowOutsideQueueLine, type FlowLimit } from "../backlog-pick.ts";
-import { listProcesses } from "../process-defs.ts";
 import { readStoredIssue, storedIssueHeads, canStartStoredBacklog } from "../backlog-stored.ts";
 import { overlapLinesUnder, swapOverlapLines } from "../backlog-overlap.ts";
 import { SLOT_OF_ACTION } from "../backlog-item.ts";
@@ -49,7 +48,7 @@ export const resumeUnblocked = async (sc: Pick<ServerContext, "db" | "withActive
   const ws = schedule && sc.db.getWorkspace(wsId);
   if (!schedule || !ws) return;
   const numbers = sc.withActive({ fetchedAt: 0, items: (await sc.storedBacklogReleased(ws)).items, errors: [], changes: [], syncs: [] }).items
-    .filter((i) => isUnblocked(i) && !i.activeTaskId).map((i) => i.number);
+    .filter((i) => isUnblocked(i) && !i.activeTaskId && !i.creatorTaskId).map((i) => i.number);
   if (numbers.length) await sc.scheduler.runUnblocked(schedule.id, ws.id, numbers);
 };
 
@@ -154,11 +153,6 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   if (sc.queueRunning(queue) >= queue.concurrency) return (lines.push(`同時に動かす数 ${queue.concurrency} に達している`), finish());
   const usage = sc.QUEUE_ACTIONS.map(sc.queueUsage);
   if (usage.every(Boolean)) return (lines.push(...new Set(usage)), finish());
-  // the 計画 candidates' definitions, read once per firing as backlog-next reads them; unreadable: no request is started on a guess
-  let defsError = "";
-  // the candidates with `auto` are always left out: the automatic direct choice is off (the row's button still starts one)
-  const defs = (() => { try { return listProcesses(meta.path).filter((d) => !d.auto); } catch (e) { defsError = (e as Error).message ?? String(e); return []; } })();
-  const planPool = (xs: BacklogItem[]) => (defsError ? xs.filter((i) => i.stage !== "request") : xs);
   // each workspace of the queue, as stored, its queued items only
   const read: Array<{ ws: Workspace; items: BacklogItem[]; flowCounted: number[]; flowStopped: number; overlapLines: string[] }> = [];
   for (const id of [...new Set(queue.items.map((e) => e.workspaceId))]) {
@@ -203,8 +197,6 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
     // not Ready: a decision the person has to make (a 分解前 PBI and a request are started by the 計画 Tasks)
     const notReady = items.filter((i) => !i.onHold && i.stage === "needs-decision");
     if (notReady.length) lines.push(`${ws.name}: まだ Ready でない: ${notReady.map((i) => `#${i.number}（判断待ち）`).join(" ")}`);
-    const requests = items.filter((i) => !i.onHold && i.stage === "request");
-    if (defsError && requests.length) lines.push(`${ws.name}: 候補の定義を読めません: ${requests.map((i) => `#${i.number}`).join(" ")}（${defsError.slice(0, 200)}）`);
     // flow PBIs in progress are counted on the whole backlog, but only those the queue resumes (or with a Task running)
     const counted = flowCounted(stored, order).map((i) => i.number);
     const stopped = flowStopped(stored, order);
@@ -242,8 +234,8 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
       .flatMap(({ ws, items, flowCounted: running, flowStopped: stopped }) => {
         const order = numbersOf(live.items.filter((e) => e.workspaceId === ws.id));
         const free = items.filter((i) => !picked.has(sc.queueKey(ws.id, i.number)));
-        const impl = pickNext(free, "implement", order, flowOf(ws, running, stopped), undefined, dueSoon(ws));
-        const plan = pickNext(planPool(free), "plan", order, undefined, defs, dueSoon(ws));
+        const impl = pickNext(free, "implement", order, flowOf(ws, running, stopped), dueSoon(ws));
+        const plan = pickNext(free, "plan", order, undefined, dueSoon(ws));
         // at its limit, the workspace's next implementation waits (said once a firing); its 計画 is not counted and goes on
         const cap = live.limits[ws.id];
         const capped = cap !== undefined && sc.queueRunningIn(live, ws.id) >= cap;
@@ -315,20 +307,25 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   // `activeTaskId` is set from: a Task running or waiting, one with its resume planned, a 状況確認 too — and of a PBI this
   // firing did not read), outside a limit of 0. A queue whose items are all held by their Tasks, or all wait behind a
   // limit of 0, starts nothing with nothing for the person to answer
-  const active = new Set([...new Set(after.items.map((e) => e.workspaceId))].flatMap((w) => [...sc.db.activeStageIssues(w)].map((n) => sc.queueKey(w, n))));
+  // (and the items whose creating Task still works, `creatorTaskId`: the pick leaves them too)
+  const active = new Set([
+    ...[...new Set(after.items.map((e) => e.workspaceId))].flatMap((w) => [...sc.db.activeStageIssues(w)].map((n) => sc.queueKey(w, n))),
+    ...read.flatMap(({ ws, items }) => items.filter((i) => i.creatorTaskId !== null).map((i) => sc.queueKey(ws.id, i.number))),
+  ]);
   const left = after.items.some((e) => after.limits[e.workspaceId] !== 0 && !(e.number !== null && active.has(sc.queueKey(e.workspaceId, e.number))));
   finish({ stalled: nothing && !usageHeld && !selfWait && !capHeld && left, holders: stallHolders(read.map(({ ws, items }) => ({ workspaceId: ws.id, items }))) });
 };
 
 /**
  * A stage Task's turn or the Task ended: an 実装 frees a place, and a Task に分解 may have made a queued PBI
- * Ready — the queue may start its next.
+ * Ready — the queue may start its next. A Task that created items ending frees them too (`creatorTaskId`): the pick
+ * left them while it worked, and nothing else signals the queue when it stops (a workspace with no import waits forever).
  */
 export const queueTaskEnded = (sc: Pick<ServerContext, "db" | "startFromQueue">, _id: string, task: Task) => {
   // after the other turn-end listeners: the judge's marks the reply as being judged (judgingAt), which keeps the Task
   // active (Db's activeStage) until its outcome is known — read before that, a Task that ended asking the person
   // looked finished with nothing to wait on, and the queue started its PBI again on top of it
-  if (task.stage && readQueue(sc.db).enabled) setTimeout(() => void sc.startFromQueue("task-end"), 0);
+  if ((task.stage || sc.db.taskCreatedBacklog(task.id)) && readQueue(sc.db).enabled) setTimeout(() => void sc.startFromQueue("task-end"), 0);
 };
 
 /**
@@ -353,7 +350,7 @@ export function setupQueue(sc: Pick<ServerContextInit, "QUEUE_ACTIONS" | "queueR
    * order that may go starts as the row's button starts it (`startStage`; the runner of 自動で始まる Task の既定). What
    * holds the others is judged as backlog-next judges it, and said in its words (`leftLines`). What it decided goes to
    * the schedules' log (`キュー: …`) and to the queue's `lastNote`. Called when the queue is saved enabled, when a stage
-   * Task's turn or Task ends, after every import, and at boot; a call while one runs makes it run once
+   * Task's turn or Task ends (or one of a Task that created an item, `queueTaskEnded`), after every import, and at boot; a call while one runs makes it run once
    * more after.
    */
   sc.queueRun = null;

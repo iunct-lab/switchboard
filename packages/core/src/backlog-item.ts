@@ -5,7 +5,6 @@
  */
 import { POST_MERGE_KINDS, type BacklogAction, type BacklogItem, type BacklogStage, type BacklogSyncInfo } from "@switchboard/protocol";
 import { pbiProgress, type PbiFacts } from "./pbi-progress.ts";
-import type { ProcessDef } from "./process-defs.ts";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
 import type { BacklogWorkspace } from "./backlog-gh.ts";
 
@@ -80,25 +79,8 @@ export function requestOf(body: string): number | null {
 }
 
 /**
- * The length of a request's own words: the text of its `## 要望` section without the lines that open or close a fence,
- * trimmed; null = no such section, or one with no words in it (the caller then uses the whole body). A `## 要望` line
- * inside a fence is not the section (as in `section`). Other sections (`## 解釈メモ` …) do not count.
- */
-export function requestTextChars(body: string): number | null {
-  let fence: string | null = null;
-  const kept: string[] = [];
-  for (const line of section(body, "要望").split("\n")) {
-    const before: string | null = fence;
-    fence = fenceAfter(fence, line);
-    if (before === fence) kept.push(line); // a line that opens or closes a fence changes it
-  }
-  const n = kept.join("\n").trim().length;
-  return n > 0 ? n : null;
-}
-
-/**
  * Who said a request's words: the first `- 誰の言葉: <value>` line of the `## 出典` section (fence lines left out, as in
- * `requestTextChars`), when the value starts with one of the three; null otherwise.
+ * `section`), when the value starts with one of the three; null otherwise.
  */
 export function requestFromOf(body: string): BacklogItem["requestFrom"] {
   let fence: string | null = null;
@@ -283,27 +265,6 @@ export function stageOf(raw: RawBacklogIssue, project: number): BacklogStage | n
 /** The label a request carries after its direct Task came back without a change: the pipeline takes it from there. */
 export const DIRECT_RETURNED_LABEL = "direct-returned";
 
-/**
- * Which candidate a request starts in, from the candidates' own `auto` criteria (process-defs.ts; no value lives here):
- * `direct-returned` goes to the pipeline; otherwise the first candidate (in the order given) whose `auto` the request
- * meets (the request's `## 要望` text, or the whole body when it has none, ≤ `maxBodyChars`, none of `excludeLabels`); otherwise the pipeline. Pure and deterministic.
- */
-export function chooseProcess(item: Pick<BacklogItem, "bodyChars" | "requestChars" | "labels">, defs: ProcessDef[]): { process: string; reason: string } {
-  if (item.labels.includes(DIRECT_RETURNED_LABEL)) return { process: "p0-pipeline", reason: "direct returned" };
-  const misses: string[] = [];
-  const n = item.requestChars ?? item.bodyChars;
-  const what = item.requestChars !== null ? "要望の文" : "本文";
-  for (const d of defs) {
-    const a = d.auto;
-    if (!a) continue;
-    const label = a.excludeLabels?.find((l) => item.labels.includes(l));
-    if (label !== undefined) { misses.push(`${d.id}: ラベル ${label}`); continue; }
-    if (a.maxBodyChars !== undefined && n > a.maxBodyChars) { misses.push(`${d.id}: ${what} ${n} 字 > ${a.maxBodyChars}`); continue; }
-    return { process: d.id, reason: `auto direct: ${what} ${n} 字${a.maxBodyChars !== undefined ? ` ≤ ${a.maxBodyChars}` : ""}` };
-  }
-  return { process: "p0-pipeline", reason: `auto pipeline: ${misses.join(", ") || "自動の基準を持つ候補なし"}` };
-}
-
 export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWorkspace, "id" | "name">): BacklogItem | null {
   const stage = stageOf(raw, project);
   if (!stage) return null;
@@ -316,7 +277,7 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
   const confirmed = new Set(confirmationsOf(raw.body).map((c) => c.n));
   const confirmations = confirmationsOf(raw.body).filter((c) => progress.asked.includes(c.n));
   return {
-    number: raw.number, title: raw.title, url: raw.url, type: pbi ? "pbi" : "request", createdInApp: false, stage,
+    number: raw.number, title: raw.title, url: raw.url, type: pbi ? "pbi" : "request", createdInApp: false, createdBy: null, creatorTaskId: null, stage,
     priority: field(raw, project, "Priority")?.name ?? null,
     storyPoints: field(raw, project, "Story Points")?.number ?? null,
     createdAt: raw.createdAt,
@@ -332,6 +293,8 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
     report: null,
     answeredAt: null,
     heldAt: null,
+    unconfirmed: [],
+    unconfirmedRecorded: [],
     confirmations,
     closable: progress.closable,
     autoHeld: null,
@@ -341,8 +304,6 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
     onHold: labels.includes(ON_HOLD_LABEL),
     claim: null,
     flow: labels.includes(FLOW_LABEL),
-    bodyChars: raw.body.length,
-    requestChars: requestTextChars(raw.body),
     kind: field(raw, project, "Kind")?.name ?? null,
     requestFrom: requestFromOf(raw.body),
     origin: pbi ? requestOf(raw.body) : null,

@@ -352,7 +352,7 @@ describe("eventsOf", () => {
     expect(Object.keys(e).filter((k) => k.startsWith("pr:"))).toEqual(["pr:#300", "pr:#301"]);
   });
 
-  test("the answer to a ## 判断待ち on the item or one of its Tasks counts once per question at the time it was written; a confirmation, the record of a criterion confirmed and other comments do not", () => {
+  test("the answer to a ## 判断待ち on the item or one of its Tasks counts once per question at the time it was written, a confirmation of the recommendation too; the record of a criterion confirmed and other comments do not", () => {
     const comments: Record<number, Array<{ body: string; createdAt: string }>> = {
       100: [
         { body: "## 判断待ち\nQ", createdAt: "2026-10-09T00:00:00Z" },
@@ -365,7 +365,7 @@ describe("eventsOf", () => {
       101: [{ body: "## 判断待ち\nQ", createdAt: "2026-10-12T00:00:00Z" }, { body: "## 回答\nB", createdAt: "2026-10-13T00:00:00Z" }, { body: "## 回答\n受け入れ条件 2「y」を確認しました。", createdAt: "2026-10-13T01:00:00Z" }],
       // a question answered where no comment shows it (in a Task's conversation), then the records a Task writes: none counts
       102: [{ body: "## 判断待ち\nQ", createdAt: "2026-10-12T00:00:00Z" }, { body: "## 回答\n\n受け入れ条件 3「z」は、判断待ち #102 への回答を確認として数えました。", createdAt: "2026-10-13T02:00:00Z" }, { body: "## 回答\n受け入れ条件 4「w」を確認しました。", createdAt: "2026-10-13T03:00:00Z" }],
-      // a question the person confirmed as recommended: taken up without counting, so a later answer counts no more
+      // a question the person confirmed as recommended: the 実装 waited for it, so it counts; a later answer counts no more
       103: [{ body: "## 判断待ち\nQ", createdAt: "2026-10-12T00:00:00Z" }, { body: "## 回答\n**確定**: 推奨のまま A — 問い 2026-10-12T00:00:00Z", createdAt: "2026-10-13T04:00:00Z" }, { body: "## 回答\nC", createdAt: "2026-10-13T05:00:00Z" }],
       555: [{ body: "## 回答\nほかの Issue", createdAt: "2026-10-14T00:00:00Z" }],
     };
@@ -376,7 +376,17 @@ describe("eventsOf", () => {
     expect(Object.fromEntries(Object.entries(e).filter(([k]) => k.startsWith("answer:")))).toEqual({
       "answer:#100@2026-10-10T00:00:00Z": T("2026-10-10T00:00:00Z"),
       "answer:#101@2026-10-13T00:00:00Z": T("2026-10-13T00:00:00Z"),
+      "answer:#103@2026-10-13T04:00:00Z": T("2026-10-13T04:00:00Z"),
     });
+  });
+
+  test("the answer to a ## 判断待ち on the item's ## 元要望 request counts too, a confirmation of its recommendation included", () => {
+    const comments: Record<number, Array<{ body: string; createdAt: string }>> = {
+      700: [{ body: "## 判断待ち\nQ\n**進め方**: 推奨で進める — 直せる", createdAt: "2026-10-12T00:00:00Z" }, { body: "## 回答\n**確定**: 推奨のまま A — 問い 2026-10-12T00:00:00Z", createdAt: "2026-10-13T00:00:00Z" }],
+    };
+    const of = (origin: number | null) => keys(eventsOf(base({ item: { ...base().item, origin }, commentsOf: (n) => comments[n] ?? [] })));
+    expect(of(700)["answer:#700@2026-10-13T00:00:00Z"]).toBe(T("2026-10-13T00:00:00Z"));
+    expect(of(null)["answer:#700@2026-10-13T00:00:00Z"]).toBeUndefined();
   });
 
   test("a wait counts when what it names closed, merged or was closed, at that time; waits on open ones, and the prerequisite lines, are named the same way", () => {

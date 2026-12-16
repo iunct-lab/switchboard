@@ -341,6 +341,27 @@ describe("open findings of the newest review round", () => {
     expect(reasonsOf(j)[0]).toContain("（場所なし）");
   });
 
+  test("a round's 形が読めない line is replaced by a new round of its own side, not lifted by the arbiter", () => {
+    const attack = judge(base({ attackOpen: [{ severity: "blocker", path: "", line: 0, unreadable: 1 }] }), off);
+    expect(attack.verdict).toBe("stop");
+    expect(reasonsOf(attack)[0]).toContain("攻める側の回");
+    expect(reasonsOf(attack)[0]).not.toContain("監督者の合格");
+    const main = judge(base({ reviewOpen: [{ severity: "blocker", path: "", line: 0, unreadable: 1 }] }), off);
+    expect(main.verdict).toBe("stop");
+    expect(reasonsOf(main)[0]).toContain("見直し");
+    expect(reasonsOf(main)[0]).not.toContain("監督者の合格");
+  });
+
+  test("a located should-fix keeps the arbiter's tail; a round with a 形が読めない line and a located one says both", () => {
+    const located = judge(base({ reviewOpen: open() }), off);
+    expect(reasonsOf(located)[0]).toContain("割れた指摘は監督者の合格で外れる");
+    expect(reasonsOf(located)[0]).not.toContain("形が読めない");
+    const both = judge(base({ reviewOpen: [...open(), { severity: "blocker" as const, path: "", line: 0, unreadable: 2 }] }), off);
+    expect(reasonsOf(both)[0]).toContain("割れた指摘は監督者の合格で外れる");
+    expect(reasonsOf(both)[0]).toContain("形が読めない 2 件");
+    expect(reasonsOf(both)[0]).toContain("見直し");
+  });
+
   test("neither --allow-large nor the person's grant of the head lifts it", () => {
     const j = judge(base({ head: HEAD, granted: true, reviewOpen: open(), attackOpen: open("b.ts", 2) }), { allowLarge: true });
     expect(j.verdict).toBe("stop");
@@ -3207,6 +3228,10 @@ describe("gate-paths", () => {
 
   test("returns the gate's paths and the directories that hold one, not the others", () => {
     expect(gatePaths(given)).toEqual(["scripts/merge-gate.ts", "scripts/local-ci.ts", "ops-kit/bin/gh", "rescue/x.ts", "ops-kit/bin/", "packages/core/src/promotion.ts", "scripts/", "rescue/sub/"]);
+  });
+
+  test("the local merge's record and the Tasks it closes (core's change-tasks.ts) are the gate's as local-merge.ts is", () => {
+    expect(gatePaths(["scripts/local-merge.ts", "packages/core/src/change-tasks.ts", "packages/core/src/change-diff.ts"])).toEqual(["scripts/local-merge.ts", "packages/core/src/change-tasks.ts"]);
   });
 
   test("main prints one path per line and exits 0, and refuses a PR number or another flag with the usage", async () => {

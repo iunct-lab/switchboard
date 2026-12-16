@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BacklogItem } from "@switchboard/protocol";
-import { awaitingReply, claimedLine, flowCounted, isUnblocked, notResumed, pickNext } from "./backlog-pick.ts";
+import { awaitingReply, claimedLine, creatorHeldLine, flowCounted, isUnblocked, notResumed, pickNext, unconfirmedLine } from "./backlog-pick.ts";
 import { turnWorks } from "./backlog-overlap.ts";
 import { item } from "./api-test-harness.ts";
 
@@ -73,5 +73,39 @@ describe("a PBI the gate holds is neither counted nor keeps a turn", () => {
     expect(isUnblocked(free)).toBe(true);
     expect(pickNext([free], "implement")).toMatchObject({ item: { number: 7 } });
     expect(flowCounted([free]).map((i) => i.number)).toEqual([7]);
+  });
+});
+
+describe("an item its creating Task still works on", () => {
+  test("creator: a PBI whose creating Task works is picked for no slot, and is picked once that Task is over", () => {
+    for (const [stage, slot] of [["needs-tasks", "plan"], ["ready", "implement"]] as const) {
+      expect(pickNext([item({ number: 7, stage, createdInApp: true, createdBy: "t_maker", creatorTaskId: "t_maker" })], slot)).toBeNull();
+      expect(pickNext([item({ number: 7, stage, createdInApp: true, createdBy: "t_maker", creatorTaskId: null })], slot)).toMatchObject({ item: { number: 7 } });
+    }
+    expect(creatorHeldLine([item({ number: 7, stage: "ready", creatorTaskId: "t_maker" }), item({ number: 8, stage: "ready" })], "implement")).toBe("起票した Task が動いている: #7（t_maker）");
+    expect(creatorHeldLine([item({ number: 8, stage: "ready" })], "implement")).toBeNull();
+  });
+});
+
+describe("a 推奨で進める question not yet confirmed keeps the 実装 from starting on its own; the 計画 goes on", () => {
+  test("pickNext: implement leaves a Ready PBI with an unconfirmed question and takes it once the list is empty; plan takes a PBI in needs-tasks with it", () => {
+    expect(pickNext([item({ number: 9, stage: "ready", unconfirmed: [9] })], "implement")).toBeNull();
+    expect(pickNext([item({ number: 9, stage: "ready", unconfirmed: [] })], "implement")).toMatchObject({ item: { number: 9 }, action: "complete" });
+    const planning = item({ number: 10, stage: "needs-tasks", unconfirmed: [9] });
+    expect(pickNext([planning], "implement")).toBeNull();
+    expect(pickNext([planning], "plan")).toMatchObject({ item: { number: 10 }, action: "to-tasks" });
+  });
+  test("pickNext: an in-progress PBI with an unconfirmed question is not resumed or checked by the 実装 slot", () => {
+    expect(pickNext([item({ number: 11, stage: "in-progress", unconfirmed: [11], lastTask: task({ status: "done" }), answeredAt: iso(AFTER_END) })], "implement")).toBeNull();
+  });
+  test("pickNext: an unconfirmed question holds only the 実装 — a PBI that can be closed is still closed, and not named as held", () => {
+    const closable = item({ number: 11, stage: "in-progress", tasks: { total: 2, done: 2, doneAt: null }, closable: true, unconfirmed: [11] });
+    expect(pickNext([closable], "implement")).toMatchObject({ item: { number: 11 }, action: "close" });
+    expect(unconfirmedLine([closable], "implement")).toBeNull();
+  });
+  test("unconfirmedLine: names the held 実装 items with their questions; null when none", () => {
+    expect(unconfirmedLine([item({ number: 9, stage: "ready", unconfirmed: [12, 13] }), item({ number: 10, stage: "ready", unconfirmed: [] })], "implement")).toBe("推奨の確定待ち: #9（問い #12 #13）");
+    expect(unconfirmedLine([item({ number: 10, stage: "needs-tasks", unconfirmed: [12] })], "implement")).toBeNull();
+    expect(unconfirmedLine([item({ number: 9, stage: "ready", unconfirmed: [12] })], "plan")).toBeNull();
   });
 });

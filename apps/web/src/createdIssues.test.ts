@@ -7,7 +7,7 @@ import { createdRowButtons, startCreatedRow } from "./createdIssues.ts";
 
 const item = (over: Partial<BacklogItem>): BacklogItem => ({
   number: 1, title: "t", url: "https://github.com/o/r/issues/1", type: "pbi", stage: "in-progress", priority: null, storyPoints: null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z",
-  tasks: null, decision: null, activeTaskId: null, projectStatus: null, lastTask: null, replyWaiting: false, report: null, answeredAt: null, heldAt: null, confirmations: [], closable: false, progress: { closableByApi: false, closesOnAnswer: null }, onHold: false, flow: false, waits: [], waitsAt: null, waitsUntil: null, overlap: null, prereqs: [], stopSummary: [], mockupTask: null, mockups: [], workspaceId: "ws_meta", workspaceName: "switchboard", ...over,
+  tasks: null, decision: null, activeTaskId: null, projectStatus: null, lastTask: null, replyWaiting: false, report: null, answeredAt: null, heldAt: null, unconfirmed: [], confirmations: [], closable: false, progress: { closableByApi: false, closesOnAnswer: null }, onHold: false, flow: false, waits: [], waitsAt: null, waitsUntil: null, overlap: null, prereqs: [], stopSummary: [], mockupTask: null, mockups: [], workspaceId: "ws_meta", workspaceName: "switchboard", ...over,
 });
 const row = (number: number, title: string, kind: "request" | "pbi", it: Partial<BacklogItem> | null, workspaceId = "ws_meta"): CreatedIssueRow => ({
   repo: "o/r", number, workspaceId, title, url: `https://github.com/o/r/issues/${number}`, kind, item: it && item({ number, title, type: kind, workspaceId, url: `https://github.com/o/r/issues/${number}`, ...it }),

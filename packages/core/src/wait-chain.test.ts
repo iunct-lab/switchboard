@@ -10,14 +10,15 @@ const wait = (kind: WaitRecord["kind"], key: string, since = 1000): WaitRecord =
 /** Only what the lane and the way read: the status, the outcome and the waits. */
 const task = (id: string, over: Partial<Task> = {}): Task =>
   ({ id, title: `Task ${id}`, workspaceId: "ws", status: "done", outcome: "waits", reviewedAt: null, queuedAt: null, resumeAt: null, statusAt: 7000, waits: [], ...over }) as unknown as Task;
-const job = (id: number, over: Partial<Job> = {}): Job => ({ id, kind: "local-ci", taskId: "A", pr: 7, status: "running", startedAt: 500, ...over }) as unknown as Job;
+const job = (id: number, over: Partial<Job> = {}): Job => ({ id, kind: "local-ci", taskId: "A", pr: 7, status: "running", startedAt: 500, endedAt: null, ...over }) as unknown as Job;
 
-function facts(tasks: Task[], o: { owners?: Record<string, Omit<ChainOwner, "pbi"> & { pbi?: number | null }>; pbis?: Record<number, ChainPbi>; jobs?: Job[]; running?: Array<{ name: string; taskId: string | null; startedAt: string }>; waiting?: Array<{ name: string; taskId: string | null; queuedAt: string }> } = {}): ChainFacts {
+function facts(tasks: Task[], o: { owners?: Record<string, Omit<ChainOwner, "pbi"> & { pbi?: number | null }>; pbis?: Record<number, ChainPbi>; jobs?: Job[]; verdicts?: Record<number, "none" | "normal" | "long">; running?: Array<{ name: string; taskId: string | null; startedAt: string }>; waiting?: Array<{ name: string; taskId: string | null; queuedAt: string }> } = {}): ChainFacts {
   return {
     taskOf: (id) => tasks.find((t) => t.id === id) ?? null,
     ownerOf: (_ws, kind, n) => { const w = o.owners?.[`${kind}#${n}`]; return w ? { pbi: null, ...w } : null; },
     pbiOf: (_ws, n) => o.pbis?.[n] ?? null,
     jobOf: (id) => o.jobs?.find((j) => j.id === id) ?? null,
+    verdictOf: (j) => o.verdicts?.[j.id] ?? "none",
     heavy: () => ({ running: (o.running ?? []) as never, beside: [], waiting: (o.waiting ?? []) as never }),
   };
 }
@@ -82,11 +83,12 @@ test("順番待ちの仕事 1 件と枠を使っている仕事 2 件から、jo
   const c = task("C", { title: "別の Task" });
   const [chain] = waitChains(a, facts([a, c], {
     jobs: [job(4)],
+    verdicts: { 4: "long" },
     running: [{ name: "local-ci acme/app#9", taskId: "C", startedAt: "2026-12-05T00:00:00.000Z" }, { name: "typecheck", taskId: null, startedAt: "2026-12-05T00:01:00.000Z" }],
     waiting: [{ name: "local-ci acme/app#8", taskId: "Z", queuedAt: "2026-12-05T00:02:00.000Z" }, { name: "local-ci acme/app#7", taskId: "A", queuedAt: "2026-12-05T00:03:00.000Z" }],
   }));
   expect(chain!.steps).toEqual([
-    { kind: "job", id: 4, jobKind: "local-ci", pr: 7, status: "running", position: 2, since: 500 },
+    { kind: "job", id: 4, jobKind: "local-ci", pr: 7, status: "running", position: 2, since: 500, endedAt: null, verdict: "long" },
     { kind: "holder", name: "local-ci acme/app#9", taskId: "C", title: "別の Task", since: Date.parse("2026-12-05T00:00:00.000Z") },
     { kind: "holder", name: "typecheck", taskId: null, title: null, since: Date.parse("2026-12-05T00:01:00.000Z") },
   ]);
@@ -96,7 +98,7 @@ test("枠を待っていない仕事は job の段（position なし）で終わ
   const a = task("A", { waits: [wait("job", "job#4"), wait("job", "job#5"), wait("date", "after:2026-12-06"), wait("stop", "s1:x"), wait("person", "person"), wait("resume", "resume")] });
   const chains = waitChains(a, facts([a], { jobs: [job(4)] }));
   expect(chains.map((c) => c.key)).toEqual(["job#4", "job#5", "after:2026-12-06", "s1:x"]);
-  expect(chains[0]!.steps).toEqual([{ kind: "job", id: 4, jobKind: "local-ci", pr: 7, status: "running", position: null, since: 500 }]);
+  expect(chains[0]!.steps).toEqual([{ kind: "job", id: 4, jobKind: "local-ci", pr: 7, status: "running", position: null, since: 500, endedAt: null, verdict: "none" }]);
   expect(chains[1]!.steps.at(-1)).toEqual({ kind: "end", why: "unknown" });
   expect(chains[2]!.steps).toHaveLength(1);
   expect(chains[3]!.steps).toHaveLength(1);
@@ -165,6 +167,7 @@ test("an owner whose wait is past its limit needs the person (as the lists show 
     ownerOf: () => ({ taskId: "B", url: null, decision: null, pbi: null }),
     pbiOf: () => null,
     jobOf: () => null,
+    verdictOf: () => "none",
     heavy: () => ({ running: [], beside: [], waiting: [] }),
   });
   expect(c!.steps.at(-1)).toEqual({ kind: "ask", taskId: "B", url: null });
@@ -325,6 +328,23 @@ test("pbiHoldOf: no hold for a closed PBI, a closed PR, a newer stage Task, a Ta
   expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, stage: null } as Task)).toBeNull();
 });
 
+test("jobRun: a local-ci run named for another PR is not this job's run (the same Task's run of PR 5 is no run of PR 4's job)", () => {
+  // the audit case: PR 4's local-ci runs off the host (no slot entry), PR 5's holds a slot under its PR's name
+  const pr5 = { pid: process.pid, name: "local-ci owner/repo#5", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:03:00.000Z", startedAt: "2026-12-05T00:03:00.000Z" };
+  const facts = { heavy: () => ({ running: [pr5] as never, beside: [] as never, waiting: [] as never }) };
+  expect(jobRun(job(4, { kind: "local-ci", pr: 4 }), facts)).toBeNull();
+  expect(jobRun(job(5, { kind: "local-ci", pr: 5 }), facts)).toBe(pr5);
+  // the same for a waiter: PR 5's queued run does not make PR 4's job wait for a slot
+  const queued = { name: "local-ci owner/repo#5", taskId: "A", queuedAt: "2026-12-05T00:03:00.000Z" };
+  expect(jobPlace(job(4, { kind: "local-ci", pr: 4 }), { heavy: () => ({ running: [], beside: [], waiting: [queued] as never }) })).toBeNull();
+});
+
+test("a way's job step carries the job's end and its verdict (none unless the job runs and has a run)", () => {
+  const a = task("A", { waits: [wait("job", "job#4")] });
+  const ended = job(4, { status: "pass", startedAt: 500, endedAt: 900 });
+  expect(waitChains(a, facts([a], { jobs: [ended] }))[0]!.steps).toEqual([{ kind: "job", id: 4, jobKind: "local-ci", pr: 7, status: "pass", position: null, since: 500, endedAt: 900, verdict: "none" }]);
+});
+
 test("jobPlace: 枠待ちの 2 番目の仕事は 2。memoryOnly の待ちは順番に数えず、その仕事は null", () => {
   const queued = (name: string, taskId: string, queuedAt: string, memoryOnly = false) => ({ name, taskId, queuedAt, memoryOnly });
   const withWaiting = (waiting: unknown[]) => ({ heavy: () => ({ running: [], beside: [], waiting: waiting as never }) });
@@ -362,7 +382,7 @@ test("jobRun: a job waiting for a slot does not take the run of its Task's other
   const holding = { pid: 1, name: "local-ci acme/app#7", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:00:00.000Z", startedAt: "2026-12-05T00:00:00.000Z" };
   const waiting = { pid: 2, name: "local-ci acme/app#8", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:40:00.000Z", reason: "slot" };
   const facts = { heavy: () => ({ running: [holding] as never, beside: [] as never, waiting: [waiting] as never }) };
-  expect(jobRun(job(2, { kind: "local-ci" }), facts)).toBeNull();
+  expect(jobRun(job(2, { kind: "local-ci", pr: 8 }), facts)).toBeNull();
 });
 
 test("jobRun: the newer of two reviews of one Task does not take the older review's run; a review's runner tells them apart", () => {

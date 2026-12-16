@@ -52,7 +52,7 @@ const rowsOf = (ids: string[]) =>
 /** Every read the task names, as it answers now. */
 function readsOf() {
   return {
-    createTargets: [...db.listBacklogCreateTargets(REPO)].sort(),
+    createTargets: [...db.listBacklogCreateTargets(REPO).keys()].sort(),
     taskOfComment: db.backlogOperationTask(REPO, "C_2"),
     taskOfOpenComment: db.backlogOperationTask(REPO, "local:fresh"),
     createdIssues: db.createdIssuesOf("t-1"),

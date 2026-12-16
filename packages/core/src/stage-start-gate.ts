@@ -1,6 +1,6 @@
 import type { BacklogEvent, BacklogIssueData, BacklogItem, BacklogPullRequestData } from "@switchboard/protocol";
 import { afterTime } from "../../../scripts/parallel-guard.ts";
-import { ANSWER_HEADING, type Comment, DECISION_HEADING, isConfirmation } from "./backlog-comments.ts";
+import { ANSWER_HEADING, type Comment, DECISION_HEADING } from "./backlog-comments.ts";
 
 /**
  * The one rule for starting a stage Task by itself (the queue, the schedule, the resume after an answer): the same Issue's
@@ -10,7 +10,8 @@ import { ANSWER_HEADING, type Comment, DECISION_HEADING, isConfirmation } from "
 
 /** What `eventsOf` reads: the item, the stored Issues and PRs of its workspace, the comments, and when. */
 export interface EventsInput {
-  item: Pick<BacklogItem, "number" | "waits" | "prereqs" | "waitsUntil">;
+  /** `origin`: the request in its `## 元要望`, whose questions hold its 実装 too (backlog-stored.ts `markUnconfirmed`). */
+  item: Pick<BacklogItem, "number" | "waits" | "prereqs" | "waitsUntil"> & { origin?: number | null };
   issues: ReadonlyMap<number, Pick<BacklogIssueData, "state" | "createdAt" | "closedAt" | "subIssues">>;
   pulls: readonly Pick<BacklogPullRequestData, "number" | "state" | "closes" | "closedAt" | "mergedAt">[];
   commentsOf: (n: number) => Comment[];
@@ -36,7 +37,7 @@ const ms = (t: string | null | undefined) => {
  *
  * - `sub-added:#n` / `sub-closed:#n`: a Task of the item was made / closed (its `createdAt` / `closedAt`)
  * - `pr:#n`: a PR that closes the item or one of its Tasks was merged or closed (`mergedAt`, else `closedAt`)
- * - `answer:#n@<at>`: the answer to a `## 判断待ち` on the item or one of its Tasks, once per question (when it was written)
+ * - `answer:#n@<at>`: the answer to a `## 判断待ち` on the item, one of its Tasks or its `## 元要望` request, once per question (when it was written)
  * - `wait-closed:<kind>#n`: what a release's wait or a `**前提**:` line names was closed / merged, as of when that happened
  * - `release:#n`: a `（リリース）` prerequisite is in the running version, as of when it started
  * - `after:<at>`: the date a release waits for (`after=`) has passed, as of that date. A Task that names a date later than
@@ -61,17 +62,18 @@ export function eventsOf(input: EventsInput): BacklogEvent[] {
   const closedAt = (p: Pick<BacklogPullRequestData, "state" | "closedAt" | "mergedAt">) => (p.state === "MERGED" ? ms(p.mergedAt) ?? ms(p.closedAt) : p.state === "CLOSED" ? ms(p.closedAt) : null);
   for (const p of pulls) if (p.closes.some((n) => family.has(n))) add(`pr:#${p.number}`, closedAt(p));
   // an answer counts only as the answer to a `## 判断待ち` on its Issue, once per question: a stage Task writes `## 回答`
-  // itself too. The first `## 回答` after the question takes it up; one that only confirms the recommendation (the work
-  // already went on) takes it up without counting. The record of an acceptance criterion confirmed (its text begins with
+  // itself too. The first `## 回答` after the question takes it up and counts, one that confirms the recommendation too: the
+  // planning went on with it, but the 実装 (and a close left for it) waited for that confirmation. The record of an acceptance criterion confirmed (its text begins with
   // `受け入れ条件 `, written by a stage Task or the screen) answers no question: it neither counts nor takes one up
-  for (const n of family) {
+  // the request it came from too: a 推奨で進める question there holds its 実装 until it is confirmed
+  for (const n of item.origin != null ? [...family, item.origin] : family) {
     let asked = false;
     for (const c of [...commentsOf(n)].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))) {
       const head = c.body.trimStart();
       if (head.startsWith(DECISION_HEADING)) asked = true;
       else if (head.startsWith(ANSWER_HEADING) && asked && !isCriterionRecord(head)) {
         asked = false;
-        if (!isConfirmation(c.body)) add(`answer:#${n}@${c.createdAt}`, ms(c.createdAt));
+        add(`answer:#${n}@${c.createdAt}`, ms(c.createdAt));
       }
     }
   }

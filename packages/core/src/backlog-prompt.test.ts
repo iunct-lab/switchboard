@@ -46,6 +46,17 @@ test("otherRepoRules: a GitHub workspace with local changes keeps the PR rules u
   expect(otherRepoRules(other, { localForge: true, push: true, merges: false })).not.toContain("--change");
 });
 
+test("start: a planning stage names the open questions the app has on record and reads their recommendation as the decision; none without one", () => {
+  const line = "#12 #13 の問い（アプリの記録にある問い）。この問いは推奨の案を決定として読み、計画を進めてください。";
+  expect(buildStartPrompt({ number: 9, unconfirmedRecorded: [12, 13] }, "to-pbi", {})).toContain(line);
+  expect(buildStartPrompt({ number: 9, unconfirmedRecorded: [12, 13] }, "to-tasks", {})).toContain(line);
+  // a question the app has no record of does not get it, nor does an item with none
+  expect(buildStartPrompt({ number: 9, unconfirmedRecorded: [] }, "to-pbi", {})).not.toContain("アプリの記録にある問い");
+  expect(buildStartPrompt({ number: 9 }, "to-tasks", {})).not.toContain("アプリの記録にある問い");
+  // the implementation stage does not get the planning line
+  expect(buildStartPrompt({ number: 9, unconfirmedRecorded: [12] }, "complete", {})).not.toContain("アプリの記録にある問い");
+});
+
 test("start: a to-pbi of a GitHub workspace with local changes gets no change rules (it merges nothing)", () => {
   expect(buildStartPrompt({ number: 1 }, "to-pbi", { other, localForge: true, push: true })).not.toContain("--change");
 });

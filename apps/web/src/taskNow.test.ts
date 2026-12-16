@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, ChainStep, WaitRecord, Task, TaskOutcome, TaskOverview, TaskStatus, WaitChain } from "@switchboard/protocol";
-import { askJobRows, chainRows, firstTab, nowRows, oddWaits, pbiHoldRows } from "./taskNow.ts";
+import { askJobRows, chainRows, firstTab, jobTail, nowRows, oddWaits, pbiHoldRows } from "./taskNow.ts";
 import { issueLinkTarget } from "./issueLink.ts";
 import { waitsOf } from "../../../packages/core/src/waits.ts";
 
@@ -121,12 +121,12 @@ describe("止めている元までの道筋", () => {
   test("a job in line says its place, and the runs using the slots follow: one in line + two running = three lines", () => {
     const [b] = chainRows([
       chain("job#3", [
-        { kind: "job", id: 3, jobKind: "review", pr: 12, status: "running", position: 2, since: NOW - HOUR },
+        { kind: "job", id: 3, jobKind: "review", pr: 12, status: "running", position: 2, since: NOW - HOUR, endedAt: null, verdict: "none" },
         { kind: "holder", name: "local-ci", taskId: "t5", title: "CI を回す Task", since: NOW - HOUR },
         { kind: "holder", name: "typecheck", taskId: null, title: null, since: NOW - HOUR },
       ]),
     ], NOW, WS);
-    expect(b!.rows.map((r) => r.text)).toEqual(["使っている: typecheck", "使っている: local-ci（CI を回す Task）", "頼んだ仕事（見直し PR #12） · 順番待ち（2 番目）"]);
+    expect(b!.rows.map((r) => r.text)).toEqual(["使っている: typecheck", "使っている: local-ci（CI を回す Task）", "頼んだ仕事（見直し PR #12） · 順番待ち（2 番目） · 開始から 1 時間"]);
     expect(b!.rows[1]!.link).toEqual({ taskId: "t5" });
     expect(b!.rows[0]!.link).toBeNull();
   });
@@ -163,9 +163,16 @@ describe("止めている元までの道筋", () => {
   });
 
   test("a job not in line says what it is doing", () => {
-    const row = (status: "running" | "pass" | "fail" | "aborted") => chainRows([chain("job#3", [{ kind: "job", id: 3, jobKind: "local-ci", pr: 1, status, position: null, since: NOW }])], NOW, WS)[0]!.rows[0]!.text;
+    const row = (status: "running" | "pass" | "fail" | "aborted") => chainRows([chain("job#3", [{ kind: "job", id: 3, jobKind: "local-ci", pr: 1, status, position: null, since: NOW, endedAt: null, verdict: "none" }])], NOW, WS)[0]!.rows[0]!.text;
     expect(row("running")).toContain("動いている");
     expect(row("fail")).toContain("失敗で終わっている");
+  });
+
+  test("a chain job step shows the time since its start (開始から) or how long it took, and 普段の 2 倍より長い when its verdict is long", () => {
+    const step = (over: { status: "running" | "pass"; endedAt: number | null; verdict: "none" | "normal" | "long" }) => chainRows([chain("job#3", [{ kind: "job", id: 3, jobKind: "local-ci", pr: 4, position: null, since: NOW - 7 * 60_000, ...over }])], NOW, WS)[0]!.rows[0]!.text;
+    expect(step({ status: "running", endedAt: null, verdict: "long" })).toBe("頼んだ仕事（ローカル CI PR #4） · 動いている · 開始から 7 分 · 普段の 2 倍より長い");
+    expect(step({ status: "running", endedAt: null, verdict: "normal" })).toBe("頼んだ仕事（ローカル CI PR #4） · 動いている · 開始から 7 分");
+    expect(step({ status: "pass", endedAt: NOW - 3 * 60_000, verdict: "none" })).toBe("頼んだ仕事（ローカル CI PR #4） · 通った · 4 分かかった");
   });
 
   test("no owner, a circle and the steps' limit end in their own words, and open nowhere", () => {
@@ -193,7 +200,7 @@ describe("想定外の印", () => {
   const odd = (cause: string, key = "job#3") => ask(`waitodd:t1:${key}@1`, { wait: { kind: "job", key, unexpected: { cause, word: "見直し" } } });
   const t1 = { id: "t1", waits: [{ kind: "job" as const, key: "job#3", label: "頼んだ仕事", since: NOW - 3 * HOUR, until: NOW + HOUR }] };
   const usual = { usual: [{ key: "job#3", medianMs: 30 * 60_000, slowAt: NOW - 1, n: 20 }] };
-  const chains = [chain("job#3", [{ kind: "job", id: 3, jobKind: "review", pr: 4, status: "running", position: 1, since: NOW }, { kind: "holder", name: "x", taskId: "t9", title: null, since: NOW }])];
+  const chains = [chain("job#3", [{ kind: "job", id: 3, jobKind: "review", pr: 4, status: "running", position: 1, since: NOW, endedAt: null, verdict: "none" }, { kind: "holder", name: "x", taskId: "t9", title: null, since: NOW }])];
 
   test("each mark has its words, what holds it, how long it has waited and how long it usually takes, and where the source is", () => {
     const slow = oddWaits([odd("slow")], t1, NOW, usual, chains)[0]!;

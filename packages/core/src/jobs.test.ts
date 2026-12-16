@@ -189,6 +189,14 @@ describe("jobs", () => {
       expect(chEnv).toContain("BACKLOG_URL=http://127.0.0.1:47000/api/backlog\n");
       expect(chEnv).toContain("BACKLOG_TOKEN_FILE=/daemon/key\n");
       expect(chEnv).toContain(`BACKLOG_WORKSPACE=${ws.id}\n`);
+      // a change's local CI reads the change from this app the same way
+      const f2 = fake(`env > "$J/env"`);
+      const ci = requestJob({ ...f2.deps, db: db4, app: deps.app }, { kind: "local-ci", taskId: "g1", cwd: dir, pr: 3, change: true });
+      await f2.ended;
+      const ciEnv = readFileSync(join(root, "jobs", String(ci.id), "env"), "utf8");
+      expect(ciEnv).toContain("BACKLOG_URL=http://127.0.0.1:47000/api/backlog\n");
+      expect(ciEnv).toContain("BACKLOG_TOKEN_FILE=/daemon/key\n");
+      expect(ciEnv).toContain(`BACKLOG_WORKSPACE=${ws.id}\n`);
       // a change takes no repository and no merge; a daemon that cannot say where its records are runs none
       for (const bad of [{ change: true, repo: "acme/lib" }, { change: true, merge: "merge" as const }, { scope: true, merge: "merge" as const }]) {
         expect(() => requestJob(deps, { kind: "gate", taskId: "g1", cwd: dir, pr: 3, ...bad })).toThrow(JobError);

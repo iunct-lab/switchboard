@@ -29,6 +29,7 @@ export function IssueView(props: {
   onBack: () => void;
   onOpenTask?: (id: string) => void;
   onOpenIssue?: (workspaceId: string, number: number) => void;
+  onOpenChange?: (workspaceId: string, number: number) => void;
 }) {
   const { read } = props;
   // the way back, and the link out beside it when there is one: the head under it stays a title and a line of facts
@@ -87,6 +88,12 @@ export function IssueView(props: {
       {labels.length > 0 && <div className="issue-labels">{labels.map((l) => <span key={l} className="tag">{l}</span>)}</div>}
       <h3 className="issue-h">{t(m.pageState)}</h3>
       <div className="issue-state">{sections.state.map((line, i) => <div key={i}>{line}</div>)}</div>
+      {sections.changes.map((c) => (
+        <button key={c.number} className="ghost issue-row" data-change={c.number} onClick={() => props.onOpenChange?.(read.detail.workspaceId, c.number)}>
+          <span className="issue-row-title">L{c.number}</span>
+          <span className="m">{c.state}</span>
+        </button>
+      ))}
       {sections.judgement && (
         <div className="hint" data-judgement>
           {sections.judgement.outlier && <span className="warn">{t(m.pageOutlier)}</span>}
@@ -106,7 +113,7 @@ export function IssueView(props: {
       ))}
       <h3 className="issue-h">{t(m.pageChildren)}</h3>
       {sections.children.length === 0 && <p className="hint">{t(m.pageNone)}</p>}
-      <ChildTasks workspaceId={read.detail.workspaceId} pbiUrl={issue.url} children={sections.children} />
+      <ChildTasks workspaceId={read.detail.workspaceId} pbiUrl={issue.url} children={sections.children} onOpenChange={props.onOpenChange} />
       <h3 className="issue-h">{t(m.pageBody)}</h3>
       {issue.body.trim() ? <Markdown text={issue.body} /> : <p className="hint">{t(m.pageNoBody)}</p>}
       <h3 className="issue-h">{t(m.pageComments)}</h3>
@@ -122,7 +129,7 @@ export function IssueView(props: {
 }
 
 /** One Issue of a Workspace's backlog as a page: `/backlog/<workspace id>/<number>`, read from what Switchboard stores. */
-export function IssuePage(props: { workspaceId: string; number: number; onBack: () => void; onOpenTask: (id: string) => void; onOpenIssue: (workspaceId: string, number: number) => void }) {
+export function IssuePage(props: { workspaceId: string; number: number; onBack: () => void; onOpenTask: (id: string) => void; onOpenIssue: (workspaceId: string, number: number) => void; onOpenChange: (workspaceId: string, number: number) => void }) {
   const [read, setRead] = useState<IssueRead | null>(null);
   const [row, setRow] = useState<IssueRow>(undefined);
   const [outlier, setOutlier] = useState<FlowOutlier | null>(null);
@@ -156,7 +163,7 @@ export function IssuePage(props: { workspaceId: string; number: number; onBack: 
   }, [props.workspaceId, props.number]);
   return (
     <main className="main issue-main">
-      <IssueView read={read} row={row} outlier={outlier} onBack={props.onBack} onOpenTask={props.onOpenTask} onOpenIssue={props.onOpenIssue} />
+      <IssueView read={read} row={row} outlier={outlier} onBack={props.onBack} onOpenTask={props.onOpenTask} onOpenIssue={props.onOpenIssue} onOpenChange={props.onOpenChange} />
     </main>
   );
 }

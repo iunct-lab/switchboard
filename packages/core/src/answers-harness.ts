@@ -9,11 +9,19 @@ import { ANSWER_HEADING } from "./backlog-comments.ts";
  * service, and decides nothing (backlog-answers.ts).
  */
 export function appAnswered(db: Db, source: BacklogRepositoryKey): void {
+  appWrote(db, source, ANSWER_HEADING);
+}
+
+/**
+ * The same for the stored comments that start with `heading` (`pick`: the comment's external id, to choose some only):
+ * the app wrote them, so they are on its record. A comment no operation of the app's covers stays a comment on the service.
+ */
+export function appWrote(db: Db, source: BacklogRepositoryKey, heading: string, pick: (externalId: string) => boolean = () => true): void {
   const records = db.listBacklogRecords(source);
   const issueId = new Map(records.flatMap((r) => (r.objectKind === "issue" && r.remote ? [[r.remote.number, r.externalId] as const] : [])));
-  const made = new Set(db.listBacklogAnswerOperations(source, ANSWER_HEADING).map((o) => o.target));
+  const made = new Set(db.listBacklogAnswerOperations(source, heading).map((o) => o.target));
   for (const r of records) {
-    if (r.objectKind !== "comment" || !r.remote || !r.remote.body.trimStart().startsWith(ANSWER_HEADING) || made.has(r.externalId)) continue;
+    if (r.objectKind !== "comment" || !r.remote || !r.remote.body.trimStart().startsWith(heading) || made.has(r.externalId) || !pick(r.externalId)) continue;
     const issue = issueId.get(r.remote.issue);
     if (!issue) continue;
     db.applyBacklogEdit(source, { records: [], operations: [{ issue, targetKind: "comment", target: r.externalId, kind: "comment", payload: { body: r.remote.body } }] });

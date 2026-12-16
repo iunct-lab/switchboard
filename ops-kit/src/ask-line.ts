@@ -36,3 +36,9 @@ export function proceedLine(body: string): { said: "recommended" | "wait" } | nu
  * from. A `## 回答` without them is a comment on the service — material to read, never what decides.
  */
 export const ANSWER_ON_RECORD = "アプリの記録にある回答";
+
+/**
+ * The words `ops-kit backlog view` puts on a `## 判断待ち` the app has its own record of writing: a question whose 推奨で進める
+ * recommendation a stage reads as the decision to go on from until the person confirms or overturns it (the prompts say so).
+ */
+export const DECISION_ON_RECORD = "アプリの記録にある問い";

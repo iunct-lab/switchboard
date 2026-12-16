@@ -1357,3 +1357,14 @@ describe("p4-drive: the start button's 進行型", () => {
     });
   });
 });
+
+test("start: a Ready PBI with an unconfirmed 推奨で進める question still starts from its row's button (complete → 201), and the item carries the question", async () => {
+  const GO = "## 判断待ち\n\n**問い**: どちらか\n**選択肢**:\n- A: 置き換える\n- B: 足す\n**推奨**: A — 戻せる\n**進め方**: 推奨で進める — 戻せる変更\n#901 を先にするか、#902 を先にするか";
+  const fake = waitsGh({ i304: [[GO, "2099-01-01T00:00:00Z"]] });
+  const claude = holdingClaude();
+  const base = await boot(fake.gh, claude.adapter);
+  const listed = (await (await fetch(`${base}/api/backlog`)).json()) as Backlog;
+  expect(listed.items.find((i) => i.number === 304)).toMatchObject({ stage: "ready", unconfirmed: [304] });
+  const r = await start(base, 304, { action: "complete" });
+  expect(r.status).toBe(201);
+});

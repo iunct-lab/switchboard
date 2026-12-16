@@ -1,6 +1,7 @@
 import type { BacklogIssuePage } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { backlog as m } from "./i18n/backlog.ts";
+import { changeLinkState } from "./issuePage.ts";
 
 /** One child Task as a row: its number, title and Status, and its PRs (a PR's link stays on GitHub; `href` is null without the PBI's URL). */
 export type ChildTaskRow = {
@@ -8,6 +9,8 @@ export type ChildTaskRow = {
   title: string;
   status: string;
   pulls: Array<{ number: number; state: string; href: string | null }>;
+  /** The child's local changes: the number and the state's words. */
+  changes: Array<{ number: number; state: string }>;
 };
 
 const PULL_STATE: Record<"OPEN" | "CLOSED" | "MERGED", typeof m.childPullOpen> = { OPEN: m.childPullOpen, MERGED: m.childPullMerged, CLOSED: m.childPullClosed };
@@ -23,5 +26,5 @@ export function pullLinks(pulls: BacklogIssuePage["pulls"], issueUrl: string): C
 }
 
 export function childTaskRows(children: BacklogIssuePage["children"], pbiUrl: string): ChildTaskRow[] {
-  return children.map((c) => ({ number: c.number, title: c.title, status: c.status ?? c.state, pulls: pullLinks(c.pulls, pbiUrl) }));
+  return children.map((c) => ({ number: c.number, title: c.title, status: c.status ?? c.state, pulls: pullLinks(c.pulls, pbiUrl), changes: c.changes.map((x) => ({ number: x.number, state: changeLinkState(x) })) }));
 }

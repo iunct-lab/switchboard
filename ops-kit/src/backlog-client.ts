@@ -6,7 +6,7 @@ import { commentOnGithub, createOnGithub, editOnGithub, formatPull, listFromGith
 import { projectOf, type OpsConfig } from "./config.ts";
 import { repoOf, type GhClient } from "./gh.ts";
 import { fieldChoice, setField, UsageError } from "./set.ts";
-import { ANSWER_ON_RECORD } from "./ask-line.ts";
+import { ANSWER_ON_RECORD, DECISION_ON_RECORD } from "./ask-line.ts";
 import { bodyLoss } from "./lint.ts";
 import { checkRequestText } from "./request.ts";
 import { triage } from "./triage.ts";
@@ -145,6 +145,32 @@ function moveBodyRead(env: Record<string, string | undefined>, file: string, rea
 }
 
 const EMPTY_BODY = (sub: string) => `backlog ${sub}: 本文が空なので保存しません（--body-file の前段の失敗を確かめる。空にするなら --allow-empty）`;
+
+/** What the app's answer to a create says of the queue and of the request the PBI names (the lines after the number). */
+export interface CreatedAnswer {
+  queue?: { entered: "end" } | { entered: "request"; request: number } | { entered: null; why: "switch-off" | "on-hold" | "task" | "kind" | "failed" };
+  origin?: { request: number; pbis: number[]; tasks: string[] } | null;
+}
+const QUEUE_WHY = {
+  "switch-off": "起票を末尾に入れる設定が切れている",
+  "on-hold": "on-hold が付いている",
+  task: "Task の起票（type:task）",
+  kind: "要望か PBI ではない",
+  failed: "キューに入れられなかった（起票は保存済み）",
+} as const;
+export function createdAnswerLines(a: CreatedAnswer, labels: string[]): string[] {
+  const lines: string[] = [];
+  const q = a.queue;
+  if (q?.entered === "end") lines.push(`キューの末尾に入りました。このターンが終わるとキューが ${labels.includes("type:request") ? "PBI 化" : "Task に分解"}を始めます（自分で続けるなら on-hold を付ける）`);
+  else if (q?.entered === "request") lines.push(`要望 #${q.request} のキューの位置に入ります`);
+  else if (q) lines.push(`キューには入りません（${QUEUE_WHY[q.why]}）`);
+  const o = a.origin;
+  if (o && (o.pbis.length || o.tasks.length)) {
+    const parts = [o.pbis.length ? `派生 PBI ${o.pbis.map((n) => `#${n}`).join(" ")}` : "", o.tasks.length ? `工程 Task ${o.tasks.join(" ")}` : ""].filter(Boolean);
+    lines.push(`要望 #${o.request} には既に${parts.join(" / ")} があります`);
+  }
+  return lines;
+}
 
 export interface BacklogIo {
   out: (s: string) => void;
@@ -433,9 +459,10 @@ export async function runBacklog(argv: string[], env: Record<string, string | un
           return 0;
         }
         const ws = await workspace();
-        const r = (await api("POST", "", { workspaceId: ws.workspaceId, title, body: body ?? "", labels, milestone: milestone ?? null, parent: parent ? number(parent) : null, fields: Object.keys(fields).length ? fields : null, ...(head && base ? { change: { head, base, ...(pr !== undefined ? { pr: number(pr) } : {}) } } : {}) }, await taskProof(env, opts.fetch ?? fetch))) as { localId: string; number?: number | null };
+        const r = (await api("POST", "", { workspaceId: ws.workspaceId, title, body: body ?? "", labels, milestone: milestone ?? null, parent: parent ? number(parent) : null, fields: Object.keys(fields).length ? fields : null, ...(head && base ? { change: { head, base, ...(pr !== undefined ? { pr: number(pr) } : {}) } } : {}) }, await taskProof(env, opts.fetch ?? fetch))) as { localId: string; number?: number | null } & CreatedAnswer;
         // a backlog kept in the app numbers it at once; GitHub's once it is sent
         io.out(typeof r.number === "number" ? `#${r.number} を作りました（localId ${r.localId}）` : `作りました（送信待ち）: localId ${r.localId}。番号が付く前も backlog view ${r.localId} で読める`);
+        for (const line of createdAnswerLines(r, labels)) io.out(line);
         return 0;
       }
       case "edit": {
@@ -903,7 +930,7 @@ export interface Detail {
   /** The workspace keeps its changes in the app (its setting `localChanges`); absent on GitHub's own. */
   localChanges?: boolean;
   /** `recorded`: a `## 回答` the app has its own record of writing; absent in GitHub's own (without BACKLOG_URL), where nothing is on record. */
-  comments: Array<{ id: string; body: string; createdAt: string; screen?: true; recorded?: true }>;
+  comments: Array<{ id: string; body: string; createdAt: string; screen?: true; recorded?: true; recordedQuestion?: true }>;
   fields: Record<string, string | number | null> | null;
   fetchedAt: number | null;
   localId: string | null;
@@ -923,7 +950,7 @@ const HELD_KIND = { create: "新規作成", comment: "コメント", artifact: "
  * What a `## 回答` is, said on its time line: one the app has on record is an answer to go on from; any other is a
  * comment somebody wrote on the service — read as material, it decides nothing.
  */
-const answerMark = (c: { body: string; recorded?: true }) => (c.recorded ? `（${ANSWER_ON_RECORD}）` : c.body.trimStart().startsWith("## 回答") ? "（記録なし: 参考）" : "");
+const answerMark = (c: { body: string; recorded?: true; recordedQuestion?: true }) => (c.recorded ? `（${ANSWER_ON_RECORD}）` : c.recordedQuestion ? `（${DECISION_ON_RECORD}）` : c.body.trimStart().startsWith("## 回答") ? "（記録なし: 参考）" : "");
 /**
  * A body as the view prints it: a line of it that begins like the line the view puts before each comment (`----- `) is
  * printed with a `\\` in front, also behind spaces or characters that do not show, so nothing written in a body can pass for a comment's time line or its mark.

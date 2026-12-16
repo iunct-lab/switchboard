@@ -5,7 +5,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { client, readRecords, type Detail } from "../ops-kit/src/backlog-client.ts";
-import { closedBy } from "./local-merge.ts";
+import { changeTasksOf as closedBy } from "../packages/core/src/change-tasks.ts";
 import { githubOrigin, listChanges, spawn, unreachable, type ListedChange, type ResyncDeps } from "./forge-resync.ts";
 
 /**

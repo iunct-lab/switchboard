@@ -870,6 +870,11 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
     // a change is read from the app as `ops-kit backlog view --change` does; it only judges and never calls gh to merge
     if (change) Object.assign(env, { BACKLOG_URL: `${app.url}/api/backlog`, BACKLOG_TOKEN_FILE: app.tokenFile, BACKLOG_WORKSPACE: ws!.id });
   }
+  // a change's local CI reads the change the same way, from this app: the job's environment is the daemon's own, which need not name it
+  if (req.kind === "local-ci" && change && deps.app) {
+    const app = deps.app();
+    Object.assign(env, { BACKLOG_URL: `${app.url}/api/backlog`, BACKLOG_TOKEN_FILE: app.tokenFile, BACKLOG_WORKSPACE: ws!.id });
+  }
   let proc: ReturnType<typeof Bun.spawn>;
   let log: number | null = null;
   try {

@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseProcess } from "./backlog-item.ts";
 import { BUNDLE_NO_TASK, buildBundlePrompt, buildDirectPrompt, buildStartPrompt, localBacklogRules, otherRepoRules, PIPELINE_ENTRIES } from "./backlog-prompt.ts";
 import { buildBaselinePrompt } from "./feedback.ts";
 import { entryConditions, listProcesses, loadProcess, parseProcessDef, renderEntry, PROCESS_SOURCE, REVIEWER_WORDS } from "./process-defs.ts";
@@ -105,19 +104,8 @@ test("p2-baseline: one entry that takes the concept as data, plans in docs/conce
   for (const words of ["置き場所の表", "ops-kit/parallel-layout.md", "sharedFiles", "ops-kit file-size"]) expect(app).toContain(words);
 });
 
-test("p2-baseline is never chosen by the backlog's automatic processing, whatever the request", () => {
-  const kit = listProcesses();
-  expect(kit.map((d) => d.id)).toContain("p2-baseline");
-  expect(loadProcess("p2-baseline").auto).toBeNull();
-  const request = (bodyChars: number, labels: string[] = ["type:request"]) => ({ bodyChars, requestChars: bodyChars, labels });
-  for (const item of [request(100), request(5000), request(100, ["type:request", "flow-improvement"]), request(100, ["direct-returned"])]) {
-    expect(chooseProcess(item, kit).process).not.toBe("p2-baseline");
-  }
-});
-
-test("p3-bundle: loads without auto and renders the bundle entry", () => {
+test("p3-bundle: loads and renders the bundle entry", () => {
   const def = loadProcess("p3-bundle");
-  expect(def.auto).toBeNull();
   expect(Object.keys(def.entries)).toEqual(["bundle"]);
   const text = renderEntry(def, "bundle", { pbis: "#1, #2", reviewer: "レビュアーの印" }, { changes: "pr" });
   expect(text).not.toContain("{{");
@@ -135,9 +123,8 @@ test("p3-bundle: the entry names no Switchboard-only tool for tests or promotion
   expect(text).toContain("リポジトリの CLAUDE.md / AGENTS.md に昇格の決まりがあるときだけ");
 });
 
-test("p4-drive: loads without auto, one entry that hands the work after the pull request to the daemon and names none of the four pipeline skills", () => {
+test("p4-drive: one entry that hands the work after the pull request to the daemon and names none of the four pipeline skills", () => {
   const def = loadProcess("p4-drive");
-  expect(def.auto).toBeNull();
   expect(Object.keys(def.entries)).toEqual(["drive"]);
   const text = renderEntry(def, "drive", { n: 1, task: 2 });
   expect(text).not.toContain("{{");
@@ -145,8 +132,6 @@ test("p4-drive: loads without auto, one entry that hands the work after the pull
   expect(text).toContain("`ops-kit drive <PR> --gate`");
   expect(text).toContain('"key":"pr#<PR>"');
   for (const skill of ["pbi-complete", "cross-runner-review", "review-triage-and-merge", "stacked-pr-delivery"]) expect(text).not.toContain(skill);
-  // the choice is the owner's alone: the backlog's automatic processing never picks it
-  expect(chooseProcess({ bodyChars: 100, requestChars: 100, labels: ["type:request"] }, [def]).process).toBe("p0-pipeline");
   expect(() => renderEntry(def, "drive", { n: 1 })).toThrow("uses {{task}}, which was not given");
 });
 
@@ -225,18 +210,6 @@ test("listProcesses / loadProcess read a root's ops-kit/processes and refuse an 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-test("`auto` is read as the criteria, null when absent, and a wrong type throws with the path", () => {
-  const def = (auto: string) => parseProcessDef(`---\nid: a\nversion: 1\ntitle: t\n${auto}---\n`, "x.md");
-  expect(def("").auto).toBeNull();
-  expect(def("auto: { maxBodyChars: 600, excludeLabels: [on-hold] }\n").auto).toEqual({ maxBodyChars: 600, excludeLabels: ["on-hold"] });
-  expect(def("auto: {}\n").auto).toEqual({});
-  expect(loadProcess("p1-direct").auto).toEqual({ maxBodyChars: 600, excludeLabels: ["needs-decision", "on-hold", "flow-improvement"] });
-  expect(loadProcess("p0-pipeline").auto).toBeNull();
-  expect(() => def("auto: yes\n")).toThrow("x.md: `auto` must be a mapping");
-  expect(() => def("auto: { maxBodyChars: many }\n")).toThrow("x.md: `auto.maxBodyChars` must be an integer");
-  expect(() => def("auto: { excludeLabels: on-hold }\n")).toThrow("x.md: `auto.excludeLabels` must be a list of strings");
 });
 
 test("renderEntry keeps only the condition blocks that match, and refuses a condition it was not given", () => {

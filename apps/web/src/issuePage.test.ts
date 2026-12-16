@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { BacklogIssueDetail, BacklogIssuePage, BacklogItem, FlowOutlier } from "@switchboard/protocol";
 import { issuePageSections, outlierOf } from "./issuePage.ts";
 import { IssueView, type IssueRead } from "./components/IssuePage.tsx";
+import { ChildTasks } from "./components/ChildTasks.tsx";
 
 const SCRIPT = "<script>alert(1)</script>";
 const IMG = "<img src=x onerror=alert(1)>";
@@ -71,12 +72,13 @@ const PAGE: BacklogIssueDetail["page"] = {
     { id: "task_b", title: "確認 #7", status: "waiting", action: "check", createdAt: 1, runMs: 0, openSince: null },
   ],
   children: [
-    { number: 11, title: "一つ目", state: "OPEN", status: "In progress", pulls: [] },
-    { number: 12, title: "二つ目", state: "OPEN", status: "Backlog", pulls: [] },
-    { number: 13, title: "三つ目", state: "CLOSED", status: "Done", pulls: [] },
+    { number: 11, title: "一つ目", state: "OPEN", status: "In progress", pulls: [], changes: [] },
+    { number: 12, title: "二つ目", state: "OPEN", status: "Backlog", pulls: [], changes: [] },
+    { number: 13, title: "三つ目", state: "CLOSED", status: "Done", pulls: [], changes: [] },
   ],
   pulls: [],
   judgement: null,
+  changes: [],
 };
 // the fields of a list row that the state reads; the rest is not looked at
 const row = (over: Partial<BacklogItem>): BacklogItem => ({ number: 7, workspaceId: "ws_1", stage: "in-progress", decision: null, waits: [], waitsAt: null, activeTaskId: null, lastTask: null, replyWaiting: false, tasks: { total: 3, done: 1, doneAt: null }, prereqs: [], ...over }) as unknown as BacklogItem;
@@ -230,4 +232,57 @@ test("a Task's page links up to its parent PBI in the app and lists its own PRs 
   const pbi = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withPage(PAGE) }, row: null, onBack: () => undefined }));
   expect(pbi).not.toContain("issue-up");
   expect(pbi).not.toContain("親: #");
+});
+
+// a Task's or a PBI's page with local changes (`page.changes`, and a child's `changes`): the rows `L<n>` and their state
+const CHANGE = (number: number, state: "OPEN" | "CLOSED", merged: boolean) => ({ number, state, merged });
+const withChanges = (changes: BacklogIssuePage["changes"], children: BacklogIssuePage["children"] = PAGE!.children) =>
+  withPage({ stageTasks: [], children, pulls: [], judgement: null, changes });
+
+test("sections: a Task's changes are the page's rows, `L<n>` with the state's word; none when there are none", () => {
+  const s = issuePageSections(withChanges([CHANGE(12, "OPEN", false), CHANGE(9, "CLOSED", true), CHANGE(8, "CLOSED", false)]), null);
+  expect(s.changes).toEqual([
+    { number: 12, state: "開いている" },
+    { number: 9, state: "マージ済み" },
+    { number: 8, state: "閉じた" },
+  ]);
+  expect(issuePageSections(withPage(PAGE), null).changes).toEqual([]);
+});
+
+test("a Task's page lists its change under the state as `L<n>` and the state; a click opens that change in the same workspace; no change, no row", () => {
+  const calls: string[] = [];
+  const tree = (IssueView as unknown as (p: Parameters<typeof IssueView>[0]) => ReactElement)({
+    read: { kind: "issue", detail: withChanges([CHANGE(12, "OPEN", false)]) },
+    row: null,
+    onBack: () => undefined,
+    onOpenChange: (ws, n) => calls.push(`change:${ws}:${n}`),
+  });
+  clickables(tree).find((b) => b.text.startsWith("L12"))!.click();
+  expect(calls).toEqual(["change:ws_1:12"]);
+  const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withChanges([CHANGE(12, "OPEN", false)]) }, row: null, onBack: () => undefined, onOpenChange: () => undefined }));
+  expect(out).toContain('data-change="12"');
+  expect(out).toContain("L12");
+  expect(out).toContain("開いている");
+  const none = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withChanges([]) }, row: null, onBack: () => undefined, onOpenChange: () => undefined }));
+  expect(none).not.toContain("data-change");
+});
+
+test("a PBI's child row lists the child's changes as `L<n>` and the state, and a click opens the change; a child with no change has no such row", () => {
+  const children = [{ ...PAGE!.children[0]!, changes: [CHANGE(12, "CLOSED", true)] }, PAGE!.children[1]!];
+  const calls: string[] = [];
+  const tree = (ChildTasks as unknown as (p: Parameters<typeof ChildTasks>[0]) => ReactElement)({ workspaceId: "ws_1", pbiUrl: "https://github.com/o/r/issues/7", children, onOpenChange: (ws, n) => calls.push(`change:${ws}:${n}`) });
+  clickables(tree).find((b) => b.text.startsWith("L12"))!.click();
+  expect(calls).toEqual(["change:ws_1:12"]);
+  const out = renderToStaticMarkup(createElement(ChildTasks, { workspaceId: "ws_1", pbiUrl: "https://github.com/o/r/issues/7", children, onOpenChange: () => undefined }));
+  expect(out.split('data-change="').length - 1).toBe(1);
+  expect(out).toContain("マージ済み");
+  // the Backlog's opened row has no change link: without a handler the child's changes are not shown
+  const plain = renderToStaticMarkup(createElement(ChildTasks, { workspaceId: "ws_1", pbiUrl: "https://github.com/o/r/issues/7", children }));
+  expect(plain).not.toContain("data-change");
+});
+
+test("a PBI's page passes its change handler to the child rows: a child's change shows as `L<n>` on the page", () => {
+  const children = [{ ...PAGE!.children[0]!, changes: [CHANGE(12, "OPEN", false)] }];
+  const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withChanges([], children) }, row: null, onBack: () => undefined, onOpenChange: () => undefined }));
+  expect(out).toContain('class="ghost link child-task-change" data-change="12"');
 });

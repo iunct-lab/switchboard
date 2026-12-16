@@ -675,8 +675,7 @@ try {
   // one line per repository and slot. Nothing holds the Tasks stopped above any more (the gate reads what happened since an
   // automatic start, not how the last Task ended), so the meta's implement slots go to `#307` (closable: closed
   // first), then `#305` (stalled, resumed), before Ready `#304`; `#306` is on hold. The plan slot takes
-  // 分解待ち `#303`. lib's Ready `#304` is implemented, and its 要望 `#308` is made a PBI (the automatic direct choice is off:
-  // a request the automatic processing picks starts in to-pbi) rather than fixed directly
+  // 分解待ち `#303`. lib's Ready `#304` is implemented, and its 要望 `#308` is made a PBI (the sweep starts every request in to-pbi)
   const expectedStarts = [`${metaName} #307 を close で開始`, `${metaName} #305 を complete で開始`, `${metaName} #303 を to-tasks で開始`, "lib #304 を complete で開始", "lib #308 を to-pbi で開始"];
   const scheduleLog = await until(async () => {
     const lines = (await evaluate(`[...document.querySelectorAll('main.schedules pre.diff')].map(p => p.textContent).join('').split('\\n')`) as string[]).filter((l) => l.includes(" で開始 "));

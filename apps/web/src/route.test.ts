@@ -16,6 +16,7 @@ const views: View[] = [
   { name: "settings" },
   { name: "terminal", workspaceId: "ws_abc123" },
   { name: "issue", workspaceId: "ws_abc123", number: 7240 },
+  { name: "change", workspaceId: "ws_abc123", number: 12 },
 ];
 
 describe("screen URLs", () => {
@@ -45,6 +46,18 @@ describe("screen URLs", () => {
     expect(viewFromPath("/backlog")).toEqual({ name: "backlog" });
     expect(pathToWrite({ name: "issue", workspaceId: "ws_1", number: 5 }, "/backlog/ws_1/5")).toBeNull();
     expect(pathToWrite({ name: "issue", workspaceId: "ws_1", number: 5 }, "/backlog")).toBe("/backlog/ws_1/5");
+  });
+
+  test("a local change's page is /backlog/<workspace>/changes/<n>: it round-trips, a 0 / extra segment is no page, and the Issue path with the same number stays the Issue", () => {
+    expect(viewPath({ name: "change", workspaceId: "ws_1", number: 12 })).toBe("/backlog/ws_1/changes/12");
+    expect(viewFromPath("/backlog/ws_1/changes/12")).toEqual({ name: "change", workspaceId: "ws_1", number: 12 });
+    for (const workspaceId of ["ワークスペース 1", "a/b?c#d"]) {
+      const path = viewPath({ name: "change", workspaceId, number: 3 });
+      expect(viewFromPath(path)).toEqual({ name: "change", workspaceId, number: 3 });
+    }
+    for (const p of ["/backlog/ws_1/changes/0", "/backlog/ws_1/changes/12/x", "/backlog/ws_1/changes", "/backlog/ws_1/changes/1x", "/backlog/ws_1/chg/12", "/backlog/ws_1/changes/-1"]) expect(viewFromPath(p)).toBeNull();
+    expect(viewFromPath("/backlog/ws_1/12")).toEqual({ name: "issue", workspaceId: "ws_1", number: 12 });
+    expect(pathToWrite({ name: "change", workspaceId: "ws_1", number: 12 }, "/backlog/ws_1/changes/12")).toBeNull();
   });
 
   test("what the URL does not carry is dropped: the artifact, Insights' report and artifacts", () => {

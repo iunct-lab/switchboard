@@ -5,7 +5,7 @@ import { api } from "../api/index.ts";
 import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, heldEditName, syncSummary, draftKey, editOf, formAfterRead, GUARANTEE_A, githubSyncText, heldIssueText, loadDraft, savedWords, syncLine, textDraftKey, valueText, workspaceErrorGuide, type EditForm } from "../backlogSync.ts";
 import { activeTaskLine, ago, autoByWorkspace, inProgressState, readyPending, startButton, directButton, lastTaskLine, prereqLine, waitChain, waitOwner, waitRef, waitText, waitUrl, type PrereqPart } from "../inProgress.ts";
 import { promotionLine } from "../release.ts";
-import { changeMarks, changeStateLabel, mergedPair, short } from "../changes.ts";
+import { changeStateLabel } from "../changes.ts";
 import { Flow } from "./Flow.tsx";
 import { QueueView, useQueueSave } from "./BacklogQueueView.tsx";
 import { Interventions } from "./Interventions.tsx";
@@ -367,69 +367,26 @@ export function EditToggle(props: { target: EditTarget; summary?: string; held?:
 }
 
 /**
- * One local change opened: its branches' tips now, the marks merge-gate counts (main review, local-ci of this
- * head and base, rechecks), then its body and every comment oldest first — the review, the triage, the results.
+ * The local changes of the workspaces in view, as rows that open each change's page (`L<n>`). The section stays while any
+ * change is kept, even when none is open; the closed ones (merged or not) are folded under it while a change is open,
+ * and shown unfolded when none is.
  */
-function ChangeDetail(props: { workspaceId: string; number: number }) {
-  const [detail, setDetail] = useState<BacklogIssueDetail | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  useEffect(() => {
-    api.backlogIssue(props.workspaceId, props.number).then(setDetail, (e: unknown) => setFailed(e instanceof Error ? e.message : String(e)));
-  }, [props.workspaceId, props.number]);
-  if (failed) return <div className="muted">{t(m.readFailedWith, { error: failed })}</div>;
-  if (!detail) return <div className="hint">{t(m.loading)}</div>;
-  const marks = changeMarks(detail.comments, detail.changeRefs);
-  const merged = detail.issue.change ? mergedPair(detail.issue.change) : null;
-  const ci = { pass: t(m.ciPass), fail: t(m.ciFail), stale: t(m.ciStale) } as const;
-  return (
-    <div className="change-detail" data-change={props.number}>
-      <div className="hint change-marks">
-        head {short(detail.changeRefs?.head)} · base {short(detail.changeRefs?.base)}
-        {" · "}
-        {marks.review ? t(m.latestReview, { runner: marks.review.runner, at: jstDateTime(Date.parse(marks.review.at)) }) : t(m.noReview)}
-        {" · "}
-        {marks.localCi ? ci[marks.localCi] : t(m.noCi)}
-        {marks.rechecks.length > 0 && t(m.rechecks, { list: marks.rechecks.join(", ") })}
-        {merged && t(m.mergedPair, { pair: merged, base: detail.issue.change!.base })}
-      </div>
-      <pre className="wrap">{detail.issue.body || t(m.noBody)}</pre>
-      {detail.comments.map((c) => (
-        <div key={c.id} className="change-comment">
-          <div className="hint">{jstDateTime(Date.parse(c.createdAt))}</div>
-          <pre className="wrap">{c.body}</pre>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/**
- * The local changes of the workspaces in view: one row each, opened in place. Only open ones are on the floor;
- * the closed ones (merged or not) are folded. Nothing when none is open.
- */
-function Changes(props: { changes: BacklogData["changes"] }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function Changes(props: { changes: BacklogData["changes"]; onOpen: (workspaceId: string, number: number) => void }) {
   const opened = props.changes.filter((c) => c.state === "OPEN");
   const closed = props.changes.filter((c) => c.state !== "OPEN");
-  if (opened.length === 0) return null;
-  const row = (c: BacklogData["changes"][number]) => {
-    const id = `${c.workspaceId}#${c.number}`;
-    return (
-      <Fragment key={id}>
-        <button className="row backlog-item change-row ghost" data-change={c.number} data-state={c.state} aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)}>
-          <span className="t">
-            #{c.number} {c.title}
-          </span>
-          <span className="m">
-            {c.head} → {c.base}
-          </span>
-          <span className="m">{changeStateLabel(c)}</span>
-          <span className="m">{jstDateTime(Date.parse(c.updatedAt))}</span>
-        </button>
-        {open === id && <ChangeDetail workspaceId={c.workspaceId} number={c.number} />}
-      </Fragment>
-    );
-  };
+  if (props.changes.length === 0) return null;
+  const row = (c: BacklogData["changes"][number]) => (
+    <button key={`${c.workspaceId}#${c.number}`} className="row backlog-item change-row ghost" data-change={c.number} data-state={c.state} onClick={() => props.onOpen(c.workspaceId, c.number)}>
+      <span className="t">
+        L{c.number} {c.title}
+      </span>
+      <span className="m">
+        {c.head} → {c.base}
+      </span>
+      <span className="m">{changeStateLabel(c)}</span>
+      <span className="m">{jstDateTime(Date.parse(c.updatedAt))}</span>
+    </button>
+  );
   return (
     <section className="card backlog-changes">
       <div className="row head">
@@ -439,7 +396,7 @@ function Changes(props: { changes: BacklogData["changes"] }) {
       </div>
       {opened.map(row)}
       {closed.length > 0 && (
-        <details>
+        <details open={opened.length === 0}>
           <summary className="hint">{t(m.closedChanges, { n: closed.length })}</summary>
           {closed.map(row)}
         </details>
@@ -965,7 +922,7 @@ function ViewPicker(props: { view: BacklogView; onChange: (v: BacklogView) => vo
   );
 }
 
-export function Backlog(props: { /** The header's Workspace scope: a Workspace id, or null for all. */ scope: Scope; onError: (msg: string) => void; onStarted: (task: Task) => void; onOpenTask: (id: string) => void; onOpenSchedules: () => void }) {
+export function Backlog(props: { /** The header's Workspace scope: a Workspace id, or null for all. */ scope: Scope; onError: (msg: string) => void; onStarted: (task: Task) => void; onOpenTask: (id: string) => void; onOpenSchedules: () => void; onOpenChange: (workspaceId: string, number: number) => void }) {
   const [data, setData] = useState<BacklogData | null>(lastBacklog);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState<"open" | "refresh" | null>(null);
@@ -1168,7 +1125,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       </section>
 
       {scoped && <UnsentLines syncs={scoped.syncs} nameOf={(id) => workspaces?.find((w) => w.id === id)?.name ?? id} />}
-      {scoped && <Changes changes={scoped.changes} />}
+      {scoped && <Changes changes={scoped.changes} onOpen={props.onOpenChange} />}
       {data && view.layout === "board" && (
         <>
           {/* phones only (CSS): one stage at a time instead of the columns side by side */}
