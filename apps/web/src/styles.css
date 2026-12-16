@@ -628,6 +628,7 @@ label.toggle.off { opacity: .45; cursor: default; }
 .issue-row.child-task { flex-wrap: wrap; }
 .issue-row.child-task .issue-row-title { flex: 1 1 12em; }
 .issue-row.child-task .child-task-state { flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.child-task-state button.child-task-change { color: var(--acc); text-decoration: underline; padding: 6px 2px; margin: -6px 0; border: 0; background: none; font: inherit; min-width: 32px; }
 .backlog .backlog-editor { margin: 0 0 8px 16px; }
 .backlog .backlog-sync .backlog-editor { margin: 0 0 4px 16px; overflow-wrap: anywhere; }
 .backlog .backlog-sync .backlog-edit { color: var(--ink); font-size: 13px; }
@@ -1087,7 +1088,6 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 
 /* a local change's row is a button: laid out as the other rows, not centered */
 .backlog .change-row { width: 100%; text-align: left; justify-content: flex-start; }
-.backlog .change-detail { padding: 4px 0 12px 12px; }
 
 /* 止まった理由: the reason and its counts, then the Tasks it names, wrapping */
 .interventions .reason-row { padding: 7px 0; border-bottom: 1px solid var(--line2); min-width: 0; }
@@ -1249,6 +1249,18 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .issue-h { margin: 18px 0 6px; font-size: 13px; }
 .issue-comment { border-top: 1px solid var(--line); padding: 8px 0; }
 .issue-missing { color: var(--amber); }
+/* a local change's page (components/ChangePage.tsx): each changed file is a fold; its patch scrolls inside the file, never the page */
+.change-page .change-marks { margin: 4px 0; overflow-wrap: anywhere; }
+.change-task { border-top: 1px solid var(--line); }
+.change-file { border-top: 1px solid var(--line); padding: 6px 0; min-width: 0; }
+.change-file-head { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; cursor: pointer; min-width: 0; }
+.change-path { min-width: 0; overflow-wrap: anywhere; }
+.change-file-head .m { flex: none; white-space: nowrap; }
+.change-patch { max-width: 100%; overflow-x: auto; margin: 6px 0 0; font: 12px/1.5 var(--mono); white-space: pre; }
+.change-patch .dl { display: block; width: max-content; min-width: 100%; }
+.change-patch .dl.add { background: var(--acc-soft); }
+.change-patch .dl.del { background: var(--amber-soft); }
+.change-patch .dl.hunk { color: var(--ink3); }
 .issue-state { display: grid; gap: 2px; }
 .issue-row { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; padding: 6px 0; border-top: 1px solid var(--line); border-radius: 0; background: none; font: inherit; color: var(--ink); cursor: pointer; }
 .issue-row:is(div) { cursor: default; }

@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { BacklogAnswerInput, BacklogCommentInput, BacklogCreateInput, BacklogEditInput, BacklogQueueInput, BacklogStartInput, BacklogSyncInput, RequestEvalInput, type RequestEval, type BacklogAllocation } from "@switchboard/protocol";
+import { BacklogAnswerInput, BacklogCommentInput, BacklogCreateInput, BacklogEditInput, BacklogQueueInput, BacklogStartInput, BacklogSyncInput, RequestEvalInput, type RequestEval, type BacklogAllocation, type BacklogSource, type ChangeLink } from "@switchboard/protocol";
 import type { Db } from "../db.ts";
 import { sameOrigin } from "../auth.ts";
 import { githubOutage, outageRefusal } from "../forge-outage.ts";
@@ -12,14 +12,15 @@ import { DEV_FLOW_OFF } from "../server/helpers.ts";
 import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, checkLocalFields, checkLocalParent, localProjectFields } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { readProjectFields } from "../backlog-send.ts";
-import { appendCreated, entersQueueOnCreate, readQueue, saveQueue } from "../backlog-queue.ts";
+import { appendCreated, entersQueueOnCreate, queuedRow, readQueue, saveQueue, takenOut } from "../backlog-queue.ts";
 import { pendingRejection } from "../asks-rejected.ts";
-import { ACTION_FOR_STAGE, requestOf } from "../backlog-item.ts";
+import { ACTION_FOR_STAGE, ON_HOLD_LABEL, requestOf } from "../backlog-item.ts";
 import { turnTimes } from "../db/issue-work.ts";
 import { closedJudgement } from "../flow-outliers.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
-import { readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childPulls, canStartStoredBacklog } from "../backlog-stored.ts";
+import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog } from "../backlog-stored.ts";
+import { changeDiff } from "../change-diff.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -41,24 +42,63 @@ export function requestEvalTarget(db: Db, workspaceId: string | null, raw: strin
   return storedIssueReader(db).issue(ws.id, number)?.labels.includes("type:request") ? { workspaceId: ws.id, number } : null;
 }
 
+/** Where an Issue the app made went in the queue: at its end (`end`), into a request's place (`request`), or not in (`why`). */
+export type QueueEntered = { entered: "end" } | { entered: "request"; request: number } | { entered: null; why: "switch-off" | "on-hold" | "task" | "kind" | "failed" | "not-made-here" | "queued" | "removed" };
+
 /**
  * An Issue the app made joins the end of the queue (`appendCreated`) when its workspace's switch is on (`queueCreated`)
  * and it is a request or a PBI that is neither a Task nor on hold. A PBI that names a request already in the queue is
- * not put in: that request's place takes it (`withDerived`). Only the save of `POST /api/backlog` calls this, once. A
- * failure is written to the schedules' log and leaves the queue as it was; the Issue, already stored, stays.
+ * not put in: that request's place takes it (`withDerived`). Called once by the save of `POST /api/backlog`, and by an
+ * edit that takes the on-hold label off an Issue the app made (`queueTakenOffHold`). A row already queued stays where it
+ * is, and a row the person took out is not put back. A failure is written to the schedules' log and leaves the queue as
+ * it was; the Issue, already stored, stays. The answer says where it went, or why it did not go in (the create's output
+ * tells the person).
  */
-function queueCreatedIn(sc: Pick<ServerContext, "db" | "prunedQueue" | "onQueueSaved" | "scheduler">, workspaceId: string, localId: string, number: number | null, input: { labels: string[]; body: string }): void {
+function queueCreatedIn(sc: Pick<ServerContext, "db" | "prunedQueue" | "onQueueSaved" | "scheduler">, workspaceId: string, localId: string | undefined, number: number | null, input: { labels: string[]; body: string }, madeHere: boolean): QueueEntered {
   try {
-    if (!sc.db.getWorkspace(workspaceId)?.queueCreated || !entersQueueOnCreate(input.labels)) return;
+    if (!madeHere) return { entered: null, why: "not-made-here" };
+    if (!sc.db.getWorkspace(workspaceId)?.queueCreated) return { entered: null, why: "switch-off" };
+    if (!entersQueueOnCreate(input.labels)) {
+      if (!input.labels.includes("type:request") && !input.labels.includes("type:pbi")) return { entered: null, why: "kind" };
+      return { entered: null, why: input.labels.includes(ON_HOLD_LABEL) ? "on-hold" : "task" };
+    }
     const before = readQueue(sc.db);
     // the read numbers a row waiting for its number, so the request's row is found by its number
     const queue = sc.prunedQueue();
+    const row = { workspaceId, number, localId };
+    if (takenOut(queue, row)) return { entered: null, why: "removed" };
+    if (queuedRow(queue, row)) return { entered: null, why: "queued" };
     const origin = input.labels.includes("type:pbi") ? requestOf(input.body) : null;
-    if (origin !== null && queue.items.some((e) => e.workspaceId === workspaceId && e.number === origin)) return;
-    sc.onQueueSaved(before, appendCreated(sc.db, { workspaceId, number, localId }));
+    if (origin !== null && queue.items.some((e) => e.workspaceId === workspaceId && e.number === origin)) return { entered: "request", request: origin };
+    sc.onQueueSaved(before, appendCreated(sc.db, row));
+    return { entered: "end" };
   } catch (e) {
     sc.scheduler.note(`キュー: 起票を末尾に入れられなかった（起票は保存済み）: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    return { entered: null, why: "failed" };
   }
+}
+
+/**
+ * An edit took the on-hold label off an Issue: when the app made it, it joins the queue's end as a create's does (the
+ * labels and body as stored after the edit). An Issue GitHub made is not put in (`not-made-here`). Nothing is answered.
+ */
+function queueTakenOffHold(sc: Pick<ServerContext, "db" | "prunedQueue" | "onQueueSaved" | "scheduler">, workspaceId: string, source: BacklogSource, ref: number | string, localId: string | null): void {
+  const rec = issueRecord(sc.db, source, ref);
+  const stored = readStoredIssue(sc.db, { id: workspaceId }, ref, { source });
+  if (!rec || !stored) return;
+  const madeHere = sc.db.listBacklogCreateTargets(source).has(rec.externalId);
+  queueCreatedIn(sc, workspaceId, localId ?? undefined, stored.issue.number || null, { labels: stored.issue.labels, body: stored.issue.body }, madeHere);
+}
+
+/**
+ * The PBIs the app made and stored open for a request (`origin`, the PBI's `## 元要望`) other than the one just made, and
+ * the Task at work on the request (`activeStageTask`). Read once from the stored backlog; nothing is started or stopped.
+ */
+function originOf(sc: Pick<ServerContext, "db" | "storedBacklog" | "activeStageTask">, workspaceId: string, number: number | null, request: number): { request: number; pbis: number[]; tasks: string[] } {
+  const ws = sc.db.getWorkspace(workspaceId)!;
+  const pbis = sc.storedBacklog(ws).items.filter((i) => i.type === "pbi" && i.origin === request && i.number !== number).map((i) => i.number);
+  const task = sc.activeStageTask(workspaceId, request);
+  return { request, pbis, tasks: task ? [task.id] : [] };
 }
 
 /** The stage Tasks of a PBI's page with their run time (`runMs`, the turns they ran) and the start of a running turn (`openSince`). */
@@ -129,8 +169,11 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
           sc.backlog.send(sc.db.getWorkspace(workspaceId)!);
           // a backlog kept here only numbers it at once; GitHub's numbers it once it is sent (null until then)
           const number = readStoredIssue(sc.db, { id: workspaceId }, made.localId)?.issue.number || null;
-          if (!input.change) queueCreatedIn(sc, workspaceId, made.localId, number, input);
-          return sc.json({ ...made, number }, 202);
+          if (input.change) return sc.json({ ...made, number }, 202);
+          const queue = queueCreatedIn(sc, workspaceId, made.localId, number, input, true);
+          // a PBI that names its request tells what is already there for that request (nothing is stopped or started)
+          const request = input.labels.includes("type:pbi") ? requestOf(input.body) : null;
+          return sc.json({ ...made, number, queue, origin: request === null ? null : originOf(sc, workspaceId, number, request) }, 202);
         } catch (e) {
           if (e instanceof BacklogEditError) return sc.bad(e.message, e.status);
           throw e;
@@ -260,7 +303,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
      * without asking GitHub. `:number` is its number, or the local id of an Issue made here. 404 = not stored.
      */
     "/api/backlog/:number": {
-      GET: (req) => {
+      GET: async (req) => {
         const ws = sc.db.getWorkspace(new URL(req.url).searchParams.get("workspaceId") ?? "");
         if (!ws) return sc.bad("workspace not found", 404);
         // ?pull=1: the stored open pull request of that number with the stack around it (what the merge judgment reads), not the Issue
@@ -274,6 +317,9 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         // ?page=1: what a PBI's page reads besides the Issue (its row, its stage Tasks, its child Issues), all from what is stored
         const asPage = new URL(req.url).searchParams.get("page") === "1";
         if (asPage && asChange) return sc.bad("page=1 と change=1 は一緒に使えません", 400);
+        // ?diff=1: a local change's diff, with change=1 only
+        const asDiff = new URL(req.url).searchParams.get("diff") === "1";
+        if (asDiff && !asChange) return sc.bad("diff=1 は change=1 と一緒に使います", 400);
         const detail = readStoredIssue(sc.db, ws, sc.issueRef(req.params.number ?? ""), { importFailed: sc.backlog.importError(ws) !== null, ...(asChange ? { source: changeSourceOf(sc.db, ws.id) } : {}) });
         if (!detail || (asChange && !detail.issue.change)) return sc.bad(asChange ? `変更 #${req.params.number} は保存されていません` : `#${req.params.number} は保存されていません`, 404);
         // a local change's tips, read now: they move with every commit and are not kept
@@ -287,8 +333,14 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         // the children as the row counts them: the sub-issue list, then a numbered child Task the list does not hold yet (one with no
         // number has no page to open and is left out)
         const childNumbers = [...detail.issue.subIssues, ...detail.waitingSubIssues.map((w) => w.number).filter((c) => c > 0 && !detail.issue.subIssues.includes(c))];
-        const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, childNumbers), pulls: source ? childPulls(sc.db, source)(n) : [], judgement: judged ? closedJudgement(sc.db, ws, n, Date.now()) : null } : null;
-        return sc.json({ ...detail, projectFields, page, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null, localChanges: ws.localChanges });
+        // the local changes that close each Issue, read once for the page and its children's rows
+        const links = asPage ? changeLinks(sc.db, ws) : new Map<number, ChangeLink[]>();
+        const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, childNumbers, links), pulls: source ? childPulls(sc.db, source)(n) : [], judgement: judged ? closedJudgement(sc.db, ws, n, Date.now()) : null, changes: links.get(n) ?? [] } : null;
+        // a change's Tasks: the Issues it closes (its body, its branch), with the PBI each is under
+        const reader = asChange ? storedIssueReader(sc.db) : null;
+        const changeTasks = change && reader ? shownChangeTasks(detail.issue, changesApart(source), (t) => reader.issue(ws.id, t)).map((t) => { const i = reader.issue(ws.id, t)!; return { number: t, title: i.title, parent: i.parent }; }) : [];
+        const diff = change && asDiff ? await changeDiff(ws.path, change, detail.comments) : null;
+        return sc.json({ ...detail, projectFields, page, changeTasks, diff, changeRefs: change ? { head: branchTip(ws.path, change.head), base: landedTip(ws.path, change.base)?.sha ?? null } : null, localChanges: ws.localChanges });
       },
       /**
        * Edits it: stored here at once (202, the operations) and sent to GitHub later. Or, with `resolve` alone,
@@ -338,6 +390,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
           }
           const edited = resolve ? resolveStoredConflict(sc.db, source, ref, resolve) : retry ? retryStoredOperation(sc.db, source, ref, retry.operation) : cancel ? cancelStoredOperation(sc.db, source, ref, cancel.operation) : withdraw ? withdrawStoredOperation(sc.db, source, ref, withdraw) : editStoredIssue(sc.db, source, ref, edit, Date.now(), sc.callingTask(req, srv));
           sc.backlog.send(sc.db.getWorkspace(workspaceId)!);
+          // a PATCH that takes on-hold off (an edit, not a resolve, retry, cancel or withdraw) puts an Issue the app made in the queue
+          if (!resolve && !retry && !cancel && !withdraw && edit.labels?.remove.includes(ON_HOLD_LABEL)) queueTakenOffHold(sc, workspaceId, source, ref, "localId" in edited ? edited.localId : null);
           return sc.json(edited, 202);
         } catch (e) {
           if (e instanceof BacklogEditError) return sc.bad(e.message, e.status);
@@ -484,7 +538,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         // 閉じる goes with progress.closableByApi (Tasks all closed, 利用者確認 may remain), not with a stage; complete on an in-progress item is backlog-next's resume
         // of a stalled one, started from a waiting row's 続きを始める
         const resume = action === "complete" && item.stage === "in-progress";
-        // 直行で直す only from a request with no PBI yet, like PBI にする; it is not a stage (backlog-next picks it only by the direct candidate's own criteria, with autoDirect on)
+        // 直行で直す only from a request with no PBI yet, like PBI にする; it is not a stage (backlog-next never starts a request in p1-direct by itself)
         if (action === "direct" && item.stage !== "request") return sc.bad(`直行で始められるのは派生 PBI の無い要望だけです（#${n} は ${item.stage}）`, 409);
         if (action === "direct" && ws.kind === "meta" && sc.cfg.releaseOnly) return sc.bad("この構成では Switchboard 自身のフォルダに Task を始められません（Release から入れた版は書き換えても次の更新で替わります）", 409);
         if (action !== "direct" && (action === "close" ? !item.progress.closableByApi : !(ACTION_FOR_STAGE[item.stage] === action || resume))) return sc.bad(`#${n} は ${item.stage}${action === "close" ? "（閉じられない）" : ""} なので ${action} は始められません`, 409);

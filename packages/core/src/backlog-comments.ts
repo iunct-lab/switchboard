@@ -6,6 +6,7 @@ import type { ProceedingQuestion } from "@switchboard/protocol";
 import { proceedLine } from "../../../ops-kit/src/ask-line.ts";
 import type { BacklogIssueData, BacklogItem } from "@switchboard/protocol";
 import type { BacklogWorkspace } from "./backlog-gh.ts";
+import type { BacklogOperation } from "./db/backlog.ts";
 
 export const DECISION_HEADING = "## 判断待ち";
 export const ANSWER_HEADING = "## 回答";
@@ -13,7 +14,8 @@ export const ANSWER_HEADING = "## 回答";
 export const HOLD_HEADING = "## 保留";
 export const REPORT_HEADING = "## 状況";
 
-export type Comment = { body: string; createdAt: string };
+/** `recorded`: a `## 判断待ち` the app wrote (`questionIdsOnRecord`); absent on any other comment. */
+export type Comment = { body: string; createdAt: string; recorded?: true };
 export type SubTask = { number: number; state: string; labels: { nodes: Array<{ name: string }> }; comments: { nodes: Comment[] } };
 /** The newest comment that starts with `heading`; null when there is none. */
 function latestHeading(comments: Comment[], heading: string): { body: string; at: string } | null {
@@ -23,6 +25,29 @@ function latestHeading(comments: Comment[], heading: string): { body: string; at
 
 /** The open question of a needs-decision item. */
 export const latestDecision = (comments: Comment[]) => latestHeading(comments, DECISION_HEADING);
+
+/**
+ * The `## 判断待ち` comments the app wrote, by id (a comment's local id and its service id) to the words it wrote, read from its
+ * own record of writing: the comment operations `ops` (an Issue's, or the repository's `## 判断待ち` ones). The one place a
+ * question is read as on record; the view's mark and `proceedingOf` both use it (`isRecordedQuestion`).
+ */
+export function questionIdsOnRecord(ops: readonly BacklogOperation[]): Map<string, string> {
+  return new Map(ops.flatMap((o) => {
+    const body = (o.payload as { body?: unknown } | null)?.body;
+    return o.kind === "comment" && typeof body === "string" && body.trimStart().startsWith(DECISION_HEADING) ? [o.target, ...(o.remoteId ? [o.remoteId] : [])].map((id) => [id, body] as const) : [];
+  }));
+}
+
+const sameWords = (a: string, b: string) => a.replace(/\r\n/g, "\n").trim() === b.replace(/\r\n/g, "\n").trim();
+
+/**
+ * Whether the stored comment `id` with `body` is a question the app has on record (`questionIdsOnRecord`): the app wrote it,
+ * and its words are still the ones the app wrote. One rewritten on the service is not (its words are not the app's).
+ */
+export const isRecordedQuestion = (body: string, id: string, onRecord: ReadonlyMap<string, string>): boolean => {
+  const wrote = onRecord.get(id);
+  return body.trimStart().startsWith(DECISION_HEADING) && wrote !== undefined && sameWords(body, wrote);
+};
 
 /** How long an answered / resolved question stays on the list after its state changed. */
 export const ASK_HISTORY_MS = 24 * 60 * 60 * 1000;
@@ -111,7 +136,7 @@ export function proceedingOf(ws: Pick<BacklogWorkspace, "id" | "name">, issues: 
       if (c.createdAt === waiting) continue;
       const answer = proceedingAnswer(nodes, { at: c.createdAt });
       if (old(answer?.at ?? null)) continue;
-      out.push({ workspaceId: ws.id, workspaceName: ws.name, issue: { number: i.number, url: i.url }, pbi: { number: pbi.number, title: pbi.title, url: pbi.url, open: pbi.state === "OPEN" }, body: c.body, at: c.createdAt, answer, closedAt });
+      out.push({ workspaceId: ws.id, workspaceName: ws.name, issue: { number: i.number, url: i.url }, pbi: { number: pbi.number, title: pbi.title, url: pbi.url, open: pbi.state === "OPEN" }, body: c.body, at: c.createdAt, answer, closedAt, recorded: c.recorded === true });
     }
   }
   return out.sort((a, b) => b.at.localeCompare(a.at));

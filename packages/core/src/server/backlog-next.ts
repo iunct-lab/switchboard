@@ -4,11 +4,10 @@ import { type RunnerId, type BacklogAllocation, BacklogAction, type BacklogItem,
 import { fmtTime } from "../ratelimit.ts";
 import { type BacklogNextResult, Scheduler } from "../scheduler.ts";
 import { scanAllRepos } from "../secretscan.ts";
-import { listProcesses } from "../process-defs.ts";
 import { numbersOf, readQueue } from "../backlog-queue.ts";
 import { allocationOf, sweepOrder, weekWindowStart } from "../allocation.ts";
 import { askWithdrawnPrereqs } from "../backlog-waits.ts";
-import { gateHeldIn, notGateHeld, onGateLine, GATE_LINE, plannedResumeIn, claimedIn, checksOnlyIn, checkingIn, flowShareHeldIn, maintenanceHeldIn, plannedResumeLine, checksOnlyLine, claimedLine, checkingLine, pickNext, dueSoonOf, replyWaitingIn, overlapIn, QUOTA_FULL, unchangedIn, heldIn, onHoldIn, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, allocationHeldLines, type AllocationHold, flowStopped, type FlowLimit } from "../backlog-pick.ts";
+import { gateHeldIn, notGateHeld, onGateLine, GATE_LINE, plannedResumeIn, claimedIn, checksOnlyIn, checkingIn, flowShareHeldIn, maintenanceHeldIn, plannedResumeLine, checksOnlyLine, claimedLine, creatorHeldLine, checkingLine, unconfirmedLine, pickNext, dueSoonOf, replyWaitingIn, overlapIn, QUOTA_FULL, unchangedIn, heldIn, onHoldIn, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, allocationHeldLines, type AllocationHold, flowStopped, type FlowLimit } from "../backlog-pick.ts";
 import { storedFlowIssues, canStartStoredBacklog } from "../backlog-stored.ts";
 import { overlapLine, overlapHolderLines, overlapLinesUnder, swapOverlapLines, uncountedLine } from "../backlog-overlap.ts";
 import { SLOT_OF_ACTION, type Slot } from "../backlog-item.ts";
@@ -49,10 +48,14 @@ export const leftLines = (_sc: unknown, items: BacklogItem[], slot: Slot, flow?:
   if (planned) out.push(planned);
   const claimed = claimedLine(unheld, slot);
   if (claimed) out.push(claimed);
+  const creator = creatorHeldLine(unheld, slot);
+  if (creator) out.push(creator);
   const checksOnly = checksOnlyLine(unheld, slot);
   if (checksOnly) out.push(checksOnly);
   const checking = checkingLine(unheld, slot);
   if (checking) out.push(checking);
+  const unconfirmed = unconfirmedLine(unheld, slot);
+  if (unconfirmed) out.push(unconfirmed);
   const unchanged = unchangedIn(unheld, slot).filter((i) => !replyWaiting.includes(i));
   if (unchanged.length) out.push(`前回から更新が無い: ${unchanged.map((i) => `#${i.number}`).join(" ")}`);
   // the gate's one reason for an item it holds, whatever way the last Task ended; an item another line above or the allocation's
@@ -132,12 +135,8 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   // The usage that counts is the one of the runner each stage Task starts on: its kind's as startMetaTask decides
   // it (the kind's own, else the saved 自動で始まる Task の既定), after 上限のときの代わり; read once per firing.
   // The schedule's row has no say: a backlog-next schedule holds no runner, model, effort or budget of its own.
-  // every action, 直行で直す too: a request starts in the candidate its own criteria choose
+  // every action, 直行で直す too (a request starts in p0-pipeline)
   const sweepActions = BacklogAction.options;
-  // the candidates' definitions (the meta checkout's, like startStage's). Unreadable: no request is started on a guess —
-  // each is left with why. The automatic direct choice is off: the candidates with `auto` are always left out (the row's button still starts one)
-  let defsError = "";
-  const defs = (() => { try { return listProcesses(meta?.path).filter((d) => !d.auto); } catch (e) { defsError = (e as Error).message ?? String(e); return []; } })();
   const dueSoonAt = Date.now(); // the registry of each workspace's checkout, read once per firing
   const dueSoonBy = new Map<string, Set<number>>();
   const dueSoon = (ws: Workspace) => dueSoonBy.get(ws.id) ?? (dueSoonBy.set(ws.id, dueSoonOf(ws.path, dueSoonAt)), dueSoonBy.get(ws.id)!);
@@ -229,7 +228,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   const startableIn = (r: ReadOk, slot: (typeof SLOTS)[number]) => {
     const held = new Set<number>();
     for (;;) {
-      const next = pickNext(forSlot(r.ws, r.items, slot).filter((i) => !held.has(i.number)), slot, undefined, flowOfRead(r), defs, dueSoon(r.ws), holdOf(r.ws));
+      const next = pickNext(forSlot(r.ws, r.items, slot).filter((i) => !held.has(i.number)), slot, undefined, flowOfRead(r), dueSoon(r.ws), holdOf(r.ws));
       if (!next) return false;
       if (!sc.autoHeldOf(r.ws, next.item, next.action)) return true;
       held.add(next.item.number);
@@ -274,7 +273,7 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
         if (n === 0) skipped.push(`${ws.name}: ${SLOT_NAME[slot]}: ${lines(slotHeld).join(" / ")}`);
         break;
       }
-      const next = pickNext(forSlot(ws, r.items, slot).filter((i) => !picked.has(i.number)), slot, undefined, flow(), defs, dueSoon(ws), hold);
+      const next = pickNext(forSlot(ws, r.items, slot).filter((i) => !picked.has(i.number)), slot, undefined, flow(), dueSoon(ws), hold);
       if (n === 0) {
         const left = sc.leftLines(forSlot(ws, r.items, slot), slot, flow(), hold);
         skipped.push(...left.map((l) => `${ws.name}: ${SLOT_NAME[slot]}: ${l}`));
@@ -290,13 +289,8 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
         break;
       }
       picked.add(next.item.number);
-      if (defsError && next.item.stage === "request") {
-        skipped.push(`${ws.name}: #${next.item.number} を始めない: 候補の定義を読めません: ${defsError}`);
-        continue;
-      }
       // held for the previous automatic start (stage-start-gate.ts): said before GitHub is read again, so a held item costs no read.
-      // One the slot's gate line (`leftLines`) already names is not said again; one it does not (a request held for the way it
-      // takes, while `autoHeld` holds a request only when both ways are) is said here in the same words
+      // One the slot's gate line (`leftLines`) already names is not said again; one it does not is said here in the same words
       const heldBy = sc.autoHeldOf(ws, next.item, next.action);
       if (heldBy) {
         const said = `#${next.item.number}（前回 ${heldBy.previousTaskId}）`;
@@ -318,8 +312,13 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
         skipped.push(`${ws.name}: #${next.item.number} は工程 Task が動いている`);
         continue;
       }
+      // the Task that created the item still works on it (its turn is not over): the next item instead
+      if (fresh?.creatorTaskId) {
+        skipped.push(`${ws.name}: #${next.item.number} は起票した Task が動いている`);
+        continue;
+      }
       // what to do is picked again on the item as it is now (a Task reopened meanwhile makes a 閉じる a 実装, or nothing)
-      const again = can.ok ? pickNext([fresh!], slot, undefined, undefined, defs) : null;
+      const again = can.ok ? pickNext([fresh!], slot, undefined, undefined) : null;
       if (!can.ok || !again || again.action !== next.action || !again.resume !== !next.resume) {
         skipped.push(`${ws.name}: #${next.item.number} を始めない: ${can.ok ? "照合の間に変わった（次の発火で選び直す）" : can.why}`);
         continue;

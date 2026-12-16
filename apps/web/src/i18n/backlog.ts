@@ -83,6 +83,7 @@ export const backlog = msgs({
   // components/IssuePage.tsx: one Issue as a page
   pageBack: { ja: "← Backlog", en: "← Backlog" },
   pageMissing: { ja: "見つからない: この Issue は Switchboard に保存されていません", en: "Not found: this Issue is not stored in Switchboard" },
+  changeMissing: { ja: "見つからない: この変更は Switchboard に保存されていません", en: "Not found: this change is not stored in Switchboard" },
   pageReadFailed: { ja: "読めませんでした: {error}", en: "Could not read it: {error}" },
   pageOpenGithub: { ja: "GitHub で開く ↗", en: "Open on GitHub ↗" },
   pageFetched: { ja: "最終取得 {time}", en: "Fetched {time}" },
@@ -196,6 +197,12 @@ export const backlog = msgs({
   closedChanges: { ja: "閉じた変更 {n}", en: "Closed changes {n}" },
   unsentCommits: { ja: "origin の main に未送信 {n} コミット（このマシン {local} / origin {origin}）。次のマージか bun scripts/local-merge.ts --push で送る", en: "origin's main has {n} unsent commits (this machine {local} / origin {origin}). Sent by the next merge or bun scripts/local-merge.ts --push" },
   unsentDiverged: { ja: "origin の main が外で進んだので送れません（このマシン {local} / origin {origin}）。上書きしません", en: "origin's main moved elsewhere, so it cannot be sent (this machine {local} / origin {origin}). Not overwritten." },
+  changeTasks: { ja: "この変更が閉じる Task", en: "Tasks this change closes" },
+  changeDiff: { ja: "差分", en: "Diff" },
+  changeDiffNone: { ja: "変わったファイルはありません", en: "No changed files" },
+  changeDiffFolded: { ja: "500 行を超えるので畳んでいます（{n} 行）", en: "Folded: more than 500 changed lines ({n})" },
+  changeDiffError: { ja: "差分を読めません（{error}）", en: "Cannot read the diff ({error})" },
+  changeDiffRenamed: { ja: "改名: {old} →", en: "Renamed from {old}" },
 
   // Backlog.tsx: a new Issue
   createFailed: { ja: "作れませんでした（入力は残しています）: {error}", en: "Could not create (your input is kept): {error}" },

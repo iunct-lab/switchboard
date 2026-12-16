@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluateValue, extraRows, frameCount, headerPlan, judge, keyboardSteps, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, WIDTHS, wanted, type Box } from "./screens-audit.ts";
+import { changedOne, evaluateValue, extraRows, frameCount, headerPlan, judge, keyboardSteps, openSteps, parseArgs, removeIfEmpty, screens, staleBuild, WIDTHS, wanted, type Box } from "./screens-audit.ts";
 
 const box = (over: Partial<Box>): Box => ({ left: 0, right: 100, width: 100, contentWidth: 100, height: 20, textLines: 1, fontSize: 13, text: "", inHeaderTabs: false, hidden: false, inSideScroller: false, ...over });
 
@@ -100,6 +100,23 @@ describe("screens-audit", () => {
     expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["insights-pinned", undefined], ["insights-page", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"], ["backlog-list-children", "list"], ["settings-sync", undefined]]);
     expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, false, false, true, false, false, false, false]);
     expect(prepared.every((s) => !s.prepare!.includes("data-bundle-start") && !s.prepare!.includes("data-drive-start"))).toBe(true);
+  });
+
+  test("the change's page: shot only when there is a change; the open one first, else the newest", async () => {
+    expect(screens(null).map((s) => s.name)).not.toContain("backlog-change");
+    expect(screens(null, null, null, { workspaceId: "ws a", number: 4 }).find((s) => s.name === "backlog-change")).toEqual({ name: "backlog-change", path: "/backlog/ws%20a/changes/4" });
+    let changes: Array<{ workspaceId: string; number: number; state: string }> = [];
+    const server = Bun.serve({ port: 0, fetch: () => Response.json({ changes }) });
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      expect(await changedOne(base)).toBeNull();
+      changes = [{ workspaceId: "w", number: 3, state: "CLOSED" }, { workspaceId: "w", number: 2, state: "OPEN" }];
+      expect(await changedOne(base)).toEqual({ workspaceId: "w", number: 2 });
+      changes = [{ workspaceId: "w", number: 3, state: "CLOSED" }, { workspaceId: "w", number: 1, state: "CLOSED" }];
+      expect(await changedOne(base)).toEqual({ workspaceId: "w", number: 3 });
+    } finally {
+      server.stop(true);
+    }
   });
 
   test("--screens insights picks the three Insights screens; a name picks one; the pinned screens clear the copy's pins first", () => {

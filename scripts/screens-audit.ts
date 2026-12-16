@@ -88,7 +88,7 @@ const PIN_FIVE = afterRows("[data-pin]", "for (let k = 0; k < 5; k++) { const be
 const OPEN_PINNED_PAGE = afterRows(".insights-band-item", "const first = document.querySelectorAll('.insights-band-item')[1]; if (!first) throw new Error('no pinned report in the band'); first.click(); for (let i = 0; i < 100 && !document.querySelector('.insights-paged .art-frame'); i++) await new Promise((r) => setTimeout(r, 100)); const frame = document.querySelector('.insights-paged .art-frame'); if (!frame) throw new Error('the pinned page has no frame'); await new Promise((r) => setTimeout(r, 300)); const band = document.querySelector('.insights-band').getBoundingClientRect(); const main = document.querySelector('.insights-paged'); const st = getComputedStyle(main); const want = main.clientHeight - (parseFloat(st.paddingTop) || 0) - (parseFloat(st.paddingBottom) || 0) - (parseFloat(st.rowGap) || 0) - band.height; const got = frame.getBoundingClientRect().height; if (Math.abs(got - want) > 8) throw new Error('the frame is ' + Math.round(got) + ' px, the panel leaves ' + Math.round(want) + ' px');");
 
 /** The header's screens and the Backlog's three layouts; `issue` is the page of the open PBI with the most comments; `task` opens the newest stage Task (`taskId`), `task-now` the newest Task that waits on the person or is on hold (`nowTaskId`; it opens on 「いま」). */
-export function screens(taskId: string | null, nowTaskId: string | null = null, issue: { workspaceId: string; number: number } | null = null): Screen[] {
+export function screens(taskId: string | null, nowTaskId: string | null = null, issue: { workspaceId: string; number: number } | null = null, change: { workspaceId: string; number: number } | null = null): Screen[] {
   return [
     { name: "home", path: "/", focus: ".compose textarea" },
     { name: "rail", path: "/", prepare: OPEN_LIST },
@@ -108,6 +108,7 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
     { name: "backlog-drive-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_DRIVE_CONFIRM },
     { name: "backlog-list-children", path: "/backlog", layout: "list" as const, prepare: OPEN_MOST_CHILDREN },
     ...(issue ? [{ name: "backlog-issue", path: `/backlog/${encodeURIComponent(issue.workspaceId)}/${issue.number}` }] : []),
+    ...(change ? [{ name: "backlog-change", path: `/backlog/${encodeURIComponent(change.workspaceId)}/changes/${change.number}` }] : []),
     { name: "resources", path: "/resources" },
     { name: "schedules", path: "/schedules" },
     { name: "approvals", path: "/approvals" },
@@ -134,6 +135,14 @@ export async function commentedPbi(base: string): Promise<{ workspaceId: string;
     if (!best || comments > best.comments) best = { workspaceId: i.workspaceId, number: i.number, comments };
   }
   return best && { workspaceId: best.workspaceId, number: best.number };
+}
+
+/** A local change to open as its page: the newest open one (the list's first), else the newest of all; null when the workspaces have none. */
+export async function changedOne(base: string): Promise<{ workspaceId: string; number: number } | null> {
+  const list = (await (await fetch(`${base}/api/backlog`)).json()) as { changes?: Array<{ workspaceId: string; number: number; state: string }> };
+  const changes = list.changes ?? [];
+  const pick = changes.find((c) => c.state === "OPEN") ?? changes[0];
+  return pick ? { workspaceId: pick.workspaceId, number: pick.number } : null;
 }
 
 /** What Chrome answers to `Runtime.evaluate`: `error` when it could not run the expression at all, `result.exceptionDetails` when the page threw. */
@@ -413,7 +422,8 @@ async function main() {
     const nowTask = core.db.listTasks().filter((t) => t.executionMode !== "cloud" && ["needs", "waits"].includes(taskLane(t))).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
     // only when the page is shot: picking it reads up to 21 Issues
     const issue = !args.screens || args.screens.includes("backlog-issue") ? await commentedPbi(base) : null;
-    const list = screens(task, nowTask, issue).filter((s) => wanted(s, args.screens)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
+    const change = !args.screens || args.screens.includes("backlog-change") ? await changedOne(base) : null;
+    const list = screens(task, nowTask, issue, change).filter((s) => wanted(s, args.screens)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
     chrome = Bun.spawn([chromeBin, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
     const until = async <T>(f: () => T | Promise<T>, label: string): Promise<NonNullable<T>> => {
       for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(200)) {

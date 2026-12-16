@@ -893,7 +893,10 @@ describe("the kit's skills as a Task reads them", () => {
     // with local CI as its CI; the same rules, with the condition written in each sentence.
     // Raised to 209_500 (+1,400 bytes; the copy measures 209,462): one definition of what a design document holds and what it leaves to the code (issue-workflow), with pointers to it from task-to-pr, pbi-to-tasks and cross-runner-review and the Task's done-criteria rule; the rule that it narrows (fixing design-document paragraphs that restate the code) was not made shorter.
     // Raised to 209_800 (+300 bytes; the copy measures 209,755): the follow-up round of cross-runner-review 4 makes the PR's whole diff and the viewpoints again at the new head, so the viewpoints are finished against the whole PR (not only the fix).
-    expect(bytes).toBeLessThanOrEqual(209_800);
+    // Raised to 210_400 (+600 bytes; the copy measures 210,349): a question that recommends an answer it could fix writes the 進め方 line and goes on
+    // (issue-workflow, its template line), the others stop with needs-decision; p1-direct writes the question on the request before it returns the Task;
+    // pbi-complete's close also looks for such a question not yet confirmed (it carries no label).
+    expect(bytes).toBeLessThanOrEqual(210_400);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

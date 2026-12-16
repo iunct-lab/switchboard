@@ -1,6 +1,8 @@
 import type { BacklogIssueDetail, BacklogIssuePage, BacklogItem, FlowJudgement, FlowOutlier } from "@switchboard/protocol";
 import { decisionQuestion } from "./backlogSync.ts";
 import { STAGES } from "./backlogView.ts";
+import type { ChangeLink } from "@switchboard/protocol";
+import { changeStateLabel } from "./changes.ts";
 import { t } from "./i18n.ts";
 import { backlog as m } from "./i18n/backlog.ts";
 import { estimateBasis, factEstimate, fmtRunTime, runSoFar } from "./estimate.ts";
@@ -14,6 +16,8 @@ export type IssueSections = {
   stageTasks: Array<{ id: string; label: string; status: string; time: string }>;
   /** The page's children as they are (`ChildTasks` shows them; a child with no Status shows its state). */
   children: BacklogIssuePage["children"];
+  /** The local changes that close this Issue, as rows: the number and the state's words (none for a PBI, or an Issue no change closes). */
+  changes: Array<{ number: number; state: string }>;
   /** The closed PBI's judgement under the state; null when the page has none (a PBI that is not closed). */
   judgement: IssueJudgement | null;
 };
@@ -47,8 +51,15 @@ export function issuePageSections(detail: BacklogIssueDetail, row: IssueRow, now
   });
   const children = page?.children ?? [];
   const estimate = typeof row === "object" && row !== null ? factEstimate(row.estimate) : null;
-  return { estimate, state: stateLines(detail, row), stageTasks, children, judgement: judgementLine(page?.judgement ?? null, detail.fields?.["Story Points"] ?? null, outlier) };
+  return { estimate, state: stateLines(detail, row), stageTasks, children, changes: (page?.changes ?? []).map(changeRow), judgement: judgementLine(page?.judgement ?? null, detail.fields?.["Story Points"] ?? null, outlier) };
 }
+
+/** A local change's state in the Backlog's words. `changeStateLabel` reads a change's merge only as merged or not, so a `merged` link stands for one. */
+export function changeLinkState(c: ChangeLink): string {
+  return changeStateLabel({ state: c.state, mergeCommit: c.merged ? "merged" : null });
+}
+
+const changeRow = (c: ChangeLink) => ({ number: c.number, state: changeLinkState(c) });
 
 /** The judgement under the state: the time against the SP's median range and the ratio; a reason line when not judged. */
 function judgementLine(j: FlowJudgement | null, storyPoints: string | number | null, outlier: FlowOutlier | null): IssueJudgement | null {

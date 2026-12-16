@@ -32,7 +32,7 @@ const turnOf = (question: string | null, options: Array<string | [string, string
   question === null ? null : { questions: [{ header: null, question, options: options.map((o) => (typeof o === "string" ? { label: o, description: null } : { label: o[0], description: o[1] })), multiSelect: false }], seq: 9, askedAt };
 
 const item = (over: Partial<BacklogItem>): BacklogItem => ({
-  number: 1, title: "t", url: `${ISSUES}/${over.number ?? 1}`, type: "pbi", createdInApp: false, stage: "ready", priority: null, storyPoints: null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-07T00:00:00Z", commentedAt: null, tasks: null, estimate: null, decision: null, activeTaskId: null, projectStatus: null, lastTask: null, replyWaiting: false, report: null, answeredAt: null, heldAt: null, confirmations: [], postMerge: [], closable: false, autoHeld: null, lastWorkAt: null, progress: { closableByApi: false, closesOnAnswer: null, checking: false }, onHold: false, claim: null, flow: false, bodyChars: 0, requestChars: null, kind: null, requestFrom: null, origin: null, labels: [], waits: [], waitsAt: null, waitsUntil: null, overlap: null, prereqs: [], events: [], stopSummary: [], mockupTask: null, mockups: [], sync: { state: "synced", reason: null, lastSuccessfulSync: null, retryAt: null, pendingCount: 0, conflicts: [], guarantee: "A" }, workspaceId: "ws_meta", workspaceName: "switchboard", ...over,
+  number: 1, title: "t", url: `${ISSUES}/${over.number ?? 1}`, type: "pbi", createdInApp: false, createdBy: null, creatorTaskId: null, stage: "ready", priority: null, storyPoints: null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-07T00:00:00Z", commentedAt: null, tasks: null, estimate: null, decision: null, activeTaskId: null, projectStatus: null, lastTask: null, replyWaiting: false, report: null, answeredAt: null, heldAt: null, unconfirmed: [], unconfirmedRecorded: [], confirmations: [], postMerge: [], closable: false, autoHeld: null, lastWorkAt: null, progress: { closableByApi: false, closesOnAnswer: null, checking: false }, onHold: false, claim: null, flow: false, kind: null, requestFrom: null, origin: null, labels: [], waits: [], waitsAt: null, waitsUntil: null, overlap: null, prereqs: [], events: [], stopSummary: [], mockupTask: null, mockups: [], sync: { state: "synced", reason: null, lastSuccessfulSync: null, retryAt: null, pendingCount: 0, conflicts: [], guarantee: "A" }, workspaceId: "ws_meta", workspaceName: "switchboard", ...over,
 });
 
 /** The last stage Task of an item whose stop asks the person: the Task's outcome (written from its stop records) is what opens the question. */
@@ -467,7 +467,7 @@ describe("asksFromBacklog", () => {
 
 describe("proceedingAsks", () => {
   const GO = ["## 判断待ち", "**問い**: どちらの読みで作るか", "**選択肢**:", "- A: 置き換える — 影響: URL はそのまま", "- B: 新しい画面 — 影響: Rail が増える", "**推奨**: A — 画面を増やさない", "**進め方**: 推奨で進める — 戻せる"].join("\n");
-  const q = (over: Partial<ProceedingQuestion> = {}): ProceedingQuestion => ({ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: GO, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, ...over });
+  const q = (over: Partial<ProceedingQuestion> = {}): ProceedingQuestion => ({ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: GO, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, recorded: false, ...over });
 
   test("an open PBI's is open, going on by itself, and takes a confirmation, a choice or words — never a hold or a policy", () => {
     const [a] = proceedingAsks([q()], NOW);
@@ -533,7 +533,7 @@ describe("withGone", () => {
 
   test("a question going on by its recommendation, and a tool approval, are never taken off this way", () => {
     const all: GoneFacts = { endOf: () => ({ kind: "issue", state: "CLOSED", at: NOW }), newerStageDone: () => NOW, jobEnded: () => NOW, laterRunDone: () => NOW };
-    const going = proceedingAsks([{ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: DECISION, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null }], NOW);
+    const going = proceedingAsks([{ workspaceId: "ws_meta", workspaceName: "meta", issue: { number: 51, url: `${ISSUES}/51` }, pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: true }, body: DECISION, at: "2026-10-07T00:00:00Z", answer: null, closedAt: null, recorded: false }], NOW);
     const approval = { ...decision(), id: "approval:tk_1:p1", kind: "approval" as const };
     expect(withGone([...going, approval], all, NOW).map((a) => a.state)).toEqual(["open", "open"]);
   });

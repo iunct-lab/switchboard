@@ -1,6 +1,6 @@
 // test-reads: packages/core/fixtures/ ops.config.json scripts/parallel-guard.ts ops-kit/processes/p0-pipeline.md
 import { describe, expect, spyOn, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogItem, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
@@ -63,7 +63,7 @@ test("backlog-next: a firing starts each request in PBI にする on every works
   for (const ws of [ids.switchboard!, ids.lib!, ids.app!]) {
     const t = startedTasks().find((x) => x.workspaceId === ws && x.stage?.issue === 302)!;
     expect(t.stage!.action).toBe("to-pbi");
-    expect(await fetch(`${base}/api/tasks/${t.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "auto pipeline: 自動の基準を持つ候補なし" });
+    expect(await fetch(`${base}/api/tasks/${t.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "auto pipeline" });
   }
   expect(startedTasks().filter((t) => t.stage?.action === "direct")).toEqual([]);
 });
@@ -88,7 +88,7 @@ test("backlog-next: a request its button started as direct, which came back, goe
   expect(startedTasks().filter((x) => x.stage?.issue === 302 && x.stage.action === "direct")).toHaveLength(1);
 });
 
-test("backlog-next: a small request starts in to-pbi, and the row's button still starts direct", async () => {
+test("backlog-next: a short request starts in p0-pipeline, never p1-direct, and the row's button still starts direct", async () => {
   const claude = holdingClaude();
   const { base, ids } = await threeWorkspaces(claude.adapter, undefined, requestsGh({ on: false }).gh);
   const id = await backlogNextSchedule(base);
@@ -97,27 +97,10 @@ test("backlog-next: a small request starts in to-pbi, and the row's button still
   for (const ws of [ids.switchboard!, ids.lib!, ids.app!]) {
     const t = startedTasks().find((x) => x.workspaceId === ws && x.stage?.issue === 302)!;
     expect(t.stage!.action).toBe("to-pbi");
-    expect(await fetch(`${base}/api/tasks/${t.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p0-pipeline" } });
+    expect(await fetch(`${base}/api/tasks/${t.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "auto pipeline" });
   }
   for (const t of startedTasks()) core!.db.updateTask(t.id, { status: "error" });
   expect((await start(base, 302, { action: "direct" })).status).toBe(201);
-});
-
-test("backlog-next: unreadable candidate definitions start no request, and say why; other stages go on", async () => {
-  const claude = holdingClaude();
-  const base = await boot(requestsGh({ on: false }).gh, claude.adapter);
-  // the meta checkout with a broken p1-direct.md (the real p0-pipeline.md beside it)
-  const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
-  const root = mkdtempSync(join(home!, "meta-"));
-  mkdirSync(join(root, "ops-kit/processes"), { recursive: true });
-  copyFileSync(join(meta.path, "ops-kit/processes/p0-pipeline.md"), join(root, "ops-kit/processes/p0-pipeline.md"));
-  writeFileSync(join(root, "ops-kit/processes/p1-direct.md"), "---\nid: p1-direct\nauto: 600\n---\n");
-  core!.db.sqlite.query("UPDATE workspaces SET path = ? WHERE id = ?").run(root, meta.id);
-  const id = await backlogNextSchedule(base);
-  expect((await sweepAll(base, { implement: 0, plan: 3 })).status).toBe(200);
-  await runSchedule(base, id);
-  expect(startedTasks().filter((t) => t.stage?.issue === 302 || t.stage?.issue === 320)).toEqual([]);
-  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining("#302 を始めない: 候補の定義を読めません"));
 });
 
 test("start: the buttons record their own reason, not the criteria's", async () => {
@@ -1066,6 +1049,10 @@ describe("the gate line is the start's answer", () => {
     const claimed = item({ number: 6, stage: "ready", claim: { taskId: null } as never, autoHeld });
     for (const i of [checksOnly, claimed]) expect(leftLines(null, [i], "implement").filter((l) => new RegExp(`#${i.number}(?!\\d)`).test(l))).toHaveLength(1);
   });
+
+  test("a Ready PBI held by an unconfirmed 推奨で進める question is named on the log with its question", () => {
+    expect(leftLines(null, [item({ number: 7, stage: "ready", unconfirmed: [70] })], "implement")).toContain("推奨の確定待ち: #7（問い #70）");
+  });
 });
 
 // the gate line for a held item the first read did not name, and the lines said again after a start leave it to that line
@@ -1132,14 +1119,14 @@ describe("a gate-held item another line comes to name after a start is said once
   });
 });
 
-test("a request held for both ways, picked for the second one, is on one gate line", async () => {
+test("a request the gate holds for its to-pbi start is left, on one gate line", async () => {
   const base = await boot(fakeGh().gh, holdingClaude().adapter);
   insertHeld("tsk_topbi302", 302, "to-pbi", 20_000);
-  insertHeld("tsk_direct302", 302, "direct", 2000, "idle"); // queued at the limit, its start cancelled
   const id = await backlogNextSchedule(base);
   expect((await sweepAll(base, { implement: 0, plan: 3 })).status).toBe(200);
   await runSchedule(base, id);
-  expect(startedTasks().filter((t) => t.stage?.issue === 302).map((t) => t.id).sort()).toEqual(["tsk_direct302", "tsk_topbi302"]);
+  // only the fixture is there: the sweep starts nothing for 302
+  expect(startedTasks().filter((t) => t.stage?.issue === 302).map((t) => t.id)).toEqual(["tsk_topbi302"]);
   expect(namingOf(await scheduleLogAll(base), 302)).toEqual([expect.stringContaining(`${GATE_LINE}: #302（前回 `)]);
 });
 

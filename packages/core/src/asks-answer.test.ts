@@ -139,6 +139,26 @@ describe("POST /api/asks/answer — the Issue side", () => {
     expect(after).toMatchObject({ state: "answered", resume: { state: "running", taskId: stageTasks(306)[0]!.id } });
   });
 
+  test("answer decision with a 推奨で進める question still open on the PBI: the answer is written, and its 実装 waits for that confirmation", async () => {
+    const proceed = ["## 判断待ち", "", "**問い**: 読み口をどちらにするか", "**選択肢**:", "- A: 今のまま", "- B: 書き換える", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める — 戻せる変更"].join("\n");
+    const base = await boot(fakeGh({ comments: { i306: [{ body: proceed, createdAt: "2026-09-21T03:00:00Z" }] } }).gh);
+    const ask = await decisionOf306(base);
+    const body = (await (await answer(base, ask.id, { kind: "choice", choice: B })).json()) as AskAnswerResult;
+    expect(queued()[0]).toEqual([306, "comment", null, { body: `## 回答\n\n${B}`, screen: true, heads: {} }]);
+    expect(body.ask!.resume).toMatchObject({ state: "queued", reason: "推奨の確定待ち: #306（問い #306）", taskId: null });
+    expect(stageTasks(306)).toHaveLength(0);
+  });
+
+  test("answer on a closable PBI with a 推奨で進める question still open: the resume's 実装 waits for that confirmation too", async () => {
+    const proceed = ["## 判断待ち", "", "**問い**: 読み口をどちらにするか", "**選択肢**:", "- A: 今のまま", "- B: 書き換える", "**推奨**: A — 戻せる", "**進め方**: 推奨で進める — 戻せる変更"].join("\n");
+    const base = await boot(fakeGh({ comments: { i307: [{ body: proceed, createdAt: "2026-09-21T03:00:00Z" }] } }).gh);
+    askStoredDecision(core!.db, core!.db.getWorkspaceBacklogSource(meta().id)!, 307, ["", "**問い**: 次はどうするか", "**選択肢**:", "- A: 続ける", "- B: 止める", "**推奨**: A — 戻せる"].join("\n"));
+    const ask = (await asks(base)).find((a) => a.kind === "decision" && a.pbi?.number === 307 && a.state === "open" && !a.proceeding)!;
+    const body = (await (await answer(base, ask.id, { kind: "choice", choice: "A: 続ける" })).json()) as AskAnswerResult;
+    expect(body.ask!.resume).toMatchObject({ state: "queued", reason: "推奨の確定待ち: #307（問い #307）", taskId: null });
+    expect(stageTasks(307)).toHaveLength(0);
+  });
+
   test("start fails: the answer is written, the resume says failed with the reason, and so does the list", async () => {
     const base = await boot(fakeGh().gh, broken);
     const ask = await decisionOf306(base);

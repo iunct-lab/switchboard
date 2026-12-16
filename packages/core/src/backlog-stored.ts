@@ -4,7 +4,7 @@
  * the kit's tools read, and how each stands against GitHub (`syncOf`).
  */
 import { BacklogPullRequestData as PullSchema, type ProceedingQuestion } from "@switchboard/protocol";
-import type { Backlog, BacklogAction, BacklogFetchState, BacklogHeldEdit, BacklogIssueData, BacklogIssueDetail, BacklogIssuePage, BacklogItem, BacklogWaitingSubIssue, BacklogProjectItemData, BacklogPullRequestData, BacklogRecord, BacklogSource, BacklogSyncInfo, BacklogSyncState } from "@switchboard/protocol";
+import type { Backlog, BacklogAction, BacklogFetchState, BacklogHeldEdit, BacklogIssueData, BacklogIssueDetail, BacklogIssuePage, BacklogItem, ChangeLink, BacklogWaitingSubIssue, BacklogProjectItemData, BacklogPullRequestData, BacklogRecord, BacklogSource, BacklogSyncInfo, BacklogSyncState } from "@switchboard/protocol";
 import type { BacklogOperation, Db } from "./db.ts";
 import { bodyRevisionOf, conflictRevision, withoutMarker } from "./backlog-merge.ts";
 import { CONFIG_FILE, sharedFilesOf } from "../../../ops-kit/src/config.ts";
@@ -15,14 +15,15 @@ import type { StoredRecords } from "../../../ops-kit/src/backlog-client.ts";
 import { machineOfOperation } from "./backlog-upbox.ts";
 import { rejectionsOf } from "./asks-rejected.ts";
 import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
-import { type BacklogWorkspace, localBacklogSource, syncsGithub, changesApart } from "./backlog-gh.ts";
+import { type BacklogWorkspace, localBacklogSource, syncsGithub, changesApart, changeSourceOf } from "./backlog-gh.ts";
+import { changeTasksOf } from "./change-tasks.ts";
 import { type RawBacklogIssue, FLOW_LABEL, confirmationsOf, toItem, derivedPbisOf } from "./backlog-item.ts";
 import { holder } from "../../../scripts/parallel-guard.ts";
 import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
 import { awaitingReply, isUnblocked, isWaiting, notResumed, autoActionsOf } from "./backlog-pick.ts";
 import { reduceStops } from "./stops.ts";
-import { ANSWER_HEADING, type Comment, type SubTask, latestDecision, latestAnswer, proceedingOf, heldSince, taskDecision, latestReport } from "./backlog-comments.ts";
+import { ANSWER_HEADING, DECISION_HEADING, type Comment, type SubTask, isRecordedQuestion, latestDecision, latestAnswer, proceedingOf, heldSince, questionIdsOnRecord, taskDecision, latestReport } from "./backlog-comments.ts";
 import { type PbiWait, waitsOf, type WaitTarget, storedIssueTarget, readClosedTasks, withWaits, withConfirmDecisions, withPrereqs } from "./backlog-waits.ts";
 import { autoStartHeld, eventsOf } from "./stage-start-gate.ts";
 import type { BacklogCreatePayload } from "./backlog-edit.ts";
@@ -126,6 +127,25 @@ function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: 
 }
 
 /**
+ * Puts each unanswered 推奨で進める question of an open PBI (`proceeding`, read from the stored comments) into `unconfirmed` of the
+ * items it keeps from implementing on their own: the PBI, the Issue the question is asked on when that is the request itself,
+ * and the request the PBI came from. A question closed (the PBI closed) or answered (`answer`) holds nothing. A question the
+ * app has on record also goes into `unconfirmedRecorded` (the prompts of a planning stage name it).
+ */
+export function markUnconfirmed(items: BacklogItem[], proceeding: ProceedingQuestion[]): void {
+  for (const q of proceeding) {
+    if (q.answer !== null || !q.pbi.open) continue;
+    const named = new Set([q.pbi.number, q.issue.number]);
+    const origins = new Set(items.filter((i) => named.has(i.number) && i.origin !== null).map((i) => i.origin!));
+    for (const i of items) {
+      if (!named.has(i.number) && !origins.has(i.number) && !(i.origin !== null && named.has(i.origin))) continue;
+      if (!i.unconfirmed.includes(q.issue.number)) i.unconfirmed.push(q.issue.number);
+      if (q.recorded && !i.unconfirmedRecorded.includes(q.issue.number)) i.unconfirmedRecorded.push(q.issue.number);
+    }
+  }
+}
+
+/**
  * The backlog of a workspace as stored by its last import, without asking GitHub: the same items, stages,
  * questions, reports, answers and waits as GitHub's own answer would give, from the records read in full (`fetched`). `fetchedAt` = when
  * the last complete import was stored. A workspace never imported answers `fetchedAt: null` and no items — never an
@@ -187,8 +207,10 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   const sentAt = new Map(records.flatMap((r) => (r.objectKind === "comment" && r.remote ? [[r.externalId, r.remote.createdAt] as const] : [])));
   const answers = recordedAnswers(db.listBacklogAnswerOperations(source, ANSWER_HEADING), (id) => numbers.get(id), (id) => sentAt.get(id));
   const judged = new Map<number, Comment[]>();
+  // the questions the app wrote, by the same record the view's mark reads (`questionIdsOnRecord`)
+  const questions = questionIdsOnRecord(db.listBacklogAnswerOperations(source, DECISION_HEADING));
   const commentsOf = (n: number) => {
-    if (!judged.has(n)) judged.set(n, judgedComments(comments.get(n) ?? [], answers.get(n) ?? []));
+    if (!judged.has(n)) judged.set(n, judgedComments(comments.get(n) ?? [], answers.get(n) ?? []).map((c) => (isRecordedQuestion(c.body, commentIds.get(c) ?? "", questions) ? { ...c, recorded: true as const } : c)));
     return judged.get(n)!;
   };
 
@@ -208,7 +230,10 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
     };
     const item = toItem(raw, source.project.number, ws);
     if (!item) continue;
-    item.createdInApp = madeHere.has(readOf.get(i.number)?.externalId ?? "");
+    // the Task that asked for the create (its operation's task_id), null when none; undefined = not made here
+    const creator = madeHere.get(readOf.get(i.number)?.externalId ?? "");
+    item.createdInApp = creator !== undefined;
+    item.createdBy = creator ?? null;
     // as times: GitHub's `…:00Z` and a written `…:00.500Z` do not sort as text
     item.commentedAt = (comments.get(i.number) ?? []).reduce<string | null>((a, c) => (a === null || Date.parse(c.createdAt) > Date.parse(a) ? c.createdAt : a), null);
     const read = readOf.get(i.number);
@@ -275,7 +300,9 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   // the PBIs that wait for a reply among the parents of the open PRs' Tasks and of the In progress Tasks (what `resting` is read for)
   const holding = [...pulls.filter((p) => p.state === "OPEN").flatMap((p) => p.closes), ...[...issues.values()].filter((t) => t.state === "OPEN" && statuses.get(t.number) === "In progress").map((t) => t.number)];
   const replyWaiting = [...new Set(holding.map((t) => issues.get(t)?.parent ?? null).filter((p): p is number => p !== null))].filter(resting).sort((a, b) => a - b);
-  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart || db.getWorkspace(ws.id)?.localChanges === true), turns, unheld, replyWaiting, proceeding: proceedingOf(ws, issues, commentsOf, now) };
+  const proceeding = proceedingOf(ws, issues, commentsOf, now);
+  markUnconfirmed(items, proceeding);
+  return { fetchedAt, items, changes: changesOf(ws.id, changeIssues, apart, (n) => issues.get(n), apart || db.getWorkspace(ws.id)?.localChanges === true), turns, unheld, replyWaiting, proceeding };
 }
 
 /**
@@ -293,7 +320,7 @@ export function readAutoHeld(db: Db, workspaceId: string, item: Pick<BacklogItem
  * An item with its last stage Task (`lastTask`) and the record of how its stage Tasks stopped (`stopSummary`): the part of server/backlog-read.ts `withActive` that reads only the
  * stage Tasks' rows, which `readStoredBacklog` needs before it judges the places (`notResumed`). The person's check of the
  * last stage Task is an event too (it is on the Task's row, which the stored read does not have), so `autoHeld` is read here,
- * last, for the stage `autoActionsOf` names from the rest; a request is held only when both of its ways are (the start asks the
+ * last, for the stage `autoActionsOf` names from the rest; a request is held when its one way (`to-pbi`) is (the start asks the
  * gate again for the way it takes).
  */
 export function withStageTask(db: Db, i: BacklogItem): BacklogItem {
@@ -354,13 +381,15 @@ function storedIssueStates(records: BacklogRecord[]): Map<number, BacklogIssueDa
  * The local changes among a workspace's Issues: every open one, then the newest 10 closed; newest first each. Where they
  * stand in for a service's PRs (`apart`), a merged one whose summary is not on the service yet stays listed past the 10:
  * the report after the service is back reads them here. So does a merged one of a workspace with the setting `localChanges`
- * that origin does not have yet (`reportedAt` is set once it is sent): the record check of a later push reads it.
+ * that origin does not have yet (`reportedAt` is set once it is sent): the record check of a later push reads it. `unsent`
+ * keeps those; `apart` says the changes are numbered apart from the Issues (what each row's `tasks` reads).
  */
-function changesOf(workspaceId: string, issues: Iterable<BacklogIssueData>, apart = false): Backlog["changes"] {
-  const all = [...issues].flatMap((i) => (i.change ? [{ workspaceId, number: i.number, title: i.title, state: i.state, head: i.change.head, base: i.change.base, mergeCommit: i.change.mergeCommit, mergedAt: i.change.mergedAt, updatedAt: i.updatedAt, pr: i.change.pr ?? null, reportedAt: i.change.reportedAt ?? null }] : []));
+export function changesOf(workspaceId: string, issues: Iterable<BacklogIssueData>, apart = false, issueOf: (n: number) => BacklogIssueData | null | undefined = () => null, unsent = apart): Backlog["changes"] {
+  const all = [...issues].flatMap((i) => (i.change ? [{ workspaceId, number: i.number, title: i.title, state: i.state, head: i.change.head, base: i.change.base, mergeCommit: i.change.mergeCommit, mergedAt: i.change.mergedAt, updatedAt: i.updatedAt, pr: i.change.pr ?? null, reportedAt: i.change.reportedAt ?? null, issue: i }] : []));
   const newest = (a: { updatedAt: string; number: number }, b: { updatedAt: string; number: number }) => b.updatedAt.localeCompare(a.updatedAt) || b.number - a.number;
   const closed = all.filter((c) => c.state === "CLOSED").sort(newest);
-  return [...all.filter((c) => c.state === "OPEN").sort(newest), ...closed.filter((c, i) => i < 10 || (apart && c.mergeCommit !== null && c.reportedAt === null))];
+  // the Tasks are read only for the rows kept
+  return [...all.filter((c) => c.state === "OPEN").sort(newest), ...closed.filter((c, i) => i < 10 || (unsent && c.mergeCommit !== null && c.reportedAt === null))].map(({ issue, ...row }) => ({ ...row, tasks: shownChangeTasks(issue, apart, issueOf) }));
 }
 
 /**
@@ -461,7 +490,7 @@ export function childPulls(db: Db, source: BacklogSource): (issue: number) => Ar
 }
 
 /** The child Issues of a PBI's page as stored (number, title, state, Project Status, the PRs that close them); a number with no stored Issue is left out. */
-export function storedChildren(db: Db, ws: Pick<BacklogWorkspace, "id">, numbers: number[]): BacklogIssuePage["children"] {
+export function storedChildren(db: Db, ws: Pick<BacklogWorkspace, "id">, numbers: number[], links: Map<number, ChangeLink[]> = new Map()): BacklogIssuePage["children"] {
   const reader = storedIssueReader(db);
   const source = db.getWorkspaceBacklogSource(ws.id);
   const pullsOf = source ? childPulls(db, source) : () => [];
@@ -469,7 +498,38 @@ export function storedChildren(db: Db, ws: Pick<BacklogWorkspace, "id">, numbers
     const issue = reader.issue(ws.id, n);
     if (!issue) return [];
     const status = reader.fields(ws.id, n)?.Status;
-    return [{ number: n, title: issue.title, state: issue.state, status: typeof status === "string" ? status : null, pulls: pullsOf(n) }];
+    return [{ number: n, title: issue.title, state: issue.state, status: typeof status === "string" ? status : null, pulls: pullsOf(n), changes: links.get(n) ?? [] }];
+  });
+}
+
+/**
+ * The local changes of the workspace that close each Issue (`changeTasksOf`), by the Issue's number: the workspace's changes
+ * read once (`changeSourceOf`), no git. An Issue no change closes has no entry.
+ */
+export function changeLinks(db: Db, ws: Pick<BacklogWorkspace, "id">): Map<number, ChangeLink[]> {
+  const source = changeSourceOf(db, ws.id);
+  const out = new Map<number, ChangeLink[]>();
+  if (!source) return out;
+  const apart = changesApart(db.getWorkspaceBacklogSource(ws.id));
+  const reader = storedIssueReader(db);
+  // open changes first, then the newest (by number)
+  const changes = [...storedIssueStates(db.listBacklogRecords(source, "issue")).values()].filter((i) => i.change).sort((a, b) => Number(b.state === "OPEN") - Number(a.state === "OPEN") || b.number - a.number);
+  for (const i of changes) {
+    for (const t of shownChangeTasks(i, apart, (n) => reader.issue(ws.id, n))) out.set(t, [...(out.get(t) ?? []), { number: i.number, state: i.state, merged: i.change!.mergeCommit !== null }]);
+  }
+  return out;
+}
+
+/**
+ * The Tasks a change closes as the app links them: `changeTasksOf` read as the merge reads it (where changes are numbered
+ * apart from a service's Issues, a change's own number is an Issue's too, so it is not left out), kept to the stored
+ * `type:task` Issues (`issueOf`, the Issue side) that are not changes themselves.
+ */
+export function shownChangeTasks(change: Pick<BacklogIssueData, "number" | "body" | "change">, apart: boolean, issueOf: (n: number) => Pick<BacklogIssueData, "labels" | "change"> | null | undefined): number[] {
+  if (!change.change) return [];
+  return changeTasksOf(apart ? 0 : change.number, change.body, change.change.head).filter((t) => {
+    const issue = issueOf(t);
+    return !!issue && !issue.change && issue.labels.includes("type:task");
   });
 }
 
@@ -521,9 +581,11 @@ export function readStoredIssue(db: Db, ws: Pick<BacklogWorkspace, "id">, ref: n
   // An answer on record is shown with the words the app was given, whatever the service's copy says now (rewritten
   // there, it would otherwise carry the mark over words the app never took), and whatever that copy starts with
   const answered = new Map(ops.filter(isRecordedAnswer).flatMap((o) => [o.target, ...(o.remoteId ? [o.remoteId] : [])].map((id) => [id, (o.payload as { body: string }).body] as const)));
+  // a `## 判断待ち` the app wrote is marked too: the view says the question is on record (`DECISION_ON_RECORD`)
+  const questions = questionIdsOnRecord(ops);
   const marks = (id: string, body: string) => {
     const mine = answered.get(id);
-    return { ...(body.trimStart().startsWith(ANSWER_HEADING) && givenOnScreen(ops, id, body) ? { screen: true as const } : {}), ...(mine !== undefined ? { body: mine, recorded: true as const } : {}) };
+    return { ...(body.trimStart().startsWith(ANSWER_HEADING) && givenOnScreen(ops, id, body) ? { screen: true as const } : {}), ...(mine !== undefined ? { body: mine, recorded: true as const } : {}), ...(isRecordedQuestion(body, id, questions) ? { recordedQuestion: true as const } : {}) };
   };
   const comments = issue.number ? records.flatMap((r) => (r.objectKind === "comment" && r.remote?.issue === issue.number ? [{ ...r.remote, id: r.externalId, seq: written.get(r.externalId) ?? null, ...marks(r.externalId, r.remote.body) }] : [])) : [];
   const item = issue.number ? projectItemOf(records, source, issue.number) : undefined;
@@ -541,7 +603,7 @@ export function readStoredIssue(db: Db, ws: Pick<BacklogWorkspace, "id">, ref: n
     workspaceId: ws.id, issue, bodyRevision: bodyRevisionOf(issue.body), comments: comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     fields: item ? (item.remote as BacklogProjectItemData).fields : (create?.project?.fields ?? null), projectFields: source.projectFields ?? [], page: null, fetchedAt: rec.fetchedAt, fetchState: rec.fetchState,
     localId: typeof ref === "string" ? ref : rec.externalId.startsWith("local:") ? rec.externalId.slice("local:".length) : null, pending: pending.length,
-    held, limits: SYNC_LIMITS, changeRefs: null, waitingSubIssues: waitingChildrenOf(records).get(issue.number) ?? [],
+    held, limits: SYNC_LIMITS, changeRefs: null, changeTasks: [], diff: null, waitingSubIssues: waitingChildrenOf(records).get(issue.number) ?? [],
     sync: syncOf(db, all.filter((o) => family.has(o.issue)), { lastSuccessfulSync: freshAt(db.getBacklogRepository(source)?.lastSuccessfulSync ?? null, rec), retryAt: db.getBacklogRepository(source)?.retryAt ?? null, fetchState: rec.externalId.startsWith("local:") && !rec.remote ? "fetched" : rec.fetchState, importFailed: opts.importFailed, now: opts.now ?? Date.now() }),
   };
 }

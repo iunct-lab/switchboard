@@ -312,7 +312,7 @@ describe("contextLines", () => {
     expect(contextLines(ctx)).toEqual([
       { label: "元の要望", text: "#1 GitHub に頼らない流れ" },
       { label: "解釈（PBI）", text: "#2 文書で読める · 運用者として読みたい · スコープ外: 自動の検査" },
-      { label: "成果", text: "変更 #7 マージ済み · PR #3 未マージ · Issue #9 · PBI Done" },
+      { label: "成果", text: "変更 L7 マージ済み · PR #3 未マージ · Issue #9 · PBI Done" },
       { label: "利用者の介入", text: "追加指示 3 · 判断待ち 2", warn: true },
     ]);
   });

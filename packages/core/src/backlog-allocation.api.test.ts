@@ -324,12 +324,12 @@ describe("pickNext allocation", () => {
     const held = flowItem({ number: 1, priority: "P1" });
     const urgent = flowItem({ number: 2, priority: "P0", createdAt: "2026-09-02T00:00:00Z" });
     const plain = item({ number: 3, priority: "P3" });
-    expect(pickNext([held, plain], "implement", undefined, undefined, [], new Set(), over)).toMatchObject({ item: { number: 3 } });
-    expect(pickNext([held, urgent, plain], "implement", undefined, undefined, [], new Set(), over)).toMatchObject({ item: { number: 2 } });
-    expect(pickNext([held], "implement", undefined, undefined, [], new Set(), over)).toBeNull();
+    expect(pickNext([held, plain], "implement", undefined, undefined, new Set(), over)).toMatchObject({ item: { number: 3 } });
+    expect(pickNext([held, urgent, plain], "implement", undefined, undefined, new Set(), over)).toMatchObject({ item: { number: 2 } });
+    expect(pickNext([held], "implement", undefined, undefined, new Set(), over)).toBeNull();
     expect(allocationHeldLines([held, urgent, plain], "implement", over)).toEqual(["飛ばした: #1: 自己改善の上限（実績 40% / 上限 25%）"]);
     // under the limit, or with no hold, nothing is left
-    expect(pickNext([held], "implement", undefined, undefined, [], new Set(), { flowShare: { actual: 0.1, limit: 0.25 } })).toMatchObject({ item: { number: 1 } });
+    expect(pickNext([held], "implement", undefined, undefined, new Set(), { flowShare: { actual: 0.1, limit: 0.25 } })).toMatchObject({ item: { number: 1 } });
     expect(pickNext([held], "implement")).toMatchObject({ item: { number: 1 } });
     // an in-progress flow PBI goes on (its resume is not a new start)
     const going = flowItem({ number: 4, stage: "in-progress", projectStatus: "In progress", tasks: { total: 3, done: 1, doneAt: null }, commentedAt: "2026-09-05T00:00:00Z" });
@@ -344,13 +344,13 @@ describe("pickNext allocation", () => {
     const deps = item({ number: 3, kind: "deps", priority: "P3" });
     const routine = item({ number: 4, type: "request", stage: "request", requestFrom: "定期の検査" });
     const person = item({ number: 6, type: "request", stage: "request", requestFrom: "利用者" });
-    expect(pickNext([feature, unset, bug, deps], "implement", undefined, undefined, [], new Set(), hold)).toMatchObject({ item: { number: 2 } });
-    expect(pickNext([feature, deps], "implement", undefined, undefined, [], new Set(), hold)).toMatchObject({ item: { number: 3 } });
-    expect(pickNext([feature, person, routine], "plan", undefined, undefined, [], new Set(), hold)).toMatchObject({ item: { number: 4 } });
-    expect(pickNext([person], "plan", undefined, undefined, [], new Set(), hold)).toBeNull();
+    expect(pickNext([feature, unset, bug, deps], "implement", undefined, undefined, new Set(), hold)).toMatchObject({ item: { number: 2 } });
+    expect(pickNext([feature, deps], "implement", undefined, undefined, new Set(), hold)).toMatchObject({ item: { number: 3 } });
+    expect(pickNext([feature, person, routine], "plan", undefined, undefined, new Set(), hold)).toMatchObject({ item: { number: 4 } });
+    expect(pickNext([person], "plan", undefined, undefined, new Set(), hold)).toBeNull();
     expect(allocationHeldLines([feature, unset, bug], "implement", hold)).toEqual(["飛ばした: #1: メンテのモード（Kind feature）", "飛ばした: #5: メンテのモード（Kind 未設定）"]);
     // the other modes pick as before
-    for (const mode of ["new", "continuing"] as const) expect(pickNext([feature, bug], "implement", undefined, undefined, [], new Set(), { mode })).toMatchObject({ item: { number: 1 } });
+    for (const mode of ["new", "continuing"] as const) expect(pickNext([feature, bug], "implement", undefined, undefined, new Set(), { mode })).toMatchObject({ item: { number: 1 } });
   });
 
   test("pickNext allocation: requestFromOf reads the 出典 line outside fences", () => {

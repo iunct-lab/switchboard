@@ -73,18 +73,23 @@ export const activeAs = (_sc: unknown, t: Task): string =>
 /** A Task's screen mockups: its HTML artifacts, not removed; none for a Task that does not exist. */
 export const mockupsOf = (sc: Pick<ServerContext, "artifacts">, id: string) => sc.artifacts.list(id).filter((a) => a.removedAt === null && a.kind !== "url" && (a.mime === "text/html" || a.mime === "application/xhtml+xml"));
 
-export const withActive = (sc: Pick<ServerContext, "db" | "activeStageTask" | "mockupsOf">, b: Backlog): Backlog => ({
-  ...b,
-  items: b.items.map((i) => {
-    const stage = withStageTask(sc.db, i);
-    const item: BacklogItem = {
-      ...stage,
-      activeTaskId: sc.activeStageTask(i.workspaceId, i.number)?.id ?? null,
-      mockups: i.mockupTask ? sc.mockupsOf(i.mockupTask) : [],
-    };
-    return { ...item, replyWaiting: isReplyWaiting(item) };
-  }),
-});
+export const withActive = (sc: Pick<ServerContext, "db" | "activeStageTask" | "mockupsOf">, b: Backlog): Backlog => {
+  // the Tasks at work, read once for the whole list: an item whose creating Task still works is left by the automatic starts
+  const flying = sc.db.inFlightTaskIds();
+  return {
+    ...b,
+    items: b.items.map((i) => {
+      const stage = withStageTask(sc.db, i);
+      const item: BacklogItem = {
+        ...stage,
+        creatorTaskId: i.createdBy !== null && flying.has(i.createdBy) ? i.createdBy : null,
+        activeTaskId: sc.activeStageTask(i.workspaceId, i.number)?.id ?? null,
+        mockups: i.mockupTask ? sc.mockupsOf(i.mockupTask) : [],
+      };
+      return { ...item, replyWaiting: isReplyWaiting(item) };
+    }),
+  };
+};
 
 /** Every workspace's stored backlog with its stage Tasks (withActive); `refresh` imports each first (GET /api/backlog). */
 export const readBacklog = async (sc: Pick<ServerContext, "db" | "settings" | "backlog" | "storedBacklogReleased" | "withActive" | "syncEntry">, refresh: boolean): Promise<Backlog> => {

@@ -8,7 +8,7 @@ import type { RunnerId } from "@switchboard/protocol";
 import { skillPathsFor, type SetupScripts } from "./skillsync.ts";
 import { entryConditions, loadProcess, renderEntry, REVIEWER_WORDS, type ProcessDef, type ReviewSetting } from "./process-defs.ts";
 import { actionMerges } from "./backlog-item.ts";
-import { ANSWER_ON_RECORD } from "../../../ops-kit/src/ask-line.ts";
+import { ANSWER_ON_RECORD, DECISION_ON_RECORD } from "../../../ops-kit/src/ask-line.ts";
 
 const ACTION_NAME: Record<BacklogAction, string> = { "to-pbi": "PBI にする", "to-tasks": "Task に分解", complete: "実装", check: "状況確認", close: "閉じる", direct: "直行で直す" };
 
@@ -117,10 +117,11 @@ export const completeScope = (review: ReviewSetting, changes = false) => (change
 export const PIPELINE_ENTRIES = ["to-pbi", "to-tasks", "to-tasks-ready", "complete", "complete-other", "complete-resume", "check", "close"] as const;
 
 /** The stage Task's first prompt: the entry's text from `def` (the pipeline candidate; `opts` are explained above `PIPELINE_ENTRIES`), then what the daemon adds around it (the answer to read, the scope of a complete, where the Issue is). */
-export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
+export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks" | "unconfirmedRecorded">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const merges = actionMerges(action);
+  const planned = action === "to-pbi" || action === "to-tasks" ? recordedQuestionLine(item.unconfirmedRecorded) : "";
   const subIssues = item.tasks?.total ?? 0;
   const missing = PIPELINE_ENTRIES.filter((e) => !(e in def.entries));
   if (missing.length) throw new Error(`${def.path}: the pipeline definition lacks entries ${missing.join(", ")}`);
@@ -142,8 +143,16 @@ export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pic
   const scope = action === "complete" ? completeScope(opts.review ?? "other", !!opts.localForge) : "";
   const said = action !== "check" ? saidOf(opts.answer) : "";
   // the person's answer goes after the runner's reading of the app's own text: their words are never rewritten
-  return `${skillPathsFor(`${body}\n\n${action === "complete" && !opts.resume ? freeTasksLine(item.freeTasks) : ""}対象: #${n}。${action === "check" ? "" : readFirst(n, action === "complete")}${scope}${elsewhere}`, runner)}${said}`;
+  return `${skillPathsFor(`${body}\n\n${action === "complete" && !opts.resume ? freeTasksLine(item.freeTasks) : ""}${planned}対象: #${n}。${action === "check" ? "" : readFirst(n, action === "complete")}${scope}${elsewhere}`, runner)}${said}`;
 }
+
+/**
+ * The line a planning stage (`to-pbi`, `to-tasks`) gets when an open question the app has on record holds its item: the
+ * recommendation it asked with is read as the decision to plan on (the implementation waits until the person confirms it).
+ * The numbers are the questions' Issues; empty when there is none.
+ */
+export const recordedQuestionLine = (questions: number[] | undefined): string =>
+  questions?.length ? `${questions.map((n) => `#${n}`).join(" ")} の問い（${DECISION_ON_RECORD}）。この問いは推奨の案を決定として読み、計画を進めてください。違う案がよいと考えたら決めずに、推奨と違う理由を書いた \`## 判断待ち\` を \`needs-decision\` で出し直してください。実装は利用者が推奨を確定してから始まります。\n\n` : "";
 
 /**
  * The Tasks the app judged free of overlaps when it started the PBI (`withOverlap`), as a line of the 実装 prompt: the

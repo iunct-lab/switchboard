@@ -9,8 +9,7 @@ import { skillCommandTitle } from "../suggest-title.ts";
 import { cleanModel } from "../model-id.ts";
 import { evalRequestDraft } from "../evals.ts";
 import { overviewOf, storedBacklogOf } from "../task-overview.ts";
-import { chainFactsOf, jobPlace, jobRun, pbiChains, pbiHoldOf, waitChains } from "../wait-chain.ts";
-import { runVerdict } from "../ops-resources.ts";
+import { chainFactsOf, jobPlace, pbiChains, pbiHoldOf, waitChains } from "../wait-chain.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
 import { otherMachineOf } from "../machine.ts";
@@ -42,12 +41,11 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     const hold = pbiHoldOf(sc.db, t);
     // the jobs the open stops wait for, read from the jobs table: the stop's own sentence is not where their state comes from
     const jobIds = [...new Set(answerableStops(stopRecordsFor(sc.db, t)).flatMap((r) => r.conditions.flatMap((c) => { const m = JOB_KEY.exec(c.key); return m ? [Number(m[1])] : []; })))];
-    // a job's verdict is the Resources screen's, on the run it has in the slots (or beside them); no run or no slot = none
+    // a job's verdict is the one the way's job steps show (`ChainFacts.verdictOf`: the Resources screen's, on its run)
     const jobs = jobIds.flatMap((id) => {
       const j = sc.db.getJob(id);
       if (!j) return [];
-      const run = jobRun(j, facts);
-      return [{ id: j.id, kind: j.kind, pr: j.pr, status: j.status, startedAt: j.startedAt, endedAt: j.endedAt, position: jobPlace(j, facts), verdict: run ? runVerdict(home, run, Date.now()) : ("none" as const) }];
+      return [{ id: j.id, kind: j.kind, pr: j.pr, status: j.status, startedAt: j.startedAt, endedAt: j.endedAt, position: jobPlace(j, facts), verdict: facts.verdictOf(j) }];
     });
     return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events), {}, sc.db.stopUnread(t.id)), summary, jobs, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: [...waitChains(t, facts), ...(hold ? pbiChains(t, hold, facts) : [])] };
   };

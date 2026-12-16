@@ -738,15 +738,6 @@ describe("core daemon", () => {
     expect("backlogSweep" in (core.db.getSetting("settings", {}) as object)).toBe(false);
     expect(core.db.listWorkspaces().every((w) => w.sweep.implement === 1)).toBe(true);
   });
-
-  test("autoDirect is gone from the settings: GET has no such key in the values or the defaults, and a saved one is not read back", async () => {
-    const saved = core.db.getSetting("settings", {}) as object;
-    core.db.setSetting("settings", { ...saved, autoDirect: true });
-    const got = (await fetch(`${base}/api/settings`).then(j)) as Record<string, unknown> & { defaults: Record<string, unknown> };
-    core.db.setSetting("settings", saved);
-    expect("autoDirect" in got).toBe(false);
-    expect("autoDirect" in got.defaults).toBe(false);
-  });
 });
 
 describe("every choice id", () => {

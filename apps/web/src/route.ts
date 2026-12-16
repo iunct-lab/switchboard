@@ -15,7 +15,7 @@ const PATHS = {
   resources: "/resources",
   approvals: "/approvals",
   settings: "/settings",
-} as const satisfies Record<Exclude<View["name"], "task" | "terminal" | "issue">, string>;
+} as const satisfies Record<Exclude<View["name"], "task" | "terminal" | "issue" | "change">, string>;
 
 const TASK = "/task/";
 const TERMINAL = "/terminal/";
@@ -46,10 +46,24 @@ function issueAfter(path: string): { workspaceId: string; number: number } | nul
   }
 }
 
+/** `<workspace id>/changes/<n>` after `/backlog/`: a local change (`L<n>`) as a page; anything else is no page. */
+function changeAfter(path: string): { workspaceId: string; number: number } | null {
+  const parts = path.slice(ISSUE.length).split("/");
+  if (parts.length !== 3 || !parts[0] || parts[1] !== "changes" || !/^[1-9]\d*$/.test(parts[2]!)) return null;
+  const number = Number(parts[2]);
+  if (!Number.isSafeInteger(number)) return null;
+  try {
+    return { workspaceId: decodeURIComponent(parts[0]), number };
+  } catch {
+    return null;
+  }
+}
+
 export function viewPath(v: View): string {
   if (v.name === "task") return `${TASK}${encodeURIComponent(v.id)}`;
   if (v.name === "terminal") return `${TERMINAL}${encodeURIComponent(v.workspaceId)}`;
   if (v.name === "issue") return `${ISSUE}${encodeURIComponent(v.workspaceId)}/${v.number}`;
+  if (v.name === "change") return `${ISSUE}${encodeURIComponent(v.workspaceId)}/changes/${v.number}`;
   if (v.name === "evals" && v.page) return `${INSIGHTS_PAGE}${encodeURIComponent(v.page)}`;
   return PATHS[v.name];
 }
@@ -66,6 +80,8 @@ export function viewFromPath(pathname: string): View | null {
     return workspaceId === null ? null : { name: "terminal", workspaceId };
   }
   if (path.startsWith(ISSUE)) {
+    const change = changeAfter(path);
+    if (change) return { name: "change", ...change };
     const issue = issueAfter(path);
     return issue === null ? null : { name: "issue", ...issue };
   }

@@ -58,12 +58,18 @@ export function askJobRows(ask: Pick<Ask, "conditions">, jobs: TaskOverview["job
     const job = id === undefined ? undefined : jobs.find((j) => j.id === Number(id));
     if (!job || rows.some((r) => r.key === c.key)) continue;
     const state = job.position !== null ? t(m.chainJobQueued, { n: job.position }) : jobStateWord(job.status);
-    const time = job.endedAt === null ? t(m.chainJobSince, { span: waitSpan(now - job.startedAt) }) : t(m.chainJobTook, { span: waitSpan(job.endedAt - job.startedAt) });
-    // the verdict is the Resources screen's: only `long` is said here (none and normal add nothing)
-    const long = job.verdict === "long" ? ` · ${t(common.resVerdictLong)}` : "";
-    rows.push({ key: c.key, text: `${t(m.chainJob, { kind: JOB_WORD[job.kind](), pr: job.pr })} · ${state} · ${time}${long}` });
+    rows.push({ key: c.key, text: `${t(m.chainJob, { kind: JOB_WORD[job.kind](), pr: job.pr })} · ${state}${jobTail(job, now)}` });
   }
   return rows;
+}
+
+/**
+ * A job's time and verdict, after its state: the time since it started, or how long it took once it ended (` · 開始から 7 分`,
+ * ` · 3 分かかった`), then ` · 普段の 2 倍より長い` when its verdict is `long` (the Resources screen's; none and normal add nothing).
+ */
+export function jobTail(job: { startedAt: number; endedAt: number | null; verdict: "none" | "normal" | "long" }, now: number): string {
+  const time = job.endedAt === null ? t(m.chainJobSince, { span: waitSpan(now - job.startedAt) }) : t(m.chainJobTook, { span: waitSpan(job.endedAt - job.startedAt) });
+  return ` · ${time}${job.verdict === "long" ? ` · ${t(common.resVerdictLong)}` : ""}`;
 }
 
 /** Where a step of the way opens: a Task of the app (its screen), or an Issue or PR (`issueLinkTarget`: the Issue's page in the app, a PR on GitHub). */
@@ -127,7 +133,7 @@ function stepRow(step: ChainStep, i: number, now: number, workspaceId: string | 
     }
     case "job": {
       const state = step.position !== null ? t(m.chainJobQueued, { n: step.position }) : jobStateWord(step.status);
-      return { key, text: `${t(m.chainJob, { kind: JOB_WORD[step.jobKind](), pr: step.pr })} · ${state}`, link: null, linkLabel: null };
+      return { key, text: `${t(m.chainJob, { kind: JOB_WORD[step.jobKind](), pr: step.pr })} · ${state}${jobTail({ startedAt: step.since, endedAt: step.endedAt, verdict: step.verdict }, now)}`, link: null, linkLabel: null };
     }
     case "holder":
       return { key, text: step.title ? t(m.chainHolderTask, { name: step.name, title: step.title }) : t(m.chainHolder, { name: step.name }), link: step.taskId ? { taskId: step.taskId } : null, linkLabel: step.taskId ? t(m.chainOpen) : null };

@@ -336,7 +336,7 @@ export const insights = msgs({
   stagesCount: { ja: "件数", en: "Count" },
   stagesExamples: { ja: "例（要望）", en: "Examples (requests)" },
   outPr: { ja: "PR #{n}", en: "PR #{n}" },
-  outChange: { ja: "変更 #{n}", en: "Change #{n}" },
+  outChange: { ja: "変更 L{n}", en: "Change L{n}" },
   outIssue: { ja: "Issue #{n}", en: "Issue #{n}" },
   outOpen: { ja: "未マージ", en: "open" },
   outMerged: { ja: "マージ済み", en: "merged" },

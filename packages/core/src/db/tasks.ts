@@ -183,6 +183,12 @@ export class TaskQueries extends GrantQueries {
     return r ? rowToTask(r) : null;
   }
 
+  /** The Tasks at work as IN_FLIGHT counts them (running / waiting), whatever Issue they work on: one read for a whole list of items. */
+  inFlightTaskIds(): Set<string> {
+    const rows = this.sqlite.query(`SELECT id FROM tasks WHERE status IN (${[...IN_FLIGHT].map(() => "?").join(", ")})`).all(...IN_FLIGHT) as Array<{ id: string }>;
+    return new Set(rows.map((r) => r.id));
+  }
+
   /** Whether Task `id` is at work: what `activeStageTask` counts, for one Task whatever Issue it works on. */
   taskAtWork(id: string): boolean {
     return !!this.sqlite.query(`SELECT 1 FROM tasks WHERE id = ? AND ${activeStage("dedupe")}`).get(id);

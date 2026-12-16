@@ -15,6 +15,8 @@ export const EMPTY_QUEUE: BacklogQueue = { enabled: false, concurrency: 1, items
 
 /** A row's identity: its number, or its local id while GitHub has not numbered it (`number` null). */
 const keyOf = (e: BacklogQueueEntry) => (e.number !== null ? `${e.workspaceId}#${e.number}` : `${e.workspaceId}#local:${e.localId}`);
+/** An `ended` record's key, as its row's: one that left before its number came is named by its `localId` until `numbered` numbers it. */
+const endedKey = (x: BacklogQueueEnded) => keyOf({ workspaceId: x.workspaceId, number: x.number === 0 && x.localId ? null : x.number, localId: x.localId });
 
 /** The stored queue; none, or a row that does not parse, reads as the empty, disabled queue. */
 export function readQueue(db: Db): BacklogQueue {
@@ -45,13 +47,23 @@ export function numbered(queue: BacklogQueue, numberOf: (e: BacklogQueueEntry) =
     came = true;
     return { ...e, number };
   });
-  return came ? { ...queue, items: unique(items) } : queue;
+  // a row that left before its number came is numbered too, so a row the person took out is found by its number after
+  const ended = queue.ended.map((x) => {
+    if (x.number !== 0 || !x.localId) return x;
+    const number = numberOf({ workspaceId: x.workspaceId, number: null, localId: x.localId });
+    if (number === null) return x;
+    came = true;
+    const { localId: _, ...rest } = x;
+    return { ...rest, number };
+  });
+  return came ? { ...queue, items: unique(items), ended } : queue;
 }
 
 const withEnded = (ended: BacklogQueueEnded[], add: BacklogQueueEnded[]): BacklogQueueEnded[] => [...add, ...ended].slice(0, ENDED_KEEP);
 
-/** A row's place in `ended`: a row still waiting for its number has `number` 0 there (its title tells it). */
-const endedOf = (e: BacklogQueueEntry): { workspaceId: string; number: number } => ({ workspaceId: e.workspaceId, number: e.number ?? 0 });
+/** A row's place in `ended`: a row still waiting for its number has `number` 0 there and its `localId` (`numbered` gives it the number). */
+const endedOf = (e: BacklogQueueEntry): { workspaceId: string; number: number; localId?: string } =>
+  e.number === null && e.localId ? { workspaceId: e.workspaceId, number: 0, localId: e.localId } : { workspaceId: e.workspaceId, number: e.number ?? 0 };
 
 /**
  * The queue with `place` applied. The named entries (each once; a queued one that `running` answers for stays where it
@@ -102,7 +114,7 @@ export function saveQueue(db: Db, input: BacklogQueueInput, titleOf: (e: Backlog
  * numbered it, else null with its `localId`). A row already queued stays where it is (`unique`). Read and written at
  * once, no wait between.
  */
-export function appendCreated(db: Db, entry: { workspaceId: string; number: number | null; localId: string }): BacklogQueue {
+export function appendCreated(db: Db, entry: { workspaceId: string; number: number | null; localId?: string }): BacklogQueue {
   const before = readQueue(db);
   const queue: BacklogQueue = { ...before, items: unique([...before.items, { ...entry, auto: true as const }]) };
   db.setSetting(QUEUE_KEY, queue);
@@ -112,6 +124,15 @@ export function appendCreated(db: Db, entry: { workspaceId: string; number: numb
 /** Whether an Issue the app made is one the queue takes at its end: a request or a PBI, neither a Task nor on hold. */
 export const entersQueueOnCreate = (labels: string[]): boolean =>
   (labels.includes("type:request") || labels.includes("type:pbi")) && !labels.includes("type:task") && !labels.includes(ON_HOLD_LABEL);
+
+/** Whether the queue holds this row already (its number, or its localId while GitHub has not numbered it). */
+export const queuedRow = (queue: BacklogQueue, e: BacklogQueueEntry): boolean => queue.items.some((x) => keyOf(x) === keyOf(e));
+
+/**
+ * Whether the person took this row out of the queue (`ended` as "removed"): an edit does not put it back, keyed as
+ * `withDerived` keys it. A row removed while it had no number is found by its localId, and by its number once `numbered` gave it one.
+ */
+export const takenOut = (queue: BacklogQueue, e: BacklogQueueEntry): boolean => queue.ended.some((x) => x.reason === "removed" && endedKey(x) === keyOf(e));
 
 /**
  * The queue without the PBIs closed since: an entry `closed` answers a title for goes to `ended` as "closed". Only what
@@ -141,7 +162,7 @@ export function pruneClosed(queue: BacklogQueue, closed: (e: BacklogQueueEntry) 
  */
 export function withDerived(queue: BacklogQueue, derivedOf: (e: BacklogQueueEntry) => { title: string; numbers: number[] } | null, now = Date.now()): BacklogQueue {
   const ended: BacklogQueueEnded[] = [];
-  const removed = new Set(queue.ended.filter((x) => x.reason === "removed").map(keyOf));
+  const removed = new Set(queue.ended.filter((x) => x.reason === "removed").map(endedKey));
   const items = unique(
     queue.items.flatMap((e) => {
       const d = derivedOf(e);

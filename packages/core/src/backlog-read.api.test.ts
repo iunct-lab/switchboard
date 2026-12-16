@@ -453,7 +453,7 @@ test("GET /api/backlog/:number?page=1: with GitHub out of reach it answers the s
   expect(detail.issue.body.length).toBeGreaterThan(0);
   expect(detail.fetchedAt).not.toBeNull();
   expect(detail.fields).toMatchObject({ Status: "In review" });
-  expect(Object.keys(detail.page!).sort()).toEqual(["children", "judgement", "pulls", "stageTasks"]);
+  expect(Object.keys(detail.page!).sort()).toEqual(["changes", "children", "judgement", "pulls", "stageTasks"]);
   expect(detail.page!.stageTasks.map((t) => [t.id, t.action])).toEqual([["tsk_new", "complete"], ["tsk_old", "check"]]);
   expect(detail.page!.children.length).toBe(detail.issue.subIssues.length);
   expect(detail.page!.children.length).toBeGreaterThan(0);

@@ -6,11 +6,10 @@
 import type { BacklogAction, BacklogItem, BacklogStage, WorkspaceMode } from "@switchboard/protocol";
 import { FLOW_LIMIT_FIELD, personWait } from "@switchboard/protocol";
 import { TERMINAL } from "./task-status.ts";
-import type { ProcessDef } from "./process-defs.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KNOWN_FAILURES_FILE, parseKnownFailures, type KnownFailure } from "../../../ops-kit/src/known-failures.ts";
-import { DIRECT_RETURNED_LABEL, chooseProcess, ACTION_FOR_STAGE, type Slot } from "./backlog-item.ts";
+import { DIRECT_RETURNED_LABEL, ACTION_FOR_STAGE, type Slot } from "./backlog-item.ts";
 import { isOverlapped } from "./backlog-overlap.ts";
 
 /** An entry of the known-failures registry this close to its last day (or past it) puts its Issue's PBIs before Priority. */
@@ -223,6 +222,15 @@ export function claimedLine(items: BacklogItem[], slot: Slot): string | null {
   return held.length ? `占有中: ${held.map((i) => `#${i.number}${i.claim!.taskId ? `（Task ${i.claim!.taskId}）` : ""}`).join(" ")}` : null;
 }
 
+/** The items the Task that created them still works on (`creatorTaskId`): an automatic start leaves them until that Task's turn ends. */
+export const creatorHeldIn = (items: BacklogItem[], slot: Slot) => items.filter((i) => inSlot(i, slot) && i.creatorTaskId !== null && !i.activeTaskId);
+
+/** The log line for `creatorHeldIn`; null when none. */
+export function creatorHeldLine(items: BacklogItem[], slot: Slot): string | null {
+  const held = creatorHeldIn(items, slot);
+  return held.length ? `起票した Task が動いている: ${held.map((i) => `#${i.number}（${i.creatorTaskId}）`).join(" ")}` : null;
+}
+
 /** The log line for `plannedResumeIn`, the time written by `fmt` (server passes `fmtTime` of ratelimit.ts, which the backlog's files do not import: ratelimit.ts imports backlog-gh.ts); null when none. */
 export function plannedResumeLine(items: BacklogItem[], slot: Slot, now: number, fmt: (at: number, now: number) => string): string | null {
   const held = plannedResumeIn(items, slot);
@@ -260,6 +268,25 @@ export function checkingLine(items: BacklogItem[], slot: Slot): string | null {
   return held.length ? `確認中: ${held.map((i) => `#${i.number}`).join(" ")}` : null;
 }
 
+/**
+ * An item a 推奨で進める question not yet confirmed keeps from being implemented on its own (`unconfirmed`, the question's
+ * Issue numbers): only its 実装 (`complete`) waits; closing it (`close`), the 計画 slot and a row's start button do not.
+ * backlog-next and the queue read it (`pickNext`); the resume after an answer holds the `complete` it starts the same way (server/asks.ts).
+ */
+export const heldByUnconfirmed = (i: BacklogItem) => i.unconfirmed.length > 0 && autoActionsOf(i)[0] === "complete";
+
+/** The items of the 実装 slot `heldByUnconfirmed` keeps from starting. */
+export const unconfirmedIn = (items: BacklogItem[], slot: Slot) => items.filter((i) => slot === "implement" && inSlot(i, slot) && heldByUnconfirmed(i) && !i.activeTaskId);
+
+/** The log line for `unconfirmedIn`; null when none. */
+export function unconfirmedLine(items: BacklogItem[], slot: Slot): string | null {
+  const held = unconfirmedIn(items, slot);
+  return held.length ? unconfirmedReason(held) : null;
+}
+
+/** The reason an automatic 実装 of these items waits: `推奨の確定待ち: #N（問い #M）`. */
+export const unconfirmedReason = (items: BacklogItem[]) => `推奨の確定待ち: ${items.map((i) => `#${i.number}（問い ${i.unconfirmed.map((n) => `#${n}`).join(" ")}）`).join(" ")}`;
+
 /** The items of a slot backlog-next leaves because it stopped the same way again (`stopHeld`). */
 export const unchangedIn = (items: BacklogItem[], slot: Slot) => items.filter((i) => inSlot(i, slot) && !i.activeTaskId && !isWaiting(i) && !isUnblocked(i) && stopHeld(i));
 
@@ -274,7 +301,7 @@ export const notGateHeld = (slot: Slot) => (i: BacklogItem) => !gateHeldIn([i], 
 export const GATE_LINE = "前回の開始から出来事が増えていない";
 /**
  * Whether a log line already names held item `i` on the gate's line: by the previous Task the start was held for, or the one
- * the item's `autoHeld` names (the line `leftLines` wrote; a request held both ways may name the other way's). Task ids
+ * the item's `autoHeld` names (the line `leftLines` wrote). Task ids
  * are unique, so a same-numbered item of another workspace, even one of the same name, is not taken for it.
  */
 export const onGateLine = (line: string, i: Pick<BacklogItem, "number" | "autoHeld">, previousTaskId: string) =>
@@ -289,11 +316,10 @@ export const isWaiting = (i: BacklogItem) => i.waits.some((w) => w.state !== "me
 /**
  * The stages an automatic start of the item can start, as `candidates` chooses: one in progress goes on with 実装 when
  * answered or unblocked, else is closed (閉じる) when its Tasks and checks are done (`closable`, as `candidates` picks 閉じる
- * for it), else 実装 again; a request starts direct or to-pbi by the
- * process definitions (`chooseProcess`), which the item does not carry, so both are named; [] = no stage starts by itself.
+ * for it), else 実装 again; a request starts in p0-pipeline (`to-pbi`), always; [] = no stage starts by itself.
  */
 export const autoActionsOf = (i: BacklogItem): BacklogAction[] =>
-  i.stage === "in-progress" ? [isAnswered(i) || isUnblocked(i) || !i.closable ? "complete" : "close"] : i.stage === "request" ? ["to-pbi", "direct"] : ACTION_FOR_STAGE[i.stage] ? [ACTION_FOR_STAGE[i.stage]!] : [];
+  i.stage === "in-progress" ? [isAnswered(i) || isUnblocked(i) || !i.closable ? "complete" : "close"] : i.stage === "request" ? ["to-pbi"] : ACTION_FOR_STAGE[i.stage] ? [ACTION_FOR_STAGE[i.stage]!] : [];
 
 /**
  * A Ready / in-progress PBI whose waits closed or became deferred, and whose next automatic start the gate does not hold
@@ -349,13 +375,13 @@ export const notResumed = (i: BacklogItem) => !isUnblocked(i) && (awaitingReply(
  * whose last stage Task ended asking the person, is left in any stage (`gateHeldIn`, `replyWaitingIn`).
  * An item labelled `on-hold` is left in every slot and stage (`onHoldIn`), and in no other reason's list.
  */
-export function pickNext(items: BacklogItem[], slot: Slot, order?: number[], flow?: FlowLimit, defs: ProcessDef[] = [], dueSoon: ReadonlySet<number> = new Set(), hold?: AllocationHold): Picked | null {
+export function pickNext(items: BacklogItem[], slot: Slot, order?: number[], flow?: FlowLimit, dueSoon: ReadonlySet<number> = new Set(), hold?: AllocationHold): Picked | null {
   // An 実装 (`complete`) that would touch what other work touches is not started; the next candidate goes instead
-  return candidates(items, slot, order, flow, defs, dueSoon, hold).find((c) => !(c.action === "complete" && isOverlapped(c.item))) ?? null;
+  return candidates(items, slot, order, flow, dueSoon, hold).find((c) => !(c.action === "complete" && isOverlapped(c.item))) ?? null;
 }
 
 /** The items of the 実装 slot backlog-next leaves for their files overlapping other work, or for that not being judged. */
-export const overlapIn = (items: BacklogItem[], slot: Slot, order?: number[], flow?: FlowLimit, hold?: AllocationHold) => candidates(items, slot, order, flow, [], new Set(), hold).filter((c) => c.action === "complete" && isOverlapped(c.item)).map((c) => c.item);
+export const overlapIn = (items: BacklogItem[], slot: Slot, order?: number[], flow?: FlowLimit, hold?: AllocationHold) => candidates(items, slot, order, flow, new Set(), hold).filter((c) => c.action === "complete" && isOverlapped(c.item)).map((c) => c.item);
 
 export type Picked = { item: BacklogItem; action: BacklogAction; resume?: true; reason?: string };
 
@@ -364,7 +390,7 @@ export type Picked = { item: BacklogItem; action: BacklogAction; resume?: true; 
  * backlog queue's numbers) a slot takes only the items in it, in the queue's order; what holds an item is judged as
  * without it.
  */
-function candidates(items: BacklogItem[], slot: Slot, order?: number[], flow?: FlowLimit, defs: ProcessDef[] = [], dueSoon: ReadonlySet<number> = new Set(), hold?: AllocationHold): Picked[] {
+function candidates(items: BacklogItem[], slot: Slot, order?: number[], flow?: FlowLimit, dueSoon: ReadonlySet<number> = new Set(), hold?: AllocationHold): Picked[] {
   const resumed = (i: BacklogItem) =>
     isAnswered(i) ? -4 : isUnblocked(i) ? -3 : i.stage !== "in-progress" ? null : i.closable ? -2 : isStalled(i) ? -1 : null;
   const first = (i: BacklogItem) => resumed(i) ?? 0;
@@ -375,7 +401,7 @@ function candidates(items: BacklogItem[], slot: Slot, order?: number[], flow?: F
   // a request a direct Task ran on is not made a PBI after it, whatever that Task came to — unless it came back (`direct-returned`);
   // one whose direct Task never started (queued at the limit, then its start cancelled) is picked again
   const flowHeld = new Set([...flowHeldIn(items, slot, flow), ...flowShareHeldIn(items, slot, hold), ...maintenanceHeldIn(items, slot, hold)]);
-  const open = items.filter((i) => !i.onHold && !flowHeld.has(i) && !i.activeTaskId && !i.claim && (i.lastTask?.action !== "direct" || !i.lastTask.started || i.labels.includes(DIRECT_RETURNED_LABEL)) && !isWaiting(i) && !notResumed(i) && (SLOT_STAGES[slot].includes(i.stage) || (slot === "implement" && resumed(i) !== null)));
+  const open = items.filter((i) => !i.onHold && !flowHeld.has(i) && !i.activeTaskId && (slot !== "implement" || !heldByUnconfirmed(i)) && !i.creatorTaskId && !i.claim && (i.lastTask?.action !== "direct" || !i.lastTask.started || i.labels.includes(DIRECT_RETURNED_LABEL)) && !isWaiting(i) && !notResumed(i) && (SLOT_STAGES[slot].includes(i.stage) || (slot === "implement" && resumed(i) !== null)));
   const queued = order ? (i: BacklogItem) => order.indexOf(i.number) : null;
   // The ones to finish first (`resumed`), then the PBIs of a known failure close to its end (`due`), then Priority, then not yet worked on, then the stage, then the oldest;
   // the queue's order instead when there is one
@@ -392,9 +418,9 @@ function candidates(items: BacklogItem[], slot: Slot, order?: number[], flow?: F
   );
   return ranked.map((item) => {
     const r = resumed(item);
-    // a request starts in the candidate its own criteria choose; the reason goes into the Task's provenance
-    const chosen = r === null && item.stage === "request" ? chooseProcess(item, defs) : null;
-    const action: BacklogAction = r !== null ? autoActionsOf(item)[0]! : chosen ? (chosen.process === "p1-direct" ? "direct" : "to-pbi") : ACTION_FOR_STAGE[item.stage]!;
-    return r === -1 ? { item, action, resume: true } : chosen ? { item, action, reason: chosen.reason } : { item, action };
+    // a request starts in p0-pipeline (`to-pbi`); the reason goes into the Task's provenance: `direct returned` when a direct Task sent it back, else `auto pipeline`
+    const reason = r === null && item.stage === "request" ? (item.labels.includes(DIRECT_RETURNED_LABEL) ? "direct returned" : "auto pipeline") : null;
+    const action: BacklogAction = r !== null ? autoActionsOf(item)[0]! : ACTION_FOR_STAGE[item.stage]!;
+    return r === -1 ? { item, action, resume: true } : reason ? { item, action, reason } : { item, action };
   });
 }

@@ -7,9 +7,9 @@ import { ChildTasks } from "./components/ChildTasks.tsx";
 
 const PBI = "https://github.com/o/r/issues/7967";
 const CHILDREN: BacklogIssuePage["children"] = [
-  { number: 11, title: "一つ目", state: "OPEN", status: "In progress", pulls: [{ number: 40, state: "OPEN" }] },
-  { number: 12, title: "二つ目", state: "CLOSED", status: null, pulls: [{ number: 41, state: "MERGED" }, { number: 42, state: "CLOSED" }] },
-  { number: 13, title: "三つ目", state: "OPEN", status: "Backlog", pulls: [] },
+  { number: 11, title: "一つ目", state: "OPEN", status: "In progress", pulls: [{ number: 40, state: "OPEN" }], changes: [] },
+  { number: 12, title: "二つ目", state: "CLOSED", status: null, pulls: [{ number: 41, state: "MERGED" }, { number: 42, state: "CLOSED" }], changes: [] },
+  { number: 13, title: "三つ目", state: "OPEN", status: "Backlog", pulls: [], changes: [] },
 ];
 
 test("childTaskRows: one row per child, the Status or the state, the PR's state word and its GitHub link", () => {

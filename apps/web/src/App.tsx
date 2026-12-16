@@ -32,6 +32,7 @@ import { ErrorRemedy } from "./components/ErrorRemedy.tsx";
 import { watchHealth } from "./healthWatch.ts";
 import { Backlog } from "./components/Backlog.tsx";
 import { IssuePage } from "./components/IssuePage.tsx";
+import { ChangePage } from "./components/ChangePage.tsx";
 import { Brief } from "./components/Brief.tsx";
 import { Home } from "./components/Home.tsx";
 import { workspaceRowId } from "./components/WorkspaceCard.tsx";
@@ -348,6 +349,7 @@ export function App() {
   }, [passkeyUrl]);
 
   const openIssue = useCallback((workspaceId: string, number: number) => setView({ name: "issue", workspaceId, number }), []);
+  const openChange = useCallback((workspaceId: string, number: number) => setView({ name: "change", workspaceId, number }), []);
   const openTask = useCallback((id: string) => setView({ name: "task", id }), []);
   // 評価をお願い: the Task with its Brief open at 自分の評価. The mark is read by the view effect below, which
   // otherwise closes the Brief on every view change.
@@ -654,7 +656,7 @@ export function App() {
             {t(app.insights)}
           </button>
           {backlogTab && (
-            <button className={view.name === "backlog" || view.name === "issue" ? "on" : ""} onClick={() => setView({ name: "backlog" })}>
+            <button className={view.name === "backlog" || view.name === "issue" || view.name === "change" ? "on" : ""} onClick={() => setView({ name: "backlog" })}>
               {t(app.backlog)}
             </button>
           )}
@@ -885,8 +887,9 @@ export function App() {
         })()}
         {view.name === "ledger" && <Ledger ledger={ledger} runners={health?.runners ?? []} onOpenTask={openTask} onOpenInsights={() => setView({ name: "evals" })} onError={setError} />}
         {view.name === "evals" && <Insights workspaces={workspaces} workspaceScope={scope} runners={health?.runners} onOpenTask={openTask} onRateTask={rateTask} onError={setError} rev={evalsAnyRev} onImprove={improveFromEvals} openReport={view.report} scope={view.artifacts ? "all" : "reports"} onScope={(s) => setView({ name: "evals", artifacts: s === "all" })} onOpenArtifact={(taskId, artifactId) => setView({ name: "task", id: taskId, artifact: artifactId })} page={view.page ?? null} onPage={(id) => setView({ name: "evals", page: id ?? undefined })} onPageGone={() => { replaceNext.current = true; setView({ name: "evals" }); }} />}
-        {view.name === "issue" && <IssuePage key={`${view.workspaceId}/${view.number}`} workspaceId={view.workspaceId} number={view.number} onBack={() => setView({ name: "backlog" })} onOpenTask={openTask} onOpenIssue={(workspaceId, number) => setView({ name: "issue", workspaceId, number })} />}
-        {view.name === "backlog" && <Backlog scope={scope} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} />}
+        {view.name === "issue" && <IssuePage key={`${view.workspaceId}/${view.number}`} workspaceId={view.workspaceId} number={view.number} onBack={() => setView({ name: "backlog" })} onOpenTask={openTask} onOpenIssue={(workspaceId, number) => setView({ name: "issue", workspaceId, number })} onOpenChange={openChange} />}
+        {view.name === "change" && <ChangePage key={`${view.workspaceId}/changes/${view.number}`} workspaceId={view.workspaceId} number={view.number} onBack={() => setView({ name: "backlog" })} />}
+        {view.name === "backlog" && <Backlog scope={scope} onError={setError} onStarted={(task) => { upsertTask(task); openTask(task.id); }} onOpenTask={openTask} onOpenSchedules={() => setView({ name: "schedules" })} onOpenChange={openChange} />}
         {view.name === "approvals" && (
           <Approvals
             scope={scope}

@@ -14,6 +14,7 @@ import { TURN_DONE } from "../task-status.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision, setAnswerHeads } from "../backlog-edit.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
+import { unconfirmedReason } from "../backlog-pick.ts";
 import { drainNote, promotionNote, tagCiNote, diskNote } from "../promotion.ts";
 import { AFTER_KEY, lastStopMark, reduceStops } from "../stops.ts";
 import { markUsual, usualWaits } from "../wait-usual.ts";
@@ -532,6 +533,9 @@ export const answerAsk = async (sc: Pick<ServerContext, "deviceAuths" | "current
   // an 実装 whose files other work touches is not started by an answer either, as backlog-next's pickNext leaves it;
   // one already running is the running answer below, not a refusal
   if (action === "complete" && !item.activeTaskId && isOverlapped(item)) return done({ state: "queued", reason: overlapLine([item]).join("・"), taskId: null, at });
+  // a 推奨で進める question still not confirmed holds an automatic 実装, as backlog-next's pickNext leaves it (the row's button still starts it)
+  // (the action this path starts, not the item's own automatic one: an answered closable PBI goes on with `complete` here)
+  if (action === "complete" && !item.activeTaskId && item.unconfirmed.length > 0) return done({ state: "queued", reason: unconfirmedReason([item]), taskId: null, at });
   // a Task holds the item with a claim: no stage starts from the answer, as backlog-next's pickNext leaves it (an answer's resume is automatic)
   if (item.claim && !item.activeTaskId) return done({ state: "queued", reason: `占有中${item.claim.taskId ? `（Task ${item.claim.taskId}）` : ""}`, taskId: null, at });
   const r = await sc.startStage({ ws, meta: meta ?? ws, item, action, auto: true });
@@ -612,8 +616,8 @@ export const submitAnswer = async (sc: Pick<ServerContext, "db" | "nowOf" | "ans
 
 /**
  * 「全部推奨のままで確定」 of one Workspace: each of its open questions the work went on from gets its confirmation
- * (`## 回答` on its own Issue), through the same answer as one pressed alone. Nothing new is let through — the work
- * already went on with these — so one press may confirm them all; a question that waits, an approval or a stop is never
+ * (`## 回答` on its own Issue), through the same answer as one pressed alone. The planning already went on with these; what a
+ * press lets through is only the 実装 (and a close) that waited for the confirmation, at the next firing — so one press may confirm them all; a question that waits, an approval or a stop is never
  * among them. One without a recommendation, or whose write is refused, stays open. A resend finds none left.
  * `shown`: the ids of the questions the person's screen listed when they pressed. Only those are confirmed: a question
  * that came up after the screen was drawn (a new id — the id carries the question's time) was not seen, and stays open.

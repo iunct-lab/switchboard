@@ -103,7 +103,7 @@ export function blockersOf(input: { waits: BacklogItem["waits"]; stops: StopSumm
 }
 
 /** Why an answer on an item on hold does not go on by itself. */
-export const ON_HOLD_RESUME = "保留中（on-hold を外すと次の定期実行で再開）";
+export const ON_HOLD_RESUME = "保留中（on-hold を外すと再開。キューにあればキューの順で）";
 
 /**
  * How an Issue's answer goes on: through the stage Task created after it — running, or failed when it ended in error

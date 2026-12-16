@@ -10,11 +10,12 @@ import { answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIs
 import { askWithdrawnPrereqs, mergePrereqs, prereqOf } from "./backlog-waits.ts";
 import { isUnblocked, overlapIn, pickNext, heldIn, autoActionsOf, flowCounted, notResumed } from "./backlog-pick.ts";
 import { withStageTask, readStoredBacklog, readStoredIssue, readStoredPull, readStoredRecords, workspaceSyncOf } from "./backlog-stored.ts";
+import { withActive } from "./server/backlog-read.ts";
 import { asksFromBacklog } from "./asks.ts";
 import { overlapLine, turnWorks } from "./backlog-overlap.ts";
 import { readOthers, storedMaterial } from "../../../scripts/parallel-guard.ts";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
-import { appAnswered } from "./answers-harness.ts";
+import { appAnswered, appWrote } from "./answers-harness.ts";
 
 // The backlog read from what the last import stored: no GitHub involved — readStoredBacklog takes no gh at all.
 
@@ -1106,15 +1107,17 @@ describe("questions the work goes on from with their recommendation", () => {
   const checkout = () => { mkdirSync(join(dir, "checkout", "src"), { recursive: true }); return join(dir, "checkout"); };
   const read = (ws: { id: string; name: string; path: string }) => readStoredBacklog(db, { ...ws, path: checkout() }, { now: NOW });
 
-  test("pickNext: an item with only a proceeding question (no label) is a candidate and is not asked as a waiting decision; one with a question that waits (labelled) is not picked", () => {
+  test("pickNext: an item with only a proceeding question (no label) is not asked as a waiting decision and is held from 実装 while the recommendation is unconfirmed; one with a question that waits (labelled) is not picked", () => {
     const ws = imported([
       issue(1, ["type:pbi"], { subIssues: [901, 902] }), item(1, { Status: "Ready", Priority: "P1" }), comment(1, "c1", GO, "2026-10-05T00:00:00Z"),
       issue(2, ["type:pbi", "needs-decision"]), item(2, { Status: "Ready", Priority: "P0" }), comment(2, "c2", WAIT, "2026-10-05T00:00:00Z"),
     ]);
     const b = read(ws);
     expect(Object.fromEntries(b.items.map((i) => [i.number, i.stage]))).toEqual({ 1: "ready", 2: "needs-decision" });
-    expect(pickNext(b.items, "implement")?.item.number).toBe(1);
-    expect(b.proceeding).toEqual([{ workspaceId: ws.id, workspaceName: "app", issue: { number: 1, url: "https://github.com/acme/app/issues/1" }, pbi: { number: 1, title: "#1", url: "https://github.com/acme/app/issues/1", open: true }, body: GO, at: "2026-10-05T00:00:00Z", answer: null, closedAt: null }]);
+    // the recommendation is not confirmed yet: the 実装 slot does not take it (`unconfirmed`); the labelled one waits as before
+    expect(pickNext(b.items, "implement")).toBeNull();
+    expect(b.items.find((i) => i.number === 1)?.unconfirmed).toEqual([1]);
+    expect(b.proceeding).toEqual([{ workspaceId: ws.id, workspaceName: "app", issue: { number: 1, url: "https://github.com/acme/app/issues/1" }, pbi: { number: 1, title: "#1", url: "https://github.com/acme/app/issues/1", open: true }, body: GO, at: "2026-10-05T00:00:00Z", answer: null, closedAt: null, recorded: false }]);
   });
 
   test("a Task's question belongs to its parent PBI, closed Tasks too; a PBI closed within the day is listed as closed, one closed earlier is not; the newest question of a labelled Issue is the waiting one", () => {
@@ -1166,6 +1169,58 @@ describe("questions the work goes on from with their recommendation", () => {
     expect(b.proceeding).toMatchObject([{ issue: { number: 7 }, answer: { at: "2026-10-05T12:00:00Z" } }]);
     // answered more than a day ago: no longer listed
     expect(readStoredBacklog(db, ws, { now: NOW + 2 * 86_400_000 }).proceeding).toEqual([]);
+  });
+
+  test("unconfirmed: an unanswered question holds its PBI, the request the PBI came from, and a Task's question its parent PBI; a `## 回答` the app did not write holds on, the app's own answer releases", () => {
+    const ws = imported([
+      // a request asked on directly: its PBI (from the request) and the request itself are held
+      issue(20, ["type:request"]), comment(20, "q20", GO, "2026-10-05T00:00:00Z"),
+      issue(21, ["type:pbi"], { body: "## 元要望\n#20 の要望\n" }), item(21, { Status: "Ready" }),
+      // a question on a Task of a PBI holds the PBI
+      issue(23, ["type:pbi"], { subIssues: [231] }), item(23, { Status: "Ready" }), issue(231, ["type:task"], { parent: 23 }), comment(231, "q231", GO, "2026-10-04T00:00:00Z"),
+      // a question on a PBI, answered on GitHub by hand: not an answer the app wrote, so it still holds
+      issue(27, ["type:pbi"]), item(27, { Status: "Ready" }), comment(27, "q27", GO, "2026-10-04T00:00:00Z"), comment(27, "a27", "## 回答\n\nB で", "2026-10-05T01:00:00Z"),
+    ]);
+    expect(Object.fromEntries(read(ws).items.map((i) => [i.number, i.unconfirmed]))).toEqual({ 20: [20], 21: [20], 23: [231], 27: [27] });
+    // the app's own answer to that question releases it (the PBI and the request it came from keep the others' holds)
+    appAnswered(db, SOURCE);
+    expect(Object.fromEntries(read(ws).items.map((i) => [i.number, i.unconfirmed]))).toEqual({ 20: [20], 21: [20], 23: [231], 27: [] });
+  });
+
+  test("unconfirmed: a closed PBI's question holds nothing, and a PBI with no question holds nothing", () => {
+    const ws = imported([
+      issue(28, ["type:pbi"], { state: "CLOSED", closedAt: "2026-10-05T12:00:00Z" }), comment(28, "q28", GO, "2026-10-04T00:00:00Z"),
+      issue(29, ["type:pbi"]), item(29, { Status: "Ready" }),
+    ]);
+    expect(read(ws).items.map((i) => [i.number, i.unconfirmed])).toEqual([[29, []]]);
+  });
+
+  test("a question the app wrote is on record: the view marks it and its PBI holds it as recorded; one put on the service by hand is not", () => {
+    const ws = imported([
+      issue(40, ["type:pbi"]), item(40, { Status: "Ready" }), comment(40, "q40", GO, "2026-10-05T00:00:00Z"),
+      issue(41, ["type:pbi"]), item(41, { Status: "Ready" }), comment(41, "q41", GO, "2026-10-05T00:00:00Z"),
+    ]);
+    appWrote(db, SOURCE, "## 判断待ち", (id) => id === "q40");
+    const b = read(ws);
+    const asked = (n: number) => b.proceeding!.find((q) => q.issue.number === n);
+    expect(asked(40)?.recorded).toBe(true);
+    expect(asked(41)?.recorded).toBe(false);
+    expect(Object.fromEntries(b.items.map((i) => [i.number, [i.unconfirmed, i.unconfirmedRecorded]]))).toEqual({ 40: [[40], [40]], 41: [[41], []] });
+    expect(readStoredIssue(db, ws, 40)?.comments.find((c) => c.id === "q40")).toMatchObject({ recordedQuestion: true });
+    expect(readStoredIssue(db, ws, 41)?.comments.find((c) => c.id === "q41")?.recordedQuestion).toBeUndefined();
+  });
+
+  test("a question the app wrote and someone rewrote on the service is no longer on record: no mark, not held as recorded", () => {
+    const rows = (body: string) => [issue(40, ["type:pbi"]), item(40, { Status: "Ready" }), comment(40, "q40", body, "2026-10-05T00:00:00Z")];
+    const ws = imported(rows(GO));
+    appWrote(db, SOURCE, "## 判断待ち");
+    expect(read(ws).items[0]?.unconfirmedRecorded).toEqual([40]);
+    db.putBacklogSnapshot(SOURCE, { records: rows(GO.replace("**推奨**:", "**推奨**: B — 書き換えた。元は")), cursor: null, syncedAt: Date.now() });
+    const b = read(ws);
+    expect(b.proceeding!.find((q) => q.issue.number === 40)?.recorded).toBe(false);
+    // still held from starting on its own (the hold counts any question), but not named to the planning stages
+    expect([b.items[0]?.unconfirmed, b.items[0]?.unconfirmedRecorded]).toEqual([[40], []]);
+    expect(readStoredIssue(db, ws, 40)?.comments.find((c) => c.id === "q40")?.recordedQuestion).toBeUndefined();
   });
 
   test("answerStoredDecision takes the label off only where it is on", () => {
@@ -1296,17 +1351,13 @@ describe("autoHeld is the gate's answer", () => {
     expect(picked.action).toBe("complete");
     expect(answered.autoHeld).toEqual(((h) => h && { ...h, action: picked.action })(autoHeldOf({ db }, ws as never, answered, picked.action)));
     expect(answered.events).toEqual([]);
-    // a request starts direct or to-pbi by the process definitions, which the item does not have: it is held only when
-    // both ways are held, so it is never left out of a start the chosen way lets go (the start asks the gate for that way)
+    // a request starts in p0-pipeline (`to-pbi`) by itself, the only way the sweep has: a direct Task (the button's) does not hold it
     const req = readStoredBacklog(db, ws).items.find((i) => i.number === 6)!;
-    const direct = [{ id: "p1-direct", auto: {} }] as never;
     task(ws, "t_direct", 6, "direct", true, 1000);
     const one = withStageTask(db, { ...req, events: [] });
     expect(one.autoHeld).toBeNull();
-    expect(pickNext([one], "plan", undefined, undefined, direct)!.action).toBe("direct");
-    expect(autoHeldOf({ db }, ws as never, one, "direct")).toEqual({ previousTaskId: "t_direct" });
-    expect(pickNext([one], "plan")!.action).toBe("to-pbi");
     expect(autoHeldOf({ db }, ws as never, one, "to-pbi")).toBeNull();
+    expect(pickNext([one], "plan")!.action).toBe("to-pbi");
     task(ws, "t_topbi", 6, "to-pbi", true, 1100);
     expect(withStageTask(db, { ...req, events: [] }).autoHeld).toMatchObject({ previousTaskId: expect.any(String) });
   });
@@ -1366,4 +1417,35 @@ test("createdInApp: an Issue the app created is matched by its local id too, whi
   const { localId } = createStoredIssue(db, SOURCE, { title: "made here, numbered first", body: "", labels: ["type:pbi"], milestone: null, parent: null, fields: null });
   db.setBacklogOperationResult(localId, { status: "pending", record: { externalId: `local:${localId}`, remote: issue(78, ["type:pbi"]).remote } });
   expect(byNumber(ws)[78]).toMatchObject({ createdInApp: true });
+});
+
+describe("createdBy and creatorTaskId: the Task that asked for the create, while that Task works", () => {
+  test("an Issue created by a Task is held while that Task runs, and let go once it is idle; an Issue made on the screen has no creator", () => {
+    const ws = imported([]);
+    // the creating Task: a stage Task row, running
+    const maker = "t_80_2026-12-16T00:00:00Z";
+    endedStage(ws, 80, "2026-12-16T00:00:00Z", "2026-12-16T00:01:00Z");
+    db.updateTask(maker, { status: "running" });
+    const made = (title: string, by: string | null) => {
+      const { localId } = createStoredIssue(db, SOURCE, { title, body: "", labels: ["type:pbi"], milestone: null, parent: null, fields: null }, Date.now(), by);
+      return localId;
+    };
+    const byTask = made("made by a task", maker);
+    db.setBacklogOperationResult(byTask, { status: "pending", record: { externalId: `local:${byTask}`, remote: issue(78, ["type:pbi"]).remote } });
+    // a Task id with no Task on record: not held
+    const byGone = made("made by a task that is gone", "t_gone");
+    db.setBacklogOperationResult(byGone, { status: "pending", record: { externalId: `local:${byGone}`, remote: issue(79, ["type:pbi"]).remote } });
+    const onScreen = made("made on the screen", null);
+    db.setBacklogOperationResult(onScreen, { status: "pending", record: { externalId: `local:${onScreen}`, remote: issue(81, ["type:pbi"]).remote } });
+    // the read of the server: withActive puts creatorTaskId on the items whose creating Task is at work
+    const read = (n: number) => withActive({ db, activeStageTask: () => null, mockupsOf: () => [] } as never, { fetchedAt: 0, items: readStoredBacklog(db, ws).items, errors: [], changes: [], syncs: [] }).items.find((i) => i.number === n)!;
+    expect(byNumber(ws)[78]).toMatchObject({ createdInApp: true, createdBy: maker });
+    expect(byNumber(ws)[81]).toMatchObject({ createdInApp: true, createdBy: null });
+    expect(read(78)).toMatchObject({ creatorTaskId: maker });
+    expect(read(79)).toMatchObject({ createdBy: "t_gone", creatorTaskId: null });
+    expect(read(81)).toMatchObject({ creatorTaskId: null });
+    // its turn is over: let go
+    db.updateTask(maker, { status: "idle" });
+    expect(read(78)).toMatchObject({ creatorTaskId: null });
+  });
 });

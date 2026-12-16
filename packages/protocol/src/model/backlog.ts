@@ -37,6 +37,8 @@ export const ProceedingQuestion = z.object({
   at: z.string(),
   answer: z.object({ at: z.string(), body: z.string() }).nullable(),
   closedAt: z.string().nullable(),
+  /** The app wrote the question (a `## 判断待ち` on its record), not a comment somebody put on the service. */
+  recorded: z.boolean(),
 });
 export type ProceedingQuestion = z.infer<typeof ProceedingQuestion>;
 
@@ -136,6 +138,13 @@ export const BacklogItem = z.object({
    * a Task's `ops-kit backlog create`); false for an Issue that came in from GitHub. Read from the app's record, not from the Issue.
    */
   createdInApp: z.boolean().default(false),
+  /** The Task that asked for the create (the create operation's `task_id`, a proof of the Task's); null when none, or the person made it on the screen. */
+  createdBy: z.string().nullable(),
+  /**
+   * `createdBy` while that Task is running / waiting (IN_FLIGHT); null otherwise. An automatic start leaves the item while it is set
+   * (the Task's turn may still add to it); `withActive` sets it.
+   */
+  creatorTaskId: z.string().nullable(),
   stage: BacklogStage,
   /** Project fields; null when the Issue is not in the Project or the field is unset. */
   priority: z.string().nullable(),
@@ -159,6 +168,14 @@ export const BacklogItem = z.object({
   answeredAt: z.string().nullable(),
   /** The `## 保留` newer than the item's `## 判断待ち`, on the Issue asked on; null when none (or not needs-decision). */
   heldAt: z.string().nullable(),
+  /**
+   * The Issue numbers of the unanswered 推奨で進める questions that keep this item's implementation from starting on its own
+   * (the PBI's own, its Tasks', and the request's when the PBI came from it); [] = none. Read from the stored comments, so a
+   * question the app has no record of counts. A row's start button is not held by it.
+   */
+  unconfirmed: z.array(z.number()),
+  /** The part of `unconfirmed` whose question the app has on record (it wrote the `## 判断待ち` itself); [] = none. */
+  unconfirmedRecorded: z.array(z.number()),
   /** A running / waiting stage Task started for this Issue (its title starts with "#<number> "); null when none. */
   activeTaskId: z.string().nullable(),
   /** The Project's Status by name (In progress / In review / …); null when the Issue is not in the Project or it is unset. */
@@ -233,10 +250,6 @@ export const BacklogItem = z.object({
   claim: z.object({ taskId: z.string().nullable() }).nullable(),
   /** Carries the `flow-improvement` label. */
   flow: z.boolean(),
-  /** The length of the Issue's body in characters: what a process definition's `auto.maxBodyChars` compares when `requestChars` is null. */
-  bodyChars: z.number().int().min(0),
-  /** The length of the `## 要望` section's text (fence lines left out), what `auto.maxBodyChars` compares first; null = the Issue has no such section, or it holds no words (the body's length is used). */
-  requestChars: z.number().int().min(0).nullable(),
   /** The Project's Kind field (feature / bug / deps …) by name; null when unset or not in the Project. */
   kind: z.string().nullable(),
   /** Who said a request's words: the `- 誰の言葉:` line of its `## 出典` (fences left out); null = no such line, or none of the three values. */
@@ -354,7 +367,8 @@ export const BacklogQueueEntry = z
 export type BacklogQueueEntry = z.infer<typeof BacklogQueueEntry>;
 
 /** An item (PBI or request) that left the queue: closed on GitHub, taken out by the person, or a request that gave its place to the PBIs made from it ("derived"). The newest 20 are kept. */
-export const BacklogQueueEnded = z.object({ workspaceId: z.string(), number: z.number(), title: z.string(), at: z.number(), reason: z.enum(["closed", "removed", "derived"]) });
+/** A row that left the queue. `number` 0 = it left before GitHub numbered it; `localId` then names it until the number comes (`numbered`). */
+export const BacklogQueueEnded = z.object({ workspaceId: z.string(), number: z.number(), localId: z.string().optional(), title: z.string(), at: z.number(), reason: z.enum(["closed", "removed", "derived"]) });
 export type BacklogQueueEnded = z.infer<typeof BacklogQueueEnded>;
 
 /** How many of the queue's implementation Tasks may run at once: the same range as the run slots (`Settings.maxRunners`, `MaxRunners`). */
@@ -440,6 +454,8 @@ export const Backlog = z.object({
     workspaceId: z.string(), number: z.number(), title: z.string(), state: z.enum(["OPEN", "CLOSED"]),
     head: z.string(), base: z.string(), mergeCommit: z.string().nullable(), mergedAt: z.string().nullable(), updatedAt: z.string(),
     pr: z.number().nullable(), reportedAt: z.string().nullable(),
+    /** The Tasks it closes as the app links them (`shownChangeTasks`: stored `type:task` Issues, not changes); a change that names none is []. */
+    tasks: z.array(z.number()),
   })).default([]),
   /** Each workspace's sync: an import under way, and when the last complete one was stored (null = never). */
   syncs: z.array(z.object({

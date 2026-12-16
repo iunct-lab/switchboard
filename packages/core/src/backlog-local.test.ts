@@ -426,7 +426,7 @@ test("a local change: made, numbered with the Issues, commented, read with its t
   // an Issue is no change
   expect((await view(ws, 1)).changeRefs).toBeNull();
   const list = (await (await fetch(`${base}/api/backlog`)).json()) as Backlog;
-  expect(list.changes).toEqual([{ workspaceId: ws.id, number: 2, title: "Task 9 の変更", state: "OPEN", head: "sb/9-x", base: "main", mergeCommit: null, mergedAt: null, updatedAt: expect.any(String), pr: null, reportedAt: null }]);
+  expect(list.changes).toEqual([{ workspaceId: ws.id, number: 2, title: "Task 9 の変更", state: "OPEN", head: "sb/9-x", base: "main", mergeCommit: null, mergedAt: null, updatedAt: expect.any(String), pr: null, reportedAt: null, tasks: [] }]);
   // a workspace without PRs has none to stand in for
   expect((await create(ws, { title: "x", change: { head: "sb/9-x", base: "main", pr: 3 } })).status).toBe(422);
   // a branch not there is 422, a second open change of the same branch 409, head = base 422
@@ -664,3 +664,28 @@ test("a repository with no ops.config.json takes the choices of the settings kep
   expect((await create(gh, { title: "y", fields: { Phase: "Phase 9" } })).status).toBe(422);
 });
 
+
+test("a change's page: its Tasks with their PBI and its diff; the PBI's child row and the Task's page name the change; diff alone is 400", async () => {
+  const { base, local, create } = await boot();
+  const ws = await local();
+  gitRepo(ws.path);
+  expect((await create(ws, { title: "PBI: a", labels: ["type:pbi"] })).body.number).toBe(1);
+  expect((await create(ws, { title: "Task: b", labels: ["type:task"], parent: 1 })).body.number).toBe(2);
+  // the change closes Task 2 by its body; its branch sb/9-x would name Task 9, which is not here
+  expect((await create(ws, { title: "Task 2 の変更", body: "Backlog-Task: 2", change: { head: "sb/9-x", base: "main" } })).body.number).toBe(3);
+  const get = async (ref: number, query: string) => (await fetch(`${base}/api/backlog/${ref}?workspaceId=${ws.id}${query}`));
+  // the change: its Task with the PBI above it, and the diff of its branch against main
+  const changed = (await (await get(3, "&change=1&diff=1")).json()) as BacklogIssueDetail;
+  expect(changed.changeTasks).toEqual([{ number: 2, title: "Task: b", parent: 1 }]);
+  expect(changed.diff).toMatchObject({ error: null, files: [{ path: "b.txt", oldPath: null, additions: 1, deletions: 0, folded: false }] });
+  // without change=1 the diff is not read; diff=1 alone is 400
+  const plain = (await (await get(3, "&change=1")).json()) as BacklogIssueDetail;
+  expect(plain.diff).toBeNull();
+  expect((await get(3, "&diff=1")).status).toBe(400);
+  // the Task's page names the change, the PBI's child row names it too
+  const task = (await (await get(2, "&page=1")).json()) as BacklogIssueDetail;
+  expect(task.page!.changes).toEqual([{ number: 3, state: "OPEN", merged: false }]);
+  const pbi = (await (await get(1, "&page=1")).json()) as BacklogIssueDetail;
+  expect(pbi.page!.changes).toEqual([]);
+  expect(pbi.page!.children.map((c) => [c.number, c.changes])).toEqual([[2, [{ number: 3, state: "OPEN", merged: false }]]]);
+});
