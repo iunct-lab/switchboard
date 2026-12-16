@@ -158,13 +158,21 @@ function typicalFromHistory(home: string): Medians {
   return typical;
 }
 
+/**
+ * A run's verdict against the finished runs of its own kind in the history of `home` (the one rule of `verdict`), at `now`.
+ * The history's medians are read through the same memo as the resources screen, so a call per run costs one `stat` when unchanged.
+ */
+export function runVerdict(home: string, run: { name: string; startedAt: string }, now: number): RunVerdict {
+  // the verdict compares with the run's own kind only (`typicalFor` may give a similar run's median)
+  return verdict(now - Date.parse(run.startedAt), typicalFromHistory(home).kinds.get(runKind(run.name)));
+}
+
 export function opsResources(db: Db, opts: { home: string; procRoot?: string; now?: number; queueWait?: () => "slot" | "memory" | "promotion" | null }): OpsResources {
   const heavy = readHeavyState(opts.home);
   const { kinds, similar } = typicalFromHistory(opts.home);
   const now = opts.now ?? Date.now();
   const of = (name: string) => typicalFor(kinds, similar, name);
-  // the verdict compares with the run's own kind only (`typicalFor` may give a similar run's median)
-  const ownVerdict = (r: { name: string; startedAt: string }) => verdict(now - Date.parse(r.startedAt), kinds.get(runKind(r.name)));
+  const ownVerdict = (r: { name: string; startedAt: string }) => runVerdict(opts.home, r, now);
   const mem = readMemInfo(opts.procRoot);
   const latest = db.sqlite.query("SELECT MAX(ts) AS ts FROM ops_load_groups").get() as { ts: number | null } | null;
   const rows = latest?.ts

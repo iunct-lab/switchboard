@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogIssueData, BacklogSource, Task, TaskOverview } from "@switchboard/protocol";
@@ -212,11 +213,41 @@ test("jobs: 開いた停止の条件 job#N の仕事の今の状態が仕事の�
   // the stop's own sentence says the job is still running: the state is the jobs table's
   const stop = StopReport.parse({ id: "s1", op: "wait", target: "job", reason: "depends", evidence: `job#${job.id} で進行中`, state: "waiting", conditions: [{ key: `job#${job.id}`, value: "done", met: false }, { key: "job#99999", value: "done", met: false }] });
   expect(core.tasks.recordStop("tsk_jobwait", stop, "runner")).toMatchObject({ ok: true });
-  expect((await overview("tsk_jobwait")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", startedAt: 1000, endedAt: 5000, position: null }]);
+  expect((await overview("tsk_jobwait")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", startedAt: 1000, endedAt: 5000, position: null, verdict: "none" }]);
   expect((await overview("tsk_plain")).jobs).toEqual([]);
   // a stop that ran out of retries is still a question on 「いま」: its job is shown too
   core.db.insertTask(mkTask("tsk_jobexhausted", ws, null));
   const spent = StopReport.parse({ id: "s2", op: "wait", target: "job", reason: "depends", evidence: "retries spent", state: "exhausted", conditions: [{ key: `job#${job.id}`, value: "done", met: false }] });
   expect(core.tasks.recordStop("tsk_jobexhausted", spent, "runner")).toMatchObject({ ok: true });
-  expect((await overview("tsk_jobexhausted")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", startedAt: 1000, endedAt: 5000, position: null }]);
+  expect((await overview("tsk_jobexhausted")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", startedAt: 1000, endedAt: 5000, position: null, verdict: "none" }]);
+});
+
+test("jobs: a running job past twice its kind's median is verdict long, read from the heavy history under the home folder", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchboard-overview-home-"));
+  const home = process.env.HOME;
+  process.env.HOME = dir;
+  // Bun's homedir() does not follow a change of HOME within the process, so the route's home (homedir()) is the temp folder by a spy
+  const homeSpy = spyOn(os, "homedir").mockReturnValue(dir);
+  try {
+    const state = join(dir, ".local", "state", "ops-kit", "heavy");
+    mkdirSync(state, { recursive: true });
+    const at = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    // three finished `review codex` runs of one minute each: the median is one minute, so past two minutes a run is long
+    const entry = (i: number) => JSON.stringify({ name: "review codex", taskId: null, queuedAt: iso(at - 86_400_000 + i), startedAt: iso(at - 86_400_000 + i), endedAt: iso(at - 86_400_000 + i + 60_000), exitCode: 0 });
+    writeFileSync(join(state, "history.jsonl"), `${[0, 1, 2].map(entry).join("\n")}\n`);
+    const ws = core.db.getTask("tsk_stage")!.workspaceId;
+    core.db.insertTask(mkTask("tsk_jobrun", ws, null));
+    const job = core.db.insertJob({ kind: "review", taskId: "tsk_jobrun", pr: 4, runner: "codex", cwd: "/x", startedAt: at - 5 * 60_000, repo: "acme/overview", head: null, as: null, kinds: [] });
+    // its run holds a slot, started five minutes ago by a live process (this test), for the same Task
+    writeFileSync(join(state, "slot-0.json"), JSON.stringify({ pid: process.pid, name: "review codex", cwd: "/x", taskId: "tsk_jobrun", queuedAt: iso(at - 5 * 60_000), startedAt: iso(at - 5 * 60_000), token: "jobrun" }));
+    const stop = StopReport.parse({ id: "s3", op: "wait", target: "job", reason: "depends", evidence: `job#${job.id} で進行中`, state: "waiting", conditions: [{ key: `job#${job.id}`, value: "done", met: false }] });
+    expect(core.tasks.recordStop("tsk_jobrun", stop, "runner")).toMatchObject({ ok: true });
+    expect((await overview("tsk_jobrun")).jobs).toMatchObject([{ id: job.id, status: "running", verdict: "long" }]);
+  } finally {
+    homeSpy.mockRestore();
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -36,8 +36,8 @@ export interface ChainFacts {
   /** The stored PBI of an Issue or a Task number (a Task: its parent); null = none is stored. */
   pbiOf(workspaceId: string | null, n: number): ChainPbi | null;
   jobOf(id: number): Job | null;
-  /** null = the slots' state cannot be read; the way then shows no place in line rather than failing. */
-  heavy(): { running: HeavyRun[]; waiting: HeavyWait[] } | null;
+  /** null = the slots' state cannot be read; the way then shows no place in line rather than failing. `beside` = the runs without a slot (`--memory-only`). */
+  heavy(): { running: HeavyRun[]; beside: HeavyRun[]; waiting: HeavyWait[] } | null;
 }
 
 /** The job kinds' names in the heavy slots' runs: a recheck is a review. */
@@ -60,6 +60,29 @@ export function jobPlace(job: Job, facts: Pick<ChainFacts, "heavy">): number | n
   const queue = heavy.waiting.filter((q) => !q.memoryOnly).sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
   const at = queue.findIndex(mine);
   return at < 0 ? null : at + 1;
+}
+
+/**
+ * A running job's run: the entries of the slots (`running`, `beside`) and the waiters that match the job by `jobPlace`'s rule
+ * (its Task and its kind's name), and for a review or a recheck also its runner (the run is named `review <runner>`, so two reviews of
+ * one Task by different runners are told apart; a review with no runner named matches both). The run is returned only when exactly one
+ * entry matches and it holds a slot or runs beside them. A waiter among the matches, or more than one match, gives null: the row
+ * shows no verdict then, since no one run can be said to be this job's. null also when the job is not running or the slots' state cannot be read.
+ */
+export function jobRun(job: Job, facts: Pick<ChainFacts, "heavy">): HeavyRun | null {
+  if (job.status !== "running") return null;
+  const heavy = facts.heavy();
+  if (!heavy) return null;
+  const review = job.kind === "review" || job.kind === "recheck";
+  const mine = (name: string, taskId: string | null) =>
+    taskId === job.taskId && (review && job.runner ? runKind(name) === `review ${job.runner}` : runKind(name).startsWith(slotName(job.kind)));
+  const entries: Array<{ name: string; taskId: string | null; run: HeavyRun | null }> = [
+    ...heavy.running.map((r) => ({ name: r.name, taskId: r.taskId, run: r })),
+    ...heavy.beside.map((r) => ({ name: r.name, taskId: r.taskId, run: r })),
+    ...heavy.waiting.map((w) => ({ name: w.name, taskId: w.taskId, run: null })),
+  ];
+  const hits = entries.filter((e) => mine(e.name, e.taskId));
+  return hits.length === 1 ? hits[0]!.run : null;
 }
 
 /**
@@ -175,7 +198,7 @@ export function pbiHoldOf(db: Db, task: Task, now = Date.now()): { pbi: number; 
  * `ownerPbiOf`); of an Issue, the Issue or its parent.
  */
 export function chainFactsOf(db: Db, home = homedir()): ChainFacts {
-  let heavy: { running: HeavyRun[]; waiting: HeavyWait[] } | null | undefined;
+  let heavy: { running: HeavyRun[]; beside: HeavyRun[]; waiting: HeavyWait[] } | null | undefined;
   return {
     taskOf: (id) => db.getTask(id) ?? null,
     jobOf: (id) => db.getJob(id),
