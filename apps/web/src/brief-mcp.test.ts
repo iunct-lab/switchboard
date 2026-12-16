@@ -44,3 +44,13 @@ test("Brief: the MCP row's words in English join the servers with a comma and ke
   expect(t(m.footprint, { files: "1,234", k: 56, more: "+" }, "en")).toBe("Files: 1,234 · about 56k tokens+");
   expect(t(m.footprint, { files: "1,234", k: 56, more: "+" })).toBe("1,234 ファイル · 約 56k トークン+");
 });
+
+test("Brief: セッション shows the whole session id with a copy button, and — without one", () => {
+  const id = "320b26a5-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+  const html = brief({ ...task, runnerSessionId: id }, []);
+  expect(html).toContain(`>${id}</span>`);
+  expect(html).not.toContain("320b26a5…");
+  expect(html).toMatch(new RegExp(`${id}</span> <button[^>]*class="ghost copy"`));
+  const none = brief({ ...task, runnerSessionId: null }, []);
+  expect(none).toMatch(/<span>セッション<\/span><span><span class="mono"[^>]*>—<\/span><\/span>/);
+});

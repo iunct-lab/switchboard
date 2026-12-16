@@ -8,7 +8,7 @@ import { skillCommandTitle } from "../suggest-title.ts";
 import { cleanModel } from "../model-id.ts";
 import { evalRequestDraft } from "../evals.ts";
 import { overviewOf, storedBacklogOf } from "../task-overview.ts";
-import { chainFactsOf, pbiChains, pbiHoldOf, waitChains } from "../wait-chain.ts";
+import { chainFactsOf, jobPlace, pbiChains, pbiHoldOf, waitChains } from "../wait-chain.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
 import { otherMachineOf } from "../machine.ts";
@@ -17,7 +17,7 @@ import { privateRootOk } from "../tasks/sessions.ts";
 import { JOB_KEY, answerableStops, reduceStops, stopMarks, stopRecordsFor, tasksWithStops } from "../stops.ts";
 import { waitMarkEnv } from "../wait-owner.ts";
 import { IN_FLIGHT, InvalidTaskOutcomeError, OutcomeNotSettableError } from "../task-status.ts";
-import type { DeviceAuthInput } from "../deviceauth.ts";
+import { type DeviceAuthInput, NotArmed } from "../deviceauth.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { clampLimit } from "./shared.ts";
 
@@ -39,7 +39,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     const hold = pbiHoldOf(sc.db, t);
     // the jobs the open stops wait for, read from the jobs table: the stop's own sentence is not where their state comes from
     const jobIds = [...new Set(answerableStops(stopRecordsFor(sc.db, t)).flatMap((r) => r.conditions.flatMap((c) => { const m = JOB_KEY.exec(c.key); return m ? [Number(m[1])] : []; })))];
-    const jobs = jobIds.flatMap((id) => { const j = sc.db.getJob(id); return j ? [{ id: j.id, kind: j.kind, pr: j.pr, status: j.status, endedAt: j.endedAt }] : []; });
+    const jobs = jobIds.flatMap((id) => { const j = sc.db.getJob(id); return j ? [{ id: j.id, kind: j.kind, pr: j.pr, status: j.status, startedAt: j.startedAt, endedAt: j.endedAt, position: jobPlace(j, facts) }] : []; });
     return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events), {}, sc.db.stopUnread(t.id)), summary, jobs, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: [...waitChains(t, facts), ...(hold ? pbiChains(t, hold, facts) : [])] };
   };
   const inReleaseFolder = (dir: string | undefined): boolean => {
@@ -70,6 +70,8 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         try {
           return sc.json(sc.deviceAuths.put(id, body));
         } catch (e) {
+          // no person's signal for this Task: nothing is shown, and the command stops (device-auth.ts)
+          if (e instanceof NotArmed) return sc.bad("not armed", 409);
           return sc.bad((e as Error).message);
         }
       },
@@ -182,6 +184,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
             return sc.bad(`process not found: ${(e as Error).message ?? e}`);
           }
         }
+        const screen = await sc.screenLook(req, srv);
         try {
           // cwd omitted: the named Workspace's path, or — with no Workspace named either — "自動". The LLM
           // turn comes after every check above and after the runner check, so a request that cannot become a task
@@ -199,6 +202,8 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
             if (chosen) for (const u of chosen.usage) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: t.id, runner: chosen.runner, model: u.model ?? null }, u, Date.now(), sc.loginKindOf(chosen.runner)));
           };
           const task = input.executionMode === "cloud" ? sc.tasks.create(input, undefined, (t) => { sc.recordProvenance(t, input); bill(t); }) : sc.createRouted(input, bill);
+          // a Task the person starts from the screen: its first command may show its code (armed in the same tick, before the runner can call)
+          if (screen) sc.deviceAuths.arm(task.id);
           if (task.permissionMode && sc.adapterMap.get(task.runner)?.permissionModes?.find((m) => m.value === task.permissionMode)?.danger) {
             sc.logOp(req, srv, "task.create.danger", { task: task.id, detail: { runner: task.runner, mode: task.permissionMode } });
           }
@@ -309,6 +314,8 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           // the check in front of `gh` does not pass for it, and what it grants is still what stood when it came in
           await sc.tasks.checkSend(String(req.params.id));
           const source = await sc.grantSource(req, srv, from);
+          // the person's reply from the screen is the signal a login may show its code on (a reply that names a sending Task is not)
+          if (source.via === "screen") sc.deviceAuths.arm(String(req.params.id));
           const task = sc.db.getTask(String(req.params.id));
           const heads = task && !from && source.via === "screen" ? await sc.taskGrantHeads(task, parsed.data.text) : {};
           const record = sc.grantRecorder(String(req.params.id), parsed.data.text, { ...source, heads });
@@ -331,12 +338,14 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       },
     },
     "/api/tasks/:id/permission": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const away = sc.ranElsewhere(String(req.params.id));
         if (away) return away;
         const body = await sc.readJson(req, (x) => x as { id?: string; decision?: "allow" | "deny" });
         if (!body.id || (body.decision !== "allow" && body.decision !== "deny")) return sc.bad("id and decision required");
         try {
+          // the person's allow from the screen is a signal as a reply is (a deny and a bare call are not)
+          if (body.decision === "allow" && (await sc.grantSource(req, srv)).via === "screen") sc.deviceAuths.arm(String(req.params.id));
           return sc.json(sc.tasks.respondPermission(String(req.params.id), body.id, body.decision));
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e), 409);
@@ -362,10 +371,13 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         if (away) return away;
         const parsed = SendTaskInput.pick({ text: true }).safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
+        const source = await sc.grantSource(req, srv);
         try {
+          // the person's 今すぐ再開 from the screen is a signal as a reply is (the automatic resume does not come through here)
+          if (source.via === "screen") sc.deviceAuths.arm(String(req.params.id));
           const resumed = await sc.resumer.resumeNow(String(req.params.id), parsed.data.text);
           // a note is words to the task as a reply is: a grant in it is recorded the same way (the screen's, or a bare call's)
-          await sc.noteMergeGrant(resumed.id, parsed.data.text, await sc.grantSource(req, srv));
+          await sc.noteMergeGrant(resumed.id, parsed.data.text, source);
           return sc.json(resumed);
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e), 409);

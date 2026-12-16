@@ -68,7 +68,9 @@ export function wsRoutes(sc: Pick<ServerContext, "refused" | "bad" | "authorize"
     "/ws": async (req, srv) => {
       const gate = await socketGate(sc, req, srv, false);
       if (gate instanceof Response) return gate;
-      if (srv.upgrade(req, { data: gate.session ? { session: gate.session } : undefined })) return undefined as unknown as Response;
+      // a health probe (sb-rescue's checkDaemon, `?probe=1`) is no one using the app: it does not restart the host's idle count
+      const probe = new URL(req.url).searchParams.get("probe") === "1";
+      if (srv.upgrade(req, { data: gate.session || probe ? { ...(gate.session ? { session: gate.session } : {}), ...(probe ? { probe } : {}) } : undefined })) return undefined as unknown as Response;
       return sc.bad("websocket upgrade failed", 426);
     },
     // Terminal: a Task's shell or a Workspace's. Same rules as /ws and more (socketGate) — this socket can run anything

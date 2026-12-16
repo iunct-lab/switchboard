@@ -1,6 +1,6 @@
 name: CI
 
-# 型・テストを、PR と main への push で走らせる。`run:` の行が CI の手順（Actions が始まらないときは手元で順に回す）。
+# 型・テストを、PR と main への push で走らせる。`run:` の行は `ops.config.json` の `ci.steps`（ローカル CI の手順）と同じに保つ。
 on:
   pull_request: {}
   push:

@@ -115,6 +115,13 @@ export class EventQueries extends TaskQueries {
     return r ? { text: r.text ?? "", seq: r.seq } : null;
   }
 
+  /** When the task's last `session.end` was written (epoch ms); null when it never ended a turn. */
+  lastTurnEndedAt(taskId: string): number | null {
+    const end = '{"t":"session.end",';
+    const r = this.sqlite.query("SELECT ts FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? ORDER BY seq DESC LIMIT 1").get(taskId, end, end) as { ts: number } | null;
+    return r?.ts ?? null;
+  }
+
   /**
    * The question tool's questions of the Task's last turn: those of the `question.ask` events between the last
    * `session.end` and the one before it, in order, with the seq of the last `session.end`; null when it never ended a

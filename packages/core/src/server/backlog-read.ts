@@ -17,6 +17,7 @@ import { HeldViews } from "../sources.ts";
 import { KERNEL_REPORT_KEYS } from "../kernel-report.ts";
 import { WorkspaceClones } from "../workspace-clone.ts";
 import { startSentShrink } from "../backlog-sent.ts";
+import { unsentOf } from "../backlog-local.ts";
 
 /** Whether the backlog reads the workspace: the meta workspace only on an instance that develops Switchboard itself. The one judgement; BacklogSync.sync and the lists use it, and so do the request Task's entry and the stage start. */
 export function backlogReads(sc: Pick<ServerContext, "settings">, ws: Pick<Workspace, "kind" | "devFlow">): boolean {
@@ -113,7 +114,7 @@ export const readBacklog = async (sc: Pick<ServerContext, "db" | "settings" | "b
 };
 
 /** One workspace's row of `syncs`: what GET /api/backlog and GET /api/backlog/syncs both answer. */
-export const syncEntry = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">) => ({ workspaceId: ws.id, backlog: ws.backlog, enabling: enablingOf(sc.db, sc.db.getWorkspaceBacklogSource(ws.id)), repository: sc.db.getWorkspaceBacklogSource(ws.id)?.repository ?? null, syncing: stored.syncing, syncedAt: stored.fetchedAt, ...workspaceSyncOf(sc.db, ws, { importFailed: stored.error !== null }) });
+export const syncEntry = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">) => ({ workspaceId: ws.id, backlog: ws.backlog, enabling: enablingOf(sc.db, sc.db.getWorkspaceBacklogSource(ws.id)), repository: sc.db.getWorkspaceBacklogSource(ws.id)?.repository ?? null, syncing: stored.syncing, syncedAt: stored.fetchedAt, unsent: unsentOf(ws), ...workspaceSyncOf(sc.db, ws, { importFailed: stored.error !== null }) });
 
 /**
  * The stored backlog with the `（リリース）` answers: read once with what is known; only when that read asked about a commit

@@ -111,6 +111,8 @@ export interface BatchDeps {
   /** The batches as GET /api/asks lists them now (decorated). */
   batches: () => Promise<AskBatch[]>;
   deviceAuth: (taskId: string) => DeviceAuthView | null;
+  /** The person pressed the login (or approved the deploy) for this Task: it may show its code (device-auth.ts). Not called for the rest of the SSO batch. */
+  arm: (taskId: string) => void;
 }
 
 type Answered = { status: number; body: AskBatchResult | { error: string; batch?: AskBatch | null; sent?: string[] } };
@@ -139,19 +141,22 @@ export class BatchAnswers {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private deps: BatchDeps) {}
 
-  answer(id: string, taskIds: string[] | undefined, askIds: string[] | undefined, stopIds: string[] | undefined): Promise<Answered> {
-    const run = this.queue.then(() => this.answerNow(id, taskIds, askIds, stopIds));
+  /** `screen` = the press came in as the screen's (routes/asks.ts): only then is it the person's signal. */
+  answer(id: string, taskIds: string[] | undefined, askIds: string[] | undefined, stopIds: string[] | undefined, screen = false): Promise<Answered> {
+    const run = this.queue.then(() => this.answerNow(id, taskIds, askIds, stopIds, screen));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async answerNow(id: string, taskIds: string[] | undefined, askIds: string[] | undefined, stopIds: string[] | undefined): Promise<Answered> {
+  private async answerNow(id: string, taskIds: string[] | undefined, askIds: string[] | undefined, stopIds: string[] | undefined, screen: boolean): Promise<Answered> {
     const batch = (await this.deps.batches()).find((b) => b.id === id);
     if (id === "batch:sso") {
       if (this.pendingSso && !this.dropIfGone()) return { status: 200, body: { sent: [], already: true, batch: batch ?? null } };
       if (!batch || batch.asks.length === 0) return { status: 409, body: { error: "SSO のログイン待ちの Task はもうありません" } };
       const [first, ...rest] = batch.asks.map((a) => a.taskId);
       const p = (this.pendingSso = { first: first!, rest, at: Date.now() });
+      // the press is the person's signal: the one Task sent to log in may show its code; the rest, sent on later, do not
+      if (screen) this.deps.arm(first!);
       try {
         // the press carries no grant: it answers the stops that show none, and a stop showing a grant stays the person's question
         await this.deps.send(first!, SSO_RESUME_TEXT, { answers: (s) => !s.grant });
@@ -179,6 +184,8 @@ export class BatchAnswers {
       // the stop's version is read again right before the hand-over (what `send` waits for comes before it): the approval
       // answers this stop's series only
       const key = stopVersion(this.deps.stopRecords(a!.taskId))?.key ?? null;
+      // the person approved this Task's operation: a login it needs for it may show its code
+      if (screen) this.deps.arm(a!.taskId);
       try {
         await this.deps.send(a!.taskId, deployApprovedText(a!.op), {
           answers: (s) => key !== null && stopKey(s) === key,

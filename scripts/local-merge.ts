@@ -17,7 +17,8 @@
  * where the workspace keeps its changes itself; in a GitHub workspace by `forge-resync.ts --report`, once GitHub's main
  * has the commits (a Task is not Done on GitHub before its code is there).
  * A conflict, a stop, a dirty worktree of the base or a base that moved changes nothing (exit 1). Once the merge landed,
- * a failure of the app is said with what is left (exit 1); it is not taken back. No fetch, no gh.
+ * a failure of the app is said with what is left (exit 1); it is not taken back. No gh; the only fetch is of origin's base when
+ * it moved on (the setting below), so a screen that reads the remote-tracking ref says so.
  * A change the workspace's setting `localChanges` keeps here (the setting is on: `changesInApp` in the app) is not merged
  * while origin's base is ahead of the base judged (`git ls-remote origin refs/heads/<base>`; an answer that is not an ancestor
  * of the judged base, a missing object included, stops it with both shas, nothing changed; no answer goes on). The outage is
@@ -139,7 +140,7 @@ async function unjudgedCommits(root: string, remote: string, tip: string, app: {
 export async function pushMain(root: string, base: string, tip: string, app: { env: Record<string, string | undefined>; fetch?: MergeOpts["fetch"] }): Promise<PushMain> {
   const remote = await remoteTip(root, base);
   if (remote === tip || (remote && (await isAncestor(root, tip, remote)))) return { result: "same" };
-  if (remote && !(await isAncestor(root, remote, tip))) return { result: "moved", remote };
+  if (remote && !(await isAncestor(root, remote, tip))) return moved(root, base, remote);
   // what is sent is only what a gate judged: origin's sha is needed to say which commits those are
   if (!remote) return { result: "failed", reason: `origin の ${base} を読めない（届かないか、枝が無い）` };
   let stray: string[] | null;
@@ -152,8 +153,22 @@ export async function pushMain(root: string, base: string, tip: string, app: { e
   const pushed = await run(root, ["git", "push", "origin", `${tip}:refs/heads/${base}`]);
   if (pushed.code === 0) return { result: "sent" };
   // only git's own refusal of a push that is not a fast-forward; a hook's or a rule's `[remote rejected]` is a failure with its reason
-  if (/\((non-fast-forward|fetch first)\)/.test(pushed.stderr)) return { result: "moved", remote: await remoteTip(root, base) };
+  if (/\((non-fast-forward|fetch first)\)/.test(pushed.stderr)) return moved(root, base, await remoteTip(root, base));
   return { result: "failed", reason: pushed.stderr.trim().split("\n")[0] || `git push が exit ${pushed.code}` };
+}
+
+/**
+ * Origin moved on: its `base` is fetched into `refs/remotes/origin/<base>` (best effort), so what reads that ref without asking
+ * origin (the Backlog's unsent line) says it moved, not that the next merge will send.
+ */
+async function moved(root: string, base: string, remote: string | null): Promise<PushMain> {
+  await fetchBase(root, base);
+  return { result: "moved", remote };
+}
+
+/** Origin's `base` into `refs/remotes/origin/<base>`, best effort (a failure leaves the ref as it was). */
+async function fetchBase(root: string, base: string): Promise<void> {
+  await run(root, ["git", "fetch", "-q", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`]);
 }
 
 /** How many commits `tip` has that origin's `base` does not, for the message: origin's sha when it answers, else the last known one; `?` when neither is known. */
@@ -434,6 +449,7 @@ export async function main(args: string[], cwd: string, o: MergeOpts): Promise<n
   if (detail.localChanges) {
     const remote = await remoteTip(root, baseName);
     if (remote && !(await isAncestor(root, remote, base))) {
+      await fetchBase(root, baseName);
       err(`origin の ${baseName} が外で進んだ（origin ${remote} / このマシン ${base}）。上書きしない`);
       err("何も変えていない（origin に入っているコミットを取り込んでから判定し直す）");
       return 1;

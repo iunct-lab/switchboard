@@ -248,6 +248,28 @@ export function changesInApp(ws: Pick<Workspace, "id" | "path" | "localChanges" 
   return { local: push || (ws.backlog === "switchboard" && localForgeOf(ws.path, saved)), push };
 }
 
+/**
+ * What the 「変更」 section says of a workspace that keeps its changes in the app (`localChanges`, with an origin): the commits its
+ * local main has and origin's main does not. origin's main is the value this machine last knew (`refs/remotes/origin/main`: a push
+ * and a fetch move it; nothing asks origin on a read). `diverged`: origin's main is not an ancestor of the local main, so a send
+ * is refused. origin null = origin's main is not known here, and every local commit counts. Null = the setting is off, no origin, or no main.
+ */
+export function unsentOf(ws: Pick<Workspace, "path" | "localChanges">): { base: "main"; commits: number; local: string; origin: string | null; diverged: boolean } | null {
+  if (!ws.localChanges || originOf(ws.path) === null) return null;
+  const local = landedTip(ws.path, "main")?.sha ?? null;
+  if (!local) return null;
+  const origin = spawnSync("git", ["-C", ws.path, "rev-parse", "--verify", "-q", "refs/remotes/origin/main^{commit}"], { encoding: "utf8" });
+  const originSha = origin.status === 0 && /^[0-9a-f]{40}$/.test(origin.stdout.trim()) ? origin.stdout.trim() : null;
+  if (!originSha) return { base: "main", commits: countOf(ws.path, ["rev-list", "--count", local]), local, origin: null, diverged: false };
+  const diverged = spawnSync("git", ["-C", ws.path, "merge-base", "--is-ancestor", originSha, local]).status !== 0;
+  return { base: "main", commits: countOf(ws.path, ["rev-list", "--count", `${originSha}..${local}`]), local, origin: originSha, diverged };
+}
+
+const countOf = (dir: string, args: string[]): number => {
+  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+  return r.status === 0 ? Number(r.stdout.trim()) || 0 : 0;
+};
+
 /** The numbers of a backlog's open local changes (`change` set, OPEN) among its stored Issues. */
 export function openChangeNumbers(db: Db, source: BacklogSource): number[] {
   return db.listBacklogRecords(source, "issue").map((r) => (r.remote ?? r.local) as BacklogIssueData | null).flatMap((v) => (v?.state === "OPEN" && v.change ? [v.number] : []));

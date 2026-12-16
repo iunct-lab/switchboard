@@ -70,8 +70,11 @@ export interface DeviceAuthIo {
 }
 
 const USAGE = "使い方: device-auth [--expires-in <秒>] -- <command...>";
+/** Exit code when the daemon refuses the hand-over with `not armed` (HTTP 409): nobody has signalled yet, so the command is stopped. */
+export const NOT_ARMED_EXIT = 75;
+export const NOT_ARMED_MESSAGE = "device-auth: 利用者の合図（画面からの返信か、判断待ちの「ログインする」）が無いので、承認のコードを画面に出さずにコマンドを止めました。値は出していません。reason auth で止まってください。利用者が「ログインする」か返信をすると続きが届きます";
 
-/** Parses the arguments, runs the command and returns the exit code (the command's, 124 on expiry, 2 on misuse or a failed hand-over). */
+/** Parses the arguments, runs the command and returns the exit code (the command's, 124 on expiry, 2 on misuse or a failed hand-over, 75 when not armed). */
 export async function runDeviceAuth(argv: string[], env: Record<string, string | undefined>, io: DeviceAuthIo, signal?: AbortSignal): Promise<number> {
   // Options, then the command after `--` (bun hands a script its arguments without the first `--`, so it may be gone)
   let expiresInSec = DEFAULT_EXPIRES_SEC;
@@ -132,7 +135,10 @@ export async function runDeviceAuth(argv: string[], env: Record<string, string |
   const withheld = new Set<string>();
   let sentCode: string | undefined;
   let sent = false;
+  /** The daemon took a hand-over: only then is there a wait on the screen for DELETE to take off. */
+  let accepted = false;
   let failed = false;
+  let notArmed = false;
   let posting = Promise.resolve();
   let aloneTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -147,6 +153,14 @@ export async function runDeviceAuth(argv: string[], env: Record<string, string |
     posting = posting.then(async () => {
       if (failed) return;
       const res = await call("POST", body).catch(() => null);
+      const refusal = res?.status === 409 ? ((await res.json().catch(() => null)) as { error?: unknown } | null) : null;
+      if (refusal?.error === "not armed") {
+        notArmed = true;
+        failed = true;
+        stop();
+        return;
+      }
+      if (res?.ok) accepted = true;
       if (!res?.ok) {
         failed = true;
         io.err(`device-auth: 承認を画面に渡せませんでした（${res ? `HTTP ${res.status}` : "接続できません"}）。コマンドを止めました。値を出さずに、何の承認が要るかを Task の会話で聞いて止めてください\n`);
@@ -207,7 +221,11 @@ export async function runDeviceAuth(argv: string[], env: Record<string, string |
   clearTimeout(aloneTimer);
   signal?.removeEventListener("abort", onAbort);
   await posting;
-  if (sent && !failed) await call("DELETE").catch(() => null);
+  if (accepted && (!failed || notArmed)) await call("DELETE").catch(() => null);
+  if (notArmed) {
+    io.err(`${NOT_ARMED_MESSAGE}\n`);
+    return NOT_ARMED_EXIT;
+  }
   if (failed) return 2;
   if (expired) {
     io.err(`device-auth: 期限（${expiresInSec} 秒）が切れました。コマンドを止めました\n`);

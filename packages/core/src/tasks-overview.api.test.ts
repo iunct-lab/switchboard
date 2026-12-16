@@ -212,11 +212,11 @@ test("jobs: 開いた停止の条件 job#N の仕事の今の状態が仕事の�
   // the stop's own sentence says the job is still running: the state is the jobs table's
   const stop = StopReport.parse({ id: "s1", op: "wait", target: "job", reason: "depends", evidence: `job#${job.id} で進行中`, state: "waiting", conditions: [{ key: `job#${job.id}`, value: "done", met: false }, { key: "job#99999", value: "done", met: false }] });
   expect(core.tasks.recordStop("tsk_jobwait", stop, "runner")).toMatchObject({ ok: true });
-  expect((await overview("tsk_jobwait")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", endedAt: 5000 }]);
+  expect((await overview("tsk_jobwait")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", startedAt: 1000, endedAt: 5000, position: null }]);
   expect((await overview("tsk_plain")).jobs).toEqual([]);
   // a stop that ran out of retries is still a question on 「いま」: its job is shown too
   core.db.insertTask(mkTask("tsk_jobexhausted", ws, null));
   const spent = StopReport.parse({ id: "s2", op: "wait", target: "job", reason: "depends", evidence: "retries spent", state: "exhausted", conditions: [{ key: `job#${job.id}`, value: "done", met: false }] });
   expect(core.tasks.recordStop("tsk_jobexhausted", spent, "runner")).toMatchObject({ ok: true });
-  expect((await overview("tsk_jobexhausted")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", endedAt: 5000 }]);
+  expect((await overview("tsk_jobexhausted")).jobs).toEqual([{ id: job.id, kind: "review", pr: 4, status: "pass", startedAt: 1000, endedAt: 5000, position: null }]);
 });

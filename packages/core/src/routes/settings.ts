@@ -136,7 +136,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
         if (data.maxRunners !== undefined) next.maxRunners = data.maxRunners;
         if (data.eventsArchiveDays !== undefined) next.eventsArchiveDays = data.eventsArchiveDays;
         if (data.developSelf !== undefined) next.developSelf = data.developSelf;
-        if (data.autoDirect !== undefined) next.autoDirect = data.autoDirect;
+        if (data.jobEndResume !== undefined) next.jobEndResume = data.jobEndResume;
         if (data.alternateDrive !== undefined) next.alternateDrive = data.alternateDrive;
         if (data.titles) next.titles = { ...next.titles, ...data.titles };
         if (data.overview) next.overview = { ...next.overview, ...data.overview };

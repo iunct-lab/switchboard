@@ -1,5 +1,6 @@
 import { isWorkMachine } from "../machine.ts";
-import { isPublicCopy, type ReleaseReview } from "../release-review.ts";
+import type { ReleaseReview } from "../release-review.ts";
+import { releaseOrigin, type ReleaseOrigin } from "../release-origin.ts";
 import { APP_JOB_TASK, type Workspace } from "@switchboard/protocol";
 import { JobError, repoKeyOf, requestJob } from "../jobs.ts";
 import { latestTag, promotionStep, nextDrain, expireDrain, askedExpiry, sawRescueBusy, drainHeld, askedInFlight, tagCiOf, tagCiPlan, type TagCiState, type DrainView, type PromotionDrain, type PromotionStep, type TagCi, reportPromoteFailure, type ReleaseState } from "../promotion.ts";
@@ -186,7 +187,8 @@ export const tagCi = async (sc: Pick<ServerContext, "opts" | "cfg" | "db" | "job
  * The newest release of a public copy's clone, for 動いている版: `ahead` is the commits counted from what runs (from
  * HEAD when nothing is managed; null when they cannot be counted, as from an update source), `newer` whether it is newer
  * than what runs. Reads the tags already fetched (the interval check fetches), so it makes no network call. Null for a
- * development origin or a clone with no tag.
+ * clone with no tag. A development origin's checkout answers the same way: its newest tag is the one the tag CI judges
+ * before it is brought in.
  */
 export const latestRelease = async (sc: Pick<ServerContext, "latestOfSource" | "git" | "cfg">, current: string | null, source?: string | null): Promise<{ tag: string; sha: string; ahead: number | null; newer: boolean } | null> => {
   if (source) {
@@ -195,13 +197,39 @@ export const latestRelease = async (sc: Pick<ServerContext, "latestOfSource" | "
     // the release that runs is not offered again: sb-rescue answers `newer` from what runs, and an answer kept from before the switch is caught by the sha
     return l ? { tag: l.tag, sha: l.sha, ahead: null, newer: l.newer && l.sha !== current } : null;
   }
-  if (!(await sc.git(["remote", "get-url", "origin"]).then((u) => isPublicCopy(u, sc.cfg.repoRoot), () => false))) return null;
   const tag = (await sc.git(["tag", "-l", "v*", "--sort=-v:refname"]).catch(() => "")).split("\n")[0]?.trim();
   if (!tag) return null;
   const sha = await sc.git(["rev-list", "-n", "1", tag]);
   const ahead = await sc.git(["rev-list", "--count", `${current ?? "HEAD"}..${sha}`]).then(Number, () => null);
   return { tag, sha, ahead, newer: ahead !== null && ahead > 0 };
 };
+
+/** The check of the newest version, as `GET /api/daemon/release` shows it: `kind` is what `origin.check` says is checked before a promotion. */
+export type ReleaseCheck = { kind: "tag-ci" | "diff-review"; state: "none" | "running" | "ok" | "concern" | "failed"; reason: string | null; findings: Array<{ path: string; why: string }>; link: string | null; at: number | null };
+
+/**
+ * The check of `latest` (the newest version), read only: the tag CI's result from the app's own job records (`tagCiOf`),
+ * or a running tag CI job, or the check of its diff (`releaseReviewFor`), by `origin.check`. It never asks for a job
+ * (`tagCi` does that, from the promotion), so a GET leaves the records as they were.
+ */
+export function releaseCheckOf(sc: Pick<ServerContext, "db" | "metaWorkspace" | "releaseReviewFor">, origin: ReleaseOrigin, latest: { tag: string; sha: string }): ReleaseCheck {
+  if (origin.check === "diff-review") {
+    const r = sc.releaseReviewFor(latest);
+    return { kind: "diff-review", state: r?.state ?? "none", reason: r?.reason ?? null, findings: r?.findings ?? [], link: null, at: r?.at ?? null };
+  }
+  const meta = sc.metaWorkspace();
+  const repo = meta ? repoKeyOf(meta.path, meta) : "";
+  const jobs = sc.db.tagCiJobsOf(repo, latest.sha);
+  const judged = [...jobs].reverse().find((j) => j.result?.tagCi);
+  const result = tagCiOf(jobs);
+  if (judged && result !== "none") {
+    const at = judged.endedAt ?? judged.startedAt;
+    return { kind: "tag-ci", state: result === "pass" ? "ok" : "failed", reason: result === "pass" ? null : judged.summary, findings: [], link: `/api/jobs/${judged.id}`, at };
+  }
+  const running = sc.db.tagCiRunning(repo, APP_JOB_TASK);
+  if (running) return { kind: "tag-ci", state: "running", reason: null, findings: [], link: `/api/jobs/${running.id}`, at: running.startedAt };
+  return { kind: "tag-ci", state: "none", reason: null, findings: [], link: null, at: null };
+}
 
 export const latestOfSource = async (sc: Pick<ServerContext, "sourceLatest" | "askRescue" | "opts">, source: string): Promise<{ tag: string; sha: string; newer: boolean } | null> => {
   // kept 10 minutes with a value, 5 with none; only startServer's option shortens it
@@ -226,23 +254,27 @@ export const promotionFirst = async (sc: Pick<ServerContext, "releaseStatus" | "
   // compares the tags: one that is not above what runs counts as in it, so nothing goes down a version by itself
   const latestInCurrent = !!latest && !!current && latest.sha !== current && (source ? !(latest as { newer?: boolean }).newer : await sc.git(["merge-base", "--is-ancestor", latest.sha, current]).then(() => true, () => false));
   // a public copy's clone checks the tag's diff first: the check is the Task of origin release-review titled with the tag
-  const publicCopy = !!latest && (!!source || (await sc.git(["remote", "get-url", "origin"]).then((u) => isPublicCopy(u, sc.cfg.repoRoot), () => false)));
+  const publicCopy = !!latest && (await releaseOrigin(sc, source ?? null)).check === "diff-review";
   let review: ReleaseReview | "start" | undefined;
   if (publicCopy) {
     review = sc.releaseReviewFor(latest!) ?? "start";
   }
   // a development origin: a tag is brought in by itself only on its tag CI's result (a public copy has the check of the diff instead)
   const auto = sc.settings().release.auto;
-  const ci = latest && !publicCopy && auto === "promote" && latest.sha !== current && !latestInCurrent ? await sc.tagCi(latest.tag, latest.sha) : undefined;
+  // the press belongs to the tag it was made for: a newer tag, or the tag's commit running already, ends it
+  // (a newest tag that could not be read this time does not end it: the read is asked again on the next firing)
+  // (read before the tag CI is asked: a press makes its tag CI asked for, whatever `auto` says)
+  if (sc.updatePressed && latest && (sc.updatePressed.tag !== latest.tag || sc.updatePressed.sha !== latest.sha || latest.sha === current || latestInCurrent)) sc.updatePressed = null;
+  const pressed = sc.updatePressed && !sc.updatePressed.stopped ? { tag: sc.updatePressed.tag, sha: sc.updatePressed.sha } : undefined;
+  // the tag CI is asked for by the setting `promote`, and by a press at any setting (`review` asks it too, and never promotes on it)
+  const ci = latest && !publicCopy && (auto !== "off" || !!pressed) && latest.sha !== current && !latestInCurrent ? await sc.tagCi(latest.tag, latest.sha) : undefined;
+  // the pressed tag's CI failed: the press stops here, and only the dialog's button goes on (as a concern stops it below)
+  if (pressed && ci === "fail" && sc.updatePressed?.tag === pressed.tag && sc.updatePressed.sha === pressed.sha) sc.updatePressed = { ...sc.updatePressed, stopped: "failed" };
   sc.drainHold(); // time is applied before the next state is made from it
   // a restart asked for by hand that is still on its way: its hold is not this check's to change
   const foreign = askedInFlight(sc.promotionDrain, !!(status as RescueStatus).busy, Date.now(), 2 * askedPollMs(sc));
   const settle = (tag: string | null, mode: Parameters<typeof nextDrain>[2]) => { if (!foreign) sc.setDrain(nextDrain(sc.promotionDrain, tag, mode, Date.now())); };
   // counted after the last await before each decision: a Task that ends while git runs either counts as ended here or finds the hold set
-  // the press belongs to the tag it was made for: a newer tag, or the tag's commit running already, ends it
-  // (a newest tag that could not be read this time does not end it: the read is asked again on the next firing)
-  if (sc.updatePressed && latest && (sc.updatePressed.tag !== latest.tag || sc.updatePressed.sha !== latest.sha || latest.sha === current || latestInCurrent)) sc.updatePressed = null;
-  const pressed = sc.updatePressed && !sc.updatePressed.stopped ? { tag: sc.updatePressed.tag, sha: sc.updatePressed.sha } : undefined;
   const decide = (needsRestart = false) => promotionStep({ status: status as ReleaseState, latest, busyTasks: sc.drainBusy(), latestInCurrent, review, auto, pressed, needsRestart, bundle: sc.bundlePromotionHold(), ci, requireCi: sc.settings().release.tagCi });
   const send = async (p: Extract<PromotionStep, { action: "promote" }>): Promise<{ status: number; restart: boolean; heavy: boolean; error: string; files: string[]; fileCount: number }> => {
     try {
@@ -381,18 +413,22 @@ export const promoteWhenIdle = (sc: Pick<ServerContext, "promotionHold" | "drain
   void sc.askPromotion("idle").then((why) => { if (why) sc.scheduler.note(`バックログを進める: Task が空いたので ${why}`); }, () => undefined).then(after);
 };
 
-export const armPromotionCheck = (sc: Pick<ServerContext, "cfg" | "promotionTimer" | "opts" | "settings" | "nextPromotionCheckAt" | "armPromotionCheck" | "askPromotion" | "lastCheck" | "scheduler">) => {
+export const armPromotionCheck = (sc: Pick<ServerContext, "cfg" | "promotionTimer" | "opts" | "settings" | "nextPromotionCheckAt" | "armPromotionCheck" | "askPromotion" | "lastCheck" | "scheduler" | "updatePressed" | "stopped">) => {
   if (!sc.cfg.rescueUrl || isWorkMachine(sc.cfg)) return;
   if (sc.promotionTimer) clearTimeout(sc.promotionTimer);
+  // `off` starts no interval check, but a pressed version that is still to go in keeps it: its retries come from this check
+  const pressed = !!sc.updatePressed && !sc.updatePressed.stopped;
+  if (sc.settings().release.auto === "off" && !pressed) { sc.promotionTimer = null; sc.nextPromotionCheckAt = null; return; }
   const ms = sc.opts.promotionCheckMs ?? sc.settings().release.checkMinutes * 60_000;
   sc.nextPromotionCheckAt = Date.now() + ms;
   sc.promotionTimer = setTimeout(() => {
     sc.armPromotionCheck();
+    // set again once the check is done: the check may promote or clear the pressed version, and then `off` must end the timer
     void sc.askPromotion("check").then((why) => {
       if (why === sc.lastCheck) return;
       sc.lastCheck = why;
       if (why) sc.scheduler.note(`最新のタグの確認: ${why}`);
-    }, () => undefined);
+    }, () => undefined).finally(() => { if (!sc.stopped) sc.armPromotionCheck(); }); // not after a stop: the database is closed by then
   }, ms);
   sc.promotionTimer.unref();
 };

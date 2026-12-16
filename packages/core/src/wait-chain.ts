@@ -47,25 +47,33 @@ const waitStep = (w: WaitRecord, url: string | null): ChainStep => ({ kind: "wai
 const followed = (t: Task): WaitRecord[] => (t.waits ?? []).filter((w) => FOLLOWED.has(w.kind));
 
 /**
- * A job waiting for a slot, then the runs using the slots; a job not waiting for one ends the way. A waiter that takes no
- * slot (`memoryOnly`, as review jobs run) is not in the line for one: it gets no place and no holders, and it does not
- * count ahead of the others.
+ * A job's place in the line for a heavy-process slot (1 = next), made from the slots' state. A job that is not running, a
+ * waiter that takes no slot (`memoryOnly`, as review jobs run) and a job the slots do not list get no place (null), and a
+ * memory-only waiter does not count ahead of the others. null too when the slots' state cannot be read.
+ */
+export function jobPlace(job: Job, facts: Pick<ChainFacts, "heavy">): number | null {
+  if (job.status !== "running") return null;
+  const heavy = facts.heavy();
+  if (!heavy) return null;
+  const mine = (q: HeavyWait) => q.taskId === job.taskId && runKind(q.name).startsWith(slotName(job.kind));
+  if (heavy.waiting.some((q) => q.memoryOnly && mine(q))) return null;
+  const queue = heavy.waiting.filter((q) => !q.memoryOnly).sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
+  const at = queue.findIndex(mine);
+  return at < 0 ? null : at + 1;
+}
+
+/**
+ * A job waiting for a slot, then the runs using the slots; a job not waiting for one ends the way (see `jobPlace`).
  */
 function jobSteps(w: WaitRecord, facts: ChainFacts): ChainStep[] {
   const job = /^job#(\d+)$/.exec(w.key) ? facts.jobOf(Number(w.key.slice(4))) : null;
   if (!job) return [waitStep(w, null), { kind: "end", why: "unknown" }];
   const base = { kind: "job" as const, id: job.id, jobKind: job.kind, pr: job.pr, status: job.status, since: job.startedAt };
-  if (job.status !== "running") return [{ ...base, position: null }];
-  const heavy = facts.heavy();
-  if (!heavy) return [{ ...base, position: null }];
-  const { running, waiting } = heavy;
-  const mine = (q: HeavyWait) => q.taskId === job.taskId && runKind(q.name).startsWith(slotName(job.kind));
-  if (waiting.some((q) => q.memoryOnly && mine(q))) return [{ ...base, position: null }];
-  const queue = waiting.filter((q) => !q.memoryOnly).sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
-  const at = queue.findIndex(mine);
-  if (at < 0) return [{ ...base, position: null }];
+  const position = jobPlace(job, facts);
+  if (position === null) return [{ ...base, position: null }];
+  const { running } = facts.heavy()!;
   const holders = running.map((r): ChainStep => ({ kind: "holder", name: r.name, taskId: r.taskId, title: r.taskId ? facts.taskOf(r.taskId)?.title ?? null : null, since: Date.parse(r.startedAt) }));
-  return [{ ...base, position: at + 1 }, ...holders];
+  return [{ ...base, position }, ...holders];
 }
 
 /** Where a way ends at a PBI: its step, then the question when it asks the person (a decision or an own check); none stored ends in `unknown`. */

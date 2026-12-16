@@ -45,16 +45,20 @@ export function nowRows(task: Pick<Task, "status" | "reviewedAt" | "outcome" | "
 const jobStateWord = (status: JobStatus): string => (status === "running" ? t(m.chainJobRunning) : status === "pass" ? t(m.chainJobPass) : t(m.chainJobFailed));
 
 /**
- * The jobs a question's stop waited for (its `job#<id>` conditions), one line each in the way's words (`見直し PR #4 · 通った`),
- * from the jobs table's record as the overview gives it; a condition whose job is not in `jobs` has no line, so a question
- * with no job names none. The stop's own sentence is never read.
+ * The jobs a question's stop waited for (its `job#<id>` conditions), one line each in the way's words, from the jobs table's
+ * record as the overview gives it: the kind and PR, the state (the place in the slot line when it waits for one, else the
+ * state's word), then the time since it started, or how long it took once it ended (`見直し PR #4 · 動いている · 開始から 7 分`).
+ * A condition whose job is not in `jobs` has no line, so a question with no job names none. The stop's own sentence is never read.
  */
-export function askJobRows(ask: Pick<Ask, "conditions">, jobs: TaskOverview["jobs"]): { key: string; text: string }[] {
+export function askJobRows(ask: Pick<Ask, "conditions">, jobs: TaskOverview["jobs"], now: number): { key: string; text: string }[] {
   const rows: { key: string; text: string }[] = [];
   for (const c of ask.conditions) {
     const id = /^job#(\d+)$/.exec(c.key)?.[1];
     const job = id === undefined ? undefined : jobs.find((j) => j.id === Number(id));
-    if (job && !rows.some((r) => r.key === c.key)) rows.push({ key: c.key, text: `${t(m.chainJob, { kind: JOB_WORD[job.kind](), pr: job.pr })} · ${jobStateWord(job.status)}` });
+    if (!job || rows.some((r) => r.key === c.key)) continue;
+    const state = job.position !== null ? t(m.chainJobQueued, { n: job.position }) : jobStateWord(job.status);
+    const time = job.endedAt === null ? t(m.chainJobSince, { span: waitSpan(now - job.startedAt) }) : t(m.chainJobTook, { span: waitSpan(job.endedAt - job.startedAt) });
+    rows.push({ key: c.key, text: `${t(m.chainJob, { kind: JOB_WORD[job.kind](), pr: job.pr })} · ${state} · ${time}` });
   }
   return rows;
 }

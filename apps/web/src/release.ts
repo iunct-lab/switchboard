@@ -19,8 +19,22 @@ export interface HostToolRow {
   installed: string | null;
   state: "same" | "differs" | "unreadable";
 }
+/** A version's name: its release tag, or the nearest `v*` tag and how many commits past it (what `GET /api/daemon/release` names a commit with). */
+export type VersionName = { tag: string } | { base: string; ahead: number };
+/** Where the running version's update comes from (`releaseOrigin` in core): `repo` is the update source or the clone's origin (null = none), `via` what it is built from, `check` what is checked before a newer version goes up. */
+export interface ReleaseOrigin {
+  repo: string | null;
+  via: "checkout" | "release";
+  check: "tag-ci" | "diff-review";
+}
 export interface ReleaseStatus {
   managed: boolean;
+  /** Where the update comes from; absent only in an answer that is not the daemon's (the not-managed fallback). */
+  origin?: ReleaseOrigin;
+  /** The name of the running version (`current`); null = no name. */
+  currentName?: VersionName | null;
+  /** The names of the commits shown (sha → name), a commit without a name left out. */
+  names?: Record<string, VersionName>;
   /** The host's pinned tools; null/absent = no 作り直す here, not under sb-rescue, or not compared yet. */
   hostTools?: HostToolRow[] | null;
   /** The daemon is still comparing the host's tools: `hostTools` is null for now, and a later read has the rows. */
@@ -63,8 +77,8 @@ export interface ReleaseStatus {
    * no git). Null on a development origin.
    */
   latestRelease?: { tag: string; sha: string; ahead: number | null; newer: boolean } | null;
-  /** The check of that release's diff, under sb-rescue only. */
-  review?: ReleaseReview | null;
+  /** The check of the newest version (`check` in core): read from the records, never asked for by a GET. Null with no newer version. */
+  check?: ReleaseCheck | null;
 }
 /**
  * The wait before a promotion with a restart (`promotionDrain` of the health). While `tag` waits for the `tasks` Tasks a
@@ -94,15 +108,14 @@ export function drainBanner(d: PromotionDrain | undefined, now: number): { line:
   return { line: t(settings.drainWaiting, { tag: d.tag }), detail: t(settings.drainWaitingDetail, { n: d.tasks, minutes: Math.max(0, Math.ceil((d.since + d.limitMs - now) / 60_000)) }) };
 }
 
-/** What `GET /api/daemon/release` says of the check of the newest release's diff (`ReleaseReview` in core). */
-export interface ReleaseReview {
-  tag: string;
-  sha: string;
-  state: "running" | "ok" | "concern" | "failed";
-  findings: Array<{ path: string; why: string }>;
+/** What `GET /api/daemon/release` says of the check of the newest version (`ReleaseCheck` in core). `kind` is what `origin.check` names; `none` = not checked yet. */
+export interface ReleaseCheck {
+  kind: "tag-ci" | "diff-review";
+  state: "none" | "running" | "ok" | "concern" | "failed";
   reason: string | null;
-  taskId: string;
-  at: number;
+  findings: Array<{ path: string; why: string }>;
+  link: string | null;
+  at: number | null;
 }
 
 /** The link at the top of every screen: only under sb-rescue, and only when the daemon names the page. */
@@ -112,25 +125,55 @@ export function rescueLink(r: ReleaseStatus | null): string | null {
 
 export const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : t(settings.shaNone));
 
+/** The name without its commit: `v2.104.2`, or `v2.104.1 の 3 つ先` (a commit past a tag). */
+const versionName = (name: VersionName): string => ("tag" in name ? name.tag : t(settings.versionAhead, { base: name.base, n: name.ahead }));
+
+/** A version in words: its name and the short commit in brackets (`v2.104.2（56aa9b2）`, `v2.104.1 の 3 つ先（220c292）`); without a name, the short commit alone. */
+export function versionLabel(name: VersionName | null | undefined, sha: string | null | undefined): string {
+  return name ? t(settings.versionNamed, { name: versionName(name), sha: shortSha(sha) }) : shortSha(sha);
+}
+
+/** The line under 動いている版: the update source, what it is built from, and what is checked before a newer version goes up. */
+export function originLine(o: ReleaseOrigin): string {
+  return t(settings.origin, {
+    repo: o.repo ?? t(settings.originUnknown),
+    how: t(o.via === "release" ? settings.originRelease : settings.originCheckout),
+    check: t(o.check === "tag-ci" ? settings.checkTagCi : settings.checkDiffReview),
+  });
+}
+
+/** The line under 新しい版を見つけたとき: the check of this update source, and that the newest version shows whichever choice is saved. Without an origin (not under sb-rescue) the line stays as it was. */
+export function releaseAutoHint(check: ReleaseOrigin["check"] | null | undefined): string {
+  if (!check) return t(settings.releaseAutoHintNone);
+  return t(settings.releaseAutoHint, { name: t(check === "tag-ci" ? settings.checkNameTagCi : settings.checkNameDiff) });
+}
+
+/** The line under the interval: under `off` the interval is not used (no check is set, unless a pressed version is still to go in); null = it is used. */
+export function releaseCheckMinutesNote(auto: "promote" | "review" | "off"): string | null {
+  return auto === "off" ? t(settings.releaseCheckMinutesOff) : null;
+}
+
 /** "昇格を却下: abc1234 — the candidate exited (1) …". The reason is shown as recorded: it is what the person needs to act on. */
-export function describeRelease(h: ReleaseHistoryEntry): { text: string; ok: boolean } {
+export function describeRelease(h: ReleaseHistoryEntry, names?: Record<string, VersionName>): { text: string; ok: boolean } {
+  const to = versionLabel(h.to ? names?.[h.to] : null, h.to);
+  const from = versionLabel(h.from ? names?.[h.from] : null, h.from);
   const what: Record<ReleaseHistoryEntry["action"], string> = {
-    install: t(settings.relInstall, { sha: shortSha(h.to) }),
-    promote: h.ok ? t(settings.relPromoted, { sha: shortSha(h.to) }) : t(settings.relPromoteUnconfirmed, { sha: shortSha(h.to) }),
-    rejected: t(settings.relRejected, { sha: shortSha(h.to) }),
-    "auto-rollback": t(settings.relAutoRollback, { from: shortSha(h.from), to: shortSha(h.to) }),
-    rollback: t(settings.relRollback, { sha: shortSha(h.to) }),
+    install: t(settings.relInstall, { sha: to }),
+    promote: h.ok ? t(settings.relPromoted, { sha: to }) : t(settings.relPromoteUnconfirmed, { sha: to }),
+    rejected: t(settings.relRejected, { sha: to }),
+    "auto-rollback": t(settings.relAutoRollback, { from, to }),
+    rollback: t(settings.relRollback, { sha: to }),
     restart: t(settings.relRestart),
     "restore-db": t(settings.relRestoreDb),
     rebuild: t(settings.relRebuild),
-    "promote-web": t(settings.relPromotedWeb, { sha: shortSha(h.to) }),
+    "promote-web": t(settings.relPromotedWeb, { sha: to }),
   };
   return { text: `${what[h.action] ?? h.action} — ${h.reason}`, ok: h.ok };
 }
 
 /** The core (what the daemon started from) and the Web UI with the defaults (`current`), only when they differ: a promotion that did not restart. */
 export function runningParts(r: ReleaseStatus): { core: string; web: string } | null {
-  return r.running && r.current && r.running !== r.current ? { core: shortSha(r.running), web: shortSha(r.current) } : null;
+  return r.running && r.current && r.running !== r.current ? { core: versionLabel(r.names?.[r.running], r.running), web: versionLabel(r.currentName, r.current) } : null;
 }
 
 /** The backlog screen's line: the newest tag waiting for the running Tasks, or the failed tag the app stays behind. */
@@ -146,21 +189,22 @@ export function promotionLine(r: ReleaseStatus | null): { text: string; link: st
 /** A release of a public copy's clone waiting to be applied: the button's tag, the dialog before a version that was not cleared, and whether it can be checked again. */
 export interface ReleaseTarget {
   tag: string;
-  state: ReleaseReview["state"] | null;
+  /** The check's state; null = not checked yet. */
+  state: Exclude<ReleaseCheck["state"], "none"> | null;
   /** The text of the dialog before promoting a version with a concern or one that could not be checked; null when the check cleared it. */
   confirm: string | null;
-  /** The check can be started from the screen: not checked yet (the automatic check is off, or has not come), a concern, or a check that failed. */
-  canReview: boolean;
   /** Not checked yet: the update button starts the check first (and goes up when it clears), with no dialog since nothing goes up yet. */
   pressNeedsCheck: boolean;
-  /** The check's Task, to read the whole reply. */
-  taskLink: string | null;
+  /** When the check was judged (ms); null while none. A re-check with a new time is a new approval. */
+  at: number | null;
 }
 export interface ReleasePanelView {
   lines: Array<{ text: string; warn: boolean }>;
   canPromote: boolean;
-  /** The HEAD sha the promote button names; null when the button does not promote HEAD (nothing newer, HEAD is behind what runs, or a newer release is what goes up). */
+  /** The HEAD sha the promote button names when there is no newest version to name (no tag): null otherwise. */
   promoteSha: string | null;
+  /** HEAD ahead of the newest tag (a development origin): its own button goes up HEAD, without the tag's check. Null otherwise. */
+  head: { sha: string; ahead: number } | null;
   busyTasks: number;
   release: ReleaseTarget | null;
   /** True when any line is a warning (a concern, a failed check or operation, an error): the settings card opens for it. */
@@ -170,25 +214,34 @@ export interface ReleasePanelView {
 /** The newest release when the daemon says it is newer than what runs; otherwise no line, no button. */
 const newerRelease = (r: ReleaseStatus) => (r.latestRelease?.newer ? r.latestRelease : null);
 
-/** The release and the check of its diff in words. The findings are listed in full: a concern is a safety matter, not folded. */
-function releaseLines(r: ReleaseStatus, latest: NonNullable<ReleaseStatus["latestRelease"]>): { lines: ReleasePanelView["lines"]; target: ReleaseTarget } {
-  const review = r.review && r.review.tag === latest.tag ? r.review : null;
-  const lines: ReleasePanelView["lines"] = [{ text: latest.ahead == null ? t(settings.latestReleaseNewer, { tag: latest.tag }) : t(settings.latestRelease, { tag: latest.tag, n: latest.ahead }), warn: false }];
-  const time = review ? jstClock(review.at) : "";
+/** The newest version's check; a daemon that sent none (an older answer) has not checked it yet. */
+const checkOf = (r: ReleaseStatus): ReleaseCheck => r.check ?? { kind: r.origin?.check ?? "diff-review", state: "none", reason: null, findings: [], link: null, at: null };
+
+/**
+ * The newest version and its check in words: `更新元の最新: <版> — <確認の名前>: <状態>`, the same line in every environment.
+ * The findings are listed in full: a concern is a safety matter, not folded.
+ */
+function releaseLines(r: ReleaseStatus, latest: NonNullable<ReleaseStatus["latestRelease"]>, check: ReleaseCheck): { lines: ReleasePanelView["lines"]; target: ReleaseTarget } {
+  const name = t(check.kind === "tag-ci" ? settings.checkNameTagCi : settings.checkNameDiff);
+  const time = check.at ? jstClock(check.at) : "";
+  const found = check.findings.map((f) => `${f.path}: ${f.why}`);
+  const state = check.state === "none" ? null : check.state;
+  const stateText =
+    check.state === "none" ? t(settings.checkStateNone)
+    : check.state === "running" ? t(settings.checkStateRunning)
+    : check.state === "ok" ? t(settings.checkStateOk, { time })
+    : check.state === "concern" ? t(settings.checkStateConcern, { n: check.findings.length, time })
+    : t(settings.checkStateFailed, { reason: check.reason ?? t(settings.reviewNoReason) });
+  const lines: ReleasePanelView["lines"] = [{ text: t(settings.latestCheck, { tag: latest.tag, name, state: stateText }), warn: check.state === "concern" || check.state === "failed" }];
   let confirm: string | null = null;
-  if (!review) lines.push({ text: t(settings.reviewNone), warn: false });
-  else if (review.state === "running") lines.push({ text: t(settings.reviewRunning), warn: false }, { text: t(settings.reviewWaitsFor), warn: false });
-  else if (review.state === "ok") lines.push({ text: t(settings.reviewOk, { time }), warn: false });
-  else if (review.state === "concern") {
-    const found = review.findings.map((f) => `${f.path}: ${f.why}`);
-    lines.push({ text: t(settings.reviewConcern, { n: review.findings.length, time }), warn: true }, ...found.map((text) => ({ text: `・${text}`, warn: true })), { text: t(settings.reviewNotAuto), warn: false });
-    confirm = t(settings.confirmConcern, { tag: latest.tag, findings: found.map((f) => `・${f}`).join("\n") });
-  } else {
-    const reason = review.reason ?? t(settings.reviewNoReason);
-    lines.push({ text: t(settings.reviewFailed, { reason }), warn: true }, { text: t(settings.reviewNotAuto), warn: false });
-    confirm = t(settings.confirmFailed, { tag: latest.tag, reason });
+  if (check.state === "running") lines.push({ text: t(settings.reviewWaitsFor), warn: false });
+  else if (check.state === "concern") {
+    lines.push(...found.map((text) => ({ text: `・${text}`, warn: true })), { text: t(settings.reviewNotAuto), warn: false });
+    confirm = t(settings.confirmConcern, { tag: latest.tag, name, findings: found.map((f) => `・${f}`).join("\n") });
+  } else if (check.state === "failed") {
+    lines.push({ text: t(settings.reviewNotAuto), warn: false });
+    confirm = t(settings.confirmFailed, { tag: latest.tag, name, reason: check.reason ?? t(settings.reviewNoReason) });
   }
-  const state = review?.state ?? null;
   // the press belongs to this tag: its wait while the check is not in yet, and where it stopped
   const press = r.pressed && r.pressed.tag === latest.tag ? r.pressed : null;
   if (press) {
@@ -196,7 +249,7 @@ function releaseLines(r: ReleaseStatus, latest: NonNullable<ReleaseStatus["lates
     if (press.stopped) lines.push({ text: t(settings.pressedStopped, { time: pressTime, why: t(press.stopped === "concern" ? settings.pressedWhyConcern : settings.pressedWhyFailed) }), warn: true });
     else if (state !== "ok") lines.push({ text: t(settings.pressedWaits, { tag: latest.tag, time: pressTime }), warn: false });
   }
-  return { lines, target: { tag: latest.tag, state, confirm, canReview: state === null || state === "concern" || state === "failed", pressNeedsCheck: state === null && !(press && !press.stopped), taskLink: review ? `/task/${encodeURIComponent(review.taskId)}` : null } };
+  return { lines, target: { tag: latest.tag, state, confirm, pressNeedsCheck: state === null && !(press && !press.stopped), at: check.at } };
 }
 
 /** The "動いている版" section, shared by the settings screen and a meta-workspace Task: what runs, what HEAD is, and whether promoting is possible. */
@@ -204,26 +257,30 @@ export function releasePanel(r: ReleaseStatus | null): ReleasePanelView | null {
   if (!r) return null;
   if (!r.managed) {
     const lines = [r.error ? { text: r.error, warn: true } : { text: t(settings.notManaged), warn: false }];
+    // the daemon says where updates come from even outside sb-rescue: the line says which environment this is
+    if (r.origin) lines.push({ text: originLine(r.origin), warn: false });
     const latest = newerRelease(r);
     // outside sb-rescue nothing is checked or applied from here: the new release and where to run it so it can be
     if (latest) lines.push({ text: t(settings.latestReleaseUnmanaged, { tag: latest.tag }), warn: false });
-    return { lines, canPromote: false, promoteSha: null, busyTasks: 0, release: null, warn: lines.some((l) => l.warn) };
+    return { lines, canPromote: false, promoteSha: null, head: null, busyTasks: 0, release: null, warn: lines.some((l) => l.warn) };
   }
   const parts = runningParts(r);
   const lines: ReleasePanelView["lines"] = parts
     ? [{ text: t(settings.runningCore, { sha: parts.core }), warn: false }, { text: t(r.busy ? settings.runningWebBusy : settings.runningWeb, { sha: parts.web }), warn: false }]
-    : [{ text: t(settings.runningVersion, { sha: shortSha(r.current) }), warn: false }];
+    : [{ text: t(settings.runningVersion, { sha: versionLabel(r.currentName, r.current) }), warn: false }];
+  if (r.origin) lines.push({ text: originLine(r.origin), warn: false });
   const latest = newerRelease(r);
   const headBehind = r.ahead === 0 && (r.behind ?? 0) > 0;
+  // HEAD past the newest tag (the difference of the two counts from what runs): the tag is what goes up, HEAD has its own button
+  const head = latest && r.head && r.ahead != null && latest.ahead != null && r.ahead - latest.ahead > 0 ? { sha: r.head, ahead: r.ahead - latest.ahead } : null;
   const gap = headBehind ? t(settings.runningNewer) : r.ahead === 0 ? t(settings.upToDate) : r.ahead == null ? t(settings.cannotCount) : t(settings.commitsAhead, { n: r.ahead });
-  // a public copy's clone does not move HEAD: "the latest version runs" would contradict the newer release below.
-  // HEAD behind what runs says so instead, which the newer release does not contradict
-  if (!(latest && r.ahead === 0) || headBehind) lines.push({ text: `HEAD: ${shortSha(r.head)}${r.headSubject ? ` ${r.headSubject}` : ""} — ${gap}`, warn: false });
-  const shown = latest ? releaseLines(r, latest) : null;
+  // with a newest tag, HEAD is shown only when it is past the tag or behind what runs; without one, HEAD is what the screen is about
+  if (!latest || head || headBehind) lines.push({ text: `HEAD: ${shortSha(r.head)}${r.headSubject ? ` ${r.headSubject}` : ""} — ${gap}`, warn: false });
+  const shown = latest ? releaseLines(r, latest, checkOf(r)) : null;
   if (shown) lines.push(...shown.lines);
   if (r.dirty) lines.push({ text: t(settings.uncommitted), warn: false });
   if (r.busy) lines.push({ text: t(settings.inProgress, { what: r.busy }), warn: false });
-  const last = r.history?.[0] ? describeRelease(r.history[0]) : null;
+  const last = r.history?.[0] ? describeRelease(r.history[0], r.names) : null;
   if (last) lines.push({ text: t(settings.latest, { text: last.text }), warn: !last.ok });
   const asked = r.asked && r.asked.sha !== r.current ? r.asked : null;
   if (asked) {
@@ -238,9 +295,9 @@ export function releasePanel(r: ReleaseStatus | null): ReleasePanelView | null {
   const notStarted = !!shown && shown.target.state === null && r.hold?.tasks === false;
   if (hold && (!(shown && shown.target.state !== "ok") || notStarted)) lines.push({ text: hold.text, warn: !!r.hold?.failed || notStarted });
   if (r.lastError) lines.push({ text: t(settings.failed, { error: r.lastError }), warn: true });
-  // a public copy's clone does not move HEAD: what is applied is the tag, once the check has not stopped it
+  // what is applied is the newest tag, once the check has not stopped it (a development origin's HEAD goes up by its own button)
   const canPromote = shown ? !r.busy && shown.target.state !== "running" && (shown.target.state !== null || shown.target.pressNeedsCheck) : !r.busy && (r.ahead ?? 0) > 0;
-  return { lines, canPromote, promoteSha: !shown && canPromote && r.head ? r.head : null, busyTasks: r.busyTasks ?? 0, release: shown?.target ?? null, warn: lines.some((l) => l.warn) };
+  return { lines, canPromote, promoteSha: !shown && canPromote && r.head ? r.head : null, head, busyTasks: r.busyTasks ?? 0, release: shown?.target ?? null, warn: lines.some((l) => l.warn) };
 }
 
 /**
@@ -252,7 +309,12 @@ export function promoteTarget(r: ReleaseStatus | null, view: ReleasePanelView | 
   const commit = view?.release?.tag ?? (r?.managed ? r.head : null) ?? null;
   if (!commit) return null;
   const c = view?.release;
-  return { commit, key: JSON.stringify([commit, c?.taskLink ?? null, c?.state ?? null, c?.confirm ?? null]) };
+  return { commit, key: JSON.stringify([commit, c?.state ?? null, c?.confirm ?? null, c?.at ?? null]) };
+}
+
+/** HEAD as its own button sends it (only past the newest tag on a development origin): its approval is bound to HEAD's sha. */
+export function headTarget(view: ReleasePanelView | null): PromoteTarget | null {
+  return view?.head ? { commit: view.head.sha, key: JSON.stringify(["head", view.head.sha]) } : null;
 }
 
 /**
@@ -292,10 +354,19 @@ export function hostToolsView(r: ReleaseStatus | null): { title: string; rows: A
   };
 }
 
-/** The mark at the top of every screen: only when HEAD (or a public copy's newest tag) is newer than what runs. */
-export function newVersionLink(r: ReleaseStatus | null): string | null {
+/**
+ * The mark at the top of every screen: only when HEAD (or a public copy's newest tag) is newer than what runs. `wide` and
+ * `narrow` are the two texts the header picks from (the phone's narrow one has no arrow). The name shows only when it is a tag:
+ * "v2.104.1 の 3 つ先" is too long for the band, so a commit past a tag shows its short commit.
+ */
+export function newVersionLink(r: ReleaseStatus | null): { wide: string; narrow: string } | null {
   if (!r) return null;
   const latest = newerRelease(r); // a public copy's clone: HEAD does not move, the tag does; the mark opens 動いている版 even outside sb-rescue, where it says how to update
-  if (latest) return t(settings.newVersion, { sha: latest.tag });
-  return r.managed && (r.ahead ?? 0) > 0 ? t(settings.newVersion, { sha: shortSha(r.head) }) : null;
+  let sha: string;
+  if (latest) sha = latest.tag;
+  else if (r.managed && (r.ahead ?? 0) > 0) {
+    const head = r.head ? r.names?.[r.head] : null;
+    sha = head && "tag" in head ? head.tag : shortSha(r.head);
+  } else return null;
+  return { wide: t(settings.newVersion, { sha }), narrow: t(settings.newVersionNarrow, { sha }) };
 }

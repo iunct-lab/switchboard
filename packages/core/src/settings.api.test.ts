@@ -650,7 +650,7 @@ describe("core daemon", () => {
         eventsArchiveDays: 14,
         reviewRunner: "same",
         developSelf: !first.defaults.developSelf,
-        autoDirect: !first.defaults.autoDirect,
+        jobEndResume: !first.defaults.jobEndResume,
         shadowRunner: "codex",
         judge: { enabled: !first.defaults.judge.enabled },
         evals: { judge: { enabled: !first.defaults.evals.judge.enabled } },
@@ -737,6 +737,15 @@ describe("core daemon", () => {
     expect("backlogSweep" in (await patch({ backlogSweep: { implement: 2 } }).then(j))).toBe(false);
     expect("backlogSweep" in (core.db.getSetting("settings", {}) as object)).toBe(false);
     expect(core.db.listWorkspaces().every((w) => w.sweep.implement === 1)).toBe(true);
+  });
+
+  test("autoDirect is gone from the settings: GET has no such key in the values or the defaults, and a saved one is not read back", async () => {
+    const saved = core.db.getSetting("settings", {}) as object;
+    core.db.setSetting("settings", { ...saved, autoDirect: true });
+    const got = (await fetch(`${base}/api/settings`).then(j)) as Record<string, unknown> & { defaults: Record<string, unknown> };
+    core.db.setSetting("settings", saved);
+    expect("autoDirect" in got).toBe(false);
+    expect("autoDirect" in got.defaults).toBe(false);
   });
 });
 

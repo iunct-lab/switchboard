@@ -9,7 +9,7 @@ import { localBacklogSource, type GhRunner } from "./backlog-gh.ts";
 import { tagCi } from "./server/promotion.ts";
 import { Db } from "./db.ts";
 import { loadConfig } from "./config.ts";
-import { JobError, jobCommand, requestJob, type JobDeps } from "./jobs.ts";
+import { JobError, jobCommand, repoKeyOf, requestJob, type JobDeps } from "./jobs.ts";
 import { promotionStep, diskNote, nextDrain, expireDrain, drainHeld, askedInFlight, sawRescueBusy, askedExpiry, drainNote, tagCiOf, tagCiPlan, TAG_CI_ATTEMPTS, TAG_CI_RETRY_MS, reportPromoteFailure, type PromotionDrain, type ReleaseState } from "./promotion.ts";
 import { CHECK, STOPPED, backlogNextSchedule, boot, endableClaude, fakeGh, holdingClaude, metaId, refreshed, releaseBody, releaseHold, releasedDaemon, runSchedule, scheduleLog, scheduleLogAll, settle, start, startServer, until, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
 
@@ -1211,6 +1211,29 @@ describe("release settings: the interval of the check and how far a new version 
     }
   }, 30_000);
 
+  test("the release answer says where the update comes from: the checkout of a development origin, a public copy's clone, a Release", async () => {
+    const origin = async (r: Awaited<ReturnType<typeof releasedDaemon>>) => {
+      try { return ((await (await fetch(`${await boot(fakeGh().gh, holdingClaude().adapter, r.env)}/api/daemon/release`)).json()) as { origin: unknown }).origin; } finally { stop(r); }
+    };
+    expect(await origin(await releasedDaemon())).toEqual({ repo: null, via: "checkout", check: "tag-ci" });
+    expect(await origin(await releasedDaemon([], false, { origin: PUBLIC }))).toMatchObject({ via: "checkout", check: "diff-review" });
+    expect(await origin(await releasedDaemon([], false, { source: true }))).toEqual({ repo: "o/n", via: "release", check: "diff-review" });
+  }, 30_000);
+
+  test("the release answer names the running version and the commits it shows from git's tags", async () => {
+    // runningNewer: sb-rescue runs one commit past v0.2.0, and its releases[] holds no tag (the fake answers none)
+    const r = await releasedDaemon([{ action: "promote", from: "SHA", to: "SHA", ok: true, reason: "" }], true);
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env);
+      const got = (await (await fetch(`${base}/api/daemon/release`)).json()) as { current: string; currentName: unknown; names: Record<string, unknown> };
+      expect(got.currentName).toEqual({ base: "v0.2.0", ahead: 1 });
+      expect(got.names[r.sha]).toEqual({ tag: "v0.2.0" });
+      expect(got.names[got.current]).toEqual(got.currentName);
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
   test("off: a new version is shown, nothing is checked or promoted by itself, and the check and the promotion by hand still work", async () => {
     const r = await releasedDaemon([], false, { origin: PUBLIC });
     const claude = endableClaude(PLAN);
@@ -1274,6 +1297,79 @@ describe("release settings: the interval of the check and how far a new version 
 });
 
 const hold = (taskId: string, workspaceId: string, promotion: boolean) => ({ taskId, workspaceId, since: Date.now(), schedules: [] as string[], base: "old", promotion });
+
+describe("off stops the interval check", () => {
+  const remote = (name: string) => { const d = join(mkdtempSync(join(tmpdir(), "sb-origin-")), name); mkdirSync(d, { recursive: true }); Bun.spawnSync(["git", "init", "-q", "--bare", d]); return d; };
+  const PUBLIC = remote("o/pub");
+  const PLAN = [{ value: "plan", label: "plan", description: "" }];
+  const fence = (j: object) => "確認した。\n```switchboard-release-review\n" + JSON.stringify(j) + "\n```";
+  const patch = (base: string, release: object) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ release }) });
+  const release = async (base: string) => (await (await fetch(`${base}/api/daemon/release`)).json()) as { nextCheckAt: number | null; pressed: { tag: string; stopped?: string } | null };
+  const stop = (r: Awaited<ReturnType<typeof releasedDaemon>>) => { r.rescue.stop(true); rmSync(r.repo, { recursive: true, force: true }); };
+  const reviewAt = (claude: ReturnType<typeof endableClaude>, tag: string) => claude.prompts.map((p, i) => (p.includes(tag) && p.includes("diff.patch") ? i : -1)).filter((i) => i >= 0).at(-1)!;
+
+  test("off arms no timer", async () => {
+    const r = await releasedDaemon();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env, undefined, undefined, CHECK);
+      expect((await patch(base, { auto: "off" })).status).toBe(200);
+      await Bun.sleep(100); // a check that began before the save is over
+      const before = r.statusReads.n;
+      await Bun.sleep(400);
+      expect(r.statusReads.n).toBe(before);
+      expect((await release(base)).nextCheckAt).toBeNull();
+      expect((await patch(base, { auto: "promote" })).status).toBe(200);
+      expect(typeof (await release(base)).nextCheckAt).toBe("number");
+      await settle(() => r.statusReads.n > before);
+      expect(r.statusReads.n).toBeGreaterThan(before);
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
+  test("off still checks and promotes by hand", async () => {
+    const r = await releasedDaemon([], false, { origin: PUBLIC });
+    const claude = endableClaude(PLAN);
+    try {
+      const base = await boot(fakeGh().gh, claude.adapter, r.env, undefined, undefined, CHECK);
+      expect((await patch(base, { auto: "off" })).status).toBe(200);
+      const check = await fetch(`${base}/api/daemon/release/review`, { method: "POST", body: JSON.stringify({ promote: false }) });
+      expect(check.status).toBe(202);
+      await settle(() => claude.count() === 1);
+      claude.end(0);
+      const promote = await fetch(`${base}/api/daemon/promote`, { method: "POST", body: JSON.stringify({ commit: r.sha }) });
+      expect(promote.status).toBe(202);
+      expect(r.promoted).toEqual([r.sha]);
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
+  test("a press in off is retried", async () => {
+    const r = await releasedDaemon([], false, { origin: PUBLIC, busy: "promote" });
+    const claude = endableClaude(PLAN);
+    try {
+      const base = await boot(fakeGh().gh, claude.adapter, r.env, undefined, undefined, CHECK);
+      expect((await patch(base, { auto: "off" })).status).toBe(200);
+      expect((await fetch(`${base}/api/daemon/release/review`, { method: "POST", body: JSON.stringify({ promote: true }) })).status).toBe(202);
+      await settle(() => claude.count() === 1);
+      claude.emit(0, { t: "session.end", status: "ok", summary: fence({ verdict: "ok", findings: [] }) });
+      // the check is ok, but sb-rescue is busy: the press stays, and the interval check keeps going
+      await settle(() => r.promoted.length === 0 && r.statusReads.n > 0);
+      expect(typeof (await release(base)).nextCheckAt).toBe("number");
+      expect((await release(base)).pressed).toMatchObject({ tag: "v0.2.0" });
+      r.state.busy = null;
+      await settle(() => r.promoted.length > 0);
+      expect(r.promoted).toEqual([r.sha]);
+      // the press is gone once it went in: the next firing finds nothing pressed and under off stops
+      await Bun.sleep(150);
+      expect((await release(base)).pressed).toBeNull();
+      expect((await release(base)).nextCheckAt).toBeNull();
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+});
 
 describe("a bundle's hold on promotion", () => {
   test("promotionStep waits on a hold, as a wait that no Task's end lifts", () => {
@@ -1938,6 +2034,171 @@ describe("a promotion rejected for lack of room on the disk (disk)", () => {
     } finally {
       r.rescue.stop(true);
       rmSync(r.repo, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe("the newest version on a development origin, and the check of it", () => {
+  const release = async (base: string) => (await (await fetch(`${base}/api/daemon/release`)).json()) as { latestRelease: { tag: string; sha: string } | null; check: { kind: string; state: string; reason: string | null; link: string | null } | null };
+  const patch = (base: string, release: object) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ release }) });
+  const stop = (r: Awaited<ReturnType<typeof releasedDaemon>>) => { r.rescue.stop(true); rmSync(r.repo, { recursive: true, force: true }); };
+  // a tag CI job the way the app keeps it: started for the commit (repo "": no workspace is registered in these tests)
+  const tagJob = (sha: string, status: "running" | "pass" | "fail") => {
+    const j = core!.db.insertJob({ kind: "tag-ci", taskId: APP_JOB_TASK, pr: 0, runner: null, cwd: "/x", startedAt: Date.now(), repo: "", head: sha, as: null, kinds: [] });
+    if (status === "running") return j;
+    core!.db.setJobResult(j.id, { result: { tagCi: { ok: status === "pass" } } });
+    core!.db.finishJob(j.id, { status, exitCode: status === "pass" ? 0 : 1, summary: status === "pass" ? "pass" : "tag CI: 2 tests failed", endedAt: Date.now() });
+    return j;
+  };
+
+  test("development origin: the checkout's newest v* tag is latestRelease, whatever the auto setting says", async () => {
+    const r = await releasedDaemon();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env);
+      expect(await release(base)).toMatchObject({ latestRelease: { tag: "v0.2.0", sha: r.sha } });
+      expect((await patch(base, { auto: "off" })).status).toBe(200);
+      expect(await release(base)).toMatchObject({ latestRelease: { tag: "v0.2.0", sha: r.sha } });
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
+  test("check of the newest version: none, running, ok and failed come from the tag CI's records, and a GET asks for no job", async () => {
+    const r = await releasedDaemon();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env);
+      // every read of the state must leave the job rows as they were
+      const readCheck = async () => {
+        const before = core!.db.listJobs(0).length;
+        const got = (await release(base)).check;
+        await release(base);
+        expect(core!.db.listJobs(0).length).toBe(before);
+        return got;
+      };
+      expect(await readCheck()).toMatchObject({ kind: "tag-ci", state: "none", reason: null, link: null });
+      const running = tagJob(r.sha, "running");
+      expect(await readCheck()).toMatchObject({ kind: "tag-ci", state: "running", link: `/api/jobs/${running.id}` });
+      core!.db.setJobResult(running.id, { result: { tagCi: { ok: true } } });
+      core!.db.finishJob(running.id, { status: "pass", exitCode: 0, summary: "pass", endedAt: Date.now() });
+      expect(await readCheck()).toMatchObject({ kind: "tag-ci", state: "ok", reason: null });
+      // the newest judgement counts: a later fail for the same commit is failed, with its summary
+      const failed = tagJob(r.sha, "fail");
+      expect(await readCheck()).toMatchObject({ kind: "tag-ci", state: "failed", reason: "tag CI: 2 tests failed", link: `/api/jobs/${failed.id}` });
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+});
+
+// a development origin: not a public copy, so its check is the tag CI
+const DEV = "https://github.com/acme/dev.git";
+
+describe("the check by hand of a development origin, and the tag CI of a pressed version", () => {
+  const stop = (r: Awaited<ReturnType<typeof releasedDaemon>>) => { r.rescue.stop(true); rmSync(r.repo, { recursive: true, force: true }); };
+  // the repository key the app reads its tag CI jobs under (the meta workspace, as the promotion finds it)
+  const repoOf = () => { const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta"); return meta ? repoKeyOf(meta.path, meta) : ""; };
+  const patch = (base: string, release: object) => fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ release }) });
+  const read = async (base: string) => (await (await fetch(`${base}/api/daemon/release`)).json()) as { pressed: { tag: string; sha: string; stopped?: string } | null; check: { state: string } | null };
+  const press = (base: string) => fetch(`${base}/api/daemon/release/review`, { method: "POST", body: JSON.stringify({ promote: true }) });
+  // stands in for the app's tag CI job: a job row for the commit, running until the test judges it (the records are what the check reads)
+  const tagCiJob = () => {
+    const asked: string[] = [];
+    const stub = async (tag: string, sha: string): Promise<"pass" | "fail" | "none" | { waiting: string }> => {
+      const judged = tagCiOf(core!.db.tagCiJobsOf(repoOf(), sha));
+      if (judged !== "none") return judged;
+      const running = core!.db.tagCiRunning(repoOf(), APP_JOB_TASK);
+      if (running) return { waiting: `job#${running.id}` };
+      asked.push(tag);
+      const job = core!.db.insertJob({ kind: "tag-ci", taskId: APP_JOB_TASK, pr: 0, runner: null, cwd: "/x", startedAt: Date.now(), repo: repoOf(), head: sha, as: null, kinds: [] });
+      return { waiting: `job#${job.id}` };
+    };
+    return { stub, asked };
+  };
+  const judge = (ok: boolean) => {
+    const job = core!.db.tagCiRunning(repoOf(), APP_JOB_TASK)!;
+    core!.db.setJobResult(job.id, { result: { tagCi: { ok } } });
+    core!.db.finishJob(job.id, { status: ok ? "pass" : "fail", exitCode: ok ? 0 : 1, summary: ok ? "pass" : "tag CI: 2 tests failed", endedAt: Date.now() });
+  };
+  const until = async (pred: () => Promise<boolean> | boolean) => { for (let i = 0; i < 100 && !(await pred()); i++) await Bun.sleep(100); };
+
+  test("check now: a development origin asks its tag CI once, and a second press while it runs is 409", async () => {
+    const r = await releasedDaemon([], false, { origin: DEV });
+    const job = tagCiJob();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env, undefined, undefined, { tagCi: job.stub });
+      expect((await patch(base, { auto: "off" })).status).toBe(200);
+      const first = await fetch(`${base}/api/daemon/release/review`, { method: "POST" });
+      expect([first.status, await first.json()]).toEqual([202, { started: "tag-ci", tag: "v0.2.0" }]);
+      expect(core!.db.tagCiJobsOf(repoOf(), r.sha)).toHaveLength(1);
+      expect(job.asked).toEqual(["v0.2.0"]);
+      expect((await fetch(`${base}/api/daemon/release/review`, { method: "POST" })).status).toBe(409);
+      expect(core!.db.tagCiJobsOf(repoOf(), r.sha)).toHaveLength(1);
+      expect((await read(base)).check).toMatchObject({ state: "running" });
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
+  test("check now: with no newer version the answer is 200 with started null, and no job is asked for", async () => {
+    const r = await releasedDaemon([], true); // what runs is past the tag: nothing newer
+    const job = tagCiJob();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env, undefined, undefined, { tagCi: job.stub });
+      const res = await fetch(`${base}/api/daemon/release/review`, { method: "POST" });
+      expect([res.status, await res.json()]).toEqual([200, { started: null, tag: "v0.2.0" }]);
+      expect(job.asked).toEqual([]);
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
+  test("pressed tag CI: a press whose tag CI fails does not promote and stops the press; a pass promotes it, with auto off", async () => {
+    const r = await releasedDaemon([], false, { origin: DEV });
+    const job = tagCiJob();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env, undefined, undefined, { tagCi: job.stub, promotionCheckMs: 400 });
+      expect((await patch(base, { auto: "off" })).status).toBe(200);
+      expect((await press(base)).status).toBe(202);
+      expect((await read(base)).pressed).toMatchObject({ tag: "v0.2.0", sha: r.sha });
+      judge(false);
+      await until(async () => (await read(base)).pressed?.stopped === "failed");
+      expect((await read(base)).pressed).toMatchObject({ stopped: "failed" });
+      await Bun.sleep(600);
+      expect(r.promoted).toEqual([]);
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
+  test("pressed tag CI: a press whose tag CI passes is promoted", async () => {
+    const r = await releasedDaemon([], false, { origin: DEV });
+    const job = tagCiJob();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env, undefined, undefined, { tagCi: job.stub, promotionCheckMs: 400 });
+      expect((await patch(base, { auto: "off" })).status).toBe(200);
+      expect((await press(base)).status).toBe(202);
+      judge(true);
+      await until(() => r.promoted.length > 0);
+      expect(r.promoted).toEqual([r.sha]);
+    } finally {
+      stop(r);
+    }
+  }, 30_000);
+
+  test("review asks the tag CI: auto review asks for it by itself, and a passing CI does not promote under review", async () => {
+    const r = await releasedDaemon([], false, { origin: DEV });
+    const job = tagCiJob();
+    try {
+      const base = await boot(fakeGh().gh, holdingClaude().adapter, r.env, undefined, undefined, { tagCi: job.stub, promotionCheckMs: 400 });
+      expect((await patch(base, { auto: "review" })).status).toBe(200);
+      await until(() => job.asked.length > 0);
+      expect(job.asked).toEqual(["v0.2.0"]);
+      judge(true);
+      await Bun.sleep(800);
+      expect(r.promoted).toEqual([]);
+      expect(core!.db.tagCiJobsOf(repoOf(), r.sha)).toHaveLength(1);
+    } finally {
+      stop(r);
     }
   }, 30_000);
 });

@@ -23,7 +23,7 @@ export function upstreamSyncPrompt(upstream: string): string {
 }
 
 /** The routes under /api/workspaces. */
-export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db" | "strong" | "readJson" | "bad" | "logOp" | "broadcast" | "runningTasksIn" | "cfg" | "pty" | "opts" | "backlog" | "startMetaTask" | "metaWorkspace" | "settings" | "adapterMap" | "authorize" | "recentRefusal" | "screenLook">): Routes {
+export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db" | "strong" | "readJson" | "bad" | "logOp" | "broadcast" | "runningTasksIn" | "cfg" | "pty" | "opts" | "backlog" | "startMetaTask" | "metaWorkspace" | "settings" | "adapterMap" | "authorize" | "recentRefusal" | "screenLook" | "deviceAuths">): Routes {
   return {
     "/api/workspaces/clones": { GET: () => sc.json(sc.clones.list()) },
     "/api/workspaces": {
@@ -287,10 +287,11 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
     },
     /** Brings a foreign repository's updates in by a Task: the fetch, the merge and its conflicts are the Task's. Unconfirmed runner config answers 409 like any start. */
     "/api/workspaces/:id/upstream-sync": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const ws = sc.db.getWorkspace(String(req.params.id));
         if (!ws?.upstream) return sc.bad("not found", 404);
         const r = await sc.startMetaTask({ kind: "upstream-sync", ws, title: `元の更新を取り込む: ${ws.upstream}`, prompt: upstreamSyncPrompt(ws.upstream) });
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         return "error" in r ? sc.bad(r.error, r.status) : sc.json(r.task, 201);
       },
     },
@@ -351,11 +352,12 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
      * checkout). A repository of your own, with or without GitHub (the Task is told which): someone else's has 元の更新を取り込む.
      */
     "/api/workspaces/:id/adopt": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const ws = sc.db.getWorkspace(String(req.params.id));
         if (!ws || ws.kind !== "repo" || ws.upstream) return sc.bad("not found", 404);
         if (!existsSync(ws.path)) return sc.bad("workspace directory does not exist", 409);
         const r = await sc.startMetaTask({ kind: "adopt-repo", title: adoptTitle(ws.name), prompt: buildAdoptPrompt({ id: ws.id, name: ws.name, path: ws.path, backlog: ws.backlog, when: new Date() }) });
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         return "error" in r ? sc.bad(r.error, r.status) : sc.json(r.task, 201);
       },
     },
@@ -364,7 +366,7 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
      * checkout's, like a stage's; a checkout without it answers 409 and starts nothing.
      */
     "/api/workspaces/:id/baseline": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const ws = sc.db.getWorkspace(String(req.params.id));
         if (!ws || ws.kind !== "repo" || ws.upstream) return sc.bad("not found", 404);
         const parsed = BaselineInput.safeParse(await req.json().catch(() => null));
@@ -387,6 +389,7 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
           return sc.bad(`候補の定義を読めません: ${(e as Error).message ?? e}`, 409);
         }
         const r = await sc.startMetaTask({ kind: "baseline", ws, title: baselineTitle(ws.name), prompt, process: def.id, processReason: "baseline button" });
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         return "error" in r ? sc.bad(r.error, r.status) : sc.json(r.task, 201);
       },
     },

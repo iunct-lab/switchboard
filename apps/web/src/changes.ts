@@ -1,6 +1,7 @@
 import type { Backlog, BacklogIssueDetail } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { common } from "./i18n/common.ts";
+import { backlog as m } from "./i18n/backlog.ts";
 
 /**
  * What the screen shows of a local change: the marks of its comments, for display only (the screen does not judge: merge-gate
@@ -44,4 +45,15 @@ export const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) 
 /** A merged change's `reviewed → merged` (7 digits each; なし for one merged before the head was kept): the head that was judged, and the commit it became on the base. null = not merged. */
 export function mergedPair(change: { mergeCommit: string | null; reviewedHead: string | null }): string | null {
   return change.mergeCommit ? `${short(change.reviewedHead)} → ${short(change.mergeCommit)}` : null;
+}
+
+/**
+ * The 「変更」 line of a workspace that keeps its changes in the app: what a send would send, or why it cannot be sent (origin's
+ * main moved elsewhere). null = nothing unsent, or the setting is off. The sha of origin is the one this machine last knew.
+ */
+export function unsentLine(unsent: Backlog["syncs"][number]["unsent"]): string | null {
+  if (!unsent) return null;
+  const sha = { local: short(unsent.local), origin: short(unsent.origin) };
+  if (unsent.diverged) return t(m.unsentDiverged, sha);
+  return unsent.commits > 0 ? t(m.unsentCommits, { n: unsent.commits, ...sha }) : null;
 }

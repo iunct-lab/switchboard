@@ -349,6 +349,8 @@ export const task = msgs({
   chainJobRunning: { ja: "動いている", en: "Running" },
   chainJobPass: { ja: "通った", en: "Passed" },
   chainJobFailed: { ja: "失敗で終わっている", en: "Ended in failure" },
+  chainJobSince: { ja: "開始から {span}", en: "started {span} ago" },
+  chainJobTook: { ja: "{span}かかった", en: "took {span}" },
   chainHolder: { ja: "使っている: {name}", en: "Using it: {name}" },
   chainHolderTask: { ja: "使っている: {name}（{title}）", en: "Using it: {name} ({title})" },
   chainEndUnknown: { ja: "ここから先は分からない", en: "Nothing more is known past here" },

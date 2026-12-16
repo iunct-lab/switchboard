@@ -156,8 +156,8 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   if (usage.every(Boolean)) return (lines.push(...new Set(usage)), finish());
   // the 計画 candidates' definitions, read once per firing as backlog-next reads them; unreadable: no request is started on a guess
   let defsError = "";
-  const autoDirect = sc.settings().autoDirect;
-  const defs = (() => { try { return listProcesses(meta.path).filter((d) => autoDirect || !d.auto); } catch (e) { defsError = (e as Error).message ?? String(e); return []; } })();
+  // the candidates with `auto` are always left out: the automatic direct choice is off (the row's button still starts one)
+  const defs = (() => { try { return listProcesses(meta.path).filter((d) => !d.auto); } catch (e) { defsError = (e as Error).message ?? String(e); return []; } })();
   const planPool = (xs: BacklogItem[]) => (defsError ? xs.filter((i) => i.stage !== "request") : xs);
   // each workspace of the queue, as stored, its queued items only
   const read: Array<{ ws: Workspace; items: BacklogItem[]; flowCounted: number[]; flowStopped: number; overlapLines: string[] }> = [];

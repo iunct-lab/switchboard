@@ -23,7 +23,8 @@ description: 新しいリポジトリを雛形から作り、GitHub 側（リポ
 | 可視性 | **private 固定**。public が要るなら作らず止めて聞く（`issue-workflow` の Task 粒度チェック 6 の Public 切替） |
 | `envPrefix` | 変数 `<PREFIX>_PROJECT_URL` の接頭辞（`ops.config.json` の `envPrefix`）。大文字・英数字と `_` |
 | Phase | 使うか。使うなら `ops-kit/fixtures/config-with-phase.json` の `phase` / `milestone` を `ops.config.json` に、`pbi.yml` に Phase の dropdown を足す。使わないなら何もしない |
-| テストの 3 コマンド | 型検査 `__TEST_TYPECHECK__` / 全体 `__TEST_ALL__`（`ci.yml` の `run:` にも入る。別の言語ならその step に書き換える）/ 1 件 `__TEST_ONE__` |
+| テストの 3 コマンド | 型検査 `__TEST_TYPECHECK__` / 全体 `__TEST_ALL__`（`ops.config.json` の `ci.steps` と `ci.yml` の `run:` にも入る。別の言語ならその step と、同じ所の install の step（`bun install --frozen-lockfile`）を書き換える）/ 1 件 `__TEST_ONE__` |
+| Actions | 使うか。既定は使わない（変数 `<PREFIX>_ACTIONS` を作らない。雛形の `.github/workflows/` は置かれるが動かない）。CI は `ops.config.json` の `ci.steps` でローカル CI が回すので、Actions が無くても回る。使うと決めたときだけ 2 で変数を作る |
 | 互換の前提・動いている実物と反映の OK | `__COMPAT__` / `__LIVE_CHECK__` / `__DEPLOY_OK__`。用途ごとの違いは `docs/design/new-repo.md` の「Differences by purpose」の表から選ぶ |
 | 置き場所 | `<dir>` = プロンプトが名指しする置き場所 `<place>/<name>`（「GitHub から追加」と同じ `reposDir`。プロンプトに無ければ利用者に聞く）。雛形の写し元 `$SWITCHBOARD_REPO_ROOT/ops-kit/template/` は変えない |
 | project-autoadd | `docs/design/new-repo.md` の「What stays manual」の 3 に従う。既定は置かない（PAT の登録と更新が要る。雛形に入っていて `<PREFIX>_ACTIONS` が `on` で Project の変数があると動き、PAT が無いと失敗する）。置かないなら 3 で `.github/workflows/project-autoadd.yml` を消す。置くなら PAT をリポジトリのシークレットに登録する旨を 6 で報告する |
@@ -60,9 +61,10 @@ gh repo view <owner>/<name> --json projectsV2 -q '.projectsV2.Nodes[].number'   
 
 ```bash
 gh variable set <PREFIX>_PROJECT_URL -R <owner>/<name> --body <URL>
-gh variable set <PREFIX>_ACTIONS -R <owner>/<name> --body on            # 雛形の workflow はこの変数が on のリポジトリでだけ動く
 gh variable get <PREFIX>_PROJECT_URL -R <owner>/<name>                  # 期待: <URL>
 ```
+
+1 で Actions を使うと決めたときだけ、上と同じ形で `gh variable set <PREFIX>_ACTIONS -R <owner>/<name> --body on` を実行する（雛形の workflow はこの変数が `on` のリポジトリでだけ動く）。使わないなら、この変数は作らない（`gh variable get <PREFIX>_ACTIONS` が空でよい）。
 
 ラベルは Actions を待たず `labels.yml`（3 で値を入れたもの）から作り、足りない名前が無いことを確かめる。期待: 最後の出力が `missing: []`:
 

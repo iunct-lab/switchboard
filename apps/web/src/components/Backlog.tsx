@@ -12,6 +12,7 @@ import { Interventions } from "./Interventions.tsx";
 import { Mockups } from "./Approvals.tsx";
 import { RunnerLogin } from "./RunnerLogin.tsx";
 import { Stops } from "./Stops.tsx";
+import { UnsentLines } from "./UnsentLines.tsx";
 import { DriveDoor } from "./DriveDoor.tsx";
 import { BundleDoor, BundleHoldLine, useBundleHolds } from "./BundleSection.tsx";
 import { WorkspaceTag } from "./ui.tsx";
@@ -1166,6 +1167,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
         ))}
       </section>
 
+      {scoped && <UnsentLines syncs={scoped.syncs} nameOf={(id) => workspaces?.find((w) => w.id === id)?.name ?? id} />}
       {scoped && <Changes changes={scoped.changes} />}
       {data && view.layout === "board" && (
         <>

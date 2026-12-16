@@ -392,7 +392,7 @@ const sameWork = (asks: Ask[], id: string): Ask | null => {
  * written where it was asked (kept here and sent to GitHub), then — only after that, and unless a hold or something
  * an answer does not take away stands in the way — the work goes on through startStage.
  */
-export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "answerGrantHeads" | "pendingGrantHeads" | "NOTICES_KEY" | "answerTask" | "metaWorkspace" | "opts" | "UPSTREAM_FAILED" | "policyGone" | "storedBacklog" | "storedBacklogReleased" | "basisLine" | "backlog" | "withActive" | "approvalPendingOf" | "startStage" | "tasks" | "settings" | "broadcast" | "cfg">, id: string, answer: AskAnswer, pre: { pr: number; facts: PrFacts } | null = null, by: AnswerPolicy | null = null, batch = false, via: "screen" | "api" = "api"): Promise<{ status: number; body: object }> => {
+export const answerAsk = async (sc: Pick<ServerContext, "deviceAuths" | "currentAsks" | "db" | "answerGrantHeads" | "pendingGrantHeads" | "NOTICES_KEY" | "answerTask" | "metaWorkspace" | "opts" | "UPSTREAM_FAILED" | "policyGone" | "storedBacklog" | "storedBacklogReleased" | "basisLine" | "backlog" | "withActive" | "approvalPendingOf" | "startStage" | "tasks" | "settings" | "broadcast" | "cfg">, id: string, answer: AskAnswer, pre: { pr: number; facts: PrFacts } | null = null, by: AnswerPolicy | null = null, batch = false, via: "screen" | "api" = "api", person = false): Promise<{ status: number; body: object }> => {
   const changed = (error: string, changes: string[], current: Ask | null) => ({ status: 409, body: { error, changes, current } satisfies AskChanged });
   const { asks } = await sc.currentAsks();
   const ask = asks.find((a) => a.id === id);
@@ -543,6 +543,9 @@ export const answerAsk = async (sc: Pick<ServerContext, "currentAsks" | "db" | "
     sc.db.rememberAskAnswer(`started:${ws.id}#${pbi}`, { at, result: d.body });
     return d;
   };
+  // the person's own answer on the screen started this Task: its login may show its code
+  // (`person`: an answer the person saved as a policy, which comes in as "api" for its grant record)
+  if ("task" in r && !by && (via === "screen" || person)) sc.deviceAuths.arm(r.task.id);
   if ("task" in r) return started(r.task.id);
   // an active one is from before the answer (even an idle one awaiting judging), not started by it: the card stays 再開待ち
   if ("active" in r) return r.awaits ? done({ state: "queued", reason: `#${item.number} は工程 Task ${r.active.id} が待っている（${r.awaits.join("・")}）`, taskId: null, at }) : done({ state: "running", reason: null, taskId: r.active.id, at });
@@ -677,7 +680,7 @@ export const applyPolicies = (sc: Pick<ServerContext, "cfg" | "applying" | "judg
  * An answer that is saved as a policy too: the policy is checked first (a refusal is 409 and nothing is written or
  * sent), the answer goes the usual way, and only an answer that was written saves it.
  */
-export const answerWithPolicy = async (sc: Pick<ServerContext, "currentAsks" | "answerAsk" | "db" | "opts" | "UPSTREAM_FAILED" | "approval">, id: string, answer: AskAnswer, input: PolicyInput): Promise<{ status: number; body: object }> => {
+export const answerWithPolicy = async (sc: Pick<ServerContext, "deviceAuths" | "currentAsks" | "answerAsk" | "db" | "opts" | "UPSTREAM_FAILED" | "approval">, id: string, answer: AskAnswer, input: PolicyInput): Promise<{ status: number; body: object }> => {
   const { asks } = await sc.currentAsks();
   const ask = asks.find((a) => a.id === id);
   // a question that is gone or not open is answerAsk's 409
@@ -705,7 +708,10 @@ export const answerWithPolicy = async (sc: Pick<ServerContext, "currentAsks" | "
   const confirmHit = subject ? sc.approval.confirmOf(ask.workspace?.id ?? null, subject.kind, subject.op, subject.target) : null;
   const checked = checkPolicy(input, { subject, workspaceId: ask.workspace?.id ?? null, pbi: policyPbi(ask), askId: id, answer, confirmHit, runnerRefusal: ask.blockers.some((b) => b.kind === "runner"), now: Date.now() });
   if (!checked.ok) return refuse(checked.error);
-  const r = await sc.answerAsk(id, answer, pre, null, false, "api");
+  // saved as a policy only by the person (the route's humanCheck): the reply it sends to a Task is the person's signal
+  if (ask.task) sc.deviceAuths.arm(ask.task.id);
+  // the stage Task this answer starts (an Issue's question has no Task of its own) may show its code too; one already running is not armed
+  const r = await sc.answerAsk(id, answer, pre, null, false, "api", true);
   const body = r.body as AskAnswerResult;
   if (r.status !== 200 || body.already || body.ask?.state !== "answered") return r;
   const saved: AnswerPolicy = { ...checked.policy, id: `pol_${crypto.randomUUID().slice(0, 12)}`, uses: [], useCount: 0, firstUsedAt: null };
@@ -734,7 +740,7 @@ class StopMoved extends Error {
  * hand-over and the record. The reply marks only the stops it answers (`answers`): one that came with another grant
  * while it was sent stays open.
  */
-export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorder" | "taskGrantHeads" | "currentAsks" | "db" | "policyGone" | "basisLine" | "opts">, id: string, ask: Ask, answer: AskAnswer, by: AnswerPolicy | null = null, via: "screen" | "api" = "api"): Promise<{ status: number; body: object }> => {
+export const answerTask = async (sc: Pick<ServerContext, "deviceAuths" | "tasks" | "grantRecorder" | "taskGrantHeads" | "currentAsks" | "db" | "policyGone" | "basisLine" | "opts">, id: string, ask: Ask, answer: AskAnswer, by: AnswerPolicy | null = null, via: "screen" | "api" = "api"): Promise<{ status: number; body: object }> => {
   const taskId = ask.task!.id;
   const changed = (error: string, changes: string[]) => ({ status: 409, body: { error, changes, current: ask } satisfies AskChanged });
   // the question as it is now goes back with the 409, read again (the one in hand is from before the change)
@@ -759,6 +765,8 @@ export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorde
   const at = Date.now();
   const result = (state: Ask["state"], resume: Ask["resume"]): { status: number; body: AskAnswerResult } => ({ status: 200, body: { ask: { ...ask, state, changedAt: at, answers: state === "answered" ? [] : ask.answers, resume }, already: false, changes: [] } });
   if (ask.kind === "approval") {
+    // the person's allow from the screen (not a saved policy's) is a reply from the screen: the signal a login may show its code on
+    if (answer.kind === "allow" && !by && via === "screen") sc.deviceAuths.arm(taskId);
     try {
       const t = sc.tasks.respondPermission(taskId, id.slice(`approval:${taskId}:`.length), answer.kind === "allow" ? "allow" : "deny");
       return result("answered", resumeOfTask({ task: t, repliedAt: at, failure: null }));
@@ -828,6 +836,8 @@ export const answerTask = async (sc: Pick<ServerContext, "tasks" | "grantRecorde
   // what the reply grants is taken now (the time of the grant, the heads read above) and recorded once it is handed over:
   // a reply that was refused or did not start leaves none
   const record = noted !== null ? sc.grantRecorder(taskId, noted, { via, heads, ...(chosen ? { read: { said: chosen.readerSaid, asked: chosen.readerAsked, full: chosen.questionsText } } : {}), ...(parts ? { parts } : {}), ...(grant !== null || modelChoice ? { taskWrote: true } : {}) }) : undefined;
+  // the person's own answer on the card (not a saved policy's) is a reply from the screen: the signal a login may show its code on
+  if (!by && via === "screen") sc.deviceAuths.arm(taskId);
   try {
     // the person allowed this Task's own refused operation: a pressed grant is not copied to a shadow running alongside it
     const t = await sc.tasks.send(taskId, grant ?? (by ? `${sc.basisLine(by, ask.subject)}\n\n${text}` : text), {
@@ -863,6 +873,7 @@ export function setupAsks(sc: Pick<ServerContextInit, "headMisses" | "batchAnswe
     stopRecords: (id) => sc.db.listStopRecords([id]),
     batches: async () => (await sc.currentAsks()).batches,
     deviceAuth: (id) => sc.deviceAuths.get(id),
+    arm: (id) => sc.deviceAuths.arm(id),
   });
   /** An answer being written, by the question's id: a second answer to the same question waits for it. */
   sc.answering = new Map<string, Promise<{ status: number; body: object }>>();

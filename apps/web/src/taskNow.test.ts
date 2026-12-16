@@ -256,21 +256,30 @@ describe("停止の報告を読めなかった行", () => {
 });
 
 describe("問いの下の仕事の状態", () => {
-  const jobs: TaskOverview["jobs"] = [{ id: 7, kind: "review", pr: 4, status: "pass", endedAt: NOW }, { id: 8, kind: "local-ci", pr: 4, status: "running", endedAt: null }, { id: 9, kind: "gate", pr: 5, status: "aborted", endedAt: NOW }];
+  const jobs: TaskOverview["jobs"] = [
+    { id: 7, kind: "review", pr: 4, status: "pass", startedAt: NOW - 3 * 60_000, endedAt: NOW, position: null },
+    { id: 8, kind: "local-ci", pr: 4, status: "running", startedAt: NOW - 7 * 60_000, endedAt: null, position: null },
+    { id: 9, kind: "gate", pr: 5, status: "aborted", startedAt: NOW - 2 * 60_000, endedAt: NOW, position: null },
+    { id: 10, kind: "local-ci", pr: 4, status: "running", startedAt: NOW - 12 * 60_000, endedAt: null, position: 2 },
+  ];
   const stopAsk = (conditions: { key: string; value: string; met: boolean }[], next = "job#7 で進行中") => ({ id: "stop:x", kind: "stop", next, conditions }) as unknown as Ask;
 
-  test("a condition job#7 whose job passed reads 通った, whatever the stop's own sentence says", () => {
-    expect(askJobRows(stopAsk([{ key: "job#7", value: "done", met: false }]), jobs)).toEqual([{ key: "job#7", text: "頼んだ仕事（見直し PR #4） · 通った" }]);
+  test("a condition job#7 whose job passed reads 通った and how long it took, whatever the stop's own sentence says", () => {
+    expect(askJobRows(stopAsk([{ key: "job#7", value: "done", met: false }]), jobs, NOW)).toEqual([{ key: "job#7", text: "頼んだ仕事（見直し PR #4） · 通った · 3 分かかった" }]);
   });
 
-  test("each job has its own state word, in the order of the conditions; a duplicate condition makes one line", () => {
-    const rows = askJobRows(stopAsk([{ key: "job#8", value: "done", met: false }, { key: "job#9", value: "done", met: false }, { key: "job#8", value: "done", met: false }]), jobs);
-    expect(rows.map((r) => r.text)).toEqual(["頼んだ仕事（ローカル CI PR #4） · 動いている", "頼んだ仕事（マージ判定 PR #5） · 失敗で終わっている"]);
+  test("each job has its own state word and time, in the order of the conditions; a duplicate condition makes one line", () => {
+    const rows = askJobRows(stopAsk([{ key: "job#8", value: "done", met: false }, { key: "job#9", value: "done", met: false }, { key: "job#8", value: "done", met: false }]), jobs, NOW);
+    expect(rows.map((r) => r.text)).toEqual(["頼んだ仕事（ローカル CI PR #4） · 動いている · 開始から 7 分", "頼んだ仕事（マージ判定 PR #5） · 失敗で終わっている · 2 分かかった"]);
+  });
+
+  test("the 2nd job queued for a slot shows its place (2 番目) and the elapsed time", () => {
+    expect(askJobRows(stopAsk([{ key: "job#10", value: "done", met: false }]), jobs, NOW)).toEqual([{ key: "job#10", text: "頼んだ仕事（ローカル CI PR #4） · 順番待ち（2 番目） · 開始から 12 分" }]);
   });
 
   test("a question with no job condition, or whose job the record does not have, has no line", () => {
-    expect(askJobRows(stopAsk([{ key: "pr#4", value: "merged", met: false }]), jobs)).toEqual([]);
-    expect(askJobRows(stopAsk([{ key: "job#99", value: "done", met: false }]), jobs)).toEqual([]);
-    expect(askJobRows(stopAsk([]), jobs)).toEqual([]);
+    expect(askJobRows(stopAsk([{ key: "pr#4", value: "merged", met: false }]), jobs, NOW)).toEqual([]);
+    expect(askJobRows(stopAsk([{ key: "job#99", value: "done", met: false }]), jobs, NOW)).toEqual([]);
+    expect(askJobRows(stopAsk([]), jobs, NOW)).toEqual([]);
   });
 });

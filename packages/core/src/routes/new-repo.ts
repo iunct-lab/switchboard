@@ -5,10 +5,10 @@ import { buildNewRepoPrompt, newRepoTitle } from "../feedback.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 
 /** The routes under /api/new-repo. */
-export function newRepoRoutes(sc: Pick<ServerContext, "bad" | "cfg" | "db" | "startMetaTask" | "json">): Routes {
+export function newRepoRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "bad" | "cfg" | "db" | "startMetaTask" | "json">): Routes {
   return {
     "/api/new-repo": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const parsed = NewRepoInput.safeParse(await req.json().catch(() => null));
         if (!parsed.success) return sc.bad(parsed.error.message);
         const { name } = parsed.data;
@@ -29,6 +29,7 @@ export function newRepoRoutes(sc: Pick<ServerContext, "bad" | "cfg" | "db" | "st
           prompt: buildNewRepoPrompt({ ...parsed.data, when: new Date(), skill: join(repoRoot, ".claude/skills/new-repo/SKILL.md"), place: reposDir }),
           ...(releaseOnly ? { cwd: dir } : {}),
         });
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         if ("task" in r) return sc.json(r.task, 201);
         // a start refused before the Task was saved leaves an empty folder that would block the same name next time;
         // a Task saved and then failed (its runner did not start) keeps it, so it can be continued there

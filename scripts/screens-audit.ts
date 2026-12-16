@@ -58,6 +58,8 @@ export const wanted = (s: Screen, names: string[] | null): boolean => !names || 
 const afterRows = (selector: string, body: string) => `(async () => { for (let i = 0; i < 100 && !document.querySelector(${JSON.stringify(selector)}); i++) await new Promise((r) => setTimeout(r, 100)); ${body} })()`;
 /** The first two row boxes of the Backlog, ticked. */
 const SELECT_TWO = afterRows("[data-select]", "for (const b of [...document.querySelectorAll('[data-select]')].slice(0, 2)) b.click(); await new Promise((r) => setTimeout(r, 300)); if (document.querySelectorAll('[data-select]:checked').length !== 2) throw new Error('two rows are not ticked');");
+/** Settings' 「GitHub 同期」 card opened (its folds too), with a workspace's 変更の道 select in it: the select must show, or the screen is not what it says. */
+const OPEN_GITHUB_SYNC = afterRows("details.card h5", `const card = [...document.querySelectorAll('details')].find((d) => d.querySelector(':scope > summary h5')?.textContent.trim() === 'GitHub 同期'); if (!card) throw new Error('the GitHub 同期 card is not on the page'); for (let p = card; p; p = p.parentElement?.closest('details')) p.open = true; for (let i = 0; i < 100 && !document.querySelector('select[aria-label="変更の道"]'); i++) await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('select[aria-label="変更の道"]')) throw new Error('the 変更の道 select did not show in the GitHub 同期 card');`);
 /** The queue's 選ぶ (marks the rows the conditions pick; the queue itself stays as it is). */
 const PICK_FOR_QUEUE = afterRows("[data-queue-pick-add]", "document.querySelector('[data-queue-pick-add]')?.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('[data-select-bar]')) throw new Error('no selection bar after 選ぶ');");
 /** Two rows of one workspace (the first with two or more; a bundle starts in any single repository), ticked, then the bundle button, which opens its confirmation; 「まとめて始める」 is not pressed. */
@@ -110,6 +112,7 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
     { name: "schedules", path: "/schedules" },
     { name: "approvals", path: "/approvals" },
     { name: "settings", path: "/settings" },
+    { name: "settings-sync", path: "/settings", prepare: OPEN_GITHUB_SYNC },
   ];
 }
 

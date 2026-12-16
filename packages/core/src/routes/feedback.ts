@@ -7,14 +7,15 @@ import { DEV_FLOW_OFF, otherRepo } from "../server/helpers.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 
 /** The routes under /api/feedback. */
-export function feedbackRoutes(sc: Pick<ServerContext, "bad" | "db" | "backlogReads" | "startRequestTask" | "json" | "settings" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "startMetaTask" | "adapterMap" | "upstreamFor">): Routes {
+export function feedbackRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "bad" | "db" | "backlogReads" | "startRequestTask" | "json" | "settings" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "startMetaTask" | "adapterMap" | "upstreamFor">): Routes {
   return {
     "/api/feedback": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const parsed = FeedbackInput.safeParse(await req.json().catch(() => null));
         if (!parsed.success) return sc.bad(parsed.error.message);
         if (parsed.data.mode === "request") {
           const r = await sc.startRequestTask(parsed.data);
+          if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
           if ("upstream" in r) return sc.json({ upstream: r.upstream }, 200);
           return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
         }
@@ -34,6 +35,7 @@ export function feedbackRoutes(sc: Pick<ServerContext, "bad" | "db" | "backlogRe
             prompt: (runner: RunnerId) => buildInvestigatePrompt({ text: parsed.data.text, when, screen: parsed.data.screen, upstream, runner }),
             attachmentIds: parsed.data.attachmentIds,
           });
+          if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
           return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
         }
         const ws = parsed.data.workspaceId ? sc.db.getWorkspace(parsed.data.workspaceId) : meta;
@@ -48,6 +50,8 @@ export function feedbackRoutes(sc: Pick<ServerContext, "bad" | "db" | "backlogRe
           prompt: ((when) => (runner: RunnerId) => buildFixPrompt({ brief: workspaceBrief(ws, [...sc.adapterMap.keys()]), text: parsed.data.text, when, screen: parsed.data.screen, review: sc.settings().reviewRunner, other: otherRepo(meta, ws), localForge: changes.local || (ws.id === meta.id && localForgeOf(ws.path, savedConfigFile(ws.id))), push: changes.push, localBacklog: ws.backlog === "switchboard", runner }))(new Date()),
           attachmentIds: parsed.data.attachmentIds,
         });
+        // started from the screen: its login may show its code
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
       },
     },

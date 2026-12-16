@@ -173,7 +173,7 @@ describe("core daemon", () => {
   });
 
   test("promote: a daemon under sb-rescue relays the commit and reports the release; without sb-rescue it says so", async () => {
-    // latestRelease depends on the origin of the checkout the tests run in (a public copy with a v* tag reports it), so only the unmanaged state is asserted
+    // the unmanaged answer carries the checkout's newest v* tag (latestRelease), which depends on the repository the tests run in, so only the unmanaged state is asserted
     expect(await fetch(`${base}/api/daemon/release`).then(j)).toMatchObject({ managed: false });
     expect((await fetch(`${base}/api/daemon/promote`, { method: "POST", body: "{}" })).status).toBe(409);
 

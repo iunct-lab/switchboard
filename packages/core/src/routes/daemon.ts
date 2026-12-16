@@ -1,11 +1,36 @@
 import { isSupervised, restartArgv } from "../selfdev.ts";
-import type { ReleaseState } from "../promotion.ts";
+import { latestTag, type ReleaseState } from "../promotion.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { hostToolsOf } from "../server/host-tools.ts";
 import { beginRestart } from "../server/helpers.ts";
+import { releaseOrigin, versionNamesOf, type ReleaseOrigin } from "../release-origin.ts";
+
+/**
+ * The check by hand of a development origin: the newest tag's CI is asked for, as the promotion asks it (the app's own tag CI
+ * job). `promote` (この版に更新) presses the tag: it goes in once its CI passes, and a failed CI stops the press.
+ */
+async function checkByTagCi(sc: Pick<ServerContext, "releaseCheckOf" | "rechecking" | "tagCi" | "updatePressed" | "askPromotion" | "armPromotionCheck" | "bad" | "json">, origin: ReleaseOrigin, latest: { tag: string; sha: string; newer: boolean } | null, promote: boolean): Promise<Response> {
+  // nothing newer to check: the answer names the newest tag it read, and asks for nothing
+  if (!latest || !latest.newer) return sc.json({ started: null, tag: latest?.tag ?? null });
+  const check = sc.releaseCheckOf(origin, latest);
+  if (check.state === "ok") return promote ? sc.bad("この版は確認済みです。「この版に更新」から", 409) : sc.json({ started: null, tag: latest.tag });
+  if (check.state === "running" || sc.rechecking) return sc.bad(`${latest.tag} のタグの CI を確認中です`, 409);
+  if (check.state === "failed") return sc.bad(`${latest.tag} のタグの CI が失敗しています。上げるのは「この版に更新」で理由を読んでから`, 409);
+  sc.rechecking = true;
+  try {
+    const r = await sc.tagCi(latest.tag, latest.sha);
+    // a result instead of a job: the commit was judged meanwhile, or this daemon asks for no job (a candidate, or no meta workspace)
+    if (typeof r === "string") return sc.bad(r === "none" ? `${latest.tag} のタグの CI の仕事をこのデーモンからは頼めない` : `${latest.tag} のタグの CI は判定済みです（${r === "pass" ? "通った" : "失敗"}）`, 409);
+    if (promote) { sc.updatePressed = { tag: latest.tag, sha: latest.sha, at: Date.now() }; sc.armPromotionCheck(); } // under `off` a pressed version keeps the interval check going
+    await sc.askPromotion("idle").catch(() => undefined); // the hold now says the CI is running
+    return sc.json({ started: "tag-ci", tag: latest.tag }, 202);
+  } finally {
+    sc.rechecking = false;
+  }
+}
 
 /** The routes under /api/daemon. */
-export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | "readJson" | "restarting" | "bad" | "db" | "selfdev" | "logOp" | "opts" | "json" | "broadcast" | "performRestart" | "releaseStatus" | "latestRelease" | "git" | "releaseReviewFor" | "cfg" | "busyTasks" | "promotionAsked" | "updatePressed" | "promotionHold" | "drainBusy" | "drainView" | "nextPromotionCheckAt" | "rechecking" | "tasks" | "startReleaseReview" | "askPromotion" | "latestOfSource" | "UPSTREAM_FAILED" | "clientOf" | "requestPromote" | "holdForRestart">): Routes {
+export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | "readJson" | "restarting" | "bad" | "db" | "selfdev" | "logOp" | "opts" | "json" | "broadcast" | "performRestart" | "releaseStatus" | "latestRelease" | "git" | "releaseReviewFor" | "releaseCheckOf" | "cfg" | "busyTasks" | "promotionAsked" | "updatePressed" | "promotionHold" | "drainBusy" | "drainView" | "nextPromotionCheckAt" | "rechecking" | "tasks" | "startReleaseReview" | "askPromotion" | "armPromotionCheck" | "latestOfSource" | "sourceLatest" | "tagCi" | "UPSTREAM_FAILED" | "clientOf" | "requestPromote" | "holdForRestart">): Routes {
   return {
     // Restart the daemon on the current code. Gate: no task running/waiting, no check in flight, and a *current*
     // passing check run for the task — `force: true` skips the gates. Under scripts/dev.ts the daemon exits with
@@ -48,7 +73,7 @@ export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | 
     // it cannot be trusted to judge or survive its own replacement.
     "/api/daemon/release": async () => {
       const s = await sc.releaseStatus();
-      if (!s.managed) return sc.json({ ...s, latestRelease: await sc.latestRelease(null).catch(() => null) });
+      if (!s.managed) return sc.json({ ...s, latestRelease: await sc.latestRelease(null).catch(() => null), origin: await releaseOrigin(sc, null) });
       try {
         // `ahead`: commits in HEAD that the running version lacks — 0 when HEAD is the running version or inside it;
         // null when it cannot be counted (the running version is not in this checkout, git failed).
@@ -61,10 +86,19 @@ export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | 
           s.current ? sc.git(["rev-list", "--count", `${s.current}..HEAD`]).then(Number, () => null) : Promise.resolve(null),
           s.current ? sc.git(["rev-list", "--count", `HEAD..${s.current}`]).then(Number, () => null) : Promise.resolve(null),
         ]);
-        // a public copy's clone: the newest release and the check of its diff (null on a development origin)
+        // the newest version from the update source (on every origin), and the check of its diff (`review`, null unless the origin checks a diff)
         const latest = await sc.latestRelease(s.current, s.source).catch(() => null);
         const review = latest ? sc.releaseReviewFor(latest) : null;
-        return sc.json({ managed: true, latestRelease: latest, review, rescuePage: sc.cfg.rescuePageUrl, head, headSubject, ahead, behind, busyTasks: sc.busyTasks(), dirty: dirty !== "", current: s.current, running: s.running ?? null, previous: s.previous, state: s.state, busy: s.busy, lastError: s.lastError ?? null, history: s.history.slice(0, 5), ...hostToolsOf(sc, s), lastRebuild: s.lastRebuild ?? null, asked: sc.promotionAsked, pressed: sc.updatePressed, hold: sc.promotionHold ? { ...sc.promotionHold, busyTasks: sc.drainBusy() } : null, drain: sc.drainView(), nextCheckAt: sc.nextPromotionCheckAt });
+        // where the update comes from (checkout or Release, and what is checked before a promotion); one answer, decided in release-origin.ts
+        const origin = await releaseOrigin(sc, s.source ?? null);
+        // the check of the newest version (the tag CI's record or the diff's check); read only, a GET asks for no job
+        const check = latest ? sc.releaseCheckOf(origin, latest) : null;
+        // the version names of the commits shown (the running one, the one before, HEAD and the history): sb-rescue's release tags first, then git for a checkout
+        const tags = new Map((s.releases ?? []).flatMap((r) => (r.tag ? [[r.sha, r.tag] as const] : [])));
+        const shown = [...new Set([s.current, s.running, s.previous, head, ...s.history.flatMap((h) => [h.from, h.to])].filter((x): x is string => !!x))];
+        const names = await versionNamesOf(sc.git, shown, tags, origin.via);
+        const currentName = s.current ? names[s.current] ?? null : null;
+        return sc.json({ managed: true, origin, currentName, names, latestRelease: latest, review, check, rescuePage: sc.cfg.rescuePageUrl, head, headSubject, ahead, behind, busyTasks: sc.busyTasks(), dirty: dirty !== "", current: s.current, running: s.running ?? null, previous: s.previous, state: s.state, busy: s.busy, lastError: s.lastError ?? null, history: s.history.slice(0, 5), ...hostToolsOf(sc, s), lastRebuild: s.lastRebuild ?? null, asked: sc.promotionAsked, pressed: sc.updatePressed, hold: sc.promotionHold ? { ...sc.promotionHold, busyTasks: sc.drainBusy() } : null, drain: sc.drainView(), nextCheckAt: sc.nextPromotionCheckAt });
       } catch (e) {
         return sc.json({ managed: false, error: `sb-rescue did not answer at ${sc.cfg.rescueUrl}: ${String((e as Error).message ?? e)}` });
       }
@@ -79,7 +113,12 @@ export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | 
         const body = await sc.readJson(req, (x) => ({ promote: (x as { promote?: unknown } | null)?.promote === true }));
         const s = await sc.releaseStatus();
         if (!s.managed) return sc.bad("this daemon does not run from a release (start it with sb-rescue)", 409);
+        // the newest version is read again first: an update source is asked again (not its cache), a checkout fetches its tags
+        const origin = await releaseOrigin(sc, s.source ?? null);
+        if (s.source) sc.sourceLatest = null;
+        else await latestTag(sc.git).catch(() => null);
         const latest = await sc.latestRelease(s.current, s.source).catch(() => null);
+        if (origin.check === "tag-ci") return checkByTagCi(sc, origin, latest, body.promote);
         if (!latest) return sc.bad("this clone has no public release to check", 409);
         const review = sc.releaseReviewFor(latest);
         if (body.promote && review?.state === "ok") return sc.bad("この版は確認済みです。「この版に更新」から", 409);
@@ -94,6 +133,7 @@ export function daemonRoutes(sc: Pick<ServerContext, "callingTask" | "strong" | 
           if (why) return sc.bad(why, 500);
           sc.promotionHold = null;
           sc.updatePressed = body.promote ? { tag: latest.tag, sha: latest.sha, at: Date.now() } : null;
+          sc.armPromotionCheck(); // the pressed version keeps the interval check going under `off`; a check without a press drops it
           await sc.askPromotion("idle").catch(() => undefined); // the hold now says the check is running
           return sc.json({ started: "review", tag: latest.tag }, 202);
         } finally {

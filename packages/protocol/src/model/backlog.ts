@@ -452,6 +452,8 @@ export const Backlog = z.object({
     repository: z.string().nullable(),
     syncing: z.boolean(),
     syncedAt: z.number().nullable(),
+    /** A workspace that keeps its changes in the app: the local main's commits origin's main lacks (what a send would send); null = the setting is off, no origin, or no main. */
+    unsent: z.object({ base: z.string(), commits: z.number(), local: z.string(), origin: z.string().nullable(), diverged: z.boolean() }).nullable().default(null),
     /** The workspace as a whole: the worst of its Issues', or an import that failed / never ran. */
     sync: BacklogSyncInfo,
     /** Issues made here that GitHub has not numbered yet: no number to start a stage on. */

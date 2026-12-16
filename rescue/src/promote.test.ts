@@ -393,8 +393,9 @@ test("checkDaemon says why the daemon is unhealthy, in the same words", async ()
       port: 0,
       hostname: "127.0.0.1",
       fetch: (req, srv) => {
-        const path = new URL(req.url).pathname;
-        asked.push(path);
+        const url = new URL(req.url);
+        const path = url.pathname;
+        asked.push(path === "/ws" ? `${path}${url.search}` : path);
         if (path === "/api/health") return health();
         if (path === "/ws" && upgrade) return srv.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
         return new Response("no", { status: 404 });
@@ -410,6 +411,7 @@ test("checkDaemon says why the daemon is unhealthy, in the same words", async ()
     expect(await checkDaemon(notOk!, f.home)).toBe("/api/health answered 200");
     expect(["WebSocket /ws refused", "WebSocket /ws did not open"]).toContain((await checkDaemon(noWs!, f.home))!);
     expect(await checkDaemon(fine!, f.home)).toBeNull();
+    expect(asked).toContain("/ws?probe=1"); // a probe: the daemon does not count it as someone using the app
     expect(asked).not.toContain("/api/tasks"); // the features are checkFeatures, asked once, not every 200 ms
   } finally {
     for (const s of servers) await s.stop(true);

@@ -315,7 +315,8 @@ export async function checkDaemon(port: number, home: string): Promise<string | 
     return `no answer on port ${port} (${String((e as Error).message ?? e)})`;
   }
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${token ? `?token=${token}` : ""}`);
+    // probe=1: the daemon does not count this socket as someone using the app (it would keep the host from its idle stop)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?probe=1${token ? `&token=${token}` : ""}`);
     const done = (reason: string | null) => {
       clearTimeout(timer);
       ws.close();

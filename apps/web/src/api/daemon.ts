@@ -104,7 +104,7 @@ export const daemonApi = {
   health: (opts: { recheck?: boolean } = {}) => req<Health>(opts.recheck ? "/api/health?recheck=1" : "/api/health").then((h) => (setLoginMode(h.login), h)),
   restartDaemon: (taskId?: string, force = false) => req<{ restarting: boolean; supervised: boolean; argv: string[] }>("/api/daemon/restart", { method: "POST", body: JSON.stringify({ taskId, force }) }),
   release: () => req<ReleaseStatus>("/api/daemon/release"),
-  recheckRelease: (promote = false) => req<{ started: "review"; tag: string }>("/api/daemon/release/review", { method: "POST", ...(promote ? { body: JSON.stringify({ promote: true }) } : {}) }),
+  recheckRelease: (promote = false) => req<{ started: "review" | "tag-ci" | null; tag: string | null }>("/api/daemon/release/review", { method: "POST", ...(promote ? { body: JSON.stringify({ promote: true }) } : {}) }),
   /** The machines of this instance and this PC's connection (read when the card opens, and every few seconds while a connect waits). */
   workMachines: () => req<WorkMachinesView>("/api/work-machines"),
   /** 作業マシンを足す: starts one Task that runs `work-machine add`; the answer is that Task. `repos` is `owner/name` joined by `+`. */

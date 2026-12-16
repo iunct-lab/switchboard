@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { AgentEvent, RunnerAdapter, RunnerSession, ServerMessage } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
+import { StopReport } from "./stops.ts";
 import { startServer } from "./server.ts";
 
 /**
@@ -26,6 +27,9 @@ let base: string;
 /** The first entry of each runner's PATH: the kit's bin, whose gh is the check the write goes through. */
 const kits: string[] = [];
 
+/** Each Task's command, from the prompt it was started with (a later turn, a press of 「ログインする」, carries another text). */
+const plans = new Map<string, { expires: string; done: string }>();
+
 /** The runner's turn: `device-auth --expires-in <n> -- bun login.ts <done>`, then `gh pr comment` with the exit code only (an Issue of the workspace is written through the app). */
 function runner(): RunnerAdapter {
   return {
@@ -36,7 +40,10 @@ function runner(): RunnerAdapter {
     start(opts, emit) {
       let exit!: (c: number | null) => void;
       const exited = new Promise<number | null>((r) => (exit = r));
-      const [, expires, done] = opts.prompt.match(/expires=(\d+) done=(\S+)/) ?? [];
+      const taskId = opts.env?.SWITCHBOARD_TASK_ID ?? "";
+      const [, promptExpires, promptDone] = opts.prompt.match(/expires=(\d+) done=(\S+)/) ?? [];
+      if (promptExpires) plans.set(taskId, { expires: promptExpires, done: promptDone! });
+      const { expires, done } = plans.get(taskId) ?? {};
       void (async () => {
         emit({ t: "session.start", runner: "claude", runnerSessionId: `s-${expires}`, cwd: opts.cwd });
         emit({ t: "tool.call", id: "t1", name: "Bash", input: { command: "device-auth -- cloud login" }, summary: "device-auth -- cloud login" });
@@ -51,6 +58,8 @@ function runner(): RunnerAdapter {
         const gh = Bun.spawnSync(["gh", "pr", "comment", "1", "--body", `承認の結果: exit ${code}`], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
         const ev: AgentEvent = { t: "message.delta", role: "assistant", text: `gh exit ${gh.exitCode}` };
         emit(ev);
+        // a command that was not signalled stops with exit 75: the runner records the auth stop the way a real one does (through the bridge)
+        if (code === 75) core.tasks.recordStop(taskId, StopReport.parse({ id: "sso", op: "cloud login", target: "profile", reason: "auth", evidence: "device-auth exit 75", state: "waiting" }), "runner");
         emit({ t: "session.end", status: "ok", summary: "ok" });
         exit(0);
       })();
@@ -92,9 +101,13 @@ const until = async (ok: () => boolean | Promise<boolean>, ms = 10_000) => {
   for (const end = Date.now() + ms; !(await ok()) && Date.now() < end; ) await Bun.sleep(20);
   expect(await ok()).toBe(true);
 };
-const start = (expires: number, done: string) =>
-  fetch(`${base}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: home, title: "cloud login", prompt: `expires=${expires} done=${done}`, runner: "claude" }) }).then(j);
-const toolResult = async (id: string) => ((await fetch(`${base}/api/tasks/${id}`).then(j)).events as Array<{ ev: AgentEvent }>).map((e) => e.ev).find((e) => e.t === "tool.result") as Extract<AgentEvent, { t: "tool.result" }> | undefined;
+// started from the screen (origin and Sec-Fetch-Site as the web UI sends them): the Task's first login may show its code
+const start = (expires: number, done: string, fromScreen = true) =>
+  fetch(`${base}/api/tasks`, { method: "POST", headers: { "content-type": "application/json", ...(fromScreen && { origin: base, "sec-fetch-site": "same-origin" }) }, body: JSON.stringify({ cwd: home, title: "cloud login", prompt: `expires=${expires} done=${done}`, runner: "claude" }) }).then(j);
+const toolResults = async (id: string) => ((await fetch(`${base}/api/tasks/${id}`).then(j)).events as Array<{ ev: AgentEvent }>).map((e) => e.ev).filter((e): e is Extract<AgentEvent, { t: "tool.result" }> => e.t === "tool.result");
+const toolResult = async (id: string) => (await toolResults(id)).at(0);
+/** The SSO batch as GET /api/asks lists it (null when there is none). */
+const batchSso = async () => (await fetch(`${base}/api/asks`).then(j)).batches.find((b: { id: string }) => b.id === "batch:sso") ?? null;
 
 function socket() {
   const msgs: ServerMessage[] = [];
@@ -160,4 +173,57 @@ describe("device auth end to end", () => {
     expect(existsSync(ghLog) && readFileSync(ghLog, "utf8")).toBe("pr comment 1 --body 承認の結果: exit 124\n");
     ws.close();
   }, 30_000);
+
+  test("no signal: device-auth exits 75 and the Task stops on auth; 「ログインする」 sends it on and the code shows on the batch card", async () => {
+    rmSync(ghLog, { force: true });
+    const { msgs, ws, open } = socket();
+    await open;
+    const done = join(dir, "approved-after-signal");
+    // started without the screen's headers, so nobody has signalled: the first command must not show its code
+    const task = await start(600, done, false);
+
+    // (a) turn 1: the command stops with exit 75, the Task stops on auth (the SSO batch lists it), and nothing shows
+    await until(async () => (await fetch(`${base}/api/tasks/${task.id}`).then(j)).task.status === "done");
+    const first = await toolResults(task.id);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ ok: false });
+    expect(first[0]!.summary).toContain("利用者の合図");
+    expect(first[0]!.summary).not.toContain(CODE);
+    expect(msgs.some((m) => m.type === "task.deviceAuth" && m.taskId === task.id && m.auth !== null)).toBe(false);
+    expect(await fetch(`${base}/api/tasks/${task.id}/device-auth`).then(j)).toBeNull();
+    await until(async () => (await batchSso())?.asks.some((a: { taskId: string }) => a.taskId === task.id) === true);
+    expect((await batchSso()).deviceAuth).toBeNull();
+
+    // (b) the person presses 「ログインする」: turn 2 runs the same command, now signalled, and the code shows on the batch card
+    // pressed on the screen (its origin and Sec-Fetch-Site): a press that does not come in as the screen's is no signal
+    const press = await fetch(`${base}/api/asks/answer`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ id: "batch:sso", answer: { kind: "allow" } }) });
+    expect(press.status).toBe(200);
+    await until(async () => (await batchSso())?.deviceAuth?.code === CODE);
+    expect((await batchSso()).deviceAuth).toMatchObject({ url: URL_, code: CODE });
+    expect(await fetch(`${base}/api/tasks/${task.id}/device-auth`).then(j)).toMatchObject({ url: URL_, code: CODE });
+
+    // (c) the person approves: the login ends, the Task is done, and the Issue gets the exit codes only
+    writeFileSync(done, "");
+    await until(async () => (await fetch(`${base}/api/tasks/${task.id}`).then(j)).task.status === "done");
+    const results = await toolResults(task.id);
+    expect(results).toHaveLength(2);
+    expect(results[1]).toMatchObject({ ok: true });
+    expect(results[1]!.summary).toContain("Signed in.");
+    expect(readFileSync(ghLog, "utf8")).toBe("pr comment 1 --body 承認の結果: exit 75\npr comment 1 --body 承認の結果: exit 0\n");
+    ws.close();
+
+    // (d) the same check as the first test: no table and no broadcast other than task.deviceAuth holds the values
+    expect(JSON.stringify(msgs.filter((m) => m.type !== "task.deviceAuth"))).not.toContain(CODE);
+    expect(JSON.stringify(msgs.filter((m) => m.type !== "task.deviceAuth"))).not.toContain("login.example");
+    const db = new Database(join(home, "switchboard.db"), { readonly: true });
+    try {
+      for (const { name } of db.query<{ name: string }, []>("select name from sqlite_master where type = 'table'").all()) {
+        const rows = JSON.stringify(db.query(`select * from "${name}"`).all());
+        expect(rows).not.toContain(CODE);
+        expect(rows).not.toContain("login.example");
+      }
+    } finally {
+      db.close();
+    }
+  }, 60_000);
 });

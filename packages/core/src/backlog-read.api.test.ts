@@ -30,7 +30,7 @@ test("GET /api/backlog: stage per request / PBI, Project fields, Task counts, bo
   expect(r.status).toBe(200);
   const body = await r.json() as Backlog;
   // the first look waits for the first import: nothing was stored before it
-  expect(body.syncs).toEqual([{ workspaceId: expect.any(String), backlog: "github", enabling: null, repository: "acme/app", syncing: false, syncedAt: body.fetchedAt, creates: [], issues: [], sync: expect.objectContaining({ state: "synced", reason: null, lastSuccessfulSync: body.fetchedAt, guarantee: "A" }) }]);
+  expect(body.syncs).toEqual([{ workspaceId: expect.any(String), backlog: "github", enabling: null, repository: "acme/app", syncing: false, syncedAt: body.fetchedAt, unsent: null, creates: [], issues: [], sync: expect.objectContaining({ state: "synced", reason: null, lastSuccessfulSync: body.fetchedAt, guarantee: "A" }) }]);
   expect(body.items.map((i) => [i.number, i.type, i.stage])).toEqual([
     [306, "pbi", "needs-decision"], // label wins over Status In progress
     [305, "pbi", "in-progress"], // In review

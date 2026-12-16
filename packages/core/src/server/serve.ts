@@ -66,7 +66,7 @@ export function socketHandlers(sc: Pick<ServerContext, "cookieSockets" | "pty" |
         return sc.pty!.attach(ws.data.ptyKey, ws.data.client);
       }
       sc.wsCount++;
-      sc.hostIdle?.touch();
+      if (!ws.data?.probe) sc.hostIdle?.touch();
       ws.subscribe(TOPIC);
       ws.send(JSON.stringify({ type: "hello", version: PROTOCOL_VERSION } satisfies ServerMessage));
       ws.send(JSON.stringify({ type: "task.terminals", terminals: Object.fromEntries(sc.terminals) } satisfies ServerMessage));
@@ -102,7 +102,7 @@ export function socketHandlers(sc: Pick<ServerContext, "cookieSockets" | "pty" |
       }
     },
     close(ws: ServerWebSocket<WsData>) {
-      sc.hostIdle?.touch();
+      if (ws.data?.ptyKey !== undefined || !ws.data?.probe) sc.hostIdle?.touch();
       sc.cookieSockets.delete(ws);
       if (ws.data?.ptyKey !== undefined) return void (ws.data.client && sc.pty!.detach(ws.data.ptyKey, ws.data.client));
       sc.wsCount--;
