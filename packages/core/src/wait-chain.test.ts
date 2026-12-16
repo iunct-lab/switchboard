@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogIssueData, Job, Task, WaitRecord } from "@switchboard/protocol";
-import { CHAIN_MAX_HOPS, chainFactsOf, pbiChains, pbiHoldOf, waitChains, type ChainFacts, type ChainOwner, type ChainPbi } from "./wait-chain.ts";
+import { CHAIN_MAX_HOPS, chainFactsOf, jobPlace, pbiChains, pbiHoldOf, waitChains, type ChainFacts, type ChainOwner, type ChainPbi } from "./wait-chain.ts";
 
 const wait = (kind: WaitRecord["kind"], key: string, since = 1000): WaitRecord => ({ kind, key, label: key, since, until: Number.MAX_SAFE_INTEGER });
 /** Only what the lane and the way read: the status, the outcome and the waits. */
@@ -323,4 +323,23 @@ test("pbiHoldOf: no hold for a closed PBI, a closed PR, a newer stage Task, a Ta
   expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335"), "<!-- pbi-complete:claim abc -->"], pulls: open }), a)).toBeNull();
   expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open, pbi: null }), a)).toBeNull();
   expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, stage: null } as Task)).toBeNull();
+});
+
+test("jobPlace: 枠待ちの 2 番目の仕事は 2。memoryOnly の待ちは順番に数えず、その仕事は null", () => {
+  const queued = (name: string, taskId: string, queuedAt: string, memoryOnly = false) => ({ name, taskId, queuedAt, memoryOnly });
+  const withWaiting = (waiting: unknown[]) => ({ heavy: () => ({ running: [], waiting: waiting as never }) });
+  const second = withWaiting([queued("local-ci acme/app#8", "Z", "2026-12-05T00:02:00.000Z"), queued("local-ci acme/app#7", "A", "2026-12-05T00:03:00.000Z")]);
+  expect(jobPlace(job(4), second)).toBe(2);
+  // a memory-only waiter queued earlier does not count ahead: the job is first in the line for a slot
+  const memory = withWaiting([queued("review acme/app#8", "A", "2026-12-05T00:01:00.000Z", true), queued("local-ci acme/app#7", "A", "2026-12-05T00:03:00.000Z")]);
+  expect(jobPlace(job(4, { kind: "local-ci" }), memory)).toBe(1);
+  // the job's own memory-only waiter gets no place
+  expect(jobPlace(job(4, { kind: "review" }), withWaiting([queued("review acme/app#7", "A", "2026-12-05T00:03:00.000Z", true)]))).toBeNull();
+});
+
+test("jobPlace: 終わった仕事と枠の状態が読めない仕事は null", () => {
+  const waiting = [{ name: "local-ci acme/app#7", taskId: "A", queuedAt: "2026-12-05T00:03:00.000Z", memoryOnly: false }];
+  expect(jobPlace(job(4, { status: "pass" }), { heavy: () => ({ running: [], waiting: waiting as never }) })).toBeNull();
+  expect(jobPlace(job(4), { heavy: () => null })).toBeNull();
+  expect(jobPlace(job(4), { heavy: () => ({ running: [], waiting: waiting as never }) })).toBe(1);
 });

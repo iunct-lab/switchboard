@@ -585,6 +585,8 @@ export async function releasedDaemon(history: ReleaseState["history"] = [], runn
   // `ifNoRestart` but goes back with a restart when the reload fails; restartNeeded: it answers such a request with 409 `restart: true`
   const asks: Array<{ commit: string; ifNoRestart?: boolean }> = [];
   const statusAsked = { pending: 0 };
+  // every read of sb-rescue's status (the interval check reads it through the newest version's check)
+  const statusReads = { n: 0 };
   // building: a promotion that was taken stays in flight (`busy: "promote"`, `current` unchanged) until the test sets `state.busy` to null
   const state = { busy, refuse, refuseDelayMs: 0, withoutRestart, restartNeeded, disk: null as null | object };
   // source: a sb-rescue that builds from an update source (no git). Its newest release is not the tag in the checkout, so a
@@ -592,6 +594,7 @@ export async function releasedDaemon(history: ReleaseState["history"] = [], runn
   const fromSource = source ? { tag: "v0.3.0", sha: "a".repeat(40), asked: [] as Array<{ commit: string; expectSha?: string }>, trees: [] as string[] } : null;
   const rescue = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname === "/api/status") statusReads.n++;
     if (url.pathname === "/api/status" && statusDelayMs) { statusAsked.pending++; await Bun.sleep(statusDelayMs); statusAsked.pending--; }
     if (fromSource && url.pathname === "/api/latest-release") return Response.json({ tag: fromSource.tag, sha: fromSource.sha, newer });
     if (fromSource && url.pathname === "/api/release-tree") {
@@ -607,7 +610,7 @@ export async function releasedDaemon(history: ReleaseState["history"] = [], runn
     if (url.pathname === "/api/promote") { if (state.refuse) { await Bun.sleep(state.refuseDelayMs); return Response.json({ error: "refused" }, { status: 409 }); } if (promoteDelayMs) await Bun.sleep(promoteDelayMs); const asked = (await req.json()) as { commit: string; expectSha?: string; ifNoRestart?: boolean }; asks.push(asked); if (asked.ifNoRestart && state.restartNeeded) return Response.json({ error: "this release needs a restart", restart: true, ...(restartFiles ? { files: restartFiles, fileCount: restartFiles.length } : {}) }, { status: 409 }); fromSource?.asked.push(asked); const commit = asked.expectSha ?? asked.commit; promoted.push(commit); if (building) state.busy = "promote"; else current = commit; return Response.json({ started: "promote" }, { status: 202 }); }
     return new Response("no", { status: 404 });
   } });
-  return { repo, sha, promoted, asks, statusAsked, state, rescue, fromSource, env: { SWITCHBOARD_REPO_ROOT: repo, SWITCHBOARD_RESCUE_URL: `http://127.0.0.1:${rescue.port}` } };
+  return { repo, sha, promoted, asks, statusAsked, statusReads, state, rescue, fromSource, env: { SWITCHBOARD_REPO_ROOT: repo, SWITCHBOARD_RESCUE_URL: `http://127.0.0.1:${rescue.port}` } };
 }
 
 /** A claude adapter whose turns stay running until the test ends them (`end(i)` = the i-th started Task's turn ends ok). */

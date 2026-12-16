@@ -155,10 +155,62 @@ export const dependsResumePrompt = (keys: string[], afters: string[] = []) =>
  * The follow-up turn of a Task whose waited-for jobs ended: each job's result and summary (status, exit code, the
  * log's last lines and its path), and the other keys that closed with them.
  */
-export function jobResumePrompt(jobs: Job[], others: string[] = [], afters: string[] = []): string {
+export function jobResumePrompt(jobs: Job[], others: string[] = [], afters: string[] = [], note?: string): string {
   const lines = jobs.map((j) => [`job#${j.id} ${j.kind}${j.runner ? ` (${j.runner})` : ""} PR #${j.pr}: ${j.status}（終了コード ${j.exitCode ?? "なし"}）`, j.summary ?? ""].filter(Boolean).join("\n"));
   const also = [...(others.length ? [`待っていた ${others.join("、")} も片づきました。`] : []), ...afters.map((a) => `期日 ${a} を過ぎました。`)];
-  return `${AUTO_RESUME_HEAD} 頼んだ仕事が終わりました。\n\n${lines.join("\n\n")}${also.length ? `\n\n${also.join("")}` : ""}\n\n結果を読んでから続けてください。`;
+  return `${AUTO_RESUME_HEAD} 頼んだ仕事が終わりました。\n\n${lines.join("\n\n")}${also.length ? `\n\n${also.join("")}` : ""}${note ? `\n\n${note}` : ""}\n\n結果を読んでから続けてください。`;
+}
+
+/** The mark recorded on a Task `resumeUnwaitedJobs` sent a turn to (its status line names the jobs). */
+export const JOB_END_RESUME_MARK = "頼んだ仕事の終わりで続けた（待ちの記録なし）";
+
+/** The note a resumed turn carries when no stop named the jobs it reports. */
+const UNWAITED_NOTE = "この仕事を待つ停止の報告は記録されていませんでした。";
+
+/**
+ * A job of a Task ended, and the Task stopped without a stop that names the job (a `depends` stop that never got its
+ * `job#<id>` written, a reply in a ```json fence the reader does not take as a report): the Task gets one turn with the
+ * results of the jobs it asked for that ended since its last turn ended (`jobResumePrompt`, `note` = UNWAITED_NOTE), and
+ * the status line records it. Left as it is: a Task that waits on anything (an open stop, a resume planned, a running
+ * turn, a running job of its own), a Task that reported the job (any of its stops names `job#<id>`, open or not: the
+ * person's stop is not taken over), a Task whose stage Issue is closed or is not its latest stage Task, a Task without
+ * a stage whose PR is closed, and a Task that was reviewed or archived. Runs for the job's end only (`onFinish`); with
+ * the setting `jobEndResume` off it sends nothing. Returns the id of the Task it sent a turn to, or null.
+ */
+export async function resumeUnwaitedJobs(deps: { db: Db; tasks: Pick<TaskManager, "send" | "record">; job: Job; now: number; settings: { jobEndResume: boolean } }): Promise<string | null> {
+  const { db, tasks, job, now } = deps;
+  if (!deps.settings.jobEndResume) return null;
+  const task = db.getTask(job.taskId);
+  if (!task || task.archivedAt !== null || task.reviewedAt !== null || task.status !== "done" || !task.runnerSessionId || task.resumeAt !== null || task.queuedAt !== null) return null;
+  if (task.outcome !== "finished" && task.outcome !== "unknown") return null;
+  if (isWorking(task, "dedupe")) return null;
+  const records = db.listStopRecords([task.id]);
+  if (openStops(records).length) return null;
+  // a job a stop names (open or not) is the person's, or the Task's own report: not sent
+  const named = (id: number) => records.some((r) => r.conditions.some((c) => c.key === `job#${id}`));
+  const turnEnd = db.lastTurnEndedAt(task.id) ?? 0;
+  // the Task's jobs of the last day (a job that ends now is one): a running one holds the turn back, an ended one after its last turn is reported
+  const jobs = db.listJobs(now - 24 * 3600_000).filter((j) => j.taskId === task.id);
+  if (jobs.some((j) => j.status === "running")) return null;
+  const unwaited = jobs.filter((j) => j.endedAt !== null && j.endedAt >= turnEnd && !named(j.id));
+  if (!unwaited.some((j) => j.id === job.id)) return null;
+  const source = task.workspaceId === null ? null : db.getWorkspaceBacklogSource(task.workspaceId);
+  const stateOf: (n: number) => WaitState = source ? stateFromRecords(db.listBacklogRecords(source), source.project) : () => "unknown";
+  const issue = issueOf(task);
+  if (issue !== null && task.workspaceId !== null) {
+    if (stateOf(issue) !== "open" || db.lastStageTask(task.workspaceId, issue)?.id !== task.id) return null;
+  } else if (stateOf(job.pr) === "closed") return null;
+  const prompt = jobResumePrompt(unwaited, [], [], UNWAITED_NOTE);
+  try {
+    await tasks.send(task.id, prompt, { daemon: true });
+  } catch (e) {
+    // someone else's turn came first (a reply, a planned resume): it goes on without this one
+    if (e instanceof ResumeSupersededError) return null;
+    throw e;
+  }
+  // recorded once the turn was sent: a send that failed leaves no line saying it went on
+  tasks.record(task.id, { t: "status", text: `${JOB_END_RESUME_MARK}: ${unwaited.map((j) => `job#${j.id}`).join(", ")}` });
+  return task.id;
 }
 
 /**

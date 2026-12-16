@@ -1,6 +1,6 @@
 // test-reads: scripts/local-ci.ts scripts/merge-gate.ts
 import { expect, test } from "bun:test";
-import { changeMarks, changeStateLabel, mergedPair, LOCAL_CI_RESULT, RECHECK_PASS } from "./changes.ts";
+import { changeMarks, changeStateLabel, mergedPair, unsentLine, LOCAL_CI_RESULT, RECHECK_PASS } from "./changes.ts";
 import { t } from "./i18n.ts";
 import { backlog as m } from "./i18n/backlog.ts";
 import { LOCAL_CI_RESULT as SCRIPT_LOCAL_CI } from "../../../scripts/local-ci.ts";
@@ -61,4 +61,14 @@ test("mergedPair names the change's base", () => {
   expect(text).toContain("release");
   expect(text).not.toContain("main");
   expect(text).toContain("aaaaaaa → bbbbbbb");
+});
+
+test("unsentLine: nothing when off or nothing unsent; the commits not sent with both shas; diverged says it cannot send and does not overwrite; no origin shows なし", () => {
+  const local = "1234567".padEnd(40, "0");
+  const origin = "abcdef0".padEnd(40, "0");
+  expect(unsentLine(null)).toBeNull();
+  expect(unsentLine({ base: "main", commits: 0, local, origin, diverged: false })).toBeNull();
+  expect(unsentLine({ base: "main", commits: 3, local, origin, diverged: false })).toBe("origin の main に未送信 3 コミット（このマシン 1234567 / origin abcdef0）。次のマージか bun scripts/local-merge.ts --push で送る");
+  expect(unsentLine({ base: "main", commits: 2, local, origin, diverged: true })).toBe("origin の main が外で進んだので送れません（このマシン 1234567 / origin abcdef0）。上書きしません");
+  expect(unsentLine({ base: "main", commits: 2, local, origin: null, diverged: false })).toBe("origin の main に未送信 2 コミット（このマシン 1234567 / origin なし）。次のマージか bun scripts/local-merge.ts --push で送る");
 });

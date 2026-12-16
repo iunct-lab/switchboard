@@ -14,7 +14,7 @@ import { loadMcpPolicy } from "../mcp.ts";
 import { ApprovalRules } from "../approval.ts";
 import { loadPricing } from "../pricing.ts";
 import { RateLimitResumer } from "../ratelimit.ts";
-import { meetJobConditions, resumeDepends } from "../depends-resume.ts";
+import { meetJobConditions, resumeDepends, resumeUnwaitedJobs } from "../depends-resume.ts";
 import { waitsDirOf } from "../waits.ts";
 import { workspaceConfigEnv } from "../workspace-config.ts";
 import { issueOf } from "../stops.ts";
@@ -160,6 +160,9 @@ export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks"
       }
       void (decidesNothing(sc.cfg) ? Promise.resolve([]) : resumeDepends({ db: sc.db, tasks: sc.tasks, workspaceId, now: Date.now() }))
         .catch((e) => console.error(`[jobs] depends resume after job#${job.id}: ${String((e as Error)?.message ?? e)}`))
+        // a Task that stopped without a stop on this job gets its result too (the setting jobEndResume; not while the daemon decides nothing)
+        .then(() => (decidesNothing(sc.cfg) ? null : resumeUnwaitedJobs({ db: sc.db, tasks: sc.tasks, job, now: Date.now(), settings: sc.settings() })))
+        .catch((e) => console.error(`[jobs] unwaited job resume after job#${job.id}: ${String((e as Error)?.message ?? e)}`))
         // after the resume: a Task it resumed is running again and keeps its place
         .finally(() => {
           sc.queueTaskFreed(job.taskId, "job-end");

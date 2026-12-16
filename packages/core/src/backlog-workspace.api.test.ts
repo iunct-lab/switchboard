@@ -218,7 +218,7 @@ test("GET /api/backlog before the first import: no items, the workspace in error
   const first = await (await fetch(`${base}/api/backlog`)).json() as Backlog;
   expect(first.items).toEqual([]);
   expect(first.errors).toEqual([{ workspaceId: meta.id, workspaceName: meta.name, message: "まだ GitHub から取り込んでいません", kind: "other" }]);
-  expect(first.syncs).toEqual([{ workspaceId: meta.id, backlog: "github", enabling: null, repository: null, syncing: true, syncedAt: null, creates: [], issues: [], sync: expect.objectContaining({ state: "error", reason: "unfetched", lastSuccessfulSync: null }) }]);
+  expect(first.syncs).toEqual([{ workspaceId: meta.id, backlog: "github", enabling: null, repository: null, syncing: true, syncedAt: null, unsent: null, creates: [], issues: [], sync: expect.objectContaining({ state: "error", reason: "unfetched", lastSuccessfulSync: null }) }]);
   // an answer or a start has nothing stored to check against: 424, nothing written
   const answer = await fetch(`${base}/api/backlog/306/answer`, { method: "POST", body: JSON.stringify({ workspaceId: meta.id, text: "A" }) });
   expect(answer.status).toBe(424);
@@ -275,6 +275,60 @@ test("local change: a GitHub workspace without the setting asks GitHub's outage 
     const detail = (await (await fetch(`${b}/api/backlog/${body.number}?workspaceId=${ws.id}&change=1`)).json()) as { localChanges: boolean; issue: { change: { head: string } } };
     expect(detail.localChanges).toBe(true);
     expect(detail.issue.change.head).toBe("sb/9-x");
+  } finally {
+    await c.stop();
+    rmSync(h, { recursive: true, force: true });
+    rmSync(h2, { recursive: true, force: true });
+  }
+});
+
+test("unsent: a workspace that keeps its changes in the app reads the local main's commits origin's main lacks: 0 after a send, 1 when the local main is ahead, diverged once origin moved on its own and was fetched; off = null", async () => {
+  const h = mkdtempSync(join(tmpdir(), "switchboard-test-unsent-"));
+  const origin = join(h, "origin.git");
+  const repo = join(h, "app");
+  const other = join(h, "other");
+  const git = (dir: string, ...args: string[]) => {
+    const r = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false", ...args]);
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.toString().trim();
+  };
+  Bun.spawnSync(["git", "init", "-q", "--bare", "-b", "main", origin]);
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "a");
+  git(repo, "remote", "add", "origin", origin);
+  git(repo, "push", "-q", "origin", "main");
+  const h2 = mkdtempSync(join(tmpdir(), "switchboard-test-unsent-home-"));
+  const gh: GhRunner = async () => ({ code: 0, stdout: "{}", stderr: "" });
+  const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h2, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [], { port: 0, selfdevChecks: false, gh });
+  try {
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const ws = c.db.upsertWorkspace({ name: "app", path: repo, kind: "repo" });
+    c.db.setWorkspaceBacklogSource(ws.id, { service: "github", host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } });
+    const unsent = async () => {
+      const syncs = (await (await fetch(`${b}/api/backlog/syncs`)).json()) as { syncs: Array<{ workspaceId: string; unsent: { commits: number; origin: string | null; diverged: boolean; local: string } | null }> };
+      return syncs.syncs.find((s) => s.workspaceId === ws.id)?.unsent ?? null;
+    };
+    // the setting off: nothing is read about origin
+    expect(await unsent()).toBeNull();
+    c.db.setWorkspaceLocalChanges(ws.id, true);
+    // sent: origin's main is the local main
+    expect((await unsent())?.commits).toBe(0);
+    // a local merge not sent yet: one commit ahead
+    git(repo, "commit", "-q", "--allow-empty", "-m", "b");
+    const ahead = await unsent();
+    expect(ahead?.commits).toBe(1);
+    expect(ahead?.diverged).toBe(false);
+    expect(ahead?.local).toBe(git(repo, "rev-parse", "main"));
+    // origin's main moved on its own, and this machine fetched it: the send is refused, both shas are read
+    Bun.spawnSync(["git", "clone", "-q", origin, other]);
+    git(other, "commit", "-q", "--allow-empty", "-m", "c");
+    git(other, "push", "-q", "origin", "main");
+    git(repo, "fetch", "-q", "origin");
+    const diverged = await unsent();
+    expect(diverged?.diverged).toBe(true);
+    expect(diverged?.origin).toBe(git(repo, "rev-parse", "refs/remotes/origin/main"));
+    expect(diverged?.local).toBe(git(repo, "rev-parse", "main"));
   } finally {
     await c.stop();
     rmSync(h, { recursive: true, force: true });

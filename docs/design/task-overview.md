@@ -55,7 +55,7 @@ A step is a kind with values, never a sentence; the screen words it. A wait for 
 
 The way goes through at most `CHAIN_MAX_HOPS` (4) Tasks and then ends with `depth`. A Task already on the way ends it with `loop`. Whatever cannot be followed, such as no stored PR, or an ended Task whose PBI is not stored, ends with `unknown` instead of a guess. A Task's state on the way is read without its stop mark, so a wait that is held only by being long or lost does not count as needing the person there.
 
-`jobs` holds the state of every job named by a `job#N` condition of the Task's stops that can still be answered (open, or out of retries), read from the jobs record (`db.getJob`). The `いま` tab shows it under the question, so a stop whose own sentence says a job is still running shows the job's real state; the stop's sentence is never read for it.
+`jobs` holds the state of every job named by a `job#N` condition of the Task's stops that can still be answered (open, or out of retries), read from the jobs record (`db.getJob`). The `いま` tab shows it under the question, so a stop whose own sentence says a job is still running shows the job's real state; the stop's sentence is never read for it. Each item also carries `startedAt` (the job's start, in ms) and `position`: the job's place in the line for a heavy-process slot, counted the same way as the `job` step of a way (`jobPlace`: 1 is next, among the waiting jobs that take a slot, in queue order). It is null when the job is not running, is not waiting for a slot (`memoryOnly`), or the slots' state cannot be read. The slots are read once for the overview, and only when a named job is running.
 
 ## Choosing the summary model
 

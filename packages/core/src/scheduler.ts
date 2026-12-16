@@ -154,7 +154,7 @@ export class Scheduler {
   }
 
   /** Start the schedule's task now (manual or due). Returns null when its previous task is still active or nothing was started; `{ promotion }` when backlog-next only asked for (or held on) the newest tag. */
-  async runNow(id: string, reason: "manual" | "due" = "manual"): Promise<Task | { promotion: string } | null> {
+  async runNow(id: string, reason: "manual" | "due" = "manual", onStart?: (task: Task) => void): Promise<Task | { promotion: string } | null> {
     const s = this.db.getSchedule(id);
     if (!s) throw new Error("schedule not found");
     const ws = this.db.getWorkspace(s.workspaceId);
@@ -182,7 +182,7 @@ export class Scheduler {
         return null;
       }
     }
-    if (s.action === "backlog-next") return this.runBacklogNext(s.id, s.title, s.cron, reason);
+    if (s.action === "backlog-next") return this.runBacklogNext(s.id, s.title, s.cron, reason, undefined, onStart);
     if (s.action === "secret-scan") return this.runSecretScan(s.id, s.title, s.cron, reason);
     if (s.action === "approval-window") return this.runApprovalWindow(s.id, s.title, s.cron, reason);
     const stamp = new Date(this.now());
@@ -231,6 +231,7 @@ export class Scheduler {
     if (note) this.note(`${s.title}: ${note}`, s.id);
     if (deferNote) this.note(`${s.title}: ${deferNote}`, s.id);
     this.note(`${s.title}: started ${task.id} (${reason})`, s.id);
+    onStart?.(task);
     return task;
   }
 
@@ -260,7 +261,7 @@ export class Scheduler {
   }
 
   /** backlog-next: the daemon picks the items and starts their stage Tasks; one firing at a time per schedule. */
-  private async runBacklogNext(id: string, title: string, cron: string, reason: "manual" | "due" | "unblocked", only?: { workspaceId: string; numbers: number[] }): Promise<Task | { promotion: string } | null> {
+  private async runBacklogNext(id: string, title: string, cron: string, reason: "manual" | "due" | "unblocked", only?: { workspaceId: string; numbers: number[] }, onStart?: (task: Task) => void): Promise<Task | { promotion: string } | null> {
     // a full firing that comes during a narrow one waits for it (a narrow one reads one workspace's items only: the
     // firing it would take the place of is not made up until the next due time)
     if (!only && this.narrow.has(id) && !this.fullWaiting.has(id)) {
@@ -290,6 +291,8 @@ export class Scheduler {
       const next = nextRun(cron, new Date(this.now()))?.getTime() ?? null;
       this.db.updateSchedule(id, { lastRunAt: this.now(), nextRunAt: next, ...(last ? { lastTaskId: last.id } : {}) });
       for (const x of r.started) this.note(`${title}: ${x.label} で開始 ${x.task.id} (${reason})`, id);
+      // what this firing itself started (not a narrow firing it waited for)
+      for (const x of r.started) onStart?.(x.task);
       if (r.promotion) this.note(`${title}: ${r.promotion} (${reason})`, id);
       for (const why of r.skipped) this.note(`${title}: 飛ばした (${reason}): ${why}`, id);
       return last ?? (r.promotion ? { promotion: r.promotion } : null);

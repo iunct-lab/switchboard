@@ -11,7 +11,7 @@ function cleaned<T extends { model?: string }>(input: T): T {
 }
 
 /** The routes under /api/schedules. */
-export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "db" | "bad">): Routes {
+export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "db" | "bad" | "screenLook" | "deviceAuths">): Routes {
   return {
     "/api/schedules": {
       GET: () =>
@@ -58,7 +58,7 @@ export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "
       },
     },
     "/api/schedules/:id/run": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const id = String(req.params.id);
         // secret-scan reads every repository (minutes, past the request's idle timeout) and starts no Task: answered at
         // once, its lines go to the schedules log
@@ -69,7 +69,10 @@ export function schedulesRoutes(sc: Pick<ServerContext, "json" | "scheduler" | "
           return sc.json({ scanning: true }, 202);
         }
         try {
-          const task = await sc.scheduler.runNow(id, "manual");
+          // 今すぐ実行 pressed on the screen: every Task this firing itself started may show its code (backlog-next can start
+          // several and returns the last; a due run, or a firing it waited for, does not come through here)
+          const screen = await sc.screenLook(req, srv);
+          const task = await sc.scheduler.runNow(id, "manual", screen ? (t) => sc.deviceAuths.arm(t.id) : undefined);
           if (task && "promotion" in task) return sc.json({ promotion: task.promotion }, 202);
           return task ? sc.json(task, 201) : sc.bad("the previous run is still active, or backlog-next started nothing (see the schedules log)", 409);
         } catch (e) {

@@ -9,7 +9,7 @@ import { otherRepo } from "../server/helpers.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 
 /** The routes under /api/bundle: see the holds (GET), start a bundle of PBIs (POST), end the hold of a Task (DELETE). */
-export function bundleRoutes(sc: Pick<ServerContext, "json" | "bad" | "db" | "scheduler" | "startMetaTask" | "metaWorkspace" | "settings" | "releaseStatus">): Routes {
+export function bundleRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "json" | "bad" | "db" | "scheduler" | "startMetaTask" | "metaWorkspace" | "settings" | "releaseStatus">): Routes {
   // the workspaces whose start has not yet put its hold: a second POST for the same one in this time is refused as if the hold stood
   const starting = new Set<string>();
   return {
@@ -19,7 +19,7 @@ export function bundleRoutes(sc: Pick<ServerContext, "json" | "bad" | "db" | "sc
        * 束: one Task in the chosen workspace under the p3-bundle candidate, then the hold under that Task's id. The numbers are
        * matched in that workspace's backlog only; the definition is read from the meta checkout. A Task that does not start leaves no hold.
        */
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const parsed = BundleInput.safeParse(await req.json().catch(() => null));
         if (!parsed.success) return sc.bad(parsed.error.message);
         const ws = sc.db.getWorkspace(parsed.data.workspaceId);
@@ -51,6 +51,7 @@ export function bundleRoutes(sc: Pick<ServerContext, "json" | "bad" | "db" | "sc
           const base = status && "current" in status ? status.current ?? null : null;
           const r = await sc.startMetaTask({ kind: "bundle", ws, title: `まとめて入れる: ${parsed.data.pbis.map((n) => "#" + n).join(", ")}`, prompt, process: def.id, processReason: "bundle button", issues: [...new Set(parsed.data.pbis)].sort((a, b) => a - b) });
           if ("error" in r) return sc.bad(r.error, r.status);
+          if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
           holdForBundle(sc, r.task.id, base, ws);
           return sc.json(r.task, 201);
         } finally {

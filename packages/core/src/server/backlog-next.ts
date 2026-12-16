@@ -135,10 +135,9 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   // every action, 直行で直す too: a request starts in the candidate its own criteria choose
   const sweepActions = BacklogAction.options;
   // the candidates' definitions (the meta checkout's, like startStage's). Unreadable: no request is started on a guess —
-  // each is left with why. The automatic direct choice is one setting for every workspace (autoDirect); off leaves out the candidates with `auto`
+  // each is left with why. The automatic direct choice is off: the candidates with `auto` are always left out (the row's button still starts one)
   let defsError = "";
-  const autoDirect = sc.settings().autoDirect;
-  const defs = (() => { try { return listProcesses(meta?.path).filter((d) => autoDirect || !d.auto); } catch (e) { defsError = (e as Error).message ?? String(e); return []; } })();
+  const defs = (() => { try { return listProcesses(meta?.path).filter((d) => !d.auto); } catch (e) { defsError = (e as Error).message ?? String(e); return []; } })();
   const dueSoonAt = Date.now(); // the registry of each workspace's checkout, read once per firing
   const dueSoonBy = new Map<string, Set<number>>();
   const dueSoon = (ws: Workspace) => dueSoonBy.get(ws.id) ?? (dueSoonBy.set(ws.id, dueSoonOf(ws.path, dueSoonAt)), dueSoonBy.get(ws.id)!);

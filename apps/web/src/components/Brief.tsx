@@ -7,7 +7,7 @@ import { type TaskDetail } from "../api/tasks.ts";
 import type { ReleaseStatus } from "../release.ts";
 import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ForkCompare } from "./ForkCompare.tsx";
-import { fmtClock, fmtUsd, githubBudgetLabel, githubBudgetLow, pct, RunnerPill } from "./ui.tsx";
+import { CopyButton, fmtClock, fmtUsd, githubBudgetLabel, githubBudgetLow, pct, RunnerPill } from "./ui.tsx";
 import { accountMark, windowLabel } from "../quota.ts";
 import { resumeBlock } from "../resumeTag.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
@@ -106,6 +106,7 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
   };
   // Thinking effort: same as the model — stored now, used from the next turn.
   const [effortErr, setEffortErr] = useState<string | null>(null);
+  const [sessionErr, setSessionErr] = useState<string | null>(null);
   const [effortBusy, setEffortBusy] = useState(false);
   useEffect(() => setEffortErr(null), [props.task.id]);
   const changeEffort = (effort: string) => {
@@ -303,6 +304,7 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
       .catch((e) => setStagedErr(String(e.message ?? e)))
       .then(loadStaged);
   const cloud = props.task.executionMode === "cloud";
+  const sessionId = (cloud ? props.task.cloudSession?.id : props.task.runnerSessionId) || null;
   const busy = isWorkingStatus(props.task.status);
   const contextWindow = 200_000;
   const instruction = useMemo(() => firstInstruction(foldTranscript(props.detail?.events ?? []).items), [props.detail?.events]);
@@ -397,8 +399,10 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
             )}
           </span>
           <span>{t(m.session)}</span>
-          <span className="mono" title={props.task.runnerSessionId ?? ""}>
-            {cloud ? props.task.cloudSession?.id ?? t(m.unconfirmed) : props.task.runnerSessionId ? props.task.runnerSessionId.slice(0, 8) + "…" : "—"}
+          <span>
+            <span className="mono" style={{ wordBreak: "break-all" }}>{sessionId ?? (cloud ? t(m.unconfirmed) : "—")}</span>
+            {sessionId && <> <CopyButton text={() => sessionId} onError={setSessionErr} /></>}
+            {sessionErr && <div className="hint warn">{sessionErr}</div>}
           </span>
           <span>{t(m.origin)}</span>
           <span>

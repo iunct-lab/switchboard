@@ -134,3 +134,31 @@ describe("the close message", () => {
     m.closeAll();
   });
 });
+
+describe("the event socket and the host's idle count", () => {
+  /** Opens and closes one /ws socket with this data; how many times the idle count was restarted. */
+  const touches = (data: object | undefined) => {
+    let n = 0;
+    const h = socketHandlers({ hostIdle: { touch: () => void n++ }, cookieSockets: new Set(), wsCount: 0, terminals: new Map() } as never);
+    const ws = { data, subscribe: () => undefined, unsubscribe: () => undefined, send: () => undefined };
+    h.open!(ws as never);
+    h.close!(ws as never, 1000, "");
+    return n;
+  };
+
+  test("a health probe (?probe=1) does not restart it; the app's own socket does", () => {
+    expect(touches({ probe: true })).toBe(0);
+    expect(touches(undefined)).toBe(2);
+    expect(touches({ session: "s" })).toBe(2);
+  });
+
+  test("the /ws route marks only a socket that asks with probe=1", async () => {
+    const seen: unknown[] = [];
+    const srv = { upgrade: (_r: Request, o: { data: unknown }) => (seen.push(o.data), true), requestIP: () => ({ address: "127.0.0.1" }) };
+    const ctx = { refused: (_q: Request, _s: unknown, res: Response) => res, bad, authorize: async () => ({ ok: true }), recentRefusal: () => null, pty: null, db: null, cfg: { uplink: { mode: null } }, clientOf: () => "", logOp: () => undefined } as never;
+    const route = wsRoutes(ctx)["/ws"] as (req: Request, srv: unknown) => Promise<Response | undefined>;
+    await route(new Request("http://127.0.0.1/ws?probe=1"), srv);
+    await route(new Request("http://127.0.0.1/ws"), srv);
+    expect(seen).toEqual([{ probe: true }, undefined]);
+  });
+});

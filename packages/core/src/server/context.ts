@@ -1,4 +1,6 @@
 import type { ReleaseReview } from "../release-review.ts";
+import type { ReleaseOrigin } from "../release-origin.ts";
+import type { ReleaseCheck } from "./promotion.ts";
 import type { ModelReader } from "../model-id.ts";
 import type { TaskModelUse } from "./start.ts";
 import type { LlmRouting } from "./routing.ts";
@@ -53,7 +55,7 @@ import type { DockerdIdle } from "../dockerd-idle.ts";
 
 /** undefined = the event socket (/ws); otherwise a terminal socket (/ws/pty) and the PtyManager key of the shell it shows (a Task id, or a Workspace id for a Workspace's shell). */
 /** A terminal socket carries its task; either kind carries the login cookie it was let in by, to be checked again. */
-export type WsData = { ptyKey: string; cwd: string; ofTask: boolean; teleport?: boolean; shell?: string; client?: PtyClient; session?: string } | { ptyKey?: undefined; session?: string } | undefined;
+export type WsData = { ptyKey: string; cwd: string; ofTask: boolean; teleport?: boolean; shell?: string; client?: PtyClient; session?: string } | { ptyKey?: undefined; session?: string; probe?: boolean } | undefined;
 export type Routes = NonNullable<Parameters<typeof Bun.serve>[0]["routes"]>;
 export type SuggestCtxInput = { workspaceId?: string; cwd?: string; title?: string; prompt: string; scope?: string[]; kind?: string };
 /** What `summarizeNow` did: made and stored one (`ok`; also when there was nothing new to read), found one running (`busy`), or could not (`error`, after storing it). */
@@ -218,7 +220,7 @@ export interface ServerContext {
   /** The open requests and PBIs a Task opened, with their backlog items (created-rows.ts). */
   readonly createdRowsOf: (created: CreatedIssue[]) => CreatedIssueRow[];
   readonly readBacklog: (refresh: boolean) => Promise<Backlog>;
-  readonly syncEntry: (ws: Workspace, stored: Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">) => { sync: BacklogSyncInfo; creates: Array<{ localId: string; title: string; state: BacklogSyncState; }>; issues: Array<{ number: number; title: string; url: string; closed: boolean; state: BacklogSyncState; pendingCount: number; conflictCount: number; }>; workspaceId: string; backlog: "switchboard" | "github"; enabling: { total: number; done: number; } | null; repository: string | null; syncing: boolean; syncedAt: number | null; };
+  readonly syncEntry: (ws: Workspace, stored: Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">) => { sync: BacklogSyncInfo; creates: Array<{ localId: string; title: string; state: BacklogSyncState; }>; issues: Array<{ number: number; title: string; url: string; closed: boolean; state: BacklogSyncState; pendingCount: number; conflictCount: number; }>; workspaceId: string; backlog: "switchboard" | "github"; enabling: { total: number; done: number; } | null; repository: string | null; syncing: boolean; syncedAt: number | null; unsent: { base: string; commits: number; local: string; origin: string | null; diverged: boolean; } | null; };
   readonly queuedIssues: () => (e: { workspaceId: string; number: number | null; }) => { state: BacklogIssueData["state"]; title: string; } | null;
   readonly prunedQueue: () => BacklogQueue;
   readonly onQueueSaved: (before: BacklogQueue, after: BacklogQueue) => void;
@@ -233,7 +235,7 @@ export interface ServerContext {
   readonly nowOf: (r: AskAnswerResult) => AskAnswerResult;
   readonly answering: Map<string, Promise<{ status: number; body: object; }>>;
   readonly leaseGate: (task: Task, by: "person" | "daemon") => Promise<void>;
-  readonly answerAsk: (id: string, answer: AskAnswer, pre?: { pr: number; facts: PrFacts; } | null, by?: AnswerPolicy | null, batch?: boolean, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
+  readonly answerAsk: (id: string, answer: AskAnswer, pre?: { pr: number; facts: PrFacts; } | null, by?: AnswerPolicy | null, batch?: boolean, via?: "screen" | "api", person?: boolean) => Promise<{ status: number; body: object; }>;
   readonly policyGone: (by: AnswerPolicy | null) => string | null;
   readonly basisLine: (p: AnswerPolicy, subject: PolicySubject | null) => string;
   readonly submitAnswer: (id: string, answer: AskAnswer, policy?: PolicyInput, by?: AnswerPolicy | null, pre?: { pr: number; facts: PrFacts; } | null, batch?: boolean, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
@@ -267,6 +269,7 @@ export interface ServerContext {
   sourceLatest: { source: string; at: number; value: { tag: string; sha: string; newer: boolean } | null } | null;
   readonly latestOfSource: (source: string) => Promise<{ tag: string; sha: string; newer: boolean; } | null>;
   readonly releaseReviewFor: (r: { tag: string; sha: string; }) => ReleaseReview | null;
+  readonly releaseCheckOf: (origin: ReleaseOrigin, latest: { tag: string; sha: string; }) => ReleaseCheck;
   rechecking: boolean;
   readonly promotionFirst: (meta: Workspace, { report, by }: { report: boolean; by: "check" | "backlog-next" | "idle"; }) => Promise<string | null>;
   releaseKnown: { current: string; of: Map<string, boolean> } | null;

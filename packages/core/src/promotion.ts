@@ -28,6 +28,8 @@ export interface ReleaseState {
    * Task), so it is not asked that way while a Task would be cut.
    */
   promoteKeepsTasks?: boolean;
+  /** Each release sb-rescue has, with its commit and its `v*` tag (null = the commit has none yet). Absent from a sb-rescue older than it. */
+  releases?: Array<{ sha: string; tag: string | null }>;
   /** The root disk as sb-rescue measures it: the free bytes, the bytes a promotion needs (null = not known) and the biggest place it could reclaim. */
   disk?: { freeBytes: number; needBytes: number | null; largest: { place: string; mb: number; day: string } | null };
   /** `disk` on a rejected row: sb-rescue refused the promotion for lack of room, with the amounts it measured then (the version itself is not at fault). */

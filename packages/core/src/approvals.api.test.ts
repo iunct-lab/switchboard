@@ -442,7 +442,8 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
 });
 
 describe("approval batches", () => {
-  const post = (b: string, path: string, body: object) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  // as the screen sends the press: only then is it the person's signal for the login (deviceauth.ts)
+  const post = (b: string, path: string, body: object) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
   /** A daemon whose fake runner ends each turn after `slowMs`; `n` Tasks, each done after its first turn. */
   const boot = async (n: number) => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-batch-"));

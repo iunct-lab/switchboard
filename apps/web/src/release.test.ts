@@ -1,6 +1,23 @@
 // test-reads: docs/design/local-container.md apps/web/src/policies.ts apps/web/src/priceForm.ts apps/web/src/login.ts apps/web/src/i18n.ts apps/web/src/i18n/settings.ts
 import { expect, test, describe } from "bun:test";
-import { describeRelease, releasePanel, rescueLink, runningParts, shortSha } from "./release.ts";
+import { describeRelease, newVersionLink, originLine, releaseAutoHint, releaseCheckMinutesNote, releasePanel, rescueLink, runningParts, shortSha, versionLabel } from "./release.ts";
+
+test("auto hint names the check of each update source, and says the newest version is read by Check now", () => {
+  expect(releaseAutoHint("tag-ci")).toBe("この更新元の確認: タグの CI。どれを選んでも、この画面の「今確かめる」「この版に更新」と Task が頼む昇格は使えます。自動では何もしないを選ぶと、定期の確認も止まります。最新の版は「今確かめる」で読みます");
+  expect(releaseAutoHint("diff-review")).toBe("この更新元の確認: 差分の確認。どれを選んでも、この画面の「今確かめる」「この版に更新」と Task が頼む昇格は使えます。自動では何もしないを選ぶと、定期の確認も止まります。最新の版は「今確かめる」で読みます");
+  expect(releaseAutoHint(null)).toContain("差分の確認は公開側の写しから入れた版だけにあります");
+});
+
+test("off stops the check: the hint says the periodic check stops, and only off puts a note under the interval", () => {
+  for (const check of ["tag-ci", "diff-review"] as const) {
+    const hint = releaseAutoHint(check);
+    expect(hint).toContain("定期の確認も止まります");
+    expect(hint).not.toContain("定期の確認で読んで");
+  }
+  expect(releaseCheckMinutesNote("off")).toBe("「自動では何もしない」の間は、この間隔では確かめに行きません（押した版がまだ上がっていない間は除く）");
+  expect(releaseCheckMinutesNote("promote")).toBeNull();
+  expect(releaseCheckMinutesNote("review")).toBeNull();
+});
 
 const entry = { ts: 0, from: "a".repeat(40), to: "b".repeat(40), ok: false, reason: "the candidate exited (1) before it answered: Error: boom" } as const;
 
@@ -55,7 +72,7 @@ const managed = { managed: true, head: "b".repeat(40), headSubject: "feat: x", c
 test("panel: outside sb-rescue there is one line and no button", async () => {
   const { releasePanel } = await import("./release.ts");
   expect(releasePanel(null)).toBeNull();
-  expect(releasePanel({ managed: false })).toEqual({ lines: [{ text: "リリースから動いていないので昇格はありません", warn: false }], canPromote: false, promoteSha: null, busyTasks: 0, release: null, warn: false });
+  expect(releasePanel({ managed: false })).toEqual({ lines: [{ text: "リリースから動いていないので昇格はありません", warn: false }], canPromote: false, promoteSha: null, head: null, busyTasks: 0, release: null, warn: false });
   expect(releasePanel({ managed: false, error: "sb-rescue did not answer" })!.lines).toEqual([{ text: "sb-rescue did not answer", warn: true }]);
 });
 
@@ -78,15 +95,15 @@ test("panel: ahead says how far HEAD is, and only ahead >= 1 can promote", async
 test("panel: a warning line marks the view as warn, and none leaves it unmarked", async () => {
   const { releasePanel } = await import("./release.ts");
   const latest = { tag: "v0.9.0", sha: "c".repeat(40), ahead: 3, newer: true };
-  const rv = (state: string, extra = {}) => ({ tag: "v0.9.0", sha: "c".repeat(40), state, findings: [{ path: "a.ts", why: "x" }], reason: "r", taskId: "t1", at: Date.UTC(2030, 0, 1), ...extra });
+  const ck = (state: string, extra = {}) => ({ kind: "diff-review", state, findings: [{ path: "a.ts", why: "x" }], reason: "r", link: null, at: Date.UTC(2030, 0, 1), ...extra });
   const at = (extra: Record<string, unknown>) => releasePanel({ ...managed, ahead: 0, ...extra } as never)!.warn;
-  expect(at({ latestRelease: latest, review: rv("concern") })).toBe(true);
-  expect(at({ latestRelease: latest, review: rv("failed") })).toBe(true);
+  expect(at({ latestRelease: latest, check: ck("concern") })).toBe(true);
+  expect(at({ latestRelease: latest, check: ck("failed") })).toBe(true);
   expect(at({ history: [{ ts: 0, action: "rejected", from: "a", to: "b".repeat(40), ok: false, reason: "boom" }] })).toBe(true);
   expect(at({ lastError: "disk full" })).toBe(true);
   expect(releasePanel({ managed: false, error: "sb-rescue did not answer" })!.warn).toBe(true);
   expect(at({})).toBe(false);
-  expect(at({ latestRelease: latest, review: rv("ok") })).toBe(false);
+  expect(at({ latestRelease: latest, check: ck("ok") })).toBe(false);
   expect(releasePanel({ managed: false })!.warn).toBe(false);
 });
 
@@ -141,7 +158,7 @@ test("newVersionLink shows only when HEAD is ahead of what runs under sb-rescue"
   expect(newVersionLink({ managed: false })).toBeNull();
   expect(newVersionLink({ ...managed, ahead: 0 })).toBeNull();
   expect(newVersionLink({ ...managed, ahead: null })).toBeNull();
-  expect(newVersionLink({ ...managed, ahead: 1 })).toBe("新しい版 bbbbbbb →");
+  expect(newVersionLink({ ...managed, ahead: 1 })).toEqual({ wide: "新しい版 bbbbbbb →", narrow: "新しい版 bbbbbbb" });
 });
 
 test("rebuildLink counts only the tools that differ; hostToolsView lists them and the unreadable ones, never as the same", async () => {
@@ -229,59 +246,60 @@ console.log(JSON.stringify([
 describe("release review", () => {
   test("promote without waiting is bound to what was pressed for: a poll that moves the target or its check drops it", async () => {
     const { pendingForce, promoteTarget, releasePanel } = await import("./release.ts");
-    const status = (tag: string, review: Record<string, unknown>) => ({ ...managed, ahead: 0, latestRelease: { tag, sha: "a".repeat(40), ahead: 1, newer: true }, review: { tag, sha: "a".repeat(40), findings: [], reason: null, at: 0, ...review } }) as never;
+    const status = (tag: string, check: Record<string, unknown>) => ({ ...managed, ahead: 0, latestRelease: { tag, sha: "a".repeat(40), ahead: 1, newer: true }, check: { kind: "diff-review", reason: null, findings: [], link: null, at: 1, ...check } }) as never;
     const target = (r: never) => promoteTarget(r, releasePanel(r));
-    const failed = status("v1", { state: "failed", reason: "使用上限", taskId: "t1" });
+    const failed = status("v1", { state: "failed", reason: "使用上限" });
     const pressed = target(failed);
     expect(pressed?.commit).toBe("v1");
     expect(pendingForce(pressed, target(failed))).toBe("v1");
     // a newer tag with a concern: only its own dialog can send it
-    expect(pendingForce(pressed, target(status("v2", { state: "concern", findings: [{ path: "a.ts", why: "x" }], taskId: "t2" })))).toBeNull();
-    // the same tag checked again (確かめ直す) and now with a concern: the approval was for the failed check, not these findings
-    expect(pendingForce(pressed, target(status("v1", { state: "running", taskId: "t3" })))).toBeNull();
-    expect(pendingForce(pressed, target(status("v1", { state: "concern", findings: [{ path: "a.ts", why: "x" }], taskId: "t3" })))).toBeNull();
+    expect(pendingForce(pressed, target(status("v2", { state: "concern", findings: [{ path: "a.ts", why: "x" }] })))).toBeNull();
+    // the same tag checked again (確かめ直す) and now running or with a concern: the approval was for the failed check, not these findings
+    expect(pendingForce(pressed, target(status("v1", { state: "running" })))).toBeNull();
+    expect(pendingForce(pressed, target(status("v1", { state: "concern", findings: [{ path: "a.ts", why: "x" }] })))).toBeNull();
+    // the same tag failing again, judged at another time: a new check, so a new approval
+    expect(pendingForce(pressed, target(status("v1", { state: "failed", reason: "使用上限", at: 2 })))).toBeNull();
     expect(pendingForce(null, target(failed))).toBeNull();
   });
 
   const latest = { tag: "v0.9.0", sha: "c".repeat(40), ahead: 41, newer: true };
-  const review = (over: Record<string, unknown>) => ({ tag: "v0.9.0", sha: "c".repeat(40), state: "running", findings: [], reason: null, taskId: "task_1", at: Date.UTC(2030, 0, 1, 0, 5), ...over });
+  const check = (over: Record<string, unknown>) => ({ kind: "diff-review", state: "running", reason: null, findings: [], link: null, at: Date.UTC(2030, 0, 1, 0, 5), ...over });
   const panel = async (extra: Record<string, unknown>) => (await import("./release.ts")).releasePanel({ ...managed, ahead: 0, latestRelease: latest, ...extra } as never)!;
   const texts = (p: { lines: Array<{ text: string }> }) => p.lines.map((l) => l.text);
 
-  test("running: the release, the state and the waiting line; the update cannot be pressed", async () => {
+  test("running: the newest version with its check and the waiting line; the update cannot be pressed", async () => {
     const hold = { tag: "v0.9.0", failed: false, reason: "v0.9.0 の差分を確認中", busyTasks: 0 };
-    const p = await panel({ review: review({ state: "running" }), hold });
+    const p = await panel({ check: check({ state: "running" }), hold });
     expect(texts(p).some((x) => x.includes("昇格待ち"))).toBe(false); // the hold's Task-waiting wording would be wrong while the check runs
-    expect(texts(p)).toContain("新しいリリース: v0.9.0（公開側）— 動いている版から 41 コミット先");
-    expect(texts(p).some((x) => x.startsWith("HEAD:"))).toBe(false); // HEAD is what runs: "the latest version runs" would contradict the release
-    expect(texts(p)).toContain("差分の確認: 確認中");
+    expect(texts(p)).toContain("更新元の最新: v0.9.0 — 差分の確認: 確認中");
+    expect(texts(p).some((x) => x.startsWith("HEAD:"))).toBe(false); // HEAD is what runs: "the latest version runs" would contradict the newest version
     expect(texts(p)).toContain("確認が終わるまで、この版には上がりません");
     expect(p.canPromote).toBe(false);
-    expect(p.release).toEqual({ tag: "v0.9.0", state: "running", confirm: null, canReview: false, pressNeedsCheck: false, taskLink: "/task/task_1" });
+    expect(p.release).toEqual({ tag: "v0.9.0", state: "running", confirm: null, pressNeedsCheck: false, at: Date.UTC(2030, 0, 1, 0, 5) });
   });
 
   test("a check that could not be started says why: the hold's own reason is a line of the card, although no check has a state", async () => {
     const reason = "v0.9.0 の差分の確認を始められない: 確認に使うランナーが使用上限";
-    const p = await panel({ review: null, hold: { tag: "v0.9.0", failed: false, tasks: false, reason, busyTasks: 0 } });
+    const p = await panel({ check: null, hold: { tag: "v0.9.0", failed: false, tasks: false, reason, busyTasks: 0 } });
     expect(p.release).toMatchObject({ state: null });
     expect(p.lines).toContainEqual({ text: reason, warn: true });
     // a hold that waits for Tasks is not said while nothing was checked (its wording would be wrong), as before
-    const waiting = await panel({ review: null, hold: { tag: "v0.9.0", failed: false, reason: "r", busyTasks: 2 } });
+    const waiting = await panel({ check: null, hold: { tag: "v0.9.0", failed: false, reason: "r", busyTasks: 2 } });
     expect(texts(waiting).some((x) => x.includes("昇格待ち"))).toBe(false);
   });
 
-  test("ok: no concern with the time, the update is allowed without a dialog", async () => {
-    const p = await panel({ review: review({ state: "ok" }), hold: { tag: "v0.9.0", failed: false, reason: "r", busyTasks: 2 } });
-    expect(texts(p)).toContain("差分の確認: 懸念なし（1/1 09:05）");
+  test("ok: passed with the time, the update is allowed without a dialog", async () => {
+    const p = await panel({ check: check({ state: "ok" }), hold: { tag: "v0.9.0", failed: false, reason: "r", busyTasks: 2 } });
+    expect(texts(p)).toContain("更新元の最新: v0.9.0 — 差分の確認: 通った（1/1 09:05）");
     expect(texts(p)).toContain("v0.9.0 の昇格待ち: 動いている・待っている Task 2 件が終わると入る"); // once cleared, waiting for the Tasks is the hold
     expect(p.canPromote).toBe(true);
-    expect(p.release).toMatchObject({ state: "ok", confirm: null, canReview: false });
+    expect(p.release).toMatchObject({ state: "ok", confirm: null });
   });
 
-  test("concern: every finding is a line (not folded), the dialog lists them, and it can be checked again", async () => {
+  test("concern: every finding is a line (not folded), the dialog lists them", async () => {
     const findings = [{ path: "packages/core/src/server.ts", why: "環境変数を外の URL へ送る" }, { path: "bun.lock", why: "レジストリ以外を指す依存" }];
-    const p = await panel({ review: review({ state: "concern", findings }) });
-    expect(texts(p)).toContain("差分の確認: 懸念あり 2 件（1/1 09:05）");
+    const p = await panel({ check: check({ state: "concern", findings }) });
+    expect(texts(p)).toContain("更新元の最新: v0.9.0 — 差分の確認: 懸念 2 件（1/1 09:05）");
     expect(p.lines.filter((l) => l.text.startsWith("・")).map((l) => [l.text, l.warn])).toEqual([
       ["・packages/core/src/server.ts: 環境変数を外の URL へ送る", true],
       ["・bun.lock: レジストリ以外を指す依存", true],
@@ -290,63 +308,58 @@ describe("release review", () => {
     expect(p.canPromote).toBe(true);
     expect(p.release!.confirm).toContain("v0.9.0 の差分の確認で懸念が見つかっています");
     expect(p.release!.confirm).toContain("・bun.lock: レジストリ以外を指す依存");
-    expect(p.release).toMatchObject({ state: "concern", canReview: true });
+    expect(p.release).toMatchObject({ state: "concern" });
   });
 
-  test("failed: the reason is a warning, the dialog says it was not checked, and it can be checked again", async () => {
-    const p = await panel({ review: review({ state: "failed", reason: "Claude Code が使用上限" }) });
-    expect(p.lines.find((l) => l.text.startsWith("差分の確認"))).toEqual({ text: "差分の確認: 確かめられなかった — Claude Code が使用上限", warn: true });
-    expect(p.release!.confirm).toBe("v0.9.0 の差分を確かめられていません（Claude Code が使用上限）。\n\n確かめずに、この版に更新しますか？");
-    expect(p.release).toMatchObject({ state: "failed", canReview: true });
-    expect((await panel({ review: review({ state: "failed" }) })).release!.confirm).toContain("理由が読めません");
+  test("failed: the reason is a warning, and the dialog says the check did not pass", async () => {
+    const p = await panel({ check: check({ state: "failed", reason: "Claude Code が使用上限" }) });
+    expect(p.lines.find((l) => l.text.startsWith("更新元の最新"))).toEqual({ text: "更新元の最新: v0.9.0 — 差分の確認: 失敗（Claude Code が使用上限）", warn: true });
+    expect(p.release!.confirm).toBe("v0.9.0 の確認（差分の確認）が通っていません（Claude Code が使用上限）。\n\n理由を読んだうえで、この版に更新しますか？");
+    expect(p.release).toMatchObject({ state: "failed" });
+    expect((await panel({ check: check({ state: "failed" }) })).release!.confirm).toContain("理由が読めません");
   });
 
-  test("a version installed from a Release (no git): the release line says it is newer and names no count of commits", async () => {
+  test("a version installed from a Release (no git): the newest version's line names no count of commits", async () => {
     // what the daemon answers from an update source: HEAD stands for what runs, and the commits cannot be counted
-    const p = await panel({ head: managed.current, headSubject: undefined, ahead: 0, behind: 0, latestRelease: { tag: "v0.9.0", sha: "c".repeat(40), ahead: null, newer: true }, review: review({ state: "ok" }) });
-    expect(texts(p)).toContain("新しいリリース: v0.9.0（公開側）— 動いている版より新しい");
+    const p = await panel({ head: managed.current, headSubject: undefined, ahead: 0, behind: 0, latestRelease: { tag: "v0.9.0", sha: "c".repeat(40), ahead: null, newer: true }, check: check({ state: "ok" }) });
+    expect(texts(p)).toContain("更新元の最新: v0.9.0 — 差分の確認: 通った（1/1 09:05）");
     expect(texts(p).some((x) => x.includes("コミット先"))).toBe(false);
     expect(p.release).toMatchObject({ tag: "v0.9.0", state: "ok" });
     expect(p.canPromote).toBe(true);
   });
 
-  test("no check yet: the update waits and the check can be started from the screen", async () => {
-    expect((await panel({ review: null })).release).toMatchObject({ state: null, canReview: true });
+  test("no check yet or a busy sb-rescue: the update waits", async () => {
+    expect((await panel({ check: null, busy: "promote" })).canPromote).toBe(false);
+    expect(texts(await panel({ check: null }))).toContain("更新元の最新: v0.9.0 — 差分の確認: まだ");
+    expect((await panel({ check: check({ state: "ok" }), busy: "promote" })).canPromote).toBe(false);
   });
 
   test("an unchecked release can be updated: the button checks first, and the press shows while it waits and when it was stopped", async () => {
     const sha = "c".repeat(40);
-    const p = await panel({ review: null });
+    const p = await panel({ check: null });
     expect(p.canPromote).toBe(true);
-    expect(p.release).toMatchObject({ state: null, canReview: true, pressNeedsCheck: true, confirm: null });
+    expect(p.release).toMatchObject({ state: null, pressNeedsCheck: true, confirm: null });
     // pressed: the check is not in yet, so the button waits and the line says what happens
-    const waiting = await panel({ review: null, pressed: { tag: "v0.9.0", sha, at: Date.UTC(2030, 0, 1, 0, 5) } });
+    const waiting = await panel({ check: null, pressed: { tag: "v0.9.0", sha, at: Date.UTC(2030, 0, 1, 0, 5) } });
     expect(texts(waiting)).toContain("確認に懸念が無ければ v0.9.0 に上がります（1/1 09:05 に押した更新）");
     expect(waiting.canPromote).toBe(false);
     expect(waiting.release!.pressNeedsCheck).toBe(false);
-    expect(texts(await panel({ review: review({ state: "running" }), pressed: { tag: "v0.9.0", sha, at: Date.UTC(2030, 0, 1, 0, 5) } }))).toContain("確認に懸念が無ければ v0.9.0 に上がります（1/1 09:05 に押した更新）");
+    expect(texts(await panel({ check: check({ state: "running" }), pressed: { tag: "v0.9.0", sha, at: Date.UTC(2030, 0, 1, 0, 5) } }))).toContain("確認に懸念が無ければ v0.9.0 に上がります（1/1 09:05 に押した更新）");
     // stopped: a warning that says why, and the way on is the dialog's button
     for (const [stopped, why] of [["concern", "懸念があった"], ["failed", "確かめられなかった"]] as const) {
-      const p = await panel({ review: review({ state: stopped }), pressed: { tag: "v0.9.0", sha, at: Date.UTC(2030, 0, 1, 0, 5), stopped } });
+      const p = await panel({ check: check({ state: stopped }), pressed: { tag: "v0.9.0", sha, at: Date.UTC(2030, 0, 1, 0, 5), stopped } });
       expect(p.lines.find((l) => l.text.includes("に押した更新は"))).toEqual({ text: `1/1 09:05 に押した更新は、${why}ので止めました`, warn: true });
       expect(p.release!.confirm).not.toBeNull();
     }
     // a press made for another tag says nothing about this one
-    expect(texts(await panel({ review: null, pressed: { tag: "v0.8.9", sha, at: 0 } })).some((x) => x.includes("押した更新"))).toBe(false);
-  });
-
-  test("no check yet, another tag's check, or a busy sb-rescue: the update waits", async () => {
-    expect((await panel({ review: null, busy: "promote" })).canPromote).toBe(false);
-    expect(texts(await panel({ review: null }))).toContain("差分の確認: まだ始まっていません");
-    expect((await panel({ review: review({ tag: "v0.8.9", state: "ok" }) })).release!.state).toBeNull();
-    expect((await panel({ review: review({ state: "ok" }), busy: "promote" })).canPromote).toBe(false);
+    expect(texts(await panel({ check: null, pressed: { tag: "v0.8.9", sha, at: 0 } })).some((x) => x.includes("押した更新"))).toBe(false);
   });
 
   test("HEAD behind what runs with a newer release: the HEAD line says what runs is newer, and the button names the tag, not HEAD", async () => {
-    const p = await panel({ behind: 3, review: review({ state: "ok" }) });
+    const p = await panel({ behind: 3, check: check({ state: "ok" }) });
     expect(texts(p).some((x) => x.includes("最新の版が動いています"))).toBe(false);
     expect(texts(p)).toContain("HEAD: bbbbbbb feat: x — 動いている版のほうが新しい（チェックアウトはタグに追従しない）");
-    expect(texts(p)).toContain("新しいリリース: v0.9.0（公開側）— 動いている版から 41 コミット先");
+    expect(texts(p)).toContain("更新元の最新: v0.9.0 — 差分の確認: 通った（1/1 09:05）");
     expect(p.canPromote).toBe(true);
     expect(p.promoteSha).toBeNull(); // what goes up is the tag (p.release), not the checkout's HEAD
     expect(p.release).toMatchObject({ tag: "v0.9.0", state: "ok" });
@@ -354,18 +367,93 @@ describe("release review", () => {
 
   test("a release that is not newer than what runs (or cannot be counted) shows nothing", async () => {
     for (const ahead of [0, null]) {
-      const p = await panel({ latestRelease: { ...latest, ahead, newer: false }, review: review({ state: "ok" }) });
+      const p = await panel({ latestRelease: { ...latest, ahead, newer: false }, check: check({ state: "ok" }) });
       expect(p.release).toBeNull();
       expect(texts(p).some((x) => x.includes("v0.9.0"))).toBe(false);
     }
   });
 
-  test("a development origin (latestRelease null) reads as before", async () => {
+  test("same lines: a development origin, a public copy's clone and a Release read the newest version and its check the same way, and the update goes to the tag", async () => {
+    const { releasePanel, promoteTarget } = await import("./release.ts");
+    const newest = { tag: "v2.104.3", sha: "c".repeat(40), ahead: 2, newer: true };
+    const at = Date.UTC(2030, 0, 1, 10, 40); // 19:40 JST
+    const cases = [
+      { origin: { repo: "owner/dev", via: "checkout", check: "tag-ci" }, check: { kind: "tag-ci", state: "ok", at }, line: "更新元の最新: v2.104.3 — タグの CI: 通った（1/1 19:40）", target: { state: "ok", confirm: null, pressNeedsCheck: false } },
+      { origin: { repo: "owner/public", via: "checkout", check: "diff-review" }, check: { kind: "diff-review", state: "concern", findings: [{ path: "a.ts", why: "x" }], at }, line: "更新元の最新: v2.104.3 — 差分の確認: 懸念 1 件（1/1 19:40）", target: { state: "concern", pressNeedsCheck: false } },
+      { origin: { repo: "owner/public", via: "release", check: "diff-review" }, check: { kind: "diff-review", state: "none", findings: [], at: null }, line: "更新元の最新: v2.104.3 — 差分の確認: まだ", target: { state: null, pressNeedsCheck: true } },
+    ];
+    for (const c of cases) {
+      // HEAD is the tag itself (ahead 2 = the tag's count): no HEAD line, no HEAD button
+      const r = { ...managed, ahead: 2, latestRelease: newest, origin: c.origin, check: { reason: null, findings: [], link: null, ...c.check } } as never;
+      const view = releasePanel(r)!;
+      expect(view.lines.map((l) => l.text)).toContain(c.line);
+      expect(view.release).toMatchObject({ tag: "v2.104.3", ...c.target });
+      expect(view.head).toBeNull();
+      expect(promoteTarget(r, view)?.commit).toBe("v2.104.3");
+    }
+  });
+
+  test("HEAD ahead of the tag: its own line and button, only past the newest tag; the tag still goes up by the update button", async () => {
+    const { releasePanel, headTarget } = await import("./release.ts");
+    const newest = { tag: "v2.104.3", sha: "c".repeat(40), ahead: 2, newer: true };
+    const view = (ahead: number) => releasePanel({ ...managed, ahead, latestRelease: newest, check: { kind: "tag-ci", state: "ok", reason: null, findings: [], link: null, at: Date.UTC(2030, 0, 1, 10, 40) } } as never)!;
+    // 5 commits from what runs, the tag 2 of them: HEAD is 3 past the tag
+    const past = view(5);
+    expect(past.head).toEqual({ sha: "b".repeat(40), ahead: 3 });
+    expect(past.lines.map((l) => l.text)).toContain("HEAD: bbbbbbb feat: x — 5 コミット先");
+    expect(headTarget(past)?.commit).toBe("b".repeat(40));
+    expect(past.release?.tag).toBe("v2.104.3");
+    // the tag itself, or behind it: no HEAD line and no HEAD button
+    for (const ahead of [2, 1]) {
+      const v = view(ahead);
+      expect(v.head).toBeNull();
+      expect(headTarget(v)).toBeNull();
+      expect(v.lines.some((l) => l.text.startsWith("HEAD:"))).toBe(false);
+    }
+  });
+
+  test("tag CI: a tag whose CI failed says so in the line and the dialog; a pass has no dialog", async () => {
     const { releasePanel } = await import("./release.ts");
-    const p = releasePanel({ ...managed, latestRelease: null, review: null })!;
-    expect(p.release).toBeNull();
-    expect(p.lines.map((l) => l.text)).toEqual(["動いている版: aaaaaaa", "HEAD: bbbbbbb feat: x — 1 コミット先"]);
-    expect(p.canPromote).toBe(true);
+    const newest = { tag: "v2.104.3", sha: "c".repeat(40), ahead: 2, newer: true };
+    const at = Date.UTC(2030, 0, 1, 10, 40);
+    const view = (state: string) => releasePanel({ ...managed, ahead: 2, latestRelease: newest, check: { kind: "tag-ci", state, reason: "tests failed", findings: [], link: "/api/jobs/1", at } } as never)!;
+    const failed = view("failed");
+    expect(failed.lines.find((l) => l.text.startsWith("更新元の最新"))).toEqual({ text: "更新元の最新: v2.104.3 — タグの CI: 失敗（tests failed）", warn: true });
+    expect(failed.release!.confirm).toBe("v2.104.3 の確認（タグの CI）が通っていません（tests failed）。\n\n理由を読んだうえで、この版に更新しますか？");
+    expect(view("ok").release!.confirm).toBeNull();
+    expect(view("ok").release!.state).toBe("ok");
+  });
+
+  test("origin: the running version's name and its update source line, in three environments and without a name", async () => {
+    const { releasePanel } = await import("./release.ts");
+    const sha = "a".repeat(40);
+    const shown = (extra: Record<string, unknown>) => releasePanel({ ...managed, ...extra } as never)!.lines.slice(0, 2).map((l) => l.text);
+    // a development checkout: tag CI before an update
+    expect(shown({ origin: { repo: "owner/dev", via: "checkout", check: "tag-ci" }, currentName: { tag: "v2.104.2" }, names: { [sha]: { tag: "v2.104.2" } } })).toEqual(["動いている版: v2.104.2（aaaaaaa）", "更新元: owner/dev — checkout から作る（上げる前の確認: タグの CI）"]);
+    // a version installed from a Release: the diff check, and a commit past its tag
+    expect(shown({ origin: { repo: "owner/public", via: "release", check: "diff-review" }, currentName: { base: "v0.119.1", ahead: 3 }, names: { [sha]: { base: "v0.119.1", ahead: 3 } } })).toEqual(["動いている版: v0.119.1 の 3 つ先（aaaaaaa）", "更新元: owner/public — Release から作る（上げる前の確認: 差分の確認）"]);
+    // the public copy's clone: a checkout, checked by the diff
+    expect(shown({ origin: { repo: "owner/public", via: "checkout", check: "diff-review" }, currentName: { tag: "v0.119.1" }, names: { [sha]: { tag: "v0.119.1" } } })).toEqual(["動いている版: v0.119.1（aaaaaaa）", "更新元: owner/public — checkout から作る（上げる前の確認: 差分の確認）"]);
+    // no name: the commit alone, and no origin repo reads as unknown
+    expect(shown({ origin: { repo: null, via: "checkout", check: "tag-ci" }, currentName: null, names: {} })).toEqual(["動いている版: aaaaaaa", "更新元: 不明 — checkout から作る（上げる前の確認: タグの CI）"]);
+    expect(originLine({ repo: null, via: "release", check: "diff-review" })).toBe("更新元: 不明 — Release から作る（上げる前の確認: 差分の確認）");
+    expect(versionLabel(null, sha)).toBe("aaaaaaa");
+    expect(versionLabel({ tag: "v2.104.2" }, sha)).toBe("v2.104.2（aaaaaaa）");
+  });
+
+  test("names: the history row and the new-version mark name a version by its tag, or by the tag and commits past it", () => {
+    const a = "a".repeat(40);
+    const b = "b".repeat(40);
+    const names = { [a]: { tag: "v2.104.2" }, [b]: { base: "v2.104.1", ahead: 3 } } as const;
+    expect(describeRelease({ ...entry, action: "promote", ok: true, reason: "confirmed" }, names)).toEqual({ text: "v2.104.1 の 3 つ先（bbbbbbb） に昇格した — confirmed", ok: true });
+    expect(describeRelease({ ...entry, action: "auto-rollback", from: a, to: b, reason: "went back by itself" }, names).text).toBe("v2.104.2（aaaaaaa） は切り替え後に確認できず、自動で v2.104.1 の 3 つ先（bbbbbbb） に戻した — went back by itself");
+    // without a name for the commit, the history row keeps the short commit
+    expect(describeRelease({ ...entry, action: "promote", ok: true, reason: "confirmed" }).text).toBe("bbbbbbb に昇格した — confirmed");
+    // HEAD has a name: the new-version mark shows it instead of the commit
+    expect(newVersionLink({ managed: true, ahead: 1, head: b, names: { [b]: { tag: "v2.104.3" } } } as never)).toEqual({ wide: "新しい版 v2.104.3 →", narrow: "新しい版 v2.104.3" });
+    // a commit past a tag is too long for the band: the header keeps its short commit
+    expect(newVersionLink({ managed: true, ahead: 1, head: b, names: { [b]: { base: "v2.104.1", ahead: 3 } } } as never)).toEqual({ wide: "新しい版 bbbbbbb →", narrow: "新しい版 bbbbbbb" });
+    expect(newVersionLink({ managed: true, ahead: 1, head: b, names: {} } as never)).toEqual({ wide: "新しい版 bbbbbbb →", narrow: "新しい版 bbbbbbb" });
   });
 
   test("managed: false: the new release and how to run it under sb-rescue, no button", async () => {
@@ -373,16 +461,20 @@ describe("release review", () => {
     const p = releasePanel({ managed: false, latestRelease: latest })!;
     expect(p.release).toBeNull();
     expect(p.canPromote).toBe(false);
-    expect(texts(p)).toEqual(["リリースから動いていないので昇格はありません", "新しいリリース: v0.9.0（公開側）。sb-rescue の下で動かすと、差分を確かめてこの画面から更新できます（docs/design/releases-and-rescue.md の「Start (Linux)」）"]);
+    expect(texts(p)).toEqual(["リリースから動いていないので昇格はありません", "新しいリリース: v0.9.0。sb-rescue の下で動かすと、差分を確かめてこの画面から更新できます（docs/design/releases-and-rescue.md の「Start (Linux)」）"]);
     expect(releasePanel({ managed: false, latestRelease: null })!.lines).toHaveLength(1);
+    // outside sb-rescue the origin line still says which environment this is (the old fixed "public side" label is gone)
+    const o = releasePanel({ managed: false, latestRelease: latest, origin: { repo: "owner/public", via: "checkout", check: "diff-review" } } as never)!;
+    expect(texts(o)[1]).toBe("更新元: owner/public — checkout から作る（上げる前の確認: 差分の確認）");
+    expect(texts(o)).toHaveLength(3);
   });
 
   test("newVersionLink shows a public copy's newer tag, with or without sb-rescue", async () => {
     const { newVersionLink } = await import("./release.ts");
-    expect(newVersionLink({ ...managed, ahead: 0, latestRelease: latest })).toBe("新しい版 v0.9.0 →");
-    expect(newVersionLink({ managed: false, latestRelease: latest })).toBe("新しい版 v0.9.0 →");
+    expect(newVersionLink({ ...managed, ahead: 0, latestRelease: latest })).toEqual({ wide: "新しい版 v0.9.0 →", narrow: "新しい版 v0.9.0" });
+    expect(newVersionLink({ managed: false, latestRelease: latest })).toEqual({ wide: "新しい版 v0.9.0 →", narrow: "新しい版 v0.9.0" });
     expect(newVersionLink({ ...managed, ahead: 0, latestRelease: { ...latest, ahead: 0, newer: false } })).toBeNull();
-    expect(newVersionLink({ ...managed, ahead: 1, latestRelease: null })).toBe("新しい版 bbbbbbb →");
+    expect(newVersionLink({ ...managed, ahead: 1, latestRelease: null })).toEqual({ wide: "新しい版 bbbbbbb →", narrow: "新しい版 bbbbbbb" });
   });
 });
 

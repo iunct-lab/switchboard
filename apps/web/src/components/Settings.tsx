@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { lang, setLang, t, type Lang, type Msg } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
+import { releaseCheckMinutesNote } from "../release.ts";
 import { choiceFor, choicePatch, type AutoStartKind, Backlog, BacklogAllocation, HistoryStatus, JudgeSettings, LlmRoutingSettings, MAX_RUNNERS, ModelCandidates, ModelOption, Preset, RunnerId, RunnerInfo, Settings as SettingsData, SettingsPrice, Task, TaskSummary, Workspace, WorkspaceMode } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
@@ -8,7 +9,7 @@ import { type SettingsResponse } from "../api/settings.ts";
 import { type WorkspaceClone } from "../api/workspaces.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { optionText, taskModelOptions } from "../modelOptions.ts";
-import { AlternateDriveToggle, AutoDirectToggle, DevelopSelfToggle } from "./SettingsToggles.tsx";
+import { AlternateDriveToggle, DevelopSelfToggle, JobEndResumeToggle } from "./SettingsToggles.tsx";
 import { LoginSettings } from "./LoginSettings.tsx";
 import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ReleaseAutoFields } from "./ReleaseAutoFields.tsx";
@@ -25,7 +26,7 @@ import { forgetPresets, presetRow } from "../presets.ts";
 import { isAdkRunner, listedRunners, shadowCandidates } from "../runners.ts";
 import { CustomRunnersSection } from "./CustomRunners.tsx"; import { WorkMachineSettings } from "./WorkMachineSettings.tsx";
 import { githubSyncText, issueArtifactsShown } from "../backlogSync.ts";
-import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./WorkspaceDevFlow.tsx"; import { devFlowWorkspaces } from "../workspaceList.ts";
+import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./WorkspaceDevFlow.tsx"; import { WorkspaceLocalChanges } from "./WorkspaceLocalChanges.tsx"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { Knowledge } from "./Knowledge.tsx";
 import { ShadowDefaultCard } from "./ShadowDefaultCard.tsx";
 import { WorkspaceCard } from "./WorkspaceCard.tsx";
@@ -266,10 +267,6 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         <div className="muted">{t(settings.maxRunnersHint)}</div>
         {/* each toggle with its note in its own block: the note is inline, so the next toggle would run on in its line */}
         <div>
-          <AutoDirectToggle checked={s.autoDirect} disabled={saving} onChange={(on) => void save({ autoDirect: on })} />
-          <DefaultNote on={d.autoDirect} />
-        </div>
-        <div>
           <AlternateDriveToggle checked={s.alternateDrive} disabled={saving} onChange={(on) => void save({ alternateDrive: on })} />
           <DefaultNote on={d.alternateDrive} />
         </div>
@@ -285,6 +282,11 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         <NumberField label={t(settings.maxLimitStops)} unit={t(settings.unitTimes)} value={qr.maxLimitStops} def={d.quotaAndResume.maxLimitStops} disabled={saving} onSave={(v) => save({ quotaAndResume: { maxLimitStops: v } })} />
         <TextField label={t(settings.resumePrompt)} hint={t(settings.resumePromptHint)} value={qr.resumePrompt} def={d.quotaAndResume.resumePrompt} multiline disabled={saving} onSave={(v) => save({ quotaAndResume: { resumePrompt: v } })} />
         <NumberField label={t(settings.maxStopResumes)} unit={t(settings.unitTimes)} value={qr.maxStopResumes} def={d.quotaAndResume.maxStopResumes} disabled={saving} onSave={(v) => save({ quotaAndResume: { maxStopResumes: v } })} />
+        {/* the job-end resume: a Task that stopped without a wait on a job it asked for gets the job's result (the setting is top-level, not in quotaAndResume) */}
+        <div>
+          <JobEndResumeToggle checked={s.jobEndResume} disabled={saving} onChange={(on) => void save({ jobEndResume: on })} />
+          <DefaultNote on={d.jobEndResume} />
+        </div>
         <NumberField label={t(settings.silentAfter)} unit={t(settings.unitMinutes)} scale={60_000} hint={t(settings.silentAfterHint)} value={qr.silentAfterMs} def={d.quotaAndResume.silentAfterMs} disabled={saving} onSave={(v) => save({ quotaAndResume: { silentAfterMs: v } })} />
         <NumberField label={t(settings.waitLimit)} unit={t(settings.unitMinutes)} scale={60_000} hint={t(settings.waitLimitHint)} value={qr.waitLimitMs} def={d.quotaAndResume.waitLimitMs} disabled={saving} onSave={(v) => save({ quotaAndResume: { waitLimitMs: v } })} />
         <NumberField label={t(settings.queueStall)} unit={t(settings.unitMinutes)} scale={60_000} min={1} max={1440} hint={t(settings.queueStallHint)} value={qr.queueStallMs} def={d.quotaAndResume.queueStallMs} disabled={saving} onSave={(v) => save({ quotaAndResume: { queueStallMs: v } })} />
@@ -417,6 +419,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         <ReleasePanel onTaskStarted={props.onTaskStarted} onOpenTask={props.onOpenTask} />
         {/* how a new version is found and how far it goes by itself: saved like the other tunables, 既定に戻す puts the three back */}
         <NumberField label={t(settings.releaseCheckMinutes)} unit={t(settings.unitMinutes)} hint={t(settings.releaseCheckMinutesHint)} value={s.release.checkMinutes} def={d.release.checkMinutes} min={1} max={1440} disabled={saving} onSave={(v) => save({ release: { checkMinutes: v } })} />
+        {releaseCheckMinutesNote(s.release.auto) && <div className="muted">{releaseCheckMinutesNote(s.release.auto)}</div>}
         <ReleaseAutoFields release={s.release} defaults={d.release} disabled={saving} onSave={(release) => void save({ release })} />
         <NumberField label={t(settings.releaseDrainMinutes)} unit={t(settings.unitMinutes)} hint={t(settings.releaseDrainMinutesHint)} value={s.release.drainMinutes} def={d.release.drainMinutes} min={5} max={1440} disabled={saving} onSave={(v) => save({ release: { drainMinutes: v } })} />
         {reset.release}
@@ -624,7 +627,7 @@ export function GithubSync() {
               {[text.label, ...text.parts].join(" · ")}
             </span>
             {local && <input aria-label={t(settings.projectVar, { name: w.name })} placeholder="SWITCHBOARD_PROJECT_URL" value={vars[w.id] ?? w.projectVar ?? ""} onChange={(e) => setVars((v) => ({ ...v, [w.id]: e.target.value }))} />}
-            <button className={to === "github" ? "pri" : "ghost"} disabled={busy !== null} onClick={() => void press(w, to, local)}>
+            <button className={to === "github" ? "pri" : "ghost"} style={{ whiteSpace: "nowrap" }} disabled={busy !== null} onClick={() => void press(w, to, local)}>
               {s.enabling ? t(settings.syncContinue) : to === "github" ? t(settings.turnOn) : t(settings.turnOff)}
             </button>
             {/* only where the sync is on and has read GitHub: otherwise there is no Issue on GitHub to attach to */}
@@ -635,6 +638,7 @@ export function GithubSync() {
               </label>
             )}
             <WorkspaceDevFlow workspace={w} disabled={busy !== null} onSet={(on) => void save(w, () => api.setWorkspaceDevFlow(w.id, on))} />
+            <WorkspaceLocalChanges workspace={w} disabled={busy !== null} onSet={(on) => void save(w, () => api.setWorkspaceLocalChanges(w.id, on))} />
             {errors[w.id] && <span className="warn">{errors[w.id]}</span>}
           </div>
         );

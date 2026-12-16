@@ -22,7 +22,7 @@ describe("BatchAnswers.turnEnded", () => {
     const sent: string[] = [];
     let status = statuses[0]!;
     const batch = { id: "batch:sso", kind: "sso", asks: [{ taskId: "t2" }], loggingIn: null, deviceAuth: null } as unknown as AskBatch;
-    const b = new BatchAnswers({ send: async (id) => void sent.push(id), task: () => task(status), stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null });
+    const b = new BatchAnswers({ send: async (id) => void sent.push(id), task: () => task(status), stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null, arm: () => undefined });
     b.pendingSso = { first: "t1", rest: ["t2"], at: 0 };
     const waits: boolean[] = [];
     for (const s of statuses) {
@@ -47,7 +47,7 @@ describe("BatchAnswers.turnEnded", () => {
   test("background processes lost with the runner end the wait without sending the rest on", async () => {
     const sent: string[] = [];
     const batch = { id: "batch:sso", kind: "sso", asks: [{ taskId: "t2" }], loggingIn: null, deviceAuth: null } as unknown as AskBatch;
-    const b = new BatchAnswers({ send: async (id) => void sent.push(id), task: () => task("done"), stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null });
+    const b = new BatchAnswers({ send: async (id) => void sent.push(id), task: () => task("done"), stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null, arm: () => undefined });
     b.pendingSso = { first: "t1", rest: ["t2"], at: 0 };
     expect(await b.turnEnded("t1", true)).toEqual([]);
     expect(sent).toEqual([]);
@@ -65,6 +65,7 @@ describe("BatchAnswers: the wait stays only while the login can still finish", (
       stopRecords: () => [],
       batches: async () => (onBatches(), [batch("t2")]),
       deviceAuth: (id) => (id === "t1" ? ({ url: "u", code: "c" } as never) : null),
+      arm: () => undefined,
     });
     b.pendingSso = { first: "t1", rest: ["t2"], at: 5 };
     return { b, sent };
@@ -153,7 +154,7 @@ describe("BatchAnswers: a chosen Task that left the batch", () => {
   test("a chosen Task that left the batch is 409 with the batch now, and send is not called", async () => {
     const sent: string[] = [];
     const batch = { id: "batch:deploy", kind: "deploy", asks: [{ askId: "stop:a@1", stopId: "stop:a@1", taskId: "t1", op: "sam deploy" }], loggingIn: null, deviceAuth: null } as unknown as AskBatch;
-    const b = new BatchAnswers({ send: async (id) => void sent.push(id), task: () => null, stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null });
+    const b = new BatchAnswers({ send: async (id) => void sent.push(id), task: () => null, stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null, arm: () => undefined });
     // t2 was answered elsewhere since the card was drawn
     const r = await b.answer("batch:deploy", ["t1", "t2"], ["stop:a@1", "stop:b@1"], ["stop:a@1", "stop:b@1"]);
     expect(r.status).toBe(409);
@@ -173,5 +174,46 @@ describe("parseAskBlock", () => {
     expect(parseAskBlock("**確認**: x\n[聞く] セキュリティ\n**止めた場所**: PR #3").place?.reasons).toEqual([]);
     // a standalone diff summary under the place is read and does not end the reasons after it
     expect(parseAskBlock("**確認**: x\n**止めた場所**: PR #12\n+40/-3\n[聞く] セキュリティ: security:github").place).toEqual({ text: "PR #12", pr: 12, reasons: ["[聞く] セキュリティ: security:github"], diff: "+40/-3" });
+  });
+});
+
+describe("BatchAnswers: the press arms only the oldest Task", () => {
+  test("arms: the SSO press arms the oldest Task only, and the rest sent on after its turn are not armed", async () => {
+    const armed: string[] = [];
+    const sent: string[] = [];
+    let status: TaskStatus = "waiting";
+    const batch = { id: "batch:sso", kind: "sso", asks: [{ taskId: "t1" }, { taskId: "t2" }, { taskId: "t3" }], loggingIn: null, deviceAuth: null } as unknown as AskBatch;
+    const b = new BatchAnswers({
+      send: async (id) => void sent.push(id),
+      task: (id) => ({ id, title: id, status: id === "t1" ? status : "waiting", statusAt: 0 }) as Task,
+      stopRecords: () => [],
+      batches: async () => [batch],
+      deviceAuth: () => null,
+      arm: (id) => void armed.push(id),
+    });
+    expect((await b.answer("batch:sso", undefined, undefined, undefined, true)).status).toBe(200);
+    expect(armed).toEqual(["t1"]);
+    expect(sent).toEqual(["t1"]);
+    // the login ends with its turn: the rest are sent on, and none of them is armed
+    status = "done";
+    await b.turnEnded("t1");
+    expect(sent).toEqual(["t1", "t2", "t3"]);
+    expect(armed).toEqual(["t1"]);
+  });
+
+  test("arms: a press that did not come in as the screen's arms nothing", async () => {
+    const armed: string[] = [];
+    const batch = { id: "batch:sso", kind: "sso", asks: [{ taskId: "t1" }], loggingIn: null, deviceAuth: null } as unknown as AskBatch;
+    const b = new BatchAnswers({ send: async () => undefined, task: (id) => ({ id, title: id, status: "waiting", statusAt: 0 }) as Task, stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null, arm: (id) => void armed.push(id) });
+    expect((await b.answer("batch:sso", undefined, undefined, undefined)).status).toBe(200);
+    expect(armed).toEqual([]);
+  });
+
+  test("arms: the deploy press from the screen arms each Task the person chose", async () => {
+    const armed: string[] = [];
+    const batch = { id: "batch:deploy", kind: "deploy", asks: [{ taskId: "t1", askId: "stop:a@1", stopId: "stop:a@1", op: "deploy a" }, { taskId: "t2", askId: "stop:b@1", stopId: "stop:b@1", op: "deploy b" }], loggingIn: null, deviceAuth: null } as unknown as AskBatch;
+    const b = new BatchAnswers({ send: async () => undefined, task: (id) => ({ id, title: id, status: "waiting", statusAt: 0 }) as Task, stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null, arm: (id) => void armed.push(id) });
+    expect((await b.answer("batch:deploy", ["t2"], ["stop:b@1"], ["stop:b@1"], true)).status).toBe(200);
+    expect(armed).toEqual(["t2"]);
   });
 });

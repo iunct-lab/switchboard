@@ -57,6 +57,6 @@ Codex の `five_hour` が 0.9 以上、または `codex exec` が使用上限で
 
 ## マージ判定とローカル CI
 
-- マージ判定・ローカル CI・再チェックの専用コマンドは無い。`review-triage-and-merge` の 5 のチェックリストを自分で確かめる
-- CI が始まらない（請求の問題。ジョブのステップ 0 件）ときは、`.github/workflows/ci.yml` の `run:` の行を手元で順に回し、結果を PR に書く
-- `gh pr checks` が使えないときは `gh run list -R __OWNER__/__REPO__ --commit <sha>` で見る
+- マージ判定・再チェックの専用コマンドは無い。`review-triage-and-merge` の 5 のチェックリストを自分で確かめる
+- CI はローカル CI が既定。手順は `ops.config.json` の `ci.steps` で、アプリの仕事として `ops-kit job request local-ci <PR>` で頼む（結果は PR に書かれる。シェルで回した結果は記録に残らない）
+- GitHub Actions は、`envPrefix` に `_ACTIONS` を付けたリポジトリ変数が `on` のリポジトリでだけ動く（既定では作らない。雛形の `.github/workflows/` は動かない）。動かすと決めたリポジトリでは、`gh pr checks` が使えないときに `gh run list -R __OWNER__/__REPO__ --commit <sha>` で見る

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findApproval, redact, WITHHELD } from "./device-auth.ts";
+import { findApproval, redact, runDeviceAuth, WITHHELD } from "./device-auth.ts";
 
 const BIN = join(import.meta.dir, "../bin/device-auth");
 // Made-up values, never a real login
@@ -15,6 +15,7 @@ let login: string;
 let server: ReturnType<typeof Bun.serve>;
 let calls: Array<{ method: string; auth: string | null; body: unknown }>;
 let answer = 200;
+let answerBody: unknown = null;
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "ops-kit.device-auth."));
@@ -47,7 +48,7 @@ while (!(await Bun.file(done).exists())) await Bun.sleep(20);
     port: 0,
     async fetch(req) {
       calls.push({ method: req.method, auth: req.headers.get("authorization"), body: req.method === "POST" ? await req.json() : null });
-      return Response.json(null, { status: answer });
+      return Response.json(answerBody, { status: answer });
     },
   });
 });
@@ -218,6 +219,44 @@ describe("ops-kit/bin/device-auth", () => {
     }
   });
 
+  test("not armed: the command and what it started are stopped, exit 75, the message on stderr, no value in the output", async () => {
+    const pidFile = join(dir, "left-not-armed.pid");
+    answer = 409;
+    answerBody = { error: "not armed" };
+    try {
+      const r = await run(["--", "sh", "-c", `sleep 30 & echo $! > ${pidFile}; echo ${URL_}; echo ${CODE}; wait`], { DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, 0);
+      expect(r.code).toBe(75);
+      expect(r.err).toContain("利用者の合図");
+      expect(r.err).toContain("reason auth");
+      expect(r.out + r.err).not.toContain(CODE);
+      expect(r.out + r.err).not.toContain("login.example");
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+      // nothing was taken, so there is nothing to take off (a DELETE could clear another run's wait of the same Task)
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+      const pid = Number(await Bun.file(pidFile).text());
+      const alive = () => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (let i = 0; i < 50 && alive(); i++) await Bun.sleep(20);
+      expect(alive()).toBe(false);
+    } finally {
+      answer = 200;
+      answerBody = null;
+    }
+  }, 10_000);
+
+  test("already logged in: the command exits 0 without printing a URL, nothing is posted, exit 0", async () => {
+    const r = await run(["--", "bun", "-e", `console.log("Already logged in")`], { DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, 0);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("Already logged in");
+    expect(calls).toEqual([]);
+  });
+
   test("no command, or a bad --expires-in: exit 2 with the usage", async () => {
     for (const args of [["--"], ["--expires-in", "0", "--", "true"], ["--expires-in", "901", "--", "true"]]) {
       const r = await run(args, { DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, 0);
@@ -226,3 +265,29 @@ describe("ops-kit/bin/device-auth", () => {
     }
   });
 });
+
+test("not armed after an accepted URL: the wait already shown is taken off (DELETE), exit 75, no value in the output", async () => {
+  const methods: string[] = [];
+  let posts = 0;
+  // the URL alone is taken; the next hand-over is refused
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      methods.push(req.method);
+      if (req.method !== "POST" || ++posts === 1) return Response.json(null);
+      return Response.json({ error: "not armed" }, { status: 409 });
+    },
+  });
+  try {
+    let out = "";
+    const io = { out: (s: string) => void (out += s), err: (s: string) => void (out += s) };
+    const script = "echo https://login.example/device; sleep 2; echo QQQQ-ZZZZ; sleep 30";
+    const code = await runDeviceAuth(["--", "sh", "-c", script], { ...process.env, DEVICE_AUTH_URL: `http://127.0.0.1:${server.port}/x` }, io);
+    expect(code).toBe(75);
+    expect(methods).toEqual(["POST", "POST", "DELETE"]);
+    expect(out).not.toContain("QQQQ-ZZZZ");
+    expect(out).not.toContain("login.example/device");
+  } finally {
+    server.stop(true);
+  }
+}, 15_000);

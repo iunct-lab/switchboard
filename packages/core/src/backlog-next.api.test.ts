@@ -54,36 +54,7 @@ function requestsGh(returned: { on: boolean }) {
   return { ...fake, gh };
 }
 
-test("backlog-next: each request starts in the candidate its own criteria choose, with the reason; a returned one goes to PBI にする, once; the buttons keep their reasons", async () => {
-  const claude = holdingClaude();
-  const returned = { on: false };
-  const base = await boot(requestsGh(returned).gh, claude.adapter);
-  const id = await backlogNextSchedule(base);
-  expect((await sweepAll(base, { implement: 0, plan: 3 })).status).toBe(200);
-  expect((await runSchedule(base, id)).status).toBe(201);
-  const provenance = async (n: number) => {
-    const t = startedTasks().find((x) => x.stage?.issue === n)!;
-    return { title: t.title.split(":")[0], ...((await fetch(`${base}/api/tasks/${t.id}/provenance`).then((r) => r.json())) as { process: { id: string }; processReason: string }) };
-  };
-  const small = await provenance(302);
-  const big = await provenance(320);
-  expect(small).toMatchObject({ title: "#302 直行で直す", process: { id: "p1-direct" }, processReason: expect.stringMatching(/^auto direct: 本文 \d+ 字 ≤ 600$/) });
-  expect(big).toMatchObject({ title: "#320 PBI にする", process: { id: "p0-pipeline" }, processReason: expect.stringMatching(/^auto pipeline: p1-direct: 本文 \d+ 字 > 600$/) });
-  expect(small.processReason).not.toBe(big.processReason);
-  // the direct Task ends and the request comes back: PBI にする starts with `direct returned`; no second 直行 on it
-  core!.db.updateTask(startedTasks().find((x) => x.stage?.issue === 302)!.id, { status: "done" });
-  returned.on = true;
-  await refreshed(base);
-  expect((await runSchedule(base, id)).status).toBe(201);
-  expect(startedTasks().filter((x) => x.stage?.issue === 302).map((x) => x.stage!.action).sort()).toEqual(["direct", "to-pbi"]);
-  const t2 = startedTasks().find((x) => x.stage?.issue === 302 && x.stage.action === "to-pbi")!;
-  expect(await fetch(`${base}/api/tasks/${t2.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "direct returned" });
-  core!.db.updateTask(t2.id, { status: "done" });
-  expect((await runSchedule(base, id)).status).toBe(409); // nothing left to start
-  expect(startedTasks().filter((x) => x.stage?.issue === 302 && x.stage.action === "direct")).toHaveLength(1);
-});
-
-test("backlog-next: a small request goes direct on every workspace alike", async () => {
+test("backlog-next: a firing starts each request in PBI にする on every workspace; no request starts direct on the automatic choice", async () => {
   const claude = holdingClaude();
   const { base, ids } = await threeWorkspaces(claude.adapter, undefined, requestsGh({ on: false }).gh);
   const id = await backlogNextSchedule(base);
@@ -91,17 +62,37 @@ test("backlog-next: a small request goes direct on every workspace alike", async
   expect((await runSchedule(base, id)).status).toBe(201);
   for (const ws of [ids.switchboard!, ids.lib!, ids.app!]) {
     const t = startedTasks().find((x) => x.workspaceId === ws && x.stage?.issue === 302)!;
-    expect(t.stage!.action).toBe("direct");
-    expect(await fetch(`${base}/api/tasks/${t.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p1-direct" }, processReason: expect.stringMatching(/^auto direct: /) });
+    expect(t.stage!.action).toBe("to-pbi");
+    expect(await fetch(`${base}/api/tasks/${t.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "auto pipeline: 自動の基準を持つ候補なし" });
   }
+  expect(startedTasks().filter((t) => t.stage?.action === "direct")).toEqual([]);
 });
 
-test("backlog-next: a small request goes direct on none with autoDirect off, and the row's button still starts one", async () => {
+test("backlog-next: a request its button started as direct, which came back, goes to PBI にする once; a firing starts no second direct", async () => {
+  const claude = holdingClaude();
+  const returned = { on: false };
+  const base = await boot(requestsGh(returned).gh, claude.adapter);
+  const id = await backlogNextSchedule(base);
+  expect((await sweepAll(base, { implement: 0, plan: 3 })).status).toBe(200);
+  const d = (await (await start(base, 302, { action: "direct" })).json()) as Task;
+  core!.db.updateTask(d.id, { status: "done" });
+  returned.on = true;
+  await refreshed(base);
+  expect((await runSchedule(base, id)).status).toBe(201);
+  expect(startedTasks().filter((x) => x.stage?.issue === 302).map((x) => x.stage!.action).sort()).toEqual(["direct", "to-pbi"]);
+  // the direct Task came back: PBI にする starts with `direct returned`; no second 直行 on it
+  const t2 = startedTasks().find((x) => x.stage?.issue === 302 && x.stage.action === "to-pbi")!;
+  expect(await fetch(`${base}/api/tasks/${t2.id}/provenance`).then((r) => r.json())).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "direct returned" });
+  core!.db.updateTask(t2.id, { status: "done" });
+  expect((await runSchedule(base, id)).status).toBe(409); // nothing left to start
+  expect(startedTasks().filter((x) => x.stage?.issue === 302 && x.stage.action === "direct")).toHaveLength(1);
+});
+
+test("backlog-next: a small request starts in to-pbi, and the row's button still starts direct", async () => {
   const claude = holdingClaude();
   const { base, ids } = await threeWorkspaces(claude.adapter, undefined, requestsGh({ on: false }).gh);
   const id = await backlogNextSchedule(base);
   expect((await sweepAll(base, { implement: 0, plan: 3 })).status).toBe(200);
-  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
   expect((await runSchedule(base, id)).status).toBe(201);
   for (const ws of [ids.switchboard!, ids.lib!, ids.app!]) {
     const t = startedTasks().find((x) => x.workspaceId === ws && x.stage?.issue === 302)!;
@@ -1157,8 +1148,6 @@ test("two workspaces of the same name each name their own held request", async (
   core!.db.upsertWorkspace({ path: dirs.lib!, name: "app", kind: "repo" }); // a name is not unique, only the path is
   insertHeld("tsk_a302", 302, "to-pbi", 2000, "done", ids.app!);
   insertHeld("tsk_b302", 302, "to-pbi", 2000, "done", ids.lib!);
-  // the held to-pbi is what is under test: no automatic direct start on the way
-  await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) });
   const id = await backlogNextSchedule(base);
   expect((await sweepAll(base, { implement: 0, plan: 3 })).status).toBe(200);
   await runSchedule(base, id);

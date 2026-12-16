@@ -68,7 +68,7 @@ function withRunTimes<T extends { id: string }>(sqlite: Parameters<typeof turnTi
 }
 
 /** The routes under /api/backlog. */
-export function backlogRoutes(sc: Pick<ServerContext, "driveTaskOf" | "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "scheduler">): Routes {
+export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "driveTaskOf" | "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "scheduler">): Routes {
   return {
     /**
      * Open requests and PBIs of every registered workspace's repository and the stage each is at, as the
@@ -458,7 +458,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "driveTaskOf" | "callingTa
      * whose repository the Issue is in; another workspace's Task reads the skills from the meta workspace.
      */
     "/api/backlog/:number/start": {
-      POST: async (req) => {
+      POST: async (req, srv) => {
         const parsed = BacklogStartInput.safeParse(await req.json().catch(() => null));
         if (!parsed.success) return sc.bad(parsed.error.message);
         const ws = sc.db.getWorkspace(parsed.data.workspaceId);
@@ -500,6 +500,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "driveTaskOf" | "callingTa
           drive = d;
         }
         const r = await sc.startStage({ ws, meta: meta!, item, action, resume: resume || undefined, ...(drive ? { drive } : {}), ...(wantRunner ? { extra: { runner: wantRunner, model: wantModel, effort: wantEffort } } : {}) });
+        // started from the screen: its login may show its code
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         if ("active" in r) return sc.json({ error: r.awaits ? `#${n} の工程 Task ${r.active.id} が待っています（${r.awaits.join("・")}）。先に進めるならその Task に返信してください` : `#${n} の工程 Task が実行中です`, taskId: r.active.id }, 409);
         return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
       },

@@ -6,7 +6,7 @@ import { settings } from "../i18n/settings.ts";
 export function WorkspaceDevFlow(props: { workspace: Workspace; disabled?: boolean; onSet: (on: boolean) => void }) {
   const on = props.workspace.devFlow !== false;
   return (
-    <label className="hint" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+    <label className="hint" style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
       {t(settings.devFlow)}
       <select aria-label={t(settings.devFlow)} value={on ? "on" : "off"} disabled={props.disabled} onChange={(e) => props.onSet(e.target.value === "on")}>
         <option value="on">{t(settings.devFlowOn)}</option>

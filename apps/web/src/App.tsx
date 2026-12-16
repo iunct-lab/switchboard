@@ -677,7 +677,8 @@ export function App() {
         )}
         {newVersion && (
           <button className="new-version" onClick={openRelease}>
-            {newVersion}
+            <span className="wide">{newVersion.wide}</span>
+            <span className="narrow">{newVersion.narrow}</span>
           </button>
         )}
         {rebuildMark && (

@@ -97,11 +97,23 @@ describe("new-repo template", () => {
     expect(hits).toEqual([]);
   });
 
-  test("new-repo template: local-ci reads at least one step from ci.yml (another repository has no scripts/ci.ts)", async () => {
+  test("new-repo template: without ci.steps, local-ci still reads at least one step from ci.yml (another repository has no scripts/ci.ts)", async () => {
     const dir = filled();
+    const cfgPath = join(dir, "ops.config.json");
+    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { ci?: unknown };
+    delete cfg.ci;
+    writeFileSync(cfgPath, JSON.stringify(cfg));
     const steps = await checkoutSteps(dir, {});
     expect(steps.length).toBeGreaterThanOrEqual(1);
     expect(steps.map((s) => s.run)).toContain("bun test");
+  });
+
+  test("new-repo template: the CI steps are in ops.config.json with the filled test command (local CI runs them; Actions is not on by default)", async () => {
+    const dir = filled();
+    const cfg = JSON.parse(readFileSync(join(dir, "ops.config.json"), "utf8")) as { ci?: { steps?: { name: string; run: string }[] } };
+    const runs = (cfg.ci?.steps ?? []).map((s) => s.run);
+    expect(runs).toEqual(["bun install --frozen-lockfile", values.__TEST_ALL__!]);
+    expect((await checkoutSteps(dir, {})).map((s) => s.run)).toEqual(runs);
   });
 
   test("new-repo template: the entries call the kit", () => {
@@ -157,7 +169,8 @@ describe("new-repo template", () => {
     }
     expect(log.join("\n")).toContain("Project の URL: https://github.com/orgs/example/projects/7");
     const order = gh.calls.flatMap((c) => (c.kind === "graphql" && c.query.includes("createProjectV2(") ? ["create"] : c.kind === "run" ? [c.args.slice(0, 2).join(" ")] : []));
-    expect(order).toEqual(["repo create", "repo view", "create", "project link", "repo view", "variable set", "variable set", "variable get"]);
+    // the Actions variable is not set here: it is set only when the repository chooses Actions (the prose after the block)
+    expect(order).toEqual(["repo create", "repo view", "create", "project link", "repo view", "variable set", "variable get"]);
     expect(gh.calls.find((c) => c.kind === "run" && c.args[1] === "link")).toEqual({ kind: "run", args: ["project", "link", "7", "--owner", "example", "-R", "example/sample-app"] });
   });
 

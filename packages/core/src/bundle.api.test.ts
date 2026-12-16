@@ -156,6 +156,8 @@ test("a start still under way refuses a second, and the hold keeps the running v
     settings: () => ({ reviewRunner: "other" }) as never,
     releaseStatus: () => status as never,
     startMetaTask: async () => ({ task: { id: `tsk_${++tasks}` } }) as never,
+    screenLook: async () => false,
+    deviceAuths: { arm: () => undefined } as never,
   })["/api/bundle"] as { POST: (req: Request) => Promise<Response> };
   const post = () => route.POST(new Request("http://x/api/bundle", { method: "POST", body: JSON.stringify({ workspaceId: b.meta.id, pbis: [11, 12] }) }));
   const first = post();

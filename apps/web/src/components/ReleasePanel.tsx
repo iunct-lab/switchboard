@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/index.ts";
-import { pendingForce, promoteTarget, releasePanel, rescueLink, shortSha, type PromoteTarget, type ReleaseStatus } from "../release.ts";
+import { headTarget, pendingForce, promoteTarget, releasePanel, rescueLink, shortSha, type PromoteTarget, type ReleaseStatus } from "../release.ts";
 import { t } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
 import { HostTools } from "./HostTools.tsx";
@@ -37,7 +37,8 @@ export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => voi
   const target = view.release;
   // The commit on the button is the commit that is sent: HEAD may have moved since the last poll. A public copy's clone sends the tag.
   const current = promoteTarget(release, view);
-  const forcing = pendingForce(confirming, current);
+  const head = headTarget(view);
+  const forcing = pendingForce(confirming, current) ?? pendingForce(confirming, head);
   const send = (commit: string, force: boolean) => {
     setConfirming(null);
     api
@@ -57,10 +58,16 @@ export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => voi
     if (view.busyTasks > 0) setConfirming(current);
     else send(current.commit, false);
   };
+  // HEAD goes up without the newest tag's check (the checkout's own commit, as before the tags)
+  const pressHead = () => {
+    if (!head) return;
+    if (view.busyTasks > 0) setConfirming(head);
+    else send(head.commit, false);
+  };
   const recheck = (promote = false) =>
     api
       .recheckRelease(promote)
-      .then((r) => setMsg(t(settings.recheckStarted, { tag: r.tag })))
+      .then((r) => setMsg(r.started && r.tag ? t(settings.checkStarted, { tag: r.tag }) : r.tag ? t(settings.checkNowLatest, { tag: r.tag }) : null))
       .catch((e) => setMsg(String(e.message ?? e)));
   const label = !target ? null : target.pressNeedsCheck ? settings.releaseUpdateCheckFirst : target.state === "concern" ? settings.releaseUpdateConcern : target.state === "failed" ? settings.releaseUpdateUnchecked : settings.releaseUpdate;
   return (
@@ -71,33 +78,27 @@ export function ReleasePanel(props: { disabled?: boolean; onPromoted?: () => voi
           {l.warn && props.onTaskStarted && props.onOpenTask && (<><InvestigateButton row={{ kind: "release", text: l.text }} screen="Settings" onStarted={props.onTaskStarted} onOpen={props.onOpenTask} /><ErrorRemedy text={l.text} /></>)}
         </div>
       ))}
-      {target?.taskLink && (
-        <div className="hint">
-          <a href={target.taskLink}>{t(settings.reviewTask)}</a>
-        </div>
-      )}
       {release?.managed && (
         <div className="actions" style={{ marginTop: 6 }}>
           {target && label ? (
-            <>
-              <button className="pri" disabled={props.disabled || !view.canPromote} onClick={press} title={t(settings.releaseUpdateTitle)}>
-                {t(label, { tag: target.tag })}
-              </button>
-              {target.canReview && (
-                <button className="ghost" disabled={props.disabled || !!release.busy} onClick={() => recheck()}>{t(target.state === null ? settings.checkNow : settings.recheck)}</button>
-              )}
-            </>
+            <button className="pri" disabled={props.disabled || !view.canPromote} onClick={press} title={t(settings.releaseUpdateTitle)}>
+              {t(label, { tag: target.tag })}
+            </button>
           ) : (
             <button className="pri" disabled={props.disabled || !view.canPromote} onClick={press} title={t(settings.promoteTitle)}>
               {view.promoteSha ? t(settings.promoteButton, { sha: shortSha(view.promoteSha) }) : t(settings.promoteButtonNone)}
             </button>
           )}
+          {view.head && (
+            <button className="ghost" disabled={props.disabled || !!release.busy} onClick={pressHead}>{t(settings.promoteHead, { sha: shortSha(view.head.sha) })}</button>
+          )}
+          <button className="ghost" disabled={props.disabled || !!release.busy || target?.state === "running"} onClick={() => recheck()}>{t(settings.checkNow)}</button>
         </div>
       )}
       {release?.managed && view.busyTasks > 0 && <div className="hint">{t(settings.promoteBusy, { n: view.busyTasks })}</div>}
       {forcing && (
         <div className="actions" style={{ marginTop: 6 }}>
-          <button className="pri" disabled={props.disabled || !view.canPromote} onClick={() => send(forcing, true)}>{t(settings.promoteNow)}</button>
+          <button className="pri" disabled={props.disabled || !!release?.busy || (forcing === current?.commit && !view.canPromote)} onClick={() => send(forcing, true)}>{t(settings.promoteNow)}</button>
           <button className="ghost" onClick={() => setConfirming(null)}>{t(settings.cancel)}</button>
         </div>
       )}

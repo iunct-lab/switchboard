@@ -99,7 +99,7 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
       {/* the shown one of the two tells the screen whether its one-press replies stand beside a question's choices */}
       <TaskAsks task={props.task} stops={props.stops} pick={nowAsks} always hidden={props.hidden} onError={props.onError} onChoices={props.onChoices} onRead={setAsks} />
       {nowAsks(asks, props.task.id).map((a) => {
-        const rows = askJobRows(a, o?.jobs ?? []);
+        const rows = askJobRows(a, o?.jobs ?? [], now);
         return rows.length > 0 && (
           <ul key={a.id} className="now-ask-jobs" data-ask-jobs={a.id}>
             {rows.map((r) => <li key={r.key}>{r.text}</li>)}

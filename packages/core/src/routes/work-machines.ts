@@ -17,7 +17,7 @@ const SWITCH_WAIT_MS = 60 * 60_000;
 /** The switch that waits, per daemon. */
 const switchWaits = new WeakMap<object, ReturnType<typeof setInterval>>();
 
-export type WorkMachineCtx = Pick<ServerContext, "selfdev" | "cfg" | "bad" | "json" | "authorize" | "recentCheck" | "recentRefusal" | "startMetaTask" | "db" | "askRescue" | "holdForRestart" | "stopped" | "tokenCounts" | "mcp" | "scheduler" | "opts" | "restarting" | "broadcast" | "performRestart">;
+export type WorkMachineCtx = Pick<ServerContext, "selfdev" | "cfg" | "bad" | "json" | "authorize" | "recentCheck" | "recentRefusal" | "startMetaTask" | "db" | "askRescue" | "holdForRestart" | "stopped" | "tokenCounts" | "mcp" | "scheduler" | "opts" | "restarting" | "broadcast" | "performRestart" | "deviceAuths" | "screenLook">;
 
 /**
  * Waits until `busy()` is 0, then holds new starts and asks sb-rescue for the restart (counted and held with no await in
@@ -89,6 +89,8 @@ export function workMachineTable(sc: WorkMachineCtx): Routes {
         if (!fitsIamUser(parsed.data.machine)) return sc.bad("作業マシンの名前が長すぎる（IAM のユーザー名が 64 字を超える）");
         const { machine, repos } = parsed.data;
         const r = await sc.startMetaTask({ kind: "work-machine-add", title: workMachineAddTitle(machine), prompt: buildWorkMachineAddPrompt({ machine, repos, when: new Date() }) });
+        // started from the screen: its login may show its code
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
       },
     },
@@ -119,6 +121,7 @@ export function workMachineTable(sc: WorkMachineCtx): Routes {
         const name = String(req.params.name);
         if (!isMachineName(name)) return sc.bad("作業マシンの名前は英数字で始まり、英数字・_・- のみ");
         const r = await sc.startMetaTask({ kind: "work-machine-remove", title: workMachineRemoveTitle(name), prompt: buildWorkMachineRemovePrompt({ machine: name, when: new Date() }) });
+        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
         return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
       },
     },

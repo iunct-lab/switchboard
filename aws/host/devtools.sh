@@ -17,24 +17,24 @@ DOCKER_SHA256=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
 DOCKER_ROOTLESS_SHA256=9b677eb3bb0ce21c4e6aae3e44678309250f1aa6fbc95f66a94de7b88b04e45b
 COMPOSE_VERSION=5.8.1
 COMPOSE_SHA256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
-UV_VERSION=0.13.12
-UV_SHA256=33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc
+UV_VERSION=0.13.13
+UV_SHA256=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e
 GITLEAKS_VERSION=8.30.1
 GITLEAKS_SHA256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 SAM_VERSION=1.174.1
 SAM_SHA256=c62d803d59146b0d4087ca7fd42501d78e0c93570296ef64363e7487d29f5d0f
-# sigstore's verifier: the daemon checks the signature of a new Codex CLI with it (cli-update-source.ts). Pinned 2026-11-19
+# sigstore's verifier: the daemon checks the signature of a new Codex CLI with it (cli-update-source.ts).
 # (the release's asset digest and cosign_checksums.txt agree)
-COSIGN_VERSION=3.1.4
-COSIGN_SHA256=ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2
+COSIGN_VERSION=3.1.6
+COSIGN_SHA256=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334
 PLAYWRIGHT_VERSION=1.65.2
 PLAYWRIGHT_MCP_VERSION=0.0.86
 GH_STACK_VERSION=v0.3.0
 # bun is installed by bootstrap.sh (bun install runs before this script, which may fail without stopping the bootstrap); the
-# pin lives here so the versions sit in one place. Pinned 2026-11-26 (SHASUMS256.txt of the release, bun-linux-aarch64.zip);
+# pin lives here so the versions sit in one place. The sha256 is checked against SHASUMS256.txt of the release (bun-linux-aarch64.zip);
 # container/Dockerfile installs the same version from npm
-BUN_VERSION=1.4.4
-BUN_SHA256=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
+BUN_VERSION=1.4.5
+BUN_SHA256=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
 DOCKER_BIN=/usr/local/lib/docker-rootless/bin
 
 # --- from the distribution (signed): sqlite3, pasta and iptables for rootless docker, Chromium's libraries, CJK fonts,

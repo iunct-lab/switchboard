@@ -35,7 +35,7 @@ test("backlog-next queue: with the queue enabled a firing starts no Ready PBI, l
   expect([201, 409]).toContain((await runSchedule(base, id)).status);
   await until(() => firedTitles().length > 0);
   await Bun.sleep(200);
-  expect(firedTitles()).toEqual(["#302 直行で直す"]);
+  expect(firedTitles()).toEqual(["#302 PBI にする"]);
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 実装の枠: キューに任せる`));
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: キューに任せる: #303`));
   // disabled: the firing picks as before
@@ -76,18 +76,18 @@ test("backlog-next schedule: the firing's 計画 slot leaves a queued PBI to the
   await until(() => firedTitles().length > 0);
   await Bun.sleep(200);
   // the firing skips 303, the queue's, and starts the request 302 beside it
-  expect(firedTitles()).toEqual(["#302 直行で直す"]);
+  expect(firedTitles()).toEqual(["#302 PBI にする"]);
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: キューに任せる: #303`));
   // the queue's place is 304's, so 303 waits; a later firing does not start it either
   await runSchedule(base, id);
   await Bun.sleep(200);
-  expect(firedTitles()).toEqual(["#302 直行で直す"]);
+  expect(firedTitles()).toEqual(["#302 PBI にする"]);
   // 304's Task ends: the queue starts 303, once
   await fetch(`${base}/api/tasks/${startedTasks().find((t) => t.title.startsWith("#304 実装"))!.id}/abort`, { method: "POST" });
   await until(() => startedTitles().includes("#303 Task に分解"));
   await Bun.sleep(200);
   expect(startedTasks().filter((t) => t.title.startsWith("#303 Task に分解"))).toHaveLength(1);
-  expect(firedTitles()).toEqual(["#302 直行で直す"]);
+  expect(firedTitles()).toEqual(["#302 PBI にする"]);
 }, 30_000);
 
 const startedTitles = () => startedTasks().map((t) => t.title.split(":")[0]);
@@ -584,8 +584,7 @@ test("backlog queue: a request whose 計画 Task made PBIs gives its place to th
   const made: Made[] = [];
   const base = await boot(madeGh(made), holdingClaude().adapter);
   closeTried();
-  // the request goes to 計画 (PBIs made) rather than direct, which the queue starts only with autoDirect on
-  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
+  // the request goes to 計画 (PBIs made): the automatic choice starts no request direct
   await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
   await until(() => startedTasks().some((t) => t.stage?.issue === 302));
   const task = startedTasks().find((t) => t.stage?.issue === 302)!;
@@ -610,7 +609,6 @@ test("backlog queue: a PBI taken out of the queue is not put back when its reque
   const made: Made[] = [];
   const base = await boot(madeGh(made), holdingClaude().adapter);
   closeTried();
-  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
   // 312 is queued, then taken out before the request's Task ends
   await putQueue(base, { items: queueOf(302, 304, 312) });
   await putQueue(base, { items: queueOf(302, 304) });
@@ -682,7 +680,6 @@ test("queueCreated: a PBI the app makes that names a request in the queue is not
   const made: Made[] = [];
   const base = await boot(madeGh(made), holdingClaude().adapter);
   closeTried();
-  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
   expect((await switchQueueCreated(base, true)).status).toBe(200);
   await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
   await until(() => startedTasks().some((t) => t.stage?.issue === 302));
@@ -703,7 +700,6 @@ test("queueCreated: a PBI GitHub made that names a request in the queue does not
   const made: Made[] = [];
   const base = await boot(madeGh(made), holdingClaude().adapter);
   closeTried();
-  expect((await fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoDirect: false }) })).status).toBe(200);
   await putQueue(base, { items: queueOf(302, 304), enabled: true, concurrency: 3 });
   await until(() => startedTasks().some((t) => t.stage?.issue === 302));
   const task = startedTasks().find((t) => t.stage?.issue === 302)!;

@@ -136,8 +136,8 @@ export const TaskOverview = z.object({
   sinceSummary: z.number().int(),
   /** The way from each of the Task's waits for a PR, an Issue, a job, a date or a stop to what holds it; made from the record only, never from the summary. */
   chains: z.array(WaitChain),
-  /** The jobs its open stops' `job#<id>` conditions name, as the jobs table records them now (never the stop's own sentence); empty = none named. */
-  jobs: z.array(z.object({ id: z.number().int(), kind: JobKind, pr: z.number().int(), status: JobStatus, endedAt: z.number().nullable() })),
+  /** The jobs its open stops' `job#<id>` conditions name, as the jobs table records them now (never the stop's own sentence); empty = none named. `startedAt` is the job's start (ms). `position` is its place in the line for a heavy-process slot (1 = next), null when it is not waiting for one (`memoryOnly`, ended, or the slots' state cannot be read). */
+  jobs: z.array(z.object({ id: z.number().int(), kind: JobKind, pr: z.number().int(), status: JobStatus, startedAt: z.number(), endedAt: z.number().nullable(), position: z.number().int().positive().nullable() })),
   /** A stop report the Task wrote in its last turn that could not be read (`at` ms); null = none. */
   stopUnread: z.object({ at: z.number(), why: z.string() }).nullable(),
 });

@@ -194,6 +194,8 @@ export const backlog = msgs({
   noBody: { ja: "（本文なし）", en: "(no body)" },
   changes: { ja: "変更", en: "Changes" },
   closedChanges: { ja: "閉じた変更 {n}", en: "Closed changes {n}" },
+  unsentCommits: { ja: "origin の main に未送信 {n} コミット（このマシン {local} / origin {origin}）。次のマージか bun scripts/local-merge.ts --push で送る", en: "origin's main has {n} unsent commits (this machine {local} / origin {origin}). Sent by the next merge or bun scripts/local-merge.ts --push" },
+  unsentDiverged: { ja: "origin の main が外で進んだので送れません（このマシン {local} / origin {origin}）。上書きしません", en: "origin's main moved elsewhere, so it cannot be sent (this machine {local} / origin {origin}). Not overwritten." },
 
   // Backlog.tsx: a new Issue
   createFailed: { ja: "作れませんでした（入力は残しています）: {error}", en: "Could not create (your input is kept): {error}" },
