@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { HeavyHistoryEntry } from "../../../ops-kit/src/heavy.ts";
-import { estimateDone, runKind, similarKind, typicalBySimilar, typicalByKind, typicalFor, verdict } from "./ops-resources.ts";
+import { estimateDone, runKind, runVerdict, similarKind, typicalBySimilar, typicalByKind, typicalFor, verdict } from "./ops-resources.ts";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-11-03T10:00:00.000Z");
@@ -94,4 +97,24 @@ test("estimateDone similar: the estimate includes similar runs; similar and unkn
   expect(estimateDone(running, waiting, 1, typical, now)).toEqual({ etaMs: 10 * MIN, unknown: 2, similar: 0 });
   // a waiting similar run counts too
   expect(estimateDone([], [{ name: "bun test ./y.test.ts", queuedAt: iso(T0) }], 1, typical, now, similarKinds)).toEqual({ etaMs: 6 * MIN, unknown: 0, similar: 1 });
+});
+
+test("runVerdict: a run is judged by the finished runs of its own kind in the history of its home, at the time given", () => {
+  const home = mkdtempSync(join(tmpdir(), "switchboard-run-verdict-"));
+  try {
+    const state = join(home, ".local", "state", "ops-kit", "heavy");
+    mkdirSync(state, { recursive: true });
+    // three finished local-ci runs of 10 minutes: their median is 10, and past 20 minutes a run is long
+    const entry = (name: string, min: number) => JSON.stringify({ name, taskId: null, queuedAt: iso(T0), startedAt: iso(T0), endedAt: iso(T0 + min * MIN), exitCode: 0 });
+    writeFileSync(join(state, "history.jsonl"), `${[entry("local-ci 1", 10), entry("local-ci 2", 10), entry("local-ci 3", 10)].join("\n")}\n`);
+    const run = { name: "local-ci 9", startedAt: iso(T0) };
+    expect(runVerdict(home, run, T0 + 20 * MIN)).toBe("normal");
+    expect(runVerdict(home, run, T0 + 20 * MIN + 1)).toBe("long");
+    // a kind with no finished runs of its own is none, however long it has run
+    expect(runVerdict(home, { name: "review codex", startedAt: iso(T0) }, T0 + 100 * MIN)).toBe("none");
+    // no history at all is none
+    expect(runVerdict(join(home, "none"), run, T0 + 100 * MIN)).toBe("none");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

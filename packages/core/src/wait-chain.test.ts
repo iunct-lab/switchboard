@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogIssueData, Job, Task, WaitRecord } from "@switchboard/protocol";
-import { CHAIN_MAX_HOPS, chainFactsOf, jobPlace, pbiChains, pbiHoldOf, waitChains, type ChainFacts, type ChainOwner, type ChainPbi } from "./wait-chain.ts";
+import { CHAIN_MAX_HOPS, chainFactsOf, jobPlace, jobRun, pbiChains, pbiHoldOf, waitChains, type ChainFacts, type ChainOwner, type ChainPbi } from "./wait-chain.ts";
 
 const wait = (kind: WaitRecord["kind"], key: string, since = 1000): WaitRecord => ({ kind, key, label: key, since, until: Number.MAX_SAFE_INTEGER });
 /** Only what the lane and the way read: the status, the outcome and the waits. */
@@ -18,7 +18,7 @@ function facts(tasks: Task[], o: { owners?: Record<string, Omit<ChainOwner, "pbi
     ownerOf: (_ws, kind, n) => { const w = o.owners?.[`${kind}#${n}`]; return w ? { pbi: null, ...w } : null; },
     pbiOf: (_ws, n) => o.pbis?.[n] ?? null,
     jobOf: (id) => o.jobs?.find((j) => j.id === id) ?? null,
-    heavy: () => ({ running: (o.running ?? []) as never, waiting: (o.waiting ?? []) as never }),
+    heavy: () => ({ running: (o.running ?? []) as never, beside: [], waiting: (o.waiting ?? []) as never }),
   };
 }
 
@@ -165,7 +165,7 @@ test("an owner whose wait is past its limit needs the person (as the lists show 
     ownerOf: () => ({ taskId: "B", url: null, decision: null, pbi: null }),
     pbiOf: () => null,
     jobOf: () => null,
-    heavy: () => ({ running: [], waiting: [] }),
+    heavy: () => ({ running: [], beside: [], waiting: [] }),
   });
   expect(c!.steps.at(-1)).toEqual({ kind: "ask", taskId: "B", url: null });
 });
@@ -327,7 +327,7 @@ test("pbiHoldOf: no hold for a closed PBI, a closed PR, a newer stage Task, a Ta
 
 test("jobPlace: 枠待ちの 2 番目の仕事は 2。memoryOnly の待ちは順番に数えず、その仕事は null", () => {
   const queued = (name: string, taskId: string, queuedAt: string, memoryOnly = false) => ({ name, taskId, queuedAt, memoryOnly });
-  const withWaiting = (waiting: unknown[]) => ({ heavy: () => ({ running: [], waiting: waiting as never }) });
+  const withWaiting = (waiting: unknown[]) => ({ heavy: () => ({ running: [], beside: [], waiting: waiting as never }) });
   const second = withWaiting([queued("local-ci acme/app#8", "Z", "2026-12-05T00:02:00.000Z"), queued("local-ci acme/app#7", "A", "2026-12-05T00:03:00.000Z")]);
   expect(jobPlace(job(4), second)).toBe(2);
   // a memory-only waiter queued earlier does not count ahead: the job is first in the line for a slot
@@ -339,7 +339,42 @@ test("jobPlace: 枠待ちの 2 番目の仕事は 2。memoryOnly の待ちは順
 
 test("jobPlace: 終わった仕事と枠の状態が読めない仕事は null", () => {
   const waiting = [{ name: "local-ci acme/app#7", taskId: "A", queuedAt: "2026-12-05T00:03:00.000Z", memoryOnly: false }];
-  expect(jobPlace(job(4, { status: "pass" }), { heavy: () => ({ running: [], waiting: waiting as never }) })).toBeNull();
+  expect(jobPlace(job(4, { status: "pass" }), { heavy: () => ({ running: [], beside: [], waiting: waiting as never }) })).toBeNull();
   expect(jobPlace(job(4), { heavy: () => null })).toBeNull();
-  expect(jobPlace(job(4), { heavy: () => ({ running: [], waiting: waiting as never }) })).toBe(1);
+  expect(jobPlace(job(4), { heavy: () => ({ running: [], beside: [], waiting: waiting as never }) })).toBe(1);
+});
+
+test("jobRun: a running job's run is found in the slots or beside them, by jobPlace's match; other Tasks, finished jobs and an unreadable state give null", () => {
+  const holding = { pid: process.pid, name: "local-ci acme/app#7", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:03:00.000Z", startedAt: "2026-12-05T00:03:00.000Z" };
+  const beside = { pid: process.pid, name: "review acme/app#8", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:04:00.000Z", startedAt: "2026-12-05T00:04:00.000Z" };
+  const state = (running: unknown[], besideRuns: unknown[] = []) => ({ heavy: () => ({ running: running as never, beside: besideRuns as never, waiting: [] }) });
+  expect(jobRun(job(4, { kind: "local-ci" }), state([holding]))).toBe(holding);
+  expect(jobRun(job(4, { kind: "review" }), state([holding], [beside]))).toBe(beside);
+  // a run of another Task, or of another kind, is not this job's
+  expect(jobRun(job(4, { kind: "local-ci", taskId: "B" }), state([holding], [beside]))).toBeNull();
+  expect(jobRun(job(4, { kind: "gate" }), state([holding], [beside]))).toBeNull();
+  // a finished job has no run, and neither has a job when the slots' state cannot be read
+  expect(jobRun(job(4, { kind: "local-ci", status: "pass" }), state([holding]))).toBeNull();
+  expect(jobRun(job(4, { kind: "local-ci" }), { heavy: () => null })).toBeNull();
+});
+
+test("jobRun: a job waiting for a slot does not take the run of its Task's other job of the same kind", () => {
+  const holding = { pid: 1, name: "local-ci acme/app#7", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:00:00.000Z", startedAt: "2026-12-05T00:00:00.000Z" };
+  const waiting = { pid: 2, name: "local-ci acme/app#8", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:40:00.000Z", reason: "slot" };
+  const facts = { heavy: () => ({ running: [holding] as never, beside: [] as never, waiting: [waiting] as never }) };
+  expect(jobRun(job(2, { kind: "local-ci" }), facts)).toBeNull();
+});
+
+test("jobRun: the newer of two reviews of one Task does not take the older review's run; a review's runner tells them apart", () => {
+  const old = { pid: 1, name: "review codex", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:00:00.000Z", startedAt: "2026-12-05T00:00:00.000Z" };
+  const fresh = { pid: 2, name: "review claude", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:40:00.000Z", startedAt: "2026-12-05T00:40:00.000Z" };
+  const facts = { heavy: () => ({ running: [] as never, beside: [old, fresh] as never, waiting: [] as never }) };
+  expect(jobRun(job(2, { kind: "review", runner: "claude" }), facts)).toBe(fresh);
+  expect(jobRun(job(2, { kind: "review", runner: "codex" }), facts)).toBe(old);
+  // a review with no runner named cannot tell the two apart: no run
+  expect(jobRun(job(2, { kind: "review" }), facts)).toBeNull();
+  // a review whose only same-kind run is still queued has no run
+  const queued = { pid: 3, name: "review claude", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:41:00.000Z", reason: "slot" };
+  const onlyWaiting = { heavy: () => ({ running: [] as never, beside: [] as never, waiting: [queued] as never }) };
+  expect(jobRun(job(2, { kind: "review", runner: "claude" }), onlyWaiting)).toBeNull();
 });

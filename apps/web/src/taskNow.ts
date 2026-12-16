@@ -49,6 +49,7 @@ const jobStateWord = (status: JobStatus): string => (status === "running" ? t(m.
  * record as the overview gives it: the kind and PR, the state (the place in the slot line when it waits for one, else the
  * state's word), then the time since it started, or how long it took once it ended (`見直し PR #4 · 動いている · 開始から 7 分`).
  * A condition whose job is not in `jobs` has no line, so a question with no job names none. The stop's own sentence is never read.
+ * A running job past twice its kind's usual time (`verdict` `long`) says so at the end of its line.
  */
 export function askJobRows(ask: Pick<Ask, "conditions">, jobs: TaskOverview["jobs"], now: number): { key: string; text: string }[] {
   const rows: { key: string; text: string }[] = [];
@@ -58,7 +59,9 @@ export function askJobRows(ask: Pick<Ask, "conditions">, jobs: TaskOverview["job
     if (!job || rows.some((r) => r.key === c.key)) continue;
     const state = job.position !== null ? t(m.chainJobQueued, { n: job.position }) : jobStateWord(job.status);
     const time = job.endedAt === null ? t(m.chainJobSince, { span: waitSpan(now - job.startedAt) }) : t(m.chainJobTook, { span: waitSpan(job.endedAt - job.startedAt) });
-    rows.push({ key: c.key, text: `${t(m.chainJob, { kind: JOB_WORD[job.kind](), pr: job.pr })} · ${state} · ${time}` });
+    // the verdict is the Resources screen's: only `long` is said here (none and normal add nothing)
+    const long = job.verdict === "long" ? ` · ${t(common.resVerdictLong)}` : "";
+    rows.push({ key: c.key, text: `${t(m.chainJob, { kind: JOB_WORD[job.kind](), pr: job.pr })} · ${state} · ${time}${long}` });
   }
   return rows;
 }
