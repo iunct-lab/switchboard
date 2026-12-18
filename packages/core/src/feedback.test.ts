@@ -8,7 +8,7 @@ import type { Attachment, Task, RunnerAdapter, RunnerId, StartOptions } from "@s
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { choiceSettings } from "./api-test-harness.ts";
-import { buildBaselinePrompt, buildFeedbackPrompt, buildFixPrompt, buildInvestigatePrompt, buildNewRepoPrompt, feedbackTitle, fixScope, fixTitle, investigateTitle } from "./feedback.ts";
+import { autoInvestigateTitle, buildBaselinePrompt, buildFeedbackPrompt, buildFixPrompt, buildInvestigatePrompt, buildNewRepoPrompt, feedbackTitle, fixScope, fixTitle, investigateTitle } from "./feedback.ts";
 import { loadProcess } from "./process-defs.ts";
 import { workspaceBrief } from "./brief.ts";
 import { LOCAL_BACKLOG_RULES, LOCAL_ISSUE_RULES } from "./backlog-prompt.ts";
@@ -628,6 +628,18 @@ test("buildInvestigatePrompt: the error text is data in a fence longer than its 
   expect(p).toContain("`````text\n" + text + "\n`````\n");
   expect(p).toContain("エラーの行の「調査を頼む」、2026-12-12T00:00:00.000Z\n画面: Settings");
   expect(investigateTitle("a".repeat(50))).toBe(`調査: ${"a".repeat(40)}`);
+});
+
+test("buildInvestigatePrompt auto: the source names the automatic start and its record's time, not the button; the title tells the two apart", () => {
+  const at = Date.parse("2026-12-18T01:02:03.000Z");
+  const p = buildInvestigatePrompt({ text: "promote abcdef1: did not start", when: new Date("2026-12-18T05:00:00Z"), screen: "Settings", runner: "claude", auto: { what: "昇格", at } });
+  expect(p).toContain("## 出典\n自動（昇格、2026-12-18T01:02:03.000Z）");
+  expect(p).not.toContain("調査を頼む");
+  expect(p).not.toContain("2026-12-18T05:00:00.000Z");
+  // the same three steps and the fence: an automatic start changes only the source
+  expect(p).toContain("1. 原因を調べて、この Task の会話に報告する。");
+  expect(p).toContain("````text\npromote abcdef1: did not start\n````\n");
+  expect(autoInvestigateTitle("a".repeat(50))).toBe(`調査（自動）: ${"a".repeat(40)}`);
 });
 
 test("buildInvestigatePrompt: the error text reaches a codex Task unchanged; only the app's own text names the runner's skill paths", () => {

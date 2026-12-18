@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useState } from "react";
 import type { RunnerInfo, Settings, TaskSummary } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
-import { type GithubStatus, type Health } from "../api/daemon.ts";
+import { type AwsLoginView, type GithubStatus, type Health } from "../api/daemon.ts";
 import { githubRowView, loginRowView, logoutConfirmText, switchboardRowView, type LoginRow } from "../loginRow.ts";
 import { logoutPath } from "../login.ts";
 import { t } from "../i18n.ts";
 import { common as m } from "../i18n/common.ts";
 import { settings } from "../i18n/settings.ts";
 import { RunnerLogin } from "./RunnerLogin.tsx";
+import { AwsLoginBox } from "./AwsLoginBox.tsx";
 
 /**
  * The login group of Settings: Switchboard, Claude Code, Codex and GitHub on rows of one shape (who, the state, the one
@@ -15,7 +16,7 @@ import { RunnerLogin } from "./RunnerLogin.tsx";
  * one comes here to read. Logout asks once (it cuts the login of the Tasks that are running), then asks the daemon.
  * The GitHub state is read when the group mounts and again after a login or logout, not on a timer.
  */
-export function LoginSettings(props: { health: Health | null; tasks: TaskSummary[]; bedrock: Settings["bedrock"]; onBedrock: (runner: string, next: { region: string } | null) => void; onChanged: () => Promise<unknown>; onError: (msg: string) => void }) {
+export function LoginSettings(props: { health: Health | null; tasks: TaskSummary[]; bedrock: Settings["bedrock"]; onBedrock: (runner: string, next: { region: string } | null) => void; bedrockLogin: Settings["bedrockLogin"]; onBedrockLogin: (runner: string, text: string | null) => void; onChanged: () => Promise<unknown>; onError: (msg: string) => void }) {
   const [gh, setGh] = useState<GithubStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const readGh = () => {
@@ -71,6 +72,9 @@ export function LoginSettings(props: { health: Health | null; tasks: TaskSummary
       {runners.filter((r) => r.bedrockAvailable && r.bedrockFrom !== "cli").map((r) => (
         <BedrockSwitch key={r.id} runner={r} label={loginRowView(r)!.label} busy={busy} region={props.bedrock?.[r.id]?.region} onBedrock={(next) => props.onBedrock(r.id, next)} />
       ))}
+      {runners.filter((r) => r.bedrockFrom).map((r) => (
+        <AwsLoginCommand key={r.id} runner={r.id} label={loginRowView(r)!.label} saved={props.bedrockLogin?.[r.id]} busy={busy} onSave={(text) => props.onBedrockLogin(r.id, text)} />
+      ))}
     </>
   );
 }
@@ -99,6 +103,47 @@ function BedrockSwitch(props: { runner: RunnerInfo; label: string; busy: boolean
         </button>
       )}
       <span className="hint">{t(m.bedrockHint)}</span>
+    </div>
+  );
+}
+
+/**
+ * The AWS login command of one Bedrock runner (`Settings.bedrockLogin`): one line, saved or removed here. Once one is saved,
+ * the login again is here too; its state is read while it waits, like the runner's own login.
+ */
+function AwsLoginCommand(props: { runner: string; label: string; saved?: string; busy: boolean; onSave: (text: string | null) => void }) {
+  const [text, setText] = useState(props.saved ?? "");
+  const [view, setView] = useState<AwsLoginView | null>(null);
+  useEffect(() => {
+    if (props.saved) api.awsLoginState(props.runner).then(setView).catch(() => undefined);
+  }, [props.runner, props.saved]);
+  useEffect(() => {
+    if (view?.state !== "waiting") return;
+    const timer = setInterval(() => {
+      api.awsLoginState(props.runner).then(setView).catch(() => undefined);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [view?.state, props.runner]);
+  const start = () => {
+    api.awsLogin(props.runner).then(setView).catch((e) => setView({ runner: props.runner, state: "failed", error: String(e.message ?? e) }));
+  };
+  const cancel = () => {
+    api.awsLoginCancel(props.runner).then(setView).catch(() => setView(null));
+  };
+  return (
+    <div className="login-bedrock aws-login-command">
+      <b className="login-who">{props.label}</b>
+      <input aria-label={t(m.awsCommandLabel)} placeholder={t(m.awsCommandPlaceholder)} value={text} onChange={(e) => setText(e.target.value)} />
+      <button className="ghost" disabled={props.busy || text.trim() === (props.saved ?? "")} onClick={() => props.onSave(text.trim() || null)}>
+        {t(m.awsCommandSave)}
+      </button>
+      {props.saved && (
+        <button className="ghost" disabled={props.busy} onClick={() => { setText(""); props.onSave(null); }}>
+          {t(m.awsCommandRemove)}
+        </button>
+      )}
+      {props.saved && <AwsLoginBox view={view} busy={props.busy} onStart={start} onCancel={cancel} />}
+      <span className="hint">{t(m.awsCommandHint)}</span>
     </div>
   );
 }

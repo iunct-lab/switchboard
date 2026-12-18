@@ -91,8 +91,13 @@ export interface ServerContext {
   readonly runnerCliEnv: () => Record<string, string>;
   readonly runnerLogins: RunnerLogins<RunnerId>;
   readonly githubLogins: RunnerLogins<"gh">;
+  /** The AWS login of a Bedrock runner (logins.ts `awsLoginTarget`): its own RunnerLogins, so it does not share the runner's key. */
+  readonly awsLogins: RunnerLogins<RunnerId>;
+  /** Called when an AWS login exits 0. Nothing sets it yet: the Task that resumes stopped Tasks types and fills it in. */
+  onAwsLoginDone?: (runner: RunnerId) => void;
   readonly ghBin: () => string | null;
   readonly loginTarget: (id: string, api?: boolean) => { runner: "claude" | "codex" | `custom:${string}`; argv: string[]; hosts: string[]; } | null;
+  readonly awsLoginTarget: (id: string) => { runner: RunnerId; argv: string[]; } | null;
   readonly logoutTarget: (id: string) => { runner: "claude" | "codex" | `custom:${string}`; argv: string[]; } | null;
   readonly NOTICES_KEY: "notices";
   readonly settings: () => Settings;
@@ -335,6 +340,7 @@ export interface ServerContext {
   readonly idleInput: (now?: number) => IdleInput;
   readonly dockerdIdle: DockerdIdle | null;
   readonly afterTimer: NodeJS.Timeout | null;
+  readonly autoInvestigateTimer: NodeJS.Timeout | null;
   waitsChecking: boolean;
   readonly waitTimer: NodeJS.Timeout;
   readonly stopWorktreeSweep: (() => void) | null;

@@ -121,8 +121,9 @@ describe("SETTINGS_GROUPS", () => {
     // the top-level keys of every save({ … }) in Settings.tsx: the regrouping into seven groups moved cards and changed none of them
     // (maxRunners was saved by its own component before and is a box of バックログを進める now)
     // (the review's rows save in ReviewJobCells.tsx; recheckRunner, reviewModel and reviewEffort were added with them)
+    // (bedrockLogin is the AWS login command of a Bedrock runner, saved in the login group beside its bedrock switch)
     const keys = new Set([...(source + reviewCells).matchAll(/save\(\{ ?(\w+):/g)].map((m) => m[1]));
-    expect([...keys].sort()).toEqual(["alternateDrive", "autoResume", "autoStart", "bedrock", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "jobEndResume", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "titles"]);
+    expect([...keys].sort()).toEqual(["alternateDrive", "autoInvestigate", "autoResume", "autoStart", "bedrock", "bedrockLogin", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "jobEndResume", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "titles"]);
   });
 
   test("レビュー is a row of どの仕事をどのランナーで and saves reviewRunner with its two choices", () => {

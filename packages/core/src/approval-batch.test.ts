@@ -1,18 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, AskBatch, StopRecord, Task, TaskStatus } from "@switchboard/protocol";
-import { approvalBatches, batchKindOf, BatchAnswers } from "./approval-batch.ts";
+import { approvalBatches, awsStillWaiting, batchKindOf, BatchAnswers } from "./approval-batch.ts";
+import { resumeAwsSession } from "./aws-session.ts";
 import { parseAskBlock, stopAskId } from "./asks.ts";
 import { stopKey } from "./stops.ts";
 
 describe("batchKindOf", () => {
   test("batchKindOf tells sso and deploy", () => {
-    expect(batchKindOf({ reason: "auth", op: "aws sso login", target: "profile", state: "waiting" })).toBe("sso");
-    expect(batchKindOf({ reason: "permission", op: "POST /api/daemon/promote", target: "main", state: "waiting" })).toBe("deploy");
-    expect(batchKindOf({ reason: "permission", op: "aws cloudformation deploy", target: "stack", state: "exhausted" })).toBe("deploy");
-    expect(batchKindOf({ reason: "permission", op: "gh stack merge", target: "PR #12", state: "waiting" })).toBeNull();
+    expect(batchKindOf({ id: "t1/stop", work: { workspaceId: null, issue: null, taskId: "t1" }, reason: "auth", op: "aws sso login", target: "profile", state: "waiting" })).toBe("sso");
+    expect(batchKindOf({ id: "t1/stop", work: { workspaceId: null, issue: null, taskId: "t1" }, reason: "permission", op: "POST /api/daemon/promote", target: "main", state: "waiting" })).toBe("deploy");
+    expect(batchKindOf({ id: "t1/stop", work: { workspaceId: null, issue: null, taskId: "t1" }, reason: "permission", op: "aws cloudformation deploy", target: "stack", state: "exhausted" })).toBe("deploy");
+    expect(batchKindOf({ id: "t1/stop", work: { workspaceId: null, issue: null, taskId: "t1" }, reason: "permission", op: "gh stack merge", target: "PR #12", state: "waiting" })).toBeNull();
     // a resolved stop waits on nothing; a deploy word with another reason is not a refused deploy
-    expect(batchKindOf({ reason: "auth", op: "aws sso login", target: "profile", state: "resolved" })).toBeNull();
-    expect(batchKindOf({ reason: "decision", op: "sam deploy", target: "stack", state: "waiting" })).toBeNull();
+    expect(batchKindOf({ id: "t1/stop", work: { workspaceId: null, issue: null, taskId: "t1" }, reason: "auth", op: "aws sso login", target: "profile", state: "resolved" })).toBeNull();
+    expect(batchKindOf({ id: "t1/stop", work: { workspaceId: null, issue: null, taskId: "t1" }, reason: "decision", op: "sam deploy", target: "stack", state: "waiting" })).toBeNull();
   });
 });
 
@@ -215,5 +216,75 @@ describe("BatchAnswers: the press arms only the oldest Task", () => {
     const b = new BatchAnswers({ send: async () => undefined, task: (id) => ({ id, title: id, status: "waiting", statusAt: 0 }) as Task, stopRecords: () => [], batches: async () => [batch], deviceAuth: () => null, arm: (id) => void armed.push(id) });
     expect((await b.answer("batch:deploy", ["t2"], ["stop:b@1"], ["stop:b@1"], true)).status).toBe(200);
     expect(armed).toEqual(["t2"]);
+  });
+});
+
+describe("the AWS batch: a Bedrock Task whose AWS session is lost", () => {
+  const awsStop = (taskId: string, target: string, state: StopRecord["state"] = "waiting", id = `${taskId}/aws-session`): StopRecord => ({ id, work: { workspaceId: null, issue: null, taskId }, op: "aws.login", target, reason: "auth", evidence: "fixed", safety: "before-effect", conditions: [], answer: null, actions: [], state, at: 1000 }) as StopRecord;
+  // the turn ended on an error: the outcome is failed, not needs_action
+  const errored = (id: string, createdAt: number, status: TaskStatus = "error") => ({ id, title: id, status, outcome: "failed", shadowOf: null, workspaceId: null, createdAt }) as Task;
+
+  test("batchKindOf: the AWS session's stop is aws, a runner's own SSO stop is still sso, a resolved one is in no batch", () => {
+    expect(batchKindOf(awsStop("t1", "claude"))).toBe("aws");
+    expect(batchKindOf(awsStop("t1", "claude", "resolved"))).toBeNull();
+    expect(batchKindOf(awsStop("t1", "claude", "waiting", "t1/sso"))).toBe("sso");
+  });
+
+  test("one batch per runner, the error Tasks included, and never in the SSO batch", () => {
+    const entries = [
+      { task: errored("a1", 1), records: [awsStop("a1", "claude")] },
+      { task: errored("c1", 2), records: [awsStop("c1", "codex")] },
+      { task: errored("a2", 3), records: [awsStop("a2", "claude")] },
+      { task: errored("s1", 4), records: [awsStop("s1", "claude", "waiting", "s1/sso")] },
+    ];
+    const batches = approvalBatches(entries, []);
+    expect(batches.map((b) => b.id)).toEqual(["batch:aws:claude", "batch:aws:codex"]);
+    expect(batches[0]).toMatchObject({ kind: "aws", runner: "claude", asks: [{ taskId: "a1" }, { taskId: "a2" }] });
+    expect(batches[1]).toMatchObject({ kind: "aws", runner: "codex", asks: [{ taskId: "c1" }] });
+  });
+
+  test("a Task running, stopped by the person, or whose AWS stop is resolved is in no batch", () => {
+    const entries = [
+      { task: errored("r1", 1, "running"), records: [awsStop("r1", "claude")] },
+      { task: errored("x1", 2, "aborted"), records: [awsStop("x1", "claude")] },
+      { task: errored("v1", 3), records: [awsStop("v1", "claude", "resolved")] },
+    ];
+    expect(approvalBatches(entries, [])).toEqual([]);
+  });
+
+  test("a runner's SSO stop on an error Task is still left out (its outcome is failed)", () => {
+    const sso = { ...awsStop("e1", "claude", "waiting", "e1/sso") };
+    expect(approvalBatches([{ task: errored("e1", 1), records: [sso] }], [])).toEqual([]);
+  });
+
+  test("resume: a Task that started running or was answered after the list was read is not sent on, the others are", async () => {
+    const tasks = new Map([["a1", errored("a1", 1)], ["a2", errored("a2", 2)], ["a3", errored("a3", 3)]]);
+    const records = new Map([["a1", [awsStop("a1", "claude")]], ["a2", [awsStop("a2", "claude")]], ["a3", [awsStop("a3", "claude")]]]);
+    const handed: string[] = [];
+    const stops: [string, string][] = [];
+    const sent = await resumeAwsSession({
+      waiting: async () => ["a1", "a2", "a3"],
+      send: async (taskId, _text, opts) => {
+        // while a1 was being sent, the person replied to a2 (it runs) and a3's stop was answered
+        if (taskId === "a2") tasks.set("a2", errored("a2", 2, "running"));
+        if (taskId === "a3") records.set("a3", [awsStop("a3", "claude", "resolved")]);
+        opts.going();
+        handed.push(taskId);
+        opts.sent();
+      },
+      stillWaiting: (taskId, runner) => awsStillWaiting(tasks.get(taskId), records.get(taskId) ?? [], runner),
+      stopOf: () => undefined,
+      recordStop: (taskId, report) => void stops.push([taskId, report.state]),
+    }, "claude");
+    expect(handed).toEqual(["a1"]);
+    expect(sent).toEqual(["a1"]);
+    expect(stops).toEqual([["a1", "resolved"]]);
+  });
+
+  test("resume: a reply held for the Task's background processes leaves its stop open until it is handed over", async () => {
+    const stops: [string, string][] = [];
+    // held: send returns without handing over (neither going nor sent runs yet)
+    await resumeAwsSession({ waiting: async () => ["b1"], send: async () => undefined, stillWaiting: () => true, stopOf: () => undefined, recordStop: (taskId, report) => void stops.push([taskId, report.state]) }, "claude");
+    expect(stops).toEqual([]);
   });
 });

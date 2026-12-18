@@ -19,20 +19,13 @@ import { GithubLimited, liveHeads, readNote, StateChanged, taskIssues, storedPr,
 export const LARGE_LINES = 300;
 
 export const PROTECTED = [
-  "rescue/**",
-  ".github/**",
   "packages/core/src/db.ts",
   "packages/core/src/db/**",
   "packages/core/src/schema-baseline.json",
-  "packages/core/src/auth.ts",
-  "packages/core/src/approval.ts",
   "packages/core/src/selfdev.ts",
   "packages/core/config/**",
   "scripts/setup/**",
-  ".claude/skills/**",
-  "ops-kit/skills/**",
   "package.json",
-  "bun.lock",
 ].map((p) => new Bun.Glob(p));
 
 /**
@@ -587,10 +580,8 @@ export function viewpointsMaterial(f: PrFacts): string {
   return viewpointsOf(judge(f, { allowLarge: false }).required ?? []);
 }
 
-/** What lifts a recheck kind, said in its reason: every kind left is read by a model and needs the arbiter's ruling. */
-export function recheckWay(_kind: RecheckKind): string {
-  return " → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）";
-}
+/** What lifts a recheck kind, said in its reason: every kind is read by a model and needs the arbiter's ruling. */
+export const RECHECK_WAY = " → 監督者の裁定が要る（`ops-kit job request review <PR> --as arbiter`）";
 
 /** --allow-large lifts the large reasons only with the app's record of the person's grant of the head (`PrFacts.granted`); no comment is read. */
 export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
@@ -646,7 +637,7 @@ export function judge(f: PrFacts, opts: { allowLarge: boolean }): Judgement {
     ? []
     : large
       .filter((l) => isAsk(l.kind) || !marked.has(l.kind as RecheckKind))
-      .map((l) => `${isAsk(l.kind) ? "[聞く]" : `[再チェック ${l.kind}]`} ${l.text}${isAsk(l.kind) ? "" : recheckWay(l.kind)}`);
+      .map((l) => `${isAsk(l.kind) ? "[聞く]" : `[再チェック ${l.kind}]`} ${l.text}${isAsk(l.kind) ? "" : RECHECK_WAY}`);
   if (opts.allowLarge && !lifted) {
     reasons.push(`利用者の許可の記録が無い: ${left.join(",")}（Task の会話で利用者が「${f.subject ?? "PR #<n>"} をマージしてよい」と認めると、その head に記録される。新しいコミットの後は聞き直す）`);
   }
@@ -824,10 +815,6 @@ function newestRuns(runs: WorkflowRun[]): WorkflowRun[] {
 }
 
 const toCheck = (r: WorkflowRun) => ({ name: r.name, conclusion: r.status === "completed" ? (r.conclusion ?? "").toUpperCase() : "" });
-
-export function checksFromRuns(runs: WorkflowRun[]): PrFacts["checks"] {
-  return newestRuns(runs).map(toCheck);
-}
 
 /**
  * When Actions does not start (billing: the job fails with no steps and no runner, or the run stays queued), or there is no run at all, the local

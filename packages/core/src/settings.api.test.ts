@@ -731,6 +731,34 @@ describe("core daemon", () => {
     empty.close();
   });
 
+  test("autoInvestigate: off by default; PATCH on sets since to now and seenAt to null, on again keeps since, off changes only enabled, and since or seenAt in the body is 400", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-auto-investigate-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0 });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const saved = async () => (await fetch(`${b}/api/settings`).then(j)).autoInvestigate;
+    try {
+      expect(await saved()).toEqual({ enabled: false, since: null, seenAt: null });
+      const before = Date.now();
+      expect((await patch({ autoInvestigate: { enabled: true } })).status).toBe(200);
+      const on = await saved();
+      expect(on.enabled).toBe(true);
+      expect(typeof on.since).toBe("number");
+      expect(on.since).toBeGreaterThanOrEqual(before);
+      expect(on.seenAt).toBeNull();
+      expect((await patch({ autoInvestigate: { enabled: true } })).status).toBe(200);
+      expect((await saved()).since).toBe(on.since);
+      expect((await patch({ autoInvestigate: { enabled: false } })).status).toBe(200);
+      expect(await saved()).toEqual({ ...on, enabled: false });
+      expect((await patch({ autoInvestigate: { enabled: true, since: 1 } })).status).toBe(400);
+      expect((await patch({ autoInvestigate: { enabled: true, seenAt: 1 } })).status).toBe(400);
+      expect(await saved()).toEqual({ ...on, enabled: false });
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  }, 20000);
+
   test("backlogSweep is gone from the settings: GET has no such key, a PATCH of it changes nothing", async () => {
     const patch = (body: unknown) => fetch(`${base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     expect("backlogSweep" in (await fetch(`${base}/api/settings`).then(j))).toBe(false);

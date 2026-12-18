@@ -20,6 +20,7 @@ import { SKILL_SOURCE } from "../skillsync.ts";
 import { findRepoRoot } from "../config.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { isAuthText } from "../login.ts";
+import { awsSessionEnded, awsSessionStop } from "../aws-session.ts";
 import { TURN_DONE } from "../task-status.ts";
 import { withoutWorkspaceRules } from "../tasks/manager.ts";
 import { remoteHeadOf } from "../remote-heads.ts";
@@ -268,8 +269,13 @@ export const noteMergeGrant = async (sc: GrantContext, taskId: string, text: str
 export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" | "trustedSkills" | "tasks" | "bedrockTasks" | "loginExpired" | "detected" | "selfDevOn" | "selfdev" | "checksOn" | "restarting" | "countRules" | "db" | "cfg" | "artifacts" | "judgeStop" | "lastJudgingAt" | "applyPolicies" | "batchAnswers" | "settings" | "judgeReply" | "titling" | "pricingTable" | "readModel" | "loginKindOf" | "choiceOf" | "opts" | "adapterMap" | "suggestDir" | "broadcast" | "rubric" | "rubricSeqNext" | "rubricSeq" | "judgeEvals">): void {
   sc.pendingConsent = new Map<string, Promise<void>>();
   sc.tasks.onTurnEnd((taskId, t, turn) => {
-    // A turn on Amazon Bedrock says nothing about the Claude account's login, either way
-    if (sc.bedrockTasks.has(taskId)) return;
+    // A turn on Amazon Bedrock says nothing about the runner's own login, either way: only the AWS session's loss is read
+    if (sc.bedrockTasks.has(taskId)) {
+      if (!awsSessionEnded(turn)) return;
+      sc.tasks.record(taskId, { t: "status", text: `${t.runner} の AWS セッションが切れています。判断待ちの「AWS にログインし直す」でログインすると続きます` });
+      sc.tasks.recordStop(taskId, awsSessionStop(t.runner, "waiting"), "daemon");
+      return;
+    }
     if (turn.end.status === "ok") {
       // a turn that went through proves the login, also over a status-command answer from before the person logged in
       sc.loginExpired.delete(t.runner);

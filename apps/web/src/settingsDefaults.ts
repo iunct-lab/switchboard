@@ -35,7 +35,7 @@ export const RESETTABLE_CARDS = {
   llm: ["routing.llm.enabled", "routing.llm.timeoutMs"],
   titles: ["titles.auto"],
   budgetCard: ["quotaAndResume.fableBudgetUsd"],
-  release: ["release"],
+  release: ["release", "autoInvestigate.enabled"],
   eventsArchive: ["eventsArchiveDays"],
   outbound: ["outbound"],
 } satisfies Partial<Record<keyof typeof settings, string[]>>;

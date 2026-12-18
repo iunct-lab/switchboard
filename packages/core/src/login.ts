@@ -14,6 +14,31 @@ const AUTH_TEXT: Record<RunnerId, RegExp[]> = {
   codex: [/not logged in/i, /login required/i, /\bunauthori[sz]ed\b/i, /\bstatus:? 401\b/i, /\b401 unauthori[sz]ed\b/i, /refresh token (?:has |had )?(?:expired|was already used|is invalid|been revoked)/i, /sign in again/i],
 };
 
+/**
+ * A Bedrock turn's error text that says the AWS credentials are gone (an SSO session with no valid token, or temporary
+ * credentials past their expiry). One list for every runner: the text is the AWS SDK's, whichever CLI loads it. Taken from
+ * the runners on Bedrock, run in a fresh empty AWS config with fake values only: a profile with no cached SSO token
+ * (Claude Code: "Could not load AWS credentials" then "The SSO session associated with this profile is invalid"; Codex:
+ * "failed to load AWS credentials"), and fake temporary credentials (Codex: "The security token included in the request
+ * is invalid" under a 401). The expiry texts after them are the SDK's own. Not here, on purpose: "timed out" and
+ * "ECONNRESET" (the network), "ThrottlingException" (a limit), "ValidationException" / "model identifier is invalid"
+ * (the model), and the usage limits.
+ */
+export const AWS_AUTH_TEXT: RegExp[] = [
+  /could not load aws credentials/i,
+  /failed to load aws credentials/i,
+  /the sso session associated with this profile (?:is invalid|has expired)/i,
+  /token has expired and refresh failed/i,
+  /the security token included in the request (?:is expired|is invalid)/i,
+  /\bExpiredToken(?:Exception)?\b/i,
+];
+
+/** Whether a Bedrock turn's error text says the AWS session is gone (not a network, limit or model failure). */
+export function isAwsAuthText(text: string | undefined): boolean {
+  if (!text) return false;
+  return AWS_AUTH_TEXT.some((re) => re.test(text));
+}
+
 /** How old the last status-command answer may be before GET /api/health asks again. */
 export const LOGIN_RECHECK_MS = 60_000;
 /** The same for the banner's 再確認 (`?recheck=1`): soon enough after a login, not a way to spawn the runners at will. */

@@ -86,7 +86,8 @@ describe("the default shown next to a value", () => {
 
 describe("resetCard", () => {
   test("a whole key goes back by null", () => {
-    expect(resetCard("release", defaults)).toEqual({ release: null });
+    // the release card also holds the automatic investigation switch: its one value goes back by its default (off), not by a whole key
+    expect(resetCard("release", defaults)).toEqual({ release: null, autoInvestigate: { enabled: false } });
     expect(resetCard("outbound", defaults)).toEqual({ outbound: null });
     expect(resetCard("sweep", defaults).maxRunners).toBeNull();
     expect(resetCard("sweep", defaults).alternateDrive).toBeNull();

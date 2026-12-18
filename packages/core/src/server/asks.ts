@@ -1,7 +1,7 @@
 import { isWorkMachine, otherMachineOf } from "../machine.ts";
 import { existsSync } from "node:fs";
 import { configAsks } from "./workspace-config.ts";
-import { personWait, taskLane, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, type Task, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
+import { personWait, taskLane, type RunnerId, type AnswerPolicy, type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type AskBatch, type Backlog, type BacklogItem, type PolicyInput, type PolicySubject, type StopRecord, type Task, choiceKey, isRecommendedChoice } from "@switchboard/protocol";
 import { subjectsOf } from "../approval.ts";
 import { unusableWorkspaces } from "../workspace-clone.ts";
 import { grantHeadKey, parseMergeGrants, type GrantHeads } from "../merge-grants.ts";
@@ -24,7 +24,9 @@ import { ResumeSupersededError } from "../tasks/state.ts";
 import { askedVerdict, GATE_PREFIX, gateAsks } from "../asks-gate.ts";
 import { REPLY_PREFIX, replyAsks } from "../asks-reply.ts";
 import { stopsAnswered } from "../stop-answer.ts";
-import { approvalBatches, approvalWindowNote, BatchAnswers } from "../approval-batch.ts";
+import { approvalBatches, approvalWindowNote, awsStillWaiting, BatchAnswers } from "../approval-batch.ts";
+import { awsSessionStopId, resumeAwsSession } from "../aws-session.ts";
+import { awsLoginTarget } from "./logins.ts";
 import { ASK_HISTORY_MS, ON_HOLD_RESUME, REPLY_SOURCE_LABEL, askIdBase, asksFromBacklog, stopAskId, asksFromTasks, blockersOf, dedupeAsks, policyPbi, proceedingAsks, rankAsks, grantOfChoice, questionsChosen, questionsReply, resumeOfTask, withGone, type GoneFacts, type PolicyEnv, type PrFacts } from "../asks.ts";
 import { LATER_KEY, setLater, withDeferred, type Later } from "../asks-deferred.ts";
 import { readPrFacts } from "../remote-heads.ts";
@@ -193,7 +195,19 @@ const summaryAskOf = (db: Db, taskId: string): { question: string; choices: stri
   return end && stored.seq >= end.seq ? ask : null;
 };
 
-export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" | "policyEnv" | "tasks" | "failed" | "mockupsOf" | "approvalPendingOf" | "tieAnswers" | "headMisses" | "batchAnswers" | "currentNotices" | "settings" | "queueRunning">): Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[] }> => {
+/**
+ * An AWS batch shows its runner's login as it is in memory (the URL and code of a login in progress; never kept anywhere
+ * else) and whether a login command is saved (its text is not shown). Other batches pass as they are.
+ */
+const withAwsLogin = (sc: Pick<ServerContext, "awsLogins" | "settings">, batches: AskBatch[]): AskBatch[] =>
+  batches.map((b) => {
+    if (b.kind !== "aws" || !b.runner) return b;
+    const v = sc.awsLogins.get(b.runner as RunnerId);
+    const awsLogin = v ? { state: v.state, ...(v.url ? { url: v.url } : {}), ...(v.code ? { code: v.code } : {}), ...(v.error ? { error: v.error } : {}) } : null;
+    return { ...b, awsLogin, awsCommand: awsLoginTarget(sc, b.runner) !== null };
+  });
+
+export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" | "policyEnv" | "tasks" | "failed" | "mockupsOf" | "approvalPendingOf" | "tieAnswers" | "headMisses" | "batchAnswers" | "currentNotices" | "settings" | "queueRunning" | "awsLogins">): Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[] }> => {
   const now = Date.now();
   const b = await sc.readBacklog(false);
   const live = new Map([...sc.db.listTasksUpdatedSince(now - ASK_HISTORY_MS), ...sc.db.listTasksWithResume(), ...sc.db.listTasksByStatus("waiting"), ...sc.db.listTasksByStatus("running"), ...sc.db.listTasksWithWaits(), ...sc.db.listTasksNeedingPerson(), ...sc.db.listTasksOnWaits()].map((t) => [t.id, t]));
@@ -253,7 +267,7 @@ export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" |
   for (const id of sc.headMisses.keys()) if (!all.some((a) => a.id === id && (a.state === "open" || a.state === "held"))) sc.headMisses.delete(id);
   const asks = all.map((a) => (sc.headMisses.has(a.id) ? { ...a, policy: { ...a.policy, previous: sc.headMisses.get(a.id)! } } : a));
   // the same stop records as above, each Task's own
-  const batches = sc.batchAnswers.decorate(approvalBatches([...live.values()].map((t) => ({ task: t, records: recordsOf(t.id) })), asks));
+  const batches = withAwsLogin(sc, sc.batchAnswers.decorate(approvalBatches([...live.values()].map((t) => ({ task: t, records: recordsOf(t.id) })), asks)));
   // the daemon's notices last: one of them reads the batches
   // the second pass folds nothing new of a Task's (it adds notices), so the grants are still read from before the first fold
   return { backlog: b, asks: rankAsks(withDeferred(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now), ...configAsks(sc, now)]), later, unfolded), b.items), batches };
@@ -867,8 +881,18 @@ export const answerTask = async (sc: Pick<ServerContext, "deviceAuths" | "tasks"
   }
 };
 
-export function setupAsks(sc: Pick<ServerContextInit, "headMisses" | "batchAnswers" | "tasks" | "db" | "currentAsks" | "deviceAuths" | "answering" | "applying">): void {
+export function setupAsks(sc: Pick<ServerContextInit, "headMisses" | "batchAnswers" | "tasks" | "db" | "currentAsks" | "deviceAuths" | "answering" | "applying" | "onAwsLoginDone">): void {
   sc.headMisses = new Map<string, NonNullable<Ask["policy"]["previous"]>>();
+  // an AWS login that exited 0 sends on the Tasks of its runner that wait on their lost AWS session (aws-session.ts)
+  sc.onAwsLoginDone = (runner) => {
+    void resumeAwsSession({
+      waiting: async (r) => ((await sc.currentAsks()).batches.find((b) => b.id === `batch:aws:${r}`)?.asks ?? []).map((a) => a.taskId),
+      send: (taskId, text, opts) => sc.tasks.send(taskId, text, { ...opts, mirror: false }),
+      stillWaiting: (taskId, r) => awsStillWaiting(sc.db.getTask(taskId), sc.db.listStopRecords([taskId]), r),
+      stopOf: (taskId) => sc.db.listStopRecords([taskId]).filter((r) => r.id === awsSessionStopId(taskId)).at(-1),
+      recordStop: (taskId, report) => sc.tasks.recordStop(taskId, report, "daemon"),
+    }, runner).catch((e) => console.warn(`aws: could not resume the Tasks: ${String((e as Error).message ?? e)}`));
+  };
   /** One login / one approval for the Tasks of a batch. */
   sc.batchAnswers = new BatchAnswers({
     // the person approved this Task's own operation: not copied to a shadow running alongside it
