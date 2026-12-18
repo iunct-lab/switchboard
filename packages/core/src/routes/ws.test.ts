@@ -1,9 +1,13 @@
 // test-reads: none
-// The terminal socket's entrance, called with a context made by hand: no daemon, port or shell.
+// The terminal socket's entrance, called with a context made by hand: no daemon or shell. The event socket's idle
+// count runs over a real loopback server (Bun.serve on a free port) with the real /ws route and socket handlers, and
+// sb-rescue's checkDaemon as the probe; the stop command and the clock are the only stand-ins.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkDaemon } from "../../../../rescue/src/promote.ts";
+import { HostIdle } from "../hostidle.ts";
 import { PtyManager } from "../pty.ts";
 import { socketHandlers } from "../server/serve.ts";
 import { ptyTarget, socketGate, wsRoutes } from "./ws.ts";
@@ -160,5 +164,92 @@ describe("the event socket and the host's idle count", () => {
     await route(new Request("http://127.0.0.1/ws?probe=1"), srv);
     await route(new Request("http://127.0.0.1/ws"), srv);
     expect(seen).toEqual([{ probe: true }, undefined]);
+  });
+
+  // a real loopback server: /api/health answers ok, /ws goes through the real route and the real socket handlers
+  const eventSocketContext = () => ({ cookieSockets: new Set(), pty: null, setTerminal: () => undefined, hostIdle: undefined as HostIdle | undefined, wsCount: 0, terminals: new Map(), catchUpWithShadow: () => undefined, noteMergeGrant: async () => undefined, tasks: {} });
+  const serveEvents = (sc: ReturnType<typeof eventSocketContext>) => {
+    const ctx = { refused: (_q: Request, _s: unknown, res: Response) => res, bad, authorize: async () => ({ ok: true }), recentRefusal: () => null, pty: null, db: null, cfg: { uplink: { mode: null } }, clientOf: () => "", logOp: () => undefined } as never;
+    const route = wsRoutes(ctx)["/ws"] as (req: Request, srv: unknown) => Promise<Response | undefined>;
+    return Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req, srv) => {
+        const path = new URL(req.url).pathname;
+        if (path === "/api/health") return Response.json({ ok: true });
+        if (path === "/ws") return route(req, srv) as never;
+        return new Response("no", { status: 404 });
+      },
+      websocket: socketHandlers(sc as never),
+    });
+  };
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 500 && !cond(); i++) await Bun.sleep(5);
+    expect(cond()).toBe(true);
+  };
+  const holdMs = 60_000;
+
+  test("sb-rescue's health probe does not keep the host from its idle stop, and the stop comes once holdMs has passed", async () => {
+    const home = mkdtempSync(join(tmpdir(), "switchboard-test-ws-idle-"));
+    const sc = eventSocketContext();
+    let clock = 0;
+    const stops: unknown[] = [];
+    const idle = new HostIdle(() => ({ running: 0, waiting: 0, background: 0, ws: sc.wsCount, pty: 0, nextWakeAt: null }), (w) => void stops.push(w), { holdMs, now: () => clock });
+    sc.hostIdle = idle;
+    const server = serveEvents(sc);
+    try {
+      // a probe at each step; the count is read only once the probe's socket has closed (a busy count would restart it)
+      const probeAt = async (at: number) => {
+        clock = at;
+        expect(await checkDaemon(server.port as number, home)).toBeNull();
+        await until(() => sc.wsCount === 0);
+        idle.tick();
+      };
+      idle.tick();
+      await probeAt(holdMs / 2);
+      expect(stops.length).toBe(0);
+      await probeAt(holdMs);
+      expect(stops.length).toBe(1);
+      await probeAt(holdMs * 1.5);
+      expect(stops.length).toBe(1);
+    } finally {
+      server.stop(true);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a plain socket held open keeps the host from its idle stop through 2 holdMs; after it closes the stop comes at holdMs, not before", async () => {
+    const sc = eventSocketContext();
+    let clock = 0;
+    const stops: unknown[] = [];
+    const idle = new HostIdle(() => ({ running: 0, waiting: 0, background: 0, ws: sc.wsCount, pty: 0, nextWakeAt: null }), (w) => void stops.push(w), { holdMs, now: () => clock });
+    sc.hostIdle = idle;
+    const server = serveEvents(sc);
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => resolve();
+        ws.onerror = () => reject(new Error("the socket did not open"));
+      });
+      await until(() => sc.wsCount === 1);
+      for (let t = 0; t <= 2 * holdMs; t += holdMs / 2) {
+        clock = t;
+        idle.tick();
+      }
+      expect(stops.length).toBe(0);
+      const closedAt = clock;
+      ws.close();
+      await until(() => sc.wsCount === 0);
+      idle.tick();
+      clock = closedAt + holdMs - 1;
+      idle.tick();
+      expect(stops.length).toBe(0);
+      clock = closedAt + holdMs;
+      idle.tick();
+      expect(stops.length).toBe(1);
+    } finally {
+      ws.close();
+      server.stop(true);
+    }
   });
 });
