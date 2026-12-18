@@ -15,6 +15,8 @@ import { panels as m } from "../i18n/panels.ts";
 import { home as hm } from "../i18n/home.ts";
 import { stallRows } from "../queueStall.ts";
 import { WorkspaceTag } from "./ui.tsx";
+import { AwsLoginBox } from "./AwsLoginBox.tsx";
+import { runnerLabel } from "../runners.ts";
 import { asksInScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
@@ -461,8 +463,8 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   // a wait passing its limit sends no event: its question is read when the Tasks past their limit change
   const held = heldKey(props.tasks, props.stopMarks, Date.now());
   useEffect(load, [load, approvalKeys, held]);
-  // while a Task logs in for an SSO batch: its device code, and the rest going on after it, are read again
-  const loggingIn = list?.batches.some((b) => b.loggingIn) ?? false;
+  // while a Task logs in for an SSO batch (its device code, and the rest going on after it), or an AWS login waits, they are read again
+  const loggingIn = list?.batches.some((b) => b.loggingIn || (b.kind === "aws" && b.awsLogin?.state === "waiting")) ?? false;
   useEffect(() => {
     if (!loggingIn) return;
     const t = setInterval(load, 5000);
@@ -772,7 +774,8 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
 
 /**
  * The Tasks stopped on the same wait, across Workspaces: sso = one 「ログインする」 sends the oldest Task on to log
- * in (its device code shows here), the rest go on after it; deploy = the chosen Tasks (all at first) get the approval.
+ * in (its device code shows here), the rest go on after it; deploy = the chosen Tasks (all at first) get the approval;
+ * aws = a runner's AWS session lapsed: its login command (Settings) logs in again here, and the stopped Tasks go on after.
  */
 export function BatchCard(props: { batch: AskBatch; onOpenTask: (id: string) => void; onError: (m: string) => void; onDone: () => void }) {
   const { batch: b } = props;
@@ -780,6 +783,15 @@ export function BatchCard(props: { batch: AskBatch; onOpenTask: (id: string) => 
   const [busy, setBusy] = useState(false);
   const [changed, setChanged] = useState(false);
   const chosen = b.asks.map((a) => a.taskId).filter((id) => !off.has(id));
+  const awsRunner = b.runner ?? "";
+  const awsStart = () => {
+    setBusy(true);
+    api.awsLogin(awsRunner).catch((e) => props.onError(t(common.awsLoginFailedWhy, { error: String(e.message ?? e) }))).finally(() => { setBusy(false); props.onDone(); });
+  };
+  const awsCancel = () => {
+    setBusy(true);
+    api.awsLoginCancel(awsRunner).catch((e) => props.onError(t(common.awsLoginFailedWhy, { error: String(e.message ?? e) }))).finally(() => { setBusy(false); props.onDone(); });
+  };
   const press = () => {
     setBusy(true);
     setChanged(false);
@@ -798,7 +810,7 @@ export function BatchCard(props: { batch: AskBatch; onOpenTask: (id: string) => 
   return (
     <section className="card ask ask-batch" data-batch={b.id}>
       <h5>
-        {BATCH_LABEL[b.kind]} <span className="hint">{b.asks.length + (b.loggingIn ? 1 : 0)}</span>
+        {b.kind === "aws" ? t(common.awsLostTitle, { runner: runnerLabel(awsRunner) }) : BATCH_LABEL[b.kind]} <span className="hint">{b.asks.length + (b.loggingIn ? 1 : 0)}</span>
       </h5>
       {b.loggingIn && (
         <div className="ask-batch-login">
@@ -820,7 +832,9 @@ export function BatchCard(props: { batch: AskBatch; onOpenTask: (id: string) => 
       </ul>
       {changed && <div className="hint warn ask-changes" role="alert">{t(m.askChanged)}</div>}
       <div className="approval-actions">
-        {b.kind === "sso" ? (
+        {b.kind === "aws" ? (
+          b.awsCommand ? <AwsLoginBox view={b.awsLogin ?? null} busy={busy} onStart={awsStart} onCancel={awsCancel} /> : <div className="hint">{t(common.awsLoginNoCommand)}</div>
+        ) : b.kind === "sso" ? (
           <button className="pri" disabled={busy || b.loggingIn !== null || b.asks.length === 0} onClick={press}>{t(m.logIn)}</button>
         ) : (
           <button className="pri" disabled={busy || chosen.length === 0} onClick={press}>{t(m.approveAll)}</button>

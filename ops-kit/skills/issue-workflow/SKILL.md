@@ -283,6 +283,7 @@ ops-kit backlog edit <n> --add-label needs-decision   # 止めて待つ問いだ
 #### 保留（ラベル `on-hold`）
 
 問いの無い「考え中」の要望・PBI には、ラベル `on-hold` を付ける。定期実行の「バックログを進める」は取らない。リポジトリに無いラベルは先に `env -u BACKLOG_URL ops-kit sync-labels` で作る。付けるのは `ops-kit backlog edit <n> --add-label on-hold`（外すのは `--remove-label on-hold`）。
+会話で聞いて待っていた要望・PBI（`request-to-backlog`）が答えを受けて続くときと、PBI の工程（`pbi-complete` など）が始まったときに外す（`--remove-label on-hold`）。（2026-12-18 の利用者の決定）
 
 #### 画面イメージ（画面の見た目・操作に関わる問いと PBI）
 

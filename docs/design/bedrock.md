@@ -80,6 +80,19 @@ offers the way back to the runner's own login (on Bedrock from the CLI's own set
 the same Anthropic or OpenAI model (a price row or alias written for the Bedrock id itself wins) and counts it as actual cost, whatever the
 runner's plan says. Bedrock's regional price differences are not modelled.
 
+## Logging in again
+
+A Bedrock runner can have one AWS login command saved in Settings (`bedrockLogin`), such as the `aws sso login` form the
+person uses. Nothing ships as a default: with no line saved, there is no login button.
+
+The daemon runs the saved line as a child process through the same relay as the runner's own login, with no shell, so the
+saved line is the only thing that decides what runs: a request that starts the login carries no command. The relay is a
+separate instance from the runner's own login, so cancelling one does not stop the other. The URL and code the command
+prints are shown on the screen while it waits and are not kept in the DB, a log or a Task record.
+
+The daemon does not store AWS credentials and does not log in by itself: the person answers the command's prompt in their
+browser, and the AWS tools write the credentials as usual.
+
 ## Not done
 
 Choosing per task, a limit-driven switch to Bedrock, keys on the screen, Codex's interactive Bedrock setup, and the cloud-run mode.

@@ -183,14 +183,21 @@ export type AskChanged = z.infer<typeof AskChanged>;
 
 /**
  * The Tasks stopped on the same kind of wait across workspaces: sso = an SSO login (reason `auth`), deploy = a
- * deploy the runner refused (reason `permission` with a deploy word in its op / target). Each Task once, oldest Task
+ * deploy the runner refused (reason `permission` with a deploy word in its op / target), aws = a Bedrock Task whose AWS session
+ * was lost (its `aws-session` stop), one batch per runner. Each Task once, oldest Task
  * first; `askId` = the question it shows as on its own (the stop, or what it folded into), `stopId` = the stop's own version
  * (its id as a question: it moves with the stop's operation, reason and grant even where `askId` does not).
  */
 export const AskBatch = z.object({
-  id: z.enum(["batch:sso", "batch:deploy"]),
-  kind: z.enum(["sso", "deploy"]),
+  id: z.union([z.enum(["batch:sso", "batch:deploy"]), z.string().regex(/^batch:aws:[\w:-]+$/)]),
+  kind: z.enum(["sso", "deploy", "aws"]),
   asks: z.array(z.object({ askId: z.string(), stopId: z.string(), taskId: z.string(), title: z.string(), workspaceId: z.string().nullable(), op: z.string(), at: z.number() })),
+  /** aws: the runner whose AWS session was lost (its Tasks' `aws-session` stops); null for the other kinds. */
+  runner: z.string().nullable().optional(),
+  /** aws: the runner's AWS login in progress or ended, as the screen shows it (its URL and code are memory only). */
+  awsLogin: z.object({ state: z.enum(["waiting", "done", "failed"]), url: z.string().optional(), code: z.string().optional(), error: z.string().optional() }).nullable().optional(),
+  /** aws: whether a login command is saved for the runner (its text is never shown). */
+  awsCommand: z.boolean().optional(),
   /** sso: the Task sent on to log in (no longer in `asks`), until its turn ends; the others are sent on after it. */
   loggingIn: z.object({ taskId: z.string(), title: z.string() }).nullable().default(null),
   /** sso: that Task's device code, while it waits for the person's approval. */

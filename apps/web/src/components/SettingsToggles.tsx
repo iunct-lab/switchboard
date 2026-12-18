@@ -1,5 +1,6 @@
 import { t } from "../i18n.ts";
 import { settings } from "../i18n/settings.ts";
+import { jstDateTime } from "../time.ts";
 
 /** 「Task 1 件の PBI を 1 件おきに進行型で始める」: on = a PBI with one Task (in a repository that opens PRs) starts under p4-drive and p0-pipeline in turn; a PBI with two or more Tasks, and a repository that does not open PRs, keep the current process. */
 export function AlternateDriveToggle({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (alternateDrive: boolean) => void }) {
@@ -23,6 +24,19 @@ export function JobEndResumeToggle({ checked, disabled, onChange }: { checked: b
         {t(settings.jobEndResumeToggle)}
       </label>
       <div className="muted">{t(settings.jobEndResumeHint)}</div>
+    </>
+  );
+}
+
+/** 「エラーが出たら自動で調査を始める」: on = a new error (a promotion or archive failure after `since`) starts an investigation Task by itself; off = only the button 「調査を頼む」 starts one. */
+export function AutoInvestigateToggle({ checked, since, disabled, onChange }: { checked: boolean; since: number | null; disabled: boolean; onChange: (enabled: boolean) => void }) {
+  return (
+    <>
+      <label className="hint toggle">
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+        {t(settings.autoInvestigateToggle)}
+      </label>
+      <div className="muted">{checked && since !== null ? t(settings.autoInvestigateHintSince, { since: jstDateTime(since) }) : t(settings.autoInvestigateHint)}</div>
     </>
   );
 }

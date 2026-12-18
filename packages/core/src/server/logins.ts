@@ -42,6 +42,15 @@ export const loginTarget = (sc: Pick<ServerContext, "detected">, id: string, api
   return d && d.info.available && d.info.path && args ? { runner: d.adapter.id, argv: [d.info.path, ...args], hosts: d.adapter.loginHosts ?? [] } : null;
 };
 
+// The AWS login of a Bedrock runner: the one line the person saved in Settings (`bedrockLogin`), split on whitespace into
+// argv and run with no shell. Nothing else builds the argv: a request's body or query never reaches it. null = none saved.
+export const awsLoginTarget = (sc: Pick<ServerContext, "settings">, id: string) => {
+  const saved = sc.settings().bedrockLogin;
+  const line = (Object.hasOwn(saved, id) ? saved[id] : undefined)?.trim() ?? "";
+  const argv = line ? line.split(/\s+/) : [];
+  return argv.length ? { runner: id as RunnerId, argv } : null;
+};
+
 // The runner's own logout: its command is run with a limit, then the login is read again at once so the
 // screen shows "logged out" and the banner's login buttons.
 export const logoutTarget = (sc: Pick<ServerContext, "detected">, id: string) => {
@@ -97,7 +106,7 @@ export const runnerInfo = (sc: Pick<ServerContext, "detected" | "bedrockOf" | "b
     return { ...base, defaultPermissionMode: valid ? saved : adapter.defaultPermissionMode };
   });
 
-export async function setupLogins(sc: Pick<ServerContextInit, "adapterMap" | "detected" | "adapters" | "loginCheckedAt" | "loginCheck" | "loginExpired" | "runnerLogins" | "runnerCliEnv" | "refreshLogins" | "opts" | "githubLogins" | "cfg" | "NOTICES_KEY" | "bedrockTasks">): Promise<void> {
+export async function setupLogins(sc: Pick<ServerContextInit, "adapterMap" | "detected" | "adapters" | "loginCheckedAt" | "loginCheck" | "loginExpired" | "runnerLogins" | "runnerCliEnv" | "refreshLogins" | "opts" | "githubLogins" | "awsLogins" | "onAwsLoginDone" | "settings" | "cfg" | "NOTICES_KEY" | "bedrockTasks">): Promise<void> {
   sc.adapterMap = new Map<RunnerId, RunnerAdapter>();
   sc.detected = [];
   for (const a of sc.adapters) {
@@ -134,6 +143,13 @@ export async function setupLogins(sc: Pick<ServerContextInit, "adapterMap" | "de
         if (!ok) console.error("github login: gh auth setup-git failed; git over https may not use the login");
       });
     },
+    sc.opts.loginTimeoutMs,
+  );
+  // The AWS login of a Bedrock runner (awsLoginTarget): the same relay as the runner's own login, in its own instance so
+  // the two do not share a runner key. Done → onAwsLoginDone (a no-op until the Task that resumes stopped Tasks sets it).
+  sc.awsLogins = new RunnerLogins<RunnerId>(
+    (argv) => Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: sc.runnerCliEnv() }),
+    (runner) => sc.onAwsLoginDone?.(runner),
     sc.opts.loginTimeoutMs,
   );
   // Settings live in sqlite so the UI can change them; read on every use so a PATCH takes effect at once.

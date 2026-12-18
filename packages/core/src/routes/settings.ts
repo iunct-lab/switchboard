@@ -83,6 +83,16 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
           if (!sc.adapterMap.get(runner as RunnerId)?.bedrockModel) return sc.bad(`runner "${runner}" cannot run on Amazon Bedrock`);
           next.bedrock[runner] = { region: v.region };
         }
+        // The AWS login command of a Bedrock runner: one line, kept as the person wrote it (trimmed); null or blank removes it.
+        // Only a runner with `bedrockModel` can have one, the same as its region above. Never a default command.
+        for (const [runner, line] of Object.entries(data.bedrockLogin ?? {})) {
+          if (line === null || line.trim() === "") {
+            delete next.bedrockLogin[runner];
+            continue;
+          }
+          if (!sc.adapterMap.get(runner as RunnerId)?.bedrockModel) return sc.bad(`runner "${runner}" cannot run on Amazon Bedrock`);
+          next.bedrockLogin[runner] = line.trim();
+        }
         // The model choices: the whole list per runner, null = back to the bundled list. A runner that has no
         // list of its own (an ADK app: its model is set on its side) or is not detected cannot have one. The id is not checked
         // against the CLI (`--model` takes any id); a blank or repeated one, or an empty list, is refused.
@@ -137,6 +147,14 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
         if (data.eventsArchiveDays !== undefined) next.eventsArchiveDays = data.eventsArchiveDays;
         if (data.developSelf !== undefined) next.developSelf = data.developSelf;
         if (data.jobEndResume !== undefined) next.jobEndResume = data.jobEndResume;
+        // Switched on from off: only errors from now on count (`since`), and the place the daemon has read to starts over. A PATCH
+        // that keeps it on leaves `since` as it was.
+        if (data.autoInvestigate !== undefined) {
+          const turningOn = data.autoInvestigate.enabled && !next.autoInvestigate.enabled;
+          next.autoInvestigate = turningOn
+            ? { enabled: true, since: Date.now(), seenAt: null }
+            : { ...next.autoInvestigate, enabled: data.autoInvestigate.enabled };
+        }
         if (data.alternateDrive !== undefined) next.alternateDrive = data.alternateDrive;
         if (data.titles) next.titles = { ...next.titles, ...data.titles };
         if (data.overview) next.overview = { ...next.overview, ...data.overview };

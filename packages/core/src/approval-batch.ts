@@ -2,6 +2,7 @@ import type { Ask, AskBatch, AskBatchResult, DeviceAuthView, StopRecord, Task } 
 import { IN_FLIGHT, TERMINAL } from "./task-status.ts";
 import { askIdBase, stopAskId } from "./asks.ts";
 import { reduceStops, stopKey } from "./stops.ts";
+import { isAwsSessionStop } from "./aws-session.ts";
 
 /**
  * SSO logins and refused deploys across Tasks (docs/design/asks.md): each Task stopped on one of them shows once in
@@ -14,10 +15,10 @@ export const DEPLOY_WORDS = ["promote", "昇格", "sam deploy", "cloudformation"
 
 export type BatchKind = AskBatch["kind"];
 
-/** sso = an SSO login wait, deploy = a deploy the runner refused; null = neither, or resolved. */
-export function batchKindOf(s: Pick<StopRecord, "reason" | "op" | "target" | "state">): BatchKind | null {
+/** sso = an SSO login wait, deploy = a deploy the runner refused, aws = a Bedrock Task's lost AWS session; null = neither, or resolved. */
+export function batchKindOf(s: Pick<StopRecord, "id" | "work" | "reason" | "op" | "target" | "state">): BatchKind | null {
   if (s.state === "resolved") return null;
-  if (s.reason === "auth") return "sso";
+  if (s.reason === "auth") return isAwsSessionStop(s) ? "aws" : "sso";
   if (s.reason !== "permission") return null;
   const text = `${s.op} ${s.target}`.toLowerCase();
   return DEPLOY_WORDS.some((w) => text.includes(w)) ? "deploy" : null;
@@ -25,6 +26,13 @@ export function batchKindOf(s: Pick<StopRecord, "reason" | "op" | "target" | "st
 
 /** A Task that runs a turn, waits on a tool approval (a turn sent now would end it as denied), or was stopped, waits on no batch. */
 const NOT_WAITING = new Set<Task["status"]>([...IN_FLIGHT, "aborted"]);
+
+/** Right before an AWS resume is handed over: the Task still waits in its runner's aws batch (as `approvalBatches` picks it). */
+export function awsStillWaiting(task: Task | null | undefined, records: StopRecord[], runner: string): boolean {
+  if (!task || NOT_WAITING.has(task.status) || task.shadowOf) return false;
+  const newest = waitingStop(records);
+  return !!newest && batchKindOf(newest.stop) === "aws" && newest.stop.target === runner;
+}
 
 /**
  * The Task's newest stop (by when it stopped) when it waits on the person: open (waiting / exhausted — not one retrying
@@ -71,7 +79,8 @@ function stopVersion(records: StopRecord[]): { stopId: string; key: string } | n
 
 /**
  * The batches of these Tasks' stop records (each Task's own): per Task its newest stop, when it waits on the person and is
- * sso / deploy and its outcome is `needs_action`; per kind one batch, oldest Task first, none for a kind with no Task. A shadow waits on nothing either.
+ * sso / deploy (outcome `needs_action`) or aws (any outcome: its turn ended on the lost session); per kind one batch, oldest Task
+ * first, none for a kind with no Task; aws is one batch per runner (`batch:aws:<runner>`). A shadow waits on nothing either.
  * `asks` = the questions as listed, for the one each Task shows as (its stop, or the check it folded into). A Task's
  * `askId` is that listed question's id itself — the version the person sees, which an approval is checked against
  * (`BatchAnswers`) — so a Task whose deploy stop is tied to no listed question is in no batch: it shows as its own card or
@@ -79,21 +88,32 @@ function stopVersion(records: StopRecord[]): { stopId: string; key: string } | n
  * `stopId` = the stop's own version (`stopVersion`), the one a deploy approval is checked against right before it is handed over.
  */
 export function approvalBatches(entries: { task: Task; records: StopRecord[] }[], asks: Ask[]): AskBatch[] {
-  const lists: Record<BatchKind, AskBatch["asks"]> = { sso: [], deploy: [] };
+  const lists: Record<"sso" | "deploy", AskBatch["asks"]> = { sso: [], deploy: [] };
+  // aws: one batch per runner (its login is the runner's), in the order its first Task came
+  const aws = new Map<string, AskBatch["asks"]>();
   for (const { task, records } of [...entries].sort((a, b) => a.task.createdAt - b.task.createdAt)) {
-    // the person is wanted when the Task's outcome says so (written from its stop records); the stop only says which batch
-    if (NOT_WAITING.has(task.status) || task.shadowOf || task.outcome !== "needs_action") continue;
+    // not running, not an approval waiting on a tool, not stopped by the person, not a shadow
+    if (NOT_WAITING.has(task.status) || task.shadowOf) continue;
     const newest = waitingStop(records);
     const kind = newest ? batchKindOf(newest.stop) : null;
     if (!newest || !kind) continue;
+    // the person is wanted when the Task's outcome says so (written from its stop records); the stop only says which batch.
+    // An AWS session's loss is an error end (outcome failed), so it is read from its stop alone
+    if (kind !== "aws" && task.outcome !== "needs_action") continue;
     // the stop's question as listed, found by its id up to the time (the list knows when the stop took its present content)
     const id = askIdBase(stopAskId({ key: stopKey(newest.stop), contentAt: 0 }));
     const shown = asks.find((a) => a.kind === "stop" && a.task?.id === task.id && askIdBase(a.id) === id) ?? asks.find((a) => a.task?.id === task.id && a.state === "open" && (a.kind === "stop" || a.kind === "check"));
     // an approval is checked against the listed id (deploy); a login is asked of every Task that waits for it, listed or not
     if (!shown && kind === "deploy") continue;
-    lists[kind].push({ askId: shown?.id ?? id, stopId: stopVersion(records)?.stopId ?? id, taskId: task.id, title: task.title, workspaceId: task.workspaceId, op: newest.stop.op, at: newest.at });
+    const item = { askId: shown?.id ?? id, stopId: stopVersion(records)?.stopId ?? id, taskId: task.id, title: task.title, workspaceId: task.workspaceId, op: newest.stop.op, at: newest.at };
+    if (kind === "aws") {
+      const runner = newest.stop.target;
+      aws.set(runner, [...(aws.get(runner) ?? []), item]);
+    } else lists[kind].push(item);
   }
-  return (["sso", "deploy"] as const).filter((k) => lists[k].length > 0).map((k) => ({ id: `batch:${k}` as const, kind: k, asks: lists[k], loggingIn: null, deviceAuth: null }));
+  const plain = (["sso", "deploy"] as const).filter((k) => lists[k].length > 0).map((k) => ({ id: `batch:${k}` as const, kind: k, asks: lists[k], runner: null, awsLogin: null, awsCommand: false, loggingIn: null, deviceAuth: null }));
+  const perRunner = [...aws].map(([runner, asks]) => ({ id: `batch:aws:${runner}` as const, kind: "aws" as const, asks, runner, awsLogin: null, awsCommand: false, loggingIn: null, deviceAuth: null }));
+  return [...plain, ...perRunner];
 }
 
 /** What the SSO batch's one Task is sent: it logs in for all of them (the runners share the host's SSO cache, docs/design/device-auth.md). */
@@ -268,7 +288,7 @@ export class BatchAnswers {
     const p = this.pendingSso;
     if (!p) return batches;
     const loggingIn = { taskId: p.first, title: this.deps.task(p.first)?.title ?? p.first };
-    const sso = batches.find((b) => b.id === "batch:sso") ?? { id: "batch:sso" as const, kind: "sso" as const, asks: [], loggingIn: null, deviceAuth: null };
+    const sso = batches.find((b) => b.id === "batch:sso") ?? { id: "batch:sso" as const, kind: "sso" as const, asks: [], runner: null, awsLogin: null, awsCommand: false, loggingIn: null, deviceAuth: null };
     const asks = sso.asks.filter((a) => a.taskId !== p.first);
     return [{ ...sso, asks, loggingIn, deviceAuth: this.deps.deviceAuth(p.first) }, ...batches.filter((b) => b.id !== "batch:sso")];
   }
@@ -280,7 +300,7 @@ export class BatchAnswers {
  */
 const loginStopSince = (records: StopRecord[], since: number) => eachStop(records).some(({ stop: r, stoppedAt }) => r.reason === "auth" && stoppedAt >= since && r.state !== "resolved");
 
-const KIND_TITLE: Record<BatchKind, string> = { sso: "SSO のログイン待ち", deploy: "配備の承認待ち" };
+const KIND_TITLE: Record<BatchKind, string> = { sso: "SSO のログイン待ち", deploy: "配備の承認待ち", aws: "AWS セッションの切れ" };
 
 /**
  * The questions the work went on from with their recommendation that the person has not looked at yet, counted per

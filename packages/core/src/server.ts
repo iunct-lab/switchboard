@@ -215,6 +215,8 @@ export interface StartServerOptions {
   tagCi?: (tag: string, sha: string) => Promise<"pass" | "fail" | "none" | { waiting: string }>;
   /** How often the daemon looks for a depends stop whose date has passed (`resumeDueAfters`); tests shorten it. Unset = AFTER_CHECK_MS. */
   afterCheckMs?: number;
+  /** How often a new error starts an investigation when `autoInvestigate` is on (tests shorten it). */
+  autoInvestigateMs?: number;
   /** How often the daemon looks at what the Tasks wait for (`checkWaits`); tests shorten it. Unset = WAIT_CHECK_MS. */
   waitCheckMs?: number;
   /** Overrides where the machine's heavy-process slots are; tests keep them out of the real home. Unset = `ops-kit heavy`'s own, under the home directory. */

@@ -115,6 +115,7 @@ export const task = msgs({
   applied: { ja: "方針で回答: {summary}", en: "Answered by policy: {summary}" },
   batchSso: { ja: "SSO のログイン待ち", en: "Waiting for SSO login" },
   batchDeploy: { ja: "配備の承認待ち", en: "Waiting for deploy approval" },
+  batchAws: { ja: "AWS セッションの切れ", en: "AWS session lost" },
 
   // inProgress.ts: a backlog row's buttons and its Task's state
   toPbi: { ja: "PBI にする", en: "Make a PBI" },

@@ -33,7 +33,8 @@ export interface ReleaseState {
   /** The root disk as sb-rescue measures it: the free bytes, the bytes a promotion needs (null = not known) and the biggest place it could reclaim. */
   disk?: { freeBytes: number; needBytes: number | null; largest: { place: string; mb: number; day: string } | null };
   /** `disk` on a rejected row: sb-rescue refused the promotion for lack of room, with the amounts it measured then (the version itself is not at fault). */
-  history: Array<{ action: string; from: string | null; to: string | null; ok: boolean; reason: string; disk?: { needBytes: number; freeBytes: number } }>;
+  /** `ts` (epoch ms) is when sb-rescue wrote the row; a row without it cannot be dated. */
+  history: Array<{ action: string; from: string | null; to: string | null; ok: boolean; reason: string; ts?: number; disk?: { needBytes: number; freeBytes: number } }>;
   /** Every automatic rollback of sb-rescue's whole history, newest first (`history` holds only the newest lines). Absent from a sb-rescue older than it: `history` alone decides. */
   autoRollbacks?: ReleaseState["history"];
 }

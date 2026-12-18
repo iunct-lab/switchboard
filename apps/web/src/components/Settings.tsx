@@ -9,7 +9,7 @@ import { type SettingsResponse } from "../api/settings.ts";
 import { type WorkspaceClone } from "../api/workspaces.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { optionText, taskModelOptions } from "../modelOptions.ts";
-import { AlternateDriveToggle, DevelopSelfToggle, JobEndResumeToggle } from "./SettingsToggles.tsx";
+import { AlternateDriveToggle, AutoInvestigateToggle, DevelopSelfToggle, JobEndResumeToggle } from "./SettingsToggles.tsx";
 import { LoginSettings } from "./LoginSettings.tsx";
 import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ReleaseAutoFields } from "./ReleaseAutoFields.tsx";
@@ -113,7 +113,7 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
       <SettingsGroupHeading id="settings-login" />
       <section className="card">
         <h5>{t(settings.login)}</h5>
-        <LoginSettings health={props.health} tasks={props.tasks} bedrock={s.bedrock} onBedrock={(runner, next) => void save({ bedrock: { [runner]: next } })} onChanged={refresh} onError={props.onError} />
+        <LoginSettings health={props.health} tasks={props.tasks} bedrock={s.bedrock} onBedrock={(runner, next) => void save({ bedrock: { [runner]: next } })} bedrockLogin={s.bedrockLogin} onBedrockLogin={(runner, text) => void save({ bedrockLogin: { [runner]: text } })} onChanged={refresh} onError={props.onError} />
       </section>
 
       <SettingsGroupHeading id="settings-runner" />
@@ -417,6 +417,9 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
 
       <SettingsCard title={t(settings.release)} id="release" className="tunables">
         <ReleasePanel onTaskStarted={props.onTaskStarted} onOpenTask={props.onOpenTask} />
+        {/* on: a new error starts an investigation by itself (the setting's since counts from when it was turned on); off: only the button */}
+        <AutoInvestigateToggle checked={s.autoInvestigate.enabled} since={s.autoInvestigate.since} disabled={saving} onChange={(enabled) => void save({ autoInvestigate: { enabled } })} />
+        <DefaultNote on={d.autoInvestigate.enabled} />
         {/* how a new version is found and how far it goes by itself: saved like the other tunables, 既定に戻す puts the three back */}
         <NumberField label={t(settings.releaseCheckMinutes)} unit={t(settings.unitMinutes)} hint={t(settings.releaseCheckMinutesHint)} value={s.release.checkMinutes} def={d.release.checkMinutes} min={1} max={1440} disabled={saving} onSave={(v) => save({ release: { checkMinutes: v } })} />
         {releaseCheckMinutesNote(s.release.auto) && <div className="muted">{releaseCheckMinutesNote(s.release.auto)}</div>}

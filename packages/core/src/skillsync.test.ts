@@ -896,7 +896,11 @@ describe("the kit's skills as a Task reads them", () => {
     // Raised to 210_400 (+600 bytes; the copy measures 210,349): a question that recommends an answer it could fix writes the 進め方 line and goes on
     // (issue-workflow, its template line), the others stop with needs-decision; p1-direct writes the question on the request before it returns the Task;
     // pbi-complete's close also looks for such a question not yet confirmed (it carries no label).
-    expect(bytes).toBeLessThanOrEqual(210_400);
+    // Raised to 210_500 (+100 bytes; the copy measures 210,494): the on-hold label comes off when the PBI's work starts or when the answer
+    // to the question that set it arrives (issue-workflow, its on-hold section).
+    // Raised to 210_600 (+100 bytes over 210_500; the copy measures 210,598): the on-hold rule names the request-to-backlog hold it
+    // covers and the command that takes the label off (issue-workflow, the same section).
+    expect(bytes).toBeLessThanOrEqual(210_600);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

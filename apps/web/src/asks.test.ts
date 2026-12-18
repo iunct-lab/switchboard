@@ -8,7 +8,7 @@ import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
 import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
 import { asksInScope } from "./scope.ts";
-import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
+import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, BATCH_LABEL, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
   id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null,
@@ -426,6 +426,22 @@ test("batch lines and hidden asks", () => {
   // the Task logging in: its open stop is left out too, its other questions stay
   const mine = [ask({ id: "stop:task:tk_c|x||auth|", kind: "stop", state: "open", task: { id: "tk_c", title: "C" } }), ask({ id: "approval:tk_c:p1", kind: "approval", state: "open", task: { id: "tk_c", title: "C" } })];
   expect(hiddenByBatches(mine, [{ ...batch, asks: [], loggingIn: { taskId: "tk_c", title: "C" } }]).map((a) => a.id)).toEqual(["approval:tk_c:p1"]);
+});
+
+test("an AWS batch: its label, and its Task's stop shows once, on the batch", () => {
+  const batch: AskBatch = {
+    id: "batch:aws:claude",
+    kind: "aws",
+    runner: "claude",
+    asks: [{ askId: "stop:task:tk_d|aws sts||auth|", stopId: "stop:task:tk_d|aws sts||auth|", taskId: "tk_d", title: "D", workspaceId: "ws_1", op: "aws sts", at: Date.parse("2026-10-20T02:30:00Z") }],
+    loggingIn: null,
+    deviceAuth: null,
+    awsLogin: null,
+    awsCommand: true,
+  };
+  expect(BATCH_LABEL.aws).toBe("AWS セッションの切れ");
+  const asks = [ask({ id: "stop:task:tk_d|aws sts||auth|" }), ask({ id: "decision:y" })];
+  expect(hiddenByBatches(asks, [batch]).map((a) => a.id)).toEqual(["decision:y"]);
 });
 
 test("answerButtons: a scan notice is closed by 誤検知として閉じる only", () => {

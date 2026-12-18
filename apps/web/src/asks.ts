@@ -644,7 +644,7 @@ export function policyInput(form: PolicyForm | null): PolicyInput | undefined {
 
 /* ---------- batches ---------- */
 
-export const BATCH_LABEL: Record<AskBatch["kind"], string> = { sso: t(m.batchSso), deploy: t(m.batchDeploy) };
+export const BATCH_LABEL: Record<AskBatch["kind"], string> = { sso: t(m.batchSso), deploy: t(m.batchDeploy), aws: t(m.batchAws) };
 
 /** A batch's Task lines: the Task, its operation and when it stopped. */
 export const batchLines = (b: Pick<AskBatch, "asks">, now = Date.now()) => b.asks.map((a) => ({ taskId: a.taskId, text: `${a.title} — ${a.op} — ${jstClock(a.at, now)}` }));

@@ -250,7 +250,7 @@ export function investigateTitle(text: string): string {
  * instance develops Switchboard, else (`upstream` given) written out for the person to file upstream from their own account.
  * Only the app's own text goes through skillPathsFor; the error text is data and reaches the Task as it is.
  */
-export function buildInvestigatePrompt({ text, when, screen, upstream, runner = "claude" }: { text: string; when: Date; screen?: string; upstream?: { url: string | null }; runner?: RunnerId }): string {
+export function buildInvestigatePrompt({ text, when, screen, upstream, runner = "claude", auto }: { text: string; when: Date; screen?: string; upstream?: { url: string | null }; runner?: RunnerId; auto?: { what: string; at: number } }): string {
   const permanent = upstream
     ? `3. 恒久対策は、このインスタンスでは Issue にしない（Switchboard 自体の開発が off）。要望の文にまとめてこの会話に書き、利用者が自分のアカウントで出すよう案内する${upstream.url ? `（要望のフォーム: ${upstream.url}）` : ""}。この Task では Issue を作らず、実装もしない。`
     : "3. 恒久対策は .claude/skills/request-to-backlog/SKILL.md に従って要望 Issue にする。PR はその PBI の Task の実装で出す。この Task では実装しない。";
@@ -267,7 +267,12 @@ ${permanent}`, runner)}
 ${fenced(text)}
 
 ## 出典
-エラーの行の「調査を頼む」、${when.toISOString()}${screen ? `\n画面: ${screen.replace(/\s+/g, " ").trim()}` : ""}`;
+${auto ? `自動（${auto.what}、${new Date(auto.at).toISOString()}）` : `エラーの行の「調査を頼む」、${when.toISOString()}${screen ? `\n画面: ${screen.replace(/\s+/g, " ").trim()}` : ""}`}`;
+}
+
+/** The title of an investigation the daemon starts by itself (`autoInvestigate`); the button's is 「調査: 」, so the two tell apart. */
+export function autoInvestigateTitle(text: string): string {
+  return `調査（自動）: ${head40(text)}`;
 }
 
 /**

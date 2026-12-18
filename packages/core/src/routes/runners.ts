@@ -3,7 +3,7 @@ import type { Routes, ServerContext } from "../server/context.ts";
 import { RunnerCommandsError, runnerCommands } from "../server/runner-commands.ts";
 
 /** The routes under /api/runners. */
-export function runnersRoutes(sc: Pick<ServerContext, "adapters" | "db" | "runnerLogins" | "json" | "bad" | "loginTarget" | "logoutTarget" | "runnerCliEnv" | "loginExpired" | "loginCheck" | "loginCheckedAt" | "refreshLogins" | "cliUpdateState" | "requestCliRollback" | "strong">): Routes {
+export function runnersRoutes(sc: Pick<ServerContext, "adapters" | "db" | "runnerLogins" | "awsLogins" | "awsLoginTarget" | "json" | "bad" | "loginTarget" | "logoutTarget" | "runnerCliEnv" | "loginExpired" | "loginCheck" | "loginCheckedAt" | "refreshLogins" | "cliUpdateState" | "requestCliRollback" | "strong">): Routes {
   return {
     // Settings the UI can change. A saved default mode must be one the runner offers and must not skip
     // approvals (danger modes are a per-task choice, never a default — schedules run unattended on the default);
@@ -36,6 +36,23 @@ export function runnersRoutes(sc: Pick<ServerContext, "adapters" | "db" | "runne
       DELETE: (req) => {
         const v = sc.runnerLogins.cancel(req.params.id as RunnerId);
         return v ? sc.json(v) : sc.bad("no login in progress", 404);
+      },
+    },
+    // The AWS login of a Bedrock runner (the command saved in Settings, `bedrockLogin`). Its own relay, not the runner's
+    // login: the POST body and query never reach the command. GET reads the URL and code in progress; DELETE cancels.
+    "/api/runners/:id/aws-login": {
+      GET: (req) => {
+        const v = sc.awsLogins.get(req.params.id as RunnerId);
+        return v ? sc.json(v) : sc.bad("no AWS login in progress", 404);
+      },
+      POST: async (req) => {
+        const t = sc.awsLoginTarget(req.params.id ?? "");
+        if (!t) return sc.bad("no AWS login command is set", 404);
+        return sc.json(await sc.awsLogins.start(t.runner, t.argv, []));
+      },
+      DELETE: (req) => {
+        const v = sc.awsLogins.cancel(req.params.id as RunnerId);
+        return v ? sc.json(v) : sc.bad("no AWS login in progress", 404);
       },
     },
     // What the request and reply boxes offer after "/": read from the runner, kept in the daemon's memory.

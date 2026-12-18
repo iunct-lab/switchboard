@@ -1176,6 +1176,7 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .login-state { flex: 1 1 10em; }
 .login-bedrock { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 0; border-top: 1px solid var(--border, #e3e3e3); }
 .login-bedrock input { min-width: 0; width: 9em; }
+.aws-login-command input { flex: 1 1 100%; width: auto; }
 
 /* One-press replies under a stop: one line that never wraps (3 at most; the overflow scrolls sideways) and takes no height when empty */
 .preset-replies { flex: none; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow-x: auto; padding: 4px 0; }

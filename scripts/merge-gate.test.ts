@@ -1,6 +1,6 @@
 // test-reads: scripts/merge-gate.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ASK_KINDS, askQuestion, grantLines, bodySection, recheckWay, gatePaths, checksFromRuns, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, main, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, SECURITY_KINDS, readGitlabPr, readPr as readPrWith, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
+import { ASK_KINDS, askQuestion, grantLines, bodySection, RECHECK_WAY, gatePaths, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, main, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, SECURITY_KINDS, readGitlabPr, readPr as readPrWith, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
 import { VIEWPOINTS } from "./review-viewpoints";
 import { Db } from "../packages/core/src/db";
 import { mergeRecordsOf } from "../packages/core/src/merge-records";
@@ -198,7 +198,7 @@ describe("merge-gate judge", () => {
   });
 
   test("every PROTECTED pattern is covered above", () => {
-    expect(PROTECTED.length).toBe(14);
+    expect(PROTECTED.length).toBe(7);
   });
 
   test("a nested package.json is not protected", () => {
@@ -515,7 +515,7 @@ describe("security", () => {
     const moved = MOVED.includes(kind);
     const j = judge(base({ files: [{ path, additions: 1, deletions: 0 }] }), off);
     expect(j).toMatchObject({ verdict: "stop", impact: "large", ask: moved ? [] : [kind], recheck: moved ? [kind] : [] });
-    expect(j.reasons).toEqual([`${moved ? `[再チェック ${kind}]` : "[聞く]"} セキュリティ（${kind}）: ${path}${moved ? recheckWay(kind as never) : ""}`]);
+    expect(j.reasons).toEqual([`${moved ? `[再チェック ${kind}]` : "[聞く]"} セキュリティ（${kind}）: ${path}${moved ? RECHECK_WAY : ""}`]);
   });
 
   // a lock file is in a security group (the attacking review reads it) but stops nothing by itself: the person is not asked and no ruling is waited for
@@ -556,7 +556,7 @@ describe("security sub-kinds", () => {
   ] as const)("%s → %s: the reason names the group, recheck has it (moved by the owner)", (path, kind) => {
     const j = one(path);
     expect(j).toMatchObject({ verdict: "stop", impact: "large", ask: [], recheck: [kind] });
-    expect(j.reasons).toEqual([`[再チェック ${kind}] セキュリティ（${kind}）: ${path}${recheckWay(kind as never)}`]);
+    expect(j.reasons).toEqual([`[再チェック ${kind}] セキュリティ（${kind}）: ${path}${RECHECK_WAY}`]);
   });
 
   test.each([
@@ -783,7 +783,7 @@ describe("approved security sub-kind rechecks", () => {
   test.each([
     ["docs/design/secret-guard.md", "security:docs"],
   ] as const)("%s alone: [再チェック %s] stops, its mark of the head lifts it", (path, kind) => {
-    expect(marked([path], [])).toEqual({ verdict: "stop", impact: "large", reasons: [`[再チェック ${kind}] セキュリティ（${kind}）: ${path}${recheckWay(kind as never)}`], ask: [], recheck: [kind], required: [kind] });
+    expect(marked([path], [])).toEqual({ verdict: "stop", impact: "large", reasons: [`[再チェック ${kind}] セキュリティ（${kind}）: ${path}${RECHECK_WAY}`], ask: [], recheck: [kind], required: [kind] });
     expect(marked([path], [kind])).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [], required: [kind] });
     // another kind's mark does not lift it
     expect(marked([path], ["responsibility"]).verdict).toBe("stop");
@@ -817,7 +817,7 @@ describe("gate-support", () => {
     expect(marked(SUPPORT, [])).toEqual({
       verdict: "stop",
       impact: "large",
-      reasons: [`[再チェック security:gate-support] セキュリティ（security:gate-support）: ${SUPPORT.join(", ")}${recheckWay("security:gate-support")}`],
+      reasons: [`[再チェック security:gate-support] セキュリティ（security:gate-support）: ${SUPPORT.join(", ")}${RECHECK_WAY}`],
       ask: [],
       recheck: ["security:gate-support"],
       required: ["security:gate-support"],
@@ -1006,7 +1006,7 @@ describe("recheck", () => {
     expect(marked(files, ["responsibility"])).toEqual({
       verdict: "stop",
       impact: "large",
-      reasons: [`[再チェック security:docs] セキュリティ（security:docs）: docs/design/secret-guard.md${recheckWay("security:docs")}`],
+      reasons: [`[再チェック security:docs] セキュリティ（security:docs）: docs/design/secret-guard.md${RECHECK_WAY}`],
       ask: [],
       recheck: ["security:docs"],
       required: ["security:docs", "responsibility"],
@@ -1677,17 +1677,6 @@ describe("merge-gate readPr", () => {
         return run(a);
       })).rejects.toThrow("gh api graphql failed");
     });
-  });
-
-  test("checksFromRuns: the newest run per workflow; not completed is 未完了; the conclusion upper-cased", () => {
-    expect(checksFromRuns([
-      { id: 1, name: "CI", status: "completed", conclusion: "success", created_at: "2026-09-24T12:00:00Z" },
-      { id: 2, name: "CI", status: "queued", conclusion: null, created_at: "2026-09-24T13:00:00Z" }, // a later run just started
-      { id: 3, name: "release", status: "completed", conclusion: "skipped", created_at: "2026-09-24T12:00:00Z" },
-    ])).toEqual([{ name: "CI", conclusion: "" }, { name: "release", conclusion: "SKIPPED" }]);
-    expect(judge({ files: [], checks: checksFromRuns([{ id: 1, name: "CI", status: "completed", conclusion: "failure", created_at: "x" }]), mergeState: "CLEAN", reviewed: true }, { allowLarge: false }).reasons)
-      .toEqual(["CI のチェック CI が FAILURE"]);
-    expect(checksFromRuns([])).toEqual([]);
   });
 
   describe("local CI in place of an Actions CI that never started or never ran", () => {

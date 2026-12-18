@@ -14,6 +14,15 @@ export interface RunnerLoginView {
   error?: string;
 }
 
+/** The daemon's AWS login of a Bedrock runner (packages/core/src/runnerlogin.ts, the same relay; the command is never in it). */
+export interface AwsLoginView {
+  runner: string;
+  state: "waiting" | "done" | "failed";
+  url?: string;
+  code?: string;
+  error?: string;
+}
+
 /** The daemon's `gh auth status` (mirrors packages/core/src/github-login.ts). */
 export interface GithubStatus {
   /** `missing`: no gh on the daemon's machine, so no login to offer. */
@@ -91,6 +100,10 @@ export const daemonApi = {
   runnerLoginState: (runner: string) => req<RunnerLoginView>(loginPath(runner)),
   runnerLoginCode: (runner: string, code: string) => req<RunnerLoginView>(`/api/runners/${runner}/login/code`, { method: "POST", body: JSON.stringify({ code }) }),
   runnerLoginCancel: (runner: string) => req<RunnerLoginView>(loginPath(runner), { method: "DELETE" }),
+  /** The AWS login of a Bedrock runner: runs the command saved in Settings (`bedrockLogin`) and relays its URL and code. */
+  awsLogin: (runner: string) => req<AwsLoginView>(`/api/runners/${runner}/aws-login`, { method: "POST" }),
+  awsLoginState: (runner: string) => req<AwsLoginView>(`/api/runners/${runner}/aws-login`),
+  awsLoginCancel: (runner: string) => req<AwsLoginView>(`/api/runners/${runner}/aws-login`, { method: "DELETE" }),
   /** The host CLIs' versions and the record of what was put in, kept out or put back (read when Settings opens and after a rollback, not polled). */
   cliUpdates: () => req<CliUpdateState>("/api/runners/updates"),
   /** Puts the CLI back to the version before the current one; `waiting` = a Task runs, so it is done when none does. */

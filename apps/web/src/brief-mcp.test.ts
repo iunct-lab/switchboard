@@ -54,3 +54,19 @@ test("Brief: セッション shows the whole session id with a copy button, and 
   const none = brief({ ...task, runnerSessionId: null }, []);
   expect(none).toMatch(/<span>セッション<\/span><span><span class="mono"[^>]*>—<\/span><\/span>/);
 });
+
+test("Brief: セッション of a Cloud task shows the whole cloud session id with a copy button", () => {
+  const id = "session_0123456789abcdefghijklmnopqr";
+  expect(id.length).toBe(36);
+  const cloud = { ...task, executionMode: "cloud" as const, runnerSessionId: null, cloudSession: { id, url: `https://claude.ai/code/${id}` } };
+  const html = brief(cloud, []);
+  expect(html).toMatch(new RegExp(`<span>セッション</span><span><span class="mono"[^>]*>${id}</span> <button[^>]*class="ghost copy"`));
+  expect(html).not.toContain("…</span> <button");
+});
+
+test("Brief: セッション of a Cloud task with no cloud session shows 未確認 and no copy button", () => {
+  const cloud = { ...task, executionMode: "cloud" as const, runnerSessionId: null, cloudSession: null };
+  const html = brief(cloud, []);
+  expect(html).toMatch(/<span>セッション<\/span><span><span class="mono"[^>]*>未確認<\/span><\/span>/);
+  expect(html).not.toMatch(/未確認<\/span> <button[^>]*class="ghost copy"/);
+});

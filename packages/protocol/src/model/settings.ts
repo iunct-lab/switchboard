@@ -84,6 +84,13 @@ export const TitlesSettings = z.object({ auto: z.boolean().default(true) }).pref
 export type TitlesSettings = z.infer<typeof TitlesSettings>;
 
 /**
+ * Start an investigation Task by itself when an error the daemon reads is new. Off by default. `since` = when it was switched
+ * on (an error before it is not picked up); `seenAt` = the last error the daemon has handled. Only `enabled` is sent by PATCH.
+ */
+export const AutoInvestigate = z.object({ enabled: z.boolean().default(false), since: z.number().nullable().default(null), seenAt: z.number().nullable().default(null) }).prefault({});
+export type AutoInvestigate = z.infer<typeof AutoInvestigate>;
+
+/**
  * The kinds of Task that start by themselves: the feedback modes (`FeedbackInput.mode`) and the backlog stages
  * (`BacklogAction`), under their own names.
  */
@@ -357,6 +364,8 @@ export const Settings = z.object({
   developSelf: z.boolean().default(true),
   /** 頼んだ仕事の終わりで、待ちを記録せずに止まった Task を続ける（`resumeUnwaitedJobs`）. false: a Task that stopped without a wait on its job stays stopped. */
   jobEndResume: z.boolean().default(true),
+  /** Start an investigation Task by itself on a new error (`autoInvestigate`). Off by default. */
+  autoInvestigate: AutoInvestigate,
   /** Whether the implementation of a Ready PBI with one Task starts alternately under the drive process (p4-drive) and the pipeline (p0-pipeline), one each in turn. false: every start is the pipeline. Chosen in `startStage` only. */
   alternateDrive: z.boolean().default(false),
   /** LLM runner suggestions. Off by default: switching it on spends the runner's quota on every task creation. */
@@ -399,6 +408,12 @@ export const Settings = z.object({
    * what the user chose is saved: no key, no profile; the CLI reads AWS credentials its own way (docs/design/bedrock.md).
    */
   bedrock: z.record(z.string(), z.object({ region: z.string() })).default({}),
+  /**
+   * runner → the AWS login command for its Bedrock, one line (the command and its arguments, e.g. with a `--profile <name>`), as the person wrote
+   * it. The daemon splits it on whitespace and runs it with no shell, so only a plain command with arguments works. Absent =
+   * no login button on the screen. No default command is shipped.
+   */
+  bedrockLogin: z.record(z.string(), z.string()).default({}),
   /** model → price (USD / 1M tokens) over pricing.json's row of the same model; read on every use, no restart. */
   prices: z.record(z.string(), SettingsPrice).default({}),
   /**
@@ -478,6 +493,8 @@ export const SettingsPatch = z.object({
   remedies: z.record(RemedyKey, RemedyOp.nullable()).nullable().optional(),
   /** null = back to the runner's own login. */
   bedrock: z.record(z.string(), z.object({ region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/) }).nullable()).nullable().optional(),
+  /** runner → the one-line AWS login command (see `Settings.bedrockLogin`); null or blank = removed. */
+  bedrockLogin: z.record(z.string(), z.string().max(500).regex(/^[^\r\n]*$/).nullable()).nullable().optional(),
   /** The whole list per runner; null = back to the adapter's bundled list. */
   models: z.record(z.string(), z.array(ModelOption).nullable()).nullable().optional(),
   /**
@@ -489,6 +506,8 @@ export const SettingsPatch = z.object({
   shadowRunner: RunnerId.nullable().optional(),
   developSelf: z.boolean().nullable().optional(),
   jobEndResume: z.boolean().nullable().optional(),
+  /** Only `enabled` can be sent: `since` and `seenAt` are set by the daemon. Turning it on sets `since` to now. */
+  autoInvestigate: z.object({ enabled: z.boolean() }).strict().nullable().optional(),
   alternateDrive: z.boolean().nullable().optional(),
   /** Partial: `{ outbound: { classifierLog: true } }` leaves the other value alone. */
   outbound: z.object({ classifierLog: z.boolean(), runnerTelemetry: z.boolean() }).partial().nullable().optional(),
