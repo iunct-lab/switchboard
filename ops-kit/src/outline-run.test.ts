@@ -1,9 +1,9 @@
 // test-reads: ops-kit/src/fixtures/outline/repo-other/
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildOutline, type BuildOptions, runnerCommand, runOutlineBuild } from "./outline-run.ts";
+import { appendRunnerUsage, buildOutline, type BuildOptions, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
 import type { UnitRun } from "./outline-facts.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures/outline/repo-other");
@@ -252,5 +252,64 @@ describe("outline build", () => {
     expect(claude).not.toContain("Write");
     const withModel = runnerCommand("claude", "/checkout", "/tmp/out.json", "sonnet-x").argv;
     expect(withModel[withModel.indexOf("--model") + 1]).toBe("sonnet-x");
+  });
+
+  test("usage: codex's --json and claude's JSON output are asked for; each call's usage lines go to the usage file, its result's to the answer", async () => {
+    expect(runnerCommand("codex", "/checkout", "/tmp/out.json").argv).toContain("--json");
+    const claudeArgv = runnerCommand("claude", "/checkout", "/tmp/out.json").argv;
+    expect(claudeArgv[claudeArgv.indexOf("--output-format") + 1]).toBe("json");
+
+    const dir = mkdtempSync(join(tmpdir(), "outline-run.usage."));
+    const usage = join(dir, "claude.jsonl");
+    const result = { type: "result", subtype: "success", result: "the answer", modelUsage: { "claude-opus-5": { inputTokens: 7, outputTokens: 2 } } };
+    // claude: the JSON object's `result` line is the usage; other lines (and a non-JSON stdout) add nothing
+    appendRunnerUsage("claude", JSON.stringify(result) + "\n", usage);
+    appendRunnerUsage("claude", "not json", usage);
+    expect(readFileSync(usage, "utf8")).toBe(JSON.stringify(result) + "\n");
+    // codex: the turn lines, each with the model the call was given; events of other kinds add nothing
+    const codexUsage = join(dir, "codex.jsonl");
+    const turn = { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 2 } };
+    appendRunnerUsage("codex", [JSON.stringify({ type: "thread.started" }), JSON.stringify(turn), "junk", JSON.stringify(turn)].join("\n"), codexUsage, "gpt-5-nano");
+    expect(readFileSync(codexUsage, "utf8").trim().split("\n").map((l) => JSON.parse(l))).toEqual([{ ...turn, model: "gpt-5-nano" }, { ...turn, model: "gpt-5-nano" }]);
+    appendRunnerUsage("codex", JSON.stringify(turn), codexUsage);
+    expect(JSON.parse(readFileSync(codexUsage, "utf8").trim().split("\n").at(-1)!)).toEqual(turn);
+
+    // a call that exits non-zero still keeps the usage it printed (before the exit code is read); no answer is made from it
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '${JSON.stringify(result)}'\nexit 1\n`);
+    chmodSync(join(bin, "claude"), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}:${savedPath}`;
+    try {
+      const failedUsage = join(dir, "failed.jsonl");
+      await expect(runPrompt("claude", "prompt", dir, join(dir, "answer.out"), undefined, failedUsage)).rejects.toThrow("終了コード 1");
+      expect(readFileSync(failedUsage, "utf8")).toBe(JSON.stringify(result) + "\n");
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("usage: outline build --usage reaches the runner's calls (no injected run): each call that ran leaves its usage line", async () => {
+    const repo = makeRepo(FILES);
+    const state = mkdtempSync(join(tmpdir(), "outline-run.state."));
+    const usage = join(state, "claude.jsonl");
+    const result = { type: "result", subtype: "success", result: "not an answer", modelUsage: { "claude-opus-5": { inputTokens: 3, outputTokens: 1 } } };
+    const bin = join(state, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '${JSON.stringify(result)}'\n`);
+    chmodSync(join(bin, "claude"), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}:${savedPath}`;
+    try {
+      await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(state, "page.html"), "--state", join(state, "s"), "--runner", "claude", "--usage", usage], io().io);
+      const lines = readFileSync(usage, "utf8").trim().split("\n");
+      expect(lines.length).toBeGreaterThan(0);
+      for (const l of lines) expect(JSON.parse(l)).toEqual(result);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(state, { recursive: true, force: true });
+    }
   });
 });

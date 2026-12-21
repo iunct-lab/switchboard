@@ -8,8 +8,7 @@ import { CODEX_MODELS } from "../packages/adapters/codex/src/index.ts";
 import { Database } from "bun:sqlite";
 import { loadPricing } from "../packages/core/src/pricing.ts";
 import { hostReaders, SHIPPED_HIDDEN_MODELS, type Readers } from "../packages/core/src/model-catalog.ts";
-import { checkModels, listedModels, classifyUnpriced, compareModels, hiddenModels, KINDS, requestFor, settingsPrices, unpricedLedgerNames, unpricedListed, type Report } from "./check-models";
-import { alreadyFiled } from "./file-request";
+import { checkModels, listedModels, classifyUnpriced, compareModels, hiddenModels, settingsPrices, unpricedLedgerNames, unpricedListed } from "./check-models";
 
 // An excerpt of codex-cli 0.159.2's `debug models --bundled`.
 const CODEX_JSON = JSON.stringify({
@@ -67,10 +66,6 @@ describe("check-models", () => {
     const r = await checkModels(sources({ claude, codex }, table));
     expect(r.code).toBe(1);
     expect(r.lines[0]).toBe("claude 価格表未整備: claude-sonnet-5-5");
-    // the price table needs no CLI: a missing claude still files its 価格表未整備 (exit 2), and nothing else for claude
-    const missing = await checkModels(sources({ claude: async () => null, codex }, table));
-    expect(missing.code).toBe(2);
-    expect(requestFor(missing, SOURCE)!.title).toBe("モデル一覧のズレ: claude 価格表未整備 claude-sonnet-5-5");
   });
 
   test("unpriced ledger names are classified", () => {
@@ -196,67 +191,6 @@ describe("check-models", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  const SOURCE = { date: "2026-09-30", versions: ["claude 2.1.285 (Claude Code)", "codex 0.159.2"] };
-  const drift = (findings: Report["findings"]): Report => ({ lines: ["codex unseen: gpt-6.1-sol"], code: 1, findings });
-
-  test("the request's fixes are the kinds the script reports, all on the settings screen; none is a CLI update", () => {
-    expect(KINDS).toEqual(["stale", "unseen", "価格表未整備"]);
-    const req = requestFor(drift([{ runner: "claude", kind: "unseen", ids: ["claude-opus-6"] }]), SOURCE)!;
-    expect(req.body.split("\n").filter((l) => l.startsWith("- `")).map((l) => l.slice(3, l.indexOf("`", 3)))).toEqual([...KINDS]);
-    expect(req.body).not.toContain("CLI を更新");
-    expect(req.body).toContain("`unseen`: 設定画面の「ランナー」のまとまりの、そのランナーの「モデルの選択肢」で「CLI の表を読む」を押し"); // the fix is on the screen, no REVIEWED
-    expect(req.body).not.toContain("REVIEWED");
-  });
-
-  test("the 出典 says 誰の言葉: 定期の検査", () => {
-    expect(requestFor(drift([{ runner: "codex", kind: "unseen", ids: ["gpt-7"] }]), SOURCE)!.body).toContain("## 出典\n- 誰の言葉: 定期の検査\n");
-  });
-
-  test("no request without drift", () => {
-    expect(requestFor({ lines: ["claude: ズレなし（21 件）"], code: 0, findings: [] }, SOURCE)).toBeNull();
-    expect(requestFor({ lines: ["claude: 判定できなかった（CLI が PATH に無い）"], code: 2, findings: [] }, SOURCE)).toBeNull();
-  });
-
-  test("a runner that cannot be read does not hold back the other runner's drift", () => {
-    const req = requestFor({ lines: ["claude: 判定できなかった（モデル表が 0 件。CLI の形式が変わった）", "codex unseen: gpt-7"], code: 2, findings: [{ runner: "codex", kind: "unseen", ids: ["gpt-7"] }] }, SOURCE)!;
-    expect(req.title).toBe("モデル一覧のズレ: codex unseen gpt-7");
-    expect(req.body).toContain("claude: 判定できなかった");
-  });
-
-  test("request title is stable", () => {
-    const a = requestFor(drift([
-      { runner: "codex", kind: "unseen", ids: ["gpt-7", "gpt-6.1-sol"] },
-      { runner: "claude", kind: "価格表未整備", ids: ["claude-opus-6"] },
-      { runner: "claude", kind: "stale", ids: ["claude-opus-5-4"] },
-    ]), SOURCE)!;
-    const b = requestFor(drift([
-      { runner: "claude", kind: "stale", ids: ["claude-opus-5-4"] },
-      { runner: "claude", kind: "価格表未整備", ids: ["claude-opus-6"] },
-      { runner: "codex", kind: "unseen", ids: ["gpt-6.1-sol", "gpt-7"] },
-    ]), { date: "2026-10-01", versions: [] })!;
-    expect(a.title).toBe("モデル一覧のズレ: claude stale claude-opus-5-4 / claude 価格表未整備 claude-opus-6 / codex unseen gpt-6.1-sol,gpt-7");
-    expect(b.title).toBe(a.title);
-    expect(a.body).toMatch(/^## 要望\n/m);
-    expect(a.body).toContain("codex unseen: gpt-6.1-sol");
-    expect(a.body).toMatch(/^## 出典\n- 誰の言葉: 定期の検査\n`bun scripts\/check-models.ts --file-request`（定期実行） \/ 2026-09-30 \/ claude 2.1.285 \(Claude Code\) \/ codex 0.159.2$/m);
-  });
-
-  test("a long request title is cut to 256 characters and stays stable", () => {
-    const ids = Array.from({ length: 40 }, (_, i) => `gpt-7-model-${i}`);
-    const a = requestFor(drift([{ runner: "codex", kind: "unseen", ids }]), SOURCE)!.title;
-    const b = requestFor(drift([{ runner: "codex", kind: "unseen", ids: [...ids].reverse() }]), SOURCE)!.title;
-    const c = requestFor(drift([{ runner: "codex", kind: "unseen", ids: [...ids, "gpt-7-model-99"] }]), SOURCE)!.title;
-    expect(a.length).toBeLessThanOrEqual(256);
-    expect(b).toBe(a);
-    expect(c).not.toBe(a);
-  });
-
-  test("already filed request is detected", () => {
-    const title = requestFor(drift([{ runner: "codex", kind: "unseen", ids: ["gpt-6.1-sol"] }]), SOURCE)!.title;
-    expect(alreadyFiled(title, [{ ref: "#601", title: "モデル一覧の設定化" }, { ref: "#750", title }])).toBe("#750");
-    expect(alreadyFiled(title, [{ ref: "#751", title: `${title} / codex unseen gpt-7` }])).toBeNull();
   });
 
   describe("with fake CLIs on PATH", () => {

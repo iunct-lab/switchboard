@@ -17,14 +17,11 @@
  *                                  past ledger rows cannot be fixed, so they do not change the exit code
  * Exit 0 = no drift / 1 = drift / 2 = cannot tell (a CLI is missing, or its table read as empty = its format changed).
  *
- * --file-request (the daily schedule, docs/design/check-models.md): when there is drift also file a request Issue
- * (type:request) through scripts/setup/request_issue.sh, unless an open request has the same title (the same drift).
- * The exit code is the same with or without it. A runner whose CLI cannot be read files no stale / unseen for itself (a
- * changed CLI format is this script's to fix), but its 価格表未整備 (which needs no CLI) and the other runner's drift
- * are still filed.
+ * Drift is fixed on the settings screen, not in code, so the script files no request for it: the daily schedule
+ * reports the output (docs/design/check-models.md). Exit 2 is the one case that needs a code change (this script's
+ * reading of a CLI); the schedule's agent looks into it.
  */
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -35,7 +32,6 @@ import { CODEX_MODELS } from "../packages/adapters/codex/src/index.ts";
 import { claudeCatalog, codexCatalog, hostReaders, SHIPPED_HIDDEN_MODELS, type Readers } from "../packages/core/src/model-catalog.ts";
 import { loadPricing, resolveModel } from "../packages/core/src/pricing.ts";
 import { readBuiltinModel } from "../packages/core/src/model-id.ts";
-import { fileRequest } from "./file-request";
 
 export type Runner = "claude" | "codex";
 
@@ -142,8 +138,8 @@ export function hostSources(): Sources {
   return { read: hostReaders(), pricing, dbPath: join(HOME, "switchboard.db") };
 }
 
-/** One kind of drift for one runner. The order of KINDS is the order in a request's title. */
-export const KINDS = ["stale", "unseen", "価格表未整備"] as const;
+/** One kind of drift for one runner. */
+const KINDS = ["stale", "unseen", "価格表未整備"] as const;
 export interface Finding {
   runner: Runner;
   kind: (typeof KINDS)[number];
@@ -219,67 +215,8 @@ export async function checkModels(src: Sources = hostSources()): Promise<Report>
   return { lines, code, findings };
 }
 
-const TITLE_MAX = 256;
-
-/**
- * The request Issue for a drift, or null when there is none. The title is built from the findings sorted by runner,
- * kind and id, so the same drift always gets the same title — that is what alreadyFiled compares.
- */
-export function requestFor(report: Report, source: { date: string; versions: string[] }): { title: string; body: string } | null {
-  if (report.findings.length === 0) return null;
-  const sorted = report.findings
-    .map((f) => ({ ...f, ids: [...f.ids].sort() }))
-    .sort((a, b) => a.runner.localeCompare(b.runner) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind));
-  const full = `モデル一覧のズレ: ${sorted.map((f) => `${f.runner} ${f.kind} ${f.ids.join(",")}`).join(" / ")}`;
-  // GitHub refuses titles over 256 characters. A long one is cut and keeps a hash of the whole, so it stays stable (sha1, not Bun.hash, whose output may change with Bun).
-  const title = full.length <= TITLE_MAX ? full : `${full.slice(0, TITLE_MAX - 12)} … ${createHash("sha1").update(full).digest("hex").slice(0, 8)}`;
-  const body = [
-    "## 要望",
-    "インストール済みの CLI のモデル表と、Switchboard のモデル一覧・価格表がずれています。一覧を見直してください。",
-    "",
-    "```",
-    ...report.lines,
-    "```",
-    "",
-    "直し方（docs/design/check-models.md）:",
-    "- `stale`: 設定画面の「ランナー」のまとまりの、そのランナーの「モデルの選択肢」で古い / 誤った ID を外す・直す（保存していないランナーの一覧は同梱の `CLAUDE_MODELS` / `CODEX_MODELS`。設定画面で直すとその一覧が保存される）",
-    "- `unseen`: 設定画面の「ランナー」のまとまりの、そのランナーの「モデルの選択肢」で「CLI の表を読む」を押し、候補を「足す」か「載せない」を選ぶ（PR は要らない。次の実行で設定を読む）",
-    "- `価格表未整備`: 設定画面の「モデルの価格」で公式の価格を入れる（`pricing.json` の PR は要らない。次の実行で設定の価格を読む）",
-    "",
-    "## 出典",
-    "- 誰の言葉: 定期の検査",
-    `\`bun scripts/check-models.ts --file-request\`（定期実行） / ${source.date} / ${source.versions.join(" / ")}`,
-  ].join("\n");
-  return { title, body };
-}
-
-async function run(cmd: string[]): Promise<{ out: string; code: number }> {
-  const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "inherit" });
-  const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
-  return { out, code };
-}
-
-async function fileRequestFor(report: Report): Promise<void> {
-  const versions: string[] = [];
-  for (const bin of ["claude", "codex"]) {
-    const v = Bun.which(bin) ? (await run([bin, "--version"])).out.trim() : "";
-    versions.push(v ? `${bin} ${v.replace(new RegExp(`^${bin}(-cli)?\\s*`, "i"), "")}` : `${bin} なし`);
-  }
-  const req = requestFor(report, { date: new Date().toISOString().slice(0, 10), versions });
-  if (!req) return;
-  const r = await fileRequest(req);
-  if ("open" in r) console.log(`要望: 既存 ${r.open}（起票しない）`);
-}
-
 if (import.meta.main) {
   const report = await checkModels();
   for (const l of report.lines) console.log(l);
-  if (process.argv.includes("--file-request") && report.findings.length > 0) {
-    try {
-      await fileRequestFor(report);
-    } catch (e) {
-      console.log(`要望: 起票できなかった（${(e as Error).message}）`);
-    }
-  }
   process.exit(report.code);
 }

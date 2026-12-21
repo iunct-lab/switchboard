@@ -8,7 +8,7 @@
  * The runner only reads: codex in its read-only sandbox, claude with only the tools Read, Grep and Glob. A unit's answer is kept
  * (outline-facts.ts), so a unit whose file did not change is not asked again.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { OutlineConfig, ownerName } from "./config.ts";
@@ -35,27 +35,53 @@ const isolationEnv = (runner: Reviewer): Record<string, string> =>
 
 /**
  * The command of a runner that only reads: codex in its read-only sandbox (the answer goes to `outFile` with `-o`), claude with
- * only the tools Read, Grep and Glob (its answer is its standard output). The same isolation as a review (`REVIEWER_ISOLATION`):
+ * only the tools Read, Grep and Glob (its answer is the `result` of its JSON standard output). The same isolation as a review (`REVIEWER_ISOLATION`):
  * not the checkout's own rules, not the user's memory, MCP servers or plugins. `model` is passed when it is given.
+ * Codex prints its events as JSON lines (`--json`), which carry the usage of each call.
  */
 export function runnerCommand(runner: Reviewer, cwd: string, outFile: string, model?: string): { argv: string[]; env: Record<string, string> } {
   const iso = REVIEWER_ISOLATION[runner];
   if (runner === "codex") {
     return {
-      argv: ["codex", "exec", "--skip-git-repo-check", ...iso.args, ...(model ? ["-m", model] : []), "-s", "read-only", "-C", cwd, "-o", outFile, "-"],
+      argv: ["codex", "exec", "--skip-git-repo-check", ...iso.args, "--json", ...(model ? ["-m", model] : []), "-s", "read-only", "-C", cwd, "-o", outFile, "-"],
       env: isolationEnv(runner),
     };
   }
   // `--tools` is what the session has at all (not only what it may run without asking), and `dontAsk` refuses anything
   // else, so neither the user's nor the checkout's settings can widen it.
-  return { argv: ["claude", "-p", ...(model ? ["--model", model] : []), "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", ...iso.args], env: isolationEnv(runner) };
+  return { argv: ["claude", "-p", "--output-format", "json", ...(model ? ["--model", model] : []), "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", ...iso.args], env: isolationEnv(runner) };
+}
+
+/**
+ * Adds the usage of one call to `usageFile`, as one write (calls that run together do not mix their lines): claude's `result`
+ * line of its JSON output; codex's `turn.completed` lines, each with the `model` the call was given. Nothing readable adds nothing.
+ */
+export function appendRunnerUsage(runner: Reviewer, stdout: string, usageFile: string, model?: string): void {
+  const lines: string[] = [];
+  const events = runner === "claude" ? [parseJsonObject(stdout.trim())] : stdout.split("\n").map((l) => parseJsonObject(l.trim()));
+  for (const e of events) {
+    if (!e) continue;
+    if (runner === "claude" && e.type === "result") lines.push(JSON.stringify(e));
+    if (runner === "codex" && e.type === "turn.completed") lines.push(JSON.stringify(model ? { ...e, model } : e));
+  }
+  if (lines.length) appendFileSync(usageFile, lines.join("\n") + "\n");
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Asks a runner for one prompt and returns its answer. The run takes a memory-only heavy slot (`ops-kit heavy --memory-only`)
- * and is cut when it is silent (`ops-kit idle-run`). Exit non-zero, or a silence cut, is an error.
+ * and is cut when it is silent (`ops-kit idle-run`). The call's usage is added to `usageFile` (if given) before the exit code is
+ * read, so a call that failed keeps what it used. Exit non-zero, or a silence cut, is an error.
  */
-export async function runPrompt(runner: Reviewer, prompt: string, cwd: string, outFile: string, model?: string): Promise<string> {
+export async function runPrompt(runner: Reviewer, prompt: string, cwd: string, outFile: string, model?: string, usageFile?: string): Promise<string> {
   const promptFile = `${outFile}.prompt`;
   writeFileSync(promptFile, prompt);
   const { argv, env } = runnerCommand(runner, cwd, outFile, model);
@@ -65,19 +91,24 @@ export async function runPrompt(runner: Reviewer, prompt: string, cwd: string, o
     () => runIdle(argv, { idleSeconds: IDLE_SECONDS, cwd, env: { ...processEnv(), ...env }, stdin: { file: promptFile }, onData: (c, s) => { if (s === "stdout") stdout.push(c); } }),
     { memoryOnly: true },
   );
+  if (usageFile) appendRunnerUsage(runner, stdout.join(""), usageFile, model);
   if (r.idleKilled) throw new Error(IDLE_KILLED_LINE(IDLE_SECONDS));
   if (r.code !== 0) throw new Error(`${argv[0]} が終了コード ${r.code} で終わった`);
-  if (runner === "claude") writeFileSync(outFile, stdout.join(""));
+  if (runner === "claude") {
+    const answer = parseJsonObject(stdout.join("").trim());
+    if (typeof answer?.result !== "string") throw new Error("claude の出力に答え（result）が無い");
+    writeFileSync(outFile, answer.result);
+  }
   if (!existsSync(outFile)) throw new Error(`${runner} の答えが ${outFile} に無い`);
   return readFileSync(outFile, "utf8");
 }
 
-/** The runner of a build: `runPrompt` with a folder for each answer (removed after it is read). */
-export function runnerRun(runner: Reviewer, cwd: string, model?: string): UnitRun {
+/** The runner of a build: `runPrompt` with a folder for each answer (removed after it is read); each call's usage goes to `usage` when given. */
+export function runnerRun(runner: Reviewer, cwd: string, model?: string, usage?: string): UnitRun {
   return async (prompt) => {
     const work = mkdtempSync(join(tmpdir(), "outline.answer."));
     try {
-      return await runPrompt(runner, prompt, cwd, join(work, "answer.out"), model);
+      return await runPrompt(runner, prompt, cwd, join(work, "answer.out"), model, usage);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
@@ -98,6 +129,8 @@ export type BuildOptions = {
   model?: string;
   stateDir: string;
   out: string;
+  /** Where each runner call's usage is added (`appendRunnerUsage`); omitted, nothing is written (a run from a terminal). */
+  usage?: string;
   attach: boolean;
   fresh?: boolean;
   run?: UnitRun;
@@ -189,7 +222,7 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
     const architecturePath = cfg.architecture ? resolve(checkout, cfg.architecture) : undefined;
     const architectureHtml = architecturePath && existsSync(architecturePath) ? readFileSync(architecturePath, "utf8") : undefined;
     mkdirSync(o.stateDir, { recursive: true });
-    const ask = o.run ?? runnerRun(o.runner, checkout, o.model ?? cfg.model);
+    const ask = o.run ?? runnerRun(o.runner, checkout, o.model ?? cfg.model, o.usage);
 
     const units = distinctUnits(skeleton);
     const results = new Map<string, UnitResult>();
@@ -267,8 +300,8 @@ export function defaultStateDir(repo: string, home = homedir()): string {
 }
 
 const BUILD_USAGE =
-  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--attach] [--fresh] [--no-prior]";
-const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state"]);
+  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--attach] [--fresh] [--no-prior]";
+const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state", "--usage"]);
 const SWITCH_FLAGS = new Set(["--attach", "--fresh", "--no-prior"]);
 
 /**
@@ -308,6 +341,7 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       model: flags.get("--model"),
       stateDir,
       out: resolve(out),
+      usage: flags.get("--usage"),
       attach: switches.has("--attach"),
       fresh: switches.has("--fresh"),
       prior: !switches.has("--no-prior"),
