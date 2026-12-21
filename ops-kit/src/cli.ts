@@ -36,6 +36,9 @@ import { realDepsCheckDeps } from "./deps-check-io.ts";
 import { check, spawnRun, sync, withStaleNote } from "./public-sync.ts";
 import { wordCheck } from "./word-check.ts";
 import { runFileSize } from "./file-size.ts";
+import { runOutline } from "./outline.ts";
+import { runOutlineBuild } from "./outline-run.ts";
+import { runOutlineCompare } from "./outline-compare.ts";
 import { formatHotspots, gitHotspots, hotspotsJson, sharedCandidates, sharedMarks, storedNamed } from "./hotspots.ts";
 import { checkRequestBody, createRequest } from "./request.ts";
 import { scanIssues } from "./scan.ts";
@@ -62,6 +65,13 @@ const FILE_SIZE_USAGE = `  file-size
       設定の fileSize（ops.config.json）の roots の下で extensions の拡張子のファイルの行数を数え、sourceLimit（ソース）・testLimit（テスト。名前に .test. か .spec. がある、_test.<拡張子> で終わる、test_ で始まる）を超えたものと、fileSize.stillOver（上限を超えたまま残すファイルの行数）との違いを warning: file-size: の行で出す。stillOver は下がるだけ: base（FILE_SIZE_BASE_REF、無ければ origin/HEAD、無ければ origin/main）の ops.config.json の一覧と比べ、足す・上げるを警告する（base に ops.config.json か fileSize が無ければ空の一覧と比べる）。FILE_SIZE_BASE_LIST（JSON）があればそれと比べる。警告だけで止めない（exit 0）
       base を読めない・その一覧が JSON でない・FILE_SIZE_BASE_LIST が形の違う JSON のときは理由を 1 行出して exit 1。設定が無ければ skipped の 1 行で exit 0。設定が OPS_KIT_CONFIG から来たとき（チェックアウトに ops.config.json が無い）は base と比べず、そう 1 行出して exit 0。exit 2 = 設定が読めない・roots が読めない
 `;
+
+const OUTLINE_USAGE = `  outline compare <stateA> <stateB> [--gold <file>]
+      2 回の outline build の --state の units（確かめ済みの事実）を、事実の鍵（書き込みは <ファイル>#<行き先>、設定は <ファイル>#<鍵>）で比べ、題のある節は同じファイルの中で同じ題か行の差が 3 以内のものを 1 対 1 に対応づけて比べ、種類ごとに両方にある数・どちらかにある数・一致率を出す。--gold は手で作った答え（{"<ファイル>": {"req": [[行き先, 行], …], "opt": […]}}）と比べ、req の行き先が無い漏れと、req も opt も無いのに書き込みがある誤りを数えて名指す。数字だけを出し exit は 0（読めなければ 2）
+  outline render --skeleton <file> --counts <dir> --out <file.html> [--sha <sha>] [--at <ISO 8601>]
+      骨組み（--skeleton の JSON: 範囲ごとの入口の列挙）と数え上げの結果（--counts の dir の範囲ごとの <範囲の id>.json）から、全体像の HTML を 1 ファイルで書く（構成・受け取り場所ごとの数・アウトプットの一覧・設定・生成の記録の 5 章）。骨組みの入口（画面の経路・画面から呼ばれないデーモンの経路・スクリプト）が、その範囲の数え上げのどのアウトプット・操作・設定にも入っていなければ、HTML を書かず漏れを 1 行ずつ出して exit 1。構成図は骨組みの architecture（骨組みのファイルからの相対パス）の HTML の断片を読むだけで、無ければ「構成図なし」。ランナーは呼ばない。設定ファイルは要らない。exit 0 = 書いた、1 = 漏れ、2 = 使い方の誤り・読めない・形が違う
+  outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--attach] [--fresh] [--no-prior]
+      版（--ref。省けば最新の Release のタグ）の ops.config.json の outline.skeleton を、その版の作業フォルダで実行して骨組みを取る。骨組みの単位（ファイル 1 つと問い 1 つ）ごとに、ランナー（読み取り専用）に確かめ済みの事実を取らせ（既定 --passes 2 回、割れたものだけ確かめ直す）、範囲ごとに組み、render と同じ検査で入口の漏れを見て HTML を 1 回で書く。失敗した単位・漏れは HTML を書かずに名指す。単位の答えは --state の dir（既定は ~/.local/state/ops-kit/outline/<owner>__<name>/）に残り、ファイルが変わらなければ聞き直さない（--fresh で全部を取り直す）。--model はランナーのモデル（無ければ ops.config.json の outline.model）。--parallel は同時に聞く単位の数（既定 4）。構成図は outline.architecture の断片。--attach は --ref がタグのとき gh release upload で添付する（--clobber）。ランナーは重い処理の枠を持たずメモリだけ待つ（heavy --memory-only）。exit 0 = 書いた、1 = 漏れか失敗、2 = 使い方の誤り`;
 
 const HOTSPOTS_USAGE = `  hotspots [--days <n>] [--top <n>] [--workspace <id>] [--json <file>]
       既定の枝（origin/HEAD、無ければ HEAD）のコミットのうち、過去 <n> 日（既定 30）のものを、ファイルごとに触ったコミット数の多い順に出す（マージのコミットは数えない）。コード・テスト・文書（*.test.* と test/・tests/・__tests__/ の下がテスト、*.md と docs/ の下が文書、ほかがコード）を節ごとに上位 <n>（既定 20）行まで。変更行は追加 + 削除（バイナリは 0）。名前の変わったファイルは新しい名前で数える
@@ -127,6 +137,7 @@ ${ISSUE_REFS_USAGE}
 ${WORD_CHECK_USAGE}
 ${FILE_SIZE_USAGE}
 ${HOTSPOTS_USAGE}
+${OUTLINE_USAGE}
   scan-issues [<owner/name>] [--since <ISO 8601>] [--recheck <URL>]...
       リポジトリの Issue・PR の題と本文、コメント、PR のレビューコメントとレビュー本文を全部、同じ検査に通す。出力は <URL>: <種類>（<行> 行目）と、最後に hits: <当たり> / scanned: <読んだ文の数>
       --since はその時刻より後に更新されたものだけを読む。--recheck は前回の当たりの場所（URL）を差分の外でも読み直す（何回でも）
@@ -820,6 +831,15 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       err(`issue-refs: ${(e as Error).message}`);
       return 2;
     }
+  }
+  if (command === "outline") {
+    if (rest[0] === "--help" || rest[0] === "-h") {
+      out(OUTLINE_USAGE);
+      return 0;
+    }
+    if (rest[0] === "build") return runOutlineBuild(rest.slice(1), { out, err });
+    if (rest[0] === "compare") return runOutlineCompare(rest.slice(1), { out, err });
+    return runOutline(rest, { out, err });
   }
   if (command === "file-size") {
     if (rest[0] === "--help" || rest[0] === "-h") {

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /** What a Task can ask the daemon to run for it: the kinds are fixed and the daemon builds their argv — no command is taken. */
 /** `recheck` is no longer asked for (the command recheck job is gone); it stays here so that the rows already recorded with it still read. */
-export const JobKind = z.enum(["local-ci", "review", "recheck", "tag-ci", "gate"]);
+export const JobKind = z.enum(["local-ci", "review", "recheck", "tag-ci", "gate", "outline"]);
 export type JobKind = z.infer<typeof JobKind>;
 /** `aborted`: the job's process went away without leaving its exit code (the host stopped, it was killed). */
 export const JobStatus = z.enum(["running", "pass", "fail", "aborted"]);
@@ -58,7 +58,7 @@ export const Job = z.object({
   id: z.number(),
   kind: JobKind,
   taskId: z.string(),
-  /** The PR a job was asked for; 0 for a tag CI run (it is for a tag's commit, in `head`). */
+  /** The PR a job was asked for; 0 for a tag CI run (it is for a tag's commit, in `head`) and for an outline (it is for a version, not a PR). */
   pr: z.number(),
   runner: z.enum(["codex", "claude"]).nullable(),
   cwd: z.string(),
@@ -130,6 +130,15 @@ export const JobRequest = z.discriminatedUnion("kind", [
     /** `--viewpoints`: the viewpoints of the recheck kinds the PR asks for, as review material; no judgement. */
     viewpoints: z.boolean().optional(),
   }),
+  z.object({
+    kind: z.literal("outline"), taskId: z.string().min(1), cwd: z.string().min(1),
+    /** The version to build: a tag or a commit id. Omitted: the newest release's tag. The pattern keeps a leading `-` (a flag to the command) out. */
+    ref: z.string().regex(/^\w[\w./-]*$/).optional(),
+    /** `--attach`: uploads the page to the release of `ref` (a tag). */
+    attach: z.boolean().optional(),
+    /** `--fresh`: counts every scope again. */
+    fresh: z.boolean().optional(),
+  }).strict(),
   z.object({
     kind: z.literal("tag-ci"), taskId: z.string().min(1), cwd: z.string().min(1),
     /** The run is `scripts/tag-ci.ts` for one commit: `sha` when given (it must be a `v*` tag's commit in the clone the script lists tags in), else the newest tag's commit. It is the job's `head`. */

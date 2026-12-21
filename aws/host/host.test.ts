@@ -495,8 +495,57 @@ ${clone}`);
     // every bounded step is cut to the budget, never `timeout 0` (no limit)
     const src = readFileSync(join(HERE, "host-update.sh"), "utf8");
     expect(src).not.toMatch(/^[^#]*timeout [0-9]/m);
-    expect(src.match(/timeout "\$\(cap \d+\)"/g)?.length).toBe(6);  // the four steps of the fetch and trial, and the two systemctl calls for the timers
+    expect(src.match(/timeout "\$\(cap \d+\)"/g)?.length).toBe(7);  // the four steps of the fetch and trial, the two systemctl calls for the timers, and sb-rescue's install
   });
+
+  // sb-rescue: the host user's home (SB_HOST_HOME in the host env file) holds the installed bundle; the clone's rescue/ is bundled
+  // into it by install.ts, run here with the real bun (SB_BUN), as the current user (SB_RESCUE_RUNAS empty: no runuser)
+  function rescueHome(name: string) {
+    const home = join(dir, name);
+    mkdirSync(join(home, ".switchboard", "rescue"), { recursive: true });
+    writeFileSync(join(home, ".switchboard", "rescue", "sb-rescue.js"), "old bundle\n");
+    const hostEnv = join(dir, `${name}.env`);
+    writeFileSync(hostEnv, `SB_HOST_HOME=${home}\n`);
+    return { home, bundle: join(home, ".switchboard", "rescue", "sb-rescue.js"), env: { SB_HOST_ENV: hostEnv, SB_RESCUE_RUNAS: "", SB_BUN: process.execPath } };
+  }
+  const copyRescue = `; cp -r "${join(HERE, "..", "..", "rescue")}" "$d/rescue"`;
+
+  test("sb-rescue is bundled again from the clone's rescue/ before sb-env runs, and the new bundle replaces the installed one", () => {
+    const h = rescueHome("rescue-new");
+    // what a run cut by the time limit left (a TERM runs no catch): the next install removes it
+    writeFileSync(join(h.home, ".switchboard", "rescue", ".sb-rescue.js.4242.tmp"), "half a bundle\n");
+    const r = hostUpdate(newTree + copyRescue, undefined, undefined, { current: `/x/${SHA}` }, h.env);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("sb-host-update: sb-rescue reinstalled");
+    expect(readFileSync(h.bundle, "utf8")).not.toBe("old bundle\n");
+    expect(readFileSync(h.bundle, "utf8")).toContain("rescue/src/main.ts");
+    // the build went to a temporary name and was renamed over: nothing of it is left behind
+    expect(readdirSync(join(h.home, ".switchboard", "rescue")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  }, 30000);
+
+  test("sb-rescue: when install.ts fails the installed bundle stays and sb-host-update exits 0", () => {
+    const h = rescueHome("rescue-fail");
+    const bun = join(dir, "bun-fail");
+    writeFileSync(bun, "#!/bin/sh\nexit 1\n");
+    chmodSync(bun, 0o755);
+    const r = hostUpdate(newTree + copyRescue, undefined, undefined, {}, { ...h.env, SB_BUN: bun });
+    expect(r.code).toBe(0);
+    expect(r.err).toContain("sb-host-update: sb-rescue not reinstalled (exit 1); keeping the installed one");
+    expect(readFileSync(h.bundle, "utf8")).toBe("old bundle\n");
+    expect(r.out).toContain("sb-host-update: abc1234 from main");  // the scripts go on as before
+  }, 30000);
+
+  test("sb-rescue: when install.ts runs past the time limit the installed bundle stays and sb-host-update exits 0", () => {
+    const h = rescueHome("rescue-slow");
+    const bun = join(dir, "bun-slow");
+    writeFileSync(bun, "#!/bin/sh\nexec sleep 60\n");  // exec: the timeout kills the sleep itself, so no pipe is left open
+    chmodSync(bun, 0o755);
+    // the budget leaves the sb-env trial its minimum; the sb-rescue step then gets what is left of it (a few seconds)
+    const r = hostUpdate(newTree + copyRescue, undefined, undefined, { current: `/x/${SHA}` }, { ...h.env, SB_BUN: bun, SB_HOST_UPDATE_BUDGET: "8" });
+    expect(r.code).toBe(0);
+    expect(r.err).toContain("sb-host-update: sb-rescue not reinstalled (exit 124); keeping the installed one");
+    expect(readFileSync(h.bundle, "utf8")).toBe("old bundle\n");
+  }, 30000);
 
   test("bootstrap writes the host user's home to the host env file for sb-host-update", () => {
     expect(readFileSync(join(HERE, "bootstrap.sh"), "utf8")).toContain("SB_HOST_HOME=$SB_HOST_HOME\nENV");
@@ -3136,7 +3185,7 @@ describe("aws/host sb-node: the pinned Node.js reaches a running host", () => {
     expect(r.err).toContain("skipped");
     expect(calls()).toContain(`systemd-run --unit=sb-node-update --no-block --collect --quiet -- ${join(bin, "sb-node")}`);
     const sh = read("host-update.sh");
-    expect(sh).toMatch(/\n {2}update_scripts\n {2}node_update\n\}/); // after the scripts, so a new pin is used at once
+    expect(sh).toMatch(/\n {2}update_scripts\n {2}update_rescue\n {2}node_update\n\}/); // after the scripts, so a new pin is used at once
     expect(read("node.sh").trimEnd().split("\n").at(-1)).toBe('main "$@"; exit');
   });
 });

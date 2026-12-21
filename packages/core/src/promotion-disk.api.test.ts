@@ -34,6 +34,26 @@ describe("a tag refused for room keeps its hold and notice until it goes in", ()
     expect((s as { reason: string }).reason).toContain("必要 500 MB・空き 100 MB（却下の時の値）");
   });
 
+  test("disk: a build refused for room (its reason says the disk is full, with the amounts) waits for the room and asks the same tag once it is back", () => {
+    const row = { ...rejected("bbb"), reason: "could not build the release: write: No space left on device" };
+    const status: ReleaseState = { managed: true, current: "aaa", disk: short, history: [row] };
+    const latest = { tag: "v0.2.0", sha: "bbb" };
+    const waiting = promotionStep({ status, latest, busyTasks: 0 });
+    expect(waiting).toMatchObject({ action: "wait", diskShort: { tag: "v0.2.0" } });
+    expect((waiting as { failed?: unknown }).failed).toBeUndefined();
+    expect(promotionStep({ status: { ...status, disk: back }, latest, busyTasks: 0, auto: "promote" })).toEqual({ action: "promote", tag: "v0.2.0", sha: "bbb" });
+  });
+
+  test("disk: a refusal that needed more than sb-rescue's reserve now waits for that much, not only for the reserve", () => {
+    // the build did not fit in 1,500 MB; sb-rescue's live need is only the next snapshot's 500 MB
+    const row = { ...rejected("bbb"), reason: "could not build the release: ENOSPC", disk: { needBytes: 1_500 * 1_048_576 + 1, freeBytes: 1_500 * 1_048_576 } };
+    const latest = { tag: "v0.2.0", sha: "bbb" };
+    const live = (freeMb: number) => ({ managed: true, current: "aaa", disk: { freeBytes: freeMb * 1_048_576, needBytes: 500 * 1_048_576, largest: null }, history: [row] }) as ReleaseState;
+    const still = promotionStep({ status: live(1_500), latest, busyTasks: 0, auto: "promote" });
+    expect(still).toMatchObject({ action: "wait", diskShort: { tag: "v0.2.0", needBytes: 1_500 * 1_048_576 + 1, retry: true } });
+    expect(promotionStep({ status: live(1_600), latest, busyTasks: 0, auto: "promote" })).toEqual({ action: "promote", tag: "v0.2.0", sha: "bbb" });
+  });
+
   for (const [name, auto, origin] of [["off", "off", undefined], ["review, development origin", "review", undefined], ["review, public copy whose diff was never checked", "review", "https://github.com/o/pub.git"]] as const) {
     test(`disk: room back under ${name}: nothing is asked and the one notice stays open, saying the room is back`, async () => {
       const r = await releasedDaemon([{ ...rejected(), ...(origin ? { from: "x" } : {}) }], false, origin ? { origin } : {});

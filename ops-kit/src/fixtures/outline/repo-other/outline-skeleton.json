@@ -1,0 +1,24 @@
+{
+  "title": "Sample batch tool: overview",
+  "scopes": [
+    {
+      "id": "jobs",
+      "title": "Batch jobs",
+      "kind": "outside",
+      "files": ["jobs.sh"],
+      "entries": [
+        { "kind": "script", "name": "nightly", "where": "jobs.sh" },
+        { "kind": "script", "name": "weekly", "where": "jobs.sh" }
+      ],
+      "units": [{ "file": "jobs.sh", "ask": "writes", "covers": ["nightly", "weekly"] }]
+    },
+    {
+      "id": "keys",
+      "title": "Settings file",
+      "kind": "settings",
+      "files": ["ops.config.json"],
+      "entries": [{ "kind": "key", "name": "outline.skeleton", "where": "ops.config.json" }],
+      "units": [{ "file": "ops.config.json", "ask": "settings", "covers": ["outline.skeleton"] }]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ import * as zlib from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitFile, daemonSource, freePort, health, makeRepo, until } from "./fixture.ts";
-import { CONFIRM_LIMIT_MS, DiskShortError, checkDaemon, checkFeatures, KEEP_SNAPSHOTS, listSnapshots, liveBytes, prepareCandidateHome, promote, pruneSnapshots, restoreDb, rollback, snapshotDb, snapshotNeeds, tryCandidate, type Ctx } from "./promote.ts";
+import { CONFIRM_LIMIT_MS, DiskShortError, checkDaemon, checkFeatures, diskReserve, KEEP_SNAPSHOTS, listSnapshots, liveBytes, prepareCandidateHome, promote, pruneSnapshots, restoreDb, rollback, snapshotDb, snapshotNeeds, tryCandidate, type Ctx } from "./promote.ts";
 import { appendHistory, buildRelease, currentOf, daemonReadsOf, previousOf, readHistory, releasesDir, restartNeeded, run, switchTo } from "./releases.ts";
 import { startRescue } from "./server.ts";
 import { Supervisor } from "./supervisor.ts";
@@ -325,6 +325,55 @@ test("disk: short of room the snapshot reclaims once and measures again; room af
   expect(on).toMatchObject({ ok: true, to: good });
   expect(on.disk).toBeUndefined();
 }, 60_000);
+
+test("disk: a build short of room is reclaimed once and built again; a build still short is refused with the amounts; another build failure is not retried", async () => {
+  // the build reads its mode from a file outside the repository (the shell's own read: the bin without `cat` runs builds too): `enospc` fails with the disk-full words until the reclaim
+  // sets it to `ok`; `boom` is another failure
+  const mode = join(f.root, "build-mode");
+  const pkg = { name: "web", private: true, scripts: { build: `m=$(<'${mode}'); if [ "$m" = ok ]; then mkdir -p dist && echo built > dist/index.html; elif [ "$m" = enospc ]; then echo "write: No space $(echo left on device)" >&2; exit 1; else echo boom >&2; exit 1; fi` } };
+  writeFileSync(join(f.repo, "apps", "web", "package.json"), JSON.stringify(pkg));
+  // (a) the first build is short of room, the reclaim makes room: the build runs again and the promotion goes on
+  writeFileSync(mode, "enospc");
+  const once = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("disk-build-once", ""), "build short of room once");
+  let reclaims = 0;
+  const reclaim = async () => {
+    reclaims++;
+    writeFileSync(mode, "ok");
+  };
+  const went = await promote({ ...ctx, reclaim }, once, FAST);
+  expect(reclaims).toBe(1);
+  expect(went).toMatchObject({ action: "promote", ok: true, to: once });
+  expect(went.disk).toBeUndefined();
+  // (b) still short after the reclaim: refused with the reason and the amounts, the reclaim asked once
+  writeFileSync(mode, "enospc");
+  const stuck = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("disk-build-stuck", ""), "build still short");
+  const need = diskReserve(f.home);
+  const cur = currentOf(f.home);
+  reclaims = 0;
+  const refused = await promote({ ...ctx, freeBytes: () => 7, reclaim: async () => { reclaims++; } }, stuck, FAST);
+  expect(reclaims).toBe(1);
+  expect(refused).toMatchObject({ action: "rejected", ok: false, to: stuck, from: cur });
+  expect(refused.reason).toStartWith("could not build the release: ");
+  expect(refused.reason).toContain("No space left on device");
+  expect(refused.disk).toEqual({ needBytes: need ?? 0, freeBytes: 7 });
+  expect(readHistory(f.home).at(-1)).toEqual(refused);
+  expect(currentOf(f.home)).toBe(cur);
+  // (b2) the build did not fit in what is free after it (its half-built tree removed), even when that is more than the
+  // snapshot's reserve: the need is above the free space, so the refusal never reads as "room is back" by its own amounts
+  const roomy = (need ?? 0) + 1_000_000;
+  const refusedRoomy = await promote({ ...ctx, freeBytes: () => roomy, reclaim: async () => {} }, stuck, FAST);
+  expect(refusedRoomy.disk).toEqual({ needBytes: roomy + 1, freeBytes: roomy });
+  // (c) a build failure that is not a full disk: no reclaim, no retry, no amounts
+  writeFileSync(mode, "boom");
+  const other = await commitFile(f.repo, "packages/core/src/main.ts", daemonSource("disk-build-other", ""), "build fails otherwise");
+  reclaims = 0;
+  const failed = await promote({ ...ctx, reclaim }, other, FAST);
+  expect(reclaims).toBe(0);
+  expect(failed).toMatchObject({ action: "rejected", ok: false, to: other });
+  expect(failed.reason).toStartWith("could not build the release: ");
+  expect(failed.disk).toBeUndefined();
+  writeFileSync(mode, "ok"); // the builds of the tests after this one run as before
+}, 120_000);
 
 test("a snapshot that does not unpack leaves the database alone and the daemon running", async () => {
   const name = (await snapshotDb(f.home, "broken"))!;

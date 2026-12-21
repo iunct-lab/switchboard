@@ -1,0 +1,256 @@
+// test-reads: ops-kit/src/fixtures/outline/repo-other/
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildOutline, type BuildOptions, runnerCommand, runOutlineBuild } from "./outline-run.ts";
+import type { UnitRun } from "./outline-facts.ts";
+
+const FIXTURE = join(import.meta.dir, "fixtures/outline/repo-other");
+
+function git(cwd: string, ...args: string[]): string {
+  const p = Bun.spawnSync(["git", "-C", cwd, "-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { stdout: "pipe", stderr: "pipe" });
+  if (p.exitCode !== 0) throw new Error(`git ${args[0]}: ${p.stderr.toString()}`);
+  return p.stdout.toString().trim();
+}
+
+/** A git repository with the given files, committed. */
+function makeRepo(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "outline-run.repo."));
+  git(dir, "init", "-q", "-b", "main");
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "init");
+  return dir;
+}
+
+function commitFiles(dir: string, files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "change");
+}
+
+const GROUP_HEADING = "「アウトプット」にまとめて名前を付ける";
+
+/** The answers a fake runner gives for each unit, by file; `fail` makes a unit's call throw. Every unit it is asked is recorded in `asked`. */
+type Answers = { writes?: Record<string, unknown[]>; sections?: Record<string, unknown[]>; settings?: Record<string, unknown[]> };
+function fakeRun(asked: string[], answers: Answers = {}, fail?: string): UnitRun {
+  return async (prompt) => {
+    if (prompt.includes(GROUP_HEADING)) {
+      // one output per sink: the rows are the JSON array after the table heading
+      const rows = JSON.parse(prompt.match(/\n\[\n[\s\S]*?\n\]/)![0]) as { id: string }[];
+      const bySink = new Map<string, string[]>();
+      for (const r of rows) bySink.set(r.id.split("#")[1]!, [...(bySink.get(r.id.split("#")[1]!) ?? []), r.id]);
+      return JSON.stringify({ outputs: [...bySink].map(([sink, ids]) => ({ name: `${sink} の出力`, what: `${sink} に残るもの`, rows: ids })) });
+    }
+    const kind = prompt.includes("プロセスの外に残す") ? "writes" : prompt.includes("描く節を全部挙げる") ? "sections" : "settings";
+    const file = (prompt.match(/(?:入口のファイル|部品のファイル): (\S+)/) ?? [])[1]!;
+    asked.push(`${kind} ${file}`);
+    if (fail === file) throw new Error("the runner stopped");
+    const list = (answers[kind] ?? {})[file] ?? [];
+    const key = kind === "writes" ? "writes" : kind === "sections" ? "items" : "items";
+    return JSON.stringify({ file, role: "テスト用の部品", [key]: kind === "writes" ? list : list, none: list.length ? null : "テスト用に無し" });
+  };
+}
+
+const WEB = [`// the inbox screen`, `export const title = "受信箱の一覧";`, `export const note = "新しい項目はありません";`, ""].join("\n");
+const CLI = [`// the report command`, `await Bun.write("report.html", html);`, `await runGit(["tag", "-a", "v1"]);`, ""].join("\n");
+const SETTINGS = [`export const limit = Number(process.env.LIMIT_MS ?? 5000);`, ""].join("\n");
+const SKELETON = JSON.stringify({
+  title: "Test: overview",
+  scopes: [
+    {
+      id: "web",
+      title: "Screen",
+      kind: "screen",
+      files: ["web.tsx"],
+      entries: [{ kind: "screen-route", name: "/inbox", where: "web.tsx" }],
+      units: [{ file: "web.tsx", ask: "sections", covers: ["/inbox"] }],
+    },
+    {
+      id: "cli",
+      title: "Command",
+      kind: "outside",
+      files: ["cli.ts"],
+      entries: [{ kind: "script", name: "report", where: "cli.ts" }],
+      units: [{ file: "cli.ts", ask: "writes", covers: ["report"] }],
+    },
+    {
+      id: "set",
+      title: "Settings",
+      kind: "settings",
+      files: ["settings.ts"],
+      entries: [{ kind: "key", name: "LIMIT_MS", where: "settings.ts" }],
+      units: [{ file: "settings.ts", ask: "settings", covers: ["LIMIT_MS"] }],
+    },
+  ],
+});
+const CONFIG = JSON.stringify({ outline: { skeleton: ["cat", "skeleton.json"] } });
+const FILES = { "ops.config.json": CONFIG, "skeleton.json": SKELETON, "web.tsx": WEB, "cli.ts": CLI, "settings.ts": SETTINGS };
+const ANSWERS: Answers = {
+  sections: {
+    "web.tsx": [
+      { kind: "section", title: "受信箱", line: 2, quote: 'export const title = "受信箱の一覧";', shownWhen: "always", what: "届いた項目の一覧", data: ["web.tsx:title"], actions: ["開く"], unsure: null },
+      { kind: "notice", title: "新しい項目はありません", line: 3, quote: 'export const note = "新しい項目はありません";', shownWhen: "項目が無いとき", what: "空のときの案内" },
+    ],
+  },
+  writes: {
+    "cli.ts": [
+      { sink: "file", target: "報告の HTML", line: 2, quote: 'await Bun.write("report.html", html);', via: null, when: "常に", what: "報告の HTML が残る" },
+      { sink: "git", target: "タグ", line: 3, quote: 'await runGit(["tag", "-a", "v1"]);', via: null, when: "リリースのとき", what: "タグが付く" },
+    ],
+  },
+  settings: {
+    "settings.ts": [{ key: "LIMIT_MS", label: "時間の上限", what: "待つ上限のミリ秒", line: 1, quote: "export const limit = Number(process.env.LIMIT_MS ?? 5000);" }],
+  },
+};
+
+function opts(repo: string, state: string, out: string, run: UnitRun, extra: Partial<BuildOptions> = {}): BuildOptions {
+  return { repo, ref: "HEAD", runner: "claude", parallel: 2, stateDir: state, out, attach: false, run, ...extra };
+}
+
+function io() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return { out, err, io: { out: (s: string) => out.push(s), err: (s: string) => err.push(s) } };
+}
+
+describe("outline build", () => {
+  test("one command: outline build writes the five chapters in one call, with each section, its lines, its writes, and its settings", async () => {
+    const repo = makeRepo(FILES);
+    const state = mkdtempSync(join(tmpdir(), "outline-run.state."));
+    const out = join(state, "page.html");
+    const cap = io();
+    try {
+      const asked: string[] = [];
+      const code = await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", out, "--state", state], cap.io, fakeRun(asked, ANSWERS));
+      expect(code).toBe(0);
+      expect([...new Set(asked)].sort()).toEqual(["sections web.tsx", "settings settings.ts", "writes cli.ts"]);
+      const html = readFileSync(out, "utf8");
+      for (const h of ["1. 構成", "2. 受け取り場所ごとの数", "3. アウトプットの一覧", "4. 設定", "5. 生成の記録"]) expect(html).toContain(`<h2>${h}</h2>`);
+      expect(html).toContain("受信箱");
+      expect(html).toContain("<code>web.tsx:2</code>");
+      expect(html).toContain("根拠の行");
+      expect(html).toContain("書く入口（1 行）");
+      expect(html).toContain("報告の HTML：報告の HTML が残る");
+      expect(html).toContain("新しい項目はありません");
+      expect(html).toContain("時間の上限");
+      expect(html).toContain("<code>LIMIT_MS</code>");
+      expect(html).toContain("単位: 新規 3、再利用 0");
+      expect(cap.out.join("\n")).toContain("wrote");
+      expect(cap.err.join("\n")).toContain("[");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+
+  test("missing: an entry that no unit of its scope covers gives exit 1 and no page; a failed unit gives exit 1 and no page", async () => {
+    const short = SKELETON.replace('"covers":["report"]', '"covers":[]');
+    const repo = makeRepo({ ...FILES, "skeleton.json": short });
+    const state = mkdtempSync(join(tmpdir(), "outline-run.state."));
+    const out = join(state, "page.html");
+    const cap = io();
+    try {
+      expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", out, "--state", state], cap.io, fakeRun([], ANSWERS))).toBe(1);
+      expect(existsSync(out)).toBe(false);
+      expect(cap.err.join("\n")).toContain("missing cli: script report (cli.ts) is covered by no unit of its scope that has a result");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(state, { recursive: true, force: true });
+    }
+
+    const repo2 = makeRepo(FILES);
+    const state2 = mkdtempSync(join(tmpdir(), "outline-run.state."));
+    const out2 = join(state2, "page.html");
+    const cap2 = io();
+    try {
+      expect(await runOutlineBuild(["--repo", repo2, "--ref", "HEAD", "--out", out2, "--state", state2], cap2.io, fakeRun([], ANSWERS, "cli.ts"))).toBe(1);
+      expect(existsSync(out2)).toBe(false);
+      expect(cap2.err.join("\n")).toContain("failed cli.ts (writes)");
+    } finally {
+      rmSync(repo2, { recursive: true, force: true });
+      rmSync(state2, { recursive: true, force: true });
+    }
+  });
+
+  test("reuse: a second build asks only the unit whose file changed, and a build with --fresh asks them all", async () => {
+    const repo = makeRepo(FILES);
+    const state = mkdtempSync(join(tmpdir(), "outline-run.state."));
+    const out = join(state, "page.html");
+    try {
+      const first: string[] = [];
+      expect((await buildOutline(opts(repo, state, out, fakeRun(first, ANSWERS)))).ok).toBe(true);
+      expect(new Set(first).size).toBe(3);
+
+      commitFiles(repo, { "cli.ts": CLI + "// changed\n" });
+      const second: string[] = [];
+      const r2 = await buildOutline(opts(repo, state, out, fakeRun(second, ANSWERS)));
+      expect(r2.ok).toBe(true);
+      expect([...new Set(second)]).toEqual(["writes cli.ts"]);
+      if (r2.ok) expect(r2.units).toEqual({ new: 1, reused: 2 });
+
+      const third: string[] = [];
+      await buildOutline(opts(repo, state, out, fakeRun(third, ANSWERS), { fresh: true }));
+      expect(new Set(third).size).toBe(3);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+
+  test("other repo: a repository of another shape (no screen) gives the same five chapters through the same instructions", async () => {
+    const repo = makeRepo({
+      "ops.config.json": readFileSync(join(FIXTURE, "ops.config.json"), "utf8"),
+      "outline-skeleton.json": readFileSync(join(FIXTURE, "outline-skeleton.json"), "utf8"),
+      "jobs.sh": readFileSync(join(FIXTURE, "jobs.sh"), "utf8"),
+    });
+    const state = mkdtempSync(join(tmpdir(), "outline-run.state."));
+    const out = join(state, "page.html");
+    try {
+      const asked: string[] = [];
+      const answers: Answers = {
+        writes: {
+          "jobs.sh": [
+            { sink: "file", target: "夜の報告", line: 5, quote: 'echo "day" > "$REPORT_DIR/nightly.txt"', via: null, when: "nightly を指定したとき", what: "夜の報告が残る" },
+            { sink: "file", target: "週の写し", line: 8, quote: 'tar czf "$REPORT_DIR/weekly.tgz"', via: null, when: "weekly を指定したとき", what: "週の写しが残る" },
+          ],
+        },
+        settings: { "ops.config.json": [{ key: "outline.skeleton", label: "骨組みの命令", what: "骨組みを出す命令", line: 2, quote: '"skeleton": ["cat", "outline-skeleton.json"]' }] },
+      };
+      const r = await buildOutline(opts(repo, state, out, fakeRun(asked, answers)));
+      expect(r.ok).toBe(true);
+      expect([...new Set(asked)].sort()).toEqual(["settings ops.config.json", "writes jobs.sh"]);
+      const html = readFileSync(out, "utf8");
+      for (const h of ["1. 構成", "2. 受け取り場所ごとの数", "3. アウトプットの一覧", "4. 設定", "5. 生成の記録"]) expect(html).toContain(`<h2>${h}</h2>`);
+      expect(html).toContain("構成図なし");
+      expect(html).toContain("Batch jobs");
+      expect(html).toContain("file の出力");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+
+  test("read-only: codex runs in its read-only sandbox, claude only reads (Read, Grep, Glob); the model is passed when given", () => {
+    const codex = runnerCommand("codex", "/checkout", "/tmp/out.json").argv;
+    const at = codex.indexOf("-s");
+    expect(codex[at + 1]).toBe("read-only");
+    expect(codex).not.toContain("workspace-write");
+    expect(codex).not.toContain("--sandbox");
+    expect(codex).not.toContain("-m");
+    const withCodexModel = runnerCommand("codex", "/checkout", "/tmp/out.json", "gpt-x").argv;
+    expect(withCodexModel[withCodexModel.indexOf("-m") + 1]).toBe("gpt-x");
+
+    const claude = runnerCommand("claude", "/checkout", "/tmp/out.json").argv;
+    const tools = claude.indexOf("--tools");
+    expect(claude[tools + 1]).toBe("Read,Grep,Glob");
+    expect(claude[claude.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+    expect(claude).not.toContain("--allowedTools");
+    expect(claude).not.toContain("Bash");
+    expect(claude).not.toContain("Edit");
+    expect(claude).not.toContain("Write");
+    const withModel = runnerCommand("claude", "/checkout", "/tmp/out.json", "sonnet-x").argv;
+    expect(withModel[withModel.indexOf("--model") + 1]).toBe("sonnet-x");
+  });
+});

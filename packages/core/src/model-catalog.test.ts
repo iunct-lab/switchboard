@@ -7,11 +7,11 @@ import { CLAUDE_MODELS } from "@switchboard/adapter-claude";
 import { CODEX_MODELS } from "@switchboard/adapter-codex";
 import { CODEX_CATALOG_TIMEOUT_MS, claudeCatalog, claudeTableText, codexCatalog, hostReaders, modelCandidates, SHIPPED_HIDDEN_MODELS } from "./model-catalog.ts";
 
-// Excerpts of what the CLIs carry (claude 2.1.285's embedded table, codex-cli 0.159.2's `debug models --bundled`).
+// Excerpts of what the CLIs carry (claude 2.1.353's packed strings, codex-cli 0.159.2's `debug models --bundled`).
 const CLAUDE_TABLE =
-  'x=[{id:"claude-opus-5-5",family:"opus",display_name:"Opus 5.5",max_tokens:128000},' +
-  '{id:"claude-haiku-4-5",family:"haiku",display_name:"Haiku 4.5"},{id:"claude-opus-5-5",family:"opus",display_name:"Opus 5.5"}];' +
-  'y={id:"not-a-model",family:"x"}';
+  "sdk-pyclaude-haiku-5-5claude-sonnet-5-5AZURE_POD_IDENTITY_AUTHORITY_HOSTclaude-opus-5-5AZURE_TENANT_ID" +
+  "anthropic.claude-opus-4-1-20250805-v1:0claude-3-7-sonnetclaude-sonnet-5[1m]claude-haiku-5-5us.anthropic.claude-opus-5-5" +
+  "claude-code claude-api";
 const CODEX_JSON = JSON.stringify({
   models: [
     { slug: "gpt-6.1-sol", display_name: "GPT-6.1 Sol", visibility: "list" },
@@ -22,11 +22,20 @@ const CODEX_JSON = JSON.stringify({
 });
 
 describe("model-catalog", () => {
-  test("claudeCatalog reads each model of the embedded table once, with its display_name", () => {
+  test("claudeCatalog reads each model id once from the packed strings, base ids of dated ones, with a label made from the id", () => {
     expect(claudeCatalog(CLAUDE_TABLE)).toEqual([
+      { value: "claude-haiku-5-5", label: "Haiku 5.5" },
+      { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },
       { value: "claude-opus-5-5", label: "Opus 5.5" },
-      { value: "claude-haiku-4-5", label: "Haiku 4.5" },
+      { value: "claude-opus-4-1", label: "Opus 4.1" },
+      { value: "claude-3-7-sonnet", label: "Sonnet 3.7" },
+      { value: "claude-sonnet-5", label: "Sonnet 5" },
     ]);
+    // a family the code has never named reads too; a date is not a version
+    expect(claudeCatalog("xclaude-nova-1-2claude-code-20250219claude-3-5-sonnetclaude-opus-5").map((m) => m.value)).toEqual(["claude-nova-1-2", "claude-3-5-sonnet", "claude-opus-5"]);
+    expect(claudeCatalog("claude-nova-1-2")).toEqual([{ value: "claude-nova-1-2", label: "Nova 1.2" }]);
+    // the table of CLIs before 2.1.35x still reads
+    expect(claudeCatalog('[{id:"claude-opus-5-5",family:"opus",display_name:"Opus 5.5"}]')).toEqual([{ value: "claude-opus-5-5", label: "Opus 5.5" }]);
     expect(claudeCatalog("no table here")).toEqual([]);
   });
 
@@ -48,19 +57,19 @@ describe("model-catalog", () => {
     for (const m of CODEX_MODELS) expect(SHIPPED_HIDDEN_MODELS.codex).not.toContain(m.value);
   });
 
-  test("claudeTableText finds entries across chunk boundaries of a large file", async () => {
+  test("claudeTableText finds ids cut by a chunk boundary of a large file, not read short", async () => {
     const dir = mkdtempSync(join(tmpdir(), "switchboard.model-catalog."));
     try {
       const file = join(dir, "claude");
-      const entry = (id: string) => `{id:"${id}",family:"x",display_name:"X"}`;
+      const entry = (id: string) => `AZURE_TENANT_ID${id}AZURE_CLIENT_ID`;
       writeFileSync(file, "\0".repeat(3_000_000));
       let first = 0;
       for await (const c of Bun.file(file).stream()) {
         first = c.length;
         break;
       }
-      // One entry cut in two by the first chunk boundary, one well inside a later chunk.
-      const head = "\0".repeat(first - 20) + entry("claude-opus-5-5");
+      // One id cut in two by the first chunk boundary (its first part also an id, claude-opus-5), one well inside a later chunk.
+      const head = "\0".repeat(first - 15 - 13) + entry("claude-opus-5-5");
       writeFileSync(file, head + "\0".repeat(1_000_000) + entry("claude-haiku-4-5") + "\0".repeat(1_000_000));
       expect(claudeCatalog(await claudeTableText(file)).map((m) => m.value)).toEqual(["claude-opus-5-5", "claude-haiku-4-5"]);
     } finally {

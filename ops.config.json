@@ -28,6 +28,7 @@
     "origin": {"name": "元要望", "pattern": "^(#[0-9]+([^0-9].*)?|なし[（(].+[）)].*)$", "hint": "`#N（要望のどの部分か）` か `なし（理由）`"}
   },
   "wordCheck": { "wordsFile": "private/product-words.txt", "baseline": 0 },
+  "outline": { "skeleton": ["bun", "scripts/outline-skeleton.ts"], "architecture": "scripts/outline-architecture.html" },
   "fileSize": {
     "roots": ["packages/core/src", "packages/protocol/src", "apps/web/src"],
     "extensions": [".ts", ".tsx"],
@@ -123,6 +124,14 @@
       "ops-kit/README.md",
       "ops-kit/invariants.md",
       "ops-kit/parallel-layout.md",
+      "ops-kit/outline/prompts/group.md",
+      "ops-kit/outline/prompts/unit-sections.md",
+      "ops-kit/outline/prompts/unit-settings.md",
+      "ops-kit/outline/prompts/unit-writes.md",
+      "ops-kit/outline/prompts/verify-section.md",
+      "ops-kit/outline/prompts/verify-setting.md",
+      "ops-kit/outline/prompts/verify-write.md",
+      "ops-kit/src/fixtures/outline/with-screen/architecture.html",
       "ops-kit/src/fixtures/review-compare-round.md",
       "ops-kit/processes/p0-pipeline.md",
       "ops-kit/processes/p1-direct.md",
@@ -209,7 +218,9 @@
       "scripts/host-trust-check.test.ts",
       "scripts/host-trust-check.ts",
       "scripts/judge-trial.test.ts",
-      "scripts/judge-trial.ts"
+      "scripts/judge-trial.ts",
+      "scripts/outline-architecture.html",
+      "scripts/outline-gold.json"
     ],
     "rewrite": ["SECURITY.md"],
     "serviceUsers": ["switchboard"],

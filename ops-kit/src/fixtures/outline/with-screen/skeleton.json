@@ -1,0 +1,38 @@
+{
+  "title": "Sample app: overview",
+  "architecture": "architecture.html",
+  "scopes": [
+    {
+      "id": "web",
+      "title": "Web screens",
+      "kind": "screen",
+      "files": ["web/app.ts", "web/inbox.ts"],
+      "entries": [
+        { "kind": "screen-route", "name": "/inbox", "where": "web/inbox.ts" },
+        { "kind": "screen-route", "name": "/settings", "where": "web/settings.ts" },
+        { "kind": "daemon-route", "name": "GET /api/items", "where": "server/items.ts" }
+      ],
+      "units": [
+        { "file": "web/inbox.ts", "ask": "sections", "covers": ["/inbox"] },
+        { "file": "web/settings.ts", "ask": "sections", "covers": ["/settings"] },
+        { "file": "server/items.ts", "ask": "writes", "covers": ["GET /api/items"] }
+      ]
+    },
+    {
+      "id": "jobs",
+      "title": "Nightly jobs",
+      "kind": "outside",
+      "files": ["jobs/nightly.sh"],
+      "entries": [{ "kind": "script", "name": "nightly.sh", "where": "jobs/nightly.sh" }],
+      "units": [{ "file": "jobs/nightly.sh", "ask": "writes", "covers": ["nightly.sh"] }]
+    },
+    {
+      "id": "settings",
+      "title": "Settings",
+      "kind": "settings",
+      "files": ["config.json"],
+      "entries": [],
+      "units": [{ "file": "config.json", "ask": "settings", "covers": [] }]
+    }
+  ]
+}

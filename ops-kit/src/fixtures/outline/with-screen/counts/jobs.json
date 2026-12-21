@@ -1,0 +1,17 @@
+{
+  "scope": "jobs",
+  "run": { "mode": "reused", "runner": "sample-runner", "at": "2026-01-01T00:00:00Z" },
+  "covered": ["jobs:nightly.sh"],
+  "outputs": [
+    {
+      "name": "Nightly report",
+      "place": "マシンのファイル",
+      "what": "A report of the day, left in the reports folder.",
+      "shownWhen": "always",
+      "where": "jobs/nightly.sh:5",
+      "entries": ["nightly.sh"]
+    }
+  ],
+  "settings": [],
+  "actions": []
+}

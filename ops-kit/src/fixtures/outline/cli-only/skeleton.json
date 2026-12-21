@@ -1,0 +1,16 @@
+{
+  "title": "Sample tool: overview",
+  "scopes": [
+    {
+      "id": "cli",
+      "title": "Command line",
+      "kind": "outside",
+      "files": ["src/cli.ts"],
+      "entries": [
+        { "kind": "script", "name": "report", "where": "src/report.ts" },
+        { "kind": "script", "name": "export", "where": "src/export.ts" }
+      ],
+      "units": [{ "file": "src/cli.ts", "ask": "writes", "covers": ["report", "export"] }]
+    }
+  ]
+}

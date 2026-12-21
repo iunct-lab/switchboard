@@ -16,9 +16,10 @@ export const USUAL_MIN = 20;
 /** A wait is longer than usual once it passes this many times the 90th percentile of its kind (3 times the median would mark one wait in three). */
 export const SLOW_FACTOR = 3;
 
-const PROMOTION = "promotion";
+const PROMOTION = "promotion" as const;
 /** What stops the Task, in one word of the screen's (`Ask.wait.unexpected.word`). */
-export const WORD: Record<string, string> = { review: "見直し", "local-ci": "ローカル CI", recheck: "再チェック", "tag-ci": "タグの CI", gate: "マージ判定", [PROMOTION]: "昇格" };
+// keyed by every job kind, so a new kind cannot go without its word
+export const WORD: Record<JobKind | typeof PROMOTION, string> & Record<string, string> = { review: "見直し", "local-ci": "ローカル CI", recheck: "再チェック", "tag-ci": "タグの CI", gate: "マージ判定", outline: "全体像", [PROMOTION]: "昇格" };
 
 export type WaitUsual = { medianMs: number; p90Ms: number; n: number };
 type UsualEntry = NonNullable<TaskStopMark["usual"]>[number];

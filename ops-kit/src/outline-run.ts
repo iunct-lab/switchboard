@@ -1,0 +1,332 @@
+/**
+ * `ops-kit outline build` — one command that makes the overview page of a release. It reads the skeleton of the named version
+ * (the repository's own command prints it, run in a checkout of that version), asks a runner about each distinct unit of the
+ * skeleton (one file and one question, outline-facts.ts), checks that every entry of the skeleton is covered (outline.ts), then
+ * assembles each scope's outputs (outline-assemble.ts) and renders the page (outline-render.ts). A unit that failed, or an entry
+ * no unit covers, stops the run before any page is written.
+ *
+ * The runner only reads: codex in its read-only sandbox, claude with only the tools Read, Grep and Glob. A unit's answer is kept
+ * (outline-facts.ts), so a unit whose file did not change is not asked again.
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { OutlineConfig, ownerName } from "./config.ts";
+import { withHeavySlot } from "./heavy.ts";
+import { IDLE_KILLED_LINE, runIdle } from "./idle-run.ts";
+import { assembleScope, coveredOf, resultKey } from "./outline-assemble.ts";
+import { extractUnit, type UnitResult, type UnitRun } from "./outline-facts.ts";
+import { renderOutline, type RunStats } from "./outline-render.ts";
+import { type Ask, type MissingEntry, missingEntries, type OutlineCount, OutlineSkeleton, RUNNERS } from "./outline.ts";
+import { REVIEWER_ISOLATION, type Reviewer } from "./review-note.ts";
+
+/** A runner that is silent this long is stopped (claude prints its answer only at the end, so this is most of a long unit). */
+export const IDLE_SECONDS = 3600;
+
+const processEnv = (): Record<string, string> => Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+
+const isolationEnv = (runner: Reviewer): Record<string, string> =>
+  Object.fromEntries(
+    REVIEWER_ISOLATION[runner].env.map((kv) => {
+      const i = kv.indexOf("=");
+      return [kv.slice(0, i), kv.slice(i + 1)];
+    }),
+  );
+
+/**
+ * The command of a runner that only reads: codex in its read-only sandbox (the answer goes to `outFile` with `-o`), claude with
+ * only the tools Read, Grep and Glob (its answer is its standard output). The same isolation as a review (`REVIEWER_ISOLATION`):
+ * not the checkout's own rules, not the user's memory, MCP servers or plugins. `model` is passed when it is given.
+ */
+export function runnerCommand(runner: Reviewer, cwd: string, outFile: string, model?: string): { argv: string[]; env: Record<string, string> } {
+  const iso = REVIEWER_ISOLATION[runner];
+  if (runner === "codex") {
+    return {
+      argv: ["codex", "exec", "--skip-git-repo-check", ...iso.args, ...(model ? ["-m", model] : []), "-s", "read-only", "-C", cwd, "-o", outFile, "-"],
+      env: isolationEnv(runner),
+    };
+  }
+  // `--tools` is what the session has at all (not only what it may run without asking), and `dontAsk` refuses anything
+  // else, so neither the user's nor the checkout's settings can widen it.
+  return { argv: ["claude", "-p", ...(model ? ["--model", model] : []), "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", ...iso.args], env: isolationEnv(runner) };
+}
+
+/**
+ * Asks a runner for one prompt and returns its answer. The run takes a memory-only heavy slot (`ops-kit heavy --memory-only`)
+ * and is cut when it is silent (`ops-kit idle-run`). Exit non-zero, or a silence cut, is an error.
+ */
+export async function runPrompt(runner: Reviewer, prompt: string, cwd: string, outFile: string, model?: string): Promise<string> {
+  const promptFile = `${outFile}.prompt`;
+  writeFileSync(promptFile, prompt);
+  const { argv, env } = runnerCommand(runner, cwd, outFile, model);
+  const stdout: string[] = [];
+  const r = await withHeavySlot(
+    "outline",
+    () => runIdle(argv, { idleSeconds: IDLE_SECONDS, cwd, env: { ...processEnv(), ...env }, stdin: { file: promptFile }, onData: (c, s) => { if (s === "stdout") stdout.push(c); } }),
+    { memoryOnly: true },
+  );
+  if (r.idleKilled) throw new Error(IDLE_KILLED_LINE(IDLE_SECONDS));
+  if (r.code !== 0) throw new Error(`${argv[0]} が終了コード ${r.code} で終わった`);
+  if (runner === "claude") writeFileSync(outFile, stdout.join(""));
+  if (!existsSync(outFile)) throw new Error(`${runner} の答えが ${outFile} に無い`);
+  return readFileSync(outFile, "utf8");
+}
+
+/** The runner of a build: `runPrompt` with a folder for each answer (removed after it is read). */
+export function runnerRun(runner: Reviewer, cwd: string, model?: string): UnitRun {
+  return async (prompt) => {
+    const work = mkdtempSync(join(tmpdir(), "outline.answer."));
+    try {
+      return await runPrompt(runner, prompt, cwd, join(work, "answer.out"), model);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  };
+}
+
+export type BuildOptions = {
+  repo: string;
+  ref: string;
+  runner: Reviewer;
+  /** How many units are asked at a time. */
+  parallel: number;
+  /** How many times each unit is asked (the answers that are matched). */
+  passes?: number;
+  /** Whether a unit is asked with the facts of its previous answer (default true; `--no-prior` is false). */
+  prior?: boolean;
+  /** The model of the runner (`--model`); omitted, the repository's `outline.model`, else the runner's own default. */
+  model?: string;
+  stateDir: string;
+  out: string;
+  attach: boolean;
+  fresh?: boolean;
+  run?: UnitRun;
+  now?: () => Date;
+  /** One line per unit (and per grouping) of progress, as the run goes. */
+  log?: (line: string) => void;
+};
+
+export type BuildResult =
+  | { ok: true; page: string; units: RunStats["units"]; groups: RunStats["groups"]; tag?: string }
+  | { ok: false; missing: MissingEntry[]; failed: string[] };
+
+const git = (cwd: string, ...args: string[]): string => {
+  const p = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+  if (p.exitCode !== 0) throw new Error(`git ${args[0]}: ${p.stderr.toString().trim()}`);
+  return p.stdout.toString().trim();
+};
+
+/** Runs a command in `cwd` and returns its standard output; a non-zero exit is an error with its message. */
+async function runIn(cwd: string, argv: string[]): Promise<string> {
+  const proc = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const [out, errText, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  if (code !== 0) throw new Error(`${argv[0]} が終了コード ${code}: ${errText.trim().slice(0, 300)}`);
+  return out;
+}
+
+/** The repository's own skeleton command, read from the checkout of the version (its `ops.config.json`'s `outline`). */
+function outlineConfigOf(checkout: string): OutlineConfig {
+  const file = join(checkout, "ops.config.json");
+  if (!existsSync(file)) throw new Error("この版に ops.config.json が無い");
+  const json = JSON.parse(readFileSync(file, "utf8"));
+  if (!json || typeof json !== "object" || !("outline" in json)) throw new Error("ops.config.json に outline の鍵が無い");
+  return OutlineConfig.parse(json.outline);
+}
+
+/** The name of the latest release's tag (the default of `--ref`). */
+export async function latestTag(repo: string): Promise<string> {
+  const out = await runIn(repo, ["gh", "release", "view", "--json", "tagName", "-q", ".tagName"]);
+  const tag = out.trim();
+  if (!tag) throw new Error("最新の Release のタグが読めない（--ref で指定する）");
+  return tag;
+}
+
+/**
+ * Each distinct unit of the skeleton (one file and one question), once, however many scopes name it. Its texts are the texts of
+ * every listing of it (a title is checked against them).
+ */
+export function distinctUnits(skeleton: OutlineSkeleton): { file: string; ask: Ask; covers: string[]; texts?: string[] }[] {
+  const seen = new Map<string, { file: string; ask: Ask; covers: string[]; texts?: string[] }>();
+  for (const scope of skeleton.scopes) {
+    for (const u of scope.units) {
+      const k = resultKey(u.file, u.ask);
+      const prev = seen.get(k);
+      if (!prev) seen.set(k, { file: u.file, ask: u.ask, covers: u.covers, texts: u.texts });
+      else if (u.texts) prev.texts = [...new Set([...(prev.texts ?? []), ...u.texts])];
+    }
+  }
+  return [...seen.values()];
+}
+
+/** Runs `f` over `items`, `n` at a time. */
+async function pool<T>(items: T[], n: number, f: (x: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) await f(items[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
+}
+
+const sumOf = (xs: UnitResult[], pick: (r: UnitResult) => number): number => xs.reduce((n, r) => n + pick(r), 0);
+
+/**
+ * Makes the page of the version `ref` of `repo`. Nothing is written when a unit failed (the failures are named) or an entry of the
+ * skeleton is covered by no unit (the missing entries are named); the units that were asked stay kept.
+ */
+export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
+  const now = o.now ?? (() => new Date());
+  const log = o.log ?? (() => {});
+  const sha = git(o.repo, "rev-parse", "--verify", `${o.ref}^{commit}`);
+  const tags = git(o.repo, "tag", "--list", o.ref);
+  const tag = tags.split("\n").includes(o.ref) ? o.ref : undefined;
+  if (o.attach && !tag) throw new Error("--attach は Release のタグ（--ref にタグ名）の版にだけ使える");
+  const checkout = mkdtempSync(join(tmpdir(), "outline.checkout."));
+  const work = mkdtempSync(join(tmpdir(), "outline.run."));
+  try {
+    git(o.repo, "worktree", "add", "--detach", checkout, sha);
+    const cfg = outlineConfigOf(checkout);
+    const skeleton = OutlineSkeleton.parse(JSON.parse(await runIn(checkout, cfg.skeleton)));
+    const architecturePath = cfg.architecture ? resolve(checkout, cfg.architecture) : undefined;
+    const architectureHtml = architecturePath && existsSync(architecturePath) ? readFileSync(architecturePath, "utf8") : undefined;
+    mkdirSync(o.stateDir, { recursive: true });
+    const ask = o.run ?? runnerRun(o.runner, checkout, o.model ?? cfg.model);
+
+    const units = distinctUnits(skeleton);
+    const results = new Map<string, UnitResult>();
+    const failed: string[] = [];
+    let done = 0;
+    await pool(units, o.parallel, async (unit) => {
+      try {
+        const r = await extractUnit({ unit, cwd: checkout, runner: o.runner, passes: o.passes, run: ask, stateDir: o.stateDir, fresh: o.fresh, prior: o.prior });
+        results.set(resultKey(unit.file, unit.ask), r);
+        done++;
+        log(`[${done}/${units.length}] ${r.record.mode} ${unit.file} ${unit.ask} ${r.facts.length}`);
+      } catch (e) {
+        failed.push(`${unit.file} (${unit.ask}): ${(e as Error).message}`);
+        done++;
+        log(`[${done}/${units.length}] failed ${unit.file} ${unit.ask}`);
+      }
+    });
+    if (failed.length) return { ok: false, missing: [], failed };
+
+    const missing = missingEntries(skeleton, skeleton.scopes.map((s) => ({ scope: s.id, covered: coveredOf(s, results) })));
+    if (missing.length) return { ok: false, missing, failed: [] };
+
+    const counts: OutlineCount[] = [];
+    for (const scope of skeleton.scopes) {
+      const count = await assembleScope(scope, results, { run: ask, stateDir: o.stateDir, log });
+      const modes = scope.units.map((u) => results.get(resultKey(u.file, u.ask))!.record.mode);
+      counts.push({ ...count, run: { mode: modes.length > 0 && modes.every((m) => m === "reused") ? "reused" : "new", runner: o.runner, at: now().toISOString() } });
+    }
+    const all = [...results.values()];
+    const title = (id: string): string => skeleton.scopes.find((s) => s.id === id)?.title ?? id;
+    const stats: RunStats = {
+      units: { new: all.filter((r) => r.record.mode === "new").length, reused: all.filter((r) => r.record.mode === "reused").length },
+      disputed: sumOf(all, (r) => r.record.disputed.length),
+      verifiedNo: sumOf(all, (r) => r.record.verifiedNo.length),
+      rejectedQuotes: sumOf(all, (r) => r.record.rejectedQuotes.length),
+      groups: {
+        carried: counts.filter((c) => c.groups?.carried).map((c) => title(c.scope)),
+        asked: counts.filter((c) => c.groups && !c.groups.carried).map((c) => title(c.scope)),
+      },
+    };
+    const page = renderOutline({ skeleton, counts, record: { at: now().toISOString(), sha: sha.slice(0, 12), stats }, architectureHtml });
+    writeFileSync(o.out, page);
+    if (o.attach && tag) {
+      const named = join(work, `outline-${tag}.html`);
+      writeFileSync(named, page);
+      await runIn(o.repo, ["gh", "release", "upload", tag, named, "--clobber"]);
+    }
+    return { ok: true, page, units: stats.units, groups: stats.groups, tag };
+  } finally {
+    try {
+      git(o.repo, "worktree", "remove", "--force", checkout);
+    } catch {
+      /* the checkout is removed below either way */
+    }
+    rmSync(checkout, { recursive: true, force: true });
+    try {
+      git(o.repo, "worktree", "prune");
+    } catch {
+      /* nothing to prune */
+    }
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** The default folder of the kept answers: `~/.local/state/ops-kit/outline/<owner>__<name>/` (the name of the origin, or of the folder). */
+export function defaultStateDir(repo: string, home = homedir()): string {
+  let slug = basename(resolve(repo));
+  try {
+    const url = git(repo, "remote", "get-url", "origin");
+    if (url) slug = ownerName(url).replace("/", "__");
+  } catch {
+    /* no origin: the folder's name */
+  }
+  return join(home, ".local", "state", "ops-kit", "outline", slug);
+}
+
+const BUILD_USAGE =
+  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--attach] [--fresh] [--no-prior]";
+const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state"]);
+const SWITCH_FLAGS = new Set(["--attach", "--fresh", "--no-prior"]);
+
+/**
+ * `ops-kit outline build`. Exit 0 = the page was written; 1 = an entry is not covered or a unit failed (no page; each on its own
+ * line), or a run failed; 2 = a misuse. `run` is the runner (the test gives a fake).
+ */
+export async function runOutlineBuild(args: string[], io: { out: (s: string) => void; err: (s: string) => void }, run?: UnitRun): Promise<number> {
+  const flags = new Map<string, string>();
+  const switches = new Set<string>();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (SWITCH_FLAGS.has(a)) switches.add(a);
+    else if (VALUE_FLAGS.has(a) && args[i + 1] !== undefined && !args[i + 1]!.startsWith("--")) flags.set(a, args[++i]!);
+    else {
+      io.err(`usage: ${BUILD_USAGE}`);
+      return 2;
+    }
+  }
+  const out = flags.get("--out");
+  const runner = (flags.get("--runner") ?? "claude") as Reviewer;
+  const parallel = Number(flags.get("--parallel") ?? 4);
+  const passes = Number(flags.get("--passes") ?? 2);
+  if (!out || !(RUNNERS as readonly string[]).includes(runner) || !Number.isInteger(parallel) || parallel < 1 || !Number.isInteger(passes) || passes < 1) {
+    io.err(`usage: ${BUILD_USAGE}`);
+    return 2;
+  }
+  const repo = resolve(flags.get("--repo") ?? process.cwd());
+  try {
+    const ref = flags.get("--ref") ?? (await latestTag(repo));
+    const stateDir = flags.get("--state") ?? defaultStateDir(repo);
+    const r = await buildOutline({
+      repo,
+      ref,
+      runner,
+      parallel,
+      passes,
+      model: flags.get("--model"),
+      stateDir,
+      out: resolve(out),
+      attach: switches.has("--attach"),
+      fresh: switches.has("--fresh"),
+      prior: !switches.has("--no-prior"),
+      run,
+      log: (line) => io.err(line),
+    });
+    if (!r.ok) {
+      for (const f of r.failed) io.err(`outline: failed ${f}`);
+      for (const m of r.missing) io.err(`outline: missing ${m.scope}: ${m.kind} ${m.name} (${m.where}) is covered by no unit of its scope that has a result`);
+      if (r.failed.length) io.err(`outline: ${r.failed.length} unit${r.failed.length === 1 ? "" : "s"} failed; no page written`);
+      if (r.missing.length) io.err(`outline: ${r.missing.length} entr${r.missing.length === 1 ? "y" : "ies"} not covered; no page written`);
+      return 1;
+    }
+    io.out(
+      `outline: wrote ${resolve(out)} (units new ${r.units.new}, reused ${r.units.reused}; groups asked ${r.groups.asked.length}, carried ${r.groups.carried.length}${r.tag ? `, attached to ${r.tag}` : ""})`,
+    );
+    return 0;
+  } catch (e) {
+    io.err(`outline build: ${(e as Error).message}`);
+    return 1;
+  }
+}

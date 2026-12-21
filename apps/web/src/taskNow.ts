@@ -96,6 +96,7 @@ const JOB_WORD: Record<JobKind, () => string> = {
   recheck: () => t(m.chainJobRecheck),
   "tag-ci": () => t(m.chainJobTagCi),
   gate: () => t(m.chainJobGate),
+  outline: () => t(m.chainJobOutline),
 };
 
 const laneWord = (lane: "needs" | "active" | "waits" | "ended") => t(lane === "needs" ? common.laneNeeds : lane === "waits" ? common.laneWaits : lane === "active" ? common.laneActive : common.laneEnded);
