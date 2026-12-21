@@ -1,7 +1,7 @@
 import { currentRepo } from "./repo.ts";
 /**
  * Files a request Issue (type:request) from a scheduled check, unless an open request has the same title — the check
- * builds the same title for the same finding (check-models, merge-audit). Through scripts/setup/request_issue.sh.
+ * builds the same title for the same finding (merge-audit and the other checks that import this). Through scripts/setup/request_issue.sh.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

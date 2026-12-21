@@ -211,11 +211,11 @@ describe("jobs", () => {
     const out = join(root, "outline-out", "outline.html");
     expect(existsSync(DAEMON_OPS_KIT)).toBe(true);
     expect(DAEMON_OPS_KIT.startsWith(repo)).toBe(false);
-    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, ref: "v1.2.0", attach: true, fresh: true })).toEqual({
-      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--attach", "--fresh"],
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", ref: "v1.2.0", attach: true, fresh: true })).toEqual({
+      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--attach", "--fresh"],
       tail: "",
     });
-    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out]);
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out, usage: "/u/codex.jsonl" }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out, "--usage", "/u/codex.jsonl"]);
     // a request names no command: an extra field is refused by the schema, and a ref that starts with a dash is a flag, so it is refused too
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, command: "rm -rf /" }).success).toBe(false);
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, ref: "-x" }).success).toBe(false);
@@ -251,6 +251,63 @@ describe("jobs", () => {
     }
     expect(status).toBe(400);
     expect(db.listJobs(Number.MAX_SAFE_INTEGER).length).toBe(before);
+  });
+
+  test("an outline job's usage goes to the ledger under the Task that asked, from every call it left, pass or fail", async () => {
+    const jsonl = (...o: unknown[]) => o.map((x) => JSON.stringify(x)).join("\n") + "\n";
+    const call = (input: number, output: number) => ({ type: "result", subtype: "success", result: "ok", usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: { "claude-opus-5": { inputTokens: input, outputTokens: output, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, costUSD: 0.25 } } });
+    const turn = (model: string, input: number, cached: number, output: number) => ({ type: "turn.completed", model, usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output } });
+    db.insertTask(mkTask("t-outline-usage", join(root, "task")));
+    db.insertTask({ ...mkTask("t-outline-codex", join(root, "task")), runner: "codex" });
+    // two calls of claude in the job's folder (one line each), and the job ends pass
+    const claudeBody = jsonl(call(100, 20), call(50, 10));
+    const codexBody = jsonl(turn("gpt-5-nano", 1000, 400, 50), turn("gpt-5-nano", 500, 100, 25));
+    const peek = () => new Database(join(root, "db.sqlite"), { readonly: true });
+    const ledger = (taskId: string) => {
+      const p = peek();
+      try {
+        return p.query("SELECT runner, source, model, input_tokens, output_tokens, cache_read FROM ledger WHERE task_id = ? ORDER BY id").all(taskId) as { runner: string; source: string; model: string | null; input_tokens: number; output_tokens: number; cache_read: number }[];
+      } finally {
+        p.close();
+      }
+    };
+    // claude: the job's folder holds the two calls' lines (the outline build appends them); the job ends pass
+    const claude = fake(`printf '%s' '${claudeBody}' > "$J/claude.jsonl"; exit 0`);
+    claude.deps.pricing = pricingTable;
+    requestJob(claude.deps, { kind: "outline", taskId: "t-outline-usage", cwd: repo, ref: "v1.2.0" });
+    expect((await claude.ended).status).toBe("pass");
+    expect(ledger("t-outline-usage")).toEqual([{ runner: "claude", source: "job", model: "claude-opus-5", input_tokens: 150, output_tokens: 30, cache_read: 20 }]);
+    // codex on a Task of its own: the turns are added up per model; the job fails after two of its calls and keeps both
+    const codex = fake(`printf '%s' '${codexBody}' > "$J/codex.jsonl"; exit 1`);
+    codex.deps.pricing = pricingTable;
+    requestJob(codex.deps, { kind: "outline", taskId: "t-outline-codex", cwd: repo, ref: "v1.2.0" });
+    expect((await codex.ended).status).toBe("fail");
+    expect(ledger("t-outline-codex")).toEqual([{ runner: "codex", source: "job", model: "gpt-5-nano", input_tokens: 1000, output_tokens: 75, cache_read: 500 }]);
+  });
+
+  test("an outline job that is ended by a daemon's start books its calls once, and a second start books nothing more", () => {
+    const dir = join(root, "jobs-outline-recover");
+    rmSync(dir, { recursive: true, force: true });
+    db.insertTask(mkTask("t-outline-recover", join(root, "task")));
+    const deps: JobDeps = { db, dir, env: {}, bootId: () => "boot-now", pollMs: 60_000, pricing: pricingTable, pendingDir: join(root, "no-pending") };
+    // the daemon stopped while the job ran: two calls' lines are in its folder, no exit code, and its process is gone
+    const j = db.insertJob({ kind: "outline", taskId: "t-outline-recover", pr: 0, runner: "claude", cwd: repo, startedAt: Date.now(), repo: "", head: null, as: null, kinds: [] });
+    mkdirSync(join(dir, String(j.id)), { recursive: true });
+    const result = (input: number) => JSON.stringify({ type: "result", subtype: "success", result: "ok", modelUsage: { "claude-opus-5": { inputTokens: input, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 } } });
+    writeFileSync(join(dir, String(j.id), "claude.jsonl"), `${result(100)}\n${result(50)}\n`);
+    db.setJobPid(j.id, 999_999_999, "boot-now");
+    recoverJobs(deps);
+    expect(db.getJob(j.id)!.status).toBe("aborted");
+    const p = new Database(join(root, "db.sqlite"), { readonly: true });
+    const rows = () => p.query("SELECT input_tokens FROM ledger WHERE task_id = 't-outline-recover'").all() as { input_tokens: number }[];
+    try {
+      expect(rows()).toEqual([{ input_tokens: 150 }]);
+      // a later start finds the job ended, so no row is added
+      recoverJobs(deps);
+      expect(rows()).toEqual([{ input_tokens: 150 }]);
+    } finally {
+      p.close();
+    }
   });
 
   test("a local-ci job records the outcome, the head and the base its run wrote", async () => {

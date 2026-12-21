@@ -58,9 +58,12 @@ taken from the request would let a Task run anything the daemon can run, going a
 under. The `cwd` is accepted only if it is a checkout of the Task's repository (under the Task's folder, a worktree of
 it, a clone of the same origin, which is what a review's fresh clone is, or a clone of the origin of any workspace
 registered in the app, which is what an audit Task needs to read another repository's PR); the prompt and output files must be inside
-that `cwd`. When a review ends, the usage it left (`claude.jsonl`, `codex.jsonl`) goes to the ledger under the Task that
-asked, with source `job`, so what a review cost can be told; a review that left nothing readable books nothing and still
-ends normally. This guards against mistakes. It is not a boundary against the Task itself, which runs as the same OS user.
+that `cwd`. When a review or an outline ends, the usage it left (`claude.jsonl`, `codex.jsonl`) goes to the ledger under the Task that
+asked, with source `job`, so what the job cost can be told; a job that left nothing readable books nothing and still
+ends normally. An outline calls its runner many times (for each unit, and again to check and group the answers), so its folder gets the usage of each call: `ops-kit outline build --usage`
+appends each call's usage as the call ends (before its exit code is read), so a failed or aborted outline books the calls it finished.
+The job's end reads the folder once, whichever way the job ends (including a daemon's start that ends a job left running), and a job
+ends only once, so its usage is booked once. This guards against mistakes. It is not a boundary against the Task itself, which runs as the same OS user.
 
 A job is a detached child of the daemon, started through a small wrapper that writes the exit code to
 `<jobs dir>/<id>/exit`. Local CI takes a heavy-work slot like any other heavy run. A review waits only for the
