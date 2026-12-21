@@ -169,7 +169,7 @@ describe("core daemon", () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-model-candidates-"));
     const asked: string[] = [];
     const tables: Record<string, () => string | null> = {
-      claude: () => '{id:"big",family:"x",display_name:"Big"},{id:"claude-opus-4-0",family:"x",display_name:"Opus 4"},{id:"claude-test-1",family:"x",display_name:"Test 1"},{id:"claude-test-2",family:"x",display_name:"Test 2"}',
+      claude: () => "AZURE_TENANT_IDclaude-opus-4-0claude-sonnet-9-1AZURE_CLIENT_IDclaude-haiku-9-2",
     };
     const modelCatalog = async (runner: "claude" | "codex") => {
       asked.push(runner);
@@ -184,23 +184,23 @@ describe("core daemon", () => {
       await fetch(`${b}/api/health`).then(j);
       expect(asked).toEqual([]); // booting and reading the settings never read a CLI's table
       expect((await fetch(`${b}/api/settings`).then(j)).defaults.hiddenModels.claude).toContain("claude-opus-4-0");
-      // big is listed, claude-opus-4-0 is hidden by the bundled list's 載せない (no row saved yet)
+      // claude-opus-4-0 is hidden by the bundled list's 載せない (no row saved yet)
       expect(await candidates()).toEqual([
-        { runner: "claude", candidates: [opt("claude-test-1", "Test 1"), opt("claude-test-2", "Test 2")] },
+        { runner: "claude", candidates: [opt("claude-sonnet-9-1", "Sonnet 9.1"), opt("claude-haiku-9-2", "Haiku 9.2")] },
         { runner: "codex", error: "ランナーが検出されていない" }, // no codex adapter here: its 足す / 載せない would be refused
       ]);
       expect(asked).toEqual(["claude"]);
       // 足す = the list's PATCH with the candidate at the end
-      expect((await patch({ models: { claude: [opt("big"), opt("small"), opt("claude-test-1", "Test 1")] } })).status).toBe(200);
-      expect(((await fetch(`${b}/api/health`).then(j)).runners as { id: string; models: unknown }[]).find((r) => r.id === "claude")!.models).toEqual([opt("big"), opt("small"), opt("claude-test-1", "Test 1")]);
+      expect((await patch({ models: { claude: [opt("big"), opt("small"), opt("claude-sonnet-9-1", "Sonnet 9.1")] } })).status).toBe(200);
+      expect(((await fetch(`${b}/api/health`).then(j)).runners as { id: string; models: unknown }[]).find((r) => r.id === "claude")!.models).toEqual([opt("big"), opt("small"), opt("claude-sonnet-9-1", "Sonnet 9.1")]);
       // 載せない: gone from the candidates and stays gone; null brings the bundled list's 載せない back
-      expect((await patch({ hiddenModels: { claude: [" claude-test-2 ", "", "claude-test-2"] } })).status).toBe(200);
-      expect((await fetch(`${b}/api/settings`).then(j)).hiddenModels).toEqual({ claude: ["claude-test-2"] });
-      expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-opus-4-0", "Opus 4")] });
+      expect((await patch({ hiddenModels: { claude: [" claude-haiku-9-2 ", "", "claude-haiku-9-2"] } })).status).toBe(200);
+      expect((await fetch(`${b}/api/settings`).then(j)).hiddenModels).toEqual({ claude: ["claude-haiku-9-2"] });
+      expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-opus-4-0", "Opus 4.0")] });
       expect((await patch({ hiddenModels: { claude: [] } })).status).toBe(200); // [] hides nothing, not even the bundled list's 載せない
-      expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-opus-4-0", "Opus 4"), opt("claude-test-2", "Test 2")] });
+      expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-opus-4-0", "Opus 4.0"), opt("claude-haiku-9-2", "Haiku 9.2")] });
       expect((await patch({ hiddenModels: { claude: null } })).status).toBe(200);
-      expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-test-2", "Test 2")] });
+      expect((await candidates())[0]).toEqual({ runner: "claude", candidates: [opt("claude-haiku-9-2", "Haiku 9.2")] });
       for (const body of [{ "custom:sample": ["x"] }, { codex: ["x"] }]) expect((await patch({ hiddenModels: body })).status).toBe(400);
       // a CLI not on PATH, an empty table, a failed read
       tables.claude = () => null;

@@ -73,7 +73,7 @@ CloudFront (no caching. The daemon and sb-rescue at the origin check the cookie;
   │      ├ EBS gp3 20 GB (/home/switchboard, repositories in /home/switchboard/repos)
   │      └ Litestream → S3 (continuous sqlite replication)
   ├──▶ /_auth*: the start Lambda (Function URL)'s login and start pages (ec2:StartInstances, and this one instance only)
-  │      Hitting the Function URL directly without the shared header gets 403 on every route (/status too). Machines (Actions' host.yml, sb-rescue) send the shared header in addition to the start token. The order of rollout is: first put sb-rescue on the new version (redo `bun run rescue:install` and restart sb-rescue; a promotion replaces only the daemon), then deploy the Lambda (Lambda first would make the rescue page's rebuild return 403). SSM re-reads on a wrong start token are limited to once per 10 seconds
+  │      Hitting the Function URL directly without the shared header gets 403 on every route (/status too). Machines (Actions' host.yml, sb-rescue) send the shared header in addition to the start token. The order of rollout is: first put sb-rescue on the new version (restart sb-rescue from the rescue page, which installs it again from the promoted release; a promotion replaces only the daemon), then deploy the Lambda (Lambda first would make the rescue page's rebuild return 403). SSM re-reads on a wrong start token are limited to once per 10 seconds
   │  When EC2 is stopped and does not answer (502 / 504)
   └──▶ CloudFront's error page is S3's "start page" (/_start/) → /_auth
 EventBridge Scheduler (wakes it at resume_at / the scheduled run's time) ──▶ start Lambda

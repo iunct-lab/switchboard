@@ -84,6 +84,9 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "ops-kit/src/cli.ts": { sites: 10, reads: ["ops-kit/skills/"] },
   "ops-kit/src/deps-check-io.ts": { sites: 1, reads: [] },
   "ops-kit/src/export-copy.ts": { sites: 1, reads: [] },
+  // reached from cli.ts: `outline build` reads the fixed instructions of the kit it runs from (PROMPT_DIR, in outline.ts); `--repo` defaults to the caller's folder
+  "ops-kit/src/outline-run.ts": { sites: 1, reads: [] },
+  "ops-kit/src/outline.ts": { sites: 1, reads: ["ops-kit/outline/prompts/"] },
   "ops-kit/src/drive-client.ts": { sites: 1, reads: [] },
   "ops-kit/src/job-client.ts": { sites: 1, reads: [] },
   "ops-kit/src/review-prep.ts": { sites: 1, reads: [] },

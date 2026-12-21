@@ -1,0 +1,28 @@
+{
+  "scope": "cli",
+  "run": { "mode": "new", "runner": "sample-runner", "at": "2026-01-01T00:00:00Z" },
+  "covered": ["cli:report", "cli:export"],
+  "outputs": [
+    {
+      "name": "Totals table",
+      "place": "リポジトリ",
+      "what": "The totals of the last period, as a table.",
+      "shownWhen": "always",
+      "where": "src/report.ts:12",
+      "actions": ["Run the report"],
+      "entries": ["report"],
+      "members": [{ "file": "src/report.ts", "line": 12, "target": "totals.md", "when": "常に", "what": "期間の合計を表にして残す" }]
+    },
+    {
+      "name": "Exported bundle",
+      "place": "マシンのファイル",
+      "what": "A directory with a copy of the data.",
+      "shownWhen": "環境変数 EXPORT_DIR を指定したとき",
+      "where": "src/export.ts:30",
+      "entries": ["export"],
+      "members": [{ "file": "src/export.ts", "line": 30, "target": "bundle", "when": "環境変数 EXPORT_DIR を指定したとき", "what": "データの写しを置く" }]
+    }
+  ],
+  "settings": [{ "name": "Output directory", "what": "Where the bundle is written.", "key": "EXPORT_DIR", "where": "src/export.ts:8", "entries": [] }],
+  "actions": []
+}

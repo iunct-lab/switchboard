@@ -25,28 +25,52 @@ export const SHIPPED_HIDDEN_MODELS: Record<CatalogRunner, string[]> = {
   codex: ["gpt-6.1-terra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
 };
 
-const CLAUDE_ENTRY = /\{id:"(claude-[a-z0-9-]+)",family:"([a-z]+)",display_name:"([^"]+)"/g;
+/**
+ * A Claude model id as the executable carries it: `claude-<family>-<major>[-<minor>]` (`claude-opus-5-5`) with any
+ * family name, so a new family shows as `unseen` without a code change; or the older
+ * `claude-<major>-<minor>-<family>` (`claude-3-5-haiku`), whose families are fixed because nothing new uses that form
+ * (with any name it would run into the next packed string: `claude-3-5-sonnetclaude`). The first group is the id: a
+ * date suffix after it (`claude-haiku-4-5-20251001`) is matched but left out. The lookahead stops a longer id being
+ * read short (`claude-opus-4-1` is not read as `claude-opus-4`), and a major of at most two digits keeps a date out
+ * (`claude-code-20250219`). A non-model string of the same shape (`claude-desktop-3`) is put in 載せない once.
+ */
+const CLAUDE_ID = /(claude-(?:[a-z]+-\d{1,2}(?:-\d)?|\d-\d-(?:opus|sonnet|haiku)))(?:-\d{8})?(?!\d|-\d)/g;
 
-/** The models of the table embedded in the claude executable: `{id:"claude-opus-5-5",family:"opus",display_name:"Opus 5.5",…}`, once each. */
+/** "Opus 5.5" for claude-opus-5-5, "Haiku 3.5" for claude-3-5-haiku. */
+function claudeLabel(id: string): string {
+  const parts = id.slice("claude-".length).split("-");
+  const family = /^\d/.test(parts[0]!) ? parts.pop()! : parts.shift()!;
+  return `${family[0]!.toUpperCase()}${family.slice(1)} ${parts.join(".")}`;
+}
+
+/**
+ * The Claude model ids the executable carries, once each in the order first seen. Since 2.1.35x the executable no
+ * longer holds its model table as source text (`{id:"claude-opus-5-5",family:"opus",display_name:"Opus 5.5"}`), only
+ * the ids as strings, so the ids are what is read and the label is made from the id. An id the executable mentions
+ * only in its help text also counts: such ids are put in 載せない once, like any model left out on purpose.
+ */
 export function claudeCatalog(text: string): ModelOption[] {
   const seen = new Map<string, ModelOption>();
-  for (const m of text.matchAll(CLAUDE_ENTRY)) if (!seen.has(m[1]!)) seen.set(m[1]!, { value: m[1]!, label: m[3]! });
+  for (const [, id] of text.matchAll(CLAUDE_ID)) if (!seen.has(id!)) seen.set(id!, { value: id!, label: claudeLabel(id!) });
   return [...seen.values()];
 }
 
 /**
- * The embedded table's entries, scanned chunk by chunk: the executable is about 240 MB, and one string of it got the
- * script OOM-killed on a 3.8 GB host. The tail of each chunk is carried into the next so an entry cut in two is found.
+ * The executable's model ids, scanned chunk by chunk: the executable is about 350 MB, and one string of it got the
+ * script OOM-killed on a 3.8 GB host. The tail of each chunk is carried into the next, and an id ending near the
+ * chunk's end waits for the next one, so an id cut in two is neither lost nor read short (`claude-opus-5` of
+ * `claude-opus-5-5`).
  */
 export async function claudeTableText(file: string): Promise<string> {
-  const found: string[] = [];
+  const found = new Set<string>();
   let carry = "";
   for await (const chunk of Bun.file(file).stream()) {
     const text = carry + Buffer.from(chunk).toString("latin1");
-    for (const m of text.matchAll(CLAUDE_ENTRY)) found.push(m[0]);
-    carry = text.slice(-512);
+    for (const m of text.matchAll(CLAUDE_ID)) if (m.index! + m[0].length <= text.length - 16) found.add(m[1]!);
+    carry = text.slice(-64);
   }
-  return found.join("\n");
+  for (const [, id] of carry.matchAll(CLAUDE_ID)) found.add(id!);
+  return [...found].join("\n");
 }
 
 /** The models of `codex debug models --bundled` the CLI offers (`visibility: "list"`; `"hide"` is internal). */

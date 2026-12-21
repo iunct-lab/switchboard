@@ -1,0 +1,38 @@
+{
+  "scope": "web",
+  "run": { "mode": "new", "runner": "sample-runner", "at": "2026-01-01T00:00:00Z" },
+  "covered": ["web:/inbox", "web:/settings", "web:GET /api/items"],
+  "outputs": [
+    {
+      "name": "Inbox",
+      "place": "画面",
+      "what": "The items waiting for a reply, newest first.",
+      "shownWhen": "always",
+      "where": "web/inbox.ts:21",
+      "data": ["web/api.ts:listItems"],
+      "actions": ["Reply", "Dismiss"],
+      "entries": ["/inbox"]
+    },
+    {
+      "name": "Settings page",
+      "place": "画面",
+      "what": "The owner's preferences.",
+      "shownWhen": "常に",
+      "where": "web/settings.ts:9",
+      "actions": ["Save"],
+      "unsure": "保存の結果の文言は見ていない",
+      "entries": ["/settings"],
+      "notices": [{ "title": "保存しました", "line": 14, "shownWhen": "保存のあと" }]
+    },
+    {
+      "name": "Items feed",
+      "place": "外のサービス",
+      "what": "The item list is written to the feed.",
+      "shownWhen": "a new item arrives",
+      "entries": ["GET /api/items"],
+      "members": [{ "file": "server/items.ts", "line": 40, "target": "feed", "when": "a new item arrives", "what": "新しい項目を追加する" }]
+    }
+  ],
+  "settings": [],
+  "actions": []
+}

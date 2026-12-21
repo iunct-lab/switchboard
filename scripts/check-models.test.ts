@@ -67,6 +67,10 @@ describe("check-models", () => {
     const r = await checkModels(sources({ claude, codex }, table));
     expect(r.code).toBe(1);
     expect(r.lines[0]).toBe("claude 価格表未整備: claude-sonnet-5-5");
+    // the price table needs no CLI: a missing claude still files its 価格表未整備 (exit 2), and nothing else for claude
+    const missing = await checkModels(sources({ claude: async () => null, codex }, table));
+    expect(missing.code).toBe(2);
+    expect(requestFor(missing, SOURCE)!.title).toBe("モデル一覧のズレ: claude 価格表未整備 claude-sonnet-5-5");
   });
 
   test("unpriced ledger names are classified", () => {
@@ -212,8 +216,13 @@ describe("check-models", () => {
 
   test("no request without drift", () => {
     expect(requestFor({ lines: ["claude: ズレなし（21 件）"], code: 0, findings: [] }, SOURCE)).toBeNull();
-    // exit 2 files nothing even when the other runner drifted: a changed CLI format is the script's to fix
-    expect(requestFor({ lines: [], code: 2, findings: [{ runner: "codex", kind: "unseen", ids: ["gpt-7"] }] }, SOURCE)).toBeNull();
+    expect(requestFor({ lines: ["claude: 判定できなかった（CLI が PATH に無い）"], code: 2, findings: [] }, SOURCE)).toBeNull();
+  });
+
+  test("a runner that cannot be read does not hold back the other runner's drift", () => {
+    const req = requestFor({ lines: ["claude: 判定できなかった（モデル表が 0 件。CLI の形式が変わった）", "codex unseen: gpt-7"], code: 2, findings: [{ runner: "codex", kind: "unseen", ids: ["gpt-7"] }] }, SOURCE)!;
+    expect(req.title).toBe("モデル一覧のズレ: codex unseen gpt-7");
+    expect(req.body).toContain("claude: 判定できなかった");
   });
 
   test("request title is stable", () => {

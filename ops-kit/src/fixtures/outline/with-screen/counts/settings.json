@@ -1,0 +1,8 @@
+{
+  "scope": "settings",
+  "run": { "mode": "reused", "runner": "sample-runner", "at": "2026-01-01T00:00:00Z" },
+  "covered": [],
+  "outputs": [],
+  "settings": [{ "name": "Retention", "what": "How many days a report is kept.", "key": "keep.days", "where": "config.json:3", "entries": [] }],
+  "actions": []
+}

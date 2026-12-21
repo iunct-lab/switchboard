@@ -20,6 +20,7 @@ the job runs, so the session closes at the timeout like any other finished turn.
 ```bash
 ops-kit job request local-ci <PR> [--cwd <dir>] [--fixtures <dir>] [--local] [--change]
 ops-kit job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter|exhaust|confirm] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
+ops-kit job request outline [--ref <tag|sha>] [--attach] [--fresh] [--cwd <dir>]
 ops-kit job list [--json]
 ```
 
@@ -47,7 +48,7 @@ recordings fail as when the owner runs local CI by hand; the daemon's own enviro
 
 ## Why kinds, and why the daemon builds the argv
 
-There are three kinds that a Task starts, `local-ci`, `review` and `gate` (the app starts `tag-ci` itself). A request names a kind, a PR and (for a review) two files and optionally a runner;
+There are four kinds that a Task starts, `local-ci`, `review`, `gate` and `outline` (the app starts `tag-ci` itself). An `outline` names no PR: its optional `ref` (a tag or a commit id, read as one word that does not start with `-`) is the version it counts, and its command is the daemon's own `ops-kit outline build` run from the daemon's folder with the checkout named by `--repo`. It runs on the Task's runner, read only, and its page goes to the job's own folder. A Task does not count it in its own shell, as the others: a count takes minutes to 45 minutes, so the Task waits on `job#<id>`. It is not kept in the result: the page is the job's output and the release it may be attached to. A request names a kind, a PR and (for a review) two files and optionally a runner;
 a request never carries a command. The daemon builds the argv itself (`jobCommand` in `packages/core/src/jobs.ts`). For local CI
 that is the checkout's own `scripts/local-ci.ts` when the checkout is Switchboard's; a checkout of another registered
 repository has no such script, so the daemon runs Switchboard's (the meta workspace's) from that checkout's folder with

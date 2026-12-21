@@ -322,6 +322,24 @@ steps of the `pbi-complete` skill, and a repair Task for a line that failed. It 
   columns PBI / line / kind / closed, sent back or left / reason, and below it how many times each kind was prepared
   (each is 0 or 1). A PBI that was closed has the place of its proof named in the row. With no row, say why.
 
+### Outline of the latest release
+
+Asks the app to build the outline of the newest release and to attach the page to that release. The Task files
+nothing.
+
+- **Request**: read the newest release's tag with `gh release view --json tagName -q .tagName`, then run
+  `ops-kit job request outline --ref <tag> --attach` (`--attach` needs the tag named). The output names the job as
+  `job#<id>`. Report that id with a `switchboard-stop` fence (reason `depends`, the condition `job#<id>` with value `done`,
+  not met), and end the turn. A count takes minutes to 45 minutes, so do not wait for it in the shell.
+- **When resumed**: find the job in `ops-kit job list` by its id. Its status and exit code are the result.
+  - Done (exit 0): report the name of the release and the name of the attached file (`gh release view <tag> --json assets
+    -q '.assets[].name'` with the tag of the request, the one that starts with `outline-`). End.
+  - Failed or not found: report a summary of the job's output in a few lines (no raw conversation, no value that can be
+    used to authenticate) and end.
+- **No Issue** is filed in either case.
+- Nothing here merges, creates a release, or promotes an instance. When the job fails, the page for that day is not
+  attached and nothing else is affected; the next day's run tries again.
+
 ## Samples for every workspace
 
 ### Why tasks stopped

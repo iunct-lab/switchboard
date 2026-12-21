@@ -173,6 +173,28 @@ export class DiskShortError extends Error {
 export const SNAPSHOT_RECLAIM_WAIT_MS = 10 * 60 * 1000;
 
 /**
+ * Runs `reclaimFn` once, waiting for it at most `waitMs`: the sweeps free what the daemon's Tasks no longer use, and a second
+ * pass would find the same. What it freed by then counts; a reclaim still running goes on by itself. A failure is logged and
+ * the caller measures again anyway.
+ */
+async function reclaimOnce(reclaimFn: () => Promise<unknown>, waitMs: number, what: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([reclaimFn(), new Promise((_, no) => (timer = setTimeout(() => no(new Error(`no answer within ${waitMs} ms`)), waitMs)))]);
+  } catch (e) {
+    console.error(`${what}: reclaiming room failed:`, e);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A failure that says the disk is full: the build's or the install's output carries it (`ENOSPC`, `No space left on device`). */
+export function isDiskFull(e: unknown): boolean {
+  const m = String((e as Error)?.message ?? e);
+  return m.includes("ENOSPC") || m.includes("No space left on device");
+}
+
+/**
  * A consistent copy of the live database (VACUUM INTO reads through the WAL), gzipped: a database compresses to about a
  * quarter, and three of them were most of what grew on the disk. Null when there is no database yet.
  * `copyTo`: the whole copy is moved there once it is gzipped (not removed), and nothing is pruned: the caller owns the
@@ -194,16 +216,7 @@ export async function snapshotDb(home: string, label: string, protect?: string, 
       if (!copyTo) for (const old of listSnapshots(home).slice(KEEP_SNAPSHOTS - 1)) if (old !== protect) rmSync(join(snapshotsDir(home), old), { force: true });
       let free = freeBytes(snapshotsDir(home));
       if (free < need && reclaimFn) {
-        // once: the sweeps free what the daemon's Tasks no longer use; a second pass would find the same
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          // what it freed by then counts; a reclaim still running goes on by itself
-          await Promise.race([reclaimFn(), new Promise((_, no) => (timer = setTimeout(() => no(new Error(`no answer within ${reclaimWaitMs} ms`)), reclaimWaitMs)))]);
-        } catch (e) {
-          console.error("snapshot: reclaiming room failed:", e);
-        } finally {
-          clearTimeout(timer);
-        }
+        await reclaimOnce(reclaimFn, reclaimWaitMs, "snapshot");
         free = freeBytes(snapshotsDir(home));
       }
       if (free < need) throw new DiskShortError(need, free);
@@ -613,14 +626,39 @@ async function promoteHeld(ctx: Ctx, rev: string, times: Required<Omit<PromoteTi
     console.error("promote: a leftover candidate home could not be removed:", e);
   }
   const { candidateMs, confirmMs, settleMs, webMs, readsMs } = times;
-  let sha: string;
+  const build = () => (ctx.source ? buildFromSource(ctx.source, rev, ctx.home, expectSha) : buildRelease(ctx.repo, rev, ctx.home));
+  let sha: string | undefined;
+  let failure: unknown;
   try {
-    sha = ctx.source ? await buildFromSource(ctx.source, rev, ctx.home, expectSha) : await buildRelease(ctx.repo, rev, ctx.home);
+    sha = await build();
   } catch (e) {
+    failure = e;
+    // a full disk while building (the install or the Web UI's build): room is made once, as for the snapshot, and the build
+    // runs again; a second failure is the rejection. Any other failure is not retried
+    if (isDiskFull(e) && ctx.reclaim) {
+      await reclaimOnce(ctx.reclaim, SNAPSHOT_RECLAIM_WAIT_MS, "build");
+      try {
+        sha = await build();
+      } catch (e2) {
+        failure = e2;
+      }
+    }
+  }
+  if (sha === undefined) {
     // asked by tag with the commit that was checked: the history names that commit, as the daemon looks failures up by
     // commit. Any failure holds that version, as a failed build does on the checkout path (the daemon reports it, and
-    // `この版に更新` asks again): telling a passing outage from a lasting refusal is not attempted
-    return appendHistory(ctx.home, { action: "rejected", from, to: expectSha ?? rev, ok: false, reason: `could not build the release: ${String((e as Error).message ?? e)}` });
+    // `この版に更新` asks again): telling a passing outage from a lasting refusal is not attempted. A full disk carries the
+    // amounts, as the snapshot's refusal does: the same tag goes in once the room is back. The free space is measured with
+    // the half-built tree removed, so the build did not fit in it: the need is above it (and at least the snapshot's
+    // reserve, which comes next), or the refusal's own amounts would read as room that is already back
+    const disk = () => {
+      const freeBytes = (ctx.freeBytes ?? freeOn)(releasesDir(ctx.home));
+      return { needBytes: Math.max(diskReserve(ctx.home) ?? 0, freeBytes + 1), freeBytes };
+    };
+    return appendHistory(ctx.home, {
+      action: "rejected", from, to: expectSha ?? rev, ok: false, reason: `could not build the release: ${String((failure as Error).message ?? failure)}`,
+      ...(isDiskFull(failure) ? { disk: disk() } : {}),
+    });
   }
   if (sha === from) return appendHistory(ctx.home, { action: "rejected", from, to: sha, ok: false, reason: "this release is already current" });
   // the candidate's home comes first: the snapshot's copy of the database is written straight into it (`copyTo`), so the

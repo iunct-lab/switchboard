@@ -143,8 +143,9 @@ export function promotionStep(s: { status: ReleaseState; latest: { tag: string; 
     const mb = (b: number, round: (n: number) => number) => `${round(b / 1_048_576)} MB`;
     const big = d?.largest ? `一番大きい置き場所 ${d.largest.place} ${d.largest.mb} MB（${d.largest.day} の記録）` : "一番大きい置き場所は分からない";
     const known = !!d && Number.isFinite(d.freeBytes) && Number.isFinite(d.needBytes);
-    // the amounts shown come from one place: sb-rescue now when it knows both, else the refusal's
-    const [need, free, when] = known ? [d!.needBytes as number, d!.freeBytes, ""] : [roomShort.needBytes, roomShort.freeBytes, "（却下の時の値）"];
+    // the amounts shown come from one place: sb-rescue now when it knows both, else the refusal's. The need now is never
+    // below the refusal's: sb-rescue's own need is the next snapshot's reserve, and a build that did not fit needed more
+    const [need, free, when] = known ? [Math.max(d!.needBytes as number, roomShort.needBytes), d!.freeBytes, ""] : [roomShort.needBytes, roomShort.freeBytes, "（却下の時の値）"];
     // the free space rounds up too once it covers the need, so a "room is back" line never shows less room than it needs
     const amounts = `必要 ${mb(need, Math.ceil)}・空き ${mb(free, known && free >= need ? Math.ceil : Math.floor)}${when}・${big}`;
     // the check of the diff or the tag CI stops this tag even when the room is back: say so, and do not promise an automatic promotion

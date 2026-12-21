@@ -15,9 +15,10 @@ const FORWARDED = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
  */
 export async function runIdle(
   cmd: string[],
-  o: { idleSeconds: number; cwd?: string; env?: Record<string, string>; stdin?: "inherit" | "ignore"; onData?: (chunk: string, stream: "stdout" | "stderr") => void },
+  o: { idleSeconds: number; cwd?: string; env?: Record<string, string>; stdin?: "inherit" | "ignore" | { file: string }; onData?: (chunk: string, stream: "stdout" | "stderr") => void },
 ): Promise<{ code: number; output: string; idleKilled: boolean }> {
-  const proc = Bun.spawn(cmd, { cwd: o.cwd, env: o.env, detached: true, stdin: o.stdin ?? "ignore", stdout: "pipe", stderr: "pipe" });
+  const stdin = typeof o.stdin === "object" ? Bun.file(o.stdin.file) : (o.stdin ?? "ignore");
+  const proc = Bun.spawn(cmd, { cwd: o.cwd, env: o.env, detached: true, stdin, stdout: "pipe", stderr: "pipe" });
   const killGroup = (signal: NodeJS.Signals) => {
     try {
       process.kill(-proc.pid, signal);

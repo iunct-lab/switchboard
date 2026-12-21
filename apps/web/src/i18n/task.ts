@@ -363,6 +363,7 @@ export const task = msgs({
   chainJobRecheck: { ja: "再チェック", en: "recheck" },
   chainJobTagCi: { ja: "タグの CI", en: "tag CI" },
   chainJobGate: { ja: "マージ判定", en: "merge gate" },
+  chainJobOutline: { ja: "全体像", en: "Overview" },
   oddSlow: { ja: "いつもより長い", en: "Longer than usual" },
   oddIdleOther: { ja: "相手が動いていない", en: "The other side is not moving" },
   oddLost: { ja: "通知が来ない", en: "No notice came" },

@@ -17,9 +17,11 @@
  *                                  past ledger rows cannot be fixed, so they do not change the exit code
  * Exit 0 = no drift / 1 = drift / 2 = cannot tell (a CLI is missing, or its table read as empty = its format changed).
  *
- * --file-request (the daily schedule, docs/design/check-models.md): on exit 1 also file a request Issue (type:request)
- * through scripts/setup/request_issue.sh, unless an open request has the same title (the same drift). The exit code is
- * the same with or without it; exit 2 files nothing (a changed CLI format is this script's to fix).
+ * --file-request (the daily schedule, docs/design/check-models.md): when there is drift also file a request Issue
+ * (type:request) through scripts/setup/request_issue.sh, unless an open request has the same title (the same drift).
+ * The exit code is the same with or without it. A runner whose CLI cannot be read files no stale / unseen for itself (a
+ * changed CLI format is this script's to fix), but its 価格表未整備 (which needs no CLI) and the other runner's drift
+ * are still filed.
  */
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
@@ -224,7 +226,7 @@ const TITLE_MAX = 256;
  * kind and id, so the same drift always gets the same title — that is what alreadyFiled compares.
  */
 export function requestFor(report: Report, source: { date: string; versions: string[] }): { title: string; body: string } | null {
-  if (report.code !== 1 || report.findings.length === 0) return null;
+  if (report.findings.length === 0) return null;
   const sorted = report.findings
     .map((f) => ({ ...f, ids: [...f.ids].sort() }))
     .sort((a, b) => a.runner.localeCompare(b.runner) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind));
@@ -272,7 +274,7 @@ async function fileRequestFor(report: Report): Promise<void> {
 if (import.meta.main) {
   const report = await checkModels();
   for (const l of report.lines) console.log(l);
-  if (process.argv.includes("--file-request") && report.code === 1) {
+  if (process.argv.includes("--file-request") && report.findings.length > 0) {
     try {
       await fileRequestFor(report);
     } catch (e) {

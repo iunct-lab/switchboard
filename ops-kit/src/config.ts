@@ -102,6 +102,12 @@ export type CiConfig = z.infer<typeof CiConfig>;
  */
 export const ciStepsHash = (steps: ReadonlyArray<{ run: string }>): string => new Bun.CryptoHasher("sha256").update(JSON.stringify(steps.map((s) => s.run))).digest("hex").slice(0, 12);
 
+/** `outline` (`ops-kit outline build`): the command that prints the skeleton (argv, run in the release's checkout), the diagram fragment (a path from that checkout's root), and the runner's model (`--model` wins). */
+export const OutlineConfig = z
+  .object({ skeleton: z.array(z.string().min(1)).min(1), architecture: z.string().min(1).optional(), model: z.string().min(1).optional() })
+  .strict();
+export type OutlineConfig = z.infer<typeof OutlineConfig>;
+
 /**
  * A repository's backlog settings (`ops.config.json`). The kit itself holds no value of any one repository: the
  * Project, the choices of each field and the required sections all come from here. The Story Points scale is the kit's
@@ -171,6 +177,8 @@ export const OpsConfig = z
      * local CI on the base once one of them moved there). Omitted = none: every overlap holds, as before.
      */
     sharedFiles: z.array(z.string().min(1)).optional(),
+    /** `ops-kit outline build`: the skeleton's command and the diagram fragment. Omitted = the command is not run. */
+    outline: OutlineConfig.optional(),
     /** `ops-kit deps-check`: what this repository adds to the tool's own `## 更新の条件`, a line each. */
     depsCheck: z.object({ extraConditions: z.array(z.string().min(1)) }).strict().optional(),
   })

@@ -9,7 +9,7 @@ import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { mergeRecordsOf } from "./merge-records.ts";
 import { loadPricing } from "./pricing.ts";
-import { DAEMON_MERGE_GATE, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
+import { DAEMON_MERGE_GATE, DAEMON_OPS_KIT, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
 import { choiceSettings, fakeAdapter } from "./api-test-harness.ts";
 import { startServer } from "./server.ts";
 import { choiceOf } from "./server/routing.ts";
@@ -205,6 +205,52 @@ describe("jobs", () => {
     } finally {
       db4.close();
     }
+  });
+
+  test("outline: the argv is the daemon's ops-kit outline build on the Task's runner, with the checkout and the switches; the request takes only ref, attach and fresh", async () => {
+    const out = join(root, "outline-out", "outline.html");
+    expect(existsSync(DAEMON_OPS_KIT)).toBe(true);
+    expect(DAEMON_OPS_KIT.startsWith(repo)).toBe(false);
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, ref: "v1.2.0", attach: true, fresh: true })).toEqual({
+      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--attach", "--fresh"],
+      tail: "",
+    });
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out]);
+    // a request names no command: an extra field is refused by the schema, and a ref that starts with a dash is a flag, so it is refused too
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, command: "rm -rf /" }).success).toBe(false);
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, ref: "-x" }).success).toBe(false);
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, ref: "v1.2.0/rc-1" }).success).toBe(true);
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, pr: 5 }).success).toBe(false);
+
+    // a run: the Task's runner, no PR recorded, the page in the job's own folder, the process in the daemon's folder
+    db.insertTask({ ...mkTask("t-codex", join(root, "task")), runner: "codex" });
+    db.insertTask({ ...mkTask("t-custom", join(root, "task")), runner: "custom:x1" });
+    const seen: ResolvedJobRequest[] = [];
+    const { deps, ended } = fake("exit 0");
+    deps.command = (r) => {
+      seen.push(r);
+      return { argv: ["sh", "-c", "exit 0"], tail: "" };
+    };
+    const job = requestJob(deps, { kind: "outline", taskId: "t1", cwd: repo, ref: "v1.2.0" });
+    expect(job).toMatchObject({ kind: "outline", taskId: "t1", pr: 0, runner: "claude", head: null });
+    expect(seen[0]).toMatchObject({ kind: "outline", runner: "claude", ref: "v1.2.0", cwd: repo });
+    expect((seen[0] as { out: string }).out).toBe(join(root, "jobs", String(job.id), "outline.html"));
+    expect(await ended).toMatchObject({ kind: "outline", status: "pass" });
+    // the Task on codex is accepted; one on another runner is refused with 400, and nothing is recorded for it
+    const codex = fake("exit 0");
+    codex.deps.command = () => ({ argv: ["sh", "-c", "exit 0"], tail: "" });
+    expect(requestJob(codex.deps, { kind: "outline", taskId: "t-codex", cwd: repo }).runner).toBe("codex");
+    await codex.ended;
+    const before = db.listJobs(Number.MAX_SAFE_INTEGER).length;
+    const other = fake("exit 0");
+    let status = 0;
+    try {
+      requestJob(other.deps, { kind: "outline", taskId: "t-custom", cwd: repo });
+    } catch (e) {
+      status = (e as JobError).status;
+    }
+    expect(status).toBe(400);
+    expect(db.listJobs(Number.MAX_SAFE_INTEGER).length).toBe(before);
   });
 
   test("a local-ci job records the outcome, the head and the base its run wrote", async () => {
@@ -1638,6 +1684,27 @@ describe("/api/jobs", () => {
       expect(job).toMatchObject({ kind: "local-ci", taskId: "t9", pr: 5, status: "running" });
       const list = (await fetch(`${base}/api/jobs`).then((x) => x.json())) as Job[];
       expect(list.map((j) => j.id)).toContain(job.id);
+      for (let i = 0; i < 50 && core.db.getJob(job.id)!.status === "running"; i++) await Bun.sleep(20);
+      expect(core.db.getJob(job.id)!.status).toBe("pass");
+    } finally {
+      await core.stop();
+    }
+  });
+
+  test("outline: POST takes only ref, attach and fresh (a command or a ref with a dash is 400) and answers 202 with the Task's runner", async () => {
+    const home = join(root, "home-outline");
+    const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
+    const core = await startServer(cfg, [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["true"], tail: "" }) });
+    try {
+      core.db.insertTask(mkTask("t8", repo));
+      const base = `http://127.0.0.1:${core.server.port}`;
+      const post = (body: unknown) => fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify(body) });
+      expect((await post({ kind: "outline", taskId: "t8", cwd: repo, command: "rm -rf /" })).status).toBe(400);
+      expect((await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "-x" })).status).toBe(400);
+      const r = await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "v1.2.0", fresh: true });
+      expect(r.status).toBe(202);
+      const job = (await r.json()) as Job;
+      expect(job).toMatchObject({ kind: "outline", taskId: "t8", pr: 0, runner: "claude", status: "running" });
       for (let i = 0; i < 50 && core.db.getJob(job.id)!.status === "running"; i++) await Bun.sleep(20);
       expect(core.db.getJob(job.id)!.status).toBe("pass");
     } finally {
