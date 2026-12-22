@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import type { LedgerBilling, LedgerDaily, LedgerModelRow, LedgerSummary, LedgerTaskRow, PricingTable, RoutingStats, RunnerId, RunnerInfo } from "@switchboard/protocol";
+import { UNNAMED_TASK_ID, type LedgerBilling, type LedgerDaily, type LedgerModelRow, type LedgerSummary, type LedgerTaskRow, type PricingTable, type RoutingStats, type RunnerId, type RunnerInfo } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { accountMark, quotaAsOf, quotaByRunner, quotaStale, resetLabel, windowLabel } from "../quota.ts";
 import { countLabel, fmtMedianDuration, runnerRows } from "../runnerStats.ts";
@@ -334,18 +334,7 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
         <h5>{t(m.topTasks)}</h5>
         {tasks.length === 0 && <div className="muted">{t(m.noRecords)}</div>}
         {tasks.map((row) => (
-          <button key={row.taskId} className="row link" onClick={() => props.onOpenTask(row.taskId)}>
-            <span className="t">{row.title}</span>
-            <RunnerPill runner={row.runner} />
-            <OriginTag origin={row.origin} />
-            <span className="hint mono">{row.model ?? "—"}</span>
-            <span className="m num">
-              {fmtUsd(row.costUsd)}
-              {row.billedUsd > 0 && t(m.billedShort, { usd: fmtUsd(row.billedUsd) })} · {t(m.kTokens, { n: Math.round(row.tokens / 1000) })}
-              {row.unpriced && <span className="warn">{t(m.priceUnknown)}</span>}
-              {row.estimated && <span className="warn">{t(m.estimatedShort)}</span>}
-            </span>
-          </button>
+          <LedgerTaskLine key={row.taskId} row={row} onOpenTask={props.onOpenTask} />
         ))}
       </section>
 
@@ -380,6 +369,34 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
         </div>
       </section>
     </main>
+  );
+}
+
+/**
+ * One Task row of the Ledger: a button that opens the Task. The unnamed row (`UNNAMED_TASK_ID`, a run no Task can be named
+ * for) has no Task to open, so it is the same line without the button.
+ */
+export function LedgerTaskLine(props: { row: LedgerTaskRow; onOpenTask: (id: string) => void }) {
+  const { row } = props;
+  const cells = (
+    <>
+      <span className="t">{row.title}</span>
+      <RunnerPill runner={row.runner} />
+      <OriginTag origin={row.origin} />
+      <span className="hint mono">{row.model ?? "—"}</span>
+      <span className="m num">
+        {fmtUsd(row.costUsd)}
+        {row.billedUsd > 0 && t(m.billedShort, { usd: fmtUsd(row.billedUsd) })} · {t(m.kTokens, { n: Math.round(row.tokens / 1000) })}
+        {row.unpriced && <span className="warn">{t(m.priceUnknown)}</span>}
+        {row.estimated && <span className="warn">{t(m.estimatedShort)}</span>}
+      </span>
+    </>
+  );
+  if (row.taskId === UNNAMED_TASK_ID) return <div className="row">{cells}</div>;
+  return (
+    <button className="row link" onClick={() => props.onOpenTask(row.taskId)}>
+      {cells}
+    </button>
   );
 }
 

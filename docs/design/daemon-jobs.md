@@ -63,6 +63,7 @@ that `cwd`. When a review or an outline ends, the usage it left (`claude.jsonl`,
 asked, with source `job`, so what the job cost can be told; a job that left nothing readable books nothing and still
 ends normally. An outline calls its runner many times (for each unit, and again to check and group the answers), so its folder gets the usage of each call: `ops-kit outline build --usage`
 appends each call's usage as the call ends (before its exit code is read), so a failed or aborted outline books the calls it finished.
+Each usage row names the runner session it belongs to: a Claude `result` gives its `session_id`, and a Codex turn the thread its call started (`thread.started`). The outline's `TMPDIR` is `tmp` in the job's folder, so the build's checkout is made in that folder: a build removes it when it returns, and one left by a build that was killed is removed with `tmp` when the job ends.
 The job's end reads the folder once, whichever way the job ends (including a daemon's start that ends a job left running), and a job
 ends only once, so its usage is booked once. This guards against mistakes. It is not a boundary against the Task itself, which runs as the same OS user.
 

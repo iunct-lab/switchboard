@@ -56,10 +56,10 @@ describe("core daemon", () => {
       calls.push(input);
       if (held) { heldCalls++; await held; }
       if (mode === "throw") {
-        o.onUsage?.("codex", { t: "usage", source: "reported", model: "gpt-6-luna", inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        o.onUsage?.("codex", { t: "usage", source: "reported", model: "gpt-6-luna", inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, null);
         throw new Error("namer is down");
       }
-      o.onUsage?.("claude", { t: "usage", source: "reported", model: "claude-haiku-4-5", inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      o.onUsage?.("claude", { t: "usage", source: "reported", model: "claude-haiku-4-5", inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }, "sess-title");
       return { title: "README の誤字を直す", runner: "claude", model: "claude-haiku-4-5" };
     };
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter([{ t: "message.delta", role: "assistant", text: "直しました" }, { t: "session.end", status: "ok", summary: "直しました" }])], { port: 0, selfdevChecks: false, gh: NO_GH, titleSuggester });
@@ -76,6 +76,7 @@ describe("core daemon", () => {
       expect(calls).toEqual([{ prompt: "README の誤字を直して", reply: "直しました" }]);
       // the usage of the naming turn is on this task's ledger
       expect(c.db.taskCost(auto.id).tokens).toBeGreaterThanOrEqual(1100);
+      expect(c.db.sqlite.query("SELECT session FROM ledger WHERE task_id = ? AND model = 'claude-haiku-4-5'").all(auto.id)).toEqual([{ session: "sess-title" }]);
       // a second turn does not name it again
       await send("POST", `/api/tasks/${auto.id}/send`, { text: "もう一度" });
       await done(auto.id);

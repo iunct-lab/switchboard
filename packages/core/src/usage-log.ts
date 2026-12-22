@@ -1,0 +1,162 @@
+/**
+ * Books the API responses read from the runners' own session records into the ledger, and names the Task each one
+ * belongs to (`attributeCwd`). A response no Task can be named for is booked under `UNNAMED_TASK_ID`, so the ledger's
+ * Task list shows it as one line. Only INSERTs: a row already in the ledger is never changed here.
+ */
+
+import { realpathSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
+import type { AgentEvent, Job, LedgerRow, LoggedResponse, LoginKind, PricingTable, RunnerId, Task } from "@switchboard/protocol";
+import { UNNAMED_TASK_ID } from "@switchboard/protocol";
+import type { Db } from "./db.ts";
+import type { ModelReader } from "./model-id.ts";
+import { ledgerRowFor } from "./pricing.ts";
+
+/**
+ * What a scan reads once and uses for every response it books: the Tasks and the jobs (listed once, not per response),
+ * the Workspaces' folders, and the folders' real paths (`realpathSync` cached per path).
+ */
+export interface AttributionContext {
+  jobsDir: string;
+  tasks: Task[];
+  /** The ids of `tasks`, for the job rule's check that a job's Task is one of them. */
+  taskIds: Set<string>;
+  jobs: Job[];
+  workspaces: string[];
+  real: (path: string) => string;
+}
+
+/** The context of one scan: `jobsDir` is the folder each job keeps (`<jobsDir>/<id>`). */
+export function attributionContext(db: Db, jobsDir: string): AttributionContext {
+  const cache = new Map<string, string>();
+  const real = (path: string): string => {
+    let r = cache.get(path);
+    if (r === undefined) {
+      try {
+        r = realpathSync(path);
+      } catch {
+        r = path; // a folder that is gone names itself
+      }
+      cache.set(path, r);
+    }
+    return r;
+  };
+  // this machine's records go to this machine's Tasks only: a Task brought from a work machine ran there
+  const tasks = [...db.listTasks(false), ...db.listTasks(true)].filter((t) => !t.machine);
+  return {
+    jobsDir,
+    tasks,
+    taskIds: new Set(tasks.map((t) => t.id)),
+    jobs: db.listJobs(0),
+    workspaces: db.listWorkspaces().map((w) => real(w.path)),
+    real,
+  };
+}
+
+/** Whether `path` is `root` or inside it (a path boundary, not a prefix of the name). */
+export function within(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel === "" || (rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel));
+}
+
+/**
+ * The Task a response belongs to, in this order: (1) its session is a Task's runner session; (2) its folder is a job's
+ * folder or a job's checkout, and the response was written while that job ran (the job's Task); (3) its folder is under
+ * a Task's folder: the longest such folder wins; among folders of the same length, the Task the response's time falls in
+ * (`createdAt`..`updatedAt`), else the last Task that moved before it. Anything else = `UNNAMED_TASK_ID`.
+ */
+export function attributeCwd(r: Pick<LoggedResponse, "runner" | "session" | "cwd" | "ts">, ctx: AttributionContext): string {
+  const bySession = ctx.tasks.find((t) => t.runner === r.runner && t.runnerSessionId === r.session);
+  if (bySession) return bySession.id;
+  if (!r.cwd) return UNNAMED_TASK_ID;
+  const cwd = ctx.real(r.cwd);
+
+  // a job asked by no Task (the app's own, such as a tag CI run) names no Task: the response falls through to the folders
+  const job = ctx.jobs.find(
+    (j) => r.ts >= j.startedAt && (j.endedAt === null || r.ts <= j.endedAt) && ctx.taskIds.has(j.taskId) && (within(ctx.real(join(ctx.jobsDir, String(j.id))), cwd) || (j.cwd !== "" && within(ctx.real(j.cwd), cwd))),
+  );
+  if (job) return job.taskId;
+
+  const under = ctx.tasks.filter((t) => t.cwd !== "" && within(ctx.real(t.cwd), cwd));
+  if (under.length === 0) return UNNAMED_TASK_ID;
+  const longest = Math.max(...under.map((t) => ctx.real(t.cwd).length));
+  const same = under.filter((t) => ctx.real(t.cwd).length === longest);
+  if (same.length === 1) return same[0]!.id;
+  const during = same.find((t) => t.createdAt <= r.ts && r.ts <= t.updatedAt);
+  if (during) return during.id;
+  const before = same.filter((t) => t.updatedAt <= r.ts).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  return before ? before.id : UNNAMED_TASK_ID;
+}
+
+/** Whether a folder is a registered Workspace's or inside one. */
+export function inWorkspace(ctx: AttributionContext, cwd: string | null): boolean {
+  if (!cwd) return false;
+  const real = ctx.real(cwd);
+  return ctx.workspaces.some((w) => within(w, real));
+}
+
+export interface BookOptions {
+  /** The cutoff (epoch ms): a response written before it is not booked (the records before the reader existed). */
+  since: number;
+  ctx: AttributionContext;
+  pricing: PricingTable | undefined;
+  readModel: ModelReader;
+  loginKind: (runner: RunnerId) => LoginKind | undefined;
+  /**
+   * Whether the terminal import (history.ts) takes this response's file, so the response is its job. Unset = the response's
+   * own cwd decides (`inWorkspace`). The reader passes the file's first record's cwd (the import's rule): a session that
+   * started under a Workspace and moved outside is the import's in full, not half of it.
+   */
+  terminal?: (r: LoggedResponse) => boolean;
+}
+
+export interface BookResult {
+  booked: number;
+  skipped: Record<"before-since" | "live-session" | "already" | "history", number>;
+}
+
+/**
+ * Books the responses as ledger rows, one transaction for the whole call. A response is left out when it is before the
+ * cutoff; when its session already has a row the app wrote (a subagent's response of an interactive session is booked
+ * anyway: the terminal import reads one level only); when a person's Claude Code terminal session under a Workspace is the
+ * terminal import's (`history`). The rest is booked under the Task `attributeCwd` names, priced as the app's own rows are, with
+ * `(runner, response_id)` as the duplicate check.
+ */
+export function bookLoggedResponses(db: Db, responses: readonly LoggedResponse[], o: BookOptions): BookResult {
+  const skipped: BookResult["skipped"] = { "before-since": 0, "live-session": 0, already: 0, history: 0 };
+  let booked = 0;
+  db.sqlite.transaction(() => {
+    for (const r of responses) {
+      if (r.ts < o.since) {
+        skipped["before-since"]++;
+        continue;
+      }
+      if (!(r.interactive && r.subagent) && db.sessionHasLiveRow(r.runner, r.session)) {
+        skipped["live-session"]++;
+        continue;
+      }
+      // the terminal import (history.ts) reads Claude Code's records only; any other runner's terminal session is booked here
+      const terminal = o.terminal ? o.terminal(r) : r.runner === "claude" && r.interactive && !r.subagent && inWorkspace(o.ctx, r.cwd);
+      if (terminal) {
+        skipped.history++;
+        continue;
+      }
+      const taskId = attributeCwd(r, o.ctx);
+      const ev: Extract<AgentEvent, { t: "usage" }> = {
+        t: "usage",
+        source: "turn",
+        model: r.model ?? undefined,
+        inputTokens: r.usage.inputTokens,
+        outputTokens: r.usage.outputTokens,
+        cacheReadTokens: r.usage.cacheReadTokens,
+        cacheWriteTokens: r.usage.cacheWriteTokens,
+        cacheWrite1hTokens: r.usage.cacheWrite1hTokens,
+      };
+      const row = ledgerRowFor(o.pricing, o.readModel, { id: taskId, runner: r.runner, model: r.model }, ev, r.ts, { session: r.session, login: o.loginKind(r.runner) });
+      const logged: LedgerRow = { ...row, session: r.session, responseId: r.responseId, source: row.source === "unpriced" ? "unpriced" : "log" };
+      if (db.insertLedgerOnce(logged)) booked++;
+      else skipped.already++;
+    }
+  })();
+  return { booked, skipped };
+}

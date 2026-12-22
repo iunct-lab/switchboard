@@ -30,6 +30,8 @@ export interface TimedEvent {
   /** The record's own timestamp (ms), so the imported transcript keeps the time it happened, not the import time. */
   ts: number;
   ev: AgentEvent;
+  /** On a `usage` event: the API response it counts (`message.id`), so a response the usage-log scan already booked is not booked again. */
+  responseId?: string;
 }
 
 export interface ClaudeHistoryState {
@@ -260,7 +262,7 @@ export function mapClaudeLogRecord(rec: Any, s: ClaudeHistoryState): TimedEvent[
         s.lastUsageMessageId = msgId;
         const usage = { inputTokens: num(u.input_tokens), outputTokens: num(u.output_tokens), cacheReadTokens: num(u.cache_read_input_tokens), cacheWriteTokens: num(u.cache_creation_input_tokens) };
         if (usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens > 0) {
-          out.push({ ts, ev: { t: "usage", source: "turn", model, ...usage, cacheWrite1hTokens: cacheWrite1h(u) } });
+          out.push({ ts, ev: { t: "usage", source: "turn", model, ...usage, cacheWrite1hTokens: cacheWrite1h(u) }, responseId: msgId });
         }
       }
       const reason = typeof msg.stop_reason === "string" ? END_REASONS[msg.stop_reason] : undefined;

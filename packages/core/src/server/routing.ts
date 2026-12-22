@@ -5,7 +5,7 @@ import { loadProcess } from "../process-defs.ts";
 import { collectProvenance } from "../provenance.ts";
 import { CHOICE_RULES } from "../settings-choice.ts";
 import { CompositeSuggester, suggestRunner, type RoutingContext, type Suggester } from "../routing.ts";
-import { DEFAULT_EXAMPLE_COUNT, LlmSuggester, readOnlyMode } from "../suggest-llm.ts";
+import { DEFAULT_EXAMPLE_COUNT, LlmSuggester, readOnlyMode, type SuggestionUsageHandler } from "../suggest-llm.ts";
 import { WorkspaceSuggester } from "../suggest-workspace.ts";
 import { isFableModel, type NewTaskInput } from "../tasks/state.ts";
 import { provisionalTitle } from "../tasks/manager.ts";
@@ -47,7 +47,7 @@ export type LlmRouting = LlmRoutingSettings & { runner: RunnerId };
  * (never a repository), the last decisions as training data. A runner that is not detected means no suggestion —
  * the rule table then stands, and the settings PATCH already refuses to enable an uninstalled one.
  */
-export const defaultLlmSuggester = (sc: Pick<ServerContext, "adapterMap" | "suggestDir" | "choiceOf" | "db">, llmCfg: LlmRouting, onUsage: (ev: Extract<AgentEvent, { t: "usage" }>) => void, taskId: string): Suggester | null => {
+export const defaultLlmSuggester = (sc: Pick<ServerContext, "adapterMap" | "suggestDir" | "choiceOf" | "db">, llmCfg: LlmRouting, onUsage: SuggestionUsageHandler, taskId: string): Suggester | null => {
   const adapter = sc.adapterMap.get(llmCfg.runner);
   if (!adapter) {
     console.warn(`routing: LLM suggestions are on but runner "${llmCfg.runner}" is not installed; using the rule table`);
@@ -76,8 +76,8 @@ export const runRoutingAdvice = (sc: Pick<ServerContext, "settings" | "adviceSto
   if (!llmCfg.enabled || sc.adviceStop.signal.aborted) return;
   const run = (async () => {
     // billed as reported, under the runner that answered (not the task's own): a turn that then fails or misses the deadline spent it too
-    const onUsage = (u: Extract<AgentEvent, { t: "usage" }>) => {
-      if (!sc.adviceStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner: llmCfg.runner, model: u.model ?? null }, u, Date.now(), sc.loginKindOf(llmCfg.runner)));
+    const onUsage = (u: Extract<AgentEvent, { t: "usage" }>, session: string | null) => {
+      if (!sc.adviceStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner: llmCfg.runner, model: u.model ?? null }, u, Date.now(), { session, login: sc.loginKindOf(llmCfg.runner) }));
     };
     const primary = (sc.opts.llmSuggester ?? sc.defaultLlmSuggester)(llmCfg, onUsage, taskId);
     if (!primary) return;
@@ -143,12 +143,18 @@ export const createRouted = (sc: Pick<ServerContext, "withDefaultBudget" | "rout
 /** Thrown by `chooseWorkspace`: the 409 body. Never a silent default — that would read as "the daemon chose this". */
 export const pickYourself = (_sc: unknown, why: string) => new Error(`Workspace を選んでください（${why}）`);
 
+/** One usage the Workspace choice reported, with the session the runner named for its turn (null = none). */
+export interface ChosenUsage {
+  ev: Extract<AgentEvent, { t: "usage" }>;
+  session: string | null;
+}
+
 /**
  * "自動": `POST /api/tasks` without cwd and workspaceId. One read-only turn of the routing runner
  * (`routing.llm` runner / model; `enabled` is not consulted — leaving the select on 自動 is the instruction,
  * `enabled` is the switch for runner suggestions) picks among the registered Workspaces.
  */
-export const chooseWorkspace = async (sc: Pick<ServerContext, "settings" | "db" | "cfg" | "pickYourself" | "adapterMap" | "suggestDir">, input: { title?: string; prompt: string }): Promise<{ workspace: Workspace; reason: string; usage: Extract<AgentEvent, { t: "usage" }>[]; runner: RunnerId }> => {
+export const chooseWorkspace = async (sc: Pick<ServerContext, "settings" | "db" | "cfg" | "pickYourself" | "adapterMap" | "suggestDir">, input: { title?: string; prompt: string }): Promise<{ workspace: Workspace; reason: string; usage: ChosenUsage[]; runner: RunnerId }> => {
   const llmCfg = choiceFor(sc.settings(), "routing") as { runner: RunnerId; model: string };
   const workspaces = sc.db.listWorkspaces().filter((ws) => existsSync(ws.path) && !(sc.cfg.releaseOnly && ws.kind === "meta"));
   if (workspaces.length === 0) throw sc.pickYourself("登録済みの Workspace がありません");
@@ -156,8 +162,8 @@ export const chooseWorkspace = async (sc: Pick<ServerContext, "settings" | "db" 
   if (!adapter) throw sc.pickYourself(`自動選択に使うランナー ${llmCfg.runner} が未検出`);
   const ro = readOnlyMode(adapter);
   if (ro.unconstrained && adapter.permissionModes?.length) throw sc.pickYourself(`${adapter.id} に読み取り専用モードがありません`);
-  const usage: Extract<AgentEvent, { t: "usage" }>[] = [];
-  const suggester = new WorkspaceSuggester({ adapter, cwd: sc.suggestDir, model: llmCfg.model, permissionMode: ro.mode, onUsage: (u) => usage.push(u), log: (m) => console.warn(m) });
+  const usage: ChosenUsage[] = [];
+  const suggester = new WorkspaceSuggester({ adapter, cwd: sc.suggestDir, model: llmCfg.model, permissionMode: ro.mode, onUsage: (ev, session) => usage.push({ ev, session }), log: (m) => console.warn(m) });
   const hangMs = sc.settings().judgeAndChoice.workspaceChoiceTimeoutMs;
   const deadline = AbortSignal.timeout(hangMs);
   try {

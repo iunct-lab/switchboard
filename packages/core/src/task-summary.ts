@@ -178,7 +178,7 @@ export interface SummarizeOptions {
   settings: WithChoice<OverviewSettings>;
   /** Directory the turn runs in: the daemon's data dir, never a repository the agent could edit. */
   cwd: string;
-  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => void;
+  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => void;
   signal?: AbortSignal;
   log?: (msg: string) => void;
 }
@@ -191,6 +191,6 @@ export async function summarizeTask(input: SummaryInput, opts: SummarizeOptions)
   const ro = readOnlyMode(adapter);
   if (ro.unconstrained && adapter.permissionModes?.length) throw new Error(`${runner} has no read-only permission mode`);
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
-  const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model, effort, permissionMode: ro.mode, onUsage: (ev) => opts.onUsage?.(runner, ev), log: opts.log }, buildSummaryPrompt(input, inputChars), signal);
+  const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model, effort, permissionMode: ro.mode, onUsage: (ev, session) => opts.onUsage?.(runner, ev, session), log: opts.log }, buildSummaryPrompt(input, inputChars), signal);
   return { ...parseSummary(text, input.turnEnded), runner, model };
 }

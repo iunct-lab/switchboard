@@ -206,7 +206,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           // the task's own runner): asking costs quota, and the Ledger is where that has to show up — also when the
           // task's own runner then fails to start, so it is billed as soon as the row exists.
           const bill = (t: Task) => {
-            if (chosen) for (const u of chosen.usage) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: t.id, runner: chosen.runner, model: u.model ?? null }, u, Date.now(), sc.loginKindOf(chosen.runner)));
+            if (chosen) for (const u of chosen.usage) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: t.id, runner: chosen.runner, model: u.ev.model ?? null }, u.ev, Date.now(), { session: u.session, login: sc.loginKindOf(chosen.runner) }));
           };
           const task = input.executionMode === "cloud" ? sc.tasks.create(input, undefined, (t) => { sc.recordProvenance(t, input); bill(t); }) : sc.createRouted(input, bill);
           // a Task the person starts from the screen: its first command may show its code (armed in the same tick, before the runner can call)

@@ -82,11 +82,11 @@ describe("pricing", () => {
   test("billing kind: a claude usage follows the login it was made on — the Claude account pays 0, the Anthropic Console the API price", () => {
     const ev = { t: "usage" as const, source: "reported" as const, model: "claude-opus-5-5", inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1.23 };
     const task = { id: "t", runner: "claude" as const, model: null };
-    expect(ledgerRowFor(table, read, task, ev, 0, "claude.ai")).toMatchObject({ billing: "claude.ai", costUsd: 1.23, billedUsd: 0 });
-    expect(ledgerRowFor(table, read, task, ev, 0, "console")).toMatchObject({ billing: "console", costUsd: 1.23, billedUsd: 1.23 });
-    expect(ledgerRowFor(table, read, task, ev, 0, "bedrock")).toMatchObject({ billing: "bedrock", billedUsd: 1.23 });
+    expect(ledgerRowFor(table, read, task, ev, 0, { session: null, login: "claude.ai" })).toMatchObject({ billing: "claude.ai", costUsd: 1.23, billedUsd: 0 });
+    expect(ledgerRowFor(table, read, task, ev, 0, { session: null, login: "console" })).toMatchObject({ billing: "console", costUsd: 1.23, billedUsd: 1.23 });
+    expect(ledgerRowFor(table, read, task, ev, 0, { session: null, login: "bedrock" })).toMatchObject({ billing: "bedrock", billedUsd: 1.23 });
     // a Bedrock model id is Bedrock's whatever the login says now (the Task was started there)
-    expect(ledgerRowFor(table, read, task, { ...ev, model: "global.anthropic.claude-haiku-5-5" }, 0, "claude.ai")).toMatchObject({ billing: "bedrock", billedUsd: 1.23 });
+    expect(ledgerRowFor(table, read, task, { ...ev, model: "global.anthropic.claude-haiku-5-5" }, 0, { session: null, login: "claude.ai" })).toMatchObject({ billing: "bedrock", billedUsd: 1.23 });
     expect(billedUsd(table, read, "claude", 1.23, "claude-opus-5-5", "console")).toBe(1.23);
     expect(billedUsd(table, read, "claude", 1.23, "claude-opus-5-5", "claude.ai")).toBe(0);
   });
@@ -94,15 +94,15 @@ describe("pricing", () => {
   test("billing kind: without a known login the price table's billing decides, as before; another runner keeps the table's word", () => {
     const ev = { t: "usage" as const, source: "reported" as const, model: "m", inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 2 };
     // claude is `subscription` in the table: read as the Claude account
-    expect(ledgerRowFor(table, read, { id: "t", runner: "claude", model: null }, ev, 0)).toMatchObject({ billing: "claude.ai", billedUsd: 0 });
-    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, ev, 0)).toMatchObject({ billing: "subscription", billedUsd: 0 });
-    expect(ledgerRowFor(table, read, { id: "t", runner: "custom:sample", model: null }, ev, 0)).toMatchObject({ billing: "api", billedUsd: 2 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "claude", model: null }, ev, 0, { session: null })).toMatchObject({ billing: "claude.ai", billedUsd: 0 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, ev, 0, { session: null })).toMatchObject({ billing: "subscription", billedUsd: 0 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "custom:sample", model: null }, ev, 0, { session: null })).toMatchObject({ billing: "api", billedUsd: 2 });
     // a table that says claude is pay-as-you-go: read as the Anthropic Console
     expect(billingOf({ ...table, billing: { claude: "api" } }, read, "claude", "m")).toBe("console");
     // a runner missing from the table counts as pay-as-you-go, and so does everything without a table
     expect(billingOf({ ...table, billing: {} }, read, "codex", "m")).toBe("api");
-    expect(ledgerRowFor(undefined, read, { id: "t", runner: "codex", model: null }, ev, 0)).toMatchObject({ billing: "api", billedUsd: 2 });
-    expect(ledgerRowFor(undefined, read, { id: "t", runner: "claude", model: null }, ev, 0, "claude.ai")).toMatchObject({ billing: "claude.ai", billedUsd: 0 });
+    expect(ledgerRowFor(undefined, read, { id: "t", runner: "codex", model: null }, ev, 0, { session: null })).toMatchObject({ billing: "api", billedUsd: 2 });
+    expect(ledgerRowFor(undefined, read, { id: "t", runner: "claude", model: null }, ev, 0, { session: null, login: "claude.ai" })).toMatchObject({ billing: "claude.ai", billedUsd: 0 });
     expect((["claude.ai", "console", "bedrock", "subscription", "api"] as const).map(isCharged)).toEqual([false, true, true, false, true]);
     expect([billingFromRow(read, "claude", "m", false), billingFromRow(read, "claude", "m", true), billingFromRow(read, "codex", "m", false), billingFromRow(read, "codex", "openai.gpt-6-luna", false)]).toEqual(["claude.ai", "console", "subscription", "bedrock"]);
   });
@@ -135,7 +135,7 @@ describe("pricing", () => {
       expect(billedUsd(table, read, "codex", p.costUsd, m.value)).toBe(p.costUsd);
     }
     // the ledger row of a Bedrock codex task: actual cost = API cost, not unpriced
-    const row = ledgerRowFor(table, read, { id: "t", runner: "codex", model: "openai.gpt-6-luna" }, { t: "usage", source: "turn", model: "openai.gpt-6-luna", ...u }, Date.now());
+    const row = ledgerRowFor(table, read, { id: "t", runner: "codex", model: "openai.gpt-6-luna" }, { t: "usage", source: "turn", model: "openai.gpt-6-luna", ...u }, Date.now(), { session: null });
     expect(row.source).not.toBe("unpriced");
     expect(row.billedUsd).toBe(row.costUsd);
     expect(row.billedUsd).toBeGreaterThan(0);
@@ -175,7 +175,7 @@ describe("pricing", () => {
     expect(priceUsage(t, read, "m", "custom:sample", u, Date.parse("2027-03-01T00:00:00Z")).costUsd).toBe(5);
     expect(priceUsage(t, read, "m", "custom:sample", u, Date.parse("2027-06-01T00:00:00Z")).costUsd).toBe(6);
     const ev = { t: "usage" as const, source: "turn" as const, model: "m", ...u };
-    expect(ledgerRowFor(t, read, { id: "t1", runner: "custom:sample", model: null }, ev, Date.parse("2027-03-01T00:00:00Z")).costUsd).toBe(5);
+    expect(ledgerRowFor(t, read, { id: "t1", runner: "custom:sample", model: null }, ev, Date.parse("2027-03-01T00:00:00Z"), { session: null }).costUsd).toBe(5);
   });
 
   test("dated price changes: a day that does not exist (2027-02-30, month 13) is reported, not rolled over or ignored", () => {
@@ -196,7 +196,7 @@ describe("pricing", () => {
     expect(priceUsage(table, read, "claude-haiku-4-5", "claude", { ...u, cacheWrite1hTokens: undefined }).costUsd).toBeCloseTo(1.25, 6);
     expect(priceUsage(table, read, "gpt-6-luna", "codex", u).costUsd).toBeCloseTo(0.125, 6); // no cacheWrite1h: all at cacheWrite
     const ev = { t: "usage" as const, source: "turn" as const, model: "claude-haiku-4-5", ...u };
-    expect(ledgerRowFor(table, read, { id: "t1", runner: "claude", model: null }, ev, 0)).toMatchObject({ cacheWrite: 1_000_000, cacheWrite1h: 600_000, source: "priced" });
+    expect(ledgerRowFor(table, read, { id: "t1", runner: "claude", model: null }, ev, 0, { session: null })).toMatchObject({ cacheWrite: 1_000_000, cacheWrite1h: 600_000, source: "priced" });
   });
 
   test("1-hour cache writes from an imported terminal session (the history replay) reach the ledger row and its price", () => {
@@ -211,7 +211,7 @@ describe("pricing", () => {
     const p = createClaudeHistoryParser();
     const usage = [...p.feed(JSON.stringify(rec)), ...p.flush()].map((e) => e.ev).find((ev): ev is Extract<AgentEvent, { t: "usage" }> => ev.t === "usage")!;
     expect(usage.cacheWrite1hTokens).toBe(600_000);
-    const row = ledgerRowFor(table, read, { id: "t1", runner: "claude", model: null }, usage, 0);
+    const row = ledgerRowFor(table, read, { id: "t1", runner: "claude", model: null }, usage, 0, { session: null });
     expect(row).toMatchObject({ cacheWrite: 1_000_000, cacheWrite1h: 600_000, source: "priced" });
     expect(row.costUsd).toBeCloseTo(0.6 * 2 + 0.4 * 1.25, 6);
   });
@@ -219,15 +219,15 @@ describe("pricing", () => {
   test("a usage no model names is priced by the runner's alias as an estimate: the row keeps no name (estimated), and a named model keeps its name (priced)", () => {
     const ev = { t: "usage" as const, source: "turn" as const, inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     // codex's alias is gpt-6-luna ($0.1 / 1M input): the cost stays, the name is not written
-    const estimated = ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, ev, 0);
+    const estimated = ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, ev, 0, { session: null });
     expect(estimated).toMatchObject({ model: null, source: "estimated", costUsd: 0.1 });
     // the usage's own name, or the Task's, is the row's name and prices it as priced
-    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, { ...ev, model: "gpt-6-luna" }, 0)).toMatchObject({ model: "gpt-6-luna", source: "priced", costUsd: 0.1 });
-    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: "gpt-6-luna" }, ev, 0)).toMatchObject({ model: "gpt-6-luna", source: "priced", costUsd: 0.1 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, { ...ev, model: "gpt-6-luna" }, 0, { session: null })).toMatchObject({ model: "gpt-6-luna", source: "priced", costUsd: 0.1 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: "gpt-6-luna" }, ev, 0, { session: null })).toMatchObject({ model: "gpt-6-luna", source: "priced", costUsd: 0.1 });
     // no alias price either: unpriced, cost 0, no name
-    expect(ledgerRowFor(table, read, { id: "t", runner: "custom:sample", model: null }, ev, 0)).toMatchObject({ model: null, source: "unpriced", costUsd: 0 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "custom:sample", model: null }, ev, 0, { session: null })).toMatchObject({ model: null, source: "unpriced", costUsd: 0 });
     // the runner's own cost wins over any name
-    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, { ...ev, costUsd: 3 }, 0)).toMatchObject({ model: null, source: "reported", costUsd: 3 });
+    expect(ledgerRowFor(table, read, { id: "t", runner: "codex", model: null }, { ...ev, costUsd: 3 }, 0, { session: null })).toMatchObject({ model: null, source: "reported", costUsd: 3 });
   });
 });
 

@@ -3,7 +3,8 @@ import type { ReleaseOrigin } from "../release-origin.ts";
 import type { ReleaseCheck } from "./promotion.ts";
 import type { ModelReader } from "../model-id.ts";
 import type { TaskModelUse } from "./start.ts";
-import type { LlmRouting } from "./routing.ts";
+import type { ChosenUsage, LlmRouting } from "./routing.ts";
+import type { SuggestionUsageHandler } from "../suggest-llm.ts";
 import type { ServerWebSocket } from "bun";
 import type { ChoiceId, DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
 import type { CoreConfig, UplinkConfig } from "../config.ts";
@@ -123,7 +124,7 @@ export interface ServerContext {
   readonly ruleSuggester: RuleSuggester;
   readonly suggestDir: string;
   readonly choiceOf: (id: ChoiceId, runner?: RunnerId) => { runner: RunnerId; model: string; effort: string; };
-  readonly defaultLlmSuggester: (llmCfg: LlmRouting, onUsage: (ev: Extract<AgentEvent, { t: "usage"; }>) => void, taskId: string) => Suggester | null;
+  readonly defaultLlmSuggester: (llmCfg: LlmRouting, onUsage: SuggestionUsageHandler, taskId: string) => Suggester | null;
   readonly adviceStop: AbortController;
   readonly adviceRunning: Set<Promise<void>>;
   readonly runRoutingAdvice: (taskId: string, ctx: RoutingContext) => void;
@@ -132,7 +133,7 @@ export interface ServerContext {
   readonly withDefaultBudget: <T extends { budgetUsd?: number | null; model?: string | null; runner: RunnerId; }>(given: T) => T;
   readonly createRouted: (given: NewTaskInput & SuggestCtxInput, afterInsert?: (task: Task) => void, deferUntil?: number) => Task;
   readonly pickYourself: (why: string) => Error;
-  readonly chooseWorkspace: (input: { title?: string; prompt: string; }) => Promise<{ workspace: Workspace; reason: string; usage: Extract<AgentEvent, { t: "usage"; }>[]; runner: RunnerId; }>;
+  readonly chooseWorkspace: (input: { title?: string; prompt: string; }) => Promise<{ workspace: Workspace; reason: string; usage: ChosenUsage[]; runner: RunnerId; }>;
   readonly approval: ApprovalRules;
   readonly pricing: { table: PricingTable; source: string; problems: string[]; };
   readonly pricingTable: () => PricingTable;
@@ -341,6 +342,8 @@ export interface ServerContext {
   readonly dockerdIdle: DockerdIdle | null;
   readonly afterTimer: NodeJS.Timeout | null;
   readonly autoInvestigateTimer: NodeJS.Timeout | null;
+  /** The usage-log scan's timer (server/usage-log.ts); null where the daemon decides nothing. */
+  readonly usageLogTimer: NodeJS.Timeout | null;
   waitsChecking: boolean;
   readonly waitTimer: NodeJS.Timeout;
   readonly stopWorktreeSweep: (() => void) | null;

@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, runner TEXT NOT NULL, model TEXT,
   input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_1h INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL, billed_usd REAL NOT NULL DEFAULT 0, source TEXT NOT NULL, ts INTEGER NOT NULL, reported_total TEXT,
-  billing TEXT NOT NULL DEFAULT 'subscription'
+  billing TEXT NOT NULL DEFAULT 'subscription', session TEXT, response_id TEXT
 );
 CREATE INDEX IF NOT EXISTS ledger_ts ON ledger (ts);
 CREATE INDEX IF NOT EXISTS ledger_task ON ledger (task_id);
@@ -58,6 +58,10 @@ CREATE INDEX IF NOT EXISTS staging_status ON staging (status);
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks (status);
 CREATE TABLE IF NOT EXISTS check_runs (
   task_id TEXT PRIMARY KEY, ok INTEGER NOT NULL, json TEXT NOT NULL, ts INTEGER NOT NULL
+);
+-- usage_log_files: the runner's own record files read for the ledger (migration 0084): how far each has been read, and its size and state when it was last read
+CREATE TABLE IF NOT EXISTS usage_log_files (
+  path TEXT PRIMARY KEY, runner TEXT NOT NULL, offset INTEGER NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL DEFAULT '', scanned_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS history_imports (
   session_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, path TEXT NOT NULL, offset INTEGER NOT NULL,

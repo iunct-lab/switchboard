@@ -46,8 +46,8 @@ const GOOD = '{"scores": {"goal": {"score": 5, "reason": "直して報告"}, "in
 describe("rubric judge", () => {
   test("the configured runner scores: every criterion, by runner:model, the rubric's id@version; asked read-only in the daemon's directory with the criteria and the transcript", async () => {
     const starts: StartOptions[] = [];
-    const usage: Array<{ runner: RunnerId; model: string | undefined }> = [];
-    const j = await judgeRubric(INPUT, { adapters: new Map([["codex", replayAdapter("codex", answer(GOOD, "gpt-6-luna"), { starts })], ["claude", replayAdapter("claude", [])]]), settings: SETTINGS, cwd: "/tmp/switchboard-home/suggest", onUsage: (runner, ev) => usage.push({ runner, model: ev.model }) });
+    const usage: Array<{ runner: RunnerId; model: string | undefined; session: string | null }> = [];
+    const j = await judgeRubric(INPUT, { adapters: new Map([["codex", replayAdapter("codex", answer(GOOD, "gpt-6-luna"), { starts })], ["claude", replayAdapter("claude", [])]]), settings: SETTINGS, cwd: "/tmp/switchboard-home/suggest", onUsage: (runner, ev, session) => usage.push({ runner, model: ev.model, session }) });
     expect(Object.keys(j.scores).sort()).toEqual(["communication", "efficiency", "goal", "instructions", "safety"]);
     expect(j.scores.goal).toEqual({ score: 5, reason: "直して報告" });
     expect(j).toMatchObject({ summary: "小さな修正を確実に終えた", by: "codex:gpt-6-luna", rubric: "switchboard-default@9" });
@@ -72,7 +72,7 @@ describe("rubric judge", () => {
     expect(prompt).toContain("## 会話");
     expect(prompt).toContain("利用者: README の誤字を直して");
     expect(prompt).toContain("ツール呼び出し 3 / 失敗 1");
-    expect(usage).toEqual([{ runner: "codex", model: "gpt-6-luna" }]);
+    expect(usage).toEqual([{ runner: "codex", model: "gpt-6-luna", session: null }]);
   });
 
   test("parse: a preamble and a code fence are fine; an unknown id and a score outside 1–5 are dropped; no scores → throws", () => {
@@ -85,16 +85,16 @@ describe("rubric judge", () => {
 
   test("the configured runner fails: Claude Haiku scores instead, and both turns' usage is reported", async () => {
     const claudeStarts: StartOptions[] = [];
-    const usage: Array<{ runner: RunnerId; model: string | undefined }> = [];
+    const usage: Array<{ runner: RunnerId; model: string | undefined; session: string | null }> = [];
     const logs: string[] = [];
-    const codex = replayAdapter("codex", [{ t: "error", message: "You've hit your usage limit." }, usageOf("gpt-6-luna"), { t: "session.end", status: "error" }]);
-    const claude = replayAdapter("claude", answer(GOOD, "claude-haiku-4-5-20251001"), { starts: claudeStarts });
-    const j = await judgeRubric(INPUT, { adapters: new Map([["codex", codex], ["claude", claude]]), settings: SETTINGS, cwd: "/tmp/x", onUsage: (runner, ev) => usage.push({ runner, model: ev.model }), log: (m) => logs.push(m) });
+    const codex = replayAdapter("codex", [{ t: "session.start", runner: "codex", runnerSessionId: "codex-rub", cwd: "/tmp/x" }, { t: "error", message: "You've hit your usage limit." }, usageOf("gpt-6-luna"), { t: "session.end", status: "error" }]);
+    const claude = replayAdapter("claude", [{ t: "session.start", runner: "claude", runnerSessionId: "claude-rub", cwd: "/tmp/x" }, ...answer(GOOD, "claude-haiku-4-5-20251001")], { starts: claudeStarts });
+    const j = await judgeRubric(INPUT, { adapters: new Map([["codex", codex], ["claude", claude]]), settings: SETTINGS, cwd: "/tmp/x", onUsage: (runner, ev, session) => usage.push({ runner, model: ev.model, session }), log: (m) => logs.push(m) });
     expect(j.by).toBe(`claude:${JUDGE_FALLBACK.model}`);
     expect(claudeStarts[0]).toMatchObject({ model: JUDGE_FALLBACK.model, permissionMode: "plan" });
     expect(usage).toEqual([
-      { runner: "codex", model: "gpt-6-luna" },
-      { runner: "claude", model: "claude-haiku-4-5-20251001" },
+      { runner: "codex", model: "gpt-6-luna", session: "codex-rub" },
+      { runner: "claude", model: "claude-haiku-4-5-20251001", session: "claude-rub" },
     ]);
     expect(logs.join("\n")).toMatch(/codex.*usage limit/);
   });

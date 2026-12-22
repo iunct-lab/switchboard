@@ -22,8 +22,9 @@ export interface LlmSuggesterOptions {
    * Called with the turn's *reported* usage (the runner's own final figure) so the caller can put it in the
    * ledger — asking costs quota and must be visible. Per-call `turn` counters are skipped for the same reason
    * `TaskManager` skips them: they carry no model and no cost, so pricing them would guess a model and a price.
+   * `session` = the runner's session id of the turn (`session.start`), null when the runner names none.
    */
-  onUsage?: (ev: Extract<AgentEvent, { t: "usage" }>) => void;
+  onUsage?: SuggestionUsageHandler;
   log?: (msg: string) => void;
 }
 
@@ -46,8 +47,19 @@ export class LlmSuggester implements Suggester {
   }
 }
 
+/** The reported usage of a suggestion turn with the runner's session id (null = the runner names none). */
+export type SuggestionUsageHandler = (ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => void;
+
 /** What one suggestion turn needs: shared by the runner suggester here and the Workspace suggester. */
 export type SuggestionTurnOptions = Pick<LlmSuggesterOptions, "adapter" | "cwd" | "model" | "effort" | "permissionMode" | "onUsage" | "log">;
+
+/** The runner sessions of the suggestion turns running now (`<runner> <session id>`). */
+const runningTurns = new Set<string>();
+
+/** Whether a suggestion turn holds this runner session: its row is written when the turn reports its usage, so the usage-log scan waits. */
+export function suggestionRunning(runner: RunnerId, session: string): boolean {
+  return runningTurns.has(`${runner} ${session}`);
+}
 
 /** One turn of the runner, collected as text. The session is always closed, including when the caller gives up. */
 export async function runSuggestionTurn(opts: SuggestionTurnOptions, prompt: string, signal: AbortSignal, strict = false): Promise<string> {
@@ -57,11 +69,18 @@ export async function runSuggestionTurn(opts: SuggestionTurnOptions, prompt: str
   let turnFailed: string | null = null;
   let done!: () => void;
   const finished = new Promise<void>((r) => (done = r));
+  // the usage comes after `session.start`, which names the runner's session (null when the runner names none)
+  let runnerSession: string | null = null;
+  let closed = false;
   // not saved: these turns run hundreds of times a day and would fill the 200 sessions `/insights` reads and
   // ~/.claude/projects; nothing resumes them
   const session = opts.adapter.start({ cwd: opts.cwd, scope: [opts.cwd], prompt, model: opts.model || undefined, effort: opts.effort || undefined, permissionMode: opts.permissionMode, persistSession: false, env: { [DAEMON_JOB_MARK]: "judge" } }, (ev) => {
-    if (ev.t === "message.delta" && ev.role === "assistant") out += ev.text;
-    else if (ev.t === "usage" && ev.source === "reported") opts.onUsage?.(ev);
+    if (ev.t === "session.start") {
+      runnerSession = ev.runnerSessionId ?? null;
+      if (runnerSession && !closed) runningTurns.add(`${opts.adapter.id} ${runnerSession}`);
+    }
+    else if (ev.t === "message.delta" && ev.role === "assistant") out += ev.text;
+    else if (ev.t === "usage" && ev.source === "reported") opts.onUsage?.(ev, runnerSession);
     // A suggestion turn must not ask for anything: it has no tools and nothing to approve. If the runner asks
     // anyway (Claude reaches for ExitPlanMode in `plan` mode), the turn is over — there is nobody to answer a
     // question the person never started. Same for a mid-turn error. Neither voids text that already arrived:
@@ -86,7 +105,10 @@ export async function runSuggestionTurn(opts: SuggestionTurnOptions, prompt: str
     signal.removeEventListener("abort", onAbort);
     // close() rather than abort(): nothing is in flight worth interrupting, and a runner that is already gone
     // must not turn a parse error into an unhandled rejection.
-    void session.close({ graceMs: 0 }).catch((e) => opts.log?.(`suggest-llm: closing the session failed (${String((e as Error).message ?? e)})`));
+    void session.close({ graceMs: 0 }).catch((e) => opts.log?.(`suggest-llm: closing the session failed (${String((e as Error).message ?? e)})`)).finally(() => {
+      closed = true;
+      if (runnerSession) runningTurns.delete(`${opts.adapter.id} ${runnerSession}`);
+    });
   }
 }
 

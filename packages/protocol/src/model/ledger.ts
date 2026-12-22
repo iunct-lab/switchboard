@@ -11,6 +11,9 @@ import { TaskOrigin } from "./shared.ts";
 export const LedgerBilling = z.enum(["claude.ai", "console", "bedrock", "subscription", "api"]);
 export type LedgerBilling = z.infer<typeof LedgerBilling>;
 
+/** The `task_id` of a row whose usage the app cannot name a Task for (a run started outside any Task). */
+export const UNNAMED_TASK_ID = "unnamed";
+
 export const LedgerRow = z.object({
   taskId: z.string(),
   runner: RunnerId,
@@ -29,6 +32,10 @@ export const LedgerRow = z.object({
   /** reported = runner gave the cost · priced = computed from the table, under the model's name · estimated = computed from the runner's default model's price, the name not known (model null) · unpriced = no price (cost 0) */
   source: z.string(),
   ts: z.number(),
+  /** The runner's session id the usage belongs to (null = the runner names none). Every writer gives one. */
+  session: z.string().nullable(),
+  /** The runner's id for one API response, set on a row read from the runner's own record (the duplicate check's key). */
+  responseId: z.string().optional(),
 });
 export type LedgerRow = z.infer<typeof LedgerRow>;
 

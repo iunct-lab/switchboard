@@ -115,10 +115,11 @@ export function billedUsd(table: PricingTable, read: ModelReader, runner: Runner
  * alias priced it; `unpriced` = no price, cost 0). The model recorded is the one the usage or the Task named, never the
  * price row it resolved to: a name the usage did not give is null, and its alias price is only the estimate of the cost.
  * Shared by the live task path and the history importer so both books agree.
- * `login` = the runner's login when the usage happened (undefined = not known: pricing.json's `billing` decides); the
+ * `options.session` = the runner's session id the usage belongs to (null = the runner names none; required, so a caller cannot leave it out).
+ * `options.login` = the runner's login when the usage happened (undefined = not known: pricing.json's `billing` decides); the
  * row keeps the billing kind, and what is charged follows from it. Without a table everything not known to be a plan's is charged.
  */
-export function ledgerRowFor(table: PricingTable | undefined, read: ModelReader, task: Pick<Task, "id" | "runner" | "model">, ev: Extract<AgentEvent, { t: "usage" }>, ts: number, login?: LoginKind): LedgerRow {
+export function ledgerRowFor(table: PricingTable | undefined, read: ModelReader, task: Pick<Task, "id" | "runner" | "model">, ev: Extract<AgentEvent, { t: "usage" }>, ts: number, { session, login }: { session: string | null; login?: LoginKind }): LedgerRow {
   const priced = ev.costUsd === undefined && table ? priceUsage(table, read, ev.model ?? task.model, task.runner, ev, ts) : null;
   const costUsd = ev.costUsd ?? priced?.costUsd ?? 0;
   const billing = billingOf(table ?? { version: 1, billing: {}, models: {}, aliases: {} }, read, task.runner, ev.model ?? task.model ?? priced?.model, login);
@@ -137,6 +138,7 @@ export function ledgerRowFor(table: PricingTable | undefined, read: ModelReader,
     billing,
     source: ev.costUsd !== undefined ? "reported" : !priced?.priced ? "unpriced" : named ? "priced" : "estimated",
     ts,
+    session,
   };
 }
 

@@ -1,6 +1,6 @@
 /** The ledger: what was spent. */
 
-import type { LedgerDaily, LedgerModelRow, LedgerBilling, LedgerRow, LedgerSummary, LedgerTaskRow, RunnerId } from "@switchboard/protocol";
+import { UNNAMED_TASK_ID, type LedgerDaily, type LedgerModelRow, type LedgerBilling, type LedgerRow, type LedgerSummary, type LedgerTaskRow, type RunnerId } from "@switchboard/protocol";
 import type { ReportedTotal } from "../pricing.ts";
 import { ACCOUNT_SHOWN_CHARS } from "./quota.ts";
 import { IssueWorkQueries } from "./issue-work.ts";
@@ -14,12 +14,25 @@ export class LedgerQueries extends IssueWorkQueries {
    * The row carries its billing kind (made by `ledgerRowFor`, or written out by the caller).
    */
   insertLedger(row: LedgerRow, reportedTotal?: ReportedTotal) {
-    this.sqlite
+    this.insertLedgerRow(false, row, reportedTotal);
+  }
+
+  /**
+   * As `insertLedger`, but a row whose (runner, response_id) is already booked is left out: true when it was written.
+   * The reader of a runner's own record uses it, so a response read again (after a restart, or read twice) counts once.
+   */
+  insertLedgerOnce(row: LedgerRow, reportedTotal?: ReportedTotal): boolean {
+    return this.insertLedgerRow(true, row, reportedTotal) > 0;
+  }
+
+  // only the (runner, response_id) conflict is skipped: any other constraint (a NOT NULL value) still fails
+  private insertLedgerRow(once: boolean, row: LedgerRow, reportedTotal?: ReportedTotal): number {
+    return this.sqlite
       .query(
-        `INSERT INTO ledger (task_id, runner, model, input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, cost_usd, billed_usd, source, ts, reported_total, billing)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ledger (task_id, runner, model, input_tokens, output_tokens, cache_read, cache_write, cache_write_1h, cost_usd, billed_usd, source, ts, reported_total, billing, session, response_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${once ? " ON CONFLICT (runner, response_id) WHERE response_id IS NOT NULL DO NOTHING" : ""}`,
       )
-      .run(row.taskId, row.runner, row.model, row.inputTokens, row.outputTokens, row.cacheRead, row.cacheWrite, row.cacheWrite1h, row.costUsd, row.billedUsd, row.source, row.ts, reportedTotal ? JSON.stringify(reportedTotal) : null, row.billing);
+      .run(row.taskId, row.runner, row.model, row.inputTokens, row.outputTokens, row.cacheRead, row.cacheWrite, row.cacheWrite1h, row.costUsd, row.billedUsd, row.source, row.ts, reportedTotal ? JSON.stringify(reportedTotal) : null, row.billing, row.session ?? null, row.responseId ?? null).changes;
   }
 
   /** The last running total booked for this Task and model; null before the first. Migrated rows are not one model's. */
@@ -89,9 +102,10 @@ export class LedgerQueries extends IssueWorkQueries {
     const weekTs = now - days * 24 * 3600 * 1000;
     return this.sqlite
       .query(
-        `SELECT l.task_id AS taskId, t.title AS title, t.runner AS runner, t.origin AS origin, MAX(l.model) AS model, SUM(l.cost_usd) AS costUsd, SUM(l.billed_usd) AS billedUsd,
+        // a row whose Task is gone is left out, except the unnamed rows (`UNNAMED_TASK_ID`: a run no Task can be named for), which are one line
+        `SELECT l.task_id AS taskId, COALESCE(t.title, 'アプリが名指せない起動') AS title, COALESCE(t.runner, MAX(l.runner)) AS runner, COALESCE(t.origin, 'switchboard') AS origin, MAX(l.model) AS model, SUM(l.cost_usd) AS costUsd, SUM(l.billed_usd) AS billedUsd,
                 SUM(l.input_tokens + l.output_tokens + l.cache_read + l.cache_write) AS tokens, MAX(l.source = 'unpriced') AS unpriced, MAX(l.source = 'estimated') AS estimated, MAX(l.ts) AS lastTs
-         FROM ledger l JOIN tasks t ON t.id = l.task_id WHERE l.ts >= ?1 AND (?3 IS NULL OR l.billing = ?3) GROUP BY l.task_id ORDER BY costUsd DESC LIMIT ?2`,
+         FROM ledger l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.ts >= ?1 AND (t.id IS NOT NULL OR l.task_id = '${UNNAMED_TASK_ID}') AND (?3 IS NULL OR l.billing = ?3) GROUP BY l.task_id ORDER BY costUsd DESC LIMIT ?2`,
       )
       .all(weekTs, limit, billing ?? null)
       .map((r) => {
@@ -106,7 +120,7 @@ export class LedgerQueries extends IssueWorkQueries {
     return (
       this.sqlite
         .query(
-          `SELECT runner, model, billing, COUNT(DISTINCT task_id) AS n, SUM(input_tokens + output_tokens + cache_read + cache_write) AS tokens, SUM(cost_usd) AS costUsd,
+          `SELECT runner, model, billing, COUNT(DISTINCT CASE WHEN task_id <> '${UNNAMED_TASK_ID}' THEN task_id END) AS n, SUM(input_tokens + output_tokens + cache_read + cache_write) AS tokens, SUM(cost_usd) AS costUsd,
                   SUM(billed_usd) AS billedUsd, MAX(source = 'unpriced') AS unpriced, source = 'estimated' AS estimated
            FROM ledger WHERE ts >= ?1 AND (?2 IS NULL OR billing = ?2) GROUP BY runner, model, billing, source = 'estimated' ORDER BY costUsd DESC, tokens DESC, runner, model, billing, estimated`,
         )

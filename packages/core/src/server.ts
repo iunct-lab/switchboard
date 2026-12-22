@@ -11,6 +11,7 @@ import { PtyManager } from "./pty.ts";
 import { WorkspaceMcp } from "./mcp.ts";
 import { judgeTurn } from "./judge.ts";
 import { suggestTitle } from "./suggest-title.ts";
+import type { SuggestionUsageHandler } from "./suggest-llm.ts";
 import { judgeRubric } from "./rubric-judge.ts";
 import { type CatalogRunner } from "./model-catalog.ts";
 import { SelfDev } from "./selfdev.ts";
@@ -151,7 +152,7 @@ export interface StartServerOptions {
    * suggestion (the rule table alone). Unset = the real one, asking the configured runner through its adapter.
    * `onUsage` reports what the turn cost so it can go in the ledger.
    */
-  llmSuggester?: (cfg: LlmRouting, onUsage: (ev: Extract<AgentEvent, { t: "usage" }>) => void, taskId: string) => Suggester | null;
+  llmSuggester?: (cfg: LlmRouting, onUsage: SuggestionUsageHandler, taskId: string) => Suggester | null;
   /** Overrides how the terminal tab's PTY library is loaded; a test passes one that throws to get features.pty = false. */
   loadPty?: () => Promise<PtyManager | null>;
   /** Overrides how the host's pinned tools are asked for their versions, and the text of aws/host/devtools.sh; tests pass fakes. Unset = the machine. */
@@ -217,6 +218,8 @@ export interface StartServerOptions {
   afterCheckMs?: number;
   /** How often a new error starts an investigation when `autoInvestigate` is on (tests shorten it). */
   autoInvestigateMs?: number;
+  /** How often the runners' record files are scanned for the ledger (server/usage-log.ts); tests shorten it. Unset = USAGE_LOG_MS. */
+  usageLogMs?: number;
   /** How often the daemon looks at what the Tasks wait for (`checkWaits`); tests shorten it. Unset = WAIT_CHECK_MS. */
   waitCheckMs?: number;
   /** Overrides where the machine's heavy-process slots are; tests keep them out of the real home. Unset = `ops-kit heavy`'s own, under the home directory. */

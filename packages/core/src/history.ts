@@ -42,7 +42,8 @@ const CHUNK = 64 * 1024;
  *
  * Rules:
  *  - Only records with `entrypoint: "cli"` are imported (the adapter's parser drops the rest). A session Switchboard
- *    drove itself (`sdk-cli`) is already recorded live; a file that holds nothing but such records makes no task.
+ *    drove itself (`sdk-cli`) is already recorded live; a file that holds nothing but such records makes no task. The usage-log
+ *    scan (server/usage-log.ts) books the usage of such a session when no row the app wrote covers it, once.
  *  - A file is tied to a task by its session id: an existing task with that `runnerSessionId` (Switchboard ran it —
  *    terminal turns typed later with `claude --resume` are appended to it), else a new terminal task, but only when
  *    the session's cwd is a registered workspace or under one (everything else is skippedForeign). Paths are
@@ -330,12 +331,14 @@ export class HistoryImporter {
           updatedAt: s.lastTs ?? events.at(-1)!.ts,
         };
         this.db.insertTask(task);
+        this.db.claimBookedSession("claude", sessionId, task.id);
         created = true;
       }
       const t = task;
       for (const e of events) {
         envelopes.push(this.db.appendEventAt(t.id, e.ev, e.ts));
-        if (e.ev.t === "usage") this.db.insertLedger(ledgerRowFor(table, this.opts.readModel ?? readBuiltinModel, t, e.ev, e.ts));
+        // a response the usage-log scan booked (this folder was under no Workspace then, or it is a fork's copy) has its row already
+        if (e.ev.t === "usage" && !(e.responseId && this.db.responseBooked("claude", e.responseId))) this.db.insertLedger(ledgerRowFor(table, this.opts.readModel ?? readBuiltinModel, t, e.ev, e.ts, { session: sessionId }));
       }
       this.db.upsertHistoryImport({ sessionId, taskId: t.id, path, offset: next, state, importedAt: Date.now() });
       if (events.length > 0) {
@@ -428,7 +431,7 @@ function listFiles(dir: string, ext: string): string[] {
 }
 
 /** The `cwd` of the first record that has one, reading the file line by line up to MAX_HEAD_BYTES. */
-function firstCwd(path: string): string | undefined {
+export function firstCwd(path: string): string | undefined {
   const fd = openSync(path, "r");
   try {
     let carry = "";

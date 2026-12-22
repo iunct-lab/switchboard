@@ -1,0 +1,320 @@
+{
+  "output": [
+    {
+      "verdict": "shared",
+      "sources": [
+        {
+          "id": "screen:open items",
+          "builtBy": [
+            "src/list.ts:openItems"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that are not closed."
+        },
+        {
+          "id": "scripts:report",
+          "builtBy": [
+            "scripts/report.ts:countOpen"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that have no close date."
+        }
+      ],
+      "differences": [],
+      "example": null,
+      "evidence": [
+        "src/list.ts:12",
+        "scripts/report.ts:8"
+      ]
+    },
+    {
+      "verdict": "same-source-different-view",
+      "sources": [
+        {
+          "id": "screen:open items",
+          "builtBy": [
+            "src/list.ts:openItems"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that are not closed."
+        },
+        {
+          "id": "scripts:report",
+          "builtBy": [
+            "scripts/report.ts:countOpen"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that have no close date."
+        }
+      ],
+      "differences": [
+        {
+          "kind": "view",
+          "text": "The report shows the number only.",
+          "intended": null
+        }
+      ],
+      "example": null,
+      "evidence": [
+        "src/list.ts:12",
+        "scripts/report.ts:8"
+      ]
+    },
+    {
+      "verdict": "record-copy",
+      "sources": [
+        {
+          "id": "screen:open items",
+          "builtBy": [
+            "src/list.ts:openItems"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that are not closed."
+        },
+        {
+          "id": "scripts:report",
+          "builtBy": [
+            "scripts/report.ts:countOpen"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that have no close date."
+        }
+      ],
+      "differences": [
+        {
+          "kind": "timing",
+          "text": "The copy is written once a day.",
+          "intended": null
+        }
+      ],
+      "example": null,
+      "evidence": [
+        "src/list.ts:12",
+        "scripts/report.ts:8"
+      ]
+    },
+    {
+      "verdict": "different-processing",
+      "sources": [
+        {
+          "id": "screen:open items",
+          "builtBy": [
+            "src/list.ts:openItems"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that are not closed."
+        },
+        {
+          "id": "scripts:report",
+          "builtBy": [
+            "scripts/report.ts:countOpen"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that have no close date."
+        }
+      ],
+      "differences": [
+        {
+          "kind": "logic",
+          "text": "A closed item with no close date is counted by the report only.",
+          "intended": null
+        }
+      ],
+      "example": "The screen shows 2 and the report shows 3.",
+      "evidence": [
+        "src/list.ts:12",
+        "scripts/report.ts:8"
+      ]
+    },
+    {
+      "verdict": "not-same",
+      "sources": [
+        {
+          "id": "screen:open items",
+          "builtBy": [
+            "src/list.ts:openItems"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that are not closed."
+        },
+        {
+          "id": "scripts:report",
+          "builtBy": [
+            "scripts/report.ts:countOpen"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that have no close date."
+        }
+      ],
+      "differences": [],
+      "example": null,
+      "evidence": [
+        "src/list.ts:12",
+        "scripts/report.ts:8"
+      ]
+    },
+    {
+      "verdict": "unknown",
+      "sources": [
+        {
+          "id": "screen:open items",
+          "builtBy": [
+            "src/list.ts:openItems"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that are not closed."
+        },
+        {
+          "id": "scripts:report",
+          "builtBy": [
+            "scripts/report.ts:countOpen"
+          ],
+          "reads": [
+            "items table"
+          ],
+          "conditions": "Items that have no close date."
+        }
+      ],
+      "differences": [],
+      "example": null,
+      "evidence": [
+        "src/list.ts:12",
+        "scripts/report.ts:8"
+      ]
+    }
+  ],
+  "setting": [
+    {
+      "verdict": "layered",
+      "combine": "one-place",
+      "uses": [
+        {
+          "key": "limit",
+          "usedBy": "src/run.ts:start",
+          "effect": "How many run at once."
+        },
+        {
+          "key": "APP_LIMIT",
+          "usedBy": "src/queue.ts:next",
+          "effect": "How many are taken from the queue."
+        }
+      ],
+      "howCombined": "Each is read where it is used.",
+      "surprise": null,
+      "evidence": [
+        "src/run.ts:5",
+        "src/queue.ts:9"
+      ]
+    },
+    {
+      "verdict": "different-targets",
+      "combine": "separate",
+      "uses": [
+        {
+          "key": "limit",
+          "usedBy": "src/run.ts:start",
+          "effect": "How many run at once."
+        },
+        {
+          "key": "APP_LIMIT",
+          "usedBy": "src/queue.ts:next",
+          "effect": "How many are taken from the queue."
+        }
+      ],
+      "howCombined": "Each is read where it is used.",
+      "surprise": null,
+      "evidence": [
+        "src/run.ts:5",
+        "src/queue.ts:9"
+      ]
+    },
+    {
+      "verdict": "independent-overlap",
+      "combine": "separate",
+      "uses": [
+        {
+          "key": "limit",
+          "usedBy": "src/run.ts:start",
+          "effect": "How many run at once."
+        },
+        {
+          "key": "APP_LIMIT",
+          "usedBy": "src/queue.ts:next",
+          "effect": "How many are taken from the queue."
+        }
+      ],
+      "howCombined": "Each is read where it is used.",
+      "surprise": "Raising limit changes nothing while APP_LIMIT is lower.",
+      "evidence": [
+        "src/run.ts:5",
+        "src/queue.ts:9"
+      ]
+    },
+    {
+      "verdict": "unused",
+      "combine": "separate",
+      "uses": [
+        {
+          "key": "limit",
+          "usedBy": "src/run.ts:start",
+          "effect": "How many run at once."
+        },
+        {
+          "key": "APP_LIMIT",
+          "usedBy": "src/queue.ts:next",
+          "effect": "How many are taken from the queue."
+        }
+      ],
+      "howCombined": "Each is read where it is used.",
+      "surprise": null,
+      "evidence": [
+        "src/run.ts:5",
+        "src/queue.ts:9"
+      ]
+    },
+    {
+      "verdict": "unknown",
+      "combine": "separate",
+      "uses": [
+        {
+          "key": "limit",
+          "usedBy": "src/run.ts:start",
+          "effect": "How many run at once."
+        },
+        {
+          "key": "APP_LIMIT",
+          "usedBy": "src/queue.ts:next",
+          "effect": "How many are taken from the queue."
+        }
+      ],
+      "howCombined": "Each is read where it is used.",
+      "surprise": null,
+      "evidence": [
+        "src/run.ts:5",
+        "src/queue.ts:9"
+      ]
+    }
+  ]
+}

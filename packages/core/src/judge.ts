@@ -36,7 +36,7 @@ export interface JudgeOptions {
   /** Directory the turn runs in — the daemon's data dir, never a repository the agent could edit. */
   cwd: string;
   /** Each turn's reported usage, with the runner that spent it, so the caller can put it in the ledger. */
-  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => void;
+  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => void;
   log?: (msg: string) => void;
   /** Gives up at once (the daemon is stopping): the turn's session is closed and nothing more is tried. */
   signal?: AbortSignal;
@@ -66,7 +66,7 @@ export async function judgeTurn(input: JudgeInput, opts: JudgeOptions): Promise<
       // A runner with modes but none known to be read-only would run in its default (writing) mode; a judgement is not worth that.
       const ro = readOnlyMode(adapter);
       if (ro.unconstrained && adapter.permissionModes?.length) throw new Error(`${t.runner} has no read-only permission mode`);
-      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev) => opts.onUsage?.(t.runner, ev), log: opts.log }, prompt, opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs));
+      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev, session) => opts.onUsage?.(t.runner, ev, session), log: opts.log }, prompt, opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs));
       return { ...parseJudgement(text), runner: t.runner, model: t.model };
     } catch (e) {
       last = e;

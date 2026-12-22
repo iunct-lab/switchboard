@@ -161,13 +161,13 @@ describe("summarizeTask", () => {
 
   test("設定のランナーとモデルで、読むだけのターンを 1 回頼み、要約と使用量を返す", async () => {
     const starts: StartOptions[] = [];
-    const usage: RunnerId[] = [];
-    const out = await summarizeTask(input({ lines: "利用者: やって" }), { adapters: new Map([["codex", replay("codex", answer('{"now": "着手", "next": "実装", "done": [], "changes": []}'), starts)]]), settings: SETTINGS, cwd: "/data/suggest", onUsage: (r) => usage.push(r) });
+    const usage: Array<[RunnerId, string | null]> = [];
+    const out = await summarizeTask(input({ lines: "利用者: やって" }), { adapters: new Map([["codex", replay("codex", [{ t: "session.start", runner: "codex", runnerSessionId: "sum-1", cwd: "/data/suggest" }, ...answer('{"now": "着手", "next": "実装", "done": [], "changes": []}')], starts)]]), settings: SETTINGS, cwd: "/data/suggest", onUsage: (r, _ev, session) => usage.push([r, session]) });
     expect(out).toEqual({ now: "着手", next: "実装", done: [], changes: [], ask: null, runner: "codex", model: "gpt-6-luna" });
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatchObject({ cwd: "/data/suggest", model: "gpt-6-luna", permissionMode: "read-only", persistSession: false });
     expect(starts[0]!.prompt).toContain("利用者: やって");
-    expect(usage).toEqual(["codex"]);
+    expect(usage).toEqual([["codex", "sum-1"]]);
   });
 
   test("代わりのランナーは持たない: 入っていないランナーは throw し、読めない答えも throw", async () => {

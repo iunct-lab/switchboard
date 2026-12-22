@@ -61,7 +61,7 @@ describe("core daemon", () => {
     await fetch(`${base}/api/tasks/${t.id}/permission`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: ask.id, decision: "allow" }) });
     await waitFor(async () => (await getTask(t.id)).task.status === "done");
     // a ledger row the task did not produce itself: the join must sum the whole task, whatever wrote the rows
-    core.db.insertLedger({ taskId: t.id, runner: "claude", model: "m", inputTokens: 10, outputTokens: 2, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.25, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
+    core.db.insertLedger({ session: null, taskId: t.id, runner: "claude", model: "m", inputTokens: 10, outputTokens: 2, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.25, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now() });
     const logRows = async (query = "") => (await fetch(`${base}/api/routing/log${query}`).then(j)) as Array<Record<string, unknown>>;
     const row = (await logRows()).find((r) => r.taskId === t.id)!;
     expect(row).toMatchObject({ suggested: "claude", chosen: "claude", status: "done" });
@@ -290,7 +290,7 @@ describe("core daemon", () => {
       const { c, h, b, post } = await boot((_, onUsage) => {
         if (which === "throws-at-once") throw new Error("no suggester today");
         return { kind: "llm", suggest: async (_ctx, signal) => {
-          onUsage(usage(`spent-${which}`));
+          onUsage(usage(`spent-${which}`), null);
           if (which === "throws") throw new Error("runner said no");
           await new Promise((r) => signal.addEventListener("abort", r));
           return ANSWER; // past the deadline: dropped
@@ -327,7 +327,7 @@ describe("core daemon", () => {
         saw = signal;
         await new Promise((r) => signal.addEventListener("abort", r));
         turnEnded = true; // where the real suggester closes its session
-        onUsage(usage("after-stop"));
+        onUsage(usage("after-stop"), null);
         return ANSWER;
       } }), 60_000);
       const attach = spyOn(c.tasks, "attachLlmSuggestion");
@@ -390,14 +390,14 @@ describe("core daemon", () => {
 
     test("routing advice usage is billed once", async () => {
       const { c, h, post } = await boot((cfg, onUsage) => ({ kind: "llm", suggest: async () => {
-        onUsage(usage("advice-model"));
+        onUsage(usage("advice-model"), "sess-advice");
         return { ...ANSWER, reason: cfg.runner };
       } }));
       try {
         const t = (await (await post("billed")).json()) as { id: string };
         await waitFor(async () => c.db.getTask(t.id)?.routing?.llm != null);
-        const rows = c.db.sqlite.query("SELECT runner FROM ledger WHERE task_id = ? AND model = 'advice-model'").all(t.id);
-        expect(rows).toEqual([{ runner: "claude" }]);
+        const rows = c.db.sqlite.query("SELECT runner, session FROM ledger WHERE task_id = ? AND model = 'advice-model'").all(t.id);
+        expect(rows).toEqual([{ runner: "claude", session: "sess-advice" }]);
       } finally {
         await c.stop();
         rmSync(h, { recursive: true, force: true });
@@ -447,9 +447,9 @@ describe("core daemon", () => {
       llmSuggester: (cfg, onUsage) => ({
         kind: "llm",
         async suggest(ctx) {
-          onUsage({ t: "usage", source: "reported", model: "cheap-model", inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.02 });
+          onUsage({ t: "usage", source: "reported", model: "cheap-model", inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.02 }, "sess-suggest");
           // a second model of the same turn (Claude's `modelUsage`): billed too, not overwritten
-          onUsage({ t: "usage", source: "reported", model: "cheaper-model", inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001 });
+          onUsage({ t: "usage", source: "reported", model: "cheaper-model", inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001 }, "sess-suggest");
           return { runner: "claude", reason: `${cfg.runner} が答えた`, ruleId: "llm", model: null, available: ctx.available.has("claude"), alternatives: [], llm: null };
         },
       }),
@@ -462,9 +462,9 @@ describe("core daemon", () => {
       expect(c.db.getTask(t.id)?.routing?.llm).toMatchObject({ runner: "claude", reason: "claude が答えた" });
       const row = c.db.ledgerTasks(1, Date.now()).find((r) => r.taskId === t.id);
       expect(row).toBeDefined();
-      const suggestionRow = c.db.sqlite.query("SELECT runner, model, cost_usd AS costUsd FROM ledger WHERE task_id = ? AND model = 'cheap-model'").all(t.id) as Array<{ runner: string; costUsd: number }>;
+      const suggestionRow = c.db.sqlite.query("SELECT runner, model, cost_usd AS costUsd, session FROM ledger WHERE task_id = ? AND model = 'cheap-model'").all(t.id) as Array<{ runner: string; costUsd: number; session: string }>;
       expect(suggestionRow).toHaveLength(1);
-      expect(suggestionRow[0]).toMatchObject({ runner: "claude", costUsd: 0.02 });
+      expect(suggestionRow[0]).toMatchObject({ runner: "claude", costUsd: 0.02, session: "sess-suggest" });
       expect(c.db.sqlite.query("SELECT cost_usd AS costUsd FROM ledger WHERE task_id = ? AND model = 'cheaper-model'").all(t.id)).toEqual([{ costUsd: 0.001 }]);
     } finally {
       await c.stop();
@@ -617,7 +617,7 @@ describe("core daemon", () => {
       const row = c.db.sqlite.query("INSERT INTO routing_log (task_id, workspace_id, cwd, suggested, rule_id, reason, chosen, ts, suggested_by) VALUES (?, NULL, ?, ?, 'r', 'why', ?, ?, ?)");
       row.run(id, h, chosen, chosen, ts, "rule");
       if (llm) row.run(id, h, "custom:sample", chosen, ts, "llm");
-      if (costUsd) c.db.insertLedger({ taskId: id, runner: chosen, model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: chosen === "claude" ? "claude.ai" : "subscription", source: "reported", ts });
+      if (costUsd) c.db.insertLedger({ session: null, taskId: id, runner: chosen, model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: chosen === "claude" ? "claude.ai" : "subscription", source: "reported", ts });
     };
     try {
       task("task_x1", "codex", "finished", 0.1, 1000);

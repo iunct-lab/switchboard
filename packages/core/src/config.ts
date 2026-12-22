@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import type { RunnerId } from "@switchboard/protocol";
 import { isMachineName } from "./machine.ts";
 
 export interface CoreConfig {
@@ -92,6 +93,11 @@ export interface CoreConfig {
   claudeUsageDataDir: string;
   /** Codex's home: session logs under `sessions/` (moved by export / import). Override with SWITCHBOARD_CODEX_HOME. */
   codexHome: string;
+  /**
+   * The folder each runner writes its session records in, for the usage it wrote there (the adapter reads it: RunnerAdapter.usageLog).
+   * Claude: claudeProjectsDir. Codex: `sessions/` under codexHome. A runner not listed here has no such folder.
+   */
+  runnerLogDirs: Partial<Record<RunnerId, string>>;
   /** Uploaded attachments, inside `home`. */
   attachmentsDir: string;
   /** Registered reports, inside `home`: `<taskId>/<artifactId>/…`. */
@@ -284,6 +290,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
   const repoRoot = env.SWITCHBOARD_REPO_ROOT ? (env.SWITCHBOARD_CANDIDATE === "1" ? resolve(env.SWITCHBOARD_REPO_ROOT) : releaseLinkOf(resolve(env.SWITCHBOARD_REPO_ROOT))) : codeRoot;
   const dbPath = env.SWITCHBOARD_DB ?? join(home, "switchboard.db");
   const homeIsTemp = isTempDir(home) || isTempDir(dbPath);
+  const claudeProjectsDir = env.SWITCHBOARD_CLAUDE_PROJECTS ? resolve(expandHome(env.SWITCHBOARD_CLAUDE_PROJECTS)) : join(homedir(), ".claude", "projects");
+  const codexHome = env.SWITCHBOARD_CODEX_HOME ? resolve(expandHome(env.SWITCHBOARD_CODEX_HOME)) : join(homedir(), ".codex");
   return {
     home,
     homeIsTemp,
@@ -319,9 +327,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoreConfig {
     knowledgeDir: env.SWITCHBOARD_KNOWLEDGE ? resolve(expandHome(env.SWITCHBOARD_KNOWLEDGE)) : join(homeIsTemp ? home : homedir(), "Knowledge"),
     tokenPath: tokenPathOf(env),
     publicUrl: env.SWITCHBOARD_PUBLIC_URL,
-    claudeProjectsDir: env.SWITCHBOARD_CLAUDE_PROJECTS ? resolve(expandHome(env.SWITCHBOARD_CLAUDE_PROJECTS)) : join(homedir(), ".claude", "projects"),
+    claudeProjectsDir,
     claudeUsageDataDir: env.SWITCHBOARD_CLAUDE_USAGE_DATA ? resolve(expandHome(env.SWITCHBOARD_CLAUDE_USAGE_DATA)) : join(env.CLAUDE_CONFIG_DIR ? resolve(expandHome(env.CLAUDE_CONFIG_DIR)) : join(homedir(), ".claude"), "usage-data"),
-    codexHome: env.SWITCHBOARD_CODEX_HOME ? resolve(expandHome(env.SWITCHBOARD_CODEX_HOME)) : join(homedir(), ".codex"),
+    codexHome,
+    runnerLogDirs: { claude: claudeProjectsDir, codex: join(codexHome, "sessions") },
     attachmentsDir: join(home, "attachments"),
     artifactsDir: join(home, "artifacts"),
     historyPollMs: numberOr(env.SWITCHBOARD_HISTORY_POLL_MS, 30_000),

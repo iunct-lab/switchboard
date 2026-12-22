@@ -175,7 +175,7 @@ export interface RubricJudgeOptions {
   settings: WithChoice<JudgeSettings>;
   /** Directory the turn runs in — the daemon's data dir, never a repository the agent could edit. */
   cwd: string;
-  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => void;
+  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => void;
   log?: (msg: string) => void;
   signal?: AbortSignal;
   /** The two-way judge's fallback, so one setting moves both. Absent = `JUDGE_FALLBACK`. */
@@ -201,7 +201,7 @@ export async function judgeRubric(input: RubricJudgeInput, opts: RubricJudgeOpti
       const ro = readOnlyMode(adapter);
       if (ro.unconstrained && adapter.permissionModes?.length) throw new Error(`${t.runner} has no read-only permission mode`);
       const timeout = AbortSignal.timeout(RUBRIC_JUDGE_TIMEOUT_MS);
-      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev) => opts.onUsage?.(t.runner, ev), log: opts.log }, prompt, opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout);
+      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev, session) => opts.onUsage?.(t.runner, ev, session), log: opts.log }, prompt, opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout);
       return { ...parseRubricJudgement(text, input.rubric), rubric: rubricKey(input.rubric), by: `${t.runner}:${t.model}`, ts: Date.now() };
     } catch (e) {
       last = e;

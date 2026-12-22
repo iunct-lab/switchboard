@@ -7,6 +7,7 @@ import type { BacklogIssueData, BacklogSource, Task, TaskOverview } from "@switc
 import { loadConfig } from "./config.ts";
 import { NO_HISTORY, SCRIPT, fakeAdapter, startServer } from "./api-test-harness.ts";
 import { StopReport } from "./stops.ts";
+import type { summarizeTask } from "./task-summary.ts";
 
 const SRC: BacklogSource = { service: "github", host: "github.com", repository: "acme/overview", project: { owner: "acme", number: 1 } };
 const issue = (number: number, more: Partial<BacklogIssueData> = {}): BacklogIssueData => ({ number, title: `Issue ${number}`, url: "", state: "OPEN", stateReason: null, body: "", labels: ["type:task"], milestone: null, parent: null, subIssues: [], createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", closedAt: null, ...more });
@@ -29,10 +30,12 @@ beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "switchboard-test-"));
   // a gh that fails the test when anything asks it: the overview reads stored values only
   const gh = async (args: string[]) => { ghCalls.push(args); throw new Error(`gh was called: ${args.join(" ")}`); };
-  core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, dryRunRestart: true, gh, summarize: (async () => {
+  core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, dryRunRestart: true, gh, summarize: (async (_input: unknown, opts: Parameters<typeof summarizeTask>[1]) => {
     summarize.calls++;
     if (summarize.mode === "fail") throw new Error("runner is down");
     if (summarize.mode === "hold") await new Promise<void>((r) => (summarize.release = r));
+    // the summary turn reports its usage the way the real one does: the session it ran in rides with it
+    opts.onUsage?.("codex", { t: "usage", source: "reported", model: "m", inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.003 }, "sess-summary");
     return { now: "いま", next: "つぎ", done: ["済"], changes: [], runner: "codex", model: "m" };
   }) as never });
   base = `http://127.0.0.1:${core.server.port}`;
@@ -132,6 +135,7 @@ test("要約: 作る前は summary が null で sinceSummary は全部の tool �
   const o = (await res.json()) as TaskOverview;
   expect(o.summary).toMatchObject({ summary: { now: "いま", next: "つぎ" }, seq: o.lastSeq, by: { runner: "codex", model: "m" }, error: null });
   expect(o.sinceSummary).toBe(0);
+  expect(core.db.sqlite.query("SELECT runner, model, session FROM ledger WHERE task_id = 'tsk_stage' AND runner = 'codex'").all()).toEqual([{ runner: "codex", model: "m", session: "sess-summary" }]);
   expect(o).not.toHaveProperty("unchanged");
   // nothing new since: nothing is made, and the answer says so
   const calls = summarize.calls;
