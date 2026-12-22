@@ -361,6 +361,7 @@ export const task = msgs({
   chainJobLocalCi: { ja: "ローカル CI", en: "local CI" },
   chainJobReview: { ja: "見直し", en: "review" },
   chainJobRecheck: { ja: "再チェック", en: "recheck" },
+  chainJobTestChanged: { ja: "関係するテスト", en: "changed tests" },
   chainJobTagCi: { ja: "タグの CI", en: "tag CI" },
   chainJobGate: { ja: "マージ判定", en: "merge gate" },
   chainJobOutline: { ja: "全体像", en: "Overview" },

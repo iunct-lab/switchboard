@@ -1,9 +1,10 @@
 // test-reads: none
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Job, Task } from "@switchboard/protocol";
+import { defaultConfig } from "../../../ops-kit/src/config.ts";
 import { loadConfig } from "./config.ts";
 import { NO_HISTORY, j, startServer } from "./api-test-harness.ts";
 
@@ -122,6 +123,123 @@ describe("/api/jobs confirm", () => {
       expect(named.result?.confirm?.lines).toHaveLength(3);
       // both are kept under the PBI's number
       expect(core.db.jobsOf("acme/app", [7761]).length).toBe(2);
+    } finally {
+      await core.stop();
+    }
+  }, 20000);
+});
+
+// The test-changed job through the daemon's route with no fake command: the checkout's own settings name the command, and the
+// real `jobCommand` runs it in that checkout. The fake `ran.txt` and `pass.flag` files are the command's only effect.
+describe("/api/jobs test-changed", () => {
+  let tcRoot: string;
+  let meta: string;
+  let lib: string;
+  let none: string;
+  let broken: string;
+  let up: string;
+  const CHANGED = "echo ran > ran.txt; test -e pass.flag";
+  const checkout = (name: string, origin: string, settings: string | null) => {
+    const dir = join(tcRoot, name);
+    mkdirSync(dir);
+    const sh = (...argv: string[]) => {
+      const r = Bun.spawnSync(argv, { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${r.stderr}`);
+    };
+    sh("git", "init", "-q");
+    sh("git", "remote", "add", "origin", origin);
+    if (settings !== null) writeFileSync(join(dir, "ops.config.json"), settings);
+    return dir;
+  };
+  const withChanged = (changedTests: string) => JSON.stringify({ ...defaultConfig(), changedTests });
+  beforeAll(() => {
+    tcRoot = mkdtempSync(join(tmpdir(), "switchboard-test-changed-"));
+    meta = checkout("meta", "https://github.com/acme/app.git", withChanged("echo meta > meta-ran.txt"));
+    lib = checkout("lib", "https://github.com/acme/lib.git", withChanged(CHANGED));
+    none = checkout("none", "https://github.com/acme/none.git", JSON.stringify(defaultConfig()));
+    broken = checkout("broken", "https://github.com/acme/broken.git", "{ not json");
+    up = checkout("up", "https://github.com/else/up.git", withChanged(CHANGED));
+  });
+  afterAll(() => rmSync(tcRoot, { recursive: true, force: true }));
+
+  const boot = async (home: string) => {
+    const core = await startServer(loadConfig({ SWITCHBOARD_HOME: join(tcRoot, home), SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [], { port: 0, selfdevChecks: false, dryRunRestart: true });
+    core.db.upsertWorkspace({ name: "app", path: meta, kind: "meta" });
+    core.db.upsertWorkspace({ name: "lib", path: lib, kind: "repo" });
+    core.db.upsertWorkspace({ name: "none", path: none, kind: "repo" });
+    core.db.upsertWorkspace({ name: "broken", path: broken, kind: "repo" });
+    core.db.upsertWorkspace({ name: "up", path: up, kind: "repo", upstream: "https://github.com/else/up.git" });
+    for (const dir of [lib, none, broken, up]) core.db.insertTask({ ...claudeTask(`t-${dir.split("/").pop()}`), cwd: dir, scope: [dir] });
+    return { core, base: `http://127.0.0.1:${core.server.port}` };
+  };
+  const count = (core: { db: { listJobs(n: number): unknown[] } }) => core.db.listJobs(Number.MAX_SAFE_INTEGER).length;
+  const ask = (base: string, body: Record<string, unknown>) => fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify(body) });
+
+  test("the checkout's changedTests runs in that checkout and records pass or fail; another repository's checkout is run the same way", async () => {
+    const { core, base } = await boot("home-pass");
+    try {
+      const run = async (pass: boolean, cwd = lib) => {
+        if (pass) writeFileSync(join(lib, "pass.flag"), "");
+        else rmSync(join(lib, "pass.flag"), { force: true });
+        const r = await ask(base, { kind: "test-changed", taskId: "t-lib", cwd });
+        expect(r.status).toBe(202);
+        const job = (await j(r)) as Job;
+        expect(job).toMatchObject({ kind: "test-changed", pr: 0, head: null });
+        for (let i = 0; i < 300 && core.db.getJob(job.id)!.status === "running"; i++) await Bun.sleep(20);
+        return core.db.getJob(job.id)!;
+      };
+      expect((await run(true)).status).toBe("pass");
+      expect(existsSync(join(lib, "ran.txt"))).toBe(true);
+      expect((await run(false)).status).toBe("fail");
+      // asked from a folder below the root, the checkout's settings are read and its command runs at the root
+      const below = join(lib, "packages");
+      mkdirSync(below);
+      rmSync(join(lib, "ran.txt"));
+      expect((await run(true, below)).status).toBe("pass");
+      expect([existsSync(join(lib, "ran.txt")), existsSync(join(below, "ran.txt"))]).toEqual([true, false]);
+      // the meta checkout's own settings are not read for another repository's checkout
+      expect(existsSync(join(meta, "meta-ran.txt"))).toBe(false);
+    } finally {
+      await core.stop();
+    }
+  }, 20000);
+
+  test("the request's own words are not the command: an extra key is refused with no job row, and nothing runs", async () => {
+    const { core, base } = await boot("home-strict");
+    try {
+      const before = count(core);
+      const r = await ask(base, { kind: "test-changed", taskId: "t-lib", cwd: lib, command: "echo hacked > hacked.txt" });
+      expect(r.status).toBe(400);
+      expect(count(core)).toBe(before);
+      expect(existsSync(join(lib, "hacked.txt"))).toBe(false);
+    } finally {
+      await core.stop();
+    }
+  }, 20000);
+
+  test("a checkout whose settings name no changedTests, or whose settings cannot be read, is refused with 400 and no job row", async () => {
+    const { core, base } = await boot("home-none");
+    try {
+      const before = count(core);
+      const noKey = await ask(base, { kind: "test-changed", taskId: "t-none", cwd: none });
+      expect(noKey.status).toBe(400);
+      expect(await noKey.text()).toContain("changedTests");
+      const badFile = await ask(base, { kind: "test-changed", taskId: "t-broken", cwd: broken });
+      expect(badFile.status).toBe(400);
+      expect(count(core)).toBe(before);
+    } finally {
+      await core.stop();
+    }
+  }, 20000);
+
+  test("someone else's repository (a workspace with an upstream) is refused with 409 and no job row", async () => {
+    const { core, base } = await boot("home-up");
+    try {
+      const before = count(core);
+      const r = await ask(base, { kind: "test-changed", taskId: "t-up", cwd: up });
+      expect(r.status).toBe(409);
+      expect(count(core)).toBe(before);
+      expect(existsSync(join(up, "ran.txt"))).toBe(false);
     } finally {
       await core.stop();
     }

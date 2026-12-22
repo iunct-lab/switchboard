@@ -19,7 +19,7 @@ export const SLOW_FACTOR = 3;
 const PROMOTION = "promotion" as const;
 /** What stops the Task, in one word of the screen's (`Ask.wait.unexpected.word`). */
 // keyed by every job kind, so a new kind cannot go without its word
-export const WORD: Record<JobKind | typeof PROMOTION, string> & Record<string, string> = { review: "見直し", "local-ci": "ローカル CI", recheck: "再チェック", "tag-ci": "タグの CI", gate: "マージ判定", outline: "全体像", [PROMOTION]: "昇格" };
+export const WORD: Record<JobKind | typeof PROMOTION, string> & Record<string, string> = { review: "見直し", "local-ci": "ローカル CI", recheck: "再チェック", "tag-ci": "タグの CI", gate: "マージ判定", outline: "全体像", "test-changed": "関係するテスト", [PROMOTION]: "昇格" };
 
 export type WaitUsual = { medianMs: number; p90Ms: number; n: number };
 type UsualEntry = NonNullable<TaskStopMark["usual"]>[number];

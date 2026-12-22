@@ -39,7 +39,7 @@ export function transcriptLines(events: AgentEvent[], maxChars: number): string 
       text += ev.text;
     } else if (ev.t === "tool.call") {
       flush();
-      lines.push(`(ツール ${ev.name}: ${ev.summary.replace(/\s+/g, " ").slice(0, 160)})`);
+      lines.push(`(ツール ${ev.name}: ${clip(ev.summary.replace(/\s+/g, " "))})`);
     } else if (ev.t === "session.end") {
       flush();
     }
@@ -47,4 +47,9 @@ export function transcriptLines(events: AgentEvent[], maxChars: number): string 
   flush();
   const body = lines.join("\n");
   return body.length > maxChars ? `…（前半は省略）\n${body.slice(body.length - maxChars)}` : body;
+}
+
+/** `s` cut to `n` characters, with the count of characters left out after the cut so a reader sees it was cut. */
+function clip(s: string, n = 160): string {
+  return s.length > n ? `${s.slice(0, n)}…（${s.length - n} 字省略）` : s;
 }

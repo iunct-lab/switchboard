@@ -40,7 +40,8 @@
 
 ```bash
 bun scripts/typecheck.ts        # 型検査。このマシンで回り（外のビルドは使わない）、枠は待たない（空きメモリが型検査だけの床（既定 512 MB）を下回る間だけ待つ）。--local は同じ動き
-bun scripts/test-changed.ts     # <関係するテスト>。Task の中はこれ（枠はスクリプトが取る。SWITCHBOARD_SUPERVISED はテストの前処理が外す）
+ops-kit job request test-changed   # <関係するテスト>。Task の中はこれ（アプリが ops.config.json の changedTests = bun scripts/test-changed.ts を回す。job#<id> で止まる）
+bun scripts/test-changed.ts     # Task の外で回す（枠はスクリプトが取る。SWITCHBOARD_SUPERVISED はテストの前処理が外す）
 bun test <file> -t "<name>"
 ```
 

@@ -27,6 +27,9 @@ export const JOB_USAGE = `  job request local-ci <PR> [--cwd <dir>] [--fixtures 
       アプリに全体像（ops-kit outline build。版の数え上げと HTML）を仕事として頼む。ランナーは Task のランナー（claude か codex）で、読み取りだけ。--ref を省けば最新の Release のタグ
       --attach は --ref がタグのとき、その Release に HTML を添付する（Release は作らず、ノートも変えない。同じ名前の添付は置き換える）。--fresh は範囲を全部数え直す。HTML は仕事のフォルダの outline.html に出る
       数え上げは数分から 45 分かかるので、request の出力と待ち方は local-ci と同じ
+  job request test-changed [--cwd <dir>]
+      アプリに変更に関係するテストを仕事として頼む。アプリが checkout の設定の changedTests（ops.config.json、無ければワークスペースの保存した設定）を、その checkout で回す（依頼はコマンドを運ばない。changedTests が無い checkout は断られる）
+      仕事は重い処理の枠を自分では取らず、回すコマンドが取る。PR は取らず、未コミットの作業ツリーを回すので head も記録しない。request の出力と待ち方は local-ci と同じ
   job request tag-ci [--cwd <dir>]
       アプリにタグの CI（scripts/tag-ci.ts を --sha なしで。定期実行と同じ動き: 最新のタグに結果の印が既にあれば何も回さず、無ければそのタグの CI の手順を全部回す）を仕事として頼む。PR は取らない。仕事の記録（今回判定したコミットの合否）を、アプリが昇格の判定で読む。
       request の出力と待ち方は local-ci と同じ
@@ -54,7 +57,7 @@ function jobsApi(env: Record<string, string | undefined>, f: Fetch) {
  * kit names no app, so the fence is the Task's to write), ends its turn on it, and is resumed when the job ends.
  */
 export const stopExample = (job: { id: number; kind: string; pr: number }) =>
-  JSON.stringify({ id: `job-${job.id}`, op: `ops-kit job request ${job.kind}`, target: job.kind === "tag-ci" ? "タグの CI" : job.kind === "outline" ? "全体像" : `PR #${job.pr}`, reason: "depends", safety: "read-only", evidence: `job#${job.id} を頼んだ`, state: "waiting", conditions: [{ key: `job#${job.id}`, value: "done", met: false }] });
+  JSON.stringify({ id: `job-${job.id}`, op: `ops-kit job request ${job.kind}`, target: job.kind === "tag-ci" ? "タグの CI" : job.kind === "outline" ? "全体像" : job.kind === "test-changed" ? "関係するテスト" : `PR #${job.pr}`, reason: "depends", safety: "read-only", evidence: `job#${job.id} を頼んだ`, state: "waiting", conditions: [{ key: `job#${job.id}`, value: "done", met: false }] });
 
 export async function runJob(argv: string[], env: Record<string, string | undefined>, io: JobIo, opts: { fetch?: Fetch; cwd?: string } = {}): Promise<number> {
   const args = [...argv];
@@ -86,8 +89,8 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
       const change = args.includes("--change");
       if (change) args.splice(args.indexOf("--change"), 1);
       const [kind, prArg, ...extra] = args;
-      // a tag CI run and an outline name no PR
-      const noPr = kind === "tag-ci" || kind === "outline";
+      // a tag CI run, an outline and the changed tests name no PR
+      const noPr = kind === "tag-ci" || kind === "outline" || kind === "test-changed";
       const pr = noPr ? 0 : Number(prArg);
       if (noPr ? prArg !== undefined || extra.length : !Number.isInteger(pr) || pr <= 0 || extra.length) throw new Usage(`使い方:\n${JOB_USAGE}`);
       if ((ref !== undefined || attach || fresh) && kind !== "outline") throw new Usage("--ref / --attach / --fresh は outline のときだけ渡します");
@@ -104,6 +107,9 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
       } else if (kind === "tag-ci") {
         if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local || change) throw new Usage("tag-ci は --cwd だけを取ります");
         body = { kind, taskId: env.OPS_KIT_TASK_ID, cwd };
+      } else if (kind === "test-changed") {
+        if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local || change) throw new Usage("test-changed は --cwd だけを取ります");
+        body = { kind, taskId: env.OPS_KIT_TASK_ID, cwd };
       } else if (kind === "review") {
         if (fixtures !== undefined || local) throw new Usage("review は --fixtures / --local を取りません");
         if ((runner !== undefined && runner !== "codex" && runner !== "claude") || !prompt || !outFile) throw new Usage("review は --prompt <file> と --out <file> が要ります（--runner は codex|claude）");
@@ -113,7 +119,7 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
         if (kinds.some((k) => !k)) throw new Usage("--kinds は再チェックの種類をカンマ区切りで渡してください");
         if (why !== "recheck" && kindsArg !== undefined) throw new Usage("--kinds は --as recheck のときだけ渡します");
         body = { kind, taskId: env.OPS_KIT_TASK_ID, pr, ...(runner && { runner }), ...(why && { as: why }), ...(kinds.length && { kinds }), ...(change && { change }), cwd, promptFile: resolve(cwd, prompt), outFile: resolve(cwd, outFile) };
-      } else throw new Usage(`仕事の種類は local-ci・review・outline・tag-ci のどれかです: ${kind ?? "(なし)"}`);
+      } else throw new Usage(`仕事の種類は local-ci・review・outline・tag-ci・test-changed のどれかです: ${kind ?? "(なし)"}`);
       const job = (await jobsApi(env, opts.fetch ?? fetch)("POST", "", body)) as Job;
       io.out(`job#${job.id}`);
       io.out(`待たずに、止まりの報告（アプリの書式）にこの JSON を書いてターンを終えてください（仕事が終わるとアプリが結果を添えて再開します）:\n${stopExample({ id: job.id, kind: job.kind, pr: job.pr })}`);
