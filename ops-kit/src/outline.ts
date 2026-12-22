@@ -47,6 +47,15 @@ export function jsonObjectOf(text: string): unknown {
   if (start < 0 || end < start) throw new Error("答えに JSON が無い");
   return JSON.parse(t.slice(start, end + 1));
 }
+/** Runs `f` over `items`, `n` at a time. */
+export async function pool<T>(items: T[], n: number, f: (x: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) await f(items[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
+}
+
 /** The three kinds of unit: a screen part's sections, an entry's writes, and the values its owner can change. */
 export const ASKS = ["sections", "writes", "settings"] as const;
 export type Ask = (typeof ASKS)[number];

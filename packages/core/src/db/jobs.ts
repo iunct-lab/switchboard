@@ -96,6 +96,11 @@ export class JobQueries extends ScheduleQueries {
     return { pid: r?.pid ?? null, bootId: r?.boot_id ?? null };
   }
 
+  /** The jobs a Task asked for that are running, or ended at or after `sinceMs`, oldest first (by the task_id index). */
+  jobsOfTask(taskId: string, sinceMs: number): Job[] {
+    return (this.sqlite.query("SELECT * FROM jobs WHERE task_id = ? AND (status = 'running' OR ended_at >= ?) ORDER BY id").all(taskId, sinceMs) as JobRow[]).map(rowToJob);
+  }
+
   /** Running jobs and those that ended since `sinceMs`, newest first. */
   listJobs(sinceMs: number): Job[] {
     return (this.sqlite.query("SELECT * FROM jobs WHERE status = 'running' OR ended_at >= ? ORDER BY id DESC").all(sinceMs) as JobRow[]).map(rowToJob);

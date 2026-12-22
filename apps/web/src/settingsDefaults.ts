@@ -29,7 +29,7 @@ export const RESETTABLE_CARDS = {
   shadowDefault: ["shadowRunner"],
   developSelfCard: ["developSelf"],
   sweep: ["maxRunners", "alternateDrive", "quotaAndResume.flowShareLimit"],
-  usage: ["jobEndResume", "quotaAndResume.backlogQuotaLimit", "quotaAndResume.retryDelayMs", "quotaAndResume.retryMaxDelayMs", "quotaAndResume.maxLimitStops", "quotaAndResume.resumePrompt", "quotaAndResume.maxStopResumes", "quotaAndResume.thinSample", "quotaAndResume.flowLimit", "quotaAndResume.silentAfterMs", "quotaAndResume.waitLimitMs", "quotaAndResume.queueStallMs", "quotaAndResume.dependsLimitMs"],
+  usage: ["stalledResume", "quotaAndResume.backlogQuotaLimit", "quotaAndResume.retryDelayMs", "quotaAndResume.retryMaxDelayMs", "quotaAndResume.maxLimitStops", "quotaAndResume.resumePrompt", "quotaAndResume.maxStopResumes", "quotaAndResume.thinSample", "quotaAndResume.flowLimit", "quotaAndResume.silentAfterMs", "quotaAndResume.waitLimitMs", "quotaAndResume.queueStallMs", "quotaAndResume.dependsLimitMs"],
   newSchedule: ["newDefaults.scheduleCron"],
   judgeAndChoice: ["judge.enabled", "evals.judge.enabled", "judgeAndChoice.judgeTimeoutMs", "judgeAndChoice.workspaceChoiceTimeoutMs"],
   llm: ["routing.llm.enabled", "routing.llm.timeoutMs"],

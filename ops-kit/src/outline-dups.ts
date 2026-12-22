@@ -40,7 +40,7 @@ export const DupSettingVerdict = z.object({
 });
 export type DupSettingVerdict = z.infer<typeof DupSettingVerdict>;
 
-/** One judged group. `members` are `<scope id>:<name>` of the outputs or the settings. */
+/** One judged group. `members` are the ids of the outputs or the settings (`membersOf` in outline-dups-run.ts). */
 export type DupResult = { topic: string; members: string[] } & ({ kind: "output"; verdict: DupOutputVerdict } | { kind: "setting"; verdict: DupSettingVerdict });
 
 const VERDICTS = { output: DupOutputVerdict, setting: DupSettingVerdict };

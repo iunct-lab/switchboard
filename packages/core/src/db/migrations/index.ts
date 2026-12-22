@@ -82,6 +82,7 @@ import { migration as m0081 } from "./0081-job-ledger-model.ts";
 import { migration as m0082 } from "./0082-artifact-pinned.ts";
 import { migration as m0083 } from "./0083-workspace-local-changes.ts";
 import { migration as m0084 } from "./0084-ledger-session.ts";
+import { migration as m0085 } from "./0085-stalled-resume.ts";
 
 /**
  * Every migration, in the order `migrate` runs them: the order they were written in. A new one is a new file with the next
@@ -96,5 +97,5 @@ export const MIGRATIONS: readonly Migration[] = [
   m0049, m0050, m0051, m0052, m0053, m0054, m0055, m0056, m0057, m0058, m0059,
   m0060, m0061, m0062, m0064, m0065, m0066,
   m0067, m0068, m0069, m0070, m0071, m0072, m0073, m0074, m0075, m0076, m0077, m0078, m0079,
-  m0080, m0081, m0082, m0083, m0084,
+  m0080, m0081, m0082, m0083, m0084, m0085,
 ];

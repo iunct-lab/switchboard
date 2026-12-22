@@ -123,7 +123,7 @@ describe("SETTINGS_GROUPS", () => {
     // (the review's rows save in ReviewJobCells.tsx; recheckRunner, reviewModel and reviewEffort were added with them)
     // (bedrockLogin is the AWS login command of a Bedrock runner, saved in the login group beside its bedrock switch)
     const keys = new Set([...(source + reviewCells).matchAll(/save\(\{ ?(\w+):/g)].map((m) => m[1]));
-    expect([...keys].sort()).toEqual(["alternateDrive", "autoInvestigate", "autoResume", "autoStart", "bedrock", "bedrockLogin", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "jobEndResume", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "titles"]);
+    expect([...keys].sort()).toEqual(["alternateDrive", "autoInvestigate", "autoResume", "autoStart", "bedrock", "bedrockLogin", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "stalledResume", "titles"]);
   });
 
   test("レビュー is a row of どの仕事をどのランナーで and saves reviewRunner with its two choices", () => {

@@ -138,6 +138,8 @@ export const JobRequest = z.discriminatedUnion("kind", [
     attach: z.boolean().optional(),
     /** `--fresh`: counts every scope again. */
     fresh: z.boolean().optional(),
+    /** `--dups`: after the page is written, judges the groups of outputs and settings that may be duplicates. */
+    dups: z.boolean().optional(),
   }).strict(),
   z.object({
     kind: z.literal("tag-ci"), taskId: z.string().min(1), cwd: z.string().min(1),

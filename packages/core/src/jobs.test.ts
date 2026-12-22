@@ -207,15 +207,16 @@ describe("jobs", () => {
     }
   });
 
-  test("outline: the argv is the daemon's ops-kit outline build on the Task's runner, with the checkout and the switches; the request takes only ref, attach and fresh", async () => {
+  test("outline dups and the other switches: the argv is the daemon's ops-kit outline build on the Task's runner, with the checkout; the request takes only ref, attach, fresh and dups", async () => {
     const out = join(root, "outline-out", "outline.html");
     expect(existsSync(DAEMON_OPS_KIT)).toBe(true);
     expect(DAEMON_OPS_KIT.startsWith(repo)).toBe(false);
-    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", ref: "v1.2.0", attach: true, fresh: true })).toEqual({
-      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--attach", "--fresh"],
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", ref: "v1.2.0", attach: true, fresh: true, dups: true })).toEqual({
+      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--attach", "--fresh", "--dups"],
       tail: "",
     });
     expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out, usage: "/u/codex.jsonl" }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out, "--usage", "/u/codex.jsonl"]);
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, dups: true }).success).toBe(true);
     // a request names no command: an extra field is refused by the schema, and a ref that starts with a dash is a flag, so it is refused too
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, command: "rm -rf /" }).success).toBe(false);
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, ref: "-x" }).success).toBe(false);
@@ -1790,7 +1791,7 @@ describe("/api/jobs", () => {
     }
   });
 
-  test("outline: POST takes only ref, attach and fresh (a command or a ref with a dash is 400) and answers 202 with the Task's runner", async () => {
+  test("outline: POST takes only ref, attach, fresh and dups (a command or a ref with a dash is 400) and answers 202 with the Task's runner", async () => {
     const home = join(root, "home-outline");
     const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
     const core = await startServer(cfg, [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["true"], tail: "" }) });
@@ -1800,7 +1801,7 @@ describe("/api/jobs", () => {
       const post = (body: unknown) => fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify(body) });
       expect((await post({ kind: "outline", taskId: "t8", cwd: repo, command: "rm -rf /" })).status).toBe(400);
       expect((await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "-x" })).status).toBe(400);
-      const r = await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "v1.2.0", fresh: true });
+      const r = await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "v1.2.0", fresh: true, dups: true });
       expect(r.status).toBe(202);
       const job = (await r.json()) as Job;
       expect(job).toMatchObject({ kind: "outline", taskId: "t8", pr: 0, runner: "claude", status: "running" });

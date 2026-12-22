@@ -15,9 +15,10 @@ import { OutlineConfig, ownerName } from "./config.ts";
 import { withHeavySlot } from "./heavy.ts";
 import { IDLE_KILLED_LINE, runIdle } from "./idle-run.ts";
 import { assembleScope, coveredOf, resultKey } from "./outline-assemble.ts";
+import { judgeDups } from "./outline-dups-run.ts";
 import { extractUnit, type UnitResult, type UnitRun } from "./outline-facts.ts";
 import { renderOutline, type RunStats } from "./outline-render.ts";
-import { type Ask, type MissingEntry, missingEntries, type OutlineCount, OutlineSkeleton, RUNNERS } from "./outline.ts";
+import { type Ask, type MissingEntry, missingEntries, type OutlineCount, OutlineSkeleton, pool, RUNNERS } from "./outline.ts";
 import { REVIEWER_ISOLATION, type Reviewer } from "./review-note.ts";
 
 /** A runner that is silent this long is stopped (claude prints its answer only at the end, so this is most of a long unit). */
@@ -137,6 +138,8 @@ export type BuildOptions = {
   usage?: string;
   attach: boolean;
   fresh?: boolean;
+  /** Judges the duplicates of the counts into `<stateDir>/dups/latest.json` after the page is written. */
+  dups?: boolean;
   run?: UnitRun;
   now?: () => Date;
   /** One line per unit (and per grouping) of progress, as the run goes. */
@@ -144,7 +147,7 @@ export type BuildOptions = {
 };
 
 export type BuildResult =
-  | { ok: true; page: string; units: RunStats["units"]; groups: RunStats["groups"]; tag?: string }
+  | { ok: true; page: string; units: RunStats["units"]; groups: RunStats["groups"]; tag?: string; dups?: { judged: number; failed: number } }
   | { ok: false; missing: MissingEntry[]; failed: string[] };
 
 const git = (cwd: string, ...args: string[]): string => {
@@ -193,15 +196,6 @@ export function distinctUnits(skeleton: OutlineSkeleton): { file: string; ask: A
     }
   }
   return [...seen.values()];
-}
-
-/** Runs `f` over `items`, `n` at a time. */
-async function pool<T>(items: T[], n: number, f: (x: T) => Promise<void>): Promise<void> {
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < items.length) await f(items[next++]!);
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
 }
 
 const sumOf = (xs: UnitResult[], pick: (r: UnitResult) => number): number => xs.reduce((n, r) => n + pick(r), 0);
@@ -274,7 +268,11 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
       writeFileSync(named, page);
       await runIn(o.repo, ["gh", "release", "upload", tag, named, "--clobber"]);
     }
-    return { ok: true, page, units: stats.units, groups: stats.groups, tag };
+    // after the page and its attachment: the duplicates stop neither
+    const dups = o.dups
+      ? await judgeDups({ counts, checkout, stateDir: o.stateDir, run: ask, parallel: o.parallel, log, ref: o.ref, sha: sha.slice(0, 12), at: now().toISOString() })
+      : undefined;
+    return { ok: true, page, units: stats.units, groups: stats.groups, tag, dups };
   } finally {
     try {
       git(o.repo, "worktree", "remove", "--force", checkout);
@@ -304,9 +302,9 @@ export function defaultStateDir(repo: string, home = homedir()): string {
 }
 
 const BUILD_USAGE =
-  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--attach] [--fresh] [--no-prior]";
+  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--attach] [--fresh] [--no-prior] [--dups]";
 const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state", "--usage"]);
-const SWITCH_FLAGS = new Set(["--attach", "--fresh", "--no-prior"]);
+const SWITCH_FLAGS = new Set(["--attach", "--fresh", "--no-prior", "--dups"]);
 
 /**
  * `ops-kit outline build`. Exit 0 = the page was written; 1 = an entry is not covered or a unit failed (no page; each on its own
@@ -349,6 +347,7 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       attach: switches.has("--attach"),
       fresh: switches.has("--fresh"),
       prior: !switches.has("--no-prior"),
+      dups: switches.has("--dups"),
       run,
       log: (line) => io.err(line),
     });
@@ -360,7 +359,7 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       return 1;
     }
     io.out(
-      `outline: wrote ${resolve(out)} (units new ${r.units.new}, reused ${r.units.reused}; groups asked ${r.groups.asked.length}, carried ${r.groups.carried.length}${r.tag ? `, attached to ${r.tag}` : ""})`,
+      `outline: wrote ${resolve(out)} (units new ${r.units.new}, reused ${r.units.reused}; groups asked ${r.groups.asked.length}, carried ${r.groups.carried.length}${r.tag ? `, attached to ${r.tag}` : ""}${r.dups ? `; duplicates judged ${r.dups.judged}, failed ${r.dups.failed}` : ""})`,
     );
     return 0;
   } catch (e) {

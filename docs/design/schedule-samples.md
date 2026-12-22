@@ -324,21 +324,25 @@ steps of the `pbi-complete` skill, and a repair Task for a line that failed. It 
 
 ### Outline of the latest release
 
-Asks the app to build the outline of the newest release and to attach the page to that release. The Task files
-nothing.
+Asks the app to build the outline of the newest release, to attach the page to that release, and to judge the
+duplicates in it, then files the ones worth raising as one request.
 
 - **Request**: read the newest release's tag with `gh release view --json tagName -q .tagName`, then run
-  `ops-kit job request outline --ref <tag> --attach` (`--attach` needs the tag named). The output names the job as
+  `ops-kit job request outline --ref <tag> --attach --dups` (`--attach` needs the tag named). The output names the job as
   `job#<id>`. Report that id with a `switchboard-stop` fence (reason `depends`, the condition `job#<id>` with value `done`,
   not met), and end the turn. A count takes minutes to 45 minutes, so do not wait for it in the shell.
 - **When resumed**: find the job in `ops-kit job list` by its id. Its status and exit code are the result.
   - Done (exit 0): report the name of the release and the name of the attached file (`gh release view <tag> --json assets
-    -q '.assets[].name'` with the tag of the request, the one that starts with `outline-`). End.
+    -q '.assets[].name'` with the tag of the request, the one that starts with `outline-`). Then run
+    `ops-kit outline file-dups` once, from the folder the job was requested from, and copy its last line (`要望: …`) into
+    the report, with the reasons of the judgements that failed (`確かめの失敗: …`), if any. When it fails (exit 2), report the reason as well and end.
   - Failed or not found: report a summary of the job's output in a few lines (no raw conversation, no value that can be
-    used to authenticate) and end.
-- **No Issue** is filed in either case.
-- Nothing here merges, creates a release, or promotes an instance. When the job fails, the page for that day is not
-  attached and nothing else is affected; the next day's run tries again.
+    used to authenticate) and end. Do not run `file-dups`.
+- **File**: only what `file-dups` files, at most one request a run, to the repository (its whose-words line is
+  `定期の検査`, its Status Backlog). Write no Issue of your own, and take the request no further: no PBI and no
+  implementation.
+- Nothing here merges, creates a release, or promotes an instance. When the job or the filing fails, nothing else is
+  affected; the next day's run tries again.
 
 ## Samples for every workspace
 
