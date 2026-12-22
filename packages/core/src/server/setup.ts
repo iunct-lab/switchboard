@@ -107,7 +107,7 @@ export async function setupTasks(sc: Pick<ServerContextInit, "leaseGate" | "task
   if (sc.pty) sc.pty.idleMs = sc.cfg.workspaceShellIdleMs;
 }
 
-export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "adapterMap" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "choiceOf" | "pricingTable" | "readModel" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle" | "advanceDrive">): void {
+export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks" | "adapterMap" | "savedAutoResume" | "settings" | "githubBudget" | "cfg" | "jobDeps" | "opts" | "localUrl" | "choiceOf" | "pricingTable" | "readModel" | "loginKindOf" | "queueTaskFreed" | "promoteWhenIdle" | "advanceDrive" | "artifacts">): void {
   // Usage-limit auto-resume: a task stopped on the runner's limit is continued once it lifts, per-runner setting.
   sc.resumer = new RateLimitResumer(sc.db, sc.tasks, { enabled: sc.savedAutoResume, tunables: () => sc.settings().quotaAndResume, log: (m) => console.log(m), githubBudget: (cwd) => sc.githubBudget.get(cwd) });
   if (!sc.cfg.candidate) sc.resumer.start();
@@ -130,6 +130,12 @@ export function setupJobs(sc: Pick<ServerContextInit, "resumer" | "db" | "tasks"
       return { ...process.env, PATH: kitPath(meta?.path ?? null), [HOME_MARK]: sc.cfg.home, [DB_MARK]: sc.cfg.dbPath }; // the marks: a startServer a job starts does not open the daemon's database
     },
     command: sc.opts.jobCommand,
+    // an outline's page stays readable after its job's folder is gone
+    addArtifact: (taskId, path, title) => {
+      const task = sc.db.getTask(taskId);
+      if (!task) throw new Error(`Task ${taskId} が無い`);
+      sc.artifacts.addCopy(task, path, title);
+    },
     // a gate job reads the daemon's records at the daemon's own loopback address with the daemon's own key
     app: () => ({ url: sc.localUrl(), tokenFile: sc.cfg.tokenPath }),
     // the review's own model / effort, read on every request; an empty one is the Task's default (`choiceOf`)

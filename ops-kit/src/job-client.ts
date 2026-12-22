@@ -24,7 +24,7 @@ export const JOB_USAGE = `  job request local-ci <PR> [--cwd <dir>] [--fixtures 
       request は仕事の id を job#<id> の 1 行で出し、続けて止まりの記録（アプリが Task に渡す止まりの報告の書式）に書く JSON の例を出す。待たずにそれを書いてターンを終えると、
       仕事が終わったときにアプリが結果の要約を添えて Task を再開する。--cwd の既定は今の作業フォルダ（Task のリポジトリの checkout）
   job request outline [--ref <tag|sha>] [--attach] [--fresh] [--dups] [--cwd <dir>]
-      アプリに全体像（ops-kit outline build。版の数え上げと HTML）を仕事として頼む。ランナーは Task のランナー（claude か codex）で、読み取りだけ。--ref を省けば最新の Release のタグ
+      アプリに全体像（ops-kit outline build。版の数え上げと HTML）を仕事として頼む。ランナーは Task のランナー（claude か codex）で、読み取りだけ。--ref を省けば手元の一番新しい v* のタグ
       --attach は --ref がタグのとき、その Release に HTML を添付する（Release は作らず、ノートも変えない。同じ名前の添付は置き換える）。--fresh は範囲を全部数え直す。HTML は仕事のフォルダの outline.html に出る
       --dups は HTML を書いた後に、二重の組（同じ事実を出すアウトプット、同じことを決める設定）を作って確かめる（起票はしない。起票は仕事の後の ops-kit outline file-dups）
       数え上げは数分から 45 分かかるので、request の出力と待ち方は local-ci と同じ

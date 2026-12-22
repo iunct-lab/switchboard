@@ -10,6 +10,7 @@ import { Db } from "./db.ts";
 import { mergeRecordsOf } from "./merge-records.ts";
 import { loadPricing } from "./pricing.ts";
 import { DAEMON_MERGE_GATE, DAEMON_OPS_KIT, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
+import { ArtifactStore } from "./artifacts.ts";
 import { choiceSettings, fakeAdapter } from "./api-test-harness.ts";
 import { startServer } from "./server.ts";
 import { choiceOf } from "./server/routing.ts";
@@ -211,11 +212,11 @@ describe("jobs", () => {
     const out = join(root, "outline-out", "outline.html");
     expect(existsSync(DAEMON_OPS_KIT)).toBe(true);
     expect(DAEMON_OPS_KIT.startsWith(repo)).toBe(false);
-    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", ref: "v1.2.0", attach: true, fresh: true, dups: true })).toEqual({
-      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--attach", "--fresh", "--dups"],
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", result: "/u/result.json", ref: "v1.2.0", attach: true, fresh: true, dups: true })).toEqual({
+      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--result", "/u/result.json", "--attach", "--fresh", "--dups"],
       tail: "",
     });
-    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out, usage: "/u/codex.jsonl" }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out, "--usage", "/u/codex.jsonl"]);
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out, usage: "/u/codex.jsonl", result: "/u/result.json" }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out, "--usage", "/u/codex.jsonl", "--result", "/u/result.json"]);
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, dups: true }).success).toBe(true);
     // a request names no command: an extra field is refused by the schema, and a ref that starts with a dash is a flag, so it is refused too
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, command: "rm -rf /" }).success).toBe(false);
@@ -236,6 +237,7 @@ describe("jobs", () => {
     expect(job).toMatchObject({ kind: "outline", taskId: "t1", pr: 0, runner: "claude", head: null });
     expect(seen[0]).toMatchObject({ kind: "outline", runner: "claude", ref: "v1.2.0", cwd: repo });
     expect((seen[0] as { out: string }).out).toBe(join(root, "jobs", String(job.id), "outline.html"));
+    expect((seen[0] as { result: string }).result).toBe(join(root, "jobs", String(job.id), "result.json"));
     expect(await ended).toMatchObject({ kind: "outline", status: "pass" });
     // the Task on codex is accepted; one on another runner is refused with 400, and nothing is recorded for it
     const codex = fake("exit 0");
@@ -318,6 +320,106 @@ describe("jobs", () => {
     requestJob(codex.deps, { kind: "outline", taskId: "t-outline-session-codex", cwd: repo, ref: "v1.2.0" });
     expect((await codex.ended).status).toBe("pass");
     expect(sessions("t-outline-session-codex")).toEqual([{ session: "th-1", input_tokens: 1000 }, { session: "th-2", input_tokens: 500 }]);
+  });
+
+  /**
+   * The app keeps an outline's page as an artifact of the Task: the real `ops-kit outline build` (no `command`) on a repository
+   * whose skeleton has no scope, so no runner is called, into a real artifact store. Only `gh` is a fake: it fails.
+   */
+  function outlineFixture(name: string) {
+    const dir = join(root, `outline-keep-${name}`);
+    const app = join(dir, "repo");
+    const bin = join(dir, "bin");
+    mkdirSync(app, { recursive: true });
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\necho 'gh: no such release' >&2\nexit 1\n", { mode: 0o755 });
+    const git = (...args: string[]) => sh(app, "git", "-c", "user.email=t@t", "-c", "user.name=t", ...args);
+    const commit = (skeleton: string[], tag: string) => {
+      writeFileSync(join(app, "ops.config.json"), JSON.stringify({ outline: { skeleton } }));
+      writeFileSync(join(app, "skeleton.json"), JSON.stringify({ scopes: [] }));
+      git("add", "-A");
+      git("commit", "-q", "-m", tag);
+      git("tag", tag);
+    };
+    git("init", "-q");
+    commit(["false"], "v1.1.0");
+    commit(["cat", "skeleton.json"], "v1.2.0");
+    const task = mkTask(`t-outline-keep-${name}`, app);
+    db.insertTask(task);
+    const store = new ArtifactStore(db, join(dir, "artifacts"), { privateTmp: () => undefined, deny: [], tmpRoots: [] });
+    const ends: Job[] = [];
+    let done: (j: Job) => void = () => {};
+    const deps: JobDeps = {
+      db,
+      dir: join(dir, "jobs"),
+      env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` },
+      bootId: () => "boot-now",
+      pendingDir: join(dir, "no-pending"),
+      addArtifact: (taskId, path, title) => {
+        store.addCopy(db.getTask(taskId)!, path, title);
+      },
+      onFinish: (j) => {
+        ends.push(j);
+        done(j);
+      },
+    };
+    const run = async (extra: { ref?: string; attach?: true } = {}) => {
+      const ended = new Promise<Job>((r) => (done = r));
+      requestJob(deps, { kind: "outline", taskId: task.id, cwd: app, ...extra });
+      return ended;
+    };
+    return { deps, run, ends, kept: () => store.list(task.id), store, task, folder: (id: number) => join(dir, "jobs", String(id)) };
+  }
+
+  test("an outline's page is kept as one artifact of the Task that asked, named by its version, when the job ends", async () => {
+    const t = outlineFixture("pass");
+    const end = await t.run();
+    expect(end.status).toBe("pass");
+    const kept = t.kept();
+    expect(kept.map((a) => a.title)).toEqual(["全体像 v1.2.0"]);
+    expect(readFileSync(t.store.fileOf(kept[0]!, kept[0]!.entry!)!, "utf8")).toBe(readFileSync(join(t.folder(end.id), "outline.html"), "utf8"));
+    expect(end.summary).toContain("\n成果物: 全体像 v1.2.0\nログ: ");
+  }, 60_000);
+
+  test("an outline that failed keeps its page when one was written (the attachment failed), and nothing when none was", async () => {
+    const attach = outlineFixture("attach");
+    const failed = await attach.run({ ref: "v1.2.0", attach: true });
+    expect(failed.status).toBe("fail");
+    expect(failed.summary).toContain("gh: no such release");
+    expect(attach.kept().map((a) => a.title)).toEqual(["全体像 v1.2.0"]);
+    const nopage = outlineFixture("nopage");
+    const none = await nopage.run({ ref: "v1.1.0" });
+    expect(none.status).toBe("fail");
+    expect(nopage.kept()).toEqual([]);
+    expect(none.summary).not.toContain("成果物:");
+  }, 60_000);
+
+  test("an artifact that cannot be added leaves the outline job's end as it was, tells it once, and says why in one line", async () => {
+    const t = outlineFixture("refused");
+    t.deps.addArtifact = () => {
+      throw new Error("the store is full\nsecond line");
+    };
+    const end = await t.run();
+    expect(end.status).toBe("pass");
+    expect(t.ends.length).toBe(1);
+    expect(end.summary).toContain("\n成果物: 登録できませんでした（the store is full second line）\n");
+  }, 60_000);
+
+  test("an outline job that is ended by a daemon's start keeps one artifact, also when it was added before the daemon stopped", () => {
+    const t = outlineFixture("recover");
+    const j = db.insertJob({ kind: "outline", taskId: t.task.id, pr: 0, runner: "claude", cwd: t.task.cwd, startedAt: Date.now(), repo: "", head: null, as: null, kinds: [] });
+    const folder = t.folder(j.id);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "exit"), "0\n");
+    writeFileSync(join(folder, "outline.html"), "<h1>page</h1>");
+    writeFileSync(join(folder, "result.json"), JSON.stringify({ name: "v1.2.0" }));
+    db.setJobPid(j.id, 999_999_999, "boot-now");
+    t.store.addCopy(t.task, join(folder, "outline.html"), "全体像 v1.2.0");
+    recoverJobs(t.deps);
+    recoverJobs(t.deps);
+    expect(db.getJob(j.id)!.status).toBe("pass");
+    expect(db.getJob(j.id)!.summary).toContain("成果物: 全体像 v1.2.0");
+    expect(t.kept().map((a) => a.title)).toEqual(["全体像 v1.2.0"]);
   });
 
   test("an outline job that is ended by a daemon's start books its calls once, and a second start books nothing more", () => {
@@ -1794,7 +1896,8 @@ describe("/api/jobs", () => {
   test("outline: POST takes only ref, attach, fresh and dups (a command or a ref with a dash is 400) and answers 202 with the Task's runner", async () => {
     const home = join(root, "home-outline");
     const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-    const core = await startServer(cfg, [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["true"], tail: "" }) });
+    // the fake leaves what the kit leaves: the page, then the result that names its version
+    const core = await startServer(cfg, [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: () => ({ argv: ["sh", "-c", `echo '<h1>page</h1>' > "$J/outline.html"; echo '{"name":"v1.2.0"}' > "$J/result.json"`], tail: "" }) });
     try {
       core.db.insertTask(mkTask("t8", repo));
       const base = `http://127.0.0.1:${core.server.port}`;
@@ -1807,6 +1910,8 @@ describe("/api/jobs", () => {
       expect(job).toMatchObject({ kind: "outline", taskId: "t8", pr: 0, runner: "claude", status: "running" });
       for (let i = 0; i < 50 && core.db.getJob(job.id)!.status === "running"; i++) await Bun.sleep(20);
       expect(core.db.getJob(job.id)!.status).toBe("pass");
+      const artifacts = (await fetch(`${base}/api/tasks/t8/artifacts`).then((x) => x.json())) as { title: string }[];
+      expect(artifacts.map((x) => x.title)).toEqual(["全体像 v1.2.0"]);
     } finally {
       await core.stop();
     }

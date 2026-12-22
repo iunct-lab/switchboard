@@ -132,7 +132,7 @@ export const JobRequest = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("outline"), taskId: z.string().min(1), cwd: z.string().min(1),
-    /** The version to build: a tag or a commit id. Omitted: the newest release's tag. The pattern keeps a leading `-` (a flag to the command) out. */
+    /** The version to build: a tag or a commit id. Omitted: the newest local `v*` tag. The pattern keeps a leading `-` (a flag to the command) out. */
     ref: z.string().regex(/^\w[\w./-]*$/).optional(),
     /** `--attach`: uploads the page to the release of `ref` (a tag). */
     attach: z.boolean().optional(),

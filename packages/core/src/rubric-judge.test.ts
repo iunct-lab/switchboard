@@ -116,8 +116,13 @@ describe("rubric judge", () => {
     expect(none).toContain("最後のターンの終わり方 ok / 所要時間 - / 費用 -");
     expect(buildRubricPrompt({ ...INPUT, costUsd: null })).toContain("/ 費用 -");
     // the delegated model the rule metrics counted; `-` when the Task did not delegate
-    expect(buildRubricPrompt({ ...INPUT, metrics: { ...METRICS, delegatedModel: "claude-haiku-5-5" } })).toContain("委任先のモデル claude-haiku-5-5");
+    const delegated = buildRubricPrompt({ ...INPUT, metrics: { ...METRICS, delegatedModel: "claude-haiku-5-5" } });
+    expect(delegated).toContain("委任先のモデル claude-haiku-5-5");
+    // the preface says what the delegated model counts as, only when there is one
+    const note = "指標の『委任先のモデル』は、Task ごとの実装の開始時にアプリが委任先の指定として渡したモデルの記録（実際に動いたモデルの記録ではない）。依頼のモデルの指定とこの値が合っていれば指定は渡されたものとし、会話にそれに反する記録が無ければ、記録が無いことを理由に減点しない。";
+    expect(delegated).toContain(note);
     expect(buildRubricPrompt(INPUT)).toContain("委任先のモデル -");
+    expect(buildRubricPrompt(INPUT)).not.toContain(note);
   });
 
   test("the request section carries the person's later messages", () => {

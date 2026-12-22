@@ -184,8 +184,9 @@ Where they show (`apps/web/src/components/Insights.tsx`, `Reports.tsx`, `insight
 
 ### The daemon's own copy (`addCopy`, 2026-11-03)
 
-`ArtifactStore.addCopy(task, path, title)` registers a file the daemon itself knows the path of — the insights schedule's
-`report.html` under Claude Code's `usage-data`, outside every task's scope (insights). It skips
+`ArtifactStore.addCopy(task, path, title)` registers a file the daemon itself knows the path of, outside every task's scope:
+the insights schedule's `report.html` under Claude Code's `usage-data` (insights), and the page of an outline job, in the job's
+folder ([daemon-jobs.md](daemon-jobs.md)). It skips
 the scope check only; the deny list (the token, the database), the store itself and the size limits apply as for `add`, and
 the same path registered again for the same task replaces that artifact's copy. Nothing else calls it: a Task's agent and
 the screen go through `add` and its scope.
