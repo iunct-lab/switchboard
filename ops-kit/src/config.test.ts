@@ -245,5 +245,14 @@ describe("publicCopyOf", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("OpsConfig reads changedTests as a command string", () => {
+    const base = JSON.parse(readFileSync(join(fixtures, "config-no-phase.json"), "utf8"));
+    expect(parseConfig({ ...base, changedTests: "bun scripts/test-changed.ts" }).changedTests).toBe("bun scripts/test-changed.ts");
+    expect(parseConfig(base).changedTests).toBeUndefined();
+    expect(() => parseConfig({ ...base, changedTests: "" })).toThrow();
+    expect(() => parseConfig({ ...base, changedTests: ["bun", "scripts/test-changed.ts"] })).toThrow();
+    expect(loadConfig(join(import.meta.dir, "../../ops.config.json")).changedTests).toBe("bun scripts/test-changed.ts");
+  });
 });
 

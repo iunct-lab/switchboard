@@ -138,6 +138,19 @@ describe("ops-kit job", () => {
     }
   });
 
+  test("request test-changed posts the kind and cwd only, and prints job#<id>", async () => {
+    const sent = await run(["request", "test-changed"], () => job({ kind: "test-changed", pr: 0 }));
+    expect(sent.code).toBe(0);
+    expect(sent.calls).toEqual([{ url: "http://127.0.0.1:4777/api/jobs", method: "POST", body: { kind: "test-changed", taskId: "task_1", cwd: "/work/app" } }]);
+    expect(sent.out.split("\n")[0]).toBe("job#7");
+    expect(sent.out).toContain("job#7");
+    expect(sent.out).toContain("関係するテスト");
+    for (const argv of [["request", "test-changed", "12"], ["request", "test-changed", "--runner", "codex"], ["request", "test-changed", "--local"], ["request", "test-changed", "--change"]]) {
+      const r = await run(argv, () => job());
+      expect([argv.join(" "), r.code, r.calls.length]).toEqual([argv.join(" "), 1, 0]);
+    }
+  });
+
   test("job request outline sends the kind, the ref and the switches, names no PR, and a flag for another kind is a usage error (1) calling nothing", async () => {
     const sent = await run(["request", "outline", "--ref", "v1.2.0", "--attach", "--fresh"], () => job({ kind: "outline", pr: 0 }));
     expect(sent.code).toBe(0);

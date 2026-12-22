@@ -281,4 +281,22 @@ describe("rubric judge", () => {
     expect(cut).not.toContain("line 0 ");
     expect(buildRubricPrompt({ ...INPUT, events: long }).length).toBeLessThan(RECAP_CHARS + 3500);
   });
+
+  test("transcriptLines marks a tool call cut at 160 characters with the count left out", () => {
+    const head = "rm -rf /home/switchboard/.switchboard/tmp/task_x/";
+    const long = head + "a".repeat(200 - head.length);
+    const short = "ls -la";
+    const exact = "c".repeat(160);
+    const events: AgentEvent[] = [
+      { t: "tool.call", id: "1", name: "Bash", summary: long },
+      { t: "tool.call", id: "2", name: "Bash", summary: short },
+      { t: "tool.call", id: "3", name: "Bash", summary: exact },
+    ];
+    const lines = transcriptLines(events, 100_000).split("\n");
+    expect(lines[0]).toBe(`(ツール Bash: ${long.slice(0, 160)}…（40 字省略）)`);
+    expect(lines[1]).toBe(`(ツール Bash: ${short})`);
+    expect(lines[1]).not.toContain("省略");
+    expect(lines[2]).toBe(`(ツール Bash: ${exact})`);
+    expect(lines[2]).not.toContain("省略");
+  });
 });

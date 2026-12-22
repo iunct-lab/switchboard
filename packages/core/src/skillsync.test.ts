@@ -900,7 +900,9 @@ describe("the kit's skills as a Task reads them", () => {
     // to the question that set it arrives (issue-workflow, its on-hold section).
     // Raised to 210_600 (+100 bytes over 210_500; the copy measures 210,598): the on-hold rule names the request-to-backlog hold it
     // covers and the command that takes the label off (issue-workflow, the same section).
-    expect(bytes).toBeLessThanOrEqual(210_600);
+    // Raised to 210_950 (+350 bytes over 210_600; the copy measures 210,933): request-to-backlog's scope of what it tidies has the rule that a request
+    // to catch failures of any shape is not narrowed to the one shape observed (2026-12-21, the owner's words).
+    expect(bytes).toBeLessThanOrEqual(210_950);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

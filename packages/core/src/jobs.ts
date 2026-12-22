@@ -18,7 +18,8 @@ import { readBootId } from "./ops-stops.ts";
 import { readBuiltinModel, type ModelReader } from "./model-id.ts";
 import { ledgerRowFor } from "./pricing.ts";
 import { isLimitText } from "./ratelimit.ts";
-import { gitlabTargetOf, workspaceConfigEnv } from "./workspace-config.ts";
+import { gitlabTargetOf, workspaceConfigEnv, workspaceConfigPath } from "./workspace-config.ts";
+import { parseConfig } from "../../../ops-kit/src/config.ts";
 
 /**
  * Jobs a Task asks the daemon to run for it: local CI and a review, the long waits a Task used to
@@ -74,7 +75,7 @@ export type JobCommand = { argv: string[]; tail: string };
 
 /** A request whose reviewer is decided (`requestJob` decides it from the setting and the Task's runner when the request names none). */
 export type ResolvedJobRequest =
-  | (Exclude<JobRequest, { kind: "review" | "outline" }> & { /** Another repository's PR: Switchboard's own `scripts/local-ci.ts` (that repository has none) and the `owner/name` it is given as `--repo`. A change in another workspace has `repo` "" and no `--repo` (`--change` takes none). */ other?: { script: string; repo: string }; /** A tag CI run: the head the request recorded (a tag CI run judges that commit only). */ head?: string })
+  | (Exclude<JobRequest, { kind: "review" | "outline" }> & { /** A test-changed run: the checkout settings' `changedTests`, read by `requestJob` (never from the request). */ command?: string; /** Another repository's PR: Switchboard's own `scripts/local-ci.ts` (that repository has none) and the `owner/name` it is given as `--repo`. A change in another workspace has `repo` "" and no `--repo` (`--change` takes none). */ other?: { script: string; repo: string }; /** A tag CI run: the head the request recorded (a tag CI run judges that commit only). */ head?: string })
   // a review's `outFile` is where the reviewer writes: once the job is recorded, the job's own `out.md` (`$J`, which the reviewer cannot write); the daemon copies it to the place the request named when the job ends (`deliverReview`)
   // an outline runs on the Task's runner and writes its page into the job's own folder (`out`), as a review writes its output there;
   // each call of its runner adds its usage to `usage` (the job's `<runner>.jsonl`, read by `jobUsage` when the job ends)
@@ -155,6 +156,7 @@ export function jobCommand(req: ResolvedJobRequest, idleS = 900, choice: { model
   // a merge verdict: the daemon's own `scripts/merge-gate.ts` (the code this daemon runs, not the Task's checkout's copy), started in the daemon's own folder (the job's cwd, see `requestJob`) so Bun reads no `bunfig.toml` or `.env` of the checkout, with the checkout named by `--cwd` as the folder it reads the PR's commits and settings in. The verdict goes to `$J/out`, the diagnostics to the log
   if (req.kind === "gate") return { argv: ["bun", "--no-env-file", DAEMON_MERGE_GATE, ...(req.change ? ["--change", String(req.pr)] : [String(req.pr)]), ...(req.repo ? ["--repo", req.repo] : []), ...(req.allowLarge ? ["--allow-large"] : []), ...(req.merge ? [`--${req.merge}`] : []), ...(req.scope ? ["--scope"] : []), ...(req.viewpoints ? ["--viewpoints"] : []), "--cwd", req.cwd], tail: ` > "$J/out"` };
   if (req.kind === "tag-ci") return { argv: ["bun", req.other!.script, ...(req.sha ? ["--sha", req.head!] : []), ...(req.other!.repo ? ["--repo", req.other!.repo] : [])], tail: "" };
+  if (req.kind === "test-changed") return { argv: ["sh", "-c", req.command!], tail: "" };
   if (req.kind === "local-ci") return { argv: ["bun", req.other?.script ?? "scripts/local-ci.ts", ...(req.change ? ["--change"] : []), String(req.pr), ...(req.other && !req.change ? ["--repo", req.other.repo] : []), ...(req.local ? ["--local"] : [])], tail: "" };
   // an outline: the daemon's own `ops-kit outline build` (the code this daemon runs), started in the daemon's folder (see `requestJob`) with the checkout
   // named by `--repo`. It counts with the Task's runner, read only, and writes its page into the job's folder (`out`); the runner's own memory-only slot is inside it.
@@ -735,7 +737,9 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   const taskRunner = task?.runner ?? "";
   // relative to the daemon's own folder would be a mistake: the Task names its checkout
   if (!isAbsolute(req.cwd)) throw new JobError(`cwd must be absolute: ${req.cwd}`, 400);
-  const cwd = resolve(req.cwd);
+  const named = resolve(req.cwd);
+  // the changed tests are the checkout's: a folder below its root stands for the root, where the settings are and the command runs
+  const cwd = req.kind === "test-changed" ? git(named, "rev-parse", "--show-toplevel") || named : named;
   if (task ? !sameRepository(task.cwd, cwd, deps.db.listWorkspaces().map((w) => w.path)) : !deps.db.listWorkspaces().some((w) => sameRepository(w.path, cwd))) throw new JobError(`cwd is not a checkout of the task's repository: ${req.cwd}`, 400);
   const files: Record<string, string> = {};
   let reviewer: "codex" | "claude" | null = null;
@@ -826,12 +830,20 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   }
   // the tag CI runs the CI steps of the tag's commit; of someone else's repository that is code nobody here reviewed
   if (req.kind === "tag-ci" && ws?.upstream) throw new JobError("他者のリポジトリ（元の更新を取り込む workspace）のタグの CI は、このホストの利用者の権限では回しません", 409);
+  // the command: the checkout's settings' `changedTests` (its own file, else the workspace's saved one), read here, never from the request
+  let command: string | undefined;
+  if (req.kind === "test-changed") {
+    if (ws?.upstream) throw new JobError("他者のリポジトリ（元の更新を取り込む workspace）の関係するテストは、このホストの利用者の権限では回しません", 409);
+    const file = workspaceConfigPath(ws, cwd);
+    try { command = file ? parseConfig(JSON.parse(readFileSync(file, "utf8")), file).changedTests : undefined; } catch (e) { throw new JobError(`${file} を読めません: ${(e as Error).message}`, 400); }
+    if (!command) throw new JobError("変更に関係するテストのコマンドがありません。リポジトリの `ops.config.json`、またはリポジトリに何も置かないなら Switchboard の側の workspace の設定の `changedTests` に書いてください", 400);
+  }
   // a change the app holds belongs to a registered workspace; its local CI is this repository's script with --change, which
   // runs in the build the script picks and takes no --repo: a request that asks for more is refused, not run to fail
   let other: { script: string; repo: string } | undefined;
   // where the tag CI script lists the tags it judges: Switchboard's own clone, or the other repository's checkout
   let tagRoot = cwd;
-  const change = req.kind !== "tag-ci" && req.kind !== "outline" && req.change;
+  const change = req.kind !== "tag-ci" && req.kind !== "outline" && req.kind !== "test-changed" && req.change;
   if (change) {
     if (!ws) throw new JobError(`変更（change）の要求は、登録した workspace の checkout からだけ受けます: ${req.cwd}`, 400);
     if (req.kind === "local-ci" && req.local) throw new JobError("変更（change）のローカル CI は --local を取りません（scripts/local-ci.ts --change は外のビルドの選び方を自分で決めます）", 400);
@@ -871,9 +883,9 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   // `sha`: the commit the promotion decided about; it must be a tag's in this clone (the promotion fetches the tags first, asynchronously: a request does not wait for the network here)
   const hasTag = (sha: string) => !!git(tagRoot, "tag", "-l", "v*", "--points-at", sha);
   // a gate job's head is the PR's head it judged: its run says it (`recordGate`), the checkout's HEAD is not that
-  const head = req.kind === "local-ci" || req.kind === "gate" || req.kind === "outline" ? null : req.kind === "tag-ci" ? (req.sha ? (hasTag(req.sha) ? req.sha : null) : newestTag ? git(tagRoot, "rev-list", "-n", "1", newestTag) : null) : git(cwd, "rev-parse", "HEAD");
+  const head = req.kind === "local-ci" || req.kind === "gate" || req.kind === "outline" || req.kind === "test-changed" ? null : req.kind === "tag-ci" ? (req.sha ? (hasTag(req.sha) ? req.sha : null) : newestTag ? git(tagRoot, "rev-list", "-n", "1", newestTag) : null) : git(cwd, "rev-parse", "HEAD");
   if (req.kind === "tag-ci" && !head) throw new JobError(req.sha ? `${req.sha} は ${tagRoot} のタグ（v*）のコミットではありません` : `cwd にタグ（v*）がありません: ${req.cwd}`, 400);
-  if (req.kind !== "local-ci" && req.kind !== "gate" && req.kind !== "outline" && !head) throw new JobError(`cwd の HEAD を読めません: ${req.cwd}`, 400);
+  if (req.kind !== "local-ci" && req.kind !== "gate" && req.kind !== "outline" && req.kind !== "test-changed" && !head) throw new JobError(`cwd の HEAD を読めません: ${req.cwd}`, 400);
   // not the Task's: without its mark (the Task's end stops what carries it) and without SWITCHBOARD_SUPERVISED
   // (a Task's variable; local CI's tests fail with it), and without Claude Code's session markers and the OTEL_*
   // destinations, as the Task's own claude gets it (`childEnv`). OPS_KIT_TASK_ID still names the Task to `ops-kit heavy`.
@@ -885,13 +897,13 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   const readOnly = reviewer === "claude" && !(deps.claudeSandbox ?? ((path: string) => ["bwrap", "socat"].every((b) => Bun.which(b, { PATH: path }) !== null)))(env.PATH ?? "");
   // the model and effort a review starts with, read once: the job's record keeps what its runner was given (empty = the CLI's own = null)
   const choice = req.kind === "review" ? deps.reviewChoice?.(reviewer!) : undefined;
-  const job = deps.db.insertJob({ kind: req.kind, taskId: req.taskId, pr: req.kind === "tag-ci" || req.kind === "outline" ? 0 : req.pr, runner: reviewer, cwd, startedAt: (deps.now ?? Date.now)(), repo, head, as: req.kind === "review" ? req.as ?? null : null, kinds: req.kind === "review" ? req.kinds ?? [] : [], model: choice?.model || null, effort: choice?.effort || null });
+  const job = deps.db.insertJob({ kind: req.kind, taskId: req.taskId, pr: req.kind === "tag-ci" || req.kind === "outline" || req.kind === "test-changed" ? 0 : req.pr, runner: reviewer, cwd, startedAt: (deps.now ?? Date.now)(), repo, head, as: req.kind === "review" ? req.as ?? null : null, kinds: req.kind === "review" ? req.kinds ?? [] : [], model: choice?.model || null, effort: choice?.effort || null });
   const jobDir = join(deps.dir, String(job.id));
   // the reviewer writes its output in the job's own folder, not in the checkout it may write in (`deliverReview` copies it there at the end).
   // Its TMPDIR is in the job's folder too, not in the checkout: Claude Code makes sockets there, and a checkout's path can be too long
   // for a socket's address. A real path, as the sandbox's other folders are: the jobs' folder is made first, so the first job's is real too
   if (req.kind === "review") mkdirSync(deps.dir, { recursive: true });
-  const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : req.kind === "outline" ? { ...req, runner: reviewer!, cwd, out: join(jobDir, "outline.html"), usage: join(jobDir, `${reviewer}.jsonl`) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "tag-ci" ? { head: head! } : {}) };
+  const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : req.kind === "outline" ? { ...req, runner: reviewer!, cwd, out: join(jobDir, "outline.html"), usage: join(jobDir, `${reviewer}.jsonl`) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "tag-ci" ? { head: head! } : {}), ...(command !== undefined ? { command } : {}) };
   if (resolved.kind === "review") Object.assign(env, { JOB_OUT: resolved.outFile, TMPDIR: resolved.tmpDir });
   // what the reviewer reads: the Task's instructions (left as written) and the note of the runner that reviews, in the job's folder.
   // An arbiter writes rulings and a confirm writes lines, not findings: they are told how they run, not the reviewers' rules

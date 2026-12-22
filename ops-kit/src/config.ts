@@ -165,6 +165,8 @@ export const OpsConfig = z
     forge: ForgeConfig.optional(),
     /** The local CI's steps; omitted = `.github/workflows/ci.yml`'s. */
     ci: CiConfig.optional(),
+    /** The command a Task runs before its PR for the tests the change touches (the shell runs it at the checkout's root). The `test-changed` job runs it; omitted = that job cannot be asked. */
+    changedTests: z.string().min(1).optional(),
     /** The script that judges a merge (path from the repository root). Set: a Task's `gh` merge stops in front of it unless the script made it or the person allowed it (`ops-kit/bin/gh`). */
     mergeGate: z.string().min(1).optional(),
     /** The name of the extra reviewer (the prefix of its review comments). Set: the skills a Task reads carry the extra reviewer's steps; how to call it stays in CLAUDE.md. */

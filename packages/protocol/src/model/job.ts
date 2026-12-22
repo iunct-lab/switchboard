@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /** What a Task can ask the daemon to run for it: the kinds are fixed and the daemon builds their argv — no command is taken. */
 /** `recheck` is no longer asked for (the command recheck job is gone); it stays here so that the rows already recorded with it still read. */
-export const JobKind = z.enum(["local-ci", "review", "recheck", "tag-ci", "gate", "outline"]);
+export const JobKind = z.enum(["local-ci", "review", "recheck", "tag-ci", "gate", "outline", "test-changed"]);
 export type JobKind = z.infer<typeof JobKind>;
 /** `aborted`: the job's process went away without leaving its exit code (the host stopped, it was killed). */
 export const JobStatus = z.enum(["running", "pass", "fail", "aborted"]);
@@ -58,7 +58,7 @@ export const Job = z.object({
   id: z.number(),
   kind: JobKind,
   taskId: z.string(),
-  /** The PR a job was asked for; 0 for a tag CI run (it is for a tag's commit, in `head`) and for an outline (it is for a version, not a PR). */
+  /** The PR a job was asked for; 0 for a tag CI run (it is for a tag's commit, in `head`), for an outline (it is for a version, not a PR), and for a test-changed run (it is for the checkout's working tree, not a PR). */
   pr: z.number(),
   runner: z.enum(["codex", "claude"]).nullable(),
   cwd: z.string(),
@@ -144,5 +144,9 @@ export const JobRequest = z.discriminatedUnion("kind", [
     /** The run is `scripts/tag-ci.ts` for one commit: `sha` when given (it must be a `v*` tag's commit in the clone the script lists tags in), else the newest tag's commit. It is the job's `head`. */
     sha: z.string().regex(/^[0-9a-f]{40}$/).optional(),
   }),
+  // the command is the checkout's settings' `changedTests`, read by the daemon: a request carries no command (`.strict()` refuses one)
+  z.object({
+    kind: z.literal("test-changed"), taskId: z.string().min(1), cwd: z.string().min(1),
+  }).strict(),
 ]);
 export type JobRequest = z.infer<typeof JobRequest>;

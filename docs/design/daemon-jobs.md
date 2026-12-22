@@ -21,6 +21,7 @@ the job runs, so the session closes at the timeout like any other finished turn.
 ops-kit job request local-ci <PR> [--cwd <dir>] [--fixtures <dir>] [--local] [--change]
 ops-kit job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter|exhaust|confirm] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
 ops-kit job request outline [--ref <tag|sha>] [--attach] [--fresh] [--cwd <dir>]
+ops-kit job request test-changed [--cwd <dir>]
 ops-kit job list [--json]
 ```
 
@@ -48,7 +49,7 @@ recordings fail as when the owner runs local CI by hand; the daemon's own enviro
 
 ## Why kinds, and why the daemon builds the argv
 
-There are four kinds that a Task starts, `local-ci`, `review`, `gate` and `outline` (the app starts `tag-ci` itself). An `outline` names no PR: its optional `ref` (a tag or a commit id, read as one word that does not start with `-`) is the version it counts, and its command is the daemon's own `ops-kit outline build` run from the daemon's folder with the checkout named by `--repo`. It runs on the Task's runner, read only, and its page goes to the job's own folder. A Task does not count it in its own shell, as the others: a count takes minutes to 45 minutes, so the Task waits on `job#<id>`. It is not kept in the result: the page is the job's output and the release it may be attached to. A request names a kind, a PR and (for a review) two files and optionally a runner;
+There are five kinds that a Task starts, `local-ci`, `review`, `gate`, `outline` and `test-changed` (the app starts `tag-ci` itself). An `outline` names no PR: its optional `ref` (a tag or a commit id, read as one word that does not start with `-`) is the version it counts, and its command is the daemon's own `ops-kit outline build` run from the daemon's folder with the checkout named by `--repo`. It runs on the Task's runner, read only, and its page goes to the job's own folder. A Task does not count it in its own shell, as the others: a count takes minutes to 45 minutes, so the Task waits on `job#<id>`. It is not kept in the result: the page is the job's output and the release it may be attached to. `test-changed` runs the changed tests in the same way. Its command is the `changedTests` setting of the checkout (`ops.config.json`, or the workspace's saved settings), run by the shell in the checkout, and a checkout without one is refused. They can take longer than one shell call of a Task may last, and a Task that ran them in the background waited for them in a `sleep` loop, a model turn for each wait. It is not run for someone else's repository (a workspace with an upstream), whose command nobody here has reviewed. The job takes no heavy-work slot itself; the command takes one where it needs it. It records no head and PR 0, since it runs the uncommitted work tree. A request names a kind, a PR and (for a review) two files and optionally a runner;
 a request never carries a command. The daemon builds the argv itself (`jobCommand` in `packages/core/src/jobs.ts`). For local CI
 that is the checkout's own `scripts/local-ci.ts` when the checkout is Switchboard's; a checkout of another registered
 repository has no such script, so the daemon runs Switchboard's (the meta workspace's) from that checkout's folder with
@@ -251,7 +252,7 @@ left waiting after a restart.
 
 ## Out of scope
 
-Type checks, `test-changed` and E2E runs are not jobs of their own (the rescue E2E, the migration tests and the lock-file check are steps of local CI). They finish in minutes and the Task needs the result at once, so
-the Task runs them itself under `ops-kit heavy`. Other waits (an Actions run, a PR to merge) are not jobs either.
+Type checks and E2E runs are not jobs of their own (the rescue E2E, the migration tests and the lock-file check are steps of local CI). They finish in minutes and the Task needs the result at once, so
+the Task runs them itself (CLAUDE.md names the heavy-work slot each one takes). Other waits (an Actions run, a PR to merge) are not jobs either.
 The kinds are fixed here; the memory floor is the kit's per-machine setting (see the kit README). This document does not copy the values the app owns (the number of jobs,
 timeouts), which are in the app and the resource view.
