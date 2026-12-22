@@ -25,7 +25,7 @@ describe("automatic judgement", () => {
     const judge: typeof judgeTurn = (input, opts) =>
       new Promise((resolve, reject) => {
         calls.push({ input, opts, fail: reject, answer: (result) => {
-          opts.onUsage?.(opts.settings.runner, { t: "usage", source: "reported", model: opts.settings.model, inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.0012 });
+          opts.onUsage?.(opts.settings.runner, { t: "usage", source: "reported", model: opts.settings.model, inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.0012 }, "sess-judge");
           resolve({ result, reason: result === "finished" ? "報告して終わっている" : "選択を求めている", runner: opts.settings.runner, model: opts.settings.model });
         } });
       });
@@ -298,9 +298,9 @@ describe("automatic judgement", () => {
 
       // (e) the judge's usage is a ledger row of the task, under the runner that judged
       const raw = new Database(join(h, "switchboard.db"), { readonly: true });
-      const rows = raw.query("SELECT runner, model, cost_usd FROM ledger WHERE task_id = ? AND runner = 'codex'").all(a.id);
+      const rows = raw.query("SELECT runner, model, cost_usd, session FROM ledger WHERE task_id = ? AND runner = 'codex'").all(a.id);
       raw.close();
-      expect(rows).toEqual([{ runner: "codex", model: "gpt-6-luna", cost_usd: 0.0012 }]);
+      expect(rows).toEqual([{ runner: "codex", model: "gpt-6-luna", cost_usd: 0.0012, session: "sess-judge" }]);
 
       // a new turn clears the judgement of the previous reply
       const sent = await post(`${b}/api/tasks/${a.id}/send`, { text: "again" }).then(j);

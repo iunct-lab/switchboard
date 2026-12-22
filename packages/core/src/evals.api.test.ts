@@ -104,7 +104,7 @@ describe("rubric judge", () => {
     const rubricJudge: typeof judgeRubric = (input, opts) =>
       new Promise((resolve, reject) => {
         calls.push({ input, opts, fail: reject, answer: (score) => {
-          opts.onUsage?.(opts.settings.runner, { t: "usage", source: "reported", model: opts.settings.model, inputTokens: 300, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.002 });
+          opts.onUsage?.(opts.settings.runner, { t: "usage", source: "reported", model: opts.settings.model, inputTokens: 300, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.002 }, "sess-rubric");
           resolve({ scores: Object.fromEntries(input.rubric.criteria.map((c) => [c.id, { score, reason: `${c.id} ${score}` }])), summary: `総評 ${score}`, rubric: `${input.rubric.id}@${input.rubric.version}`, by: `${opts.settings.runner}:${opts.settings.model}`, ts: Date.now() });
         } });
       });
@@ -221,6 +221,7 @@ describe("rubric judge", () => {
       expect(c.db.getEval(t.id, "judge")).toMatchObject({ by: "codex:gpt-6-luna", rubric: "switchboard-default@9" });
       await waitFor(async () => updated.includes(t.id));
       expect(ledgerRows(t.id)).toBe(before + 1);
+      expect(c.db.sqlite.query("SELECT session FROM ledger WHERE task_id = ? AND runner = 'codex'").all(t.id)).toEqual([{ session: "sess-rubric" }]);
       // (b) a second turn: judged again, the row is replaced, still one
       await post(`${b}/api/tasks/${t.id}/send`, { text: "続けて" }).then(j);
       await waitFor(async () => (await get(t.id)).status === "done");

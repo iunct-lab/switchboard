@@ -174,7 +174,7 @@ export async function readConsent(input: ConsentInput, opts: JudgeOptions): Prom
       if (!adapter) throw new Error(`${t.runner} is not installed`);
       const ro = readOnlyMode(adapter);
       if (ro.unconstrained && adapter.permissionModes?.length) throw new Error(`${t.runner} has no read-only permission mode`);
-      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev) => opts.onUsage?.(t.runner, ev), log: opts.log }, prompt, opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs));
+      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev, session) => opts.onUsage?.(t.runner, ev, session), log: opts.log }, prompt, opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs));
       const grants = grantsOf(text, candidates, named);
       if (!grants) throw new Error("the answer has no grants list");
       return grants;

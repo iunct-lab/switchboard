@@ -107,3 +107,16 @@ The model is not on the wire in these recordings; the adapter uses the task's mo
 ## Process lifecycle
 
 `app-server` keeps running after `turn/completed`. The daemon releases idle processes after `SWITCHBOARD_RUNNER_IDLE_MS` (`RunnerSession.close()`: end stdin, kill after 3 s, immediately at daemon shutdown). `app-server` is spawned as the leader of its own process group (`detached`); the kill goes to the whole group (SIGTERM, then one SIGKILL after it exits) so MCP servers and tool shells do not outlive it. The next turn starts a new process with `thread/resume`. `abort()` waits at most 3 s for a stalled handshake and 8 s for `turn/completed(interrupted)`, then kills. Pipe draining after exit is bounded (1.5 s) so MCP servers spawned by codex cannot hold a session open. Session tests run against `fixtures/fake-app-server.ts`, a deterministic stand-in speaking the same lines. Verified end to end through the daemon (approve → done → follow-up → release → resumed follow-up → interrupt).
+
+## Reading the runner's records for usage
+
+`packages/adapters/codex/src/usage-log.ts` implements `RunnerAdapter.usageLog`: it lists the rollout files under `<codexHome>/sessions/YYYY/MM/DD/` and returns the responses in the lines from a byte offset on. The record's shape, as Codex CLI 0.173.0 and later writes it:
+
+- A response is one `token_usage_record` (`response_id`, its own `usage`, `turn_id`, and `session_id`). The `token_count` events repeat the session's running totals and are not read.
+- `usage.input_tokens` holds every input token: `total_tokens` equals `input_tokens + output_tokens` on all records, and the cached and cache-written tokens are inside it. The reader counts input minus cached minus written as the input, the cached as the cache read, and the written as the cache write.
+- A version that writes no `usage` on the record (only `turn_token_usage`, a running total of the turn) is read as the difference from the turn's previous total in the same file.
+- The model comes from the record, else from the `turn_context` of the same turn, else from the last `turn_context`.
+- `session_meta.session_id` names the session. A guardian review (Codex's automatic approval reviewer) is a thread of its own whose `session_meta` source is a subagent; its records name the parent session, so its responses are the parent's, marked as subagent responses.
+- `originator` `codex_exec` (`codex exec`) and `switchboard*` (Switchboard's own app-server) are not a person at a terminal. Any other originator is read as a person at a terminal; this rule is not verified against a terminal's record.
+- Account ids are in `session_meta` (`creator_account_id`). The reader does not return them.
+

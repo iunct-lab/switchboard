@@ -19,7 +19,7 @@ export interface TitleOptions {
   /** Directory the turn runs in — the daemon's data dir, never a repository the agent could edit. */
   cwd: string;
   /** Each turn's reported usage, with the runner that spent it, so the caller can put it in the ledger. */
-  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => void;
+  onUsage?: (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => void;
   log?: (msg: string) => void;
   /** Gives up at once (the daemon is stopping). */
   signal?: AbortSignal;
@@ -69,7 +69,7 @@ export async function suggestTitle(input: TitleInput, opts: TitleOptions): Promi
       const ro = readOnlyMode(adapter);
       if (ro.unconstrained && adapter.permissionModes?.length) throw new Error(`${t.runner} has no read-only permission mode`);
       const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
-      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev) => opts.onUsage?.(t.runner, ev), log: opts.log }, prompt, signal);
+      const text = await runSuggestionTurn({ adapter, cwd: opts.cwd, model: t.model, effort: t.effort, permissionMode: ro.mode, onUsage: (ev, session) => opts.onUsage?.(t.runner, ev, session), log: opts.log }, prompt, signal);
       return { title: parseTitle(text), runner: t.runner, model: t.model };
     } catch (e) {
       last = e;

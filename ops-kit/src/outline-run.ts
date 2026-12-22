@@ -54,15 +54,19 @@ export function runnerCommand(runner: Reviewer, cwd: string, outFile: string, mo
 
 /**
  * Adds the usage of one call to `usageFile`, as one write (calls that run together do not mix their lines): claude's `result`
- * line of its JSON output; codex's `turn.completed` lines, each with the `model` the call was given. Nothing readable adds nothing.
+ * line of its JSON output; codex's `turn.completed` lines, each with the `model` the call was given and the `session` (its thread)
+ * of the call. Nothing readable adds nothing.
  */
 export function appendRunnerUsage(runner: Reviewer, stdout: string, usageFile: string, model?: string): void {
   const lines: string[] = [];
   const events = runner === "claude" ? [parseJsonObject(stdout.trim())] : stdout.split("\n").map((l) => parseJsonObject(l.trim()));
+  // codex's session is the thread its call started (`thread.started`); the turn's line carries it, as claude's result carries its `session_id`
+  let thread: string | undefined;
   for (const e of events) {
     if (!e) continue;
     if (runner === "claude" && e.type === "result") lines.push(JSON.stringify(e));
-    if (runner === "codex" && e.type === "turn.completed") lines.push(JSON.stringify(model ? { ...e, model } : e));
+    if (runner === "codex" && e.type === "thread.started" && typeof e.thread_id === "string") thread = e.thread_id;
+    if (runner === "codex" && e.type === "turn.completed") lines.push(JSON.stringify({ ...e, ...(model ? { model } : {}), ...(thread ? { session: thread } : {}) }));
   }
   if (lines.length) appendFileSync(usageFile, lines.join("\n") + "\n");
 }

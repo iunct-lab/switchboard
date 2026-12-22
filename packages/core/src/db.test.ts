@@ -1040,7 +1040,7 @@ test("ask_answers: an answer and a failed start are kept apart, one never drops 
 
 test("ledger day is the JST date: a row at 15:30 UTC falls on the next day, whatever the daemon's time zone", () => {
   const db = new Db(join(dir, "switchboard.db"));
-  const row = (ts: number, costUsd: number) => ({ taskId: "t1", runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: "claude.ai" as const, source: "reported", ts });
+  const row = (ts: number, costUsd: number) => ({ session: null, taskId: "t1", runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd: 0, billing: "claude.ai" as const, source: "reported", ts });
   db.insertLedger(row(Date.parse("2026-10-19T14:59:00Z"), 1)); // 23:59 JST on 10/19
   db.insertLedger(row(Date.parse("2026-10-19T15:30:00Z"), 2)); // 00:30 JST on 10/20
   const now = Date.parse("2026-10-19T16:00:00Z"); // 01:00 JST on 10/20
@@ -1864,8 +1864,8 @@ test("ledger billing migration: rows from before the billing kind get the kind t
   expect(db.sqlite.query("SELECT COUNT(*) AS n, SUM(billed_usd) AS billed, SUM(cost_usd) AS cost FROM ledger").get()).toEqual(before);
   expect((db.sqlite.query("SELECT billing FROM ledger ORDER BY ts").all() as Array<{ billing: string }>).map((r) => r.billing)).toEqual(["claude.ai", "console", "bedrock", "claude.ai", "subscription", "api", "api"]);
   // a row recorded from now on keeps the kind it is given
-  db.insertLedger({ taskId: "t", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 1, billing: "console", source: "reported", ts: 2000 });
-  db.insertLedger({ taskId: "t", runner: "codex", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "subscription", source: "reported", ts: 2001 });
+  db.insertLedger({ session: null, taskId: "t", runner: "claude", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 1, billing: "console", source: "reported", ts: 2000 });
+  db.insertLedger({ session: null, taskId: "t", runner: "codex", model: "m", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "subscription", source: "reported", ts: 2001 });
   expect((db.sqlite.query("SELECT billing FROM ledger WHERE ts >= 2000 ORDER BY ts").all() as Array<{ billing: string }>).map((r) => r.billing)).toEqual(["console", "subscription"]);
   db.close();
   expect(needsMigration(path)).toBe(false);
@@ -1961,7 +1961,7 @@ test("ledgerSummary: quota rows carry a short account name, never the stored one
   const now = Date.parse("2026-11-10T03:00:00Z");
   db.upsertQuota("claude", "five_hour", 0.2, 100, now);
   db.upsertQuota("claude", "five_hour", 0.9, 200, now, "bbbbbbbbbbbbbbbb");
-  const row = (taskId: string, ts: number, costUsd: number, billedUsd = 0) => ({ taskId, runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing: billedUsd > 0 ? "console" as const : "claude.ai" as const, source: "reported", ts });
+  const row = (taskId: string, ts: number, costUsd: number, billedUsd = 0) => ({ session: null, taskId, runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing: billedUsd > 0 ? "console" as const : "claude.ai" as const, source: "reported", ts });
   db.insertTask(machineTask("t-here", null) as never);
   db.insertLedger(row("t-here", now - 1000, 2, 1));
   // a machine that holds only its own Tasks has the one line

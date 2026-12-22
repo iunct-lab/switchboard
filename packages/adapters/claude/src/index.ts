@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { AgentEvent, Attachment, ModelOption, ModelReading, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, LoginKind, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
 import { QUESTION_DEFERRED_REPLY } from "@switchboard/protocol";
 import { listClaudeCommands } from "./commands.ts";
+import { claudeUsageLog } from "./usage-log.ts";
 import { createClaudeParser, initializeLine, interruptLine, permissionResponseLine, setPermissionModeLine, userMessageLine } from "./parse.ts";
 
 export * from "./parse.ts";
@@ -356,6 +357,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): RunnerA
     loginHosts: ["claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com"],
     cliDefaultModel: () => cliDefaultModelFromSettings(options.claudeHome),
     hasSession: (id) => claudeSessionExists(id, options.claudeHome),
+    usageLog: claudeUsageLog,
     listCommands: (cwd) => listClaudeCommands(bin, cwd, commandsTimeoutMs(), childEnv(), options.extraArgs ?? []),
     async detect(): Promise<RunnerDetection> {
       try {

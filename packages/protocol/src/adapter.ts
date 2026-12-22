@@ -2,6 +2,7 @@ import type { AgentEvent, PermissionDecision, RunnerId } from "./events.ts";
 import type { ModelOption, PermissionModeOption, RunnerCommand, RunnerLogin, LoginKind } from "./model/runner.ts";
 import type { ExecutionMode } from "./model/shared.ts";
 import type { Attachment } from "./model/task.ts";
+import type { UsageLogReader } from "./model/usage-log.ts";
 
 /** One MCP server as Claude Code's `mcpServers` holds it (stdio: command/args/env; http / sse: url/headers). */
 export interface McpServerConfig {
@@ -223,6 +224,11 @@ export interface RunnerAdapter {
   readonly logoutArgs?: string[];
   /** Hosts the login URL may be on: another URL the CLI prints first (an update notice) is not relayed. */
   readonly loginHosts?: string[];
+  /**
+   * Reads the runner's own session records for the API responses it wrote there, so the core can count a usage that
+   * no Switchboard path wrote. Omit when the runner keeps no such record the core can read (a runner added in Settings).
+   */
+  readonly usageLog?: UsageLogReader;
 }
 
 /**

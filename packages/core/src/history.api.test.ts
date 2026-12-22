@@ -205,6 +205,8 @@ describe("history import: Claude Code sessions run in a terminal, from ~/.claude
       const rows = c.db.sqlite.query("SELECT source, billed_usd AS billed, model FROM ledger WHERE task_id = ? ORDER BY ts").all(t.id) as Array<{ source: string; billed: number; model: string }>;
       expect(rows).toHaveLength(5);
       expect(rows.every((x) => x.source === "priced" && x.billed === 0 && x.model === "claude-fable-5-1")).toBe(true);
+      // every imported row names the session of its file
+      expect((c.db.sqlite.query("SELECT DISTINCT session FROM ledger WHERE task_id = ?").all(t.id) as Array<{ session: string }>)).toEqual([{ session: SESSION }]);
       expect(c.db.ledgerTasks(36500)[0]).toMatchObject({ taskId: t.id, origin: "terminal", runner: "claude" });
       // nothing new → nothing happens
       expect(c.history.scan()).toMatchObject({ files: 1, created: 0, appended: 0 });

@@ -1,0 +1,1 @@
+{"verdict": "different-processing", "differences": [{"kind": "logic", "text": "a "quoted" word"}], "evidence": ["src/list.ts:12"]}

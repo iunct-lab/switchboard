@@ -138,3 +138,14 @@ kept only as a reference in the docs.
 The parser state (`ClaudeHistoryState`) can be serialized (`serializeHistoryState`) and restored, so a log that is still
 being written can be read in slices — across daemon restarts too — without re-announcing the session or counting a
 message's usage twice when its blocks straddle a slice.
+
+## Reading the runner's records for usage
+
+`packages/adapters/claude/src/usage-log.ts` implements `RunnerAdapter.usageLog`: it lists the session files under `~/.claude/projects` (`<project>/<session>.jsonl`, and `agent-*.jsonl` at any depth under `<project>/<session>/subagents/`) and returns the API responses in the lines from a byte offset on. The record's shape, as Claude Code 2.1.x writes it:
+
+- One API response is one `message.id`. Its content blocks are logged as one record each, and each repeats the same `usage`; the reader counts the first record of the id and skips the repeats, also when a read ends between them (the state keeps the last id).
+- A fork copies the parent's records into the new session file with the same `message.id`, marked by a `requestSessionId` that differs from `sessionId`; such a record is a copy and is not returned. The response is counted in the session it came from.
+- A subagent's records carry the parent's session id. Not every one of them has `isSidechain`, so the reader marks a subagent by `isSidechain` or by its file path.
+- A record whose model is `<synthetic>` (Claude Code's own banner) or missing is not a response.
+- The records hold account and organization ids (`session-owner` lines and fields on each record). The reader does not return them.
+- Calls that write no assistant record (for example, context compaction) cannot be read from here.

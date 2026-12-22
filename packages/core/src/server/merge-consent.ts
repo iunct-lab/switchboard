@@ -95,8 +95,8 @@ export function readyConsent(sc: ConsentContext, task: Task, text: string, read?
     try {
       const cfg = sc.settings().judge;
       const jc = sc.settings().judgeAndChoice;
-      const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
-        if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: task.id, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
+      const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => {
+        if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: task.id, runner, model: ev.model ?? null }, ev, Date.now(), { session, login: sc.loginKindOf(runner) }));
       };
       grants = (await readConsent({ said: words, asked, requested, numbersFrom: read?.full }, { adapters: sc.adapterMap, settings: { ...cfg, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback"), timeoutMs: jc.judgeTimeoutMs }));
     } catch (e) {

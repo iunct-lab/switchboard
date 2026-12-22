@@ -37,8 +37,8 @@ export async function summarizeNow(sc: Pick<ServerContext, "db" | "settings" | "
       return { ok: true, unchanged: true };
     }
     const backlog = storedBacklogOf(sc.db, t, events);
-    const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
-      if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
+    const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => {
+      if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), { session, login: sc.loginKindOf(runner) }));
     };
     const made = await (sc.opts.summarize ?? summarizeTask)(
       { title: t.title, firstRequest: sc.db.firstUserText(taskId) ?? "", backlog, previous, lines, turnEnded: endsAtTurnEnd(events), ...(reread ? { reread } : {}) },

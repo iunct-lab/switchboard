@@ -30,8 +30,8 @@ export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeSto
   const cfg = sc.settings().judge;
   const jc = sc.settings().judgeAndChoice;
   sc.db.updateTask(taskId, { judgingAt: at, updatedAt: t.updatedAt });
-  const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
-    if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
+  const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => {
+    if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), { session, login: sc.loginKindOf(runner) }));
   };
   const said = sc.db.judgeContext(taskId);
   void (sc.opts.judge ?? judgeTurn)({ title: t.title, prompt: said.firstRequest ?? "", lastReply, ...(said.lastRequest ? { lastRequest: said.lastRequest } : {}), ...(said.previousReply ? { previousReply: said.previousReply } : {}) }, { adapters: sc.adapterMap, settings: { ...cfg, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback"), timeoutMs: jc.judgeTimeoutMs })
@@ -60,8 +60,8 @@ export const judgeReply = (sc: Pick<ServerContext, "settings" | "db" | "judgeSto
 export const judgeEvals = (sc: Pick<ServerContext, "rubricSeqNext" | "rubricSeq" | "judgeStop" | "db" | "pricingTable" | "readModel" | "loginKindOf" | "countRules" | "settings" | "opts" | "rubric" | "trustedSkills" | "adapterMap" | "choiceOf" | "suggestDir" | "broadcast">, taskId: string, t: Task) => {
   const seq = ++sc.rubricSeqNext;
   sc.rubricSeq.set(taskId, seq);
-  const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
-    if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
+  const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => {
+    if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), { session, login: sc.loginKindOf(runner) }));
   };
   const metrics = (sc.db.evalsOf(taskId).rules ?? sc.countRules(t)).metrics;
   const events = sc.db.listEvents(taskId);

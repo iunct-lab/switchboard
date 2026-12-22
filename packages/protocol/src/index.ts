@@ -34,6 +34,7 @@ export * from "./model/shared.ts";
 export * from "./model/sources.ts";
 export * from "./model/stop.ts";
 export * from "./model/task.ts";
+export * from "./model/usage-log.ts";
 export * from "./model/waits.ts";
 export * from "./model/workspace.ts";
 export * from "./rpc.ts";

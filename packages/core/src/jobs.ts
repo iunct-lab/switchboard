@@ -192,6 +192,8 @@ const realOr = (p: string): string => {
 };
 
 type UsageEvent = Extract<AgentEvent, { t: "usage" }>;
+/** A job's usage with the runner session it belongs to (absent when none is named). */
+type JobUsage = UsageEvent & { session?: string };
 
 const jsonLines = (path: string): Record<string, any>[] => {
   try {
@@ -211,31 +213,40 @@ const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ?
 
 /**
  * What a review or outline job used, from the events its runner left (`claude.jsonl`, `codex.jsonl`), in the form the adapters give a
- * Task's usage. Each call of an outline writes its own lines; a review writes one call. Claude: each `result` line gives one usage
- * per model of its `modelUsage` with the runner's own cost, as the adapter reads it (`usage` of the result when there is no
- * `modelUsage`); the usages are added up per model. Codex: each `turn.completed` line's usage is added up per the `model` the line
- * names (its `input_tokens` includes the cached part). An unreadable or missing file gives none.
+ * Task's usage, with the runner session each usage belongs to (`session`, absent when the event names none). Each call of an outline
+ * writes its own lines; a review writes one call. Claude: each `result` line gives one usage per model of its `modelUsage` with the
+ * runner's own cost, as the adapter reads it (`usage` of the result when there is no `modelUsage`); the usages are added up per
+ * session and model (`session_id` of the result). Codex: each `turn.completed` line's usage is added up per session and the `model`
+ * the line names (its `input_tokens` includes the cached part). A turn's session is the `session` an outline's line carries, else
+ * the `thread_id` of the latest `thread.started` line before it (a review's own `--json` output). An unreadable or missing file gives none.
  */
-export function jobUsage(runner: RunnerId, jobDir: string): UsageEvent[] {
+export function jobUsage(runner: RunnerId, jobDir: string): JobUsage[] {
   if (runner === "codex") {
-    const turns = jsonLines(join(jobDir, "codex.jsonl")).filter((e) => e.type === "turn.completed" && e.usage && typeof e.usage === "object");
-    const byModel = new Map<string | undefined, Record<string, any>[]>();
-    for (const e of turns) {
-      const model = typeof e.model === "string" ? e.model : undefined;
-      byModel.set(model, [...(byModel.get(model) ?? []), e]);
+    let thread: string | null = null;
+    const turns: { e: Record<string, any>; session?: string }[] = [];
+    for (const e of jsonLines(join(jobDir, "codex.jsonl"))) {
+      if (e.type === "thread.started" && typeof e.thread_id === "string") thread = e.thread_id;
+      else if (e.type === "turn.completed" && e.usage && typeof e.usage === "object") turns.push({ e, session: typeof e.session === "string" ? e.session : thread ?? undefined });
     }
-    return [...byModel].map(([model, es]) => {
+    const bySession = new Map<string, { session?: string; model: string | undefined; es: Record<string, any>[] }>();
+    for (const { e, session } of turns) {
+      const model = typeof e.model === "string" ? e.model : undefined;
+      const key = JSON.stringify([session ?? null, model ?? null]);
+      bySession.set(key, { session, model, es: [...(bySession.get(key)?.es ?? []), e] });
+    }
+    return [...bySession.values()].map(({ session, model, es }) => {
       const sum = (k: string) => es.reduce((a, e) => a + n(e.usage[k]), 0);
       const cached = sum("cached_input_tokens");
-      return { t: "usage", source: "reported", model, inputTokens: Math.max(0, sum("input_tokens") - cached), outputTokens: sum("output_tokens"), cacheReadTokens: cached, cacheWriteTokens: 0 };
+      return { t: "usage", source: "reported", model, session, inputTokens: Math.max(0, sum("input_tokens") - cached), outputTokens: sum("output_tokens"), cacheReadTokens: cached, cacheWriteTokens: 0 };
     });
   }
   const lines = jsonLines(join(jobDir, "claude.jsonl"));
   const model = lines.find((e) => e.type === "system" && typeof e.model === "string")?.model as string | undefined;
-  const byModel = new Map<string | undefined, UsageEvent>();
-  const add = (u: UsageEvent) => {
-    const prev = byModel.get(u.model);
-    if (!prev) return void byModel.set(u.model, u);
+  const byModel = new Map<string, JobUsage>();
+  const add = (u: JobUsage) => {
+    const key = JSON.stringify([u.session ?? null, u.model ?? null]);
+    const prev = byModel.get(key);
+    if (!prev) return void byModel.set(key, u);
     prev.inputTokens += u.inputTokens;
     prev.outputTokens += u.outputTokens;
     prev.cacheReadTokens += u.cacheReadTokens;
@@ -243,14 +254,15 @@ export function jobUsage(runner: RunnerId, jobDir: string): UsageEvent[] {
     if (u.costUsd !== undefined) prev.costUsd = (prev.costUsd ?? 0) + u.costUsd;
   };
   for (const result of lines.filter((e) => e.type === "result")) {
+    const session = typeof result.session_id === "string" ? result.session_id : undefined;
     const mu = result.modelUsage && typeof result.modelUsage === "object" ? Object.entries<any>(result.modelUsage) : [];
     if (mu.length) {
-      for (const [m, v] of mu) add({ t: "usage", source: "reported", model: m, inputTokens: n(v?.inputTokens), outputTokens: n(v?.outputTokens), cacheReadTokens: n(v?.cacheReadInputTokens), cacheWriteTokens: n(v?.cacheCreationInputTokens), costUsd: n(v?.costUSD) });
+      for (const [m, v] of mu) add({ t: "usage", source: "reported", model: m, session, inputTokens: n(v?.inputTokens), outputTokens: n(v?.outputTokens), cacheReadTokens: n(v?.cacheReadInputTokens), cacheWriteTokens: n(v?.cacheCreationInputTokens), costUsd: n(v?.costUSD) });
       continue;
     }
     const u = result.usage;
     if (!u || typeof u !== "object") continue;
-    add({ t: "usage", source: "reported", model, inputTokens: n(u.input_tokens), outputTokens: n(u.output_tokens), cacheReadTokens: n(u.cache_read_input_tokens), cacheWriteTokens: n(u.cache_creation_input_tokens) });
+    add({ t: "usage", source: "reported", model, session, inputTokens: n(u.input_tokens), outputTokens: n(u.output_tokens), cacheReadTokens: n(u.cache_read_input_tokens), cacheWriteTokens: n(u.cache_creation_input_tokens) });
   }
   return [...byModel.values()];
 }
@@ -385,7 +397,7 @@ function recordUsage(deps: JobDeps, job: Job, jobDir: string, ts: number, ran: s
   try {
     // the job's runner and model, not the Task's: an audit Task on one runner asks for a review by the other
     for (const u of jobUsage(job.runner!, jobDir)) {
-      const row = ledgerRowFor(deps.pricing?.(), deps.readModel ?? readBuiltinModel, { id: job.taskId, runner: job.runner!, model: ran }, u, ts, deps.loginKind?.(job.runner!));
+      const row = ledgerRowFor(deps.pricing?.(), deps.readModel ?? readBuiltinModel, { id: job.taskId, runner: job.runner!, model: ran }, u, ts, { session: u.session ?? null, login: deps.loginKind?.(job.runner!) });
       // the name is the one the usage or the job gives (null when neither does; `ledgerRowFor` writes no alias name), the alias price is kept
       deps.db.insertLedger({ ...row, model: u.model ?? ran, source: row.source === "unpriced" ? "unpriced" : "job" });
     }
@@ -902,9 +914,11 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   // the reviewer writes its output in the job's own folder, not in the checkout it may write in (`deliverReview` copies it there at the end).
   // Its TMPDIR is in the job's folder too, not in the checkout: Claude Code makes sockets there, and a checkout's path can be too long
   // for a socket's address. A real path, as the sandbox's other folders are: the jobs' folder is made first, so the first job's is real too
-  if (req.kind === "review") mkdirSync(deps.dir, { recursive: true });
+  if (req.kind === "review" || req.kind === "outline") mkdirSync(deps.dir, { recursive: true });
   const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : req.kind === "outline" ? { ...req, runner: reviewer!, cwd, out: join(jobDir, "outline.html"), usage: join(jobDir, `${reviewer}.jsonl`) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "tag-ci" ? { head: head! } : {}), ...(command !== undefined ? { command } : {}) };
   if (resolved.kind === "review") Object.assign(env, { JOB_OUT: resolved.outFile, TMPDIR: resolved.tmpDir });
+  // an outline's TMPDIR is `tmp` in the job's folder (as a review's is): the build's checkout (`outline.checkout.*`) is made there; one a killed build left goes with the job (`finish`)
+  if (resolved.kind === "outline") env.TMPDIR = join(realOr(deps.dir), String(job.id), "tmp");
   // what the reviewer reads: the Task's instructions (left as written) and the note of the runner that reviews, in the job's folder.
   // An arbiter writes rulings and a confirm writes lines, not findings: they are told how they run, not the reviewers' rules
   const prompt = resolved.kind === "review" ? reviewPrompt(readFileSync(resolved.promptFile, "utf8"), resolved.runner, resolved.readOnly, resolved.as !== "arbiter" && resolved.as !== "confirm") : null;
@@ -937,6 +951,7 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
     // where a review's output will be, for the job's end to read (a daemon started again has no request to ask)
     if (files.JOB_OUT) writeFileSync(join(jobDir, "out-path"), files.JOB_OUT);
     if (resolved.kind === "review") mkdirSync(resolved.tmpDir);
+    if (resolved.kind === "outline") mkdirSync(join(jobDir, "tmp"));
     log = openSync(join(jobDir, "log"), "w");
     if (readOnly) writeSync(log, "review: Claude Code's sandbox cannot start here (bwrap or socat is not on PATH): the reviewer only reads and runs no tests\n");
     proc = Bun.spawn(["bash", "-c", WRAPPER(tail), "job", ...argv], { cwd: req.kind === "gate" || req.kind === "outline" ? DAEMON_ROOT : cwd, env, stdin: "ignore", stdout: log, stderr: log, detached: true });

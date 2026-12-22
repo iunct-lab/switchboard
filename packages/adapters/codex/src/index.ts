@@ -13,6 +13,7 @@ import type { Turn } from "./generated/v2/Turn";
 import type { TurnStartParams } from "./generated/v2/TurnStartParams";
 import type { TurnSteerParams } from "./generated/v2/TurnSteerParams";
 import { listCodexSkills } from "./commands.ts";
+import { codexUsageLog } from "./usage-log.ts";
 import { approvalDecision, CLIENT_INFO, createCodexParser, deferredUserInput, elicitationAnswer, jsonRpcError, jsonRpcNotification, jsonRpcRequest, jsonRpcResult } from "./parse.ts";
 
 export * from "./parse.ts";
@@ -353,6 +354,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): RunnerAda
     loginHosts: ["auth.openai.com"],
     cliDefaultModel: () => defaultModelFromConfig(options.codexHome),
     hasSession: (id) => codexSessionExists(id, options.codexHome),
+    usageLog: codexUsageLog,
     async detect(): Promise<RunnerDetection> {
       const { exe, fallback } = resolveBin(options);
       if (!exe) return { available: false, note: `"${options.bin ?? "codex"}" not found on PATH. Install Codex CLI: ${CODEX_INSTALL_HINT}` };

@@ -125,6 +125,9 @@
       "ops-kit/README.md",
       "ops-kit/invariants.md",
       "ops-kit/parallel-layout.md",
+      "ops-kit/outline/prompts/dup-group.md",
+      "ops-kit/outline/prompts/dup-output.md",
+      "ops-kit/outline/prompts/dup-setting.md",
       "ops-kit/outline/prompts/group.md",
       "ops-kit/outline/prompts/unit-sections.md",
       "ops-kit/outline/prompts/unit-settings.md",
@@ -221,6 +224,8 @@
       "scripts/judge-trial.test.ts",
       "scripts/judge-trial.ts",
       "scripts/outline-architecture.html",
+      "scripts/outline-dups.fixture.json",
+      "scripts/outline-dups.test.ts",
       "scripts/outline-gold.json"
     ],
     "rewrite": ["SECURITY.md"],

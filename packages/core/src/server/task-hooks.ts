@@ -378,8 +378,8 @@ export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" |
     sc.db.updateTask(taskId, { titlePending: false, updatedAt: t.updatedAt });
     sc.titling.add(taskId);
     const provisional = t.title;
-    const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>) => {
-      if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), sc.loginKindOf(runner)));
+    const onUsage = (runner: RunnerId, ev: Extract<AgentEvent, { t: "usage" }>, session: string | null) => {
+      if (!sc.judgeStop.signal.aborted) sc.db.insertLedger(ledgerRowFor(sc.pricingTable(), sc.readModel, { id: taskId, runner, model: ev.model ?? null }, ev, Date.now(), { session, login: sc.loginKindOf(runner) }));
     };
     // the titles' own runner first, then the judge's fallback; one entry when they are the same runner, model and effort
     const first = sc.choiceOf("titles");

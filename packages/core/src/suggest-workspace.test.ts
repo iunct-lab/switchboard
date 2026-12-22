@@ -113,6 +113,7 @@ describe("POST /api/tasks without cwd and workspaceId", () => {
         if (!prompt.includes("## 候補の Workspace")) return text("done");
         const id = pick(prompt);
         return [
+          { t: "session.start", runner: "claude", runnerSessionId: "sess-ws", cwd: "/tmp" },
           { t: "message.delta", role: "assistant", text: id === null ? "わかりません" : JSON.stringify({ workspaceId: id, reason: "依頼が名指ししている" }) },
           { t: "usage", source: "reported", model: "cheap-model", inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.02 },
           { t: "session.end", status: "ok" },
@@ -134,7 +135,7 @@ describe("POST /api/tasks without cwd and workspaceId", () => {
       // the choice ran read-only in the daemon's suggest directory, not in a repository; the task then ran in the chosen one
       expect(starts[0]).toMatchObject({ permissionMode: "plan", cwd: join(home, "suggest") });
       expect(starts[1]).toMatchObject({ cwd: repos[1]!.path });
-      expect(c.db.sqlite.query("SELECT runner, cost_usd AS costUsd FROM ledger WHERE task_id = ? AND model = 'cheap-model'").all(t.id)).toEqual([{ runner: "claude", costUsd: 0.02 }]);
+      expect(c.db.sqlite.query("SELECT runner, cost_usd AS costUsd, session FROM ledger WHERE task_id = ? AND model = 'cheap-model'").all(t.id)).toEqual([{ runner: "claude", costUsd: 0.02, session: "sess-ws" }]);
 
       // picked by hand — by cwd, or by workspaceId alone — nothing is asked and no reason is recorded
       const before = starts.length;
@@ -185,7 +186,7 @@ describe("POST /api/tasks without cwd and workspaceId", () => {
       const failed = c.db.listTasks();
       expect(failed).toHaveLength(1);
       expect(failed[0]).toMatchObject({ status: "error", cwd: repos[1]!.path, workspaceReason: "依頼が名指ししている" });
-      expect(c.db.sqlite.query("SELECT runner, cost_usd AS costUsd FROM ledger WHERE task_id = ? AND model = 'cheap-model'").all(failed[0]!.id)).toEqual([{ runner: "claude", costUsd: 0.02 }]);
+      expect(c.db.sqlite.query("SELECT runner, cost_usd AS costUsd, session FROM ledger WHERE task_id = ? AND model = 'cheap-model'").all(failed[0]!.id)).toEqual([{ runner: "claude", costUsd: 0.02, session: "sess-ws" }]);
 
       rmSync(repos[0]!.path, { recursive: true, force: true });
       const before = starts.length;

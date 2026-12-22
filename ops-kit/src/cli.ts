@@ -39,6 +39,7 @@ import { runFileSize } from "./file-size.ts";
 import { runOutline } from "./outline.ts";
 import { runOutlineBuild } from "./outline-run.ts";
 import { runOutlineCompare } from "./outline-compare.ts";
+import { runFileDups } from "./outline-dups-file.ts";
 import { formatHotspots, gitHotspots, hotspotsJson, sharedCandidates, sharedMarks, storedNamed } from "./hotspots.ts";
 import { checkRequestBody, createRequest } from "./request.ts";
 import { scanIssues } from "./scan.ts";
@@ -71,7 +72,9 @@ const OUTLINE_USAGE = `  outline compare <stateA> <stateB> [--gold <file>]
   outline render --skeleton <file> --counts <dir> --out <file.html> [--sha <sha>] [--at <ISO 8601>]
       骨組み（--skeleton の JSON: 範囲ごとの入口の列挙）と数え上げの結果（--counts の dir の範囲ごとの <範囲の id>.json）から、全体像の HTML を 1 ファイルで書く（構成・受け取り場所ごとの数・アウトプットの一覧・設定・生成の記録の 5 章）。骨組みの入口（画面の経路・画面から呼ばれないデーモンの経路・スクリプト）が、その範囲の数え上げのどのアウトプット・操作・設定にも入っていなければ、HTML を書かず漏れを 1 行ずつ出して exit 1。構成図は骨組みの architecture（骨組みのファイルからの相対パス）の HTML の断片を読むだけで、無ければ「構成図なし」。ランナーは呼ばない。設定ファイルは要らない。exit 0 = 書いた、1 = 漏れ、2 = 使い方の誤り・読めない・形が違う
   outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--attach] [--fresh] [--no-prior]
-      版（--ref。省けば最新の Release のタグ）の ops.config.json の outline.skeleton を、その版の作業フォルダで実行して骨組みを取る。骨組みの単位（ファイル 1 つと問い 1 つ）ごとに、ランナー（読み取り専用）に確かめ済みの事実を取らせ（既定 --passes 2 回、割れたものだけ確かめ直す）、範囲ごとに組み、render と同じ検査で入口の漏れを見て HTML を 1 回で書く。失敗した単位・漏れは HTML を書かずに名指す。単位の答えは --state の dir（既定は ~/.local/state/ops-kit/outline/<owner>__<name>/）に残り、ファイルが変わらなければ聞き直さない（--fresh で全部を取り直す）。--model はランナーのモデル（無ければ ops.config.json の outline.model）。--parallel は同時に聞く単位の数（既定 4）。構成図は outline.architecture の断片。--usage は各回のランナーの利用量を 1 回ずつ jsonl に追記する（claude は result 行、codex は turn.completed 行。仕事の利用料を Ledger に入れるため。読み取りには使わない）。--attach は --ref がタグのとき gh release upload で添付する（--clobber）。ランナーは重い処理の枠を持たずメモリだけ待つ（heavy --memory-only）。exit 0 = 書いた、1 = 漏れか失敗、2 = 使い方の誤り`;
+      版（--ref。省けば最新の Release のタグ）の ops.config.json の outline.skeleton を、その版の作業フォルダで実行して骨組みを取る。骨組みの単位（ファイル 1 つと問い 1 つ）ごとに、ランナー（読み取り専用）に確かめ済みの事実を取らせ（既定 --passes 2 回、割れたものだけ確かめ直す）、範囲ごとに組み、render と同じ検査で入口の漏れを見て HTML を 1 回で書く。失敗した単位・漏れは HTML を書かずに名指す。単位の答えは --state の dir（既定は ~/.local/state/ops-kit/outline/<owner>__<name>/）に残り、ファイルが変わらなければ聞き直さない（--fresh で全部を取り直す）。--model はランナーのモデル（無ければ ops.config.json の outline.model）。--parallel は同時に聞く単位の数（既定 4）。構成図は outline.architecture の断片。--usage は各回のランナーの利用量を 1 回ずつ jsonl に追記する（claude は result 行、codex は turn.completed 行。仕事の利用料を Ledger に入れるため。読み取りには使わない）。--attach は --ref がタグのとき gh release upload で添付する（--clobber）。ランナーは重い処理の枠を持たずメモリだけ待つ（heavy --memory-only）。exit 0 = 書いた、1 = 漏れか失敗、2 = 使い方の誤り
+  outline file-dups [--state <dir>]
+      --state（既定は outline build と同じ）の dups/latest.json から上げる二重の組を選び、まとめて 1 件の要望（題「二重の検査: <YYYY-MM-DD>」、Status Backlog）を request で起票する。開いている二重の要望か、やらない（not planned）で閉じた二重の要望の「- 出る所:」と同じ組は除く（完了で閉じたものは除かない）。最後の行に「要望: …」を出す。exit 0 = 起票した・上げる組なし、2 = 使い方の誤り・latest.json か既出を読めない（起票しない）・起票できなかった`;
 
 const HOTSPOTS_USAGE = `  hotspots [--days <n>] [--top <n>] [--workspace <id>] [--json <file>]
       既定の枝（origin/HEAD、無ければ HEAD）のコミットのうち、過去 <n> 日（既定 30）のものを、ファイルごとに触ったコミット数の多い順に出す（マージのコミットは数えない）。コード・テスト・文書（*.test.* と test/・tests/・__tests__/ の下がテスト、*.md と docs/ の下が文書、ほかがコード）を節ごとに上位 <n>（既定 20）行まで。変更行は追加 + 削除（バイナリは 0）。名前の変わったファイルは新しい名前で数える
@@ -642,6 +645,12 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       return 127;
     }
   }
+  // the kit's own commands (backlog, request) run in process; what they print is kept for the caller
+  const kit = async (argv: string[]) => {
+    const lines: string[] = [];
+    const code = await main([...(configPath ? ["--config", configPath] : []), ...argv], gh, (s) => lines.push(s), err, sleep, env, glab);
+    return { code, out: lines.join("\n") };
+  };
   if (command === "deps-check") {
     if (rest[0] === "--help" || rest[0] === "-h") {
       out(DEPS_CHECK_USAGE);
@@ -658,12 +667,6 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
         return 2;
       }
     }
-    // the kit's own commands (backlog, request) run in process; what they print is kept for the caller
-    const kit = async (argv: string[]) => {
-      const lines: string[] = [];
-      const code = await main([...(configPath ? ["--config", configPath] : []), ...argv], gh, (s) => lines.push(s), err, sleep, env, glab);
-      return { code, out: lines.join("\n") };
-    };
     return depsCheck({ fileRequest: rest.length === 1, extraConditions }, realDepsCheckDeps(gh, env, kit, { out, err }));
   }
   if (command === "public-sync") {
@@ -839,6 +842,7 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
     }
     if (rest[0] === "build") return runOutlineBuild(rest.slice(1), { out, err });
     if (rest[0] === "compare") return runOutlineCompare(rest.slice(1), { out, err });
+    if (rest[0] === "file-dups") return runFileDups(rest.slice(1), { out, err }, kit);
     return runOutline(rest, { out, err });
   }
   if (command === "file-size") {

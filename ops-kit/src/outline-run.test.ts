@@ -273,6 +273,10 @@ describe("outline build", () => {
     expect(readFileSync(codexUsage, "utf8").trim().split("\n").map((l) => JSON.parse(l))).toEqual([{ ...turn, model: "gpt-5-nano" }, { ...turn, model: "gpt-5-nano" }]);
     appendRunnerUsage("codex", JSON.stringify(turn), codexUsage);
     expect(JSON.parse(readFileSync(codexUsage, "utf8").trim().split("\n").at(-1)!)).toEqual(turn);
+    // codex's turn carries the session of its call: the thread the call started (`thread.started`), named with the model
+    const threaded = join(dir, "threaded.jsonl");
+    appendRunnerUsage("codex", [JSON.stringify({ type: "thread.started", thread_id: "th-7" }), JSON.stringify(turn)].join("\n"), threaded, "gpt-5-nano");
+    expect(readFileSync(threaded, "utf8").trim().split("\n").map((l) => JSON.parse(l))).toEqual([{ ...turn, model: "gpt-5-nano", session: "th-7" }]);
 
     // a call that exits non-zero still keeps the usage it printed (before the exit code is read); no answer is made from it
     const bin = join(dir, "bin");

@@ -285,6 +285,40 @@ describe("jobs", () => {
     expect(ledger("t-outline-codex")).toEqual([{ runner: "codex", source: "job", model: "gpt-5-nano", input_tokens: 1000, output_tokens: 75, cache_read: 500 }]);
   });
 
+  test("a job's ledger rows name the runner session they belong to, and an outline's TMPDIR is in the job's folder", async () => {
+    const jsonl = (...o: unknown[]) => o.map((x) => JSON.stringify(x)).join("\n") + "\n";
+    const call = (session: string, input: number) => ({ type: "result", subtype: "success", session_id: session, result: "ok", usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: { "claude-opus-5": { inputTokens: input, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.25 } } });
+    const turn = (session: string, input: number) => ({ type: "turn.completed", model: "gpt-5-nano", session, usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: 5 } });
+    db.insertTask(mkTask("t-outline-session", join(root, "task")));
+    db.insertTask({ ...mkTask("t-outline-session-codex", join(root, "task")), runner: "codex" });
+    const peek = () => new Database(join(root, "db.sqlite"), { readonly: true });
+    const sessions = (taskId: string) => {
+      const p = peek();
+      try {
+        return p.query("SELECT session, input_tokens FROM ledger WHERE task_id = ? ORDER BY id").all(taskId) as { session: string | null; input_tokens: number }[];
+      } finally {
+        p.close();
+      }
+    };
+    // two calls of claude in two sessions: one row each, the same model's amounts as the sum of the calls
+    const claude = fake(`printf '%s' '${jsonl(call("s-a", 100), call("s-b", 50))}' > "$J/claude.jsonl"; printf '%s' "$TMPDIR" > "$J/tmp-seen"; exit 0`);
+    claude.deps.pricing = pricingTable;
+    requestJob(claude.deps, { kind: "outline", taskId: "t-outline-session", cwd: repo, ref: "v1.2.0" });
+    const end = await claude.ended;
+    expect(end.status).toBe("pass");
+    expect(sessions("t-outline-session")).toEqual([{ session: "s-a", input_tokens: 100 }, { session: "s-b", input_tokens: 50 }]);
+    // the outline's TMPDIR is `tmp` in the job's folder, which goes with the job when it ends
+    const seen = readFileSync(join(root, "jobs", String(end.id), "tmp-seen"), "utf8");
+    expect(seen.endsWith(join(String(end.id), "tmp"))).toBe(true);
+    expect(existsSync(join(root, "jobs", String(end.id), "tmp"))).toBe(false);
+    // codex: each turn names its session (the call's thread), one row per session and model
+    const codex = fake(`printf '%s' '${jsonl(turn("th-1", 1000), turn("th-2", 500))}' > "$J/codex.jsonl"; exit 0`);
+    codex.deps.pricing = pricingTable;
+    requestJob(codex.deps, { kind: "outline", taskId: "t-outline-session-codex", cwd: repo, ref: "v1.2.0" });
+    expect((await codex.ended).status).toBe("pass");
+    expect(sessions("t-outline-session-codex")).toEqual([{ session: "th-1", input_tokens: 1000 }, { session: "th-2", input_tokens: 500 }]);
+  });
+
   test("an outline job that is ended by a daemon's start books its calls once, and a second start books nothing more", () => {
     const dir = join(root, "jobs-outline-recover");
     rmSync(dir, { recursive: true, force: true });
@@ -1452,6 +1486,14 @@ describe("jobs", () => {
     expect(jobUsage("claude", join(dir, "c"))).toEqual([{ t: "usage", source: "reported", model: "claude-opus-5", inputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 40, costUsd: 0.5 }]);
     expect(jobUsage("codex", join(dir, "x"))).toEqual([{ t: "usage", source: "reported", inputTokens: 1000, outputTokens: 75, cacheReadTokens: 500, cacheWriteTokens: 0 }]);
     expect(jobUsage("codex", join(dir, "none"))).toEqual([]);
+    // a session names its rows: claude's result gives its session_id, a codex review's turns take the thread they ran in (`thread.started`)
+    writeFileSync(join(dir, "c", "claude.jsonl"), jsonl({ type: "system", model: "m" }, { ...claudeResult, session_id: "s-1" }, { ...claudeResult, session_id: "s-2" }));
+    expect(jobUsage("claude", join(dir, "c"))).toEqual([
+      { t: "usage", source: "reported", model: "claude-opus-5", session: "s-1", inputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 40, costUsd: 0.5 },
+      { t: "usage", source: "reported", model: "claude-opus-5", session: "s-2", inputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 40, costUsd: 0.5 },
+    ]);
+    writeFileSync(join(dir, "x", "codex.jsonl"), jsonl({ type: "thread.started", thread_id: "th-9" }, codexTurn(1000, 400, 50), codexTurn(500, 100, 25)));
+    expect(jobUsage("codex", join(dir, "x"))).toEqual([{ t: "usage", source: "reported", session: "th-9", inputTokens: 1000, outputTokens: 75, cacheReadTokens: 500, cacheWriteTokens: 0 }]);
     // through a real job: the review script leaves its events where the daemon looks; the row is the Task's, source job
     writeFileSync(join(repo, "prompt.md"), "review");
     for (const [runner, file, body] of [["claude", "claude.jsonl", jsonl(claudeResult)], ["codex", "codex.jsonl", jsonl(codexTurn(10, 4, 2))]] as const) {

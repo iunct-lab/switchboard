@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, RunnerId } from "@switchboard/protocol";
+import { UNNAMED_TASK_ID } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { NO_GH, NO_HISTORY, SCRIPT, fakeAdapter, home, j, startServer, useCoreDaemon, waitFor } from "./api-test-harness.ts";
@@ -81,6 +82,8 @@ describe("core daemon", () => {
       const rows = await fetch(`${b6}/api/ledger/tasks`).then(j);
       // no model named by the usage or the Task: the alias prices it, the row keeps no name and is an estimate
       expect(rows[0]).toMatchObject({ taskId: t.id, model: null, estimated: true, unpriced: false });
+      // a turn's row names the runner session of its Task (the one the session.start named)
+      expect(c6.db.sqlite.query("SELECT session FROM ledger WHERE task_id = ?").all(t.id)).toEqual([{ session: "c1" }]);
       const pricing = await fetch(`${b6}/api/ledger/pricing`).then(j);
       expect(pricing.models["gpt-6-luna"].input).toBe(0.1);
     } finally {
@@ -213,6 +216,9 @@ describe("ledger: Claude's running totals", () => {
         ["claude-opus-5-5", 0.5, 15],
         ["claude-opus-5-5", 0.75, 5],
       ]);
+      // every row names the session its total grew in: the rows of s1 are the same session's, whatever the model
+      const sessionsOf = (id: string) => (c.db.sqlite.query("SELECT session FROM ledger WHERE task_id = ? ORDER BY id").all(id) as Array<{ session: string }>).map((r) => r.session);
+      expect(sessionsOf(t.id)).toEqual(["s1", "s1", "s1", "s1"]);
       expect((await fetch(`${b}/api/tasks/${t.id}`).then(j)).cost.costUsd).toBeCloseTo(2.35, 10);
       const models = (await fetch(`${b}/api/ledger/models?days=7`).then(j)) as Array<{ model: string; costUsd: number }>;
       expect(models.map((r) => [r.model, r.costUsd])).toEqual([["claude-opus-5-5", 2.25], ["claude-haiku-5-5", 0.1]]);
@@ -223,6 +229,7 @@ describe("ledger: Claude's running totals", () => {
       expect((await post(`/api/tasks/${t.id}/send`, { text: "5" })).status).toBe(200);
       await turns(t.id, 5);
       expect(rows(t.id).at(-1)).toEqual({ model: "claude-opus-5-5", c: 3.0, i: 40 });
+      expect(sessionsOf(t.id).at(-1)).toBe("s2");
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -275,7 +282,7 @@ describe("ledger models", () => {
       // the Task list of the ledger joins the Tasks: two rows are enough for it
       const mk = (id: string) => (c.db.sqlite.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, status_at, created_at, updated_at) VALUES (?1, 'ws', ?1, 'claude', '/w', '[]', 'done', 1, 1, 1)").run(id), id);
       const [plan, both] = [mk("plan"), mk("both")];
-      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ taskId: plan, runner: "claude", model: "claude-opus-5-5", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now(), ...over });
+      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ session: null, taskId: plan, runner: "claude", model: "claude-opus-5-5", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "reported", ts: Date.now(), ...over });
       row({});
       row({ taskId: both, costUsd: 2 });
       row({ taskId: both, costUsd: 4, billedUsd: 4, billing: "console" }); // the same Task and model after the login changed
@@ -312,7 +319,7 @@ describe("ledger models", () => {
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       const now = Date.now();
-      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ taskId: "t1", runner: "claude", model: "claude-opus-5-5", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "priced", ts: now, ...over });
+      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ session: null, taskId: "t1", runner: "claude", model: "claude-opus-5-5", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "claude.ai", source: "priced", ts: now, ...over });
       row({});
       row({ costUsd: 2, taskId: "t2" }); // the same model from another Task: one row, the sum, 2 Tasks
       row({ costUsd: 0.5 }); // a second usage of the same Task: still 2 Tasks
@@ -348,7 +355,7 @@ describe("ledger models", () => {
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       const now = Date.now();
-      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ taskId: "t1", runner: "codex", model: "gpt-6-luna", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "subscription", source: "priced", ts: now, ...over });
+      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ session: null, taskId: "t1", runner: "codex", model: "gpt-6-luna", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "subscription", source: "priced", ts: now, ...over });
       row({});
       row({ taskId: "t2", model: null, source: "estimated", costUsd: 0.5 });
       row({ taskId: "t2", model: null, source: "estimated", costUsd: 0.25 }); // the same Task's second estimated usage: still one Task
@@ -419,6 +426,34 @@ describe("ledger models", () => {
       expect(tasks.find((row: { taskId: string }) => row.taskId === t.id)).toMatchObject({ unpriced: true });
       const models = await fetch(`${b}/api/ledger/models?days=7`).then(j);
       expect(models.find((row: { model: string | null }) => row.model === "zz-unpriced-model")).toMatchObject({ runner: "codex", unpriced: true });
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ledger unnamed rows", () => {
+  test("a row no Task can be named for is one line of the Task list, counted in the totals, not in the top Tasks nor a model's Task count; a row whose Task is gone is left out", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-ledger-unnamed-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask"))], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      c.db.sqlite.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, status_at, created_at, updated_at) VALUES ('plan', 'ws', 'plan', 'claude', '/w', '[]', 'done', 1, 1, 1)").run();
+      const row = (over: Partial<Parameters<typeof c.db.insertLedger>[0]>) => c.db.insertLedger({ session: null, taskId: "plan", runner: "claude", model: "claude-opus-5-5", inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "console", source: "reported", ts: Date.now(), ...over });
+      row({});
+      row({ taskId: UNNAMED_TASK_ID, runner: "codex", model: "gpt-6-luna", costUsd: 2, billedUsd: 2, source: "log" });
+      row({ taskId: "gone", costUsd: 4 }); // a Task that is not in the table: left out of the list, the top Tasks and the Task counts, as before
+      const tasks = (await fetch(`${b}/api/ledger/tasks?days=7`).then(j)) as Array<{ taskId: string; title: string; runner: string; costUsd: number }>;
+      expect(tasks.map((t) => [t.taskId, t.title, t.runner, t.costUsd])).toEqual([
+        [UNNAMED_TASK_ID, "アプリが名指せない起動", "codex", 2],
+        ["plan", "plan", "claude", 1],
+      ]);
+      const models = (await fetch(`${b}/api/ledger/models?days=7`).then(j)) as Array<{ runner: string; tasks: number }>;
+      expect(models.find((m) => m.runner === "codex")).toMatchObject({ tasks: 0 });
+      const summary = await fetch(`${b}/api/ledger/summary`).then(j);
+      expect(summary.weekUsd).toBeCloseTo(7, 6); // the totals count every row, the unnamed one too
+      expect(summary.topTasks.map((t: { taskId: string }) => t.taskId)).toEqual(["plan"]); // the unnamed row names no Task to rank
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

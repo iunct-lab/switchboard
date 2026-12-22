@@ -20,6 +20,7 @@ import { sweepPrivateTmps } from "../tasks/sessions.ts";
 import { HostIdle, type IdleInput } from "../hostidle.ts";
 import { createDockerdIdle } from "../dockerd-idle.ts";
 import { AUTO_INVESTIGATE_MS, startAutoInvestigate } from "../auto-investigate.ts";
+import { startUsageLog, USAGE_LOG_MS } from "./usage-log.ts";
 
 export async function performRestart(sc: Pick<ServerContext, "db" | "restarting" | "broadcast" | "stopAll" | "cfg" | "server">, argv: string[], supervised: boolean, force: boolean) {
   // Re-check the gate right before stopping: a task may have started in the meantime.
@@ -74,7 +75,7 @@ export const reloadRelease = (sc: Pick<ServerContext, "cfg" | "routing" | "prici
   return basename(root);
 };
 
-export const stopAll = async (sc: Pick<ServerContext, "adviceStop" | "adviceRunning" | "recheckTimer" | "uplinkTimer" | "leaseTimer" | "promotionTimer" | "afterTimer" | "autoInvestigateTimer" | "waitTimer" | "stopWorktreeSweep" | "stopSettleSweep" | "stopSentShrink" | "history" | "knowledge" | "scheduler" | "resumer" | "backlog" | "hostIdle" | "dockerdIdle" | "opsLoadSampler" | "runnerLogins" | "githubLogins" | "awsLogins" | "deviceAuths" | "selfdev" | "pty" | "mcp" | "tasks" | "runId" | "db" | "judgeStop" | "applying" | "server" | "apiRequestsTimer" | "githubCalls" | "snapshotTimer" | "stopped" | "flushApiRequests">, cleanExit: CleanExit = "shutdown") => {
+export const stopAll = async (sc: Pick<ServerContext, "adviceStop" | "adviceRunning" | "recheckTimer" | "uplinkTimer" | "leaseTimer" | "promotionTimer" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "waitTimer" | "stopWorktreeSweep" | "stopSettleSweep" | "stopSentShrink" | "history" | "knowledge" | "scheduler" | "resumer" | "backlog" | "hostIdle" | "dockerdIdle" | "opsLoadSampler" | "runnerLogins" | "githubLogins" | "awsLogins" | "deviceAuths" | "selfdev" | "pty" | "mcp" | "tasks" | "runId" | "db" | "judgeStop" | "applying" | "server" | "apiRequestsTimer" | "githubCalls" | "snapshotTimer" | "stopped" | "flushApiRequests">, cleanExit: CleanExit = "shutdown") => {
   sc.adviceStop.abort(new Error("the daemon is stopping"));
   await Promise.all(sc.adviceRunning);
   clearInterval(sc.recheckTimer);
@@ -83,6 +84,7 @@ export const stopAll = async (sc: Pick<ServerContext, "adviceStop" | "adviceRunn
   if (sc.promotionTimer) clearTimeout(sc.promotionTimer);
   if (sc.afterTimer) clearInterval(sc.afterTimer);
   if (sc.autoInvestigateTimer) clearInterval(sc.autoInvestigateTimer);
+  if (sc.usageLogTimer) clearInterval(sc.usageLogTimer);
   clearInterval(sc.waitTimer);
   sc.stopWorktreeSweep?.();
   sc.stopSettleSweep?.();
@@ -169,7 +171,7 @@ export const resumeDueWaits = (sc: Pick<ServerContextInit, "db" | "tasks" | "rel
   });
 };
 
-export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits">): void {
+export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits">): void {
   // The stop command is this daemon's alone: runners, terminal shells and what they start must not inherit it. A
   // scratch daemon a Task boots with `loadConfig({ ...process.env, … })` would otherwise count only its own empty
   // database, and 20 minutes later stop the host under the Tasks this daemon is running.
@@ -210,6 +212,7 @@ export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db
   sc.afterTimer?.unref();
   // a new error starts an investigation by itself when `autoInvestigate` is on (none where the daemon decides nothing)
   sc.autoInvestigateTimer = startAutoInvestigate(sc, sc.opts.autoInvestigateMs ?? AUTO_INVESTIGATE_MS);
+  sc.usageLogTimer = startUsageLog(sc, sc.opts.usageLogMs ?? USAGE_LOG_MS);
   // what every Task waits for and until when, looked at in one place: the screens show it, and a wait past its limit or a silent runner is the person's to see
   sc.waitsChecking = false;
   sc.waitTimer = setInterval(() => {
