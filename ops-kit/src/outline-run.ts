@@ -138,6 +138,8 @@ export type BuildOptions = {
   usage?: string;
   attach: boolean;
   fresh?: boolean;
+  /** Where the version's name (`{"name": …}`: the tag, else the first 12 letters of the sha) goes once the page is written whole. */
+  result?: string;
   /** Judges the duplicates of the counts into `<stateDir>/dups/latest.json` after the page is written. */
   dups?: boolean;
   run?: UnitRun;
@@ -173,11 +175,10 @@ function outlineConfigOf(checkout: string): OutlineConfig {
   return OutlineConfig.parse(json.outline);
 }
 
-/** The name of the latest release's tag (the default of `--ref`). */
-export async function latestTag(repo: string): Promise<string> {
-  const out = await runIn(repo, ["gh", "release", "view", "--json", "tagName", "-q", ".tagName"]);
-  const tag = out.trim();
-  if (!tag) throw new Error("最新の Release のタグが読めない（--ref で指定する）");
+/** The newest `v*` tag of the local repository, by version (the default of `--ref`; nothing is fetched). */
+function latestTag(repo: string): string {
+  const tag = git(repo, "tag", "-l", "v*", "--sort=-v:refname").split("\n")[0]!;
+  if (!tag) throw new Error("`v*` のタグが無い（--ref でタグか sha を指定する）");
   return tag;
 }
 
@@ -263,6 +264,8 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
     };
     const page = renderOutline({ skeleton, counts, record: { at: now().toISOString(), sha: sha.slice(0, 12), stats }, architectureHtml });
     writeFileSync(o.out, page);
+    // after the page is whole, before what may still fail: its presence says the page can be read
+    if (o.result) writeFileSync(o.result, JSON.stringify({ name: tag ?? sha.slice(0, 12) }));
     if (o.attach && tag) {
       const named = join(work, `outline-${tag}.html`);
       writeFileSync(named, page);
@@ -302,8 +305,8 @@ export function defaultStateDir(repo: string, home = homedir()): string {
 }
 
 const BUILD_USAGE =
-  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--attach] [--fresh] [--no-prior] [--dups]";
-const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state", "--usage"]);
+  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--fresh] [--no-prior] [--dups]";
+const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state", "--usage", "--result"]);
 const SWITCH_FLAGS = new Set(["--attach", "--fresh", "--no-prior", "--dups"]);
 
 /**
@@ -332,7 +335,7 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
   }
   const repo = resolve(flags.get("--repo") ?? process.cwd());
   try {
-    const ref = flags.get("--ref") ?? (await latestTag(repo));
+    const ref = flags.get("--ref") ?? latestTag(repo);
     const stateDir = flags.get("--state") ?? defaultStateDir(repo);
     const r = await buildOutline({
       repo,
@@ -344,6 +347,7 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       stateDir,
       out: resolve(out),
       usage: flags.get("--usage"),
+      result: flags.get("--result"),
       attach: switches.has("--attach"),
       fresh: switches.has("--fresh"),
       prior: !switches.has("--no-prior"),

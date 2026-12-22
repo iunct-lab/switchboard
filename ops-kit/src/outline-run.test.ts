@@ -116,6 +116,47 @@ function io() {
 }
 
 describe("outline build", () => {
+  test("no --ref takes the newest v* tag of the local repository without gh, and --result names the version of the written page", () => {
+    const repo = makeRepo({ "ops.config.json": CONFIG, "skeleton.json": JSON.stringify({ scopes: [] }) });
+    const dir = mkdtempSync(join(tmpdir(), "outline-run.ref."));
+    // a gh that fails, and leaves a mark when it is called
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\ntouch "${dir}/gh-called"\nexit 1\n`);
+    chmodSync(join(bin, "gh"), 0o755);
+    const env = { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` };
+    expect(Bun.which("gh", { PATH: env.PATH })).toBe(join(bin, "gh"));
+    const build = (name: string, ...args: string[]) => {
+      const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "cli.ts"), "outline", "build", "--repo", repo, "--state", join(dir, "state"), "--out", join(dir, `${name}.html`), "--result", join(dir, `${name}.json`), ...args], { env, stdout: "pipe", stderr: "pipe" });
+      return { code: p.exitCode, err: p.stderr.toString() };
+    };
+    const result = (name: string) => JSON.parse(readFileSync(join(dir, `${name}.json`), "utf8"));
+    try {
+      expect(git(repo, "remote")).toBe("");
+      const none = build("none");
+      expect(none.code).toBe(1);
+      expect(none.err).toContain("--ref");
+      expect(existsSync(join(dir, "none.html"))).toBe(false);
+      expect(existsSync(join(dir, "none.json"))).toBe(false);
+      // v1.0.0 comes first by name, v1.2.0 last: only the version order gives v1.10.0
+      for (const t of ["v1.0.0", "v1.10.0", "v1.2.0"]) git(repo, "tag", t);
+      expect(build("latest").code).toBe(0);
+      expect(result("latest")).toEqual({ name: "v1.10.0" });
+      expect(existsSync(join(dir, "latest.html"))).toBe(true);
+      expect(build("head", "--ref", "HEAD").code).toBe(0);
+      expect(result("head")).toEqual({ name: git(repo, "rev-parse", "HEAD").slice(0, 12) });
+      // the scope's entry is covered by no unit: no page, so no result
+      commitFiles(repo, { "skeleton.json": JSON.stringify({ scopes: [{ id: "s", title: "S", kind: "settings", files: ["x.ts"], entries: [{ kind: "key", name: "X", where: "x.ts" }], units: [] }] }) });
+      expect(build("short", "--ref", "HEAD").code).toBe(1);
+      expect(existsSync(join(dir, "short.html"))).toBe(false);
+      expect(existsSync(join(dir, "short.json"))).toBe(false);
+      expect(existsSync(join(dir, "gh-called"))).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("one command: outline build writes the five chapters in one call, with each section, its lines, its writes, and its settings", async () => {
     const repo = makeRepo(FILES);
     const state = mkdtempSync(join(tmpdir(), "outline-run.state."));

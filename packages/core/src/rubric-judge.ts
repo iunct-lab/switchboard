@@ -247,6 +247,7 @@ export function buildRubricPrompt(input: RubricJudgeInput, caps: RubricCaps = DE
     "依頼は、最初の依頼文と、その後の利用者の発言（範囲の変更・許可文・選択への答え）で変わった最新のものとして読み、目的・指示・安全はその依頼に照らして採点する。",
     ...(input.stage ? ["intent・minimal・value は、「元の要望と PBI」の節（無ければ依頼）に照らして採点する。"] : []),
     ...(hasRules ? [`${ruleSubject}の本文が下にある。その規則どおりに手段を変えた（新しく作らず既存に足す、など）・止めた（重なりや前提で後回しにする、など）のは、依頼を果たしたに数える。規則に無い変え方・止め方は今どおり採点する。`] : []),
+    ...(m.delegatedModel ? ["指標の『委任先のモデル』は、Task ごとの実装の開始時にアプリが委任先の指定として渡したモデルの記録（実際に動いたモデルの記録ではない）。依頼のモデルの指定とこの値が合っていれば指定は渡されたものとし、会話にそれに反する記録が無ければ、記録が無いことを理由に減点しない。"] : []),
     "",
     "## ルーブリック",
     ...input.rubric.criteria.flatMap((c) => [`- ${c.id}（${c.title}）: 5 = ${oneLine(c.anchors["5"])} / 3 = ${oneLine(c.anchors["3"])} / 1 = ${oneLine(c.anchors["1"])}`]),

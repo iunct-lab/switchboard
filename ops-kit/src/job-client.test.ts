@@ -157,7 +157,7 @@ describe("ops-kit job", () => {
     expect(sent.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app", ref: "v1.2.0", attach: true, fresh: true, dups: true });
     expect(sent.out.split("\n")[0]).toBe("job#7");
     expect(sent.out).toContain("全体像");
-    // no ref: the app takes the newest release's tag; a bare request names nothing else
+    // no ref: the app takes the newest local `v*` tag; a bare request names nothing else
     const bare = await run(["request", "outline"], () => job({ kind: "outline", pr: 0 }));
     expect(bare.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app" });
     // a PR, a runner, --attach without --ref, or a ref on another kind are usage errors

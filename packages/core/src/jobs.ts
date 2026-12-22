@@ -79,7 +79,7 @@ export type ResolvedJobRequest =
   // a review's `outFile` is where the reviewer writes: once the job is recorded, the job's own `out.md` (`$J`, which the reviewer cannot write); the daemon copies it to the place the request named when the job ends (`deliverReview`)
   // an outline runs on the Task's runner and writes its page into the job's own folder (`out`), as a review writes its output there;
   // each call of its runner adds its usage to `usage` (the job's `<runner>.jsonl`, read by `jobUsage` when the job ends)
-  | (Extract<JobRequest, { kind: "outline" }> & { runner: "codex" | "claude"; out: string; usage: string })
+  | (Extract<JobRequest, { kind: "outline" }> & { runner: "codex" | "claude"; out: string; usage: string; /** The job's `result.json`: the kit names the version there once the page is written whole (`keepOutline`). */ result: string })
   | (Extract<JobRequest, { kind: "review" }> & { runner: "codex" | "claude"; /** The reviewer's TMPDIR: `tmp` in the job's own folder (`requestJob`), outside the checkout. Short whatever the checkout's path is, so the sockets Claude Code makes in it fit a socket's address (108 bytes); removed when the job ends (`finish`). */ tmpDir: string; /** Claude Code whose sandbox cannot start on this machine (`JobDeps.claudeSandbox`): it only reads and runs no tests. */ readOnly?: true });
 
 export type JobDeps = {
@@ -108,6 +108,8 @@ export type JobDeps = {
   pollMs?: number;
   /** This boot's id (/proc/sys/kernel/random/boot_id); tests give their own. */
   bootId?: () => string | null;
+  /** Adds a copy of the daemon's own file as an artifact of the Task (production: `ArtifactStore.addCopy`); the same path again replaces it. */
+  addArtifact?: (taskId: string, path: string, title: string) => void;
   /** Where local CI's pending records are (default `localCiPendingDir()`); tests give their own. */
   pendingDir?: string;
   /** Collects the results of builds that outlived their daemon (production: `spawnCollectPending`). Called once by `recoverJobs`; `done` is to be called when the collect has ended, as it writes results into the jobs' folders (`adoptLateResults`). */
@@ -161,7 +163,7 @@ export function jobCommand(req: ResolvedJobRequest, idleS = 900, choice: { model
   // an outline: the daemon's own `ops-kit outline build` (the code this daemon runs), started in the daemon's folder (see `requestJob`) with the checkout
   // named by `--repo`. It counts with the Task's runner, read only, and writes its page into the job's folder (`out`); the runner's own memory-only slot is inside it.
   // Each runner call's usage goes to `--usage` (the job's folder), which the job's end books to the Task's ledger
-  if (req.kind === "outline") return { argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", req.cwd, ...(req.ref ? ["--ref", req.ref] : []), "--runner", req.runner, "--out", req.out, "--usage", req.usage, ...(req.attach ? ["--attach"] : []), ...(req.fresh ? ["--fresh"] : []), ...(req.dups ? ["--dups"] : [])], tail: "" };
+  if (req.kind === "outline") return { argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", req.cwd, ...(req.ref ? ["--ref", req.ref] : []), "--runner", req.runner, "--out", req.out, "--usage", req.usage, "--result", req.result, ...(req.attach ? ["--attach"] : []), ...(req.fresh ? ["--fresh"] : []), ...(req.dups ? ["--dups"] : [])], tail: "" };
   // a review takes no heavy slot, only waits for the memory floor (the kit README, Heavy-process slots): local CI keeps its slot
   const head = ["ops-kit", "heavy", "--memory-only", "--name", `review ${req.runner}`, "--", "ops-kit", "idle-run", "--idle", String(idleS), "--"];
   // A reviewer may write tests in its checkout and run them, in a heavy slot (the note says where and how: review-note.ts).
@@ -606,15 +608,35 @@ function recordGate(deps: JobDeps, job: Job, jobDir: string): void {
   }
 }
 
+/** What an outline run leaves in its folder once its page is written whole (`ops-kit outline build --result`): the version's name. */
+const OutlineFile = z.object({ name: z.string().min(1) });
+
+/**
+ * An outline's page becomes an artifact of the Task that asked, however the job ended: its folder goes after `JOBS_KEEP_MS`.
+ * Returns the line for the job's summary, null when no page was written. A page that cannot be added only says why there.
+ */
+function keepOutline(deps: JobDeps, job: Job, jobDir: string): string | null {
+  const file = join(jobDir, "result.json");
+  if (!deps.addArtifact || !existsSync(file)) return null;
+  try {
+    const title = `全体像 ${OutlineFile.parse(JSON.parse(readFileSync(file, "utf8"))).name}`;
+    deps.addArtifact(job.taskId, join(jobDir, "outline.html"), title);
+    return `成果物: ${title}`;
+  } catch (e) {
+    return `成果物: 登録できませんでした（${String((e as Error)?.message ?? e).replace(/\s+/g, " ")}）`;
+  }
+}
+
 function finish(deps: JobDeps, id: number): Job | null {
   const jobDir = join(deps.dir, String(id));
   // before the end is recorded: a Task that sees the job ended finds its output in place
   const before = deps.db.getJob(id);
   if (before?.kind === "review" && before.status === "running") deliverReview(before, jobDir);
+  const kept = before?.kind === "outline" && before.status === "running" ? keepOutline(deps, before, jobDir) : null;
   const code = readExit(jobDir);
   const status = code === null ? "aborted" : code === 0 ? "pass" : "fail";
   const log = join(jobDir, "log");
-  const summary = [`${status}（終了コード ${code ?? "なし"}）`, tailLines(log, 20), `ログ: ${log}`].filter(Boolean).join("\n");
+  const summary = [`${status}（終了コード ${code ?? "なし"}）`, tailLines(log, 20), kept, `ログ: ${log}`].filter(Boolean).join("\n");
   const endedAt = (deps.now ?? Date.now)();
   // a job's usage is booked once: `finishJob` ends only a running job, so a second end finds no job here (a review or an outline ran on a runner).
   // The end and the usage rows are one transaction: a daemon stopped between them would leave an ended job whose usage no later start books
@@ -915,7 +937,7 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   // Its TMPDIR is in the job's folder too, not in the checkout: Claude Code makes sockets there, and a checkout's path can be too long
   // for a socket's address. A real path, as the sandbox's other folders are: the jobs' folder is made first, so the first job's is real too
   if (req.kind === "review" || req.kind === "outline") mkdirSync(deps.dir, { recursive: true });
-  const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : req.kind === "outline" ? { ...req, runner: reviewer!, cwd, out: join(jobDir, "outline.html"), usage: join(jobDir, `${reviewer}.jsonl`) } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "tag-ci" ? { head: head! } : {}), ...(command !== undefined ? { command } : {}) };
+  const resolved: ResolvedJobRequest = req.kind === "review" ? { ...req, runner: reviewer!, cwd, promptFile: files.JOB_PROMPT!, outFile: join(jobDir, "out.md"), tmpDir: join(realOr(deps.dir), String(job.id), "tmp"), ...(readOnly ? { readOnly: true as const } : {}) } : req.kind === "outline" ? { ...req, runner: reviewer!, cwd, out: join(jobDir, "outline.html"), usage: join(jobDir, `${reviewer}.jsonl`), result: join(jobDir, "result.json") } : { ...req, cwd, ...(other ? { other } : {}), ...(req.kind === "tag-ci" ? { head: head! } : {}), ...(command !== undefined ? { command } : {}) };
   if (resolved.kind === "review") Object.assign(env, { JOB_OUT: resolved.outFile, TMPDIR: resolved.tmpDir });
   // an outline's TMPDIR is `tmp` in the job's folder (as a review's is): the build's checkout (`outline.checkout.*`) is made there; one a killed build left goes with the job (`finish`)
   if (resolved.kind === "outline") env.TMPDIR = join(realOr(deps.dir), String(job.id), "tmp");
