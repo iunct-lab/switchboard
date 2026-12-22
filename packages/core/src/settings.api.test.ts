@@ -650,7 +650,7 @@ describe("core daemon", () => {
         eventsArchiveDays: 14,
         reviewRunner: "same",
         developSelf: !first.defaults.developSelf,
-        jobEndResume: !first.defaults.jobEndResume,
+        stalledResume: !first.defaults.stalledResume,
         shadowRunner: "codex",
         judge: { enabled: !first.defaults.judge.enabled },
         evals: { judge: { enabled: !first.defaults.evals.judge.enabled } },

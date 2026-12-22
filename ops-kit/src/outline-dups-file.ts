@@ -141,6 +141,9 @@ export async function fileDups({ stateDir, kit, now, out, err }: FileDupsDeps): 
   } catch (e) {
     return stop(`要望: ${path} を読めないので起票しない`, e);
   }
+  // a judgement that failed is not "nothing to raise": say which, and count them on the last line
+  for (const f of latest.failed) out(`確かめの失敗: ${one(f.reason)}`);
+  const failures = latest.failed.length ? `。確かめの失敗 ${latest.failed.length} 件` : "";
   // the same places twice in one run are one group
   const groups = new Map<string, DupResult>();
   for (const r of raisedPairs(latest.results)) if (!groups.has(placesOf(r))) groups.set(placesOf(r), r);
@@ -154,7 +157,7 @@ export async function fileDups({ stateDir, kit, now, out, err }: FileDupsDeps): 
     }
   }
   if (!fresh.length) {
-    out(`要望: 上げる組なし（既出 ${groups.size} 組）`);
+    out(`要望: 上げる組なし（既出 ${groups.size} 組）${failures}`);
     return 0;
   }
   const { title, body } = dupsBody(fresh, { now, ref: latest.ref, sha: latest.sha, checked: latest.results.length, failed: latest.failed.length });
@@ -164,7 +167,7 @@ export async function fileDups({ stateDir, kit, now, out, err }: FileDupsDeps): 
       if (r.code !== 0) throw new Error(`request が exit ${r.code} で終わった。${r.out.trim()}`);
       return /要望を作成: (#\d+)/.exec(r.out)?.[1];
     });
-    out(`要望: 起票した ${number ?? "（送信待ちで番号はまだ無い）"}`);
+    out(`要望: 起票した ${number ?? "（送信待ちで番号はまだ無い）"}${failures}`);
     return 0;
   } catch (e) {
     return stop("要望: 起票できなかった", e);

@@ -94,7 +94,7 @@ test("body: the raised groups go into one request, five items each, one line an 
     output(["x:not-raised"], { verdict: "shared" }),
   ]);
   const { kit, filed } = fakeKit();
-  expect(await run(dir, kit)).toMatchObject({ code: 0, last: "要望: 起票した #101" });
+  expect(await run(dir, kit)).toMatchObject({ code: 0, last: "要望: 起票した #101。確かめの失敗 1 件" });
   expect(filed.length).toBe(1);
   expect(filed[0]!.title).toBe("二重の検査: 2026-01-02");
   expect(filed[0]!.body.split("## 出典")[0]).toBe(
@@ -129,7 +129,7 @@ test("body: the raised groups go into one request, five items each, one line an 
 test("again: what an open request lists, in any order of the members, is not filed twice", async () => {
   const { kit, filed } = fakeKit();
   await run(stateOf([output(["x:list", "y・home"]), setting(["settings:a", "settings:b"])]), kit);
-  expect(await run(stateOf([output(["y・home", "x:list"]), setting(["settings:b", "settings:a"])]), kit)).toMatchObject({ code: 0, last: "要望: 上げる組なし（既出 2 組）" });
+  expect(await run(stateOf([output(["y・home", "x:list"]), setting(["settings:b", "settings:a"])]), kit)).toMatchObject({ code: 0, last: "要望: 上げる組なし（既出 2 組）。確かめの失敗 1 件" });
   expect(filed.length).toBe(1);
 });
 
@@ -178,7 +178,7 @@ test("cli: outline file-dups reads --state, and refuses another argument", async
   const err: string[] = [];
   // nothing to raise: the backlog is neither read nor written
   expect(await main(["outline", "file-dups", "--state", stateOf([])], fakeGh([]), (s) => out.push(s), (s) => err.push(s))).toBe(0);
-  expect(out).toEqual(["要望: 上げる組なし（既出 0 組）"]);
+  expect(out).toEqual(["確かめの失敗: broken JSON", "要望: 上げる組なし（既出 0 組）。確かめの失敗 1 件"]);
   expect(await main(["outline", "file-dups", "--bogus"], fakeGh([]), () => {}, (s) => err.push(s))).toBe(2);
   expect(err.join("\n")).toContain("outline file-dups [--state <dir>]");
 });

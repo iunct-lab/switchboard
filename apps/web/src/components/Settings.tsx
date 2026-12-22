@@ -9,7 +9,7 @@ import { type SettingsResponse } from "../api/settings.ts";
 import { type WorkspaceClone } from "../api/workspaces.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { optionText, taskModelOptions } from "../modelOptions.ts";
-import { AlternateDriveToggle, AutoInvestigateToggle, DevelopSelfToggle, JobEndResumeToggle } from "./SettingsToggles.tsx";
+import { AlternateDriveToggle, AutoInvestigateToggle, DevelopSelfToggle, StalledResumeToggle } from "./SettingsToggles.tsx";
 import { LoginSettings } from "./LoginSettings.tsx";
 import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ReleaseAutoFields } from "./ReleaseAutoFields.tsx";
@@ -282,10 +282,10 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         <NumberField label={t(settings.maxLimitStops)} unit={t(settings.unitTimes)} value={qr.maxLimitStops} def={d.quotaAndResume.maxLimitStops} disabled={saving} onSave={(v) => save({ quotaAndResume: { maxLimitStops: v } })} />
         <TextField label={t(settings.resumePrompt)} hint={t(settings.resumePromptHint)} value={qr.resumePrompt} def={d.quotaAndResume.resumePrompt} multiline disabled={saving} onSave={(v) => save({ quotaAndResume: { resumePrompt: v } })} />
         <NumberField label={t(settings.maxStopResumes)} unit={t(settings.unitTimes)} value={qr.maxStopResumes} def={d.quotaAndResume.maxStopResumes} disabled={saving} onSave={(v) => save({ quotaAndResume: { maxStopResumes: v } })} />
-        {/* the job-end resume: a Task that stopped without a wait on a job it asked for gets the job's result (the setting is top-level, not in quotaAndResume) */}
+        {/* a Task left stopped with work open is woken once (the setting is top-level, not in quotaAndResume) */}
         <div>
-          <JobEndResumeToggle checked={s.jobEndResume} disabled={saving} onChange={(on) => void save({ jobEndResume: on })} />
-          <DefaultNote on={d.jobEndResume} />
+          <StalledResumeToggle checked={s.stalledResume} disabled={saving} onChange={(on) => void save({ stalledResume: on })} />
+          <DefaultNote on={d.stalledResume} />
         </div>
         <NumberField label={t(settings.silentAfter)} unit={t(settings.unitMinutes)} scale={60_000} hint={t(settings.silentAfterHint)} value={qr.silentAfterMs} def={d.quotaAndResume.silentAfterMs} disabled={saving} onSave={(v) => save({ quotaAndResume: { silentAfterMs: v } })} />
         <NumberField label={t(settings.waitLimit)} unit={t(settings.unitMinutes)} scale={60_000} hint={t(settings.waitLimitHint)} value={qr.waitLimitMs} def={d.quotaAndResume.waitLimitMs} disabled={saving} onSave={(v) => save({ quotaAndResume: { waitLimitMs: v } })} />

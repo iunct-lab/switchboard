@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { abortOrphanedTasks, Db } from "../db.ts";
 import { OpsLoadSampler } from "../ops-load.ts";
 import { AFTER_CHECK_MS, resumeDueAfters, resumeJobsOnTurnEnd, type WaitState } from "../depends-resume.ts";
+import { wakeStalledTasks } from "../stalled-resume.ts";
 import { resumeDueRetries, resumeRetriesOnTurnEnd } from "../stop-retry.ts";
 import { boundsOf, checkWaits, WAIT_CHECK_MS, waitsDirOf } from "../waits.ts";
 import { startWorktreeSweep } from "../worktree-sweep.ts";
@@ -163,12 +164,18 @@ const ownUplinkEnv: Record<string, string> = {};
  * The look for stops whose wait is over without an import or a job saying so: a date that has passed, and a promotion the
  * running version now contains (`promoted#<sha>`). An import or a job's end does not ask git.
  */
-export const resumeDueWaits = (sc: Pick<ServerContextInit, "db" | "tasks" | "releasedOf">, now = Date.now()): Promise<string[]> => {
+export const resumeDueWaits = async (sc: Pick<ServerContextInit, "db" | "tasks" | "releasedOf" | "settings">, now = Date.now()): Promise<string[]> => {
   const promotedOf = (sha: string) => sc.releasedOf(sha).then((r): WaitState => (r === null ? "unknown" : r ? "closed" : "open"));
-  return resumeDueAfters({ db: sc.db, tasks: sc.tasks, now, promotedOf }).catch((e) => {
+  const due = await resumeDueAfters({ db: sc.db, tasks: sc.tasks, now, promotedOf }).catch((e) => {
     console.error(`[stops] depends resume after a date or a promotion: ${String((e as Error)?.message ?? e)}`);
-    return [];
+    return [] as string[];
   });
+  // after it, not beside it: a wait it closed is resolved before its turn is sent, and would look like a stop nothing wakes
+  const stalled = await wakeStalledTasks({ db: sc.db, tasks: sc.tasks, now, settings: sc.settings() }).catch((e) => {
+    console.error(`[stalled] wake of the stopped Tasks: ${String((e as Error)?.message ?? e)}`);
+    return [] as string[];
+  });
+  return [...due, ...stalled];
 };
 
 export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits">): void {

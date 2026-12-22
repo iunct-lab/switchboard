@@ -123,6 +123,25 @@ export class EventQueries extends TaskQueries {
   }
 
   /**
+   * The newest user message of a Task (the person's, or one the daemon handed over): its text and when it was written;
+   * null when none. The predicate is the partial index's (`events_user_say`), so this reads one row.
+   */
+  lastUserMessage(taskId: string): { text: string; ts: number } | null {
+    const r = this.sqlite.query("SELECT json_extract(json, '$.text') AS text, ts FROM events WHERE task_id = ? AND substr(json, 1, 34) = '{\"t\":\"message.delta\",\"role\":\"user\"' ORDER BY seq DESC LIMIT 1").get(taskId) as { text: string | null; ts: number } | null;
+    return r ? { text: r.text ?? "", ts: r.ts } : null;
+  }
+
+  /**
+   * What was said to a Task, the stops it recorded and the ends of its turns, in the order they were written. The first two
+   * are read from their partial indexes; the turn ends have none of their own, so that part looks at every event of the Task.
+   */
+  turnLog(taskId: string): Array<{ ts: number; ev: Extract<AgentEvent, { t: "message.delta" | "stop.record" | "session.end" }> }> {
+    const part = (prefix: string) => `SELECT seq, ts, json FROM events WHERE task_id = ?1 AND substr(json, 1, ${prefix.length}) = '${prefix}'`;
+    const rows = this.sqlite.query(`${['{"t":"message.delta","role":"user"', '{"t":"stop.record",', '{"t":"session.end",'].map(part).join(" UNION ALL ")} ORDER BY seq`).all(taskId) as Array<{ ts: number; json: string }>;
+    return rows.map((r) => ({ ts: r.ts, ev: JSON.parse(r.json) }));
+  }
+
+  /**
    * The question tool's questions of the Task's last turn: those of the `question.ask` events between the last
    * `session.end` and the one before it, in order, with the seq of the last `session.end`; null when it never ended a
    * turn. Read from the events, so they outlive a restart of the daemon.

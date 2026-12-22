@@ -161,7 +161,7 @@ export function jobCommand(req: ResolvedJobRequest, idleS = 900, choice: { model
   // an outline: the daemon's own `ops-kit outline build` (the code this daemon runs), started in the daemon's folder (see `requestJob`) with the checkout
   // named by `--repo`. It counts with the Task's runner, read only, and writes its page into the job's folder (`out`); the runner's own memory-only slot is inside it.
   // Each runner call's usage goes to `--usage` (the job's folder), which the job's end books to the Task's ledger
-  if (req.kind === "outline") return { argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", req.cwd, ...(req.ref ? ["--ref", req.ref] : []), "--runner", req.runner, "--out", req.out, "--usage", req.usage, ...(req.attach ? ["--attach"] : []), ...(req.fresh ? ["--fresh"] : [])], tail: "" };
+  if (req.kind === "outline") return { argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", req.cwd, ...(req.ref ? ["--ref", req.ref] : []), "--runner", req.runner, "--out", req.out, "--usage", req.usage, ...(req.attach ? ["--attach"] : []), ...(req.fresh ? ["--fresh"] : []), ...(req.dups ? ["--dups"] : [])], tail: "" };
   // a review takes no heavy slot, only waits for the memory floor (the kit README, Heavy-process slots): local CI keeps its slot
   const head = ["ops-kit", "heavy", "--memory-only", "--name", `review ${req.runner}`, "--", "ops-kit", "idle-run", "--idle", String(idleS), "--"];
   // A reviewer may write tests in its checkout and run them, in a heavy slot (the note says where and how: review-note.ts).

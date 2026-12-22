@@ -42,10 +42,13 @@ export interface PbiProgress {
   closesOnAnswer: number | null;
 }
 
+/** Every child Task is closed (at least one), whatever the Project's Status says. */
+export const allTasksClosed = (tasks: PbiFacts["tasks"]): boolean => tasks.total > 0 && tasks.done === tasks.total;
+
 const BUILDING: ReadonlySet<string | null> = new Set(["In progress", "In review"]);
 
 export function pbiProgress(f: PbiFacts): PbiProgress {
-  const allDone = f.tasks.total > 0 && f.tasks.done === f.tasks.total;
+  const allDone = allTasksClosed(f.tasks);
   const started = f.pbi && BUILDING.has(f.status);
   // a question holds closing and counting it met, not the user's checks: those are asked beside the question
   const asked = started && (f.tasks.total === 0 || allDone) ? f.confirms.filter((n) => !f.decided.includes(n)) : [];

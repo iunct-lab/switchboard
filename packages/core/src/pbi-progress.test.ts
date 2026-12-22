@@ -38,7 +38,7 @@ describe("no PBI judgment written beside pbiProgress", () => {
   const FORMS = String.raw`tasks\??\.done ===|tasks\??\.done <|tasks\??\.total === 0|\.closed < .*\.total|\.total === 0 \|\|`;
   // One entry per place that may keep a form: file, the one line that must contain `has` (a second such line fails), and why.
   const ALLOWED: Array<{ file: string; has: string; why: string }> = [
-    { file: "packages/core/src/pbi-progress.ts", has: "const allDone =", why: "the rule itself" },
+    { file: "packages/core/src/pbi-progress.ts", has: "export const allTasksClosed =", why: "the rule itself" },
     { file: "packages/core/src/pbi-progress.ts", has: "(f.tasks.total === 0 || allDone)", why: "the rule itself: a PBI with no Tasks is asked its checks" },
     { file: "packages/core/src/backlog-pick.ts", has: "const isStalled =", why: "the in-progress row's 'stalled' (a Task is still open and nothing runs): which PBI to resume, not an answer about the PBI" },
     { file: "apps/web/src/inProgress.ts", has: "t(m.stoppedAllDone)", why: "the wording of a stopped row (every Task closed), shown beside the answers and deciding nothing" },

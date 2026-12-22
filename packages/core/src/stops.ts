@@ -444,6 +444,18 @@ export function openStops(records: StopRecord[]): StopRecord[] {
  */
 export function outcomeFromStops(records: StopRecord[], inTurn: boolean): TaskOutcome | null {
   if (!records.length) return null;
+  const open = unansweredOpenStops(records);
+  if (open.some(waitsOnPerson)) return "needs_action";
+  if (open.length) return "waits";
+  return inTurn ? "unknown" : "finished";
+}
+
+/**
+ * The newest record of each stop that is not `resolved` and not answered since it was last reported: the stops still
+ * open to the person's answer. Answered: the newest record brought the answer to this stop's earlier record, or the answer is not older than it. An answer
+ * carried over (the stop reported again, or a first stop at a place answered before: `recordStop` keeps the last answer, given to a stop with the same grant) is older.
+ */
+export function unansweredOpenStops(records: StopRecord[]): StopRecord[] {
   const latest = new Map<string, StopRecord>();
   const before = new Map<string, StopRecord>();
   for (const r of records) {
@@ -451,15 +463,17 @@ export function outcomeFromStops(records: StopRecord[], inTurn: boolean): TaskOu
     if (prev) before.set(r.id, prev);
     latest.set(r.id, r);
   }
-  // Answered: the newest record brought the answer to this stop's earlier record, or the answer is not older than it. An answer
-  // carried over (the stop reported again, or a first stop at a place answered before: `recordStop` keeps the last answer, given to a stop with the same grant) is older.
   const brought = (r: StopRecord) => before.has(r.id) && r.answer!.ref !== before.get(r.id)!.answer?.ref;
   const answered = (r: StopRecord) => !!r.answer && (brought(r) || r.answer.at >= r.at);
-  const open = [...latest.values()].filter((r) => r.state !== "resolved" && !answered(r));
-  const waitsOnPerson = (r: StopRecord) => (r.state === "waiting" || r.state === "exhausted") && (r.reason === "depends" ? !resumableDepends(r) : HUMAN_STOP_REASONS.has(r.reason) && r.conditions.length === 0);
-  if (open.some(waitsOnPerson)) return "needs_action";
-  if (open.length) return "waits";
-  return inTurn ? "unknown" : "finished";
+  return [...latest.values()].filter((r) => r.state !== "resolved" && !answered(r));
+}
+
+/**
+ * One open stop (from `unansweredOpenStops`) that waits for the person: a human reason, `waiting` / `exhausted`, with no
+ * condition to wait on; or a `depends` the app does not continue (`resumableDepends`).
+ */
+export function waitsOnPerson(r: StopRecord): boolean {
+  return (r.state === "waiting" || r.state === "exhausted") && (r.reason === "depends" ? !resumableDepends(r) : HUMAN_STOP_REASONS.has(r.reason) && r.conditions.length === 0);
 }
 
 const MAX_FENCE = 8_000;

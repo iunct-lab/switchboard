@@ -362,8 +362,8 @@ export const Settings = z.object({
    * (`seedNewHome`, written by main.ts).
    */
   developSelf: z.boolean().default(true),
-  /** 頼んだ仕事の終わりで、待ちを記録せずに止まった Task を続ける（`resumeUnwaitedJobs`）. false: a Task that stopped without a wait on its job stays stopped. */
-  jobEndResume: z.boolean().default(true),
+  /** 待ちの記録が無く、続ける当てのないまま止まった Task を見回りで 1 回起こす（`wakeStalledTasks`）. false: such a Task stays stopped. */
+  stalledResume: z.boolean().default(true),
   /** Start an investigation Task by itself on a new error (`autoInvestigate`). Off by default. */
   autoInvestigate: AutoInvestigate,
   /** Whether the implementation of a Ready PBI with one Task starts alternately under the drive process (p4-drive) and the pipeline (p0-pipeline), one each in turn. false: every start is the pipeline. Chosen in `startStage` only. */
@@ -505,7 +505,7 @@ export const SettingsPatch = z.object({
   hiddenModels: z.record(z.string(), z.array(z.string()).nullable()).nullable().optional(),
   shadowRunner: RunnerId.nullable().optional(),
   developSelf: z.boolean().nullable().optional(),
-  jobEndResume: z.boolean().nullable().optional(),
+  stalledResume: z.boolean().nullable().optional(),
   /** Only `enabled` can be sent: `since` and `seenAt` are set by the daemon. Turning it on sets `since` to now. */
   autoInvestigate: z.object({ enabled: z.boolean() }).strict().nullable().optional(),
   alternateDrive: z.boolean().nullable().optional(),

@@ -20,7 +20,7 @@ the job runs, so the session closes at the timeout like any other finished turn.
 ```bash
 ops-kit job request local-ci <PR> [--cwd <dir>] [--fixtures <dir>] [--local] [--change]
 ops-kit job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter|exhaust|confirm] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
-ops-kit job request outline [--ref <tag|sha>] [--attach] [--fresh] [--cwd <dir>]
+ops-kit job request outline [--ref <tag|sha>] [--attach] [--fresh] [--dups] [--cwd <dir>]
 ops-kit job request test-changed [--cwd <dir>]
 ops-kit job list [--json]
 ```

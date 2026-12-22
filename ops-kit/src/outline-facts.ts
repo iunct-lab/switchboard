@@ -276,7 +276,12 @@ export function unitKey(version: string, ask: Ask, fileText: string): string {
 
 /** The version of the fixed instructions of one kind of unit: the hash of the prompt files that kind reads. */
 export function factsPromptVersion(ask: Ask, dir = PROMPT_DIR): string {
-  return sha256(canonicalJson(Object.fromEntries(FACT_PROMPTS[ask].map((f) => [f, readFileSync(join(dir, f), "utf8")])))).slice(0, 12);
+  return promptFilesVersion(FACT_PROMPTS[ask], dir);
+}
+
+/** The version of a set of fixed instructions: the hash of their names and texts. */
+export function promptFilesVersion(files: string[], dir = PROMPT_DIR): string {
+  return sha256(canonicalJson(Object.fromEntries(files.map((f) => [f, readFileSync(join(dir, f), "utf8")])))).slice(0, 12);
 }
 
 /**

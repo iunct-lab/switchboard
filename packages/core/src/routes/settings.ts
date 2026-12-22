@@ -146,7 +146,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
         if (data.maxRunners !== undefined) next.maxRunners = data.maxRunners;
         if (data.eventsArchiveDays !== undefined) next.eventsArchiveDays = data.eventsArchiveDays;
         if (data.developSelf !== undefined) next.developSelf = data.developSelf;
-        if (data.jobEndResume !== undefined) next.jobEndResume = data.jobEndResume;
+        if (data.stalledResume !== undefined) next.stalledResume = data.stalledResume;
         // Switched on from off: only errors from now on count (`since`), and the place the daemon has read to starts over. A PATCH
         // that keeps it on leaves `since` as it was.
         if (data.autoInvestigate !== undefined) {

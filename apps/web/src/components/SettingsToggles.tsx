@@ -15,15 +15,15 @@ export function AlternateDriveToggle({ checked, disabled, onChange }: { checked:
   );
 }
 
-/** 「待ちを記録せずに止まった Task を、頼んだ仕事の終わりで続ける」: on = a Task that stopped without a wait on a job it asked for gets the job's result when the job ends (the stage Issue must be open). */
-export function JobEndResumeToggle({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (jobEndResume: boolean) => void }) {
+/** 「止まったままの Task を、状況を添えて 1 回起こす」: on = a Task that stopped with work open and nothing that wakes it gets one turn from the daemon's sweep; a second stall goes to the person. */
+export function StalledResumeToggle({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (stalledResume: boolean) => void }) {
   return (
     <>
       <label className="hint toggle">
         <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-        {t(settings.jobEndResumeToggle)}
+        {t(settings.stalledResumeToggle)}
       </label>
-      <div className="muted">{t(settings.jobEndResumeHint)}</div>
+      <div className="muted">{t(settings.stalledResumeHint)}</div>
     </>
   );
 }

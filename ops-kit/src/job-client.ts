@@ -23,9 +23,10 @@ export const JOB_USAGE = `  job request local-ci <PR> [--cwd <dir>] [--fixtures 
       アプリは --prompt の指示の後ろに、レビューするランナーの動き方（読み取り専用のサンドボックス / plan モード）の文を足して渡す
       request は仕事の id を job#<id> の 1 行で出し、続けて止まりの記録（アプリが Task に渡す止まりの報告の書式）に書く JSON の例を出す。待たずにそれを書いてターンを終えると、
       仕事が終わったときにアプリが結果の要約を添えて Task を再開する。--cwd の既定は今の作業フォルダ（Task のリポジトリの checkout）
-  job request outline [--ref <tag|sha>] [--attach] [--fresh] [--cwd <dir>]
+  job request outline [--ref <tag|sha>] [--attach] [--fresh] [--dups] [--cwd <dir>]
       アプリに全体像（ops-kit outline build。版の数え上げと HTML）を仕事として頼む。ランナーは Task のランナー（claude か codex）で、読み取りだけ。--ref を省けば最新の Release のタグ
       --attach は --ref がタグのとき、その Release に HTML を添付する（Release は作らず、ノートも変えない。同じ名前の添付は置き換える）。--fresh は範囲を全部数え直す。HTML は仕事のフォルダの outline.html に出る
+      --dups は HTML を書いた後に、二重の組（同じ事実を出すアウトプット、同じことを決める設定）を作って確かめる（起票はしない。起票は仕事の後の ops-kit outline file-dups）
       数え上げは数分から 45 分かかるので、request の出力と待ち方は local-ci と同じ
   job request test-changed [--cwd <dir>]
       アプリに変更に関係するテストを仕事として頼む。アプリが checkout の設定の changedTests（ops.config.json、無ければワークスペースの保存した設定）を、その checkout で回す（依頼はコマンドを運ばない。changedTests が無い checkout は断られる）
@@ -84,6 +85,8 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
       if (attach) args.splice(args.indexOf("--attach"), 1);
       const fresh = args.includes("--fresh");
       if (fresh) args.splice(args.indexOf("--fresh"), 1);
+      const dups = args.includes("--dups");
+      if (dups) args.splice(args.indexOf("--dups"), 1);
       const local = args.includes("--local");
       if (local) args.splice(args.indexOf("--local"), 1);
       const change = args.includes("--change");
@@ -93,7 +96,7 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
       const noPr = kind === "tag-ci" || kind === "outline" || kind === "test-changed";
       const pr = noPr ? 0 : Number(prArg);
       if (noPr ? prArg !== undefined || extra.length : !Number.isInteger(pr) || pr <= 0 || extra.length) throw new Usage(`使い方:\n${JOB_USAGE}`);
-      if ((ref !== undefined || attach || fresh) && kind !== "outline") throw new Usage("--ref / --attach / --fresh は outline のときだけ渡します");
+      if ((ref !== undefined || attach || fresh || dups) && kind !== "outline") throw new Usage("--ref / --attach / --fresh / --dups は outline のときだけ渡します");
       if (!env.OPS_KIT_TASK_ID) throw new BacklogUnknown("job: Task の id がありません（OPS_KIT_TASK_ID。アプリの Task の中で実行してください）");
       let body: Record<string, unknown>;
       if (kind === "local-ci") {
@@ -101,9 +104,9 @@ export async function runJob(argv: string[], env: Record<string, string | undefi
         if (fixtures !== undefined && !isAbsolute(fixtures)) throw new Usage(`--fixtures は絶対パスで渡してください: ${fixtures}`);
         body = { kind, taskId: env.OPS_KIT_TASK_ID, pr, cwd, ...(fixtures !== undefined && { fixtures }), ...(local && { local }), ...(change && { change }) };
       } else if (kind === "outline") {
-        if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local || change) throw new Usage("outline は --ref / --attach / --fresh / --cwd だけを取ります");
+        if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local || change) throw new Usage("outline は --ref / --attach / --fresh / --dups / --cwd だけを取ります");
         if (attach && ref === undefined) throw new Usage("--attach は --ref <タグ> と一緒に渡します");
-        body = { kind, taskId: env.OPS_KIT_TASK_ID, cwd, ...(ref !== undefined && { ref }), ...(attach && { attach }), ...(fresh && { fresh }) };
+        body = { kind, taskId: env.OPS_KIT_TASK_ID, cwd, ...(ref !== undefined && { ref }), ...(attach && { attach }), ...(fresh && { fresh }), ...(dups && { dups }) };
       } else if (kind === "tag-ci") {
         if (runner || prompt || outFile || why || kindsArg !== undefined || fixtures !== undefined || local || change) throw new Usage("tag-ci は --cwd だけを取ります");
         body = { kind, taskId: env.OPS_KIT_TASK_ID, cwd };
