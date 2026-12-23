@@ -102,14 +102,17 @@ export class LedgerQueries extends IssueWorkQueries {
     const weekTs = now - days * 24 * 3600 * 1000;
     return this.sqlite
       .query(
-        // a row whose Task is gone is left out, except the unnamed rows (`UNNAMED_TASK_ID`: a run no Task can be named for), which are one line
-        `SELECT l.task_id AS taskId, COALESCE(t.title, 'アプリが名指せない起動') AS title, COALESCE(t.runner, MAX(l.runner)) AS runner, COALESCE(t.origin, 'switchboard') AS origin, MAX(l.model) AS model, SUM(l.cost_usd) AS costUsd, SUM(l.billed_usd) AS billedUsd,
+        // a row whose Task is gone is left out, except the unnamed rows (`UNNAMED_TASK_ID`: a run no Task can be named for), which are one line.
+        // That line is listed whatever its cost rank: its models are often unpriced, so its cost is small next to the tokens it stands for
+        `WITH grouped AS (SELECT l.task_id AS taskId, COALESCE(t.title, 'アプリが名指せない起動') AS title, COALESCE(t.runner, MAX(l.runner)) AS runner, COALESCE(t.origin, 'switchboard') AS origin, MAX(l.model) AS model, SUM(l.cost_usd) AS costUsd, SUM(l.billed_usd) AS billedUsd,
                 SUM(l.input_tokens + l.output_tokens + l.cache_read + l.cache_write) AS tokens, MAX(l.source = 'unpriced') AS unpriced, MAX(l.source = 'estimated') AS estimated, MAX(l.ts) AS lastTs
-         FROM ledger l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.ts >= ?1 AND (t.id IS NOT NULL OR l.task_id = '${UNNAMED_TASK_ID}') AND (?3 IS NULL OR l.billing = ?3) GROUP BY l.task_id ORDER BY costUsd DESC LIMIT ?2`,
+         FROM ledger l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.ts >= ?1 AND (t.id IS NOT NULL OR l.task_id = '${UNNAMED_TASK_ID}') AND (?3 IS NULL OR l.billing = ?3) GROUP BY l.task_id),
+         ranked AS (SELECT *, ROW_NUMBER() OVER (ORDER BY costUsd DESC) AS rank FROM grouped)
+         SELECT * FROM ranked WHERE rank <= ?2 OR taskId = '${UNNAMED_TASK_ID}' ORDER BY rank`,
       )
       .all(weekTs, limit, billing ?? null)
       .map((r) => {
-        const x = r as Omit<LedgerTaskRow, "unpriced" | "estimated"> & { unpriced: number; estimated: number };
+        const { rank, ...x } = r as Omit<LedgerTaskRow, "unpriced" | "estimated"> & { unpriced: number; estimated: number; rank: number };
         return { ...x, unpriced: x.unpriced === 1, estimated: x.estimated === 1 };
       });
   }

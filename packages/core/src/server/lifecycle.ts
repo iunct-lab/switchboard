@@ -178,7 +178,7 @@ export const resumeDueWaits = async (sc: Pick<ServerContextInit, "db" | "tasks" 
   return [...due, ...stalled];
 };
 
-export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits">): void {
+export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "startRequestTask" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits">): void {
   // The stop command is this daemon's alone: runners, terminal shells and what they start must not inherit it. A
   // scratch daemon a Task boots with `loadConfig({ ...process.env, … })` would otherwise count only its own empty
   // database, and 20 minutes later stop the host under the Tasks this daemon is running.

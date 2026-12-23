@@ -35,9 +35,10 @@ export interface LoggedResponse {
  * gives (one walk per scan). `read(path, from, state)` returns the responses in the complete lines from byte offset
  * `from` on, the offset after the last complete line read, and the state to pass the next time (an opaque string the
  * reader owns: it carries what a line needs from the lines before, such as the session metadata or the last message id).
+ * `session` = the session the file's responses belong to, when its path alone says so (absent = it does not).
  * A file that cannot be read rejects; a line that does not parse is skipped.
  */
 export interface UsageLogReader {
-  files(dir: string): Array<{ path: string; size: number; mtimeMs: number }>;
+  files(dir: string): Array<{ path: string; size: number; mtimeMs: number; session?: string }>;
   read(path: string, from: number, state: string): { responses: LoggedResponse[]; offset: number; state: string };
 }

@@ -59,9 +59,12 @@ CREATE INDEX IF NOT EXISTS tasks_status ON tasks (status);
 CREATE TABLE IF NOT EXISTS check_runs (
   task_id TEXT PRIMARY KEY, ok INTEGER NOT NULL, json TEXT NOT NULL, ts INTEGER NOT NULL
 );
--- usage_log_files: the runner's own record files read for the ledger (migration 0084): how far each has been read, and its size and state when it was last read
+-- usage_log_files: the runner's own record files read for the ledger (migration 0084): how far each has been read, and its size and state when it was last read.
+-- The rest (migration 0086) is what the file holds, summed by the scan: whole = 1 when it was read from position 0 and holds one session only; mtime = its last write as of the last listing that had something to read
 CREATE TABLE IF NOT EXISTS usage_log_files (
-  path TEXT PRIMARY KEY, runner TEXT NOT NULL, offset INTEGER NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL DEFAULT '', scanned_at INTEGER NOT NULL
+  path TEXT PRIMARY KEY, runner TEXT NOT NULL, offset INTEGER NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL DEFAULT '', scanned_at INTEGER NOT NULL,
+  whole INTEGER NOT NULL DEFAULT 0, mtime INTEGER, session TEXT, first_ts INTEGER, last_ts INTEGER,
+  input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read INTEGER NOT NULL DEFAULT 0, cache_write INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS history_imports (
   session_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, path TEXT NOT NULL, offset INTEGER NOT NULL,

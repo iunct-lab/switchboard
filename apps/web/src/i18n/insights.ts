@@ -89,6 +89,22 @@ export const insights = msgs({
   },
   fromSettings: { ja: "設定", en: "Settings" },
 
+  // LedgerSessions.tsx
+  sessionsHeading: { ja: "即時の書き込みとランナーの記録の差", en: "Live writes vs the runner's records" },
+  sessionsCompared: { ja: "比べた {compared} セッションのうち、差あり {differing}", en: "Sessions compared: {compared}, differing: {differing}" },
+  sessionsMoreLive: { ja: "即時が多い（＋）: 記録に載らない付随の呼び出し（会話の圧縮など）", en: "Live is larger (+): side calls the records do not hold (compaction and the like)" },
+  sessionsMoreLog: { ja: "記録が多い（−）: 即時の書き込みの漏れ", en: "Records are larger (−): usage the live writes missed" },
+  sessionsCacheRead: { ja: "キャッシュ\u200b読み", en: "Cache read" },
+  sessionsCacheWrite: { ja: "キャッシュ\u200b書き", en: "Cache write" },
+  sessionsJob: { ja: "仕事", en: "job" },
+  sessionsPicked: { ja: "拾い済み", en: "picked up" },
+  sessionsUnnamed: { ja: "アプリが名指せない起動", en: "A run the app cannot name" },
+  sessionsNote: {
+    ja: "各欄は 差、その下に 即時 / 記録。差のあるもの 50 件と、差 0 の新しいもの 50 件まで。",
+    en: "Each cell: the difference, then live / records. Up to 50 differing sessions and the 50 newest without a difference.",
+  },
+  sessionsSkipped: { ja: "比べていない: 記録が無い {noRecord}・読み取り待ち {pending}・記録を途中から読んだ {partial}", en: "Not compared: no record {noRecord}, not read yet {pending}, record read from partway {partial}" },
+
   // Ops.tsx
   opsHeading: { ja: "運用", en: "Operations" },
   daemonStops: { ja: "デーモンの停止", en: "Daemon stops" },

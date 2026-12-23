@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { LoggedResponse, RunnerId } from "@switchboard/protocol";
 import { APP_JOB_TASK, PricingTable, UNNAMED_TASK_ID } from "@switchboard/protocol";
 import { Db } from "./db.ts";
-import { attributeCwd, attributionContext, bookLoggedResponses, type AttributionContext } from "./usage-log.ts";
+import type { LedgerSessionRows, LoggedSessionTotals } from "./db/usage-log.ts";
+import { attributeCwd, attributionContext, bookLoggedResponses, compareSessions, type AttributionContext, type CompareOptions } from "./usage-log.ts";
 import { readBuiltinModel } from "./model-id.ts";
 
 let dir: string;
@@ -194,4 +195,88 @@ test("a response on this machine is not attributed to a work machine's Task with
   rawTask("local", repo, 100);
   rawTask("remote", repo, 200, "pc1");
   expect(attributeCwd({ runner: "claude", session: "x", cwd: repo, ts: 300 }, attributionContext(db, join(dir, "jobs")))).toBe("local");
+});
+
+// the two sides of one session, as the queries of db/usage-log.ts give them: the app's rows and the records' totals
+const tokens = (input: number, output = 0, cacheRead = 0, cacheWrite = 0) => ({ input, output, cacheRead, cacheWrite });
+const liveSide = (session: string, o: Partial<LedgerSessionRows> = {}): LedgerSessionRows => ({ runner: "claude", session, taskId: "t", title: "T", job: false, live: tokens(10, 2, 3, 4), liveTs: 500, pickedTokens: 0, lastTs: 500, ...o });
+const logSide = (session: string, o: Partial<LoggedSessionTotals> = {}): LoggedSessionTotals => ({ runner: "claude", session, log: tokens(10, 2, 3, 4), firstTs: 200, lastTs: 400, whole: true, read: true, ...o });
+const compareWith: CompareOptions = { from: 100, since: 100, scannedAt: 1_000, owned: () => false, unnamed: [], slack: 10, limit: 50 };
+
+test("compareSessions: the differing sessions come first, the largest difference first, then the equal ones newest first", () => {
+  const got = compareSessions(
+    [liveSide("same-old", { lastTs: 450, liveTs: 450 }), liveSide("same-new"), liveSide("app-more", { live: tokens(15, 2, 3, 4) }), liveSide("log-more", { pickedTokens: 7 })],
+    // the last one only in the records: the app wrote nothing of it
+    [logSide("same-old"), logSide("same-new"), logSide("app-more"), logSide("log-more", { log: tokens(10, 2, 3, 104) }), logSide("log-only", { log: tokens(1) })],
+    compareWith,
+  );
+  expect(got.rows.map((r) => r.session)).toEqual(["log-more", "app-more", "log-only", "same-new", "same-old"]);
+  expect([got.compared, got.differing]).toEqual([5, 3]);
+  expect(got.skipped).toEqual({ noRecord: 0, pending: 0, partial: 0 });
+  expect(got.rows[0]).toEqual({ runner: "claude", session: "log-more", taskId: "t", title: "T", job: false, live: tokens(10, 2, 3, 4), log: tokens(10, 2, 3, 104), pickedTokens: 7, lastTs: 500 });
+  expect(got.rows[2]).toMatchObject({ taskId: null, title: null, live: tokens(0), log: tokens(1), lastTs: 400 });
+  // the two caps are apart; the counts are of all of them
+  const capped = compareSessions([liveSide("a"), liveSide("b")], [logSide("a"), logSide("b"), logSide("c", { log: tokens(1) }), logSide("d", { log: tokens(2) })], { ...compareWith, limit: 1 });
+  expect(capped.rows.map((r) => r.session)).toEqual(["d", "a"]);
+  expect([capped.compared, capped.differing]).toEqual([4, 2]);
+});
+
+test("compareSessions: differences the rows taken from the records explain come after the others, however large", () => {
+  const got = compareSessions(
+    [
+      liveSide("taken", { live: tokens(0), liveTs: null, pickedTokens: 1_000 }),
+      liveSide("app-more", { live: tokens(11, 2, 3, 4) }),
+      liveSide("part-taken", { live: tokens(0), pickedTokens: 4 }),
+      // one count each way: the taken tokens cover the records' side, not the app's
+      liveSide("both-ways", { live: tokens(12, 0, 3, 4), pickedTokens: 2 }),
+    ],
+    [logSide("taken", { log: tokens(1_000) }), logSide("app-more"), logSide("part-taken", { log: tokens(5) }), logSide("both-ways")],
+    { ...compareWith, limit: 3 },
+  );
+  expect(got.rows.map((r) => r.session)).toEqual(["part-taken", "both-ways", "app-more"]);
+  expect(got.differing).toBe(4);
+});
+
+test("compareSessions: a session with no record, not read yet, or not read from its start is counted, not listed", () => {
+  const got = compareSessions(
+    [
+      liveSide("no-record"),
+      liveSide("no-response"),
+      liveSide("no-record-owned"),
+      liveSide("no-record-newer-than-scan", { liveTs: 1_001, lastTs: 1_001 }),
+      liveSide("owned"),
+      liveSide("newer-than-scan", { liveTs: 1_001, lastTs: 1_001 }),
+      liveSide("unread"),
+      liveSide("part-read"),
+      liveSide("older-than-scan"),
+      liveSide("out-of-period", { liveTs: 99, lastTs: 99 }),
+    ],
+    [
+      logSide("no-response", { log: tokens(0), firstTs: null, lastTs: null }),
+      logSide("owned"),
+      logSide("newer-than-scan"),
+      logSide("unread", { read: false }),
+      logSide("part-read", { whole: false }),
+      logSide("older-than-scan", { firstTs: 99 }),
+    ],
+    { ...compareWith, owned: (_runner, session) => session.endsWith("owned") },
+  );
+  expect(got).toEqual({ rows: [], compared: 0, differing: 0, skipped: { noRecord: 2, pending: 5, partial: 2 } });
+});
+
+test("compareSessions: an unread file of no known session holds back its runner's sessions active when it was last written, and no other", () => {
+  const list = (mtime: number | null, runner: RunnerId = "claude") =>
+    // records 200..400, the app's row at 500, 10 ms of slack; the other session is over before
+    compareSessions([liveSide("at"), liveSide("before", { liveTs: 160, lastTs: 160 })], [logSide("at"), logSide("before", { firstTs: 150, lastTs: 160 })], { ...compareWith, unnamed: [{ runner, mtime }] });
+  for (const mtime of [200, 510]) expect(list(mtime)).toMatchObject({ rows: [{ session: "before" }], skipped: { pending: 1 } });
+  for (const mtime of [199, 511]) expect(list(mtime)).toMatchObject({ compared: 2, skipped: { pending: 0 } });
+  expect(list(300, "codex").compared).toBe(2);
+  expect(list(null).skipped.pending).toBe(2);
+});
+
+test("a session of an unpriced model has every response booked: its own rows from the records do not count as the app's", () => {
+  const ctx = attributionContext(db, join(dir, "jobs"));
+  const got = book([1, 2, 3].map((n) => response({ session: "s-unpriced", responseId: `u${n}`, model: "model-nobody-priced" })), ctx);
+  expect(got.booked).toBe(3);
+  expect(rows().map((r) => r.source)).toEqual(["unpriced", "unpriced", "unpriced"]);
 });

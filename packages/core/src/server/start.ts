@@ -110,11 +110,12 @@ export const startMetaTask = async (sc: Pick<ServerContext, "metaWorkspace" | "s
 export const upstreamFor = (sc: Pick<ServerContext, "originRepoOf">, ws: Workspace, text: string) => upstreamRequest({ repo: sc.originRepoOf(ws.path), text });
 
 /**
- * A request Task (request-to-backlog): the feedback button's 要望 and a throwaway app used on enough days.
+ * A request Task (request-to-backlog): the feedback button's 要望, and what Switchboard files by itself (`auto`: a throwaway
+ * app used on enough days, or a check that names itself with `what`).
  * `workspaceId` files it in that workspace's repository, as its backlog stage buttons act there; omitted = the meta.
  * An artifact source must name a known artifact; its 出典 gets the Task it came from and where its copy is.
  */
-export const startRequestTask = async (sc: Pick<ServerContext, "metaWorkspace" | "db" | "backlogReads" | "upstreamFor" | "artifacts" | "startMetaTask">, input: { text: string; screen?: string; attachmentIds?: string[]; workspaceId?: string; source?: FeedbackInput["source"]; auto?: boolean }): Promise<{ task: Task } | { upstream: { url: string | null; text: string } } | { error: string; status: number }> => {
+export const startRequestTask = async (sc: Pick<ServerContext, "metaWorkspace" | "db" | "backlogReads" | "upstreamFor" | "artifacts" | "startMetaTask">, input: { text: string; screen?: string; attachmentIds?: string[]; workspaceId?: string; source?: FeedbackInput["source"]; auto?: boolean | { what: string } }): Promise<{ task: Task } | { upstream: { url: string | null; text: string } } | { error: string; status: number }> => {
   const meta = sc.metaWorkspace();
   if (!meta) return { error: "meta workspace がありません", status: 409 };
   const ws = input.workspaceId ? sc.db.getWorkspace(input.workspaceId) : meta;

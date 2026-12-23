@@ -172,6 +172,8 @@ describe("claude usage log (session records → LoggedResponse)", () => {
     expect(listed).toContain(`-work-app/${PARENT}/subagents/agent-abc123.jsonl`);
     expect(listed).toContain(`-work-app/${PARENT}/subagents/workflows/wf_abc/agent-wf.jsonl`);
     expect(listed.every((p) => p.endsWith(".jsonl"))).toBe(true);
+    // the path says whose they are, so an unreadable file is still known: a subagent's is the folder's session
+    for (const f of claudeUsageLog.files(projects)) expect(f.path.slice(projects.length + 1).split(/[/.]/)[1]).toBe(f.session!);
     expect(claudeUsageLog.files(join(root, "missing"))).toEqual([]);
   });
 });

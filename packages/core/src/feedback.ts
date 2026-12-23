@@ -16,11 +16,12 @@ function sourceLine(source: FeedbackSource): string {
  * The request goes in as the user wrote it, for the agent to tidy without changing its intent; a longer fence keeps backticks in a report inside the block.
  * `other` = the request is for another registered workspace's repository: the Task runs there and files it in that
  * repository and its Project, reading the skills as a backlog stage Task on that workspace does.
- * `auto` = Switchboard filed it by itself (a throwaway app read on enough days), not the person through the button.
+ * `auto` = Switchboard filed it by itself, not the person through the button: `true` for a throwaway app read on enough
+ * days, `{ what }` for a check that names what it looked at.
  * The Task files Issues and merges nothing, so it is told nothing about PRs, the merge gate or release tags; `runner`
  * = the one it starts on (where its skills are).
  */
-export function buildFeedbackPrompt({ text, when, screen, other, local, source, auto, runner = "claude" }: { text: string; when: Date; screen?: string; other?: OtherRepo; local?: boolean; source?: FeedbackSource; auto?: boolean; runner?: RunnerId }): string {
+export function buildFeedbackPrompt({ text, when, screen, other, local, source, auto, runner = "claude" }: { text: string; when: Date; screen?: string; other?: OtherRepo; local?: boolean; source?: FeedbackSource; auto?: boolean | { what: string }; runner?: RunnerId }): string {
   const fence = "`".repeat(Math.max(4, ...Array.from(text.matchAll(/`+/g), (m) => m[0].length + 1)));
   // a workspace whose backlog is kept in Switchboard only: the Issues are made there, not in the GitHub repository
   const where = local
@@ -43,7 +44,7 @@ ${text}
 ${fence}
 
 ## 出典
-${auto ? "- 誰の言葉: 定期の検査（使い捨てアプリが使われた日数から Switchboard が起こした）\n自動" : "- 誰の言葉: 利用者\nフィードバックボタン"}、${when.toISOString()}${screen ? `\n画面: ${screen.replace(/\s+/g, " ").trim()}` : ""}${source ? `\n${sourceLine(source)}` : ""}`;
+${auto ? `- 誰の言葉: 定期の検査（${auto === true ? "使い捨てアプリが使われた日数" : auto.what}から Switchboard が起こした）\n自動` : "- 誰の言葉: 利用者\nフィードバックボタン"}、${when.toISOString()}${screen ? `\n画面: ${screen.replace(/\s+/g, " ").trim()}` : ""}${source ? `\n${sourceLine(source)}` : ""}`;
 }
 
 /** Text the person typed, as data in a prompt: a `text` fence longer than any run of backticks in it, so the text cannot close it. */

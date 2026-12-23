@@ -94,7 +94,7 @@ test("sessionHasLiveRow: only a row the app wrote counts; a reader's row (source
 
 test("usage log files: a file's position is saved, read back, listed, and forgotten", () => {
   const db = new Db(join(dir, "switchboard.db"));
-  const file = { path: "/x/a.jsonl", runner: "claude" as const, offset: 10, size: 10, state: "", scannedAt: 5 };
+  const file = { path: "/x/a.jsonl", runner: "claude" as const, offset: 10, size: 10, state: "", scannedAt: 5, whole: true, mtime: 3, session: "s", firstTs: 1, lastTs: 2, totals: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } };
   db.saveUsageLogFile(file);
   db.saveUsageLogFile({ ...file, offset: 20, size: 30, state: "s", scannedAt: 6 });
   expect(db.usageLogFile("/x/a.jsonl")).toEqual({ ...file, offset: 20, size: 30, state: "s", scannedAt: 6 });

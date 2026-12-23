@@ -3,6 +3,7 @@ import { UNNAMED_TASK_ID, type LedgerBilling, type LedgerDaily, type LedgerModel
 import { api } from "../api/index.ts";
 import { accountMark, quotaAsOf, quotaByRunner, quotaStale, resetLabel, windowLabel } from "../quota.ts";
 import { countLabel, fmtMedianDuration, runnerRows } from "../runnerStats.ts";
+import { LedgerSessions } from "./LedgerSessions.tsx";
 import { fmtUsd, OriginTag, pct, RunnerPill } from "./ui.tsx";
 import { jstDay } from "../time.ts";
 import { billingChoices, billingLabel, billingRows, costMark, ledgerReadKey, modelRowKey, rowsFor, type ReadFor } from "../ledgerBilling.ts";
@@ -337,6 +338,8 @@ export function Ledger(props: { ledger: LedgerSummary | null; runners: RunnerInf
           <LedgerTaskLine key={row.taskId} row={row} onOpenTask={props.onOpenTask} />
         ))}
       </section>
+
+      <LedgerSessions days={days} onOpenTask={props.onOpenTask} />
 
       <section className="card">
         <div className="row head">

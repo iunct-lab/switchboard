@@ -62,6 +62,7 @@ test("artifact: the 出典 names the throwaway app, its Task and where its copy 
   const p = buildFeedbackPrompt({ text: "使い捨てアプリ「ボード」を一般機能にしたい。", when, screen: "Task「t」(task_9)", source });
   expect(p).toEndWith("\n画面: Task「t」(task_9)\n使い捨てアプリから: 成果物 art_1（Task task_9）、写し ~/.switchboard/artifacts/task_9/art_1/");
   expect(p).toContain("## 出典\n- 誰の言葉: 利用者\nフィードバックボタン、2026-11-05T00:00:00.000Z");
+  expect(buildFeedbackPrompt({ text: "x", when, auto: { what: "ランナーの記録から拾った利用量" } })).toContain("## 出典\n- 誰の言葉: 定期の検査（ランナーの記録から拾った利用量から Switchboard が起こした）\n自動、");
   expect(buildFeedbackPrompt({ text: "x", when, source, auto: true })).toContain("## 出典\n- 誰の言葉: 定期の検査（使い捨てアプリが使われた日数から Switchboard が起こした）\n自動、2026-11-05T00:00:00.000Z\n使い捨てアプリから: 成果物 art_1");
 });
 
