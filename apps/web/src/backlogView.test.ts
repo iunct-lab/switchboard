@@ -251,3 +251,21 @@ describe("the header's scope", () => {
     expect(ids(cut.errors)).toEqual(["ws_b"]);
   });
 });
+
+describe("開いている / 閉じた", () => {
+  test("open by default; 閉じた leads the summary without the stage chips, and 元に戻す goes back to open", () => {
+    expect(DEFAULT_VIEW.state).toBe("open");
+    const closed = view({ state: "closed", stages: ["ready"], types: ["pbi"], query: "同期", layout: "board" });
+    expect(viewSummary(closed)).toBe("閉じた · PBI · 「同期」");
+    expect(viewSummary(view({ state: "closed", sort: "updated" }))).toBe("閉じた");
+    expect(resetView(closed)).toEqual({ ...DEFAULT_VIEW, layout: "board" });
+  });
+  test("閉じた alone is kept; a kept view without a state (or with an unknown one) is open and keeps its other conditions", () => {
+    const kept = memory();
+    saveView(kept, view({ state: "closed" }));
+    expect(loadView(kept).state).toBe("closed");
+    const { state: _, ...old } = view({ priorities: ["P1"], query: "同期", layout: "queue" });
+    expect(loadView(memory({ [VIEW_KEY]: JSON.stringify(old) }))).toEqual({ ...old, state: "open" });
+    expect(loadView(memory({ [VIEW_KEY]: JSON.stringify({ ...old, state: "?" }) }))).toEqual({ ...old, state: "open" });
+  });
+});

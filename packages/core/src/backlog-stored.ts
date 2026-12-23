@@ -3,7 +3,7 @@
  * (backlog-sync.ts) with the edits made here on top — the whole backlog (`readStoredBacklog`), one Issue, the records
  * the kit's tools read, and how each stands against GitHub (`syncOf`).
  */
-import { BacklogPullRequestData as PullSchema, type ProceedingQuestion } from "@switchboard/protocol";
+import { BacklogPullRequestData as PullSchema, taskLane, type ProceedingQuestion } from "@switchboard/protocol";
 import type { Backlog, BacklogAction, BacklogFetchState, BacklogHeldEdit, BacklogIssueData, BacklogIssueDetail, BacklogIssuePage, BacklogItem, ChangeLink, BacklogWaitingSubIssue, BacklogProjectItemData, BacklogPullRequestData, BacklogRecord, BacklogSource, BacklogSyncInfo, BacklogSyncState } from "@switchboard/protocol";
 import type { BacklogOperation, Db } from "./db.ts";
 import { bodyRevisionOf, conflictRevision, withoutMarker } from "./backlog-merge.ts";
@@ -17,7 +17,7 @@ import { rejectionsOf } from "./asks-rejected.ts";
 import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
 import { type BacklogWorkspace, localBacklogSource, syncsGithub, changesApart, changeSourceOf } from "./backlog-gh.ts";
 import { changeTasksOf } from "./change-tasks.ts";
-import { type RawBacklogIssue, FLOW_LABEL, confirmationsOf, toItem, derivedPbisOf } from "./backlog-item.ts";
+import { type RawBacklogIssue, FLOW_LABEL, confirmationsOf, toItem, derivedPbisOf, pullIssues } from "./backlog-item.ts";
 import { holder } from "../../../scripts/parallel-guard.ts";
 import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
@@ -180,7 +180,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
       const stored = storedIssues.get(r.externalId);
       readOf.set(r.remote.number, { externalId: r.externalId, fetchedAt: stored?.fetchedAt ?? null, fetchState: stored?.fetchState ?? "unfetched" });
     } else if (r.objectKind === "pull-request" && r.remote) {
-      targets.set(r.remote.number, { kind: "pr", state: r.remote.state, isDraft: r.remote.isDraft, labels: r.remote.labels, closes: r.remote.closes, mergeCommit: r.remote.mergeCommit, stateReason: null, confirmOnly: false });
+      targets.set(r.remote.number, { kind: "pr", state: r.remote.state, isDraft: r.remote.isDraft, labels: r.remote.labels, closes: pullIssues(r.remote), mergeCommit: r.remote.mergeCommit, stateReason: null, confirmOnly: false });
       pulls.push(r.remote);
     }
     else if (r.objectKind === "comment" && r.remote) {
@@ -333,7 +333,7 @@ export function withStageTask(db: Db, i: BacklogItem): BacklogItem {
     ...i,
     events: [...i.events, ...reviewed],
     lastWorkAt,
-    lastTask: t ? { id: t.id, status: t.status, statusAt: t.statusAt, createdAt: t.createdAt, updatedAt: t.updatedAt, action: t.stage?.action ?? null, outcome: t.outcome, reviewedAt: t.reviewedAt, resumeAt: t.resumeAt, started: t.runnerSessionId !== null } : null,
+    lastTask: t ? { id: t.id, status: t.status, statusAt: t.statusAt, createdAt: t.createdAt, updatedAt: t.updatedAt, action: t.stage?.action ?? null, outcome: t.outcome, reviewedAt: t.reviewedAt, resumeAt: t.resumeAt, started: t.runnerSessionId !== null, lane: taskLane(t, undefined, Date.now()) } : null,
     stopSummary: reduceStops(db.listStopRecords(db.stageTaskIds(i.workspaceId, i.number)), { newestTaskId: t?.id ?? null }),
   };
   // `autoHeld` is what this reads, so the stages are named as if the item were not held (`isUnblocked` reads it)
@@ -366,7 +366,7 @@ export function storedEnds(db: Db, ws: Pick<BacklogWorkspace, "id">): (n: number
 }
 
 /** Each stored Issue as shown, by number: one made here (sb:) with the number of one of GitHub's yields to GitHub's (as issueRecord). */
-function storedIssueStates(records: BacklogRecord[]): Map<number, BacklogIssueData> {
+export function storedIssueStates(records: BacklogRecord[]): Map<number, BacklogIssueData> {
   const heads = new Map<number, { value: BacklogIssueData; own: boolean }>();
   for (const rec of records) {
     const value = (shown(rec) ?? rec.local ?? rec.remote) as BacklogIssueData | null;

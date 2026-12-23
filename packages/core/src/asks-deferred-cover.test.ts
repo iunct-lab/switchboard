@@ -37,7 +37,7 @@ test("a stop with a merge grant is never deferred", () => {
     id: "s1", key: "ws_meta#5\u0000gh pr merge\u0000#7\u0000permission\u0000", work: { workspaceId: "ws_meta", issue: 5, taskId: "tk_5" }, op: "gh pr merge", target: "#7", reason: "permission", evidence: "merge-gate stop",
     safety: "unknown", count: 1, state: "waiting", firstAt: NOW - 3_600_000, lastAt: NOW - 3_600_000, contentAt: NOW - 3_600_000, lastAnswer: null, answered: false, grant: "PR #7 をマージしてよい", conditions: [], actions: [], changes: [], unchanged: false, next: "decide",
   };
-  const i = item({ stopSummary: [stop], waits: [{ kind: "issue", number: 9, open: true } as BacklogItem["waits"][number]], lastTask: { id: "tk_5", status: "done", statusAt: NOW, createdAt: NOW, updatedAt: NOW, action: "complete", outcome: "needs_action", reviewedAt: null, resumeAt: null, started: true } });
+  const i = item({ stopSummary: [stop], waits: [{ kind: "issue", number: 9, open: true } as BacklogItem["waits"][number]], lastTask: { id: "tk_5", status: "done", statusAt: NOW, createdAt: NOW, updatedAt: NOW, action: "complete", outcome: "needs_action", reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const } });
   const ask = withDeferred(dedupeAsks(asksFromBacklog([i], NOW)), {}).find((a) => a.kind === "stop")!;
   expect(ask.grant).toBe("PR #7 をマージしてよい");
   expect(ask.deferred).toBeNull();
@@ -52,7 +52,7 @@ test("a merge grant stop folded behind another stop of the same Task is not move
   const i = item({
     stopSummary: [stopOf({ id: "a", key: "ka", op: "ask", target: "x", reason: "input" }), stopOf({ id: "b", key: "kb", grant: "PR #7 をマージしてよい" })],
     waits: [{ kind: "issue", number: 9, open: true } as BacklogItem["waits"][number]],
-    lastTask: { id: "tk_5", status: "done", statusAt: NOW, createdAt: NOW, updatedAt: NOW, action: "complete", outcome: "needs_action", reviewedAt: null, resumeAt: null, started: true },
+    lastTask: { id: "tk_5", status: "done", statusAt: NOW, createdAt: NOW, updatedAt: NOW, action: "complete", outcome: "needs_action", reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const },
   });
   const before = asksFromBacklog([i], NOW);
   const stops = withDeferred(dedupeAsks(before), {}, before).filter((a) => a.kind === "stop");

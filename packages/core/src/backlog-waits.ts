@@ -36,7 +36,7 @@ export function waitsOf(comments: Comment[]): PbiWait | null {
 
 /**
  * What an Issue or PR a PBI waits for is now: its type, state (OPEN / CLOSED / MERGED), Draft, labels and, for
- * a PR, the Issues it closes (`[]` for an Issue).
+ * a PR, the Issues it belongs to (`pullIssues`; `[]` for an Issue).
  */
 export interface WaitTarget {
   kind: "issue" | "pr";

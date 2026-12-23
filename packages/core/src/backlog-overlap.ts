@@ -8,6 +8,7 @@ import { holder, judgeWithTurns, lastClaim, othersOf, pastPrs, STALE_HOURS, topW
 import { overlaps, pathsIn, turnPathsIn } from "../../../ops-kit/src/task-paths.ts";
 import { readdirSync } from "node:fs";
 import { type Comment, PBI_COMPLETE_MARK } from "./backlog-comments.ts";
+import { pullIssues } from "./backlog-item.ts";
 
 /**
  * What `pathsIn` answered, by the body and the names it read against: a pure function's result, so the same input is the
@@ -52,33 +53,16 @@ export function uncountedLine(items: BacklogItem[]): string[] {
   return [`返事待ちの相手は数えない: ${named.map((i) => `#${i.number}（${i.overlap!.uncounted.map((u) => `${u.ref}: ${u.path}`).join("・")}）`).join(" ")}`];
 }
 
-/**
- * One line per other work (`overlap.hits`' ref) that stops the given items, the one stopping the most PBIs first (a PBI counted once; the same
- * count in the order of `ref`): "<ref> が <n> 件を止めている（作業中 | 作業していない）". The queue's log says it so a person sees whom to wait for or free.
- */
-export function overlapHolderLines(items: BacklogItem[]): string[] {
-  const by = new Map<string, { pbis: Set<number>; working: boolean }>();
-  for (const i of items) for (const h of i.overlap?.hits ?? []) {
-    // a place ahead is no one's work under way: the 重なり line names the PBI waited for
-    if (h.turn !== undefined) continue;
-    const e = by.get(h.ref) ?? { pbis: new Set<number>(), working: false };
-    e.pbis.add(i.number);
-    e.working ||= h.working;
-    by.set(h.ref, e);
-  }
-  return [...by].sort(([a, x], [b, y]) => y.pbis.size - x.pbis.size || (a < b ? -1 : a > b ? 1 : 0)).map(([ref, e]) => `${ref} が ${e.pbis.size} 件を止めている（${e.working ? "作業中" : "作業していない"}）`);
-}
-
-/** Whether a line of `leftLines` is one of the overlap's: `overlapLine`'s or `overlapHolderLines`'. */
-export const isOverlapLine = (line: string) => /^(重なり|(?:Task|PR) #\d+ が \d+ 件を止めている|返事待ちの相手は数えない)/.test(line);
+/** Whether a line of `leftLines` is one of the overlap's: `overlapLine`'s or `uncountedLine`'s. */
+export const isOverlapLine = (line: string) => /^(重なり|返事待ちの相手は数えない)/.test(line);
 
 /** The overlap lines (`isOverlapLine`) of a `leftLines`, each under `head` (a workspace's name and a slot, as the log says it). */
 export const overlapLinesUnder = (head: string, lines: string[]): string[] => lines.filter(isOverlapLine).map((l) => `${head}${l}`);
 
 /**
  * Swap in `lines`, in place, the overlap lines this workspace and slot put in at the first read (`before`) for those of a
- * later read (`after`; both from `overlapLinesUnder`): after a firing's starts a holder's count and the 重なり lines are said as
- * the reread counts them, none left from the first read. One line is taken out for each of `before`, so a line another
+ * later read (`after`; both from `overlapLinesUnder`): after a firing's starts the 重なり lines are said as
+ * the reread has them, none left from the first read. One line is taken out for each of `before`, so a line another
  * workspace of the same name put in (the same text) stays; the head is no key, the name is not unique.
  */
 export function swapOverlapLines(lines: string[], before: string[], after: string[]): void {
@@ -112,7 +96,7 @@ export function overlapTurnOf(comments: Comment[]): OverlapTurn | null {
   return turn;
 }
 
-type StoredPull = { number: number; isDraft: boolean; labels: string[]; closes: number[]; updatedAt: string; files: string[] | null; state: string };
+type StoredPull = { number: number; isDraft: boolean; labels: string[]; closes: number[]; headRefName?: string | null; updatedAt: string; files: string[] | null; state: string };
 
 /** A Task the session of its PBI does not start: in review or done, or with an open PR of its own (what is left is the review and the merge). */
 const reviewOnly = (n: number, pulls: StoredPull[], statuses: Map<number, string | number | null>) =>
@@ -196,17 +180,19 @@ export function claimOn(opts: { commentsOf?: (n: number) => Comment[]; ended?: (
 }
 
 /**
- * The PBI that moves an overlap's other side forward, from the stored records only: `PR #n` = the parent of the first
- * Issue it closes (`closes`) that has one, `Task #m` = its parent. null = none found, or another kind of ref.
+ * The PBI that moves an overlap's other side forward, from the stored records only: `PR #n` = the first of the Issues it
+ * belongs to (`pullIssues`) that is a PBI or has a parent, `Task #m` = its parent. null = none found, or another kind of ref.
  */
 export function ownerPbiOf(ref: string, pulls: StoredPull[], issues: Map<number, BacklogIssueData>): number | null {
   const m = /^(PR|Task) #(\d+)$/.exec(ref);
   if (!m) return null;
   const n = Number(m[2]);
   if (m[1] === "Task") return issues.get(n)?.parent ?? null;
-  for (const c of pulls.find((p) => p.number === n)?.closes ?? []) {
-    const parent = issues.get(c)?.parent ?? null;
-    if (parent !== null) return parent;
+  const pull = pulls.find((p) => p.number === n);
+  for (const c of pull ? pullIssues(pull) : []) {
+    const i = issues.get(c);
+    const pbi = i?.labels.includes("type:pbi") ? c : (i?.parent ?? null);
+    if (pbi !== null) return pbi;
   }
   return null;
 }
@@ -305,14 +291,6 @@ export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIss
     const r = item ? judgeOf(item, turns, true) : null;
     if (!r || r.judged.some((j) => !j.blocking.length)) turns.push(...own);
   }
-  // whether a hit's other side is at work now: a Task = its PBI's stage Task runs (`active`), a PR = updated within
-  // STALE_HOURS (judge never lets an older one block); a place ahead is not work
-  const atWork = (h: { ref: string; updatedAt: string; turn?: number }) => {
-    if (h.turn !== undefined) return false;
-    if (h.ref.startsWith("PR #")) return now.getTime() - Date.parse(h.updatedAt) <= STALE_HOURS * 3600_000;
-    const parent = issues.get(Number(h.ref.slice("Task #".length)))?.parent ?? null;
-    return parent !== null && active(parent);
-  };
   for (const i of mine) {
     const r = judgeOf(i, turns);
     if (!r) continue;
@@ -321,7 +299,7 @@ export function withOverlap(items: BacklogItem[], issues: Map<number, BacklogIss
     const seen = new Set<string>();
     const hits = (go.length ? [] : judged.flatMap((j) => j.blocking))
       .filter((h) => !seen.has(`${h.ref} ${h.path}`) && !!seen.add(`${h.ref} ${h.path}`))
-      .map((h) => ({ ref: h.ref, path: h.path, working: atWork(h), pbi: h.turn !== undefined ? null : ownerPbiOf(h.ref, pulls, issues), ...(h.turn !== undefined ? { turn: h.turn } : {}) }));
+      .map((h) => ({ ref: h.ref, path: h.path, pbi: h.turn !== undefined ? null : ownerPbiOf(h.ref, pulls, issues), ...(h.turn !== undefined ? { turn: h.turn } : {}) }));
     const seenLost = new Set<string>();
     const lost = uncounted.filter((h) => !seenLost.has(`${h.ref} ${h.path}`) && !!seenLost.add(`${h.ref} ${h.path}`)).map((h) => ({ ref: h.ref, path: h.path, pbi: ownerPbiOf(h.ref, pulls, issues) }));
     i.overlap = hits.length || unknown.length || lost.length ? { hits, unknown: unknown.length ? unknown.map((n) => `PR #${n} の変更ファイルが記録に無い`).join("・") : null, uncounted: lost } : null;

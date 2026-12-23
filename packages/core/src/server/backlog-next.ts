@@ -9,7 +9,7 @@ import { allocationOf, sweepOrder, weekWindowStart } from "../allocation.ts";
 import { askWithdrawnPrereqs } from "../backlog-waits.ts";
 import { gateHeldIn, notGateHeld, onGateLine, GATE_LINE, plannedResumeIn, claimedIn, checksOnlyIn, checkingIn, flowShareHeldIn, maintenanceHeldIn, plannedResumeLine, checksOnlyLine, claimedLine, creatorHeldLine, checkingLine, unconfirmedLine, pickNext, dueSoonOf, replyWaitingIn, overlapIn, QUOTA_FULL, unchangedIn, heldIn, onHoldIn, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, allocationHeldLines, type AllocationHold, flowStopped, type FlowLimit } from "../backlog-pick.ts";
 import { storedFlowIssues, canStartStoredBacklog } from "../backlog-stored.ts";
-import { overlapLine, overlapHolderLines, overlapLinesUnder, swapOverlapLines, uncountedLine } from "../backlog-overlap.ts";
+import { overlapLine, overlapLinesUnder, swapOverlapLines, uncountedLine } from "../backlog-overlap.ts";
 import { SLOT_OF_ACTION, type Slot } from "../backlog-item.ts";
 import { approvalWindowLine } from "../approval-batch.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
@@ -74,7 +74,7 @@ export const leftLines = (_sc: unknown, items: BacklogItem[], slot: Slot, flow?:
   }
   // PBIs whose Tasks' files other work touches: left before a session starts only to find that out
   const overlapped = overlapIn(unheld.filter(notGateHeld(slot)), slot, undefined, flow, hold);
-  out.push(...overlapHolderLines(overlapped), ...overlapLine(overlapped));
+  out.push(...overlapLine(overlapped));
   // the other work a waiting PBI's places did not count: named for the Ready and in-progress items, started ones too, in the slot that starts them
   if (slot === "implement") out.push(...uncountedLine(unheld.filter((i) => i.stage === "ready" || i.stage === "in-progress")));
   out.push(...allocationHeldLines(unheld, slot, hold));

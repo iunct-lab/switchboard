@@ -1,4 +1,4 @@
-import type { AnswerPolicy, Artifact, Ask, AskAnswerKind, AskQuestion, AskBlocker, AskResume, AskPolicy, ApprovalRuleMatch, BacklogItem, EventEnvelope, PendingApproval, PolicySubject, ProceedingQuestion, StopSummary, Task, TaskStopMark, WaitPeers } from "@switchboard/protocol";
+import type { AnswerPolicy, Artifact, Ask, AskAnswerKind, AskQuestion, AskBlocker, AskResume, AskPolicy, ApprovalRuleMatch, BacklogItem, EventEnvelope, HolderOwner, PendingApproval, PolicySubject, ProceedingQuestion, StopSummary, Task, TaskStopMark, WaitPeers } from "@switchboard/protocol";
 import { CONSENT_CHARS } from "./merge-consent.ts";
 import { findGrantSentences } from "./merge-grants.ts";
 import { overWaits, personWait, taskLane, waitHeld } from "@switchboard/protocol";
@@ -369,14 +369,14 @@ const withPolicy = (a: Ask, subject: PolicySubject | null, confirmHit: ApprovalR
 
 /** The answer fields of a built question: what it takes, and nothing in the way or going on yet. */
 const noPolicy: AskPolicy = { scopes: [], note: null, defaults: null, applied: null, previous: null };
-export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], rejected: null as Ask["rejected"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, stall: null };
+export const unanswered = { questions: [] as AskQuestion[], grants: [] as Array<string | null>, grant: null, answers: [] as AskAnswerKind[], deferred: null as Ask["deferred"], rejected: null as Ask["rejected"], mockups: [] as Artifact[], place: null, blockers: [] as AskBlocker[], resume: null, subject: null, policy: noPolicy, unblocks: [] as Ask["unblocks"], waiting: [] as Ask["waiting"], priority: null, lastReply: null, holders: [] as Ask["holders"], stall: null };
 /** Fills `answers` once the rest is known. */
 const withAnswers = (a: Ask): Ask => ({ ...a, answers: answersOf(a) });
 
 const issueUrl = (i: BacklogItem, n: number) => i.url.replace(/\d+$/, String(n));
 
 /** The fields every question of a backlog item shares. */
-const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "rejected" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "stall"> => ({
+const base = (i: BacklogItem): Pick<Ask, "workspace" | "pbi" | "issue" | "task" | "choices" | "questions" | "grants" | "grant" | "recommendation" | "conditions" | "answers" | "deferred" | "rejected" | "mockups" | "place" | "blockers" | "resume" | "subject" | "policy" | "unblocks" | "waiting" | "priority" | "lastReply" | "holders" | "stall"> => ({
   ...unanswered,
   workspace: { id: i.workspaceId, name: i.workspaceName },
   pbi: { number: i.number, title: i.title, url: i.url },
@@ -458,9 +458,10 @@ function stopAsk(s: StopSummary, shared: Omit<Ask, "id" | "kind" | "needs" | "st
 /**
  * The questions of the backlog's items: their ## 判断待ち (held once a `## 保留` came after it), the criteria waiting on the
  * user's check, their waits and their stage Tasks' stops — each with what stands in the way of the item, and an
- * answered one with how it goes on. `approvalPending`: a tool approval of the item's stage Task is waiting.
+ * answered one with how it goes on. `approvalPending`: a tool approval of the item's stage Task is waiting. `holderOf`: the
+ * page of a PR or Issue a PBI waits for (`pr#N` / `issue#N`) and the Task that owns it (`Ask.holders`).
  */
-export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resumeFailures?: ResumeFailures; approvalPending?: (i: BacklogItem) => boolean; policy?: PolicyEnv; mockups?: MockupsOf; startedBy?: (workspaceId: string, pbi: number) => string | null; lastReply?: (taskId: string) => string | null; summaryAsk?: (taskId: string) => SummaryAsk | null; taskOf?: (id: string) => Task | null } = {}): Ask[] {
+export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resumeFailures?: ResumeFailures; approvalPending?: (i: BacklogItem) => boolean; policy?: PolicyEnv; mockups?: MockupsOf; startedBy?: (workspaceId: string, pbi: number) => string | null; lastReply?: (taskId: string) => string | null; summaryAsk?: (taskId: string) => SummaryAsk | null; taskOf?: (id: string) => Task | null; holderOf?: (workspaceId: string, key: string) => { url: string | null; owner: HolderOwner | null } | null } = {}): Ask[] {
   const asks: Ask[] = [];
   for (const i of items) {
     const blockers = blockersOf({ waits: i.waits, stops: i.stopSummary, approvalPending: opts.approvalPending?.(i) ?? false });
@@ -540,6 +541,12 @@ export function asksFromBacklog(items: BacklogItem[], now: number, opts: { resum
         source: { label: `#${i.number} の /pbi-complete の release`, url: i.url, taskId: i.lastTask?.id ?? null },
         route: unread ? "backlog" : "none",
         conditions: i.waits.map((w) => ({ key: `${w.kind}#${w.number}`, value: w.open === null ? "unknown" : w.open ? "open" : "closed", met: w.open === false })),
+        holders: open.map((w) => {
+          const held = opts.holderOf?.(i.workspaceId, `${w.kind}#${w.number}`);
+          // the PBI's own stage Task does not hold its wait, as on the Task's way of waits
+          const owner = held?.owner && held.owner.taskId !== i.lastTask?.id ? held.owner : null;
+          return { ref: `${w.kind === "pr" ? "PR" : "Issue"} #${w.number}`, url: held?.url ?? null, owner };
+        }),
       });
     }
     for (const s of i.stopSummary) {

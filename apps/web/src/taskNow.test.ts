@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, ChainStep, WaitRecord, Task, TaskOutcome, TaskOverview, TaskStatus, WaitChain } from "@switchboard/protocol";
-import { askJobRows, chainRows, firstTab, jobTail, nowRows, oddWaits, pbiHoldRows } from "./taskNow.ts";
+import { askJobRows, chainRows, firstTab, holdingRows, jobTail, nowRows, oddWaits, pbiHoldRows } from "./taskNow.ts";
 import { issueLinkTarget } from "./issueLink.ts";
 import { waitsOf } from "../../../packages/core/src/waits.ts";
 
@@ -18,6 +18,7 @@ const overview = (summary: TaskOverview["summary"], sinceSummary = 0): TaskOverv
   sinceSummary,
   chains: [],
   jobs: [],
+  holding: null,
   stopUnread: null,
 });
 const stored = (over: Partial<NonNullable<TaskOverview["summary"]>> = {}): NonNullable<TaskOverview["summary"]> => ({
@@ -298,5 +299,18 @@ describe("問いの下の仕事の状態", () => {
     expect(askJobRows(stopAsk([{ key: "pr#4", value: "merged", met: false }]), jobs, NOW)).toEqual([]);
     expect(askJobRows(stopAsk([{ key: "job#99", value: "done", met: false }]), jobs, NOW)).toEqual([]);
     expect(askJobRows(stopAsk([]), jobs, NOW)).toEqual([]);
+  });
+});
+
+describe("これが止めているもの", () => {
+  test("the count, the held PBIs' numbers, what holds them and how long ago the queue counted; nothing held = no box", () => {
+    expect(holdingRows({ pbis: [1195, 1171], refs: ["PR #1237", "PR #1239"], at: NOW - 3 * 60_000 }, NOW)).toEqual({
+      title: "これが止めているもの — 2 件",
+      pbis: [1195, 1171],
+      refs: "待ち・重なりの対象: PR #1237・PR #1239",
+      counted: "キューが 3 分前に数えた",
+    });
+    expect(holdingRows(null, NOW)).toBeNull();
+    expect(holdingRows(undefined, NOW)).toBeNull();
   });
 });

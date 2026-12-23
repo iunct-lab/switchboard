@@ -3,15 +3,16 @@ import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Backlog, BacklogIssueData, BacklogItem, TaskStatus } from "@switchboard/protocol";
+import type { AskList, Backlog, BacklogIssueData, BacklogItem, TaskStatus } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { importing } from "../fixtures/github-import.ts";
 import { prereqsOf } from "./backlog-item.ts";
 import { prereqState, type WaitTarget, waitsOf } from "./backlog-waits.ts";
 import { pickNext, heldIn, isUnblocked } from "./backlog-pick.ts";
+import { stallHolders } from "./queue-stall.ts";
 import type { GhRunner } from "./backlog-gh.ts";
-import { withOverlap, overlapHolderLines, overlapLine, isOverlapLine, isOverlapped, swapOverlapLines, overlapLinesUnder } from "./backlog-overlap.ts";
+import { withOverlap, overlapLine, isOverlapLine, isOverlapped, swapOverlapLines, overlapLinesUnder } from "./backlog-overlap.ts";
 import { FAKE_ORIGIN, STOPPED, appAnswered, backlogNextSchedule, boot, fixtureStage, getQueue, holdingClaude, item, metaId, metaName, putQueue, refreshed, releaseBody, resumeTried, runSchedule, scheduleLogAll, start, startedTasks, subTask, sweepAll, until, useBacklogDaemon, wait, waitsGh, waitsOfItem, withProcesses } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
@@ -43,7 +44,7 @@ describe("backlog waiting", () => {
       const base = await boot(fake.gh);
       const ready = await waitsOfItem(base, 304);
       expect(ready).toMatchObject({ waits: [], waitsAt: STOPPED });
-      expect(pickNext([{ ...ready, lastTask: { id: "tsk_old", status: "done", statusAt: Date.parse(LATER), createdAt: Date.parse(LATER), updatedAt: Date.parse(LATER), action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true } }], "implement")).toMatchObject({ item: { number: 304 }, action: "complete" });
+      expect(pickNext([{ ...ready, lastTask: { id: "tsk_old", status: "done", statusAt: Date.parse(LATER), createdAt: Date.parse(LATER), updatedAt: Date.parse(LATER), action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const } }], "implement")).toMatchObject({ item: { number: 304 }, action: "complete" });
       const building = await waitsOfItem(base, 307);
       expect(building.waits).toEqual([wait(603, "issue", true)]);
       expect(pickNext([building], "implement")).toBeNull();
@@ -133,7 +134,7 @@ describe("backlog waiting", () => {
   });
 
   test("waits owner: a PR's PBI is the parent of the Task it closes; that PBI's stage Task is read from its own item", async () => {
-    const fake = waitsGh({ i307: [[releaseBody("後回し", [778, 30501]), STOPPED]] }, {
+    const fake = waitsGh({ i307: [[releaseBody("後回し", [305, 778, 30501]), STOPPED]] }, {
       w778: { __typename: "PullRequest", state: "OPEN", body: "## 何を\n\nCloses #30501", headRefName: "sb/30501-x" },
       w30501: { __typename: "Issue", state: "OPEN", parent: { number: 305 } },
     });
@@ -141,8 +142,14 @@ describe("backlog waiting", () => {
     const now = Date.now();
     core!.db.insertTask({ id: "tsk_owner305", workspaceId: metaId(), title: "#305 実装: PBI: 実装中の PBI", runner: "claude", cwd: home!, scope: [home!], status: "error", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: fixtureStage("#305 実装: PBI: 実装中の PBI"), statusAt: now, createdAt: now, updatedAt: now });
     const owner = { number: 305, title: "PBI: 実装中の PBI" };
-    expect((await waitsOfItem(base, 307)).waits).toEqual([wait(778, "pr", true, { pbi: owner }), wait(30501, "issue", true, { pbi: owner })]);
+    expect((await waitsOfItem(base, 307)).waits).toEqual([wait(305, "issue", true, { pbi: owner }), wait(778, "pr", true, { pbi: owner }), wait(30501, "issue", true, { pbi: owner })]);
     expect(await waitsOfItem(base, 305)).toMatchObject({ lastTask: { id: "tsk_owner305", status: "error" }, activeTaskId: null });
+    // the wait's row in the list of questions: the stored Issues and PRs name each one's owner and page
+    const { asks } = (await (await fetch(`${base}/api/asks`)).json()) as AskList;
+    const holders = asks.find((a) => a.kind === "wait" && a.pbi?.number === 307)!.holders;
+    expect(holders.map((h) => [h.ref, h.owner?.taskId ?? null])).toEqual([["Issue #305", "tsk_owner305"], ["PR #778", "tsk_owner305"], ["Issue #30501", "tsk_owner305"]]);
+    expect(holders[0]!.url).toEndWith("/issues/305");
+    expect(holders[1]!.url).toEndWith("/pull/778");
   });
 
   test("waits owner: a branch alone names the Task, a PBI waited for is its own, and a PR that names nothing is not found", async () => {
@@ -743,15 +750,15 @@ describe("backlog waitsUntil", () => {
         withOverlap(items, issues, new Map(), [], statuses, root);
         return items[0]!.overlap;
       };
-      expect(run({ at: AT, met: true })).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", working: false, pbi: 2 }], unknown: null, uncounted: [] });
-      expect(run(null)).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", working: false, pbi: 2 }], unknown: null, uncounted: [] });
+      expect(run({ at: AT, met: true })).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", pbi: 2 }], unknown: null, uncounted: [] });
+      expect(run(null)).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", pbi: 2 }], unknown: null, uncounted: [] });
       expect(run({ at: AT, met: false })).toBeNull();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test("overlap by holder: counts the PBIs each holder stops, most first, and says whether it is at work", () => {
+  test("overlap by holder: counts the PBIs each holder stops, most first", () => {
     const root = mkdtempSync(join(tmpdir(), "switchboard.holder."));
     mkdirSync(join(root, "src"));
     try {
@@ -769,28 +776,19 @@ describe("backlog waitsUntil", () => {
       const items = [1, 2, 3, 4].map((n) => item({ number: n, stage: "ready" }));
       items.push(item({ number: 3000, stage: "in-progress" }));
       withOverlap(items, issues, new Map(), [pr], statuses, root, { active: () => false });
-      expect(overlapHolderLines(items)).toEqual(["Task #3007 が 3 件を止めている（作業していない）", "PR #900 が 1 件を止めている（作業中）"]);
-      // the re-read after the starts swaps these lines with the 重なり ones, and no others
-      expect(overlapHolderLines(items).every(isOverlapLine)).toBe(true);
+      expect(stallHolders([{ workspaceId: "w1", items }]).map((h) => [h.ref, h.held.length])).toEqual([["Task #3007", 3], ["PR #900", 1]]);
+      // the re-read after the starts swaps the 重なり lines, and no others
       expect(overlapLine(items.filter(isOverlapped)).every(isOverlapLine)).toBe(true);
       expect(isOverlapLine("保留: #1")).toBe(false);
-      // the first read's holder count (2) is swapped for the reread's (3); the other lines and other workspaces' stay
-      const log = ["app: 実装の枠: 保留: #9", "app: 実装の枠: Task #3007 が 2 件を止めている（作業していない）", "app: 実装の枠: 重なり: #1（Task #3007: src/a.ts）", "other: 実装の枠: 重なり: #5（PR #7: x.ts）"];
       const head = "app: 実装の枠: ";
-      const first = ["Task #3007 が 2 件を止めている（作業していない）", "重なり: #1（Task #3007: src/a.ts）"].map((l) => `${head}${l}`);
-      swapOverlapLines(log, first, overlapLinesUnder(head, ["保留: #9", ...overlapHolderLines(items), ...overlapLine(items.filter(isOverlapped))]));
-      expect(log.slice(0, 2)).toEqual(["app: 実装の枠: 保留: #9", "other: 実装の枠: 重なり: #5（PR #7: x.ts）"]);
-      expect(log.slice(2, 4)).toEqual(["app: 実装の枠: Task #3007 が 3 件を止めている（作業していない）", "app: 実装の枠: PR #900 が 1 件を止めている（作業中）"]);
-      expect(log.filter((l) => l.includes("2 件"))).toEqual([]);
+      const first = [`${head}重なり: #1（Task #3007: src/a.ts）`];
+      const log = [`${head}保留: #9`, ...first, "other: 実装の枠: 重なり: #5（PR #7: x.ts）"];
+      swapOverlapLines(log, first, overlapLinesUnder(head, ["保留: #9", "重なり: #2（Task #3007: src/a.ts）"]));
+      expect(log).toEqual([`${head}保留: #9`, "other: 実装の枠: 重なり: #5（PR #7: x.ts）", `${head}重なり: #2（Task #3007: src/a.ts）`]);
       // a workspace of the same name put in the same line: only the one `first` names is taken out, the other's stays
       const twin = [...first, ...first];
       swapOverlapLines(twin, first, overlapLinesUnder(head, ["重なり: #2（Task #3007: src/a.ts）"]));
       expect(twin).toEqual([...first, `${head}重なり: #2（Task #3007: src/a.ts）`]);
-      // the PBI's stage Task runs: the same Task is at work
-      const again = [1, 2, 3, 4].map((n) => item({ number: n, stage: "ready" }));
-      again.push(item({ number: 3000, stage: "in-progress" }));
-      withOverlap(again, issues, new Map(), [pr], statuses, root, { active: (n) => n === 3000 });
-      expect(overlapHolderLines(again)[0]).toBe("Task #3007 が 3 件を止めている（作業中）");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -817,11 +815,11 @@ describe("backlog waitsUntil", () => {
         return items[0]!.overlap;
       };
       expect(run(false)).toBeNull();
-      expect(run(true)).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", working: false, pbi: 2 }], unknown: null, uncounted: [] });
+      expect(run(true)).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", pbi: 2 }], unknown: null, uncounted: [] });
       // a ready PR and a stacked Draft: the body still holds what the Draft carries
       const items = [item({ number: 1, stage: "ready" }), item({ number: 2, stage: "in-progress" })];
       withOverlap(items, issues, new Map(), [pr(false), { ...pr(true), number: 91 }], statuses, root);
-      expect(items[0]!.overlap).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", working: false, pbi: 2 }], unknown: null, uncounted: [] });
+      expect(items[0]!.overlap).toEqual({ hits: [{ ref: "Task #22", path: "src/a.ts", pbi: 2 }], unknown: null, uncounted: [] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -1,8 +1,8 @@
-import { createContext, Fragment, useContext, useEffect, useRef, useState } from "react";
-import type { Artifact, Backlog as BacklogData, BacklogAction, BacklogIssueDetail, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, BacklogSyncInfo, Task, Workspace } from "@switchboard/protocol";
+import { Fragment, useEffect, useState } from "react";
+import type { Artifact, Backlog as BacklogData, BacklogAction, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, Task, Workspace } from "@switchboard/protocol";
 import { resolveScope, type Scope } from "../scope.ts"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { api } from "../api/index.ts";
-import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, heldEditName, syncSummary, draftKey, editOf, formAfterRead, GUARANTEE_A, githubSyncText, heldIssueText, loadDraft, savedWords, syncLine, textDraftKey, valueText, workspaceErrorGuide, type EditForm } from "../backlogSync.ts";
+import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, syncSummary, githubSyncText, heldIssueText, workspaceErrorGuide } from "../backlogSync.ts";
 import { activeTaskLine, ago, autoByWorkspace, inProgressState, readyPending, startButton, directButton, lastTaskLine, prereqLine, waitChain, waitOwner, waitRef, waitText, waitUrl, type PrereqPart } from "../inProgress.ts";
 import { promotionLine } from "../release.ts";
 import { changeStateLabel } from "../changes.ts";
@@ -14,11 +14,13 @@ import { RunnerLogin } from "./RunnerLogin.tsx";
 import { Stops } from "./Stops.tsx";
 import { UnsentLines } from "./UnsentLines.tsx";
 import { DriveDoor } from "./DriveDoor.tsx";
+import { EditToggle, KeptHere, SyncLine } from "./IssueEditor.tsx";
 import { BundleDoor, BundleHoldLine, useBundleHolds } from "./BundleSection.tsx";
 import { WorkspaceTag } from "./ui.tsx";
 import { SelectBar, SelectBox, Selection } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask, Overlap } from "./BacklogOwner.tsx";
 import { ChildTasks } from "./ChildTasks.tsx";
+import { ClosedList } from "./ClosedList.tsx";
 import { jstDateTime } from "../time.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
@@ -26,7 +28,7 @@ import { withoutEntries } from "../backlogQueue.ts";
 import { rowEstimate } from "../estimate.ts";
 import { allWaiting, keepOpen, queuePlaceInput, rowsOf, toggleSelected } from "../backlogSelect.ts";
 import { bundleGate, UNREAD } from "../bundle.ts";
-import { applyView, backlogInScope, inBacklogScope, itemMarks, loadView, PRIORITIES, resetView, saveView, SORTS, STAGES, TYPES, viewSummary, type BacklogView } from "../backlogView.ts";
+import { applyView, backlogInScope, inBacklogScope, itemMarks, loadView, PRIORITIES, resetView, saveView, SORTS, STAGES, STATES, TYPES, viewSummary, type BacklogView } from "../backlogView.ts";
 
 /** The first lines of a ## 状況 comment shown under its row; the rest is on the Issue. */
 const REPORT_LINES = 3;
@@ -106,263 +108,6 @@ function WorkspaceError(props: { error: BacklogData["errors"][number]; loaded: b
         </div>
       )}
     </div>
-  );
-}
-
-
-/** A row's or a workspace's sync state: the word, when it was last read in full, what waits and why; the promise on hover. */
-export function SyncLine(props: { sync: BacklogSyncInfo; scope?: { id: string; name: string }; line?: ReturnType<typeof syncLine> }) {
-  const l = props.line ?? syncLine(props.sync);
-  return (
-    <span className="m sync" data-sync={l.state} title={GUARANTEE_A}>
-      {props.scope && <><WorkspaceTag ws={props.scope} />{" "}</>}
-      {[l.label, ...l.parts].join(" · ")}
-    </span>
-  );
-}
-
-/** Whether a workspace's backlog is kept here, with no GitHub to send it to: the words of what is saved depend on it. */
-const KeptHere = createContext<(workspaceId: string) => boolean>(() => false);
-
-/**
- * An Issue's edit form under its row: the values as the daemon shows them (stored edits over GitHub's), saved
- * here at once and sent later — the two are told apart. What was typed is kept while the save fails (and across a reload,
- * localStorage) until it is saved; a held conflict shows both sides and takes an explicit choice.
- */
-function Editor(props: { target: EditTarget; onChanged: () => void; onError: (msg: string) => void }) {
-  const item = props.target;
-  const words = savedWords(useContext(KeptHere)(item.workspaceId));
-  const [detail, setDetail] = useState<BacklogIssueDetail | null>(null);
-  const [form, setForm] = useState<EditForm | null>(null);
-  const key = draftKey(item.workspaceId, item.number);
-  const commentKey = textDraftKey(`${item.workspaceId}:${item.number}:comment`);
-  const [comment, setComment] = useState(() => localStorage.getItem(commentKey) ?? "");
-  const [note, setNote] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [readFailed, setReadFailed] = useState(false);
-  const last = useRef<BacklogIssueDetail | null>(null);
-  const read = () =>
-    api
-      .backlogIssue(item.workspaceId, item.number)
-      .then((d) => {
-        const before = last.current;
-        last.current = d;
-        setReadFailed(false);
-        setDetail(d);
-        // what was typed and not saved comes back, over the Issue as read now; an untouched field follows the new read,
-        // in the kept draft too
-        setForm((f) => {
-          const { form: next, keep } = formAfterRead(f && before ? { form: f, base: before } : null, loadDraft(localStorage, key), d);
-          if (keep) localStorage.setItem(key, JSON.stringify(keep));
-          return next;
-        });
-      })
-      .catch((e) => (setReadFailed(true), props.onError(t(m.readIssueFailed, { n: item.number, error: String(e.message ?? e) }))));
-  useEffect(() => {
-    void read();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const change = (patch: Partial<EditForm>) =>
-    setForm((f) => {
-      const next = { ...f!, ...patch };
-      if (last.current) localStorage.setItem(key, JSON.stringify({ form: next, base: { issue: last.current.issue, fields: last.current.fields, projectFields: last.current.projectFields } }));
-      return next;
-    });
-  const save = () => {
-    if (!detail || !form) return;
-    const { edit, error } = editOf(detail, form);
-    if (error) return setNote(error);
-    if (!edit) return setNote(t(m.noChanges));
-    setSaving(true);
-    api
-      .editBacklog(item.workspaceId, item.number, edit)
-      .then(async () => {
-        // only the draft that was saved: one typed since (in an editor opened again while this save was under way) stays
-        if (JSON.stringify(loadDraft(localStorage, key)?.form) === JSON.stringify(form)) localStorage.removeItem(key);
-        setNote(words.edit);
-        // the form stays while it is read again (a failed read leaves it, not an empty editor)
-        await read();
-        props.onChanged();
-      })
-      // refused (409) or unreachable: the form keeps what was typed and is rebased on the Issue read again, so a retry
-      // sends what changed against the newest value
-      .catch((e) => {
-        setNote(t(m.saveFailed, { error: String(e.message ?? e) }));
-        void read();
-      })
-      .finally(() => setSaving(false));
-  };
-  const send = (text: string) => {
-    setSaving(true);
-    api
-      .commentBacklog(item.workspaceId, item.number, text)
-      .then(async () => {
-        setComment("");
-        localStorage.removeItem(commentKey);
-        setNote(words.comment);
-        await read();
-        props.onChanged();
-      })
-      .catch((e) => setNote(t(m.commentFailed, { error: String(e.message ?? e) })))
-      .finally(() => setSaving(false));
-  };
-  // one choice at a time: a second click would carry the same revision and be told to choose again
-  const resolve = (field: string, choice: "local" | "remote", expectedRevision: string) => {
-    setSaving(true);
-    return api
-      .editBacklog(item.workspaceId, item.number, { resolve: { field, choice, expectedRevision } })
-      .then(async () => {
-        setNote(choice === "local" ? t(m.sendingLocal) : t(m.usingRemote));
-        await read();
-        props.onChanged();
-      })
-      .catch(async (e) => {
-        // an old choice (409): GitHub or the edit moved since it was read — read again, choose again
-        setNote(e.status === 409 ? t(m.conflictMoved) : t(m.chooseFailed, { error: String(e.message ?? e) }));
-        await read();
-      })
-      .finally(() => setSaving(false));
-  };
-  // a refused send, its cause put right: back in the queue, sent with the next run
-  const retry = (operation: string) => {
-    setSaving(true);
-    return api
-      .editBacklog(item.workspaceId, item.number, { retry: { operation } })
-      .then(async () => {
-        setNote(t(m.retrying));
-        await read();
-        props.onChanged();
-      })
-      .catch(async (e) => {
-        setNote(e.status === 409 ? t(m.stateMoved) : t(m.retryFailed, { error: String(e.message ?? e) }));
-        await read();
-      })
-      .finally(() => setSaving(false));
-  };
-  if (!detail || !form)
-    return readFailed ? (
-      <div className="hint">
-        {t(m.readFailed)}{" "}
-        <button className="ghost link" onClick={() => void read()}>
-          {t(m.reread)}
-        </button>
-      </div>
-    ) : (
-      <div className="hint">{t(m.loading)}</div>
-    );
-  const writable = detail.fetchState === "fetched";
-  const set = (k: keyof EditForm) => (e: { target: { value: string } }) => change({ [k]: e.target.value } as Partial<EditForm>);
-  return (
-    <div className="backlog-edit" data-issue={item.url}>
-      <SyncLine sync={detail.sync} />
-      {/* the daemon's own words for what a send catches (the row's hover keeps the short form) */}
-      <div className="hint">{detail.limits}</div>
-      {detail.held.map((h) => (
-        <div key={h.operation} className="backlog-held warn" data-field={h.field ?? ""}>
-          <div>
-            {heldEditName(h)}: {h.status === "conflict" ? t(m.heldConflict) : h.status === "failed" ? t(m.heldFailed) : t(m.heldUnknown)}
-            {h.reason ? t(m.paren, { text: h.reason }) : ""}
-          </div>
-          {h.status === "failed" && (
-            <button className="ghost" disabled={saving} onClick={() => retry(h.operation)}>
-              {t(m.sendAgain)}
-            </button>
-          )}
-          {h.conflict && (
-            <>
-              <div className="backlog-sides">
-                <div>
-                  <div className="hint">{t(m.sideLocal)}</div>
-                  <pre className="wrap">{valueText(h.conflict.local)}</pre>
-                </div>
-                <div>
-                  <div className="hint">{t(m.sideRemote)}</div>
-                  <pre className="wrap">{valueText(h.conflict.remote, h.conflict.remoteRead)}</pre>
-                </div>
-              </div>
-              <button className="ghost" disabled={saving || h.field === null} onClick={() => resolve(h.field!, "local", h.conflict!.revision)}>
-                {t(m.sendLocal)}
-              </button>{" "}
-              <button className="ghost" disabled={saving || h.field === null} onClick={() => resolve(h.field!, "remote", h.conflict!.revision)}>
-                {t(m.useRemote)}
-              </button>
-            </>
-          )}
-        </div>
-      ))}
-      {!writable && <div className="muted">{t(m.notWritable, { state: detail.fetchState })}</div>}
-      <label className="hint">{t(m.fieldTitle)}</label>
-      <input value={form.title} disabled={!writable || saving} onChange={set("title")} />
-      <label className="hint">{t(m.fieldBody)}</label>
-      <textarea rows={6} value={form.body} disabled={!writable || saving} onChange={set("body")} />
-      <div className="row">
-        <label className="hint" title={t(m.labelsTitle)}>{t(m.fieldLabels)}</label>
-        <input value={form.labels} disabled={!writable || saving} onChange={set("labels")} />
-        <label className="hint">{t(m.fieldState)}</label>
-        <select value={form.state} disabled={!writable || saving} onChange={set("state")}>
-          <option value="OPEN">{t(m.stateOpen)}</option>
-          <option value="CLOSED">{t(m.stateClosed)}</option>
-        </select>
-      </div>
-      <div className="row">
-        <label className="hint">Milestone</label>
-        <input value={form.milestone} disabled={!writable || saving} onChange={set("milestone")} />
-        <label className="hint">{t(m.fieldParent)}</label>
-        <input value={form.parent} disabled={!writable || saving} inputMode="numeric" onChange={set("parent")} />
-      </div>
-      {detail.projectFields.length === 0 ? (
-        <div className="hint">{t(m.projectFieldsUnread)}</div>
-      ) : (
-        <>
-          {detail.fields === null && <div className="hint">{t(m.notInProject)}</div>}
-          {detail.projectFields.map((pf) => {
-            const value = form.fields[pf.name] ?? "";
-            const onChange = (e: { target: { value: string } }) => change({ fields: { ...form.fields, [pf.name]: e.target.value } });
-            return (
-              <div className="row" key={pf.name}>
-                <label className="hint">{pf.name}</label>
-                {pf.dataType === "SINGLE_SELECT" ? (
-                  <select value={value} disabled={!writable || saving} onChange={onChange}>
-                    <option value="">{t(m.fieldNone)}</option>
-                    {[...(value && !pf.options.includes(value) ? [value] : []), ...pf.options].map((o) => (
-                      <option key={o} value={o}>{o}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input value={value} disabled={!writable || saving} inputMode={pf.dataType === "NUMBER" ? "numeric" : undefined} onChange={onChange} />
-                )}
-              </div>
-            );
-          })}
-        </>
-      )}
-      <button className="pri" disabled={saving || !writable} onClick={save}>
-        {t(m.save)}
-      </button>
-      <label className="hint">{t(m.comment)}</label>
-      <textarea rows={3} value={comment} disabled={saving} onChange={(e) => (localStorage.setItem(commentKey, e.target.value), setComment(e.target.value))} placeholder={words.commentHint} />
-      <button className="ghost" disabled={saving || !comment.trim()} onClick={() => send(comment)}>
-        {t(m.saveComment)}
-      </button>
-      {note && <div className="hint backlog-note">{note}</div>}
-    </div>
-  );
-}
-
-/** The Issue an edit form opens on: a row's, or one the sync line holds operations for (Closed ones too). */
-type EditTarget = Pick<BacklogItem, "workspaceId" | "number" | "url">;
-
-/**
- * The edit form opens on demand: nothing is read for a row until it is opened. `summary`: what it is opened by (else 編集);
- * `held`: one on the sync line, an Issue that may have no row.
- */
-export function EditToggle(props: { target: EditTarget; summary?: string; held?: boolean; onChanged: () => void; onError: (msg: string) => void }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details className="backlog-editor" data-issue={props.target.url} data-held={props.held ? "" : undefined} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{props.summary ?? t(m.edit)}</summary>
-      {open && <Editor target={props.target} onChanged={props.onChanged} onError={props.onError} />}
-    </details>
   );
 }
 
@@ -870,8 +615,9 @@ function toggle<T>(list: T[], v: T): T[] {
 }
 
 /**
- * The 表示 button and what it opens: sort, the stage / type / Priority chips and the title or number search. The
- * one part always on the heading; the conditions it sets are kept by the caller.
+ * The 表示 button and what it opens: open or closed, sort, the stage / type / Priority chips and the title or number
+ * search. The one part always on the heading; the conditions it sets are kept by the caller. The closed list is one
+ * list by the day closed, so it has no layout or stage chips.
  */
 const LAYOUTS: Array<[BacklogView["layout"], string]> = [
   ["list", t(m.layoutList)],
@@ -881,6 +627,16 @@ const LAYOUTS: Array<[BacklogView["layout"], string]> = [
 
 function ViewPicker(props: { view: BacklogView; onChange: (v: BacklogView) => void }) {
   const { view, onChange } = props;
+  const closed = view.state === "closed";
+  const one = <K extends string>(list: Array<[K, string]>, on: K, set: (next: K) => BacklogView) => (
+    <div className="chips">
+      {list.map(([k, label]) => (
+        <button key={k} className={`chip${on === k ? " on" : ""}`} aria-pressed={on === k} onClick={() => onChange(set(k))}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
   const chips = <T extends string>(list: Array<[T, string]>, on: T[], set: (next: T[]) => BacklogView) =>
     list.map(([k, label]) => (
       <button key={k} className={`chip${on.includes(k) ? " on" : ""}`} aria-pressed={on.includes(k)} onClick={() => onChange(set(toggle(on, k)))}>
@@ -891,24 +647,19 @@ function ViewPicker(props: { view: BacklogView; onChange: (v: BacklogView) => vo
     <details className="backlog-view">
       <summary>{t(m.view)}</summary>
       <div className="backlog-view-body">
-        <div className="chips">
-          {LAYOUTS.map(([k, label]) => (
-            <button key={k} className={`chip${view.layout === k ? " on" : ""}`} aria-pressed={view.layout === k} onClick={() => onChange({ ...view, layout: k })}>
-              {label}
-            </button>
-          ))}
-        </div>
+        {one(STATES, view.state, (state) => ({ ...view, state }))}
+        {!closed && one(LAYOUTS, view.layout, (layout) => ({ ...view, layout }))}
         <label>
           {t(m.sort)}{" "}
-          <select value={view.sort} onChange={(e) => onChange({ ...view, sort: e.target.value as BacklogView["sort"] })}>
-            {SORTS.map(([k, label]) => (
+          <select value={closed && view.sort === "updated" ? "default" : view.sort} onChange={(e) => onChange({ ...view, sort: e.target.value as BacklogView["sort"] })}>
+            {SORTS.filter(([k]) => !closed || k !== "updated").map(([k, label]) => (
               <option key={k} value={k}>
-                {label}
+                {closed && k === "default" ? t(m.sortClosed) : label}
               </option>
             ))}
           </select>
         </label>
-        <div className="chips">{chips(STAGES, view.stages, (stages) => ({ ...view, stages }))}</div>
+        {!closed && <div className="chips">{chips(STAGES, view.stages, (stages) => ({ ...view, stages }))}</div>}
         <div className="chips">{chips(TYPES, view.types, (types) => ({ ...view, types }))}</div>
         <div className="chips">{chips(PRIORITIES.map((p): [string, string] => [p, p]), view.priorities, (priorities) => ({ ...view, priorities }))}</div>
         <input type="search" placeholder={t(m.searchPlaceholder)} value={view.query} onChange={(e) => onChange({ ...view, query: e.target.value })} />
@@ -945,6 +696,8 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
   const { saveQueue, sendChosen, held } = useQueueSave({ setQueue, setMaxRunners, selected, setSelected, onError: props.onError });
   // the board's stage on a phone: not kept; none chosen = the first with a tile
   const [boardStage, setBoardStage] = useState<BacklogStage | null>(null);
+  const closed = view.state === "closed";
+  const [reloads, setReloads] = useState(0); // 再読込 done: the closed list reads again
   const changeView = (next: BacklogView) => {
     setView(next);
     saveView(localStorage, next);
@@ -1014,7 +767,10 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
         setFailure(message);
         props.onError(t(m.githubReadFailed, { error: message }));
       })
-      .finally(() => setBusy(null));
+      .finally(() => {
+        setBusy(null);
+        if (refresh) setReloads((n) => n + 1);
+      });
   };
   useEffect(() => {
     load(false);
@@ -1126,7 +882,8 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
 
       {scoped && <UnsentLines syncs={scoped.syncs} nameOf={(id) => workspaces?.find((w) => w.id === id)?.name ?? id} />}
       {scoped && <Changes changes={scoped.changes} onOpen={props.onOpenChange} />}
-      {data && view.layout === "board" && (
+      {closed && <ClosedList workspaceId={current} view={view} reloads={reloads} />}
+      {data && !closed && view.layout === "board" && (
         <>
           {/* phones only (CSS): one stage at a time instead of the columns side by side */}
           <nav className="subtabs backlog-board-tabs">
@@ -1150,8 +907,8 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
           </div>
         </>
       )}
-      {view.layout === "queue" && queueFailure && <div className="muted">{t(m.queueReadFailed, { error: queueFailure })}</div>}
-      {data && queue && view.layout === "queue" && (
+      {!closed && view.layout === "queue" && queueFailure && <div className="muted">{t(m.queueReadFailed, { error: queueFailure })}</div>}
+      {data && queue && !closed && view.layout === "queue" && (
         <QueueView
           queue={queue}
           maxRunners={maxRunners}
@@ -1170,7 +927,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
           onError={props.onError}
         />
       )}
-      {data &&
+      {data && !closed &&
         view.layout === "list" &&
         stages.map(([stage, label]) => {
           const items = shownItems.filter((i) => i.stage === stage);
@@ -1202,10 +959,12 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
             </section>
           );
         })}
-      <Flow items={shownItems} now={now} />
+      {/* the stage chips are not on screen while the closed list shows, so they do not narrow this either */}
+      <Flow items={closed && scoped ? applyView(scoped.items, { ...view, stages: [] }) : shownItems} now={now} />
       {/* after the list's first read: interventions reads the whole event log in one synchronous pass, which holds the daemon and the list behind it */}
       {(data !== null || failure !== null) && <Interventions inView={(workspaceId) => workspaceId === null || inView(workspaceId)} onOpenTask={props.onOpenTask} />}
-      <SelectBar
+      {/* the rows chosen stay chosen while the closed list shows; the bar comes back with the open rows */}
+      {!closed && <SelectBar
         count={selected.length}
         canPlace={queue !== null}
         held={held}
@@ -1226,7 +985,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
           onError={props.onError}
         />
         <DriveDoor chosen={chosen} onChanged={() => load(false)} onStarted={(task) => { setSelected([]); props.onStarted(task); }} onError={props.onError} />
-      </SelectBar>
+      </SelectBar>}
     </main>
     </Selection.Provider>
     </KeptHere.Provider>

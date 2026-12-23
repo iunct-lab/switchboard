@@ -1149,7 +1149,7 @@ test("backlog-next: 返事待ちの相手は数えない is said once for the it
   // item 3 waits for a reply and its PR 90 is only uncounted; item 4 is held by PR 91 and also has PR 90 uncounted
   const items = [
     item({ number: 3, stage: "ready", overlap: { hits: [], unknown: null, uncounted: [{ ref: "PR #90", path: "src/a.ts", pbi: 2 }] } }),
-    item({ number: 4, stage: "ready", overlap: { hits: [{ ref: "PR #91", path: "src/b.ts", working: true, pbi: 5 }], unknown: null, uncounted: [{ ref: "PR #90", path: "src/a.ts", pbi: 2 }] } }),
+    item({ number: 4, stage: "ready", overlap: { hits: [{ ref: "PR #91", path: "src/b.ts", pbi: 5 }], unknown: null, uncounted: [{ ref: "PR #90", path: "src/a.ts", pbi: 2 }] } }),
   ];
   const lines = leftLines(null, items, "implement");
   // the plan slot starts neither item: it does not say the line a second time
@@ -1158,5 +1158,5 @@ test("backlog-next: 返事待ちの相手は数えない is said once for the it
   expect(lines.filter((l) => l.startsWith("返事待ちの相手は数えない")).every(isOverlapLine)).toBe(true);
   expect(lines.filter((l) => l.startsWith("返事待ちの相手は数えない: "))).toEqual(["返事待ちの相手は数えない: #3（PR #90: src/a.ts） #4（PR #90: src/a.ts）"]);
   expect(lines.filter((l) => l.startsWith("重なり: ")).join("\n")).toBe("重なり: #4（PR #91: src/b.ts）");
-  expect(lines.filter((l) => /^PR #\d+ が \d+ 件を止めている/.test(l))).toEqual(["PR #91 が 1 件を止めている（作業中）"]);
+  expect(lines.filter((l) => /^PR #\d+ が \d+ 件を止めている/.test(l))).toEqual([]);
 });

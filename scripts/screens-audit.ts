@@ -36,11 +36,12 @@ export const WIDTHS: Record<Width, { width: number; height: number; mobile: bool
   "pixel7-keyboard": { width: 412, height: 915, mobile: true, visibleHeight: 521 },
 };
 
-/** A screen: its path, and the Backlog layout to keep before it opens (the 表示 is kept in the browser). */
+/** A screen: its path, and the Backlog 表示 (layout, open or closed) to keep before it opens (the 表示 is kept in the browser). */
 export interface Screen {
   name: string;
   path: string;
   layout?: "list" | "board" | "queue";
+  state?: "closed";
   /** An expression run once after the screen is open and read, before it is measured (a click that selects rows, say). */
   prepare?: string;
   /** Named with this screen's name too: `--screens insights` picks `insights-pinned` and `insights-page` as well. */
@@ -72,6 +73,12 @@ const OPEN_DRIVE_CONFIRM = afterRows("[data-select]", `for (const b of [...docum
 /** The Backlog row with the most child Tasks (the `Task d/t` count), opened: its child Tasks show under it. A list with none throws. */
 const OPEN_MOST_CHILDREN = afterRows(".backlog-listrow", `let best = null; let most = 0; for (const r of document.querySelectorAll('.backlog-listrow')) { const n = Number(/\\/(\\d+)/.exec(r.querySelector('.num')?.textContent ?? '')?.[1] ?? 0); if (n > most) { most = n; best = r; } } if (!best) throw new Error('no PBI with child Tasks in this data'); best.querySelector('[data-open-row]').click(); for (let i = 0; i < 100 && !document.querySelector('.child-task'); i++) await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('.child-task')) throw new Error('the child Tasks did not show');`);
 
+/** The closed list with its rows drawn: an empty one is not the screen it says. */
+const CLOSED_ROWS = afterRows(".closed-row", "if (!document.querySelector('.closed-row')) throw new Error('no closed row on the screen (none in this data, or not read)');");
+
+/** The Issue page's 編集 opened: the form must show (it is read when opened). */
+const OPEN_ISSUE_EDIT = afterRows(".issue-page .backlog-editor > summary", "document.querySelector('.issue-page .backlog-editor > summary').click(); for (let i = 0; i < 100 && !document.querySelector('.issue-page .backlog-editor input'); i++) await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('.issue-page .backlog-editor input')) throw new Error('the edit form did not show');");
+
 /** The Tasks list: on a phone it is behind the 一覧 button (the rail opens), on a PC the column is already there. */
 const OPEN_LIST = afterRows(".rail-tasks", "const b = document.querySelector('.rail-tasks'); if (getComputedStyle(b).display !== 'none') { b.click(); await new Promise((r) => setTimeout(r, 300)); if (!document.querySelector('.rail.open')) throw new Error('the list did not open'); }");
 
@@ -99,6 +106,7 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
     { name: "insights-pinned", path: "/insights", under: "insights", clearPins: true, prepare: PIN_FIVE },
     { name: "insights-page", path: "/insights", under: "insights", prepare: OPEN_PINNED_PAGE },
     { name: "backlog-list", path: "/backlog", layout: "list" as const },
+    { name: "backlog-closed", path: "/backlog", layout: "list" as const, state: "closed" as const, prepare: CLOSED_ROWS },
     { name: "backlog-board", path: "/backlog", layout: "board" as const },
     { name: "backlog-queue", path: "/backlog", layout: "queue" as const },
     { name: "backlog-list-selected", path: "/backlog", layout: "list" as const, prepare: SELECT_TWO },
@@ -107,7 +115,7 @@ export function screens(taskId: string | null, nowTaskId: string | null = null, 
     { name: "backlog-drive-selected", path: "/backlog", layout: "list" as const, prepare: SELECT_ONE },
     { name: "backlog-drive-confirm", path: "/backlog", layout: "list" as const, prepare: OPEN_DRIVE_CONFIRM },
     { name: "backlog-list-children", path: "/backlog", layout: "list" as const, prepare: OPEN_MOST_CHILDREN },
-    ...(issue ? [{ name: "backlog-issue", path: `/backlog/${encodeURIComponent(issue.workspaceId)}/${issue.number}` }] : []),
+    ...(issue ? [{ name: "backlog-issue", path: `/backlog/${encodeURIComponent(issue.workspaceId)}/${issue.number}` }, { name: "backlog-issue-edit", path: `/backlog/${encodeURIComponent(issue.workspaceId)}/${issue.number}`, prepare: OPEN_ISSUE_EDIT }] : []),
     ...(change ? [{ name: "backlog-change", path: `/backlog/${encodeURIComponent(change.workspaceId)}/changes/${change.number}` }] : []),
     { name: "resources", path: "/resources" },
     { name: "schedules", path: "/schedules" },
@@ -167,7 +175,7 @@ export function openSteps(s: Screen, base: string): Step[] {
     ...(s.layout
       ? [
           { navigate: base + "/", settle: 800 },
-          { evaluate: `localStorage.setItem('switchboard.backlog.view', JSON.stringify({ sort: 'default', stages: [], types: [], priorities: [], query: '', layout: '${s.layout}' }))`, settle: 0 },
+          { evaluate: `localStorage.setItem('switchboard.backlog.view', JSON.stringify({ sort: 'default', stages: [], types: [], priorities: [], query: '', layout: '${s.layout}', state: '${s.state ?? "open"}' }))`, settle: 0 },
         ]
       : []),
     // the screens read the daemon after they open: wait for the requests to settle
@@ -421,7 +429,7 @@ async function main() {
     const task = core.db.listTasks().filter((t) => t.stage).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
     const nowTask = core.db.listTasks().filter((t) => t.executionMode !== "cloud" && ["needs", "waits"].includes(taskLane(t))).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null;
     // only when the page is shot: picking it reads up to 21 Issues
-    const issue = !args.screens || args.screens.includes("backlog-issue") ? await commentedPbi(base) : null;
+    const issue = !args.screens || args.screens.some((n) => n.startsWith("backlog-issue")) ? await commentedPbi(base) : null;
     const change = !args.screens || args.screens.includes("backlog-change") ? await changedOne(base) : null;
     const list = screens(task, nowTask, issue, change).filter((s) => wanted(s, args.screens)).map((s) => (args.scope === null ? s : { ...s, path: `${s.path}?ws=${encodeURIComponent(args.scope)}` }));
     chrome = Bun.spawn([chromeBin, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });

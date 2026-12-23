@@ -36,7 +36,6 @@
     "sourceLimit": 1000,
     "testLimit": 2000,
     "stillOver": {
-      "apps/web/src/components/Backlog.tsx": 1231,
       "apps/web/src/components/Settings.tsx": 1354
     }
   },

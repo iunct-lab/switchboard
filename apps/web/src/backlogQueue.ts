@@ -1,8 +1,9 @@
-import { MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEnded, type BacklogQueueEntry } from "@switchboard/protocol";
+import { MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEnded, type BacklogQueueEntry, type HolderOwner } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { backlog as m } from "./i18n/backlog.ts";
+import { home } from "./i18n/home.ts";
+import type { IssueRef } from "./issueLink.ts";
 import { applyView, DEFAULT_VIEW, itemMarks, STAGES } from "./backlogView.ts";
-import { pbiOwner } from "./inProgress.ts";
 
 /** One entry of the queue with its row; `item` null = its workspace's backlog does not have it on this screen. */
 export interface QueueRow {
@@ -254,19 +255,55 @@ export function noteParts(line: string, urlOf: (workspaceName: string) => string
   return parts;
 }
 
+/** An owner with the page of its PBI. */
+export type PbiHolder = HolderOwner & { pbi: IssueRef };
+
+/** Who has what the PBI `n` of `row`'s workspace holds: that PBI's last stage Task; null = the list does not have the PBI, or it has none. */
+function stageOwner(n: number, row: BacklogItem, items: BacklogItem[]): PbiHolder | null {
+  const pbi = items.find((i) => i.workspaceId === row.workspaceId && i.number === n);
+  const last = pbi?.lastTask;
+  return pbi && last ? { taskId: last.id, title: `#${n} ${pbi.title}`, state: last.lane, since: last.statusAt, pbi: { workspaceId: pbi.workspaceId, number: n, url: pbi.url } } : null;
+}
+
 /**
- * The PBI that moves the holder of a queue line (`<workspace>: … PR #n が k 件を止めている…`) and its stage Task: the
- * PBI an overlap hit with the same `ref` names on a row of that workspace (`urlOf` finds it by name, as `noteParts`
- * does). null = not such a line, the workspace is not known, or no hit names a PBI.
+ * What a waiting queue row is held by, a line each: the PRs and Issues it waits for (not closed), then the work whose
+ * files it overlaps (one per ref, or per the PBI a place is kept for), each with the Task that has it. A ref it waits for
+ * is not said again as an overlap. The row's own PBI is never the owner of what it waits for.
  */
-export function holderOwner(line: string, items: BacklogItem[], urlOf: (workspaceName: string) => string | null): ReturnType<typeof pbiOwner> | null {
+export function queueRowHolders(item: BacklogItem, items: BacklogItem[]): Array<{ what: string; owner: PbiHolder | null }> {
+  const owner = (n: number | null | undefined) => (n == null || n === item.number ? null : stageOwner(n, item, items));
+  const waits = item.waits.filter((w) => w.open !== false).map((w) => ({ ref: `${w.kind === "pr" ? "PR" : "Issue"} #${w.number}`, pbi: w.pbi?.number }));
+  const overlaps = new Map<string, { turn: number | undefined; pbi: number | null; paths: Set<string> }>();
+  for (const h of item.overlap?.hits ?? []) {
+    if (h.turn === undefined && waits.some((w) => w.ref === h.ref)) continue;
+    const key = h.turn === undefined ? h.ref : `#${h.turn}`;
+    const o = overlaps.get(key) ?? { turn: h.turn, pbi: h.turn ?? h.pbi, paths: new Set<string>() };
+    overlaps.set(key, o);
+    o.paths.add(h.path);
+  }
+  return [
+    ...waits.map((w) => ({ what: w.ref.startsWith("PR ") ? `${w.ref}${t(home.holderMerge)}` : w.ref, owner: owner(w.pbi) })),
+    ...[...overlaps].map(([ref, o]) => ({ what: o.turn === undefined ? t(m.queueHolderOverlap, { n: o.paths.size, ref }) : t(m.queueHolderTurn, { n: o.turn }), owner: owner(o.pbi) })),
+  ];
+}
+
+/**
+ * A queue line about a holder (`<workspace>: … PR #n・PR #m が k 件を止めている（#<PBI> の Task: <state>）`) with its owner: the
+ * Task of the PBI the line names, else of the PBI an overlap hit with the same `ref` names on a row of that workspace
+ * (`urlOf` finds it by name, as `noteParts` does). `text` = the line without the parentheses, which the owner's own words
+ * replace. null = not such a line, the workspace is not known, or no owner is found.
+ */
+export function holderNote(line: string, items: BacklogItem[], urlOf: (workspaceName: string) => string | null): { text: string; owner: PbiHolder } | null {
   const ws = /^([^:：]+)[:：] /.exec(line)?.[1];
-  const ref = /((?:Task|PR) #\d+) が \d+ 件を止めている/.exec(line)?.[1];
-  const base = ws && ref ? urlOf(ws) : null;
+  const found = /^(.*?[:：] ([^:：（]+) が \d+ 件を止めている)(?:（(?:#(\d+) の )?Task: [^）]*）)?$/.exec(line);
+  const base = ws && found ? urlOf(ws) : null;
   const row = base ? items.find((i) => i.url === base) : undefined;
-  if (!row || !ref) return null;
-  const pbi = items.filter((i) => i.workspaceId === row.workspaceId).flatMap((i) => i.overlap?.hits ?? []).find((h) => h.ref === ref && h.pbi != null)?.pbi;
-  return pbi != null ? pbiOwner(pbi, null, row, items) : null;
+  if (!row || !found) return null;
+  const [, text, refs, named] = found;
+  const hits = items.filter((i) => i.workspaceId === row.workspaceId).flatMap((i) => i.overlap?.hits ?? []);
+  const pbi = named ? Number(named) : refs!.split("・").flatMap((ref) => hits.filter((h) => h.ref === ref && h.pbi != null))[0]?.pbi;
+  const owner = pbi != null ? stageOwner(pbi, row, items) : null;
+  return owner && { text: text!, owner };
 }
 
 /** An Issue URL of the workspace named `name` in `items`, or null when no item has it or two workspaces share the name. */

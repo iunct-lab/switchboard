@@ -339,7 +339,8 @@ if (MODE_BROWSER) {
       await call("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
       await call("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
     };
-    const issue = (n: number) => `a[href$="/issues/${n}"]`;
+    // an Issue's number links to its page in the app (`/backlog/<workspace id>/<number>`)
+    const issue = (n: number) => `a[href^="/backlog/"][href$="/${n}"]`;
     const rowOf = (n: number) => `[...document.querySelectorAll('.backlog-item')].find(r => r.querySelector('${issue(n)}'))`;
     /** The row's sync line: in what ▶ opened under a list row, else the element after the row. */
     const lineOf = (n: number) => `(() => { const r = ${rowOf(n)}; return r?.closest('.backlog-listrow')?.querySelector('.backlog-syncline') ?? r?.nextElementSibling; })()`;
@@ -534,7 +535,7 @@ if (MODE_BROWSER) {
     await until(async () => !(await detail(13)).issue.labels.includes("needs-decision"), "#13 out of needs-decision again");
 
     // 4b. an edit kept and GitHub reads fine but refuses to be written: pending does not hold the start. On `#16`,
-    // whose Task is aborted after, so `#13` (its unsent title is 4c's conflict) is not started here
+    // whose Task is aborted and which is closed after, so `#13` (its unsent title is 4c's conflict) is not started here
     github.set(16, { id: "I_16", number: 16, title: "要望: 未送信のまま始める", body: "元の本文", state: "OPEN", labels: ["type:request"], parent: null, comments: [], item: null });
     await fetch(`${base}/api/backlog?refresh=1`);
     await until(async () => (await api("GET", `/api/backlog/16?workspaceId=${ws()}`)).status === 200, "#16 is read");
@@ -544,6 +545,8 @@ if (MODE_BROWSER) {
     const pendingHand = await byHand(16);
     check("an unsent edit alone: the start by hand makes the Task (201)", tasks() === 1 && pendingHand.status === 201 && (await detail(16)).sync.pendingCount > 0, { tasks: tasks(), pendingHand });
     await api("POST", `/api/tasks/${(pendingHand.body as Task).id}/abort`);
+    // an aborted Task's item is a candidate again: closed, so backlog-next starts nothing on it in the cases below
+    github.get(16)!.state = "CLOSED";
     await open();
     check("the row says 送信待ち while it cannot be sent", (await text(lineOf(13))).includes("送信待ち"), await text(lineOf(13)));
     writesFail = null;
@@ -769,6 +772,62 @@ if (MODE_BROWSER) {
     await shot("4l-retried");
     core!.db.setBacklogOperationResult(unsure.id, { status: "done" });
     down = false;
+
+    // 4m. the Issue's page: a title saved, a comment and an answer written there reach GitHub, and the page is read again in place
+    github.set(30, { id: "I_30", number: 30, title: "PBI: ページの題", body: "ページの本文", state: "OPEN", labels: ["type:pbi", "needs-decision"], parent: null, comments: [{ id: "C_30", body: "## 判断待ち\n**問い**: ページで A か B か", createdAt: at }], item: { id: "PVTI_30", fields: { Status: "Backlog" } } });
+    await restart();
+    await fetch(`${base}/api/backlog?refresh=1`);
+    await until(async () => (await api("GET", `/api/backlog/30?workspaceId=${wsA}`)).status === 200, "#30 is read");
+    const openPage = async () => {
+      await call("Page.navigate", { url: `${base}/backlog/${wsA}/30` });
+      await until(() => evaluate(`!!document.querySelector('.issue-page .backlog-editor') && !!document.querySelector('.issue-page .decision')`), "the Issue's page with its question");
+    };
+    const pageEditor = `document.querySelector('.issue-page .backlog-edit[data-issue$="/issues/30"]')`;
+    const commentBox = `document.querySelector('.issue-page .issue-comment-box')`;
+    const pageComments = `[...document.querySelectorAll('.issue-page .issue-comment')].map(c => c.textContent).join('\\n')`;
+    /** Sends what waits out its minute (a comment's send window). */
+    const sendNow = async () => {
+      core!.db.sqlite.exec(WINDOW_OVER);
+      await fetch(`${base}/api/backlog?refresh=1`);
+    };
+    const onGitHub = (start: string) => github.get(30)!.comments.filter((c) => c.body.startsWith(start)).length;
+    await openPage();
+    // whether the page's title ever leaves the document while the page is read again
+    await evaluate(`(() => { window.__gone = false; new MutationObserver(() => { if (!document.querySelector('.issue-page .issue-title')) window.__gone = true; }).observe(document.body, { childList: true, subtree: true }); })()`);
+    await press(`document.querySelector('.issue-page .backlog-editor > summary')`, "ページの編集");
+    await until(() => evaluate(`!!${pageEditor}`), "the page's editor");
+    check("the page's edit form has no comment field of its own", (await evaluate(`${pageEditor}.querySelectorAll('textarea').length`)) === 1);
+    await fill(`${pageEditor}.querySelector('input')`, "PBI: ページで直した題");
+    await press(button(pageEditor, "保存"), "保存 (page)");
+    await until(async () => (await text(`document.querySelector('.issue-page .issue-title')`)).includes("ページで直した題"), "the page shows the saved title");
+    await sendNow();
+    await until(() => github.get(30)!.title === "PBI: ページで直した題", "the page's title reaches GitHub", 45_000);
+    check("saving on the page reads it again without emptying it", (await evaluate("window.__gone")) === false);
+    await fill(`${commentBox}.querySelector('textarea')`, "ページからのコメント");
+    await openPage();
+    check("a comment typed on the page and not saved is there after a reload", (await evaluate(`${commentBox}.querySelector('textarea').value`)) === "ページからのコメント");
+    await press(button(commentBox, "コメントを保存"), "コメントを保存 (page)");
+    await until(async () => ((await evaluate(pageComments)) as string).includes("ページからのコメント"), "the page shows the comment");
+    await sendNow();
+    await until(() => onGitHub("ページからのコメント") === 1, "the page's comment reaches GitHub", 45_000);
+    // the read after a write fails: the page stays and the failure is said
+    await fill(`${commentBox}.querySelector('textarea')`, "読み直しに失敗するコメント");
+    const reread = await hold("GET", "/api/backlog/30");
+    await press(button(commentBox, "コメントを保存"), "コメントを保存 (read fails)");
+    await (await reread()).fail();
+    await until(async () => ((await evaluate(`[...document.querySelectorAll('.banner.error')].map(b => b.textContent).join(' ')`)) as string).includes("#30 を読めませんでした"), "the failed re-read is said");
+    check("a failed re-read keeps the page", (await text(`document.querySelector('.issue-page .issue-title')`)).includes("ページで直した題"));
+    await call("Fetch.disable");
+    await openPage();
+    await fill(`document.querySelector('.issue-page .decision textarea')`, "ページから A で");
+    await press(button(`document.querySelector('.issue-page .decision')`, "回答する"), "回答する (page)");
+    await until(() => evaluate(`!document.querySelector('.issue-page .decision')`), "the question leaves the page once answered");
+    check("the page shows the answer it wrote", ((await evaluate(pageComments)) as string).includes("ページから A で"));
+    await sendNow();
+    await until(() => onGitHub("## 回答\n\nページから A で") === 1 && !github.get(30)!.labels.includes("needs-decision"), "the answer reaches GitHub and the label comes off", 45_000);
+    await until(() => core!.db.listPendingBacklogOperations().every((o) => o.issue !== "I_30"), "nothing of #30 waits", 45_000);
+    check("the page's title, comment and answer arrived once each", github.get(30)!.title === "PBI: ページで直した題" && onGitHub("ページからのコメント") === 1 && onGitHub("## 回答\n\nページから A で") === 1, github.get(30)!.comments);
+    await shot("4m-page");
 
     // 5. a phone's width: the sync line, the open editor and the new Issue form (with two workspaces) do not run off the screen
     await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });

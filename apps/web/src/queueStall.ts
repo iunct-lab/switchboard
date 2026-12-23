@@ -1,6 +1,8 @@
-import type { Ask } from "@switchboard/protocol";
+import type { Ask, HolderOwner, StallRow } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
+import { common } from "./i18n/common.ts";
 import { home } from "./i18n/home.ts";
+import { waitSpan } from "./taskList.ts";
 import type { IssueRef } from "./issueLink.ts";
 
 /** The id every notice of a stalled backlog queue starts with (`notice:queue-stall@<since>`). */
@@ -11,67 +13,97 @@ export function stallAskOf(asks: Ask[]): Ask | null {
   return asks.find((a) => a.id.startsWith(STALL_PREFIX)) ?? null;
 }
 
-/** How many of the person's rows Home's card shows; the rest are counted (the same size as the holders' top 3). */
-export const STALL_PERSON_SHOWN = 3;
+/** How many rows Home's card shows; the rest are counted. */
+export const STALL_ROWS_SHOWN = 3;
 
-export type StallPersonRow = {
-  text: string;
+export type StallRowView = {
+  /** `#<PBI> <title>` of what an owner holds with; with no owner, what holds (its ref). */
+  title: string;
+  /** The owner's lane word and how long it has been in it; null with no owner. */
+  state: string | null;
+  since: string | null;
+  /** What holds (`PR #1239`, then `#1237` after another PR), each opening where it is; empty when the title is the ref. */
+  refs: Array<{ text: string; href: IssueRef | null }>;
   count: string;
   badge: string | null;
-  /** The PBI's Issue (the app's page), null when the PBI has no url. */
-  link: IssueRef | null;
+  /** The button's words. */
+  action: string;
+  /** Where the button goes: the Task `taskId`, else the page `href`, else the questions (`openAsks`), else no button. */
   taskId: string | null;
-  /** No Task and no link to open: Home sends the person to the questions. */
+  href: IssueRef | null;
   openAsks: boolean;
   workspace: { id: string; name: string } | null;
 };
-export type StallHolderRow = { text: string; link: IssueRef | null; workspace: { id: string; name: string } | null };
+
+const LANE: Record<HolderOwner["state"], keyof typeof common> = { needs: "laneNeeds", active: "laneActive", waits: "laneWaits", ended: "laneEnded" };
+
+/** How an owner is worded wherever it holds something: its lane word, how long it has been in it, and its button's words. */
+export function ownerWords(owner: Pick<HolderOwner, "state" | "since">, now: number): { state: string; since: string; action: string } {
+  return { state: t(common[LANE[owner.state]]), since: waitSpan(now - owner.since), action: t(owner.state === "needs" ? home.stallGoAsk : home.stallOpen) };
+}
 
 /**
- * A holder's link: an Issue (`#n …` / `Task #n …`) opens its page by the ref's number, also with no url (a backlog kept here);
+ * A ref's link: an Issue (`#n …` / `Task #n …`) opens its page by the ref's number, also with no url (a backlog kept here);
  * a PR goes to its url on GitHub; nothing when there is no url to go to.
  */
-function holderLink(h: { workspace: { id: string }; ref: string; url: string | null }): IssueRef | null {
+export function holderLink(h: { workspace: { id: string }; ref: string; url: string | null }): IssueRef | null {
   if (h.url === null) return null;
-  const m = /^(?:(PR|Task) )?#(\d+)/.exec(h.ref);
+  const m = /^(?:(PR|Task|Issue) )?#(\d+)/.exec(h.ref);
   const number = m && m[1] !== "PR" ? Number(m[2]) : undefined;
   if (h.url === "" && number === undefined) return null;
   return { workspaceId: h.workspace.id, ...(number === undefined ? {} : { number }), url: h.url };
 }
 
 /**
- * The lines of a stalled queue's notice, as Home and the questions' card show them: what waits for the person
- * (`#<PBI> <label>`, its count `<n> 件待ち` apart, marked when the head moved after the person's answer; it opens its
- * Task, else its Issue) and the holders (`<ref> — <n> 件（作業中 | 作業していない）`; a place waited for has no work, so
- * no brackets). `shown` keeps that many of the person's rows and counts the rest in `more`. A row names its workspace
- * only when the rows shown (the person's kept rows and the holders) name two or more. A notice without `stall` has no lines.
+ * Where a row's button goes. A row with an owner opens that Task; but a `## 判断待ち` (`decision:`) is asked on the Issue,
+ * so unless its owner is the one that needs the person (its Task has often ended) the row opens the PBI's page, where
+ * the question is. Other questions are answered in their Task. With no owner: the PBI's page for a question, else the ref's.
  */
-export function stallRows(a: Ask, opts?: { shown?: number }): { person: StallPersonRow[]; more: number; holders: StallHolderRow[] } {
-  const s = a.stall;
-  if (!s) return { person: [], more: 0, holders: [] };
-  const kept = opts?.shown === undefined ? s.person : s.person.slice(0, opts.shown);
-  const ids = new Set<string>();
-  for (const r of [...kept, ...s.holders]) if (r.workspace) ids.add(r.workspace.id);
-  const named = ids.size >= 2;
-  const wsOf = (r: { workspace: { id: string; name: string } | null }) => (named && r.workspace ? { id: r.workspace.id, name: r.workspace.name } : null);
-  const person = kept.map((p) => ({
-    text: t(home.stallPersonRow, { pbi: p.pbi.number, label: p.label }),
-    count: t(home.stallPersonCount, { n: p.held }),
-    badge: p.headMoved ? t(home.stallHeadMoved) : null,
-    link: p.url === null ? null : { workspaceId: p.workspace.id, number: p.pbi.number, url: p.url },
-    taskId: p.taskId,
-    openAsks: p.taskId === null && p.url === null,
-    workspace: wsOf(p),
-  }));
-  return {
-    person,
-    more: s.person.length - person.length,
-    holders: s.holders.map((h) => ({
-      text: h.working === null ? t(home.stallHolderRow, { ref: h.ref, n: h.held }) : t(home.stallHolderRowWork, { ref: h.ref, n: h.held, work: t(h.working ? home.stallWorking : home.stallIdle) }),
-      link: holderLink(h),
-      workspace: wsOf(h),
-    })),
-  };
+function destination(r: StallRow): Pick<StallRowView, "taskId" | "href" | "openAsks"> {
+  const elsewhere = r.askId !== null && r.askId.startsWith("decision:") && r.owner?.state !== "needs";
+  if (r.owner && !elsewhere) return { taskId: r.owner.taskId, href: null, openAsks: false };
+  const ref = r.refs[0];
+  const href = r.askId !== null
+    ? r.pbi && { workspaceId: r.workspace.id, number: r.pbi.number, url: r.pbi.url }
+    : ref ? holderLink({ workspace: r.workspace, ref: ref.ref, url: ref.url }) : null;
+  return { taskId: null, href, openAsks: r.askId !== null && href === null };
+}
+
+/**
+ * The rows of a stalled queue's notice, as Home and the questions' card show them: one per owner of what holds the queue,
+ * in the order the daemon gives (the most held first). `shown` keeps that many and counts the rest in `more`. A row names
+ * its workspace only when the rows shown name two or more. A notice without `stall` has no rows.
+ */
+export function stallRows(a: Ask, opts?: { shown?: number; now?: number }): { rows: StallRowView[]; more: number } {
+  const all = a.stall?.rows ?? [];
+  const kept = opts?.shown === undefined ? all : all.slice(0, opts.shown);
+  const named = new Set(kept.map((r) => r.workspace.id)).size >= 2;
+  const now = opts?.now ?? Date.now();
+  const rows = kept.map((r): StallRowView => {
+    const first = r.refs[0]?.ref ?? "";
+    // with no owner the title is the ref; a question's own `#<PBI>` is named with the PBI's title
+    const title = r.owner
+      ? r.pbi ? `#${r.pbi.number} ${r.pbi.title}` : r.owner.title
+      : r.pbi && first === `#${r.pbi.number}` ? `${first} ${r.pbi.title}` : first;
+    const words = r.owner ? ownerWords(r.owner, now) : null;
+    return {
+      title,
+      state: words?.state ?? null,
+      since: words?.since ?? null,
+      refs: r.owner
+        ? r.refs.map((x, i) => ({
+            text: x.ref.startsWith("PR ") && r.refs[i - 1]?.ref.startsWith("PR ") ? x.ref.slice(3) : x.ref,
+            href: holderLink({ workspace: r.workspace, ref: x.ref, url: x.url }),
+          }))
+        : [],
+      count: t(home.stallOwnerHeld, { n: r.held }),
+      badge: r.headMoved ? t(home.stallHeadMoved) : null,
+      action: words?.action ?? t(home.stallOpen),
+      ...destination(r),
+      workspace: named ? r.workspace : null,
+    };
+  });
+  return { rows, more: all.length - rows.length };
 }
 
 /**

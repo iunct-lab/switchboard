@@ -290,7 +290,8 @@ export class BacklogQueries extends WorkspaceQueries {
                     ORDER BY seq DESC LIMIT 1`)
             .get(...key, op.issue, op.targetKind, op.target, op.field ?? null) as { seq: number; id: string } | null;
           if (last) {
-            this.sqlite.query("UPDATE backlog_operations SET payload = ?, updated_at = ? WHERE seq = ?").run(payload, now, last.seq);
+            // the value waiting was made now (a send tried moves only updated_at): the closed list reads when a close was made
+            this.sqlite.query("UPDATE backlog_operations SET payload = ?, created_at = ?, updated_at = ? WHERE seq = ?").run(payload, now, now, last.seq);
             return last.id;
           }
         }

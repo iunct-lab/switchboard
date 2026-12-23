@@ -9,7 +9,8 @@ import { jstStamp } from "./time.ts";
 /**
  * How the Backlog screen sorts and narrows its rows, kept in the browser. Empty arrays = every value; `query`
  * matches a title or a number; `sort` "default" keeps the daemon's order. `layout` is how the rows are laid out (the stage
- * cards, the stages as the columns of a board, or the backlog queue), not a condition.
+ * cards, the stages as the columns of a board, or the backlog queue), not a condition. `state` "closed" shows the closed
+ * requests and PBIs as one list instead (`closedList.ts`): the stage chips and the layout do not apply to it.
  */
 export interface BacklogView {
   sort: "default" | "priority" | "updated" | "created" | "points";
@@ -18,9 +19,10 @@ export interface BacklogView {
   priorities: string[];
   query: string;
   layout: "list" | "board" | "queue";
+  state: "open" | "closed";
 }
 
-export const DEFAULT_VIEW: BacklogView = { sort: "default", stages: [], types: [], priorities: [], query: "", layout: "list" };
+export const DEFAULT_VIEW: BacklogView = { sort: "default", stages: [], types: [], priorities: [], query: "", layout: "list", state: "open" };
 
 export const VIEW_KEY = "switchboard.backlog.view";
 
@@ -41,12 +43,20 @@ export const SORTS: Array<[BacklogView["sort"], string]> = [
   ["points", t(common.sortPoints)],
 ];
 
+export const STATES: Array<[BacklogView["state"], string]> = [
+  ["open", t(common.stateOpen)],
+  ["closed", t(common.stateClosed)],
+];
+
 export const TYPES: Array<["request" | "pbi", string]> = [
   ["request", t(common.typeRequest)],
   ["pbi", "PBI"],
 ];
 
 export const PRIORITIES = ["P0", "P1", "P2", "P3"];
+
+/** What of a row the sorts read; a closed row has no `updatedAt` (its list does not sort by it). */
+type Sortable = Pick<BacklogItem, "priority" | "createdAt" | "storyPoints"> & { updatedAt?: string };
 
 /** P0 → 0 … P3 → 3; null for an unset or unknown value, which sorts last. */
 function priorityRank(p: string | null): number | null {
@@ -60,9 +70,9 @@ function time(iso: string): number | null {
 }
 
 /** The sort key of a row, smaller first; null = no value, always last. */
-function key(sort: BacklogView["sort"], i: BacklogItem): number | null {
+function key(sort: BacklogView["sort"], i: Sortable): number | null {
   if (sort === "priority") return priorityRank(i.priority);
-  if (sort === "updated") return negate(time(i.updatedAt));
+  if (sort === "updated") return negate(time(i.updatedAt ?? ""));
   if (sort === "created") return negate(time(i.createdAt));
   if (sort === "points") return negate(i.storyPoints);
   return 0;
@@ -70,7 +80,8 @@ function key(sort: BacklogView["sort"], i: BacklogItem): number | null {
 
 const negate = (n: number | null) => (n === null ? null : -n);
 
-function matches(i: BacklogItem, query: string): boolean {
+/** Whether a row's title holds `query`, or `query` is its number. */
+export function matches(i: Pick<BacklogItem, "number" | "title">, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   const n = /^#?(\d+)$/.exec(q);
@@ -86,8 +97,13 @@ export function applyView(items: BacklogItem[], view: BacklogView): BacklogItem[
       (view.priorities.length === 0 || (i.priority !== null && view.priorities.includes(i.priority))) &&
       matches(i, view.query),
   );
-  if (view.sort === "default") return shown;
-  const keyed = shown.map((i) => ({ i, k: key(view.sort, i) }));
+  return sortRows(shown, view.sort);
+}
+
+/** The rows in the order of `sort` ("default" keeps the order given). */
+export function sortRows<T extends Sortable>(rows: T[], sort: BacklogView["sort"]): T[] {
+  if (sort === "default") return rows;
+  const keyed = rows.map((i) => ({ i, k: key(sort, i) }));
   // Array.prototype.sort is stable, so rows with equal keys keep the daemon's order
   keyed.sort((a, b) => (a.k === null ? (b.k === null ? 0 : 1) : b.k === null ? -1 : a.k - b.k));
   return keyed.map((x) => x.i);
@@ -96,12 +112,14 @@ export function applyView(items: BacklogItem[], view: BacklogView): BacklogItem[
 /** The conditions in effect as one line（「P1, P2 · PBI · Priority 順」）; null when the view is the default. */
 export function viewSummary(view: BacklogView): string | null {
   const name = <T extends string>(list: Array<[T, string]>, v: T) => list.find(([k]) => k === v)?.[1] ?? v;
-  const parts: string[] = [];
-  if (view.stages.length) parts.push(view.stages.map((s) => name(STAGES, s)).join(", "));
+  const closed = view.state === "closed";
+  const parts: string[] = closed ? [name(STATES, view.state)] : [];
+  if (!closed && view.stages.length) parts.push(view.stages.map((s) => name(STAGES, s)).join(", "));
   if (view.priorities.length) parts.push(view.priorities.join(", "));
   if (view.types.length) parts.push(view.types.map((k) => name(TYPES, k)).join(", "));
   if (view.query.trim()) parts.push(t(common.quoted, { text: view.query.trim() }));
-  if (view.sort !== "default") parts.push(name(SORTS, view.sort));
+  // the closed list's default order is by the day closed, which is what 更新順 gives there too
+  if (view.sort !== "default" && !(closed && view.sort === "updated")) parts.push(name(SORTS, view.sort));
   return parts.length ? parts.join(" · ") : null;
 }
 
@@ -112,7 +130,7 @@ export function resetView(view: BacklogView): BacklogView {
   return { ...DEFAULT_VIEW, layout: view.layout };
 }
 
-/** The kept view; the default when nothing is kept or what is kept is not a view. A missing or unknown layout is the list. */
+/** The kept view; the default when nothing is kept or what is kept is not a view. A missing or unknown layout is the list, a missing or unknown state the open rows. */
 export function loadView(store: Pick<Storage, "getItem">): BacklogView {
   try {
     const v = JSON.parse(store.getItem(VIEW_KEY) ?? "null") as Partial<BacklogView> | null;
@@ -126,7 +144,7 @@ export function loadView(store: Pick<Storage, "getItem">): BacklogView {
       v.types.every((t) => TYPES.some(([k]) => k === t)) &&
       strings(v.priorities) &&
       typeof v.query === "string";
-    return ok ? { ...(v as BacklogView), layout: v.layout === "board" || v.layout === "queue" ? v.layout : "list" } : DEFAULT_VIEW;
+    return ok ? { ...(v as BacklogView), layout: v.layout === "board" || v.layout === "queue" ? v.layout : "list", state: v.state === "closed" ? "closed" : "open" } : DEFAULT_VIEW;
   } catch {
     return DEFAULT_VIEW;
   }

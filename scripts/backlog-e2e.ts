@@ -118,6 +118,9 @@ await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ b
 await fetch(`${base}/api/backlog?refresh=1`); // both workspaces imported before the screen first reads what is stored
 const metaName = core.db.listWorkspaces().find((w) => w.kind === "meta")!.name;
 const libId = core.db.listWorkspaces().find((w) => w.name === "lib")!.id;
+const metaId = core.db.listWorkspaces().find((w) => w.kind === "meta")!.id;
+/** What a row's `#n` links to: the Issue's page in the app. */
+const issuePage = (workspaceId: string, n: number) => `${base}/backlog/${workspaceId}/${n}`;
 // that Task, with one HTML mockup
 {
   const at = Date.now() - 60_000;
@@ -148,12 +151,14 @@ try {
   let seq = 0;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   const errors: unknown[] = [];
+  let closedReads = 0; // every read of the closed list over the whole run
   let onPaused: ((p: { requestId: string; request: { method: string; url: string } }) => Promise<void>) | null = null;
   ws.onmessage = (event) => {
     const m = JSON.parse(String(event.data));
     if (m.id) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p?.reject(new Error(JSON.stringify(m.error))) : p?.resolve(m.result); }
     if (m.method === "Log.entryAdded" && m.params.entry.source === "security") errors.push(m);
     if (m.method === "Fetch.requestPaused") void onPaused?.(m.params);
+    if (m.method === "Network.requestWillBeSent" && new URL(m.params.request.url).pathname === "/api/backlog/closed") closedReads++;
     if (m.method === "Runtime.exceptionThrown" || (m.method === "Runtime.consoleAPICalled" && m.params.type === "error")) errors.push(m);
   };
   const call = (method: string, params: object = {}): Promise<any> => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws!.send(JSON.stringify({ id, method, params })); });
@@ -190,6 +195,7 @@ try {
   await call("Runtime.enable");
   await call("Log.enable");
   await call("Page.enable");
+  await call("Network.enable");
   // a list row is one line, its details under ▶: once window.__openRows is set (after the closed rows are read
   // below), every list row is opened as it appears, so the scenes after read the details the row had before
   await call("Page.addScriptToEvaluateOnNewDocument", { source: `new MutationObserver(() => { if (window.__openRows) for (const b of document.querySelectorAll('[data-open-row][aria-expanded="false"]')) b.click(); }).observe(document, { childList: true, subtree: true });` });
@@ -205,24 +211,54 @@ try {
   // in a workspace the newest created first
   const expected = { "needs-decision": ["#306", "#306"], request: ["#302"], "needs-tasks": ["#303"], ready: ["#304", "#304"], "in-progress": ["#305", "#307", "#308"] };
   assert(JSON.stringify(columns) === JSON.stringify(expected), `columns: ${JSON.stringify(columns)}`);
+  // 閉じた: not read until it is chosen → chosen → narrowed by title → a row's page → ← Backlog keeps the choice and the search
+  assert(closedReads === 0, `closed list read before it was chosen: ${closedReads}`);
+  {
+    const closedIssue = (number: number, title: string, stateReason: string, type: string, closedAt: string) => ({ objectKind: "issue" as const, externalId: `I_closed_${number}`, fetchState: "fetched" as const, remote: { number, title, url: `https://github.com/acme/app/issues/${number}`, state: "CLOSED" as const, stateReason: stateReason as "COMPLETED" | "NOT_PLANNED", body: `閉じた #${number} の本文`, labels: [type], milestone: null, parent: null, subIssues: [], createdAt: "2026-09-01T00:00:00Z", updatedAt: closedAt, closedAt } });
+    core.db.putBacklogSnapshot(core.db.getWorkspaceBacklogSource(core.db.listWorkspaces().find((w) => w.kind === "meta")!.id)!, { records: [closedIssue(901, "PBI: 同期の見本", "COMPLETED", "type:pbi", "2026-09-20T00:00:00Z"), closedIssue(902, "やめた要望", "NOT_PLANNED", "type:request", "2026-09-21T00:00:00Z")], cursor: null, syncedAt: Date.now() });
+  }
+  const closedNumbers = () => evaluate(`[...document.querySelectorAll('.backlog .closed-row')].map(r => r.querySelector('a').textContent + (r.querySelector('.mark') ? ' ' + r.querySelector('.mark').textContent : ''))`) as Promise<string[]>;
+  const rowsAre = (want: string[], label: string) => until(async () => (JSON.stringify(await closedNumbers()) === JSON.stringify(want) ? true : null), label);
+  await click("Backlog");
+  await until(() => evaluate(read), "the backlog before 閉じた");
+  await evaluate(`document.querySelector('.backlog details.backlog-view').open = true`);
+  await press(`[...document.querySelectorAll('.backlog .backlog-view .chip')].find(b => b.textContent.trim() === '閉じた')`, "閉じた");
+  await rowsAre(["#902 やらない", "#901"], "the closed rows, the newest closed first");
+  assert(closedReads === 1, `closed list reads once chosen: ${closedReads}`);
+  assert(!(await evaluate(`!!document.querySelector('.backlog section[data-stage], .backlog .queue-list, .backlog [data-select]')`)), "no stage cards, queue or row boxes while 閉じた");
+  await evaluate(`(() => { const i = document.querySelector('.backlog-view input[type="search"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '同期'); i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.backlog details.backlog-view').open = false; })()`);
+  await rowsAre(["#901"], "narrowed by title");
+  await press(`document.querySelector('.backlog .closed-row a')`, "the closed row's number");
+  await until(() => evaluate(`location.pathname.endsWith('/901') && !!document.querySelector('.issue-page')?.textContent.includes('閉じた #901 の本文')`), "the closed Issue's page");
+  await click("← Backlog");
+  await rowsAre(["#901"], "閉じた and the search after ← Backlog");
+  const closedSummary = await evaluate(`document.querySelector('.backlog-view-line').textContent`) as string;
+  assert(closedSummary === "閉じた · 「同期」 元に戻す", `summary: ${closedSummary}`);
+  await until(() => closedReads === 2 || null, "read again on coming back");
+  await click("再読込");
+  await until(() => closedReads === 3 || null, "read again by 再読込");
+  await press(`document.querySelector('.backlog-view-line button')`, "元に戻す");
+  await until(() => evaluate(`!!document.querySelector('.backlog section[data-stage], .backlog .queue-list') && !document.querySelector('.backlog-closed')`), "元に戻す goes back to the open rows");
+  console.log(`closed list: reads ${closedReads}, summary ${closedSummary}`);
+
   const row = await evaluate(`(() => { const r = [...document.querySelectorAll('section[data-stage="in-progress"] .backlog-item')].find(r => r.querySelector('a').href.endsWith('/305')); const a = r.querySelector('a'); return { text: r.textContent, href: a.href, target: a.target, rel: a.rel }; })()`);
   assert(row.text.includes("PBI: 実装中の PBI") && row.text.includes("Task 1/3") && row.text.includes("SP 5 · P0"), `row: ${row.text}`);
-  assert(row.href === "https://github.com/acme/app/issues/305" && row.target === "_blank" && row.rel === "noreferrer", `link: ${JSON.stringify(row)}`);
+  assert(row.href === issuePage(metaId, 305) && row.target === "", `link: ${JSON.stringify(row)}`);
   assert(!(await evaluate(`document.querySelector('section[data-stage="request"] .backlog-item').textContent.includes('Task')`)), "a request has no Task count");
   // each row names its workspace, and every workspace's rows have their stage buttons
-  const readyRows = (await evaluate(`[...document.querySelectorAll('section[data-stage="ready"] .backlog-item')].map(r => ({ ws: r.querySelector('.workspace')?.textContent, href: r.querySelector('a').href, buttons: [...r.querySelectorAll('button')].map(b => b.textContent) }))`) as Array<{ ws: string; href: string; buttons: string[] }>).sort((a, b) => a.href.localeCompare(b.href));
+  const readyRows = (await evaluate(`[...document.querySelectorAll('section[data-stage="ready"] .backlog-item')].map(r => ({ ws: r.querySelector('.workspace')?.textContent, href: r.querySelector('a').href, buttons: [...r.querySelectorAll('button')].map(b => b.textContent) }))`) as Array<{ ws: string; href: string; buttons: string[] }>).sort((a, b) => Number(a.ws === "lib") - Number(b.ws === "lib"));
   // closed: the row is its line only — the ▶ and its stage button, no details under it
   const closedRows = await evaluate(`(() => { const rows = [...document.querySelectorAll('.backlog .backlog-listrow')]; return rows.length > 0 && rows.every(r => r.querySelector('[data-open-row]')?.getAttribute('aria-expanded') === 'false') && !document.querySelector('.backlog .backlog-row-detail, .backlog-listrow .backlog-syncline, .backlog-listrow .backlog-editor'); })()`);
   assert(closedRows, "list rows start closed, without their details");
   const workspaceNames = readyRows.map((r) => r.ws);
   assert(JSON.stringify(readyRows) === JSON.stringify([
-    { ws: metaName, href: "https://github.com/acme/app/issues/304", buttons: ["▶", "実装する"] },
-    { ws: "lib", href: "https://github.com/acme/lib/issues/304", buttons: ["▶", "実装する"] },
+    { ws: metaName, href: issuePage(metaId, 304), buttons: ["▶", "実装する"] },
+    { ws: "lib", href: issuePage(libId, 304), buttons: ["▶", "実装する"] },
   ]), `ready rows: ${JSON.stringify(readyRows)}`);
   await evaluate(`window.__openRows = true; for (const b of document.querySelectorAll('[data-open-row][aria-expanded="false"]')) b.click()`);
   await until(() => evaluate(`!document.querySelector('[data-open-row][aria-expanded="false"]') && !!document.querySelector('.backlog .backlog-row-detail')`), "list rows opened");
   // the screen mockup under acme/app's Ready `#304` — one button; no other row has one; pressed it opens the HTML, again it closes
-  const mockupsOf304 = `(() => { const r = [...document.querySelectorAll('section[data-stage="ready"] .backlog-item')].find(r => r.querySelector('a').href === 'https://github.com/acme/app/issues/304'); return r?.closest('.backlog-listrow')?.querySelector('.mockups') ?? null; })()`;
+  const mockupsOf304 = `(() => { const r = [...document.querySelectorAll('section[data-stage="ready"] .backlog-item')].find(r => r.querySelector('a').href === '${issuePage(metaId, 304)}'); return r?.closest('.backlog-listrow')?.querySelector('.mockups') ?? null; })()`;
   const mockupButtons = await evaluate(`[...(${mockupsOf304})?.querySelectorAll('button.mockup') ?? []].map(b => b.textContent.trim())`) as string[];
   assert(JSON.stringify(mockupButtons) === JSON.stringify(["画面イメージ: e2e"]), `#304 mockups: ${JSON.stringify(mockupButtons)}`);
   assert(await evaluate(`document.querySelectorAll('.backlog .mockups').length === 1 && (${mockupsOf304}).querySelector('.hint').textContent === '画面イメージ'`), "only #304's row has mockups");
@@ -270,7 +306,7 @@ try {
   await call("Emulation.clearDeviceMetricsOverride");
   console.log(`mockups (#2296): ${JSON.stringify({ buttons: mockupButtons, opened: mockupOpened.trim(), button390Right: mockup390, scroll390: mockupScroll390 })}`);
   // acme/lib's 判断待ち has its own answer box too (the answer names its workspace)
-  const libDecision = await evaluate(`(() => { const c = [...document.querySelectorAll('section[data-stage="needs-decision"] .decision-card')].find(c => c.querySelector('a').href.includes('/acme/lib/')); return { textarea: !!c.querySelector('textarea'), button: !!c.querySelector('button'), text: c.textContent }; })()`) as { textarea: boolean; button: boolean; text: string };
+  const libDecision = await evaluate(`(() => { const c = [...document.querySelectorAll('section[data-stage="needs-decision"] .decision-card')].find(c => c.querySelector('a').href.includes('/backlog/${libId}/')); return { textarea: !!c.querySelector('textarea'), button: !!c.querySelector('button'), text: c.textContent }; })()`) as { textarea: boolean; button: boolean; text: string };
   assert(libDecision.textarea && libDecision.button && libDecision.text.includes("lib"), `lib decision: ${JSON.stringify(libDecision)}`);
 
   // the header's scope: the Backlog has no Workspace subtabs; one Workspace shows its rows only
@@ -278,7 +314,7 @@ try {
   const wsTabs = await evaluate(`[...document.querySelectorAll('.scope-chip')].map(o => o.textContent.trim())`) as string[];
   assert(wsTabs.some((o) => o.startsWith("lib")) && wsTabs.some((o) => o.startsWith(metaName)) && wsTabs[0]!.startsWith("すべて"), `scope options: ${JSON.stringify(wsTabs)}`);
   await tab(metaName);
-  await until(() => evaluate(`[...document.querySelectorAll('.backlog .backlog-item a')].every(a => a.href.includes('/acme/app/')) && document.querySelectorAll('section[data-stage="ready"] .backlog-item').length === 1`), "meta rows only");
+  await until(() => evaluate(`[...document.querySelectorAll('.backlog .backlog-item a')].every(a => a.href.includes('/backlog/${metaId}/')) && document.querySelectorAll('section[data-stage="ready"] .backlog-item').length === 1`), "meta rows only");
   const workspaceSwitch = wsTabs.length;
 
   const before = graphqlCalls;
@@ -336,7 +372,7 @@ try {
   // only acme/app's `#306` leaves; acme/lib's `#306` (same number) stays
   await until(() => evaluate(`document.querySelectorAll('section[data-stage="needs-decision"] .backlog-item a').length === 0`), "answered item leaves");
   await tab("すべて");
-  await until(() => evaluate(`(() => { const links = [...document.querySelectorAll('section[data-stage="needs-decision"] .backlog-item a')].map(a => a.href); return links.length === 1 && links[0] === 'https://github.com/acme/lib/issues/306'; })()`), "the other workspace's stays");
+  await until(() => evaluate(`(() => { const links = [...document.querySelectorAll('section[data-stage="needs-decision"] .backlog-item a')].map(a => a.href); return links.length === 1 && links[0] === '${issuePage(libId, 306)}'; })()`), "the other workspace's stays");
   // kept at once, then sent to GitHub: the comment, then the label off
   await until(() => issueWrites.length >= 2 || null, "the answer sent", SEND_WAIT_MS);
   const ghCalls = issueWrites.map((a) => a.slice(0, 3).join(" ") + (a.includes("--remove-label") ? " --remove-label " + a[a.indexOf("--remove-label") + 1] : ""));
@@ -399,7 +435,7 @@ try {
   // 実装中: each row says whether it moves, its Project Status, how long since the Issue changed, its last stage
   // Task, and the head of its newest ## 状況; 状況を確認 starts a check and the row turns 実行中
   // a list row with what ▶ opened under it; its own buttons are the line's and its facts', not the ▶ or the details'
-  const ipRow = (n: number) => `[...document.querySelectorAll('section[data-stage="in-progress"] .backlog-item')].find(r => r.querySelector('a').href === 'https://github.com/acme/app/issues/${n}')?.closest('.backlog-listrow')`;
+  const ipRow = (n: number) => `[...document.querySelectorAll('section[data-stage="in-progress"] .backlog-item')].find(r => r.querySelector('a').href === '${issuePage(metaId, n)}')?.closest('.backlog-listrow')`;
   const rowButtons = `.backlog-item button:not([data-open-row]), .backlog-row-facts button`;
   const clickIn = (rowExpr: string, prefix: string) => press(`[...(${rowExpr})?.querySelectorAll('button') ?? []].find(b => b.textContent.trim().startsWith(${JSON.stringify(prefix)}))`, `clickable ${prefix}`);
   const rowText = (n: number) => evaluate(`${ipRow(n)}?.textContent ?? ""`) as Promise<string>;
@@ -468,7 +504,7 @@ try {
   // and nothing is followed behind it
   const open307 = await waitsSay("待ち: PR #778（開いている） ← 不明・#30501（完了） ← #305 PBI: 実装中の PBI の Task task_e2e305", "#307 waits");
   const links307 = await evaluate(`[...${waitsOf(307)}.children[0].querySelectorAll('a')].map(a => [a.textContent, a.href, a.target].join(' '))`) as string[];
-  assert(open307.includes("相手が閉じてファイルの重なりが解けたら") && open307.includes("待ちが解けたら再開") && JSON.stringify(links307) === JSON.stringify(["PR #778 https://github.com/acme/app/pull/778 _blank", "#30501 https://github.com/acme/app/issues/30501 _blank", "#305 PBI: 実装中の PBI https://github.com/acme/app/issues/305 _blank"]), `#307 waits: ${open307} ${JSON.stringify(links307)}`);
+  assert(open307.includes("相手が閉じてファイルの重なりが解けたら") && open307.includes("待ちが解けたら再開") && JSON.stringify(links307) === JSON.stringify(["PR #778 https://github.com/acme/app/pull/778 _blank", `#30501 ${issuePage(metaId, 30501)} `, `#305 PBI: 実装中の PBI ${issuePage(metaId, 305)} `]), `#307 waits: ${open307} ${JSON.stringify(links307)}`);
   const chain307 = await evaluate(`${waitsOf(307)}.querySelector('details')?.textContent ?? ""`) as string;
   assert(chain307 === "", `chain: ${chain307}`);
   // 相手の PBI: PR `#778` closes `#30501` of `#305`, whose stage Task task_e2e305 has stopped → its Task opens, and
@@ -553,7 +589,7 @@ try {
   const prereqLines = await until(async () => { const p = await prereqsNow(); return p?.lines.length === 2 ? p : null; }, "#304 prerequisites");
   const libPrereqs = await evaluate(`!!${prereqsOf("lib")}`);
   const stuckLine = "進められない: PR #941 取り下げ・#942 見つからない・#305 と循環";
-  assert(JSON.stringify(prereqLines.lines) === JSON.stringify([["", "前提: #940（未完）"], ["warn", stuckLine]]) && JSON.stringify(prereqLines.links) === JSON.stringify(["https://github.com/acme/app/issues/940", "https://github.com/acme/app/pull/941", "https://github.com/acme/app/issues/942", "https://github.com/acme/app/issues/305"]) && !libPrereqs, `prerequisites: ${JSON.stringify(prereqLines)} lib ${libPrereqs}`);
+  assert(JSON.stringify(prereqLines.lines) === JSON.stringify([["", "前提: #940（未完）"], ["warn", stuckLine]]) && JSON.stringify(prereqLines.links) === JSON.stringify([issuePage(metaId, 940), "https://github.com/acme/app/pull/941", issuePage(metaId, 942), issuePage(metaId, 305)]) && !libPrereqs, `prerequisites: ${JSON.stringify(prereqLines)} lib ${libPrereqs}`);
   Object.assign(waitStates, { w940: { __typename: "Issue", state: "CLOSED", stateReason: "COMPLETED" }, w941: { __typename: "PullRequest", state: "MERGED" } });
   await click("再読込");
   const left = await until(async () => { const p = await prereqsNow(); return p?.lines.length === 1 ? p : null; }, "#304 prerequisites done but the stuck ones");
@@ -573,7 +609,7 @@ try {
   };
   await stopAll();
   // a Ready row's last stage Task: the meta's `#304`, started above and stopped → 最後の Task: 中断, which opens it
-  const readyRow = (n: number) => `[...document.querySelectorAll('section[data-stage="ready"] .backlog-item')].find(r => r.querySelector('a').href === 'https://github.com/acme/app/issues/${n}')?.closest('.backlog-listrow')`;
+  const readyRow = (n: number) => `[...document.querySelectorAll('section[data-stage="ready"] .backlog-item')].find(r => r.querySelector('a').href === '${issuePage(metaId, n)}')?.closest('.backlog-listrow')`;
   await click("再読込");
   await until(() => evaluate(`${read} && (${readyRow(304)}?.textContent ?? "").includes("最後の Task: 中断")`), "Ready #304's last Task");
   await clickIn(readyRow(304), "最後の Task:");
@@ -686,7 +722,6 @@ try {
   // `#304` overlaps PR `#950`: the firing does not start it and the log names the PR; GitHub was not written to for that
   const overlapLog = await evaluate(`[...document.querySelectorAll('main.schedules pre.diff')].map(p => p.textContent).join('')`) as string;
   assert(overlapLog.includes(`${metaName}: 実装の枠: 重なり: #304（PR #950: src/overlap.ts）`), `overlap log: ${overlapLog}`);
-  const metaId = core.db.listWorkspaces().find((w) => w.kind === "meta")!.id;
   const startedFor304 = core.db.listTasks().filter((t) => t.scheduleId && t.workspaceId === metaId && t.title.startsWith("#304 実装: "));
   assert(startedFor304.length === 0, `#304 was started by the firing: ${startedFor304.map((t) => t.title).join(" / ")}`);
   await setSweep(1);
@@ -723,13 +758,15 @@ try {
   const afterBlank = await sweepOf();
   assert(JSON.stringify(afterBlank) === JSON.stringify({ implement: 2, plan: 1 }), `after a blank: ${JSON.stringify(afterBlank)}`);
 
-  // the kinds of 自動で始まる Task (the 11 kinds): 11 lines on 共通 with the common selects only; 変える on 実装 → codex; a reload
+  // the kinds of 自動で始まる Task (the 12 kinds): 12 lines on 共通 with the common selects only; 変える on 実装 → codex; a reload
   // shows the selects on 実装 alone. lib's 実装する below then starts on codex
   // the two lists of kinds (フィードバック / バックログの工程); the third .auto-start-kinds is 上限のときの代わり
   const kindLines = `[...document.querySelectorAll('.auto-start-kinds')].slice(0, 2).flatMap(d => [...d.querySelectorAll('.row')]).map(r => r.textContent.trim())`;
+  // 実装's line also says how its Tasks are implemented, between 共通 and 変える
+  const onCommon = (line: string) => /共通(Task ごとの実装: .+)?変える$/.test(line);
   const runnerSelects = `[...document.querySelector('.auto-start-kinds').closest('.card').querySelectorAll('select')].map(s => s.getAttribute('aria-label')).filter(l => l.endsWith('のランナー') || l === '自動で始まる Task（共通）: ランナー')`;
-  const kindsBefore = await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 11 ? l : null; }, "11 kind lines") as string[];
-  assert(kindsBefore.every((l) => l.endsWith("共通変える")) && JSON.stringify(await evaluate(runnerSelects)) === JSON.stringify(["自動で始まる Task（共通）: ランナー"]), `kinds: ${kindsBefore.join(" / ")}`);
+  const kindsBefore = await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 12 ? l : null; }, "12 kind lines") as string[];
+  assert(kindsBefore.every(onCommon) && JSON.stringify(await evaluate(runnerSelects)) === JSON.stringify(["自動で始まる Task（共通）: ランナー"]), `kinds: ${kindsBefore.join(" / ")}`);
   await clickIn(`[...document.querySelectorAll('.auto-start-kinds .row')].find(r => r.textContent.startsWith('実装'))`, "変える");
   await until(() => evaluate(`!!document.querySelector('select[aria-label="実装 のランナー"]')`), "実装's selects");
   await setField('select[aria-label="実装 のランナー"]', "codex");
@@ -738,20 +775,20 @@ try {
   await until(() => evaluate(`!!document.querySelector('.rail')`), "Rail after the reload");
   await click("Settings");
   for (const c of ["バックログを進める", "どの仕事をどのランナーで"]) await openSettingsCard(c);
-  const kindsAfter = await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 11 ? l : null; }, "11 kind lines after the reload") as string[];
+  const kindsAfter = await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 12 ? l : null; }, "12 kind lines after the reload") as string[];
   const selectsAfter = await evaluate(runnerSelects) as string[];
   const kindRunner = await evaluate(`document.querySelector('select[aria-label="実装 のランナー"]')?.value`);
   const savedSettings = await (await fetch(`${base}/api/settings`)).json() as Settings;
   const savedKinds = savedSettings.autoStart.byKind;
   const savedKindChoice = choiceFor(savedSettings, "kind:complete");
-  assert(kindsAfter.filter((l) => l.endsWith("共通変える")).length === 10 && JSON.stringify(selectsAfter) === JSON.stringify(["自動で始まる Task（共通）: ランナー", "実装 のランナー"]) && kindRunner === "codex" && JSON.stringify(savedKinds) === "{}" && savedKindChoice.runner === "codex" && !savedKindChoice.model && !savedKindChoice.effort, `after the reload: ${kindsAfter.join(" / ")} ${JSON.stringify(selectsAfter)} ${kindRunner} ${JSON.stringify(savedKinds)} ${JSON.stringify(savedKindChoice)}`);
+  assert(kindsAfter.filter(onCommon).length === 11 && JSON.stringify(selectsAfter) === JSON.stringify(["自動で始まる Task（共通）: ランナー", "実装 のランナー"]) && kindRunner === "codex" && JSON.stringify(savedKinds) === "{}" && savedKindChoice.runner === "codex" && !savedKindChoice.model && !savedKindChoice.effort, `after the reload: ${kindsAfter.join(" / ")} ${JSON.stringify(selectsAfter)} ${kindRunner} ${JSON.stringify(savedKinds)} ${JSON.stringify(savedKindChoice)}`);
 
   // another workspace's stage button: the Task runs in that repository and reads the skills from the meta workspace
   await stopAll();
   await click("Backlog");
   await until(() => evaluate(read), "backlog");
   await tab("lib");
-  await until(() => evaluate(`(() => { const rows = [...document.querySelectorAll('section[data-stage="ready"] .backlog-item')]; return rows.length === 1 && rows[0].querySelector('a').href.includes('/acme/lib/') && rows[0].textContent.includes('実装する'); })()`), "lib's Ready row");
+  await until(() => evaluate(`(() => { const rows = [...document.querySelectorAll('section[data-stage="ready"] .backlog-item')]; return rows.length === 1 && rows[0].querySelector('a').href.includes('/backlog/${libId}/') && rows[0].textContent.includes('実装する'); })()`), "lib's Ready row");
   await click("実装する");
   await until(() => evaluate(`!document.querySelector('.backlog')`), "lib's Task screen");
   const libTask = await until(() => core.db.listTasks().find((t) => t.workspaceId === libId && isWorkingStatus(t.status)) ?? null, "lib stage Task");
@@ -762,7 +799,7 @@ try {
   for (const c of ["バックログを進める", "どの仕事をどのランナーで"]) await openSettingsCard(c);
   await until(() => evaluate(`!!document.querySelector('select[aria-label="実装 のランナー"]')`), "実装's selects again");
   await click("共通に戻す");
-  await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 11 && l.every((x) => x.endsWith("共通変える")); }, "every kind on 共通 again");
+  await until(async () => { const l = await evaluate(kindLines) as string[]; return l.length === 12 && l.every(onCommon); }, "every kind on 共通 again");
   const resetSettings = await (await fetch(`${base}/api/settings`)).json() as Settings;
   const resetKinds = resetSettings.autoStart.byKind;
   assert(JSON.stringify(resetKinds) === "{}" && !resetSettings.choices["kind:complete"] && choiceFor(resetSettings, "kind:complete").runner === undefined, `after 共通に戻す: ${JSON.stringify(resetKinds)} ${JSON.stringify(resetSettings.choices["kind:complete"])}`);
@@ -791,7 +828,7 @@ try {
   const checkAfter = await savedCheck();
   const modeShown = await evaluate(`document.querySelector('${modeBox}').value + "/" + document.querySelector('select[aria-label="状況確認 のランナー"]').selectedOptions[0].textContent`);
   const othersAfter = await evaluate(kindLines) as string[];
-  assert(checkAfter?.permissionMode === "plan" && checkAfter.shadow === "codex" && checkAfter.runner === undefined && modeShown === "plan/共通" && othersAfter.filter((l) => l.endsWith("共通変える")).length === 10 && !(await evaluate(`!!document.querySelector('select[aria-label="実装 の承認モード"]')`)), `状況確認: ${JSON.stringify(checkAfter)} ${modeShown} ${othersAfter.join(" / ")}`);
+  assert(checkAfter?.permissionMode === "plan" && checkAfter.shadow === "codex" && checkAfter.runner === undefined && modeShown === "plan/共通" && othersAfter.filter(onCommon).length === 11 && !(await evaluate(`!!document.querySelector('select[aria-label="実装 の承認モード"]')`)), `状況確認: ${JSON.stringify(checkAfter)} ${modeShown} ${othersAfter.join(" / ")}`);
   // an emptied budget removes it (null); 並走 back to 全体の設定に従う removes that
   await setField('input[aria-label="状況確認 の予算"]', "");
   await evaluate(`document.querySelector('input[aria-label="状況確認 の予算"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
@@ -883,12 +920,12 @@ try {
 
   // a Task's 判断待ち: Task `#330` of in-progress `#307` asks → `#307` waits with "Task `#330` の判断待ち" → the answer goes to `#330`
   decisions.data.repository.i307!.subIssues!.nodes.push({ number: 330, state: "OPEN", labels: { nodes: [{ name: "type:task" }, { name: "needs-decision" }] }, comments: { nodes: [{ body: "## 判断待ち\n**問い**: 表示をどちらにするか", createdAt: "2026-09-28T03:00:00Z" }] } } as never);
-  const card307 = `[...document.querySelectorAll('section[data-stage="needs-decision"] .decision-card')].find(c => c.querySelector('a').href === 'https://github.com/acme/app/issues/307')`;
+  const card307 = `[...document.querySelectorAll('section[data-stage="needs-decision"] .decision-card')].find(c => c.querySelector('a').href === '${issuePage(metaId, 307)}')`;
   await until(async () => (await evaluate(read)) || null, "read before 再読込");
   await click("再読込");
   await until(async () => (await evaluate(`${read} && !!${card307}`)) || null, "#307 waits on its Task");
   const taskDecision = await evaluate(`(() => { const c = ${card307}; const l = c.querySelector('.task-decision'); return { line: l?.textContent ?? "", href: l?.querySelector('a')?.href ?? "", question: c.querySelector('pre.wrap').textContent }; })()`) as { line: string; href: string; question: string };
-  assert(taskDecision.line === "Task #330 の判断待ち" && taskDecision.href === "https://github.com/acme/app/issues/330" && taskDecision.question.includes("表示をどちらにするか"), `task decision: ${JSON.stringify(taskDecision)}`);
+  assert(taskDecision.line === "Task #330 の判断待ち" && taskDecision.href === issuePage(metaId, 330) && taskDecision.question.includes("表示をどちらにするか"), `task decision: ${JSON.stringify(taskDecision)}`);
   const writesBeforeTask = issueWrites.length;
   await evaluate(`(() => { const t = ${card307}.querySelector('textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'A で'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await evaluate(`${card307}.querySelector('button').click()`);
@@ -982,7 +1019,10 @@ try {
   const libKeys = await selKeys(`${libId}:`);
   assert(metaKeys.length >= 3 && libKeys.length >= 1, `row boxes: ${metaKeys.length} of ${metaName}, ${libKeys.length} of lib`);
   // (b) acme/app's row, then acme/lib's: the queue's end holds them in that order; the same two again change nothing
-  const [appKey, appKey2] = [metaKeys[0]!, metaKeys[1]!];
+  // two PBIs: a bundle refuses a request
+  const openItems = ((await (await fetch(`${base}/api/backlog`)).json()) as { items: Array<{ workspaceId: string; number: number; type: string }> }).items;
+  const metaPbis = metaKeys.filter((k) => openItems.some((i) => i.type === "pbi" && i.workspaceId === keyOf(k).workspaceId && i.number === keyOf(k).number));
+  const [appKey, appKey2] = [metaPbis[0]!, metaPbis[1]!];
   const libKey = libKeys[0]!;
   const queueBefore = await queueNow();
   assert(!queueBefore.some((q) => [appKey, libKey].some((k) => q.workspaceId === keyOf(k).workspaceId && q.number === keyOf(k).number)), `already queued: ${JSON.stringify(queueBefore)}`);

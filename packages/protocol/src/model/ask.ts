@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AskQuestion, PermissionKind, StopCondition } from "../events.ts";
+import type { TaskLane } from "../person-wait.ts";
 import { AskAnswer, AskAnswerKind } from "./answer.ts";
 import { Artifact } from "./artifact.ts";
 import { Backlog } from "./backlog.ts";
@@ -53,6 +54,27 @@ export type AskBlocker = z.infer<typeof AskBlocker>;
  */
 export const AskResume = z.object({ state: z.enum(["answered", "queued", "running", "failed"]), reason: z.string().nullable(), taskId: z.string().nullable(), at: z.number() });
 export type AskResume = z.infer<typeof AskResume>;
+
+/** The Task that owns what holds the queue back: its lane (`taskLane`) and when its status last changed (`Task.statusAt`, ms). */
+export const HolderOwner = z.object({ taskId: z.string(), title: z.string(), state: z.enum(["needs", "active", "waits", "ended"] satisfies TaskLane[]), since: z.number() });
+export type HolderOwner = z.infer<typeof HolderOwner>;
+
+/**
+ * One owner of what holds a stalled queue back (`Ask.stall.rows`): `owner` null = the records name no Task for it. `refs` =
+ * what holds (`PR #N`, `Task #N`, `#N の順番`; for a question with no holder and no Task, `#<PBI>`), `held` = how many PBIs
+ * they hold, each once, `askId` = the owner's open question, `headMoved` = one of its questions asks again for a PR the
+ * person allowed.
+ */
+export const StallRow = z.object({
+  workspace: z.object({ id: z.string(), name: z.string() }),
+  owner: HolderOwner.nullable(),
+  refs: z.array(z.object({ ref: z.string(), url: z.string().nullable() })),
+  pbi: z.object({ number: z.number(), title: z.string(), url: z.string() }).nullable(),
+  held: z.number(),
+  headMoved: z.boolean(),
+  askId: z.string().nullable(),
+});
+export type StallRow = z.infer<typeof StallRow>;
 
 export const Ask = z.object({
   id: z.string(),
@@ -126,17 +148,19 @@ export const Ask = z.object({
   /** Only a question for a wait past its limit (`waitover:`): which wait of the Task it is — its kind and its key (`pr#12`, `job#3`, …). */
   wait: z.object({ kind: WaitKind, key: z.string(), unexpected: z.object({ cause: z.string(), word: z.string() }).optional() }).optional(),
   /**
-   * Only the notice of a stalled backlog queue (`notice:queue-stall@<since>`): since when it started nothing (ms), the
-   * holders holding the most queued PBIs (top 3: `held` = how many, `working` null = a place waited for), and the
-   * questions the person has to answer that hold PBIs back, the most held first (`headMoved` = the stop asks again for a
-   * PR the person allowed its own Task with a head on record: the grant did not let it through, so the head has moved
-   * since). null for every other question.
+   * Only a PBI's wait for PRs / Issues (`wait:`): each one still open (`PR #N`, `Issue #N`), its page and the Task that owns
+   * it — the direct owner, no further. `owner` null = the records name none, or it is the waiting PBI's own stage Task.
+   */
+  holders: z.array(z.object({ ref: z.string(), url: z.string().nullable(), owner: HolderOwner.nullable() })).default([]),
+  /**
+   * Only the notice of a stalled backlog queue (`notice:queue-stall@<since>`): since when it started nothing (ms), and
+   * `rows` = what holds it back (the holders and the questions the person has to answer), one per owning Task (`StallRow`),
+   * the most held first. null for every other question.
    */
   stall: z
     .object({
       since: z.number(),
-      holders: z.array(z.object({ workspace: z.object({ id: z.string(), name: z.string() }), ref: z.string(), url: z.string().nullable(), pbi: z.object({ number: z.number(), title: z.string(), url: z.string() }).nullable(), held: z.number(), working: z.boolean().nullable() })),
-      person: z.array(z.object({ askId: z.string(), workspace: z.object({ id: z.string(), name: z.string() }), pbi: z.object({ number: z.number(), title: z.string(), url: z.string() }), label: z.string(), taskId: z.string().nullable(), url: z.string().nullable(), held: z.number(), headMoved: z.boolean() })),
+      rows: z.array(StallRow),
     })
     .nullable()
     .default(null),

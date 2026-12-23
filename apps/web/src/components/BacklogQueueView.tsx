@@ -1,17 +1,19 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { BacklogQueueLimits, MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEntry, type BacklogQueueInput, type Workspace } from "@switchboard/protocol";
 import { SelectBox, QueueAutoSwitch, QueueOutside } from "./BacklogSelect.tsx";
-import { IssueLink, OwnerTask } from "./BacklogOwner.tsx";
+import { IssueLink } from "./BacklogOwner.tsx";
+import { HolderLine } from "./HolderLine.tsx";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { common } from "../i18n/common.ts";
 import { queuePlaceInput, selectedAfterFailure } from "../backlogSelect.ts";
 import { api } from "../api/index.ts";
-import { dropIndex, filteredMove, heldWhilePlacing, holderOwner, moveEntry, noteParts, noteSummary, noteUrlOf, queueChips, queueFacts, queueMarks, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting, keyOf, type QueueRow } from "../backlogQueue.ts";
+import { dropIndex, filteredMove, heldWhilePlacing, holderNote, moveEntry, noteParts, noteSummary, noteUrlOf, queueChips, queueFacts, queueMarks, queueRowHolders, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting, keyOf, type QueueRow } from "../backlogQueue.ts";
 import { activeTaskLine, startButton } from "../inProgress.ts";
 import { itemMarks } from "../backlogView.ts";
 import { jstDateTime } from "../time.ts";
-import { Decision, EditToggle, ItemDetail, ItemFacts, SyncLine } from "./Backlog.tsx";
+import { Decision, ItemDetail, ItemFacts } from "./Backlog.tsx";
+import { EditToggle, SyncLine } from "./IssueEditor.tsx";
 
 /**
  * One row of the queue view: the order number (waiting rows), the numbered title, the list row's facts and
@@ -62,6 +64,8 @@ function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: nu
                 {props.heldAt !== undefined && <span className="mark warn queue-held">{t(m.queueLimitHeld, { n: props.heldAt })}</span>}
                 {autoMarks}
               </div>
+              {/* a waiting row only: a row with its Task at work is not held */}
+              {!i.activeTaskId && queueRowHolders(i, props.items).map((h) => <HolderLine key={h.what} what={h.what} owner={h.owner} now={props.now} onOpenTask={props.onOpenTask} />)}
             </>
           ) : row.entry.number === null ? (
             <>
@@ -227,10 +231,21 @@ export function QueueView(props: { queue: BacklogQueue; maxRunners: number | nul
   const note = queue.lastNote ? noteSummary(queue.lastNote) : null;
   // the workspace a note line starts with (`<name>: `); `noteParts` links only a line whose name is one workspace's
   const noteWorkspace = (l: string) => items.find((i) => i.workspaceName === /^([^:：]+)[:：] /.exec(l)?.[1])?.workspaceId ?? "";
-  // a holder line (`PR #n が k 件を止めている`) also opens the Task of the PBI that moves it
-  const holder = (l: string) => {
-    const o = holderOwner(l, items, (ws) => noteUrlOf(items, ws));
-    return o && <OwnerTask owner={o} onOpenTask={props.onOpenTask} />;
+  // a line's numbers as links to the Issues / PRs of its workspace
+  const linked = (l: string, line = l) =>
+    noteParts(line, (ws) => noteUrlOf(items, ws)).map((p, k) =>
+      typeof p === "string" ? (
+        <Fragment key={k}>{p}</Fragment>
+      ) : (
+        <IssueLink key={k} workspaceId={noteWorkspace(l)} number={p.number} url={p.url}>
+          {p.text}
+        </IssueLink>
+      ),
+    );
+  // a holder line (`PR #n が k 件を止めている`) is said with its owner, and opens that Task
+  const noteLine = (l: string) => {
+    const h = holderNote(l, items, (ws) => noteUrlOf(items, ws));
+    return h ? <HolderLine what={linked(l, h.text)} owner={h.owner} now={props.now} onOpenTask={props.onOpenTask} /> : linked(l);
   };
   return (
     <>
@@ -276,16 +291,7 @@ export function QueueView(props: { queue: BacklogQueue; maxRunners: number | nul
             <ul>
               {queue.lastNote.split("\n").filter(Boolean).map((l, n) => (
                 <li key={n} className="hint">
-                  {noteParts(l, (ws) => noteUrlOf(items, ws)).map((p, k) =>
-                    typeof p === "string" ? (
-                      <Fragment key={k}>{p}</Fragment>
-                    ) : (
-                      <IssueLink key={k} workspaceId={noteWorkspace(l)} number={p.number} url={p.url}>
-                        {p.text}
-                      </IssueLink>
-                    ),
-                  )}
-                  {holder(l)}
+                  {noteLine(l)}
                 </li>
               ))}
             </ul>

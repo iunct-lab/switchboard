@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BacklogIssueData, BacklogSource, StopRecord, Task } from "@switchboard/protocol";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
-import { markWaitFacts, ownerOf, waitMarkEnv } from "./wait-owner.ts";
+import { holderOwner, markWaitFacts, ownerOf, refKey, waitMarkEnv } from "./wait-owner.ts";
 import { lastStopMark } from "./stops.ts";
 import { WAIT_KEPT_ACTION, waitAnswerAction } from "./waits.ts";
 
@@ -42,6 +42,29 @@ function backlog() {
   db.insertTask(mk("t_first", { stage: { issue: 10, action: "to-tasks" }, createdAt: 10, outcome: "finished" }));
   db.insertTask(mk("t_last", { stage: { issue: 10, action: "complete" }, createdAt: 20, outcome: "finished" }));
 }
+
+describe("holderOwner", () => {
+  test("a holder's ref gives the owning Task with its lane and since when; none when the records name no Task", () => {
+    backlog();
+    const of = (ref: string) => holderOwner(db, wsId, refKey(ref)!, NOW);
+    const lane = (over: Partial<Task>) => {
+      db.sqlite.query("DELETE FROM tasks WHERE id = 't_last'").run();
+      db.insertTask(mk("t_last", { stage: { issue: 10, action: "complete" }, createdAt: 20, statusAt: 30, ...over }));
+      return of("PR #111");
+    };
+    expect(lane({ outcome: "needs_action" })).toEqual({ taskId: "t_last", title: "t_last", state: "needs", since: 30 });
+    expect(lane({ status: "running" })?.state).toBe("active");
+    expect(lane({ outcome: "waits" })?.state).toBe("waits");
+    expect(lane({ outcome: "finished" })?.state).toBe("ended");
+    for (const ref of ["PR #110", "Task #11", "#10 の順番"]) expect(of(ref)?.taskId).toBe("t_last");
+    // a PR closing nothing, a PBI with no stage Task, and a Task that is gone: no owner
+    expect(of("PR #112")).toBeNull();
+    db.sqlite.query("DELETE FROM tasks").run();
+    expect(of("PR #111")).toBeNull();
+    expect(refKey("Issue #12")).toBe("issue#12");
+    expect(refKey("PR9")).toBeNull();
+  });
+});
 
 describe("ownerOf", () => {
   test("an Issue that is a PBI is its own owner, a Task's is its parent PBI, a PR's is its closed Issue's, each with the PBI's last stage Task", () => {

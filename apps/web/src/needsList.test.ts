@@ -4,6 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Ask, PendingApproval, Task, TaskSummary } from "@switchboard/protocol";
 import { asksFromTasks, dedupeAsks, rankAsks, unanswered } from "../../../packages/core/src/asks.ts";
 import { replyAsks } from "../../../packages/core/src/asks-reply.ts";
+import { QueueView } from "./components/BacklogQueueView.tsx";
+import { HolderLine } from "./components/HolderLine.tsx";
 import { DeferredList, FixWaitList, NeedsList } from "./components/NeedsList.tsx";
 
 // Home's 要対応 list drawn once from the questions the daemon builds (asksFromTasks → replyAsks → dedupeAsks → rankAsks).
@@ -171,6 +173,49 @@ test("DeferredList: a PBI's wait row with its last stage Task has one 会話を�
   expect(without).toContain('href="/backlog/ws_a/6"');
   expect(without).not.toContain("github.com");
   expect(without).not.toContain("_blank");
+});
+
+test("DeferredList: a PBI's wait says who has each PR and Issue, with the button to that Task; one with no owner has none", () => {
+  const owner = (state: "needs" | "active") => ({ taskId: `tk_${state}`, title: `${state} の Task`, state, since: NOW - 13 * 3_600_000 });
+  const wait = mk({
+    id: "w", kind: "wait", needs: "auto", pbi: { number: 6, title: "待つ PBI", url: "u" }, workspace: { id: "ws_a", name: "a" }, reason: "PR #5 / Issue #7 / PR #8 の完了待ち", source: { label: "release", url: null, taskId: null },
+    holders: [{ ref: "PR #5", url: "https://github.com/o/r/pull/5", owner: owner("needs") }, { ref: "Issue #7", url: "", owner: owner("active") }, { ref: "PR #8", url: null, owner: null }],
+  });
+  const html = renderToStaticMarkup(createElement(DeferredList as never, { asks: [wait], workspaces: [], onAnswer: async () => undefined, onOpenTask: noop, now: NOW } as never));
+  expect(html).toContain('<a href="https://github.com/o/r/pull/5" target="_blank" rel="noreferrer">PR #5</a> のマージ ← <span class="holder-title" title="needs の Task">needs の Task</span>（要対応・13 時間）');
+  // an Issue of a backlog kept here has no url: its number opens its page in the app
+  expect(html).toContain('href="/backlog/ws_a/7">Issue #7</a> ← <span class="holder-title" title="active の Task">active の Task</span>（実行中・13 時間）');
+  expect(html).toContain('data-holder="tk_needs">問いへ移る</button>');
+  expect(html).toContain('data-holder="tk_active">開く</button>');
+  expect(html).toContain("PR #8 のマージ</span></div>");
+  expect(html.match(/data-holder=/g)?.length).toBe(2);
+  // the holders' lines say the wait: its reason is not said twice
+  expect(html).not.toContain("完了待ち");
+});
+
+test("HolderLine's button opens the owner's Task", () => {
+  const opened: string[] = [];
+  const line = HolderLine({ what: "PR #5", owner: { taskId: "tk_owner", title: "持ち主", state: "needs", since: NOW }, now: NOW, onOpenTask: (id) => opened.push(id) });
+  const button = (line.props.children as Array<{ type?: string; props: { onClick: () => void } } | null>).find((c) => c?.type === "button")!;
+  button.props.onClick();
+  expect(opened).toEqual(["tk_owner"]);
+});
+
+test("the queue view says who holds a waiting row and a holder line, each with the button to the Task and the PBI's page", () => {
+  const row = (number: number, over: object) => ({ workspaceId: "w1", workspaceName: "one", number, title: `題 ${number}`, url: `https://github.com/o/r/issues/${number}`, type: "pbi", stage: "ready", priority: null, storyPoints: null, activeTaskId: null, waits: [], overlap: null, lastTask: null, createdAt: "", updatedAt: "", stopSummary: [], derived: [], tasks: { total: 0, done: 0 }, events: [], confirmations: [], labels: [], prereqs: [], ...over });
+  const items = [
+    row(1, { overlap: { hits: [{ ref: "PR #50", path: "a.ts", pbi: 20 }], unknown: null, uncounted: [] } }),
+    row(20, { lastTask: { id: "tk_wait_owner", lane: "needs", statusAt: NOW } }),
+    row(40, { lastTask: { id: "tk_line_owner", lane: "active", statusAt: NOW } }),
+  ];
+  const queue = { enabled: true, concurrency: 1, items: [{ workspaceId: "w1", number: 1 }], limits: {}, ended: [], lastNote: "one: Issue #9 が 1 件を止めている（#40 の Task: 実行中）", lastNoteAt: NOW, stall: null };
+  const html = renderToStaticMarkup(createElement(QueueView as never, { queue, maxRunners: 3, items, syncs: [], workspace: null, onWorkspace: noop, inView: () => true, auto: {}, now: NOW, starting: null, onSave: noop, held: false, onSelect: noop, onStart: noop, onOpenTask: noop, onAnswered: noop, onChanged: noop, onError: noop } as never));
+  const lines = [...html.matchAll(/<div class="holder-line">.*?<\/div>/g)].map((m) => m[0]);
+  const line = (id: string) => lines.find((l) => l.includes(`data-holder="${id}"`)) ?? "";
+  expect(line("tk_wait_owner")).toContain("重なり 1 ファイル（PR #50）");
+  expect(line("tk_wait_owner")).toMatch(/<a class="holder-title"[^>]*>#20 題 20<\/a>（要対応・/);
+  expect(line("tk_line_owner")).toContain(" が 1 件を止めている ← ");
+  expect(line("tk_line_owner")).toMatch(/<a class="holder-title"[^>]*>#40 題 40<\/a>（実行中・/);
 });
 
 test("DeferredList shows which criterion each 確認した checks: two put-off confirmations of one PBI each say their own text", () => {

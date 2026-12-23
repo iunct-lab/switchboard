@@ -138,6 +138,11 @@ export const TaskOverview = z.object({
   chains: z.array(WaitChain),
   /** The jobs its open stops' `job#<id>` conditions name, as the jobs table records them now (never the stop's own sentence); empty = none named. `startedAt` is the job's start (ms). `position` is its place in the line for a heavy-process slot (1 = next), null when it is not waiting for one (`memoryOnly`, ended, or the slots' state cannot be read). */
   jobs: z.array(z.object({ id: z.number().int(), kind: JobKind, pr: z.number().int(), status: JobStatus, startedAt: z.number(), endedAt: z.number().nullable(), position: z.number().int().positive().nullable(), verdict: z.enum(["none", "normal", "long"]) })),
+  /**
+   * For a 要対応 stage Task: the queued PBIs its PBI holds back (`pbis`), by what (`refs`, a holder's `ref`), from the queue's
+   * record; `at` = when the queue counted them (ms). null = none, the Task is no such Task, or the queue is disabled.
+   */
+  holding: z.object({ pbis: z.array(z.number().int()), refs: z.array(z.string()), at: z.number() }).nullable(),
   /** A stop report the Task wrote in its last turn that could not be read (`at` ms); null = none. */
   stopUnread: z.object({ at: z.number(), why: z.string() }).nullable(),
 });
