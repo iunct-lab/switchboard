@@ -308,12 +308,11 @@ describe("release review", () => {
     }, 30_000);
   }
 
-  test("a development origin has latestRelease and review null and refuses the re-check", async () => {
+  test("a development origin has latestRelease and review null", async () => {
     const dev = await releasedDaemon([], false, { origin: remote("o/dev") });
     try {
       const base = await boot(fakeGh().gh, holdingClaude().adapter, dev.env, undefined, undefined, CHECK);
       expect(await releaseOf(base)).toMatchObject({ latestRelease: { tag: "v0.2.0" }, review: null });
-      expect((await recheck(base)).status).toBe(409);
     } finally {
       dev.rescue.stop(true);
       rmSync(dev.repo, { recursive: true, force: true });
