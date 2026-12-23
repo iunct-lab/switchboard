@@ -11,12 +11,17 @@ import { choicePatch } from "@switchboard/protocol";
 import { type CoreServer } from "./server.ts";
 import { RESUME_MARGIN_MS } from "./ratelimit.ts";
 import { delegatedNote, delegatedModelOf, taskModelSkippedNote } from "./evals.ts";
-import { aliasModelEnv } from "@switchboard/adapter-claude";
+import { buildArgs } from "@switchboard/adapter-claude";
 import { buildDirectPrompt, buildDrivePrompt, buildStartPrompt, otherRepoRules } from "./backlog-prompt.ts";
 import { otherRepo } from "./server/helpers.ts";
-import { readBuiltinModel } from "./model-id.ts";
-/** The Agent tool alias the daemon passes the prompt for a Task model (read as claude reads it). */
-const aliasOf = (model: string) => readBuiltinModel("claude", model).alias;
+/** The subagent definitions the real adapter puts on the CLI's command line for these options. */
+const agentsOf = (o: StartOptions): Record<string, { model: string }> | null => {
+  const args = buildArgs(o);
+  return args.includes("--agents") ? JSON.parse(args[args.indexOf("--agents") + 1]!) : null;
+};
+/** The definition a prompt names for each Task's implementation. */
+const namedAgent = (prompt: string) => /`subagent_type` に `([^`]+)`/.exec(prompt)?.[1];
+const TASK_PARAGRAPH = "Agent ツールの `subagent_type` に `task-implementer` を指定したサブエージェントに前景で任せてください";
 import { canStartStoredBacklog } from "./backlog-stored.ts";
 import { driveOf } from "./server/pr-drive.ts";
 import type { GhRunner } from "./backlog-gh.ts";
@@ -154,15 +159,15 @@ describe("stage prompts by what the stage does and by runner", () => {
   });
 
   test("runner codex: a complete names the skill's file in its own place, with no slash command and none of Claude Code's tools", () => {
-    const claude = buildStartPrompt({ number: 9 }, "complete", { taskAlias: aliasOf("claude-sonnet-4-5"), runner: "claude" });
+    const claude = buildStartPrompt({ number: 9 }, "complete", { taskAgent: true, runner: "claude" });
     expect(claude.startsWith("/pbi-complete 9")).toBe(true);
-    expect(claude).toContain("Agent ツールの model に `sonnet`");
+    expect(claude).toContain(TASK_PARAGRAPH);
     expect(claude).toContain("`run_in_background`");
-    expect(buildStartPrompt({ number: 9 }, "complete", { taskAlias: aliasOf("claude-sonnet-4-5") })).toBe(claude); // the default is Claude Code
+    expect(buildStartPrompt({ number: 9 }, "complete", { taskAgent: true })).toBe(claude); // the default is Claude Code
 
     for (const where of wheres) {
       for (const resume of [undefined, true as const]) {
-        const codex = buildStartPrompt({ number: 9 }, "complete", { ...where, resume, taskAlias: aliasOf("claude-sonnet-4-5"), runner: "codex" });
+        const codex = buildStartPrompt({ number: 9 }, "complete", { ...where, resume, taskAgent: true, runner: "codex" });
         for (const w of ["/pbi-complete 9", "Agent ツール", "run_in_background", ".claude/skills"]) expect({ where: Object.keys(where), w, has: codex.includes(w) }).toEqual({ where: Object.keys(where), w, has: false });
         expect(codex).toContain(".agents/skills/pbi-complete/SKILL.md に従い、PBI #9 を完了させてください。");
         expect(codex).toContain(".agents/skills/cross-runner-review/SKILL.md が渡すレビューの材料");
@@ -274,8 +279,8 @@ test("complete task model: with a model chosen the 実装 Task's prompt hands ea
   expect(r.status).toBe(201);
   const t = (await r.json()) as Task;
   for (let i = 0; !c2.starts.length && i < 100; i++) await Bun.sleep(10);
-  expect(c2.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true, taskAlias: aliasOf("claude-sonnet-5-5") }));
-  expect(c2.starts[0]!.prompt).toContain("Agent ツールの model に `sonnet` を指定したサブエージェントに前景で任せてください");
+  expect(c2.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true, taskAgent: true }));
+  expect(c2.starts[0]!.prompt).toContain(TASK_PARAGRAPH);
   expect(c2.starts[0]!.prompt).toContain("並べる順・レビューの処理・マージ判定・PBI を閉じるのはこの会話で行ってください");
   expect(c2.starts[0]!.prompt).not.toContain("試験");
   expect(notes(t.id)).toEqual([delegatedNote("claude-sonnet-5-5")]);
@@ -286,7 +291,7 @@ test("complete task model: with a model chosen the 実装 Task's prompt hands ea
   expect(check.status).toBe(201);
   const ct = (await check.json()) as Task;
   for (let i = 0; c2.starts.length < 2 && i < 100; i++) await Bun.sleep(10);
-  expect(c2.starts[1]!.prompt).not.toContain("Agent ツールの model");
+  expect(c2.starts[1]!.prompt).not.toContain("task-implementer");
   expect(notes(ct.id)).toEqual([]);
 });
 
@@ -308,7 +313,7 @@ test("complete task model: the 実装 row's runner changed to codex takes the Ta
   for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
   expect(t.runner).toBe("claude");
   expect(claude.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true }));
-  expect(claude.starts[0]!.aliasModel).toBeUndefined();
+  expect(agentsOf(claude.starts[0]!)).toBeNull();
   const notes = core!.db.listEvents(t.id).flatMap((e) => (e.ev.t === "status" ? [e.ev.text] : []));
   expect(notes).toEqual([]);
 });
@@ -325,7 +330,7 @@ test("complete task model: 「共通に戻す」 removes the 実装 row and the 
   const r = await start(base, 305, { action: "complete" });
   expect(r.status).toBe(201);
   for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-  expect(claude.starts[0]!.prompt).not.toContain("Agent ツールの model");
+  expect(claude.starts[0]!.prompt).not.toContain("task-implementer");
   expect(claude.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true }));
 });
 
@@ -349,77 +354,83 @@ test("complete task model: the Task model is made with the 実装 row from the c
   expect(after.choices).not.toHaveProperty("kind:complete");
 });
 
-// settings → stage start → StartOptions.aliasModel → the real aliasModelEnv, at the start and at the resume after it
-describe("complete task model: the chosen id pins the alias", () => {
-  const sonnet = "`sonnet`";
-  for (const id of ["jp.anthropic.claude-sonnet-5-5", "global.anthropic.claude-sonnet-5-5", "anthropic.claude-sonnet-5-5"]) {
-    test(`${id}: the prompt names sonnet, the start and the resume carry the id and the child gets ANTHROPIC_DEFAULT_SONNET_MODEL=${id}`, async () => {
+// settings → stage start → StartOptions → the real buildArgs: the name the prompt gives and the id on the command line, at the start and at the resumes after it
+describe("complete task model: the chosen id goes to the CLI as a subagent definition", () => {
+  const quick = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result");
+  const choose = async (base: string, model: string) => expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model })) })).status).toBe(200);
+  /** Releases the finished Task and writes to it: the options the CLI is started with again (the daemon's judges start the fake too, elsewhere and without a resume). */
+  const resume = async (base: string, id: string, starts: StartOptions[]) => {
+    const resumed = () => starts.filter((o) => o.cwd === starts[0]!.cwd && o.resumeSessionId);
+    for (let i = 0; core!.db.getTask(id)!.status !== "done" && i < 200; i++) await Bun.sleep(10);
+    const before = resumed().length;
+    await core!.tasks.release(id);
+    expect((await fetch(`${base}/api/tasks/${id}/send`, { method: "POST", body: JSON.stringify({ text: "go on" }) })).status).toBeLessThan(300);
+    for (let i = 0; resumed().length === before && i < 100; i++) await Bun.sleep(10);
+    expect(resumed()).toHaveLength(before + 1);
+    return resumed()[before]!;
+  };
+
+  for (const id of ["jp.anthropic.claude-sonnet-5-5", "global.anthropic.claude-sonnet-5-5", "anthropic.claude-sonnet-5-5", "gpt-6-luna"]) {
+    test(`${id}: the start carries the id as written under the name the prompt gives; a resume takes the setting of that time`, async () => {
       const claude = { starts: [] as StartOptions[] };
-      const base = await boot(fakeGh().gh, fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result"), { lingers: true, starts: claude.starts }));
-      expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: id })) })).status).toBe(200);
+      const base = await boot(fakeGh().gh, fakeAdapter(quick, { lingers: true, starts: claude.starts }));
+      await choose(base, id);
       const t = (await (await start(base, 305, { action: "complete" })).json()) as Task;
       for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-      expect(claude.starts[0]!.prompt).toContain(sonnet);
-      expect(claude.starts[0]!.aliasModel).toBe(id);
-      expect(aliasModelEnv(claude.starts[0]!)).toEqual({ ANTHROPIC_DEFAULT_SONNET_MODEL: id });
+      const name = namedAgent(claude.starts[0]!.prompt)!;
+      expect(name).toBe("task-implementer");
+      expect(agentsOf(claude.starts[0]!)![name]!.model).toBe(id);
       expect(core!.db.listEvents(t.id).flatMap((e) => (e.ev.t === "status" ? [e.ev.text] : []))).toEqual([delegatedNote(id)]);
-      for (let i = 0; core!.db.getTask(t.id)!.status !== "done" && i < 200; i++) await Bun.sleep(10);
-      // the Task is released and answered: the resume starts the CLI again, with the same pin
-      await core!.tasks.release(t.id);
-      expect((await fetch(`${base}/api/tasks/${t.id}/send`, { method: "POST", body: JSON.stringify({ text: "go on" }) })).status).toBeLessThan(300);
-      const resumed = () => claude.starts.filter((o) => o.cwd === claude.starts[0]!.cwd && o.resumeSessionId);
-      for (let i = 0; !resumed().length && i < 100; i++) await Bun.sleep(10);
-      expect(resumed()).toHaveLength(1);
-      expect(aliasModelEnv(resumed()[0]!)).toEqual({ ANTHROPIC_DEFAULT_SONNET_MODEL: id });
+      await choose(base, "claude-opus-5-5");
+      expect(agentsOf(await resume(base, t.id, claude.starts))![name]!.model).toBe("claude-opus-5-5");
+      await choose(base, ""); // 「この会話で」
+      expect(agentsOf(await resume(base, t.id, claude.starts))).toBeNull();
     });
   }
 
-  test("a resume on claude keeps the pin while claude's usage is over fallbackAt (the fallback picks the runner of a new start, not of a running Task)", async () => {
+  test("a fork of the 実装 Task, and a fork of that fork, carry the definition: the conversation they continue names it", async () => {
+    const claude = { starts: [] as StartOptions[] };
+    const script = quick.map((e) => (e.t === "session.end" ? { ...e, turn: "turn-1" } : e));
+    const base = await boot(fakeGh().gh, fakeAdapter(script, { lingers: true, starts: claude.starts, forks: { min: "2.1.314" }, detect: () => ({ version: "2.1.357" }) }));
+    await choose(base, "claude-sonnet-5-5");
+    let parent = (await (await start(base, 305, { action: "complete" })).json()) as Task;
+    const forkStarts = () => claude.starts.filter((o) => o.fork);
+    for (const depth of [1, 2]) {
+      for (let i = 0; core!.db.getTask(parent.id)!.status !== "done" && i < 200; i++) await Bun.sleep(10);
+      const seq = core!.db.listEvents(parent.id).filter((e) => e.ev.t === "session.end").at(-1)!.seq;
+      const res = await fetch(`${base}/api/tasks/${parent.id}/fork`, { method: "POST", body: JSON.stringify({ seq }) });
+      expect(res.status).toBe(201);
+      const child = (await res.json()) as Task;
+      expect((await fetch(`${base}/api/tasks/${child.id}/send`, { method: "POST", body: JSON.stringify({ text: "go on" }) })).status).toBeLessThan(300);
+      for (let i = 0; forkStarts().length < depth && i < 100; i++) await Bun.sleep(10);
+      expect(agentsOf(forkStarts()[depth - 1]!)?.["task-implementer"]?.model).toBe("claude-sonnet-5-5");
+      parent = child;
+    }
+  });
+
+  test("a resume on claude keeps the definition while claude's usage is over fallbackAt (the fallback picks the runner of a new start, not of a running Task)", async () => {
     const id = "jp.anthropic.claude-sonnet-5-5";
     const claude = { starts: [] as StartOptions[] };
     const codex: RunnerAdapter = { id: "codex", detect: async () => ({ available: true }), start() { throw new Error("no runs"); } };
-    const base = await boot(fakeGh().gh, [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "tool.call" && e.t !== "tool.result"), { lingers: true, starts: claude.starts }), codex]);
-    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: id })) })).status).toBe(200);
+    const base = await boot(fakeGh().gh, [fakeAdapter(quick, { lingers: true, starts: claude.starts }), codex]);
+    await choose(base, id);
     expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { fallback: ["claude", "codex"], fallbackAt: 0.9 } }) })).status).toBe(200);
     const t = (await (await start(base, 305, { action: "complete" })).json()) as Task;
     for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-    expect(claude.starts[0]!.aliasModel).toBe(id);
-    for (let i = 0; core!.db.getTask(t.id)!.status !== "done" && i < 200; i++) await Bun.sleep(10);
+    expect(agentsOf(claude.starts[0]!)!["task-implementer"]!.model).toBe(id);
     core!.db.upsertQuota("claude", "five_hour", 0.95, Math.floor(Date.now() / 1000) + 3600);
-    await core!.tasks.release(t.id);
-    expect((await fetch(`${base}/api/tasks/${t.id}/send`, { method: "POST", body: JSON.stringify({ text: "go on" }) })).status).toBeLessThan(300);
-    const resumed = () => claude.starts.filter((o) => o.cwd === claude.starts[0]!.cwd && o.resumeSessionId);
-    for (let i = 0; !resumed().length && i < 100; i++) await Bun.sleep(10);
-    expect(resumed()).toHaveLength(1);
-    expect(aliasModelEnv(resumed()[0]!)).toEqual({ ANTHROPIC_DEFAULT_SONNET_MODEL: id });
-  });
-
-  test("an id that has no alias is saved but not used: no paragraph, no aliasModel, one line in the Task's record that is not a delegation", async () => {
-    const claude = holdingClaude();
-    const base = await boot(fakeGh().gh, claude.adapter);
-    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: "gpt-6-luna" })) })).status).toBe(200);
-    const t = (await (await start(base, 305, { action: "complete" })).json()) as Task;
-    for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
-    expect(claude.starts[0]!.prompt).toBe(buildStartPrompt({ number: 305 }, "complete", { resume: true }));
-    expect(claude.starts[0]!.aliasModel).toBeUndefined();
-    expect(aliasModelEnv(claude.starts[0]!)).toEqual({});
-    const notes = core!.db.listEvents(t.id).flatMap((e) => (e.ev.t === "status" ? [e.ev.text] : []));
-    expect(notes).toEqual([taskModelSkippedNote("gpt-6-luna", "no-alias")]);
-    expect(delegatedModelOf(notes[0]!)).toBeNull();
+    expect(agentsOf(await resume(base, t.id, claude.starts))!["task-implementer"]!.model).toBe(id);
   });
 });
 
-test("buildStartPrompt task model: every complete entry carries the alias's paragraph; another action, an unaliased model or none leaves the prompt as before", () => {
-  const para = (a: string) => `Agent ツールの model に \`${a}\` を指定したサブエージェントに前景で任せてください`;
-  expect(buildStartPrompt({ number: 1 }, "complete", { taskAlias: aliasOf("claude-sonnet-5-5") })).toContain(para("sonnet"));
-  expect(buildStartPrompt({ number: 1 }, "complete", { taskAlias: aliasOf("claude-opus-5-5"), resume: true })).toContain(para("opus"));
-  expect(buildStartPrompt({ number: 1 }, "complete", { taskAlias: aliasOf("claude-haiku-4-5"), other: { meta: "/work/switchboard", projectVar: "APP_PROJECT_URL", setup: { config: true, kit: [], copies: [] } } })).toContain(para("haiku"));
-  expect(buildStartPrompt({ number: 1 }, "complete", { taskAlias: aliasOf("claude-fable-5-1") })).toContain(para("fable"));
-  expect(buildStartPrompt({ number: 1 }, "complete", { taskAlias: aliasOf("gpt-6") })).toBe(buildStartPrompt({ number: 1 }, "complete"));
-  expect(buildStartPrompt({ number: 1 }, "complete", { taskAlias: aliasOf("") })).toBe(buildStartPrompt({ number: 1 }, "complete"));
-  expect(buildStartPrompt({ number: 1 }, "to-tasks", { taskAlias: aliasOf("claude-sonnet-5-5") })).toBe(buildStartPrompt({ number: 1 }, "to-tasks"));
-  expect(aliasOf("claude-sonnet-5-5")).toBe("sonnet");
-  expect(aliasOf("us.anthropic.claude-sonnet-5-5")).toBe("sonnet");
+test("buildStartPrompt task agent: every complete entry carries the paragraph; another action or none leaves the prompt as before", () => {
+  const other = { meta: "/work/switchboard", projectVar: "APP_PROJECT_URL", setup: { config: true, kit: [], copies: [] } };
+  for (const opts of [{}, { resume: true as const }, { other }]) {
+    const p = buildStartPrompt({ number: 1 }, "complete", { ...opts, taskAgent: true });
+    for (const words of [TASK_PARAGRAPH, "`model` は渡さない", "その種類が無いと返ったら、この会話で実装してください"]) expect(p).toContain(words);
+    expect(buildStartPrompt({ number: 1 }, "complete", { ...opts, taskAgent: false })).toBe(buildStartPrompt({ number: 1 }, "complete", opts));
+  }
+  expect(buildStartPrompt({ number: 1 }, "to-tasks", { taskAgent: true })).toBe(buildStartPrompt({ number: 1 }, "to-tasks"));
 });
 
 test("start: complete while the in-progress item's check is running is 409 with its id", async () => {
@@ -1219,8 +1230,8 @@ describe("p4-drive: the start button's 進行型", () => {
   });
 
   test("a delegated implementation model hands the implementation only, not the steps after the PR", () => {
-    const prompt = buildDrivePrompt({ number: 304 }, { task: 3041, taskAlias: aliasOf("claude-sonnet-5-5"), runner: "claude" });
-    expect(prompt).toContain("model に `sonnet` を指定したサブエージェント");
+    const prompt = buildDrivePrompt({ number: 304 }, { task: 3041, taskAgent: true, runner: "claude" });
+    expect(namedAgent(prompt)).toBe("task-implementer");
     expect(prompt).not.toContain("マージ判定・PBI を閉じるのはこの会話で");
   });
 

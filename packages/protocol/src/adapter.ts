@@ -20,8 +20,6 @@ export interface ModelReading {
   name: string;
   /** The id was written in its Amazon Bedrock form (it had the vendor prefix). */
   bedrock: boolean;
-  /** The runner's model alias this id belongs to (`sonnet`, `opus`, ...). Unset when the runner has none. */
-  alias?: string;
 }
 
 export interface StartOptions {
@@ -48,8 +46,8 @@ export interface StartOptions {
   subagentEffort?: string;
   /** Model of the subagents the runner starts. Unset = same as the task. */
   subagentModel?: string;
-  /** The full model id the runner's model alias (`ModelReading.alias`) of this id stands for in this session. The adapter turns it into its CLI's own setting. Unset = nothing is added. */
-  aliasModel?: string;
+  /** One subagent definition usable in this session, which the prompt names; `model` is the full id as written. The adapter hands it to its CLI at every start and resume. Unset = nothing is added. */
+  taskAgent?: { name: string; description: string; prompt: string; model: string };
   /** Resume a previous runner session (runner-native id). */
   resumeSessionId?: string;
   /**

@@ -3,12 +3,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JobRequest, Provenance, Task } from "@switchboard/protocol";
+import { choicePatch, type JobRequest, type Provenance, type RunnerAdapter, type Task } from "@switchboard/protocol";
 import { StopReport } from "./stops.ts";
 import type { DriveChild } from "./server/pr-drive.ts";
 import { loadConfig } from "./config.ts";
 import { DAEMON_MERGE_GATE, jobCommand } from "./jobs.ts";
-import { NO_HISTORY, j, startServer } from "./api-test-harness.ts";
+import { NO_HISTORY, holdingClaude, j, startServer } from "./api-test-harness.ts";
 
 // `POST /api/drive` through the daemon's own route: only a Task started under `p4-drive` is taken, and the job it asks for
 // is the local CI (or the merge verdict, for `from: "gate"`) in that Task's name. Only the job's command is fake (it runs `true`).
@@ -115,7 +115,7 @@ describe("advance", () => {
   /** `ci`: pass (a result file), fail (a result file and exit 1), reuse (exit 0 and no result file: an earlier pass reused), cut (exit 2, no result: it judged nothing). */
   type Plan = { ci: "pass" | "fail" | "reuse" | "cut"; review: string; gate?: Partial<GateFile> | "cut" };
   /** A daemon whose jobs and children are fake; `sent` is every turn the drive sent a Task, `children` the argv of every child it ran. */
-  const boot = async (home: string, plan: Plan, prepFails = false) => {
+  const boot = async (home: string, plan: Plan, prepFails = false, adapters: RunnerAdapter[] = []) => {
     process.env.XDG_CACHE_HOME = join(root, "cache");
     const reqs: JobRequest[] = [];
     const children: string[][] = [];
@@ -146,7 +146,7 @@ describe("advance", () => {
       }
       return { code: 0, stdout: "", stderr: "" };
     };
-    const core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [], { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: jobCommand as never, driveChild });
+    const core = await startServer(loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), adapters, { port: 0, selfdevChecks: false, dryRunRestart: true, jobCommand: jobCommand as never, driveChild });
     const sent: string[] = [];
     // the runner is fake: a turn sent to the Task is only recorded (the Task has no session to resume here)
     core.tasks.send = (async (id: string, text: string) => {
@@ -460,6 +460,20 @@ describe("advance", () => {
       }
     }
   }, 60000);
+
+  test("the way back to the current process names the subagent definition when a Task model is chosen", async () => {
+    const w = await boot(join(root, "h-nomerge-agent"), { ci: "pass", review: CLEAN, gate: { verdict: "stop", ask: [], reasons: ["CI のチェック build が FAILURE"] } }, false, [holdingClaude().adapter]);
+    try {
+      expect((await fetch(`http://127.0.0.1:${w.core.server.port}/api/settings`, { method: "PATCH", body: JSON.stringify(choicePatch("completeTask", { model: "claude-sonnet-5-5" })) })).status).toBe(200);
+      await seed(w.core);
+      expect((await drive(w.core)).status).toBe(202);
+      await until(() => w.sent.length > 0);
+      expect(w.sent[0]).toContain("`subagent_type` に `task-implementer`");
+    } finally {
+      await settled(w.core);
+      await w.core.stop();
+    }
+  }, 30000);
 
   test("ask reason goes to the person before any merge", async () => {
     const w = await throughGate(join(root, "h-ask"), { verdict: "stop", ask: ["security:docs"], reasons: ["[聞く] セキュリティ（security:docs）: docs/x.md"] });

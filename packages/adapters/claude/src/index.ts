@@ -47,12 +47,11 @@ export const CLAUDE_MODELS: ModelOption[] = [
  */
 // Haiku 4.5 is the one id Bedrock spells with a version (the CLI's own table has `anthropic.claude-haiku-4-5-20251001-v1:0`).
 const BEDROCK_SPELLING: Record<string, string> = { "claude-haiku-4-5": "claude-haiku-4-5-20251001-v1:0" };
-/** A Claude model id: the name without its region / `anthropic.` prefix and trailing mark (`[1m]`), whether it was in its Bedrock form, and the Agent tool alias it belongs to. */
+/** A Claude model id: the name without its region / `anthropic.` prefix and trailing mark (`[1m]`), and whether it was in its Bedrock form. */
 export function readClaudeModel(id: string): ModelReading {
   const m = /^(?:[a-z-]+\.)?anthropic\./.exec(id);
   const name = id.slice(m?.[0].length ?? 0).replace(/\[[^\]]*\]$/, "");
-  const alias = /^claude-(sonnet|opus|haiku|fable)-/.exec(name)?.[1];
-  return { name, bedrock: m !== null, ...(alias ? { alias } : {}) };
+  return { name, bedrock: m !== null };
 }
 export const claudeBedrockModel = (m: ModelOption): ModelOption => ({ value: readClaudeModel(m.value).bedrock ? m.value : `global.anthropic.${BEDROCK_SPELLING[m.value] ?? m.value}`, label: m.label });
 
@@ -113,12 +112,6 @@ export function bedrockEnv(opts: Pick<StartOptions, "bedrock">): Record<string, 
  */
 export function telemetryEnv(opts: Pick<StartOptions, "runnerTelemetry">): Record<string, string> {
   return opts.runnerTelemetry ? {} : { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1", DISABLE_AUTOUPDATER: "1" };
-}
-
-/** The full id the Agent tool's alias of `opts.aliasModel` stands for (`ANTHROPIC_DEFAULT_<ALIAS>_MODEL`): only what the user chose for the task. It overrides the parent's same-named variable for that alias only; the others the user set are kept. */
-export function aliasModelEnv(opts: Pick<StartOptions, "aliasModel">): Record<string, string> {
-  const alias = opts.aliasModel ? readClaudeModel(opts.aliasModel).alias : undefined;
-  return alias && opts.aliasModel ? { [`ANTHROPIC_DEFAULT_${alias.toUpperCase()}_MODEL`]: opts.aliasModel } : {};
 }
 
 /** The subagents' thinking effort and model: only what the user chose (`opts.subagentEffort` / `opts.subagentModel`); `childEnv` drops the parent's same-named variables. */
@@ -182,6 +175,12 @@ export function buildArgs(opts: StartOptions, extra: string[] = [], claudeHome?:
   ];
   if (opts.model) args.push("--model", opts.model);
   if (opts.effort) args.push("--effort", opts.effort); // the flag only: the parent's CLAUDE_EFFORT stays out (childEnv)
+  // a definition with the full id, not an alias: an alias follows the parent's model of the same family and the `env` of a settings file.
+  // Passed at a resume and a fork too, since the session does not keep it; no `tools` = all of them
+  if (opts.taskAgent) {
+    const { name, description, prompt, model } = opts.taskAgent;
+    args.push("--agents", JSON.stringify({ [name]: { description, prompt, model } }));
+  }
   if (opts.resumeSessionId) {
     args.push("--resume", opts.resumeSessionId);
     if (opts.fork) args.push("--fork-session", "--resume-session-at", opts.fork.turn);
@@ -386,7 +385,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): RunnerA
 
 /** The environment of the `claude` process: the task's own temp directory is its TMPDIR (the sockets Claude Code makes there are short: the path is `<home>/tmp/<task id>`). */
 export function sessionEnv(opts: StartOptions): Record<string, string> {
-  return childEnv(process.env, { ...opts.env, ...(opts.privateTmp ? { TMPDIR: opts.privateTmp } : {}), ...bedrockEnv(opts), ...subagentEnv(opts), ...aliasModelEnv(opts), ...telemetryEnv(opts), ...otelEnv(opts) });
+  return childEnv(process.env, { ...opts.env, ...(opts.privateTmp ? { TMPDIR: opts.privateTmp } : {}), ...bedrockEnv(opts), ...subagentEnv(opts), ...telemetryEnv(opts), ...otelEnv(opts) });
 }
 
 class ClaudeSession implements RunnerSession {

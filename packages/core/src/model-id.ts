@@ -3,8 +3,8 @@ import { readCodexModel } from "@switchboard/adapter-codex";
 import type { ModelReading, RunnerAdapter, RunnerId } from "@switchboard/protocol";
 
 /**
- * How core reads a model id: the one function every place that needs the name behind an id, whether it was in Amazon
- * Bedrock's form, or the Agent tool alias goes through. The reading itself is the runner adapter's (`readModel`).
+ * How core reads a model id: the one function every place that needs the name behind an id or whether it was in Amazon
+ * Bedrock's form goes through. The reading itself is the runner adapter's (`readModel`).
  */
 export type ModelReader = (runner: RunnerId, id: string) => ModelReading;
 

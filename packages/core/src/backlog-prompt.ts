@@ -117,7 +117,7 @@ export const completeScope = (review: ReviewSetting, changes = false) => (change
 export const PIPELINE_ENTRIES = ["to-pbi", "to-tasks", "to-tasks-ready", "complete", "complete-other", "complete-resume", "check", "close"] as const;
 
 /** The stage Task's first prompt: the entry's text from `def` (the pipeline candidate; `opts` are explained above `PIPELINE_ENTRIES`), then what the daemon adds around it (the answer to read, the scope of a complete, where the Issue is). */
-export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks" | "unconfirmedRecorded">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
+export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks" | "unconfirmedRecorded">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const merges = actionMerges(action);
@@ -133,10 +133,8 @@ export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pic
         ? opts.resume ? "complete-resume" : opts.other || runner !== "claude" ? "complete-other" : "complete" // every complete, from Ready too: backlog-next also uses it to resume an in-progress PBI whose Task was answered; a resume names the skill's file: a slash command is expanded only at the start of a prompt, and only Claude Code has that slash command
         : action;
   const rendered = renderEntry(def, entry, { n, subIssues, reportFormat: REPORT_FORMAT }, entryConditions({ runner, review: opts.review ?? "other", local: !!opts.local, localForge: !!opts.localForge }));
-  // Task ごとの実装のモデル: every complete entry, a resume too; a model without an alias adds nothing, and so does a
-  // runner without the Agent tool the paragraph names
-  const alias = action === "complete" && runner === "claude" ? opts.taskAlias : undefined;
-  const body = alias ? `${rendered}\n\n${taskModelParagraph(alias)}` : rendered;
+  // Task ごとの実装のモデル: every complete entry, a resume too; a runner without the Agent tool the paragraph names adds nothing
+  const body = action === "complete" && runner === "claude" && opts.taskAgent ? `${rendered}\n\n${taskModelParagraph()}` : rendered;
   const elsewhere = opts.local
     ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, localForge: !!opts.localForge, push: opts.push, merges }) : localBacklogRules({ localForge: opts.localForge, merges, push: opts.push })}`
     : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges, localForge: !!opts.localForge, push: opts.push })}` : ownChangeRules(opts, merges);
@@ -162,14 +160,24 @@ export const recordedQuestionLine = (questions: number[] | undefined): string =>
 export const freeTasksLine = (free: number[] | undefined): string =>
   free?.length ? `重ならないと判定した Task: ${free.map((n) => `#${n}`).join(", ")}（アプリの判定。この Task から着手の判定にかける）。\n\n` : "";
 
+/**
+ * The subagent definition of Task ごとの実装, without its model: the adapter hands it to the CLI with the id chosen at that start or resume
+ * (`StartOptions.taskAgent`), and the paragraphs below name it.
+ */
+export const TASK_AGENT = { name: "task-implementer", description: "Task の実装を任せる定義。プロンプトがこの名前を名指ししたときだけ使う。", prompt: "渡された Task を最後まで実装し、結果を報告してください。" };
+
+/** How a paragraph has the work handed to `TASK_AGENT`. A `model` on the call would win over the definition's id, and a resume after the setting was emptied has no definition. */
+const HAND_TO_TASK_AGENT = `Agent ツールの \`subagent_type\` に \`${TASK_AGENT.name}\` を指定したサブエージェントに前景で任せてください（\`run_in_background\` にしない。\`model\` は渡さない: 渡すと定義の ID より優先される）。`;
+const NO_TASK_AGENT = "その種類が無いと返ったら、この会話で実装してください（設定が「この会話で」に変わった）。";
+
 /** The delegated implementation model for a drive Task: the implementation only; what follows the PR is the daemon's, not this conversation's. */
-function driveModelParagraph(alias: string): string {
-  return `実装（Task の着手コメントから PR を出すまで）は、Agent ツールの model に \`${alias}\` を指定したサブエージェントに前景で任せてください（\`run_in_background\` にしない）。`;
+function driveModelParagraph(): string {
+  return `実装（Task の着手コメントから PR を出すまで）は、${HAND_TO_TASK_AGENT}${NO_TASK_AGENT}`;
 }
 
-/** The paragraph of an 実装 Task's prompt: each Task's implementation on a foreground subagent of `alias`; the rest stays here. */
-function taskModelParagraph(alias: string): string {
-  return `Task ごとの実装（task-to-pr の着手コメントから PR を出して In review にするまで）は、Agent ツールの model に \`${alias}\` を指定したサブエージェントに前景で任せてください（\`run_in_background\` にしない）。並べる順・レビューの処理・マージ判定・PBI を閉じるのはこの会話で行ってください。`;
+/** The paragraph of an 実装 Task's prompt: each Task's implementation on a foreground subagent of `TASK_AGENT`; the rest stays here. */
+function taskModelParagraph(): string {
+  return `Task ごとの実装（task-to-pr の着手コメントから PR を出して In review にするまで）は、${HAND_TO_TASK_AGENT}${NO_TASK_AGENT}並べる順・レビューの処理・マージ判定・PBI を閉じるのはこの会話で行ってください。`;
 }
 
 /**
@@ -209,12 +217,11 @@ export function buildDirectPrompt(item: Pick<BacklogItem, "number">, opts: { oth
  * stage Task gets for a local backlog or another repository without the merge-side rules (the daemon runs CI, the verdict and the merge;
  * the entry tells the Task not to), the delegated implementation model as a stage start gives it, and the screen answer.
  */
-export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task: number; other?: OtherRepo; local?: boolean; answer?: { issue: number; text: string } | null; taskAlias?: string; review?: ReviewSetting; runner?: RunnerId }, def: ProcessDef = loadProcess("p4-drive")): string {
+export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task: number; other?: OtherRepo; local?: boolean; answer?: { issue: number; text: string } | null; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId }, def: ProcessDef = loadProcess("p4-drive")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const rendered = renderEntry(def, "drive", { n, task: opts.task }, entryConditions({ runner, review: opts.review ?? "other", local: !!opts.local }));
-  const alias = runner === "claude" ? opts.taskAlias : undefined;
-  const body = alias ? `${rendered}\n\n${driveModelParagraph(alias)}` : rendered;
+  const body = runner === "claude" && opts.taskAgent ? `${rendered}\n\n${driveModelParagraph()}` : rendered;
   const elsewhere = opts.local
     ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, merges: false }) : localBacklogRules({ merges: false })}`
     : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: false })}` : "";

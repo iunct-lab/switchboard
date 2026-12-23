@@ -159,7 +159,7 @@ test("implementTasksOf reads the implementation Tasks' model, the model handed t
   ledger("pair", 2.5);
   ledger("pair", 0.5);
   addTask("plain", { issue: 7, action: "complete" });
-  db.appendEventAt("plain", status(taskModelSkippedNote("model-c", "runner")), 1_000);
+  db.appendEventAt("plain", status(taskModelSkippedNote("model-c")), 1_000);
   addTask("late", { issue: 7, action: "complete" });
   for (let i = 0; i < 3; i++) db.appendEventAt("late", status("other"), 1_000 + i);
   db.appendEventAt("late", status(delegatedNote("model-d")), 1_100);

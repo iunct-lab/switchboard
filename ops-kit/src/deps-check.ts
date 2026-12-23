@@ -301,11 +301,11 @@ export function excludeDeclined(rows: Dep[], declined: Array<{ ref: string; rows
 
 /** The conditions of an update for a bun repository (the sentence the scheduled checks used). */
 export const BUN_CONDITIONS =
-  "候補の版は公開から 7 日以上経ったものだけ。bun install は --minimum-release-age=604800 を付ける。lockfile と package.json 以外は触らない。新しい依存を増やさない。postinstall を持つ依存は名前を挙げて別判断にし trustedDependencies に足さない。更新後に bun pm ls の差分を PR に貼る。major は 1 パッケージ 1 PR。";
+  "候補の版は公開から 7 日以上経ったものだけ。bun install は --minimum-release-age=604800 を付ける。lockfile と package.json のほかは、更新に要る書き換えだけにする。新しい依存を増やさない。postinstall を持つ依存は名前を挙げて別判断にし trustedDependencies に足さない。更新後に bun pm ls の差分を PR に貼る。major は 1 パッケージ 1 PR。";
 
 /** The conditions of an update for a uv repository (the sentence the scheduled checks used). */
 export const UV_CONDITIONS =
-  "候補の版は公開から 7 日以上経ったものだけ。uv.lock と pyproject.toml 以外は触らない。新しい依存を増やさない。更新後に uv tree の差分（増えた推移的依存）を PR に貼る。各ディレクトリのテストと CI の手順を通す。major は 1 パッケージ 1 PR。";
+  "候補の版は公開から 7 日以上経ったものだけ。uv.lock と pyproject.toml のほかは、更新に要る書き換えだけにする。新しい依存を増やさない。更新後に uv tree の差分（増えた推移的依存）を PR に貼る。各ディレクトリのテストと CI の手順を通す。major は 1 パッケージ 1 PR。";
 
 /** `audits` are the lines of `## 出典` that say how the vulnerabilities were checked (one per tool run, or that it did not run). */
 export type BodySource = {

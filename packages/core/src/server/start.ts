@@ -135,22 +135,20 @@ export const startRequestTask = async (sc: Pick<ServerContext, "metaWorkspace" |
 };
 
 /**
- * Task ごとの実装のモデル of an 実装 Task that starts now. null = none saved. Used (`model`, with the subagent `alias` the prompt
- * names and the CLI's alias is pinned to) while the Task starts on claude (its kind's runner, after 上限のときの代わり) and the
- * model has an alias; else `skipped`: the prompt is as before and the Task's record says why.
+ * Task ごとの実装のモデル of an 実装 Task that starts now. null = none saved. Used (`model`, the id of the subagent definition the prompt
+ * names) while the Task starts on claude (its kind's runner, after 上限のときの代わり); else `skipped`: the prompt is as before and the
+ * Task's record says why.
  */
-export type TaskModelUse = { model: string; alias: string } | { skipped: string; why: "no-alias" | "runner" } | null;
-export const completeTaskModelFor = (sc: Pick<ServerContext, "settings" | "decidedRunner" | "autoRunner" | "readModel">, runner?: RunnerId): TaskModelUse => {
+export type TaskModelUse = { model: string } | { skipped: string } | null;
+export const completeTaskModelFor = (sc: Pick<ServerContext, "settings" | "decidedRunner" | "autoRunner">, runner?: RunnerId): TaskModelUse => {
   const model = choiceFor(sc.settings(), "completeTask").model;
   if (!model) return null;
   const decided = sc.decidedRunner("complete", runner);
-  if (!decided || !taskModelRunner(sc.autoRunner(decided).runner)) return { skipped: model, why: "runner" };
-  const alias = sc.readModel("claude", model).alias;
-  return alias ? { model, alias } : { skipped: model, why: "no-alias" };
+  return decided && taskModelRunner(sc.autoRunner(decided).runner) ? { model } : { skipped: model };
 };
 
 /** What the prompt and the Task's note take of a `TaskModelUse`. */
-const taskModelParts = (use: TaskModelUse) => ({ taskAlias: use && "alias" in use ? use.alias : undefined, note: use ? "alias" in use ? delegatedNote(use.model) : taskModelSkippedNote(use.skipped, use.why) : undefined });
+const taskModelParts = (use: TaskModelUse) => ({ taskAgent: !!use && "model" in use, note: use ? "model" in use ? delegatedNote(use.model) : taskModelSkippedNote(use.skipped) : undefined });
 
 /** A stage Task runs on the workspace whose repository the Issue is in, so another repository's #n is not the meta's #n. */
 export const activeStageTask = (sc: Pick<ServerContext, "db">, workspaceId: string, n: number) => sc.db.activeStageTask(workspaceId, n);
@@ -278,9 +276,9 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   };
   const changes = changesInApp(ws, savedConfigFile(ws.id));
   if (action === "direct") return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDirectPrompt(item, { other, review: sc.settings().reviewRunner, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, runner }, def), process: def.id, processReason: input.processReason ?? "direct button", ...input.extra })));
-  const { taskAlias, note } = taskModelParts(action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : null);
-  if (drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: drive.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskAlias, runner }, def), process: def.id, processReason: processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
-  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, taskAlias, runner }, def), process: def.id, processReason: processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
+  const { taskAgent, note } = taskModelParts(action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : null);
+  if (drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: drive.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskAgent, runner }, def), process: def.id, processReason: processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
+  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, taskAgent, runner }, def), process: def.id, processReason: processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
 };
 
 // the login GitHub refused (the import's failure kind): a stage is not started on it, a stored edit could not be sent either

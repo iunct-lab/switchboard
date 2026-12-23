@@ -5,7 +5,7 @@ import { AgentEvent, QUESTION_DEFERRED_REPLY } from "@switchboard/protocol";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountName, buildArgs, childEnv, otelEnv, CLAUDE_EFFORTS, CLAUDE_LOGIN_HINT, CLAUDE_MODELS, CLAUDE_PERMISSION_MODES, cliDefaultModelFromSettings, createClaudeAdapter, loginStatus, sessionEnv, subagentEnv, aliasModelEnv, claudeBedrockModel, readClaudeModel } from "./index.ts";
+import { accountName, buildArgs, childEnv, otelEnv, CLAUDE_EFFORTS, CLAUDE_LOGIN_HINT, CLAUDE_MODELS, CLAUDE_PERMISSION_MODES, cliDefaultModelFromSettings, createClaudeAdapter, loginStatus, sessionEnv, subagentEnv, claudeBedrockModel, readClaudeModel } from "./index.ts";
 import { askQuestionsOf, createClaudeParser, permissionResponseLine, setPermissionModeLine, summarizeToolInput } from "./parse.ts";
 
 const fixture = recordingText("packages/adapters/claude/fixtures/write-with-permission.jsonl");
@@ -895,15 +895,15 @@ describe("process group (fake claude binary that leaves a child)", () => {
 });
 
 describe("model ids", () => {
-  test("readClaudeModel reads every spelling of an id as the same name, alias and Bedrock form", () => {
-    for (const [id, name, alias, bedrock] of [
-      ["claude-sonnet-5-5", "claude-sonnet-5-5", "sonnet", false],
-      ["anthropic.claude-sonnet-5-5", "claude-sonnet-5-5", "sonnet", true],
-      ["global.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5", "sonnet", true],
-      ["jp.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5", "sonnet", true],
-      ["claude-sonnet-5-5[1m]", "claude-sonnet-5-5", "sonnet", false],
-      ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "haiku", false],
-    ] as const) expect(readClaudeModel(id)).toEqual({ name, alias, bedrock });
+  test("readClaudeModel reads every spelling of an id as the same name and Bedrock form", () => {
+    for (const [id, name, bedrock] of [
+      ["claude-sonnet-5-5", "claude-sonnet-5-5", false],
+      ["anthropic.claude-sonnet-5-5", "claude-sonnet-5-5", true],
+      ["global.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5", true],
+      ["jp.anthropic.claude-sonnet-5-5", "claude-sonnet-5-5", true],
+      ["claude-sonnet-5-5[1m]", "claude-sonnet-5-5", false],
+      ["claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", false],
+    ] as const) expect(readClaudeModel(id)).toEqual({ name, bedrock });
     expect(readClaudeModel("gpt-6-luna")).toEqual({ name: "gpt-6-luna", bedrock: false });
     expect(createClaudeAdapter().readModel).toBe(readClaudeModel);
   });
@@ -911,15 +911,15 @@ describe("model ids", () => {
     expect(claudeBedrockModel({ value: "jp.anthropic.claude-sonnet-5-5", label: "S" }).value).toBe("jp.anthropic.claude-sonnet-5-5");
     expect(claudeBedrockModel({ value: "claude-sonnet-5-5", label: "S" }).value).toBe("global.anthropic.claude-sonnet-5-5");
   });
-  test("aliasModelEnv pins only the alias of the chosen id; the parent's pins of the other aliases are kept", () => {
-    expect(aliasModelEnv({ aliasModel: "jp.anthropic.claude-sonnet-5-5" })).toEqual({ ANTHROPIC_DEFAULT_SONNET_MODEL: "jp.anthropic.claude-sonnet-5-5" });
-    expect(aliasModelEnv({ aliasModel: "gpt-6-luna" })).toEqual({});
-    expect(aliasModelEnv({})).toEqual({});
-    const parent = { PATH: "/bin", ANTHROPIC_DEFAULT_SONNET_MODEL: "x", ANTHROPIC_DEFAULT_OPUS_MODEL: "y" };
-    expect(childEnv(parent, aliasModelEnv({}))).toEqual(parent);
-    expect(childEnv(parent, aliasModelEnv({ aliasModel: "jp.anthropic.claude-sonnet-5-5" }))).toEqual({ ...parent, ANTHROPIC_DEFAULT_SONNET_MODEL: "jp.anthropic.claude-sonnet-5-5" });
-  });
-  test("sessionEnv passes the task's aliasModel to the claude process", () => {
-    expect(sessionEnv({ cwd: "/", scope: ["/"], prompt: "p", aliasModel: "jp.anthropic.claude-sonnet-5-5" } as never).ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("jp.anthropic.claude-sonnet-5-5");
+  test("buildArgs hands a taskAgent over as --agents with the full id as written, at a start, a resume and a fork; no alias variable is added", () => {
+    const taskAgent = { name: "task-implementer", description: "d", prompt: "do it", model: "jp.anthropic.claude-sonnet-5-5" };
+    const agents = (args: string[]) => (args.includes("--agents") ? JSON.parse(args[args.indexOf("--agents") + 1]!) : null);
+    const pins = (env: Record<string, string>) => Object.keys(env).filter((k) => k.startsWith("ANTHROPIC_DEFAULT_"));
+    for (const more of [{}, { resumeSessionId: "abc" }, { resumeSessionId: "abc", fork: { turn: "u1" } }]) {
+      const opts = { cwd: "/w", scope: ["/w"], prompt: "p", ...more };
+      expect(agents(buildArgs({ ...opts, taskAgent }))).toEqual({ "task-implementer": { description: "d", prompt: "do it", model: "jp.anthropic.claude-sonnet-5-5" } });
+      expect(buildArgs(opts)).not.toContain("--agents");
+      for (const o of [opts, { ...opts, taskAgent }]) expect(pins(sessionEnv(o))).toEqual(pins(childEnv()));
+    }
   });
 });

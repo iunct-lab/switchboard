@@ -15,28 +15,27 @@ const table: PricingTable = {
 };
 const read = modelReaderOf([createClaudeAdapter(), createCodexAdapter()]);
 
-// id x place: every place that reads a model id gets the same name, Bedrock form and alias, whatever the region prefix or mark
-test("a model id reads the same in the price row, the billing kind, the Fable budget and the alias", () => {
+// id x place: every place that reads a model id gets the same name and Bedrock form, whatever the region prefix or mark
+test("a model id reads the same in the price row, the billing kind, the Fable budget", () => {
   const cases = [
-    // id, runner, name, bedrock, alias, price row
-    ["claude-sonnet-5-5", "claude", "claude-sonnet-5-5", false, "sonnet", "claude-sonnet-5-5"],
-    ["anthropic.claude-sonnet-5-5", "claude", "claude-sonnet-5-5", true, "sonnet", "claude-sonnet-5-5"],
-    ["global.anthropic.claude-sonnet-5-5", "claude", "claude-sonnet-5-5", true, "sonnet", "claude-sonnet-5-5"],
-    ["jp.anthropic.claude-sonnet-5-5", "claude", "claude-sonnet-5-5", true, "sonnet", "claude-sonnet-5-5"],
-    ["claude-fable-5-1[1m]", "claude", "claude-fable-5-1", false, "fable", "claude-fable-5-1"],
-    ["global.anthropic.claude-fable-5-2", "claude", "claude-fable-5-2", true, "fable", "claude-fable-5-1"], // 5-2 is no row of its own (a later minor stays unpriced): null below
-    ["claude-haiku-4-5-20251001", "claude", "claude-haiku-4-5-20251001", false, "haiku", "claude-haiku-4-5"],
-    ["jp.openai.gpt-6-luna", "codex", "gpt-6-luna", true, undefined, "gpt-6-luna"],
-    ["openai.gpt-6-luna", "codex", "gpt-6-luna", true, undefined, "gpt-6-luna"],
-    ["gpt-6-luna", "codex", "gpt-6-luna", false, undefined, "gpt-6-luna"],
+    // id, runner, name, bedrock, price row
+    ["claude-sonnet-5-5", "claude", "claude-sonnet-5-5", false, "claude-sonnet-5-5"],
+    ["anthropic.claude-sonnet-5-5", "claude", "claude-sonnet-5-5", true, "claude-sonnet-5-5"],
+    ["global.anthropic.claude-sonnet-5-5", "claude", "claude-sonnet-5-5", true, "claude-sonnet-5-5"],
+    ["jp.anthropic.claude-sonnet-5-5", "claude", "claude-sonnet-5-5", true, "claude-sonnet-5-5"],
+    ["claude-fable-5-1[1m]", "claude", "claude-fable-5-1", false, "claude-fable-5-1"],
+    ["global.anthropic.claude-fable-5-2", "claude", "claude-fable-5-2", true, "claude-fable-5-1"], // 5-2 is no row of its own (a later minor stays unpriced): null below
+    ["claude-haiku-4-5-20251001", "claude", "claude-haiku-4-5-20251001", false, "claude-haiku-4-5"],
+    ["jp.openai.gpt-6-luna", "codex", "gpt-6-luna", true, "gpt-6-luna"],
+    ["openai.gpt-6-luna", "codex", "gpt-6-luna", true, "gpt-6-luna"],
+    ["gpt-6-luna", "codex", "gpt-6-luna", false, "gpt-6-luna"],
   ] as const;
-  for (const [id, runner, name, bedrock, alias, row] of cases) {
+  for (const [id, runner, name, bedrock, row] of cases) {
     const r = read(runner, id);
     expect(r.name, id).toBe(name);
     expect(r.bedrock, id).toBe(bedrock);
-    expect(r.alias, id).toBe(alias);
     expect(billingOf(table, read, runner, id), id).toBe(bedrock ? "bedrock" : runner === "claude" ? "claude.ai" : "subscription");
-    expect(isFableModel(r), id).toBe(alias === "fable");
+    expect(isFableModel(r), id).toBe(name.startsWith("claude-fable-"));
     // a later Fable minor is not priced (a different tier): the price row is null there, the reading is not
     expect(resolveModel(table, read, id, runner)?.name ?? null, id).toBe(name === "claude-fable-5-2" ? null : row);
   }

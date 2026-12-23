@@ -455,7 +455,7 @@ test("uv: the table by directory with the PyPI dates, a vulnerability only in th
   expect(text).toContain("| svc/api | pydantic | 2.13.5 | 3.0.0 | outdated（major の遅れ） | 2026-11-05 | 不明 |");
   expect(text).not.toMatch(/\| svc\/api \| pytest/);
   expect(text).toContain("- 検査: pip-audit: 脆弱性 1 件");
-  expect(text).toContain("## 更新の条件\n\n- 候補の版は公開から 7 日以上経ったものだけ。uv.lock と pyproject.toml 以外は触らない。");
+  expect(text).toContain("## 更新の条件\n\n- 候補の版は公開から 7 日以上経ったものだけ。uv.lock と pyproject.toml のほかは、更新に要る書き換えだけにする。");
   expect(f.calls.filter((c) => c.startsWith("svc/api"))).toEqual(["svc/api: uv lock --check", "svc/api: uv lock --upgrade", "svc/api: uv export --frozen", "svc/api: uvx pip-audit -r"]);
   expect(f.calls.some((c) => c.includes("node_modules") || c.includes(".venv"))).toBe(false);
   expect(fetched.length).toBe(4); // one read of PyPI per package, not per directory
@@ -497,6 +497,10 @@ test("bun and uv in one repository: one table, the 場所 column tells them apar
   expect(text).toContain("bun audit の終了コード 0");
   expect(text).toContain("bun pm ls");
   expect(text).toContain("uv tree");
+  // an update that needs its callers rewritten stays inside the conditions, for either tool
+  expect(text).toContain("lockfile と package.json のほかは、更新に要る書き換えだけにする。");
+  expect(text).toContain("uv.lock と pyproject.toml のほかは、更新に要る書き換えだけにする。");
+  expect(text).not.toContain("以外は触らない");
   f.done();
 });
 
