@@ -8,7 +8,8 @@ import { overlapLinesUnder, swapOverlapLines } from "../backlog-overlap.ts";
 import { SLOT_OF_ACTION } from "../backlog-item.ts";
 import type { ServerContext, ServerContextInit } from "./context.ts";
 import { resumeDepends } from "../depends-resume.ts";
-import { nextStall, stallHolders } from "../queue-stall.ts";
+import { holderLines, nextStall, stallHolders } from "../queue-stall.ts";
+import { refOwners } from "../wait-owner.ts";
 
 /**
  * A queued PBI's stored Issue: its title, and whether it is closed; null when not stored, or the row waits for its number
@@ -142,12 +143,13 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   if (!queue.enabled) return;
   const lines: string[] = [];
   // a firing that returns early (empty, at the concurrency, every runner at its usage limit) is not a stall: it ends one
-  const finish = (firing: Parameters<typeof nextStall>[1] = { stalled: false, holders: [] }) => {
+  // `counted`: what holds the queued PBIs, when this firing counted it (left out, the queue keeps the last count)
+  const finish = (firing: Parameters<typeof nextStall>[1] = { stalled: false, holders: [] }, counted?: BacklogQueue["holders"]) => {
     sc.scheduler.notes(lines.map((l) => `キュー: ${l} (${reason})`));
     const now = Date.now();
-    noteQueue(sc.db, lines, now, nextStall(readQueue(sc.db).stall, firing, now));
+    noteQueue(sc.db, lines, now, nextStall(readQueue(sc.db).stall, firing, now), counted);
   };
-  if (!queue.items.length) return (lines.push("キューが空"), finish());
+  if (!queue.items.length) return (lines.push("キューが空"), finish(undefined, []));
   const meta = sc.metaWorkspace();
   if (!meta) return (lines.push("meta workspace がありません"), finish());
   if (sc.queueRunning(queue) >= queue.concurrency) return (lines.push(`同時に動かす数 ${queue.concurrency} に達している`), finish());
@@ -313,7 +315,10 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
     ...read.flatMap(({ ws, items }) => items.filter((i) => i.creatorTaskId !== null).map((i) => sc.queueKey(ws.id, i.number))),
   ]);
   const left = after.items.some((e) => after.limits[e.workspaceId] !== 0 && !(e.number !== null && active.has(sc.queueKey(e.workspaceId, e.number))));
-  finish({ stalled: nothing && !usageHeld && !selfWait && !capHeld && left, holders: stallHolders(read.map(({ ws, items }) => ({ workspaceId: ws.id, items }))) });
+  // what holds the items, said once with all the firing read, as the stall's notice counts it
+  const holders = stallHolders(read.map(({ ws, items }) => ({ workspaceId: ws.id, items })));
+  lines.push(...holderLines(holders, refOwners(sc.db, Date.now()), (id) => sc.db.getWorkspace(id)?.name ?? null));
+  finish({ stalled: nothing && !usageHeld && !selfWait && !capHeld && left, holders }, holders);
 };
 
 /**

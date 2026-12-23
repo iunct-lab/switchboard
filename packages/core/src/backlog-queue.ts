@@ -104,7 +104,9 @@ export function saveQueue(db: Db, input: BacklogQueueInput, titleOf: (e: Backlog
   const enabled = input.enabled ?? before.enabled;
   // a queue turned on or off starts its stall afresh: the time it could start nothing is counted while it is enabled
   const stall = enabled === before.enabled ? before.stall : null;
-  const queue: BacklogQueue = { ...before, enabled, concurrency: input.concurrency ?? before.concurrency, items, limits: input.limits ?? before.limits, ended: withEnded(before.ended, removed), stall };
+  // nor does what was counted before come back: no firing counts while the queue is disabled
+  const counted = enabled === before.enabled ? {} : { holders: undefined, holdersAt: undefined };
+  const queue: BacklogQueue = { ...before, ...counted, enabled, concurrency: input.concurrency ?? before.concurrency, items, limits: input.limits ?? before.limits, ended: withEnded(before.ended, removed), stall };
   db.setSetting(QUEUE_KEY, queue);
   return queue;
 }
@@ -174,10 +176,10 @@ export function withDerived(queue: BacklogQueue, derivedOf: (e: BacklogQueueEntr
   return ended.length ? { ...queue, items, ended: withEnded(queue.ended, ended) } : queue;
 }
 
-/** Keeps what the queue's last start decided, on the queue as stored now; and its stall when given (left out, it stays). */
-export function noteQueue(db: Db, lines: string[], now = Date.now(), stall?: BacklogQueue["stall"]): BacklogQueue {
+/** Keeps what the queue's last start decided, on the queue as stored now; and its stall and holders when given (left out, they stay). */
+export function noteQueue(db: Db, lines: string[], now = Date.now(), stall?: BacklogQueue["stall"], holders?: BacklogQueue["holders"]): BacklogQueue {
   const before = readQueue(db);
-  const queue = { ...before, lastNote: lines.join("\n"), lastNoteAt: now, stall: stall === undefined ? before.stall : stall };
+  const queue = { ...before, lastNote: lines.join("\n"), lastNoteAt: now, stall: stall === undefined ? before.stall : stall, ...(holders && { holders, holdersAt: now }) };
   db.setSetting(QUEUE_KEY, queue);
   return queue;
 }

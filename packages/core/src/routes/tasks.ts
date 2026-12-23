@@ -2,13 +2,15 @@ import { readCloudPreparation, cloudTransferNotice } from "../claude-cloud.ts";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { CreateTaskInput, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskSummary, SendTaskInput, SetArchivedInput, SetOutcomeInput, SuggestInput, type Task, type TaskOverview } from "@switchboard/protocol";
+import { CreateTaskInput, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskLane, taskSummary, SendTaskInput, SetArchivedInput, SetOutcomeInput, SuggestInput, type Task, type TaskOverview } from "@switchboard/protocol";
 import { createdIssuesOf, deferredOf } from "../db.ts";
 import { measureFootprint } from "../footprint.ts";
 import { skillCommandTitle } from "../suggest-title.ts";
 import { cleanModel } from "../model-id.ts";
 import { evalRequestDraft } from "../evals.ts";
 import { overviewOf, storedBacklogOf } from "../task-overview.ts";
+import { readQueue } from "../backlog-queue.ts";
+import { holdingOf } from "../queue-stall.ts";
 import { chainFactsOf, jobPlace, pbiChains, pbiHoldOf, waitChains } from "../wait-chain.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
@@ -16,7 +18,7 @@ import { otherMachineOf } from "../machine.ts";
 import { collectTaskDiff, withSnapshot } from "../taskdiff.ts";
 import { privateRootOk } from "../tasks/sessions.ts";
 import { JOB_KEY, answerableStops, reduceStops, stopMarks, stopRecordsFor, tasksWithStops } from "../stops.ts";
-import { waitMarkEnv } from "../wait-owner.ts";
+import { dbPeers, waitMarkEnv } from "../wait-owner.ts";
 import { IN_FLIGHT, InvalidTaskOutcomeError, OutcomeNotSettableError } from "../task-status.ts";
 import { type DeviceAuthInput, NotArmed } from "../deviceauth.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -47,7 +49,14 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       if (!j) return [];
       return [{ id: j.id, kind: j.kind, pr: j.pr, status: j.status, startedAt: j.startedAt, endedAt: j.endedAt, position: jobPlace(j, facts), verdict: facts.verdictOf(j) }];
     });
-    return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events), {}, sc.db.stopUnread(t.id)), summary, jobs, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: [...waitChains(t, facts), ...(hold ? pbiChains(t, hold, facts) : [])] };
+    // what the Task's PBI holds back, from the queue's record: the backlog is not read for it. The lane is the screens'
+    // (with the stop's mark and the Tasks it waits for), read only when something is held
+    const queue = t.stage && t.workspaceId ? readQueue(sc.db) : null;
+    const held = queue && holdingOf(queue, t.workspaceId!, t.stage!.issue);
+    const now = Date.now();
+    const needs = () => taskLane(t, stopMarks(sc.db, [t], now, waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs))[t.id], now, dbPeers(sc.db)) === "needs";
+    const holding = held && needs() ? { ...held, at: queue!.holdersAt! } : null;
+    return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events), {}, sc.db.stopUnread(t.id)), summary, jobs, holding, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: [...waitChains(t, facts), ...(hold ? pbiChains(t, hold, facts) : [])] };
   };
   const inReleaseFolder = (dir: string | undefined): boolean => {
     if (dir === undefined) return false;

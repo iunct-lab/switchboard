@@ -7,11 +7,13 @@ import { alwaysShown, askTaskId, answerButtons, askHead, askCardParts, carriesGr
 import { ago } from "../inProgress.ts";
 import { jstStamp } from "../time.ts";
 import { repliesFor } from "../presetReplies.ts";
+import { holderLink } from "../queueStall.ts";
 import { workspaceTag } from "../taskList.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { panels as pm } from "../i18n/panels.ts";
 import { AnswerArea, AskQuestion } from "./Approvals.tsx";
+import { HolderLine } from "./HolderLine.tsx";
 import { PresetReplies } from "./PresetReplies.tsx";
 import { WorkspaceTag } from "./ui.tsx";
 
@@ -265,13 +267,32 @@ export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen list
         <div key={r.key} className="needs-row deferred-row" data-deferred={r.key}>
           <div className="needs-title">{target && "issue" in target ? <IssueLink {...target.issue}>{r.title.text}</IssueLink> : r.title.text}</div>
           {r.asks.map((a) => {
+            // a wait that goes on by itself is said by its holders' lines; one with something unread keeps its reason too
+            const byHolders = a.kind === "wait" && a.needs === "auto" && a.holders.length > 0;
             return (
               <div key={a.id} data-ask={a.id}>
                 {/* what the buttons below answer: a put-off confirmation is checked on its Issue, so its text is read first */}
                 {/* a put-off confirmation is checked from here, so its text is whole; another question's is its first lines */}
-                {(askCardParts(a).question ?? a.reason) && (a.deferred === "later" ? <div className="needs-whole">{askCardParts(a).question ?? a.reason}</div> : <div className="needs-lead">{askHead(a)}</div>)}
+                {!byHolders && (askCardParts(a).question ?? a.reason) && (a.deferred === "later" ? <div className="needs-whole">{askCardParts(a).question ?? a.reason}</div> : <div className="needs-lead">{askHead(a)}</div>)}
                 {/* a wait that goes on by itself says why in its lead (its reason) */}
                 {a.deferred && <div className="needs-why m">{deferredLine(a)}</div>}
+                {a.holders.map((h) => {
+                  const link = a.workspace && holderLink({ workspace: a.workspace, ref: h.ref, url: h.url });
+                  return (
+                    <HolderLine
+                      key={h.ref}
+                      what={
+                        <>
+                          {link ? <IssueLink {...link}>{h.ref}</IssueLink> : h.ref}
+                          {h.ref.startsWith("PR ") && t(home.holderMerge)}
+                        </>
+                      }
+                      owner={h.owner}
+                      now={props.now ?? Date.now()}
+                      onOpenTask={props.onOpenTask}
+                    />
+                  );
+                })}
                 <div className="ask-buttons">
                   {a.deferred === "later" &&
                     answerButtons(a)

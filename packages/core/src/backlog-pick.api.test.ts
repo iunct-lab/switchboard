@@ -56,7 +56,7 @@ describe("pickNext: a PBI of a known failure near its end goes before Priority",
     const due = dueSoonIssues([{ test: "a.test.ts > t", issue: 3, until: "2026-11-15" }], NOW);
     expect(pickNext(items, "implement", undefined, undefined, due)).toMatchObject({ item: { number: 3 } });
     const t = Date.parse("2026-11-13T00:00:00Z");
-    const answered = item({ number: 9, stage: "in-progress", priority: "P3", answeredAt: "2026-11-14T00:00:00Z", lastTask: { id: "tsk_old", status: "done", statusAt: t, createdAt: t, updatedAt: t, action: "complete", outcome: "unknown", reviewedAt: null, resumeAt: null, started: true } });
+    const answered = item({ number: 9, stage: "in-progress", priority: "P3", answeredAt: "2026-11-14T00:00:00Z", lastTask: { id: "tsk_old", status: "done", statusAt: t, createdAt: t, updatedAt: t, action: "complete", outcome: "unknown", reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const } });
     expect(pickNext([...items, answered], "implement", undefined, undefined, new Set([2]))!.item.number).toBe(9);
   });
   test("dueSoonOf reads the checkout's registry; an absent or broken file is no tier", () => {
@@ -92,7 +92,7 @@ test("pickNext queue: the queue's order over Priority, only the queued items (bo
 
 test("pickNext: a request goes to PBI にする (p0-pipeline), whatever its size; one a direct Task ran on is left unless it came back", () => {
   const at = "2026-09-28T00:00:00Z";
-  const direct = (status: TaskStatus) => ({ id: "tsk_direct", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "direct" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true });
+  const direct = (status: TaskStatus) => ({ id: "tsk_direct", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "direct" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const });
   const items = [
     item({ number: 1, stage: "request", type: "request", priority: "P0", lastTask: direct("done"), commentedAt: "2026-09-28T01:00:00Z" }),
     item({ number: 2, stage: "request", type: "request", priority: "P0", lastTask: direct("error") }),
@@ -138,7 +138,7 @@ test("buildStartPrompt: the stage text comes from the p0-pipeline definition —
 });
 
 test("pickNext answered: an in-progress PBI answered after its last stage Task goes on with complete, before Ready", () => {
-  const finished = (at: string) => ({ id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true });
+  const finished = (at: string) => ({ id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const });
   const items = [
     item({ number: 1, stage: "ready", priority: "P0" }),
     item({ number: 2, stage: "in-progress", priority: "P3", answeredAt: null, lastTask: finished("2026-09-28T00:00:00Z") }), // no answer
@@ -153,7 +153,7 @@ test("pickNext answered: an in-progress PBI answered after its last stage Task g
   expect(pickNext(items.slice(0, 3), "implement")).toMatchObject({ item: { number: 1 }, action: "complete" });
   expect(pickNext(items.slice(1), "plan")).toBeNull();
   // a status check that finished after the answer has taken it up; a running stage Task holds it
-  expect(pickNext([items[0]!, { ...items[3]!, lastTask: { id: "tsk_check", status: "done", statusAt: Date.parse("2026-09-28T02:00:00Z"), createdAt: Date.parse("2026-09-28T02:00:00Z"), updatedAt: Date.parse("2026-09-28T02:00:00Z"), action: "check", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true } }], "implement")).toMatchObject({ item: { number: 1 } });
+  expect(pickNext([items[0]!, { ...items[3]!, lastTask: { id: "tsk_check", status: "done", statusAt: Date.parse("2026-09-28T02:00:00Z"), createdAt: Date.parse("2026-09-28T02:00:00Z"), updatedAt: Date.parse("2026-09-28T02:00:00Z"), action: "check", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const } }], "implement")).toMatchObject({ item: { number: 1 } });
   expect(pickNext([items[0]!, { ...items[3]!, activeTaskId: "tsk_run" }], "implement")).toMatchObject({ item: { number: 1 } });
 });
 
@@ -189,7 +189,7 @@ test("pickNext answered: backlog-next starts 実装 on an in-progress PBI whose 
 });
 
 test("pickNext waiting: an in-progress PBI whose waits all closed goes on with complete, after an answered one and before Ready; an open wait holds Ready and in-progress alike", () => {
-  const finished = { id: "tsk_last", status: "done" as const, statusAt: Date.parse("2026-09-28T00:00:00Z"), createdAt: Date.parse("2026-09-28T00:00:00Z"), updatedAt: Date.parse("2026-09-28T00:00:00Z"), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+  const finished = { id: "tsk_last", status: "done" as const, statusAt: Date.parse("2026-09-28T00:00:00Z"), createdAt: Date.parse("2026-09-28T00:00:00Z"), updatedAt: Date.parse("2026-09-28T00:00:00Z"), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
   const closed = [wait(778, "pr", false), wait(603, "issue", false)];
   const open = [wait(778, "pr", true), wait(603, "issue", false)];
   const ready = item({ number: 1, stage: "ready", priority: "P0" });
@@ -219,7 +219,7 @@ test("pickNext waiting: an in-progress PBI whose waits all closed goes on with c
 
 test("pickNext waiting: a Ready PBI whose waits closed goes before untried Ready, reviewed or not", () => {
   const at = Date.parse("2026-09-28T00:00:00Z");
-  const finished = { id: "tsk_last", status: "done" as const, statusAt: at, createdAt: at, updatedAt: at, action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, started: true };
+  const finished = { id: "tsk_last", status: "done" as const, statusAt: at, createdAt: at, updatedAt: at, action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
   const closed = [wait(778, "pr", false)];
   const untried = item({ number: 1, stage: "ready", priority: "P0" });
   const lastUpdated = "2026-09-28T01:00:00Z";
@@ -249,7 +249,7 @@ test("pickNext stalled: an in-progress PBI with every Task closed is closed; one
   expect(pickNext([{ ...closable, activeTaskId: "tsk_run" }, { ...stalled, activeTaskId: "tsk_run" }], "implement")).toBeNull();
   expect(pickNext([{ ...stalled, stage: "needs-decision", decision: { body: "## 判断待ち", at: "2026-09-29T00:00:00Z", issue: 2 } }], "implement")).toBeNull();
   // what the gate holds (`autoHeld`) is not picked; whatever the last Task's end or the Issue's comments say does not hold it by itself
-  const lastDone = { id: "tsk_close", status: "error" as const, statusAt: Date.parse("2026-09-29T00:00:00Z"), createdAt: Date.parse("2026-09-29T00:00:00Z"), updatedAt: Date.parse("2026-09-29T00:00:00Z"), action: "close" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+  const lastDone = { id: "tsk_close", status: "error" as const, statusAt: Date.parse("2026-09-29T00:00:00Z"), createdAt: Date.parse("2026-09-29T00:00:00Z"), updatedAt: Date.parse("2026-09-29T00:00:00Z"), action: "close" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
   const triedClose = { ...closable, lastTask: lastDone };
   const gateHeld = { ...triedClose, autoHeld: { previousTaskId: "tsk_close", action: "close" as const } };
   expect(pickNext([gateHeld], "implement")).toBeNull();
@@ -271,7 +271,7 @@ test("pickNext stalled: an in-progress PBI with every Task closed is closed; one
 });
 
 test("pickNext stalled: the implement slot's order is 回答済みの実装中 → 閉じられる実装中 → 止まった実装中 → Ready", () => {
-  const finished = { id: "tsk_last", status: "done" as const, statusAt: Date.parse("2026-09-28T00:00:00Z"), createdAt: Date.parse("2026-09-28T00:00:00Z"), updatedAt: Date.parse("2026-09-28T00:00:00Z"), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+  const finished = { id: "tsk_last", status: "done" as const, statusAt: Date.parse("2026-09-28T00:00:00Z"), createdAt: Date.parse("2026-09-28T00:00:00Z"), updatedAt: Date.parse("2026-09-28T00:00:00Z"), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
   const ready = item({ number: 1, stage: "ready", priority: "P0" });
   const stalled = item({ number: 2, stage: "in-progress", priority: "P3", tasks: { total: 3, done: 1, doneAt: null } });
   const closable = item({ number: 3, stage: "in-progress", priority: "P3", tasks: { total: 2, done: 2, doneAt: null }, closable: true });
@@ -286,7 +286,7 @@ test("pickNext stalled: the implement slot's order is 回答済みの実装中 �
 });
 
 test("pickNext tried: an item whose last stage Task is of the same stage is picked after the untried of its Priority, however it ended and whatever was written since; the gate, not the pick, decides whether it starts again", () => {
-  const last = (action: BacklogAction, at = "2026-09-28T00:00:00Z", status: TaskStatus = "done") => ({ id: "tsk_last", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true });
+  const last = (action: BacklogAction, at = "2026-09-28T00:00:00Z", status: TaskStatus = "done") => ({ id: "tsk_last", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const });
   const updated = "2026-09-28T01:00:00Z"; // after the last Task finished
   const triedReady = item({ number: 1, stage: "ready", priority: "P0", lastTask: last("complete") });
   const freshReady = item({ number: 2, stage: "ready", priority: "P3" });
@@ -315,7 +315,7 @@ test("pickNext tried: an item whose last stage Task is of the same stage is pick
 
 test("pickNext priority: a Ready P0 worked on before goes before an untried Ready P3; a resume or a close of an in-progress PBI still goes first", () => {
   const at = "2026-09-28T00:00:00Z";
-  const done = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+  const done = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
   const triedP0 = item({ number: 1, stage: "ready", priority: "P0", lastTask: done, commentedAt: "2026-09-28T01:00:00Z" });
   const freshP3 = item({ number: 2, stage: "ready", priority: "P3" });
   expect(pickNext([freshP3, triedP0], "implement")).toMatchObject({ item: { number: 1 }, action: "complete" });
@@ -334,7 +334,7 @@ test("pickNext priority: a Ready P0 worked on before goes before an untried Read
 
 test("pickNext priority: the plan slot takes a 分解待ち PBI by Priority, before a request with none", () => {
   const at = "2026-09-28T00:00:00Z";
-  const done = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "to-tasks" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+  const done = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "to-tasks" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
   const triedP1 = item({ number: 1, stage: "needs-tasks", priority: "P1", lastTask: done, commentedAt: "2026-09-28T01:00:00Z", createdAt: "2026-09-02T00:00:00Z" });
   const freshRequest = item({ number: 2, stage: "request", type: "request", priority: null, createdAt: "2026-09-01T00:00:00Z" });
   expect(pickNext([freshRequest, triedP1], "plan")).toMatchObject({ item: { number: 1 }, action: "to-tasks" });
@@ -344,7 +344,7 @@ test("pickNext priority: the plan slot takes a 分解待ち PBI by Priority, bef
 
 test("pickNext failed: an item whose last stage Task failed is held by the gate's answer alone, in any stage, and goes on when nothing holds it", () => {
   const at = "2026-09-28T00:00:00Z";
-  const failed = (status: TaskStatus = "error", resumeAt: number | null = null) => ({ id: "tsk_last", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "failed" as const, reviewedAt: null, resumeAt, started: true });
+  const failed = (status: TaskStatus = "error", resumeAt: number | null = null) => ({ id: "tsk_last", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "failed" as const, reviewedAt: null, resumeAt, started: true, lane: "ended" as const });
   const held = (action: BacklogAction) => ({ autoHeld: { previousTaskId: "tsk_last", action } });
   // an in-progress PBI with Tasks left: resumed unless the gate holds it — the usage-limit case (resumeAt set) and an aborted one alike
   const stalled = item({ number: 1, stage: "in-progress", tasks: { total: 3, done: 1, doneAt: null }, commentedAt: at });
@@ -368,7 +368,7 @@ test("pickNext failed: an item whose last stage Task failed is held by the gate'
 test("a planned resume is named in the queue log", () => {
   const at = "2026-09-28T00:00:00Z";
   const resumeAt = Date.parse("2026-11-17T03:41:00Z");
-  const last = (resume: number | null, outcome: "failed" | "unknown") => ({ id: "tsk_last", status: "error" as TaskStatus, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome, reviewedAt: null, resumeAt: resume, started: true });
+  const last = (resume: number | null, outcome: "failed" | "unknown") => ({ id: "tsk_last", status: "error" as TaskStatus, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome, reviewedAt: null, resumeAt: resume, started: true, lane: "ended" as const });
   // held by the reservation, the Issue updated after the Task
   const planned = item({ number: 2999, stage: "in-progress", tasks: { total: 3, done: 1, doneAt: null }, commentedAt: "2026-09-28T01:00:00Z", lastTask: last(resumeAt, "failed"), activeTaskId: "tsk_last" });
   // held the same way but failed with no update since: named by its reservation too, with the time
@@ -384,7 +384,7 @@ test("a planned resume is named in the queue log", () => {
 test("a PBI left with only the person's checks is named", () => {
   const confirm = [{ n: 1, text: "画面で確かめる", after: null }];
   const at = "2026-09-28T00:00:00Z";
-  const asked = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true };
+  const asked = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true, lane: "ended" as const };
   const only = (n: number, extra: object = {}) => item({ number: n, stage: "in-progress", tasks: { total: 3, done: 3, doneAt: null }, confirmations: confirm, ...extra });
   const items = [
     only(3467),
@@ -421,7 +421,7 @@ describe("a checking PBI (only after-merge checks left)", () => {
   });
 
   test("an answered checking PBI still resumes", () => {
-    const answered = checking(12, { commentedAt: "2026-09-28T01:00:00Z", answeredAt: "2026-09-28T01:00:00Z", lastTask: { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true } });
+    const answered = checking(12, { commentedAt: "2026-09-28T01:00:00Z", answeredAt: "2026-09-28T01:00:00Z", lastTask: { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true, lane: "ended" as const } });
     expect(isAnswered(answered)).toBe(true);
     expect(pickNext([answered], "implement")).toMatchObject({ item: { number: 12 } });
     expect(checkingLine([answered], "implement")).toBeNull();
@@ -440,7 +440,7 @@ describe("a checking PBI (only after-merge checks left)", () => {
 
 test("pickNext awaiting reply: an item whose last stage Task ended asking the person (needs_action, not reviewed) is left until a ## 回答 or the Task reviewed", () => {
   const at = "2026-09-28T00:00:00Z";
-  const asked = (over: Partial<NonNullable<BacklogItem["lastTask"]>> = {}) => ({ id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true, ...over });
+  const asked = (over: Partial<NonNullable<BacklogItem["lastTask"]>> = {}) => ({ id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true, lane: "ended" as const, ...over });
   const stalled = item({ number: 1, stage: "in-progress", tasks: { total: 3, done: 1, doneAt: null }, commentedAt: at, lastTask: asked() });
   expect(pickNext([stalled], "implement")).toBeNull();
   // reviewed (the person read it) → resumed; an outcome set by hand to done → resumed; a Task that ended without asking → resumed
@@ -481,7 +481,7 @@ test("pickNext awaiting reply: an item whose last stage Task ended asking the pe
 test("replyWaiting: the row's waiting for a reply is backlog-next's awaitingReply, read from the last stage Task's outcome alone", () => {
   const at = "2026-09-28T00:00:00Z";
   const later = "2026-09-28T01:00:00Z";
-  const last = (over: Partial<NonNullable<BacklogItem["lastTask"]>> = {}) => ({ id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, started: true, ...over });
+  const last = (over: Partial<NonNullable<BacklogItem["lastTask"]>> = {}) => ({ id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const, ...over });
   const stopOf = (over: Partial<BacklogItem["stopSummary"][number]> = {}): BacklogItem["stopSummary"][number] => ({
     id: "s1", key: "k", work: { workspaceId: "ws_meta", issue: 1, taskId: "tsk_last" }, op: "gh pr merge", target: "PR #12", reason: "decision", evidence: "マージしてよいか", safety: "before-effect",
     count: 1, state: "waiting", firstAt: 1, lastAt: 2, contentAt: 1, lastAnswer: null, answered: false, grant: null, conditions: [], actions: [], changes: [], unchanged: false, next: "decide", ...over,
@@ -513,7 +513,7 @@ test("replyWaiting: the row's waiting for a reply is backlog-next's awaitingRepl
 
 test("awaitingReply: a last stage Task still in background is not waiting for a reply even when its outcome is needs_action; the same Task done is", () => {
   const at = "2026-09-28T00:00:00Z";
-  const last = (status: "background" | "done") => ({ id: "tsk_last", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, started: true });
+  const last = (status: "background" | "done") => ({ id: "tsk_last", status, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const });
   const base = item({ number: 1, stage: "in-progress", tasks: { total: 2, done: 2, doneAt: null }, commentedAt: at });
   expect(awaitingReply({ ...base, lastTask: last("background") })).toBe(false);
   expect(isReplyWaiting({ ...base, lastTask: last("background") })).toBe(false);
@@ -521,7 +521,7 @@ test("awaitingReply: a last stage Task still in background is not waiting for a 
 });
 
 test("a stop that came again with nothing changed holds the item through an unrelated Issue update; an answer, a met condition or a new cause lets it go once", () => {
-  const last = { id: "tsk_last", status: "done" as const, statusAt: 1, createdAt: 1, updatedAt: Date.parse("2026-09-10T00:00:00Z"), action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, started: true };
+  const last = { id: "tsk_last", status: "done" as const, statusAt: 1, createdAt: 1, updatedAt: Date.parse("2026-09-10T00:00:00Z"), action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
   const stopOf = (over: Partial<BacklogItem["stopSummary"][number]> = {}): BacklogItem["stopSummary"][number] => ({
     id: "s1", key: "k", work: { workspaceId: "ws_meta", issue: 3, taskId: "tsk_last" }, op: "gh pr merge", target: "PR #12", reason: "depends", evidence: "CI", safety: "unknown",
     count: 2, state: "waiting", firstAt: 1, lastAt: 2, contentAt: 1, lastAnswer: null, answered: false, grant: null, conditions: [], actions: [], changes: [], unchanged: true, next: "wait", ...over,

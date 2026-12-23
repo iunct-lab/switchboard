@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RunnerId } from "../events.ts";
+import type { TaskLane } from "../person-wait.ts";
 import { Artifact } from "./artifact.ts";
 import { MaxRunners } from "./settings.ts";
 import { BacklogAction, TaskOutcome, TaskStatus } from "./shared.ts";
@@ -186,9 +187,10 @@ export const BacklogItem = z.object({
    * The newest-created stage Task of this Issue in any state; a finished one's `updatedAt` is when it finished.
    * `action` = the stage named in its title; null when the title names none.
    * `outcome` / `reviewedAt` and `resumeAt` (a usage-limit stop's planned resume) are the Task's own, so backlog-next
-   * can leave an item whose Task ended asking the person or could not run.
+   * can leave an item whose Task ended asking the person or could not run. `lane` = the Task's `taskLane` at this read,
+   * the word the screens put beside it as an owner.
    */
-  lastTask: z.object({ id: z.string(), status: TaskStatus, statusAt: z.number(), createdAt: z.number(), updatedAt: z.number(), action: BacklogAction.nullable(), outcome: TaskOutcome, reviewedAt: z.number().nullable(), resumeAt: z.number().nullable(), started: z.boolean() }).nullable(),
+  lastTask: z.object({ id: z.string(), status: TaskStatus, statusAt: z.number(), createdAt: z.number(), updatedAt: z.number(), action: BacklogAction.nullable(), outcome: TaskOutcome, reviewedAt: z.number().nullable(), resumeAt: z.number().nullable(), started: z.boolean(), lane: z.enum(["needs", "active", "waits", "ended"] satisfies TaskLane[]) }).nullable(),
   /**
    * Its last stage Task waits for the person's reply: `awaitingReply`, or that Task's newest stop series
    * is `next = "decide"`. The daemon adds it (withActive), not stored.
@@ -285,7 +287,7 @@ export const BacklogItem = z.object({
    * `uncounted` = the other side this PBI would have hit, left out of `hits` because its PBI waits for the person's reply
    * (`withOverlap`'s `resting`). Read only: it does not hold the PBI back. Same fields as a hit's `ref` / `path` / `pbi`.
    */
-  overlap: z.object({ hits: z.array(z.object({ ref: z.string(), path: z.string(), working: z.boolean(), pbi: z.number().int().nullable(), turn: z.number().int().optional() })), unknown: z.string().nullable(), uncounted: z.array(z.object({ ref: z.string(), path: z.string(), pbi: z.number().int().nullable() })).default([]) }).nullable(),
+  overlap: z.object({ hits: z.array(z.object({ ref: z.string(), path: z.string(), pbi: z.number().int().nullable(), turn: z.number().int().optional() })), unknown: z.string().nullable(), uncounted: z.array(z.object({ ref: z.string(), path: z.string(), pbi: z.number().int().nullable() })).default([]) }).nullable(),
   /**
    * The Tasks of the PBI the app judged free of overlaps and able to start now (not in review, no open PR of their own):
    * the 実装 prompt names them, so the session starts from one the guard in the Task lets go too. Absent = not judged, or
@@ -382,11 +384,12 @@ export const BacklogQueueLimits = z.record(z.string(), z.number().int().min(0).m
 export type BacklogQueueLimits = z.infer<typeof BacklogQueueLimits>;
 
 /**
- * Other work that holds queued PBIs back on an overlap, as the queue's stall keeps it: `ref` = `Task #N` / `PR #N`, or
- * `#N の順番` for the place of PBI N that yielded earlier (then `pbi` = N and `working` = null). `held` = the queued PBIs it
- * holds; `pbi` = the PBI of the work (null = none found).
+ * Other work that holds queued PBIs back (an overlap, or a PR / Issue waited for), as the queue's stall keeps it: `ref` =
+ * `Task #N` / `PR #N` / `Issue #N`, or `#N の順番` for the place of PBI N that yielded earlier (then `pbi` = N). `held` = the
+ * queued PBIs it holds; `pbi` = the PBI of the work (null = none found). `working` says nothing and is always null: the
+ * release before it went requires the key, and reads a queue without it as empty when a person goes back to that release.
  */
-export const QueueStallHolder = z.object({ workspaceId: z.string(), ref: z.string(), pbi: z.number().int().nullable(), held: z.array(z.number().int()), working: z.boolean().nullable() });
+export const QueueStallHolder = z.object({ workspaceId: z.string(), ref: z.string(), pbi: z.number().int().nullable(), held: z.array(z.number().int()), working: z.null().catch(null) });
 export type QueueStallHolder = z.infer<typeof QueueStallHolder>;
 
 /**
@@ -409,6 +412,13 @@ export const BacklogQueue = z.object({
    * the PBIs back at the latest one, the most held first (at most 10). null = not stalled.
    */
   stall: z.object({ since: z.number(), holders: z.array(QueueStallHolder) }).nullable(),
+  /**
+   * What holds the queued PBIs back, as the latest firing that read the backlog counted it, stalled or not, and when (ms).
+   * A firing that returns without reading (the places full, the usage limit) leaves both; an empty queue's sets none;
+   * turning the queue on or off drops them. Absent = never counted.
+   */
+  holders: z.array(QueueStallHolder).optional(),
+  holdersAt: z.number().optional(),
 });
 export type BacklogQueue = z.infer<typeof BacklogQueue>;
 
@@ -482,3 +492,25 @@ export const Backlog = z.object({
   })).default([]),
 });
 export type Backlog = z.infer<typeof Backlog>;
+
+/**
+ * A closed request or PBI of a stored backlog (`GET /api/backlog/closed`). `dropped` = closed without doing it
+ * (NOT_PLANNED or DUPLICATE). `closedAt` of one closed here and not sent yet is when it was closed here.
+ */
+export const ClosedBacklogRow = z.object({
+  workspaceId: z.string(),
+  workspaceName: z.string(),
+  number: z.number(),
+  type: z.enum(["request", "pbi"]),
+  title: z.string(),
+  dropped: z.boolean(),
+  priority: z.string().nullable(),
+  storyPoints: z.number().nullable(),
+  createdAt: z.string(),
+  closedAt: z.string(),
+});
+export type ClosedBacklogRow = z.infer<typeof ClosedBacklogRow>;
+
+/** The answer of `GET /api/backlog/closed`: the newest closed first. */
+export const ClosedBacklog = z.object({ items: z.array(ClosedBacklogRow) });
+export type ClosedBacklog = z.infer<typeof ClosedBacklog>;

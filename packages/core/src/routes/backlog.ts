@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { BacklogAnswerInput, BacklogCommentInput, BacklogCreateInput, BacklogEditInput, BacklogQueueInput, BacklogStartInput, BacklogSyncInput, RequestEvalInput, type RequestEval, type BacklogAllocation, type BacklogSource, type ChangeLink } from "@switchboard/protocol";
+import { BacklogAnswerInput, BacklogCommentInput, BacklogCreateInput, BacklogEditInput, BacklogQueueInput, BacklogStartInput, BacklogSyncInput, RequestEvalInput, type RequestEval, type BacklogAllocation, type BacklogSource, type ChangeLink, type ClosedBacklog } from "@switchboard/protocol";
 import type { Db } from "../db.ts";
 import { sameOrigin } from "../auth.ts";
 import { githubOutage, outageRefusal } from "../forge-outage.ts";
@@ -21,6 +21,7 @@ import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAns
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
 import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog } from "../backlog-stored.ts";
 import { changeDiff } from "../change-diff.ts";
+import { closedBacklogOf } from "../backlog-closed.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
@@ -296,6 +297,18 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
     "/api/backlog/allocation": {
       GET: () => {
         return sc.readFlowLimit().then((flowLimit) => sc.json({ ...sc.readAllocation(), flowLimit } satisfies BacklogAllocation));
+      },
+    },
+    /**
+     * Closed requests and PBIs as stored, newest closed first: every workspace the backlog reads, or the one
+     * `workspaceId` names. A route of its own, so the list the screen reads on every change does not carry them.
+     */
+    "/api/backlog/closed": {
+      GET: (req) => {
+        const id = new URL(req.url).searchParams.get("workspaceId");
+        const one = id ? sc.db.getWorkspace(id) : null;
+        if (id && !one) return sc.bad("workspace not found", 404);
+        return sc.json({ items: closedBacklogOf(sc.db, one ? [one] : sc.db.listWorkspaces().filter(sc.backlogReads)) } satisfies ClosedBacklog);
       },
     },
     /**

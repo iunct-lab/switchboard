@@ -1,7 +1,7 @@
 import { msgs } from "../i18n.ts";
 
 /**
- * Backlog and Schedules: `components/Backlog.tsx`, `components/Schedules.tsx` and the helpers that build their sentences
+ * Backlog and Schedules: `components/Backlog.tsx`, `components/IssueEditor.tsx`, `components/Schedules.tsx` and the helpers that build their sentences
  * (`backlogSync.ts`, `scheduleActions.ts`, `scheduleEdit.ts`, `scheduleResult.ts`).
  */
 export const backlog = msgs({
@@ -11,6 +11,13 @@ export const backlog = msgs({
   loading: { ja: "読み込み中…", en: "Loading…" },
   save: { ja: "保存", en: "Save" },
   none: { ja: "なし", en: "None" },
+
+  // components/ClosedList.tsx and the closed state of 表示
+  sortClosed: { ja: "閉じた日の新しい順", en: "Newest closed first" },
+  closedDropped: { ja: "やらない", en: "Not planned" },
+  closedAt: { ja: "閉じた {at}", en: "Closed {at}" },
+  closedMore: { ja: "さらに {n} 件", en: "{n} more" },
+  closedReadFailed: { ja: "閉じた一覧を読めません: {error}", en: "Could not read the closed list: {error}" },
 
   // backlogSync.ts: the sync line, its promise, the words of what is saved
   guaranteeA: {
@@ -79,7 +86,6 @@ export const backlog = msgs({
   errorDetail: { ja: "詳細: {message}", en: "Details: {message}" },
   projectVarLabel: { ja: "Project の URL を持つリポジトリ変数", en: "Repository variable holding the Project URL" },
 
-  // Backlog.tsx: the edit form
   // components/IssuePage.tsx: one Issue as a page
   pageBack: { ja: "← Backlog", en: "← Backlog" },
   pageMissing: { ja: "見つからない: この Issue は Switchboard に保存されていません", en: "Not found: this Issue is not stored in Switchboard" },
@@ -135,6 +141,7 @@ export const backlog = msgs({
   basisFew: { ja: "実装の見込みなし — SP {sp} の実績が {count} 件", en: "No implementation estimate — {count} actuals for SP {sp}" },
   basisNoPoints: { ja: "実装の見込みなし — SP が無い", en: "No implementation estimate — no Story Points" },
   pageNoComments: { ja: "コメントはありません", en: "No comments" },
+  // IssueEditor.tsx: the edit form and the comment field
   readIssueFailed: { ja: "#{n} を読めませんでした: {error}", en: "Could not read #{n}: {error}" },
   noChanges: { ja: "変更がありません", en: "No changes" },
   saveFailed: { ja: "保存できませんでした（入力は残しています）: {error}", en: "Could not save (your input is kept): {error}" },
@@ -265,6 +272,8 @@ export const backlog = msgs({
   queueEndedRemoved: { ja: "外した", en: "taken out" },
   queueEndedDerived: { ja: "PBI にした", en: "made into PBIs" },
   queueNext: { ja: "次: {text}", en: "Next: {text}" },
+  queueHolderOverlap: { ja: "重なり {n} ファイル（{ref}）", en: "overlap in {n} files ({ref})" },
+  queueHolderTurn: { ja: "#{n} の順番", en: "#{n}'s turn" },
   queueNextRequest: { ja: "PBI にする・直行", en: "make a PBI · or fix directly" },
   queueNextTasks: { ja: "Task に分解", en: "split into Tasks" },
   queueNextImplement: { ja: "実装", en: "implement" },

@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
-import { isPeer, waitNamesCondition } from "@switchboard/protocol";
-import type { Ask, BacklogIssueData, BacklogPullRequestData, StopRecord, StopSummary, Task, TaskStopMark, WaitHeld, WaitPeers } from "@switchboard/protocol";
+import { isPeer, taskLane, waitNamesCondition } from "@switchboard/protocol";
+import type { Ask, BacklogIssueData, BacklogPullRequestData, BacklogSource, HolderOwner, StopRecord, StopSummary, Task, TaskStopMark, WaitHeld, WaitPeers } from "@switchboard/protocol";
 import { readHeavyState } from "../../../ops-kit/src/heavy.ts";
+import { pullIssues } from "./backlog-item.ts";
 import type { Db } from "./db.ts";
 import { type AskBase, oddWaitAsk, slowWaitAsk, stopFacts, WORD } from "./wait-usual.ts";
 import { JOB_KEY, spanText } from "./stops.ts";
@@ -37,36 +38,73 @@ export const dbPeers = (db: Db): WaitPeers => (id) => {
 /** A PR or an Issue of the workspace's repository, as a condition key. */
 const PR_OR_ISSUE = /^(pr|issue)#(\d+)$/;
 
+/** The stored Issues and PRs of a backlog source by number, each kind read from the database once, when first asked. */
+export function ownerReads(db: Db) {
+  const issues = new Map<string, Map<number, BacklogIssueData>>();
+  const pulls = new Map<string, Map<number, BacklogPullRequestData>>();
+  const byNumber = <T extends { number: number }>(cache: Map<string, Map<number, T>>, source: BacklogSource, kind: "issue" | "pull-request", pick: (r: { local: unknown; remote: unknown }) => unknown): Map<number, T> => {
+    const key = JSON.stringify(source);
+    let got = cache.get(key);
+    if (!got) {
+      got = new Map(db.listBacklogRecords(source, kind).flatMap((x) => { const d = pick(x) as T | null; return d ? [[d.number, d] as const] : []; }));
+      cache.set(key, got);
+    }
+    return got;
+  };
+  return {
+    issue: (source: BacklogSource, n: number): BacklogIssueData | null => byNumber(issues, source, "issue", (r) => r.local ?? r.remote).get(n) ?? null,
+    pull: (source: BacklogSource, n: number): BacklogPullRequestData | null => byNumber(pulls, source, "pull-request", (r) => r.remote).get(n) ?? null,
+  };
+}
+
 /**
  * The PBI that owns the PR or Issue `key` of the workspace, and that PBI's last stage Task; undefined when it cannot be told.
- * An Issue that is a PBI is its own owner, a Task's is its parent PBI; a PR is its `closes` Issue's. The stored records are
- * read once per lookup (the stored copy, not GitHub), and no further than the direct owner is followed.
+ * An Issue that is a PBI is its own owner, a Task's is its parent PBI; a PR is that of the Issues it belongs to (`pullIssues`). The stored records are
+ * read once per `reads` (the stored copy, not GitHub), and no further than the direct owner is followed.
  */
-export function ownerOf(db: Db, workspaceId: string, key: string): Owner | undefined {
+export function ownerOf(db: Db, workspaceId: string, key: string, reads = ownerReads(db)): Owner | undefined {
   const m = PR_OR_ISSUE.exec(key);
   const source = m ? db.getWorkspaceBacklogSource(workspaceId) : null;
   if (!m || !source) return undefined;
-  let issues: Map<number, BacklogIssueData> | undefined;
-  const issue = (n: number): BacklogIssueData | null => {
-    issues ??= new Map(db.listBacklogRecords(source, "issue").flatMap((x) => { const d = (x.local ?? x.remote) as BacklogIssueData | null; return d ? [[d.number, d] as const] : []; }));
-    return issues.get(n) ?? null;
-  };
   const pbiOf = (n: number): BacklogIssueData | null => {
-    const i = issue(n);
+    const i = reads.issue(source, n);
     if (!i) return null;
     if (i.labels.includes("type:pbi")) return i;
-    const parent = i.parent === null ? null : issue(i.parent);
+    const parent = i.parent === null ? null : reads.issue(source, i.parent);
     return parent?.labels.includes("type:pbi") ? parent : null;
   };
-  const pull = m[1] === "pr" ? (db.listBacklogRecords(source, "pull-request").find((r) => (r.remote as BacklogPullRequestData | null)?.number === Number(m[2]))?.remote as BacklogPullRequestData | null | undefined) : null;
-  // a PR whose body names no Issue (a bundle's) still has its branch: `sb/<Task>-…` or `sb/bundle-<PBI>-…`
-  const byBranch = /^sb\/(?:bundle-)?(\d+)-/.exec(pull?.headRefName ?? "")?.[1];
-  const closes = pull ? (pull.closes.length ? pull.closes : byBranch ? [Number(byBranch)] : []) : [Number(m[2])];
-  for (const n of closes) {
+  const pull = m[1] === "pr" ? reads.pull(source, Number(m[2])) : null;
+  for (const n of pull ? pullIssues(pull) : [Number(m[2])]) {
     const pbi = pbiOf(n);
     if (pbi) return { pbi: { number: pbi.number, title: pbi.title }, taskId: db.lastStageTask(workspaceId, pbi.number)?.id ?? null };
   }
   return undefined;
+}
+
+/** The Task `taskId` as a stall row's owner: its lane as the Task's way of waits reads it (`wait-chain.ts`); null = no such Task. */
+export function taskOwner(db: Db, taskId: string, now: number): HolderOwner | null {
+  const t = db.getTask(taskId);
+  return t ? { taskId: t.id, title: t.title, state: taskLane(t, undefined, now), since: t.statusAt } : null;
+}
+
+/** The Task that owns the PR or Issue `key` of the workspace (`ownerOf`'s); null when the records name none. */
+export function holderOwner(db: Db, workspaceId: string, key: string, now: number, reads = ownerReads(db)): HolderOwner | null {
+  const taskId = ownerOf(db, workspaceId, key, reads)?.taskId;
+  return taskId ? taskOwner(db, taskId, now) : null;
+}
+
+/** The condition key of what a stall's holder is named (`PR #N`, `Task #N`, `Issue #N`, `#N の順番`); null = not of these forms. */
+export function refKey(ref: string): string | null {
+  const m = /^(?:(PR|Task|Issue) )?#(\d+)/.exec(ref);
+  return m ? `${m[1] === "PR" ? "pr" : "issue"}#${m[2]}` : null;
+}
+
+/** `holderOwner` of a stall's holders by their refs, the stored records read once for all of them; null = the ref names none. */
+export function refOwners(db: Db, now: number, reads = ownerReads(db)): (workspaceId: string, ref: string) => HolderOwner | null {
+  return (workspaceId, ref) => {
+    const key = refKey(ref);
+    return key ? holderOwner(db, workspaceId, key, now, reads) : null;
+  };
 }
 
 /**

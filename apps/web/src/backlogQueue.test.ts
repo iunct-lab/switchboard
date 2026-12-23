@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BacklogAction, BacklogItem, BacklogQueue } from "@switchboard/protocol";
-import { dropIndex, filteredMove, holderOwner, limitHeld, madeOnGithub, moveEntry, noteParts, noteSummary, noteUrlOf, outsideOf, pickTop, heldWhilePlacing, queueChips, queueFacts, queueMarks, queueNext, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting } from "./backlogQueue.ts";
+import { dropIndex, filteredMove, holderNote, queueRowHolders, limitHeld, madeOnGithub, moveEntry, noteParts, noteSummary, noteUrlOf, outsideOf, pickTop, heldWhilePlacing, queueChips, queueFacts, queueMarks, queueNext, queueSaver, queueSections, queueSlotsInput, queueSlotsOver, rowHeld, withoutEntries, withWaiting } from "./backlogQueue.ts";
 
 const item = (number: number, over: Partial<BacklogItem> = {}): BacklogItem =>
   ({ number, title: `題 ${number}`, type: "pbi", stage: "ready", priority: null, storyPoints: null, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", activeTaskId: null, workspaceId: "w1", workspaceName: "one", ...over }) as BacklogItem;
@@ -286,7 +286,7 @@ describe("pickTop", () => {
     item(1, { priority: "P2", storyPoints: 5, tasks: { total: 4, done: 1, doneAt: null }, createdAt: "2026-10-03T00:00:00Z" }),
     item(2, { stage: "needs-tasks", priority: "P0", storyPoints: null, tasks: null, createdAt: "2026-10-05T00:00:00Z" }),
     item(3, { priority: null, storyPoints: 2, tasks: { total: 2, done: 2, doneAt: null }, createdAt: "2026-10-01T00:00:00Z" }),
-    item(4, { priority: "P1", storyPoints: 3, tasks: { total: 3, done: 0, doneAt: null }, createdAt: "2026-10-02T00:00:00Z", overlap: { hits: [{ ref: "PR #9", path: "a.ts", working: true, pbi: null }], unknown: null } }),
+    item(4, { priority: "P1", storyPoints: 3, tasks: { total: 3, done: 0, doneAt: null }, createdAt: "2026-10-02T00:00:00Z", overlap: { hits: [{ ref: "PR #9", path: "a.ts", pbi: null }], unknown: null } }),
     item(5, { stage: "in-progress", priority: "P0" }),
     item(6, { type: "request", stage: "request", priority: "P0" }),
     item(7, { priority: "P0", storyPoints: 1 }),
@@ -346,7 +346,7 @@ describe("queueFacts / noteSummary", () => {
 describe("noteParts", () => {
   const urlOf = (w: string) => (w === "one" ? "https://github.com/o/r/issues/12" : null);
   test("links the holder, the planned resume and the checks-only numbers to the workspace's Issues and PRs", () => {
-    expect(noteParts("one: Task #3007 が 3 件を止めている（作業していない）", urlOf)).toEqual(["one: ", { text: "Task #3007", number: 3007, url: "https://github.com/o/r/issues/3007" }, " が 3 件を止めている（作業していない）"]);
+    expect(noteParts("one: Task #3007 が 3 件を止めている（#3000 の Task: 要対応）", urlOf)).toEqual(["one: ", { text: "Task #3007", number: 3007, url: "https://github.com/o/r/issues/3007" }, " が 3 件を止めている（", { text: "#3000", number: 3000, url: "https://github.com/o/r/issues/3000" }, " の Task: 要対応）"]);
     expect(noteParts("one: 再開の予約: #2999（11/17 12:41 に再開）", urlOf)).toEqual(["one: 再開の予約: ", { text: "#2999", number: 2999, url: "https://github.com/o/r/issues/2999" }, "（11/17 12:41 に再開）"]);
     expect(noteParts("one: 利用者確認だけ: #3467 #2799", urlOf)).toEqual(["one: 利用者確認だけ: ", { text: "#3467", number: 3467, url: "https://github.com/o/r/issues/3467" }, " ", { text: "#2799", number: 2799, url: "https://github.com/o/r/issues/2799" }]);
     expect(noteParts("one: 重なり: PR #5170", urlOf)).toEqual(["one: 重なり: ", { text: "PR #5170", number: 5170, url: "https://github.com/o/r/pull/5170" }]);
@@ -359,25 +359,50 @@ describe("noteParts", () => {
     expect(noteParts("one: Task #1 が 3 件を止めている", () => "")).toEqual(["one: Task #1 が 3 件を止めている"]);
     expect(noteParts("one: Task #1 が 3 件を止めている", () => "https://example.com/board")).toEqual(["one: Task #1 が 3 件を止めている"]);
   });
-  test("holder line opens the owner's Task: the PBI a hit with the same ref names in that workspace, and its stage Task", () => {
+  test("a holder line opens the owner's Task: the PBI the line names, else the one a hit with the same ref names in that workspace", () => {
     const u = (n: number) => `https://github.com/o/r/issues/${n}`;
-    const hit = (ref: string, pbi: number | null) => ({ ref, path: "src/a.ts", working: true, pbi });
+    const hit = (ref: string, pbi: number | null) => ({ ref, path: "src/a.ts", pbi });
+    const last = (id: string, lane: "needs" | "active") => ({ id, lane, statusAt: 5 }) as BacklogItem["lastTask"];
     const items = [
-      item(1, { url: u(1), overlap: { hits: [hit("PR #50", null), hit("Task #60", null)], unknown: null } }),
-      item(2, { url: u(2), overlap: { hits: [hit("PR #50", 20), hit("Task #60", 30)], unknown: null } }),
-      item(20, { url: u(20), title: "PBI 20", activeTaskId: "task_run" }),
+      item(1, { url: u(1), overlap: { hits: [hit("PR #50", null), hit("Task #60", null)], unknown: null, uncounted: [] } }),
+      item(2, { url: u(2), overlap: { hits: [hit("PR #50", 20), hit("Task #60", 30)], unknown: null, uncounted: [] } }),
+      item(20, { url: u(20), title: "PBI 20", lastTask: last("task_20", "needs") }),
       item(30, { url: u(30), title: "PBI 30", lastTask: null }),
+      item(40, { url: u(40), title: "PBI 40", lastTask: last("task_40", "active") }),
       // another workspace's hit on the same ref names another PBI
-      item(5, { workspaceId: "w2", workspaceName: "two", url: "https://github.com/x/y/issues/5", overlap: { hits: [hit("PR #50", 99)], unknown: null } }),
+      item(5, { workspaceId: "w2", workspaceName: "two", url: "https://github.com/x/y/issues/5", overlap: { hits: [hit("PR #50", 99)], unknown: null, uncounted: [] } }),
     ] as BacklogItem[];
-    const of = (line: string) => holderOwner(line, items, (ws) => noteUrlOf(items, ws));
-    expect(of("one: 実装の枠: PR #50 が 2 件を止めている（作業中）")).toEqual({ pbi: { workspaceId: "w1", number: 20, title: "PBI 20", url: u(20) }, task: { id: "task_run", running: true, label: "動いている" } });
-    expect(of("one: Task #60 が 1 件を止めている（作業していない）")).toEqual({ pbi: { workspaceId: "w1", number: 30, title: "PBI 30", url: u(30) }, task: null });
-    expect(of("two: PR #50 が 1 件を止めている（作業中）")).toMatchObject({ pbi: { number: 99, url: "https://github.com/x/y/issues/99" }, task: "unknown" });
-    // no hit names a PBI, not a holder line, or a workspace not known: nothing
-    expect(of("one: PR #77 が 1 件を止めている（作業中）")).toBeNull();
+    const of = (line: string) => holderNote(line, items, (ws) => noteUrlOf(items, ws));
+    expect(of("one: PR #77・PR #50 が 2 件を止めている（#20 の Task: 要対応）")).toEqual({ text: "one: PR #77・PR #50 が 2 件を止めている", owner: { taskId: "task_20", title: "#20 PBI 20", state: "needs", since: 5, pbi: { workspaceId: "w1", number: 20, url: u(20) } } });
+    // a PR held only by a wait, or a place waited for, has no hit: the line's own PBI leads to it
+    expect(of("one: Issue #9 が 1 件を止めている（#40 の Task: 実行中）")?.owner.taskId).toBe("task_40");
+    expect(of("one: #40 の順番 が 1 件を止めている（#40 の Task: 実行中）")?.owner.taskId).toBe("task_40");
+    // a line with no PBI in it: the hits'
+    expect(of("one: PR #50 が 1 件を止めている（Task: 要対応）")?.owner.taskId).toBe("task_20");
+    // the PBI has no stage Task or is not in the list, no hit names a PBI, not a holder line, or a workspace not known
+    expect(of("one: Task #60 が 1 件を止めている")).toBeNull();
+    expect(of("two: PR #50 が 1 件を止めている（#99 の Task: 実行中）")).toBeNull();
+    expect(of("one: PR #77 が 1 件を止めている")).toBeNull();
     expect(of("one: 重なり: PR #50")).toBeNull();
-    expect(of("three: PR #50 が 2 件を止めている（作業中）")).toBeNull();
+    expect(of("three: PR #50 が 2 件を止めている")).toBeNull();
+  });
+  test("a waiting row's holders lead to the owning Task: what it waits for, then what it overlaps, never its own", () => {
+    const last = (id: string) => ({ id, lane: "needs", statusAt: 5 }) as BacklogItem["lastTask"];
+    const wait = (number: number, pbi: number | null, over: object = {}) => ({ number, kind: "pr", open: true, pbi: pbi === null ? null : { number: pbi, title: null }, ...over }) as BacklogItem["waits"][number];
+    const row = item(1, {
+      lastTask: last("task_1"),
+      waits: [wait(70, 20), wait(71, null), wait(72, 1), wait(73, 30, { open: false }), wait(9, 30, { kind: "issue" })],
+      overlap: { hits: [{ ref: "PR #70", path: "a.ts", pbi: 20 }, { ref: "PR #80", path: "a.ts", pbi: 30 }, { ref: "PR #80", path: "b.ts", pbi: 30 }, { ref: "Task #61", path: "c.ts", pbi: null, turn: 30 }], unknown: null, uncounted: [] },
+    });
+    const items = [row, item(20, { title: "PBI 20", lastTask: last("task_20") }), item(30, { title: "PBI 30", lastTask: last("task_30") }), item(20, { workspaceId: "w2", lastTask: last("task_other") })];
+    expect(queueRowHolders(row, items).map((h) => [h.what, h.owner?.taskId ?? null])).toEqual([
+      ["PR #70 のマージ", "task_20"],
+      ["PR #71 のマージ", null],
+      ["PR #72 のマージ", null],
+      ["Issue #9", "task_30"],
+      ["重なり 2 ファイル（PR #80）", "task_30"],
+      ["#30 の順番", "task_30"],
+    ]);
   });
   test("noteUrlOf: the workspace's Issue URL, none when two workspaces share the name", () => {
     const u = (n: number) => `https://github.com/o/r/issues/${n}`;

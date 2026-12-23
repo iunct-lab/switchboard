@@ -1135,7 +1135,7 @@ test("created rows: a row's 実装 that overlaps an open PR is refused with the 
   const base = await boot(gh, holdingClaude().adapter);
   const opener = openerTask();
   const row = ((await (await fetch(`${base}/api/tasks/${opener}`)).json()) as CreatedRowsDetail).createdRows!.find((r) => r.number === 304)!;
-  expect(row.item!.overlap?.hits).toEqual([{ ref: "PR #900", path: "src/a.ts", working: true, pbi: null }]);
+  expect(row.item!.overlap?.hits).toEqual([{ ref: "PR #900", path: "src/a.ts", pbi: null }]);
   const r = await start(base, row.number, { workspaceId: row.workspaceId, action: "complete" });
   expect(r.status).toBe(409);
   const { error } = (await r.json()) as { error: string };

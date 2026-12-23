@@ -7,6 +7,8 @@ import { ownerPbiOf } from "./backlog-overlap.ts";
 import { commentStoredIssue } from "./backlog-edit.ts";
 import { readStoredBacklog, readStoredRecords } from "./backlog-stored.ts";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
+import { chainFactsOf } from "./wait-chain.ts";
+import { ownerOf } from "./wait-owner.ts";
 import { readOthers, storedMaterial } from "../../../scripts/parallel-guard.ts";
 
 const issue = (number: number, parent: number | null): BacklogIssueData => ({ number, title: `Task ${number}`, url: "", state: "OPEN", stateReason: null, body: "", labels: ["type:task"], milestone: null, parent, subIssues: [], createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", closedAt: null });
@@ -22,6 +24,39 @@ test("a hit names the PBI that owns it", () => {
   expect(ownerPbiOf("PR #92", pulls, issues)).toBeNull();
   expect(ownerPbiOf("Task #22", pulls, issues)).toBeNull();
   expect(ownerPbiOf("PR #99", pulls, issues)).toBeNull();
+});
+
+test("a PR's owner is one PBI in every reading: the overlap's hit, the wait, the owning Task and the Task's way of waits", () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchboard-owner."));
+  const db = new Db(join(dir, "switchboard.db"));
+  try {
+    const source: BacklogSource = { service: "github", host: "github.com", repository: "acme/app", project: { owner: "acme", number: 1 } };
+    const ws = db.upsertWorkspace({ name: "app", path: join(dir, "app"), kind: "repo" });
+    const at = new Date().toISOString();
+    const entry = (n: number, labels: string[], over: Partial<BacklogIssueData> = {}): BacklogSnapshotEntry => ({ objectKind: "issue", externalId: `I_${n}`, fetchState: "fetched", remote: { ...issue(n, null), labels, createdAt: at, updatedAt: at, ...over } });
+    const pr = (n: number, closes: number[], headRefName: string): BacklogSnapshotEntry => ({ objectKind: "pull-request", externalId: `PR_${n}`, fetchState: "fetched", remote: { number: n, state: "OPEN", isDraft: false, labels: [], closes, mergeCommit: null, updatedAt: at, files: ["src/a.ts"], closedAt: null, mergedAt: null, head: null, headRefName, baseRefName: null, baseRefOid: null, mergeStateStatus: null, headCommittedAt: null, fileChanges: null, backlogTask: null } });
+    db.putBacklogSnapshot(source, { records: [
+      entry(2, ["type:pbi"]), entry(4, ["type:pbi"]), entry(5, ["type:pbi"], { subIssues: [50] }), entry(50, ["type:task"], { parent: 5 }),
+      entry(3, ["type:pbi"], { subIssues: [30] }), entry(30, ["type:task"], { parent: 3, body: "触る場所: `src/a.ts`" }),
+      { objectKind: "project-item", externalId: "PVTI_3", remote: { issue: 3, owner: "acme", project: 1, fields: { Status: "Ready" } }, fetchState: "fetched" },
+      { objectKind: "comment", externalId: "C_1", remote: { issue: 3, body: "<!-- pbi-complete:release waits=70,71,72 -->\n/pbi-complete 終了: 後回し", createdAt: at }, fetchState: "fetched" },
+      // a bundle's branch names its PBI, a PR closes a PBI itself, and one closes a Task
+      pr(70, [], "sb/bundle-2-x"), pr(71, [4], "x"), pr(72, [50], "sb/50-x"),
+    ], cursor: null, syncedAt: Date.now() });
+    db.setWorkspaceBacklogSource(ws.id, source);
+    const expected = { 70: 2, 71: 4, 72: 5 };
+    const row = readStoredBacklog(db, ws).items.find((i) => i.number === 3)!;
+    expect(Object.fromEntries(row.overlap!.hits.map((h) => [h.ref.slice(4), h.pbi]))).toEqual(expected);
+    expect(Object.fromEntries(row.waits.map((w) => [w.number, w.pbi?.number]))).toEqual(expected);
+    const facts = chainFactsOf(db);
+    for (const [n, pbi] of Object.entries(expected)) {
+      expect(ownerOf(db, ws.id, `pr#${n}`)?.pbi.number).toBe(pbi);
+      expect(facts.ownerOf(ws.id, "pr", Number(n), "tk_x")?.pbi).toBe(pbi);
+    }
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe("reply: a PBI waiting for the person's reply holds nothing for the other PBIs", () => {

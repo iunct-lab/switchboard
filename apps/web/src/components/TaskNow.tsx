@@ -6,7 +6,7 @@ import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { task as m } from "../i18n/task.ts";
 import { OverviewReader, refreshOutcome, unchangedMessage } from "../taskOverview.ts";
-import { askJobRows, chainRows, nowRows, oddWaits, pbiHoldRows, type ChainBlock, type ChainRow } from "../taskNow.ts";
+import { askJobRows, chainRows, holdingRows, nowRows, oddWaits, pbiHoldRows, type ChainBlock, type ChainRow } from "../taskNow.ts";
 import { TaskAsks } from "./TaskAsks.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
 
@@ -88,6 +88,7 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
   void tick;
   const now = Date.now();
   const rows = nowRows(props.task, o, now, props.stopMark);
+  const holding = holdingRows(o?.holding, now);
   const odds = oddWaits(asks, props.task, now, props.stopMark, o?.chains);
   // the way to what holds it: for a Task on hold, and for one the person is asked about for a wait that did not go as it should
   const own = (o?.chains ?? []).filter((c) => c.from === "task");
@@ -106,6 +107,16 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
           </ul>
         );
       })}
+      {holding && (
+        <section className="ov-card now-holding">
+          <h4>{holding.title}</h4>
+          <p className="now-holding-pbis">
+            {holding.pbis.map((n) => <IssueLink key={n} workspaceId={props.task.workspaceId} number={n} url="" className="link">#{n}</IssueLink>)}
+          </p>
+          <p className="muted">{holding.refs}</p>
+          <p className="muted">{holding.counted}</p>
+        </section>
+      )}
       {odds.map((odd) => (
         <div key={odd.askId} className="now-odd">
           {odd.what && <span>{odd.what}</span>}

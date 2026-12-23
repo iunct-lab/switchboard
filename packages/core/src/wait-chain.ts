@@ -8,7 +8,7 @@ import type { BacklogCommentData, BacklogIssueData, BacklogProjectItemData, Back
 import type { HeavyRun, HeavyWait } from "../../../ops-kit/src/heavy.ts";
 import { homedir } from "node:os";
 import { readHeavyState } from "../../../ops-kit/src/heavy.ts";
-import { confirmationsOf, criteria } from "./backlog-item.ts";
+import { confirmationsOf, criteria, pullIssues } from "./backlog-item.ts";
 import { judgedComments, storedAnswers } from "./backlog-answers.ts";
 import type { Comment } from "./backlog-comments.ts";
 import { waitsOf } from "./backlog-waits.ts";
@@ -206,7 +206,7 @@ export function pbiHoldOf(db: Db, task: Task, now = Date.now()): { pbi: number; 
 /**
  * The reads a way needs, from the stored records: one Task, one job, the heavy slots (read once, at the first ask), and the
  * stored PR or Issue and its parent (the records are held parsed in memory by the database). The owner of a PR is the
- * newest Task of the workspace, not archived and not the one that waits, whose Issue is one the PR closes or that Issue's parent (the rule of
+ * newest Task of the workspace, not archived and not the one that waits, whose Issue is one the PR belongs to (`pullIssues`) or that Issue's parent (the rule of
  * `ownerPbiOf`); of an Issue, the Issue or its parent.
  */
 export function chainFactsOf(db: Db, home = homedir()): ChainFacts {
@@ -250,7 +250,7 @@ export function chainFactsOf(db: Db, home = homedir()): ChainFacts {
       const pull = kind === "pr" ? valueOf<BacklogPullRequestData>("pull-request", n) : null;
       const issue = kind === "issue" ? issueAt(n) : null;
       if (!pull && !issue) return null;
-      const own = pull ? pull.closes : [n];
+      const own = pull ? pullIssues(pull) : [n];
       const parent = own.map((c) => issueAt(c)?.parent ?? null).find((p) => p !== null) ?? null;
       const numbers = parent === null ? own : [...own, parent];
       const row = numbers.length

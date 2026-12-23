@@ -10,7 +10,7 @@ const T0 = Date.parse("2026-11-01T00:00:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
 /** The last stage Task started at T0 and ended at T0 + 60 s. */
 const task = (over: Partial<NonNullable<BacklogItem["lastTask"]>>): NonNullable<BacklogItem["lastTask"]> =>
-  ({ id: "tk", status: "done", statusAt: T0 + 60_000, createdAt: T0, updatedAt: T0 + 60_000, action: "complete", outcome: "unknown", reviewedAt: null, resumeAt: null, started: true, ...over });
+  ({ id: "tk", status: "done", statusAt: T0 + 60_000, createdAt: T0, updatedAt: T0 + 60_000, action: "complete", outcome: "unknown", reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const, ...over });
 /** `commentedAt` is when the newest comment was written; the Issue's updatedAt is later than the Task in both cases (GitHub received the Task's own comment after it ended). */
 const at = (over: Partial<BacklogItem>, commentedMs: number | null): BacklogItem => item({ updatedAt: iso(T0 + 300_000), commentedAt: commentedMs === null ? null : iso(commentedMs), ...over });
 const BEFORE_END = T0 + 30_000;

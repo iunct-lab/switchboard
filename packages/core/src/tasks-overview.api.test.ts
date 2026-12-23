@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BacklogIssueData, BacklogSource, Task, TaskOverview } from "@switchboard/protocol";
+import { taskLane, type BacklogIssueData, type BacklogSource, type Task, type TaskOverview } from "@switchboard/protocol";
+import { QUEUE_KEY } from "./backlog-queue.ts";
 import { loadConfig } from "./config.ts";
 import { NO_HISTORY, SCRIPT, fakeAdapter, startServer } from "./api-test-harness.ts";
 import { StopReport } from "./stops.ts";
@@ -207,6 +208,31 @@ test("PBI の待ちで終了した一番新しい工程の Task: 状況の chain
   expect((await detail("tsk_stage")).pbiHold).toBeNull();
   expect((await detail("tsk_plain")).pbiHold).toBeNull();
   expect(ghCalls.length).toBe(gh);
+});
+
+test("holding: 要対応の工程の Task の応答に、その PBI が止めている PBI がキューの記録から載る。ほかの Task とキューが無効な間は null", async () => {
+  const ws = core.db.getTask("tsk_stage")!.workspaceId!;
+  core.db.insertTask({ ...mkTask("tsk_holder", ws, { issue: 7150, action: "complete" }), outcome: "needs_action" });
+  core.db.insertTask(mkTask("tsk_holder_done", ws, { issue: 7150, action: "complete" }));
+  const queue = { enabled: true, concurrency: 1, items: [{ workspaceId: ws, number: 7151 }], limits: {}, ended: [], lastNote: null, lastNoteAt: null, stall: null, holders: [{ workspaceId: ws, ref: "PR #12", pbi: 7150, held: [7151], working: null }], holdersAt: 6000 };
+  core.db.setSetting(QUEUE_KEY, queue);
+  expect((await overview("tsk_holder")).holding).toEqual({ pbis: [7151], refs: ["PR #12"], at: 6000 });
+  expect((await overview("tsk_holder_done")).holding).toBeNull();
+  expect((await overview("tsk_plain")).holding).toBeNull();
+  // a Task whose record says 待機中, and only the stop's mark (the job it waited for failed) makes 要対応
+  const at = Date.now();
+  core.db.insertTask({ ...mkTask("tsk_holder_wait", ws, { issue: 7150, action: "complete" }), outcome: "waits" });
+  const job = core.db.insertJob({ kind: "review", taskId: "tsk_holder_wait", pr: 4, runner: "codex", cwd: "/x", startedAt: at - 1000, repo: "acme/x", head: null, as: null, kinds: [] });
+  const key = `job#${job.id}`;
+  expect(core.tasks.recordStop("tsk_holder_wait", StopReport.parse({ id: "s1", op: "wait", target: "job", reason: "depends", evidence: key, state: "waiting", conditions: [{ key, value: "done", met: false }] }), "runner")).toMatchObject({ ok: true });
+  core.db.setTaskWaits("tsk_holder_wait", [{ kind: "depends", key, label: key, since: at - 1000, until: at + 3_600_000 }]);
+  expect(taskLane(core.db.getTask("tsk_holder_wait")!, undefined, at)).toBe("waits");
+  expect((await overview("tsk_holder_wait")).holding).toBeNull();
+  core.db.finishJob(job.id, { status: "fail", exitCode: 1, summary: "failed", endedAt: at });
+  expect(taskLane(core.db.getTask("tsk_holder_wait")!, undefined, at)).toBe("waits");
+  expect((await overview("tsk_holder_wait")).holding).toEqual({ pbis: [7151], refs: ["PR #12"], at: 6000 });
+  core.db.setSetting(QUEUE_KEY, { ...queue, enabled: false });
+  expect((await overview("tsk_holder")).holding).toBeNull();
 });
 
 test("jobs: 開いた停止の条件 job#N の仕事の今の状態が仕事の記録から載る。条件の無い Task と記録に無い仕事は載らない", async () => {

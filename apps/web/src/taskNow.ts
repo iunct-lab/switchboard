@@ -170,6 +170,21 @@ export function pbiHoldRows(chains: WaitChain[], now: number, workspaceId: strin
   return chainRows(chains.filter((c) => c.from === "pbi"), now, workspaceId);
 }
 
+/**
+ * The box of what the Task's PBI holds back (`TaskOverview.holding`, the queue's record): the count, the held PBIs'
+ * numbers, what holds them, and how long ago the queue counted (a firing that does not read the backlog keeps the last
+ * count). null = it holds none.
+ */
+export function holdingRows(holding: TaskOverview["holding"] | undefined, now: number) {
+  if (!holding) return null;
+  return {
+    title: t(m.holdingHeading, { n: holding.pbis.length }),
+    pbis: holding.pbis,
+    refs: t(m.holdingRefs, { refs: holding.refs.join("・") }),
+    counted: t(m.holdingCounted, { span: waitSpan(now - holding.at) }),
+  };
+}
+
 /** A wait the person is asked about because it did not go as it should (the mark of the question, as the daemon made it). */
 export interface OddWait {
   askId: string;

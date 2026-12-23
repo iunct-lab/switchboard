@@ -37,7 +37,7 @@ const item = (over: Partial<BacklogItem>): BacklogItem => ({
 
 /** The last stage Task of an item whose stop asks the person: the Task's outcome (written from its stop records) is what opens the question. */
 const stageTask = (outcome: NonNullable<BacklogItem["lastTask"]>["outcome"] = "needs_action", id = "tk_5"): NonNullable<BacklogItem["lastTask"]> =>
-  ({ id, status: "done", statusAt: NOW - 3_600_000, createdAt: NOW - 3_600_000, updatedAt: NOW - 3_600_000, action: "complete", outcome, reviewedAt: null, resumeAt: null, started: true });
+  ({ id, status: "done", statusAt: NOW - 3_600_000, createdAt: NOW - 3_600_000, updatedAt: NOW - 3_600_000, action: "complete", outcome, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const });
 
 const stop = (over: Partial<StopSummary>): StopSummary => ({
   id: "s1", key: "ws_meta#5\u0000gh pr merge\u0000#7\u0000decision\u0000", work: { workspaceId: "ws_meta", issue: 5, taskId: "tk_5" }, op: "gh pr merge", target: "#7", reason: "decision", evidence: "merge-gate stop",
@@ -131,7 +131,7 @@ describe("answers", () => {
 
   test("resume issue: an answered PBI's decision and an answered stop of its stage Task carry it; a failure is read by the question's id", () => {
     const answeredAt = "2026-10-07T11:00:00Z";
-    const lastTask = { id: "tk_new", status: "running" as const, statusAt: Date.parse(answeredAt) + 1000, createdAt: Date.parse(answeredAt) + 1000, updatedAt: Date.parse(answeredAt) + 1000, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+    const lastTask = { id: "tk_new", status: "running" as const, statusAt: Date.parse(answeredAt) + 1000, createdAt: Date.parse(answeredAt) + 1000, updatedAt: Date.parse(answeredAt) + 1000, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
     const [running] = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask })], NOW);
     // the stage Task created after the answer is its resume: answered while it runs, failed once in error, resolved once done
     expect(running).toMatchObject({ state: "answered", resume: { state: "running", taskId: "tk_new" } });
@@ -153,7 +153,7 @@ describe("answers", () => {
   test("a stage Task started by the answer is its resume even when GitHub's comment time is later", () => {
     const createdAt = Date.parse("2026-10-07T11:00:00Z");
     const answeredAt = new Date(createdAt + 5000).toISOString();
-    const lastTask = { id: "tk_new", status: "running" as const, statusAt: createdAt, createdAt, updatedAt: createdAt, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+    const lastTask = { id: "tk_new", status: "running" as const, statusAt: createdAt, createdAt, updatedAt: createdAt, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
     const [a] = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask })], NOW, { startedBy: (w, n) => (w === "ws_meta" && n === 2 ? "tk_new" : null) });
     expect(a).toMatchObject({ state: "answered", resume: { state: "running", taskId: "tk_new" } });
     // still its resume once the running Task is updated after the answer (a title or a permission), and resolved once done
@@ -167,7 +167,7 @@ describe("answers", () => {
   test("a running stage Task from before the answer, not started by it, stays queued", () => {
     const createdAt = Date.parse("2026-10-07T11:00:00Z");
     const answeredAt = new Date(createdAt + 5000).toISOString();
-    const lastTask = { id: "tk_old", status: "running" as const, statusAt: createdAt, createdAt, updatedAt: createdAt, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+    const lastTask = { id: "tk_old", status: "running" as const, statusAt: createdAt, createdAt, updatedAt: createdAt, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
     for (const startedBy of [undefined, () => null, () => "tk_other"]) {
       const [a] = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask })], NOW, { startedBy });
       expect(a).toMatchObject({ state: "answered", resume: { state: "queued", reason: "次の定期実行で再開" } });
@@ -386,6 +386,22 @@ describe("asksFromBacklog", () => {
     expect(rows.map((a) => [a.pbi?.number, a.source.taskId, a.task])).toEqual([[6, "tk_last", null], [7, null, null]]);
   });
 
+  test("a PBI's wait row names who has each open wait: the direct owner, none where it cannot be told or the owner is the PBI's own stage Task", () => {
+    const owner = { taskId: "tk_owner", title: "#9 実装", state: "needs" as const, since: NOW - 60_000 };
+    const wait = (number: number, kind: "pr" | "issue", open: boolean | null) => ({ number, kind, open, state: "pending" as const, reason: "prerequisite" as const, pbi: null });
+    const waits = [wait(70, "pr", true), wait(71, "issue", null), wait(72, "pr", false)];
+    const holderOf = (workspaceId: string, key: string) => (workspaceId === "ws_meta" && key === "pr#70" ? { url: "https://github.com/o/r/pull/70", owner } : null);
+    const rows = asksFromBacklog([
+      item({ number: 6, waits, waitsAt: "2026-10-07T09:00:00Z", lastTask: stageTask("finished", "tk_last") }),
+      item({ number: 7, waits: [wait(70, "pr", true)], waitsAt: "2026-10-07T09:00:00Z", lastTask: stageTask("finished", "tk_owner") }),
+    ], NOW, { holderOf }).filter((a) => a.kind === "wait");
+    expect(rows[0]).toMatchObject({ reason: "PR #70 / Issue #71（未取得） の完了待ち" });
+    expect(rows.map((a) => a.holders)).toEqual([
+      [{ ref: "PR #70", url: "https://github.com/o/r/pull/70", owner }, { ref: "Issue #71", url: null, owner: null }],
+      [{ ref: "PR #70", url: "https://github.com/o/r/pull/70", owner: null }],
+    ]);
+  });
+
   test("after: a depends stop with a date is an auto wait that names the date in its reason", () => {
     const due = "2026-11-20T09:00:00+09:00";
     const asks = asksFromBacklog([item({ number: 5, stage: "in-progress", stopSummary: [stop({ key: "ws_meta#5\u0000overlap\u0000\u0000depends\u0000", op: "overlap", target: "", reason: "depends", evidence: "3 日分の集計を待つ", next: "wait", conditions: [{ key: "after", value: due, met: false }] })] })], NOW);
@@ -444,7 +460,7 @@ describe("asksFromBacklog", () => {
 
   test("states: an answered in-progress PBI is answered; once its next Task ran it is resolved; one older than a day is not returned", () => {
     const answeredAt = "2026-10-07T11:00:00Z";
-    const lastTask = (updatedAt: number) => ({ id: "tk", status: "done" as const, statusAt: updatedAt, createdAt: updatedAt, updatedAt, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true });
+    const lastTask = (updatedAt: number) => ({ id: "tk", status: "done" as const, statusAt: updatedAt, createdAt: updatedAt, updatedAt, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const });
     const [answered] = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask: lastTask(NOW - 7_200_000) })], NOW);
     expect(answered).toMatchObject({ kind: "decision", state: "answered", question: null, changedAt: Date.parse(answeredAt), id: `decision:ws_meta#2@${answeredAt}` });
     const [resolved] = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask: lastTask(NOW - 60_000) })], NOW);
@@ -670,7 +686,7 @@ describe("dedupeAsks", () => {
   test("order: a person's open ones, then automatic ones, then answered, then resolved; newest first in each", () => {
     const asks = asksFromBacklog(
       [
-        item({ number: 2, stage: "in-progress", answeredAt: "2026-10-07T11:00:00Z", lastTask: { id: "tk", status: "done", statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true } }),
+        item({ number: 2, stage: "in-progress", answeredAt: "2026-10-07T11:00:00Z", lastTask: { id: "tk", status: "done", statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const } }),
         item({ number: 6, waits: [{ number: 70, kind: "pr", open: true, state: "pending", reason: "prerequisite", pbi: null }], waitsAt: "2026-10-07T09:00:00Z" }),
         item({ number: 3, stage: "needs-decision", decision: { body: DECISION, at: "2026-10-07T08:00:00Z", issue: 3 } }),
         item({ number: 4, stage: "needs-decision", decision: { body: DECISION, at: "2026-10-07T10:00:00Z", issue: 4 } }),
@@ -722,7 +738,7 @@ describe("rankAsks", () => {
   });
 
   test("orders the person's questions by how many an answer lets go on, then Priority (P0 first, unset last), then newest — not by how many only wait; automatic, answered and resolved keep their order", () => {
-    const lastTask = { id: "tk", status: "done" as const, statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true };
+    const lastTask = { id: "tk", status: "done" as const, statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete" as const, outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const };
     const items = [
       decide(1, "2026-10-07T11:00:00Z"),
       decide(2, "2026-10-07T10:00:00Z", { priority: "P2" }),
@@ -959,7 +975,7 @@ describe("asksFromTasks", () => {
 
   test("fold: a stage Task's check before the answer goes into its Issue's answered decision; one after it stays", () => {
     const answeredAt = "2026-10-07T11:00:00Z";
-    const pbi = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask: { id: "tk", status: "done", statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true } })], NOW);
+    const pbi = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask: { id: "tk", status: "done", statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const } })], NOW);
     const before = task({ id: "tk_a", workspaceId: "ws_meta", title: "#2 実装", stage: { issue: 2, action: "complete" }, outcome: "needs_action", status: "done", createdAt: Date.parse(answeredAt) - 120_000, updatedAt: Date.parse(answeredAt) - 60_000 });
     const after = task({ id: "tk_b", workspaceId: "ws_meta", title: "#2 実装", stage: { issue: 2, action: "complete" }, outcome: "needs_action", status: "done", createdAt: Date.parse(answeredAt) - 90_000, updatedAt: Date.parse(answeredAt) + 60_000 });
     const fromTasks = asksFromTasks({ approvals: [], tasks: [before, after], lastTurnQuestions: turnOf("続けるか"), permissionEvents: () => [], stops: () => [], workspaceName: () => "switchboard", now: NOW });
@@ -968,7 +984,7 @@ describe("asksFromTasks", () => {
 
   test("fold: the Issue of a stage Task comes from Task.stage, not its title", () => {
     const answeredAt = "2026-10-07T11:00:00Z";
-    const pbi = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask: { id: "tk", status: "done", statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true } })], NOW);
+    const pbi = asksFromBacklog([item({ number: 2, stage: "in-progress", answeredAt, lastTask: { id: "tk", status: "done", statusAt: NOW - 7_200_000, createdAt: NOW - 7_200_000, updatedAt: NOW - 7_200_000, action: "complete", outcome: "unknown" as const, reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const } })], NOW);
     const at = { createdAt: Date.parse(answeredAt) - 120_000, updatedAt: Date.parse(answeredAt) - 60_000 };
     const renamed = task({ id: "tk_r", workspaceId: "ws_meta", title: "renamed", stage: { issue: 2, action: "complete" }, outcome: "needs_action", status: "done", ...at });
     const plain = task({ id: "tk_p", workspaceId: "ws_meta", title: "#2 実装", stage: null, outcome: "needs_action", status: "done", ...at });

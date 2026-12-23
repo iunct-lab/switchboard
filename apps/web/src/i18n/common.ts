@@ -16,6 +16,8 @@ export const common = msgs({
   sortCreated: { ja: "作成順", en: "By creation" },
   sortPoints: { ja: "Story Points 順", en: "By Story Points" },
   typeRequest: { ja: "要望", en: "Request" },
+  stateOpen: { ja: "開いている", en: "Open" },
+  stateClosed: { ja: "閉じた", en: "Closed" },
   quoted: { ja: "「{text}」", en: "\"{text}\"" },
   // backlogView.ts: a board tile's marks
   markWaits: { ja: "待ち", en: "Waiting" },

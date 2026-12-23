@@ -340,3 +340,13 @@ export const actionMerges = (action: BacklogAction): boolean => SLOT_OF_ACTION[a
 export function derivedPbisOf(body: string): number[] {
   return [...new Set([...section(body, "派生 PBI").matchAll(/(?<![\w/])#(\d+)/g)].map((m) => Number(m[1])))];
 }
+
+/**
+ * The Issues a stored PR belongs to, for finding its PBI: those it closes, else the one its branch names (`sb/<Task>-…`, or
+ * a bundle's `sb/bundle-<PBI>-…`). The one rule for a wait, an overlap, the
+ * owning Task and a Task's way of waits, so that they name the same PBI.
+ */
+export const pullIssues = (p: { closes: number[]; headRefName?: string | null }): number[] => {
+  const byBranch = /^sb\/(?:bundle-)?(\d+)-/.exec(p.headRefName ?? "")?.[1];
+  return p.closes.length || !byBranch ? p.closes : [Number(byBranch)];
+};

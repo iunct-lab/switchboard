@@ -286,3 +286,21 @@ test("a PBI's page passes its change handler to the child rows: a child's change
   const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: withChanges([], children) }, row: null, onBack: () => undefined, onOpenChange: () => undefined }));
   expect(out).toContain('class="ghost link child-task-change" data-change="12"');
 });
+
+test("a request's, a Task's and a closed PBI's page have the folded 編集, and the comment field under the comments heading", () => {
+  const issues: Array<Partial<BacklogIssueDetail["issue"]>> = [{ labels: ["type:request"] }, { labels: ["type:task"], parent: 6 }, { labels: ["type:pbi"], state: "CLOSED" }];
+  for (const issue of issues) {
+    const out = renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: detail(issue) }, row: null, onBack: () => undefined }));
+    expect(out).toContain("<summary>編集</summary>");
+    expect(out.slice(out.indexOf(">コメント（新しい順）</h3>"))).toContain("<textarea");
+  }
+});
+
+test("the answer field is on the page only while the row has a question: the whole question, not folded", () => {
+  const page = (r: BacklogItem | null) => renderToStaticMarkup(createElement(IssueView, { read: { kind: "issue", detail: detail() }, row: r, onBack: () => undefined }));
+  const asked = page(row({ stage: "needs-decision", url: "https://github.com/o/r/issues/7", decision: { body: "## 判断待ち\n**問い**: どちらにするか\n**選択肢**:\n- 一つ目の案", at: "2026-12-01T00:00:00Z", issue: 7 } }));
+  expect(asked).toContain("一つ目の案");
+  expect(asked).toContain(">回答する</button>");
+  expect(asked).not.toContain('<details class="decision');
+  for (const r of [row({ stage: "ready" }), null]) expect(page(r)).not.toContain(">回答する</button>");
+});

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { issueLinkTarget } from "./issueLink.ts";
-import type { Ask } from "@switchboard/protocol";
+import type { Ask, StallRow } from "@switchboard/protocol";
 import { STALL_RECHECK_GRACE_MS, readStall, stallAskOf, stallReused, STALL_REUSE_MS, stallRecheckIn, stallRows } from "./queueStall.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
@@ -10,80 +10,62 @@ const ask = (over: Partial<Ask>): Ask => ({
 
 const ws = { id: "w1", name: "switchboard" };
 const pbi = (n: number) => ({ number: n, title: `PBI ${n}`, url: `https://github.com/o/r/issues/${n}` });
-const stalled = ask({
-  id: "notice:queue-stall@1000",
-  kind: "notice",
-  question: "キューが 1 時間 20 分止まっています",
-  reason: "始められる PBI が無い（実装の Task 0 件）",
-  stall: {
-    since: 1000,
-    person: [
-      { askId: "stop:t1", workspace: ws, pbi: pbi(5796), label: "止まり: PR #5838 のマージの許可", taskId: "task_1", url: "https://github.com/o/r/issues/5797", held: 13, headMoved: true },
-      { askId: "decision:5664", workspace: ws, pbi: pbi(5664), label: "判断待ち: 進め方の問い", taskId: null, url: "https://github.com/o/r/issues/5664", held: 8, headMoved: false },
-    ],
-    holders: [
-      { workspace: ws, ref: "#4045 の順番", url: "https://github.com/o/r/issues/4045", pbi: pbi(4045), held: 16, working: null },
-      { workspace: ws, ref: "PR #5845", url: "https://github.com/o/r/pull/5845", pbi: null, held: 9, working: false },
-      { workspace: ws, ref: "Task #5841", url: null, pbi: null, held: 4, working: true },
-    ],
-  },
-});
+const HOUR = 3_600_000;
+const pr = (n: number) => ({ ref: `PR #${n}`, url: `https://github.com/o/r/pull/${n}` });
+const owner = (taskId: string, state: NonNullable<StallRow["owner"]>["state"]) => ({ taskId, title: `${taskId} の題`, state, since: 0 });
+const row = (over: Partial<StallRow>): StallRow => ({ workspace: ws, owner: null, refs: [], pbi: null, held: 1, headMoved: false, askId: null, ...over });
+const notice = (rows: StallRow[]) => ask({ id: "notice:queue-stall@1000", kind: "notice", question: "キューが 1 時間 20 分止まっています", reason: "始められる PBI が無い（実装の Task 0 件）", stall: { since: 1000, rows } });
+const stalled = notice([
+  row({ owner: owner("task_1", "needs"), refs: [pr(1239), pr(1237), pr(1236)], pbi: pbi(1117), held: 8, headMoved: true, askId: "stop:task_1" }),
+  row({ refs: [pr(90)] }),
+]);
+const rowsOf = (a: Ask, opts?: { shown?: number }) => stallRows(a, { ...opts, now: 15 * HOUR });
 
 test("stallAskOf picks the stalled queue's notice and nothing else", () => {
   expect(stallAskOf([ask({ id: "decision:1" }), stalled, ask({ id: "notice:tag-ci@1", kind: "notice" })])?.id).toBe("notice:queue-stall@1000");
   expect(stallAskOf([ask({ id: "decision:1" }), ask({ id: "notice:tag-ci@1", kind: "notice" })])).toBeNull();
 });
 
-test("stall rows say the holders and the person's waits", () => {
-  const rows = stallRows(stalled);
-  expect(rows.person).toEqual([
-    { text: "#5796 止まり: PR #5838 のマージの許可", count: "13 件待ち", badge: "回答の後に head が動いた", link: { workspaceId: "w1", number: 5796, url: "https://github.com/o/r/issues/5797" }, taskId: "task_1", openAsks: false, workspace: null },
-    { text: "#5664 判断待ち: 進め方の問い", count: "8 件待ち", badge: null, link: { workspaceId: "w1", number: 5664, url: "https://github.com/o/r/issues/5664" }, taskId: null, openAsks: false, workspace: null },
+test("one line per owner: its PBI, state, since when, the PR numbers in it and how many it holds", () => {
+  const { rows, more } = rowsOf(stalled);
+  expect(rows).toEqual([
+    {
+      title: "#1117 PBI 1117", state: "要対応", since: "15 時間",
+      refs: [["PR #1239", 1239], ["#1237", 1237], ["#1236", 1236]].map(([text, n]) => ({ text: text as string, href: { workspaceId: "w1", url: `https://github.com/o/r/pull/${n}` } })),
+      count: "8 件を止めている", badge: "回答の後に head が動いた", action: "問いへ移る", taskId: "task_1", href: null, openAsks: false, workspace: null,
+    },
+    // no owner: the ref is the title, no state is said, and it opens the PR
+    { title: "PR #90", state: null, since: null, refs: [], count: "1 件を止めている", badge: null, action: "開く", taskId: null, href: { workspaceId: "w1", url: "https://github.com/o/r/pull/90" }, openAsks: false, workspace: null },
   ]);
-  expect(rows.holders).toEqual([
-    { text: "#4045 の順番 — 16 件", link: { workspaceId: "w1", number: 4045, url: "https://github.com/o/r/issues/4045" }, workspace: null },
-    { text: "PR #5845 — 9 件（作業していない）", link: { workspaceId: "w1", url: "https://github.com/o/r/pull/5845" }, workspace: null },
-    { text: "Task #5841 — 4 件（作業中）", link: null, workspace: null },
-  ]);
-  expect(rows.more).toBe(0);
-  expect(stallRows(ask({ id: "notice:x", kind: "notice" }))).toEqual({ person: [], more: 0, holders: [] });
+  expect(more).toBe(0);
+  expect(rowsOf(ask({ id: "notice:x", kind: "notice" }))).toEqual({ rows: [], more: 0 });
 });
 
-const withPerson = (n: number, over: Partial<NonNullable<Ask["stall"]["person"][number]>> = {}) =>
-  ask({
-    ...stalled,
-    stall: { ...stalled.stall!, person: Array.from({ length: n }, (_, i) => ({ askId: `d:${i}`, workspace: ws, pbi: pbi(100 + i), label: `判断待ち ${i}`, taskId: `task_${i}`, url: null, held: 10 - i, headMoved: false, ...over })) },
-  });
+test("a waited-for Issue with no owner opens its page", () => {
+  const url = "https://github.com/o/r/issues/12";
+  expect(rowsOf(notice([row({ refs: [{ ref: "Issue #12", url }] })])).rows[0]).toMatchObject({ title: "Issue #12", href: { workspaceId: "w1", number: 12, url } });
+});
 
-test("Home names the first three answers and counts the rest", () => {
-  const a = withPerson(5);
-  const home = stallRows(a, { shown: 3 });
-  expect(home.person.map((r) => r.text)).toEqual(["#100 判断待ち 0", "#101 判断待ち 1", "#102 判断待ち 2"]);
+test("a ## 判断待ち opens the PBI's page unless its owner needs the person; a Task's own question opens the Task", () => {
+  const at = (state: "needs" | "waits" | "ended", askId: string) => rowsOf(notice([row({ owner: owner("tk", state), pbi: pbi(7), askId })])).rows[0]!;
+  const page = { workspaceId: "w1", number: 7, url: pbi(7).url };
+  expect(at("ended", "decision:w1#7@x")).toMatchObject({ taskId: null, href: page, action: "開く", state: "終了" });
+  expect(at("needs", "decision:w1#7@x")).toMatchObject({ taskId: "tk", href: null, action: "問いへ移る" });
+  expect(at("waits", "stop:tk|x@1")).toMatchObject({ taskId: "tk", href: null, action: "開く" });
+  expect(issueLinkTarget(page)).toMatchObject({ kind: "app", path: "/backlog/w1/7" });
+  // with no owner the question's page too, the row named by the PBI's number and title
+  expect(rowsOf(notice([row({ refs: [{ ref: "#7", url: null }], pbi: pbi(7), askId: "decision:w1#7@x" })])).rows[0]).toMatchObject({ title: "#7 PBI 7", state: null, refs: [], taskId: null, href: page, openAsks: false });
+  // a question with no page to name opens the questions
+  expect(rowsOf(notice([row({ refs: [{ ref: "#7", url: null }], askId: "stop:gone" })])).rows[0]).toMatchObject({ href: null, openAsks: true });
+});
+
+test("Home keeps the first three rows and counts the rest; a row names its workspace only when the rows shown name two", () => {
+  const five = (other: number) => notice(Array.from({ length: 5 }, (_, i) => row({ refs: [pr(i)], workspace: i === other ? { id: "w2", name: "other" } : ws })));
+  const home = rowsOf(five(3), { shown: 3 });
+  expect(home.rows.map((r) => r.title)).toEqual(["PR #0", "PR #1", "PR #2"]);
   expect(home.more).toBe(2);
-  const all = stallRows(a);
-  expect(all.person).toHaveLength(5);
-  expect(all.more).toBe(0);
-});
-
-test("rows name their workspace only when the notice names two", () => {
-  expect(stallRows(withPerson(2)).person.every((r) => r.workspace === null)).toBe(true);
-  const two = ask({ ...withPerson(2), stall: { ...withPerson(2).stall!, holders: [{ workspace: { id: "w2", name: "other" }, ref: "PR #1", url: null, pbi: null, held: 1, working: false }] } });
-  const rows = stallRows(two);
-  expect(rows.person.map((r) => r.workspace)).toEqual([ws, ws]);
-  expect(rows.holders.map((r) => r.workspace)).toEqual([{ id: "w2", name: "other" }]);
-  // only the rows Home shows count: a second workspace on a hidden answer names no row
-  const hidden = ask({ ...withPerson(4), stall: { ...withPerson(4).stall!, person: withPerson(4).stall!.person.map((p, i) => (i === 3 ? { ...p, workspace: { id: "w2", name: "other" } } : p)) } });
-  expect(stallRows(hidden, { shown: 3 }).person.every((r) => r.workspace === null)).toBe(true);
-  expect(stallRows(hidden).person.map((r) => r.workspace)).toEqual([ws, ws, ws, { id: "w2", name: "other" }]);
-});
-
-test("an answer with no Task and no link opens the questions", () => {
-  const rows = stallRows(ask({ ...withPerson(0), stall: { ...stalled.stall!, person: [
-    { askId: "a", workspace: ws, pbi: pbi(1), label: "x", taskId: null, url: null, held: 1, headMoved: false },
-    { askId: "b", workspace: ws, pbi: pbi(2), label: "y", taskId: "task_2", url: null, held: 1, headMoved: false },
-    { askId: "c", workspace: ws, pbi: pbi(3), label: "z", taskId: null, url: "https://github.com/o/r/issues/3", held: 1, headMoved: false },
-  ] } })).person;
-  expect(rows.map((r) => r.openAsks)).toEqual([true, false, false]);
+  expect(home.rows.every((r) => r.workspace === null)).toBe(true);
+  expect(rowsOf(five(3)).rows.map((r) => r.workspace?.name)).toEqual(["switchboard", "switchboard", "switchboard", "other", "switchboard"]);
 });
 
 test("Home reads the queue again when the stall reaches the limit", () => {
@@ -123,12 +105,8 @@ test("stallReused: a read of the queue stands for 30 s with its clock, and is ma
 });
 
 test("a holder in a backlog kept here (no url) opens its Issue's page by the ref's number; a PR with no url has no link", () => {
-  const kept = ask({ ...stalled, stall: { ...stalled.stall!, holders: [
-    { workspace: { id: "w1", name: "one" }, ref: "#41 の順番", url: "", pbi: null, held: 2, working: null },
-    { workspace: { id: "w1", name: "one" }, ref: "PR #9", url: "", pbi: null, held: 1, working: false },
-  ] } });
-  const [issue, pr] = stallRows(kept).holders;
-  expect(issue!.link).toEqual({ workspaceId: "w1", number: 41, url: "" });
-  expect(issueLinkTarget(issue!.link!)).toMatchObject({ kind: "app", path: "/backlog/w1/41" });
-  expect(pr!.link).toBeNull();
+  const [issue, pull] = rowsOf(notice([row({ refs: [{ ref: "#41 の順番", url: "" }] }), row({ refs: [{ ref: "PR #9", url: "" }] })])).rows;
+  expect(issue!.href).toEqual({ workspaceId: "w1", number: 41, url: "" });
+  expect(issueLinkTarget(issue!.href!)).toMatchObject({ kind: "app", path: "/backlog/w1/41" });
+  expect(pull!.href).toBeNull();
 });

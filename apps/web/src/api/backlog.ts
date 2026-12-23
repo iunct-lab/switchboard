@@ -1,4 +1,4 @@
-import type { Backlog, BacklogAllocation, BacklogAction, BacklogCreateInput, BacklogEditInput, BacklogIssueDetail, BacklogQueue, BacklogQueueInput, EvalStage, RequestEval, Task } from "@switchboard/protocol";
+import type { Backlog, BacklogAllocation, BacklogAction, BacklogCreateInput, BacklogEditInput, BacklogIssueDetail, BacklogQueue, BacklogQueueInput, ClosedBacklog, EvalStage, RequestEval, Task } from "@switchboard/protocol";
 import { req } from "./request.ts";
 
 /** The calls of this group; `api` (index.ts) holds every group's. */
@@ -6,6 +6,8 @@ export const backlogApi = {
   backlogAllocation: () => req<BacklogAllocation>("/api/backlog/allocation"),
   /** Open requests and PBIs of every registered workspace's GitHub backlog; as stored by the daemon's last import; refresh imports first. */
   backlog: (refresh = false) => req<Backlog>(`/api/backlog${refresh ? "?refresh=1" : ""}`),
+  /** Closed requests and PBIs as stored, newest closed first; of one workspace, or of every one the backlog reads. */
+  closedBacklog: (workspaceId?: string) => req<ClosedBacklog>(`/api/backlog/closed${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
   /** The backlog queue: the PBIs to implement in order, kept in the daemon; the closed ones moved to `ended`. */
   backlogQueue: () => req<BacklogQueue>("/api/backlog/queue"),
   /** Changes the fields of the queue it names and answers the queue as stored. */

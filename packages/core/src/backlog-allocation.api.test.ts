@@ -141,7 +141,7 @@ describe("flow-improvement limit", () => {
     expect(flowRunning(all)).toBe(0);
     expect(pickNext(all, "implement", undefined, limit(1, all))).toMatchObject({ item: { number: 2 } });
     // an answered one resumes (`pickNext` takes it), so it counts: the firing that resumes it starts no Ready flow PBI past the limit
-    const answered = { ...checking, commentedAt: "2026-09-28T01:00:00Z", answeredAt: "2026-09-28T01:00:00Z", lastTask: { id: "tsk_last", status: "done" as const, statusAt: 1, createdAt: 1, updatedAt: 1, action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true } };
+    const answered = { ...checking, commentedAt: "2026-09-28T01:00:00Z", answeredAt: "2026-09-28T01:00:00Z", lastTask: { id: "tsk_last", status: "done" as const, statusAt: 1, createdAt: 1, updatedAt: 1, action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true, lane: "ended" as const } };
     expect(pickNext([answered], "implement")).toMatchObject({ item: { number: 1 } });
     expect(flowCounted([answered, next]).map((i) => i.number)).toEqual([1]);
     expect(pickNext([next], "implement", undefined, limit(1, [answered, next]))).toBeNull();
@@ -173,7 +173,7 @@ describe("flow-improvement limit", () => {
 
   // an in-progress flow PBI backlog-next leaves (a reply, decision or wait it is stuck on) does not use the limit
   const at = "2026-09-28T00:00:00Z";
-  const asked = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true };
+  const asked = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "needs_action" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true, lane: "ended" as const };
   const progress = { stage: "in-progress" as const, projectStatus: "In progress", tasks: { total: 3, done: 1, doneAt: null }, commentedAt: at };
 
   test("flow: a flow PBI in progress that waits for a reply, a decision or a dependency is not counted, so a Ready flow PBI is taken", () => {
@@ -214,7 +214,7 @@ describe("flow-improvement limit", () => {
     expect(flowStopped([flowItem({ number: 15, ...progress, onHold: true })])).toBe(1);
   });
 
-  const overlapHit = { hits: [{ ref: "Task #9", path: "src/a.ts", working: true, pbi: null }], unknown: null, uncounted: [] };
+  const overlapHit = { hits: [{ ref: "Task #9", path: "src/a.ts", pbi: null }], unknown: null, uncounted: [] };
 
   test("an overlapped in-progress flow PBI does not count against flowLimit", () => {
     const next = flowItem({ number: 2, priority: "P1" });
@@ -255,7 +255,7 @@ describe("flow-improvement limit", () => {
 
   describe("with the queue's order", () => {
     const at = "2026-09-30T00:00:00Z";
-    const decided = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true };
+    const decided = { id: "tsk_last", status: "done" as const, statusAt: Date.parse(at), createdAt: Date.parse(at), updatedAt: Date.parse(at), action: "complete" as const, outcome: "finished" as const, reviewedAt: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, started: true, lane: "ended" as const };
     // in progress, its wait resolved (moved since its last Task): backlog-next would resume it
     const outside = flowItem({ number: 1, stage: "in-progress", projectStatus: "In progress", tasks: { total: 3, done: 1, doneAt: null }, lastTask: decided, commentedAt: "2026-10-01T00:00:00Z" });
     const next = flowItem({ number: 2, priority: "P1" });

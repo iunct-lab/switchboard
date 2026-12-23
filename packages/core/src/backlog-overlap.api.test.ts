@@ -8,7 +8,7 @@ import { type CoreServer } from "./server.ts";
 import { buildStartPrompt } from "./backlog-prompt.ts";
 import { pickNext, notResumed } from "./backlog-pick.ts";
 import type { GhRunner } from "./backlog-gh.ts";
-import { withOverlap, overlapHolderLines, overlapLine, isOverlapLine, isOverlapped, uncountedLine } from "./backlog-overlap.ts";
+import { withOverlap, overlapLine, isOverlapLine, isOverlapped, uncountedLine } from "./backlog-overlap.ts";
 import { judge as guardJudge, judgeWithTurns, turnsAhead } from "../../../scripts/parallel-guard.ts";
 import { overlapTurnOf } from "./backlog-overlap.ts";
 import { turnPathsIn } from "../../../ops-kit/src/task-paths.ts";
@@ -41,7 +41,7 @@ test("backlog-next overlap: a Ready PBI whose Task names a file an open PR chang
   // Issue 901's files are cut (120 of 100 read): it cannot be judged, and the log says so next to the PR that overlaps
   openPulls = [{ number: 900, files: ["src/a.ts"], headRefName: "sb/999-x" }, { number: 901, files: [], filesTotal: 120, headRefName: "sb/998-x" }];
   const base = await boot(gh, claude.adapter);
-  expect((await waitsOfItem(base, 304)).overlap).toEqual({ hits: [{ ref: "PR #900", path: "src/a.ts", working: true, pbi: null }], unknown: "PR #901 の変更ファイルが記録に無い", uncounted: [] });
+  expect((await waitsOfItem(base, 304)).overlap).toEqual({ hits: [{ ref: "PR #900", path: "src/a.ts", pbi: null }], unknown: "PR #901 の変更ファイルが記録に無い", uncounted: [] });
   const id = await backlogNextSchedule(base);
   const before = calls.length;
   expect((await runSchedule(base, id)).status).toBe(201);
@@ -77,7 +77,7 @@ test("start overlap: the row's 実装 of a Ready PBI whose Task names a file an 
   openPulls = [{ number: 900, files: ["src/a.ts"], headRefName: "sb/3051-x" }];
   const base = await boot(tasksOf304Gh("src/a.ts", "src/a.ts"), holdingClaude().adapter);
   // the row's hit names the PBI whose Task the PR closes
-  expect((await waitsOfItem(base, 304)).overlap).toEqual({ hits: [{ ref: "PR #900", path: "src/a.ts", working: true, pbi: 305 }], unknown: null, uncounted: [] });
+  expect((await waitsOfItem(base, 304)).overlap).toEqual({ hits: [{ ref: "PR #900", path: "src/a.ts", pbi: 305 }], unknown: null, uncounted: [] });
   const r = await start(base, 304, { action: "complete" });
   expect(r.status).toBe(409);
   const { error } = (await r.json()) as { error: string };
@@ -103,7 +103,7 @@ test("start overlap: a PBI with one Task that can start (a file no open PR chang
 test("start overlap: a PBI whose 実装 already runs answers 409 with that Task's id (the row opens it), not the overlap refusal", async () => {
   openPulls = [{ number: 900, files: ["src/a.ts"], headRefName: "sb/999-x" }];
   const base = await boot(tasksOf304Gh("src/a.ts", "src/a.ts"), holdingClaude().adapter);
-  expect((await waitsOfItem(base, 304)).overlap?.hits).toEqual([{ ref: "PR #900", path: "src/a.ts", working: true, pbi: null }]);
+  expect((await waitsOfItem(base, 304)).overlap?.hits).toEqual([{ ref: "PR #900", path: "src/a.ts", pbi: null }]);
   const now = Date.now();
   core!.db.insertTask({ id: "tsk_run304", workspaceId: metaId(), title: "#304 実装: PBI: Ready の PBI", runner: "claude", cwd: home!, scope: [home!], status: "running", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: { issue: 304, action: "complete" }, statusAt: now, createdAt: now, updatedAt: now });
   const r = await start(base, 304, { action: "complete" });
@@ -195,7 +195,7 @@ describe("overlap free tasks", () => {
       const pulls = [w.pr(90, [11], ["src/x.ts"])];
       const items = [item({ number: 1, stage: "in-progress" }), item({ number: 2, stage: "in-progress" })];
       withOverlap(items, w.issues, new Map([[1, [11, 12]]]), pulls, statuses, w.root);
-      expect(items[0]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/server.ts", working: false, pbi: 2 }], unknown: null, uncounted: [] });
+      expect(items[0]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/server.ts", pbi: 2 }], unknown: null, uncounted: [] });
       expect(items[0]!.freeTasks).toBeUndefined();
       // one more Task, not started and touching nothing others touch
       w.issues.get(1)!.subIssues.push(13);
@@ -252,7 +252,7 @@ describe("uncounted: the other work of a PBI that waits for a reply is read, not
       const statuses = new Map<number, string | number | null>();
       const counted = [item({ number: 1, stage: "ready" })];
       withOverlap(counted, w.issues, new Map([[1, [11]]]), pulls, statuses, w.root);
-      expect(counted[0]!.overlap).toEqual({ hits: [{ ref: "PR #90", path: "src/server.ts", working: true, pbi: 2 }], unknown: null, uncounted: [] });
+      expect(counted[0]!.overlap).toEqual({ hits: [{ ref: "PR #90", path: "src/server.ts", pbi: 2 }], unknown: null, uncounted: [] });
       const rested = [item({ number: 1, stage: "ready" })];
       withOverlap(rested, w.issues, new Map([[1, [11]]]), pulls, statuses, w.root, { resting: (n) => n === 2 });
       expect(rested[0]!.overlap).toEqual({ hits: [], unknown: null, uncounted: [{ ref: "PR #90", path: "src/server.ts", pbi: 2 }] });
@@ -271,7 +271,7 @@ describe("uncounted: the other work of a PBI that waits for a reply is read, not
       const pulls = [w.pr(90, [21], ["src/server.ts"])];
       const items = [item({ number: 1, stage: "ready" })];
       withOverlap(items, w.issues, new Map([[1, [11]]]), pulls, new Map<number, string | number | null>([[31, "In progress"]]), w.root, { resting: (n) => n === 2 });
-      expect(items[0]!.overlap).toEqual({ hits: [{ ref: "Task #31", path: "src/server.ts", working: false, pbi: 3 }], unknown: null, uncounted: [{ ref: "PR #90", path: "src/server.ts", pbi: 2 }] });
+      expect(items[0]!.overlap).toEqual({ hits: [{ ref: "Task #31", path: "src/server.ts", pbi: 3 }], unknown: null, uncounted: [{ ref: "PR #90", path: "src/server.ts", pbi: 2 }] });
       expect(isOverlapped(items[0]!)).toBe(true);
       expect(items[0]!.freeTasks).toBeUndefined();
       expect(overlapLine(items)).toEqual(["重なり: #1（Task #31: src/server.ts）"]);
@@ -299,7 +299,7 @@ test("backlog-next overlap: two PBIs held by each other's idle In progress Task:
     // reread with its stage Task running: its Tasks are the other work, so the other PBI is held by the started one's Task
     const after = read((n) => n === 1);
     expect(after[0]!.overlap).toBeNull();
-    expect(after[1]!.overlap).toEqual({ hits: [{ ref: "Task #11", path: "src/a.ts", working: true, pbi: 1 }], unknown: null, uncounted: [] });
+    expect(after[1]!.overlap).toEqual({ hits: [{ ref: "Task #11", path: "src/a.ts", pbi: 1 }], unknown: null, uncounted: [] });
     expect(pickNext(after.filter((i) => i.number !== 1), "implement")).toBeNull();
   } finally {
     w.done();
@@ -319,9 +319,9 @@ describe("shared files", () => {
       const shared = run(["src/server.ts"]);
       expect(shared[0]!.overlap).toBeNull();
       expect(shared[0]!.freeTasks).toEqual([11]);
-      expect(shared[1]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/asks.ts", working: false, pbi: 2 }], unknown: null, uncounted: [] });
+      expect(shared[1]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/asks.ts", pbi: 2 }], unknown: null, uncounted: [] });
       // no list: every overlap holds, as before
-      expect(run()[0]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/server.ts", working: false, pbi: 2 }], unknown: null, uncounted: [] });
+      expect(run()[0]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/server.ts", pbi: 2 }], unknown: null, uncounted: [] });
     } finally {
       w.done();
     }
@@ -352,7 +352,7 @@ describe("overlap turn", () => {
     const turns = withOverlap(items, w.issues, new Map([[2, [21]], [3, [31]], [4, [41]]]), pulls, new Map(), w.root, { commentsOf: (n) => comments[n] ?? [], parked: opts.parked, notResumed: opts.notResumed });
     return { turns, of: (n: number) => items.find((i) => i.number === n)?.overlap ?? null };
   };
-  const turnHit = { hits: [{ ref: "Task #21", path: "src/a.ts", working: false, pbi: null, turn: 2 }], unknown: null, uncounted: [] };
+  const turnHit = { hits: [{ ref: "Task #21", path: "src/a.ts", pbi: null, turn: 2 }], unknown: null, uncounted: [] };
 
   test("the PBI that yielded holds the path it yielded on; the one that came later waits for it even once the first holder closed, and it starts itself", () => {
     const w = world();
@@ -366,7 +366,6 @@ describe("overlap turn", () => {
       expect(closed.of(4)).toBeNull();
       expect(overlapLine([item({ number: 3, overlap: closed.of(3) })])).toEqual(["重なり: #3（順番待ち: #2（src/a.ts））"]);
       expect(overlapLine([item({ number: 3, overlap: closed.of(3) })]).every(isOverlapLine)).toBe(true);
-      expect(overlapHolderLines([item({ number: 3, overlap: closed.of(3) })])).toEqual([]);
     } finally {
       w.done();
     }
@@ -384,7 +383,7 @@ describe("overlap turn", () => {
     };
     const held = run({ 31: "src/a.ts", 32: "" }, [31, 32]);
     try {
-      expect(held.y.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", working: false, pbi: null, turn: 2 }], unknown: null, uncounted: [] });
+      expect(held.y.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", pbi: null, turn: 2 }], unknown: null, uncounted: [] });
       expect(held.y.freeTasks).toBeUndefined();
       // the guard in Task 31 reads the same places ahead and defers it: the app does not start what the guard sends back
       const verdict = judgeWithTurns({ paths: ["src/a.ts"], turnPaths: turnPathsIn(held.w.issues.get(31)!.body, [{ name: "src", dir: true }]) }, turnsAhead(held.turns, 3), new Date());
@@ -459,14 +458,14 @@ describe("overlap turn", () => {
       const first = run(false);
       expect(first.turns).toEqual([{ pbi: 2, since: at(0), task: 21, paths: ["src/a.ts"] }]);
       expect(first.of(2)).toBeNull();
-      expect(first.of(3)).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", working: false, pbi: null, turn: 2 }], unknown: null, uncounted: [] });
+      expect(first.of(3)).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", pbi: null, turn: 2 }], unknown: null, uncounted: [] });
       // Q holds no place: R is not held back by it
       expect(first.of(4)).toBeNull();
       // P is closed: Q starts, and its place is back with the same since, so R waits for it
       const closed = run(true);
       expect(closed.turns).toEqual([{ pbi: 3, since: at(5), task: 31, paths: ["src/q.ts"] }]);
       expect(closed.of(3)).toBeNull();
-      expect(closed.of(4)).toEqual({ hits: [{ ref: "Task #31", path: "src/q.ts", working: false, pbi: null, turn: 3 }], unknown: null, uncounted: [] });
+      expect(closed.of(4)).toEqual({ hits: [{ ref: "Task #31", path: "src/q.ts", pbi: null, turn: 3 }], unknown: null, uncounted: [] });
     } finally {
       w.done();
     }
@@ -489,7 +488,7 @@ describe("overlap turn", () => {
       expect(claimed.turns).toEqual([{ pbi: 2, since: at(0), task: 21, paths: ["src/a.ts"] }]);
       // the guard in Task 21 (`--claimed`) sees no place ahead of P's, as the app did when it started it
       expect(turnsAhead(claimed.turns, 2)).toEqual([]);
-      expect(claimed.of(3)).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", working: false, pbi: null, turn: 2 }], unknown: null, uncounted: [] });
+      expect(claimed.of(3)).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", pbi: null, turn: 2 }], unknown: null, uncounted: [] });
     } finally {
       w.done();
     }
@@ -524,14 +523,14 @@ describe("overlap turn", () => {
       const comments: Record<number, { body: string; createdAt: string }[]> = { 2: [mark(releaseBody("重なり", [90], true), 0)] };
       const turns = withOverlap(items, w.issues, new Map([[2, [21]], [3, [32]]]), pulls, new Map(), w.root, { commentsOf: (n) => comments[n] ?? [] });
       expect(turns).toEqual([{ pbi: 2, since: at(0), task: 21, paths: ["src/a.ts"] }]);
-      expect(items[1]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", working: false, pbi: null, turn: 2 }], unknown: null, uncounted: [] });
+      expect(items[1]!.overlap).toEqual({ hits: [{ ref: "Task #21", path: "src/a.ts", pbi: null, turn: 2 }], unknown: null, uncounted: [] });
     } finally {
       w.done();
     }
   });
 
   // the reasons the queue does not resume P: each is what a stored PBI carries once its last stage Task is read
-  const lastTask = (over: Partial<NonNullable<BacklogItem["lastTask"]>> = {}): NonNullable<BacklogItem["lastTask"]> => ({ id: "tsk_p", status: "done", statusAt: T0 + 60_000, createdAt: T0, updatedAt: T0 + 60_000, action: "complete", outcome: "unknown", reviewedAt: null, resumeAt: null, started: true, ...over });
+  const lastTask = (over: Partial<NonNullable<BacklogItem["lastTask"]>> = {}): NonNullable<BacklogItem["lastTask"]> => ({ id: "tsk_p", status: "done", statusAt: T0 + 60_000, createdAt: T0, updatedAt: T0 + 60_000, action: "complete", outcome: "unknown", reviewedAt: null, resumeAt: null, started: true, lane: "ended" as const, ...over });
   const waitingStop: BacklogItem["stopSummary"][number] = { id: "s1", key: "k", work: { workspaceId: "ws_meta", issue: 2, taskId: "tsk_p" }, op: "gh pr merge", target: "PR #12", reason: "depends", evidence: "CI", safety: "unknown", count: 2, state: "waiting", firstAt: 1, lastAt: 2, contentAt: 1, lastAnswer: null, answered: false, grant: null, conditions: [], actions: [], changes: [], unchanged: true, next: "wait" };
   const inProgress = { stage: "in-progress" as const, tasks: { total: 2, done: 1, doneAt: null } };
   const gateHold = { previousTaskId: "tsk_p", action: "complete" as const };

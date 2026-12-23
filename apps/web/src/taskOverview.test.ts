@@ -13,6 +13,7 @@ const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
   summary: null,
   sinceSummary: 120,
   chains: [],
+  holding: null,
   jobs: [],
   ...over,
 });

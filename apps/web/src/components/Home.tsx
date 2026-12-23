@@ -15,7 +15,7 @@ import { common } from "../i18n/common.ts";
 import { backlog } from "../i18n/backlog.ts";
 import { ago } from "../inProgress.ts";
 import { stuckLine, stuckSchedules } from "../stuck.ts";
-import { STALL_PERSON_SHOWN } from "../queueStall.ts";
+import { STALL_ROWS_SHOWN } from "../queueStall.ts";
 import { StallRows } from "./Approvals.tsx";
 import { ATTENTION_SHOWN, DeferredList, FixWaitList, NeedsList, type SameCause } from "./NeedsList.tsx";
 import { WaitInfo } from "./WaitInfo.tsx";
@@ -185,7 +185,7 @@ export function Home(props: {
             <div className="stall-card" data-ask={stall.id}>
               <div className="stall-q">⚠ {stall.question}</div>
               {stall.reason && <div className="stall-sub">{stall.reason}</div>}
-              <StallRows ask={stall} onOpenTask={props.onOpenTask} shown={STALL_PERSON_SHOWN} onOpenAsks={props.onOpenAsks} />
+              <StallRows ask={stall} onOpenTask={props.onOpenTask} shown={STALL_ROWS_SHOWN} onOpenAsks={props.onOpenAsks} />
             </div>
           )}
           {asksList ? (

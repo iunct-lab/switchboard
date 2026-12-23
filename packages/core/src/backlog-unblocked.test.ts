@@ -62,6 +62,16 @@ test("a button's 実装 that ended asking the person is not started over by itse
   expect(flowCounted([{ ...i, flow: true }])).toEqual([]);
 });
 
+test("the item's last Task carries the lane its status gives", () => {
+  const ws = setup();
+  task(ws, "t_done", 1, true, "finished");
+  expect(read(ws).lastTask).toMatchObject({ id: "t_done", lane: "ended" });
+  task(ws, "t_asks", 4, false, "needs_action");
+  expect(read(ws).lastTask).toMatchObject({ id: "t_asks", lane: "needs" });
+  db.updateTask("t_asks", { status: "running" });
+  expect(read(ws).lastTask).toMatchObject({ id: "t_asks", lane: "active" });
+});
+
 test("an automatic 実装 that ended asking the person stays held when an unrelated event arrives", () => {
   // Task 52 of the PBI closed on day 6: an event after the automatic start, not an answer
   const ws = setup([issue(52, ["type:task"], { parent: 5, state: "CLOSED", stateReason: "COMPLETED", closedAt: iso(6) })], [51, 52]);

@@ -179,6 +179,12 @@ h5 { margin: 0 0 6px; font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text
 .needs-row .ask-confirm-value { margin: 2px 0 0; font: inherit; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; }
 .needs-granting { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-top: 4px; border-top: 1px dashed var(--line2); }
 .needs-why { font-size: 12px; color: var(--ink2); }
+/* HolderLine: the words wrap, the button stays on one line */
+.holder-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; font-weight: 400; color: var(--ink2); }
+.holder-line .holder-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* a stage Task's title is a whole PBI title: cut, so the state after it stays on the second line */
+.holder-line .holder-title { display: inline-block; max-width: min(18em, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.holder-line button.link { flex: none; white-space: nowrap; font-size: 12px; padding: 0; border: 0; background: none; color: var(--acc); text-decoration: underline; }
 .needs-whole { color: var(--ink2); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .needs-open-answer { align-self: flex-start; min-height: 44px; }
 .needs-more { align-self: flex-start; }
@@ -636,9 +642,9 @@ label.toggle.off { opacity: .45; cursor: default; }
 .compose-save button { margin-top: 6px; }
 .compose-fix { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .compose > .row { flex-wrap: wrap; }
-.backlog pre.wrap { white-space: pre-wrap; }
+:is(.backlog, .issue-page) pre.wrap { white-space: pre-wrap; }
 .backlog .backlog-report { margin: 0 0 8px 16px; }
-.backlog .sync[data-sync="conflict"], .backlog .sync[data-sync="error"] { color: var(--amber); }
+:is(.backlog, .issue-page) .sync[data-sync="conflict"], :is(.backlog, .issue-page) .sync[data-sync="error"] { color: var(--amber); }
 .backlog .backlog-syncline { margin: 0 0 4px 16px; overflow-wrap: anywhere; }
 .backlog .backlog-children { margin: 0 0 8px 16px; }
 .backlog .backlog-children .hint { margin: 0 0 2px; }
@@ -650,10 +656,10 @@ label.toggle.off { opacity: .45; cursor: default; }
 .backlog .backlog-editor { margin: 0 0 8px 16px; }
 .backlog .backlog-sync .backlog-editor { margin: 0 0 4px 16px; overflow-wrap: anywhere; }
 .backlog .backlog-sync .backlog-edit { color: var(--ink); font-size: 13px; }
-.backlog .backlog-edit { display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
-.backlog .backlog-edit input, .backlog .backlog-edit textarea { width: 100%; box-sizing: border-box; }
-.backlog .backlog-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-@media (max-width: 600px) { .backlog .backlog-sides { grid-template-columns: 1fr; } .backlog .backlog-editor { margin-left: 0; } }
+:is(.backlog, .issue-page) .backlog-edit { display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+:is(.backlog, .issue-page) .backlog-edit input, :is(.backlog, .issue-page) .backlog-edit textarea { width: 100%; box-sizing: border-box; }
+:is(.backlog, .issue-page) .backlog-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 600px) { :is(.backlog, .issue-page) .backlog-sides { grid-template-columns: 1fr; } .backlog .backlog-editor { margin-left: 0; } }
 .backlog [data-state="stopped"] { color: var(--amber); }
 /* a row's facts wrap under its title when the width runs out: kept on one line they widened the page past the screen */
 .backlog .row.backlog-item { flex-wrap: wrap; }
@@ -756,6 +762,9 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 /* a list row: one line of what matters; the title is 2 lines at most, the rest (opened with ▶) is indented under it */
 .backlog .backlog-listrow > .row.backlog-item { gap: 2px 12px; }
 .backlog .backlog-listrow > .row.backlog-item > .t { flex: 1 1 22em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+/* 閉じた: the title takes the room the facts leave (the first line to itself on a phone), two lines at most */
+.backlog .row.closed-row > .t { flex: 1 1 22em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 767px) { .backlog .row.closed-row > .t { flex-basis: 100%; } .backlog [data-closed-more] { min-height: 44px; } }
 .backlog .backlog-row-detail { margin: 0 0 8px 16px; min-width: 0; overflow-wrap: anywhere; }
 .backlog .backlog-row-detail .row { flex-wrap: wrap; justify-content: flex-start; gap: 2px 12px; }
 .backlog .backlog-row-facts:empty { display: none; }
@@ -992,6 +1001,9 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .task-now .task-asks { margin: 0; }
 .now-state { font-size: 12px; font-weight: 600; color: var(--ink); }
 .now-headline { font-size: 14px; }
+/* what the Task's PBI holds back, under the questions */
+.now-holding h4 { margin-top: 0; }
+.now-holding-pbis { display: flex; flex-wrap: wrap; gap: 2px 10px; }
 /* a wait that did not go as it should: why, what holds it, how long, and the button to the source; the way to the source under the headline */
 .now-odd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
 .now-ask-jobs { margin: 0; padding: 0 0 0 4px; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 0.9em; min-width: 0; overflow-wrap: anywhere; }
@@ -1266,6 +1278,11 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .issue-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .issue-labels .tag { margin-left: 0; }
 .issue-h { margin: 18px 0 6px; font-size: 13px; }
+/* the comment field on the page: its button keeps its own width */
+.issue-comment-box { margin-bottom: 8px; }
+.issue-comment-box button { align-self: flex-start; }
+/* the page is narrower than the list: a field's name keeps its width instead of breaking into a column of letters */
+.issue-page .backlog-edit .row > label { flex: none; }
 .issue-comment { border-top: 1px solid var(--line); padding: 8px 0; }
 .issue-missing { color: var(--amber); }
 /* a local change's page (components/ChangePage.tsx): each changed file is a fold; its patch scrolls inside the file, never the page */

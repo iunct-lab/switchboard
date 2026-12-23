@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, PendingApproval, PolicyInput, TaskStopMark, TaskSummary } from "@switchboard/protocol";
 import { heldKey, outcomeLabel, waitingRows } from "../attention.ts";
 import { REASON_LABEL } from "../interventions.ts";
@@ -328,32 +328,40 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
 }
 
 /**
- * The lines of a stalled queue's notice (queueStall.ts), on Home's card and on the notice's card here: what waits for the
- * person, each opening its Task (else its Issue), then what holds the queue, each opening its Issue's page here (a PR on GitHub).
+ * What holds a stalled queue (queueStall.ts), on Home's card and on the notice's card here: one line per owner, each
+ * opening its Task or the Issue its question is on; the PR numbers in a line open them on GitHub. No answer is taken here.
  */
 export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; shown?: number; onOpenAsks?: () => void }) {
-  const { person, more, holders } = stallRows(props.ask, { shown: props.shown });
+  const { rows, more } = stallRows(props.ask, { shown: props.shown });
   return (
     <div className="stall-rows">
-      {person.length > 0 && <div className="stall-group">{t(hm.stallPersonHeading)}</div>}
-      {person.map((r, i) => (
-        <div key={`p${i}`} className="stall-row">
+      {rows.length > 0 && <div className="stall-group">{t(hm.stallOwnersHeading)}</div>}
+      {rows.map((r, i) => (
+        <div key={i} className="stall-row">
           <span className="t">
             <span className="stall-one">
               <WorkspaceTag ws={r.workspace} />
-              {r.text}
+              {r.title}
             </span>
             <span className="stall-count">
+              {r.state !== null && t(hm.stallOwnerState, { state: r.state, since: r.since! })}
+              {r.refs.map((x, k) => (
+                <Fragment key={k}>
+                  {k > 0 && "・"}
+                  {x.href ? <IssueLink {...x.href}>{x.text}</IssueLink> : x.text}
+                </Fragment>
+              ))}
+              {r.refs.length > 0 && " ／ "}
               {r.count}
               {r.badge && <span className="badge stall-head-moved">{r.badge}</span>}
             </span>
           </span>
           {r.taskId ? (
             <button className="ghost link" onClick={() => props.onOpenTask(r.taskId!)}>
-              {t(hm.stallOpenTask)}
+              {r.action}
             </button>
-          ) : r.link ? (
-            <IssueLink {...r.link}>{t(hm.stallOpenIssue)}</IssueLink>
+          ) : r.href ? (
+            <IssueLink {...r.href}>{r.action}</IssueLink>
           ) : (
             r.openAsks &&
             props.onOpenAsks && (
@@ -369,16 +377,6 @@ export function StallRows(props: { ask: Ask; onOpenTask: (id: string) => void; s
           {t(hm.stallMore, { n: more })}
         </button>
       )}
-      {holders.length > 0 && <div className="stall-group">{t(hm.stallHoldersHeading)}</div>}
-      {holders.map((r, i) => (
-        <div key={`h${i}`} className="stall-row">
-          <span className="t">
-            <WorkspaceTag ws={r.workspace} />
-            {r.text}
-          </span>
-          {r.link && <IssueLink {...r.link}>{t(hm.stallOpen)}</IssueLink>}
-        </div>
-      ))}
     </div>
   );
 }

@@ -85,11 +85,12 @@ describe("screens-audit", () => {
   });
 
   test("screens: every header tab and the Backlog's three layouts; the Task only when there is one", () => {
-    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "task", "task-overview", "ledger", "insights", "insights-pinned", "insights-page", "backlog-list", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "backlog-list-children", "resources", "schedules", "approvals", "settings", "settings-sync"]);
+    expect(screens("task_1").map((s) => s.name)).toEqual(["home", "rail", "task", "task-overview", "ledger", "insights", "insights-pinned", "insights-page", "backlog-list", "backlog-closed", "backlog-board", "backlog-queue", "backlog-list-selected", "backlog-queue-selected", "backlog-bundle-confirm", "backlog-drive-selected", "backlog-drive-confirm", "backlog-list-children", "resources", "schedules", "approvals", "settings", "settings-sync"]);
     expect(screens(null).map((s) => s.name)).not.toContain("task");
     // the PBI's page only when there is a PBI with comments to open it on
     expect(screens(null).map((s) => s.name)).not.toContain("backlog-issue");
     expect(screens(null, null, { workspaceId: "ws a", number: 7 }).find((s) => s.name === "backlog-issue")).toEqual({ name: "backlog-issue", path: "/backlog/ws%20a/7" });
+    expect(screens(null, null, { workspaceId: "ws a", number: 7 }).find((s) => s.name === "backlog-issue-edit")?.path).toBe("/backlog/ws%20a/7");
     // 「いま」 is pictured on the Task that waits, and found by the name 状況 so the extra tab does not move it
     expect(screens("task_1", "task_2").map((s) => s.name).slice(0, 5)).toEqual(["home", "rail", "task", "task-overview", "task-now"]);
     expect(screens("task_1", "task_2").find((s) => s.name === "task-now")!.path).toBe("/task/task_2");
@@ -97,8 +98,8 @@ describe("screens-audit", () => {
     expect(screens(null).find((s) => s.name === "backlog-queue")).toEqual({ name: "backlog-queue", path: "/backlog", layout: "queue" });
     // the selected states open on the layout they select in, and only they have something to run before the measuring
     const prepared = screens(null).filter((s) => s.prepare);
-    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["insights-pinned", undefined], ["insights-page", undefined], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"], ["backlog-list-children", "list"], ["settings-sync", undefined]]);
-    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, false, false, true, false, false, false, false]);
+    expect(prepared.map((s) => [s.name, s.layout])).toEqual([["rail", undefined], ["insights-pinned", undefined], ["insights-page", undefined], ["backlog-closed", "list"], ["backlog-list-selected", "list"], ["backlog-queue-selected", "queue"], ["backlog-bundle-confirm", "list"], ["backlog-drive-selected", "list"], ["backlog-drive-confirm", "list"], ["backlog-list-children", "list"], ["settings-sync", undefined]]);
+    expect(prepared.map((s) => s.prepare!.includes("[data-select-bundle]"))).toEqual([false, false, false, false, false, false, true, false, false, false, false]);
     expect(prepared.every((s) => !s.prepare!.includes("data-bundle-start") && !s.prepare!.includes("data-drive-start"))).toBe(true);
   });
 

@@ -18,7 +18,7 @@ import { unconfirmedReason } from "../backlog-pick.ts";
 import { drainNote, promotionNote, tagCiNote, diskNote } from "../promotion.ts";
 import { AFTER_KEY, lastStopMark, reduceStops } from "../stops.ts";
 import { markUsual, usualWaits } from "../wait-usual.ts";
-import { dbPeers, markWaitFacts, waitMarkEnv } from "../wait-owner.ts";
+import { dbPeers, holderOwner, markWaitFacts, ownerReads, refKey, refOwners, taskOwner, waitMarkEnv } from "../wait-owner.ts";
 import { dependsResumePrompt } from "../depends-resume.ts";
 import { ResumeSupersededError } from "../tasks/state.ts";
 import { askedVerdict, GATE_PREFIX, gateAsks } from "../asks-gate.ts";
@@ -134,13 +134,32 @@ export const currentNotices = (sc: Pick<ServerContext, "db" | "cfg" | "opts" | "
   return noticed.asks;
 };
 
+/** The page of the PR or Issue `key` (`pr#N` / `issue#N`): a PR's on GitHub, a stored Issue's; null = it cannot be told. */
+const pageOf = (db: Db, reads: ReturnType<typeof ownerReads>, workspaceId: string, key: string): string | null => {
+  const source = db.getWorkspaceBacklogSource(workspaceId);
+  if (!source) return null;
+  const [kind, n] = key.split("#");
+  if (kind !== "pr") return reads.issue(source, Number(n))?.url ?? null;
+  return source.service === "github" ? `https://${source.host}/${source.repository}/pull/${n}` : null;
+};
+
+/** Who has what a PBI waits for (`Ask.holders`); a read that fails leaves that one without, not the list of questions. */
+const waitHolders = (db: Db, reads: ReturnType<typeof ownerReads>, now: number) => (workspaceId: string, key: string) => {
+  try {
+    return { url: pageOf(db, reads, workspaceId, key), owner: holderOwner(db, workspaceId, key, now, reads) };
+  } catch (e) {
+    console.warn(`asks: could not read who has ${key}: ${String((e as Error).message ?? e)}`);
+    return null;
+  }
+};
+
 /**
  * The notice of a stalled backlog queue (queue-stall.ts), with the PBIs and links read from the stored records of the
  * workspaces it names, and whether a stop asks again for a PR the person allowed its Task (`staleGrant`: the person's
  * grant to that Task is on record with a head, so its head has moved). None while the queue is not stalled, and
  * none when a record cannot be read (as the other notices).
  */
-const queueStallNotice = (sc: Pick<ServerContext, "db" | "settings" | "queueRunning">, asks: Ask[], now: number): Ask[] => {
+const queueStallNotice = (sc: Pick<ServerContext, "db" | "settings" | "queueRunning">, asks: Ask[], now: number, reads: ReturnType<typeof ownerReads>): Ask[] => {
   try {
     const queue = readQueue(sc.db);
     if (!queue.enabled || !queue.stall) return [];
@@ -158,14 +177,13 @@ const queueStallNotice = (sc: Pick<ServerContext, "db" | "settings" | "queueRunn
       return i ? { number: i.number, title: i.title, url: i.url } : null;
     };
     const refUrl = (w: string, ref: string) => {
-      const m = /^(?:(PR|Task) )?#(\d+)/.exec(ref);
-      if (!m) return null;
-      if (m[1] !== "PR") return issueOf(w, Number(m[2]))?.url ?? null;
-      const source = sc.db.getWorkspaceBacklogSource(w);
-      return source?.service === "github" ? `https://${source.host}/${source.repository}/pull/${m[2]}` : null;
+      const key = refKey(ref);
+      return key ? pageOf(sc.db, reads, w, key) : null;
     };
     const staleOf = (a: Ask) => staleGrant(a, a.workspace ? (sc.db.getWorkspaceBacklogSource(a.workspace.id)?.repository ?? null) : null, (taskId, repo, kind, target) => sc.db.lastOwnerGrant(taskId, repo, kind, target));
-    const ask = queueStallAsk({ queue, running: sc.queueRunning(queue), limitMs: sc.settings().quotaAndResume.queueStallMs, now, asks, pbiOf, refUrl, staleGrant: staleOf, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null });
+    const ownerOf = refOwners(sc.db, now, reads);
+    const taskOf = (taskId: string) => taskOwner(sc.db, taskId, now);
+    const ask = queueStallAsk({ queue, running: sc.queueRunning(queue), limitMs: sc.settings().quotaAndResume.queueStallMs, now, asks, pbiOf, refUrl, ownerOf, taskOf, staleGrant: staleOf, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null });
     return ask ? [ask] : [];
   } catch (e) {
     console.warn(`queue: could not read the stall: ${String((e as Error).message ?? e)}`);
@@ -252,7 +270,9 @@ export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" |
     },
     laterRunDone: (id) => sc.db.laterScheduleTaskDone(id),
   };
-  const built = withGone([...asksFromBacklog(b.items, now, { approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, summaryAsk: (id) => summaryAskOf(sc.db, id), taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now);
+  // the stored Issues and PRs the owners are read from, once for the wait rows and the stall's notice
+  const reads = ownerReads(sc.db);
+  const built = withGone([...asksFromBacklog(b.items, now, { holderOf: waitHolders(sc.db, reads, now), approvalPending: sc.approvalPendingOf(), resumeFailures: sc.failed, policy, mockups: sc.mockupsOf, startedBy: (w, n) => sc.db.askAnswer(`started:${w}#${n}`)?.result?.ask?.resume?.taskId ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, summaryAsk: (id) => summaryAskOf(sc.db, id), taskOf: (id) => sc.db.getTask(id) }), ...fromTasks], gone, now);
   // a Task that needs the person and has no question of its own is a line of its own; a stage Task's newest sibling is read too, as it may have taken the work over
   const siblings = [...live.values()].flatMap((t) => (taskLane(t) === "needs" && t.workspaceId && t.stage?.issue != null ? (sc.db.lastStageTask(t.workspaceId, t.stage.issue) ?? []) : []));
   const later = sc.db.getSetting<Later>(LATER_KEY, {});
@@ -270,7 +290,7 @@ export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" |
   const batches = withAwsLogin(sc, sc.batchAnswers.decorate(approvalBatches([...live.values()].map((t) => ({ task: t, records: recordsOf(t.id) })), asks)));
   // the daemon's notices last: one of them reads the batches
   // the second pass folds nothing new of a Task's (it adds notices), so the grants are still read from before the first fold
-  return { backlog: b, asks: rankAsks(withDeferred(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now), ...configAsks(sc, now)]), later, unfolded), b.items), batches };
+  return { backlog: b, asks: rankAsks(withDeferred(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now, reads), ...configAsks(sc, now)]), later, unfolded), b.items), batches };
 };
 
 /** A stage Task's permission stop with a tool approval waiting is answered by that approval, not refused. */
