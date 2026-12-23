@@ -6,9 +6,10 @@
 
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import type { AgentEvent, Job, LedgerRow, LoggedResponse, LoginKind, PricingTable, RunnerId, Task } from "@switchboard/protocol";
+import type { AgentEvent, Job, LedgerRow, LedgerSessionCompare, LedgerSessionRow, LedgerTokens, LoggedResponse, LoginKind, PricingTable, RunnerId, Task } from "@switchboard/protocol";
 import { UNNAMED_TASK_ID } from "@switchboard/protocol";
 import type { Db } from "./db.ts";
+import type { LedgerSessionRows, LoggedSessionTotals, UnnamedLog } from "./db/usage-log.ts";
 import type { ModelReader } from "./model-id.ts";
 import { ledgerRowFor } from "./pricing.ts";
 
@@ -108,6 +109,8 @@ export interface BookOptions {
    * started under a Workspace and moved outside is the import's in full, not half of it.
    */
   terminal?: (r: LoggedResponse) => boolean;
+  /** Called for each response this call booked, inside its transaction: what it gathers counts once the call has returned. */
+  onBooked?: (r: LoggedResponse, taskId: string) => void;
 }
 
 export interface BookResult {
@@ -154,9 +157,85 @@ export function bookLoggedResponses(db: Db, responses: readonly LoggedResponse[]
       };
       const row = ledgerRowFor(o.pricing, o.readModel, { id: taskId, runner: r.runner, model: r.model }, ev, r.ts, { session: r.session, login: o.loginKind(r.runner) });
       const logged: LedgerRow = { ...row, session: r.session, responseId: r.responseId, source: row.source === "unpriced" ? "unpriced" : "log" };
-      if (db.insertLedgerOnce(logged)) booked++;
-      else skipped.already++;
+      if (db.insertLedgerOnce(logged)) {
+        booked++;
+        o.onBooked?.(r, taskId);
+      } else skipped.already++;
     }
   })();
   return { booked, skipped };
+}
+
+const NO_TOKENS: LedgerTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+const difference = (r: Pick<LedgerSessionRow, "live" | "log">) =>
+  Math.abs(r.live.input - r.log.input) + Math.abs(r.live.output - r.log.output) + Math.abs(r.live.cacheRead - r.log.cacheRead) + Math.abs(r.live.cacheWrite - r.log.cacheWrite);
+
+/** Whether a differing session's difference is not just what the ledger took from its records: the app wrote more, or the records hold more than was taken. */
+function unexplained(r: Pick<LedgerSessionRow, "live" | "log" | "pickedTokens">): boolean {
+  const over = (Object.keys(NO_TOKENS) as Array<keyof LedgerTokens>).map((k) => r.live[k] - r.log[k]);
+  return over.some((n) => n > 0) || -over.reduce((a, n) => a + n, 0) > r.pickedTokens;
+}
+
+export interface CompareOptions {
+  /** The start of the period (epoch ms): a session whose last row or response is older is left out. */
+  from: number;
+  /** The scan's cutoff: a session that started before it was not all booked from its records. */
+  since: number;
+  /** When the last complete scan started: a row the app wrote after it may have records not read yet. */
+  scannedAt: number;
+  /** Whether the session's owner is still running. */
+  owned: (runner: RunnerId, session: string) => boolean;
+  /** The unread record files of no known session: any session of that runner active when one was last written may be its. */
+  unnamed: readonly UnnamedLog[];
+  /** How far past a session's last row or response such a write still counts as within it (ms). */
+  slack: number;
+  /** The most differing rows, and the most equal rows, returned. */
+  limit: number;
+}
+
+/**
+ * Per session, the rows the app wrote beside the totals of the runner's own records. A session is compared only when both
+ * sides are complete; the others are counted by why not. The differing ones come first (those the rows taken from the
+ * records do not explain before those they do, else they would fill the limit; each the largest difference first), then the
+ * equal ones (the newest first).
+ */
+export function compareSessions(live: readonly LedgerSessionRows[], logs: readonly LoggedSessionTotals[], o: CompareOptions): LedgerSessionCompare {
+  const sessions = new Map<string, { rows?: LedgerSessionRows; log?: LoggedSessionTotals }>();
+  for (const rows of live) sessions.set(`${rows.runner} ${rows.session}`, { rows });
+  for (const log of logs) {
+    const key = `${log.runner} ${log.session}`;
+    sessions.set(key, { ...sessions.get(key), log });
+  }
+
+  const skipped = { noRecord: 0, pending: 0, partial: 0 };
+  const differing: LedgerSessionRow[] = [];
+  const equal: LedgerSessionRow[] = [];
+  for (const { rows, log } of sessions.values()) {
+    const { runner, session } = (rows ?? log)!;
+    const lastTs = Math.max(rows?.lastTs ?? 0, log?.lastTs ?? 0);
+    if (lastTs < o.from) continue;
+    const firstTs = log?.firstTs ?? rows?.liveTs ?? lastTs;
+    const maybeUnread = o.unnamed.some((f) => f.runner === runner && (f.mtime === null || (f.mtime >= firstTs && f.mtime <= lastTs + o.slack)));
+    if (log?.read === false || maybeUnread || (rows?.liveTs ?? -Infinity) > o.scannedAt || o.owned(runner, session)) skipped.pending++;
+    else if (!log || log.firstTs === null) skipped.noRecord++; // no file, or files with no response in them
+    else if (!log.whole || firstTs < o.since) skipped.partial++;
+    else {
+      const row: LedgerSessionRow = {
+        runner,
+        session,
+        taskId: rows?.taskId ?? null,
+        title: rows?.title ?? null,
+        job: rows?.job ?? false,
+        live: rows?.live ?? NO_TOKENS,
+        log: log.log,
+        pickedTokens: rows?.pickedTokens ?? 0,
+        lastTs,
+      };
+      (difference(row) === 0 ? equal : differing).push(row);
+    }
+  }
+  differing.sort((a, b) => Number(unexplained(b)) - Number(unexplained(a)) || difference(b) - difference(a) || b.lastTs - a.lastTs);
+  equal.sort((a, b) => b.lastTs - a.lastTs);
+  return { rows: [...differing.slice(0, o.limit), ...equal.slice(0, o.limit)], compared: differing.length + equal.length, differing: differing.length, skipped };
 }

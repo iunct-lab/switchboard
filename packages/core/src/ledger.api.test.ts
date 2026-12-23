@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createClaudeAdapter } from "@switchboard/adapter-claude";
 import type { AgentEvent, RunnerId } from "@switchboard/protocol";
 import { UNNAMED_TASK_ID } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
@@ -434,7 +435,7 @@ describe("ledger models", () => {
 });
 
 describe("ledger unnamed rows", () => {
-  test("a row no Task can be named for is one line of the Task list, counted in the totals, not in the top Tasks nor a model's Task count; a row whose Task is gone is left out", async () => {
+  test("a row no Task can be named for is one line of the Task list, counted in the totals, not in the top Tasks nor a model's Task count; a row whose Task is gone is left out; the unnamed row stays listed when more costly Tasks fill the limit", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-ledger-unnamed-"));
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT.filter((e) => e.t !== "permission.ask"))], { port: 0, selfdevChecks: false, gh: NO_GH });
     const b = `http://127.0.0.1:${c.server.port}`;
@@ -454,6 +455,48 @@ describe("ledger unnamed rows", () => {
       const summary = await fetch(`${b}/api/ledger/summary`).then(j);
       expect(summary.weekUsd).toBeCloseTo(7, 6); // the totals count every row, the unnamed one too
       expect(summary.topTasks.map((t: { taskId: string }) => t.taskId)).toEqual(["plan"]); // the unnamed row names no Task to rank
+      // 51 Tasks dearer than the unnamed row: the list keeps its 50 costliest Tasks and adds the unnamed row, in cost order
+      for (let i = 0; i < 51; i++) {
+        c.db.sqlite.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, status_at, created_at, updated_at) VALUES (?1, 'ws', ?1, 'claude', '/w', '[]', 'done', 1, 1, 1)").run(`dear${i}`);
+        row({ taskId: `dear${i}`, costUsd: 10 + i });
+      }
+      const full = (await fetch(`${b}/api/ledger/tasks?days=7`).then(j)) as Array<{ taskId: string }>;
+      expect(full.map((t) => t.taskId)).toEqual([...Array.from({ length: 50 }, (_, i) => `dear${50 - i}`), UNNAMED_TASK_ID]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ledger sessions", () => {
+  test("GET /api/ledger/sessions: after a scan, the session whose record differs from the app's rows comes first, then the equal one; days is an integer 1..90", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-sessions-"));
+    const projects = join(h, "projects");
+    mkdirSync(join(projects, "p"), { recursive: true });
+    const c = await startServer(
+      loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY, SWITCHBOARD_CLAUDE_PROJECTS: projects }),
+      [{ ...fakeAdapter(SCRIPT), usageLog: createClaudeAdapter().usageLog }],
+      { port: 0, gh: NO_GH, usageLogMs: 20 },
+    );
+    const base = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const now = Date.now();
+      c.db.startUsageLogScan(1);
+      // each session has the app's row, so the scan books nothing of them; the record of "s-more" holds more than the row
+      for (const [session, input, recorded] of [["s-same", 100, 100], ["s-more", 100, 900]] as const) {
+        c.db.insertLedger({ taskId: UNNAMED_TASK_ID, runner: "claude", model: "claude-opus-5-5", inputTokens: input, outputTokens: 2, cacheRead: 3, cacheWrite: 4, cacheWrite1h: 0, costUsd: 1, billedUsd: 1, billing: "console", source: "reported", ts: now, session });
+        const line = { type: "assistant", sessionId: session, timestamp: new Date(now).toISOString(), entrypoint: "sdk-cli", message: { id: `${session}-m`, model: "claude-opus-5-5", usage: { input_tokens: recorded, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 } } };
+        writeFileSync(join(projects, "p", `${session}.jsonl`), JSON.stringify(line) + "\n");
+      }
+      const sessions = (q = "") => fetch(`${base}/api/ledger/sessions${q}`);
+      await waitFor(async () => (await sessions().then(j)).compared === 2);
+      const got = await sessions().then(j);
+      expect(got).toMatchObject({ compared: 2, differing: 1, skipped: { noRecord: 0, pending: 0, partial: 0 } });
+      expect(got.rows.map((r: { session: string }) => r.session)).toEqual(["s-more", "s-same"]);
+      expect(got.rows[0]).toMatchObject({ runner: "claude", taskId: null, live: { input: 100, output: 2, cacheRead: 3, cacheWrite: 4 }, log: { input: 900, output: 2, cacheRead: 3, cacheWrite: 4 }, pickedTokens: 0 });
+      for (const q of ["?days=0", "?days=x", "?days=91"]) expect((await sessions(q)).status).toBe(400);
+      expect((await sessions("?days=90")).status).toBe(200);
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });

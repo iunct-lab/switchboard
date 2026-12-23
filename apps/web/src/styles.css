@@ -482,6 +482,24 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 
 .main.ledger { display: flex; flex-direction: column; gap: 12px; max-width: 980px; }
 .ledger-head { display: flex; gap: 28px; flex-wrap: wrap; }
+.ledger-sessions table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; margin: 8px 0; }
+/* a session is two lines: who it is over the whole width, then the four counts. A heading breaks between words, a long title anywhere */
+.ledger-sessions th { text-align: right; vertical-align: bottom; word-break: keep-all; padding: 4px; border-bottom: 1px solid var(--line); color: var(--ink3); font-weight: 500; }
+.ledger-sessions td { text-align: right; vertical-align: top; padding: 2px 4px; }
+.ledger-sessions tr.name td { text-align: left; padding-top: 8px; overflow-wrap: anywhere; }
+.ledger-sessions tr.name button { padding: 0; text-align: left; overflow-wrap: anywhere; color: var(--acc); text-decoration: underline; }
+.ledger-sessions tr.name :is(.pill, .tag, .mono) { margin-left: 6px; }
+.ledger-sessions tr.num td { padding-bottom: 8px; border-bottom: 1px solid var(--line2); }
+.ledger-sessions .d { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.ledger-sessions .d.warn { color: var(--amber); }
+.ledger-sessions .sides { display: block; color: var(--ink3); font-size: 11px; letter-spacing: -.02em; }
+/* a phone's four columns are about 80px each: a nine-figure difference fits, and the two totals wrap at their slash when they do not, keeping a gap between the columns */
+@media (max-width: 767px) {
+  .ledger-sessions tr.name button { min-height: 44px; }
+  .ledger-sessions td { padding-left: 6px; padding-right: 0; }
+  .ledger-sessions .d { font-size: 11px; letter-spacing: -.04em; }
+  .ledger-sessions .sides { font-size: 10.5px; letter-spacing: -.04em; }
+}
 .bars { display: flex; gap: 6px; align-items: flex-end; height: 140px; padding: 8px 0 4px; }
 .bar-col { flex: 1; display: flex; flex-direction: column; align-items: stretch; height: 100%; }
 .bar { flex: 1; display: flex; flex-direction: column-reverse; background: var(--bg2); border-radius: 3px; overflow: hidden; }
@@ -1071,13 +1089,13 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .settings-group:focus { outline: none; } /* focused only to carry Tab on from the table of contents */
 @media (max-width: 767px) { .settings-toc a { padding: 8px 0; } }
 /* the folded cards: only the title shows until pressed; the title keeps the h5's look */
-.settings details.card > summary { cursor: pointer; list-style: none; }
-.settings details.card > summary::-webkit-details-marker { display: none; }
-.settings details.card > summary h5 { display: inline; margin: 0; }
-.settings details.card > summary h5::before { content: "▸ "; }
-.settings details.card[open] > summary h5::before { content: "▾ "; }
-.settings details.card[open] > summary { margin-bottom: 8px; }
-@media (max-width: 767px) { .settings details.card > summary { min-height: 44px; display: flex; align-items: center; } }
+.settings details.card > summary, .ledger-sessions > summary { cursor: pointer; list-style: none; }
+.settings details.card > summary::-webkit-details-marker, .ledger-sessions > summary::-webkit-details-marker { display: none; }
+.settings details.card > summary h5, .ledger-sessions > summary h5 { display: inline; margin: 0; }
+.settings details.card > summary h5::before, .ledger-sessions > summary h5::before { content: "▸ "; }
+.settings details.card[open] > summary h5::before, .ledger-sessions[open] > summary h5::before { content: "▾ "; }
+.settings details.card[open] > summary, .ledger-sessions[open] > summary { margin-bottom: 8px; }
+@media (max-width: 767px) { .settings details.card > summary, .ledger-sessions > summary { min-height: 44px; display: flex; align-items: center; } }
 /* Resources: the free memory and the slots side by side above the tables */
 .resources-stats { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0 12px; }
 .resources-stat { flex: 1 1 200px; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 6px; }

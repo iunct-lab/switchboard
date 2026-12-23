@@ -1,6 +1,6 @@
 /** The runner's own record files read for the ledger: how far each has been read, and whether a session already has rows the app wrote. */
 
-import type { RunnerId } from "@switchboard/protocol";
+import { type LedgerTokens, type RunnerId, UNNAMED_TASK_ID } from "@switchboard/protocol";
 import { OverviewQueries } from "./overview.ts";
 
 /** One row of usage_log_files: a record file and how far the ledger has read it. `state` is the reader's own state (opaque here). */
@@ -11,6 +11,49 @@ export interface UsageLogFileRow {
   size: number;
   state: string;
   scannedAt: number;
+  /** The totals below are all of the file: read from position 0, and one session only. */
+  whole: boolean;
+  /** The file's last write (epoch ms), as of the last listing that had something to read; null in a row older than the column. */
+  mtime: number | null;
+  /** The session of the file's responses; null until one is known. */
+  session: string | null;
+  firstTs: number | null;
+  lastTs: number | null;
+  totals: LedgerTokens;
+}
+
+/** A session's rows in the ledger: those the app wrote (`live`), and the total tokens of those read from the records (`pickedTokens`). */
+export interface LedgerSessionRows {
+  runner: RunnerId;
+  session: string;
+  taskId: string | null;
+  title: string | null;
+  /** A job's row (`source = 'job'`) is among them. */
+  job: boolean;
+  live: LedgerTokens;
+  /** The newest row the app wrote; null = it wrote none. */
+  liveTs: number | null;
+  pickedTokens: number;
+  lastTs: number;
+}
+
+/** A record file with something unread whose session is not known, and its last write (null = not kept). */
+export interface UnnamedLog {
+  runner: RunnerId;
+  mtime: number | null;
+}
+
+/** A session's record files, summed. The times are null while no response of it was summed. */
+export interface LoggedSessionTotals {
+  runner: RunnerId;
+  session: string;
+  log: LedgerTokens;
+  firstTs: number | null;
+  lastTs: number | null;
+  /** Every file of it was summed from its start. */
+  whole: boolean;
+  /** Every file of it has been read to its end. */
+  read: boolean;
 }
 
 /** The record files read for the ledger. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */
@@ -25,10 +68,13 @@ export class UsageLogQueries extends OverviewQueries {
   saveUsageLogFile(row: UsageLogFileRow) {
     this.sqlite
       .query(
-        `INSERT INTO usage_log_files (path, runner, offset, size, state, scanned_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(path) DO UPDATE SET runner = excluded.runner, offset = excluded.offset, size = excluded.size, state = excluded.state, scanned_at = excluded.scanned_at`,
+        `INSERT INTO usage_log_files (path, runner, offset, size, state, scanned_at, whole, mtime, session, first_ts, last_ts, input_tokens, output_tokens, cache_read, cache_write)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(path) DO UPDATE SET runner = excluded.runner, offset = excluded.offset, size = excluded.size, state = excluded.state, scanned_at = excluded.scanned_at,
+           whole = excluded.whole, mtime = excluded.mtime, session = excluded.session, first_ts = excluded.first_ts, last_ts = excluded.last_ts,
+           input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, cache_read = excluded.cache_read, cache_write = excluded.cache_write`,
       )
-      .run(row.path, row.runner, row.offset, row.size, row.state, row.scannedAt);
+      .run(row.path, row.runner, row.offset, row.size, row.state, row.scannedAt, row.whole ? 1 : 0, row.mtime, row.session, row.firstTs, row.lastTs, row.totals.input, row.totals.output, row.totals.cacheRead, row.totals.cacheWrite);
   }
 
   listUsageLogFiles(): UsageLogFileRow[] {
@@ -43,6 +89,60 @@ export class UsageLogQueries extends OverviewQueries {
    */
   sessionHasLiveRow(runner: RunnerId, session: string): boolean {
     return this.sqlite.query("SELECT 1 FROM ledger WHERE runner = ? AND session = ? AND response_id IS NULL LIMIT 1").get(runner, session) !== null;
+  }
+
+  /**
+   * The ledger's rows summed per session, without the rows of another machine's Tasks (its records are not on this one).
+   * The Task is that of the session's newest row.
+   */
+  ledgerSessionRows(): LedgerSessionRows[] {
+    const rows = this.sqlite
+      .query(
+        `SELECT l.runner, l.session, l.task_id AS taskId, t.title, MAX(l.source = 'job') AS job, l.response_id IS NULL AS live, MAX(l.ts) AS lastTs,
+                SUM(l.input_tokens) AS input, SUM(l.output_tokens) AS output, SUM(l.cache_read) AS cacheRead, SUM(l.cache_write) AS cacheWrite
+         FROM ledger l LEFT JOIN tasks t ON t.id = l.task_id
+         WHERE l.session IS NOT NULL AND t.machine IS NULL
+         GROUP BY l.runner, l.session, l.task_id, l.response_id IS NULL ORDER BY lastTs`,
+      )
+      .all() as Array<{ runner: RunnerId; session: string; taskId: string; title: string | null; job: number; live: number; lastTs: number } & LedgerTokens>;
+    const out = new Map<string, LedgerSessionRows>();
+    for (const r of rows) {
+      const key = `${r.runner} ${r.session}`;
+      let s = out.get(key);
+      if (!s) out.set(key, (s = { runner: r.runner, session: r.session, taskId: null, title: null, job: false, live: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, liveTs: null, pickedTokens: 0, lastTs: 0 }));
+      // oldest first: the last one read is the newest
+      s.lastTs = r.lastTs;
+      if (r.taskId !== UNNAMED_TASK_ID) [s.taskId, s.title] = [r.taskId, r.title];
+      if (r.job) s.job = true;
+      if (!r.live) {
+        s.pickedTokens += r.input + r.output + r.cacheRead + r.cacheWrite;
+        continue;
+      }
+      s.liveTs = r.lastTs;
+      s.live.input += r.input;
+      s.live.output += r.output;
+      s.live.cacheRead += r.cacheRead;
+      s.live.cacheWrite += r.cacheWrite;
+    }
+    return [...out.values()];
+  }
+
+  /** The record files' totals summed per session (a subagent's file names its parent's). A file whose session is not known is in none. */
+  loggedSessionTotals(): LoggedSessionTotals[] {
+    return (
+      this.sqlite
+        .query(
+          `SELECT runner, session, SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite,
+                  MIN(first_ts) AS firstTs, MAX(last_ts) AS lastTs, MIN(whole) AS whole, MIN(offset >= size) AS read
+           FROM usage_log_files WHERE session IS NOT NULL GROUP BY runner, session`,
+        )
+        .all() as Array<{ runner: RunnerId; session: string; firstTs: number | null; lastTs: number | null; whole: number; read: number } & LedgerTokens>
+    ).map((r) => ({ runner: r.runner, session: r.session, log: { input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite }, firstTs: r.firstTs, lastTs: r.lastTs, whole: r.whole === 1, read: r.read === 1 }));
+  }
+
+  /** The record files with something unread whose session is not known. */
+  unreadUnnamedLogs(): UnnamedLog[] {
+    return this.sqlite.query("SELECT runner, mtime FROM usage_log_files WHERE session IS NULL AND offset < size").all() as UnnamedLog[];
   }
 
   /** Whether the reader has booked this response. */
@@ -65,7 +165,18 @@ export class UsageLogQueries extends OverviewQueries {
   }
 
   startUsageLogScan(since: number) {
-    this.setSetting("usageLog", { since });
+    // the setting also holds `filed`, the origins already filed as requests: it stays
+    this.setSetting("usageLog", { ...this.getSetting<object | null>("usageLog", null), since });
+  }
+
+  /** When the last pass that reached the end of the listings started (epoch ms), null before one has. */
+  usageScannedAt(): number | null {
+    const v = this.getSetting<{ scannedAt?: unknown } | null>("usageLog", null);
+    return v && typeof v.scannedAt === "number" ? v.scannedAt : null;
+  }
+
+  finishUsageLogScan(scannedAt: number) {
+    this.setSetting("usageLog", { ...this.getSetting<object | null>("usageLog", null), scannedAt });
   }
 
   /** Forgets the files that no longer exist (their rows are kept: the ledger's rows are not removed with the record). */
@@ -82,8 +193,30 @@ interface UsageLogFileDbRow {
   size: number;
   state: string | null;
   scanned_at: number;
+  whole: number;
+  mtime: number | null;
+  session: string | null;
+  first_ts: number | null;
+  last_ts: number | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read: number;
+  cache_write: number;
 }
 
 function rowToUsageLogFile(r: UsageLogFileDbRow): UsageLogFileRow {
-  return { path: r.path, runner: r.runner, offset: r.offset, size: r.size, state: r.state ?? "", scannedAt: r.scanned_at };
+  return {
+    path: r.path,
+    runner: r.runner,
+    offset: r.offset,
+    size: r.size,
+    state: r.state ?? "",
+    scannedAt: r.scanned_at,
+    whole: r.whole === 1,
+    mtime: r.mtime,
+    session: r.session,
+    firstTs: r.first_ts,
+    lastTs: r.last_ts,
+    totals: { input: r.input_tokens, output: r.output_tokens, cacheRead: r.cache_read, cacheWrite: r.cache_write },
+  };
 }

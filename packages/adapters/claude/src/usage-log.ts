@@ -35,31 +35,31 @@ function listDir(dir: string): string[] {
 
 export const claudeUsageLog: UsageLogReader = {
   files(dir) {
-    const out: Array<{ path: string; size: number; mtimeMs: number }> = [];
-    const add = (path: string) => {
+    const out: ReturnType<UsageLogReader["files"]> = [];
+    const add = (path: string, session: string) => {
       try {
         const st = statSync(path);
-        if (st.isFile()) out.push({ path, size: st.size, mtimeMs: st.mtimeMs });
+        if (st.isFile()) out.push({ path, size: st.size, mtimeMs: st.mtimeMs, session });
       } catch {
         // removed between the listing and the stat: gone from the next scan
       }
     };
     // a subagent's file may sit in a folder of its own under `subagents` (a workflow's agents): every depth is read
-    const addSubagents = (sub: string): void => {
+    const addSubagents = (sub: string, session: string): void => {
       for (const f of listDir(sub)) {
         const path = join(sub, f);
-        if (/^agent-.*\.jsonl$/.test(f)) add(path);
-        else if (!f.includes(".")) addSubagents(path);
+        if (/^agent-.*\.jsonl$/.test(f)) add(path, session);
+        else if (!f.includes(".")) addSubagents(path, session);
       }
     };
     for (const project of listDir(dir)) {
       const pdir = join(dir, project);
       for (const name of listDir(pdir)) {
         if (name.endsWith(".jsonl")) {
-          add(join(pdir, name));
+          add(join(pdir, name), name.slice(0, -".jsonl".length));
           continue;
         }
-        addSubagents(join(pdir, name, "subagents"));
+        addSubagents(join(pdir, name, "subagents"), name);
       }
     }
     return out;
