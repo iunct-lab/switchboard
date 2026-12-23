@@ -24,13 +24,13 @@ function migrated(choices: Choices) {
   return { path, before: Settings.parse({ choices }), stored: Settings.parse({ choices: row.choices }), choices: row.choices, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-/** The 実装 Task's model use (completeTaskModelFor) of a settings value: the alias the prompt names, or undefined when none is used. */
-const aliasUsed = (s: Settings) => {
+/** The 実装 Task's model use (completeTaskModelFor) of a settings value: the id handed over, or undefined when none is used. */
+const modelUsed = (s: Settings) => {
   const runner = (s.choices["kind:complete"]?.runner ?? s.choices.autoStart?.runner ?? "claude") as RunnerId;
   const use = completeTaskModelFor(
     { settings: () => s, decidedRunner: () => "claude", autoRunner: () => ({ runner }), readModel: (r: RunnerId, id: string) => readBuiltinModel(r, id) } as unknown as Parameters<typeof completeTaskModelFor>[0],
   );
-  return use && "alias" in use ? use.alias : undefined;
+  return use && "model" in use ? use.model : undefined;
 };
 
 const SONNET = { model: "claude-sonnet-5-5", effort: "" };
@@ -42,8 +42,8 @@ describe("migration: the Task model of the 実装 becomes the 実装 row's own v
     const m = migrated({ autoStart: common("codex"), "kind:complete": own, completeTask: SONNET });
     try {
       expect(m.choices).toEqual({ autoStart: common("codex"), "kind:complete": own, completeTask: SONNET });
-      expect(aliasUsed(m.stored)).toBe(aliasUsed(m.before));
-      expect(aliasUsed(m.stored)).toBe("sonnet");
+      expect(modelUsed(m.stored)).toBe(modelUsed(m.before));
+      expect(modelUsed(m.stored)).toBe(SONNET.model);
     } finally {
       m.done();
     }
@@ -54,8 +54,8 @@ describe("migration: the Task model of the 実装 becomes the 実装 row's own v
     try {
       expect(m.choices["kind:complete"]).toEqual({ runner: "claude", model: "claude-haiku-4-5", effort: "low" });
       expect(m.choices.completeTask).toEqual(SONNET);
-      expect(aliasUsed(m.stored)).toBe(aliasUsed(m.before));
-      expect(aliasUsed(m.stored)).toBe("sonnet");
+      expect(modelUsed(m.stored)).toBe(modelUsed(m.before));
+      expect(modelUsed(m.stored)).toBe(SONNET.model);
     } finally {
       m.done();
     }
@@ -65,7 +65,7 @@ describe("migration: the Task model of the 実装 becomes the 実装 row's own v
     const m = migrated({ completeTask: SONNET });
     try {
       expect(m.choices["kind:complete"]).toEqual({ runner: "claude", model: "", effort: "" });
-      expect(aliasUsed(m.stored)).toBe(aliasUsed(m.before));
+      expect(modelUsed(m.stored)).toBe(modelUsed(m.before));
     } finally {
       m.done();
     }
@@ -76,8 +76,8 @@ describe("migration: the Task model of the 実装 becomes the 実装 row's own v
     const m = migrated({ autoStart: common("claude"), "kind:complete": own, completeTask: SONNET });
     try {
       expect(m.choices).toEqual({ autoStart: common("claude"), "kind:complete": own });
-      expect(aliasUsed(m.before)).toBeUndefined();
-      expect(aliasUsed(m.stored)).toBeUndefined();
+      expect(modelUsed(m.before)).toBeUndefined();
+      expect(modelUsed(m.stored)).toBeUndefined();
     } finally {
       m.done();
     }
@@ -87,7 +87,7 @@ describe("migration: the Task model of the 実装 becomes the 実装 row's own v
     const m = migrated({ autoStart: common("codex"), completeTask: SONNET });
     try {
       expect(m.choices).toEqual({ autoStart: common("codex") });
-      expect(aliasUsed(m.stored)).toBeUndefined();
+      expect(modelUsed(m.stored)).toBeUndefined();
     } finally {
       m.done();
     }

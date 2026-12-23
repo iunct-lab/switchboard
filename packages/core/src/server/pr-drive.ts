@@ -123,7 +123,7 @@ function pipelineEntry(sc: Pick<ServerContext, "db" | "metaWorkspace" | "setting
   const changes = changesInApp(ws, savedConfigFile(ws.id));
   const taskModel = sc.completeTaskModelFor(task.runner);
   try {
-    return buildStartPrompt({ number: pbi }, "complete", { resume: true, review: sc.settings().reviewRunner, other: otherRepo(meta, ws), local, localForge: changes.local, push: changes.push, runner: task.runner, taskAlias: taskModel && "alias" in taskModel ? taskModel.alias : undefined }, loadProcess("p0-pipeline", meta.path));
+    return buildStartPrompt({ number: pbi }, "complete", { resume: true, review: sc.settings().reviewRunner, other: otherRepo(meta, ws), local, localForge: changes.local, push: changes.push, runner: task.runner, taskAgent: !!taskModel && "model" in taskModel }, loadProcess("p0-pipeline", meta.path));
   } catch (e) {
     console.error(`[drive] ${task.id}: the pipeline entry could not be rendered: ${String((e as Error)?.message ?? e)}`);
     return null;

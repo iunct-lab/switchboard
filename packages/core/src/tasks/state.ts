@@ -3,7 +3,7 @@
  * the managers whose queue timer is armed.
  */
 import { otherMachineOf, requireOwn } from "../machine.ts";
-import type { AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, PermissionDecision, PricingTable, ModelReading, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, Task, LoginKind } from "@switchboard/protocol";
+import type { AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, PermissionDecision, PricingTable, ModelReading, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, StartOptions, Task, LoginKind } from "@switchboard/protocol";
 import type { AttachmentStore } from "../attachments.ts";
 import type { ArtifactFence, ArtifactStore } from "../artifacts.ts";
 import { Db } from "../db.ts";
@@ -185,10 +185,10 @@ export interface TaskManagerOptions {
    * user, optionally with the confirm rule that matched so the UI can show why. Absent = ask every time.
    */
   approval?: (task: Task, ask: Extract<AgentEvent, { t: "permission.ask" }>) => { decision: "ask" | "allow"; match?: ApprovalRuleMatch };
-  /** How a model id is read (name, Bedrock's form, alias); unset = the built-in adapters' reading. */
+  /** How a model id is read (name, Bedrock's form); unset = the built-in adapters' reading. */
   readModel?: ModelReader;
-  /** The model id the CLI's subagent alias is pinned to for this Task's start or resume (`StartOptions.aliasModel`); undefined = the alias keeps the CLI's own target. */
-  aliasModelOf?: (task: Task) => string | undefined;
+  /** The subagent definition this Task's start or resume is given (`StartOptions.taskAgent`); undefined = none. */
+  taskAgentOf?: (task: Task) => StartOptions["taskAgent"];
   /** Price table: usage without a reported cost is priced from it; billing decides what counts as 実課金. */
   pricing?: () => PricingTable;
   /** The login the Task's runner is on now (where the bill of its usage goes); undefined = not known, the price table's `billing` decides. */
@@ -313,7 +313,7 @@ export abstract class TaskManagerState {
   protected recheckRunner: TaskManagerOptions["recheckRunner"];
   protected mcpServers: TaskManagerOptions["mcpServers"];
   protected bedrock: TaskManagerOptions["bedrock"];
-  protected aliasModelOf: TaskManagerOptions["aliasModelOf"];
+  protected taskAgentOf: TaskManagerOptions["taskAgentOf"];
   protected maxRunners: () => number;
   protected memoryHeadroom: TaskManagerOptions["memoryHeadroom"];
   protected admissionHold: TaskManagerOptions["admissionHold"];
@@ -368,7 +368,7 @@ export abstract class TaskManagerState {
     this.recheckRunner = opts.recheckRunner;
     this.mcpServers = opts.mcpServers;
     this.bedrock = opts.bedrock;
-    this.aliasModelOf = opts.aliasModelOf;
+    this.taskAgentOf = opts.taskAgentOf;
     this.maxRunners = opts.maxRunners ?? (() => Infinity);
     this.memoryHeadroom = opts.memoryHeadroom;
     this.admissionHold = opts.admissionHold;

@@ -31,8 +31,8 @@ export function delegatedNote(model: string): string {
 }
 
 /** The note an 実装 Task started without the Task ごとのモデル leaves: it is not a `delegatedNote`, so `delegatedModelOf` does not read it. */
-export function taskModelSkippedNote(model: string, why: "no-alias" | "runner"): string {
-  return `Task ごとのモデル ${model} は使いませんでした（${why === "runner" ? "「実装」のランナーが claude ではない" : "別名を出せない id"}）`;
+export function taskModelSkippedNote(model: string): string {
+  return `Task ごとのモデル ${model} は使いませんでした（「実装」のランナーが claude ではない）`;
 }
 
 /** The model of a `delegatedNote` line; null for any other status text. */

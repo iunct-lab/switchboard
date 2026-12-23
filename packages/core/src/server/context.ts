@@ -137,7 +137,7 @@ export interface ServerContext {
   readonly approval: ApprovalRules;
   readonly pricing: { table: PricingTable; source: string; problems: string[]; };
   readonly pricingTable: () => PricingTable;
-  /** How a model id is read (name, Bedrock's form, alias): one reader over every adapter. */
+  /** How a model id is read (name, Bedrock's form): one reader over every adapter. */
   readonly readModel: ModelReader;
   readonly attachments: AttachmentStore;
   readonly artifacts: ArtifactStore;

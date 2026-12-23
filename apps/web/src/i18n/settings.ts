@@ -143,7 +143,7 @@ export const settings = msgs({
   kindShadowRunner: { ja: "並走: {runner}", en: "Parallel run: {runner}" },
   backToCommon: { ja: "共通に戻す", en: "Back to common" },
   taskModel: { ja: "Task ごとの実装", en: "Each Task's implementation" },
-  taskModelTitle: { ja: "/pbi-complete の Task ごとの実装を動かすモデル。選んだ id がそのまま使われ、CLI の別名の行き先をその id に固定する。別名を出せない id と、「実装」のランナーが claude でないときは使われず、始まった Task の記録にそう出る。『共通に戻す』と『実装』のランナーを変えたときは一緒に消える", en: "The model that runs each Task's implementation in /pbi-complete. The chosen id is used as it is and the CLI's alias is pinned to it. An id without an alias, or an Implementation runner other than claude, is not used and the started Task's record says so. It is removed together with \"Back to common\" and when the Implement runner changes" },
+  taskModelTitle: { ja: "/pbi-complete の Task ごとの実装を動かすモデル。選んだ id がそのまま使われる。「実装」のランナーが claude でないときは使われず、始まった Task の記録にそう出る。『共通に戻す』と『実装』のランナーを変えたときは一緒に消える", en: "The model that runs each Task's implementation in /pbi-complete. The chosen id is used as it is. With an Implementation runner other than claude it is not used and the started Task's record says so. It is removed together with \"Back to common\" and when the Implement runner changes" },
   taskModelHere: { ja: "Task ごとの実装: この会話で", en: "Each Task: in this conversation" },
   taskModelHereOption: { ja: "Task ごとの実装: この会話で（サブエージェントなし）", en: "Each Task: in this conversation (no subagent)" },
   taskModelChoice: { ja: "Task ごとの実装: {label} のサブエージェント", en: "Each Task: a {label} subagent" },

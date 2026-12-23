@@ -9,13 +9,14 @@ the OpenAI subscription). It is a choice the user makes on the settings screen, 
   its own login. Only a runner whose adapter can name a model by its Bedrock id (`bedrockModel`) can be switched: Claude and Codex;
   an ADK / AG-UI runner cannot.
 - How an id is read (its name without the region and vendor prefix such as `global.`, `jp.`, `anthropic.`, `openai.`, whether it
-  was written in its Bedrock form, and the Claude alias it belongs to) is known only by the adapter's `readModel`. The Bedrock
-  list keeps an id that is already in a Bedrock form as it is, so a `jp.` id is never turned into another one. For a Claude
-  task whose subagents are given a model, the adapter pins the alias of that model (`ANTHROPIC_DEFAULT_<ALIAS>_MODEL`) to
-  the full id chosen, and does not use the setting that moves every subagent of the task.
-- On Bedrock the default target of a Claude alias is an older model version, so the per-Task model of an implementation Task
-  is not left to the alias: the saved id is kept as it is, and the alias is pinned to it at every start and every resume of that
-  Task. An id whose alias cannot be read, or an implementation that does not run on Claude, is not used; the Task's record says so.
+  was written in its Bedrock form) is known only by the adapter's `readModel`. The Bedrock
+  list keeps an id that is already in a Bedrock form as it is, so a `jp.` id is never turned into another one.
+- The per-Task model of a Claude implementation Task goes to the CLI as a subagent definition (`--agents`) that carries the
+  saved id as it is written, at every start and every resume of that Task, and the prompt names the definition; the setting
+  that moves every subagent of the task is not used for it. No model alias is involved: on Bedrock the default target of an
+  alias is an older model version, a subagent asked for an alias of the parent's own family runs on the parent's model (a
+  `jp.` choice under a `global.` parent of the same model), and an `env` entry of a settings file overrides the variable
+  that pins an alias. An implementation that does not run on Claude does not use the model; the Task's record says so.
 - Only the region is saved. There is no field for a key, a profile or a token, and none is read.
 - It takes effect for the tasks that start after the change; a running task keeps what it started with. A session is not
   meant to be resumed across the two without starting over.
