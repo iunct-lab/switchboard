@@ -254,8 +254,18 @@ export function configShapeError(json: unknown): string | null {
   return null;
 }
 
-/** The Story Points scale, owned by the kit (not by a repository's config). */
-export const STORY_POINTS: readonly number[] = [1, 2, 3, 5, 8, 13];
+/**
+ * The Story Points scale, owned by the kit (not by a repository's config): the Fibonacci numbers, with no ceiling.
+ * The list ends where integers stop being exact, which is not a limit of the work.
+ */
+export const STORY_POINTS: readonly number[] = (() => {
+  const points = [1, 2];
+  for (let next = 3; next <= Number.MAX_SAFE_INTEGER; next = points.at(-1)! + points.at(-2)!) points.push(next);
+  return points;
+})();
+
+/** The scale as a message writes it (the list itself is too long to print). */
+export const STORY_POINTS_TEXT = "1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし）";
 
 /** The kit's template of `ops.config.json`: the choices a workspace kept in the app without its own file is checked with. */
 export const TEMPLATE_CONFIG = join(import.meta.dir, "../template/ops.config.json");

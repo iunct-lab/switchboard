@@ -107,13 +107,15 @@ describe("fieldChoice", () => {
     expect(fieldChoice(withPhase, "Status", "Ready")).toBe("Ready");
     expect(fieldChoice(withPhase, "Story Points", "5")).toBe(5);
     expect(fieldChoice(withPhase, "Story Points", 8)).toBe(8);
+    expect(fieldChoice(withPhase, "Story Points", "21")).toBe(21);
   });
 
   test("a value no choice matches is refused with the choices; a field without choices and null pass as they are", () => {
     for (const [name, value, msg] of [
       ["Status", "Doing", "'Status' に選択肢 'Doing' がありません: Backlog / Ready / In progress / In review / Done"],
-      ["Story Points", "4", "'Story Points' に選択肢 '4' がありません: 1 / 2 / 3 / 5 / 8 / 13"],
-      ["Story Points", "", "'Story Points' に選択肢 '' がありません: 1 / 2 / 3 / 5 / 8 / 13"],
+      ["Story Points", "4", "'Story Points' に選択肢 '4' がありません: 1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし）"],
+      ["Story Points", "", "'Story Points' に選択肢 '' がありません: 1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし）"],
+      ["Story Points", "20", "'Story Points' に選択肢 '20' がありません: 1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし）"],
       ["Priority", "P9", "'Priority' に選択肢 'P9' がありません: P0 / P1 / P2 / P3"],
     ] as const) {
       expect(() => fieldChoice(withPhase, name, value)).toThrow(new UsageError(msg));

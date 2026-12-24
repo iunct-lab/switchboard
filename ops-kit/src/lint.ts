@@ -1,4 +1,4 @@
-import { projectOf, sectionName, STORY_POINTS, type OpsConfig, type Section } from "./config.ts";
+import { projectOf, sectionName, STORY_POINTS, STORY_POINTS_TEXT, type OpsConfig, type Section } from "./config.ts";
 import { GhError, repoOf, type GhClient } from "./gh.ts";
 import { projectFragment, selectProject } from "./set.ts";
 import type { StoredRecords } from "./backlog-client.ts";
@@ -258,7 +258,7 @@ export async function lint(gh: GhClient, cfg: OpsConfig, opts: { withProject?: b
   const noteReleased = (row: Row, body: string) => {
     for (const k of releasePrereqs(body)) released.set(k, [...(released.get(k) ?? []), row.number]);
   };
-  const points = STORY_POINTS.join(" / ");
+  const points = STORY_POINTS_TEXT;
   const isPoint = (n: number) => STORY_POINTS.includes(n);
 
   const origin = cfg.sections.origin;

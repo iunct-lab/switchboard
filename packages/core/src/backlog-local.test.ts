@@ -258,7 +258,7 @@ test("close reason: closed with a reason is that reason, without one COMPLETED, 
   }
 });
 
-/** A local workspace with the kit's example config that uses Phase (Priority, Phase 0 / 1; Story Points are the kit's scale 1 2 3 5 8 13, not the fixture's list; Milestone `^Phase \\d+ — `). This repository's own config has no Phase. */
+/** A local workspace with the kit's example config that uses Phase (Priority, Phase 0 / 1; Story Points are the kit's Fibonacci scale, not the fixture's list; Milestone `^Phase \\d+ — `). This repository's own config has no Phase. */
 async function configured(t: Awaited<ReturnType<typeof boot>>, name = "configured") {
   const ws = await t.local(name);
   copyFileSync(join(import.meta.dir, "../../../ops-kit/fixtures/config-with-phase.json"), join(ws.path, "ops.config.json"));
@@ -284,11 +284,12 @@ test("local fields take the choices of ops.config.json", async () => {
   expect((await fetch(`${t.base}/api/backlog/2?workspaceId=${ws.id}`)).status).toBe(404);
   // a value taken off passes
   expect((await t.send("PATCH", "/api/backlog/1", { workspaceId: ws.id, fields: { Phase: null } })).status).toBe(202);
-  // the kit owns the Story Points scale: 13 passes even when the config still lists its own `storyPoints`
+  // the kit owns the Story Points scale: 21 passes even when the config still lists its own `storyPoints`
   const cfgPath = join(ws.path, "ops.config.json");
   writeFileSync(cfgPath, JSON.stringify({ ...JSON.parse(readFileSync(cfgPath, "utf8")), storyPoints: [1, 2, 3, 5, 8] }));
-  expect((await t.send("PATCH", "/api/backlog/1", { workspaceId: ws.id, fields: { "Story Points": 13 } })).status).toBe(202);
-  expect((await t.send("PATCH", "/api/backlog/1", { workspaceId: ws.id, fields: { "Story Points": 21 } })).status).toBe(422);
+  expect((await t.send("PATCH", "/api/backlog/1", { workspaceId: ws.id, fields: { "Story Points": 21 } })).status).toBe(202);
+  expect((await t.send("PATCH", "/api/backlog/1", { workspaceId: ws.id, fields: { "Story Points": 20 } })).status).toBe(422);
+  expect((await t.view(ws, 1)).fields?.["Story Points"]).toBe(21);
   expect((await t.send("PATCH", "/api/backlog/1", { workspaceId: ws.id, fields: { "Story Points": 3 } })).status).toBe(202);
   // the marks of `fields.kernel` are fields with choices of the config: a choice passes, a value outside it is 422, and the Project's definitions list them
   const kernelCfg = { ...JSON.parse(readFileSync(cfgPath, "utf8")), fields: { priority: ["P0", "P1"], kernel: { Problem: ["明確", "曖昧", "不明"] } } };

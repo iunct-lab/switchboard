@@ -45,7 +45,7 @@ const sourcePath = (() => {
 })();
 
 /** `cleansAfter`: the promotion after which the first release is removed (null = the cleaning never runs). */
-function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteStatus?: number; login?: string; models?: string[]; refuseAfterPrune?: boolean; silent?: boolean; limit?: boolean } = {}) {
+function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteStatus?: number; login?: string; models?: string[]; refuseAfterPrune?: boolean; silent?: boolean; limit?: boolean; settingsStatus?: number } = {}) {
   const cleansAfter = over.cleansAfter === undefined ? 2 : over.cleansAfter;
   const ran: Array<{ argv: string[]; env: Record<string, string> }> = [];
   const spawned: Array<{ env: Record<string, string>; killed: boolean }> = [];
@@ -58,6 +58,7 @@ function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteSta
   // the daemon's Tasks: id -> events (seq, ev). A turn is a Bash call, its result and the end of the turn.
   const tasks = new Map<string, Array<{ seq: number; ev: Record<string, unknown> }>>();
   const taskCalls: string[] = [];
+  const settingsPatches: unknown[] = [];
   const turn = (id: string) => {
     const evs = tasks.get(id)!;
     if (over.silent) return;
@@ -77,7 +78,14 @@ function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteSta
       }
       if (path === "/api/health") return Response.json({ ok: true, runners: [{ id: "claude", available: true, login: over.login ?? "ok", models: (over.models ?? ["claude-sonnet-x", "claude-haiku-x", "claude-haiku-y"]).map((value) => ({ value })) }] });
       const t = /^\/api\/tasks\/([^/?]+)(\/[a-z]+)?(?:\?after=(\d+))?$/.exec(path);
+      if (path === "/api/settings" && init?.method === "PATCH") {
+        events.push("settings");
+        settingsPatches.push(await bodyOf(init));
+        if (over.settingsStatus) return Response.json({ error: "bad settings" }, { status: over.settingsStatus });
+        return Response.json({});
+      }
       if (path === "/api/tasks" && init?.method === "POST") {
+        events.push("task");
         const b = await bodyOf(init) as { model?: string; cwd?: string };
         taskCalls.push(`start ${b.model}`);
         tasks.set("t1", []);
@@ -158,7 +166,7 @@ function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteSta
     },
     userHome: "/home/the-user",
   };
-  return { d, ran, spawned, events, homes, taskCalls };
+  return { d, ran, spawned, events, homes, taskCalls, settingsPatches };
 }
 
 test("the steps run in order and the last line is the result", async () => {
@@ -166,7 +174,7 @@ test("the steps run in order and the last line is the result", async () => {
   const log: string[] = [];
   const r = await checkRelease({ tag: "v1.2.3", repo: "o/n", log: (l) => log.push(l) }, d);
   expect(r.reason).toBeNull();
-  expect(events).toEqual(["install", `promote v1.2.4 ${fakeSha(1)}`, `promote v1.2.5 ${fakeSha(2)}`, "rollback"]);
+  expect(events).toEqual(["install", "settings", "task", `promote v1.2.4 ${fakeSha(1)}`, `promote v1.2.5 ${fakeSha(2)}`, "rollback"]);
   expect(r.steps.map((s) => s.split(":")[0])).toEqual(["fetched o/n v1.2.3 (aaaaaaa)", "serving it as Latest from a fake Releases API", "tarball unpacked", "install", "a Claude Task is started and gets a Bash through", "promote the same tarball under the next tag until the first release is cleaned away", "cleaning", "the Task is resumed after the cleaning and gets a Bash through", "the Task is forked after the cleaning and the fork gets a Bash through", "rollback to the previous release", "the Task is resumed after the rollback and gets a Bash through"]);
   // the cheap model is the first with haiku in its value; the fork is made from the turn that ended ok (the resume's: seq 6) and then sent to
   expect(taskCalls).toEqual(["start claude-haiku-x", "resume", "fork 6", "send t2", "resume"]);
@@ -174,6 +182,22 @@ test("the steps run in order and the last line is the result", async () => {
   expect(resultLine(r)).toBe(`[release-check] pass v1.2.3 ${sha}`);
   expect(spawned.map((s) => s.killed)).toEqual([true]);
   expect(existsSync(homes[0]!)).toBe(false);
+});
+
+test("the check's daemon has judging and grading turned off before the first Task", async () => {
+  const { d, events, settingsPatches } = deps();
+  await checkRelease({ tag: "v1.2.3", repo: "o/n" }, d);
+  expect(settingsPatches).toEqual([{ judge: { enabled: false }, evals: { judge: { enabled: false } } }]);
+  expect(events.filter((e) => e === "settings" || e === "task")).toEqual(["settings", "task"]);
+});
+
+test("a refused change of those settings is a fail and no Task is started", async () => {
+  const { d, taskCalls } = deps({ settingsStatus: 400 });
+  const r = await checkRelease({ tag: "v1.2.3", repo: "o/n" }, d);
+  expect([r.ok, r.undecided ?? null]).toEqual([false, null]);
+  expect(r.reason).toBe("the settings that turn judging off were refused: PATCH /api/settings answered 400");
+  expect(r.detail).toBe("bad settings");
+  expect(taskCalls).toEqual([]);
 });
 
 test("a release left after the cap of promotions is a fail", async () => {

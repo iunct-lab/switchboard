@@ -43,12 +43,12 @@ body:
       placeholder: "#1（要望のどの部分か）"
     validations:
       required: true
-  - type: dropdown
+  - type: input
     id: story_points
     attributes:
       label: Story Points
-      description: 尺度と付け方は `issue-workflow` の「### Story Points」。作成後に `ops-kit backlog set <num> "Story Points" <N>`（数字だけ）で Project にも入れる。
-      options: ["1", "2", "3", "5", "8", "13"]
+      description: フィボナッチ数、上限なし。尺度と付け方は `issue-workflow` の「### Story Points」。作成後に `ops-kit backlog set <num> "Story Points" <N>`（数字だけ）で Project にも入れる。
+      placeholder: "5"
     validations:
       required: true
   - type: markdown

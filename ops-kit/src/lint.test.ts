@@ -64,12 +64,13 @@ describe("lint", () => {
     expect(await lines("sp-mismatch")).toEqual([
       "#10: Story Points が本文（3）と Project（5）で違う",
       '#12: Project の Story Points が未設定（set 12 "Story Points" 3）',
-      "#13: Project の Story Points が 1 / 2 / 3 / 5 / 8 / 13 以外（4）",
+      "#13: Project の Story Points が 1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし） 以外（4）",
       "violations: 3  warnings: 0  (api errors: 0)",
     ]);
   });
 
-  test("lint: story points up to 13 — 13 passes in the body and the Project even under a config that still lists 1 to 8, 21 is only 'not one of the set'", async () => {
+  test("lint: story points have no ceiling — 21, 34 and 55 pass in the body and the Project even under a config that still lists 1 to 8, a number outside the Fibonacci numbers does not", async () => {
+    const scale = "1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし）";
     const run = async (body: number, project: number) => {
       const raw = JSON.parse(readFileSync(join(fixtures, "lint", "sp-13.json"), "utf8"));
       const [a] = raw.repository.issues.nodes;
@@ -79,12 +80,14 @@ describe("lint", () => {
       const { violations } = await lint(fakeGh([() => raw]), cfg, { sleep: noSleep });
       return formatLint(violations);
     };
-    expect(await run(13, 13)).toEqual(["violations: 0  warnings: 0  (api errors: 0)"]);
-    expect(await run(21, 21)).toEqual([
-      "#10: Story Points は 1 / 2 / 3 / 5 / 8 / 13 のどれか（本文: 21）",
-      "#10: Project の Story Points が 1 / 2 / 3 / 5 / 8 / 13 以外（21）",
-      "violations: 2  warnings: 0  (api errors: 0)",
-    ]);
+    for (const sp of [13, 21, 34, 55]) expect(await run(sp, sp)).toEqual(["violations: 0  warnings: 0  (api errors: 0)"]);
+    for (const sp of [4, 14, 20, 0]) {
+      expect(await run(sp, sp)).toEqual([
+        `#10: Story Points は ${scale} のどれか（本文: ${sp}）`,
+        `#10: Project の Story Points が ${scale} 以外（${sp}）`,
+        "violations: 2  warnings: 0  (api errors: 0)",
+      ]);
+    }
   });
 
   test("lint: priority — a PBI without a Priority, or with one outside the config, is a violation with how to set it; a request or a Task without one is not", async () => {
@@ -132,8 +135,8 @@ describe("lint", () => {
   test("lint: sp-13 — a body / Project mismatch, not in the set, missing in the body", async () => {
     expect(await lines("sp-13")).toEqual([
       "#10: Story Points が本文（13）と Project（8）で違う",
-      "#12: Story Points は 1 / 2 / 3 / 5 / 8 / 13 のどれか（本文: 4）",
-      "#12: Project の Story Points が 1 / 2 / 3 / 5 / 8 / 13 以外（4）",
+      "#12: Story Points は 1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし） のどれか（本文: 4）",
+      "#12: Project の Story Points が 1 / 2 / 3 / 5 / 8 / 13 / 21 …（フィボナッチ数。上限なし） 以外（4）",
       "#13: PBI 本文に `**Story Points**: N` が無い",
       "violations: 4  warnings: 0  (api errors: 0)",
     ]);

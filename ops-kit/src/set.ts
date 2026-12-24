@@ -1,5 +1,5 @@
 import { STATUS_OPTIONS } from "./bootstrap.ts";
-import { projectOf, STORY_POINTS, type OpsConfig } from "./config.ts";
+import { projectOf, STORY_POINTS, STORY_POINTS_TEXT, type OpsConfig } from "./config.ts";
 import { repoOf, type GhClient } from "./gh.ts";
 
 /** A mistake in what was asked (unknown field or choice, a value of the wrong type): exit 1, nothing written. */
@@ -60,7 +60,7 @@ export function fieldChoice(cfg: OpsConfig, name: string, value: string | number
   const exact = hits.find((o) => o === given);
   if (exact !== undefined) return exact;
   if (hits.length === 1) return hits[0]!;
-  throw new UsageError(`'${name}' に選択肢 '${value}' がありません: ${options.join(" / ")}`);
+  throw new UsageError(`'${name}' に選択肢 '${value}' がありません: ${options === STORY_POINTS ? STORY_POINTS_TEXT : options.join(" / ")}`);
 }
 
 /** The value part of updateProjectV2ItemFieldValue for a field of this type, after checking the value fits it. */
