@@ -31,9 +31,12 @@ describe("config", () => {
     }
   });
 
-  test("story points belong to the kit — a config that still has storyPoints loads and the kit's scale is 1 to 13", () => {
+  test("story points belong to the kit — a config that still has storyPoints loads and the kit's scale is the Fibonacci numbers with no ceiling", () => {
     expect(withPhase().storyPoints).toEqual([1, 2, 3, 5, 8]);
-    expect(STORY_POINTS).toEqual([1, 2, 3, 5, 8, 13]);
+    expect(STORY_POINTS.slice(0, 10)).toEqual([1, 2, 3, 5, 8, 13, 21, 34, 55, 89]);
+    expect(STORY_POINTS.every((n, i) => i < 2 || n === STORY_POINTS[i - 1]! + STORY_POINTS[i - 2]!)).toBe(true);
+    // the list ends only where integers stop being exact
+    expect(STORY_POINTS.at(-1)! + STORY_POINTS.at(-2)!).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
     expect(defaultConfig().storyPoints).toBeUndefined();
   });
 

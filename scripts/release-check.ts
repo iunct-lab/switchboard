@@ -237,6 +237,12 @@ async function call(c: Ctx, method: string, path: string, body?: unknown): Promi
 
 interface Ev { seq: number; ev: { t: string; [k: string]: unknown } }
 
+/** Turn the judging of an ended turn and its grading off: both call Codex, the check reads neither, and their usage goes away with the temporary database. */
+async function stopJudging(c: Ctx): Promise<void> {
+  const r = await call(c, "PATCH", "/api/settings", { judge: { enabled: false }, evals: { judge: { enabled: false } } });
+  if (r.status !== 200) throw new Detailed(`the settings that turn judging off were refused: PATCH /api/settings answered ${r.status}`, String(r.json?.error ?? JSON.stringify(r.json)));
+}
+
 /** The model of the Tasks, and a runner that can take them (otherwise: judged nothing). */
 async function pickModel(c: Ctx): Promise<string> {
   if (c.model) return c.model;
@@ -348,6 +354,7 @@ export function stepsOf(): Step[] {
         const s = await status(c);
         if (s.current !== c.publicSha) throw new Detailed(`the install does not run the public tag's commit`, `the install runs ${s.current ?? "nothing"}, not ${c.publicSha}`);
         c.first = s.current;
+        await stopJudging(c);
       },
     },
     { name: "a Claude Task is started and gets a Bash through", run: (c) => bashOnce(c, "start") },
