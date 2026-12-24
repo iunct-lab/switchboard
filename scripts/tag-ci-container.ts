@@ -2,8 +2,9 @@
  * The container's two E2E scripts (container/e2e.sh, container/e2e-release.sh) as part of the tag's CI (scripts/tag-ci.ts).
  * They need docker, and were not measured under the rootless docker the ci build of `sb-offload --ci` starts for the steps, so they
  * are not steps of scripts/ci.ts: each runs by itself in an `sb-offload --size medium '<command>'` build
- * from the tag's tree, and a script that exits non-zero fails the tag. Where there is no `sb-offload` (`--local`, a host
- * without it) they are not run, and the Release says so in one line; that is no fail either. They are Switchboard's own scripts:
+ * from the tag's tree, and a script that exits non-zero fails the tag. A host whose offload.json says `use: false` runs them this way
+ * only with `"containerE2E": "offload"` in that file. Where there is no build to run them in (`--local`, no `sb-offload`,
+ * `use: false` without that key) they are not run, and the Release says so in one line; that is no fail either. They are Switchboard's own scripts:
  * a run for another repository (`--repo`) does not run or mention them. The script's own code is the build log's
  * `sb-offload: exit N` line: 0 is a pass even when sb-offload itself ended non-zero after it. A build that ended without that
  * line (no free build, an upload that failed, a stopped build) did not judge that script: when nothing else of the tag failed, the tag
@@ -50,7 +51,7 @@ export function failLines(output: string, code: number): string[] {
 export async function runContainerE2E(dir: string, d: { offload?: Offload; self?: boolean; log: (l: string) => void }): Promise<ContainerE2E> {
   if (!d.self) return { ran: false, fails: [], note: "" };
   if (!existsSync(join(dir, CONTAINER_E2E[0]))) return { ran: false, fails: [], note: `コンテナの E2E: 回していない（このタグに ${CONTAINER_E2E[0]} が無い）` };
-  if (!d.offload?.exec) return { ran: false, fails: [], note: "コンテナの E2E: 回していない（外のビルドを使えない: sb-offload が無いか、offload.json が use: false）" };
+  if (!d.offload?.exec) return { ran: false, fails: [], note: "コンテナの E2E: 回していない（外のビルドを使えない: sb-offload が無いか、offload.json が use: false で containerE2E が無い）" };
   const fails: ContainerE2E["fails"] = [];
   const unjudged: { name: string; code: number; output: string }[] = [];
   d.log(`コンテナの E2E を始める（${new Date().toISOString()}）`);

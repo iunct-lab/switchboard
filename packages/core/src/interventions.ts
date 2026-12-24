@@ -315,6 +315,15 @@ export function summarizeInterventions(items: Intervention[], unknown: Intervent
   // PBIs an uncounted Issue points to but that are not stored at all: whether they are done is not known, in any window
   const missingPbis = new Set(unknown.flatMap((u) => (u.pbi !== undefined && !stateOf.has(`${lookup.repository(u.workspaceId)}#${u.pbi}`) ? [`${lookup.repository(u.workspaceId)}#${u.pbi}`] : [])));
 
+  // when each Task and each Issue was stepped in on, read once: a stop looks up its own instead of going through every intervention
+  const atsOfTask = new Map<string | null, number[]>();
+  const atsOfIssue = new Map<string, number[]>();
+  const issueKey = (wsId: string | null, issue: number) => JSON.stringify([wsId, issue]);
+  const put = <K,>(m: Map<K, number[]>, k: K, at: number) => void (m.get(k)?.push(at) ?? m.set(k, [at]));
+  for (const i of items) {
+    put(atsOfTask, i.taskId, i.at);
+    if (i.issue !== null) put(atsOfIssue, issueKey(i.workspaceId, i.issue), i.at);
+  }
   const window = (days: 7 | 30, from: number, to: number): InterventionWindow => {
     const inside = (t: number) => t >= from && t < to;
     const mine = items.filter((i) => inside(i.at));
@@ -347,7 +356,13 @@ export function summarizeInterventions(items: Intervention[], unknown: Intervent
       done: { pbis: sections.done.size, interventions: sum(sections.done) },
       completed: { pbis: known.length, perPbi: known.length ? total / known.length : null, unknownPbis: closedHere.length - known.length + unplaced.length + missingPbis.size },
       reasons: [...reasons].map(([reason, ss]): InterventionReason => {
-        const notAuto = (s: (typeof ss)[number]) => s.last.state === "exhausted" || s.last.state === "waiting" || items.some((i) => i.at >= s.began && (s.last.state === "resolved" ? i.at <= s.last.at : true) && (i.taskId === s.last.work.taskId || (s.last.work.issue !== null && i.issue === s.last.work.issue && i.workspaceId === s.last.work.workspaceId)));
+        // stepped in on since it began (until it was resolved), on its Task or its Issue
+        const notAuto = (s: (typeof ss)[number]) => {
+          if (s.last.state === "exhausted" || s.last.state === "waiting") return true;
+          const w = s.last.work;
+          const during = (at: number) => at >= s.began && (s.last.state === "resolved" ? at <= s.last.at : true);
+          return !!atsOfTask.get(w.taskId)?.some(during) || (w.issue !== null && !!atsOfIssue.get(issueKey(w.workspaceId, w.issue))?.some(during));
+        };
         return {
           reason, count: ss.length, notAutoResumed: ss.filter(notAuto).length,
           evidence: [...ss].sort((a, b) => b.began - a.began).slice(0, EVIDENCE).map((s) => {

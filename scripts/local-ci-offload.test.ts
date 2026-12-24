@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ciScript, hostOffload, offloadSettingPath, stepsOf } from "./local-ci-offload";
+import { ciScript, containerE2EOffload, hostOffload, offloadSettingPath, stepsOf } from "./local-ci-offload";
 import { pinsOffload } from "./bump-host-pins";
 import { parseBuild, setupFailure } from "./local-ci";
 
@@ -211,5 +211,32 @@ describe("offload setting", () => {
     for (const bad of ["not json", "[]", "{}", '{ "use": "no" }']) {
       await withHome(bad, () => expect(() => hostOffload()).toThrow(offloadSettingPath(process.env.HOME!)));
     }
+  });
+
+  test("offload setting: containerE2E offload gives the E2E its build under use false, and the steps still get none", async () => {
+    await withHome('{ "use": false, "containerE2E": "offload" }', () => {
+      expect(containerE2EOffload()?.exec).toBeDefined();
+      expect(hostOffload()).toBeUndefined();
+    });
+  });
+
+  test("offload setting: no file or no containerE2E gives the E2E no build of its own", async () => {
+    for (const setting of [undefined, '{ "use": false }', '{ "use": true }']) {
+      await withHome(setting, () => expect(containerE2EOffload()).toBeUndefined());
+    }
+  });
+
+  test("offload setting: a containerE2E other than offload throws with the file's path", async () => {
+    for (const value of ['"host"', "true", "null"]) {
+      await withHome(`{ "use": false, "containerE2E": ${value} }`, () => expect(() => containerE2EOffload()).toThrow(offloadSettingPath(process.env.HOME!)));
+    }
+  });
+
+  test("offload setting: without sb-offload on PATH the file is not read for the E2E either, so a broken one stops nothing", async () => {
+    await withHome("not json", () => {
+      process.env.PATH = "/nonexistent";
+      expect(hostOffload()).toBeUndefined();
+      expect(containerE2EOffload()).toBeUndefined();
+    });
   });
 });

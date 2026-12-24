@@ -21,12 +21,12 @@
  * newest tag's fail is at the same step and lines as the result marked before it (markedFailBefore): the first fail, a fail at
  * another step, or one after a pass only prints the request's text to stderr on every run (the scheduled Task reports it as its
  * stop). A request filed or commented prints `要望: <#N|localId>（分類: <class>）` on stderr (classifyCause).
- * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they start together with a CI build this run starts (not after it; they use neither its result nor its changes to the tree), one after the other between themselves, so a tag takes the longer of the two; when that CI build could not start, the running E2E is waited for and its result dropped; after a build an earlier run left, they start once its result is read (a record that cannot be read starts no build); the start and end of each print a timestamp on stderr. They are not steps of the CI (not measured under the rootless docker the ci build starts for the steps), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Without `sb-offload` (or `--local`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
+ * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they start together with a CI build this run starts (not after it; they use neither its result nor its changes to the tree), one after the other between themselves, so a tag takes the longer of the two; when that CI build could not start, the running E2E is waited for and its result dropped; after a build an earlier run left, they start once its result is read (a record that cannot be read starts no build); the start and end of each print a timestamp on stderr. They are not steps of the CI (not measured under the rootless docker the ci build starts for the steps), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Where the CI's steps run on the host because of `use: false`, `"containerE2E": "offload"` in the same file still runs them in their builds (`deps.e2eOffload`). Without `sb-offload` (or `--local`, or `use: false` with no `containerE2E`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
  * Where it runs (the same choice as local-ci's): where `sb-offload` is on PATH (`deps.offload`) every step of the CI, perf included,
  * runs in one build off the host (`runCheckout`), so no heavy slot is held; the compared tag goes to that build as a tar of
  * `git archive` (`--base-tree`: the build has no history and no GitHub credentials), and perf is judged against the
  * `offload` ceilings. `--local`, a host without `sb-offload`, or a host whose `~/.config/switchboard/offload.json` says `{ "use": false }`, runs every step here inside the slot against the `local`
- * ceilings (with `use: false` the container's E2E do not run either, as without `sb-offload`: one line says so). The fetch, the Releases, the requests and the records stay on the host either way (docs/design/releases-and-rescue.md).
+ * ceilings (the container's E2E then run only with `"containerE2E": "offload"`, see above). The fetch, the Releases, the requests and the records stay on the host either way (docs/design/releases-and-rescue.md).
  * A build's id is written to `~/.cache/switchboard.tag-ci-pending/<owner>_<name>-<tag>.json` once it has started and removed after the mark is written: a run
  * that is gone (the daemon restarted, the host stopped) leaves the result to the next run, which reads it before running the tag, writes the mark and starts no
  * CI build (the container's E2E keep no such record: they run again). A record of another commit (the tag moved) is not used and the build's own record replaces it; one whose build's log is gone (kept 7 days) is removed; either way the tag runs again. Nothing picks it up at the daemon's start.
@@ -72,7 +72,7 @@ import { must, repairReleases, withReleaseLock } from "./release-tag.ts";
 import { knownLines, readKnownFailures, subtractKnown, type Subtracted } from "./known-failures.ts";
 import { workspaceSettingsOf } from "./workspace-settings.ts";
 import { imageRootFor, isPerfStep, remoteRepo, runCheckout, selectTests, step, stepEnv, TargetError, type Deps } from "./local-ci.ts";
-import { BUILD_LOG_KEEP_MS, buildSpoke, hostOffload, type Offload } from "./local-ci-offload.ts";
+import { BUILD_LOG_KEEP_MS, buildSpoke, containerE2EOffload, hostOffload, type Offload } from "./local-ci-offload.ts";
 import { runContainerE2E } from "./tag-ci-container.ts";
 import { durationOver, notStartedLines, stepSeconds } from "./local-ci-notes.ts";
 import { reuseHours } from "./offload-record.ts";
@@ -270,6 +270,8 @@ export interface TagCiDeps extends Omit<Deps, "sh" | "slot"> {
   onSkip?: (tag: string, missing: string[]) => void;
   /** Given for Switchboard itself only: run the container's E2E (scripts/tag-ci-container.ts). */
   containerE2E?: true;
+  /** The build the container's E2E run in instead of `offload` (offload.json's `containerE2E`); absent = the same as the CI's steps. */
+  e2eOffload?: Offload;
   /** With SWITCHBOARD_FIXTURES given, run first: syncs the recordings folder with its branch (Switchboard itself only). Throws on a failure. */
   sync?: () => Promise<void>;
   /** Creates the Releases missing from the newest tags and returns their names (release-tag.ts's repairReleases). */
@@ -411,10 +413,10 @@ async function runTag(tag: string, before: string | undefined, sha: string, repo
     const prior = d.offload ? readTagPending(cache, repo, tag) : undefined;
     let run: Awaited<ReturnType<typeof runCheckout>> | undefined;
     // the container's E2E start with a CI build started here, not after it: they use neither its result nor its tree's changes (both read `dir` as it is
-    // after the worktree is added), so a run takes the longer of the two. Started once; a result no early exit below reads is still awaited in `finally`.
+    // after the worktree is added; with the steps on the host, `dir` is packed while they run in it, without what git ignores), so a run takes the longer of the two. Started once; a result no early exit below reads is still awaited in `finally`.
     // A build left by an earlier run is read first (a record that cannot be read starts no build), so there the E2E start where their result is read
     const startE2E = () => {
-      e2e ??= runContainerE2E(dir, { ...d, self: d.containerE2E });
+      e2e ??= runContainerE2E(dir, { ...d, offload: d.e2eOffload ?? d.offload, self: d.containerE2E });
       // a rejection is read where the result is used; until then (or never, on an early exit) it must not be unhandled
       e2e.catch(() => undefined);
     };
@@ -1139,10 +1141,11 @@ if (import.meta.main) {
   const onPerfStreak = (tag: string, sha: string, keys: string[], lines: string[], earlier: PerfRun[], newest: boolean) =>
     perfStreakFollow(tag, sha, keys, lines, { sh, log, file, comment: commentRequest, close: closeRequest, open: openRequests, text: requestText, print: log }, undefined, earlier, newest);
   const offload = offloadFor(a.local);
+  const e2eOffload = !a.local && self ? containerE2EOffload() : undefined;
   // asked after the walk's fetch of the tags (a tag made since the job was asked for is in the list by then), once
   let followed: Promise<boolean> | undefined;
   const follows = () => (followed ??= judgesNewest(a.sha, t.root, sh));
-  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: (e) => report(e, true), onSkip, repair, ...(self ? { sync, onPerfStreak, containerE2E: true as const } : {}), ...(offload ? { offload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn, exit) => withHeavySlot(name, fn, { exitOf: exit }) }, t.repo, t.root);
+  const entries = await tagCi({ sh, step, log, ...(a.sha ? { sha: a.sha, follows } : {}), onNewest: (e) => report(e, true), onSkip, repair, ...(self ? { sync, onPerfStreak, containerE2E: true as const } : {}), ...(offload ? { offload } : {}), ...(e2eOffload ? { e2eOffload } : {}), ...imageRootFor(t.root, join(import.meta.dir, "..")), workspace: (root) => workspaceSettingsOf(root), slot: (name, fn, exit) => withHeavySlot(name, fn, { exitOf: exit }) }, t.repo, t.root);
   console.log(JSON.stringify(entries));
   writeJobResult(process.env.J, entries, log);
   if (await follows()) await report(entries);

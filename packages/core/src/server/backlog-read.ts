@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { Backlog, BacklogItem, Task, Workspace } from "@switchboard/protocol";
+import { askBlock } from "../asks.ts";
 import { type StoredBacklog, BacklogSync } from "../backlog-sync.ts";
 import { type FlowWorkspace, FlowCache, flowScope, flowView } from "../flow.ts";
 import { enablingOf } from "../backlog-enable.ts";
@@ -85,6 +86,8 @@ export const withActive = (sc: Pick<ServerContext, "db" | "activeStageTask" | "m
         creatorTaskId: i.createdBy !== null && flying.has(i.createdBy) ? i.createdBy : null,
         activeTaskId: sc.activeStageTask(i.workspaceId, i.number)?.id ?? null,
         mockups: i.mockupTask ? sc.mockupsOf(i.mockupTask) : [],
+        // here, so a question's card does not read the whole asks list for them
+        decision: i.decision && { ...i.decision, mockups: askBlock(i.decision.body, sc.mockupsOf).mockups },
       };
       return { ...item, replyWaiting: isReplyWaiting(item) };
     }),

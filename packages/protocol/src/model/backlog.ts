@@ -162,9 +162,10 @@ export const BacklogItem = z.object({
   estimate: BacklogEstimate.nullable(),
   /**
    * The open question of a needs-decision item; always null until then. `issue` = the Issue it is asked on: the item
-   * itself, or an open Task of an in-progress PBI — the answer is written there.
+   * itself, or an open Task of an in-progress PBI — the answer is written there. `mockups`: the screen mockups of the
+   * Task the question's `**画面イメージ**:` names, as a question's `mockups` on the asks list; absent until the daemon adds them.
    */
-  decision: z.object({ body: z.string(), at: z.string(), issue: z.number() }).nullable(),
+  decision: z.object({ body: z.string(), at: z.string(), issue: z.number(), mockups: z.array(Artifact).optional() }).nullable(),
   /** The newest `## 回答` on an in-progress PBI or its Tasks, or on a Ready PBI itself; null for the other stages or when there is none. */
   answeredAt: z.string().nullable(),
   /** The `## 保留` newer than the item's `## 判断待ち`, on the Issue asked on; null when none (or not needs-decision). */

@@ -1907,13 +1907,37 @@ describe("tag-ci: the build off the host", () => {
       const f = fake([{ tag: "v1.0.0", body: "", container: true }]);
       const r = await tagCi({ ...f.d, containerE2E: true }, "o/r", "/repo", CACHE, NO_HOST);
       expect(r.map((x) => x.result)).toEqual(["pass"]);
-      expect(f.bodies.get("v1.0.0")).toContain("コンテナの E2E: 回していない（外のビルドを使えない: sb-offload が無いか、offload.json が use: false）");
+      expect(f.bodies.get("v1.0.0")).toContain("コンテナの E2E: 回していない（外のビルドを使えない: sb-offload が無いか、offload.json が use: false で containerE2E が無い）");
       // a build that cannot run a command alone is the same
       const o = execOffload();
       delete o.offload.exec;
       const w = walk([{ tag: "v1.0.0", body: "", container: true }], o);
       expect((await w.run()).map((x) => x.result)).toEqual(["pass"]);
       expect(w.f.bodies.get("v1.0.0")).toContain("コンテナの E2E: 回していない");
+    });
+
+    test("the CI's steps on the host, the E2E off it (containerE2E): both medium builds, and their exit codes judge the tag like any step", async () => {
+      const hosted = (o: ReturnType<typeof execOffload>) => {
+        const f = fake([{ tag: "v1.0.0", body: "", container: true }]);
+        return { f, run: () => tagCi({ ...f.d, e2eOffload: o.offload, containerE2E: true }, "o/r", "/repo", CACHE, NO_HOST) };
+      };
+      const ok = execOffload();
+      const pass = hosted(ok);
+      expect((await pass.run()).map((x) => x.result)).toEqual(["pass"]);
+      expect(ok.execs.map((e) => `${e.command} ${e.size}`)).toEqual(["bash container/e2e-release.sh medium", "bash container/e2e.sh medium"]);
+      // the CI's steps did not go to the E2E's build
+      expect(ok.base.started).toHaveLength(0);
+      expect(pass.f.bodies.get("v1.0.0")).not.toContain("コンテナの E2E");
+
+      const red = hosted(execOffload({ "bash container/e2e.sh": 1 }));
+      expect((await red.run()).map((x) => x.result)).toEqual(["fail"]);
+      expect(tagResult(red.f.bodies.get("v1.0.0")!, shaOf("v1.0.0"))).toBe("fail");
+
+      const none = execOffload();
+      none.offload.exec = async () => ({ code: 1, output: "sb-offload: no free build in 15 minutes (2 run at a time)" });
+      const unjudged = hosted(none);
+      expect(await unjudged.run()).toEqual([]);
+      expect(tagResult(unjudged.f.bodies.get("v1.0.0") ?? "", shaOf("v1.0.0"))).toBeNull();
     });
 
     test("another repository's tag (--repo) runs neither script of the same path and says nothing of them", async () => {

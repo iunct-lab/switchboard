@@ -43,6 +43,18 @@ export const REVIEW_RULES = [
   "In your output, the section `### Read outside the diff` lists the functions you read that the diff does not touch (`path:function`, one line), so the range that was read is on record; it also holds the one-line problems the change did not make, as above.",
 ].join("\n");
 
+const WEIGHTS = "[blocker|should-fix|nit|question]";
+/** The shape of a finding's line, as the job's record reads it (`reviewResult` in packages/core/src/jobs.ts). */
+export const FINDINGS_SHAPE = [
+  "Write the findings of your output under a `### Findings` heading on a line of its own, one line per finding:",
+  "### Findings",
+  `- ${WEIGHTS} \`path:line\` — what is wrong`,
+  "When there is no finding, the section is the single line `- none`.",
+].join("\n");
+/** Instructions that do not give the shape of a finding's line get it at the end; the record cannot read an output without it. */
+export const withFindingsShape = (instructions: string): string =>
+  instructions.includes(WEIGHTS) ? instructions : `${instructions.trimEnd()}\n\n${FINDINGS_SHAPE}`;
+
 /**
  * The lines added after the review's instructions for the runner that actually reviews: what it may write and run
  * depends on how that runner is started (Codex in a workspace-write sandbox, Claude Code in dontAsk mode with edits under

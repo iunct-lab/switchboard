@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import type { Artifact, Backlog as BacklogData, BacklogAction, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, Task, Workspace } from "@switchboard/protocol";
+import type { Backlog as BacklogData, BacklogAction, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, Task, Workspace } from "@switchboard/protocol";
 import { resolveScope, type Scope } from "../scope.ts"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { api } from "../api/index.ts";
 import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, syncSummary, githubSyncText, heldIssueText, workspaceErrorGuide } from "../backlogSync.ts";
@@ -155,24 +155,6 @@ export function Decision(props: { item: BacklogItem; folded?: boolean; onAnswere
   const [draft, setDraft] = useState<{ text: string; asked: { issue: number; at: string } | null }>({ text: "", asked: null }); // `asked`: the question on screen when the draft was started; the answer goes to it
   const [sending, setSending] = useState(false);
   const d = props.item.decision;
-  // the screen mockups of the same question on the asks list; none when it cannot be read — the answer goes on
-  const [mockups, setMockups] = useState<Artifact[]>([]);
-  const { workspaceId } = props.item;
-  useEffect(() => {
-    // a new question (or none) starts with none: the last one's must not stay when this read fails
-    setMockups([]);
-    if (!d) return;
-    let live = true;
-    // the same question's id on the asks list
-    const id = `decision:${workspaceId}#${d.issue}@${d.at}`;
-    api.asks().then(
-      (l) => live && setMockups(l.asks.find((a) => a.id === id)?.mockups ?? []),
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, [d?.issue, d?.at, workspaceId]);
   const send = () => {
     setSending(true);
     api
@@ -196,7 +178,7 @@ export function Decision(props: { item: BacklogItem; folded?: boolean; onAnswere
           )}
           <div className="hint">{t(m.askedAt, { at: jstDateTime(Date.parse(d.at)) })}</div>
           <pre className="wrap">{d.body}</pre>
-          <Mockups list={mockups} />
+          <Mockups list={d.mockups ?? []} />
         </>
       ) : (
         <div className="muted">{t(m.noDecision)}</div>

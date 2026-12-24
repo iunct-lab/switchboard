@@ -22,6 +22,8 @@ const decisions = JSON.parse(readFileSync(join(fixtures, "backlog-decisions.json
 const libPage = readFileSync(join(fixtures, "backlog-graphql-2.json"), "utf8");
 // acme/app's Ready `#304` names the Task of its screen mockup (the fixture file stays as it is)
 for (const p of pages) for (const n of p.data.repository.issues.nodes as Array<{ number: number; body?: string }>) if (n.number === 304) n.body += "\n**画面イメージ**: task_e2emock";
+// and the question on acme/app's 判断待ち `#306` names it too, for the question's card
+for (const c of (decisions.data.repository as unknown as Record<string, { comments?: { nodes: Array<{ body: string }> } }>).i306!.comments!.nodes) if (c.body.startsWith("## 判断待ち")) c.body += "\n**画面イメージ**: task_e2emock";
 // a request in acme/lib, answered only while the backlog-next step runs: lib then has an item for each slot
 const libWithRequest = (() => {
   const page = JSON.parse(libPage) as { data: { repository: { issues: { nodes: Array<Record<string, unknown>> } } } };
@@ -152,6 +154,7 @@ try {
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   const errors: unknown[] = [];
   let closedReads = 0; // every read of the closed list over the whole run
+  let asksReads = 0; // every read of the asks list over the whole run
   let onPaused: ((p: { requestId: string; request: { method: string; url: string } }) => Promise<void>) | null = null;
   ws.onmessage = (event) => {
     const m = JSON.parse(String(event.data));
@@ -159,6 +162,7 @@ try {
     if (m.method === "Log.entryAdded" && m.params.entry.source === "security") errors.push(m);
     if (m.method === "Fetch.requestPaused") void onPaused?.(m.params);
     if (m.method === "Network.requestWillBeSent" && new URL(m.params.request.url).pathname === "/api/backlog/closed") closedReads++;
+    if (m.method === "Network.requestWillBeSent" && new URL(m.params.request.url).pathname === "/api/asks") asksReads++;
     if (m.method === "Runtime.exceptionThrown" || (m.method === "Runtime.consoleAPICalled" && m.params.type === "error")) errors.push(m);
   };
   const call = (method: string, params: object = {}): Promise<any> => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws!.send(JSON.stringify({ id, method, params })); });
@@ -202,8 +206,18 @@ try {
   await call("Page.navigate", { url: base });
   await until(() => evaluate(`!!document.querySelector('.rail')`), "Rail");
 
+  await Bun.sleep(1000); // the app's own first read of the asks is done
+  const asksBefore = asksReads;
   await click("Backlog");
   await until(() => evaluate(`document.querySelectorAll('.backlog section[data-stage]').length === 5`), "stage cards");
+  // the questions' cards draw from the backlog's own list: opening the Backlog reads the asks list no more as the cards grow
+  await Bun.sleep(1000);
+  const cards = await evaluate(`document.querySelectorAll('section[data-stage="needs-decision"] .decision').length`) as number;
+  const asksOpening = asksReads - asksBefore;
+  assert(cards >= 2 && asksOpening < cards, `/api/asks reads on opening the Backlog with ${cards} questions: ${asksOpening}`);
+  const cardMockups = await evaluate(`[...document.querySelectorAll('section[data-stage="needs-decision"] .decision button.mockup')].map(b => b.textContent.trim())`) as string[];
+  assert(JSON.stringify(cardMockups) === JSON.stringify(["画面イメージ: e2e"]), `the question card's mockups: ${JSON.stringify(cardMockups)}`);
+  console.log(`question cards: ${JSON.stringify({ cards, asksOpening, mockups: cardMockups })}`);
   // no promotion waits: the newest tag is what runs
   assert(!(await evaluate(`!!document.querySelector('.backlog .promotion')`)), "no promotion line while the newest tag runs");
   const columns = await evaluate(`Object.fromEntries([...document.querySelectorAll('.backlog section[data-stage]')].map(s => [s.dataset.stage, [...s.querySelectorAll('.backlog-item a')].map(a => a.textContent.split(' ')[0])]))`) as Record<string, string[]>;
@@ -261,7 +275,7 @@ try {
   const mockupsOf304 = `(() => { const r = [...document.querySelectorAll('section[data-stage="ready"] .backlog-item')].find(r => r.querySelector('a').href === '${issuePage(metaId, 304)}'); return r?.closest('.backlog-listrow')?.querySelector('.mockups') ?? null; })()`;
   const mockupButtons = await evaluate(`[...(${mockupsOf304})?.querySelectorAll('button.mockup') ?? []].map(b => b.textContent.trim())`) as string[];
   assert(JSON.stringify(mockupButtons) === JSON.stringify(["画面イメージ: e2e"]), `#304 mockups: ${JSON.stringify(mockupButtons)}`);
-  assert(await evaluate(`document.querySelectorAll('.backlog .mockups').length === 1 && (${mockupsOf304}).querySelector('.hint').textContent === '画面イメージ'`), "only #304's row has mockups");
+  assert(await evaluate(`[...document.querySelectorAll('.backlog .mockups')].filter(m => !m.closest('.decision')).length === 1 && (${mockupsOf304}).querySelector('.hint').textContent === '画面イメージ'`), "only #304's row has mockups");
   /** The text inside the opened mockup's frame: a sandboxed frame is a process of its own, read over its CDP target. */
   const mockupText = async () => {
     const src = await until(() => evaluate(`(${mockupsOf304}).querySelector('iframe.art-frame')?.src ?? null`) as Promise<string | null>, "the opened mockup's frame");

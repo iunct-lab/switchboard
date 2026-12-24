@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { REVIEW_RULES, REVIEWER_NOTE, reviewPrompt } from "./review-note.ts";
+import { FINDINGS_SHAPE, REVIEW_RULES, REVIEWER_NOTE, reviewPrompt, withFindingsShape } from "./review-note.ts";
 
 describe("REVIEW_RULES marks", () => {
   test("a dispute and a fix that is not there are two marks, each with its own sentence; the old single mark is gone", () => {
@@ -49,5 +49,14 @@ describe("REVIEW_RULES follow-up viewpoints", () => {
     expect(followUp).toContain("The viewpoints in `_review/viewpoints.md` are the exception");
     expect(followUp).toContain("against the whole diff (`_review/diff.patch`, made again at this head)");
     expect(followUp).toContain("list it under `### Viewpoints covered`, even when an earlier round covered it at another head");
+  });
+});
+
+describe("withFindingsShape", () => {
+  test("instructions with no line shape get it at the end; instructions that have it are left as they are", () => {
+    const added = withFindingsShape("Look at the diff.\n\n");
+    expect(added).toBe(`Look at the diff.\n\n${FINDINGS_SHAPE}`);
+    for (const part of ["### Findings", "- [blocker|should-fix|nit|question] `path:line` — ", "- none"]) expect(added).toContain(part);
+    expect(withFindingsShape(added)).toBe(added);
   });
 });

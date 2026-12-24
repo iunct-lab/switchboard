@@ -165,6 +165,10 @@ get its classes used; that is a blocker. These rules are here and not in each
 kind's instructions so that the main review, the follow-up and a recheck cannot drift apart; `handled.md` and `old-paths.md` are made by
 `ops-kit review-handled` and `ops-kit old-paths check` when the review's material is prepared (the kit's README, "Review material").
 
+The daemon also adds the shape of a finding's line (`FINDINGS_SHAPE`) to instructions that do not give it. Instructions
+written by hand can leave it out, and the record then cannot read a review whose content is complete, so the same review
+is asked for again. An arbiter, an audit and a confirmation do not get it: their records are read from another form.
+
 What each of them removes from a reviewer's input was measured with one run of each runner without the isolation and one
 with it, in one review checkout (a fresh clone of a merged PR with its `_review/`; the memory figure below comes from a
 folder that had a memory, which a new checkout has not), with the argv of `jobCommand` and an instruction that asks the runner only to report what
