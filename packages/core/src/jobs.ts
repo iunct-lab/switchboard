@@ -9,7 +9,7 @@ import { primaryReviewer } from "../../../ops-kit/src/conditions.ts";
 import { RECHECK_KINDS } from "../../../scripts/merge-gate.ts";
 import { offloadUse } from "../../../scripts/local-ci-offload.ts";
 import { heavyStateDir } from "../../../ops-kit/src/heavy.ts";
-import { REVIEWER_ISOLATION, reviewPrompt } from "../../../ops-kit/src/review-note.ts";
+import { REVIEWER_ISOLATION, reviewPrompt, withFindingsShape } from "../../../ops-kit/src/review-note.ts";
 import { confirmResult } from "./job-confirm.ts";
 import { storedEnds } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
@@ -423,11 +423,35 @@ const FINDING_NOT_FIXED = endMark("Not fixed");
 const BLOCKING_WORD = /\b(?:blocker|should[- ]?fix)\b/i;
 /** After the section (under a heading the reviewer put inside it), a line that opens with a blocking weight in brackets or parentheses, near its start; prose such as a verdict's sentence is not counted. */
 const BLOCKING_AFTER = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\S{0,40}?[[(]\s*(?:blocker|should[- ]?fix)\s*[\])]/i;
+/**
+ * A line that names a blocking weight in the shape of a finding and not of a sentence: it opens with the weight or with a
+ * `path:line`, has a dash between its parts, or the weight stands as a label (bracketed (full-width too), emphasised, in
+ * backticks, or beside a colon).
+ */
+const BLOCKING_SHAPE = /^(?:blocker|should[- ]?fix)\b|^[^\s`]+:\d+|\s[—–-]\s|[\p{Ps}*_`]\s*(?:blocker|should[- ]?fix)\b|\b(?:blocker|should[- ]?fix)\s*[\p{Pe}*_`]*\s*[:：]|[:：]\s*(?:blocker|should[- ]?fix)\b/iu;
+/** A line that names a blocking weight and is not a sentence that only mentions it: a list item, a marked line, or one in `BLOCKING_SHAPE`. */
+const blockingLine = (l: string): boolean => BLOCKING_WORD.test(l) && (!/^\s*\p{L}/u.test(l) || BLOCKING_SHAPE.test(l.trim()));
+
+/**
+ * A review's output with a `### Findings` joined to the end of a sentence (`…the review.### Findings`) put on a line of
+ * its own, so every reader of the output finds it. Unchanged when it has that heading on its own line already, or when a
+ * line before the split is a `blockingLine`: that finding would fall outside the section and the round read as clean.
+ */
+export function ownLineHeading(text: string): string {
+  const lines = text.split("\n");
+  if (lines.some((l) => /^###\s+Findings\s*$/.test(l.trim()))) return text;
+  const at = lines.findIndex((l) => /[^#\s]### Findings\s*$/.test(l));
+  if (at < 0) return text;
+  const before = lines[at]!.slice(0, lines[at]!.lastIndexOf("### Findings"));
+  if ([...lines.slice(0, at), before].some(blockingLine)) return text;
+  lines.splice(at, 1, before, "### Findings");
+  return lines.join("\n");
+}
 
 /**
  * What a review's output says, as the job's record keeps it: the severity, path and line of each finding line (`- [blocker|should-fix|nit|question] `path:line` …`)
  * of its `### Findings` section (a weighted line whose `path:line` cannot be read is kept with an empty path and line 0), and the output's first line. The words are the four the review's instructions define; their weight is not decided here. Null when there is no `### Findings` section.
- * A finding ending its line with `Disputes: <path:line>` is kept with `disputed`, one ending with `Not fixed: <path:line>` with `notFixed`. Blocker and should-fix lines it cannot keep are counted in `unreadable`, so an output off the format does not read as a clean round: in the section any line naming a blocking weight (not a table row), after it a line with a bracketed weight near its start, past the cap, or a section with neither a finding nor `- none`. A blocking line after the section in another shape is not counted.
+ * A finding ending its line with `Disputes: <path:line>` is kept with `disputed`, one ending with `Not fixed: <path:line>` with `notFixed`. Blocker and should-fix lines it cannot keep are counted in `unreadable`, so an output off the format does not read as a clean round: in the section any line naming a blocking weight (not a table row; nor, when the section says `- none` and has no finding line, a sentence after that `- none` that is not shaped like a finding, `BLOCKING_SHAPE`), after it a line with a bracketed weight near its start, past the cap, or a section with neither a finding nor `- none`. A blocking line after the section in another shape is not counted.
  */
 export function reviewResult(text: string): JobResult["review"] | null {
   const lines = text.split("\n");
@@ -436,19 +460,29 @@ export function reviewResult(text: string): JobResult["review"] | null {
   const findings: NonNullable<JobResult["review"]>["findings"] = [];
   let unreadable = 0;
   let none = false;
+  // sentences naming a blocking weight after a `- none` of its own: unread findings only when the section has a finding line too
+  let declared = false;
+  let explained = 0;
   let end = lines.length;
   for (let i = at + 1; i < lines.length; i++) {
     const l = lines[i]!;
     if (/^#{1,3}\s/.test(l)) { end = i; break; }
     if (/^\s*-\s*none\b/i.test(l)) none = true;
+    if (/^\s*-\s*none\.?\s*$/i.test(l)) declared = true;
     const m = FINDING_LINE.exec(l);
     // a table row is the status of earlier findings a follow-up round lists, not a finding of its own
-    if (!m) { if (!/^\s*-\s*none\b/i.test(l) && !/^\s*\|/.test(l) && BLOCKING_WORD.test(l)) unreadable++; continue; }
+    if (!m) {
+      if (/^\s*-\s*none\b/i.test(l) || /^\s*\|/.test(l) || !BLOCKING_WORD.test(l)) continue;
+      if (declared && !blockingLine(l)) explained++;
+      else unreadable++;
+      continue;
+    }
     if (findings.length >= MAX_FINDINGS) { if (m[1] === "blocker" || m[1] === "should-fix") unreadable++; continue; }
     // a line with a weight and no place that can be read is still a finding: it is kept with no path and line 0, so it is not taken for `- none`
     const at = FINDING_PLACE.exec(l.slice(m[0].length));
     findings.push({ severity: m[1] as NonNullable<JobResult["review"]>["findings"][number]["severity"], path: at?.[1] ?? "", line: at ? Number(at[2]) : 0, ...(FINDING_DISPUTES.test(l) ? { disputed: true } : {}), ...(FINDING_NOT_FIXED.test(l) ? { notFixed: true } : {}) });
   }
+  if (findings.length > 0) unreadable += explained;
   // a blocking line after the section (under a heading the reviewer put inside it) is not kept either; the verdict must not read the round as clean
   for (const l of lines.slice(end)) if (BLOCKING_AFTER.test(l)) unreadable++;
   if (findings.length === 0 && !none && unreadable === 0) unreadable = 1;
@@ -523,6 +557,16 @@ export function deliverReview(job: Job, jobDir: string): void {
       writeFileSync(join(jobDir, "log"), `review: the output was not copied from ${src}: ${String((e as Error)?.message ?? e)}\n`, { flag: "a" });
     } catch {}
   }
+}
+
+/** A reviewer's output is put in the shape its readers read (`ownLineHeading`) before it is copied or recorded. A file that cannot be read or written stays as it is. */
+function mendOutput(jobDir: string): void {
+  try {
+    const file = join(jobDir, "out.md");
+    const text = readFileSync(file, "utf8");
+    const mended = ownLineHeading(text);
+    if (mended !== text) writeFileSync(file, mended);
+  } catch {}
 }
 
 /**
@@ -631,7 +675,11 @@ function finish(deps: JobDeps, id: number): Job | null {
   const jobDir = join(deps.dir, String(id));
   // before the end is recorded: a Task that sees the job ended finds its output in place
   const before = deps.db.getJob(id);
-  if (before?.kind === "review" && before.status === "running") deliverReview(before, jobDir);
+  if (before?.kind === "review" && before.status === "running") {
+    // an arbiter, an audit and a confirm write no Findings section
+    if (before.as !== "arbiter" && before.as !== "audit" && before.as !== "confirm") mendOutput(jobDir);
+    deliverReview(before, jobDir);
+  }
   const kept = before?.kind === "outline" && before.status === "running" ? keepOutline(deps, before, jobDir) : null;
   const code = readExit(jobDir);
   const status = code === null ? "aborted" : code === 0 ? "pass" : "fail";
@@ -943,7 +991,13 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
   if (resolved.kind === "outline") env.TMPDIR = join(realOr(deps.dir), String(job.id), "tmp");
   // what the reviewer reads: the Task's instructions (left as written) and the note of the runner that reviews, in the job's folder.
   // An arbiter writes rulings and a confirm writes lines, not findings: they are told how they run, not the reviewers' rules
-  const prompt = resolved.kind === "review" ? reviewPrompt(readFileSync(resolved.promptFile, "utf8"), resolved.runner, resolved.readOnly, resolved.as !== "arbiter" && resolved.as !== "confirm") : null;
+  let prompt: string | null = null;
+  if (resolved.kind === "review") {
+    const written = readFileSync(resolved.promptFile, "utf8");
+    // instructions written by hand may not give the line shape the record reads; an arbiter, an audit and a confirm write no findings
+    const findings = resolved.as !== "arbiter" && resolved.as !== "audit" && resolved.as !== "confirm";
+    prompt = reviewPrompt(findings ? withFindingsShape(written) : written, resolved.runner, resolved.readOnly, resolved.as !== "arbiter" && resolved.as !== "confirm");
+  }
   if (prompt !== null) env.JOB_PROMPT = join(jobDir, "prompt.md");
   const { argv, tail } = deps.command ? deps.command(resolved) : jobCommand(resolved, deps.reviewIdleS, choice, deps.env.HOME || homedir());
   env.J = jobDir;

@@ -858,6 +858,24 @@ test("startup: a migrated `background` task whose jobs died with the daemon goes
   db.close();
 });
 
+test("stage: whether a stage Task waits on a job is asked without reading all of jobs", () => {
+  const db = new Db(join(dir, "switchboard.db"));
+  const sqlite = (db as unknown as { sqlite: Database }).sqlite;
+  const query = sqlite.query.bind(sqlite);
+  const asked: string[] = [];
+  sqlite.query = ((sql: string) => (asked.push(sql), query(sql))) as typeof sqlite.query;
+  db.activeStageTask("ws", 7);
+  db.workingStageTask("ws", 7);
+  sqlite.query = query as typeof sqlite.query;
+  expect(asked).toHaveLength(2);
+  for (const sql of asked) {
+    const plan = (query(`EXPLAIN QUERY PLAN ${sql}`).all("ws", 7) as Array<{ detail: string }>).map((r) => r.detail).join("\n");
+    expect(plan).toContain("jobs");
+    expect(plan).not.toContain("SCAN jobs");
+  }
+  db.close();
+});
+
 test("stage: a stage Task in `background` status, with a daemon job or a reply being judged is still active, until that ends", () => {
   const db = new Db(join(dir, "switchboard.db"));
   const mk = (id: string, status: "done" | "error" | "running" | "background", issue: number, updatedAt: number) => db.insertTask({ id, workspaceId: "ws", title: id, runner: "claude", cwd: "/work/app", scope: ["/work/app"], status, runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: status === "done" || status === "background" ? "needs_action" : "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: { issue, action: "complete" }, statusAt: updatedAt, createdAt: updatedAt, updatedAt });

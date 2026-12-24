@@ -9,7 +9,7 @@ import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { mergeRecordsOf } from "./merge-records.ts";
 import { loadPricing } from "./pricing.ts";
-import { DAEMON_MERGE_GATE, DAEMON_OPS_KIT, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
+import { DAEMON_MERGE_GATE, DAEMON_OPS_KIT, deliverReview, spawnCollectPending, jobCommand, JobError, reviewResult, ownLineHeading, auditResult, arbiterResult, JOBS_KEEP_MS, machineOffHost, type JobDeps, type ResolvedJobRequest, jobUsage, pruneJobDirs, localCiPendingDir, recoverJobs, requestJob, sameRepository } from "./jobs.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { choiceSettings, fakeAdapter } from "./api-test-harness.ts";
 import { startServer } from "./server.ts";
@@ -1061,6 +1061,68 @@ describe("jobs", () => {
     } finally {
       db6.close();
     }
+  });
+
+  test("reviewResult: prose after a `- none` line is not an unread finding, a blocking line in a finding's shape still is", () => {
+    const at = (...l: string[]) => reviewResult(["x", "### Findings", ...l, "### Verdict", "ok"].join("\n"));
+    // the two shapes real attacking and follow-up rounds wrote
+    for (const prose of ["The earlier should-fix at `a.ts:654` is closed in the code as it is now, so no `Not fixed:` line.", "The earlier should-fix (`a.ts:654`) is closed. I ran no tests."]) {
+      expect([prose, at("- none", "", prose)]).toEqual([prose, { findings: [], firstLine: "x" }]);
+    }
+    // broken blocking lines after `- none` still count
+    for (const l of ["**[blocker]** `a.ts:1`", "should-fix: `a.ts:1`", "Blocker `a.ts:1`", "[should-fix] `a.ts:1`", "`a.ts:1` should-fix", "- `a.ts:1` should-fix", "1. a.ts:1 blocker", "a.ts:1 blocker", "New at a.ts:1 — should-fix", "New at a.ts:1 - blocker", "Severity: blocker at a.ts:1", "Finding 1 (should-fix) a.ts:1", "Finding **blocker** a.ts:1", "Finding `should-fix` a.ts:1", "Finding one, should-fix: a.ts:1", "重大（blocker）a.ts:1", "重大（blocker） a.ts:1 データが消える", "追加の指摘（should-fix） `a.ts:1`", "指摘【blocker】 a.ts:1"]) {
+      expect([l, at("- none", "", l)]).toEqual([l, { findings: [], unreadable: 1, firstLine: "x" }]);
+    }
+    const prose = "The earlier should-fix is closed.";
+    // without a `- none` line, before it, after a `- none` that says more, or beside a finding line, prose still counts
+    expect(at(prose)).toEqual({ findings: [], unreadable: 1, firstLine: "x" });
+    expect(at(prose, "- none")).toEqual({ findings: [], unreadable: 1, firstLine: "x" });
+    expect(at("- none of the earlier ones are closed", prose)).toEqual({ findings: [], unreadable: 1, firstLine: "x" });
+    expect(at("- none", prose, "- [nit] `b.ts:2` — z")).toEqual({ findings: [{ severity: "nit", path: "b.ts", line: 2 }], unreadable: 1, firstLine: "x" });
+  });
+
+  test("a review whose Findings heading is joined to the sentence before it is read, recorded and delivered as one on its own line", async () => {
+    writeFileSync(join(repo, "prompt.md"), "review");
+    const { deps, ended } = fake(`printf '%s\n' "$FINDINGS" > "$JOB_OUT"`);
+    deps.env = { ...deps.env, FINDINGS: "then writing the review.### Findings\n- [should-fix] `c.ts:3` — y." };
+    const job = requestJob(deps, { kind: "review", taskId: "t1", pr: 12, runner: "codex", cwd: repo, promptFile: "prompt.md", outFile: "out-joined.md" });
+    await ended;
+    expect(db.getJob(job.id)!.result).toEqual({ review: { findings: [{ severity: "should-fix", path: "c.ts", line: 3 }], firstLine: "then writing the review." } });
+    const delivered = "then writing the review.\n### Findings\n- [should-fix] `c.ts:3` — y.\n";
+    expect(readFileSync(join(repo, "out-joined.md"), "utf8")).toBe(delivered);
+    expect(readFileSync(join(root, "jobs", String(job.id), "out.md"), "utf8")).toBe(delivered);
+  });
+
+  test("ownLineHeading splits only a heading joined to text, and not past a weighted line that would fall outside the section", () => {
+    // a sentence that only mentions a weight is not a finding
+    for (const said of ["a.", "I found no blocker or should-fix, so writing the review.", "The earlier should-fix (`a.ts:654`) is closed.\nNow writing the review."]) {
+      expect(ownLineHeading(`${said}### Findings\n- none\n`)).toBe(`${said}\n### Findings\n- none\n`);
+    }
+    for (const text of ["### Findings\n- none\nsee.### Findings", "  ### Findings\nsee.### Findings", "see ### Findings\n- none", "a #### Findings\n- none", "under `### Findings` now\n- none", "- [blocker] `a.ts:1` — y\nreview.### Findings\n- none", "- [blocker] `a.ts:1` — y.### Findings\n- none", "should-fix: `a.ts:1` y\nreview.### Findings\n- none", "Blocker `a.ts:1` y\nreview.### Findings\n- none", "**blocker** `a.ts:1`\nreview.### Findings\n- none", "重大（should-fix） a.ts:1.### Findings\n- none"]) {
+      expect(ownLineHeading(text)).toBe(text);
+    }
+  });
+
+  test("a review's prompt gets the Findings line shape once when its instructions have none; an arbiter's, audit's and confirm's do not", async () => {
+    const shape = "[blocker|should-fix|nit|question]";
+    const audits = dbWithStoredPr("shape.sqlite", 12);
+    audits.put("MERGED");
+    const prompt = async (instructions: string, as?: "arbiter" | "audit" | "confirm" | "attack") => {
+      writeFileSync(join(repo, "prompt.md"), instructions);
+      const { deps, ended } = fake("true");
+      const job = requestJob({ ...deps, db: audits.db }, { kind: "review", taskId: "t1", pr: 12, ...(as === "arbiter" ? {} : { runner: "codex" as const }), cwd: repo, promptFile: "prompt.md", outFile: "out-shape.md", ...(as ? { as } : {}) });
+      await ended;
+      return readFileSync(join(root, "jobs", String(job.id), "prompt.md"), "utf8");
+    };
+    const count = (p: string) => p.split(shape).length - 1;
+    for (const as of [undefined, "attack"] as const) {
+      const p = await prompt("Look at the diff and say what is wrong.", as);
+      expect(count(p)).toBe(1);
+      expect(p.indexOf(shape)).toBeGreaterThan(p.indexOf("Look at the diff"));
+    }
+    expect(count(await prompt(`Write each finding as - ${shape} path:line.`))).toBe(1);
+    for (const as of ["arbiter", "audit", "confirm"] as const) expect([as, count(await prompt("Rule.", as))]).toEqual([as, 0]);
+    audits.db.close();
   });
 
   test("a reviewer writes its output in the job's folder; the daemon copies it to outFile at the end, not through a link or a hard link put there meanwhile", async () => {

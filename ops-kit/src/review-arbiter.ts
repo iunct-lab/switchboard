@@ -66,8 +66,12 @@ export function arbiterPrompt(outputs: string[]): string {
   ].join("\n");
 }
 
-/** The place is the finding's, as a review writes it: `path:line` or `path:line-line`. */
-export const RULING_ROW = /^- \[(implementer|reviewer|in|out)\] `([^`\t]+?:\d+(?:-\d+)?)` — rule: (.+)$/;
+/**
+ * The place is the finding's, as a review writes it: `path:line` or `path:line-line`. A short note in parentheses may
+ * follow it (it tells two findings at one place apart): one pair, with at most one more pair inside, so a row that names
+ * a second place stays unreadable.
+ */
+export const RULING_ROW = /^- \[(implementer|reviewer|in|out)\] `([^`\t]+?:\d+(?:-\d+)?)`(?: \((?:[^()]|\([^()]*\))*\))? — rule: (.+)$/;
 const ruleIsNone = (rule: string) => rule.trim().replace(/^`(.*)`$/, "$1").toLowerCase() === "none";
 /** A ruling row that stands for the reviewer: `reviewer`, or `in` (inside an acceptance criterion or a condition to keep), with a rule that is not `none`. */
 export function standsForReviewer(row: string): boolean {

@@ -206,7 +206,7 @@ test("task decision: an open Task's needs-decision holds its in-progress PBI wit
   const items = (await (await fetch(`${base}/api/backlog`)).json() as Backlog).items;
   const i305 = items.find((i) => i.number === 305)!;
   expect(i305.stage).toBe("needs-decision");
-  expect(i305.decision).toEqual({ body: "## 判断待ち\n**問い**: 表示をどちらにするか", at: "2026-09-28T03:00:00Z", issue: 321 });
+  expect(i305.decision).toEqual({ body: "## 判断待ち\n**問い**: 表示をどちらにするか", at: "2026-09-28T03:00:00Z", issue: 321, mockups: [] });
   expect(i305.report).toBeNull();
   expect(items.find((i) => i.number === 307)).toMatchObject({ stage: "in-progress", decision: null });
   // the PBI's own question names the PBI

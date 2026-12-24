@@ -55,6 +55,21 @@ describe("review-arbiter round outputs", () => {
 });
 
 describe("review-arbiter check", () => {
+  test("a note in parentheses after the place keeps the side, place and rule; two places or an unclosed note stay unreadable", () => {
+    const read = (rows: string[]) => checkRulings(`${RULINGS_HEADING}\n${rows.join("\n")}\n\n${VIEWPOINTS_HEADING}\n- none\n`);
+    const rows = [
+      "- [in] `src/a.ts:52` (a setting gets its file only when names collide) — rule: `pbi.md` conditions",
+      "- [in] `src/a.ts:52` (an output gets a suffix) — rule: `pbi.md` conditions",
+      "- [in] `src/a.ts:240` (two groups get the same `members`, so only one is filed) — rule: `pbi.md` criterion 3",
+      "- [in] `src/a.ts:240` (`load()` drops a declined group) — rule: `pbi.md` criterion 3",
+      "- [in] `src/a.ts:218` (different groups share one key) — rule: `pbi.md` criterion 1",
+      "- [in] `src/a.ts:240` (`from:` reads `app:model・app:model`) — rule: `pbi.md` criterion 3",
+    ];
+    expect(read(rows)).toEqual({ closed: [], reviewerSide: rows, missing: [], unreadable: [] });
+    expect(read(rows.map((r) => r.replace("[in]", "[out]"))).closed).toEqual(["src/a.ts:52", "src/a.ts:52", "src/a.ts:240", "src/a.ts:240", "src/a.ts:218", "src/a.ts:240"]);
+    for (const bad of ["- [out] `a.ts:1` (x) and `b.ts:2` (y) — rule: none", "- [out] `a.ts:1` (x), `b.ts:2` — rule: none", "- [out] `a.ts:1` (x — rule: none", "- [out] `a.ts:1` and `b.ts:2` — rule: none"]) expect(read([bad])).toEqual({ closed: [], reviewerSide: [], missing: [], unreadable: [bad] });
+  });
+
   test("a reviewer row whose rule is none reads as the implementer's side; one with a rule is the reviewer's", () => {
     expect(checkRulings(`${RULINGS_HEADING}\n- [reviewer] \`a.ts:1\` — rule: none\n\n${VIEWPOINTS_HEADING}\n- none\n`)).toEqual({ closed: ["a.ts:1"], reviewerSide: [], missing: [], unreadable: [] });
     const row = "- [reviewer] `a.ts:1` — rule: README.md:40";

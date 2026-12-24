@@ -379,6 +379,32 @@ describe("re-asks and reasons", () => {
     const reasons = Object.fromEntries(sevenDays(summarizeInterventions(items, [], stops, lookupOf([]), NOW)).current.reasons.map((r) => [r.reason, r.notAutoResumed]));
     expect(reasons).toEqual({ transient: 1, "github-limit": 1, depends: 1 });
   });
+
+  test("notAutoResumed over 3,000 interventions and 600 stops equals the plain definition (its Task or its Issue, while it stood)", () => {
+    const at = (i: number) => NOW - 6 * DAY + i * 60_000;
+    const items = Array.from({ length: 3000 }, (_, i) => iv("decision", at((i * 37) % 4000), {
+      taskId: i % 11 === 0 ? null : `t${i % 701}`, issue: i % 13 === 0 ? null : (i * 3) % 503, workspaceId: i % 7 === 0 ? "other" : "w",
+    }));
+    const stops = Array.from({ length: 600 }, (_, i) => stop(`s${i}`, at(i * 6), {
+      work: { workspaceId: "w", issue: i % 5 === 0 ? null : (i * 7) % 503, taskId: `t${(i * 3) % 701}` }, target: `#${i}`,
+      reason: i % 2 ? "transient" : "depends", state: i % 17 === 0 ? "waiting" : i % 2 ? "resolved" : "retrying",
+    }));
+    // a resolved series ends at its last record: a later record of some of them, so their window has a length
+    const last = stops.filter((s, i) => s.state === "resolved" && i % 3 === 0).map((s) => ({ ...s, at: s.at + 90 * 60_000 }));
+    const series = stops.map((s) => ({ first: s, last: last.find((l) => l.id === s.id) ?? s }));
+    const expected: Record<string, number> = {};
+    for (const { first, last: l } of series) {
+      const w = l.work;
+      const hit = l.state === "exhausted" || l.state === "waiting" || items.some((i) => i.at >= first.at && (l.state === "resolved" ? i.at <= l.at : true) && (i.taskId === w.taskId || (w.issue !== null && i.issue === w.issue && i.workspaceId === w.workspaceId)));
+      expected[l.reason] = (expected[l.reason] ?? 0) + (hit ? 1 : 0);
+    }
+    const w = sevenDays(summarizeInterventions(items, [], [...stops, ...last], lookupOf([]), NOW)).current;
+    expect(Object.fromEntries(w.reasons.map((r) => [r.reason, r.notAutoResumed]))).toEqual(expected);
+    // the data has stops of both kinds
+    const hits = Object.values(expected).reduce((a, b) => a + b, 0);
+    expect(hits).toBeGreaterThan(0);
+    expect(hits).toBeLessThan(series.length);
+  });
 });
 
 describe("completed vs open", () => {

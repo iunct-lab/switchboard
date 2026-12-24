@@ -222,6 +222,11 @@ describe("openFindingsOf", () => {
     expect(await openFindingsOf([main, attack, one, cleanAttack], covers(), "main")).toHaveLength(1);
   });
 
+  test("a blocking line off the shape after `- none` and its prose stays an unread finding through the record", async () => {
+    const r = fromOutput("[claude] review\n\n### Findings\n- none\n\nThe earlier should-fix (`a.ts:654`) is closed.\n**[blocker]** `a.ts:1`\nshould-fix: `a.ts:1`\n");
+    expect(await openFindingsOf([r], covers(), "main")).toEqual([{ severity: "blocker", path: "", line: 0, unreadable: 2 }]);
+  });
+
   test("a later main review replaces the round the arbiter's record followed", async () => {
     expect(await openFindingsOf([fromOutput(two), closes(["a.ts:4"]), fromOutput(two)], covers(), "main")).toHaveLength(2);
   });

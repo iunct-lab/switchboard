@@ -224,8 +224,26 @@ export async function runBuild(offload: Offload, steps: Step[], cwd: string, o: 
   return offload.collect(build);
 }
 
-/** The machine's setting of whether to use the off-host build (`~/.config/switchboard/offload.json`, `{ "use": false }`). */
+/** The machine's setting of whether to use the off-host build (`~/.config/switchboard/offload.json`, `{ "use": false, "containerE2E": "offload" }`). */
 export const offloadSettingPath = (home: string) => join(home, ".config", "switchboard", "offload.json");
+
+/** `offloadSettingPath` parsed, `undefined` when there is no file; one that cannot be read or is not JSON stops with an error. */
+function offloadSetting(path: string): { raw: unknown } | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`${path}: 読めません（${(e as Error).message}）。直すか、ファイルを消すと外のビルドを使う`);
+  }
+  try {
+    return { raw: JSON.parse(text) };
+  } catch (e) {
+    throw new Error(`${path}: JSON として読めません（${(e as Error).message}）。直すか、ファイルを消すと外のビルドを使う`);
+  }
+}
+
+const settingKey = (raw: unknown, key: string): unknown => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>)[key] : undefined);
 
 /**
  * Whether this machine uses the off-host build when `sb-offload` is on PATH: `{ "use": false }` in `offloadSettingPath` says no. No file, or `use: true`, says yes.
@@ -233,26 +251,29 @@ export const offloadSettingPath = (home: string) => join(home, ".config", "switc
  */
 export function offloadUse(home: string): boolean {
   const path = offloadSettingPath(home);
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return true;
-    throw new Error(`${path}: 読めません（${(e as Error).message}）。直すか、ファイルを消すと外のビルドを使う`);
-  }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch (e) {
-    throw new Error(`${path}: JSON として読めません（${(e as Error).message}）。直すか、ファイルを消すと外のビルドを使う`);
-  }
-  const use = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>).use : undefined;
+  const setting = offloadSetting(path);
+  if (!setting) return true;
+  const use = settingKey(setting.raw, "use");
   if (typeof use !== "boolean") throw new Error(`${path}: { "use": true または false } ではありません。直すか、ファイルを消すと外のビルドを使う`);
   return use;
 }
 
 /**
- * The real build when `sb-offload` is on PATH (the cloud host) and, unless `o.setting` is `false`, the machine's setting (`offloadUse`) does not say `use: false`, else none. `o.setting: false` is for what is downloaded and run off the host whatever the setting says: the setting only chooses where tests and CI run.
+ * The off-host build the tag's container E2E runs in when the setting file says `"containerE2E": "offload"`, whatever `use` says
+ * (scripts/tag-ci.ts; none where `sb-offload` is not on PATH, and the file is not read there). No file or no key: none, and the E2E goes where the CI's steps go. Any other value stops with an error.
+ */
+export function containerE2EOffload(): Offload | undefined {
+  const offload = hostOffload({ setting: false });
+  if (!offload) return undefined;
+  const path = offloadSettingPath(process.env.HOME || homedir());
+  const value = settingKey(offloadSetting(path)?.raw, "containerE2E");
+  if (value === undefined) return undefined;
+  if (value !== "offload") throw new Error(`${path}: "containerE2E" が "offload" ではありません。直すか、この鍵を消すと手順と同じ場所になる`);
+  return offload;
+}
+
+/**
+ * The real build when `sb-offload` is on PATH (the cloud host) and, unless `o.setting` is `false`, the machine's setting (`offloadUse`) does not say `use: false`, else none. `o.setting: false` is for what is downloaded and run off the host whatever the setting says: the setting only chooses where tests and CI run (`containerE2EOffload` uses it too).
  * Its environment has no GitHub token and no recordings' place.
  * The recordings go by `--fixtures`: `SWITCHBOARD_FIXTURES` here when given (the run needs them: `required`), else `~/.switchboard/fixtures` when it exists.
  */

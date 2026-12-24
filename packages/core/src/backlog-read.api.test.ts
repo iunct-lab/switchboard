@@ -15,7 +15,7 @@ import { mockupTaskOf, stageOf } from "./backlog-item.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { storedIssueHeads, readStoredIssue } from "./backlog-stored.ts";
 import { answerStoredDecision, editStoredIssue } from "./backlog-edit.ts";
-import { FAKE_ORIGIN, backlogNextSchedule, boot, closeTried, detailOf, fakeGh, fixtureStage, holdingClaude, metaId, overlapReadyGh, pages, patch, raw, refreshed, runSchedule, start, startedTasks, useBacklogDaemon } from "./api-test-harness.ts";
+import { FAKE_ORIGIN, backlogNextSchedule, boot, closeTried, decisions, detailOf, fakeGh, fixtureStage, holdingClaude, metaId, overlapReadyGh, pages, patch, raw, refreshed, runSchedule, start, startedTasks, useBacklogDaemon } from "./api-test-harness.ts";
 
 let core: CoreServer | undefined;
 let home: string | undefined;
@@ -580,6 +580,10 @@ describe("GET /api/backlog — mockups", () => {
     line(304, "tsk_mock");
     line(305, "tsk_nowhere");
     line(302, "tsk_mock");
+    // the open question of the needs-decision `#306` names the same Task
+    const asked = (decisions as { data: { repository: { i306: { comments: { nodes: Array<{ body: string }> } } } } }).data.repository.i306.comments.nodes.filter((c) => c.body.startsWith("## 判断待ち")).at(-1)!;
+    const savedQuestion = asked.body;
+    asked.body += "\n**画面イメージ**: tsk_mock";
     try {
       const base = await boot(fakeGh().gh);
       const at = Date.now() - 60_000;
@@ -601,7 +605,10 @@ describe("GET /api/backlog — mockups", () => {
       expect(of(305)).toMatchObject({ mockupTask: "tsk_nowhere", mockups: [] });
       expect(of(302)).toMatchObject({ type: "request", mockupTask: null, mockups: [] });
       expect(of(303)).toMatchObject({ mockupTask: null, mockups: [] });
+      // the question's card shows them without reading the asks list
+      expect(of(306).decision!.mockups!.map((m) => m.id)).toEqual([a.id]);
     } finally {
+      asked.body = savedQuestion;
       for (const n of nodes) n.body = saved.get(n.number)!;
     }
   });

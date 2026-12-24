@@ -78,7 +78,7 @@ export function grantOfChoice(choice: string): string | null {
 export type MockupsOf = (taskId: string) => Artifact[];
 
 /** parseAskBlock's fields of the question, with the mockups of the Task it names in place of that Task's id. */
-const askBlock = (text: string, mockupsOf: MockupsOf | undefined) => {
+export const askBlock = (text: string, mockupsOf: MockupsOf | undefined) => {
   const { mockupTask, ...rest } = parseAskBlock(text);
   return { ...rest, mockups: mockupTask && mockupsOf ? mockupsOf(mockupTask) : [] };
 };
