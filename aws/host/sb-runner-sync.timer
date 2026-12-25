@@ -1,5 +1,7 @@
 [Unit]
 Description=The runners' records to S3 every hour
+Wants=network-online.target
+After=network-online.target
 
 [Timer]
 OnCalendar=hourly

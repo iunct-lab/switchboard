@@ -12,23 +12,23 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 as_user() { sudo -u "$SB_HOST_USER" -H env HOME="$SB_HOST_HOME" PATH="$SB_HOST_HOME/.local/bin:$SB_HOST_HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin" "$@"; }
 
 # pinned by version and sha256 of the downloads: the distributor's published checksum where there is one, else the sha256 of the file itself
-DOCKER_VERSION=29.10.1
-DOCKER_SHA256=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
-DOCKER_ROOTLESS_SHA256=9b677eb3bb0ce21c4e6aae3e44678309250f1aa6fbc95f66a94de7b88b04e45b
+DOCKER_VERSION=29.10.2
+DOCKER_SHA256=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
+DOCKER_ROOTLESS_SHA256=9cdadfde2a77c27308ed06d0b610e9ddaf8b21449cb38f99f674020de91fc932
 COMPOSE_VERSION=5.8.1
 COMPOSE_SHA256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
-UV_VERSION=0.13.13
-UV_SHA256=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e
+UV_VERSION=0.13.15
+UV_SHA256=9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767
 GITLEAKS_VERSION=8.30.1
 GITLEAKS_SHA256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
-SAM_VERSION=1.174.1
-SAM_SHA256=c62d803d59146b0d4087ca7fd42501d78e0c93570296ef64363e7487d29f5d0f
+SAM_VERSION=1.175.0
+SAM_SHA256=d465d80b5902112993e37d8b0882a49b8c9d1cce744c120aba19e217daf0f62e
 # sigstore's verifier: the daemon checks the signature of a new Codex CLI with it (cli-update-source.ts).
 # (the release's asset digest and cosign_checksums.txt agree)
 COSIGN_VERSION=3.1.6
 COSIGN_SHA256=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334
-PLAYWRIGHT_VERSION=1.65.2
-PLAYWRIGHT_MCP_VERSION=0.0.86
+PLAYWRIGHT_VERSION=1.66.0
+PLAYWRIGHT_MCP_VERSION=0.0.87
 GH_STACK_VERSION=v0.3.0
 # bun is installed by bootstrap.sh (bun install runs before this script, which may fail without stopping the bootstrap); the
 # pin lives here so the versions sit in one place. The sha256 is checked against SHASUMS256.txt of the release (bun-linux-aarch64.zip);

@@ -462,7 +462,8 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .art-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .art-meta .mono, .art-full-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .art-meta button { flex: none; }
-.art-frame { flex: 1; min-height: 240px; width: 100%; border: 1px solid var(--line, #8883); border-radius: 4px; background: #fff; }
+/* Canvas, not white: a Markdown / text file opened in the frame takes the screen's scheme, so the ground has to follow it */
+.art-frame { flex: 1; min-height: 240px; width: 100%; border: 1px solid var(--line, #8883); border-radius: 4px; background: Canvas; }
 .art-image { max-width: 100%; max-height: 100%; object-fit: contain; align-self: flex-start; }
 .art-text { flex: 1; min-height: 0; overflow: auto; margin: 0; white-space: pre-wrap; }
 .art-open { display: flex; gap: 8px; align-items: center; }
