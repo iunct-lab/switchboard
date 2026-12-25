@@ -465,6 +465,15 @@ describe("the stall's notice", () => {
     expect(got.stall!.rows.flatMap((r) => (r.askId ? [[r.pbi!.number, r.held]] : []))).toEqual([[40, 2], [3, 1]]);
   });
 
+  test("a question the work went on from counts once a PBI's 実装 waits on it (the person's), not while only the planning goes on", () => {
+    saveQueue(db, { enabled: true, items: [{ workspaceId: "ws_a", number: 3 }] });
+    noteQueue(db, ["推奨の確定待ち: #3（問い #3）"], 0, nextStall(null, { stalled: true, holders: [] }, 0));
+    const going = (needs: Ask["needs"]) => question({ id: "proceed:ws_a#3@x", kind: "decision", needs, proceeding: true, pbi: pbiRef(3), issue: { number: 3, url: "u" }, question: "推奨のままでよいか" });
+    const rows = (needs: Ask["needs"]) => (stallAsk({ now: HOUR, asks: [going(needs)], pbiOf: (_w, n) => pbiRef(n), refUrl: () => null })?.stall?.rows ?? []).flatMap((r) => (r.askId ? [[r.askId, r.pbi!.number, r.held]] : []));
+    expect(rows("person")).toEqual([["proceed:ws_a#3@x", 3, 1]]);
+    expect(rows("auto")).toEqual([]);
+  });
+
   test("the rows name each holder's owning Task, one row per Task, the most held first", () => {
     const owner = (taskId: string, state: HolderOwner["state"], since = 10): HolderOwner => ({ taskId, title: `${taskId} の題`, state, since });
     // PR 71, 72, 73 are one Task's (it needs the person, though its PRs were just updated); the rest one Task each; PR 90 nobody's

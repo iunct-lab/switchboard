@@ -1069,7 +1069,8 @@ describe("POST /api/asks/answer — questions the work went on from with their r
   test("proceed-all: one answer confirms every such question of the Workspace on its own Issue, leaves a waiting decision alone, starts nothing; sent again it confirms none", async () => {
     const base = await boot(going().gh);
     const open = await proceeding(base);
-    expect(open.map((a) => [a.pbi?.number, a.state, a.needs, a.answers]).sort()).toEqual([[304, "open", "auto", ["confirm", "choice", "text"]], [305, "open", "auto", ["confirm", "choice", "text"]]]);
+    // 304 and 305 are Ready: the queue holds their 実装 for these questions, so they are the person's
+    expect(open.map((a) => [a.pbi?.number, a.state, a.needs, a.answers]).sort()).toEqual([[304, "open", "person", ["confirm", "choice", "text"]], [305, "open", "person", ["confirm", "choice", "text"]]]);
     // a call that is not the page's (a Task's token or curl) cannot confirm in the person's name, at once or one by one
     const askIds = open.map((a) => a.id);
     for (const id of [`proceed-all:${meta().id}`, open[0]!.id]) {
@@ -1098,6 +1099,16 @@ describe("POST /api/asks/answer — questions the work went on from with their r
     expect(comments()).toHaveLength(2);
     // another Workspace's id confirms nothing
     expect(((await (await answer(base, "proceed-all:ws_none", { kind: "confirm", ok: true }, true, { askIds })).json()) as { confirmed: string[] }).confirmed).toEqual([]);
+  });
+
+  test("a question the queue holds a PBI's 実装 for is the person's until it is confirmed, and names that PBI", async () => {
+    const base = await boot(going().gh);
+    const ask = (await proceeding(base)).find((a) => a.pbi?.number === 304)!;
+    expect(ask).toMatchObject({ needs: "person", state: "open", reason: "実装の判断（推奨の確定待ち）" });
+    expect(ask.next).toContain("#304 の実装がこの問いの確定を待っている");
+    expect((await answer(base, ask.id, { kind: "confirm", ok: true }, true)).status).toBe(200);
+    const after = await proceeding(base);
+    expect(after.map((a) => [a.pbi?.number, a.state, a.needs]).sort()).toEqual([[304, "answered", "auto"], [305, "open", "person"]]);
   });
 
   test("proceed-all confirms only the questions the screen showed: one of the Workspace that was not on it stays open and gets no ## 回答", async () => {

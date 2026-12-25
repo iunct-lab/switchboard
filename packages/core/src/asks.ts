@@ -581,13 +581,17 @@ const isShown = (now: number) => (a: Ask) => a.state === "open" || a.state === "
 /** Why a question the work went on from is over without an answer: its PBI closed with the recommendation standing. */
 export const PROCEED_SETTLED = "推奨で確定した";
 
+/** The reason of a question the work went on from whose confirmation a PBI's 実装 waits for. */
+export const PROCEED_HELD = "実装の判断（推奨の確定待ち）";
+
 /**
- * The questions the work went on from with their recommendation (`proceedingOf`), as decisions marked `proceeding`:
- * nothing waits on them (`needs` auto), so they are never among the person's open questions. Open while the PBI is and
- * no `## 回答` came — the person confirms it, or overturns it with another answer; answered once one came; resolved
- * (`PROCEED_SETTLED`) once the PBI closed without one.
+ * The questions the work went on from with their recommendation (`proceedingOf`), as decisions marked `proceeding`.
+ * The planning goes on without an answer (`needs` auto), so those are not among the person's open questions; one that
+ * keeps a PBI's 実装 from starting (`holds` names the PBIs: the queue waits for the confirmation) is the person's
+ * (`needs` person, `PROCEED_HELD`; its `next` names them without promising a start, as something else may hold them too). Open while the PBI is and no `## 回答` came — the person confirms it, or overturns
+ * it with another answer; answered once one came; resolved (`PROCEED_SETTLED`) once the PBI closed without one.
  */
-export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { mockups?: MockupsOf } = {}): Ask[] {
+export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { mockups?: MockupsOf; holds?: (q: ProceedingQuestion) => number[] } = {}): Ask[] {
   return list
     .map((q): Ask => {
       const at = Date.parse(q.at);
@@ -597,12 +601,14 @@ export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { 
         : q.pbi.open
           ? ["open", at, "実装の判断（推奨で進行中）"]
           : ["resolved", q.closedAt ? Date.parse(q.closedAt) : at, PROCEED_SETTLED];
+      // the PBIs whose 実装 starts once this one is confirmed: while there is one, the person is waited for
+      const held = state === "open" ? (opts.holds?.(q) ?? []) : [];
       return withAnswers({
         ...unanswered,
         ...askBlock(q.body, opts.mockups),
         id: `proceed:${q.workspaceId}#${q.issue.number}@${q.at}`,
         kind: "decision",
-        needs: "auto",
+        needs: held.length ? "person" : "auto",
         state,
         at,
         changedAt,
@@ -610,8 +616,11 @@ export function proceedingAsks(list: ProceedingQuestion[], now: number, opts: { 
         pbi: { number: q.pbi.number, title: q.pbi.title, url: q.pbi.url },
         issue: q.issue,
         task: null,
-        reason,
-        next: `答えなくても #${q.pbi.number} は推奨の案で進む。違う答えにすると、その答えで直す工程 Task が始まる`,
+        reason: held.length ? PROCEED_HELD : reason,
+        next: held.length
+          ? // not a promise of a start: another unconfirmed question, a prerequisite or a hold may still keep the PBI
+            `${held.map((n) => `#${n}`).join(" ")} の実装がこの問いの確定を待っている（確定まで、キューは実装を自動では始めない。ほかに未確定の問いや待ちがあれば、それも済んでから始まる）。違う答えにすると、その答えで直す工程 Task が始まる`
+          : `答えなくても #${q.pbi.number} の計画は推奨の案で進む（キューが実装を自動で始めるのは確定の後）。違う答えにすると、その答えで直す工程 Task が始まる`,
         source: { label: `#${q.issue.number} の ## 判断待ち`, url: q.issue.url, taskId: null },
         route: "backlog",
         conditions: [],

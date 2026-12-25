@@ -58,6 +58,7 @@ function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteSta
   // the daemon's Tasks: id -> events (seq, ev). A turn is a Bash call, its result and the end of the turn.
   const tasks = new Map<string, Array<{ seq: number; ev: Record<string, unknown> }>>();
   const taskCalls: string[] = [];
+  const taskCwds: Array<string | undefined> = [];
   const settingsPatches: unknown[] = [];
   const turn = (id: string) => {
     const evs = tasks.get(id)!;
@@ -88,6 +89,7 @@ function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteSta
         events.push("task");
         const b = await bodyOf(init) as { model?: string; cwd?: string };
         taskCalls.push(`start ${b.model}`);
+        taskCwds.push(b.cwd);
         tasks.set("t1", []);
         turn("t1");
         return Response.json({ id: "t1", resumeReason: over.limit ? "start" : null }, { status: 201 });
@@ -166,7 +168,7 @@ function deps(over: { cleansAfter?: number | null; gitless?: boolean; promoteSta
     },
     userHome: "/home/the-user",
   };
-  return { d, ran, spawned, events, homes, taskCalls, settingsPatches };
+  return { d, ran, spawned, events, homes, taskCalls, taskCwds, settingsPatches };
 }
 
 test("the steps run in order and the last line is the result", async () => {
@@ -198,6 +200,17 @@ test("a refused change of those settings is a fail and no Task is started", asyn
   expect(r.reason).toBe("the settings that turn judging off were refused: PATCH /api/settings answered 400");
   expect(r.detail).toBe("bad settings");
   expect(taskCalls).toEqual([]);
+});
+
+test("the Task works inside the job's folder when the check runs in a job, else under the check's temporary folder", async () => {
+  const jobDir = join(root, "job");
+  const inJob = deps();
+  await checkRelease({ tag: "v1.2.3", repo: "o/n", jobDir }, inJob.d);
+  expect(inJob.taskCwds).toEqual([join(jobDir, "tmp", "task-cwd")]);
+  expect(existsSync(join(jobDir, "tmp", "task-cwd"))).toBe(true);
+  const outside = deps();
+  await checkRelease({ tag: "v1.2.3", repo: "o/n" }, outside.d);
+  expect(outside.taskCwds).toEqual([join(outside.homes[0]!, "task-cwd")]);
 });
 
 test("a release left after the cap of promotions is a fail", async () => {

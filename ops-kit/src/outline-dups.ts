@@ -15,7 +15,7 @@ const Evidence = z.array(PathLine).min(1);
 const Difference = z.object({
   kind: z.enum(["logic", "timing", "filter", "period", "count", "view"]),
   text: z.string().min(1),
-  /** Where the code says the difference is meant (a comment, a name); null when it says nothing. */
+  /** Where the difference is said to be meant (a comment, a name, screen text, a design document); null when nothing says so. */
   intended: PathLine.nullable(),
 });
 
@@ -60,7 +60,7 @@ export function parseVerdict<K extends Kind>(kind: K, text: string): { ok: true;
 }
 
 /**
- * The groups worth raising: outputs built by different processing with a difference in the logic that the code does not say is
+ * The groups worth raising: outputs built by different processing with a difference in the logic that nothing says is
  * meant; settings that act apart on the same thing with nothing weighing them together; and a setting nothing reads.
  */
 export function raisedPairs(results: DupResult[]): DupResult[] {

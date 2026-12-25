@@ -49,7 +49,8 @@ export const task = msgs({
   groupProceeding: { ja: "推奨で進行中（あとで確かめる）", en: "Going on with the recommendation (check later)" },
   btnKeep: { ja: "{choice} のまま", en: "Keep {choice}" },
   btnSwitch: { ja: "{choice} にする", en: "Switch to {choice}" },
-  keepNext: { ja: "推奨のままで確定します（新しく始まる作業はありません）", en: "Confirms the recommendation (no new work starts)" },
+  keepNext: { ja: "推奨のままで確定します（計画は推奨の案で進んでいます）", en: "Confirms the recommendation (the planning already went on with it)" },
+  keepNextHeld: { ja: "推奨のままで確定します。この確定を待っている実装があります", en: "Confirms the recommendation. An implementation is waiting for this confirmation" },
   switchNext: { ja: "推奨を覆します。この答えで直す工程 Task が始まります", en: "Overturns the recommendation. A stage Task starts to redo it by this answer" },
   unknownWorkspace: { ja: "Workspace 不明", en: "Workspace unknown" },
 

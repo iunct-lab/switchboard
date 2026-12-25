@@ -739,6 +739,19 @@ test("proceeding: a question the work went on from is in its own group after the
   expect(answerButtons(going({ proceeding: false, needs: "person", answers: ["choice", "text", "hold"] })).map((b) => b.label)).toEqual(["A: 置き換える（推奨）", "B: 足す", "保留"]);
 });
 
+test("proceeding: one a PBI's implementation waits on is among the person's, counted and quick to answer, with the same two buttons; the confirm says what starts", () => {
+  const w = { id: "w", name: "alpha" };
+  const going = (over: Partial<Ask>) => ask({ kind: "decision", needs: "auto", proceeding: true, workspace: w, pbi: { number: 7, title: "PBI", url: "u" }, issue: { number: 7, url: "u" }, choices: ["A: 置き換える — 影響: URL はそのまま", "B: 足す"], recommendation: { choice: "A", why: "戻せる" }, answers: ["confirm", "choice", "text"], ...over });
+  const asks = [going({ id: "held", needs: "person" }), going({ id: "go" })];
+  expect(groupAsks(asks).map((g) => [g.key, g.asks.map((a) => a.id)])).toEqual([["person", ["held"]], ["proceeding", ["go"]]]);
+  expect(workspaceChips(asks)).toEqual([{ key: "w", name: "alpha", count: 1 }]);
+  expect(isQuick(going({ needs: "person" }))).toBe(true);
+  const [keep, other] = answerButtons(going({ needs: "person" }));
+  expect([keep!.label, keep!.answer, keep!.primary, other!.label]).toEqual(["A: 置き換える のまま", { kind: "confirm", ok: true }, true, "B: 足す にする"]);
+  expect(keep!.next).toBe("推奨のままで確定します。この確定を待っている実装があります");
+  expect(answerButtons(going({}))[0]!.next).toBe("推奨のままで確定します（計画は推奨の案で進んでいます）");
+});
+
 // a wait past its limit as the daemon gives it: answered with one of its two choices unless its Task is running (no `choice`)
 const waitAsk = (id: string, kind: NonNullable<Ask["wait"]>["kind"], over: Partial<Ask> = {}): Ask =>
   ask({ id: `waitover:${id}`, kind: "wait", task: { id, title: `Task ${id}` }, reason: "待ちが上限を過ぎた: PR #5 を 4 日（上限 3 日） 待っている", wait: { kind, key: id }, choices: ["止める", "待ち続ける"], answers: ["choice"], route: "task", source: { label: "待ちの記録", url: null, taskId: id }, ...over });

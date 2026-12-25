@@ -1,9 +1,9 @@
 // test-reads: scripts/ui-strings.ts apps/web/src/
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectUiStrings, judge, langOf, markedValues } from "./ui-strings";
+import { collectUiStrings, judge, langOf, markedValues, type UiString } from "./ui-strings";
 import { spawnSync } from "node:child_process";
 
 function tree(files: Record<string, string>): string {
@@ -52,7 +52,10 @@ describe("ui-strings", () => {
   return { home: "Home", settings: "設定", approvals: "判断待ち" }[v.name];
 }`,
   });
-  const all = collectUiStrings([dir], dir);
+  let all: UiString[];
+  beforeAll(async () => {
+    all = await collectUiStrings([dir], dir);
+  });
   const find = (text: string) => all.filter((s) => s.text === text);
 
   test("the header's Japanese tab is a violation; its English words, brand and connection state are ok", () => {
@@ -128,16 +131,19 @@ describe("ui-strings", () => {
     ]);
   });
 
-  test("Japanese written directly is untranslated; wording through t() is not collected", () => {
+  test("Japanese written directly is untranslated; wording through t() is not collected", async () => {
     const d = tree({ "Save.tsx": `import { t } from "./i18n.ts";\nexport const Save = () => <div><p>保存</p><p>{t(m.save)}</p><p title={t(m.hint)}>{t(m.count, { n: 3 })}</p></div>;` });
-    const got = collectUiStrings([d], d);
+    const got = await collectUiStrings([d], d);
     expect(got).toEqual([{ file: "Save.tsx", line: 2, kind: "text", text: "保存", lang: "ja", verdict: "violation", reason: "untranslated" }]);
     const run = spawnSync("bun", [join(import.meta.dir, "ui-strings.ts"), "--check", d], { cwd: d, encoding: "utf8" });
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("Save.tsx:2\ttext\tja\tviolation\tuntranslated\t保存");
+    // leading BOMs must not shift the positions the attribute and tag names are read from
+    const bom = tree({ "Bom.tsx": `\uFEFF\uFEFFexport const h = () => <header className="chrome"><b title="保存">Home</b><code>bun run x</code></header>;` });
+    expect((await collectUiStrings([bom], bom)).map((s) => [s.kind, s.text, s.verdict])).toEqual([["attr", "保存", "violation"], ["nav", "Home", "ok"]]);
   });
 
-  test("a ui-strings: value comment exempts the texts it names, in the node after it only", () => {
+  test("a ui-strings: value comment exempts the texts it names, in the node after it only", async () => {
     expect(markedValues(`// ui-strings: value "判断待ち" "a b" — sent`)).toEqual(["判断待ち", "a b"]);
     expect(markedValues("// sent to the daemon")).toEqual([]);
     const d = tree({
@@ -154,7 +160,7 @@ export function label() {
   return <b>{x ? "要対応" : "対応"}</b>;
 }`,
     });
-    const got = collectUiStrings([d], d).map((s) => [s.line, s.text, s.verdict, s.reason]);
+    const got = (await collectUiStrings([d], d)).map((s) => [s.line, s.text, s.verdict, s.reason]);
     expect(got).toEqual([
       [4, "plan", "ok", "marked as a value"],
       [4, "判断待ち", "ok", "marked as a value"],
@@ -165,7 +171,7 @@ export function label() {
     ]);
   });
 
-  test("outside JSX, Japanese in a .ts helper or a .tsx constant is untranslated; values, English and the dictionaries are not collected", () => {
+  test("outside JSX, Japanese in a .ts helper or a .tsx constant is untranslated; values, English and the dictionaries are not collected", async () => {
     const d = tree({
       "notice.ts": `export const done = () => "保存しました";
 export const status = (s: string) => (s === "完了" ? t(m.done) : \`\${s} を待っています\`);
@@ -177,7 +183,7 @@ export const deny = "拒否";`,
       "i18n/home.ts": `export const home = msgs({ save: { ja: "保存", en: "Save" } });`,
       "notice.test.ts": `test("x", () => expect(done()).toBe("保存しました"));`,
     });
-    const got = collectUiStrings([d], d).map((s) => [s.file, s.line, s.kind, s.text, s.verdict, s.reason]);
+    const got = (await collectUiStrings([d], d)).map((s) => [s.file, s.line, s.kind, s.text, s.verdict, s.reason]);
     expect(got).toEqual([
       ["Panel.tsx", 1, "literal", "見出し", "violation", "untranslated"],
       ["notice.ts", 1, "literal", "保存しました", "violation", "untranslated"],

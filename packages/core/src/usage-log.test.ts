@@ -56,14 +56,13 @@ const book = (rs: LoggedResponse[], ctx: AttributionContext, since = 0) =>
 const rows = () => db.sqlite.query("SELECT task_id AS taskId, runner, session, response_id AS responseId, model, cost_usd AS costUsd, source, ts, billing FROM ledger ORDER BY id").all() as Array<{ taskId: string; runner: string; session: string; responseId: string | null; model: string; costUsd: number; source: string; ts: number; billing: string }>;
 
 test("attributeCwd: a session of a Task's runner session names that Task; a folder names the Task whose folder it is in (the longest), else unnamed", () => {
-  const jobs = join(dir, "jobs");
   const a = folder("work", "a");
   const b = folder("work", "b");
   const bn = folder("work", "b", "nested");
   task({ id: "task-a", cwd: a, session: "sess-a" });
   task({ id: "task-b", cwd: b });
   task({ id: "task-c", cwd: bn });
-  const ctx = attributionContext(db, jobs);
+  const ctx = attributionContext(db, dir);
   const at = (o: Partial<LoggedResponse>) => attributeCwd({ runner: "claude", session: "x", cwd: null, ts: 5_000, ...o }, ctx);
   // the session wins over the folder
   expect(at({ session: "sess-a", cwd: b })).toBe("task-a");
@@ -81,11 +80,29 @@ test("attributeCwd: a session of a Task's runner session names that Task; a fold
   expect(at({ runner: "codex", session: "sess-a", cwd: null })).toBe(UNNAMED_TASK_ID);
 });
 
+test("attributeCwd: a folder in a Task's private temporary folder names that Task, gone or not; a name that is no Task's is unnamed; a running job's checkout comes first", () => {
+  task({ id: "task-shell", cwd: folder("work", "shell") });
+  task({ id: "task-asker", cwd: folder("work", "asker") });
+  const tmp = join(dir, "tmp");
+  const checkout = folder("tmp", "task-shell", "checkout");
+  const job = db.insertJob({ kind: "outline", taskId: "task-asker", pr: 0, runner: "claude", cwd: checkout, startedAt: 1_000, repo: "", head: null, as: null, kinds: [] });
+  db.finishJob(job.id, { status: "fail", exitCode: 1, summary: "killed", endedAt: 2_000 });
+  const ctx = attributionContext(db, dir);
+  const at = (cwd: string, ts = 5_000) => attributeCwd({ runner: "claude", session: "x", cwd, ts }, ctx);
+  expect(at(join(tmp, "task-shell"))).toBe("task-shell");
+  // folders that were never made
+  expect(at(join(tmp, "task-shell", "gone", "deeper"))).toBe("task-shell");
+  expect(at(join(tmp, "task-gone", "x"))).toBe(UNNAMED_TASK_ID);
+  expect(at(tmp)).toBe(UNNAMED_TASK_ID);
+  expect(at(join(tmp, "task-shell-other"))).toBe(UNNAMED_TASK_ID);
+  expect(at(checkout, 1_500)).toBe("task-asker");
+});
+
 test("attributeCwd: among Tasks of the same folder, the one the response's time falls in; else the last one that moved before it", () => {
   const shared = folder("work", "shared");
   task({ id: "old", cwd: shared, createdAt: 100, updatedAt: 200 });
   task({ id: "new", cwd: shared, createdAt: 300, updatedAt: 400 });
-  const ctx = attributionContext(db, join(dir, "jobs"));
+  const ctx = attributionContext(db, dir);
   const at = (ts: number) => attributeCwd({ runner: "claude", session: "x", cwd: shared, ts }, ctx);
   expect(at(150)).toBe("old");
   expect(at(350)).toBe("new");
@@ -100,7 +117,7 @@ test("attributeCwd: a response in a job's folder or checkout, while the job ran,
   task({ id: "task-outline", cwd: folder("main-repo") });
   const job = db.insertJob({ kind: "outline", taskId: "task-outline", pr: 0, runner: "claude", cwd: checkout, startedAt: 1_000, repo: "", head: null, as: null, kinds: [] });
   db.finishJob(job.id, { status: "fail", exitCode: 1, summary: "killed", endedAt: 2_000 });
-  const ctx = attributionContext(db, jobs);
+  const ctx = attributionContext(db, dir);
   const at = (cwd: string, ts: number) => attributeCwd({ runner: "claude", session: "x", cwd, ts }, ctx);
   expect(at(join(checkout, "sub"), 1_500)).toBe("task-outline");
   expect(at(join(jobs, String(job.id), "tmp"), 1_500)).toBe("task-outline");
@@ -110,7 +127,7 @@ test("attributeCwd: a response in a job's folder or checkout, while the job ran,
 
 test("bookLoggedResponses: a response before the cutoff is not booked, one at the cutoff is", () => {
   task({ id: "task-a", cwd: folder("work", "a") });
-  const ctx = attributionContext(db, join(dir, "jobs"));
+  const ctx = attributionContext(db, dir);
   const cwd = join(dir, "work", "a");
   const r = book([response({ cwd, ts: 999, responseId: "before" }), response({ cwd, ts: 1000, responseId: "at" })], ctx, 1000);
   expect(r).toEqual({ booked: 1, skipped: { "before-since": 1, "live-session": 0, already: 0, history: 0 } });
@@ -119,7 +136,7 @@ test("bookLoggedResponses: a response before the cutoff is not booked, one at th
 
 test("bookLoggedResponses: the same response twice is one row; a session with a row the app wrote is left out, but an interactive subagent response is booked", () => {
   task({ id: "task-a", cwd: folder("work", "a") });
-  const ctx = attributionContext(db, join(dir, "jobs"));
+  const ctx = attributionContext(db, dir);
   const cwd = join(dir, "work", "a");
   db.insertLedger({ taskId: "task-a", runner: "claude", model: "claude-opus-5-5", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 1, billing: "console", source: "reported", ts: 5_000, session: "live-s" });
   const r1 = book([response({ cwd, responseId: "m1" }), response({ cwd, responseId: "m1", usage: { inputTokens: 9, outputTokens: 9, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0 } })], ctx);
@@ -136,7 +153,7 @@ test("bookLoggedResponses: a person's terminal response under a Workspace is the
   const ws = folder("repo");
   db.upsertWorkspace({ path: ws, name: "repo", kind: "repo" });
   task({ id: "task-a", cwd: ws });
-  const ctx = attributionContext(db, join(dir, "jobs"));
+  const ctx = attributionContext(db, dir);
   const r = book([response({ cwd: ws, interactive: true, responseId: "term" }), response({ cwd: ws, interactive: false, responseId: "host" })], ctx);
   expect(r).toEqual({ booked: 1, skipped: { "before-since": 0, "live-session": 0, already: 0, history: 1 } });
   expect(rows().map((x) => x.responseId)).toEqual(["host"]);
@@ -144,7 +161,7 @@ test("bookLoggedResponses: a person's terminal response under a Workspace is the
 
 test("bookLoggedResponses: each response is booked under the Task it belongs to, unnamed ones as UNNAMED_TASK_ID; the price and billing are the ledger's own", () => {
   task({ id: "task-a", cwd: folder("work", "a") });
-  const ctx = attributionContext(db, join(dir, "jobs"));
+  const ctx = attributionContext(db, dir);
   book(
     [
       response({ session: "sess-x", cwd: join(dir, "work", "a", "x"), responseId: "in-a", ts: 6_000 }),
@@ -162,7 +179,7 @@ test("bookLoggedResponses: it only inserts: a row written before is not changed"
   task({ id: "task-a", cwd: folder("work", "a") });
   db.insertLedger({ taskId: "task-a", runner: "claude", model: "claude-opus-5-5", inputTokens: 7, outputTokens: 7, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0.5, billedUsd: 0.5, billing: "console", source: "reported", ts: 5_000, session: "live-s" });
   const before = rows();
-  book([response({ session: "live-s", cwd: join(dir, "work", "a"), responseId: "x" })], attributionContext(db, join(dir, "jobs")));
+  book([response({ session: "live-s", cwd: join(dir, "work", "a"), responseId: "x" })], attributionContext(db, dir));
   expect(rows().slice(0, 1)).toEqual(before);
 });
 
@@ -179,7 +196,7 @@ test("a Codex terminal response under a Workspace is booked: the terminal import
     entrypoint: "codex-tui", interactive: true, subagent: false,
     usage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0 },
   };
-  const out = bookLoggedResponses(db, [r], { since: 0, ctx: attributionContext(db, join(dir, "jobs")), pricing: PricingTable.parse({ version: 1, billing: {}, models: {}, aliases: {} }), readModel: readBuiltinModel, loginKind: () => undefined });
+  const out = bookLoggedResponses(db, [r], { since: 0, ctx: attributionContext(db, dir), pricing: PricingTable.parse({ version: 1, billing: {}, models: {}, aliases: {} }), readModel: readBuiltinModel, loginKind: () => undefined });
   expect(out.booked).toBe(1);
   expect(out.skipped.history).toBe(0);
 });
@@ -187,14 +204,14 @@ test("a Codex terminal response under a Workspace is booked: the terminal import
 test("a job asked by no Task (the app's own tag CI) names no Task: the response is unnamed", () => {
   const repo = folder("tag-ci-repo");
   db.insertJob({ kind: "tag-ci", taskId: APP_JOB_TASK, pr: 0, runner: null, cwd: repo, startedAt: 1_000, repo: "", head: "abc", as: null, kinds: [] });
-  expect(attributeCwd({ runner: "claude", session: "x", cwd: repo, ts: 2_000 }, attributionContext(db, join(dir, "jobs")))).toBe(UNNAMED_TASK_ID);
+  expect(attributeCwd({ runner: "claude", session: "x", cwd: repo, ts: 2_000 }, attributionContext(db, dir))).toBe(UNNAMED_TASK_ID);
 });
 
 test("a response on this machine is not attributed to a work machine's Task with the same folder", () => {
   const repo = folder("shared-path");
   rawTask("local", repo, 100);
   rawTask("remote", repo, 200, "pc1");
-  expect(attributeCwd({ runner: "claude", session: "x", cwd: repo, ts: 300 }, attributionContext(db, join(dir, "jobs")))).toBe("local");
+  expect(attributeCwd({ runner: "claude", session: "x", cwd: repo, ts: 300 }, attributionContext(db, dir))).toBe("local");
 });
 
 // the two sides of one session, as the queries of db/usage-log.ts give them: the app's rows and the records' totals
@@ -275,7 +292,7 @@ test("compareSessions: an unread file of no known session holds back its runner'
 });
 
 test("a session of an unpriced model has every response booked: its own rows from the records do not count as the app's", () => {
-  const ctx = attributionContext(db, join(dir, "jobs"));
+  const ctx = attributionContext(db, dir);
   const got = book([1, 2, 3].map((n) => response({ session: "s-unpriced", responseId: `u${n}`, model: "model-nobody-priced" })), ctx);
   expect(got.booked).toBe(3);
   expect(rows().map((r) => r.source)).toEqual(["unpriced", "unpriced", "unpriced"]);

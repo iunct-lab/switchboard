@@ -4,8 +4,9 @@
  * The rule's data (NAV_EN, RAIL_HEADINGS, PROPER_NOUNS) lives here only; the design doc points at it.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
-import ts from "typescript";
+import { join, relative, resolve } from "node:path";
+import * as ts from "typescript/ast";
+import { API } from "typescript/async";
 
 export type UiString = {
   file: string;
@@ -122,8 +123,10 @@ function isValueUse(n: ts.Node): boolean {
   return false;
 }
 
-export function collectFile(path: string, root = process.cwd()): UiString[] {
-  const src = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+export async function collectFile(api: API, path: string, root = process.cwd()): Promise<UiString[]> {
+  // the native parser drops a leading BOM from its text but not from the positions it reports
+  const text = readFileSync(path, "utf8").replace(/^\uFEFF+/, "");
+  const src = (await api.createSourceFile(resolve(path), text, { scriptKind: path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS })).sourceFile;
   const file = relative(root, path);
   const out: UiString[] = [];
   const add = (node: ts.Node, kind: UiString["kind"], raw: string, values: ReadonlySet<string>) => {
@@ -150,7 +153,7 @@ export function collectFile(path: string, root = process.cwd()): UiString[] {
         if (t !== undefined) add(n.initializer, n.name.getText() === "approvals" ? "literal" : "nav", t, marked);
         return;
       }
-      ts.forEachChild(n, (c) => visit(c, here, marked));
+      n.forEachChild((c) => visit(c, here, marked));
     };
     visit(src, false, new Set());
     return out;
@@ -210,21 +213,35 @@ export function collectFile(path: string, root = process.cwd()): UiString[] {
         return;
       }
     }
-    ts.forEachChild(n, (c) => visit(c, ctx));
+    n.forEachChild((c) => visit(c, ctx));
   };
   visit(src, { nav: false, heading: false, rail: false, verbatim: false, inJsx: false, values: new Set() });
   return out;
 }
 
-export function collectUiStrings(dirs: string[], root = process.cwd()): UiString[] {
-  return dirs.flatMap((d) => walkFiles(d)).flatMap((f) => collectFile(f, root));
+export async function collectUiStrings(dirs: string[], root = process.cwd()): Promise<UiString[]> {
+  // the parser is a native child process: one for all the files
+  const api = new API();
+  try {
+    const out: UiString[] = [];
+    for (const f of dirs.flatMap((d) => walkFiles(d))) out.push(...(await collectFile(api, f, root)));
+    return out;
+  } finally {
+    await api.close();
+  }
 }
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const check = args.includes("--check");
   const dirs = args.filter((a) => a !== "--check");
-  const all = collectUiStrings(dirs.length ? dirs : ["apps/web/src"]);
+  // the async API never settles a request whose child process died: fail instead of waiting forever (a run takes about a second)
+  const stuck = setTimeout(() => {
+    console.error("the TypeScript parser did not answer within 60 s");
+    process.exit(1);
+  }, 60_000);
+  const all = await collectUiStrings(dirs.length ? dirs : ["apps/web/src"]);
+  clearTimeout(stuck);
   const shown = check ? all.filter((s) => s.verdict === "violation") : all;
   for (const s of shown) console.log(`${s.file}:${s.line}\t${s.kind}\t${s.lang}\t${s.verdict}\t${s.reason}\t${s.text}`);
   const bad = all.filter((s) => s.verdict === "violation").length;
