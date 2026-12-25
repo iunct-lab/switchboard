@@ -51,6 +51,8 @@ Nothing is logged in inside a new container, and Switchboard holds no credential
 - Claude and Codex: the login warning on Home and its login button (`claude auth login`, `codex login --device-auth`; the browser login's callback to localhost cannot reach a process in the container, so Codex uses the device login)
 - GitHub: `Log in to GitHub` above the Workspace's add form on the Settings screen (and on the Backlog screen when a backlog cannot be read for want of it). It runs `gh auth login --web`; approve the code on `github.com/login/device`. Afterwards git's https fetch and push use the same login, and if git has no commit name and email yet, they are set from the GitHub account (its noreply address)
 
+Whether the GitHub login expires depends on gh's version. The image's gh (2.103.3) makes a token that does not expire; once the image has gh 2.108.0 or later, a login from the screen is an expiring one that gh refreshes by itself (why it is left that way, and what was checked: `cloud-hosting.md`, "4. Authentication"). If GitHub says the login is gone (a refresh was lost), log in again with `Log in to GitHub`. To go back to a token that does not expire, run `gh config set expiring_credentials disabled` in a Task's terminal tab and then log in again; the setting is in `~/.config/gh`, so set it again after the container is recreated.
+
 Then add repositories on the Settings screen with `From GitHub`: they are cloned into `~/repos` (that is `/home/switchboard/repos`) and registered as Workspaces. The development clone of Switchboard itself is yours to add too; nothing is cloned for you.
 
 ## 3. What is kept and what is not

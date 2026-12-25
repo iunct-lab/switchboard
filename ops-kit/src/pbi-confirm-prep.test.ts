@@ -145,6 +145,8 @@ test("prep puts the PBI's own comments in pbi.md: a check run outside the confir
   // a Task's comment stays in the Task's file
   expect(r.files.get("pbi.md")).not.toContain("the record of the check");
   expect(CONFIRM_PROMPT).toContain("Search the PBI's comments");
+  expect(CONFIRM_PROMPT).toContain("The trail has to cover everything the line names");
+  expect(CONFIRM_PROMPT).toContain("the weakest verdict of its parts");
 });
 
 test("prep with no line left to ask removes the _confirm an earlier round left", async () => {

@@ -90,7 +90,7 @@ export const warnedLines = (output: string, home = homedir()): string[] =>
 
 /** The lines of a step's output that name what failed: bun test's `(fail)` lines, perf-ratchet's `over:` / `raised:` / `improved:` / `grew:` lines, idle-run's reason and an off-host build's end (`sb-offload: exit`), once each, in order. */
 export function failLines(output: string): string[] {
-  const perf = (l: string) => l.includes("over:") || l.startsWith("raised: ") || l.startsWith("improved: ") || l.startsWith("grew: ");
+  const perf = (l: string) => l.startsWith("over: ") || l.startsWith("raised: ") || l.startsWith("improved: ") || l.startsWith("grew: ");
   return [...new Set(output.split("\n").filter((l) => l.startsWith("(fail)") || perf(l) || l.startsWith("無進捗で打ち切り") || l.startsWith("sb-offload: exit ")))];
 }
 

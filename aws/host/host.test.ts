@@ -951,6 +951,14 @@ ${clone}`);
     expect(mentions).toEqual(["bootstrap.sh", "host-update.sh", "sb-archive.service"]);
   });
 
+  test("the hourly timers wait for network-online.target, so a run caught up at boot has credentials", () => {
+    for (const f of ["sb-archive.timer", "sb-runner-sync.timer"]) {
+      const unit = readFileSync(join(HERE, f), "utf8").split("[Timer]")[0]!.split("\n");
+      expect(unit).toContain("Wants=network-online.target");
+      expect(unit).toContain("After=network-online.target");
+    }
+  });
+
   describe("old tasks' events to history/events", () => {
     const home = () => join(dir, "home-events");
     const committed = () => join(dir, "committed.tsv");

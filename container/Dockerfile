@@ -4,12 +4,12 @@
 #   docker build -t sb-local -f container/Dockerfile .
 # The versions and sha256 below that the host pins too are checked against those scripts by container/versions.test.ts.
 # The Docker pins, before the first stage so the base stage (the client) and the ci stage (the daemon) read the one copy
-ARG DOCKER_VERSION=29.10.1
-ARG DOCKER_SHA256=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
-ARG DOCKER_SHA256_X86_64=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+ARG DOCKER_VERSION=29.10.2
+ARG DOCKER_SHA256=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
+ARG DOCKER_SHA256_X86_64=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
 # the rootless-extras tarball of the same version as DOCKER_VERSION, from the same upstream
-ARG DOCKER_ROOTLESS_SHA256=9b677eb3bb0ce21c4e6aae3e44678309250f1aa6fbc95f66a94de7b88b04e45b
-ARG DOCKER_ROOTLESS_SHA256_X86_64=11eb5fa9a88e5971e71713aa277dbd916b7d368c6625844cacffa1c42b8df60c
+ARG DOCKER_ROOTLESS_SHA256=9cdadfde2a77c27308ed06d0b610e9ddaf8b21449cb38f99f674020de91fc932
+ARG DOCKER_ROOTLESS_SHA256_X86_64=6d5c1ca19b94d47a7fe07af0156fb1a228728880d2a45baaa013afa39bf2d200
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023 AS base
 
 # diffutils: sb-rescue makes the diff of a new release with `diff -ruN` for its check; without it no release is ever checked
@@ -24,9 +24,9 @@ ARG DOCKER_SHA256_X86_64
 ARG COMPOSE_VERSION=5.8.1
 ARG COMPOSE_SHA256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
 ARG COMPOSE_SHA256_X86_64=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
-ARG UV_VERSION=0.13.13
-ARG UV_SHA256=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e
-ARG UV_SHA256_X86_64=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+ARG UV_VERSION=0.13.15
+ARG UV_SHA256=9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767
+ARG UV_SHA256_X86_64=0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 ARG GITLEAKS_SHA256_X86_64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -88,7 +88,7 @@ RUN npm install -g --no-fund --no-audit "bun@$BUN_VERSION" "@anthropic-ai/claude
 
 # Playwright's Chromium at the host's pin (aws/host/devtools.sh) and Noto Sans and Noto Sans CJK JP for the screenshots, in the base
 # stage so that the stand-alone image and the ci stage both have them: a task in the container runs the screens audit and the e2e scripts
-ARG PLAYWRIGHT_VERSION=1.65.2
+ARG PLAYWRIGHT_VERSION=1.66.0
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN dnf install -y -q fontconfig google-noto-sans-fonts google-noto-sans-cjk-ttc-fonts nss atk at-spi2-atk \
     cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib \

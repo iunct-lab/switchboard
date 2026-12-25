@@ -169,6 +169,15 @@ describe("local-ci", () => {
       expect(text).toContain("既知の失敗を差し引いた");
     });
 
+    test("a passing test with over: in its name is not a fail line: only registered failures → ok, one unregistered → that line alone", async () => {
+      const passed = "(pass) x > hand-over: y [1.00ms]";
+      const only = await localCi(42, "/repo", known(KNOWN([A]), "bun test", `${passed}\n${failOut(A.test)}`).d, "example/development", CACHE, at("2026-11-13"));
+      expect(only.ok).toBe(true);
+      const other = await localCi(42, "/repo", known(KNOWN([A]), "bun test", `${passed}\n${failOut(A.test, "c.test.ts > real")}`).d, "example/development", CACHE, at("2026-11-13"));
+      expect(other.ok).toBe(false);
+      expect(other.results.find((x) => x.name === "bun test")!.fails).toEqual(["(fail) real [3.21ms]"]);
+    });
+
     test("the day before until is subtracted; the day after is a fail with the 期限切れ lines", async () => {
       const rows = KNOWN([A]);
       const before = await localCi(42, "/repo", known(rows, "bun test", failOut(A.test)).d, "example/development", CACHE, at("2026-11-19"));
@@ -725,9 +734,8 @@ describe("local-ci", () => {
     });
   });
 
-  test("resultComment: a fail line starting with a fence (failLines keeps any line with over:) gets a longer fence around it", () => {
+  test("resultComment: a fail line starting with a fence gets a longer fence around it", () => {
     const line = "```ts over: x = 2 > ceiling 1";
-    expect(failLines(`a\n${line}\nb`)).toEqual([line]);
     const r: LocalCiResult = { sha: SHA, base: BASE, ok: false, results: [{ name: "perf", run: "perf", code: 1, seconds: 1, tail: "", fails: [line] }] };
     expect(resultComment(r)).toContain(`\n\`\`\`\`\n${line}\n\`\`\`\`\n`);
   });
@@ -1018,7 +1026,7 @@ test.skipIf(skipRecordings(rel))("replay", () => assertRecordings(rel));`);
   });
 
   test("failLines: bun test's (fail) lines and perf-ratchet's over: / raised: / improved: lines, once each, in order", () => {
-    expect(failLines("ok\n(fail) x > y\nnoise\n  over: launch.layoutShift 1 > 0\n(fail) x > y\n(pass) z")).toEqual(["(fail) x > y", "  over: launch.layoutShift 1 > 0"]);
+    expect(failLines("ok\n(fail) x > y\nnoise\nover: launch.layoutShift 1 > 0\n(fail) x > y\n(pass) x > hand-over: y\n(pass) z")).toEqual(["(fail) x > y", "over: launch.layoutShift 1 > 0"]);
     const raised = "raised: local.journeys.launch.requests ceiling 14 > main's 13 (raising a ceiling is merged by hand)";
     const improved = "improved: journeys.launch.layoutShift = 0.1 < ceiling 0.2 − 2 × 0.03: lower it";
     expect(failLines(`ceilings: local\n${raised}\n${improved}\n  "raised": 1,\nperf ratchet: x`)).toEqual([raised, improved]);

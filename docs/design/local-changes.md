@@ -128,7 +128,8 @@ child processes. The second stage (`--no-origin` leaves it out) is a workspace w
 is on: its prompt must send main with `local-merge.ts --push`; a merge reaches origin; with origin unreachable the merge stays
 unsent (exit 3) and `--push` sends the same sha once origin answers; a change with no review is not merged (exit 1) and origin's main stays; with origin's main moved on by another commit the merge
 stops with both shas (exit 1). It prints each stage and `ok`. `SCREENSHOT=<file.png>` (after `bun run --cwd apps/web build`,
-with Chrome) also saves the first change's page, opened by its URL. The check with a real runner is the person's.
+with Chrome) also saves the first change's page, opened by its URL. Its runner is fake, so how a real
+runner follows the stage prompt is seen only in a real Task.
 
 ## Out of scope
 

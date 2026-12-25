@@ -1,5 +1,7 @@
 [Unit]
 Description=Hourly check: write today's encrypted history archive to S3 unless it is already up
+Wants=network-online.target
+After=network-online.target
 
 [Timer]
 OnCalendar=hourly
