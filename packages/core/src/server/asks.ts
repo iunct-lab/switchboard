@@ -14,7 +14,7 @@ import { TURN_DONE } from "../task-status.ts";
 import { ACTION_FOR_STAGE } from "../backlog-item.ts";
 import { answerStoredConfirmation, answerStoredDecision, BacklogEditError, holdStoredDecision, setAnswerHeads } from "../backlog-edit.ts";
 import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
-import { unconfirmedReason } from "../backlog-pick.ts";
+import { heldByQuestion, unconfirmedReason } from "../backlog-pick.ts";
 import { drainNote, promotionNote, tagCiNote, diskNote } from "../promotion.ts";
 import { AFTER_KEY, lastStopMark, reduceStops } from "../stops.ts";
 import { markUsual, usualWaits } from "../wait-usual.ts";
@@ -281,7 +281,9 @@ export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "db" |
   const gated = withGone(gateAsks({ tasks: allTasks, asks: withDeferred(built, later), lastGate: (ids) => sc.db.lastGateJobs(ids), prHead: (w, repo, pr) => storedOpenHead(sc.db, w, repo, pr), workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null }), gone, now);
   const replies = withGone(replyAsks({ tasks: allTasks, asks: withDeferred([...built, ...gated], later), markKey: (t) => lastStopMark(recordsOf(t.id))?.key ?? null, lastReply: (id) => sc.db.lastReply(id)?.text ?? null, workspaceName: (id) => sc.db.getWorkspace(id)?.name ?? null, summaryAsk: (id) => summaryAskOf(sc.db, id) }), gone, now);
   // the confirmations the person put off: read once for both rankings below
-  const unfolded = [...proceedingAsks(b.proceeding ?? [], now, { mockups: sc.mockupsOf }), ...built, ...gated, ...replies];
+  // a question the queue waits on for a PBI's 実装 is the person's: read from the same items the queue picks from
+  const heldPbis = heldByQuestion(b.items);
+  const unfolded = [...proceedingAsks(b.proceeding ?? [], now, { mockups: sc.mockupsOf, holds: (q) => heldPbis.get(`${q.workspaceId}#${q.issue.number}`) ?? [] }), ...built, ...gated, ...replies];
   const all = rankAsks(withDeferred(dedupeAsks(unfolded), later, unfolded), b.items);
   sc.tieAnswers(all);
   for (const id of sc.headMisses.keys()) if (!all.some((a) => a.id === id && (a.state === "open" || a.state === "held"))) sc.headMisses.delete(id);

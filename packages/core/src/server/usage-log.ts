@@ -6,7 +6,7 @@
  * The scan is synchronous, so one pass never overlaps the next. A pass defers (does not move the offset of) a file whose
  * responses belong to a Task, a job or a suggestion turn that is running now: that owner writes its rows when it ends,
  * and the next pass finds them (`sessionHasLiveRow`), so the file is not counted twice.
- * The origins of what a pass booked are then filed as requests, once each (`usage-log-origin.ts`).
+ * The origins of what a pass booked are then filed as requests, once each (`usage-log-origin.ts`), except what a Task's shell started (`shellTask`).
  * A pass also sums what each file holds (`addFileTotals`), which `ledgerSessions` puts beside the ledger's rows of the session.
  */
 
@@ -18,7 +18,7 @@ import type { UsageLogFileRow } from "../db/usage-log.ts";
 import { decidesNothing } from "../machine.ts";
 import { suggestionRunning } from "../suggest-llm.ts";
 import { fileOrigins, type OriginSummary, summarizeOrigins } from "../usage-log-origin.ts";
-import { attributionContext, bookLoggedResponses, compareSessions, inWorkspace, within, type AttributionContext, type BookResult } from "../usage-log.ts";
+import { attributionContext, bookLoggedResponses, compareSessions, inWorkspace, shellTask, within, type AttributionContext, type BookResult } from "../usage-log.ts";
 import type { ServerContext } from "./context.ts";
 
 /** How often the record files are scanned (a constant; tests give `opts.usageLogMs`). */
@@ -34,7 +34,7 @@ export interface UsageLogScan {
   /** Bytes booked from this pass, over all files. */
   bytes: number;
   booked: number;
-  /** The origins of the responses booked this pass. */
+  /** The origins of the responses booked this pass, to be filed: those of a Task's shell are left out. */
   origins: OriginSummary[];
   skipped: BookResult["skipped"];
   /** Files left for the next pass: an owner is running, the byte budget is spent, or the read failed. */
@@ -95,7 +95,7 @@ export function scanUsageLogs(sc: UsageLogScanDeps, now = Date.now(), book: type
     since = now;
     db.startUsageLogScan(now);
   }
-  const ctx = attributionContext(db, join(sc.cfg.home, "jobs"));
+  const ctx = attributionContext(db, sc.cfg.home);
   const pricing = sc.pricingTable();
   const out: UsageLogScan = { read: 0, bytes: 0, booked: 0, origins: [], skipped: zeroSkipped(), deferred: 0 };
   const added: Array<{ response: LoggedResponse; taskId: string }> = [];
@@ -196,13 +196,14 @@ export function scanUsageLogs(sc: UsageLogScanDeps, now = Date.now(), book: type
     }
   }
   if (!cut) db.finishUsageLogScan(now);
-  out.origins = summarizeOrigins(added);
+  // what a Task's shell started is not filed: the app did not start it, so there is no start of its own to fix
+  out.origins = summarizeOrigins(added.filter(({ response, taskId }) => shellTask(response.cwd, ctx) !== taskId));
   return out;
 }
 
 /** The sessions of the last `days` JST days (as `ledgerModels`), the ledger's live rows beside the records' totals (`compareSessions`). */
 export function ledgerSessions(sc: Pick<UsageLogScanDeps, "db" | "cfg" | "tasks">, days: number, now = Date.now()): LedgerSessionCompare {
-  const ctx = attributionContext(sc.db, join(sc.cfg.home, "jobs"));
+  const ctx = attributionContext(sc.db, sc.cfg.home);
   return compareSessions(sc.db.ledgerSessionRows(), sc.db.loggedSessionTotals(), {
     from: jstDayStart(now, days - 1),
     since: sc.db.usageSince() ?? Infinity,

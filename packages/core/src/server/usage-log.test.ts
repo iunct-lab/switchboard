@@ -394,6 +394,18 @@ test("each origin is filed as a request once: not again by a later pass, after a
   expect(requests.length).toBe(2);
 });
 
+test("what a Task's shell started (a folder in its private temporary folder) is booked on the Task and not filed; another origin of the same pass is", async () => {
+  rawTask("task-shell", join(dir, "work"), null);
+  db.startUsageLogScan(1);
+  writeFile(join(projects, "p", "sess-shell.jsonl"), [claude({ session: "sess-shell", msg: "shell-m", input: 100, output: 7, cwd: join(dir, "tmp", "task-shell") })]);
+  run("sess-out", "aaaaaa");
+  const requests: Request[] = [];
+  await pass(filingContext(requests), Date.now());
+  expect(rows().find((r) => r.responseId === "shell-m")!.taskId).toBe("task-shell");
+  expect(requests.length).toBe(1);
+  expect(Object.keys(filed().filed!)).toEqual([expect.stringContaining("名指せない")]);
+});
+
 test("the record is saved before the start, and a start that fails is logged once and not tried again", async () => {
   const requests: Request[] = [];
   const atStart: unknown[] = [];

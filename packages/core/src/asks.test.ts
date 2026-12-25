@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentEvent, AnswerPolicy, ApprovalRuleMatch, Artifact, AskList, AskQuestion, PolicySubject, Backlog, BacklogItem, EventEnvelope, PendingApproval, RunnerAdapter, RunnerId, RunnerSession, StopRecord, StopSummary, Task, TaskStopMark, WaitRecord } from "@switchboard/protocol";
 import { importing } from "../fixtures/github-import.ts";
 import type { Ask, ProceedingQuestion } from "@switchboard/protocol";
-import { PROCEED_SETTLED, proceedingAsks, withGone, type GoneFacts } from "./asks.ts";
+import { PROCEED_HELD, PROCEED_SETTLED, proceedingAsks, withGone, type GoneFacts } from "./asks.ts";
 import { answersOf, ASK_HISTORY_MS, asksFromBacklog, asksFromTasks, blockersOf, dedupeAsks, grantOfChoice, LAST_REPLY_MAX, lastReplyOf, ON_HOLD_RESUME, parseAskBlock, questionsChosen, questionsReply, rankAsks, resumeOfIssue, resumeOfTask } from "./asks.ts";
 import { prFacts } from "./asks.ts";
 import { prFactsFromGh } from "./remote-heads.ts";
@@ -489,6 +489,21 @@ describe("proceedingAsks", () => {
     const [a] = proceedingAsks([q()], NOW);
     expect(a).toMatchObject({ id: "proceed:ws_meta#51@2026-10-07T00:00:00Z", kind: "decision", needs: "auto", state: "open", proceeding: true, pbi: { number: 5 }, issue: { number: 51 }, question: "どちらの読みで作るか", recommendation: { choice: "A", why: "画面を増やさない" }, answers: ["confirm", "choice", "text"], policy: { scopes: [] }, route: "backlog" });
     expect(a!.choices).toHaveLength(2);
+  });
+
+  test("one a PBI's 実装 waits on is the person's, and says what its confirmation starts; answered or settled it holds nothing", () => {
+    const holds = () => [5, 8];
+    const [a] = proceedingAsks([q()], NOW, { holds });
+    expect(a).toMatchObject({ needs: "person", state: "open", proceeding: true, reason: PROCEED_HELD, answers: ["confirm", "choice", "text"], policy: { scopes: [] } });
+    // it names what waits, and does not promise a start (another question or a wait may hold the same PBI)
+    expect(a!.next).toContain("#5 #8 の実装がこの問いの確定を待っている");
+    expect(a!.next).not.toMatch(/確定すると.*始まる/);
+    // nothing held: as before, with a line that no longer says the 実装 goes on
+    const [free] = proceedingAsks([q()], NOW, { holds: () => [] });
+    expect(free).toMatchObject({ needs: "auto", reason: "実装の判断（推奨で進行中）" });
+    expect(free!.next).toContain("キューが実装を自動で始めるのは確定の後");
+    expect(proceedingAsks([q({ answer: { at: "2026-10-07T06:00:00Z", body: "## 回答\nA" } })], NOW, { holds })[0]).toMatchObject({ needs: "auto", state: "answered" });
+    expect(proceedingAsks([q({ pbi: { number: 5, title: "PBI", url: `${ISSUES}/5`, open: false } })], NOW, { holds })[0]).toMatchObject({ needs: "auto", state: "resolved" });
   });
 
   test("answered once a ## 回答 came (confirmed or overturned), for a day", () => {

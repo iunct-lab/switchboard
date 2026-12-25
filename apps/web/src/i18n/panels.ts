@@ -48,7 +48,7 @@ export const panels = msgs({
   failedRetry: { ja: "（再読込で読み直します）", en: " (Reload reads it again)" },
   noAsks: { ja: "判断待ちはありません", en: "Nothing awaits you" },
   autoHint: { ja: "操作は要りません。条件が満たされると自動で進みます", en: "Nothing to do. It goes on by itself once the conditions are met" },
-  proceedingHint: { ja: "答えなくても仕事は進んでいます。違う答えを選ぶと、そこだけ直す Task が始まります", en: "The work goes on without an answer. Choosing another answer starts a Task that redoes just that" },
+  proceedingHint: { ja: "答えなくても計画は推奨の案で進んでいます。実装は確定してから始まります（実装が確定を待つ問いは「あなたの判断待ち」に出ます）。違う答えを選ぶと、そこだけ直す Task が始まります", en: "The planning goes on with the recommendation without an answer. The implementation starts once it is confirmed (a question an implementation waits on is among those awaiting your decision). Choosing another answer starts a Task that redoes just that" },
   confirmAllProceeding: { ja: "全部推奨のままで確定", en: "Confirm all as recommended" },
   confirmAllFailed: { ja: "まとめて確定できませんでした: {error}", en: "Could not confirm them together: {error}" },
   settledCount: { ja: "うち推奨で確定した {count}", en: "{count} of them settled as recommended" },

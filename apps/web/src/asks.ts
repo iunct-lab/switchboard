@@ -36,11 +36,12 @@ const GROUPS: Array<{ key: GroupKey; label: string }> = [
   { key: "done", label: t(m.groupDone) },
 ];
 
-// a held one is still the person's to answer; one the work went on from with its recommendation is looked at later, in a group of its own;
+// a held one is still the person's to answer; one the work went on from with its recommendation is looked at later, in a group of its own,
+// unless a PBI's 実装 waits for its confirmation (core marks it `needs: "person"`): that one is the person's to answer now;
 // one that cannot be answered now (`deferred`) and one that waits on a PR, an Issue or a job by itself (`isWaitAsk`) are 待機中,
 // not among what the person is asked; the other ones that go on by themselves (a usage limit's resume, a retry) are 実行中
 const groupKeyOf = (a: Ask): GroupKey =>
-  (a.state === "open" || a.state === "held") && a.deferred ? "waiting" : a.state === "open" ? (a.proceeding ? "proceeding" : a.needs === "auto" && isWaitAsk(a) ? "waiting" : a.needs) : a.state === "held" ? "person" : "done";
+  (a.state === "open" || a.state === "held") && a.deferred ? "waiting" : a.state === "open" ? (a.proceeding && a.needs !== "person" ? "proceeding" : a.needs === "auto" && isWaitAsk(a) ? "waiting" : a.needs) : a.state === "held" ? "person" : "done";
 
 /**
  * A question about a wait on something else — a PBI's wait on a PR or an Issue, a `depends` stop — rather than a run that
@@ -365,7 +366,7 @@ export function answerButtons(a: Ask): AnswerButton[] {
   if (a.proceeding) {
     // the recommended choice by its own line when the question lists it (`A: 置き換える`), else as the recommendation names it
     const kept = a.choices.find((x) => isRecommendedChoice(x, a.recommendation));
-    if (takes.has("confirm") && a.recommendation) out.push({ label: t(m.btnKeep, { choice: kept ? choiceParts(kept).head : choiceKey(a.recommendation.choice) }), answer: { kind: "confirm", ok: true }, send: `推奨のまま ${choiceKey(a.recommendation.choice)}` /* sent to the daemon */, grant: null, target, next: t(m.keepNext), sub: null, primary: true });
+    if (takes.has("confirm") && a.recommendation) out.push({ label: t(m.btnKeep, { choice: kept ? choiceParts(kept).head : choiceKey(a.recommendation.choice) }), answer: { kind: "confirm", ok: true }, send: `推奨のまま ${choiceKey(a.recommendation.choice)}` /* sent to the daemon */, grant: null, target, next: t(a.needs === "person" ? m.keepNextHeld : m.keepNext), sub: null, primary: true });
     for (const c of takes.has("choice") ? a.choices.filter((x) => !isRecommendedChoice(x, a.recommendation)) : []) {
       const { head, impact } = choiceParts(c);
       out.push({ label: t(m.btnSwitch, { choice: head }), answer: { kind: "choice", choice: c }, send: c, grant: grantOf(c), target, next: t(m.switchNext), sub: impact, primary: false });

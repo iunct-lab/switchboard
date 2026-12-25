@@ -19,6 +19,8 @@ import { ledgerRowFor } from "./pricing.ts";
  */
 export interface AttributionContext {
   jobsDir: string;
+  /** The folder each Task's private temporary folder is in (`<privateTmpRoot>/<Task id>`). */
+  privateTmpRoot: string;
   tasks: Task[];
   /** The ids of `tasks`, for the job rule's check that a job's Task is one of them. */
   taskIds: Set<string>;
@@ -27,8 +29,8 @@ export interface AttributionContext {
   real: (path: string) => string;
 }
 
-/** The context of one scan: `jobsDir` is the folder each job keeps (`<jobsDir>/<id>`). */
-export function attributionContext(db: Db, jobsDir: string): AttributionContext {
+/** The context of one scan: the jobs' folders and the Tasks' private temporary folders are under the daemon's `home`. */
+export function attributionContext(db: Db, home: string): AttributionContext {
   const cache = new Map<string, string>();
   const real = (path: string): string => {
     let r = cache.get(path);
@@ -45,7 +47,8 @@ export function attributionContext(db: Db, jobsDir: string): AttributionContext 
   // this machine's records go to this machine's Tasks only: a Task brought from a work machine ran there
   const tasks = [...db.listTasks(false), ...db.listTasks(true)].filter((t) => !t.machine);
   return {
-    jobsDir,
+    jobsDir: join(home, "jobs"),
+    privateTmpRoot: join(home, "tmp"),
     tasks,
     taskIds: new Set(tasks.map((t) => t.id)),
     jobs: db.listJobs(0),
@@ -61,8 +64,22 @@ export function within(root: string, path: string): boolean {
 }
 
 /**
+ * The Task whose private temporary folder `cwd` is or is under: what that Task's shell started. The name directly under
+ * the root has to be a Task's id; the folder itself may be gone, as it is only named here. null = no Task's.
+ */
+export function shellTask(cwd: string | null, ctx: AttributionContext): string | null {
+  if (!cwd) return null;
+  const root = ctx.real(ctx.privateTmpRoot);
+  const path = ctx.real(cwd);
+  if (!within(root, path)) return null;
+  const name = relative(root, path).split("/")[0]!;
+  return ctx.taskIds.has(name) ? name : null;
+}
+
+/**
  * The Task a response belongs to, in this order: (1) its session is a Task's runner session; (2) its folder is a job's
- * folder or a job's checkout, and the response was written while that job ran (the job's Task); (3) its folder is under
+ * folder or a job's checkout, and the response was written while that job ran (the job's Task); (3) its folder is in a
+ * Task's private temporary folder (`shellTask`); (4) its folder is under
  * a Task's folder: the longest such folder wins; among folders of the same length, the Task the response's time falls in
  * (`createdAt`..`updatedAt`), else the last Task that moved before it. Anything else = `UNNAMED_TASK_ID`.
  */
@@ -77,6 +94,9 @@ export function attributeCwd(r: Pick<LoggedResponse, "runner" | "session" | "cwd
     (j) => r.ts >= j.startedAt && (j.endedAt === null || r.ts <= j.endedAt) && ctx.taskIds.has(j.taskId) && (within(ctx.real(join(ctx.jobsDir, String(j.id))), cwd) || (j.cwd !== "" && within(ctx.real(j.cwd), cwd))),
   );
   if (job) return job.taskId;
+
+  const shell = shellTask(r.cwd, ctx);
+  if (shell) return shell;
 
   const under = ctx.tasks.filter((t) => t.cwd !== "" && within(ctx.real(t.cwd), cwd));
   if (under.length === 0) return UNNAMED_TASK_ID;

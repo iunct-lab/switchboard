@@ -278,6 +278,21 @@ export const heldByUnconfirmed = (i: BacklogItem) => i.unconfirmed.length > 0 &&
 /** The items of the 実装 slot `heldByUnconfirmed` keeps from starting. */
 export const unconfirmedIn = (items: BacklogItem[], slot: Slot) => items.filter((i) => slot === "implement" && inSlot(i, slot) && heldByUnconfirmed(i) && !i.activeTaskId);
 
+/**
+ * The PBIs each unconfirmed 推奨で進める question keeps from being implemented right now (`unconfirmedIn` of the 実装 slot),
+ * by `<workspaceId>#<the question's Issue>`: the questions the person's confirmation is waited for. The questions' own
+ * list (`proceedingAsks`) reads it, so a question says it holds a PBI exactly when the queue's line does.
+ */
+export function heldByQuestion(items: BacklogItem[]): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  for (const i of unconfirmedIn(items, "implement"))
+    for (const n of i.unconfirmed) {
+      const key = `${i.workspaceId}#${n}`;
+      out.set(key, [...(out.get(key) ?? []), i.number]);
+    }
+  return out;
+}
+
 /** The log line for `unconfirmedIn`; null when none. */
 export function unconfirmedLine(items: BacklogItem[], slot: Slot): string | null {
   const held = unconfirmedIn(items, slot);

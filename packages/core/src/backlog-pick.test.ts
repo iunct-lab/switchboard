@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BacklogItem } from "@switchboard/protocol";
-import { awaitingReply, claimedLine, creatorHeldLine, flowCounted, isUnblocked, notResumed, pickNext, unconfirmedLine } from "./backlog-pick.ts";
+import { awaitingReply, claimedLine, creatorHeldLine, flowCounted, heldByQuestion, isUnblocked, notResumed, pickNext, unconfirmedLine } from "./backlog-pick.ts";
 import { turnWorks } from "./backlog-overlap.ts";
 import { item } from "./api-test-harness.ts";
 
@@ -102,6 +102,20 @@ describe("a 推奨で進める question not yet confirmed keeps the 実装 from 
     const closable = item({ number: 11, stage: "in-progress", tasks: { total: 2, done: 2, doneAt: null }, closable: true, unconfirmed: [11] });
     expect(pickNext([closable], "implement")).toMatchObject({ item: { number: 11 }, action: "close" });
     expect(unconfirmedLine([closable], "implement")).toBeNull();
+  });
+  test("heldByQuestion: each unconfirmed question names the PBIs the 実装 slot holds for it, the ones unconfirmedLine names — not a planning item, a closable PBI or one whose stage Task runs", () => {
+    const items = [
+      item({ number: 9, stage: "ready", unconfirmed: [12, 13] }),
+      item({ number: 10, stage: "ready", unconfirmed: [12] }),
+      item({ number: 14, stage: "needs-tasks", unconfirmed: [12] }),
+      item({ number: 15, stage: "in-progress", tasks: { total: 2, done: 2, doneAt: null }, closable: true, unconfirmed: [12] }),
+      item({ number: 16, stage: "ready", unconfirmed: [12], activeTaskId: "task_running" }),
+      item({ number: 17, stage: "ready", unconfirmed: [] }),
+    ];
+    const ws = items[0]!.workspaceId;
+    expect([...heldByQuestion(items)]).toEqual([[`${ws}#12`, [9, 10]], [`${ws}#13`, [9]]]);
+    expect(unconfirmedLine(items, "implement")).toBe("推奨の確定待ち: #9（問い #12 #13） #10（問い #12）");
+    expect(heldByQuestion([items[2]!, items[3]!, items[4]!, items[5]!]).size).toBe(0);
   });
   test("unconfirmedLine: names the held 実装 items with their questions; null when none", () => {
     expect(unconfirmedLine([item({ number: 9, stage: "ready", unconfirmed: [12, 13] }), item({ number: 10, stage: "ready", unconfirmed: [] })], "implement")).toBe("推奨の確定待ち: #9（問い #12 #13）");

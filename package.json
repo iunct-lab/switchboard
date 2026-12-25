@@ -24,6 +24,6 @@
     "licenses:check": "bun run scripts/check-licenses.ts"
   },
   "devDependencies": {
-    "typescript": "^5.9.0"
+    "typescript": "^7.1.2"
   }
 }

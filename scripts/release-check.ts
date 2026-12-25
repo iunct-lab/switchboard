@@ -80,6 +80,8 @@ export interface CheckOptions {
   model?: string;
   /** How long a Task's turn may take to give its Bash result. */
   taskMs?: number;
+  /** The folder of the job this check runs in; absent outside a job. */
+  jobDir?: string;
 }
 
 /** `undecided`: why nothing could be judged (no usable runner); then `ok` is false and there is no result line. */
@@ -448,10 +450,12 @@ export async function checkRelease(o: CheckOptions, deps: CheckDeps): Promise<Ch
     if (unpack.code !== 0) return fail(`the tarball of ${o.tag} did not unpack`, unpack.output.trim());
     done("tarball unpacked");
 
+    // inside the job's folder, the app's usage pickup files the Task's responses under the Task that asked for the job
+    const taskCwd = o.jobDir ? join(o.jobDir, "tmp", "task-cwd") : join(root, "task-cwd");
     c = {
       o: { tag: o.tag, repo: o.repo, waitMs: o.waitMs ?? 600_000, pollMs: o.pollMs ?? 1000, maxPromotions: max, taskMs: o.taskMs ?? 300_000, ...(o.model ? { model: o.model } : {}) },
       deps, root, home, env, setLatest: releases.setLatest, publicTarball, publicSha: sha, src,
-      port: await deps.freePort(), rescuePort: await deps.freePort(), first: sha, promoted: 0, fakes, taskId: null, model: null, taskCwd: join(root, "task-cwd"), rescue: null,
+      port: await deps.freePort(), rescuePort: await deps.freePort(), first: sha, promoted: 0, fakes, taskId: null, model: null, taskCwd, rescue: null,
     };
     for (const step of stepsOf()) {
       stage = step.name;
@@ -670,7 +674,7 @@ if (import.meta.main) {
     console.error("ops.config.json has no publicSync.target");
     process.exit(2);
   }
-  const r = await withHeavySlot("release-check", () => checkRelease({ tag: a.tag, repo, waitMs: a.waitMs ?? 600_000, ...(a.model ? { model: a.model } : {}), log: (l) => console.log(l) }, realCheckDeps()));
+  const r = await withHeavySlot("release-check", () => checkRelease({ tag: a.tag, repo, waitMs: a.waitMs ?? 600_000, ...(a.model ? { model: a.model } : {}), ...(process.env.J ? { jobDir: process.env.J } : {}), log: (l) => console.log(l) }, realCheckDeps()));
   const out = outcomeOf(r);
   // the result line is the last line of the command, the record's log comes before it
   for (const l of out.lines.slice(0, -1)) console.log(l);
