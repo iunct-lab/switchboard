@@ -33,6 +33,8 @@ export const JobResult = z.object({
   }).optional(),
   /** What a tag CI run records: whether the tag's commit (the job's `head`) passed. Only a run that judged it leaves this; a run that was cut, or did not judge the commit, leaves none. */
   tagCi: z.object({ ok: z.boolean() }).optional(),
+  /** Every commit a tag CI run judged, the tags it walked back to as well (`tagCi` is the job's own `head` alone): what a later read of a tag's result goes by. A record from before this was kept has none. */
+  tagCiJudged: z.array(z.object({ sha: z.string(), ok: z.boolean() })).optional(),
   /** A confirm's output (`as: "confirm"`, the `### Lines` section): one line per acceptance line the PBI was asked about. `confirmed` = the check was run (`where` says where its trace is), `met` / `unmet` = the line was checked by the confirm itself and holds / does not hold, `cannot` = it could not be checked here (`where` says what was tried and why). `unreadable`: lines the record could not keep (off the line shape, or an empty section). Absent = no `### Lines` section. */
   confirm: z.object({
     lines: z.array(z.object({ n: z.number().int().positive(), verdict: z.enum(["confirmed", "met", "unmet", "cannot"]), where: z.string() })),
@@ -136,8 +138,6 @@ export const JobRequest = z.discriminatedUnion("kind", [
     ref: z.string().regex(/^\w[\w./-]*$/).optional(),
     /** `--attach`: uploads the page to the release of `ref` (a tag). */
     attach: z.boolean().optional(),
-    /** `--fresh`: counts every scope again. */
-    fresh: z.boolean().optional(),
     /** `--dups`: after the page is written, judges the groups of outputs and settings that may be duplicates. */
     dups: z.boolean().optional(),
   }).strict(),

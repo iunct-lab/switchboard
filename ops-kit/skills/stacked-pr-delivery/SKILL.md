@@ -22,7 +22,7 @@ description: Task を Stacked PR（GitHub public preview, gh stack）として�
    Task は GitHub の Issue ではなく、閉じるキーワードも `#<番号>` も書かず `Backlog-Task: <Task>` の 1 行にする（`task-to-pr` の 5）。
 <!-- end when -->
 3. `gh stack submit --auto --open` で push + PR 作成（`--open` で最初から ready。無いと draft）。**テンプレは未記入**なので必ず `gh pr edit <n> --title ... --body ...`（本文は `task-to-pr` の 5）。draft のままなら `gh pr ready <n>`。
-4. レビュー: PR ごとに `cross-runner-review`（主レビュアー）と、使うなら `review-with-subagent`（追加）。どちらもレビュアーは PR に書かず、自分が接頭辞つきで転記する。
+4. レビュー: PR ごとに `cross-runner-review`（主レビュアー）。レビュアーは PR に書かず、自分が接頭辞つきで転記する。
    マージ判定の JSON の `attack` が空でない PR は、攻める側のレビュー（`cross-runner-review` の 2b）も、最後にまとめず、その PR を出した直後（主レビューを起動する同じ時点）に頼む。
 5. 指摘対応: **指摘のある枝で**修正 → commit → `gh stack rebase`（スタック全体を下から rebase）→ `gh stack push`（全部の枝を atomic に push する）。
    `review-triage-and-merge` の 4 の形で返信し（返信と resolve は `ops-kit pr reply-threads` で 1 回にまとめ、先に要約コメント）、Issue にも結果を記録する（`ops-kit backlog comment <Task> --body-file …`）。

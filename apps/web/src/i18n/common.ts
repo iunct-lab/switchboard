@@ -10,6 +10,7 @@ export const common = msgs({
   stageRequest: { ja: "要望のまま", en: "Still a request" },
   stageNeedsTasks: { ja: "分解待ち", en: "Waiting to be split" },
   stageInProgress: { ja: "実装中", en: "In progress" },
+  stageDerived: { ja: "PBI にした要望", en: "Requests with PBIs" },
   sortDefault: { ja: "既定", en: "Default" },
   sortPriority: { ja: "Priority 順", en: "By Priority" },
   sortUpdated: { ja: "更新順", en: "By update" },
@@ -30,6 +31,8 @@ export const common = msgs({
   markOverlap: { ja: "重なり", en: "Overlap" },
   markStops: { ja: "停止 {n}", en: "Stopped {n}" },
   markReply: { ja: "返事待ち", en: "Waiting for a reply" },
+  markAnswerLeft: { ja: "回答が未反映", en: "Answer not carried out" },
+  markPbisDone: { ja: "PBI は全部終わり", en: "All PBIs closed" },
 
   // changes.ts: a PR's state, a missing sha
   changeOpen: { ja: "開いている", en: "Open" },

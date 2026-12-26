@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, expect, test } from "bun:test";
 import { NO_HOST } from "../ops-kit/src/secrets";
 import type { Filed, OpenRequest } from "./file-request";
+import { recordsOf } from "./tag-ci-records.fake";
 import { PERF_STREAK, PERF_WARNING_HEADING, perfStreakFollow, perfStreakTitle, tagCi, type FollowDeps, type TagCiDeps } from "./tag-ci";
 
 const ciYml = await Bun.file(new URL("../.github/workflows/ci.yml", import.meta.url)).text();
@@ -23,6 +24,7 @@ function fake(tags: Array<{ tag: string; body: string | null; failAt?: string }>
   const ran: string[] = [];
   const tagOfDir = (dir: string) => /switchboard\.tag-ci-(v\d+\.\d+\.\d+)\./.exec(dir)?.[1] ?? "?";
   const d: TagCiDeps = {
+    results: recordsOf(() => bodies.values()),
     sh: async (cmd, _cwd, input) => {
       const c = cmd.join(" ");
       if (cmd.includes("diff") && cmd.includes("--name-only")) return "";
@@ -61,6 +63,8 @@ function requests(f: ReturnType<typeof fake>) {
   const open: OpenRequest[] = [{ ref: "#100", title: perfStreakTitle("launch.requests") }];
   const closed: Array<{ ref: string; body: string | null }> = [];
   const d: FollowDeps = {
+    results: f.d.results,
+    history: async () => ({ last: null, before: null }),
     sh: (cmd, cwd, input) => f.d.sh(cmd, cwd, input),
     log: () => undefined,
     file: async (req): Promise<Filed> => {
@@ -108,6 +112,8 @@ test("--sha of an older tag (the app's promotion job) does not close a key the n
   const open: OpenRequest[] = [{ ref: "#100", title: perfStreakTitle("launch.requests") }];
   const closed: string[] = [];
   const q: FollowDeps = {
+    results: f.d.results,
+    history: async () => ({ last: null, before: null }),
     sh: (cmd, cwd, input) => f.d.sh(cmd, cwd, input),
     log: () => undefined,
     file: async (req): Promise<Filed> => (open.some((o) => o.title === req.title) ? { open: "#100" } : { filed: 1 }),
@@ -125,6 +131,8 @@ test("--sha of an older tag (the app's promotion job) does not close a key the n
 test("a close that failed after its comment is retried by a newer tag's run without a second comment", async () => {
   const closed: Array<{ ref: string; body: string | null }> = [];
   const d: FollowDeps = {
+    results: async () => new Map(),
+    history: async () => ({ last: null, before: null }),
     sh: async () => "",
     log: () => undefined,
     file: async (): Promise<Filed> => ({ filed: 1 }),
@@ -148,6 +156,7 @@ test("results whose perf base step failed (bundle/bytes not compared) do not clo
   ];
   const bodies = new Map(tags.map((t) => [t.tag, t.body as string | null]));
   const f: TagCiDeps = {
+    results: recordsOf(() => bodies.values()),
     sh: async (cmd, _cwd, input) => {
       const c = cmd.join(" ");
       if (cmd.includes("diff") && cmd.includes("--name-only")) return "";
@@ -180,6 +189,8 @@ test("results whose perf base step failed (bundle/bytes not compared) do not clo
   const open: OpenRequest[] = [{ ref: "#100", title: perfStreakTitle("bytes.new-task") }];
   const closed: string[] = [];
   const q: FollowDeps = {
+    results: f.results,
+    history: async () => ({ last: null, before: null }),
     sh: (cmd, cwd, input) => f.sh(cmd, cwd, input),
     log: () => undefined,
     file: async (): Promise<Filed> => ({ filed: 1 }),

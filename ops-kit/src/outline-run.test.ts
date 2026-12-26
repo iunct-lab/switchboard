@@ -1,6 +1,6 @@
 // test-reads: ops-kit/src/fixtures/outline/repo-other/
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendRunnerUsage, buildOutline, type BuildOptions, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
@@ -127,7 +127,7 @@ describe("outline build", () => {
     const env = { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` };
     expect(Bun.which("gh", { PATH: env.PATH })).toBe(join(bin, "gh"));
     const build = (name: string, ...args: string[]) => {
-      const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "cli.ts"), "outline", "build", "--repo", repo, "--state", join(dir, "state"), "--out", join(dir, `${name}.html`), "--result", join(dir, `${name}.json`), ...args], { env, stdout: "pipe", stderr: "pipe" });
+      const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "cli.ts"), "outline", "build", "--repo", repo, "--state", join(dir, `state-${name}`), "--out", join(dir, `${name}.html`), "--result", join(dir, `${name}.json`), ...args], { env, stdout: "pipe", stderr: "pipe" });
       return { code: p.exitCode, err: p.stderr.toString() };
     };
     const result = (name: string) => JSON.parse(readFileSync(join(dir, `${name}.json`), "utf8"));
@@ -177,7 +177,7 @@ describe("outline build", () => {
       expect(html).toContain("新しい項目はありません");
       expect(html).toContain("時間の上限");
       expect(html).toContain("<code>LIMIT_MS</code>");
-      expect(html).toContain("単位: 新規 3、再利用 0");
+      expect(html).toContain("単位: 3");
       expect(cap.out.join("\n")).toContain("wrote");
       expect(cap.err.join("\n")).toContain("[");
     } finally {
@@ -215,28 +215,67 @@ describe("outline build", () => {
     }
   });
 
-  test("reuse: a second build asks only the unit whose file changed, and a build with --fresh asks them all", async () => {
+  test("every build is made from nothing: two builds of the same version in one folder ask the same calls (every unit, grouping and duplicate); the default state is outline-state next to --out only; a non-empty --state is exit 2", async () => {
     const repo = makeRepo(FILES);
     const state = mkdtempSync(join(tmpdir(), "outline-run.state."));
-    const out = join(state, "page.html");
+    const dirs = [mkdtempSync(join(tmpdir(), "outline-run.build.")), mkdtempSync(join(tmpdir(), "outline-run.build."))];
+    const busy = mkdtempSync(join(tmpdir(), "outline-run.busy."));
     try {
-      const first: string[] = [];
-      expect((await buildOutline(opts(repo, state, out, fakeRun(first, ANSWERS)))).ok).toBe(true);
-      expect(new Set(first).size).toBe(3);
+      // the same folder twice (`buildOutline` takes the folder as given: the command's emptiness check is the next part)
+      const runs: { asked: string[]; prompts: number; dupCalls: string[]; dupsJudged: number | undefined }[] = [];
+      for (let i = 0; i < 2; i++) {
+        const asked: string[] = [];
+        const inner = fakeRun(asked, ANSWERS);
+        const dupCalls: string[] = [];
+        let prompts = 0;
+        const r = await buildOutline(
+          opts(repo, state, join(state, "page.html"), async (p) => {
+            prompts++;
+            // the duplicates: a grouping of two outputs, then the judgement of that group (its topic is in the prompt)
+            if (p.includes("\n# 一覧\n")) {
+              dupCalls.push("group");
+              const list = JSON.parse(p.slice(p.indexOf("\n# 一覧\n") + "\n# 一覧\n".length)) as { outputs: { id: string }[] };
+              return JSON.stringify({ outputGroups: [{ topic: "同じ一覧", relation: "same-fact", ids: list.outputs.slice(0, 2).map((o) => o.id) }], settingGroups: [] });
+            }
+            if (p.includes("同じ事実「")) {
+              dupCalls.push("judge");
+              return JSON.stringify({ verdict: "shared", sources: [], differences: [], example: null, evidence: ["web.tsx:2"] });
+            }
+            return inner(p);
+          }, { dups: true }),
+        );
+        expect(r.ok).toBe(true);
+        runs.push({ asked, prompts, dupCalls, dupsJudged: r.ok ? r.dups?.judged : undefined });
+      }
+      expect(runs[1]!.prompts).toBe(runs[0]!.prompts);
+      expect(runs[0]!.prompts).toBeGreaterThan(3);
+      expect(runs[1]!.asked.sort()).toEqual(runs[0]!.asked.sort());
+      expect(runs[0]!.asked).toContain("writes cli.ts");
+      // the duplicates are grouped and judged again on the second build too
+      expect(runs[0]!.dupCalls).toEqual(["group", "judge"]);
+      expect(runs[1]!.dupCalls).toEqual(["group", "judge"]);
+      expect(runs[0]!.dupsJudged).toBe(1);
+      expect(runs[1]!.dupsJudged).toBe(1);
 
-      commitFiles(repo, { "cli.ts": CLI + "// changed\n" });
-      const second: string[] = [];
-      const r2 = await buildOutline(opts(repo, state, out, fakeRun(second, ANSWERS)));
-      expect(r2.ok).toBe(true);
-      expect([...new Set(second)]).toEqual(["writes cli.ts"]);
-      if (r2.ok) expect(r2.units).toEqual({ new: 1, reused: 2 });
+      // the command: the default state is the folder next to --out, and each build starts from an empty one
+      for (const dir of dirs) {
+        const cap = io();
+        const code = await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(dir, "page.html"), "--dups"], cap.io, fakeRun([], ANSWERS));
+        expect(code).toBe(0);
+        expect(readdirSync(dir).sort()).toEqual(["outline-state", "page.html"]);
+        expect(cap.out.at(-1)).toMatch(/^units 3; groups \d+$/);
+      }
 
-      const third: string[] = [];
-      await buildOutline(opts(repo, state, out, fakeRun(third, ANSWERS), { fresh: true }));
-      expect(new Set(third).size).toBe(3);
+      writeFileSync(join(busy, "old.json"), "{}");
+      const cap = io();
+      const out = join(busy, "page.html");
+      expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", out, "--state", busy], cap.io, fakeRun([], ANSWERS))).toBe(2);
+      expect(cap.err.join("\n")).toContain("前の回の答えが残っています");
+      expect(existsSync(out)).toBe(false);
+      expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(busy, "x.html"), "--fresh"], io().io, fakeRun([], ANSWERS))).toBe(2);
     } finally {
       rmSync(repo, { recursive: true, force: true });
-      rmSync(state, { recursive: true, force: true });
+      for (const d of [...dirs, busy, state]) rmSync(d, { recursive: true, force: true });
     }
   });
 

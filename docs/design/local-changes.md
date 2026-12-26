@@ -42,8 +42,8 @@ endpoint:
 | Comment | `POST /api/backlog/:number/comment` (`ops-kit backlog comment`): the review summary, the triage table, and the marks |
 | Merge | `PATCH /api/backlog/:number` with `state: "CLOSED"` and `change: { mergeCommit, mergedAt, reviewedHead }` (only together; `reviewedHead` is required, a 40-digit sha). A merged change keeps its first record: a different one is refused (409), the same one again changes nothing. A closed change is not opened again: make a new one |
 
-The Backlog screen shows a `変更` section while the workspace keeps any change (the closed ones are folded under it while a change is
-open, and shown unfolded when none is; with no change at all there is no section). Each row is named `L<n>`, and opening it goes to the change's own page,
+The Backlog screen shows a `変更` section while the workspace keeps any change (the closed ones are folded under it; with no change at all
+there is no section). Each row is named `L<n>`, and opening it goes to the change's own page,
 `/backlog/<workspace id>/changes/<n>` (the URL opens the same page). The page (`apps/web/src/components/ChangePage.tsx`)
 shows the title, the state, `head → base` with the tips, the marks (the newest main review, the newest local CI result,
 the rechecks of the head; whether they count is the merge gate's), the Tasks it closes with their parent PBIs, the body,

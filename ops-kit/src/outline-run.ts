@@ -5,13 +5,13 @@
  * assembles each scope's outputs (outline-assemble.ts) and renders the page (outline-render.ts). A unit that failed, or an entry
  * no unit covers, stops the run before any page is written.
  *
- * The runner only reads: codex in its read-only sandbox, claude with only the tools Read, Grep and Glob. A unit's answer is kept
- * (outline-facts.ts), so a unit whose file did not change is not asked again.
+ * The runner only reads: codex in its read-only sandbox, claude with only the tools Read, Grep and Glob. Every build asks every
+ * unit, group and duplicate again: nothing of an earlier build is read (the answers are written to the build's state folder).
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
-import { OutlineConfig, ownerName } from "./config.ts";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { OutlineConfig } from "./config.ts";
 import { withHeavySlot } from "./heavy.ts";
 import { IDLE_KILLED_LINE, runIdle } from "./idle-run.ts";
 import { assembleScope, coveredOf, resultKey } from "./outline-assemble.ts";
@@ -128,16 +128,14 @@ export type BuildOptions = {
   parallel: number;
   /** How many times each unit is asked (the answers that are matched). */
   passes?: number;
-  /** Whether a unit is asked with the facts of its previous answer (default true; `--no-prior` is false). */
-  prior?: boolean;
   /** The model of the runner (`--model`); omitted, the repository's `outline.model`, else the runner's own default. */
   model?: string;
+  /** The folder the build writes its answers to: empty when the build starts (the command checks it). */
   stateDir: string;
   out: string;
   /** Where each runner call's usage is added (`appendRunnerUsage`); omitted, nothing is written (a run from a terminal). */
   usage?: string;
   attach: boolean;
-  fresh?: boolean;
   /** Where the version's name (`{"name": …}`: the tag, else the first 12 letters of the sha) goes once the page is written whole. */
   result?: string;
   /** Judges the duplicates of the counts into `<stateDir>/dups/latest.json` after the page is written. */
@@ -149,7 +147,7 @@ export type BuildOptions = {
 };
 
 export type BuildResult =
-  | { ok: true; page: string; units: RunStats["units"]; groups: RunStats["groups"]; tag?: string; dups?: { judged: number; failed: number } }
+  | { ok: true; page: string; units: number; groups: number; tag?: string; dups?: { judged: number; failed: number } }
   | { ok: false; missing: MissingEntry[]; failed: string[] };
 
 const git = (cwd: string, ...args: string[]): string => {
@@ -203,7 +201,7 @@ const sumOf = (xs: UnitResult[], pick: (r: UnitResult) => number): number => xs.
 
 /**
  * Makes the page of the version `ref` of `repo`. Nothing is written when a unit failed (the failures are named) or an entry of the
- * skeleton is covered by no unit (the missing entries are named); the units that were asked stay kept.
+ * skeleton is covered by no unit (the missing entries are named); the answers that were given are written to the state folder.
  */
 export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
   const now = o.now ?? (() => new Date());
@@ -229,10 +227,10 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
     let done = 0;
     await pool(units, o.parallel, async (unit) => {
       try {
-        const r = await extractUnit({ unit, cwd: checkout, runner: o.runner, passes: o.passes, run: ask, stateDir: o.stateDir, fresh: o.fresh, prior: o.prior });
+        const r = await extractUnit({ unit, cwd: checkout, runner: o.runner, passes: o.passes, run: ask, stateDir: o.stateDir });
         results.set(resultKey(unit.file, unit.ask), r);
         done++;
-        log(`[${done}/${units.length}] ${r.record.mode} ${unit.file} ${unit.ask} ${r.facts.length}`);
+        log(`[${done}/${units.length}] new ${unit.file} ${unit.ask} ${r.facts.length}`);
       } catch (e) {
         failed.push(`${unit.file} (${unit.ask}): ${(e as Error).message}`);
         done++;
@@ -247,20 +245,16 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
     const counts: OutlineCount[] = [];
     for (const scope of skeleton.scopes) {
       const count = await assembleScope(scope, results, { run: ask, stateDir: o.stateDir, log });
-      const modes = scope.units.map((u) => results.get(resultKey(u.file, u.ask))!.record.mode);
-      counts.push({ ...count, run: { mode: modes.length > 0 && modes.every((m) => m === "reused") ? "reused" : "new", runner: o.runner, at: now().toISOString() } });
+      counts.push({ ...count, run: { runner: o.runner, at: now().toISOString() } });
     }
     const all = [...results.values()];
     const title = (id: string): string => skeleton.scopes.find((s) => s.id === id)?.title ?? id;
     const stats: RunStats = {
-      units: { new: all.filter((r) => r.record.mode === "new").length, reused: all.filter((r) => r.record.mode === "reused").length },
+      units: all.length,
       disputed: sumOf(all, (r) => r.record.disputed.length),
       verifiedNo: sumOf(all, (r) => r.record.verifiedNo.length),
       rejectedQuotes: sumOf(all, (r) => r.record.rejectedQuotes.length),
-      groups: {
-        carried: counts.filter((c) => c.groups?.carried).map((c) => title(c.scope)),
-        asked: counts.filter((c) => c.groups && !c.groups.carried).map((c) => title(c.scope)),
-      },
+      groups: counts.filter((c) => c.groups).map((c) => title(c.scope)),
     };
     const page = renderOutline({ skeleton, counts, record: { at: now().toISOString(), sha: sha.slice(0, 12), stats }, architectureHtml });
     writeFileSync(o.out, page);
@@ -273,9 +267,9 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
     }
     // after the page and its attachment: the duplicates stop neither
     const dups = o.dups
-      ? await judgeDups({ counts, checkout, stateDir: o.stateDir, run: ask, parallel: o.parallel, log, ref: o.ref, sha: sha.slice(0, 12), at: now().toISOString() })
+      ? await judgeDups({ counts, stateDir: o.stateDir, run: ask, parallel: o.parallel, log, ref: o.ref, sha: sha.slice(0, 12), at: now().toISOString() })
       : undefined;
-    return { ok: true, page, units: stats.units, groups: stats.groups, tag, dups };
+    return { ok: true, page, units: stats.units, groups: stats.groups.length, tag, dups };
   } finally {
     try {
       git(o.repo, "worktree", "remove", "--force", checkout);
@@ -292,22 +286,10 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
   }
 }
 
-/** The default folder of the kept answers: `~/.local/state/ops-kit/outline/<owner>__<name>/` (the name of the origin, or of the folder). */
-export function defaultStateDir(repo: string, home = homedir()): string {
-  let slug = basename(resolve(repo));
-  try {
-    const url = git(repo, "remote", "get-url", "origin");
-    if (url) slug = ownerName(url).replace("/", "__");
-  } catch {
-    /* no origin: the folder's name */
-  }
-  return join(home, ".local", "state", "ops-kit", "outline", slug);
-}
-
 const BUILD_USAGE =
-  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--fresh] [--no-prior] [--dups]";
+  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--dups]";
 const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state", "--usage", "--result"]);
-const SWITCH_FLAGS = new Set(["--attach", "--fresh", "--no-prior", "--dups"]);
+const SWITCH_FLAGS = new Set(["--attach", "--dups"]);
 
 /**
  * `ops-kit outline build`. Exit 0 = the page was written; 1 = an entry is not covered or a unit failed (no page; each on its own
@@ -334,9 +316,22 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
     return 2;
   }
   const repo = resolve(flags.get("--repo") ?? process.cwd());
+  const outPath = resolve(out);
+  // every build starts from nothing: the answers are written to a folder that is empty when the build starts
+  const stateDir = flags.get("--state") ?? join(dirname(outPath), "outline-state");
+  let busy: boolean;
+  try {
+    busy = existsSync(stateDir) && readdirSync(stateDir).length > 0;
+  } catch (e) {
+    io.err(`outline build: ${stateDir} を読めない: ${(e as Error).message}`);
+    return 2;
+  }
+  if (busy) {
+    io.err(`outline build: ${stateDir} に前の回の答えが残っています。空のフォルダか、無いフォルダを --state で渡す`);
+    return 2;
+  }
   try {
     const ref = flags.get("--ref") ?? latestTag(repo);
-    const stateDir = flags.get("--state") ?? defaultStateDir(repo);
     const r = await buildOutline({
       repo,
       ref,
@@ -345,12 +340,10 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       passes,
       model: flags.get("--model"),
       stateDir,
-      out: resolve(out),
+      out: outPath,
       usage: flags.get("--usage"),
       result: flags.get("--result"),
       attach: switches.has("--attach"),
-      fresh: switches.has("--fresh"),
-      prior: !switches.has("--no-prior"),
       dups: switches.has("--dups"),
       run,
       log: (line) => io.err(line),
@@ -362,9 +355,9 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       if (r.missing.length) io.err(`outline: ${r.missing.length} entr${r.missing.length === 1 ? "y" : "ies"} not covered; no page written`);
       return 1;
     }
-    io.out(
-      `outline: wrote ${resolve(out)} (units new ${r.units.new}, reused ${r.units.reused}; groups asked ${r.groups.asked.length}, carried ${r.groups.carried.length}${r.tag ? `, attached to ${r.tag}` : ""}${r.dups ? `; duplicates judged ${r.dups.judged}, failed ${r.dups.failed}` : ""})`,
-    );
+    io.out(`outline: wrote ${outPath}${r.tag ? `, attached to ${r.tag}` : ""}`);
+    if (r.dups) io.out(`outline: duplicates judged ${r.dups.judged}, failed ${r.dups.failed}`);
+    io.out(`units ${r.units}; groups ${r.groups}`);
     return 0;
   } catch (e) {
     io.err(`outline build: ${(e as Error).message}`);

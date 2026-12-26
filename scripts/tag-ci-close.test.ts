@@ -19,6 +19,8 @@ function store(bodyOf: (n: number) => string, count = 1) {
   const filed: string[] = [];
   const logs: string[] = [];
   const d: FollowDeps = {
+    results: async () => new Map(),
+    history: async () => ({ last: null, before: null }),
     sh: async () => "",
     log: (l) => void logs.push(l),
     file: async (r): Promise<Filed> => {

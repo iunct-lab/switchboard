@@ -116,8 +116,6 @@ const DOCS = ["docs/**", "**/*.md"].map((p) => new Bun.Glob(p));
  * `security:host`): another repository with the same paths also needs the attacking review.
  */
 export const ATTACK_PATHS = glob(["packages/core/src/promotion.ts", "packages/core/src/server/promotion.ts", "scripts/promote.ts", "rescue/**", "packages/core/src/uplink-in.ts", ".claude/settings.json", "ops-kit/bin/**"]);
-/** Only these comment authors' marks count (the audits of the marks read them; the verdict reads no comment): on a public --repo anyone can comment. */
-export const MARK_AUTHORS = ["OWNER", "MEMBER", "COLLABORATOR"];
 
 export type FileStatus = "added" | "removed" | "renamed" | "copied" | "modified" | "changed";
 

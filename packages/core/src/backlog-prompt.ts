@@ -117,11 +117,12 @@ export const completeScope = (review: ReviewSetting, changes = false) => (change
 export const PIPELINE_ENTRIES = ["to-pbi", "to-tasks", "to-tasks-ready", "complete", "complete-other", "complete-resume", "check", "close"] as const;
 
 /** The stage Task's first prompt: the entry's text from `def` (the pipeline candidate; `opts` are explained above `PIPELINE_ENTRIES`), then what the daemon adds around it (the answer to read, the scope of a complete, where the Issue is). */
-export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "tasks" | "freeTasks" | "unconfirmedRecorded">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
+export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "stage" | "tasks" | "freeTasks" | "unconfirmedRecorded">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const merges = actionMerges(action);
   const planned = action === "to-pbi" || action === "to-tasks" ? recordedQuestionLine(item.unconfirmedRecorded) : "";
+  const carry = action === "to-pbi" && item.stage === "derived" ? `${carryAnswerLine(item)}\n\n` : "";
   const subIssues = item.tasks?.total ?? 0;
   const missing = PIPELINE_ENTRIES.filter((e) => !(e in def.entries));
   if (missing.length) throw new Error(`${def.path}: the pipeline definition lacks entries ${missing.join(", ")}`);
@@ -141,8 +142,12 @@ export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pic
   const scope = action === "complete" ? completeScope(opts.review ?? "other", !!opts.localForge) : "";
   const said = action !== "check" ? saidOf(opts.answer) : "";
   // the person's answer goes after the runner's reading of the app's own text: their words are never rewritten
-  return `${skillPathsFor(`${body}\n\n${action === "complete" && !opts.resume ? freeTasksLine(item.freeTasks) : ""}${planned}対象: #${n}。${action === "check" ? "" : readFirst(n, action === "complete")}${scope}${elsewhere}`, runner)}${said}`;
+  return `${skillPathsFor(`${body}\n\n${action === "complete" && !opts.resume ? freeTasksLine(item.freeTasks) : ""}${planned}${carry}対象: #${n}。${action === "check" ? "" : readFirst(n, action === "complete")}${scope}${elsewhere}`, runner)}${said}`;
 }
+
+/** The line `to-pbi` gets on a request that already has PBIs: it carries out an answer instead of making them. */
+export const carryAnswerLine = (item: Pick<BacklogItem, "number">): string =>
+  `#${item.number} には既に派生 PBI があります。PBI を作り直さず、最新の回答を読んで、回答で変わる分だけを行ってください（既存の PBI を直す・要る PBI を足して Ready にする・閉じる・統合する・説明を返す）。もう済んでいるか、変えることが無ければ、そのことを確かめてください。最後に、したことを \`## 結果\` で始まるコメントに書いてください。`;
 
 /**
  * The line a planning stage (`to-pbi`, `to-tasks`) gets when an open question the app has on record holds its item: the

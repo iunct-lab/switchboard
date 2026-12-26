@@ -248,14 +248,17 @@ export const ON_HOLD_LABEL = "on-hold";
 /** The label of a PBI that improves the development flow itself; at most `flowLimit` of them are in progress at once. */
 export const FLOW_LABEL = "flow-improvement";
 
+/** Whether a request names an Issue in its `## 派生 PBI`. */
+const hasDerived = (body: string): boolean => /#\d+/.test(section(body, "派生 PBI"));
+
 /**
- * The stage of one open Issue; null = not shown (a request that already has a PBI in its `## 派生 PBI`).
- * `needs-decision` (label) wins over the rest; a PBI's stage comes from the Project's Status.
+ * The stage of one open Issue. `needs-decision` (label) wins over the rest; a request with a PBI in its `## 派生 PBI` is
+ * `derived`; a PBI's stage comes from the Project's Status.
  */
-export function stageOf(raw: RawBacklogIssue, project: number): BacklogStage | null {
+export function stageOf(raw: RawBacklogIssue, project: number): BacklogStage {
   const labels = raw.labels.nodes.map((l) => l.name);
   if (labels.includes("needs-decision")) return "needs-decision";
-  if (!labels.includes("type:pbi")) return /#\d+/.test(section(raw.body, "派生 PBI")) ? null : "request";
+  if (!labels.includes("type:pbi")) return hasDerived(raw.body) ? "derived" : "request";
   const status = field(raw, project, "Status")?.name;
   if (status === "Ready") return "ready";
   if (status === "In progress" || status === "In review") return "in-progress";
@@ -265,9 +268,8 @@ export function stageOf(raw: RawBacklogIssue, project: number): BacklogStage | n
 /** The label a request carries after its direct Task came back without a change: the pipeline takes it from there. */
 export const DIRECT_RETURNED_LABEL = "direct-returned";
 
-export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWorkspace, "id" | "name">): BacklogItem | null {
+export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWorkspace, "id" | "name">): BacklogItem {
   const stage = stageOf(raw, project);
-  if (!stage) return null;
   const pbi = raw.labels.nodes.some((l) => l.name === "type:pbi");
   const status = field(raw, project, "Status")?.name ?? null;
   const tasks = pbi ? { total: raw.subIssuesSummary.total, done: raw.subIssuesSummary.completed, doneAt: raw.subIssuesSummary.doneAt } : null;
@@ -284,6 +286,8 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
     updatedAt: raw.updatedAt,
     commentedAt: null,
     tasks,
+    // counted where the other Issues are at hand (readStoredBacklog)
+    pbis: !pbi && hasDerived(raw.body) ? { total: 0, done: 0, answerLeft: false } : null,
     estimate: null,
     decision: null,
     activeTaskId: null,
@@ -326,7 +330,7 @@ export function toItem(raw: RawBacklogIssue, project: number, ws: Pick<BacklogWo
 /** The sync of an item not read from the store (readStoredBacklog replaces it with `syncOf`). */
 const noSync: BacklogSyncInfo = { state: "error", reason: "unfetched", lastSuccessfulSync: null, retryAt: null, pendingCount: 0, conflicts: [], guarantee: "A" };
 
-export const ACTION_FOR_STAGE: Partial<Record<BacklogStage, BacklogAction>> = { request: "to-pbi", "needs-tasks": "to-tasks", ready: "complete", "in-progress": "check" };
+export const ACTION_FOR_STAGE: Partial<Record<BacklogStage, BacklogAction>> = { request: "to-pbi", derived: "to-pbi", "needs-tasks": "to-tasks", ready: "complete", "in-progress": "check" };
 
 /** backlog-next's two slots per workspace: implementing a PBI, and planning (to a PBI, to Tasks, a status check). */
 export type Slot = "implement" | "plan";

@@ -17,6 +17,8 @@ export const readyPending = (item: BacklogItem) => item.stage === "needs-tasks" 
 /** The row's stage button: the action and its words. A decomposed PBI waiting for Tasks starts the same `to-tasks` as 「Ready にする」. */
 export function startButton(item: BacklogItem): [BacklogAction, string] | null {
   if (readyPending(item)) return ["to-tasks", t(m.makeReady)];
+  // a request with PBIs starts a stage only for an answer no stage has carried out yet
+  if (item.stage === "derived") return item.pbis?.answerLeft ? ["to-pbi", t(m.carryAnswer)] : null;
   return START[item.stage] ?? null;
 }
 

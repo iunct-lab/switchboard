@@ -21,6 +21,7 @@ import { SelectBar, SelectBox, Selection } from "./BacklogSelect.tsx";
 import { IssueLink, OwnerTask, Overlap } from "./BacklogOwner.tsx";
 import { ChildTasks } from "./ChildTasks.tsx";
 import { ClosedList } from "./ClosedList.tsx";
+import { DerivedRows } from "./BacklogDerived.tsx";
 import { jstDateTime } from "../time.ts";
 import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
@@ -113,8 +114,7 @@ function WorkspaceError(props: { error: BacklogData["errors"][number]; loaded: b
 
 /**
  * The local changes of the workspaces in view, as rows that open each change's page (`L<n>`). The section stays while any
- * change is kept, even when none is open; the closed ones (merged or not) are folded under it while a change is open,
- * and shown unfolded when none is.
+ * change is kept, even when none is open; the closed ones (merged or not) are folded under it.
  */
 export function Changes(props: { changes: BacklogData["changes"]; onOpen: (workspaceId: string, number: number) => void }) {
   const opened = props.changes.filter((c) => c.state === "OPEN");
@@ -141,7 +141,7 @@ export function Changes(props: { changes: BacklogData["changes"]; onOpen: (works
       </div>
       {opened.map(row)}
       {closed.length > 0 && (
-        <details open={opened.length === 0}>
+        <details>
           <summary className="hint">{t(m.closedChanges, { n: closed.length })}</summary>
           {closed.map(row)}
         </details>
@@ -407,6 +407,12 @@ function factsLine(i: BacklogItem, now: number) {
   );
 }
 
+/** How many of a request's PBIs are closed; nothing while it has none in this repository. */
+function PbiCount(props: { item: BacklogItem }) {
+  const p = props.item.pbis;
+  return p && p.total > 0 ? <span className="m num">PBI {p.done}/{p.total}</span> : null;
+}
+
 /**
  * A row's facts after its title (the list row's and an opened board tile's): the workspace, the Task count,
  * 分解済み, SP · Priority, an in-progress row's moving / stopped and its last stage Task (a Ready row's too, and one
@@ -419,6 +425,7 @@ export function ItemFacts(props: { item: BacklogItem; now: number; onOpenTask: (
     <>
       {!props.compact && <WorkspaceTag ws={{ id: i.workspaceId, name: i.workspaceName }} className="m workspace" />}
       {!props.compact && i.tasks && <span className="m num">Task {i.tasks.done}/{i.tasks.total}</span>}
+      {!props.compact && <PbiCount item={i} />}
       {readyPending(i) && <span className="m">{t(m.readyPending)}</span>}
       {!props.compact && <span className="m">{factsLine(i, now)}</span>}
       {i.stage === "in-progress" && <InProgressFacts item={i} now={now} onOpenTask={props.onOpenTask} />}
@@ -502,6 +509,7 @@ function ListRow(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean
         </span>
         <WorkspaceTag ws={{ id: i.workspaceId, name: i.workspaceName }} className="m workspace" />
         {i.tasks && <span className="m num">Task {i.tasks.done}/{i.tasks.total}</span>}
+        <PbiCount item={i} />
         <span className="m">{factsLine(i, props.now)}</span>
         {itemMarks(i, props.auto).map((x) => (
           <span key={x.key} className={"mark" + (x.warn ? " warn" : "")} data-mark={x.key}>
@@ -565,6 +573,7 @@ function Tile(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; n
           <ItemFacts item={i} now={props.now} onOpenTask={props.onOpenTask} />
         ) : (
           <>
+            <PbiCount item={i} />
             {(i.storyPoints !== null || i.priority || rowEstimate(i, props.now)) && <span className="m">{factsLine(i, props.now)}</span>}
             {/* which of the row's sections (待ち・前提・重なり・停止・返事待ち) the item has, without opening it */}
             {itemMarks(i, props.auto).map((x) => (
@@ -771,6 +780,9 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
   }, []);
 
   const keptHere = (workspaceId: string) => workspaces?.find((w) => w.id === workspaceId)?.backlog === "switchboard";
+  // a row of the list and a tile of the board (`items` = every row read, for the waits behind one)
+  const listRow = (i: BacklogItem) => <ListRow key={key(i)} item={i} items={data!.items} auto={auto[i.workspaceId] ?? false} now={now} starting={starting} onStart={(action) => start(i.workspaceId, i.number, action)} onStartPbi={(pbi) => start(i.workspaceId, pbi, "complete")} onOpenTask={props.onOpenTask} onChanged={() => load(false)} onError={props.onError} />;
+  const tile = (i: BacklogItem) => <Tile key={key(i)} item={i} items={data!.items} auto={auto[i.workspaceId] ?? false} now={now} starting={starting} onStart={(action) => start(i.workspaceId, i.number, action)} onContinue={(pbi) => start(i.workspaceId, pbi, "complete")} onOpenTask={props.onOpenTask} onAnswered={answered} onChanged={() => load(false)} onError={props.onError} />;
   const chosen = rowsOf(selected, data?.items ?? []);
   const gate = bundleGate(chosen, workspaces ? metaId : workspacesUnread ? UNREAD : null, holds);
   return (
@@ -881,9 +893,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
                 <h5>
                   {label} <span className="hint">{items.length}</span>
                 </h5>
-                {items.map((i) => (
-                  <Tile key={key(i)} item={i} items={data.items} auto={auto[i.workspaceId] ?? false} now={now} starting={starting} onStart={(action) => start(i.workspaceId, i.number, action)} onContinue={(pbi) => start(i.workspaceId, pbi, "complete")} onOpenTask={props.onOpenTask} onAnswered={answered} onChanged={() => load(false)} onError={props.onError} />
-                ))}
+                {stage === "derived" ? <DerivedRows items={items} row={tile} /> : items.map(tile)}
               </section>
             ))}
           </div>
@@ -921,7 +931,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
                 </h5>
               </div>
               {items.length === 0 && <div className="muted">{t(m.none)}</div>}
-              {items.map((i) =>
+              {stage === "derived" ? <DerivedRows items={items} row={listRow} /> : items.map((i) =>
                 i.stage === "needs-decision" ? (
                   // a card, not a row: the whole title is the link, then the question and the answer box
                   <div key={key(i)} className="decision-card">
@@ -935,7 +945,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
                     <EditToggle target={i} onChanged={() => load(false)} onError={props.onError} />
                   </div>
                 ) : (
-                <ListRow key={key(i)} item={i} items={data.items} auto={auto[i.workspaceId] ?? false} now={now} starting={starting} onStart={(action) => start(i.workspaceId, i.number, action)} onStartPbi={(pbi) => start(i.workspaceId, pbi, "complete")} onOpenTask={props.onOpenTask} onChanged={() => load(false)} onError={props.onError} />
+                  listRow(i)
                 ),
               )}
             </section>

@@ -3,8 +3,8 @@ import { currentRepo } from "./repo.ts";
  * bun scripts/merge-audit.ts [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--repo <owner/name>] — who lifted which kind of a large PR, per kind.
  * Reads the app's records (`GET /api/merge-records/history`, docs/design/merge-audit.md): the jobs it ran (the merge verdicts, the
  * rechecks and the main review), the person's grants of a head, the PRs it stored and their comments; and main's commits for the
- * reverts. It asks GitHub nothing for this repository (a PR comment is not a key of anything here; besides the app's audit jobs, only
- * `[post-audit]` is read, as the audit's output). Keeps nothing.
+ * reverts. It asks GitHub nothing for this repository (a PR comment is not a key of anything here: the audit is the app's audit jobs, and the
+ * `[post-audit]` comment the audit posts is for people). Keeps nothing.
  *
  * The first line is the period, the second says from when the records exist (`記録は <日付> から`: before it no job holds a
  * record, so an older period counts nothing). Then one line per kind with anything to count (the default period is the last 7 days,
@@ -26,12 +26,12 @@ import { currentRepo } from "./repo.ts";
  * unless an open request has the same title (the same proposals). The exit code is the same with or without it.
  */
 import { type Filed, fileRequest } from "./file-request";
-import { MARK_AUTHORS, MERGE_KINDS, RECHECK_KINDS, type MergeKind } from "./merge-gate";
+import { MERGE_KINDS, RECHECK_KINDS, type MergeKind } from "./merge-gate";
 import { HISTORICAL_RECHECK_KINDS, historicalRechecksOf, reviewedOf } from "./merge-gate-records.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
 import { mergeHistory, type MergeHistory } from "../ops-kit/src/merge-records.ts";
 
-/** The weekly post-merge audit's output on a PR: `[post-audit] pass|finding <merge sha>` (scripts/post-audit.ts writes it after the PBI of a finding is filed; the app's audit job keeps its first line too, but only a `pass` there settles the PR — a `finding` is settled by this mark, or by its stored PBI in post-audit's `settleFound`). */
+/** The weekly post-merge audit's output on a PR: `[post-audit] pass|finding <merge sha>` (scripts/post-audit.ts writes it after the PBI of a finding is filed; it is for the reader of the PR and nothing reads it: the app's audit job keeps its first line, a `pass` there settles the PR and a `finding` is settled by its stored PBI in post-audit's `settleFound`). */
 export const POST_AUDIT = /^\[post-audit\] (pass|finding) ([0-9a-f]{40})\b/;
 
 /** `post-audit` has no merge kind (`kinds` is empty) and says its verdict in `verdict`; `sha` is the merge commit it read. */
@@ -182,7 +182,7 @@ export interface AuditRow { route: Route; sampled: number; findings: number; rat
 
 export const ROUTES: Route[] = ["review", "direct", "recheck"];
 
-/** A route with nothing sampled is a row of 0 (a route nobody takes yet still shows). A PR counts once, by its latest `[post-audit]` mark in the period. */
+/** A route with nothing sampled is a row of 0 (a route nobody takes yet still shows). A PR counts once, by its latest audit record (`post-audit` mark) in the period. */
 export function auditRows(prs: PrRecord[], period: { since: string; until: string }): AuditRow[] {
   return ROUTES.map((route) => {
     let sampled = 0;
@@ -210,7 +210,7 @@ export type Proposal = { kind: MergeKind; evidence: number[]; reverts: string[];
 
 /**
  * Against merge-gate's split now: a recheck kind with a recheck merge that was taken back, or that the post-merge audit
- * found something in (`[post-audit] finding`, posted in the window; the same weight as a revert) → back to asking (one is
+ * found something in (an audit job that kept `finding` and ended in the window; the same weight as a revert) → back to asking (one is
  * enough). Only what happened in `window` (LOOKBACK_DAYS up to the table's --until) counts. A security group the table
  * still asks is never proposed (the user always answers it, and moving one is the user's call); a group moved to a recheck
  * is a recheck kind here like the others.
@@ -304,14 +304,12 @@ export interface PrView extends PrRecord {
   mergeSha: string | null;
   /** The app stored the PR. false: only its jobs are known (opened and closed between two imports), so it has no state and no comments. */
   stored: boolean;
-  /** A finished audit job of the app that read its merge commit and kept `pass`, or a `[post-audit]` comment of an owner, member or collaborator, is on record: it is not selected again. An audit job that kept `finding` is not enough here (`auditFound`). */
+  /** A finished audit job of the app that read its merge commit and kept `pass`, is on record (a `[post-audit]` comment on the PR is not one): it is not selected again. An audit job that kept `finding` is not enough here (`auditFound`). */
   audited: boolean;
   /** An audit job of the app that kept `finding`: post-audit's `select` takes the PR as audited when the audit's PBI (`pbiTitle`) is in the backlog, and selects it again when `record` stopped before filing it. */
   auditFound: boolean;
   /** The runner of the Task that asked for its jobs, which is what implemented it; null = unknown. */
   implementer: "claude" | "codex" | null;
-  /** `[post-audit]` comments not counted: stored with no author (before it was kept) or by someone who is not an owner, member or collaborator. */
-  uncountedAudits: number;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -326,14 +324,12 @@ const sortedKinds = (xs: Iterable<string>): MergeKind[] => {
  * `yes` = the person's first grant of it after that (the kinds are those the verdicts at that head named); its `no` = an asked head
  * with no grant when the PR was closed unmerged or went on at another head; its `recheck` = the merge verdict at that head merged with
  * nothing to ask and no grant of that head, and a recheck kind the verdicts at that head required (`required`, or the reasons of an older record) has a passing recheck record of that head. The
- * `[post-audit]` comments are the audit's output. A PR with no stored record has no state: its merge time and head come from its
- * merge verdict, and it has no comments.
+ * `post-audit` mark is an audit job of the app; the `[post-audit]` comments the audit posts are for people and are not read. A PR with no
+ * stored record has no state: its merge time and head come from its merge verdict.
  */
 export async function prViewsOf(h: MergeHistory): Promise<PrView[]> {
   const jobsOf = new Map<number, MergeHistory["jobs"]>();
   for (const j of h.jobs) jobsOf.set(j.pr, [...(jobsOf.get(j.pr) ?? []), j]);
-  const commentsOf = new Map<number, MergeHistory["comments"]>();
-  for (const c of h.comments) commentsOf.set(c.issue, [...(commentsOf.get(c.issue) ?? []), c]);
   // the verdicts of each PR: a stack's verdict gives each PR of the stack its own entry (its head and kinds; the reasons with that PR's `#<n>:`), a single PR's its own record
   // (a record of a stack from before the entries were kept keeps only the named PR's reasons, those without a `#<n>:`)
   type G = Gate & { head: string };
@@ -394,14 +390,7 @@ export async function prViewsOf(h: MergeHistory): Promise<PrView[]> {
       const kinds = sortedKinds((await historicalRechecksOf(jobs, head, (x) => x === head, HISTORICAL_RECHECK_KINDS)).filter((k) => named(k)));
       if (kinds.length > 0) marks.push({ kind: "recheck", kinds, sha: head, at: iso(merged.j.endedAt ?? merged.j.startedAt) });
     }
-    // the audit's mark counts only from an owner, member or collaborator, as it did when the comments were read from GitHub; a comment stored with no author is not counted
-    const comments = (commentsOf.get(pull.number) ?? []).filter((c) => POST_AUDIT.test(c.body));
-    const counted = comments.filter((c) => c.authorAssociation !== undefined && MARK_AUTHORS.includes(c.authorAssociation));
-    for (const c of counted) {
-      const m = POST_AUDIT.exec(c.body)!;
-      marks.push({ kind: "post-audit", kinds: [], sha: m[2]!, at: c.createdAt, verdict: m[1] as "pass" | "finding" });
-    }
-    // the app's own record of an audit: a finished audit job that read the merge commit and kept `pass` or `finding` as its first line,
+    // the only record of an audit is the app's own: a `[post-audit]` comment on the PR, which whoever can comment can write, is not read. A finished audit job that read the merge commit and kept `pass` or `finding` as its first line,
     // not asked for by a Task that asked for the PR's other jobs (the Task that implemented it does not audit itself)
     const implementing = new Set(jobs.filter((j) => !(j.kind === "review" && j.as === "audit")).map((j) => j.taskId));
     const audits = pull.mergeCommit ? jobs.flatMap((j) => {
@@ -422,7 +411,7 @@ export async function prViewsOf(h: MergeHistory): Promise<PrView[]> {
       number: pull.number, mergedAt, headSha: merged?.g.head ?? pull.head ?? "", marks, reviewed: !direct,
       mergeSha: pull.mergeCommit, stored: pull.stored, implementer,
       // a `finding` job alone does not settle the PR here: post-audit settles it when the app has stored the audit's PBI (`record` may have stopped before filing it)
-      audited: counted.length > 0 || audits.some((a) => a.verdict === "pass"), auditFound: audits.some((a) => a.verdict === "finding"), uncountedAudits: comments.length - counted.length,
+      audited: audits.some((a) => a.verdict === "pass"), auditFound: audits.some((a) => a.verdict === "finding"),
     });
   }
   return views;
@@ -434,11 +423,11 @@ export async function prViewsOf(h: MergeHistory): Promise<PrView[]> {
  * (`git log` of this clone, or the API for another repository): nothing is asked of GitHub for this repository's PRs. `since` of the
  * answer is when the records begin.
  */
-export async function readHistory(since: string, run: Run = spawnRun, repo = currentRepo(), env: Record<string, string | undefined> = process.env, f?: Parameters<typeof mergeHistory>[2]): Promise<{ prs: PrRecord[]; reverts: Revert[]; since: number | null; unsaved: Array<{ number: number; mergedAt: string | null }>; uncounted: number }> {
+export async function readHistory(since: string, run: Run = spawnRun, repo = currentRepo(), env: Record<string, string | undefined> = process.env, f?: Parameters<typeof mergeHistory>[2]): Promise<{ prs: PrRecord[]; reverts: Revert[]; since: number | null; unsaved: Array<{ number: number; mergedAt: string | null }> }> {
   const h = await mergeHistory(mergeRecordsEnv(env), { repo, sinceMs: Date.parse(since) }, f);
   const views = await prViewsOf(h);
   const mergeCommits = mergeCommitsOf(views);
-  return { prs: views.filter((v) => v.marks.length > 0), reverts: await revertsSince(since, run, repo, mergeCommits), since: h.since, unsaved: views.filter((v) => !v.stored).map((v) => ({ number: v.number, mergedAt: v.mergedAt })), uncounted: views.reduce((n, v) => n + v.uncountedAudits, 0) };
+  return { prs: views.filter((v) => v.marks.length > 0), reverts: await revertsSince(since, run, repo, mergeCommits), since: h.since, unsaved: views.filter((v) => !v.stored).map((v) => ({ number: v.number, mergedAt: v.mergedAt })) };
 }
 
 /** The reverts on main since `since`: main's commits (this clone's `git log`, or the API for another repository) and the PRs they took back (this clone: the stored PR it belongs to, from `mergeCommits` and git, no API call). */
@@ -568,13 +557,12 @@ export async function main(
     other = repo !== currentRepo();
     // the proposals look back LOOKBACK_DAYS from the table's end, so a past --until gives that time's proposals
     const lookback = new Date(Date.parse(p.until) - LOOKBACK_DAYS * DAY).toISOString();
-    const { prs, reverts, since, unsaved, uncounted } = await readHistory(p.since < lookback ? p.since : lookback, run, repo, app.env, app.fetch);
+    const { prs, reverts, since, unsaved } = await readHistory(p.since < lookback ? p.since : lookback, run, repo, app.env, app.fetch);
     console.log(`${p.since.slice(0, 10)}〜${new Date(Date.parse(p.until) - DAY).toISOString().slice(0, 10)}`);
     console.log(formatSince(since));
     for (const line of format(tally(prs, reverts, p))) console.log(line);
     for (const line of formatGaps(gaps(prs, p))) console.log(line);
     for (const line of formatUnsaved(unsaved.filter((u) => u.mergedAt !== null && u.mergedAt >= p.since && u.mergedAt < p.until).map((u) => u.number))) console.log(line);
-    if (uncounted > 0) console.log(`数えなかった監査の印 ${uncounted} 件: 投稿者が保存されていない（古い保存）か、所有者・メンバー・協力者のものでない`);
     for (const line of formatAudit(repo, auditRows(prs, p))) console.log(line);
     ps = proposals(prs, reverts, { since: lookback, until: p.until });
     for (const line of formatProposals(ps)) console.log(line);

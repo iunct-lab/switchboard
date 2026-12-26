@@ -15,11 +15,12 @@ import { readProjectFields } from "../backlog-send.ts";
 import { appendCreated, entersQueueOnCreate, queuedRow, readQueue, saveQueue, takenOut } from "../backlog-queue.ts";
 import { pendingRejection } from "../asks-rejected.ts";
 import { ACTION_FOR_STAGE, ON_HOLD_LABEL, requestOf } from "../backlog-item.ts";
+import { answerLeft } from "../backlog-pick.ts";
 import { turnTimes } from "../db/issue-work.ts";
 import { closedJudgement } from "../flow-outliers.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
-import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childNumbersOf, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog } from "../backlog-stored.ts";
+import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childNumbersOf, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog, withStageTask } from "../backlog-stored.ts";
 import { changeDiff } from "../change-diff.ts";
 import { closedBacklogOf } from "../backlog-closed.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
@@ -553,6 +554,8 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         if (action === "direct" && item.stage !== "request") return sc.bad(`直行で始められるのは派生 PBI の無い要望だけです（#${n} は ${item.stage}）`, 409);
         if (action === "direct" && ws.kind === "meta" && sc.cfg.releaseOnly) return sc.bad("この構成では Switchboard 自身のフォルダに Task を始められません（Release から入れた版は書き換えても次の更新で替わります）", 409);
         if (action !== "direct" && (action === "close" ? !item.progress.closableByApi : !(ACTION_FOR_STAGE[item.stage] === action || resume))) return sc.bad(`#${n} は ${item.stage}${action === "close" ? "（閉じられない）" : ""} なので ${action} は始められません`, 409);
+        // a request with PBIs takes a stage only to carry out an answer; its running stage Task is the 409 with its taskId below
+        if (item.stage === "derived" && !sc.activeStageTask(ws.id, n) && !answerLeft(withStageTask(sc.db, item))) return sc.bad(`#${n} には未反映の回答がありません`, 409);
         // the row's button does not start what backlog-next leaves for its overlap: the reason is the log's;
         // a running stage Task is the 409 with its taskId below (the row opens it), not a refusal
         if (action === "complete" && !sc.activeStageTask(ws.id, n) && isOverlapped(item)) return sc.json({ error: overlapLine([item]).join("・") }, 409);

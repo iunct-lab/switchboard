@@ -208,16 +208,18 @@ describe("jobs", () => {
     }
   });
 
-  test("outline dups and the other switches: the argv is the daemon's ops-kit outline build on the Task's runner, with the checkout; the request takes only ref, attach, fresh and dups", async () => {
+  test("outline dups and the other switches: the argv is the daemon's ops-kit outline build on the Task's runner, with the checkout; the request takes only ref, attach and dups (no fresh: an outline is built again every time)", async () => {
     const out = join(root, "outline-out", "outline.html");
     expect(existsSync(DAEMON_OPS_KIT)).toBe(true);
     expect(DAEMON_OPS_KIT.startsWith(repo)).toBe(false);
-    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", result: "/u/result.json", ref: "v1.2.0", attach: true, fresh: true, dups: true })).toEqual({
-      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--result", "/u/result.json", "--attach", "--fresh", "--dups"],
+    expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", result: "/u/result.json", ref: "v1.2.0", attach: true, dups: true })).toEqual({
+      argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--ref", "v1.2.0", "--runner", "claude", "--out", out, "--usage", "/u/claude.jsonl", "--result", "/u/result.json", "--attach", "--dups"],
       tail: "",
     });
     expect(jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "codex", out, usage: "/u/codex.jsonl", result: "/u/result.json" }).argv).toEqual(["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", repo, "--runner", "codex", "--out", out, "--usage", "/u/codex.jsonl", "--result", "/u/result.json"]);
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, dups: true }).success).toBe(true);
+    // `fresh` is gone: a request that still names it is refused, so no run can ask for the old full count
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, fresh: true }).success).toBe(false);
     // a request names no command: an extra field is refused by the schema, and a ref that starts with a dash is a flag, so it is refused too
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, command: "rm -rf /" }).success).toBe(false);
     expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, ref: "-x" }).success).toBe(false);
@@ -557,6 +559,7 @@ describe("jobs", () => {
       try {
         db3.insertTask(mkTask("t1", meta));
         db3.upsertWorkspace({ name: "switchboard", path: meta, kind: "meta" });
+        let repo = "";
         const judged = async (entries: unknown[]) => {
           const f = fake("true");
           const deps: JobDeps = {
@@ -566,11 +569,28 @@ describe("jobs", () => {
             command: () => ({ argv: [process.execPath, "-e", `import { writeJobResult } from ${JSON.stringify(TAG_CI)}; writeJobResult(process.env.J, ${JSON.stringify(entries)}, () => {});`], tail: "" }),
           };
           requestJob(deps, { kind: "tag-ci", taskId: "t1", cwd: meta });
-          return (await f.ended).result;
+          const ended = await f.ended;
+          repo = ended.repo;
+          return ended.result;
         };
-        expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: true }])).toEqual({ tagCi: { ok: true } });
-        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true }])).toEqual({ tagCi: { ok: false } });
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: true }])).toEqual({ tagCi: { ok: true }, tagCiJudged: [{ sha: head, ok: true }] });
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true }])).toEqual({ tagCi: { ok: false }, tagCiJudged: [{ sha: head, ok: false }] });
         expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: false }])).toBeNull();
+        // a walk back: the run judged the job's own commit (fail) and an older tag's (pass); both are read back, the older one too
+        const older = "c".repeat(40);
+        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: false, before: true }]);
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true }, { tag: "v0.9.0", sha: older, result: "pass", ran: true }])).toEqual({ tagCi: { ok: false }, tagCiJudged: [{ sha: head, ok: false }, { sha: older, ok: true }] });
+        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: false, before: false }, { sha: older, ok: true, before: null }]);
+        // a later run's result outweighs the earlier one's; a commit not asked for is not answered
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: true }])).toMatchObject({ tagCi: { ok: true } });
+        expect(db3.tagCiResultsOf(repo, [head])).toEqual([{ sha: head, ok: true, before: false }]);
+        // a run that judged only another commit than the job's own: no result of its own, and the commit it judged is kept
+        expect(await judged([{ tag: "v0.9.0", sha: older, result: "fail", ran: true }])).toEqual({ tagCiJudged: [{ sha: older, ok: false }] });
+        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: true, before: false }, { sha: older, ok: false, before: true }]);
+        // a record from before the judged commits were kept: the job's own head is its result
+        const before = db3.insertJob({ kind: "tag-ci", taskId: "t1", pr: 0, runner: null, cwd: meta, startedAt: Date.now(), repo, head: "d".repeat(40), as: null, kinds: [] });
+        db3.setJobResult(before.id, { result: { tagCi: { ok: true } } });
+        expect(db3.tagCiResultsOf(repo, ["d".repeat(40)])).toEqual([{ sha: "d".repeat(40), ok: true, before: null }]);
       } finally {
         db3.close();
       }
@@ -1955,7 +1975,7 @@ describe("/api/jobs", () => {
     }
   });
 
-  test("outline: POST takes only ref, attach, fresh and dups (a command or a ref with a dash is 400) and answers 202 with the Task's runner", async () => {
+  test("outline: POST takes only ref, attach and dups (a command, a ref with a dash, or fresh is 400) and answers 202 with the Task's runner", async () => {
     const home = join(root, "home-outline");
     const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_PORT: "0", SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
     // the fake leaves what the kit leaves: the page, then the result that names its version
@@ -1966,7 +1986,8 @@ describe("/api/jobs", () => {
       const post = (body: unknown) => fetch(`${base}/api/jobs`, { method: "POST", body: JSON.stringify(body) });
       expect((await post({ kind: "outline", taskId: "t8", cwd: repo, command: "rm -rf /" })).status).toBe(400);
       expect((await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "-x" })).status).toBe(400);
-      const r = await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "v1.2.0", fresh: true, dups: true });
+      expect((await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "v1.2.0", fresh: true })).status).toBe(400);
+      const r = await post({ kind: "outline", taskId: "t8", cwd: repo, ref: "v1.2.0", dups: true });
       expect(r.status).toBe(202);
       const job = (await r.json()) as Job;
       expect(job).toMatchObject({ kind: "outline", taskId: "t8", pr: 0, runner: "claude", status: "running" });

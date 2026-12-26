@@ -52,6 +52,12 @@ test("a request with its PBIs: the request (no item) has no button, a PBI waitin
   expect(createdRowButtons(row(6003, "x", "pbi", { stage: "ready" })).map(([a]) => a)).toEqual(["complete"]);
 });
 
+test("a request the Backlog lists with its PBIs still reads PBI 作成済み and has no button", () => {
+  const listed = row(6005, "要望", "request", { stage: "derived" });
+  expect(html([listed])).toContain("PBI 作成済み");
+  expect(createdRowButtons(listed)).toEqual([]);
+});
+
 test("a PBI already split into Tasks but not Ready: the chip is the Backlog's 分解済み mark, the button Ready にする", () => {
   const split = row(6004, "PBI: 分解済み", "pbi", { stage: "needs-tasks", tasks: { total: 2, done: 0 } as BacklogItem["tasks"] });
   const h = html([split]);

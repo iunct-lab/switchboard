@@ -149,3 +149,9 @@ test("start: the setting on in a GitHub workspace gets the change rules with pus
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("to-pbi on a request that already has PBIs says not to make them again; on a request without, it does not", () => {
+  const line = "#7 には既に派生 PBI があります。PBI を作り直さず";
+  expect(buildStartPrompt({ number: 7, stage: "derived" }, "to-pbi")).toContain(line);
+  expect(buildStartPrompt({ number: 7, stage: "request" }, "to-pbi")).not.toContain(line);
+});

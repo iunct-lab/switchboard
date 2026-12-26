@@ -103,7 +103,7 @@ The columns are in two groups.
 
 - **`自動マージ`** (recheck-kind rows only): PRs merged with that kind lifted by a recheck of the merged head and no user answer
 - **`戻された`** (same rows): of those, the PRs a revert on main took back
-- **`監査の抜き取り` / `監査の finding` / `finding の率`**: PRs whose latest `[post-audit]` mark in the period exists, and those it found something in. For a recheck kind the PRs are the auto-merged ones of that kind; for `review` and `direct` they are the PRs of that route. A rule with nothing sampled shows a rate of `-`
+- **`監査の抜き取り` / `監査の finding` / `finding の率`**: PRs with an audit record in the period (an audit job of the app that read the PR's merge commit), and those the latest one found something in. For a recheck kind the PRs are the auto-merged ones of that kind; for `review` and `direct` they are the PRs of that route. A rule with nothing sampled shows a rate of `-`
 - **`blocker` / `should-fix` / `nit` / `question`**: the findings of the rounds of the period, by severity
 - **`修正` / `Issue 化` / `対処不要` / `回答`**: what the triage summaries of the period say became of them
 

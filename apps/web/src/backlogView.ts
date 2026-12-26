@@ -33,6 +33,7 @@ export const STAGES: Array<[BacklogStage, string]> = [
   ["needs-tasks", t(common.stageNeedsTasks)],
   ["ready", "Ready"],
   ["in-progress", t(common.stageInProgress)],
+  ["derived", t(common.stageDerived)],
 ];
 
 export const SORTS: Array<[BacklogView["sort"], string]> = [
@@ -156,9 +157,19 @@ export function saveView(store: Pick<Storage, "setItem" | "removeItem">, view: B
   else store.setItem(VIEW_KEY, JSON.stringify(view));
 }
 
+/** Whether every PBI the request has in this repository is closed; a request with none here is not. */
+const pbisDone = (i: BacklogItem) => !!i.pbis && i.pbis.total > 0 && i.pbis.done === i.pbis.total;
+
+/** The requests with PBIs as the ones to look at (an answer left, then every PBI closed) and the rest; each group keeps the order given. */
+export function derivedRows(items: BacklogItem[]): { look: BacklogItem[]; rest: BacklogItem[] } {
+  const left = items.filter((i) => i.pbis?.answerLeft);
+  const done = items.filter((i) => !i.pbis?.answerLeft && pbisDone(i));
+  return { look: [...left, ...done], rest: items.filter((i) => !i.pbis?.answerLeft && !pbisDone(i)) };
+}
+
 /** A short mark on a board tile: which of the row's sections the item has, without opening the tile. */
 export interface ItemMark {
-  key: "waits" | "until" | "confirm" | "prereq" | "stuck" | "overlap" | "stops" | "reply";
+  key: "waits" | "until" | "confirm" | "prereq" | "stuck" | "overlap" | "stops" | "reply" | "answer-left" | "pbis-done";
   label: string;
   warn: boolean;
 }
@@ -229,11 +240,14 @@ export function waitSummary(items: BacklogItem[], now: number): WaitSummary {
  * 重なり (`overlapLine`), 停止 N (`shownStops`; warn when one needs a person) and 返事待ち (the row's last Task line says
  * so: a last Task that is not the running one). Two dated ones have no section and their own conditions (`untilMark`,
  * `confirmDays`): 期日 <日時> · あと <残り> while the row's 期日 has not come, and 確認待ち N 日 (warn from 7) once a user
- * confirmation can be answered. A needs-decision item has none: its list card shows none of these.
+ * confirmation can be answered. A request with PBIs also says 回答が未反映 and PBI は全部終わり (`pbis`), the two that keep
+ * its row out of the fold. A needs-decision item has none: its list card shows none of these.
  */
 export function itemMarks(item: BacklogItem, auto: boolean, now = Date.now()): ItemMark[] {
   if (item.stage === "needs-decision") return [];
   const marks: ItemMark[] = [];
+  if (item.pbis?.answerLeft) marks.push({ key: "answer-left", label: t(common.markAnswerLeft), warn: true });
+  if (pbisDone(item)) marks.push({ key: "pbis-done", label: t(common.markPbisDone), warn: false });
   const wait = waitText(item, auto);
   if (wait && !wait.done) marks.push({ key: "waits", label: t(common.markWaits), warn: false });
   const until = untilMark(item, now);

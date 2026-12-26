@@ -76,6 +76,14 @@ test("samples: the list is the monthly check and the twelve general ones, with i
   expect(added.every((s) => !s.enabled && s.title.startsWith(SAMPLE_TITLE_PREFIX) && s.action === "prompt")).toBe(true);
 });
 
+test("samples: the outline sample runs once a week, on Monday at 05:30, under the id it has always had", () => {
+  const outline = SCHEDULE_SAMPLES.find((s) => s.id === "outline-daily");
+  expect(outline?.cron).toBe("30 5 * * 1");
+  const [added] = addSamples(db, scheduler, metaId, [outline!]);
+  expect(added).toMatchObject({ title: "（サンプル）全体像の生成", cron: "30 5 * * 1" });
+  expect(db.getSetting<string[]>(SAMPLES_KEY, [])).toEqual(["outline-daily"]);
+});
+
 test("samples: no prompt holds a value of one instance (workspace id, repository owner, port, home path) or a secret", () => {
   for (const s of SCHEDULE_SAMPLES) {
     expect(s.prompt).not.toMatch(/ws_[0-9a-f]|iunct-lab|47831|localhost|127\.0\.0\.1|~\/\.switchboard|\/home\//);
@@ -149,6 +157,12 @@ test("samples: the weekly eval report opens on the outcome conditions and the ef
   const others = [...doc.matchAll(/\n### (.+)\n/g)].map((m) => m[1]!).filter((t) => !searching.includes(t));
   expect(others.length).toBeGreaterThan(0);
   for (const title of others) expect(section(title)).not.toMatch(/[Ss]earch first|扱い中/);
+});
+
+test("samples: a proposal that moves work in time shows the tokens per hour before and after", () => {
+  const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
+  const common = doc.slice(doc.indexOf("\n## Where a sample files its request"), doc.indexOf("\n## Samples for one workspace"));
+  for (const word of ["before and after", "FROM ledger", "what else"]) expect(common).toContain(word);
 });
 
 test("samples: an instance from before the list (the old flag in its settings) is recorded as holding every sample of that time, and gets none", () => {

@@ -46,6 +46,6 @@ Use the workflows in `.github/workflows/` as they are, where you want them:
 
 ## 7. Your own values in `CLAUDE.md`
 
-`CLAUDE.md` holds the values specific to a repository (the repository and Project, the test commands, where to work, release rules). Replace Switchboard's values with yours. Put values that belong only to you in `private/CLAUDE.md`, which `CLAUDE.md` imports and which may be omitted. Keep owner-only values and records under `private/` and do not add rewrites for them to the public sync.
+`CLAUDE.md` holds the values specific to a repository (the repository and Project, the test commands, where to work, release rules). Replace Switchboard's values with yours. Put values that belong only to you in `private/CLAUDE.md`, which `CLAUDE.md` imports and which may be omitted. Keep owner-only values and records under `private/` and do not add rewrites for them to the public sync. `CLAUDE.md` keeps only what every task needs and points to the rest: Switchboard's other values are in the repository's own skill, [`.claude/skills/repo-rules/`](../.claude/skills/repo-rules/SKILL.md), so replace those too.
 
 The shared skills are in `ops-kit/skills/` and the entry scripts in `scripts/setup/`; how the kit installs the skills is in [the kit's README](../ops-kit/README.md#installing-the-skills). Run your flow (request, PBI, Task, PR, review, merge) on your fork's Issues and PRs.

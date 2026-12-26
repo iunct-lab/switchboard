@@ -163,7 +163,7 @@ export function jobCommand(req: ResolvedJobRequest, idleS = 900, choice: { model
   // an outline: the daemon's own `ops-kit outline build` (the code this daemon runs), started in the daemon's folder (see `requestJob`) with the checkout
   // named by `--repo`. It counts with the Task's runner, read only, and writes its page into the job's folder (`out`); the runner's own memory-only slot is inside it.
   // Each runner call's usage goes to `--usage` (the job's folder), which the job's end books to the Task's ledger
-  if (req.kind === "outline") return { argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", req.cwd, ...(req.ref ? ["--ref", req.ref] : []), "--runner", req.runner, "--out", req.out, "--usage", req.usage, "--result", req.result, ...(req.attach ? ["--attach"] : []), ...(req.fresh ? ["--fresh"] : []), ...(req.dups ? ["--dups"] : [])], tail: "" };
+  if (req.kind === "outline") return { argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", req.cwd, ...(req.ref ? ["--ref", req.ref] : []), "--runner", req.runner, "--out", req.out, "--usage", req.usage, "--result", req.result, ...(req.attach ? ["--attach"] : []), ...(req.dups ? ["--dups"] : [])], tail: "" };
   // a review takes no heavy slot, only waits for the memory floor (the kit README, Heavy-process slots): local CI keeps its slot
   const head = ["ops-kit", "heavy", "--memory-only", "--name", `review ${req.runner}`, "--", "ops-kit", "idle-run", "--idle", String(idleS), "--"];
   // A reviewer may write tests in its checkout and run them, in a heavy slot (the note says where and how: review-note.ts).
@@ -614,12 +614,13 @@ function adoptLateResults(deps: JobDeps): void {
 /** What a tag CI run leaves in its folder (`scripts/tag-ci.ts`, with or without `--sha`): the commits it judged, as this run (not a mark read back from a Release). */
 const TagCiFile = z.object({ judged: z.array(z.object({ sha: z.string().regex(SHA), ok: z.boolean() })) });
 
-/** A tag-ci job's result is the outcome of the commit the job was asked for (its head), when its run judged it. A run that judged nothing (recordings missing, the build not started, cut, or the newest tag already marked in a job without `sha`) leaves no result. */
+/** A tag-ci job's result is the outcome of the commit the job was asked for (its head), when its run judged it (`tagCi`), and every commit the run judged (`tagCiJudged`: a walk back judges older tags too). A run that judged nothing (recordings missing, the build not started, cut, or the newest tag already judged in a job without `sha`) leaves no result. */
 function recordTagCi(deps: JobDeps, job: Job, jobDir: string): void {
   try {
     const f = TagCiFile.parse(JSON.parse(readFileSync(join(jobDir, "result.json"), "utf8")));
+    if (f.judged.length === 0) return;
     const mine = f.judged.find((e) => e.sha === job.head);
-    if (mine) deps.db.setJobResult(job.id, { result: { tagCi: { ok: mine.ok } } });
+    deps.db.setJobResult(job.id, { result: { ...(mine ? { tagCi: { ok: mine.ok } } : {}), tagCiJudged: f.judged } });
   } catch {
     // no file, or not what a run writes: the job has no result
   }

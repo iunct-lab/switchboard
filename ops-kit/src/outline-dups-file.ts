@@ -9,7 +9,6 @@ import { z } from "zod";
 import { withBodyFile, ymd } from "./deps-check.ts";
 import type { KitRun } from "./deps-check-io.ts";
 import { DupOutputVerdict, type DupResult, DupSettingVerdict, raisedPairs } from "./outline-dups.ts";
-import { defaultStateDir } from "./outline-run.ts";
 
 const TITLE = "二重の検査:";
 const PLACES = "- 出る所:";
@@ -174,14 +173,14 @@ export async function fileDups({ stateDir, kit, now, out, err }: FileDupsDeps): 
   }
 }
 
-const USAGE = "outline file-dups [--state <dir>]";
+const USAGE = "outline file-dups --state <dir>";
 
-/** `ops-kit outline file-dups`. `kit` runs the kit's own `backlog` and `request`. */
+/** `ops-kit outline file-dups --state <dir>`: the state folder of the build (required; nothing is read from a default place). `kit` runs the kit's own `backlog` and `request`. */
 export async function runFileDups(args: string[], io: { out: (s: string) => void; err: (s: string) => void }, kit: KitRun): Promise<number> {
   const [flag, dir, ...extra] = args;
-  if (args.length && (flag !== "--state" || !dir || dir.startsWith("--") || extra.length)) {
+  if (flag !== "--state" || !dir || dir.startsWith("--") || extra.length) {
     io.err(`usage: ${USAGE}`);
     return 2;
   }
-  return fileDups({ stateDir: dir ? resolve(dir) : defaultStateDir(process.cwd()), kit, now: new Date(), ...io });
+  return fileDups({ stateDir: resolve(dir), kit, now: new Date(), ...io });
 }

@@ -37,7 +37,7 @@ test("GET /api/backlog: stage per request / PBI, Project fields, Task counts, bo
     [304, "pbi", "ready"],
     [303, "pbi", "needs-tasks"], // Backlog
     [302, "request", "request"], // an Issue reference in the original body does not count; only the 派生 PBI section does
-    // 301 names 303 under 派生 PBI → not returned
+    [301, "request", "derived"], // names 303 under 派生 PBI
     [307, "pbi", "in-progress"], // In progress
     [308, "pbi", "in-progress"], // In review, with confirmations; the newest created first
   ]);
@@ -244,7 +244,7 @@ test("GET /api/backlog: an answer without pageInfo, or a node of an unexpected s
   dirs.badNode = mkdtempSync(join(home!, "badnode-"));
   for (const [path, name] of [[dirs.noPage, "nopage"], [dirs.badNode, "badnode"]]) await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path, name }) });
   const body = await refreshed(base);
-  expect(body.items).toHaveLength(7); // the meta workspace's
+  expect(body.items).toHaveLength(8); // the meta workspace's
   expect(body.errors.map((e) => e.workspaceName).sort()).toEqual(["badnode", "nopage"]);
   expect(body.errors.find((e) => e.workspaceName === "nopage")!.message).toContain("形が想定と違います");
 });
@@ -255,7 +255,7 @@ test("GET /api/backlog: a registered directory that is gone is an error of that 
   await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: gone, name: "gone" }) });
   rmSync(gone, { recursive: true });
   const body = await (await fetch(`${base}/api/backlog`)).json() as Backlog;
-  expect(body.items).toHaveLength(7);
+  expect(body.items).toHaveLength(8);
   expect(body.errors).toEqual([{ workspaceId: expect.any(String), workspaceName: "gone", message: "workspace directory does not exist", kind: "other" }]);
 });
 
@@ -276,9 +276,9 @@ test("GET /api/backlog: every registered workspace; one that fails does not hide
   const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
 
   const body = await refreshed(base);
-  expect(body.items).toHaveLength(14);
-  expect(body.items.filter((i) => i.workspaceId === meta.id && i.workspaceName === meta.name)).toHaveLength(7);
-  expect(body.items.filter((i) => i.workspaceId === lib.id && i.workspaceName === "lib")).toHaveLength(7);
+  expect(body.items).toHaveLength(16);
+  expect(body.items.filter((i) => i.workspaceId === meta.id && i.workspaceName === meta.name)).toHaveLength(8);
+  expect(body.items.filter((i) => i.workspaceId === lib.id && i.workspaceName === "lib")).toHaveLength(8);
   expect(body.errors).toEqual([{ workspaceId: broken.id, workspaceName: "broken", message: expect.stringContaining("HTTP 404"), kind: "other" }]);
 
   // a plain read asks GitHub for none, the failed workspace neither (its import is asked again by 再読込)
@@ -316,9 +316,9 @@ test("GET /api/backlog?refresh=1: workspaces are imported in parallel; the refre
   const t0 = performance.now();
   const body = await (await fetch(`${base}/api/backlog?refresh=1`)).json() as Backlog;
   expect(performance.now() - t0).toBeLessThan(1_800);
-  expect(body.items).toHaveLength(14);
+  expect(body.items).toHaveLength(16);
   // still in the order of db.listWorkspaces(), as when read one after another
-  expect(body.items.map((i) => i.workspaceId)).toEqual(core!.db.listWorkspaces().flatMap((w) => Array(7).fill(w.id)));
+  expect(body.items.map((i) => i.workspaceId)).toEqual(core!.db.listWorkspaces().flatMap((w) => Array(8).fill(w.id)));
 });
 
 test("GET /api/backlog: a stage Task on the meta workspace marks the meta's #n only, not another repository's #n", async () => {
@@ -399,7 +399,7 @@ test("GET /api/backlog: an in-progress item carries its Project Status, the Issu
 test("stageOf: a 派生 PBI heading inside the fenced original does not count", () => {
   const body = "## 原文\n\n````text\n## 派生 PBI\n- #999\n````\n\n## 派生 PBI\n（まだ無い）\n";
   expect(stageOf(raw(["type:request"], body), 11)).toBe("request");
-  expect(stageOf(raw(["type:request"], "## 原文\n~~~\n## x\n~~~\n\n## 派生 PBI\n- #5\n"), 11)).toBeNull();
+  expect(stageOf(raw(["type:request"], "## 原文\n~~~\n## x\n~~~\n\n## 派生 PBI\n- #5\n"), 11)).toBe("derived");
 });
 
 test("stageOf: PBI by Project Status of this Project only", () => {

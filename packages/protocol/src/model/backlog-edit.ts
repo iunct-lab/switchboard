@@ -78,7 +78,7 @@ export type CreatedIssue = z.infer<typeof CreatedIssue>;
 /**
  * An open request or PBI a Task opened, as the Task's screen lists it: the stored Issue's title and URL, in the
  * workspace whose backlog reads its repository. `item` = its backlog item with its stage Task (withActive); null where
- * the backlog has none (a request with a derived PBI).
+ * the backlog has none.
  */
 export const CreatedIssueRow = CreatedIssue.extend({ workspaceId: z.string(), title: z.string(), url: z.string(), kind: z.enum(["request", "pbi"]), item: BacklogItem.nullable() });
 export type CreatedIssueRow = z.infer<typeof CreatedIssueRow>;

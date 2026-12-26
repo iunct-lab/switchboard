@@ -50,6 +50,23 @@ export class JobQueries extends ScheduleQueries {
     return (this.sqlite.query("SELECT * FROM jobs WHERE kind = 'tag-ci' AND repo = ? AND head = ? ORDER BY id").all(repo, sha) as JobRow[]).map(rowToJob);
   }
 
+  /**
+   * The tag CI's last result of each of `shas` in a repository (`repo` as recorded), from the jobs the app ran: every
+   * commit a run judged (`result.tagCiJudged`) and, in a record from before that was kept, the job's own head
+   * (`result.tagCi`). A later job's result outweighs an earlier one's; `before` is the result it outweighed (null for a
+   * commit judged once); a commit no job judged is left out.
+   */
+  tagCiResultsOf(repo: string, shas: string[]): Array<{ sha: string; ok: boolean; before: boolean | null }> {
+    const asked = new Set(shas);
+    const last = new Map<string, { ok: boolean; before: boolean | null }>();
+    for (const r of this.sqlite.query("SELECT head, result FROM jobs WHERE kind = 'tag-ci' AND repo = ? AND result IS NOT NULL ORDER BY id").all(repo) as Array<{ head: string | null; result: string }>) {
+      const result = JSON.parse(r.result) as JobResult;
+      const judged = result.tagCiJudged ?? (result.tagCi && r.head ? [{ sha: r.head, ok: result.tagCi.ok }] : []);
+      for (const j of judged) if (asked.has(j.sha)) last.set(j.sha, { ok: j.ok, before: last.get(j.sha)?.ok ?? null });
+    }
+    return [...last].map(([sha, r]) => ({ sha, ...r }));
+  }
+
   /** The tag CI job a Task `taskId` (the app's own) started in a repository that is running now, for any commit; null when none is. A job a Task asked for is not counted. */
   tagCiRunning(repo: string, taskId: string): Job | null {
     const r = this.sqlite.query("SELECT * FROM jobs WHERE kind = 'tag-ci' AND repo = ? AND task_id = ? AND status = 'running' ORDER BY id LIMIT 1").get(repo, taskId) as JobRow | null;

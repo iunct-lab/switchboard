@@ -20,7 +20,5 @@
 - 文は日本語・常体・1 文。
 - 部品でない（関数だけのファイル）で何も描かないなら `items` は空にして、`none` に理由を 1 文で書く。
 
-{PREVIOUS}
-
 返す形（JSON だけ。前置き・後書き・コードフェンスなし）:
 {"file":"{FILE}","role":"この部品が何をするか 1 文","items":[{"kind":"section|notice","title":"…","line":123,"quote":"…","shownWhen":"always か、出る条件を 1 文","what":"何が分かるか・何を決めるか 1 文","data":["path:名前"],"actions":["できる操作"],"exports":["部品の名前"],"unsure":null}],"none":null}

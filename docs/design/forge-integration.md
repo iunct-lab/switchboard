@@ -174,7 +174,7 @@ A workspace whose setting `localChanges` keeps its changes in the app (`docs/des
 | No main review newer than the last commit | The same, from the change's comments. A direct branch does not skip it here |
 | The merge state (a conflict, a closed change) | `git merge-tree` against the base's tip; the change's own state |
 | The base branch's protection on GitHub (`BLOCKED`) | Not visible to the gate. It does not need to be: `forge-resync.ts` never pushes to main, protected or not, so every commit that reaches GitHub's main goes in through a sync PR that the gate judges as a PR (and `BLOCKED` is read there, as for any PR) |
-| Whose comments count as marks (`MARK_AUTHORS` on GitHub) | No author to tell apart: a change's comments are written through the app's API by the person and their tasks. This is the loopback trust the whole app rests on, not a check |
+| Whose comments count as marks | Nobody's, as on GitHub: no comment is read as a mark. A change's comments are written through the app's API by the person and their tasks |
 
 A reason whose data is not there is never a pass: it is a stop, or no judgement.
 

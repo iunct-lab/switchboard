@@ -175,7 +175,9 @@ describe("readHistory + tally (fixture)", () => {
     expect(late.get(914)!.marks.filter((m) => m.kind === "yes").map((m) => m.at)).toEqual(["2026-10-02T05:00:00.000Z"]);
     expect(by.get(930)).toMatchObject({ stored: false, mergedAt: "2026-10-02T06:00:00.000Z" });
     expect(by.get(904)).toMatchObject({ headSha: "d".repeat(40), mergeSha: "4".repeat(40), implementer: "claude", audited: false });
-    expect(by.get(923)!.audited).toBe(true);
+    // an audit job that kept `pass` settles the PR; one that kept `finding` is settled by post-audit once its PBI is stored
+    expect(by.get(921)!.audited).toBe(true);
+    expect(by.get(923)).toMatchObject({ audited: false, auditFound: true });
   });
 
   test("a recheck merge counts the kinds a verdict at the head required, whether the recheck came before it or after; an unreadable audit job is no audit", async () => {
@@ -574,17 +576,20 @@ describe("監査の行", () => {
   const A = { since: "2026-10-04T00:00:00.000Z", until: "2026-10-05T00:00:00.000Z" };
   const run = (repo = currentRepo()) => read(A.since, replay().run, repo);
 
-  test("a `[post-audit] pass|finding <merge sha>` comment is the audit's mark with its verdict; a short sha, or a mark on a later line, is not one", async () => {
+  test("a `[post-audit]` comment on the PR is no audit, whoever wrote it: only an audit job of the app that read the merge commit is", async () => {
     const sha = "c".repeat(40);
-    const one = (body: string, authorAssociation?: string) => prViewsOf({ ...history, pulls: [{ number: 5, stored: true, state: "MERGED", mergedAt: "2026-10-04T03:00:00Z", closedAt: null, head: sha, mergeCommit: sha }], jobs: [], grants: [], comments: [{ issue: 5, body, createdAt: "2026-10-04T05:00:00Z", ...(authorAssociation ? { authorAssociation } : {}) }] }).then((v) => v[0]!);
-    expect((await one(`[post-audit] finding ${sha}\n\n- a.ts:1 x`, "OWNER")).marks).toEqual([{ kind: "post-audit", kinds: [], sha, at: "2026-10-04T05:00:00Z", verdict: "finding" }]);
-    expect((await one("[post-audit] pass abc1234", "OWNER")).marks).toEqual([]);
-    expect((await one(`see\n[post-audit] pass ${sha}`, "OWNER")).marks).toEqual([]);
-    // only an owner's, member's or collaborator's mark is an audit; one by anyone else, or stored with no author, is not counted (and is said)
-    expect((await one(`[post-audit] pass ${sha}`, "MEMBER")).audited).toBe(true);
-    for (const who of ["NONE", "CONTRIBUTOR", undefined]) {
-      const v = await one(`[post-audit] pass ${sha}`, who);
-      expect([v.audited, v.marks, v.uncountedAudits]).toEqual([false, [], 1]);
+    const pull = { number: 5, stored: true, state: "MERGED" as const, mergedAt: "2026-10-04T03:00:00Z", closedAt: null, head: sha, mergeCommit: sha };
+    const comment = (authorAssociation?: string) => ({ issue: 5, body: `[post-audit] pass ${sha}`, createdAt: "2026-10-04T05:00:00Z", ...(authorAssociation ? { authorAssociation } : {}) });
+    const audit = { id: 1, kind: "review", as: "audit", taskId: "auditor", pr: 5, status: "pass", head: sha, startedAt: Date.parse("2026-10-04T05:00:00Z"), endedAt: Date.parse("2026-10-04T06:00:00Z"), result: { review: { firstLine: "pass" } }, taskRunner: "codex" };
+    const view = async (jobs: unknown[], comments: MergeHistory["comments"]) => (await prViewsOf({ ...history, pulls: [pull], jobs: jobs as MergeHistory["jobs"], grants: [], comments }))[0]!;
+    for (const who of ["OWNER", "MEMBER", "NONE", undefined]) {
+      const v = await view([], [comment(who)]);
+      expect([v.audited, v.marks]).toEqual([false, []]);
+    }
+    // the job is the record, with or without the comment its `record` step posts
+    for (const comments of [[], [comment("OWNER")]]) {
+      const v = await view([audit], comments);
+      expect([v.audited, v.marks]).toEqual([true, [{ kind: "post-audit", kinds: [], sha, at: "2026-10-04T06:00:00.000Z", verdict: "pass" }]]);
     }
   });
 

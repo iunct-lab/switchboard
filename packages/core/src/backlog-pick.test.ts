@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BacklogItem } from "@switchboard/protocol";
-import { awaitingReply, claimedLine, creatorHeldLine, flowCounted, heldByQuestion, isUnblocked, notResumed, pickNext, unconfirmedLine } from "./backlog-pick.ts";
+import { autoActionsOf, awaitingReply, claimedLine, creatorHeldLine, flowCounted, heldByQuestion, isUnblocked, notResumed, onHoldIn, pickNext, unconfirmedLine } from "./backlog-pick.ts";
 import { turnWorks } from "./backlog-overlap.ts";
 import { item } from "./api-test-harness.ts";
 
@@ -121,5 +121,27 @@ describe("a 推奨で進める question not yet confirmed keeps the 実装 from 
     expect(unconfirmedLine([item({ number: 9, stage: "ready", unconfirmed: [12, 13] }), item({ number: 10, stage: "ready", unconfirmed: [] })], "implement")).toBe("推奨の確定待ち: #9（問い #12 #13）");
     expect(unconfirmedLine([item({ number: 10, stage: "needs-tasks", unconfirmed: [12] })], "implement")).toBeNull();
     expect(unconfirmedLine([item({ number: 9, stage: "ready", unconfirmed: [12] })], "plan")).toBeNull();
+  });
+});
+
+describe("a request with PBIs (stage derived)", () => {
+  const derived = (over: Partial<BacklogItem> = {}, answerLeft = true) => item({ number: 7, type: "request", stage: "derived", pbis: { total: 1, done: 0, answerLeft }, ...over });
+  test("the 計画 slot takes one with an answer left to carry out, as to-pbi", () => {
+    expect(pickNext([derived()], "plan")).toMatchObject({ item: { number: 7 }, action: "to-pbi" });
+    expect(pickNext([derived()], "implement")).toBeNull();
+  });
+  test("the gate judges to-pbi for one with an answer left, and no stage for one without", () => {
+    expect(autoActionsOf(derived())).toEqual(["to-pbi"]);
+    expect(autoActionsOf(derived({}, false))).toEqual([]);
+  });
+  test("none without an answer left, on hold, claimed or with a stage Task running", () => {
+    for (const i of [derived({}, false), derived({ onHold: true }), derived({ claim: { taskId: "t" } }), derived({ activeTaskId: "t" })]) {
+      expect(pickNext([i], "plan")).toBeNull();
+      expect(pickNext([i], "implement")).toBeNull();
+    }
+  });
+  test("one held is named on the 計画 slot's lines", () => {
+    expect(onHoldIn([derived({ onHold: true })], "plan")).toHaveLength(1);
+    expect(onHoldIn([derived({ onHold: true }, false)], "plan")).toHaveLength(0);
   });
 });

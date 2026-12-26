@@ -18,7 +18,7 @@ function result(file: string, ask: UnitResult["ask"], facts: Fact[], role = "テ
     role,
     none: facts.length ? null : "テスト用に無し",
     facts,
-    record: { passes: 1, prior: 0, disputed: [], rejectedQuotes: [], verifiedNo: [], runner: "claude", at: "2026-01-01T00:00:00.000Z", mode: "new" },
+    record: { passes: 1, disputed: [], rejectedQuotes: [], verifiedNo: [], runner: "claude", at: "2026-01-01T00:00:00.000Z" },
   };
 }
 
@@ -85,7 +85,7 @@ describe("outline assemble: group", () => {
       const count = await assembleScope(writesScope, writesResults, { run, stateDir: dir });
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain(GROUP_HEADING);
-      expect(count.groups).toEqual({ carried: false, asks: 1, fallback: false });
+      expect(count.groups).toEqual({ asks: 1, fallback: false });
       // rows: cli.ts#file, cli.ts#git, report.ts#file (file rows of two files are two rows, so the file output has two members)
       expect(count.outputs.map((o) => [o.name, o.place, o.members.length])).toEqual([
         ["file の出力", "マシンのファイル", 2],
@@ -109,7 +109,7 @@ describe("outline assemble: group", () => {
       expect(prompts).toHaveLength(3);
       expect(prompts[1]).toContain("missing");
       expect(prompts[2]).toContain("twice");
-      expect(count.groups).toEqual({ carried: false, asks: 3, fallback: true });
+      expect(count.groups).toEqual({ asks: 3, fallback: true });
       // the fallback is one output per row, named by its first target, and it is not kept
       expect(count.outputs.map((o) => o.name)).toEqual(["報告の HTML", "タグ", "報告の HTML（report.ts#file）"]);
       expect(existsSync(join(dir, "groups", "cli.json"))).toBe(false);
@@ -128,7 +128,7 @@ describe("outline assemble: group", () => {
       const { run, prompts } = groupRunner([bySink]);
       const count = await assembleScope(writesScope, writesResults, { run, stateDir: dir });
       expect(prompts).toHaveLength(1);
-      expect(count.groups).toEqual({ carried: false, asks: 1, fallback: false });
+      expect(count.groups).toEqual({ asks: 1, fallback: false });
       expect(count.outputs.map((o) => o.place)).toEqual(["マシンのファイル", "リポジトリ"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -155,22 +155,23 @@ describe("outline assemble: group", () => {
       const count = await assembleScope(writesScope, writesResults, { run, stateDir: dir });
       expect(prompts).toHaveLength(2);
       expect(prompts[1]).toContain("mixed_place");
-      expect(count.groups).toEqual({ carried: false, asks: 2, fallback: false });
+      expect(count.groups).toEqual({ asks: 2, fallback: false });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("group: the same set of rows is not asked again (the kept names are used), and a changed set gives the kept grouping to keep", async () => {
+  test("group: every build asks the names again; an earlier grouping of the same rows is not given to the runner", async () => {
     const dir = stateDir();
     try {
       const first = groupRunner([bySink]);
       await assembleScope(writesScope, writesResults, { run: first.run, stateDir: dir });
 
-      const again = groupRunner([]);
+      const again = groupRunner([bySink]);
       const second = await assembleScope(writesScope, writesResults, { run: again.run, stateDir: dir });
-      expect(again.prompts).toHaveLength(0);
-      expect(second.groups).toEqual({ carried: true, asks: 0, fallback: false });
+      expect(again.prompts).toHaveLength(1);
+      expect(again.prompts[0]).not.toContain("前回");
+      expect(second.groups).toEqual({ asks: 1, fallback: false });
       expect(second.outputs.map((o) => o.name)).toEqual(["file の出力", "git の出力"]);
 
       const grown = new Map(writesResults);
@@ -178,9 +179,8 @@ describe("outline assemble: group", () => {
       const changed = groupRunner([bySink]);
       const third = await assembleScope(writesScope, grown, { run: changed.run, stateDir: dir });
       expect(changed.prompts).toHaveLength(1);
-      expect(changed.prompts[0]).toContain("前回のまとめ");
-      expect(changed.prompts[0]).toContain("file の出力");
-      expect(third.groups).toEqual({ carried: false, asks: 1, fallback: false });
+      expect(changed.prompts[0]).not.toContain("前回");
+      expect(third.groups).toEqual({ asks: 1, fallback: false });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -188,7 +188,7 @@ describe("outline assemble: group", () => {
 
   test("group: the group prompt names no Issue number, and holds the placeholders it fills", () => {
     const text = readFileSync(join(import.meta.dir, "../outline/prompts/group.md"), "utf8");
-    expect(text).toContain("{PREVIOUS}");
+    expect(text).not.toContain("{PREVIOUS}");
     expect(text).toContain("{ROWS}");
     expect(text).not.toMatch(/#\d+/);
   });

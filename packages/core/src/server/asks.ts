@@ -506,7 +506,7 @@ export const answerAsk = async (sc: Pick<ServerContext, "deviceAuths" | "current
    */
   const keep = async (written: string, screen: boolean, own: string[] = []): Promise<void> => {
     const question = { at: new Date(ask.at).toISOString() };
-    if (!screen) return void answerStoredDecision(sc.db, source, ask.issue!.number, written, Date.now(), { question });
+    if (!screen) return void answerStoredDecision(sc.db, source, ask.issue!.number, written, Date.now(), { question, person: person && !by });
     // the person's own input (a chosen option's sentence, the memo or text) is read apart from the lines the app put in front of it;
     // kept with the answer only when that reads other grants than the whole text would, so an answer that reads the same either way is kept as it always was
     const parts = JSON.stringify(own.flatMap((p) => parseMergeGrants(p))) !== JSON.stringify(parseMergeGrants(written)) ? own : undefined;
@@ -557,7 +557,9 @@ export const answerAsk = async (sc: Pick<ServerContext, "deviceAuths" | "current
   if (answer.kind === "hold") return done(null);
   // the work goes on from the item as stored now (the answer is in it): a hold or what an answer does not take away stops it here
   const item = sc.withActive({ fetchedAt: 0, items: (await sc.storedBacklogReleased(ws)).items, errors: [], changes: [], syncs: [] }).items.find((i) => i.number === pbi);
-  if (!item) return done(null);
+  if (!item) return done({ state: "failed", reason: `#${pbi} がバックログに見つからない（閉じたか、種類のラベルが無い）ので、続きの工程は始まりません`, taskId: null, at });
+  // a request with PBIs takes a stage only on the person's own answer (from the screen, or saved there as a policy)
+  if (item.stage === "derived" && !person && (by !== null || via !== "screen")) return done(null);
   const blockers = blockersOf({ waits: item.waits, stops: item.stopSummary, approvalPending: sc.approvalPendingOf()(item) });
   if (blockers.length) return done({ state: "queued", reason: blockers.map((b) => b.detail).join("・"), taskId: null, at });
   // a saved policy's answer is backlog-next's, not the person's: an item on hold does not go on from it

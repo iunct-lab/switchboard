@@ -60,7 +60,6 @@ describe("outline facts", () => {
       ["write", "file", 3],
     ]);
     expect(r.record.rejectedQuotes).toEqual(["3 service service"]);
-    expect(r.record.mode).toBe("new");
     rmSync(dir, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
   });
@@ -74,7 +73,7 @@ describe("outline facts", () => {
     const pass2 = writesAnswer([write("git", 42, TAG)]);
 
     const yes = scripted([pass1, pass2, verify(true)]);
-    const kept = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 2, run: yes.run, stateDir: state, fresh: true });
+    const kept = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 2, run: yes.run, stateDir: state });
     expect(yes.prompts).toHaveLength(3);
     expect(yes.prompts[2]).toContain("次の種類の書き込み");
     expect(kept.facts.map((f) => (f.kind === "write" ? f.sink : ""))).toEqual(["git", "file"]);
@@ -82,13 +81,13 @@ describe("outline facts", () => {
     expect(kept.record.verifiedNo).toEqual([]);
 
     const no = scripted([pass1, pass2, verify(false)]);
-    const dropped = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 2, run: no.run, stateDir: state, fresh: true });
+    const dropped = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 2, run: no.run, stateDir: state });
     expect(dropped.facts.map((f) => (f.kind === "write" ? f.sink : ""))).toEqual(["git"]);
     expect(dropped.record.verifiedNo).toEqual(["entry.ts#file"]);
 
     // Both passes give the same sink: the check is not asked.
     const agree = scripted([pass1, writesAnswer([write("git", 42, TAG), write("file", 3, WRITE)])]);
-    await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 2, run: agree.run, stateDir: state, fresh: true });
+    await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 2, run: agree.run, stateDir: state });
     expect(agree.prompts).toHaveLength(2);
     rmSync(dir, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
@@ -118,7 +117,7 @@ describe("outline facts", () => {
     const madeUp = item("section", "作り話", 5, "this quote is nowhere in the file");
     const verify = JSON.stringify({ shown: true, line: 4, quote: "まだ何もありません。最初の Task を始めてください。", reason: "テスト" });
     const { run, prompts } = scripted([answer([section, notice, madeUp]), answer([section, notice]), answer([section]), verify]);
-    const r = await extractUnit({ unit: { file: "part.tsx", ask: "sections" }, cwd: dir, runner: "claude", passes: 2, run, stateDir: state, fresh: true });
+    const r = await extractUnit({ unit: { file: "part.tsx", ask: "sections" }, cwd: dir, runner: "claude", passes: 2, run, stateDir: state });
     expect(prompts).toHaveLength(4);
     expect(prompts[3]).toContain("種類は notice");
     expect(r.facts.map((f) => f.kind)).toEqual(["section", "notice"]);
@@ -127,7 +126,7 @@ describe("outline facts", () => {
     rmSync(state, { recursive: true, force: true });
   });
 
-  test("reuse: a unit whose file did not change is not asked again; a changed, damaged, or fresh unit is asked", async () => {
+  test("every build asks every unit again: an unchanged file is asked again, and each answer is written to the state folder", async () => {
     const files = { "entry.ts": ENTRY, "other.ts": "// other\nawait Bun.write(out, text);\n" };
     const dir = folder(files);
     const state = mkdtempSync(join(tmpdir(), "outline-facts.state."));
@@ -149,37 +148,27 @@ describe("outline facts", () => {
       { file: "entry.ts", ask: "writes" as const },
       { file: "other.ts", ask: "writes" as const },
     ];
-    const go = (c: { run: UnitRun }, fresh = false) => Promise.all(units.map((unit) => extractUnit({ unit, cwd: dir, runner: "claude", passes: 1, run: c.run, stateDir: state, fresh })));
+    const go = (c: { run: UnitRun }) => Promise.all(units.map((unit) => extractUnit({ unit, cwd: dir, runner: "claude", passes: 1, run: c.run, stateDir: state })));
 
     const first = counting();
     await go(first);
     expect(first.asked.sort()).toEqual(["entry.ts", "other.ts"]);
 
     const same = counting();
-    const reused = await go(same);
-    expect(same.asked).toEqual([]);
-    expect(reused.map((r) => r.record.mode)).toEqual(["reused", "reused"]);
+    await go(same);
+    expect(same.asked.sort()).toEqual(["entry.ts", "other.ts"]);
+    expect(keptFor(state, "entry.ts")).toHaveLength(1);
+    expect(keptFor(state, "other.ts")).toHaveLength(1);
 
     writeFileSync(join(dir, "other.ts"), "// other, changed\nawait Bun.write(out, text);\n");
     const changed = counting();
     await go(changed);
-    expect(changed.asked).toEqual(["other.ts"]);
-    // The answer kept under the old text of other.ts is removed when the new one is kept.
-    expect(keptFor(state, "other.ts")).toHaveLength(1);
-
-    writeFileSync(join(state, "units", keptFor(state, "entry.ts")[0]!), "not json");
-    const again = counting();
-    await go(again);
-    expect(again.asked).toEqual(["entry.ts"]);
-
-    const forced = counting();
-    await go(forced, true);
-    expect(forced.asked.sort()).toEqual(["entry.ts", "other.ts"]);
+    expect(changed.asked.sort()).toEqual(["entry.ts", "other.ts"]);
     rmSync(dir, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
   });
 
-  test("reuse: one file asked for two kinds keeps both answers", async () => {
+  test("every build asks: one file asked for two kinds is asked for both kinds again", async () => {
     const dir = folder({ "entry.ts": ENTRY });
     const state = mkdtempSync(join(tmpdir(), "outline-facts.state."));
     const asked: string[] = [];
@@ -193,13 +182,13 @@ describe("outline facts", () => {
     await go();
     expect(asked.sort()).toEqual(["settings", "writes"]);
     asked.length = 0;
-    expect((await go()).map((r) => r.record.mode)).toEqual(["reused", "reused"]);
-    expect(asked).toEqual([]);
+    await go();
+    expect(asked.sort()).toEqual(["settings", "writes"]);
     rmSync(dir, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
   });
 
-  test("reuse: the key is the instructions' version, the ask and the hash of the file's text", () => {
+  test("the key is the instructions' version, the ask and the hash of the file's text", () => {
     const version = factsPromptVersion("writes");
     expect(unitKey(version, "writes", "a")).not.toBe(unitKey(version, "writes", "b"));
     expect(unitKey(version, "writes", "a")).not.toBe(unitKey(version, "sections", "a"));
@@ -229,36 +218,19 @@ const SECTIONS_ANSWER = JSON.stringify({
 });
 
 describe("outline facts: the previous answer, the titles, and the instructions per kind", () => {
-  test("prior: the previous answer's facts (kind, title or key, what; no line and no quote) are given to the runner; a quote that is not in the file is dropped; prior false gives none", async () => {
+  test("no earlier answer is given: a changed file is asked without the facts of the answer its previous text had", async () => {
     const dir = folder({ "entry.ts": ENTRY });
     const state = mkdtempSync(join(tmpdir(), "outline-facts.state."));
     try {
       const first = scripted([writesAnswer([write("git", 2, TAG)])]);
       await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 1, run: first.run, stateDir: state });
-      // One line is added above: the file has a new key, so it is asked again, with the answer kept for the old text.
+      // One line is added above: the file has a new text, and the answer kept for the old text is not given to the runner.
       writeFileSync(join(dir, "entry.ts"), `// added\n${ENTRY}`);
-      const stale = writesAnswer([write("git", 3, TAG), write("service", 9, "this quote is nowhere in the file")]);
-      const second = scripted([stale, stale]);
+      const second = scripted([writesAnswer([write("git", 3, TAG)])]);
       const r = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 1, run: second.run, stateDir: state });
-      expect(second.prompts[0]).toContain("# 前の版で挙がっていたもの");
-      expect(second.prompts[0]).toContain("- git: git — 持ち主の手元に残る");
+      expect(second.prompts[0]).not.toContain("前の版");
       expect(second.prompts[0]).not.toContain(TAG);
-      expect(r.record.prior).toBe(1);
       expect(r.facts.map((f) => (f.kind === "write" ? f.sink : ""))).toEqual(["git"]);
-      expect(r.record.rejectedQuotes).toEqual(["9 service service"]);
-
-      // The file changes again: with prior false, the answer kept for the text before is not given.
-      writeFileSync(join(dir, "entry.ts"), `// added twice\n${ENTRY}`);
-      const off = scripted([writesAnswer([write("git", 3, TAG)])]);
-      const none = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 1, run: off.run, stateDir: state, prior: false });
-      expect(off.prompts[0]).not.toContain("前の版で挙がっていた");
-      expect(none.record.prior).toBe(0);
-
-      // The same text asked again with fresh: the answer kept under the same key is given.
-      const again = scripted([writesAnswer([write("git", 3, TAG)])]);
-      const fresh = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 1, run: again.run, stateDir: state, fresh: true });
-      expect(again.prompts[0]).toContain("- git: git — 持ち主の手元に残る");
-      expect(fresh.record.prior).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(state, { recursive: true, force: true });
@@ -283,8 +255,8 @@ describe("outline facts: the previous answer, the titles, and the instructions p
         ["完了の一覧", false],
         ["{n} 件", false],
       ]);
-      // A kept answer is read again with the texts it has now (the file's text is what its key holds).
-      const kept = await extractUnit({ unit: { file: "view.tsx", ask: "sections", texts: [] }, cwd: dir, runner: "claude", passes: 1, run, stateDir: state });
+      // Each build reads the texts it has now: the same answer is checked against no texts here.
+      const kept = await extractUnit({ unit: { file: "view.tsx", ask: "sections", texts: [] }, cwd: dir, runner: "claude", passes: 1, run: scripted([SECTIONS_ANSWER]).run, stateDir: state });
       expect(kept.facts.map((f) => (f.kind === "section" ? f.titled : null))).toEqual([false, false, false]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -292,7 +264,7 @@ describe("outline facts: the previous answer, the titles, and the instructions p
     }
   });
 
-  test("reuse: a change to the sections instructions does not ask the writes unit again; the version is per kind", async () => {
+  test("the version of the instructions is per kind: a change to the sections instructions changes the sections key only", async () => {
     const dir = folder({ "entry.ts": ENTRY, "view.tsx": VIEW, "i18n.ts": VIEW_TEXTS });
     const prompts = mkdtempSync(join(tmpdir(), "outline-facts.prompts."));
     const state = mkdtempSync(join(tmpdir(), "outline-facts.state."));
@@ -314,8 +286,8 @@ describe("outline facts: the previous answer, the titles, and the instructions p
       asked.length = 0;
       appendFileSync(join(prompts, "unit-sections.md"), "\n");
       const again = await go();
-      expect(asked).toEqual(["sections"]);
-      expect(again.map((r) => r.record.mode)).toEqual(["reused", "new"]);
+      expect(asked.sort()).toEqual(["sections", "writes"]);
+      expect(again.map((r) => r.file)).toEqual(["entry.ts", "view.tsx"]);
       expect(factsPromptVersion("writes", prompts)).toBe(factsPromptVersion("writes"));
       expect(factsPromptVersion("sections", prompts)).not.toBe(factsPromptVersion("sections"));
     } finally {

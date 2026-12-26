@@ -125,6 +125,7 @@ export const task = msgs({
   checkStatus: { ja: "状況を確認", en: "Check status" },
   makeReady: { ja: "Ready にする", en: "Make Ready" },
   direct: { ja: "直行で直す", en: "Fix directly" },
+  carryAnswer: { ja: "回答を反映", en: "Carry out the answer" },
 
   // CreatedIssues.tsx: the Issues this Task opened, under the conversation
   createdIssues: { ja: "この Task が作った Issue", en: "Issues this Task opened" },

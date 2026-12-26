@@ -15,6 +15,7 @@ import { afterTime } from "../../../scripts/parallel-guard.ts";
 import type { Db } from "./db.ts";
 import { AUTO_RESUME_HEAD, isAutomaticUserText } from "./evals.ts";
 import { DIRECT_RETURNED_LABEL } from "./backlog-item.ts";
+import { carryAnswerLine } from "./backlog-prompt.ts";
 import { isUnblocked, isWaiting } from "./backlog-pick.ts";
 import { readStoredBacklog, withStageTask } from "./backlog-stored.ts";
 import { decisionIssueWaits, jobLine, STOP_WAITS_MS, stateFromRecords, type WaitState } from "./depends-resume.ts";
@@ -213,7 +214,7 @@ function workOpen(db: Db, task: Task, jobs: Job[], readOf: (ws: string | null) =
     // not stored: what is open cannot be told, so nothing is sent
     if (read.fetchedAt === null) return false;
     const item = read.items.find((i) => i.number === issue) ?? null;
-    return stageWorkOpen(db, action, item);
+    return stageWorkOpen(db, task.id, action, item);
   }
   const prs = jobs.filter((j) => j.pr !== 0);
   return prs.some((j) => read.stateOf(j.pr) !== "closed");
@@ -224,12 +225,13 @@ function workOpen(db: Db, task: Task, jobs: Job[], readOf: (ws: string | null) =
  * wake for). A waiting item (a question, a wait on another Issue or a date, one that the next stage will take up) is
  * left to what wakes it; otherwise the stage's own end decides.
  */
-function stageWorkOpen(db: Db, action: BacklogAction, item: BacklogItem | null): boolean {
+function stageWorkOpen(db: Db, taskId: string, action: BacklogAction, item: BacklogItem | null): boolean {
   if (item !== null && (item.stage === "needs-decision" || isWaiting(item) || isUnblocked(withStageTask(db, item)))) return false;
   switch (action) {
     case "to-pbi":
-      // the request's PBI is made: the request leaves the list
-      return item !== null;
+      // the request's PBI is made: the request is no longer in the `request` stage. One with PBIs is open again for the Task
+      // told to carry out an answer (its prompt has `carryAnswerLine`), until a `## 結果` follows the answer (`answeredAt`)
+      return item !== null && (item.stage === "request" || (item.stage === "derived" && item.answeredAt !== null && db.turnLog(taskId).some((e) => e.ev.t === "message.delta" && e.ev.text.includes(carryAnswerLine(item)))));
     case "to-tasks":
       return item !== null && item.stage === "needs-tasks";
     case "complete":
@@ -240,7 +242,8 @@ function stageWorkOpen(db: Db, action: BacklogAction, item: BacklogItem | null):
       // a status check only reads and reports: its turn's end is its end
       return false;
     case "direct":
-      return item !== null && !item.labels.includes(DIRECT_RETURNED_LABEL);
+      // PBIs took the request's work over: it is no longer in the `request` stage
+      return item !== null && item.stage === "request" && !item.labels.includes(DIRECT_RETURNED_LABEL);
     default: {
       const never: never = action;
       return never;

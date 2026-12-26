@@ -115,7 +115,7 @@ test("stages, Project fields of the workspace's Project and Task counts come fro
   ]);
   const got = readStoredBacklog(db, ws);
   expect(got.fetchedAt).toBe(5000);
-  expect(got.items.map((i) => [i.number, i.stage])).toEqual([[5, "in-progress"], [4, "needs-tasks"], [3, "ready"], [1, "request"]]);
+  expect(got.items.map((i) => [i.number, i.stage])).toEqual([[5, "in-progress"], [4, "needs-tasks"], [3, "ready"], [2, "derived"], [1, "request"]]);
   expect(got.items.find((i) => i.number === 3)).toMatchObject({ priority: "P1", storyPoints: 5, kind: "bug", projectStatus: "Ready", tasks: { total: 2, done: 1 }, workspaceId: ws.id, workspaceName: "app" });
   expect(got.items.find((i) => i.number === 4)).toMatchObject({ projectStatus: null, priority: null, kind: null });
 });
@@ -372,6 +372,60 @@ test("waiting: a waits= pull request closed unmerged holds the PBI as withdrawn;
 
 /** A stage Task of the PBI that left its slot (an error) between `from` and `to`. */
 const endedStage = (ws: { id: string }, pbiNo: number, from: string, to: string, auto = false) => db.insertTask({ id: `t_${pbiNo}_${from}`, workspaceId: ws.id, title: "t", runner: "claude", cwd: "/work/app", scope: ["/work/app"], status: "error", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: { issue: pbiNo, action: "complete", ...(auto ? { auto: true as const } : {}) }, statusAt: Date.parse(to), createdAt: Date.parse(from), updatedAt: Date.parse(to) });
+
+describe("a request with derived PBIs", () => {
+  const ASKED = "2026-10-03T00:00:00Z";
+  const ANSWERED = Date.parse("2026-10-04T00:00:00Z");
+  /** Request 20 (PBIs 21, 22 closed, 23) asks, and the app keeps the answer to it. */
+  function answered(text = "B: PBI を足す", opts: { screen?: boolean; comments?: BacklogSnapshotEntry[] } = {}) {
+    const ws = imported([
+      issue(20, ["type:request", "needs-decision"], { body: "## 派生 PBI\n- #21\n- #22\n- #23\n" }),
+      issue(21, ["type:pbi"]), issue(22, ["type:pbi"], { state: "CLOSED", closedAt: "2026-10-02T00:00:00Z" }), issue(23, ["type:request"]),
+      comment(20, "q1", "## 判断待ち\nどうする", ASKED),
+      ...(opts.comments ?? []),
+    ]);
+    const question = { at: ASKED };
+    answerStoredDecision(db, SOURCE, 20, text, ANSWERED, opts.screen === false ? { question, by: "task:t_x" } : { question, screen: true, heads: {} });
+    return ws;
+  }
+  const answerLeft = (ws: { id: string; name: string; path: string }) => withStageTask(db, byNumber(ws)[20]!).pbis!.answerLeft;
+
+  test("is listed as derived with how many of its PBIs are closed", () => {
+    const ws = imported([
+      issue(20, ["type:request"], { body: "## 派生 PBI\n- #21\n- #22\n- #23\n- #99（保存に無い）\n" }),
+      issue(21, ["type:pbi"]), issue(22, ["type:pbi"], { state: "CLOSED", closedAt: "2026-10-02T00:00:00Z" }), issue(23, ["type:request"]),
+    ]);
+    expect(byNumber(ws)[20]).toMatchObject({ type: "request", stage: "derived", pbis: { total: 3, done: 1, answerLeft: false } });
+    expect(byNumber(ws)[21]!.pbis).toBeNull();
+    expect(byNumber(ws)[23]).toMatchObject({ stage: "request", pbis: null });
+  });
+
+  test("a screen answer is left to carry out until a stage Task works after it", () => {
+    const ws = answered();
+    expect(byNumber(ws)[20]!.stage).toBe("derived");
+    expect(answerLeft(ws)).toBe(true);
+    endedStage(ws, 20, "2026-10-03T01:00:00Z", "2026-10-03T02:00:00Z");
+    expect(answerLeft(ws)).toBe(true);
+    endedStage(ws, 20, "2026-10-04T01:00:00Z", "2026-10-04T02:00:00Z");
+    expect(answerLeft(ws)).toBe(false);
+  });
+
+  test("a confirmation of the recommendation leaves nothing to carry out", () => {
+    expect(answerLeft(answered(proceedAnswerLine({ at: ASKED, recommended: "A" }, { same: true })))).toBe(false);
+  });
+
+  test("an answer that was not given on the screen leaves nothing to carry out", () => {
+    expect(answerLeft(answered("B", { screen: false }))).toBe(false);
+  });
+
+  test("a ## 結果 written after the answer ends it", () => {
+    expect(answerLeft(answered("B", { comments: [comment(20, "r1", "## 結果\nPBI を足した", "2026-10-05T00:00:00Z")] }))).toBe(false);
+  });
+
+  test("a ## 結果 from before the answer does not end it", () => {
+    expect(answerLeft(answered("B", { comments: [comment(20, "r1", "## 結果\n前の回", "2026-10-02T00:00:00Z")] }))).toBe(true);
+  });
+});
 
 describe("overlap wait on a Task", () => {
   // PBI 21 waits on Task 14 (open), whose PBI is 30

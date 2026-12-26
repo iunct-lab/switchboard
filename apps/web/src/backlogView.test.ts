@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Backlog, BacklogItem, Workspace } from "@switchboard/protocol";
+import { createdRowButtons } from "./createdIssues.ts";
+import { startButton } from "./inProgress.ts";
 import { applyView, backlogInScope, DEFAULT_VIEW, itemMarks, loadView, resetView, saveView, VIEW_KEY, viewSummary, waitSummary, type BacklogView } from "./backlogView.ts";
 
 const item = (number: number, over: Partial<BacklogItem> = {}): BacklogItem =>
@@ -267,5 +269,26 @@ describe("開いている / 閉じた", () => {
     const { state: _, ...old } = view({ priorities: ["P1"], query: "同期", layout: "queue" });
     expect(loadView(memory({ [VIEW_KEY]: JSON.stringify(old) }))).toEqual({ ...old, state: "open" });
     expect(loadView(memory({ [VIEW_KEY]: JSON.stringify({ ...old, state: "?" }) }))).toEqual({ ...old, state: "open" });
+  });
+});
+
+describe("a request with its PBIs", () => {
+  const row = (total: number, done: number, answerLeft: boolean) => item(1, { type: "request", stage: "derived", tasks: null, waits: [], stopSummary: [], confirmations: [], prereqs: [], overlap: null, lastTask: null, pbis: { total, done, answerLeft } });
+  const marks = (i: BacklogItem) => itemMarks(i, false).map((x) => [x.key, x.label, x.warn]);
+  const created = (i: BacklogItem) => createdRowButtons({ workspaceId: "w1", number: 1, title: "t", kind: "request", item: i } as Parameters<typeof createdRowButtons>[0]);
+
+  test("回答が未反映 and 回答を反映 only while an answer is left", () => {
+    expect(marks(row(3, 1, true))).toEqual([["answer-left", "回答が未反映", true]]);
+    expect(startButton(row(3, 1, true))).toEqual(["to-pbi", "回答を反映"]);
+    expect(created(row(3, 1, true))).toEqual([["to-pbi", "回答を反映"]]);
+    expect(marks(row(3, 1, false))).toEqual([]);
+    expect(startButton(row(3, 1, false))).toBeNull();
+    expect(created(row(3, 1, false))).toEqual([]);
+  });
+
+  test("PBI は全部終わり when every derived PBI here is closed, not when there is none", () => {
+    expect(marks(row(2, 2, false))).toEqual([["pbis-done", "PBI は全部終わり", false]]);
+    expect(marks(row(0, 0, false))).toEqual([]);
+    expect(marks(row(1, 1, true)).map(([k]) => k)).toEqual(["answer-left", "pbis-done"]);
   });
 });

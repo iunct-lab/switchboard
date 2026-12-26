@@ -14,8 +14,14 @@ export const ANSWER_HEADING = "## 回答";
 export const HOLD_HEADING = "## 保留";
 export const REPORT_HEADING = "## 状況";
 
-/** `recorded`: a `## 判断待ち` the app wrote (`questionIdsOnRecord`); absent on any other comment. */
-export type Comment = { body: string; createdAt: string; recorded?: true };
+/** What a stage Task reports it did under. */
+const RESULT_HEADING = "## 結果";
+
+/**
+ * `recorded`: a `## 判断待ち` the app wrote (`questionIdsOnRecord`). `screen`: a `## 回答` the person gave on the app's
+ * screen, one saved there as a policy included (`recordedAnswers`). Both absent on any other comment.
+ */
+export type Comment = { body: string; createdAt: string; recorded?: true; screen?: true };
 export type SubTask = { number: number; state: string; labels: { nodes: Array<{ name: string }> }; comments: { nodes: Comment[] } };
 /** The newest comment that starts with `heading`; null when there is none. */
 function latestHeading(comments: Comment[], heading: string): { body: string; at: string } | null {
@@ -87,6 +93,15 @@ export const proceedAnswerLine = (q: { at: string; recommended: string }, said: 
 export const isConfirmation = (body: string) => body.split("\n").some((l) => l.trim().startsWith(PROCEED_CONFIRMED));
 /** The newest `## 回答` that asks for work: one that only confirms a recommendation (`PROCEED_CONFIRMED`) is passed over. */
 export const latestAnswer = (comments: Comment[]) => latestHeading(comments.filter((c) => !isConfirmation(c.body)), ANSWER_HEADING);
+
+/**
+ * The answer a request with PBIs still has to carry out: the person's newest one on the screen that asks for work, with
+ * no `## 結果` written after it. null = none.
+ */
+export function answerToCarry(comments: Comment[]): { body: string; at: string } | null {
+  const a = latestAnswer(comments.filter((c) => c.screen));
+  return a && !comments.some((c) => c.body.trimStart().startsWith(RESULT_HEADING) && Date.parse(c.createdAt) > Date.parse(a.at)) ? a : null;
+}
 
 /**
  * The `## 回答` to the proceeding question asked at `q.at` among its Issue's comments (oldest first): the first one after

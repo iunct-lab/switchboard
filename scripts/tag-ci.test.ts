@@ -9,7 +9,8 @@ import type { Filed, OpenRequest } from "./file-request";
 import { stepWithIdle } from "./local-ci";
 import { ciSteps } from "./ci";
 import { OffloadStartError, stepsOf, type Offload } from "./local-ci-offload";
-import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, perfStreakTitle, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, fileOncePerRun, reuseInput, runTmp, tagCi, tagCiExit, tagCiHeavyExit, tagResult, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, TAG_CI_RESULT, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { baseTreeTar, causeIn, classifyCause, classifyMiss, tagPendingDirOf, writeTagPending, failedIn, failedTestFiles, failureRequest, followUp, hidePaths, latestPass, latestPassTag, MAX_TAG_RUNS, offloadFor, parseArgs, PERF_STREAK, PERF_WARNING_HEADING, perfKeys, perfStreak, perfStreakFollow, perfStreakTitle, warningsOf, REQUEST_TITLE, resolveRepo, resultSection, fileOncePerRun, reuseInput, runTmp, tagCi, tagCiExit, tagCiHeavyExit, exitWithCheck, releaseCheckFollow, shouldFollowReleaseCheck, judgesNewest, writeJobResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { historyOf, TAG_CI_RESULT } from "./tag-ci-records.fake";
 import type { OffloadRecord } from "./offload-record";
 import { RECORD_FAILED_EXIT } from "./release-check";
 import { failLines } from "./tag-ci-container.ts";
@@ -39,14 +40,29 @@ test("runTmp: a run's TMPDIR is made under the first base that can be written, n
 });
 
 const shaOf = (tag: string) => tag.replace(/\D/g, "").padEnd(40, "a").slice(0, 40);
+/** The last result line of `sha` in a Release's body: what a run wrote for the reader (the tag CI itself reads the app's records, never this). */
+const tagResult = (releaseBody: string, sha: string): "pass" | "fail" | null => {
+  let last: "pass" | "fail" | null = null;
+  for (const m of releaseBody.matchAll(new RegExp(TAG_CI_RESULT.source, "gm"))) if (m[2] === sha) last = m[1] as "pass" | "fail";
+  return last;
+};
 const CHECK = "bun scripts/perf-ratchet.ts check perf-result.json --base perf-base.json || { cat perf-result.json; exit 1; }";
 
 /**
  * A fake clone of o/r: `tags` newest first, each with its Release body (null = no Release) and how its CI goes
  * (`fail`: the step's script that fails and its output; none = every step passes). Edits of a Release change its body.
+ * `records` is what the app has of the tag CI jobs it ran (commit → result), which is all the tag CI reads a result from: a tag
+ * whose fixture body carries a result line was judged by an earlier job (`recorded` says otherwise: null = the line is there
+ * and no job judged it), and a run's result is recorded as its job would when it ends. `d.results` throws `recordsDown`.
  */
-function fake(tags: Array<{ tag: string; body: string | null; at?: number; fail?: { at: string; output: string }; merged?: false; budget?: string; slowTest?: number; container?: true }>, yml = ciYml, select?: string | Error, changed = "") {
+function fake(tags: Array<{ tag: string; body: string | null; recorded?: "pass" | "fail" | null; at?: number; fail?: { at: string; output: string }; merged?: false; budget?: string; slowTest?: number; container?: true }>, yml = ciYml, select?: string | Error, changed = "") {
   const bodies = new Map(tags.map((t) => [t.tag, t.body]));
+  const records = new Map<string, "pass" | "fail">();
+  for (const t of tags) {
+    const r = t.recorded !== undefined ? t.recorded : tagResult(t.body ?? "", shaOf(t.tag));
+    if (r) records.set(shaOf(t.tag), r);
+  }
+  const state: { recordsDown?: Error } = {};
   const ran: Array<{ tag: string; script: string }> = [];
   const viewed: string[] = [];
   const worktrees: string[] = [];
@@ -78,6 +94,8 @@ function fake(tags: Array<{ tag: string; body: string | null; at?: number; fail?
       if (c.startsWith("gh release edit")) {
         bodies.set(cmd[3]!, input!);
         edits.push({ tag: cmd[3]!, body: input! });
+        const written = tagResult(input!, shaOf(cmd[3]!));
+        if (written) records.set(shaOf(cmd[3]!), written);
         return "";
       }
       if (cmd.includes("worktree") && cmd.includes("add")) {
@@ -103,10 +121,14 @@ function fake(tags: Array<{ tag: string; body: string | null; at?: number; fail?
       const f = entry?.fail;
       return f && script.trim() === f.at ? { code: 1, output: f.output } : { code: 0, output: "ok" };
     },
+    results: async (_repo, shas) => {
+      if (state.recordsDown) throw state.recordsDown;
+      return new Map(shas.flatMap((sha) => (records.has(sha) ? [[sha, records.get(sha)!] as const] : [])));
+    },
     log: () => undefined,
     slot: (_name, fn) => fn(),
   };
-  return { d, ran, viewed, worktrees, edits, bodies, diffs };
+  return { d, ran, viewed, worktrees, edits, bodies, diffs, records, state };
 }
 
 const testFail = { at: "bun test", output: "(fail) a > b\n1 fail" };
@@ -311,6 +333,26 @@ describe("tag-ci", () => {
     expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8"))).toEqual({ judged: [] });
     expect(parseArgs(["--sha", A, "--repo", "o/r"])).toMatchObject({ sha: A, rest: ["--repo", "o/r"] });
     expect(() => parseArgs(["--sha", "abc"])).toThrow("40 桁");
+  });
+
+  test("a tag's result is in the job's result before the perf follow-up reads the older Releases, so a run cut there keeps it", async () => {
+    const f = fake([{ tag: "v2.0.0", body: "" }, { tag: "v1.0.0", body: "" }]);
+    const dir = mkdtempSync(join(CACHE, "job-"));
+    let atFollowUp: unknown = "the follow-up did not read";
+    const sh: TagCiDeps["sh"] = (cmd, cwd, input) => {
+      if (cmd.join(" ").startsWith("gh release view v1.0.0")) atFollowUp = existsSync(join(dir, "result.json")) ? JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).judged : [];
+      return f.d.sh(cmd, cwd, input);
+    };
+    await tagCi({ ...f.d, sh, onPerfStreak: async () => undefined, onJudged: (e) => writeJobResult(dir, e, () => undefined) }, "o/r", "/repo", CACHE);
+    expect(atFollowUp).toEqual([{ sha: shaOf("v2.0.0"), ok: true }]);
+  });
+
+  test("a walk that throws on an older tag keeps, in the job's result, the tags it had judged before", async () => {
+    const f = fake([{ tag: "v2.0.0", body: "", fail: testFail }, { tag: "v1.0.0", body: "" }]);
+    const dir = mkdtempSync(join(CACHE, "job-"));
+    const sh: TagCiDeps["sh"] = (cmd, cwd, input) => (cmd.join(" ").startsWith("gh release edit v1.0.0") ? Promise.reject(new Error("HTTP 502")) : f.d.sh(cmd, cwd, input));
+    await expect(tagCi({ ...f.d, sh, onJudged: (e) => writeJobResult(dir, e, () => undefined) }, "o/r", "/repo", CACHE)).rejects.toThrow("HTTP 502");
+    expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8"))).toEqual({ judged: [{ sha: shaOf("v2.0.0"), ok: false }] });
   });
 
   test("--sha of an older tag: the follow-up of the newest tag (the request, the comment on the open ones) is left to a run that judged it", async () => {
@@ -570,8 +612,12 @@ function requests(f: ReturnType<typeof fake>) {
   const printed: string[] = [];
   const bodies: string[] = [];
   const closed: Array<{ ref: string; body: string | null }> = [];
+  const ended = [...f.bodies.values()];
   const d: FollowDeps = {
     sh: async (cmd, cwd, input) => (cmd.includes("log") ? "abc1234 fix: a\ndef5678 feat: b\n" : f.d.sh(cmd, cwd, input)),
+    results: f.d.results,
+    // the record holds the jobs that ended before these runs
+    history: historyOf(() => ended),
     log: () => undefined,
     file: async (req): Promise<Filed> => {
       const same = open.find((o) => o.title === req.title);
@@ -777,9 +823,9 @@ describe("tag-ci --latest-pass", () => {
 
   test("latest pass skips fail and unrecorded tags", async () => {
     const f = fake([{ tag: "v3.0.0", body: mark("v3.0.0", "fail") }, { tag: "v2.0.0", body: "" }, { tag: "v1.5.0", body: null }, { tag: "v1.0.0", body: mark("v1.0.0", "pass") }, { tag: "v0.9.0", body: mark("v0.9.0", "pass") }]);
-    expect(await latestPassTag(f.d.sh, "o/r", "/repo")).toBe("v1.0.0");
-    // read only, newest first, and nothing older than the pass; no CI run, no Release edited
-    expect(f.viewed).toEqual(["v3.0.0", "v2.0.0", "v1.5.0", "v1.0.0"]);
+    expect(await latestPassTag(f.d.sh, "o/r", "/repo", undefined, f.d.results)).toBe("v1.0.0");
+    // read only, from the app's records: no Release read, no CI run, no Release edited
+    expect(f.viewed).toEqual([]);
     expect(f.ran).toEqual([]);
     expect(f.edits).toEqual([]);
     expect(await latestPass(["v3.0.0", "v2.0.0", "v1.0.0"], async (t) => ({ "v3.0.0": "fail", "v1.0.0": "pass" } as const)[t as "v3.0.0"] ?? null)).toBe("v1.0.0");
@@ -787,19 +833,59 @@ describe("tag-ci --latest-pass", () => {
 
   test("latest pass with no pass exits 1", async () => {
     const f = fake([{ tag: "v2.0.0", body: mark("v2.0.0", "fail") }, { tag: "v1.0.0", body: mark("v1.0.0", "fail") }]);
-    expect(await latestPassTag(f.d.sh, "o/r", "/repo")).toBeNull();
+    expect(await latestPassTag(f.d.sh, "o/r", "/repo", undefined, f.d.results)).toBeNull();
     expect(await latestPass([], async () => "pass")).toBeNull();
     // a pass mark of another commit (the tag was moved) is not this tag's pass
     const moved = fake([{ tag: "v1.0.0", body: `[tag-ci] pass ${"b".repeat(40)}` }]);
-    expect(await latestPassTag(moved.d.sh, "o/r", "/repo")).toBeNull();
+    expect(await latestPassTag(moved.d.sh, "o/r", "/repo", undefined, moved.d.results)).toBeNull();
   });
 
   test("contained-in drops tags after the commit", async () => {
     const f = fake([{ tag: "v3.0.0", body: mark("v3.0.0", "pass"), merged: false }, { tag: "v2.0.0", body: mark("v2.0.0", "fail") }, { tag: "v1.0.0", body: mark("v1.0.0", "pass") }]);
-    expect(await latestPassTag(f.d.sh, "o/r", "/repo")).toBe("v3.0.0");
+    expect(await latestPassTag(f.d.sh, "o/r", "/repo", undefined, f.d.results)).toBe("v3.0.0");
     f.viewed.length = 0;
-    expect(await latestPassTag(f.d.sh, "o/r", "/repo", "c0ffee")).toBe("v1.0.0");
-    expect(f.viewed).toEqual(["v2.0.0", "v1.0.0"]);
+    expect(await latestPassTag(f.d.sh, "o/r", "/repo", "c0ffee", f.d.results)).toBe("v1.0.0");
+    expect(f.viewed).toEqual([]);
+  });
+
+  test("a pass written in a Release's body is nobody's pass: only a job of the app that judged the commit is", async () => {
+    // v3: the body says pass and no job judged it; v2: the body says pass and the app's record says fail; v1: the body says nothing and the record says pass
+    const f = fake([
+      { tag: "v3.0.0", body: mark("v3.0.0", "pass"), recorded: null },
+      { tag: "v2.0.0", body: mark("v2.0.0", "pass"), recorded: "fail" },
+      { tag: "v1.0.0", body: "notes", recorded: "pass" },
+    ]);
+    expect(await latestPassTag(f.d.sh, "o/r", "/repo", undefined, f.d.results)).toBe("v1.0.0");
+    // the scheduled run takes v3.0.0 as not judged yet and runs it, whatever its Release says
+    const r = await tagCi(f.d, "o/r", "/repo", CACHE);
+    expect(r).toMatchObject([{ tag: "v3.0.0", result: "pass", ran: true }]);
+    expect(f.ran.some((x) => x.tag === "v3.0.0")).toBe(true);
+  });
+
+  test("records that cannot be read are not 'no result': --latest-pass throws (exit 2), and the run runs nothing and writes nothing", async () => {
+    const f = fake([{ tag: "v2.0.0", body: "- #1 x" }, { tag: "v1.0.0", body: mark("v1.0.0", "pass") }]);
+    f.state.recordsDown = new Error("backlog: the app is not reachable");
+    await expect(latestPassTag(f.d.sh, "o/r", "/repo", undefined, f.d.results)).rejects.toThrow("not reachable");
+    const logs: string[] = [];
+    const r = await tagCi({ ...f.d, log: (l) => void logs.push(l) }, "o/r", "/repo", CACHE);
+    expect([r, tagCiExit(r), f.ran, f.edits]).toEqual([[], 2, [], []]);
+    expect(logs.some((l) => l.includes("記録をアプリから読めない"))).toBe(true);
+    // a run of one commit (the promotion's job) reads no recorded result, so it judges its commit all the same
+    const one = await tagCi({ ...f.d, sha: shaOf("v2.0.0") }, "o/r", "/repo", CACHE);
+    expect(one.map((e) => `${e.tag} ${e.result} ${e.ran}`)).toEqual(["v2.0.0 pass true"]);
+  });
+
+  test("a walk back's older pass is the latest pass once the run's job recorded it", async () => {
+    // the newest tag fails and the run walks back to v1.0.0, which passes: both results are the run's record
+    const f = fake([{ tag: "v2.0.0", body: "- #2 y", fail: testFail }, { tag: "v1.0.0", body: "- #1 x" }]);
+    expect(await latestPassTag(f.d.sh, "o/r", "/repo", undefined, f.d.results)).toBeNull();
+    const r = await tagCi(f.d, "o/r", "/repo", CACHE);
+    expect(r.map((x) => `${x.tag} ${x.result} ${x.ran}`)).toEqual(["v2.0.0 fail true", "v1.0.0 pass true"]);
+    expect(await latestPassTag(f.d.sh, "o/r", "/repo", undefined, f.d.results)).toBe("v1.0.0");
+    // a second run reads the records and runs nothing
+    f.ran.length = 0;
+    expect(await tagCi(f.d, "o/r", "/repo", CACHE)).toMatchObject([{ tag: "v2.0.0", result: "fail", ran: false }]);
+    expect(f.ran).toEqual([]);
   });
 
   test("the arguments: --latest-pass and --contained-in come off before --repo is read", () => {
@@ -1643,6 +1729,7 @@ describe("tag-ci: the build off the host", () => {
         const first = rows.length;
         for (const r of rows) r.at = new Date(Date.parse(r.at) - (o.ageHours ?? 0) * 3_600_000).toISOString();
         h.f.bodies.set("v1.0.0", "");
+        h.f.records.clear();
         moved = !!o.otherBase;
         const again = await tagCi(d, "o/r", "/repo", mkdtempSync(join(CACHE, "reuse-")), NO_HOST);
         return { run, collected, logs, again, first, body: h.f.bodies.get("v1.0.0")! };
@@ -1788,6 +1875,7 @@ describe("tag-ci: the build off the host", () => {
         envs.length = 0;
         f.ran.length = 0;
         f.bodies.set("v2.0.0", "");
+        f.records.clear();
         await tagCi({ ...d, ...(offload ? { offload } : {}) }, "o/r", "/repo", CACHE, NO_HOST);
         expect(slots).toEqual(["tag-ci o/r"]);
         expect(f.ran.some((x) => x.script === "bun test")).toBe(true);
@@ -1900,7 +1988,7 @@ describe("tag-ci: the build off the host", () => {
       const body = w.f.bodies.get("v1.0.0")!;
       expect(tagResult(body, shaOf("v1.0.0"))).toBe("fail");
       expect(failedIn(body)).toEqual({ step: "container/e2e-release.sh", fails: expect.arrayContaining(["FAIL: v0.3.0 did not come up"]) });
-      expect(causeIn(body, shaOf("v1.0.0"))).toBe("コードの失敗");
+      expect(causeIn(body)).toBe("コードの失敗");
     });
 
     test("no sb-offload: neither is run, one line says so, and the result is the CI steps' alone", async () => {

@@ -1,5 +1,5 @@
 {
- "_note": "Records of the app (GET /api/merge-records/history shape) with made-up values: the jobs, grants, stored PRs and comments of the PRs touched since 2026-09-26. #901 asked rescue,size and the person said yes; #902 asked, then went on at another head; #903/#904/#905 merged by their recheck (size and responsibility by a review, migration by its command); #906 has its recheck of an earlier head only; #910 has its recheck from before the period; #911 merged with no job; #912 the person's grant with no ask before it; #913 asked and merged with no grant; #914 asked once and granted on two heads; #930 is named by its jobs and never stored. #921 (a main review) / #922 (direct) / #923 / #924 (a recheck of the merged head) merged on 2026-10-04 with a [post-audit] comment each: 921 and 922 pass, 923 finding, 924 pass. log, revParse and commitPulls are main's commits as git and the API print them (the last log entry reverts a commit made inside a PR's branch).",
+ "_note": "Records of the app (GET /api/merge-records/history shape) with made-up values: the jobs, grants, stored PRs and comments of the PRs touched since 2026-09-26. #901 asked rescue,size and the person said yes; #902 asked, then went on at another head; #903/#904/#905 merged by their recheck (size and responsibility by a review, migration by its command); #906 has its recheck of an earlier head only; #910 has its recheck from before the period; #911 merged with no job; #912 the person's grant with no ask before it; #913 asked and merged with no grant; #914 asked once and granted on two heads; #930 is named by its jobs and never stored. #921 (a main review) / #922 (direct) / #923 / #924 (a recheck of the merged head) merged on 2026-10-04 with an audit job of the app that read the merge commit each: 921 and 922 pass, 923 finding, 924 pass. log, revParse and commitPulls are main's commits as git and the API print them (the last log entry reverts a commit made inside a PR's branch).",
  "history": {
   "jobs": [
    {
@@ -1274,6 +1274,98 @@
      }
     },
     "taskRunner": "claude"
+   },
+   {
+    "id": 47,
+    "kind": "review",
+    "taskId": "task_audit",
+    "pr": 921,
+    "runner": "codex",
+    "status": "pass",
+    "exitCode": 0,
+    "startedAt": 1791089400000,
+    "endedAt": 1791090000000,
+    "repo": "example/development",
+    "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "base": null,
+    "as": "audit",
+    "kinds": [],
+    "result": {
+     "review": {
+      "findings": [],
+      "firstLine": "pass"
+     }
+    },
+    "taskRunner": "codex"
+   },
+   {
+    "id": 48,
+    "kind": "review",
+    "taskId": "task_audit",
+    "pr": 922,
+    "runner": "codex",
+    "status": "pass",
+    "exitCode": 0,
+    "startedAt": 1791089400000,
+    "endedAt": 1791090000000,
+    "repo": "example/development",
+    "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+    "base": null,
+    "as": "audit",
+    "kinds": [],
+    "result": {
+     "review": {
+      "findings": [],
+      "firstLine": "pass"
+     }
+    },
+    "taskRunner": "codex"
+   },
+   {
+    "id": 49,
+    "kind": "review",
+    "taskId": "task_audit",
+    "pr": 923,
+    "runner": "codex",
+    "status": "pass",
+    "exitCode": 0,
+    "startedAt": 1791089400000,
+    "endedAt": 1791090000000,
+    "repo": "example/development",
+    "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+    "base": null,
+    "as": "audit",
+    "kinds": [],
+    "result": {
+     "review": {
+      "findings": [],
+      "firstLine": "finding"
+     }
+    },
+    "taskRunner": "codex"
+   },
+   {
+    "id": 50,
+    "kind": "review",
+    "taskId": "task_audit",
+    "pr": 924,
+    "runner": "codex",
+    "status": "pass",
+    "exitCode": 0,
+    "startedAt": 1791089400000,
+    "endedAt": 1791090000000,
+    "repo": "example/development",
+    "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+    "base": null,
+    "as": "audit",
+    "kinds": [],
+    "result": {
+     "review": {
+      "findings": [],
+      "firstLine": "pass"
+     }
+    },
+    "taskRunner": "codex"
    }
   ],
   "grants": [
@@ -1458,30 +1550,6 @@
    }
   ],
   "comments": [
-   {
-    "issue": 921,
-    "body": "[post-audit] pass a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\n",
-    "createdAt": "2026-10-04T05:00:00Z",
-    "authorAssociation": "OWNER"
-   },
-   {
-    "issue": 922,
-    "body": "[post-audit] pass a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2\n",
-    "createdAt": "2026-10-04T05:00:00Z",
-    "authorAssociation": "OWNER"
-   },
-   {
-    "issue": 923,
-    "body": "[post-audit] finding a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3\n\n- a.ts:1 入力の境界 x",
-    "createdAt": "2026-10-04T05:00:00Z",
-    "authorAssociation": "OWNER"
-   },
-   {
-    "issue": 924,
-    "body": "[post-audit] pass a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4\n",
-    "createdAt": "2026-10-04T05:00:00Z",
-    "authorAssociation": "OWNER"
-   },
    {
     "issue": 901,
     "body": "[codex] review\n\nnot a mark",

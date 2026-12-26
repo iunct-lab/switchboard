@@ -114,7 +114,9 @@ const answersRead = (i: BacklogItem) => i.type === "pbi" && (i.stage === "ready"
 export const isReplyWaiting = awaitingReply;
 
 /** The stages a slot's firing picks from: its own, and for the implement slot the in-progress PBIs it resumes or closes. */
-const inSlot = (i: BacklogItem, slot: Slot) => SLOT_STAGES[slot].includes(i.stage) || (slot === "implement" && i.stage === "in-progress");
+const inSlot = (i: BacklogItem, slot: Slot) => SLOT_STAGES[slot].includes(i.stage) || (slot === "implement" ? i.stage === "in-progress" : answerLeft(i));
+/** A request with PBIs whose answer no stage Task has carried out yet (`withStageTask`): the only one of them a stage starts for, in the 計画 slot. */
+export const answerLeft = (i: BacklogItem) => i.stage === "derived" && i.pbis?.answerLeft === true;
 
 /**
  * The limit on flow-improvement PBIs and how many are in progress. `running` is counted by the caller on the whole
@@ -331,10 +333,11 @@ export const isWaiting = (i: BacklogItem) => i.waits.some((w) => w.state !== "me
 /**
  * The stages an automatic start of the item can start, as `candidates` chooses: one in progress goes on with 実装 when
  * answered or unblocked, else is closed (閉じる) when its Tasks and checks are done (`closable`, as `candidates` picks 閉じる
- * for it), else 実装 again; a request starts in p0-pipeline (`to-pbi`), always; [] = no stage starts by itself.
+ * for it), else 実装 again; a request starts in p0-pipeline (`to-pbi`), always; one with PBIs (`derived`) starts it only with
+ * an answer left to carry out; [] = no stage starts by itself.
  */
 export const autoActionsOf = (i: BacklogItem): BacklogAction[] =>
-  i.stage === "in-progress" ? [isAnswered(i) || isUnblocked(i) || !i.closable ? "complete" : "close"] : i.stage === "request" ? ["to-pbi"] : ACTION_FOR_STAGE[i.stage] ? [ACTION_FOR_STAGE[i.stage]!] : [];
+  i.stage === "in-progress" ? [isAnswered(i) || isUnblocked(i) || !i.closable ? "complete" : "close"] : i.stage === "request" ? ["to-pbi"] : i.stage === "derived" && !answerLeft(i) ? [] : ACTION_FOR_STAGE[i.stage] ? [ACTION_FOR_STAGE[i.stage]!] : [];
 
 /**
  * A Ready / in-progress PBI whose waits closed or became deferred, and whose next automatic start the gate does not hold
@@ -416,7 +419,7 @@ function candidates(items: BacklogItem[], slot: Slot, order?: number[], flow?: F
   // a request a direct Task ran on is not made a PBI after it, whatever that Task came to — unless it came back (`direct-returned`);
   // one whose direct Task never started (queued at the limit, then its start cancelled) is picked again
   const flowHeld = new Set([...flowHeldIn(items, slot, flow), ...flowShareHeldIn(items, slot, hold), ...maintenanceHeldIn(items, slot, hold)]);
-  const open = items.filter((i) => !i.onHold && !flowHeld.has(i) && !i.activeTaskId && (slot !== "implement" || !heldByUnconfirmed(i)) && !i.creatorTaskId && !i.claim && (i.lastTask?.action !== "direct" || !i.lastTask.started || i.labels.includes(DIRECT_RETURNED_LABEL)) && !isWaiting(i) && !notResumed(i) && (SLOT_STAGES[slot].includes(i.stage) || (slot === "implement" && resumed(i) !== null)));
+  const open = items.filter((i) => !i.onHold && !flowHeld.has(i) && !i.activeTaskId && (slot !== "implement" || !heldByUnconfirmed(i)) && !i.creatorTaskId && !i.claim && (i.lastTask?.action !== "direct" || !i.lastTask.started || i.labels.includes(DIRECT_RETURNED_LABEL)) && !isWaiting(i) && !notResumed(i) && (SLOT_STAGES[slot].includes(i.stage) || (slot === "implement" ? resumed(i) !== null : answerLeft(i))));
   const queued = order ? (i: BacklogItem) => order.indexOf(i.number) : null;
   // The ones to finish first (`resumed`), then the PBIs of a known failure close to its end (`due`), then Priority, then not yet worked on, then the stage, then the oldest;
   // the queue's order instead when there is one

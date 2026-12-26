@@ -10,13 +10,13 @@
 import type { OutlineCount, OutlineSkeleton } from "./outline.ts";
 import { PLACES, SCOPE_KINDS } from "./outline.ts";
 
-/** What a build counted: units asked (new) or kept (reused), the checks that split or dropped a quote, and the groupings it carried or asked. */
+/** What a build counted: the units asked, the checks that split or dropped a quote, and the scopes whose names were asked. */
 export type RunStats = {
-  units: { new: number; reused: number };
+  units: number;
   disputed: number;
   verifiedNo: number;
   rejectedQuotes: number;
-  groups: { carried: string[]; asked: string[] };
+  groups: string[];
 };
 export type OutlineRecord = { at: string; sha?: string; stats?: RunStats };
 
@@ -100,10 +100,9 @@ function untitledOf(o: Output, open = false): string {
 /** The stats of the record: what the run counted, as a list of lines. */
 function statsLines(s: RunStats): string[] {
   return [
-    `単位: 新規 ${s.units.new}、再利用 ${s.units.reused}`,
+    `単位: ${s.units}`,
     `割れて確かめた数: ${s.disputed}、確かめで外した数: ${s.verifiedNo}、捨てた引用の数: ${s.rejectedQuotes}`,
-    `まとめを引き継いだ範囲: ${s.groups.carried.length ? s.groups.carried.map(esc).join("、") : "—"}`,
-    `まとめを聞き直した範囲: ${s.groups.asked.length ? s.groups.asked.map(esc).join("、") : "—"}`,
+    `まとめを聞いた範囲: ${s.groups.length ? s.groups.map(esc).join("、") : "—"}`,
   ];
 }
 
@@ -191,11 +190,10 @@ export function renderOutline(input: { skeleton: OutlineSkeleton; counts: Outlin
   h.push(`<h2>5. 生成の記録</h2>`);
   h.push(`<p class="mute">生成: ${esc(record.at)}${record.sha ? ` ／ sha ${esc(record.sha)}` : ""}</p>`);
   if (record.stats) h.push(`<ul>${statsLines(record.stats).map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`);
-  h.push(`<table><thead><tr><th>範囲</th><th>数え上げ</th><th>ランナー</th><th>時刻</th></tr></thead><tbody>`);
+  h.push(`<table><thead><tr><th>範囲</th><th>ランナー</th><th>時刻</th></tr></thead><tbody>`);
   for (const s of skeleton.scopes) {
     const c = counts.find((x) => x.scope === s.id);
-    const mode = c?.run?.mode === "reused" ? "前回の再利用" : c?.run ? "新規" : "—";
-    h.push(`<tr><td>${esc(s.title)}</td><td>${esc(mode)}</td><td>${esc(c?.run?.runner ?? "—")}</td><td>${esc(c?.run?.at ?? "—")}</td></tr>`);
+    h.push(`<tr><td>${esc(s.title)}</td><td>${esc(c?.run?.runner ?? "—")}</td><td>${esc(c?.run?.at ?? "—")}</td></tr>`);
   }
   h.push(`</tbody></table>`);
 

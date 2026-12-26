@@ -1,4 +1,4 @@
-// test-reads: CLAUDE.md docs/merge-gate.md private/CLAUDE.md .claude/skills/ .github/ISSUE_TEMPLATE/
+// test-reads: CLAUDE.md docs/merge-gate.md private/CLAUDE.md private/owner-environment/CLAUDE.md .claude/skills/ .github/ISSUE_TEMPLATE/
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -23,18 +23,20 @@ const ALLOWED = [
 ];
 const read = (file: string) => readFileSync(join(root, file), "utf8");
 const privateRules = "private/CLAUDE.md"; // the public copy has no private/
+const ownerRecord = "private/owner-environment/CLAUDE.md"; // read only when its list in privateRules says so
 const ls = spawnSync("git", ["ls-files", ".claude/skills", ".github/ISSUE_TEMPLATE"], { cwd: root, encoding: "utf8" });
 
 test.skipIf(ls.status !== 0)("docs: this repository's instructions and Issue templates use ops-kit backlog for the backlog", () => {
   const listed = ls.stdout.split("\n");
-  const skills = listed.filter((file) => file.endsWith("/SKILL.md"));
+  const skills = listed.filter((file) => file.endsWith("/SKILL.md") || (file.startsWith(".claude/skills/repo-rules/") && file.endsWith(".md")));
+  expect(skills).toContain(".claude/skills/repo-rules/backlog.md");
   expect(skills).toContain(".claude/skills/flow-loop/SKILL.md");
   const templates = listed.filter((file) => file.startsWith(".github/ISSUE_TEMPLATE/") && file.endsWith(".yml"));
   // The public copy replaces the templates with the kit's own set (config.yml, request.yml), so task.yml is required only
   // where the private rules file is (the same tell as privateRules above); every template that exists is checked either way.
   expect(templates.length).toBeGreaterThan(0);
   if (existsSync(join(root, privateRules))) expect(templates).toContain(".github/ISSUE_TEMPLATE/task.yml");
-  const files = ["CLAUDE.md", "docs/merge-gate.md", ...(existsSync(join(root, privateRules)) ? [privateRules] : []), ...skills, ...templates];
+  const files = ["CLAUDE.md", "docs/merge-gate.md", ...[privateRules, ownerRecord].filter((file) => existsSync(join(root, file))), ...skills, ...templates];
   const hits = files.flatMap((file) =>
     read(file)
       .split("\n")
@@ -43,8 +45,8 @@ test.skipIf(ls.status !== 0)("docs: this repository's instructions and Issue tem
   expect(hits).toEqual([]);
 });
 
-test("docs: the parallel guard needs no --repo in CLAUDE.md", () => {
-  const guard = read("CLAUDE.md")
+test("docs: the parallel guard needs no --repo in the repository's rules", () => {
+  const guard = read(".claude/skills/repo-rules/backlog.md")
     .split("\n")
     .filter((line) => line.startsWith("- 並列ガード:"));
   expect(guard).toHaveLength(1);
@@ -52,8 +54,8 @@ test("docs: the parallel guard needs no --repo in CLAUDE.md", () => {
   expect(guard[0]).toContain("`--repo` を付けなくてよい");
 });
 
-test.skipIf(!existsSync(join(root, privateRules)))("docs: private/CLAUDE.md adds Issues to the Project by the current route", () => {
-  const text = read(privateRules);
+test.skipIf(!existsSync(join(root, ownerRecord)))("docs: the owner record adds Issues to the Project by the current route", () => {
+  const text = read(ownerRecord);
   expect(text).not.toContain("project-autoadd");
   expect(text).toContain("ops-kit backlog create");
 });

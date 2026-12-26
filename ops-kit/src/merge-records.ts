@@ -52,6 +52,33 @@ export async function mergeRecords(env: Env, q: { repo: string; prs: number[]; t
   return { jobs: a.jobs, granted: typeof a.granted === "boolean" ? a.granted : null, direct: a.direct };
 }
 
+/** The rows of GET /api/merge-records/tag-ci for `shas`; it throws when the app cannot answer, like `mergeRecords`: no answer is not "no result". */
+async function tagCiRows(env: Env, q: { repo: string; shas: string[] }, f: Fetch): Promise<Array<{ sha: string; ok: boolean; before?: unknown }>> {
+  const { url, tokenFile } = appLocation(env);
+  const params = new URLSearchParams({ repo: q.repo });
+  for (const s of q.shas) params.append("sha", s);
+  const call = client({ ...env, BACKLOG_URL: url, BACKLOG_TOKEN_FILE: tokenFile }, (u, init) => f(u, { ...init, signal: AbortSignal.timeout(GRANT_WAIT_MS) }));
+  const a = (await call("GET", `/api/merge-records/tag-ci?${params}`)) as { results?: unknown } | null;
+  if (!a || !Array.isArray(a.results) || a.results.some((r) => typeof r?.sha !== "string" || typeof r?.ok !== "boolean")) throw new Error("merge-records: the app's answer has no tag CI results");
+  return a.results;
+}
+
+const resultOf = (ok: boolean): "pass" | "fail" => (ok ? "pass" : "fail");
+
+/** The tag CI's last result of each of `shas` (at most 100) of `repo`, from the app's job records; a commit no job judged has no entry. */
+export async function tagCiRecords(env: Env, q: { repo: string; shas: string[] }, f: Fetch = fetch): Promise<Map<string, "pass" | "fail">> {
+  if (q.shas.length === 0) return new Map();
+  return new Map((await tagCiRows(env, q, f)).map((r) => [r.sha, resultOf(r.ok)]));
+}
+
+/** The tag CI's last result of the commit `sha` and the one before it, from the app's job records; null = no job recorded it. An answer without the one before is no answer (it throws). */
+export async function tagCiHistory(env: Env, q: { repo: string; sha: string }, f: Fetch = fetch): Promise<{ last: "pass" | "fail" | null; before: "pass" | "fail" | null }> {
+  const row = (await tagCiRows(env, { repo: q.repo, shas: [q.sha] }, f)).find((r) => r.sha === q.sha);
+  if (!row) return { last: null, before: null };
+  if (row.before !== null && typeof row.before !== "boolean") throw new Error("merge-records: the app's answer has no earlier tag CI result");
+  return { last: resultOf(row.ok), before: row.before === null ? null : resultOf(row.before) };
+}
+
 export interface MergeHistoryJob extends MergeRecordJob {
   /** The runner of the Task that asked for the job (what implemented the PR); null when the Task is unknown to the app. */
   taskRunner: string | null;
