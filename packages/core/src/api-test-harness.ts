@@ -136,7 +136,7 @@ export function fakeAdapter(script: AgentEvent[], opts: { id?: RunnerId; lingers
 
 export const SCRIPT: AgentEvent[] = [
   { t: "session.start", runner: "claude", runnerSessionId: "sess-1", cwd: "/tmp", model: "claude-haiku-4-5-20251001" },
-  { t: "quota", runner: "claude", windows: { five_hour: { utilization: 0.16, resetsAt: 1 }, seven_day: { utilization: 0.02, resetsAt: 2 } } },
+  { t: "quota", runner: "claude", windows: { five_hour: { utilization: 0.16, resetsAt: 0 }, seven_day: { utilization: 0.02, resetsAt: 0 } } },
   { t: "tool.call", id: "tu1", name: "Write", input: { file_path: "/tmp/x" }, summary: "/tmp/x" },
   { t: "permission.ask", id: "perm1", kind: "write", tool: "Write", input: { file_path: "/tmp/x" }, detail: "x" },
   { t: "tool.result", id: "tu1", ok: true, summary: "ok" },

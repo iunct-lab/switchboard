@@ -36,6 +36,12 @@ export function permissionEventsSql(prefix: string, n: number): string {
   return `SELECT task_id, ts, seq, json FROM events WHERE task_id IN (${Array(n).fill("?").join(", ")}) AND substr(json, 1, ${len}) = '${prefix}'`;
 }
 
+/** The seq of the first user message with text: where `instructionEvents` ends (exported for the test's EXPLAIN QUERY PLAN). The WHERE is the events_user_say index's, word for word; named, or SQLite walks the primary key for the order and reads a whole Task that was never spoken to. */
+export const FIRST_SAY_SQL = `SELECT seq FROM events INDEXED BY events_user_say WHERE task_id = ? AND substr(json, 1, 34) = '{"t":"message.delta","role":"user"' AND json_extract(json, '$.text') != '' ORDER BY seq LIMIT 1`;
+
+/** The most events `instructionEvents` returns: the first message and what led to it (its attachments, the daemon's notes) are a few rows. */
+const INSTRUCTION_EVENTS_MAX = 50;
+
 /** The most events one page of a Task's conversation returns: `limit` is clamped to it, and a page that reaches back to a message's start stops there. */
 export const EVENTS_PAGE_MAX = 5000;
 
@@ -234,6 +240,17 @@ export class EventQueries extends TaskQueries {
       if (start.seq !== null) rows = [...(this.sqlite.query("SELECT seq, ts, json FROM events WHERE task_id = ? AND seq >= ? AND seq < ? ORDER BY seq DESC LIMIT ?").all(taskId, start.seq, rows[0]!.seq, room) as Row[]).reverse(), ...rows];
     }
     return rows.map((r) => ({ taskId, seq: r.seq, ts: r.ts, ev: JSON.parse(r.json) as AgentEvent }));
+  }
+
+  /**
+   * The events up to the first user message with text, in seq order (at most the last `INSTRUCTION_EVENTS_MAX`); empty when
+   * nothing was said. What the Task screen reads the instruction the task was started with from, however long the task is.
+   */
+  instructionEvents(taskId: string): EventEnvelope[] {
+    const first = this.sqlite.query(FIRST_SAY_SQL).get(taskId) as { seq: number } | null;
+    if (!first) return [];
+    const rows = this.sqlite.query("SELECT seq, ts, json FROM events WHERE task_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?").all(taskId, first.seq, INSTRUCTION_EVENTS_MAX) as Array<{ seq: number; ts: number; json: string }>;
+    return rows.reverse().map((r) => ({ taskId, seq: r.seq, ts: r.ts, ev: JSON.parse(r.json) as AgentEvent }));
   }
 
   /** The first thing the person asked in a task (its first user message), or null. One row, not the transcript: a long task has thousands of events. */

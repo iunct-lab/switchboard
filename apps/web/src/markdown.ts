@@ -1,14 +1,15 @@
 // Markdown → a small tree the UI renders as React elements (Markdown.tsx). No HTML string is ever built: raw HTML in the
-// source stays text, the image syntax becomes a link (nothing is fetched), and a link's URL goes through `safeHref` before
-// it becomes an href. Covers what runner replies and reports use — headings, paragraphs, lists (nested, ordered), tables,
-// fenced code, inline code, strong, em, links, quotes, rules — not the whole of GFM (no footnotes, math, HTML, task boxes).
+// source stays text, the image syntax is a link node that also carries its `alt` (the screen loads an image only for a file
+// of the folder report it shows), and a link's URL is only a string here: Markdown.tsx checks it before it becomes an href
+// or a src. Covers what runner replies and reports use — headings, paragraphs, lists (nested, ordered), tables, fenced
+// code, inline code, strong, em, links, quotes, rules — not the whole of GFM (no footnotes, math, HTML, task boxes).
 
 export type MdInline =
   | { t: "text"; text: string }
   | { t: "code"; text: string }
   | { t: "strong"; children: MdInline[] }
   | { t: "em"; children: MdInline[] }
-  | { t: "link"; url: string; children: MdInline[] }
+  | { t: "link"; url: string; children: MdInline[]; alt?: string }   // `alt` only for the image syntax, as written
   | { t: "br" };
 
 export type MdAlign = "left" | "center" | "right" | null;
@@ -36,16 +37,39 @@ export function safeHref(url: string): string | null {
 
 // A backtick fence has no backtick after it on its line (```npm test``` is inline code); a tilde fence may.
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})\s*([^\s`]*)/;
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+const HEADING = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
 const HR = /^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$/;
 const QUOTE = /^ {0,3}> ?/;
-const LIST = /^( *)([-*+]|(\d{1,9})[.)])(?:( +)(.*))?$/;
+const LIST = /^( *)([-*+]|(\d{1,9})[.)])(?:( +)([^]*))?$/;
 const DELIM_CELL = /^:?-+:?$/;
 
 /** The line that closes a fence opened by `mark`: the same character, at least as many. */
 const fenceClose = (mark: string) => new RegExp(`^ {0,3}${mark[0] === "`" ? "`" : "~"}{${mark.length},}\\s*$`);
 
 const blank = (l: string) => l.trim() === "";
+/** Without the spaces and tabs at the end. A loop, as `/[ \t]+$/` takes quadratic time on a long run that is not at the end. */
+function trimBlanks(s: string): string {
+  let e = s.length;
+  while (s[e - 1] === " " || s[e - 1] === "\t") e--;
+  return s.slice(0, e);
+}
+
+/** A heading's text without its closing run of `#`, which counts only after a space or as the whole text. */
+function headingText(rest: string): string {
+  const s = rest.trim();
+  let e = s.length;
+  while (s[e - 1] === "#") e--;
+  return e === 0 || s[e - 1] === " " || s[e - 1] === "\t" ? s.slice(0, e).trim() : s;
+}
+
+/** A link target without its title: a last `"…"` or `'…'` that a space comes before. */
+function withoutTitle(target: string): string {
+  const q = target.at(-1);
+  if (q !== '"' && q !== "'") return target;
+  const open = target.lastIndexOf(q, target.length - 2);
+  return open > 0 && /\s/.test(target[open - 1]!) ? target.slice(0, open).trimEnd() : target;
+}
+
 const lead = (l: string) => l.length - l.trimStart().length;
 
 function splitCells(line: string): string[] {
@@ -136,6 +160,11 @@ function parseList(lines: string[], i: number, depth: number): [MdBlock, number]
  *  thousands deep, and parsing (and drawing) one level per call would run out of stack and blank the Task screen. */
 export const MAX_DEPTH = 32;
 
+/** Empty cells added to short table rows, per document: a very wide header over many short rows would otherwise grow to
+ *  columns × rows. Past it a short row stays short. */
+const MAX_PADDED_CELLS = 50_000;
+let padding = MAX_PADDED_CELLS;   // what is left for the document being parsed (parsing is synchronous)
+
 function parseBlocks(lines: string[], depth = 0): MdBlock[] {
   if (depth >= MAX_DEPTH) {
     const text = lines.map((l) => l.trim()).join("\n").trim();
@@ -161,8 +190,7 @@ function parseBlocks(lines: string[], depth = 0): MdBlock[] {
 
     const heading = HEADING.exec(line);
     if (heading) {
-      const text = (heading[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "").trim();
-      out.push({ t: "heading", level: heading[1]!.length, inline: parseInline(text) });
+      out.push({ t: "heading", level: heading[1]!.length, inline: parseInline(headingText(line.slice(heading[0].length))) });
       i++;
       continue;
     }
@@ -187,7 +215,7 @@ function parseBlocks(lines: string[], depth = 0): MdBlock[] {
     if (align) {
       const cells = (l: string) => {
         const c = splitCells(l).slice(0, align.length);
-        while (c.length < align.length) c.push("");
+        for (; c.length < align.length && padding > 0; padding--) c.push("");
         return c.map((cell) => parseInline(cell));
       };
       const head = cells(line);
@@ -207,6 +235,7 @@ function parseBlocks(lines: string[], depth = 0): MdBlock[] {
 }
 
 export function parseMarkdown(src: string): MdBlock[] {
+  padding = MAX_PADDED_CELLS;
   // Leading tabs count as indentation (4 columns) — except inside a fence, where they are the code's own text.
   let close: RegExp | null = null;
   const lines = src.replace(/\r\n?/g, "\n").split("\n").map((l) => {
@@ -228,25 +257,25 @@ const WORD = /[\p{L}\p{N}]/u;
 const AUTOLINK = /<([a-z][a-z0-9+.-]{1,31}:[^\s<>]*)>/iy;
 
 /** Code spans: start → end (just past the closing run). A run of backticks closes only with a run exactly as long; a run
- *  with no partner is literal, and so is a backslash-escaped backtick (it does not open). Built in one pass (a run length that found no partner is not searched for again). */
+ *  with no partner is literal, and so is a backslash-escaped backtick (it does not open). The runs are listed by length
+ *  first, so a text full of runs of different lengths is not searched again for each. */
 function codeSpans(s: string): Map<number, number> {
   const out = new Map<number, number>();
-  const none = new Map<number, number>();   // run length → no partner at or after this index
+  const byLength = new Map<number, number[]>();
+  for (let i = s.indexOf("`"); i >= 0; ) {
+    const len = runAt(s, "`", i);
+    const at = byLength.get(len);
+    if (at) at.push(i); else byLength.set(len, [i]);
+    i = s.indexOf("`", i + len);
+  }
   for (let i = s.indexOf("`"); i >= 0; ) {
     let slashes = 0;
     while (s[i - 1 - slashes] === "\\") slashes++;
     if (slashes % 2 === 1) { i = s.indexOf("`", i + 1); continue; }   // an escaped backtick is text; the rest of its run may open
     const len = runAt(s, "`", i);
-    let j = i + len;
-    if (j >= (none.get(len) ?? Infinity)) j = -1;
-    while (j >= 0 && (j = s.indexOf("`", j)) >= 0) {
-      const r = runAt(s, "`", j);
-      if (r === len) break;
-      j += r;
-    }
-    if (j < 0) { none.set(len, i); i = s.indexOf("`", i + len); continue; }
-    out.set(i, j + len);
-    i = s.indexOf("`", j + len);
+    const j = firstAtOrAfter(byLength.get(len) ?? [], i + len);
+    if (j >= 0) out.set(i, j + len);
+    i = s.indexOf("`", (j >= 0 ? j : i) + len);
   }
   return out;
 }
@@ -323,7 +352,7 @@ export function parseInline(s: string, links = true): MdInline[] {
     if (close === undefined || s[close + 1] !== "(") return null;
     const end = (parens ??= pairs(s, code, "(", ")", true)).get(close + 1);
     if (end === undefined) return null;
-    const target = s.slice(close + 2, end).trim().replace(/\s+("[^"]*"|'[^']*')$/, "");
+    const target = withoutTitle(s.slice(close + 2, end).trim());
     return [s.slice(at + 1, close), target.replace(/^<(.*)>$/, "$1"), end + 1];
   };
   const closeEmphasis = (d: string, from: number): number => {
@@ -335,7 +364,7 @@ export function parseInline(s: string, links = true): MdInline[] {
   while (i < s.length) {
     const c = s[i]!;
     if (c === "\\" && PUNCT.test(s[i + 1] ?? "")) { buf += s[i + 1]; i += 2; continue; }
-    if (c === "\n") { buf = buf.replace(/[ \t]+$/, ""); push({ t: "br" }); i++; while (s[i] === " ") i++; continue; }
+    if (c === "\n") { buf = trimBlanks(buf); push({ t: "br" }); i++; while (s[i] === " ") i++; continue; }
     if (c === "`") {
       const end = code.get(i);
       if (end === undefined) { const run = runAt(s, "`", i); buf += "`".repeat(run); i += run; continue; }
@@ -349,7 +378,7 @@ export function parseInline(s: string, links = true): MdInline[] {
     if (links && c === "!" && s[i + 1] === "[") {
       const l = linkAt(i + 1);
       if (l) {
-        push({ t: "link", url: l[1], children: l[0] ? parseInline(l[0], false) : [{ t: "text", text: l[1] }] });
+        push({ t: "link", url: l[1], alt: l[0], children: l[0] ? parseInline(l[0], false) : [{ t: "text", text: l[1] }] });
         i = l[2];
         continue;
       }

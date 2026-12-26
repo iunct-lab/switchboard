@@ -7,6 +7,7 @@
  * One POST is a read and passes without the dialog: the report query (`BRIDGE_QUERY_PATH`).
  */
 
+import { folderPath, isMarkdownPath } from "./artifacts.ts";
 import { viewFromPath, viewPath } from "./route.ts";
 
 /** What the frame posts to its parent. */
@@ -17,6 +18,9 @@ export type BridgeResult = { type: "switchboard-api-result"; id: string; ok: boo
 export type BridgePending = { type: "switchboard-api-pending"; id: string };
 /** What the frame posts to move the screen to one of Switchboard's own screens (a Task, a header tab). No answer. */
 export type NavigateRequest = { type: "switchboard-navigate"; path: string };
+
+/** What a folder report's listing posts to have one of its Markdown files drawn by the screen. No answer. */
+export type OpenFileRequest = { type: "switchboard-open-file"; path: string };
 
 export const BRIDGE_MAX = 20;
 export const BRIDGE_WINDOW_MS = 10_000;
@@ -65,6 +69,18 @@ export function parseNavigateRequest(data: unknown): string | null {
   if (new URL(path, "http://switchboard.invalid").pathname !== path) return null;
   const view = viewFromPath(path);
   return view && viewPath(view) === path ? path : null;
+}
+
+/**
+ * The file a `switchboard-open-file` message may open, as an encoded path from the root of the folder report that posted
+ * it, or null: a Markdown file inside that folder.
+ */
+export function parseOpenFileRequest(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as Record<string, unknown>;
+  if (d.type !== "switchboard-open-file" || typeof d.path !== "string" || d.path.length > MAX_PATH) return null;
+  const path = folderPath(d.path, "");
+  return path !== null && isMarkdownPath(path) ? path : null;
 }
 
 /** `pending`: the answer may take a while, so the screen says so at once (true only for the report query POST, which shows no dialog). */
@@ -143,6 +159,8 @@ export type BridgeDeps = {
   reply: (to: unknown, result: BridgeResult | BridgePending) => void;
   /** Moves the screen to a path `parseNavigateRequest` let through (a screen of Switchboard's own). */
   navigate: (path: string) => void;
+  /** Shows a file of the framed folder report that `parseOpenFileRequest` let through. */
+  openFile: (path: string) => void;
   limiter?: BridgeLimiter;
   now?: () => number;
 };
@@ -166,6 +184,11 @@ export function createBridge(deps: BridgeDeps): (ev: { source: unknown; data: un
       // no answer either way: a refused path, or one over the limit, is dropped
       const path = parseNavigateRequest(d);
       if (path !== null && limiter.take(now())) deps.navigate(path);
+      return;
+    }
+    if (d.type === "switchboard-open-file") {
+      const path = parseOpenFileRequest(d);
+      if (path !== null && limiter.take(now())) deps.openFile(path);
       return;
     }
     if (d.type !== "switchboard-api") return;

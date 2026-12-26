@@ -9,6 +9,8 @@ export interface TaskDetail {
   sourceCloudTask: Task | null;
   task: Task;
   events: EventEnvelope[];
+  /** The events up to the first user message with text, on every read: the instruction the task was started with, though `events` holds the latest page only. */
+  instructionEvents?: EventEnvelope[];
   cost: { costUsd: number; tokens: number };
   /** The Claude Code session log behind this task, once the daemon has seen it; null for the rest. */
   history: HistorySession | null;

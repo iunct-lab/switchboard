@@ -197,6 +197,7 @@ export const panels = msgs({
   externalNote: { ja: "外部のリンクは切れることがあります。", en: "External links may break." },
   fullLabel: { ja: "{title}（全画面）", en: "{title} (full screen)" },
   back: { ja: "← 戻る", en: "← Back" },
+  backToList: { ja: "← 一覧", en: "← List" },
   newTab: { ja: "新しいタブ", en: "New tab" },
   download: { ja: "ダウンロード", en: "Download" },
   bodyCut: { ja: "…（先頭 {n} 字）", en: "… (first {n} characters)" },

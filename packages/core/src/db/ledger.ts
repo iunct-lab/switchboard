@@ -5,6 +5,11 @@ import type { ReportedTotal } from "../pricing.ts";
 import { ACCOUNT_SHOWN_CHARS } from "./quota.ts";
 import { IssueWorkQueries } from "./issue-work.ts";
 
+/** A window past its reset is back: 0% with no reset time, as the balance and the start decisions read it. `ts` stays the report's. */
+function currentQuota<T extends { utilization: number; resetsAt: number }>(q: T, now: number): T {
+  return q.resetsAt > 0 && q.resetsAt * 1000 <= now ? { ...q, utilization: 0, resetsAt: 0 } : q;
+}
+
 /** The ledger: what was spent. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */
 export class LedgerQueries extends IssueWorkQueries {
   /* ---------- ledger ---------- */
@@ -137,7 +142,7 @@ export class LedgerQueries extends IssueWorkQueries {
     const today = this.sqlite.query("SELECT runner, COALESCE(SUM(cost_usd),0) AS c, COALESCE(SUM(billed_usd),0) AS b FROM ledger WHERE ts >= ? GROUP BY runner").all(dayTs) as Array<{ runner: string; c: number; b: number }>;
     const week = this.sqlite.query("SELECT COALESCE(SUM(cost_usd),0) AS c, COALESCE(SUM(billed_usd),0) AS b FROM ledger WHERE ts >= ?").get(weekTs) as { c: number; b: number };
     // the account's name is cut for showing: enough to tell two apart, and never the provider's id
-    const quota = this.quotaAll().map((q) => ({ ...q, account: q.account.slice(0, ACCOUNT_SHOWN_CHARS) }));
+    const quota = this.quotaAll().map((q) => ({ ...currentQuota(q, now), account: q.account.slice(0, ACCOUNT_SHOWN_CHARS) }));
     // where the spend was made: Tasks an uplink brought carry their machine's name, this instance's own have none (null).
     // A work machine holds only its own rows, so it has the one line; the instance has one per machine, and the totals above are their sum.
     const byMachine = this.sqlite
@@ -150,7 +155,7 @@ export class LedgerQueries extends IssueWorkQueries {
       .all(dayTs, weekTs) as LedgerSummary["byMachine"];
     const top = this.sqlite
       .query(
-        `SELECT l.task_id AS taskId, t.title AS title, l.runner AS runner, SUM(l.cost_usd) AS costUsd,
+        `SELECT l.task_id AS taskId, t.title AS title, t.runner AS runner, SUM(l.cost_usd) AS costUsd,
                 SUM(l.input_tokens + l.output_tokens + l.cache_read + l.cache_write) AS tokens
          FROM ledger l JOIN tasks t ON t.id = l.task_id
          WHERE l.ts >= ? GROUP BY l.task_id ORDER BY costUsd DESC LIMIT 5`,

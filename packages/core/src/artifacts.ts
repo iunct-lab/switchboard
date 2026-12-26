@@ -495,8 +495,15 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", 
 const sizeLabel = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /**
+ * The listing's one fixed script. In a frame, a press on a Markdown row asks the screen to open that file, so it is drawn
+ * as a lone Markdown report is (the frame is opaque: the screen's preview cannot reach into it). Opened on its own,
+ * nothing is stopped and the link shows the text.
+ */
+const OPEN_SCRIPT = 'addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[data-open]");if(!a||parent===window)return;e.preventDefault();parent.postMessage({type:"switchboard-open-file",path:a.getAttribute("href")},"*")})';
+
+/**
  * The page a folder without an entry opens as: a row per file (a link, and its size) and the images below. One
- * self-contained HTML document with no script; a name is only ever text or an encoded path. A file whose type is
+ * self-contained HTML document whose one script is `OPEN_SCRIPT`; a name is only ever text or an encoded path. A file whose type is
  * unknown and is not text has no link: the frame cannot download it, so it is named with its size.
  */
 export function listingPage(title: string, files: Array<{ rel: string; size: number; mime: string }>): string {
@@ -504,7 +511,8 @@ export function listingPage(title: string, files: Array<{ rel: string; size: num
   const total = files.reduce((n, f) => n + f.size, 0);
   const rows = files.map((f) => {
     const name = escapeHtml(f.rel);
-    return f.mime === "application/octet-stream" ? `<li><span>${name}</span> <small>${sizeLabel(f.size)}</small></li>` : `<li><a href="${escapeHtml(href(f.rel))}">${name}</a> <small>${sizeLabel(f.size)}</small></li>`;
+    const open = f.mime === "text/markdown" ? " data-open" : ""; // the screen that frames the listing draws it (the script below)
+    return f.mime === "application/octet-stream" ? `<li><span>${name}</span> <small>${sizeLabel(f.size)}</small></li>` : `<li><a href="${escapeHtml(href(f.rel))}"${open}>${name}</a> <small>${sizeLabel(f.size)}</small></li>`;
   });
   const images = files.filter((f) => f.mime.startsWith("image/")).map((f) => `<a href="${escapeHtml(href(f.rel))}"><img loading="lazy" src="${escapeHtml(href(f.rel))}" alt="${escapeHtml(f.rel)}"></a>`);
   return [
@@ -517,6 +525,7 @@ export function listingPage(title: string, files: Array<{ rel: string; size: num
     `<p>${files.length} ファイル · ${sizeLabel(total)}</p>`,
     `<ul>${rows.join("")}</ul>`,
     images.length ? `<div class="grid">${images.join("")}</div>` : "",
+    `<script>${OPEN_SCRIPT}</script>`,
     "</body></html>",
   ].join("\n");
 }

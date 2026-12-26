@@ -386,7 +386,9 @@ describe("serving a report", () => {
       const html = await r.text();
       expect(html).toContain('<meta charset="utf-8">');
       expect(html).toContain("5 ファイル");
-      expect(html).not.toContain("<script");
+      // the one fixed script, and only the Markdown row carries what it listens for
+      expect(html.split("<script")).toHaveLength(2);
+      expect([...html.matchAll(/<a href="([^"]+)" data-open>/g)].map((m) => decodeURIComponent(m[1]!))).toEqual(["<b>x.md", "報告.md"]);
     });
 
     test("every file has a row whose link answers 200: Markdown with its Japanese text, a script as text, a PNG shown as an image", async () => {
@@ -395,6 +397,7 @@ describe("serving a report", () => {
       const md = await get(new URL("%E5%A0%B1%E5%91%8A.md", `${base}${url}`).pathname);
       expect(md.status).toBe(200);
       expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+      expect([md.headers.get("content-security-policy"), md.headers.get("x-content-type-options")]).toEqual([CSP, "nosniff"]);
       expect(await md.text()).toBe("# 報告\n日本語の本文です。\n");
       const py = await get(new URL("scripts/dist.py", `${base}${url}`).pathname);
       expect(py.status).toBe(200);

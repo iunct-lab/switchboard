@@ -307,7 +307,9 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
   const sessionId = (cloud ? props.task.cloudSession?.id : props.task.runnerSessionId) || null;
   const busy = isWorkingStatus(props.task.status);
   const contextWindow = 200_000;
-  const instruction = useMemo(() => firstInstruction(foldTranscript(props.detail?.events ?? []).items), [props.detail?.events]);
+  // A Task just created is read before anything was said: until the next read, the page's own events serve, when they hold the log from its start.
+  const said = props.detail?.instructionEvents?.length ? props.detail.instructionEvents : props.detail?.events[0]?.seq === 1 ? props.detail.events : undefined;
+  const instruction = useMemo(() => firstInstruction(foldTranscript(said ?? []).items), [said]);
 
   return (
     <aside className={`side ${props.open ? "open" : ""}`}>

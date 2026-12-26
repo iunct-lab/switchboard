@@ -3,12 +3,12 @@ import type { Artifact } from "@switchboard/protocol";
 import { type AppUse } from "../api/artifacts.ts";
 import { api } from "../api/index.ts";
 import { apiRaw } from "../api/request.ts";
-import { appRequestDraft, appRequestOf, copyKind, downloadOf, frameUnavailable, isMarkdown, pickArtifact, viewOf } from "../artifacts.ts";
+import { appRequestDraft, appRequestOf, copyKind, downloadOf, folderPath, frameUnavailable, isMarkdown, isMarkdownPath, openFileName, openFileOfState, pickArtifact, viewOf } from "../artifacts.ts";
 import { requestFeedback } from "./Feedback.tsx";
 import { viewPath } from "../route.ts";
 import { t } from "../i18n.ts";
 import { panels as m } from "../i18n/panels.ts";
-import { Markdown, MdViewToggle } from "./Markdown.tsx";
+import { Markdown, type MdFiles, MdViewToggle } from "./Markdown.tsx";
 import { useMdView } from "../mdView.ts";
 import { type BridgeRequest, createBridge } from "../scratchBridge.ts";
 import { CopyButton } from "./ui.tsx";
@@ -17,6 +17,10 @@ import { pathKeepingScope } from "../scope.ts";
 export const UNDO_MS = 5000;
 /** A fetched view url is used again for this long (the daemon's key lasts an hour). */
 const KEY_REUSE_MS = 30 * 60 * 1000;
+/** The address of the root of the copy a view url shows: the files of a folder report are under it. */
+const rootOf = (url: string) => `/artifacts/${url.split("/")[2]}/`;
+/** An open file of a folder report before it is read. */
+const unread = (path: string) => ({ path, text: null as string | null, ok: false });
 
 /** The 成果物 tab of a Task: register a file / folder / URL, switch between them, open, refresh, remove with undo. */
 export function Artifacts(props: { taskId: string; openId?: string; /** bumped by each request to open: the same id opens again */ openSeq?: number; hidden?: boolean; onCount: (n: number) => void }) {
@@ -170,7 +174,19 @@ export function Artifacts(props: { taskId: string; openId?: string; /** bumped b
 export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: () => void; page?: boolean }) {
   const { a } = props;
   const how = viewOf(a);
-  const md = isMarkdown(a);
+  // A folder report: the file opened from its listing (or from a Markdown file of it), by its encoded path from the
+  // folder's root. A Markdown file is drawn as a lone Markdown report is; another file is the frame's page. Which file
+  // is open is kept in the history entry, as a link does: back and forward move between the files and the listing, and
+  // the body made again (取り直す, another artifact and back) shows the same one.
+  const [inner, setInner] = useState(() => {
+    const path = openFileOfState(history.state, a.id);
+    return path === null ? null : unread(path);
+  });
+  const innerPath = useRef(inner?.path ?? null); // as the listeners set up once see it
+  const mdInner = inner !== null && isMarkdownPath(inner.path) ? inner : null;
+  const md = isMarkdown(a) || mdInner !== null;
+  // while a file of the folder is open, the bars and the frame name it, as they name a lone file
+  const named = inner ? openFileName(a.source, inner.path) : a;
   const copy = copyKind(a);
   const bar = downloadOf(a);
   const read = how === "text" || copy === "content"; // a page or an SVG is read as text too, for コピー; the frame still loads its url
@@ -181,11 +197,43 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
   const [readStatus, setReadStatus] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const keyAt = useRef(0); // when the key in `url` was made
+  const [renewing, setRenewing] = useState(false);
+  const showInner = (path: string | null) => {
+    if (path === innerPath.current) return;
+    innerPath.current = path;
+    setInner(path === null ? null : unread(path));
+    // the key in the url may be old by now (the listing stays on screen): nothing is loaded with it, a new one is asked
+    if (keyAt.current === 0 || Date.now() - keyAt.current <= KEY_REUSE_MS) return;
+    setRenewing(true);
+    api
+      .viewArtifact(a.id)
+      .then(({ url: u }) => {
+        keyAt.current = Date.now();
+        setUrl(u);
+      })
+      .catch((e) => setErr(String((e as Error).message ?? e)))
+      .finally(() => setRenewing(false));
+  };
+  const openInner = (path: string | null) => {
+    if (path === innerPath.current) return;
+    history.pushState({ ...(history.state ?? {}), sbArtifactFile: { id: a.id, path } }, "");
+    showInner(path);
+  };
+  useEffect(() => {
+    const onPop = () => showInner(openFileOfState(history.state, a.id));
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
+  }, []);
   // 全画面: the report over the whole screen, and three ways back to the Task screen — the 戻る button, Esc, and
   // the browser's / phone's back (an entry of its own in the history, so back closes it instead of leaving the app).
   const [full, setFull] = useState(false);
+  // The mark of this opening: an entry made while it is open (a file of a folder) carries it too, so back to such an entry
+  // stays in 全画面, and back past the opening closes it.
+  const fullMark = useRef("");
   const openFull = () => {
-    history.pushState({ ...(history.state ?? {}), sbArtifactFull: a.id }, "");
+    fullMark.current = `${a.id}:${Date.now()}`;
+    history.pushState({ ...(history.state ?? {}), sbArtifactFull: fullMark.current }, "");
     setFull(true);
     // the inline url may be older than the key's hour (the tab stays mounted): the frame below loads a fresh one
     if (Date.now() - keyAt.current > KEY_REUSE_MS)
@@ -199,7 +247,9 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
   const closeFull = () => setFull(false);
   useEffect(() => {
     if (!full) return;
-    const onPop = () => setFull(false);
+    const onPop = () => {
+      if (history.state?.sbArtifactFull !== fullMark.current) setFull(false);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !askRef.current) closeFull(); // an open write confirm takes Esc for itself
     };
@@ -261,6 +311,10 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
         history.pushState(null, "", pathKeepingScope(path, location.search));
         dispatchEvent(new PopStateEvent("popstate"));
       },
+      openFile: (path) => {
+        if (closed || !shownRef.current || a.kind !== "dir") return; // only a folder report has files to draw
+        openInner(path);
+      },
     });
     const onMessage = (e: MessageEvent) => void bridge({ source: e.source, data: e.data });
     addEventListener("message", onMessage);
@@ -271,7 +325,6 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
     };
   }, []);
   // A view key lasts an hour: the tab stays mounted, so ask again when it is shown after a long time away.
-  const keyAt = useRef(0);
   useEffect(() => {
     // a frame's page is checked again when its check did not finish (hidden while it read)
     if (a.kind === "url" || !props.shown || (url !== null && (!read || text !== null) && (how !== "frame" || readStatus !== null) && Date.now() - keyAt.current < KEY_REUSE_MS)) return;
@@ -300,6 +353,25 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
     };
   }, [a.id, a.updatedAt, props.shown]);
 
+  // A file of the folder that is open, once there is a url with a usable key: a Markdown file is read as a lone one is,
+  // and any other only says whether it is there (the frame shows it).
+  const openedPath = inner?.path ?? null;
+  const root = url && !renewing ? rootOf(url) : null;
+  useEffect(() => {
+    if (openedPath === null || root === null) return;
+    let live = true;
+    const read = async () => {
+      const r = await fetch(root + openedPath);
+      if (!isMarkdownPath(openedPath) && r.ok) return void r.body?.cancel();
+      const body = await r.text();
+      if (live) setInner({ path: openedPath, text: r.ok ? body : t(m.cannotRead, { status: r.status }), ok: r.ok });
+    };
+    read().catch((e) => live && setErr(String((e as Error).message ?? e)));
+    return () => {
+      live = false;
+    };
+  }, [openedPath, root === null]);
+
   // The key in a url lasts an hour and the page may have sat for longer: a new tab or a download asks for a fresh one.
   // a folder's zip is the same copy's root with ?download=zip; the key is the second part of the path
   const openFresh = async (download: false | "file" | "zip") => {
@@ -307,7 +379,7 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
     if (w) w.opener = null;
     try {
       const { url: fresh } = await api.viewArtifact(a.id);
-      if (w) w.location.href = fresh;
+      if (w) w.location.href = inner ? rootOf(fresh) + inner.path : fresh;
       else {
         const link = document.createElement("a");
         if (download === "zip") {
@@ -356,19 +428,41 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
     dispatchEvent(new PopStateEvent("popstate"));
   };
 
+  // the links and images of a Markdown file of a folder, read from where that file is
+  const files: MdFiles | undefined = mdInner && root
+    ? {
+        src: (to) => {
+          const path = folderPath(to, mdInner.path);
+          return path === null ? null : root + path;
+        },
+        open: (to) => {
+          const path = folderPath(to, mdInner.path);
+          return path === null ? null : () => openInner(path);
+        },
+      }
+    : undefined;
   // A .md in the preview once its text is read; everything else (and the switch on テキスト) as it was.
-  const textBody = md && mdView === "preview" && text !== null
-    ? <div className="art-text"><Markdown text={text} /></div>
-    : <pre className="art-text">{text ?? t(m.loading)}</pre>;
+  const shownText = mdInner ? mdInner.text : text;
+  const textBody = md && mdView === "preview" && shownText !== null
+    ? <div className="art-text"><Markdown text={shownText} files={files} /></div>
+    : <pre className="art-text">{shownText ?? t(m.loading)}</pre>;
+  // the frame's page: the artifact's own, or a file of the folder that is not Markdown; `gone` says such a file cannot be read
+  const frameSrc = renewing ? null : url && inner ? rootOf(url) + inner.path : url;
+  const gone = mdInner ? null : (inner?.text ?? null);
 
   return (
     <div className={props.page ? "art-body page" : "art-body"}>
       {!props.page && (
         <div className="art-meta hint">
-          <span className="mono" title={a.source}>{a.source}</span>
+          <span className="mono" title={named.source}>{named.source}</span>
+          {inner && (
+            <button className="ghost" onClick={() => openInner(null)}>
+              {t(m.backToList)}
+            </button>
+          )}
           {md && <MdViewToggle />}
           {/* the file's own text even while a .md shows its preview */}
-          {(copy === "url" || (copy === "content" && readOk)) && <CopyButton text={() => (copy === "url" ? a.source : (text ?? ""))} onError={setErr} />}
+          {(mdInner?.ok || copy === "url" || (copy === "content" && readOk)) && <CopyButton text={() => (copy === "url" ? a.source : (shownText ?? ""))} onError={setErr} />}
           {a.kind !== "url" && how !== "external" && url && !frameUnavailable(readStatus) && (
             <button className="art-full-open" onClick={openFull}>
               {t(m.fullScreen)}
@@ -409,32 +503,41 @@ export function ArtifactBody(props: { a: Artifact; shown: boolean; onRefreshed: 
           <p className="muted">{t(m.externalNote)}</p>
         </div>
       )}
-      {a.kind !== "url" && how === "frame" && url && !full && !frameUnavailable(readStatus) && <iframe ref={inlineFrame} className="art-frame" title={a.title} sandbox="allow-scripts" src={url} />}
+      {a.kind !== "url" && how === "frame" && !mdInner && gone === null && frameSrc && !full && !frameUnavailable(readStatus) && <iframe key={inner?.path} ref={inlineFrame} className="art-frame" title={named.title} sandbox="allow-scripts" src={frameSrc} />}
       {a.kind !== "url" && how === "frame" && frameUnavailable(readStatus) && <div className="muted">{t(m.cannotRead, { status: readStatus! })}</div>}
+      {a.kind !== "url" && gone !== null && <div className="muted">{gone}</div>}
       {a.kind !== "url" && how === "image" && url && <img className="art-image" alt={a.title} src={url} />}
-      {a.kind !== "url" && how === "text" && textBody}
+      {a.kind !== "url" && (how === "text" || mdInner) && textBody}
       {full && url && (
         <div className="art-full" role="dialog" aria-modal="true" aria-label={t(m.fullLabel, { title: a.title })}>
           <div className="art-full-bar">
             <button onClick={closeFull} autoFocus>
               {t(m.back)}
             </button>
-            <span className="art-full-title" title={a.source}>
-              {a.title}
+            <span className="art-full-title" title={named.source}>
+              {named.title}
             </span>
+            {inner && (
+              <button className="ghost" onClick={() => openInner(null)}>
+                {t(m.backToList)}
+              </button>
+            )}
             {md && <MdViewToggle />}
             <button className="ghost" onClick={() => openFresh(false)}>
               {t(m.newTab)}
             </button>
           </div>
           {how === "frame" && frameUnavailable(readStatus) && <div className="muted">{t(m.cannotRead, { status: readStatus! })}</div>}
-          {how === "frame" && !frameUnavailable(readStatus) && <iframe ref={fullFrame} className="art-frame" title={a.title} sandbox="allow-scripts" src={url} />}
+          {how === "frame" && !mdInner && gone === null && !frameUnavailable(readStatus) && (frameSrc
+            ? <iframe key={inner?.path} ref={fullFrame} className="art-frame" title={named.title} sandbox="allow-scripts" src={frameSrc} />
+            : <pre className="art-text">{t(m.loading)}</pre>)}
+          {gone !== null && <div className="muted">{gone}</div>}
           {how === "image" && (
             <div>
               <img className="art-image" alt={a.title} src={url} />
             </div>
           )}
-          {how === "text" && textBody}
+          {(how === "text" || mdInner) && textBody}
         </div>
       )}
       {ask && <ScratchConfirm title={a.title} req={ask.req} answer={ask.answer} />}

@@ -59,14 +59,28 @@ file, 50 MB and 1000 files per folder; over is 413 and nothing is kept. Any fold
 | `image/*` | `<img>` |
 | `text/*`, JSON, YAML, XML | text, fetched and shown in `<pre>`. `text/markdown` also gets a `プレビュー` / `テキスト` switch (`isMarkdown`; the same value as the conversation tab's, kept in the browser): the preview renders it as React elements — raw HTML stays text, images become links, only http(s) and mailto links are clickable |
 | a folder with no page (`entry` NULL) | the listing page (below), served at `/artifacts/<key>/` |
+| a `.md` file of a folder, opened from that listing | the same preview, `テキスト` and `コピー` as a `text/markdown` file on its own, drawn by the screen (below) |
 | a URL, PDF, anything else | a new browser tab (a URL) / a new tab and a download link |
+
+A Markdown file of a folder is drawn by the screen with the same parts as a lone one. The frame is opaque, so a press on a
+Markdown row of the listing only asks: the listing's one fixed script posts `{ type: "switchboard-open-file", path }` (the
+row's address) to the screen, which hears it from the shown artifact's own frame only, takes a `.md` path inside the
+folder (`folderPath` in `apps/web/src/artifacts.ts`), reads `/artifacts/<key>/<path>` and puts `← 一覧` on the bar; while a
+file is open, the bar's path is the folder's plus the file's, and the full-screen title is the file's path in the folder. Opening
+a file, and `← 一覧`, each add a history entry (`sbArtifactFile`, the artifact's id and the path): back and forward move between
+the files and the listing, and the same file is shown after `取り直す` or after another artifact of the Task was looked at. A key
+older than 30 minutes is renewed before the listing or a file is loaded again. In the
+text drawn this way, a relative link to another file of the folder opens it in place (a file that is not Markdown in the
+frame) and a relative image is shown; an address that leaves the folder stays text, and `http(s)` and `mailto` links open
+as in any preview. `新しいタブ` on the full-screen bar opens the open file itself, so Markdown is its text there. A page of a
+folder (`index.html`) posts nothing: its links to Markdown show the text, as does the listing opened on its own.
 
 The bar's `ダウンロード` saves a file the tab shows as its stored copy, and a folder as one zip of its copy (`?download=zip`, below).
 
 The listing of a folder with no page is one HTML document built by `listingPage` in `packages/core/src/artifacts.ts` when
 `GET /artifacts/<key>/` is asked, from the files of the copy (`ArtifactStore.listing`: name order, symlinks skipped, as the copy was
 made). Its head says `N ファイル · <total size>`; each file is a row with a link (each path segment percent-encoded) and its size,
-and images are also shown below in a grid of lazy `<img>`. Names and the title are escaped as HTML and the page has no script. A file
+and images are also shown below in a grid of lazy `<img>`. Names and the title are escaped as HTML; the page's one script is the fixed one above. A file
 inside a folder is served as its own type when a browser shows that type in the frame (text, images, media, fonts, JSON, XML, PDF);
 a file of another type (one nobody knows, or YAML) whose first 4096 bytes hold no NUL is `text/plain; charset=utf-8`
 (`servedMime`), so a script or a config reads in the frame. A file that is neither a known type nor text is a name and a size without a link:
@@ -74,8 +88,8 @@ the frame's `sandbox` does not allow downloads and that is not widened. A lone f
 
 A frame, an image or text also has `全画面` (added 2026-10-18): the same content over the whole screen (`position: fixed`, same
 `sandbox`), with a bar on top — ← `戻る`, the title, `新しいタブ`. Three ways back to the Task screen: `戻る`, Esc (while the focus is not inside the report — its keys stay in its opaque frame), and the
-browser's / phone's back (opening pushes a history entry; a link inside the report adds its own, so back first moves
-inside the report).
+browser's / phone's back (opening pushes a history entry; a link inside the report adds its own, and so does a file of a
+folder, so back first moves inside the report).
 
 ## Safety: a page that runs has no rights on the UI's origin
 

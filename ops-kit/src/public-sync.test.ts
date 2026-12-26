@@ -908,6 +908,25 @@ describe("public-sync", () => {
     expect(() => sync({ ...opts({ exclude: ex }), dryRun: true }, run)).toThrow(words);
   });
 
+  test("check and the sync stop on a line that says when the user said something, with the file and the line", () => {
+    const ex = ["docs/design/secret.md", "private/"];
+    const checked = () => check({ ...opts({ exclude: ex }), source: "HEAD" }, run);
+    // the examples are joined here so that this file, which is published, holds none itself
+    const day = ["2026", "01", "02"].join("-");
+    const ja = `（${day} の利用者` + "の指摘）";
+    write("docs/design/secret.md", `secret${ja}\n`);
+    write("private/notes.md", `- a rule${ja}\n`);
+    write("README.md", `# App\n\nReleased on ${day}. The user's decision is recorded by the app.\n\n公開は ${day}。利用者の回答はアプリが記録する。\n`);
+    commit("docs: dates and users, apart");
+    expect(checked()).toMatch(/^public check: ok/);
+    write("CLAUDE.md", `# Rules\n\n- keep it short${ja}\n- 閉じる（利用者の回答 A、${day}。\n- fine\n| ${day} | a column or two in between, so the two are far apart | （利用者` + "の指摘: x） |\n" + `- ${day} / 利用者が画面を見て、問題なしと答えた\n- ${day} / 利用者が Task の会話で報告を確認した\n`);
+    write("src/a.ts", `// The owner said on ${day} that the number stays.\nexport const reason = "kept (owner decision, ${day})";\n// kept as it was (${day}, the owner's words)\n// the user's instructions (${day})\n`);
+    commit("docs: who said what and when");
+    const words = `a file says when the user said something (the public copy must not carry who said what and when: keep the rule, drop the date and the speaker):\nCLAUDE.md:3\nCLAUDE.md:4\nCLAUDE.md:6\nCLAUDE.md:7\nCLAUDE.md:8\nsrc/a.ts:1\nsrc/a.ts:2\nsrc/a.ts:3\nsrc/a.ts:4`;
+    expect(() => checked()).toThrow(words);
+    expect(() => sync({ ...opts({ exclude: ex }), dryRun: true }, run)).toThrow(words);
+  });
+
   test("not a reference: a longer path, a directory itself, a file that is not Markdown, ops.config.json", () => {
     const ex = [".github/workflows/host.yml", "docs/design/secret.md", "private/"];
     write("docs/design/secret.md", "secret\n");

@@ -1241,11 +1241,12 @@ test("skills: a PBI that raises or lowers a review rule carries the rounds table
   expect(owned).toContain("往復の表");
 });
 
-test("skills: the user's mark is written down and instruction files are no gate reason (利用者の決まりの印)", () => {
+test("skills: a rule line does not say who said it and when, and instruction files are no gate reason", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
   const rules = read("issue-workflow");
-  expect(rules).toContain("括弧の中に `YYYY-MM-DD の利用者の指摘|決定|指示`（この形だけ）");
-  expect(rules).toContain("利用者の文を引けない行（エージェントが足した決まり）には付けない");
+  expect(rules).toContain("**出どころは決まりの行に書かない**");
+  expect(rules).toContain("出どころは要望 Issue の `## 出典` に残る");
+  expect(rules).not.toContain("利用者の決まりの印");
   // the gate no longer stops for instruction files, so no skill tells to split them or lists them as a reason
   expect(rules).not.toContain("`instructions` の理由");
   expect(read("pbi-to-tasks")).not.toContain("`[分ける]`");
@@ -1322,8 +1323,8 @@ test("skills: the owner's own rules, the tool-read labels and the stop condition
   const has = (name: string, words: string[]) => words.map((word) => ({ name, word, says: read(name).includes(word) }));
   const wanted = [
     ...has("request-to-backlog", ["自動か手動かが書かれていない要望は、自動の側に読む**（利用者の方針: 開発を自動化できるところは自動化する）", "同じ矛盾で `## 判断待ち` を出し直さない"]),
-    ...has("pbi-complete", ["（利用者の回答 A、2026-11-20。", "切れたら上へ進まない）", "dry-run のために一時タグを作らない"]),
-    ...has("public-release-gate", ["モデルは利用者の指定（2026-10-17", "変えるのは利用者の指定でこのファイルを直す（設定は足さない）", "find \"$W/claude/tree\" -name .git", "git ls-tree -r --name-only \"$T\"", "| ブラウザに残るデータ |", "| 公開側の CI が確かめる範囲 |"]),
+    ...has("pbi-complete", ["切れたら上へ進まない）", "dry-run のために一時タグを作らない"]),
+    ...has("public-release-gate", ["モデルは決めてある（Claude Code は", "変えるのは利用者の指定でこのファイルを直す（設定は足さない）", "find \"$W/claude/tree\" -name .git", "git ls-tree -r --name-only \"$T\"", "| ブラウザに残るデータ |", "| 公開側の CI が確かめる範囲 |"]),
     ...has("issue-workflow", ["**確かめてから言う**", "実行環境の権限で止められたときは、その事実と要る許可を書く", "そのサービスの脆弱性と要る最小権限を調べて", "「古い前提を持つ既存の箇所」の行と続く字下げか `-` `*` 行"]),
     ...has("pbi-to-tasks", ["`古い前提を持つ既存の箇所:` の行"]),
   ];

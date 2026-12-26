@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { BacklogIssuePage } from "@switchboard/protocol";
-import { childTaskRows } from "./childTasks.ts";
+import { childStatus, childTaskRows } from "./childTasks.ts";
 import { ChildTasks } from "./components/ChildTasks.tsx";
 
 const PBI = "https://github.com/o/r/issues/7967";
@@ -12,7 +12,7 @@ const CHILDREN: BacklogIssuePage["children"] = [
   { number: 13, title: "三つ目", state: "OPEN", status: "Backlog", pulls: [], changes: [] },
 ];
 
-test("childTaskRows: one row per child, the Status or the state, the PR's state word and its GitHub link", () => {
+test("childTaskRows: one row per child, its state word, the PR's state word and its GitHub link", () => {
   const rows = childTaskRows(CHILDREN, PBI);
   expect(rows.map((r) => [r.number, r.title, r.status])).toEqual([
     [11, "一つ目", "In progress"],
@@ -25,6 +25,16 @@ test("childTaskRows: one row per child, the Status or the state, the PR's state 
     ["閉じた", "https://github.com/o/r/pull/42"],
   ]);
   expect(rows[2].pulls).toEqual([]);
+});
+
+test("childStatus: open / closed decides whether a child is done, the Status only how far an open one is", () => {
+  expect([
+    childStatus({ state: "CLOSED", status: "In progress" }),
+    childStatus({ state: "CLOSED", status: "Done" }),
+    childStatus({ state: "CLOSED", status: null }),
+    childStatus({ state: "OPEN", status: "Done" }),
+    childStatus({ state: "OPEN", status: "In progress" }),
+  ]).toEqual(["CLOSED", "Done", "CLOSED", "OPEN", "In progress"]);
 });
 
 test("childTaskRows: a PBI with no URL gives the PRs no link, only the number and the state's word", () => {

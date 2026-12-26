@@ -19,7 +19,9 @@
   a { color: inherit; }
   input { display: block; width: 100%; box-sizing: border-box; min-height: 40px; margin: 4px 0 8px; font-size: 16px; }
   #passkeys { list-style: none; padding: 0; margin: 8px 0; }
-  #passkeys li { padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+  summary { cursor: pointer; font-weight: 600; min-height: 48px; line-height: 48px; }
+  #passkeys li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; align-items: center; overflow-wrap: anywhere; padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+  button.del { grid-column: 2; grid-row: 1 / span 2; width: auto; min-height: 36px; margin: 0; padding: 0 12px; font-size: 14px; font-weight: 500; color: #c0392b; border-color: color-mix(in srgb, #c0392b 50%, transparent); }
   #deviceUrl { display: block; word-break: break-all; font-size: 14px; margin: 4px 0; user-select: all; }
   [hidden] { display: none !important; }
 </style>
@@ -51,15 +53,17 @@
   <div><a id="cBack" href="/" hidden>Switchboard に戻る</a></div>
 </div>
 <div class="card" id="devices" hidden>
-  <strong>登録済みのパスキー</strong>
-  <ul id="passkeys"></ul>
-  <button id="addDevice">別の端末を追加</button>
-  <div id="deviceLink" class="dim" hidden>
-    新しい端末でこのリンクを開き、その端末のパスキーを登録してください（1 回だけ、<span id="deviceExpires"></span> まで）:
-    <code id="deviceUrl"></code>
-    <button id="copyLink">コピー</button>
-  </div>
-  <div class="dim">追加と削除の前に、この端末のパスキーで確かめます。消したパスキーの端末は、この画面ではすぐ、Switchboard の画面と救援画面でも 5 分以内に入れなくなります。</div>
+  <details id="devicesFold">
+    <summary>登録済みのパスキー（<span id="deviceCount"></span>）</summary>
+    <ul id="passkeys"></ul>
+    <button id="addDevice">別の端末を追加</button>
+    <div id="deviceLink" class="dim" hidden>
+      新しい端末でこのリンクを開き、その端末のパスキーを登録してください（1 回だけ、<span id="deviceExpires"></span> まで）:
+      <code id="deviceUrl"></code>
+      <button id="copyLink">コピー</button>
+    </div>
+    <div class="dim">追加と削除の前に、この端末のパスキーで確かめます。消したパスキーの端末は、この画面ではすぐ、Switchboard の画面と救援画面でも 5 分以内に入れなくなります。</div>
+  </details>
   <div><a id="dBack" href="/" hidden>Switchboard に戻る</a></div>
 </div>
 <div class="dim" id="expiry" hidden></div>
@@ -337,6 +341,7 @@ function passkeyRow(p) {
   dates.textContent = `登録 ${when(p.created)} / 最後に使った ${p.lastUsed ? when(p.lastUsed) : "—"}`;
   const del = document.createElement("button");
   del.textContent = "削除";
+  del.className = "del";
   del.onclick = () => removePasskey(p);
   li.append(text, dates, del);
   return li;
@@ -346,6 +351,7 @@ async function loadDevices() {
   try {
     const { passkeys } = await api("passkeys");
     $("passkeys").replaceChildren(...passkeys.map(passkeyRow));
+    $("deviceCount").textContent = String(passkeys.length);
     $("devices").hidden = false;
   } catch { $("devices").hidden = true; }
 }
@@ -398,6 +404,7 @@ async function render(note) {
   // stuck host keeps its controls (start / stop / 作り直す)
   // #devices likewise opens the passkey list
   const stay = stays();
+  $("devicesFold").open = stay === "devices"; // folded on every load, so 削除 is not beside 起動する
   if (stay) {
     const link = $(stay === "countries" ? "cBack" : "dBack");
     link.hidden = false;

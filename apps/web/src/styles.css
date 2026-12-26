@@ -290,6 +290,7 @@ select.model-select { max-width: 100%; min-width: 0; font-size: 12px; }
 .md th, .md td { border: 1px solid var(--line); padding: 3px 8px; vertical-align: top; overflow-wrap: normal; }
 .md th { background: var(--bg2); font-weight: 600; text-align: left; }
 .md a { color: var(--acc); }
+.md img { max-width: 100%; }
 .md-view { display: inline-flex; gap: 2px; }
 .md-view button { padding: 3px 8px; }
 .md-view button.on { background: var(--sel); color: var(--ink); }
@@ -469,7 +470,7 @@ button.copy { font: 400 10px/1.4 var(--mono); padding: 2px 6px; }
 .art-open { display: flex; gap: 8px; align-items: center; }
 /* 全画面: above everything on the Task screen, below the passkey check (.recent-check) */
 .art-full { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--panel); }
-.art-full-bar { display: flex; gap: 8px; padding: 6px 8px; }
+.art-full-bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 8px; }
 .art-full > :last-child { flex: 1; width: 100%; overflow: auto; border: 0; }
 .terminal-pane { flex: 1; min-height: 0; display: flex; }
 /* On the Task screen the sections under the tabs (the stop list, …) share the column: a floor of its own keeps the terminal
@@ -929,6 +930,9 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
   .composer { flex-wrap: wrap; }
   .composer .dropzone { flex: 1 0 100%; }
   .composer button, .art-full-bar button { min-height: 44px; }
+  /* 全画面's bar stays on one row on a phone: 戻る, the title, the switch and 新しいタブ (and ← 一覧 in a folder report) */
+  .art-full-bar { gap: 2px; padding-left: 4px; padding-right: 4px; font-size: 12px; }
+  .art-full-bar button { padding-left: 4px; padding-right: 4px; }
   .composer button.pri { flex: 1; }
   .composer textarea { font-size: 16px; } /* under 16px iOS Safari zooms the page in when the box takes focus */
   /* The Brief: 詳細 in the task's head lays it over the screen below the tabs, 閉じる at its top goes back. */

@@ -172,9 +172,9 @@ describe("safety", () => {
     expect(safeHref("db.ts:12")).toBeNull();
     // The image syntax is a link to the image (alt as the text), never an image.
     expect(parseInline("![shot](https://x.test/a.png) ![](https://x.test/b.png)")).toEqual([
-      { t: "link", url: "https://x.test/a.png", children: [txt("shot")] },
+      { t: "link", url: "https://x.test/a.png", alt: "shot", children: [txt("shot")] },
       txt(" "),
-      { t: "link", url: "https://x.test/b.png", children: [txt("https://x.test/b.png")] },
+      { t: "link", url: "https://x.test/b.png", alt: "", children: [txt("https://x.test/b.png")] },
     ]);
     const out = html("[x](javascript:alert(1)) ![i](https://x.test/a.png)");
     expect(out).not.toContain("javascript:");
@@ -197,4 +197,64 @@ test("deep nesting stops at a cap instead of running out of stack", () => {
     for (let b: MdBlock | undefined = blocks[0]; b && (b.t === "list" || b.t === "quote"); depth++) b = b.t === "list" ? b.items[0]![0] : b.blocks[0];
     expect(depth).toBe(MAX_DEPTH);
   }
+});
+
+test("long runs of spaces, and backtick runs of many lengths, parse in linear time", () => {
+  const runs = Array.from({ length: 1440 }, (_, k) => "`".repeat(k + 1)).join(" ");
+  const gap = " ".repeat(40_000);
+  for (const [name, src] of [
+    ["heading", `# a${gap}b`],
+    ["heading's closing marks", `# a${gap}#b`],
+    ["before a newline", `a${gap}b\nc`],
+    ["link target", `[x](a${gap}b)`],
+    ["backtick runs", runs],
+    ["list item with a line separator", `- ${gap}\u2028`],
+  ] as const) {
+    const t = performance.now();
+    parseMarkdown(src);
+    expect(performance.now() - t, name).toBeLessThan(500);
+  }
+});
+
+test("a heading's closing marks and a link's title are dropped", () => {
+  const text = (src: string) => JSON.stringify(parseMarkdown(src));
+  expect(text("# a  ##  ")).toBe(text("# a"));
+  expect(text("# a#")).toContain('"a#"');
+  expect(text("# #")).toBe(text("#"));
+  expect(text("#a")).toContain('"paragraph"');
+  expect(text(`[x](u  "t t")`)).toBe(text("[x](u)"));
+  expect(text("[x](u 't')")).toBe(text("[x](u)"));
+  expect(text(`[x](u"t")`)).toContain('u\\"t\\"');
+});
+
+test("short rows under a very wide header do not grow the table to columns times rows", () => {
+  const [table] = parseMarkdown(`${"a|".repeat(1000)}\n${"-|".repeat(1000)}\n${"|\n".repeat(3000)}`);
+  if (table?.t !== "table") throw new Error("not a table");
+  expect(table.rows).toHaveLength(3000);
+  expect(table.rows[0]).toHaveLength(1000);
+  expect(table.rows.reduce((n, r) => n + r.length, 0)).toBeLessThan(100_000);
+});
+
+describe("the files beside a Markdown file of a folder report", () => {
+  const opened: string[] = [];
+  const files = { src: (u: string) => (u.startsWith("in/") ? `/root/${u}` : null), open: (u: string) => (u.startsWith("in/") ? () => void opened.push(u) : null) };
+  // (the static renderer puts a preload link before the body for an image; the screen draws none)
+  const drawn = (text: string) => renderToStaticMarkup(createElement(Markdown, { text, files })).replace(/<link [^>]*>/g, "");
+
+  test("a relative link is a link of the screen and a relative image is shown, in any block", () => {
+    expect(drawn("[a](in/a.md) ![fig](in/b.png)")).toBe('<div class="md"><p><a href="/root/in/a.md">a</a> <img src="/root/in/b.png" alt="fig"/></p></div>');
+    for (const src of ["# [a](in/a.md)", "- **[a](in/a.md)**", "> *[a](in/a.md)*", "| [a](in/a.md) |\n|---|", "| h |\n|---|\n| [a](in/a.md) |", "[![i](x.png) [a](in/a.md)"])
+      expect(drawn(src), src).toContain('href="/root/in/a.md"');
+  });
+
+  test("an address that is not a file of them stays text, and an outside link or image stays a link to a new tab", () => {
+    expect(drawn("[a](../x) ![b](../y.png) [j](javascript:alert(1))")).toBe('<div class="md"><p><span>a</span> <span>b</span> <span>j</span></p></div>');
+    const outside = drawn("![fig](https://example.com/a.png)");
+    expect(outside).not.toContain("<img");
+    expect(outside).toContain('href="https://example.com/a.png" target="_blank"');
+  });
+
+  test("without them a relative link and image are text, as before", () => {
+    expect(html("[a](in/a.md) ![fig](in/b.png)")).toBe('<div class="md"><p><span>a</span> <span>fig</span></p></div>');
+  });
 });

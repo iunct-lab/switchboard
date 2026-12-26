@@ -57,10 +57,26 @@ export function taskOf(prMd: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** The number a head branch names (`sb/<N>-…`, a bundle's `sb/bundle-<N>-…`), by the same rule the app uses to find a pull request's PBI. */
+export function branchIssueOf(headRefName: string): number | null {
+  const m = /^sb\/(?:bundle-)?(\d+)-/.exec(headRefName);
+  return m ? Number(m[1]) : null;
+}
+
+/** Whether the `labels:` line of a `backlog view` output carries `label`. */
+function hasLabel(md: string, label: string): boolean {
+  const labels = md.split("\n").find((l) => l.startsWith("labels:"));
+  return labels !== undefined && labels.split(/[\s,]+/).includes(label);
+}
+
 /** Whether a `backlog view` output is a PBI: its `labels:` line carries `type:pbi`. */
 export function isPbiView(md: string): boolean {
-  const labels = md.split("\n").find((l) => l.startsWith("labels:"));
-  return labels !== undefined && labels.split(/[\s,]+/).includes("type:pbi");
+  return hasLabel(md, "type:pbi");
+}
+
+/** Whether a `backlog view` output is a Task: its `labels:` line carries `type:task`. */
+export function isTaskView(md: string): boolean {
+  return hasLabel(md, "type:task");
 }
 
 /** The first `#N` under `## 親 PBI`. */
@@ -121,8 +137,7 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
     url: string;
   };
   const prMd = `# PR #${info.number} ${info.title}\n${info.url}\n\n${info.body}\n`;
-  // null: the pull request names no Task (one a schedule or a script opened). Its material is made all the same; the reviewer judges the intent by pr.md
-  const task = taskOf(prMd);
+  const marked = taskOf(prMd);
 
   rmSync(out, { recursive: true, force: true });
   await io.gh(["repo", "clone", o.repo, out, "--", "-q", "--branch", info.headRefName]);
@@ -142,15 +157,35 @@ export async function prepareReview(io: PrepIo, o: PrepOptions): Promise<void> {
   const put = (name: string, text: string) => writeFileSync(join(m, name), text);
   put("pr.md", prMd);
   put("diff.patch", await io.gh(["pr", "diff", n, "-R", o.repo]));
+  let task = marked;
+  // the view of `task` when the branch name already had it read, so the issue is not read twice
+  let branchMd: string | null = null;
+  const fromBranch = marked === null ? branchIssueOf(info.headRefName) : null;
+  // why the branch's number gave nothing to read, when a reviewer should know it (a failed read may be a Task that is missing here)
+  let unread = "";
+  if (fromBranch !== null) {
+    const md = await io.view(fromBranch).catch((e: unknown) => {
+      unread = `The branch name points at #${fromBranch}, which could not be read (${(e instanceof Error ? e.message : String(e)).split("\n")[0]}).`;
+      return "";
+    });
+    // any other issue (a request, say) is not what the pull request carries out
+    if (isTaskView(md) && parentOf(md) === null) unread = `The branch name points at Task #${fromBranch}, which has no parent PBI.`;
+    else if (isTaskView(md) || isPbiView(md)) {
+      task = fromBranch;
+      branchMd = md;
+      notes.push(`task: #${fromBranch}, read from the branch name (the description names none)`);
+    }
+  }
   let pbiMd: string | null = null;
+  // null: neither the description nor the branch names a Task or a PBI (a pull request a schedule or a script opened). Its material is made all the same; the reviewer judges the intent by pr.md
   if (task === null) {
     // the prompt names both files, so each holds a line that says why it is empty
-    const none = "This pull request names no Task (no `Closes #N`, `Refs #N` or `Backlog-Task: N` in its description), so there is no Task and no PBI to read. Judge its intent by `pr.md`.\n";
+    const none = "This pull request names no Task (no `Closes #N`, `Refs #N` or `Backlog-Task: N` in its description, and its branch name gives no Task or PBI to read), so there is no Task and no PBI to read. Judge its intent by `pr.md`.\n" + (unread && `${unread}\n`);
     put("task.md", none);
     put("pbi.md", none);
-    notes.push("task: none (the pull request names no Task)");
+    notes.push(`task: none (the pull request names no Task)${unread && `. ${unread}`}`);
   } else {
-    const taskMd = await io.view(task);
+    const taskMd = branchMd ?? (await io.view(task));
     if (isPbiView(taskMd)) {
       // the pull request names a PBI itself (a bundle of its Tasks in one PR): the PBI is the material, there is no Task
       put("task.md", `This pull request names PBI #${task} directly, not a Task. Read the PBI in \`pbi.md\`.\n`);

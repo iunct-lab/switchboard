@@ -5,19 +5,19 @@
     {
       "name": "lightningcss",
       "license": "MPL-2.0",
-      "reason": "A build-time dependency of vite 8 only: it is not in the output bundle or any distributed file, and we do not modify it (owner decision, 2026-11-07).",
+      "reason": "A build-time dependency of vite 8 only: it is not in the output bundle or any distributed file, and we do not modify it (decided 2026-11-07).",
       "until": "2027-05-07"
     },
     {
       "name": "lightningcss-linux-arm64-gnu",
       "license": "MPL-2.0",
-      "reason": "A build-time dependency of vite 8 only: it is not in the output bundle or any distributed file, and we do not modify it (owner decision, 2026-11-07).",
+      "reason": "A build-time dependency of vite 8 only: it is not in the output bundle or any distributed file, and we do not modify it (decided 2026-11-07).",
       "until": "2027-05-07"
     },
     {
       "name": "lightningcss-linux-x64-gnu",
       "license": "MPL-2.0",
-      "reason": "A build-time dependency of vite 8 only: it is not in the output bundle or any distributed file, and we do not modify it (owner decision, 2026-11-07).",
+      "reason": "A build-time dependency of vite 8 only: it is not in the output bundle or any distributed file, and we do not modify it (decided 2026-11-07).",
       "until": "2027-05-07"
     }
   ]

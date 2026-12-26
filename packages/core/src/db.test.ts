@@ -8,7 +8,7 @@ import { gunzipSync } from "node:zlib";
 import type { AgentEvent, BacklogIssueData, BacklogRepositoryKey, Task } from "@switchboard/protocol";
 import { InvalidTaskOutcomeError } from "./task-status.ts";
 import { abortOrphanedTasks, copyRoom, createdIssuesOf, createdPullsOf, Db, deferredOf, schemaLevel, DEFERRED_WORDS, eventsByPrefixSql, EVENTS_PAGE_MAX, issuesInText, needsMigration, scheduledIssuesSince, sizeClass, snapshotBeforeMigrate, type BacklogSnapshotEntry, type NewBacklogOperation } from "./db.ts";
-import { permissionEventsSql } from "./db/events.ts";
+import { FIRST_SAY_SQL, permissionEventsSql } from "./db/events.ts";
 import { MIGRATIONS } from "./db/migrations/index.ts";
 import { columnsOf } from "./db/migrate.ts";
 import { SCHEMA } from "./db/schema.ts";
@@ -539,6 +539,27 @@ test("listEventsTail / listEventsBefore: the last `limit` events, and the page b
   expect(seqs(db.listEventsBefore("t_ev", 101, 200))).toEqual(range(1, 100));
   expect(db.listEventsBefore("t_ev", 1, 200)).toEqual([]);
   expect(db.listEventsTail("t_nope", 200)).toEqual([]);
+  db.close();
+});
+
+test("instructionEvents: the events up to the first user message with text, at most 50, read through events_user_say", () => {
+  const db = new Db(join(dir, "instruction.db"));
+  for (const id of ["t_in", "t_far", "t_none"]) db.sqlite.query("INSERT INTO tasks (id, title, runner, cwd, scope, status, origin, shadow_stopped, outcome, created_at, updated_at, status_at) VALUES (?, 't', 'claude', '/work/app', '[]', 'done', 'switchboard', 0, 'finished', 1, 1, 1)").run(id);
+  const say = (id: string, text: string, role: "user" | "assistant" = "user") => db.appendEvent(id, { t: "message.delta", role, text });
+  db.appendEvent("t_in", { t: "attachment", id: "a", name: "a.png", mime: "image/png", size: 1 });
+  say("t_in", "");
+  say("t_in", "読みます", "assistant");
+  say("t_in", "最初の依頼");
+  say("t_in", "テストも直して");
+  expect(db.instructionEvents("t_in").map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+  for (let i = 0; i < 60; i++) db.appendEvent("t_far", { t: "status", text: `${i}` });
+  say("t_far", "依頼");
+  const far = db.instructionEvents("t_far").map((e) => e.seq);
+  expect([far.length, far[0], far.at(-1)]).toEqual([50, 12, 61]);
+  say("t_none", "ok", "assistant");
+  expect(db.instructionEvents("t_none")).toEqual([]);
+  const plan = (db.sqlite.query(`EXPLAIN QUERY PLAN ${FIRST_SAY_SQL}`).all("t_in") as Array<{ detail: string }>).map((p) => p.detail).join("\n");
+  expect(plan).toContain("INDEX events_user_say");
   db.close();
 });
 
@@ -1977,8 +1998,8 @@ test("noteAccount: the account an adapter names on a report is this machine's fr
 test("ledgerSummary: quota rows carry a short account name, never the stored one whole; spend splits by machine and still sums", () => {
   const db = new Db(join(dir, "switchboard.db"), accounts({ claude: "aaaaaaaaaaaaaaaa" }));
   const now = Date.parse("2026-11-10T03:00:00Z");
-  db.upsertQuota("claude", "five_hour", 0.2, 100, now);
-  db.upsertQuota("claude", "five_hour", 0.9, 200, now, "bbbbbbbbbbbbbbbb");
+  db.upsertQuota("claude", "five_hour", 0.2, 0, now);
+  db.upsertQuota("claude", "five_hour", 0.9, 0, now, "bbbbbbbbbbbbbbbb");
   const row = (taskId: string, ts: number, costUsd: number, billedUsd = 0) => ({ session: null, taskId, runner: "claude" as const, model: null, inputTokens: 1, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd, billedUsd, billing: billedUsd > 0 ? "console" as const : "claude.ai" as const, source: "reported", ts });
   db.insertTask(machineTask("t-here", null) as never);
   db.insertLedger(row("t-here", now - 1000, 2, 1));

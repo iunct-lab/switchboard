@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appRequestDraft, appRequestOf, artifactsLabel, copyKind, frameUnavailable, isMarkdown, pickArtifact, viewOf, downloadOf } from "./artifacts.ts";
+import { appRequestDraft, appRequestOf, artifactsLabel, copyKind, frameUnavailable, isMarkdown, pickArtifact, viewOf, downloadOf, folderPath, isMarkdownPath, openFileName, openFileOfState } from "./artifacts.ts";
 
 const f = (mime: string, kind: "file" | "dir" | "url" = "file") => viewOf({ kind, mime });
 
@@ -72,4 +72,41 @@ test("downloadOf: a file the screen opens as itself, a folder as a zip, nothing 
   expect([d("text/html", "dir"), d("application/octet-stream", "dir")]).toEqual(["zip", "zip"]);
   expect([d("application/pdf"), d("application/octet-stream")]).toEqual([null, null]);
   expect([d("text/html", "url"), d("text/plain", "url")]).toEqual([null, null]);
+});
+
+test("folderPath: a relative address of a file of the folder is resolved from the file it is written in", () => {
+  expect(folderPath("b.md", "")).toBe("b.md");
+  expect(folderPath("./b.md#part", "a.md")).toBe("b.md");
+  expect(folderPath("b.md?x=1", "sub/a.md")).toBe("sub/b.md");
+  expect(folderPath("../a.md", "sub/b.md")).toBe("a.md");
+  expect(folderPath("%E8%A3%9C.md", "")).toBe("%E8%A3%9C.md");
+  expect(folderPath("補 足.md", "")).toBe("%E8%A3%9C%20%E8%B6%B3.md");
+});
+
+test("folderPath: nothing outside the folder, and nothing that is not a relative address of a file", () => {
+  for (const url of [
+    "../x", "../../api/tasks", "%2e%2e/x", "%2E%2E/%2e%2e/api/tasks", "sub/../../x", "..\\x", "..%2Fx", "..%2F..%2Fapi/tasks", "..%5Cx",
+    "/api/tasks", "//host/x", "\\\\host\\x", "#top",
+    "javascript:alert(1)", "http:x", "HTTPS:../x.png", "data:image/png;base64,AA", "mailto:dev@example.com", "https://example.com/a.md", " javascript:x",
+    "a\nb.md", "java\tscript:x", "", "   ", ".", "./", "sub/", "100%.md", ".//api/tasks",
+  ]) expect(folderPath(url, ""), JSON.stringify(url)).toBeNull();
+  expect(folderPath("../../x", "sub/a.md")).toBeNull();
+});
+
+test("isMarkdownPath: the extension the daemon serves as Markdown", () => {
+  expect([isMarkdownPath("a.md"), isMarkdownPath("sub/A.MD")]).toEqual([true, true]);
+  expect([isMarkdownPath("a.markdown"), isMarkdownPath("a.md.txt"), isMarkdownPath("md")]).toEqual([false, false, false]);
+});
+
+test("openFileName: the open file's decoded path, under the folder's own with one slash", () => {
+  expect(openFileName("/w/report", "sub/%E8%A3%9C%20%E8%B6%B3.md")).toEqual({ title: "sub/補 足.md", source: "/w/report/sub/補 足.md" });
+  expect(openFileName("/w/report/", "a.md").source).toBe("/w/report/a.md");
+});
+
+test("openFileOfState: the file a history entry of this artifact shows, and nothing else", () => {
+  const state = (path: unknown, id = "art_1") => ({ sbArtifactFull: "x", sbArtifactFile: { id, path } });
+  expect(openFileOfState(state("sub/%E8%A3%9C.md"), "art_1")).toBe("sub/%E8%A3%9C.md");
+  expect(openFileOfState(state("a:b.md"), "art_1")).toBe("a:b.md");
+  for (const other of [state("a.md", "art_2"), state(null), state(1), state("../a.md"), state("..%2Fa.md"), state("/api/tasks"), state(""), {}, { sbArtifactFile: null }, null, undefined, "a.md"])
+    expect(openFileOfState(other, "art_1"), JSON.stringify(other)).toBeNull();
 });
