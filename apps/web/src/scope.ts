@@ -3,6 +3,7 @@ import type { Ask, PendingApproval, Workspace } from "@switchboard/protocol";
 import { needsTotal, workspaceChips, workspaceKey } from "./asks.ts";
 import { t } from "./i18n.ts";
 import { app } from "./i18n/app.ts";
+import { stallAskOf } from "./queueStall.ts";
 import { shownWorkspaces } from "./workspaceList.ts";
 
 /** Which Workspace every screen shows: its id, or null for all of them. */
@@ -80,6 +81,12 @@ export const PickScope = createContext<{ ids: ReadonlySet<string>; pick: (worksp
 export const tasksInScope = <T extends { workspaceId: string | null }>(tasks: T[], scope: Scope): T[] => (scope === null ? tasks : tasks.filter((x) => x.workspaceId === scope));
 
 export const asksInScope = (asks: Ask[], scope: Scope): Ask[] => (scope === null ? asks : asks.filter((a) => workspaceKey(a) === scope));
+
+/**
+ * The stalled queue's notice while the scope is a Workspace, which `asksInScope` leaves out (the queue is every Workspace's,
+ * so the notice names none); null while the scope is all, where the notice is among the questions.
+ */
+export const stallOutsideScope = (asks: Ask[], scope: Scope): Ask | null => (scope === null ? null : stallAskOf(asks));
 
 /** The approvals of the scope's Tasks; one whose Task is not in the list is left out while the scope is a Workspace. */
 export function approvalsInScope(approvals: PendingApproval[], tasks: Array<{ id: string; workspaceId: string | null }>, scope: Scope): PendingApproval[] {

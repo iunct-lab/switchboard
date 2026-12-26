@@ -23,7 +23,7 @@ A title says little that the screen does not already show, so the answer carries
 
 - the aim: a PBI's `## ユーザーストーリー` or a Task's `## やること` (first paragraph), a request's `## 要望` (the words inside its fence), cut at 400 characters. The section's own words are shown, never rewritten or summarized;
 - the acceptance criteria, line by line with their checkbox state;
-- the child Tasks (sub-issues) with their state and the stored pull requests linked to them (the links the Backlog sync already stores: closing words such as `Closes #N`; a pull request that only says `Refs #N` is not listed, because its body is not stored);
+- the child Tasks with their state (the same list as the PBI's page: the sub-issues, then a numbered one the list does not hold yet; one that is not stored is left out) and the stored pull requests linked to them (the links the Backlog sync already stores: closing words such as `Closes #N`; a pull request that only says `Refs #N` is not listed, because its body is not stored);
 - when the stored Issue was last read.
 
 Each child is set against the record: the time the Task's `tool.call` summaries and messages first and last named it (the streamed pieces of one message are joined first, so a number split between two pieces is still one name). A name is `#N` (not inside a longer number or a word) or an Issue or pull request URL. Nothing else is matched, such as a branch naming rule, so it works the same in every registered repository. The open child named last is marked as the current one.

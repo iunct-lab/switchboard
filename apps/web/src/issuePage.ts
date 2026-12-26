@@ -14,7 +14,7 @@ export type IssueSections = {
   state: string[];
   /** `time`: the Task's run time so far (empty when no turn has run). */
   stageTasks: Array<{ id: string; label: string; status: string; time: string }>;
-  /** The page's children as they are (`ChildTasks` shows them; a child with no Status shows its state). */
+  /** The page's children as they are (`ChildTasks` shows them; `childStatus` gives its state word). */
   children: BacklogIssuePage["children"];
   /** The local changes that close this Issue, as rows: the number and the state's words (none for a PBI, or an Issue no change closes). */
   changes: Array<{ number: number; state: string }>;

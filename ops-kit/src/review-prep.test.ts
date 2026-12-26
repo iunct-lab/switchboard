@@ -10,10 +10,10 @@ import { designRulesOf, parentOf, prepareReview, requestOf, reviewPrompt, taskOf
 const SKILL = readFileSync(join(import.meta.dir, "../skills/cross-runner-review/SKILL.md"), "utf8");
 
 const PR_BODY = "Closes #50。\n\n## 古い前提を持つ既存の箇所\nなし（新しいコマンド）\n";
-const TASK_MD = "#50 Task\n\n## 親 PBI\n\n#40\n\n## やること\nx #99\n";
+const TASK_MD = "#50 Task\nlabels: type:task  milestone: -  parent: #40\n\n## 親 PBI\n\n#40\n\n## やること\nx #99\n";
 const PBI_MD = "#40 PBI\n\n## 元要望\n\n#30（本文）\n\n## スコープ外\nなし\n";
 
-function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: string; comments?: unknown[]; body?: string; view?: (n: number) => string } = {}) {
+function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: string; comments?: unknown[]; body?: string; head?: string; view?: (n: number) => string } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ops-kit.review-prep."));
   const out = join(root, "repo.review7");
   const calls: string[] = [];
@@ -29,7 +29,7 @@ function setup(opts: { install?: string | null; gate?: boolean; viewpoints?: str
       }
       if (a[0] === "pr" && a[1] === "diff") return "diff --git a/x b/x\n";
       if (a[0] === "pr" && a.includes("comments")) return JSON.stringify({ comments: opts.comments ?? [] });
-      if (a[0] === "pr") return JSON.stringify({ headRefName: "sb/50-x", baseRefName: "main", number: 7, title: "feat: x", body: opts.body ?? PR_BODY, url: "https://example.test/pr/7" });
+      if (a[0] === "pr") return JSON.stringify({ headRefName: opts.head ?? "sb/50-x", baseRefName: "main", number: 7, title: "feat: x", body: opts.body ?? PR_BODY, url: "https://example.test/pr/7" });
       if (a[0] === "api") return JSON.stringify([[]]);
       throw new Error(`unexpected gh ${a}`);
     },
@@ -161,7 +161,7 @@ describe("prepareReview", () => {
 
   test("a PR that names no Task still gets its material, with a note in place of the Task and the PBI", async () => {
     // the gate asks for viewpoints: with a Task the request behind its PBI would be read too
-    const s = setup({ gate: true, viewpoints: "## 観点: size\n", body: "raises a pin; made by a script" });
+    const s = setup({ gate: true, viewpoints: "## 観点: size\n", body: "raises a pin; made by a script", head: "host-pins/bump" });
     try {
       await s.run();
       expect(readdirSync(s.m).sort()).toEqual(["design-docs.txt", "design-rules.md", "diff.patch", "pbi.md", "pr.md", "prep.md", "prompt.md", "scope.md", "task.md", "viewpoints.md"]);
@@ -169,6 +169,77 @@ describe("prepareReview", () => {
       expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("task: none");
       // no issue is read: neither a Task, a PBI nor the request behind it
       expect(s.calls.filter((c) => c.startsWith("view "))).toEqual([]);
+    } finally {
+      rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("a PR with no mark reads the Task its branch names", async () => {
+    const s = setup({ gate: true, viewpoints: "## 観点: size\n", body: "no mark" });
+    try {
+      await s.run();
+      expect(readFileSync(join(s.m, "task.md"), "utf8")).toBe(TASK_MD);
+      expect(readFileSync(join(s.m, "pbi.md"), "utf8")).toBe(PBI_MD);
+      expect(readFileSync(join(s.m, "request.md"), "utf8")).toBe("#30 request");
+      expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("task: #50, read from the branch name (the description names none)");
+      // the Task is read once
+      expect(s.calls.filter((c) => c.startsWith("view "))).toEqual(["view 50", "view 40", "view 30"]);
+    } finally {
+      rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("a bundle branch with no mark reads its PBI", async () => {
+    const pbiView = "#40 PBI: x [OPEN]\nlabels: type:pbi  milestone: -  parent: -\n\n## 元要望\n\n#30（本文）\n";
+    const s = setup({ gate: true, body: "no mark", head: "sb/bundle-40-x", view: (n) => (n === 40 ? pbiView : `#${n} request`) });
+    try {
+      await s.run();
+      expect(readFileSync(join(s.m, "pbi.md"), "utf8")).toBe(pbiView);
+      expect(readFileSync(join(s.m, "task.md"), "utf8")).toContain("names PBI #40 directly, not a Task");
+      expect(readFileSync(join(s.m, "request.md"), "utf8")).toBe("#30 request");
+      expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("task: #40, read from the branch name");
+      expect(s.calls.filter((c) => c.startsWith("view "))).toEqual(["view 40", "view 30"]);
+    } finally {
+      rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("a branch that names an issue that is neither a Task nor a PBI leaves the PR with no Task", async () => {
+    const s = setup({ body: "no mark", head: "sb/30-x", view: () => "#30 request\nlabels: type:request  milestone: -  parent: -\n" });
+    try {
+      await s.run();
+      for (const f of ["task.md", "pbi.md"]) expect(readFileSync(join(s.m, f), "utf8")).toContain("names no Task");
+      expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain("task: none (the pull request names no Task)");
+      expect(s.calls.filter((c) => c.startsWith("view "))).toEqual(["view 30"]);
+    } finally {
+      rmSync(s.root, { recursive: true, force: true });
+    }
+  });
+
+  test("a branch whose issue cannot be read, or is a Task with no parent, leaves the PR with no Task and says why", async () => {
+    const unreadable = setup({ body: "no mark", head: "sb/999-x", view: () => { throw new Error("backlog view 999: not found\nmore"); } });
+    const orphan = setup({ body: "no mark", view: () => "#50 Task\nlabels: type:task  milestone: -  parent: -\n" });
+    try {
+      for (const [s, why] of [[unreadable, "#999, which could not be read (backlog view 999: not found)"], [orphan, "Task #50, which has no parent PBI"]] as const) {
+        await s.run();
+        for (const f of ["task.md", "pbi.md"]) expect(readFileSync(join(s.m, f), "utf8")).toContain(`names no Task`);
+        expect(readFileSync(join(s.m, "task.md"), "utf8")).toContain(why);
+        expect(readFileSync(join(s.m, "prep.md"), "utf8")).toContain(why);
+        expect(existsSync(join(s.m, "prompt.md"))).toBe(true);
+      }
+    } finally {
+      rmSync(unreadable.root, { recursive: true, force: true });
+      rmSync(orphan.root, { recursive: true, force: true });
+    }
+  });
+
+  test("the mark in the description wins over the number in the branch name", async () => {
+    const s = setup({ head: "sb/60-x" });
+    try {
+      await s.run();
+      expect(readFileSync(join(s.m, "task.md"), "utf8")).toBe(TASK_MD);
+      expect(readFileSync(join(s.m, "prep.md"), "utf8")).not.toContain("read from the branch name");
+      expect(s.calls.filter((c) => c.startsWith("view "))).toEqual(["view 50", "view 40"]);
     } finally {
       rmSync(s.root, { recursive: true, force: true });
     }

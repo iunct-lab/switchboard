@@ -130,6 +130,33 @@ describe("core daemon", () => {
     }
   });
 
+  test("instruction: a long task's detail holds the events up to its first request, the same on every kind of read", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-instruction-"));
+    const turn: AgentEvent[] = [{ t: "message.delta", role: "user", text: "最初の依頼" }];
+    for (let i = 0; i < 300; i++) turn.push({ t: "tool.call", id: `c${i}`, name: "Read", input: {}, summary: "Read" });
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter([...turn, { t: "session.end", status: "ok" }])], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const form = new FormData();
+      form.append("file", new File(["x"], "shot.png", { type: "image/png" }));
+      const [file] = await fetch(`${b}/api/attachments`, { method: "POST", body: form }).then(j);
+      const t = await fetch(`${b}/api/tasks`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: h, title: "long", prompt: "最初の依頼", runner: "claude", attachmentIds: [file.id] }) }).then(j);
+      const get = (q = "") => fetch(`${b}/api/tasks/${t.id}${q}`).then(j);
+      await waitFor(async () => (await get()).task.status === "done");
+      c.db.appendEvent(t.id, { t: "message.delta", role: "user", text: "テストも直して" });
+
+      const tail = await get();
+      expect(tail.events.some((e: { ev: AgentEvent }) => e.ev.t === "message.delta" && e.ev.text === "最初の依頼")).toBe(false); // out of the latest page
+      const said: Array<{ ev: AgentEvent }> = tail.instructionEvents;
+      expect(said.at(-1)!.ev).toMatchObject({ role: "user", text: "最初の依頼" });
+      expect(said.map((e) => e.ev)).toContainEqual(expect.objectContaining({ t: "attachment", id: file.id }));
+      for (const q of ["?limit=0", `?after=${tail.events.at(-1).seq}`, `?before=${tail.events[0].seq}`]) expect((await get(q)).instructionEvents).toEqual(said);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
   test("api_requests: each guardAll route's time and size are written by the route's key, flushed on stop", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-api-requests-"));
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, gh: NO_GH });

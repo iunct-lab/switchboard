@@ -185,7 +185,7 @@ Task の外では監督者を直接回す。
 - **UNSTABLE** = CI が走っている（待つ）か、始まらない・run が無い（4 のローカル CI）
 - **CONFLICTING / DIRTY** = main とぶつかった。**このときだけ**ローカルで直す: `git fetch && git checkout <一番下の枝> && git rebase origin/main` → 解消 → テスト → `ops-kit pr push-rebased`。上の枝は 4 のとおり積み直し、一番上のローカル CI からやり直す
 
-マージの後、入った PR ごとに `review-triage-and-merge` の 6（結果コメント、Status Done、復活ファイルの確認）。コンフリクトは全部の PR の判定（各 PR の CLEAN と一番上のローカル CI）で見る（利用者の回答 A、2026-11-20。1 本ずつだと下のマージ後の rebase で上の PR の許可を聞き直すことになった）。
+マージの後、入った PR ごとに `review-triage-and-merge` の 6（結果コメント、Status Done、復活ファイルの確認）。コンフリクトは全部の PR の判定（各 PR の CLEAN と一番上のローカル CI）で見る（1 本ずつだと下のマージ後の rebase で上の PR の許可を聞き直すことになった）。
 
 ## 6. PBI を閉じる
 

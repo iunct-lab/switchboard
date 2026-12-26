@@ -403,6 +403,42 @@ function checkHashes(tree: string, g: Git): void {
   if (hashes.length) throw new Error(`a document names a commit hash in its text (a reader of the public copy cannot use it: write what it means, or put an example in code):\n${hashes.join("\n")}`);
 }
 
+const DAY = String.raw`20\d\d-\d\d-\d\d`;
+const SAID_JA = "利用者(?:の(?:指摘|決定|指示|回答|指定|判断|発言|言葉|要望|方針|返事|承認|依頼|希望|意見)|[はが][^。\\n]{0,60}?(?:言っ|答え|頼ん|決め|指摘し|指示し|認め|選ん|確かめ|確認し|報告し|伝え|求め|承認し|了承し|依頼し))";
+const SAID_EN = String.raw`\b(?:user|owner)(?:['’]s)?\s(?:(?!\.\s)[^\n]){0,30}?\b(?:decisions?|decided|instructions?|remarks?|said|asked|told|pointed|request(?:ed|s)?|answer(?:ed|s)?|words|rules?|direction|chose|wanted|replied|confirmed|approved)\b`;
+/** Text of one sentence between the two: up to 80 characters with no full stop (Japanese) or full stop and space (English). */
+const GAP_JA = String.raw`[^。\n]{0,80}?`;
+const GAP_EN = String.raw`(?:(?!\.\s)[^\n]){0,80}?`;
+/** A day and who said something, close together in one sentence, in either order; Japanese and English. */
+const SAYINGS = [
+  new RegExp(`${DAY}${GAP_JA}${SAID_JA}`),
+  new RegExp(`${SAID_JA}${GAP_JA}${DAY}`),
+  new RegExp(`${SAID_EN}${GAP_EN}${DAY}`, "i"),
+  new RegExp(`${DAY}${GAP_EN}${SAID_EN}`, "i"),
+];
+
+/**
+ * The lines of the tree's text files that say when the user (or the owner) said something, as `<file>:<line>`: a date next
+ * to "the user's decision", "the owner said" or the Japanese for the user's remark, decision, instruction or answer. The
+ * public copy keeps the rule and not who said it and when; where a rule came from stays in the private backlog. Only the
+ * lines that hold a date are read (one `git grep` over the tree; binary files are left out).
+ */
+export function userSayings(tree: string, { raw }: Git): string[] {
+  const r = raw(["grep", "-n", "-I", "-E", "20[0-9]{2}-[0-9]{2}-[0-9]{2}", tree]);
+  if (r.code !== 0 && r.code !== 1) throw new Error(`git grep failed: ${stderrLine(r)}`);
+  const hits: string[] = [];
+  for (const row of r.out.split("\n")) {
+    const m = /^[^:]*:(.*?):(\d+):(.*)$/.exec(row);
+    if (m && SAYINGS.some((re) => re.test(m[3]!))) hits.push(`${m[1]}:${m[2]}`);
+  }
+  return hits;
+}
+
+function checkSayings(tree: string, g: Git): void {
+  const sayings = userSayings(tree, g);
+  if (sayings.length) throw new Error(`a file says when the user said something (the public copy must not carry who said what and when: keep the rule, drop the date and the speaker):\n${sayings.join("\n")}`);
+}
+
 function checkImports(tree: string, src: string, g: Git): void {
   const imports = leftOutImports(tree, src, g);
   if (imports.length) throw new Error(`a file the sync publishes imports a file the sync leaves out (publish the imported file, or leave out the importer too):\n${imports.join("\n")}`);
@@ -469,6 +505,7 @@ export function check(opts: Pick<Options, "host" | "privateRepo" | "target" | "i
   checkRefs(tree, opts, g);
   checkImports(tree, src, g);
   checkHashes(tree, g);
+  checkSayings(tree, g);
   return `public check: ok (${g.git(["ls-tree", "-r", "--name-only", tree]).split("\n").filter(Boolean).length} files)`;
 }
 
@@ -559,6 +596,7 @@ function send(opts: Options, run: Run, publication?: Publication): string {
   checkRefs(tree, opts, g);
   checkImports(tree, src, g);
   checkHashes(tree, g);
+  checkSayings(tree, g);
   // The same in the message, and no address of a person in the author / committer the commit will carry (env and
   // config, as git itself resolves them).
   if (new RegExp(privateName, "i").test(message)) throw new Error("private repository name in public output:\n(commit message)");

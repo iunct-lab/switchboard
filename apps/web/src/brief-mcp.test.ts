@@ -70,3 +70,11 @@ test("Brief: セッション of a Cloud task with no cloud session shows 未確�
   expect(html).toMatch(/<span>セッション<\/span><span><span class="mono"[^>]*>未確認<\/span><\/span>/);
   expect(html).not.toMatch(/未確認<\/span> <button[^>]*class="ghost copy"/);
 });
+
+test("Brief: 指示 is the request the daemon sends for it, not a later message of the page; before it is sent, only a log held from its start serves", () => {
+  const say = (seq: number, text: string) => ({ taskId: task.id, seq, ts: seq, ev: { t: "message.delta" as const, role: "user" as const, text } });
+  const shown = (d: Partial<TaskDetail>) => renderToStaticMarkup(createElement(Brief, { task, detail: { ...detail(task, []), ...d }, ledger: null, onAbort: noop, open: true, onClose: noop })).match(/brief-instruction.*?<div class="tx">(.*?)<\/div>/)?.[1];
+  expect(shown({ events: [say(301, "テストも直して")], instructionEvents: [say(1, "最初の依頼")] })).toBe("最初の依頼");
+  expect(shown({ events: [say(1, "最初の依頼")], instructionEvents: [] })).toBe("最初の依頼");
+  expect(shown({ events: [say(301, "テストも直して")], instructionEvents: [] })).toBeUndefined();
+});

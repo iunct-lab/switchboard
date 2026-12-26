@@ -1,7 +1,7 @@
 import { isWorkingStatus, type BacklogIssueData, type EventEnvelope, type OverviewBacklog, type OverviewChild, type OverviewNotable, type OverviewTurn, type Task, type TaskOverview } from "@switchboard/protocol";
 import { aimOf, criteria } from "./backlog-item.ts";
 import { withoutMarker } from "./backlog-merge.ts";
-import { childPulls, issueRecord, shown, storedIssueHeads } from "./backlog-stored.ts";
+import { childNumbersOf, childPulls, issueRecord, shown, shownRecords, storedIssueHeads, waitingChildrenOf } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
 import { isAutomaticUserText } from "./evals.ts";
 
@@ -97,12 +97,12 @@ export function storedBacklogOf(db: Db, task: Task, events: EventEnvelope[]): Ov
   const issue = { issue: value, fetchedAt: rec.fetchedAt };
   const heads = storedIssueHeads(db, ws);
   const pullsOf = childPulls(db, source);
-  const children = value.subIssues.map((n) => ({
-    number: n,
-    title: heads.get(n)?.title ?? `#${n}`,
-    closed: heads.get(n)?.state === "CLOSED",
-    pulls: pullsOf(n),
-  }));
+  // the same children as the PBI's page: the records as shown, as `readStoredIssue` reads them; a child not stored is left out
+  const waiting = waitingChildrenOf(shownRecords(db, source, "issue")).get(value.number) ?? [];
+  const children = childNumbersOf(value.subIssues, waiting).flatMap((n) => {
+    const head = heads.get(n);
+    return head ? [{ number: n, title: head.title, closed: head.state === "CLOSED", pulls: pullsOf(n) }] : [];
+  });
   return backlogOf(issue, children, events);
 }
 

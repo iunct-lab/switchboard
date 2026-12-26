@@ -5,7 +5,7 @@ import { backlog as m } from "../i18n/backlog.ts";
 import { GithubLink, IssueLink } from "./BacklogOwner.tsx";
 
 /**
- * A PBI's child Tasks, one row each: the number (the app's page of it), the title, the Status and the PRs (GitHub). Shared by
+ * A PBI's child Tasks, one row each: the number (the app's page of it), the title, the state and the PRs (GitHub). Shared by
  * the PBI's Issue page and the Backlog's opened row; nothing (not even a heading) when there are no children.
  */
 export function ChildTasks(props: { workspaceId: string; pbiUrl: string; children: BacklogIssuePage["children"]; onOpenChange?: (workspaceId: string, number: number) => void }) {

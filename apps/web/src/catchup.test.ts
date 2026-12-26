@@ -40,6 +40,9 @@ test("a catch-up answer replaces the detail and merges its events; a failed read
   const withRows = { t1: { ...detail([1]), createdRows: rows } };
   expect(caughtUp(withRows, "t1", detail([2])).t1!.createdRows).toBe(rows);
   expect(caughtUp(withRows, "t1", { ...detail([2]), createdRows: [] }).t1!.createdRows).toEqual([]);
+  // the events the instruction is read from come with every answer: a detail read before anything was said takes them
+  const said = [env(1)];
+  expect(caughtUp({ t1: detail([9]) }, "t1", { ...detail([10]), instructionEvents: said }).t1!.instructionEvents).toBe(said);
   // [1, 2] held, [3, 4] missed, live 5 arrived, the read failed: keeping [1, 2, 5] would make the next cursor 5 and lose 3, 4
   const failed = caughtUp(held, "t1", null);
   expect("t1" in failed).toBe(false);

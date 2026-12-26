@@ -17,7 +17,7 @@ import { stallRows } from "../queueStall.ts";
 import { WorkspaceTag } from "./ui.tsx";
 import { AwsLoginBox } from "./AwsLoginBox.tsx";
 import { runnerLabel } from "../runners.ts";
-import { asksInScope, type Scope } from "../scope.ts";
+import { asksInScope, stallOutsideScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
 import { askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
@@ -569,6 +569,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   // the header's scope as it is: a registered Workspace without questions is cut to none, not shown as all
   const narrowed = props.scope;
   const batches = list?.batches ?? [];
+  const stall = stallOutsideScope(all, narrowed);
   // a batch's questions are answered on its card
   const visible = asksInScope(hiddenByBatches(all, batches), narrowed);
   // the cards' badge is on the question as answered here (a kept answer is not the person's any more)
@@ -664,6 +665,8 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
         {!list && !failed && <div className="muted">{t(m.loading)}</div>}
         {list && list.asks.length === 0 && <div className="muted">{t(m.noAsks)}</div>}
       </section>
+      {/* the stalled queue's notice, which the scope leaves out, so what Home's card sends here is here; not counted, and not one-press */}
+      {stall && !quickOnly && card(stall, true)}
       {batches.map((b) => (
         <BatchCard key={b.id} batch={b} onOpenTask={props.onOpenTask} onError={props.onError} onDone={load} />
       ))}

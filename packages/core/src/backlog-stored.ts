@@ -394,11 +394,11 @@ export function changesOf(workspaceId: string, issues: Iterable<BacklogIssueData
 
 /**
  * The records as shown, each with its shown value as `remote` (and `fetched`): an edit not sent yet over what GitHub answered,
- * and the records made here. A Project item whose last edit takes it out of the Project is not shown.
+ * and the records made here. A Project item whose last edit takes it out of the Project is not shown. Of one kind when `kind` is given.
  */
-export function shownRecords(db: Db, source: BacklogSource): BacklogRecord[] {
+export function shownRecords(db: Db, source: BacklogSource, kind?: BacklogRecord["objectKind"]): BacklogRecord[] {
   const member = new Map(db.listPendingBacklogOperations(source).filter((o) => o.kind === "set" && o.field === "member").map((o) => [o.target, o.payload]));
-  return db.listBacklogRecords(source).flatMap((r) => {
+  return db.listBacklogRecords(source, kind).flatMap((r) => {
     const v = shown(r);
     const value = v && (r.objectKind === "issue" || r.objectKind === "comment") ? { ...v, body: withoutMarker((v as { body: string }).body) } : v;
     // read like a record GitHub answered with that value
@@ -558,6 +558,14 @@ export function waitingChildrenOf(records: BacklogRecord[]): Map<number, Backlog
     out.set(issue.parent, [...(out.get(issue.parent) ?? []), { localId: id.startsWith("local:") ? id.slice("local:".length) : null, number: issue.number, title: issue.title, state: issue.state }]);
   }
   return out;
+}
+
+/**
+ * The numbers of a parent's children, for every list of them: its sub-issue list (`subIssues`), then each numbered one of
+ * `waiting` (`waitingChildrenOf`) the list does not hold. One with no number has no page to open and is left out.
+ */
+export function childNumbersOf(subIssues: number[], waiting: Array<{ number: number }>): number[] {
+  return [...subIssues, ...waiting.map((w) => w.number).filter((n) => n > 0 && !subIssues.includes(n))];
 }
 
 /**

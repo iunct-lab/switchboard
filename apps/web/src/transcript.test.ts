@@ -59,6 +59,11 @@ describe("firstInstruction", () => {
     expect(firstInstruction(t.items)).toMatchObject({ kind: "user", text: "指示" });
   });
 
+  test("the events the daemon keeps for the instruction give the first request with its attachment", () => {
+    const t = foldTranscript(env([att("a"), { t: "status", text: "starting" }, { t: "session.start", runner: "claude", cwd: "/x" }, user("最初の依頼")]));
+    expect(firstInstruction(t.items)).toMatchObject({ kind: "user", text: "最初の依頼", attachments: [expect.objectContaining({ id: "a" })] });
+  });
+
   test("no instruction yet is undefined", () => {
     expect(firstInstruction(foldTranscript(env([att("a"), { t: "status", text: "starting" }])).items)).toBeUndefined();
     expect(firstInstruction([])).toBeUndefined();

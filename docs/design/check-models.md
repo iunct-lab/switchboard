@@ -36,7 +36,7 @@ The schedule runs `bun scripts/check-models.ts` once a day from the existing sch
 
 The schedule's time, runner, budget and exact prompt live in the app (the Schedules screen, `GET /api/schedules`), not here.
 
-Registering it is a call to the running daemon, so it is done with the user's OK (decided 2026-10-01), not by the PR.
+Registering it is a call to the running daemon, so it is done with the user's OK, not by the PR.
 
 ### Why not `bun test` / CI
 

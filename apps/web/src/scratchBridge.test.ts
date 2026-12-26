@@ -143,15 +143,17 @@ describe("createBridge", () => {
     const calls: BridgeRequest[] = [];
     let t = 0;
     const moved: string[] = [];
+    const openedFiles: string[] = [];
     const bridge = createBridge({
       frames: () => [frame],
       navigate: (path) => moved.push(path),
+      openFile: (path) => openedFiles.push(path),
       call: (r) => (reads.push(r.path), calls.push(r), read(r.path)),
       confirm,
       reply: (to, result) => (result.type === "switchboard-api-pending" ? pending.push(result) : sent.push({ to, result })),
       now: () => t,
     });
-    return { frame, other, sent, pending, reads, calls, moved, bridge, tick: (ms: number) => (t += ms) };
+    return { frame, other, sent, pending, reads, calls, moved, openedFiles, bridge, tick: (ms: number) => (t += ms) };
   };
 
   test("reads a GET for its frame and answers that frame with the status and body", async () => {
@@ -262,6 +264,31 @@ describe("createBridge", () => {
     const s = setup();
     for (let i = 0; i < BRIDGE_MAX + 1; i++) await s.bridge({ source: s.frame, data: nav("/backlog") });
     expect(s.moved.length).toBe(BRIDGE_MAX);
+  });
+
+  const openFile = (path: unknown) => ({ type: "switchboard-open-file", path });
+
+  test("a folder report's frame has its Markdown file opened, without a read or a reply", async () => {
+    const s = setup();
+    for (const path of ["%E5%A0%B1%E5%91%8A.md", "sub/a.md"]) await s.bridge({ source: s.frame, data: openFile(path) });
+    expect(s.openedFiles).toEqual(["%E5%A0%B1%E5%91%8A.md", "sub/a.md"]);
+    expect([s.reads, s.sent, s.pending]).toEqual([[], [], []]);
+  });
+
+  test("an open-file from another window, outside the folder, of another kind of file or too long opens nothing", async () => {
+    const s = setup();
+    await s.bridge({ source: s.other, data: openFile("a.md") });
+    await s.bridge({ source: null, data: openFile("a.md") });
+    for (const path of ["../a.md", "/api/tasks/a.md", "%2e%2e/a.md", "https://example.com/a.md", "a.txt", "a.md.py", `${"a/".repeat(1_000)}a.md`, 1, undefined])
+      await s.bridge({ source: s.frame, data: openFile(path) });
+    expect(s.openedFiles).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+
+  test("opened files count against the same limit as reads", async () => {
+    const s = setup();
+    for (let i = 0; i < BRIDGE_MAX + 1; i++) await s.bridge({ source: s.frame, data: openFile("a.md") });
+    expect(s.openedFiles.length).toBe(BRIDGE_MAX);
   });
 
   test("the report query POST is read without a confirm: pending is posted before the call, then the result", async () => {

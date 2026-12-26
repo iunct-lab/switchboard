@@ -19,7 +19,7 @@ import { turnTimes } from "../db/issue-work.ts";
 import { closedJudgement } from "../flow-outliers.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
-import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog } from "../backlog-stored.ts";
+import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childNumbersOf, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog } from "../backlog-stored.ts";
 import { changeDiff } from "../change-diff.ts";
 import { closedBacklogOf } from "../backlog-closed.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
@@ -343,9 +343,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         const n = detail.issue.number;
         // a closed PBI's judgement is read only for one (an open PBI's page reads no closed PBIs)
         const judged = asPage && detail.issue.state === "CLOSED" && detail.issue.labels.includes("type:pbi");
-        // the children as the row counts them: the sub-issue list, then a numbered child Task the list does not hold yet (one with no
-        // number has no page to open and is left out)
-        const childNumbers = [...detail.issue.subIssues, ...detail.waitingSubIssues.map((w) => w.number).filter((c) => c > 0 && !detail.issue.subIssues.includes(c))];
+        const childNumbers = childNumbersOf(detail.issue.subIssues, detail.waitingSubIssues);
         // the local changes that close each Issue, read once for the page and its children's rows
         const links = asPage ? changeLinks(sc.db, ws) : new Map<number, ChangeLink[]>();
         const page = asPage ? { stageTasks: withRunTimes(sc.db.sqlite, sc.db.listStageTasks(ws.id, n)), children: storedChildren(sc.db, ws, childNumbers, links), pulls: source ? childPulls(sc.db, source)(n) : [], judgement: judged ? closedJudgement(sc.db, ws, n, Date.now()) : null, changes: links.get(n) ?? [] } : null;

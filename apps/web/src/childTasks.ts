@@ -3,7 +3,7 @@ import { t } from "./i18n.ts";
 import { backlog as m } from "./i18n/backlog.ts";
 import { changeLinkState } from "./issuePage.ts";
 
-/** One child Task as a row: its number, title and Status, and its PRs (a PR's link stays on GitHub; `href` is null without the PBI's URL). */
+/** One child Task as a row: its number, title and state (`childStatus`), and its PRs (a PR's link stays on GitHub; `href` is null without the PBI's URL). */
 export type ChildTaskRow = {
   number: number;
   title: string;
@@ -25,6 +25,15 @@ export function pullLinks(pulls: BacklogIssuePage["pulls"], issueUrl: string): C
   return pulls.map((p) => ({ number: p.number, state: t(PULL_STATE[p.state]), href: repo === null ? null : `${repo}/pull/${p.number}` }));
 }
 
+/**
+ * The state word of a child: whether it is done is the Issue's open / closed state, the Project Status only says how far an
+ * open one is. Closed: `Done` when the Status says so, else `CLOSED`. Open: the Status, `OPEN` without one or when it says `Done`.
+ */
+export function childStatus(c: { state: string; status: string | null }): string {
+  if (c.state === "CLOSED") return c.status === "Done" ? "Done" : "CLOSED";
+  return c.status && c.status !== "Done" ? c.status : "OPEN";
+}
+
 export function childTaskRows(children: BacklogIssuePage["children"], pbiUrl: string): ChildTaskRow[] {
-  return children.map((c) => ({ number: c.number, title: c.title, status: c.status ?? c.state, pulls: pullLinks(c.pulls, pbiUrl), changes: c.changes.map((x) => ({ number: x.number, state: changeLinkState(x) })) }));
+  return children.map((c) => ({ number: c.number, title: c.title, status: childStatus(c), pulls: pullLinks(c.pulls, pbiUrl), changes: c.changes.map((x) => ({ number: x.number, state: changeLinkState(x) })) }));
 }

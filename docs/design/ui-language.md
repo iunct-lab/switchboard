@@ -1,6 +1,6 @@
 # UI language (which words on the screen are English and which are Japanese)
 
-The web UI mixed the two languages without a rule: the header had English tabs followed by `設定` and `救援画面`, the rail had `Running · Waiting` and `Workspaces` next to `要対応 · N`, and a few screen headings (`Task Brief`) were English inside Japanese screens. This document holds the rule the owner confirmed on 2026-10-23, and `scripts/ui-strings.ts` lists every fixed string of `apps/web/src` against it. A later language switch (an English mode) builds on the same split.
+The web UI mixed the two languages without a rule: the header had English tabs followed by `設定` and `救援画面`, the rail had `Running · Waiting` and `Workspaces` next to `要対応 · N`, and a few screen headings (`Task Brief`) were English inside Japanese screens. This document holds the rule, and `scripts/ui-strings.ts` lists every fixed string of `apps/web/src` against it. A later language switch (an English mode) builds on the same split.
 
 ## Rule
 
@@ -18,13 +18,13 @@ The rule's data is in `scripts/ui-strings.ts` only: `NAV_EN` (the header's words
 
 ### The app's own words
 
-The owner kept these English words for the app's concepts as proper nouns (2026-10-23), since they already work as names inside Japanese sentences (`Task の会話`, the `Terminal` tag): Workspace, Inbox, Terminal, Task, SP (the Project's Story Points), PBI, worktree, main, OK, ID / id, and the units ms, KB, MB, GB, JST, UTC and a single letter next to a number (`3 s`, `12 k`). `Local` / `Cloud` (the run location) are translated: `ローカル` / `クラウド`.
+These English words for the app's concepts are kept as proper nouns, since they already work as names inside Japanese sentences (`Task の会話`, the `Terminal` tag): Workspace, Inbox, Terminal, Task, SP (the Project's Story Points), PBI, worktree, main, OK, ID / id, and the units ms, KB, MB, GB, JST, UTC and a single letter next to a number (`3 s`, `12 k`). `Local` / `Cloud` (the run location) are translated: `ローカル` / `クラウド`.
 
 Two of the rail's group headings stay in English as they are: `Running` and `Tasks` (`RAIL_HEADINGS`). The third, `Workspaces`, follows the confirmed proposal and becomes the proper noun `Workspace`; `要対応 · N` stays Japanese.
 
 ### Login names and how much text a screen carries
 
-The owner's rules (2026-10-24, 2026-10-25):
+The rules:
 
 - Claude Code's login choices use Anthropic's own names: `Claude アカウント` (subscription), Anthropic Console `アカウント` (API usage fees), and a third-party platform such as Amazon Bedrock. Do not write `サブスク`, `API 課金` or `定額` for them. The internal values (`billing: subscription|api`) stay as they are.
 - Do not add explanatory text to a screen, on any screen (Home included); one extra line is the most a change adds. Rarely used operations (adding a repository, for example) go to Settings, not Home. Login state and logout live in Settings; cost and its filters live in the Ledger.
@@ -53,7 +53,7 @@ What it reads, with the TypeScript compiler API (no new dependency): every `*.ts
 
 ## Language switch (English mode)
 
-The web UI gets a choice between Japanese (the default) and English. Japanese stays exactly as the rule above describes; English replaces the app's own fixed wording. Inputs to development (the prompts the daemon gives Tasks, CLAUDE.md, skills, Issue templates) stay Japanese (the owner's decision, 2026-10-23).
+The web UI gets a choice between Japanese (the default) and English. Japanese stays exactly as the rule above describes; English replaces the app's own fixed wording. Inputs to development (the prompts the daemon gives Tasks, CLAUDE.md, skills, Issue templates) stay Japanese.
 
 ### What switches
 

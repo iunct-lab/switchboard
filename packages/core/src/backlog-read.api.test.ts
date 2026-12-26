@@ -3,7 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, Backlog, BacklogEstimate, BacklogIssuePage, BacklogIssueDetail, BacklogSource, RunnerAdapter, Task } from "@switchboard/protocol";
+import type { AgentEvent, Backlog, BacklogEstimate, BacklogIssuePage, BacklogIssueDetail, BacklogSource, RunnerAdapter, Task, TaskOverview } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { IDLE_TIMEOUT_SECONDS, startServer, type CoreServer } from "./server.ts";
 import { Db } from "./db.ts";
@@ -744,6 +744,25 @@ test("GET /api/backlog/:number?page=1: a numbered child Task its parent's sub-is
   const page = ((await (await fetch(`${base}/api/backlog/305?workspaceId=${metaId()}&page=1`)).json()) as BacklogIssueDetail).page!;
   expect(page.children.map((c) => c.number)).toEqual([30500, 30501, 30502, 30509]);
   expect(page.pulls).toEqual([{ number: 8200, state: "OPEN" }]);
+});
+
+test("a PBI's children are the same on its page and in its Task's overview: the sub-issue list, then a child the list does not hold yet, never one that is not stored", async () => {
+  const fake = fakeGh();
+  const down = { on: false };
+  const base = await boot(async (args, cwd) => (down.on ? { code: 1, stdout: "", stderr: "HTTP 503" } : fake.gh(args, cwd)));
+  const source = core!.db.getWorkspaceBacklogSource(metaId())!;
+  const issue = (n: number, parent: number | null, subIssues: number[] = []) => ({ number: n, title: `子 ${n}`, url: `https://github.com/acme/meta/issues/${n}`, state: "OPEN" as const, stateReason: null, body: "", labels: [subIssues.length ? "type:pbi" : "type:task"], milestone: null, parent, subIssues, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z", closedAt: null });
+  const read = (n: number, parent: number | null, subIssues?: number[]) => ({ objectKind: "issue" as const, externalId: `I_c${n}`, fetchState: "fetched" as const, remote: issue(n, parent, subIssues) });
+  // 30902 is listed but not stored; 30903 names the PBI; 30904 names it only in an edit not sent yet
+  core!.db.putBacklogSnapshot(source, { records: [read(30900, null, [30901, 30902]), read(30901, 30900), read(30903, 30900), read(30904, null)], cursor: null, syncedAt: Date.now() });
+  down.on = true;
+  expect((await patch(base, 30904, { parent: 30900 })).status).toBe(202);
+  const at = Date.now();
+  core!.db.insertTask({ id: "tsk_children", workspaceId: metaId(), title: "t", stage: { issue: 30900, action: "complete" }, runner: "claude", cwd: home!, scope: [home!], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: at, createdAt: at, updatedAt: at });
+  const page = ((await (await fetch(`${base}/api/backlog/30900?workspaceId=${metaId()}&page=1`)).json()) as BacklogIssueDetail).page!;
+  const overview = (await (await fetch(`${base}/api/tasks/tsk_children/overview`)).json()) as TaskOverview;
+  expect(page.children.map((c) => c.number)).toEqual([30901, 30903, 30904]);
+  expect(overview.what.backlog!.children.map((c) => [c.number, c.title])).toEqual([[30901, "子 30901"], [30903, "子 30903"], [30904, "子 30904"]]);
 });
 
 test("GET /api/backlog/:number?page=1: a closed PBI's judgement is its run time (of the repository's workspaces) against its Story Points' closed PBIs; an open PBI has none", async () => {

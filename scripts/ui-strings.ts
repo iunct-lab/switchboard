@@ -28,11 +28,11 @@ export const PROPER_NOUNS = [
   "LLM", "VS Code", "Cursor", "FTS5", "Git", "git", "CPU", "RSS", "PNG", "HTML", "CSS", "Markdown",
   // git's names for a PR's two refs
   "head", "base",
-  // the app's own concepts and units, kept in English by the owner's answer (2026-10-23)
+  // the app's own concepts and units, kept in English
   "Workspace", "Inbox", "Terminal", "Task", "SP", "PBI", "worktree", "main", "OK", "ID", "id", "ms", "KB", "MB", "GB", "JST", "UTC",
 ];
 
-/** The rail's group headings stay as they are (the owner's answer, 2026-10-23): English ones are ok as written. */
+/** The rail's group headings stay as they are: English ones are ok as written. */
 export const RAIL_HEADINGS = ["Running", "Tasks"];
 
 const ATTRS = new Set(["title", "placeholder", "aria-label", "alt", "label"]);

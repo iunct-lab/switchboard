@@ -78,3 +78,47 @@ export function pickArtifact(list: Pick<Artifact, "id">[], want: string | undefi
  * key expired). The frame would show the server's own error body; the screen says so in words instead.
  */
 export const frameUnavailable = (readStatus: number | null): boolean => readStatus !== null && readStatus >= 400;
+
+/** A file of a folder report that opens as Markdown: the extension the daemon serves as `text/markdown`. */
+export function isMarkdownPath(path: string): boolean {
+  return /\.md$/i.test(path);
+}
+
+/**
+ * `url`, a relative address written in the file `from` of a folder report (`from`: its encoded path from the folder's
+ * root, "" for the listing), resolved to an encoded path from the root — or null when it is not a file of the folder:
+ * a scheme, a `/`, `\\` or `#` at the start, a control character, a `..` that climbs out, or nothing left. A query and a
+ * fragment are dropped. The resolved path is returned, never the text as written.
+ */
+export function folderPath(url: string, from: string): string | null {
+  const u = url.trim();
+  if (/[\u0000-\u001f\u007f]/.test(url) || /^([a-z][a-z0-9+.-]*:|[\/\\#])/i.test(u)) return null;
+  const root = "http://folder.invalid/root/";
+  try {
+    // the URL parser resolves `..` as the browser would, `%2e%2e` and `\` included
+    const to = new URL(u, root + from);
+    const at = to.origin + to.pathname;
+    if (!at.startsWith(root)) return null;
+    const path = at.slice(root.length);
+    // the daemon decodes the whole path once, so a `..` behind an encoded slash counts too
+    const decoded = decodeURIComponent(path);
+    return !path || path.startsWith("/") || path.endsWith("/") || decoded.split(/[\/\\]/).includes("..") ? null : path;
+  } catch {
+    return null;
+  }
+}
+
+/** What the bar calls an open file of a folder report: its path from the folder's root, and that under the folder's own. */
+export function openFileName(source: string, path: string): { title: string; source: string } {
+  const title = decodeURIComponent(path); // `folderPath` let it through, so it decodes
+  return { title, source: `${source.replace(/\/+$/, "")}/${title}` };
+}
+
+/**
+ * The file of a folder report that a history entry shows (`sbArtifactFile` of this artifact), or null for its listing.
+ * A path out of the history goes through `folderPath` like any other (`./`: a name with a `:` is not a scheme).
+ */
+export function openFileOfState(state: unknown, id: string): string | null {
+  const file = (state as { sbArtifactFile?: { id?: unknown; path?: unknown } } | null | undefined)?.sbArtifactFile;
+  return file?.id === id && typeof file.path === "string" ? folderPath(`./${file.path}`, "") : null;
+}

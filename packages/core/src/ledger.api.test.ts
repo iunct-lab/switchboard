@@ -469,6 +469,34 @@ describe("ledger unnamed rows", () => {
   });
 });
 
+describe("ledger summary", () => {
+  test("a window past its reset is 0% with no reset time while the stored report stays; a top Task's runner is the Task's, as in the Task list", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-ledger-summary-"));
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(SCRIPT)], { port: 0, selfdevChecks: false, gh: NO_GH });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const now = Date.now();
+      const sec = Math.floor(now / 1000);
+      const reported = now - 7200_000;
+      c.db.upsertQuota("claude", "past", 0.6, sec - 60, reported);
+      c.db.upsertQuota("claude", "ahead", 0.6, sec + 3600, reported);
+      c.db.upsertQuota("claude", "unknown", 0.6, 0, reported);
+      // a claude Task with a codex usage row mixed in (a review, a judge)
+      c.db.sqlite.query("INSERT INTO tasks (id, workspace_id, title, runner, cwd, scope, status, status_at, created_at, updated_at) VALUES ('mixed', 'ws', 'mixed', 'claude', '/w', '[]', 'done', 1, 1, 1)").run();
+      for (const runner of ["codex", "claude"] as const) c.db.insertLedger({ session: null, taskId: "mixed", runner, model: null, inputTokens: 100, outputTokens: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 1, billedUsd: 0, billing: "console", source: "reported", ts: now });
+      const summary = await fetch(`${b}/api/ledger/summary`).then(j);
+      const quota = Object.fromEntries((summary.quota as Array<{ window: string; utilization: number; resetsAt: number; ts: number }>).map((q) => [q.window, [q.utilization, q.resetsAt, q.ts]]));
+      expect(quota).toEqual({ past: [0, 0, reported], ahead: [0.6, sec + 3600, reported], unknown: [0.6, 0, reported] });
+      expect(c.db.quotaAll().find((q) => q.window === "past")).toMatchObject({ utilization: 0.6, resetsAt: sec - 60 });
+      expect(summary.topTasks).toMatchObject([{ taskId: "mixed", runner: "claude" }]);
+      expect(await fetch(`${b}/api/ledger/tasks`).then(j)).toMatchObject([{ taskId: "mixed", runner: "claude" }]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("ledger sessions", () => {
   test("GET /api/ledger/sessions: after a scan, the session whose record differs from the app's rows comes first, then the equal one; days is an integer 1..90", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-test-sessions-"));

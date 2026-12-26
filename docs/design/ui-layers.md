@@ -1,6 +1,6 @@
 # UI layers: floor, ceiling, walls
 
-Where a feature goes on the screen is decided before the work is planned, not after the screen has grown. Switchboard reads the three principles of "low floor, high ceiling, wide walls" (a framing from the design of creative tools for learners) as three places a feature can live, and every backlog item that changes how the web UI looks or is operated names one of them. The owner asked for this on 2026-10-31 as a rule that is applied every time, not as a one-off cleanup: the first screen kept collecting values that are not touched on every request.
+Where a feature goes on the screen is decided before the work is planned, not after the screen has grown. Switchboard reads the three principles of "low floor, high ceiling, wide walls" (a framing from the design of creative tools for learners) as three places a feature can live, and every backlog item that changes how the web UI looks or is operated names one of them. It is a rule that is applied every time, not a one-off cleanup: the first screen kept collecting values that are not touched on every request.
 
 ## The three layers
 

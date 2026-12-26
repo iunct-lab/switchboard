@@ -271,6 +271,78 @@ describe("aws/auth-page.html passkeys", () => {
     expect(plain.said).toContain("go /");
   });
 
+  /** The real `render` over the section, with fake elements and api: how the card is folded after each page load. */
+  function loadedPage(o: { hash?: string; list: unknown[] }) {
+    const els: Record<string, El & { open?: boolean; scrollIntoView?: () => void }> = {};
+    const $ = (id: string) => (els[id] ??= el());
+    const location = { hash: o.hash ?? "", origin: "https://sb.example" };
+    const api = async (path: string) => {
+      if (path === "status") return { loggedIn: true, state: "stopped", session: null };
+      if (path === "passkeys") return { passkeys: o.list };
+      if (path === "device-code") return { code: "CODE", expires: 0 };
+      return { ok: true };
+    };
+    const body = [between("const stays = ", "async function register"), src, between("/** The login's end", '$("register").onclick')].join("\n");
+    const env = {
+      $,
+      api,
+      location,
+      code: null,
+      assertFresh: async () => ({ signed: {} }),
+      confirm: () => true,
+      say: () => {},
+      show: () => {},
+      back: () => "/",
+      loadCountries: async () => {},
+      daemonUp: async () => false,
+      waitForDaemon: async () => {},
+      waitForStop: async () => {},
+      document: { createElement: el },
+    };
+    const fns = new Function(...Object.keys(env), `${body}\nreturn { render, addDevice, removePasskey };`)(...Object.values(env)) as {
+      render: () => Promise<void>;
+      addDevice: () => Promise<void>;
+      removePasskey: (p: unknown) => Promise<void>;
+    };
+    /** `render` does not wait for the list on a stopped machine. */
+    const load = async () => {
+      await fns.render();
+      await Bun.sleep(0);
+    };
+    return { $, ...fns, load };
+  }
+
+  test("a stopped machine shows the passkey card folded, with the count in its heading", async () => {
+    const t = loadedPage({ list: [a, b] });
+    await t.load();
+    expect(t.$("devicesFold").open).toBe(false);
+    expect(t.$("devices").hidden).toBe(false);
+    expect(t.$("deviceCount").textContent).toBe("2");
+    t.$("devicesFold").open = true; // opened by the person, then the page renders again (a new login)
+    await t.load();
+    expect(t.$("devicesFold").open).toBe(false);
+  });
+
+  test("#devices opens the passkey card", async () => {
+    const t = loadedPage({ hash: "#devices", list: [a] });
+    await t.load();
+    expect(t.$("devicesFold").open).toBe(true);
+  });
+
+  test("the list drawn again after 別の端末を追加 or 削除 keeps the card as it was; both controls are inside the fold", async () => {
+    const t = loadedPage({ list: [a, b] });
+    await t.load();
+    for (const open of [true, false]) {
+      t.$("devicesFold").open = open;
+      await t.addDevice();
+      await t.removePasskey(b);
+      expect(t.$("devicesFold").open).toBe(open);
+    }
+    const fold = between('<details id="devicesFold">', "</details>");
+    for (const id of ["deviceCount", "passkeys", "addDevice", "deviceLink"]) expect(fold).toContain(`id="${id}"`);
+    expect(fold).not.toContain('id="dBack"');
+  });
+
   test("the card is in the page, hidden until a login, and #devices keeps the page open", () => {
     expect(page).toContain('<div class="card" id="devices" hidden>');
     expect(page).toContain('location.hash === "#devices"');

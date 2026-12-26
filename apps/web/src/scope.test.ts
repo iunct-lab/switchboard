@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, PendingApproval, Workspace } from "@switchboard/protocol";
 import { workspaceChips } from "./asks.ts";
-import { approvalsInScope, asksInScope, loadScope, pathKeepingScope, resolveScope, SCOPE_KEY, saveScope, scopeFromSearch, scopeOptions, searchWithScope, tasksInScope } from "./scope.ts";
+import { approvalsInScope, asksInScope, loadScope, pathKeepingScope, resolveScope, SCOPE_KEY, saveScope, scopeFromSearch, scopeOptions, searchWithScope, stallOutsideScope, tasksInScope } from "./scope.ts";
 
 const ws = (id: string, name = id): Workspace => ({ id, name, kind: "repo" }) as Workspace;
 const ask = (id: string, workspace: string | null): Ask =>
@@ -87,6 +87,14 @@ describe("what is in the scope", () => {
     expect(approvalsInScope(approvals, tasks, "a").map((a) => a.taskId)).toEqual(["t1"]);
     expect(approvalsInScope(approvals, tasks, null)).toHaveLength(3);
   });
+});
+
+test("the stalled queue's notice, which names no Workspace, is shown on its own only while the scope is a Workspace", () => {
+  const stall = ask("notice:queue-stall@1", null);
+  const asks = [ask("1", "a"), stall, ask("2", null)];
+  expect(stallOutsideScope(asks, "a")).toBe(stall);
+  expect(stallOutsideScope(asks, null)).toBeNull();
+  expect(stallOutsideScope([ask("1", "a"), ask("2", null)], "a")).toBeNull();
 });
 
 test("a list of 4,000 Tasks over 6 Workspaces: what is left of one scope is all of that Workspace's and none of the others'", () => {
