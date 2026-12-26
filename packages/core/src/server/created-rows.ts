@@ -6,8 +6,7 @@ import type { ServerContext } from "./context.ts";
  * The open requests and PBIs among the Issues a Task opened, in the order it opened them, each in the workspace whose
  * backlog reads its repository (`backlogReads`), with its backlog item and stage Task (`withActive`) for the stage
  * buttons. Each such workspace's stored backlog is read once; nothing is read when the Task opened none. One the backlog
- * has no item for (a request with a derived PBI) is read from its stored Issue, kept with `item: null` while it is an
- * open request or PBI. A closed Issue, a Task Issue and one of a repository no workspace reads are left out.
+ * has no item for is read from its stored Issue, kept with `item: null` while it is an open request or PBI. A closed Issue, a Task Issue and one of a repository no workspace reads are left out.
  */
 export const createdRowsOf = (sc: Pick<ServerContext, "db" | "backlogReads" | "storedBacklog" | "withActive">, created: CreatedIssue[]): CreatedIssueRow[] => {
   if (created.length === 0) return [];

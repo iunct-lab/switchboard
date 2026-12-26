@@ -5,11 +5,10 @@
  *   a notice (a line with no title) goes on the first section of its file, or into one output of its own when the file has none.
  * - the writes of a scope: one row per file and sink (`<file>#<sink>`). The rows are named as outputs by one runner call (the
  *   group prompt). Its answer is checked by the machine: every row once, no unknown row, no output of two places, unique names.
- *   A check that fails is asked again with the problems, twice at most; then each row is an output of its own (not kept, so
- *   the next run asks again). The place of an output comes from its sink, not from the answer.
+ *   A check that fails is asked again with the problems, twice at most; then each row is an output of its own (the next build asks again). The place of an output comes from its sink, not from the answer.
  * - a scope's settings: one setting per fact, with its key and place. No runner.
- * The names of the groups are kept in `<stateDir>/groups/<scope>.json`: when the set of rows is the same, the kept names are used
- * without a call; when it differs, the kept grouping is given to the runner to keep, add the new rows to, and drop the gone ones.
+ * Every build asks for the names again: the grouping of an earlier build is not read. The answer is written to
+ * `<stateDir>/groups/<scope>.json` as a record of the build.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -175,27 +174,10 @@ function problemsOf(rows: Row[], answer: Answer): Record<string, string[]> | und
 
 const groupPromptFile = join(PROMPT_DIR, "group.md");
 
-/** The group prompt: the fixed instructions with the previous grouping and the rows put in. */
-function groupPrompt(rows: Row[], previous: string): string {
+/** The group prompt: the fixed instructions with the rows put in. */
+function groupPrompt(rows: Row[]): string {
   const table = rows.map((r) => ({ id: r.id, place: r.place, role: r.role, targets: r.targets, what: r.what, when: r.when }));
-  return readFileSync(groupPromptFile, "utf8")
-    .replace("{PREVIOUS}", () => previous)
-    .replace("{ROWS}", () => JSON.stringify(table, null, 1));
-}
-
-/** The kept grouping of a scope, or undefined when there is none or it cannot be read (then the rows are asked again). */
-function readSaved(file: string): Saved | undefined {
-  try {
-    const r = Saved.safeParse(JSON.parse(readFileSync(file, "utf8")));
-    return r.success ? r.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** A kept grouping in the shape of an answer, so that it goes through the same checks before it is used again. */
-function savedAnswer(saved: Saved): Answer {
-  return { outputs: saved.outputs.map((x) => ({ name: x.name, what: x.what, rows: Object.keys(saved.rows).filter((id) => saved.rows[id] === x.name) })) };
+  return readFileSync(groupPromptFile, "utf8").replace("{ROWS}", () => JSON.stringify(table, null, 1));
 }
 
 /** The names of the rows of a grouping: each row's output name and that output's what. */
@@ -204,24 +186,13 @@ function namesOf(rows: Row[], assign: (id: string) => { name: string; what: stri
 }
 
 /**
- * The names of the rows of a scope (one call at most per try; the kept grouping is used when the rows are the same).
- * A grouping that fails the checks three times is not kept: each row becomes an output of its own.
+ * The names of the rows of a scope (one call at most per try, asked again each build). A grouping that fails the checks three
+ * times is not used: each row becomes an output of its own.
  */
 async function groupRows(scope: Scope, rows: Row[], o: AssembleOptions): Promise<{ names: Map<string, { name: string; what: string }>; groups: Group }> {
   // The scope id comes from the repository's skeleton: encoded, it cannot name a folder outside the state folder.
   const file = join(o.stateDir, "groups", `${encodeURIComponent(scope.id)}.json`);
-  const saved = readSaved(file);
-  const ids = rows.map((r) => r.id);
-  if (saved && ids.length === Object.keys(saved.rows).length && ids.every((id) => id in saved.rows) && !problemsOf(rows, savedAnswer(saved))) {
-    const what = new Map(saved.outputs.map((x) => [x.name, x.what]));
-    const names = namesOf(rows, (id) => ({ name: saved.rows[id]!, what: what.get(saved.rows[id]!) ?? "" }));
-    return { names, groups: { carried: true, asks: 0, fallback: false } };
-  }
-  const previous = saved
-    ? "前回のまとめ（名前と行の組みを保つ。新しい行は入れ、無くなった行は外す）:\n" +
-      JSON.stringify({ outputs: saved.outputs.map((x) => ({ name: x.name, what: x.what, rows: Object.keys(saved.rows).filter((id) => saved.rows[id] === x.name) })) }, null, 1)
-    : "（前回のまとめは無い）";
-  const base = groupPrompt(rows, previous);
+  const base = groupPrompt(rows);
   let prompt = base;
   let answer: Answer | undefined;
   let asks = 0;
@@ -248,7 +219,7 @@ async function groupRows(scope: Scope, rows: Row[], o: AssembleOptions): Promise
       used.add(name);
       return { name, what: row.what.join("；") };
     });
-    return { names, groups: { carried: false, asks, fallback: true } };
+    return { names, groups: { asks, fallback: true } };
   }
   const outputs = answer.outputs.map((x) => ({ name: x.name, what: x.what }));
   const assigned: Record<string, string> = {};
@@ -257,7 +228,7 @@ async function groupRows(scope: Scope, rows: Row[], o: AssembleOptions): Promise
   writeFileSync(file, JSON.stringify({ rows: assigned, outputs } satisfies Saved, null, 1));
   const what = new Map(outputs.map((x) => [x.name, x.what]));
   o.log?.(`${scope.id}: まとめを ${asks} 回聞いた（行 ${rows.length}、アウトプット ${outputs.length}）`);
-  return { names: namesOf(rows, (id) => ({ name: assigned[id]!, what: what.get(assigned[id]!) ?? "" })), groups: { carried: false, asks, fallback: false } };
+  return { names: namesOf(rows, (id) => ({ name: assigned[id]!, what: what.get(assigned[id]!) ?? "" })), groups: { asks, fallback: false } };
 }
 
 /** The outputs of the rows, grouped by their names (in the order of the rows). */

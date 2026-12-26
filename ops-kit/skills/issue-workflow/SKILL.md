@@ -11,7 +11,7 @@ Scrum の基本に沿う。ただし **Sprint / Sprint Backlog は置かない**
 ## 使う側のリポジトリが持つもの
 
 このスキル群はいくつものリポジトリで共有する。リポジトリごとの値はスキルに書かず、各リポジトリが持つ。
-スキルに「CLAUDE.md の〜」とあれば、作業しているリポジトリの root の `CLAUDE.md` を読む。
+スキルに「CLAUDE.md の〜」とあれば、作業しているリポジトリの root の `CLAUDE.md` を読む。`CLAUDE.md` が別のファイルを指していればそのファイルを読み、そこにある値・節は `CLAUDE.md` にあるのと同じに扱う。
 <!-- when runner=codex -->
 Codex は `AGENTS.md` を読む（中身は CLAUDE.md を指す）。
 <!-- end when -->
@@ -20,7 +20,7 @@ Codex は `AGENTS.md` を読む（中身は CLAUDE.md を指す）。
 
 - `ops.config.json`（root）: Project の URL（`projectUrl`）、フィールドの選択肢（Priority）、種類ごとの必須の節（PBI / Task / 要望）、元要望の節の名前と形、環境変数の接頭辞（`envPrefix`）。バックログの道具はここを読む
 - 設定を読まないもの（`scan-issues` / `scan-text` / `pull-main`）は、キットの `ops-kit <command>` で呼ぶ。バックログの読み書きと検査は `ops-kit backlog` / `ops-kit lint --fresh`（「操作」）
-- `CLAUDE.md` / `AGENTS.md` が書く値（無い項目は、その工程を使わないという意味）:
+- `CLAUDE.md` / `AGENTS.md` が書くか、指すファイルを名指しする値（無い項目は、その工程を使わないという意味）:
   - [ ] リポジトリの `owner/name`（`gh` の PR の書き込みに `-R <owner/name>` が要るか）。共通キットを持つリポジトリの `owner/name`（そのリポジトリ自身なら不要。`request-to-backlog` の「どのリポジトリにも要る仕組み」の起票先）
   - [ ] テストのコマンドと変更の種類ごとのテストの型、worktree・枝・作業ファイル・画像の置き場、ランナーの利用上限の見方、動いている実物で確かめる方法（live check）
   - [ ] マージ判定・ローカル CI・並列ガードのコマンド（あれば）

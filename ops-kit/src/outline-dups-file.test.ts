@@ -180,5 +180,5 @@ test("cli: outline file-dups reads --state, and refuses another argument", async
   expect(await main(["outline", "file-dups", "--state", stateOf([])], fakeGh([]), (s) => out.push(s), (s) => err.push(s))).toBe(0);
   expect(out).toEqual(["確かめの失敗: broken JSON", "要望: 上げる組なし（既出 0 組）。確かめの失敗 1 件"]);
   expect(await main(["outline", "file-dups", "--bogus"], fakeGh([]), () => {}, (s) => err.push(s))).toBe(2);
-  expect(err.join("\n")).toContain("outline file-dups [--state <dir>]");
+  expect(err.join("\n")).toContain("outline file-dups --state <dir>");
 });

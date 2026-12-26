@@ -313,9 +313,10 @@ function shownComments(db: Db, source: BacklogSource, n: number): Comment[] {
  * (what the person's screen showed). `screen` = the person gave it on the app's screen: its comment's operation keeps the
  * mark screenAnswer reads, and `heads` — required with it — the heads of the PRs its grant sentences name: null for a PR
  * not read (yet: `setAnswerHeads` puts in what is read after the answer is kept), and a grant of it then answers for no head.
- * `by` = who else gave it (`task:<id>`, `api`): kept with the operation as a trace, and never read as the person's.
+ * `person` = the person gave it on the screen and saved it as a policy: theirs to carry out (`recordedAnswers`), but no
+ * grant is read from it. `by` = who else gave it (`task:<id>`, `api`): kept with the operation as a trace, and never read as the person's.
  */
-export type AnswerOpts = { question?: { at: string } } & ({ screen: true; heads: GrantHeads; parts?: string[] } | { screen?: false; by?: string });
+export type AnswerOpts = { question?: { at: string } } & ({ screen: true; heads: GrantHeads; parts?: string[] } | { screen?: false; person?: boolean; by?: string });
 
 /**
  * `## 回答` + text on Issue n, then the needs-decision label off, kept here and sent in that order. Returns the id of
@@ -336,7 +337,7 @@ export function answerStoredDecision(db: Db, source: BacklogSource, n: number, t
   refuseSecrets(text);
   const rec = issueRecord(db, source, n);
   if (!rec || !shown(rec)) throw new BacklogEditError(rec ? `#${n} は GitHub から読めていません（${rec.fetchState}）。再読込してから回答してください` : `#${n} は保存されていません`, rec ? 409 : 404);
-  const c = comment(rec, n, `${ANSWER_HEADING}\n\n${text}`, now, opts.screen ? { screen: true, heads: opts.heads, ...(opts.parts ? { parts: opts.parts } : {}) } : opts.by ? { by: opts.by } : {});
+  const c = comment(rec, n, `${ANSWER_HEADING}\n\n${text}`, now, opts.screen ? { screen: true, heads: opts.heads, ...(opts.parts ? { parts: opts.parts } : {}) } : opts.person ? { person: true } : opts.by ? { by: opts.by } : {});
   // from here to the write nothing is awaited: what is checked is what the write is made on
   const before = shownComments(db, source, n);
   const starts = (x: Comment, heading: string) => x.body.trimStart().startsWith(heading);

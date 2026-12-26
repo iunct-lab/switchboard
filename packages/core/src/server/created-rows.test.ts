@@ -67,14 +67,14 @@ test("one request: its row in the workspace of its repository, with its item thr
   expect(reads).toEqual(["app"]);
 });
 
-test("a request with a derived PBI has no item; the PBI has its own; one read of the workspace, in the order they were opened", () => {
+test("a request with a derived PBI has a derived item; the PBI has its own; one read of the workspace, in the order they were opened", () => {
   const app = imported("app", "acme/app", [
     issue("acme/app", 20, ["type:request"], { body: "## 派生 PBI\n\n- #21\n" }),
     issue("acme/app", 21, ["type:pbi"], { body: "## 元要望\n\n#20\n" }),
   ]);
   const { sc, reads } = context();
   expect(rowsOf(sc, [{ repo: "acme/app", number: 20 }, { repo: "acme/app", number: 21 }])).toEqual([
-    { repo: "acme/app", number: 20, workspaceId: app.id, title: "題 20", url: "https://github.com/acme/app/issues/20", kind: "request", stage: null, activeTaskId: null },
+    { repo: "acme/app", number: 20, workspaceId: app.id, title: "題 20", url: "https://github.com/acme/app/issues/20", kind: "request", stage: "derived", activeTaskId: "t_20" },
     { repo: "acme/app", number: 21, workspaceId: app.id, title: "題 21", url: "https://github.com/acme/app/issues/21", kind: "pbi", stage: "needs-tasks", activeTaskId: "t_21" },
   ]);
   expect(reads).toEqual(["app"]);

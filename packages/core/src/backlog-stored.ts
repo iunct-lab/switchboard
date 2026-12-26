@@ -23,7 +23,7 @@ import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
 import { awaitingReply, isUnblocked, isWaiting, notResumed, autoActionsOf } from "./backlog-pick.ts";
 import { reduceStops } from "./stops.ts";
-import { ANSWER_HEADING, DECISION_HEADING, type Comment, type SubTask, isRecordedQuestion, latestDecision, latestAnswer, proceedingOf, heldSince, questionIdsOnRecord, taskDecision, latestReport } from "./backlog-comments.ts";
+import { ANSWER_HEADING, DECISION_HEADING, type Comment, type SubTask, isRecordedQuestion, latestDecision, latestAnswer, answerToCarry, proceedingOf, heldSince, questionIdsOnRecord, taskDecision, latestReport } from "./backlog-comments.ts";
 import { type PbiWait, waitsOf, type WaitTarget, storedIssueTarget, readClosedTasks, withWaits, withConfirmDecisions, withPrereqs } from "./backlog-waits.ts";
 import { autoStartHeld, eventsOf } from "./stage-start-gate.ts";
 import type { BacklogCreatePayload } from "./backlog-edit.ts";
@@ -69,8 +69,8 @@ export function issueRecord(db: Db, source: BacklogSource, ref: number | string)
 export const SYNC_LIMITS =
   "GitHub に送る編集は、送る直前に GitHub の値を確かめ、編集の元から変わっていれば止めて競合として残します。本文・題・状態・ラベル・Milestone・親・Project の Status は、書いた直後に GitHub の編集履歴も読み、確かめてから書くまでの間にほかの人が書いていれば、その値を添えて競合として残します（版の内容が履歴に残っていれば、上書きした値を選んで戻せます。消されていれば編集者と時刻だけが残ります）。Status 以外の Project フィールド（Priority・Story Points・Phase など）には履歴が無く、本文・コメントは 100 版を超えて押し出された版が残らないので、そこは確かめてから書くまでの間の編集を上書きしうる（気づけない）ことがあります。履歴を読めなかったときは、書いた編集を未確認の競合として残します。同じ GitHub アカウントで GitHub の画面から書いた編集は、ほかの人の編集と区別しません（利用者 1 人の運用を前提に、自分のログインの編集は相手と数えません）。GitHub Project の自動化が動かした Status は編集として数えず競合にしません（手元の値を送ります。Issue が閉じたことで動いた Status は GitHub の値のままにします）。";
 
-/** The items whose comments are read: needs-decision, in-progress, and Ready PBIs (their waits). */
-const askedOf = (items: BacklogItem[]) => items.filter((i) => i.stage === "needs-decision" || i.stage === "in-progress" || (i.stage === "ready" && i.type === "pbi"));
+/** The items whose comments are read: needs-decision, in-progress, derived requests (their answers), and Ready PBIs (their waits). */
+const askedOf = (items: BacklogItem[]) => items.filter((i) => i.stage === "needs-decision" || i.stage === "in-progress" || i.stage === "derived" || (i.stage === "ready" && i.type === "pbi"));
 /** In-progress PBIs, whose Tasks are read too. */
 const buildingOf = (asked: BacklogItem[]) => asked.filter((i) => i.stage === "in-progress" && i.type === "pbi").map((i) => i.number);
 
@@ -83,7 +83,7 @@ function withRejected(i: BacklogItem, nodes: Comment[], body: string): void {
 /**
  * Gives the asked items what their comments say, wherever the comments came from (GitHub, or what is stored):
  * needs-decision items their open question, in-progress ones their last status report, their Tasks' questions and their
- * newest answer. Returns the waits of Ready and in-progress PBIs, for `withWaits`.
+ * newest answer, derived requests the answer left to carry out. Returns the waits of Ready and in-progress PBIs, for `withWaits`.
  */
 function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: number) => Comment[], tasksOf: (n: number) => SubTask[], bodyOf: (n: number) => string): Map<BacklogItem, PbiWait> {
   const waiting = new Map<BacklogItem, PbiWait>();
@@ -95,6 +95,10 @@ function withComments(asked: BacklogItem[], building: number[], commentsOf: (n: 
       i.heldAt = heldSince(nodes, d);
       // a PBI held by a question still asks its user checks beside it, so a "違う" sent to one waits here too
       if (i.type === "pbi") withRejected(i, nodes, bodyOf(i.number));
+      continue;
+    }
+    if (i.stage === "derived") {
+      i.answeredAt = answerToCarry(nodes)?.at ?? null;
       continue;
     }
     if (i.stage === "ready") {
@@ -229,7 +233,13 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
       projectItems: { nodes: fields.get(i.number) ?? [] },
     };
     const item = toItem(raw, source.project.number, ws);
-    if (!item) continue;
+    if (item.pbis) {
+      const derived = derivedPbisOf(i.body).flatMap((n) => {
+        const d = issues.get(n);
+        return d?.labels.some((l) => l === "type:pbi" || l === "type:request") ? [d] : [];
+      });
+      item.pbis = { total: derived.length, done: derived.filter((d) => d.state === "CLOSED").length, answerLeft: false };
+    }
     // the Task that asked for the create (its operation's task_id), null when none; undefined = not made here
     const creator = madeHere.get(readOf.get(i.number)?.externalId ?? "");
     item.createdInApp = creator !== undefined;
@@ -333,6 +343,8 @@ export function withStageTask(db: Db, i: BacklogItem): BacklogItem {
     ...i,
     events: [...i.events, ...reviewed],
     lastWorkAt,
+    // an answer is left to carry out until a stage Task works after it (a `## 結果` after it already cleared `answeredAt`)
+    pbis: i.pbis && { ...i.pbis, answerLeft: i.answeredAt !== null && (!t || Date.parse(i.answeredAt) > t.updatedAt) },
     lastTask: t ? { id: t.id, status: t.status, statusAt: t.statusAt, createdAt: t.createdAt, updatedAt: t.updatedAt, action: t.stage?.action ?? null, outcome: t.outcome, reviewedAt: t.reviewedAt, resumeAt: t.resumeAt, started: t.runnerSessionId !== null, lane: taskLane(t, undefined, Date.now()) } : null,
     stopSummary: reduceStops(db.listStopRecords(db.stageTaskIds(i.workspaceId, i.number)), { newestTaskId: t?.id ?? null }),
   };

@@ -26,6 +26,19 @@ export function mergeRecordsRoutes(sc: Pick<ServerContext, "bad" | "json" | "db"
       },
     },
     /**
+     * The tag CI's last result of each `sha` (1 to 100 commits) of `repo`, from the jobs the app ran (`tagCiResultsOf`):
+     * what the tag CI's own walk, `--latest-pass` and the public stall watch read. A commit no job judged is not in the answer. Read only.
+     */
+    "/api/merge-records/tag-ci": {
+      GET: (req) => {
+        const q = new URL(req.url).searchParams;
+        const repo = q.get("repo") ?? "";
+        const shas = q.getAll("sha");
+        if (!repo || shas.length < 1 || shas.length > 100 || shas.some((s) => !/^[0-9a-f]{40}$/.test(s))) return sc.bad("repo and 1 to 100 sha (40 hex digits) required");
+        return sc.json({ results: sc.db.tagCiResultsOf(repo.toLowerCase(), shas) });
+      },
+    },
+    /**
      * What a period's tables (merge-audit, post-audit) read of `repo` since `since` (ms) in one call: the jobs, the person's
      * grants, the stored PRs and the comments of the PRs the period touched. 404 when the app knows nothing of `repo` (no GitHub backlog, no checkout going by it, no job with a head recorded under it). Not `/api/backlog/records` (every Issue and
      * every comment): a period's PRs and only their comments. With `titlePrefix`, also the titles of the stored Issues that

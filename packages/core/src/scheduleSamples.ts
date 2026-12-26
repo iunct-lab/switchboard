@@ -69,7 +69,7 @@ export const SCHEDULE_SAMPLES: readonly ScheduleSample[] = [
   fromDoc("rubric-calibration", "ルーブリックの校正", "0 20 4 * *", "Rubric calibration", "all"),
   fromDoc("aws-cost-weekly", "AWS の費用の週報", "0 20 * * 5", "Weekly AWS cost report", "workspace"),
   fromDoc("checking-pbis", "確認中の PBI をまとめて確かめる", "0 21 * * *", "Checking PBIs in one pass", "workspace"),
-  fromDoc("outline-daily", "全体像の生成", "30 5 * * *", "Outline of the latest release", "workspace"),
+  fromDoc("outline-daily", "全体像の生成", "30 5 * * 1", "Outline of the latest release", "workspace"),
 ];
 
 /**

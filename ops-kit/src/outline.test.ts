@@ -30,7 +30,7 @@ describe("outline: the page", () => {
       expect(html).not.toContain("考え方");
       expect(html).toContain("<svg viewBox=\"0 0 320 80\"");
       expect(html).toContain("sha abc1234");
-      expect(html).toContain("前回の再利用");
+      expect(html).toContain("<th>ランナー</th>");
       expect(html).toContain("<code>web/inbox.ts:21</code>");
       expect(html).toContain("保存しました");
       expect(html).not.toContain("出る条件: 常に");

@@ -128,9 +128,9 @@ const Action = z.object({ name: z.string().min(1), entries: z.array(z.string()).
 /** The count of one scope. `covered` is `<scope>:<entry>` for each entry a unit of the scope with a result covers. */
 export const OutlineCount = z.object({
   scope: z.string().min(1),
-  run: z.object({ mode: z.enum(["new", "reused"]), runner: z.string(), at: z.string() }).optional(),
+  run: z.object({ runner: z.string(), at: z.string() }).optional(),
   covered: z.array(z.string()).default([]),
-  groups: z.object({ carried: z.boolean(), asks: z.number().int().nonnegative(), fallback: z.boolean() }).optional(),
+  groups: z.object({ asks: z.number().int().nonnegative(), fallback: z.boolean() }).optional(),
   outputs: z.array(Output).default([]),
   settings: z.array(Setting).default([]),
   actions: z.array(Action).default([]),

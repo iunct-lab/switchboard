@@ -48,10 +48,10 @@ export const POST_MERGE_KINDS = ["画面", "E2E", "実ランナー", "観測"] a
 
 /**
  * Where an open request or PBI of the meta workspace's GitHub backlog stands. Read from GitHub on request, never
- * stored: `request` = a request with no derived PBI yet, `needs-tasks` = a PBI not yet Ready (Project Status Backlog or
+ * stored: `request` = a request with no derived PBI yet, `derived` = a request with a PBI in its `## 派生 PBI`, `needs-tasks` = a PBI not yet Ready (Project Status Backlog or
  * unset), `ready`, `in-progress` = In progress / In review, `needs-decision` = labelled `needs-decision` (wins over the rest).
  */
-export const BacklogStage = z.enum(["request", "needs-tasks", "ready", "in-progress", "needs-decision"]);
+export const BacklogStage = z.enum(["request", "needs-tasks", "ready", "in-progress", "needs-decision", "derived"]);
 export type BacklogStage = z.infer<typeof BacklogStage>;
 
 /**
@@ -158,6 +158,11 @@ export const BacklogItem = z.object({
    * when none is closed.
    */
   tasks: z.object({ total: z.number(), done: z.number(), doneAt: z.string().nullable() }).nullable(),
+  /**
+   * The PBIs of a request that names one in its `## 派生 PBI` (`done` = closed); null for any other item. `answerLeft` = the
+   * person's answer on the screen that no stage Task has worked after and no `## 結果` follows (`withStageTask` sets it).
+   */
+  pbis: z.object({ total: z.number(), done: z.number(), answerLeft: z.boolean() }).nullable(),
   /** The estimate of an open PBI (`BacklogEstimate`); null for a request. */
   estimate: BacklogEstimate.nullable(),
   /**
@@ -166,7 +171,7 @@ export const BacklogItem = z.object({
    * Task the question's `**画面イメージ**:` names, as a question's `mockups` on the asks list; absent until the daemon adds them.
    */
   decision: z.object({ body: z.string(), at: z.string(), issue: z.number(), mockups: z.array(Artifact).optional() }).nullable(),
-  /** The newest `## 回答` on an in-progress PBI or its Tasks, or on a Ready PBI itself; null for the other stages or when there is none. */
+  /** The newest `## 回答` on an in-progress PBI or its Tasks, or on a Ready PBI itself; on a `derived` request the screen answer left to carry out (`answerToCarry`). null for the other stages or when there is none. */
   answeredAt: z.string().nullable(),
   /** The `## 保留` newer than the item's `## 判断待ち`, on the Issue asked on; null when none (or not needs-decision). */
   heldAt: z.string().nullable(),

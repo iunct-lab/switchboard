@@ -86,7 +86,7 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "ops-kit/src/export-copy.ts": { sites: 1, reads: [] },
   // reached from cli.ts: `outline build` reads the fixed instructions of the kit it runs from (PROMPT_DIR, in outline.ts); `--repo` defaults to the caller's folder
   "ops-kit/src/outline-run.ts": { sites: 1, reads: [] },
-  // reached from cli.ts: `outline file-dups` names the state folder after the caller's folder; it reads nothing of the release
+  // reached from cli.ts: `outline file-dups` reads the state folder its --state names (required); it reads nothing of the release
   "ops-kit/src/outline-dups-file.ts": { sites: 1, reads: [] },
   "ops-kit/src/outline.ts": { sites: 1, reads: ["ops-kit/outline/prompts/"] },
   "ops-kit/src/drive-client.ts": { sites: 1, reads: [] },

@@ -51,11 +51,11 @@ describe("afterMergeRows", () => {
     const sha = "a".repeat(40);
     const gate = (id: number, verdict: "stop" | "merge", ask: string[], recheck: string[], merged: boolean) => ({ id, kind: "gate", taskId: "t", pr: 5864, runner: null, status: "pass", exitCode: 0, startedAt: Date.parse("2026-10-09T00:00:00Z") + id * 3_600_000, endedAt: Date.parse("2026-10-09T00:00:00Z") + id * 3_600_000, repo: "o/r", head: sha, base: null, as: null, kinds: [], taskRunner: "claude", result: { gate: { verdict, head: sha, ask, recheck, reasons: recheck.map((k) => `[再チェック ${k}] x`), allowLarge: false, reviewSkipped: false, merged } } });
     const records = (grants: MergeHistory["grants"]): MergeHistory => ({
-      // a stop on the kind, an arbiter job that passed, the merge; and the audit's comment
-      jobs: [gate(0, "stop", [], ["responsibility"], false), { ...gate(1, "stop", [], [], false), kind: "review", as: "arbiter", runner: "codex", result: { review: { findings: [], firstLine: "[codex] arbiter", rulings: { reviewerSide: [], missing: [], unreadable: [] } } } }, gate(2, "merge", [], [], true)] as MergeHistory["jobs"],
+      // a stop on the kind, an arbiter job that passed, the merge; and the app's audit job that read the merge commit (a `[post-audit]` comment is not read)
+      jobs: [gate(0, "stop", [], ["responsibility"], false), { ...gate(1, "stop", [], [], false), kind: "review", as: "arbiter", runner: "codex", result: { review: { findings: [], firstLine: "[codex] arbiter", rulings: { reviewerSide: [], missing: [], unreadable: [] } } } }, gate(2, "merge", [], [], true), { ...gate(3, "stop", [], [], false), kind: "review", as: "audit", taskId: "audit", runner: "codex", head: "b".repeat(40), startedAt: Date.parse("2026-10-12T00:00:00Z"), endedAt: Date.parse("2026-10-12T00:00:00Z"), result: { review: { findings: [], firstLine: "finding" } } }] as MergeHistory["jobs"],
       grants,
       pulls: [{ number: 5864, stored: true, state: "MERGED", mergedAt: at, closedAt: at, head: sha, mergeCommit: "b".repeat(40) }],
-      comments: [{ issue: 5864, body: `[post-audit] finding ${"b".repeat(40)}`, createdAt: "2026-10-12T00:00:00Z", authorAssociation: "OWNER" }],
+      comments: [],
       since: Date.parse("2026-10-01T00:00:00Z"),
     });
     const [pr] = await prViewsOf(records([]));

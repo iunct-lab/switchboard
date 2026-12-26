@@ -1,4 +1,4 @@
-// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/processes/ ops-kit/template/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md CLAUDE.md .github/ISSUE_TEMPLATE/task.yml
+// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/processes/ ops-kit/template/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md .claude/skills/repo-rules/testing.md .github/ISSUE_TEMPLATE/task.yml
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -21,7 +21,7 @@ const REPOSITORY_SPECIFIC = /bun test|bun run|packages\/|apps\/|\bsb\/|feedback-
 
 test("skills: the shared skills carry no command or path of one repository", () => {
   const names = readdirSync(skills);
-  expect(names.length).toBe(11);
+  expect(names.length).toBe(10);
   const hits: string[] = [];
   for (const name of names) {
     readFileSync(join(skills, name, "SKILL.md"), "utf8")
@@ -175,7 +175,7 @@ test("cross-runner-review: the review clone gets the repository's dependencies, 
     expect(finding.indexOf("Test: _review/tests/<file>")).toBeGreaterThan(finding.indexOf("Evidence:"));
   }
   // this repository names the command the skills call `<依存の準備>`
-  expect(readFileSync(join(import.meta.dir, "../../CLAUDE.md"), "utf8")).toContain("（スキルの `<依存の準備>`。clone の中で流す。lockfile のとおりに入れ、依存の install scripts は走らせない）: `bun install --frozen-lockfile --ignore-scripts`");
+  expect(readFileSync(join(import.meta.dir, "../../.claude/skills/repo-rules/testing.md"), "utf8")).toContain("（スキルの `<依存の準備>`。clone の中で流す。lockfile のとおりに入れ、依存の install scripts は走らせない）: `bun install --frozen-lockfile --ignore-scripts`");
   // the implementer copies the reviewer's test into its worktree's test place (not under `_review/`) and sees it fail before fixing
   const triage = readFileSync(join(skills, "review-triage-and-merge", "SKILL.md"), "utf8");
   const fix = triage.split("\n").find((l) => l.startsWith("| **修正** |")) ?? "";
@@ -690,7 +690,6 @@ test("skills: the backlog is read and written only through ops-kit backlog", () 
     ["pbi-complete", "`## 派生 PBI` の行に Done"],
     ["review-triage-and-merge", "Issue を作り"],
     ["review-triage-and-merge", "Task に結果コメント"],
-    ["review-with-subagent", "Issue の結果コメント"],
     ["stacked-pr-delivery", "Issue にも結果を記録"],
   ];
   for (const [name, words] of INSTRUCTIONS) {
@@ -1094,7 +1093,7 @@ test("skills: each rule of runner-docs catches the line it was written for and p
 
 test("skills: a working directory is made by one form both runners can run (no mktemp -d /tmp/)", () => {
   const all = skillTexts();
-  expect(all.length).toBe(11);
+  expect(all.length).toBe(10);
   expect(all.filter((s) => s.text.includes("mktemp -d /tmp/")).map((s) => s.name)).toEqual([]);
   // the form itself, wherever a skill names a directory under the shared temp
   const made = all.flatMap((s) => [...s.text.matchAll(/mktemp -d ("[^"]*"|\S+)/g)].map((m) => m[1]!)).filter((arg) => !/^[…)`]/.test(arg));
@@ -1104,16 +1103,10 @@ test("skills: a working directory is made by one form both runners can run (no m
 
 test("skills: a reviewer writes only its file and the implementer posts it with a prefix (no skill has the reviewer post)", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
-  for (const name of ["stacked-pr-delivery", "review-with-subagent"]) for (const word of ["投稿させ", "コメントさせ"]) expect({ name, word, has: read(name).includes(word) }).toEqual({ name, word, has: false });
-  const sub = read("review-with-subagent");
-  const prompt = sub.slice(sub.indexOf("プロンプトの骨子:"), sub.indexOf("## 転記"));
-  expect(prompt).toContain("do not post to the PR");
-  for (const word of ["gh pr comment", "pulls/N/comments"]) expect(prompt).not.toContain(word);
-  expect(sub).toContain("post_review <PR> subagent <出力のパス>");
-  expect(sub.split("\n")[2]).toContain("自分が `[subagent]` の接頭辞つきで PR に転記し");
+  for (const word of ["投稿させ", "コメントさせ"]) expect({ word, has: read("stacked-pr-delivery").includes(word) }).toEqual({ word, has: false });
   // the function it points at is where it says
   expect(read("cross-runner-review")).toContain("post_review() { # <pr> <who> <file>");
-  expect(read("stacked-pr-delivery")).toContain("どちらもレビュアーは PR に書かず、自分が接頭辞つきで転記する");
+  expect(read("stacked-pr-delivery")).toContain("レビュアーは PR に書かず、自分が接頭辞つきで転記する");
 });
 
 test("skills: no skill fixes one runner's attribution line", () => {
@@ -1219,7 +1212,6 @@ test("skills: what keeps a review from going round — the conditions decided wh
   // nits left as they are: one table in the summary the handled list picks up by its heading
   expect(triage).toContain("| 見送った nit・question（[レビュアー] `path:line` と 1 文の引用） | 根拠 |");
   expect(triage).toContain(`1 行目は必ず \`${TRIAGE_HEADING}\``);
-  expect(read("review-with-subagent")).toContain("ops-kit review-note rules");
   // waiting goes through the kit's command
   expect(read("issue-workflow")).toContain("**待つのは `ops-kit wait` で、素のループで待たない**");
 });

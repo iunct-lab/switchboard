@@ -1605,7 +1605,8 @@ describe("promote: the app's own tag CI job", () => {
       const first = await tagCi(t.sc, "v0.2.0", t.sha);
       expect(first).toEqual({ waiting: expect.any(String) });
       await settle(() => t.ended.length === 1);
-      expect(t.ended[0]!.result).toBeNull();
+      // no result of its own; the commit it did judge is kept for the readers by commit
+      expect(t.ended[0]!.result).toEqual({ tagCiJudged: [{ sha: "b".repeat(40), ok: true }] });
       // not asked again before TAG_CI_RETRY_MS: the promotion waits for the retry
       expect(await tagCi(t.sc, "v0.2.0", t.sha)).toEqual({ waiting: expect.stringContaining("頼み直し") });
       expect(t.db.tagCiJobsOf(REPO, t.sha)).toHaveLength(1);

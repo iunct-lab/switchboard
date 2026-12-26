@@ -1,7 +1,7 @@
 /**
  * bun scripts/post-audit.ts select [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--repo <owner/name>] — which merged PRs
  * the weekly post-merge audit reads again. Prints `{ repo, period, selected: [{ pr, route, auditor, implementerKnown, mergeSha }],
- * overflow, unsaved, uncountedAudits }`; exit 0 / 2 when it could not read. Keeps nothing (an audit job of the app that read the merge commit and kept `pass`, one that kept `finding` whose PBI (`pbiTitle`, open or closed) the app has stored, or a `[post-audit]` mark of an owner, member or collaborator on the PR, is the record of an audit; a `finding` job with no PBI is selected again: `record` stopped before filing it).
+ * overflow, unsaved }`; exit 0 / 2 when it could not read. Keeps nothing (an audit job of the app that read the merge commit and kept `pass`, one that kept `finding` whose PBI (`pbiTitle`, open or closed) the app has stored, is the record of an audit — a `[post-audit]` comment on the PR is not; a `finding` job with no PBI is selected again: `record` stopped before filing it).
  *
  * A merged PR has one of three routes, decided from the app's records of it (scripts/merge-audit.ts `prViewsOf`): `recheck` (a recheck or the arbiter
  * lifted the large PR, with no grant of the person's), `direct` (its merge verdict skipped the main review: nobody read it), `review`
@@ -41,7 +41,6 @@ export interface MergedPr extends PrRecord {
   audited: boolean;
   /** An audit job kept `finding` (merge-audit's `auditFound`): audited once the app has stored the audit's PBI (`settleFound`). */
   auditFound?: boolean;
-  uncountedAudits: number;
   implementer: "claude" | "codex" | null;
 }
 
@@ -69,7 +68,7 @@ export const DEFAULT_MAX = 15;
 const rank = (since: string, until: string, n: number) => createHash("sha256").update(`${since}..${until}:${n}`).digest("hex");
 
 /**
- * Without an audit (`audited`: a finished audit job of the app that read the merge commit and kept `pass`, a `finding` one whose PBI the app has stored (`settleFound`), or a `[post-audit]` mark by an owner, member or collaborator), in this order, all by the smallest hash of `<since>..<until>:<PR>` (the same period picks the
+ * Without an audit (`audited`: a finished audit job of the app that read the merge commit and kept `pass`, or a `finding` one whose PBI the app has stored (`settleFound`)), in this order, all by the smallest hash of `<since>..<until>:<PR>` (the same period picks the
  * same PRs, and a cap does not favour the oldest merges): `direct` all; `review` `sample` of them, reserved inside the cap
  * before `recheck` (only what `direct` left of `max`); then `recheck` fills the rest of `max`. `overflow` is the candidates
  * (all `direct` + `sample` `review` + all `recheck`) minus the selected.
@@ -284,7 +283,7 @@ export async function main(args: string[], run: Run = spawnRun, now = Date.now()
     const { selected, overflow } = select(merged, { ...p, sample, max });
     const byNumber = new Map(merged.map((m) => [m.number, m]));
     const withAuditor = selected.map((x) => ({ pr: x.pr, route: x.route, auditor: auditorOf(byNumber.get(x.pr)!.implementer, settingFromEnv(env)), implementerKnown: byNumber.get(x.pr)!.implementer !== null, mergeSha: x.mergeSha }));
-    console.log(JSON.stringify({ repo, period: p, selected: withAuditor, overflow, unsaved, uncountedAudits: merged.reduce((n, m) => n + m.uncountedAudits, 0) }, null, 2));
+    console.log(JSON.stringify({ repo, period: p, selected: withAuditor, overflow, unsaved }, null, 2));
     return 0;
   } catch (e) {
     console.error(`読めなかった: ${(e as Error).message}`);

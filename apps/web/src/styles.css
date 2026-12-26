@@ -694,12 +694,17 @@ label.toggle.off { opacity: .45; cursor: default; }
   .backlog :is(.backlog-view summary, .backlog-view button, .backlog-view select, .backlog-view input, .backlog-view-line button) { min-height: 44px; }
 }
 /* ボード: the stages as columns; a tile is its title (3 lines at most), SP · Priority and the row's buttons. */
-.backlog .backlog-board { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; align-items: start; }
+.backlog .backlog-board { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; align-items: start; }
 .backlog .backlog-tile { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; overflow-wrap: anywhere; }
 .backlog .backlog-tile .t { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .backlog .backlog-tile .row { flex-wrap: wrap; justify-content: flex-start; gap: 2px 8px; }
 .backlog .mark { font-size: 11px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink3); white-space: nowrap; }
 .backlog .mark.warn { color: var(--amber); border-color: var(--amber); }
+/* a board column is narrower than the longest mark: it wraps inside its tile */
+.backlog .backlog-board .mark { white-space: normal; }
+/* the requests with PBIs that need no look, folded under their count */
+.backlog .backlog-derived-rest > summary { cursor: pointer; padding: 6px 0; }
+@media (max-width: 767px) { .backlog .backlog-derived-rest > summary { padding: 13px 0; } } /* a 44px tap target on a phone */
 .backlog .m .warn { color: var(--amber); }
 /* an opened tile shows the list row's parts in the column's width */
 /* the queue view (as its mockup decided): one bordered card per PBI — ≡ and the order at the left, the bold title
@@ -773,6 +778,11 @@ dialog.bundle-confirm h2 { margin: 0 0 8px; font-size: 16px; }
 .backlog .backlog-row-facts button.link { text-align: left; }
 .backlog .backlog-row-detail :is(.backlog-syncline, .backlog-report, .backlog-children, .backlog-editor) { margin-left: 0; }
 .backlog .backlog-board-tabs { display: none; }
+/* a narrow window keeps the six columns side by side: less room around and between them goes to the tiles */
+@media (min-width: 768px) and (max-width: 1199px) {
+  .backlog .backlog-board { gap: 4px; }
+  .backlog .backlog-board .backlog-col { padding-left: 4px; padding-right: 4px; }
+}
 /* by width only: a landscape phone 768px or wider keeps the columns. The stage tabs (only the strip scrolls) show
    one column at a time; a tile's title is 2 lines. */
 @media (max-width: 767px) {

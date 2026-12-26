@@ -10,7 +10,7 @@ const OFFERED: ReadonlySet<BacklogAction> = new Set<BacklogAction>(["to-pbi", "d
 
 /**
  * The buttons of one Issue the Task opened: the Backlog row's (`startButton`, then `directButton`), kept to the steps
- * the Task screen starts. None for a row with no backlog item (a request with a derived PBI).
+ * the Task screen starts. None for a row with no backlog item, or a request with a derived PBI and no answer left to carry out.
  */
 export function createdRowButtons(row: CreatedIssueRow): Array<[BacklogAction, string]> {
   if (!row.item) return [];
@@ -19,11 +19,12 @@ export function createdRowButtons(row: CreatedIssueRow): Array<[BacklogAction, s
 
 /**
  * The stage chip of one Issue the Task opened: the Backlog's stage name (a PBI split into Tasks but not Ready gets the
- * Backlog row's 分解済み mark, matching its Ready にする button), PBI 作成済み for a request with no item (it has a derived PBI).
+ * Backlog row's 分解済み mark, matching its Ready にする button), PBI 作成済み for a request with a derived PBI (`derived`, or no
+ * item).
  */
 export function createdRowStage(row: CreatedIssueRow): string | null {
   if (row.item && readyPending(row.item)) return t(backlog.readyPending);
-  if (row.item) return STAGES.find(([s]) => s === row.item!.stage)?.[1] ?? null;
+  if (row.item && row.item.stage !== "derived") return STAGES.find(([s]) => s === row.item!.stage)?.[1] ?? null;
   return row.kind === "request" ? t(m.createdPbiMade) : null;
 }
 

@@ -13,7 +13,7 @@ function unit(file: string, ask: UnitResult["ask"], facts: Fact[]): UnitResult {
     role: "テスト",
     none: null,
     facts,
-    record: { passes: 1, prior: 0, disputed: [], rejectedQuotes: [], verifiedNo: [], runner: "claude", at: "2026-01-01T00:00:00.000Z", mode: "new" },
+    record: { passes: 1, disputed: [], rejectedQuotes: [], verifiedNo: [], runner: "claude", at: "2026-01-01T00:00:00.000Z" },
   };
 }
 const write = (sink: "file" | "git" | "service" | "notify", line: number): Fact => ({ kind: "write", sink, target: sink, line, quote: "quote text here", via: null, when: "常に", what: "x" });

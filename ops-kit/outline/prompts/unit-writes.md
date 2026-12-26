@@ -21,7 +21,5 @@
 - 文は日本語・常体・1 文。
 - このファイルが自分では何も書かない（部品として読まれるだけ、読むだけ、テストだけ）なら `writes` は空にして、`none` に理由を 1 文で書く。
 
-{PREVIOUS}
-
 返す形（JSON だけ。前置き・後書き・コードフェンスなし）:
 {"file":"{FILE}","role":"このファイルが何をするか 1 文","writes":[{"sink":"file|git|service|cloud|app|notify","target":"何に書くか（短い名詞。例: PR のコメント、報告の HTML）","line":123,"quote":"…","via":null,"when":"いつ・どの引数のとき（常になら「常に」）","what":"持ち主の手元に何が残るか 1 文"}],"none":null}

@@ -78,6 +78,22 @@ When this workspace is the meta workspace the two are the same repository: file 
 - Fields of the repository's Project (Status and the rest) follow that repository's own rule (its `issue-workflow`
   skill or `CLAUDE.md`), when it has one.
 - At most one request per place and per run, unless the section says otherwise.
+- A proposal that changes when or how often a schedule runs, or how many Tasks run at once, shows the tokens per hour
+  of the day before and after the change, and names what else the change affects next to the gain it is for. The
+  tokens per hour of the last 7 days come from this query on `$DB` ("How a sample reads the instance"). The hour is in
+  the machine's time zone, as a cron's is, and cache reads are not counted:
+
+  ```sql
+  SELECT runner, strftime('%H', ts/1000, 'unixepoch', 'localtime') AS hour,
+         SUM(input_tokens + output_tokens + cache_write) AS tokens
+  FROM ledger WHERE ts >= (strftime('%s','now') - 7*86400) * 1000
+  GROUP BY runner, hour ORDER BY runner, hour
+  ```
+
+  The limit: a row the app books live is written when a turn ends, so a long turn counts wholly in its last hour (a row
+  read from a runner's record files has the response's own time). The amount after the change is an estimate from the
+  amount of the affected Tasks' `task_id` (found by `tasks.schedule_id`): move it for a new time, scale it for a new
+  frequency. For a new number of Tasks at once, say which hours gain or lose and the assumption behind it.
 
 A section that says "Search first" (the weekly eval report, why Tasks stopped, ideas from upstream changes) proposes
 only what no Issue handles yet. The other samples do not search this way.
@@ -229,7 +245,7 @@ Turns the last week's changes in what this workspace's repository depends on int
   `publicSync が無いリポジトリ`, and end.
 - `git fetch -q --prune --prune-tags origin`, then choose the tag to publish: the rule of the repository's own
   instructions when it has one; in a repository that has `scripts/tag-ci.ts`, the newest tag whose CI passed
-  (`bun scripts/tag-ci.ts --latest-pass`, which reads the marks in the Releases, not the app's job records that the promotion reads; another exit code than 0 means there is none: do not sync); otherwise the
+  (`bun scripts/tag-ci.ts --latest-pass`, which reads the app's tag CI job records, as the promotion does; another exit code than 0 means there is none: do not sync); otherwise the
   newest tag on the main branch (`git describe --tags --abbrev=0 origin/main`).
 - Run `ops-kit public-sync --source <tag>` once. Never add `--adopted`. Report the tag, the exit code and the output
   as they are.
@@ -338,8 +354,9 @@ raising as one request. The page is in the Task's artifacts; it is attached to t
     page to this Task's artifacts; register nothing yourself), or that line's reason when it could not. Only when the request
     had `--attach`, report the name of the attached file as well (`gh release view <tag> --json assets -q '.assets[].name'`
     with the tag of the request, the one that starts with `outline-`). Then run
-    `ops-kit outline file-dups` once, from the folder the job was requested from, and copy its last line (`要望: …`) into
-    the report, with the reasons of the judgements that failed (`確かめの失敗: …`), if any. When it fails (exit 2), report the reason as well and end.
+    `ops-kit outline file-dups --state "$SWITCHBOARD_DAEMON_HOME/jobs/<id>/outline-state"` once, from the folder the job was
+    requested from (`<id>` is the job's id; that folder is the job's own, and the build left its answers there beside the
+    page), and copy its last line (`要望: …`) into the report, with the reasons of the judgements that failed (`確かめの失敗: …`), if any. When it fails (exit 2), report the reason as well and end.
   - Failed or not found: report a summary of the job's output in a few lines (no raw conversation, no value that can be
     used to authenticate) and end. Do not run `file-dups`. When the summary has a `成果物:` line (only the attachment
     failed, for one), report its title or reason as well.
@@ -347,7 +364,7 @@ raising as one request. The page is in the Task's artifacts; it is attached to t
   `定期の検査`, its Status Backlog). Write no Issue of your own, and take the request no further: no PBI and no
   implementation.
 - Nothing here merges, creates a release, or promotes an instance. When the job or the filing fails, nothing else is
-  affected; the next day's run tries again.
+  affected; the next week's run tries again.
 
 ## Samples for every workspace
 

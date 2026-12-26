@@ -30,7 +30,7 @@ export type RawPbi = {
 
 /**
  * A review mark: `[<name>] review`, the name by its shape (lowercase letters, digits, `-`), not a list of names.
- * `[subagent]` is the kit's own mark for a review that is not counted (the skill review-with-subagent), so it is no round here either.
+ * `[subagent]` is the kit's own mark for a review that is not counted, so it is no round here either.
  */
 const REVIEW = /^\[(?!subagent\])[a-z0-9][a-z0-9-]*\] review/;
 const CLAIM = /^(<!-- parallel-guard:task-claim -->|着手)/m; // a line of its own, not only the comment's first

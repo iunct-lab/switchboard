@@ -33,7 +33,9 @@ export function recordedAnswers(ops: BacklogOperation[], numberOf: (issueId: str
     const body = (o.payload as { body: string }).body;
     const n = numberOf(o.issue);
     if (n === undefined) continue;
-    out.set(n, [...(out.get(n) ?? []), { body, createdAt: sentAt(o.target) ?? new Date(o.createdAt).toISOString() }]);
+    const p = o.payload as { screen?: unknown; person?: unknown };
+    const screen = p.screen === true || p.person === true;
+    out.set(n, [...(out.get(n) ?? []), { body, createdAt: sentAt(o.target) ?? new Date(o.createdAt).toISOString(), ...(screen ? { screen: true as const } : {}) }]);
   }
   for (const list of out.values()) list.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   return out;

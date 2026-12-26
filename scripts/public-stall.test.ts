@@ -11,8 +11,12 @@ const H = 3600_000;
 const NOW = Date.parse("2026-11-04T12:00:00Z");
 const shaOf = (tag: string) => tag.replace(/\D/g, "").padEnd(40, "a").slice(0, 40);
 
-/** A fake clone: `tags` newest first, `hoursAgo` = when the tag was made, `body` = its Release (null = none). */
-function clone(tags: Array<{ tag: string; hoursAgo: number; body: string | null }>, publicOut: string | Error = "v0.18.0 2026-11-01T00:00:00Z", publicReleases?: Array<{ tag_name: string; prerelease: boolean; body: string }>) {
+/**
+ * A fake clone: `tags` newest first, `hoursAgo` = when the tag was made, `body` = its Release (null = none). `results` is
+ * the app's record of the tag CI jobs, which is all a tag's result is read from: a tag whose body carries a result line was
+ * judged by a job, unless `recorded` says otherwise (null = the line is there and no job judged the tag).
+ */
+function clone(tags: Array<{ tag: string; hoursAgo: number; body: string | null; recorded?: "pass" | "fail" | null }>, publicOut: string | Error = "v0.18.0 2026-11-01T00:00:00Z", publicReleases?: Array<{ tag_name: string; prerelease: boolean; body: string }>) {
   const viewed: string[] = [];
   const sh: FollowDeps["sh"] = async (cmd) => {
     if (cmd.includes("for-each-ref")) {
@@ -33,7 +37,11 @@ function clone(tags: Array<{ tag: string; hoursAgo: number; body: string | null 
     }
     throw new Error(`unexpected ${cmd.join(" ")}`);
   };
-  return { sh, viewed };
+  const results: FollowDeps["results"] = async (_repo, shas) => new Map(tags.flatMap((t) => {
+    const r = t.recorded !== undefined ? t.recorded : (/^\[tag-ci\] (pass|fail) /m.exec(t.body ?? "")?.[1] as "pass" | "fail" | undefined) ?? null;
+    return r && shas.includes(shaOf(t.tag)) ? [[shaOf(t.tag), r] as const] : [];
+  }));
+  return { sh, viewed, results };
 }
 
 /** The request side: filing (same title = open), comments, and the open request's text. */
@@ -45,8 +53,11 @@ function requests() {
   const texts = new Map<string, string>();
   let made = 0;
   let closeError: Error | null = null;
-  const d = (sh: FollowDeps["sh"]): FollowDeps => ({
+  const d = ({ sh, results }: Pick<FollowDeps, "sh" | "results">): FollowDeps => ({
     sh,
+    results,
+    // read only by the tag CI's --repo follow-up
+    history: async () => ({ last: null, before: null }),
     log: () => undefined,
     file: async (req): Promise<Filed> => {
       const same = open.find((o) => o.title === req.title);
@@ -108,15 +119,30 @@ describe("readStallTags", () => {
       { tag: "v1.0.0", hoursAgo: 40, body: pass("v1.0.0") },
       { tag: "v0.9.0", hoursAgo: 50, body: pass("v0.9.0") },
     ]);
-    const tags = await readStallTags("/repo", "o/r", c.sh, { "v3.0.0": "録画が足りない: packages/a.jsonl" });
+    const tags = await readStallTags("/repo", "o/r", c.sh, c.results, { "v3.0.0": "録画が足りない: packages/a.jsonl" });
     expect(tags.map((x) => [x.tag, x.result, x.reason])).toEqual([
       ["v4.0.0", null, "Release が無いか読めない"],
       ["v3.0.0", null, "録画が足りない: packages/a.jsonl"],
-      ["v2.1.0", null, "Release に [tag-ci] の印が無い"],
+      ["v2.1.0", null, "タグの CI の記録が無い"],
       ["v2.0.0", "fail", "`bun test` が落ちた"],
       ["v1.0.0", "pass", undefined],
     ]);
     expect(c.viewed).not.toContain("v0.9.0");
+  });
+
+  test("a pass written in a Release's body is not a pass: the tag stays unjudged until a job of the app judged it", async () => {
+    const c = clone([
+      { tag: "v2.0.0", hoursAgo: 30, body: pass("v2.0.0"), recorded: null },
+      { tag: "v1.5.0", hoursAgo: 35, body: pass("v1.5.0"), recorded: "fail" },
+      { tag: "v1.0.0", hoursAgo: 40, body: "- notes", recorded: "pass" },
+    ]);
+    expect((await readStallTags("/repo", "o/r", c.sh, c.results)).map((x) => [x.tag, x.result, x.reason])).toEqual([
+      ["v2.0.0", null, "タグの CI の記録が無い"],
+      ["v1.5.0", "fail", undefined],
+      ["v1.0.0", "pass", undefined],
+    ]);
+    // records that cannot be read are not "no result"
+    await expect(readStallTags("/repo", "o/r", c.sh, async () => { throw new Error("the app is not reachable"); })).rejects.toThrow("not reachable");
   });
 
   test("publicTarget reads ops.config.json's publicSync.target", () => {
@@ -142,8 +168,8 @@ describe("stallFollow", () => {
   test("a stall of 25 hours files one request with the reasons; the same day says nothing again", async () => {
     const q = requests();
     const c = clone(stalled);
-    await stallFollow("o/r", "/repo", q.d(c.sh), opts);
-    await stallFollow("o/r", "/repo", q.d(c.sh), opts);
+    await stallFollow("o/r", "/repo", q.d(c), opts);
+    await stallFollow("o/r", "/repo", q.d(c), opts);
     expect(q.open).toEqual([{ ref: "#100", title: STALL_TITLE }]);
     expect(q.comments).toEqual([]);
     const body = q.bodies[0]!;
@@ -165,28 +191,28 @@ describe("stallFollow", () => {
     const line = "公開前の確認が落ちた: v0.19.0（プレリリースのまま。公開側の Latest は上がらない）";
     const q = requests();
     const c = clone(stalled, undefined, waiting("fail"));
-    await stallFollow("o/r", "/repo", q.d(c.sh), opts);
+    await stallFollow("o/r", "/repo", q.d(c), opts);
     expect(q.bodies[0]).toContain(line);
     expect(q.bodies[0]).toContain("公開前の確認（`scripts/release-check.ts`）を通ったものだけが Latest になる");
-    await stallFollow("o/r", "/repo", q.d(c.sh), { ...opts, date: "2026-11-05" });
+    await stallFollow("o/r", "/repo", q.d(c), { ...opts, date: "2026-11-05" });
     expect(q.comments.map((x) => x.body.includes(line))).toEqual([true]);
     // an older one that failed is still named when a newer one waits unchecked; two that failed are both named
     for (const [newer, named] of [["notes", "v0.19.0"], [`[release-check] fail ${shaOf("v0.20.0")}`, "v0.20.0、v0.19.0"]] as const) {
       const r = requests();
-      await stallFollow("o/r", "/repo", r.d(clone(stalled, undefined, [{ tag_name: "v0.20.0", prerelease: true, body: newer }, ...waiting("fail")]).sh), opts);
+      await stallFollow("o/r", "/repo", r.d(clone(stalled, undefined, [{ tag_name: "v0.20.0", prerelease: true, body: newer }, ...waiting("fail")])), opts);
       expect(r.bodies[0]).toContain(`公開前の確認が落ちた: ${named}（`);
     }
     // a prerelease that passed or was not checked yet, and no prerelease at all, are not a failed check
     for (const releases of [waiting("pass"), [{ tag_name: "v0.19.0", prerelease: true, body: "notes" }, latest], [latest]]) {
       const r = requests();
-      await stallFollow("o/r", "/repo", r.d(clone(stalled, undefined, releases).sh), opts);
+      await stallFollow("o/r", "/repo", r.d(clone(stalled, undefined, releases)), opts);
       expect(r.bodies[0]).not.toContain("公開前の確認が落ちた");
     }
   });
 
   test("23 hours files nothing", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone([{ tag: "v2.0.0", hoursAgo: 23, body: fail("v2.0.0") }, { tag: "v1.0.0", hoursAgo: 40, body: pass("v1.0.0") }]).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone([{ tag: "v2.0.0", hoursAgo: 23, body: fail("v2.0.0") }, { tag: "v1.0.0", hoursAgo: 40, body: pass("v1.0.0") }])), opts);
     expect(q.open).toEqual([]);
     expect(q.comments).toEqual([]);
   });
@@ -194,10 +220,10 @@ describe("stallFollow", () => {
   test("an open request with the same title gets one comment a day instead of a second request", async () => {
     const q = requests();
     const c = clone(stalled);
-    await stallFollow("o/r", "/repo", q.d(c.sh), opts);
+    await stallFollow("o/r", "/repo", q.d(c), opts);
     const next = { ...opts, now: NOW + 24 * H, date: "2026-11-05" };
-    await stallFollow("o/r", "/repo", q.d(c.sh), next);
-    await stallFollow("o/r", "/repo", q.d(c.sh), next);
+    await stallFollow("o/r", "/repo", q.d(c), next);
+    await stallFollow("o/r", "/repo", q.d(c), next);
     expect(q.open).toHaveLength(1);
     expect(q.comments).toHaveLength(1);
     expect(q.comments[0]!.ref).toBe("#100");
@@ -208,20 +234,20 @@ describe("stallFollow", () => {
   const PUB2 = "v0.19.0 2026-11-05T01:00:00Z";
   test("a new public Release comments once on a request with a derived PBI and does not close it; a new pass alone says nothing", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
     q.texts.set("#100", q.texts.get("#100")!.replace("## 派生 PBI\n", "## 派生 PBI\n- #123 原因を直す\n"));
     const passed = [{ tag: "v3.0.0", hoursAgo: 3, body: pass("v3.0.0") }, ...stalled.slice(1)];
     // the newest pass moved, the public repository did not (the sync has not sent it yet): no move to tell
-    await stallFollow("o/r", "/repo", q.d(clone(passed).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed)), opts);
     expect(q.comments).toEqual([]);
-    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), opts);
-    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), { ...opts, date: "2026-11-05" });
+    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), { ...opts, date: "2026-11-05" });
     expect(q.comments).toEqual([{ ref: "#100", body: "公開が進んだ: v0.19.0（2026-11-05T01:00:00Z、タグの CI を通った最新のタグ v3.0.0）" }]);
     expect(q.open).toHaveLength(1);
     expect(q.closed).toEqual([]);
     // no open request: nothing to say
     const r = requests();
-    await stallFollow("o/r", "/repo", r.d(clone(passed, PUB2).sh), opts);
+    await stallFollow("o/r", "/repo", r.d(clone(passed, PUB2)), opts);
     expect(r.comments).toEqual([]);
   });
 
@@ -229,9 +255,9 @@ describe("stallFollow", () => {
 
   test("the stall cleared and published with no derived PBI: one closing comment with both tags, closed once", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
-    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), opts);
-    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), opts);
     expect(q.closed).toEqual([{ ref: "#100", body: ["止まりが解けた: 公開側の最新のタグ v0.19.0（2026-11-05T01:00:00Z）", `${LAST_PASS_LINE}v3.0.0`, "派生 PBI が無いので見張りが閉じた（原因は PBI を経ずに直った）"].join("\n") }]);
     expect(q.comments).toEqual([]);
     expect(q.open).toEqual([]);
@@ -239,47 +265,47 @@ describe("stallFollow", () => {
 
   test("a derived PBI in the body keeps the request open: only 公開が進んだ; a number in a comment is not read", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
     q.texts.set("#100", q.texts.get("#100")!.replace("## 派生 PBI\n", "## 派生 PBI\n- #123 原因を直す\n"));
-    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), opts);
     expect(q.closed).toEqual([]);
     expect(q.comments.map((c) => c.body.split("（")[0])).toEqual(["公開が進んだ: v0.19.0"]);
     const r = requests();
-    await stallFollow("o/r", "/repo", r.d(clone(stalled).sh), opts);
-    await r.d(clone(stalled).sh).comment("#100", "## 派生 PBI\n- #456 コメントの番号");
-    await stallFollow("o/r", "/repo", r.d(clone(passed, PUB2).sh), opts);
+    await stallFollow("o/r", "/repo", r.d(clone(stalled)), opts);
+    await r.d(clone(stalled)).comment("#100", "## 派生 PBI\n- #456 コメントの番号");
+    await stallFollow("o/r", "/repo", r.d(clone(passed, PUB2)), opts);
     expect(r.closed).toHaveLength(1);
     // a heading quoted in a fence above the real section does not hide the PBI the section names
     const f = requests();
-    await stallFollow("o/r", "/repo", f.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", f.d(clone(stalled)), opts);
     f.texts.set("#100", f.texts.get("#100")!.replace("## 派生 PBI\n", "## 派生 PBI\n- #123 原因を直す\n").replace("## 出典", "```text\n## 派生 PBI\n```\n\n## 出典"));
-    await stallFollow("o/r", "/repo", f.d(clone(passed, PUB2).sh), opts);
+    await stallFollow("o/r", "/repo", f.d(clone(passed, PUB2)), opts);
     expect(f.closed).toEqual([]);
   });
 
   test("a publication already told while the stall stood: the run that finds the stall over closes", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
     const moved = clone([{ tag: "v3.0.0", hoursAgo: 3, body: "- notes" }, { tag: "v2.0.0", hoursAgo: 25, body: pass("v2.0.0") }, stalled[2]!], PUB2);
-    await stallFollow("o/r", "/repo", q.d(moved.sh), { ...opts, now: NOW + 24 * H, date: "2026-11-05" });
+    await stallFollow("o/r", "/repo", q.d(moved), { ...opts, now: NOW + 24 * H, date: "2026-11-05" });
     expect(q.comments.map((c) => c.body.split("（")[0])).toContain("公開が進んだ: v0.19.0");
     const over = clone([{ tag: "v4.0.0", hoursAgo: 1, body: pass("v4.0.0") }, { tag: "v3.0.0", hoursAgo: 3, body: "- notes" }, { tag: "v2.0.0", hoursAgo: 25, body: pass("v2.0.0") }], PUB2);
-    await stallFollow("o/r", "/repo", q.d(over.sh), { ...opts, now: NOW + 48 * H, date: "2026-11-06" });
+    await stallFollow("o/r", "/repo", q.d(over), { ...opts, now: NOW + 48 * H, date: "2026-11-06" });
     expect(q.closed.map((c) => c.body?.split("\n")[1])).toEqual([`${LAST_PASS_LINE}v4.0.0`]);
   });
 
   test("no pass read back (the tags read are all newer than a day and none passed): the stall is not read as over, no close", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
     const young = clone([{ tag: "v3.0.0", hoursAgo: 3, body: "- notes" }, { tag: "v2.0.0", hoursAgo: 5, body: fail("v2.0.0") }], PUB2);
-    await stallFollow("o/r", "/repo", q.d(young.sh), opts);
+    await stallFollow("o/r", "/repo", q.d(young), opts);
     expect(q.closed).toEqual([]);
   });
 
   test("a close that failed after its comment: the next run closes without the comment again", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
-    const d = q.d(clone(passed, PUB2).sh);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
+    const d = q.d(clone(passed, PUB2));
     const said: Array<string | null> = [];
     let fails = 1;
     const flaky = { ...d, close: async (ref: string, body: string | null) => {
@@ -296,24 +322,24 @@ describe("stallFollow", () => {
 
   test("no close while a newer tag still stands, or while the public Release is the same or unread", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
     // a newer tag still stands after a publication
     const moved = clone([{ tag: "v3.0.0", hoursAgo: 3, body: "- notes" }, { tag: "v2.0.0", hoursAgo: 25, body: pass("v2.0.0") }, stalled[2]!], PUB2);
-    await stallFollow("o/r", "/repo", q.d(moved.sh), { ...opts, now: NOW + 24 * H, date: "2026-11-05" });
+    await stallFollow("o/r", "/repo", q.d(moved), { ...opts, now: NOW + 24 * H, date: "2026-11-05" });
     // the stall is over but the public Release is the same one
-    await stallFollow("o/r", "/repo", q.d(clone(passed).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed)), opts);
     // the public repository cannot be read
-    await stallFollow("o/r", "/repo", q.d(clone(passed, new Error("403")).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed, new Error("403"))), opts);
     expect(q.closed).toEqual([]);
     expect(q.open).toHaveLength(1);
   });
 
   test("after the close, the next stall files a new request", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
-    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), opts);
     expect(q.open).toEqual([]);
-    await stallFollow("o/r", "/repo", q.d(clone(stalled, PUB2).sh), { ...opts, now: NOW + 48 * H, date: "2026-11-06" });
+    await stallFollow("o/r", "/repo", q.d(clone(stalled, PUB2)), { ...opts, now: NOW + 48 * H, date: "2026-11-06" });
     expect(q.open).toEqual([{ ref: "#101", title: STALL_TITLE }]);
     expect(q.bodies).toHaveLength(2);
     expect(q.comments).toEqual([]);
@@ -321,32 +347,32 @@ describe("stallFollow", () => {
 
   test("a close that throws leaves the request open and reaches the caller (tag-ci's catch puts it on stderr)", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
     q.failClose(new Error("app down"));
-    await expect(stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), opts)).rejects.toThrow("app down");
+    await expect(stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), opts)).rejects.toThrow("app down");
     expect(q.open).toHaveLength(1);
   });
 
   test("a publication while a newer tag still stands: said once, next to the daily comment", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), opts);
     // v2.0.0 passes on a walk back and is published; v3.0.0 (newer, unjudged) has stood 27 hours a day later
     const moved = clone([{ tag: "v3.0.0", hoursAgo: 3, body: "- notes" }, { tag: "v2.0.0", hoursAgo: 25, body: pass("v2.0.0") }, stalled[2]!], PUB2);
     const next = { ...opts, now: NOW + 24 * H, date: "2026-11-05" };
-    await stallFollow("o/r", "/repo", q.d(moved.sh), next);
-    await stallFollow("o/r", "/repo", q.d(moved.sh), next);
+    await stallFollow("o/r", "/repo", q.d(moved), next);
+    await stallFollow("o/r", "/repo", q.d(moved), next);
     expect(q.comments.map((c) => c.body.split("\n")[0])).toEqual(["公開が進んだ: v0.19.0（2026-11-05T01:00:00Z、タグの CI を通った最新のタグ v2.0.0）", "2026-11-05 の見張り: まだ進んでいない"]);
   });
 
   test("the public repository unread when filed: the first read is written down once, and a publication after it is told", async () => {
     const q = requests();
-    await stallFollow("o/r", "/repo", q.d(clone(stalled, new Error("403")).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled, new Error("403"))), opts);
     // the stall is over (v3.0.0 passed) before the public repository is read: the read is the baseline, not a move
     const passed = [{ tag: "v3.0.0", hoursAgo: 3, body: pass("v3.0.0") }, ...stalled.slice(1)];
-    await stallFollow("o/r", "/repo", q.d(clone(passed).sh), opts);
-    await stallFollow("o/r", "/repo", q.d(clone(passed).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed)), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed)), opts);
     expect(q.comments.map((c) => c.body)).toEqual([`${PUBLIC_LINE}v0.18.0（2026-11-01T00:00:00Z。要望を立てたときは読めなかった。この後の公開をこれと比べる）`]);
-    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2).sh), opts);
+    await stallFollow("o/r", "/repo", q.d(clone(passed, PUB2)), opts);
     // the baseline read counts as what the request read: the publication after it ends the stall for good, and with no derived PBI the watch closes
     expect(q.comments).toHaveLength(1);
     expect(q.closed.map((c) => c.body?.split("\n")[0])).toEqual(["止まりが解けた: 公開側の最新のタグ v0.19.0（2026-11-05T01:00:00Z）"]);
@@ -355,11 +381,11 @@ describe("stallFollow", () => {
   test("a body without the reasons (a value usable for auth) keeps the newest pass and the public tag: a stall that goes on says no false move", async () => {
     const q = requests();
     const secret = { ...opts, skipped: { "v3.0.0": "token ghp_" + "a".repeat(36) } };
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), secret);
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), secret);
     expect(q.bodies[0]).not.toContain("ghp_");
     expect(q.bodies[0]).toContain(`${LAST_PASS_LINE}v1.0.0`);
     expect(q.bodies[0]).toContain(`${PUBLIC_LINE}v0.18.0`);
-    await stallFollow("o/r", "/repo", q.d(clone(stalled).sh), { ...secret, now: NOW + 24 * H, date: "2026-11-05" });
+    await stallFollow("o/r", "/repo", q.d(clone(stalled)), { ...secret, now: NOW + 24 * H, date: "2026-11-05" });
     expect(q.comments.map((c) => c.body.split("\n")[0])).toEqual(["2026-11-05 の見張り: まだ進んでいない"]);
   });
 
@@ -377,18 +403,20 @@ describe("stallFollow", () => {
   });
 });
 
-test("the stall watch reads the tag CI marks on the host tag-ci writes them (github.com), so GH_HOST does not make it miss a pass", async () => {
+test("the stall watch reads the failed step from the Release on the host tag-ci writes it (github.com), so GH_HOST does not make it miss the reason", async () => {
   const sha = "a".repeat(40);
   const filed: string[] = [];
   await stallFollow("o/r", ".", {
     sh: async (cmd) => {
       if (cmd.includes("for-each-ref")) return `v1.0.0\t1\t${sha}\t\n`;
-      if (cmd[cmd.indexOf("-R") + 1] === "github.com/o/r") return `## CI\n[tag-ci] pass ${sha}\n`;
+      if (cmd[cmd.indexOf("-R") + 1] === "github.com/o/r") return `## CI\n[tag-ci] fail ${sha}\n\n\`bun test\` が落ちた:\n    (fail) a > b\n`;
       throw new Error("Release missing on the default host");
     },
+    results: async () => new Map([[sha, "fail" as const]]),
+    history: async () => ({ last: "fail", before: null }),
     open: async () => [],
     file: async (req) => {
-      filed.push(req.title);
+      filed.push(req.body);
       return { filed: 1 };
     },
     text: async () => "",
@@ -397,5 +425,6 @@ test("the stall watch reads the tag CI marks on the host tag-ci writes them (git
     log: () => {},
     print: () => {},
   }, { target: null, now: 48 * 3600_000 });
-  expect(filed).toEqual([]);
+  expect(filed).toHaveLength(1);
+  expect(filed[0]).toContain("`bun test` が落ちた");
 });

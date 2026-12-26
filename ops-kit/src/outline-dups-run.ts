@@ -4,22 +4,17 @@
  * call that reads its code (`dup-output.md`, `dup-setting.md`). The result goes to `<state>/dups/latest.json`; the page does not
  * carry it.
  *
- * The grouping is kept while the list it is asked about and its instructions are the same. A judgement is kept under the
- * version of its instructions, the ids of its members and the hash of the members' files, so a group none of whose files
- * changed is not judged again. A file that only a member calls into is not in the key, as in the facts of a unit.
+ * Every build groups and judges again: no grouping or judgement of an earlier build is read.
  *
- * Nothing here stops the build: a grouping or a judgement that fails is named in `failed`, is not kept, and is asked again
- * by the next run.
+ * Nothing here stops the build: a grouping or a judgement that fails is named in `failed`; the next build asks again.
  */
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { type DupResult, parseVerdict } from "./outline-dups.ts";
-import { promptFilesVersion, type UnitRun } from "./outline-facts.ts";
-import { canonicalJson, jsonObjectOf, type OutlineCount, pool, PROMPT_DIR } from "./outline.ts";
+import type { UnitRun } from "./outline-facts.ts";
+import { jsonObjectOf, type OutlineCount, pool, PROMPT_DIR } from "./outline.ts";
 
-const sha256 = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
 const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
 
 type Output = OutlineCount["outputs"][number];
@@ -83,21 +78,12 @@ function listOf({ outputs, settings }: ReturnType<typeof membersOf>): string {
 
 /**
  * The groups of the outputs and the settings. A group with an id that is not in the list is a failure; a grouping with such a
- * group is not kept (its other groups are used in this run). A group of one member is no duplicate and is left out.
+ * group is not used (its other groups are used in this run). A group of one member is no duplicate and is left out.
  */
-export async function groupPairs(counts: OutlineCount[], run: UnitRun, stateDir: string): Promise<DupPairs & { failed: Failure[] }> {
+export async function groupPairs(counts: OutlineCount[], run: UnitRun): Promise<DupPairs & { failed: Failure[] }> {
   const members = membersOf(counts);
   if (members.outputs.size < 2 && members.settings.size < 2) return { outputs: [], settings: [], failed: [] };
   const list = listOf(members);
-  const version = promptFilesVersion(["dup-group.md"]);
-  const key = sha256(canonicalJson({ version, list }));
-  const file = join(stateDir, "dups", "groups.json");
-  try {
-    const kept = Pairs.extend({ key: z.literal(key) }).safeParse(JSON.parse(readFileSync(file, "utf8")));
-    if (kept.success) return { outputs: kept.data.outputs, settings: kept.data.settings, failed: [] };
-  } catch {
-    /* none kept, or it cannot be read: ask */
-  }
   let answer: z.infer<typeof Grouping>;
   try {
     const prompt = readFileSync(join(PROMPT_DIR, "dup-group.md"), "utf8").replace("{LIST}", () => list);
@@ -115,16 +101,7 @@ export async function groupPairs(counts: OutlineCount[], run: UnitRun, stateDir:
     outputs: answer.outputGroups.map((g) => ({ ...g, ids: uniq(g.ids) })).filter((g) => known(g.topic, g.ids, members.outputs)),
     settings: answer.settingGroups.map((g) => ({ ...g, keys: uniq(g.keys) })).filter((g) => known(g.topic, g.keys, members.settings)),
   };
-  if (!failed.length) {
-    mkdirSync(join(stateDir, "dups"), { recursive: true });
-    writeFileSync(file, JSON.stringify({ key, ...pairs }, null, 1));
-  }
   return { ...pairs, failed };
-}
-
-/** The key of a kept judgement. The topic is not in it: each grouping words it anew. */
-export function pairKey(pair: { ids: string[] }, fileHashes: Record<string, string>, promptVersion: string): string {
-  return sha256(canonicalJson({ version: promptVersion, ids: [...pair.ids].sort(), files: fileHashes }));
 }
 
 /**
@@ -151,17 +128,15 @@ function ownVerdict(relation: "list-detail" | "record-copy", ids: string[], outp
 export type VerifyOptions = {
   pairs: DupPairs;
   counts: OutlineCount[];
-  /** The checkout of the version: the members' files are hashed there (and the runner reads there). */
-  checkout: string;
   stateDir: string;
   run: UnitRun;
   parallel: number;
   log?: Log;
 };
 
-type Job = { kind: "output" | "setting"; topic: string; ids: string[]; relation?: "list-detail" | "record-copy"; files: string[]; body: unknown };
+type Job = { kind: "output" | "setting"; topic: string; ids: string[]; relation?: "list-detail" | "record-copy"; body: unknown };
 
-/** Judges every group: a kept judgement is used as it is, else the runner is asked; a judgement that fails is not kept. */
+/** Judges every group: a runner is asked about each group, except a group that only shows one fact in several places (judged by its evidence); a judgement that fails is named in `failed`. */
 export async function verifyPairs(o: VerifyOptions): Promise<{ results: DupResult[]; failed: Failure[] }> {
   const { outputs, settings } = membersOf(o.counts);
   const jobs: Job[] = [
@@ -170,7 +145,6 @@ export async function verifyPairs(o: VerifyOptions): Promise<{ results: DupResul
       topic: p.topic,
       ids: p.ids,
       relation: p.relation === "same-fact" ? undefined : p.relation,
-      files: p.ids.flatMap((id) => outputs.get(id)!.flatMap(outputFiles)),
       body: {
         topic: p.topic,
         members: p.ids.flatMap((id) =>
@@ -182,52 +156,31 @@ export async function verifyPairs(o: VerifyOptions): Promise<{ results: DupResul
       kind: "setting",
       topic: p.topic,
       ids: p.keys,
-      files: p.keys.flatMap((key) => settings.get(key)!.flatMap(settingFiles)),
       body: { topic: p.topic, settings: p.keys.flatMap((key) => settings.get(key)!.map((s) => ({ key, setting: s.key, name: s.name, what: s.what, where: s.where }))) },
     })),
   ];
   const results: (DupResult | undefined)[] = jobs.map(() => undefined);
   const failed: Failure[] = [];
-  const cacheDir = join(o.stateDir, "dups", "cache");
-  const hashOf = (file: string): string => {
-    const path = join(o.checkout, file);
-    return existsSync(path) ? sha256(readFileSync(path)) : "absent";
-  };
   let done = 0;
   await pool(
     jobs.map((job, i) => ({ job, i })),
     o.parallel,
     async ({ job, i }) => {
-      let key = job.ids.join("・");
+      const key = job.ids.join("・");
       let how = "machine";
       try {
         let text: string;
-        let path: string | undefined;
         if (job.relation) text = JSON.stringify(ownVerdict(job.relation, job.ids, outputs));
         else {
-          const prompt = `dup-${job.kind}.md`;
-          key = pairKey(job, Object.fromEntries(uniq(job.files).map((f) => [f, hashOf(f)])), promptFilesVersion([prompt]));
-          path = join(cacheDir, `${key}.json`);
-          const kept = existsSync(path) ? readFileSync(path, "utf8") : undefined;
-          if (kept !== undefined && parseVerdict(job.kind, kept).ok) {
-            how = "reused";
-            text = kept;
-            path = undefined;
-          } else {
-            how = "new";
-            text = await o.run(
-              readFileSync(join(PROMPT_DIR, prompt), "utf8")
-                .replace("{TOPIC}", () => job.topic)
-                .replace("{GROUP}", () => JSON.stringify(job.body, null, 1)),
-            );
-          }
+          how = "new";
+          text = await o.run(
+            readFileSync(join(PROMPT_DIR, `dup-${job.kind}.md`), "utf8")
+              .replace("{TOPIC}", () => job.topic)
+              .replace("{GROUP}", () => JSON.stringify(job.body, null, 1)),
+          );
         }
         const read = parseVerdict(job.kind, text);
         if (!read.ok) throw new Error(read.reason);
-        if (path) {
-          mkdirSync(cacheDir, { recursive: true });
-          writeFileSync(path, JSON.stringify(read.verdict, null, 1));
-        }
         results[i] = { topic: job.topic, members: job.ids, kind: job.kind, verdict: read.verdict } as DupResult;
       } catch (e) {
         how = "failed";
@@ -247,7 +200,7 @@ export async function judgeDups(o: Omit<VerifyOptions, "pairs"> & { ref: string;
   let results: DupResult[] = [];
   const failed: Failure[] = [];
   try {
-    const pairs = await groupPairs(o.counts, o.run, o.stateDir);
+    const pairs = await groupPairs(o.counts, o.run);
     failed.push(...pairs.failed);
     const verified = await verifyPairs({ ...o, pairs });
     results = verified.results;

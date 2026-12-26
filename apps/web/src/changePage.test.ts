@@ -107,9 +107,9 @@ test("the Backlog's Changes section names each change L<n> and no #<n>", () => {
 test("with no change open and three closed, the section stays and lists the three closed changes", () => {
   const out = renderToStaticMarkup(createElement(Changes, { changes: CLOSED_3, onOpen: () => undefined }));
   expect(out).toContain("backlog-changes");
-  for (const n of [1, 2, 3]) expect(out).toContain(`data-change="${n}"`);
-  // with none open the closed ones are shown unfolded
-  expect(out).toMatch(/<details open="">/);
+  // the three closed rows are inside the fold, which starts closed
+  expect(out).toMatch(/<details>(?:(?!<\/details>).)*data-change="1"(?:(?!<\/details>).)*data-change="2"(?:(?!<\/details>).)*data-change="3"/s);
+  expect(out).not.toContain("<details open");
 });
 
 test("with a change open, the closed ones stay folded", () => {

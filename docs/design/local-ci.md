@@ -39,7 +39,7 @@ Before anything else, a run reads this PR's own comments. When the newest result
 
 ## Incremental run
 
-A PR that already has a pass is not run in full again after a fix. When the newest result in this PR's own comments (by an author `MARK_AUTHORS` allows) is a pass of an earlier head, `incrementalBase` finds the commits added since:
+A PR that already has a pass is not run in full again after a fix. When the newest result in the app's local CI job records of this PR is a pass of an earlier head, `incrementalBase` finds the commits added since:
 
 - The pass's head is fetched; `git cherry <pass head> <head> <merge-base>` marks the commits the pass lacks with `+`, where the merge-base is the PR's fork from the default branch's tip (in a stack the base is the PR below, and a fix added there is one the top's pass has to hold). A rebase that kept every diff adds none, so only real fixes count.
 - A merge commit of the PR that is not in the pass's history (a conflict resolved in it) is a change `git cherry` cannot see, so the run falls back to every step. The same holds when the newest result is a fail, is of this head, cannot be read, or the pass's head or the default branch's tip cannot be fetched.
@@ -112,7 +112,7 @@ A change of a repository without a remote (the kit's `forgeOf` is `app`: no `for
 
 ### Tag CI
 
-The CI of a tag put on main after a merge (`bun scripts/tag-ci.ts [--repo <owner/name>]`) runs this document's steps in the same environment (it shares with `localCi` the part `runCheckout`, which runs the steps in a worktree and keeps the full text of a failure in `~/.cache`. The target is not a PR's merge but the tag's commit itself). The mark is not the PR's `[local-ci]` but `[tag-ci] pass|fail <sha>` in the body of that tag's GitHub Release. If you add `SWITCHBOARD_FIXTURES` and recordings are missing, the tag CI runs no steps, writes no mark and stops with exit 2 (it is a shortage on the machine, not the tag's result). The rule of starting from the newest tag and going back when it fails, and how to read it, are in the "Tag CI" section of [releases-and-rescue.md](releases-and-rescue.md).
+The CI of a tag put on main after a merge (`bun scripts/tag-ci.ts [--repo <owner/name>]`) runs this document's steps in the same environment (it shares with `localCi` the part `runCheckout`, which runs the steps in a worktree and keeps the full text of a failure in `~/.cache`. The target is not a PR's merge but the tag's commit itself). The line a person reads is not the PR's `[local-ci]` but `[tag-ci] pass|fail <sha>` in the body of that tag's GitHub Release; the result that is read is the app's record of the job (`docs/design/releases-and-rescue.md`, "Tag CI"). If you add `SWITCHBOARD_FIXTURES` and recordings are missing, the tag CI runs no steps, writes no mark and stops with exit 2 (it is a shortage on the machine, not the tag's result). The rule of starting from the newest tag and going back when it fails, and how to read it, are in the "Tag CI" section of [releases-and-rescue.md](releases-and-rescue.md).
 
 ## Running the steps while keeping full output and measurements
 

@@ -1655,3 +1655,97 @@ describe("POST /api/asks/answer — the stop the person saw", () => {
     });
   }
 });
+
+describe("an answer on a request that already has PBIs (stage derived)", () => {
+  const QUESTION = ["", "**問い**: 足りない分をどうするか", "**選択肢**:", "- A: 今のまま", "- B: PBI を足す", "**推奨**: A — 戻せる"];
+  const source = () => core!.db.getWorkspaceBacklogSource(meta().id)!;
+  /** A runner that keeps the prompts its Tasks were started with and never ends. */
+  const recording = () => {
+    const prompts: string[] = [];
+    const adapter: RunnerAdapter = { ...holding, start: (o, emit) => (prompts.push(o.prompt), holding.start(o, emit)) };
+    return { adapter, prompts };
+  };
+  /** The automatic `to-pbi` that made the PBIs, over before the question. */
+  const madePbis = () => insertStage("#301 PBI にする: 要望", "done", { issue: 301, action: "to-pbi", auto: true });
+  const of301 = async (base: string) => (await asks(base)).find((a) => a.pbi?.number === 301 && a.state === "open" && a.kind !== "stop")!;
+  const startedSince = (before: Task) => stageTasks(301).filter((t) => t.id !== before.id);
+  const item301 = async (base: string) => ((await (await fetch(`${base}/api/backlog`)).json()) as Backlog).items.find((i) => i.number === 301)!;
+
+  test("starts one to-pbi whose prompt has the answer and says the PBIs are there; the answer names it", async () => {
+    const run = recording();
+    const base = await boot(fakeGh().gh, run.adapter);
+    const before = madePbis();
+    askStoredDecision(core!.db, source(), 301, QUESTION.join("\n"));
+    const body = (await (await answer(base, (await of301(base)).id, { kind: "choice", choice: "B: PBI を足す" })).json()) as AskAnswerResult;
+    const started = startedSince(before);
+    expect(started.map((t) => t.stage?.action)).toEqual(["to-pbi"]);
+    expect(body.ask!.resume).toMatchObject({ state: "running", taskId: started[0]!.id });
+    for (let n = 0; !run.prompts.length && n < 200; n++) await Bun.sleep(5);
+    expect(run.prompts[0]).toContain("B: PBI を足す");
+    expect(run.prompts[0]).toContain("#301 には既に派生 PBI があります。PBI を作り直さず");
+  });
+
+  test("an answer that overturns the recommendation starts it; one that confirms the recommendation starts nothing", async () => {
+    for (const [reply, count] of [[{ kind: "choice", choice: "B: PBI を足す" }, 1], [{ kind: "choice", choice: "A: 今のまま" }, 0]] as const) {
+      await core?.stop();
+      const base = await boot(fakeGh().gh);
+      const before = madePbis();
+      commentStoredIssue(core!.db, source(), 301, ["## 判断待ち", ...QUESTION, "**進め方**: 推奨で進める — 戻せる変更"].join("\n"));
+      const r = await answer(base, (await of301(base)).id, reply);
+      expect(r.status).toBe(200);
+      expect(startedSince(before)).toHaveLength(count);
+    }
+  });
+
+  test("an answer that did not come from the person's screen starts nothing", async () => {
+    const base = await boot(fakeGh().gh);
+    const before = madePbis();
+    askStoredDecision(core!.db, source(), 301, QUESTION.join("\n"));
+    const body = (await (await answer(base, (await of301(base)).id, { kind: "text", text: "B で" }, false)).json()) as AskAnswerResult;
+    expect(body.ask).toMatchObject({ state: "answered", resume: null });
+    expect(startedSince(before)).toHaveLength(0);
+  });
+
+  test("start fails: the reason comes back and the request stays listed with the answer left to carry out", async () => {
+    const base = await boot(fakeGh().gh, broken);
+    const before = madePbis();
+    askStoredDecision(core!.db, source(), 301, QUESTION.join("\n"));
+    const body = (await (await answer(base, (await of301(base)).id, { kind: "text", text: "B で" })).json()) as AskAnswerResult;
+    expect(body.ask!.resume).toMatchObject({ state: "failed", reason: "ランナーが検出されていません", taskId: null });
+    expect(startedSince(before)).toHaveLength(0);
+    expect(await item301(base)).toMatchObject({ stage: "derived", pbis: { answerLeft: true } });
+  });
+
+  test("start fails on an answer the person saved as a policy: it is left to carry out too", async () => {
+    const base = await boot(fakeGh().gh, broken);
+    const before = madePbis();
+    // a stop on the request gives the question a subject a policy can name
+    core!.db.appendEvent(before.id, { t: "stop.record", stop: { id: "s301", work: { workspaceId: meta().id, issue: 301, taskId: before.id }, op: "decide", target: "storage", reason: "decision", evidence: "needs a decision", safety: "unknown", conditions: [], answer: null, actions: [], state: "waiting", at: before.updatedAt } });
+    askStoredDecision(core!.db, source(), 301, QUESTION.join("\n"));
+    const ask = await of301(base);
+    const r = await answer(base, ask.id, { kind: "choice", choice: "B: PBI を足す" }, true, { policy: { scope: "once", target: ask.subject!.target, when: [], expiresAt: null } });
+    const body = (await r.json()) as AskAnswerResult;
+    expect(body.policy).toBeDefined();
+    expect(body.ask!.resume).toMatchObject({ state: "failed", taskId: null });
+    expect(await item301(base)).toMatchObject({ stage: "derived", pbis: { answerLeft: true } });
+  });
+
+  test("the request closed while it was being answered: failed, with why no work goes on", async () => {
+    let closing = false;
+    const fake = fakeGh({ place: "PR #12", pr: { state: "OPEN", head: HEAD, comments: [], commits: [] } });
+    const gh: GhRunner = async (args, cwd) => {
+      // the request is closed between the read of the question and the start of the next stage
+      if (closing && args[0] === "pr") editStoredIssue(core!.db, source(), 301, { state: "CLOSED" });
+      return fake.gh(args, cwd);
+    };
+    const base = await boot(gh);
+    const before = madePbis();
+    askStoredDecision(core!.db, source(), 301, [...QUESTION, "**止めた場所**: PR #12"].join("\n"));
+    const ask = await of301(base);
+    expect(ask.place?.pr).toBe(12);
+    closing = true;
+    const body = (await (await answer(base, ask.id, { kind: "text", text: "B で" })).json()) as AskAnswerResult;
+    expect(body.ask!.resume).toMatchObject({ state: "failed", reason: "#301 がバックログに見つからない（閉じたか、種類のラベルが無い）ので、続きの工程は始まりません", taskId: null });
+    expect(startedSince(before)).toHaveLength(0);
+  });
+});

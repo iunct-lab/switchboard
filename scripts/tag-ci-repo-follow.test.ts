@@ -11,15 +11,20 @@ import { runBacklog } from "../ops-kit/src/backlog-client";
 import { NO_HOST } from "../ops-kit/src/secrets";
 import { fileDepsFor, fileRequest, openRequests, type Filed } from "./file-request";
 import { failLines } from "./local-ci";
-import { classifyCause, followUp, resultSection, tagCi, tagResult, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
+import { historyOf, recordsOf } from "./tag-ci-records.fake";
+import { classifyCause, followUp, resultSection, tagCi, type FollowDeps, type TagCiDeps, type TagCiEntry } from "./tag-ci";
 
 const shaOf = (tag: string) => tag.replace(/\D/g, "").padEnd(40, "a");
 
 /** followUp with --repo over the given Release bodies (newest first). */
-async function follow(releases: Array<[string, string]>, newest: Omit<TagCiEntry, "sha">, walking = false) {
+async function follow(releases: Array<[string, string]>, newest: Omit<TagCiEntry, "sha">, walking = false, results: FollowDeps["results"] = recordsOf(() => releases.map(([, b]) => b)), history?: FollowDeps["history"]) {
   const filed: string[] = [];
   const printed: string[] = [];
+  // the record holds the jobs that ended: not the run that just wrote the newest tag's last section
+  const ended = releases.map(([t, b]) => (t === newest.tag && newest.ran ? b.slice(0, b.lastIndexOf("## CI")) : b));
   const d: FollowDeps = {
+    results,
+    history: history ?? historyOf(() => ended),
     sh: async (cmd) => {
       if (cmd.includes("tag")) return releases.map(([t]) => t).join("\n");
       if (cmd.includes("rev-parse")) return shaOf(cmd.at(-1)!.replace("^{commit}", ""));
@@ -51,6 +56,28 @@ describe("--repo follow-up", () => {
       { tag: "v2.0.0", result: "fail", ran: true, step: "bun test", fails: now },
     );
     expect(r.filed).toHaveLength(1);
+  });
+
+  test("the result before is the app's record: a pass written after the fail in the older Release does not hide the repeat", async () => {
+    const lines = ["(fail) a"];
+    const releases: Array<[string, string]> = [["v2.0.0", fail("v2.0.0", lines)], ["v1.0.0", `${fail("v1.0.0", lines)}\n${pass("v1.0.0")}`]];
+    const newest = { tag: "v2.0.0", result: "fail" as const, ran: true, step: "bun test", fails: lines };
+    const record = (v1: "pass" | "fail"): FollowDeps["results"] => async () => new Map([[shaOf("v2.0.0"), "fail" as const], [shaOf("v1.0.0"), v1]]);
+    expect((await follow(releases, newest, false, record("fail"))).filed).toHaveLength(1);
+    expect((await follow(releases, newest, false, record("pass"))).filed).toEqual([]);
+  });
+
+  test("the same commit judged twice: the result before is the app's record, whatever the line in the Release says", async () => {
+    const lines = ["(fail) a"];
+    const newest = { tag: "v2.0.0", result: "fail" as const, step: "bun test", fails: lines };
+    const nothing: FollowDeps["results"] = async () => new Map();
+    for (const ran of [true, false]) {
+      // a run that judged it now is not in the record yet; a result read from the record is its last one
+      const record = (before: "pass" | "fail"): FollowDeps["history"] => async () => (ran ? { last: before, before: null } : { last: "fail", before });
+      const releases = (line: "pass" | "fail"): Array<[string, string]> => [["v2.0.0", fail("v2.0.0", lines).replace("[tag-ci] fail", `[tag-ci] ${line}`) + fail("v2.0.0", lines)]];
+      expect((await follow(releases("fail"), { ...newest, ran }, false, nothing, record("pass"))).filed).toEqual([]);
+      expect((await follow(releases("pass"), { ...newest, ran }, false, nothing, record("fail"))).filed).toHaveLength(1);
+    }
   });
 
   test("AC1: after the walk, the result marked before is read past a tag with no mark; during the walk it is not", async () => {
@@ -85,6 +112,8 @@ describe("--repo follow-up", () => {
     const releases: Record<string, string> = { "v2.0.0": fail("v2.0.0", ["(fail) a"]), "v1.0.0": fail("v1.0.0", ["(fail) a"]) };
     await followUp([{ tag: "v2.0.0", sha: shaOf("v2.0.0"), result: "fail", ran: true, step: "bun test", fails: ["(fail) a"] }], "o/r", "/repo", false, {
       sh: async (cmd) => (cmd.includes("tag") ? "v2.0.0\nv1.0.0" : cmd.includes("rev-parse") ? shaOf(cmd.at(-1)!.replace("^{commit}", "")) : cmd.includes("log") ? "" : releases[cmd[3]!]!),
+      results: recordsOf(() => Object.values(releases)),
+      history: historyOf(() => []),
       log: (l) => void logs.push(l),
       file: (req) => fileRequest(req, { env: { BACKLOG_URL: "x" }, records: async () => ({ issues: [] }), out: () => undefined, exec: async (cmd) => ({ code: 0, out: cmd[0] === "bash" ? `${out.join("\n")}\n` : "{}" }) }),
       comment: async () => undefined, close: async () => undefined, open: async () => [], text: async () => "", print: () => undefined,
@@ -147,6 +176,7 @@ async function runRepo(tags: Array<{ tag: string; body: string; fails?: boolean 
   const filed: string[] = [];
   const logs: string[] = [];
   const d: TagCiDeps = {
+    results: recordsOf(() => bodies.values()),
     sh: async (cmd, _cwd, input) => {
       const c = cmd.join(" ");
       if (c.includes(" tag -l ")) return tags.map((t) => t.tag).join("\n");
@@ -167,7 +197,10 @@ async function runRepo(tags: Array<{ tag: string; body: string; fails?: boolean 
     log: () => undefined,
     slot: (_n, fn) => fn(),
   };
+  const ended = [...bodies.values()];
   const follow: FollowDeps = {
+    results: d.results,
+    history: historyOf(() => ended),
     sh: d.sh,
     log: (l) => void logs.push(l),
     file: async (r): Promise<Filed> => (filed.includes(r.title) ? { open: "#100" } : (filed.push(r.title), { filed: 100 })),
@@ -198,6 +231,7 @@ describe("--repo follow-up during the walk", () => {
     const filed: string[] = [];
     const tagOfDir = (dir: string) => /switchboard\.tag-ci-(v\d+\.\d+\.\d+)\./.exec(dir)?.[1] ?? "?";
     const d: TagCiDeps = {
+      results: recordsOf(() => bodies.values()),
       sh: async (cmd, _cwd, input) => {
         const c = cmd.join(" ");
         if (c.includes(" tag -l ")) return [...bodies.keys()].join("\n");
@@ -219,7 +253,10 @@ describe("--repo follow-up during the walk", () => {
       log: () => undefined,
       slot: (_n, fn) => fn(),
     };
+    let ended: string[] = [];
     const follow: FollowDeps = {
+      results: d.results,
+      history: historyOf(() => ended),
       sh: d.sh,
       log: () => undefined,
       file: async (r): Promise<Filed> => (filed.includes(r.title) ? { open: "#100" } : (filed.push(r.title), { filed: 100 })),
@@ -231,15 +268,16 @@ describe("--repo follow-up during the walk", () => {
     };
     const report = (entries: TagCiEntry[], walking = false) => followUp(entries, "o/r", "/repo", false, { ...follow, walking }, "2026-11-30", NO_HOST);
     const run = async () => {
+      ended = [...bodies.values()];
       const entries = await tagCi({ ...d, onNewest: (e) => report(e, true) }, "o/r", "/repo", CACHE, NO_HOST);
       await report(entries);
       return entries;
     };
     await expect(run()).rejects.toThrow("run cut");
-    expect(tagResult(bodies.get("v3.0.0")!, shaOf("v3.0.0"))).toBe("fail");
+    expect(bodies.get("v3.0.0")).toContain(`[tag-ci] fail ${shaOf("v3.0.0")}`);
     // the next two scheduled runs stop at the newest tag's mark: the tag before is never run
     for (let i = 0; i < 2; i++) expect((await run()).map((e) => `${e.tag} ${e.ran}`)).toEqual(["v3.0.0 false"]);
-    expect(tagResult(bodies.get("v2.0.0")!, shaOf("v2.0.0"))).toBeNull();
+    expect(bodies.get("v2.0.0")).not.toContain("[tag-ci] ");
     expect(filed).toHaveLength(1);
   });
 });
@@ -250,6 +288,7 @@ async function runNamed(ciYml: string, step: string) {
   const logs: string[] = [];
   const ran: string[] = [];
   const d: TagCiDeps = {
+    results: recordsOf(() => bodies.values()),
     sh: async (cmd, _cwd, input) => {
       const c = cmd.join(" ");
       if (c.includes(" tag -l ")) return [...bodies.keys()].join("\n");
@@ -266,7 +305,10 @@ async function runNamed(ciYml: string, step: string) {
     log: () => undefined,
     slot: (_n, fn) => fn(),
   };
+  const ended = [...bodies.values()];
   const follow: FollowDeps = {
+    results: d.results,
+    history: historyOf(() => ended),
     sh: d.sh,
     log: (l) => void logs.push(l),
     file: async (): Promise<Filed> => ({ filed: 100 }),
@@ -310,6 +352,7 @@ describe("--repo follow-up: the cause of a named step", () => {
     const logs: string[] = [];
     let filed = false;
     const d: TagCiDeps = {
+      results: recordsOf(() => bodies.values()),
       sh: async (cmd, _cwd, input) => {
         const c = cmd.join(" ");
         if (c.includes(" tag -l ")) return [...bodies.keys()].join("\n");
@@ -323,7 +366,10 @@ describe("--repo follow-up: the cause of a named step", () => {
       log: () => undefined,
       slot: (_n, fn) => fn(),
     };
+    let ended: string[] = [];
     const follow: FollowDeps = {
+      results: d.results,
+      history: historyOf(() => ended),
       sh: d.sh,
       log: (l) => void logs.push(l),
       file: async (): Promise<Filed> => {
@@ -339,6 +385,7 @@ describe("--repo follow-up: the cause of a named step", () => {
     };
     const scheduledRun = async () => {
       logs.length = 0;
+      ended = [...bodies.values()];
       const entries: TagCiEntry[] = await tagCi(d, "o/r", "/repo", CACHE, NO_HOST);
       await followUp(entries, "o/r", "/repo", false, follow, "2026-11-30", NO_HOST);
       return { ran: entries[0]!.ran, cause: logs.filter((l) => l.startsWith("要望:") && l.includes("分類")) };

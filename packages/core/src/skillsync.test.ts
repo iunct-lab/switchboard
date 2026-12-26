@@ -779,7 +779,7 @@ describe("the kit's skills as a Task reads them", () => {
       expect({ name, off: off.includes("`mergeGate`") || off.includes("`gh` の前段"), on: on.includes("`gh` の前段") }).toEqual({ name, off: false, on: true });
     }
     for (const name of names) expect({ name, has: render(name, { extra: "off" }).includes("<extra>") }).toEqual({ name, has: false });
-    for (const name of ["cross-runner-review", "pbi-complete", "review-triage-and-merge", "task-to-pr", "review-with-subagent"]) expect({ name, has: render(name, { extra: "off" }).includes("追加のレビュアー") }).toEqual({ name, has: false });
+    for (const name of ["cross-runner-review", "pbi-complete", "review-triage-and-merge", "task-to-pr"]) expect({ name, has: render(name, { extra: "off" }).includes("追加のレビュアー") }).toEqual({ name, has: false });
     const withExtra = render("cross-runner-review", { extra: "on" });
     expect(withExtra).toContain('post_review $N <extra> "$M/<extra>.md"');
     expect(withExtra).toContain("`ops.config.json` の `extraReviewer`");
@@ -792,10 +792,10 @@ describe("the kit's skills as a Task reads them", () => {
     expect(line).not.toContain("Switchboard");
   });
 
-  test("a Task's copies of the 11 skills stay under the measured ceiling, and are smaller than their sources", () => {
+  test("a Task's copies of the 10 skills stay under the measured ceiling, and are smaller than their sources", () => {
     const bytes = names.reduce((n, name) => n + Buffer.byteLength(render(name)), 0);
     const sources = names.reduce((n, name) => n + Buffer.byteLength(readFileSync(join(kit, name, "SKILL.md"))), 0);
-    expect(names.length).toBe(11);
+    expect(names.length).toBe(10);
     // A ratchet: the bytes a Task is handed, as measured when the ceiling was last set. The texts were 264,343 before
     // they were split by condition and 257,417 after; rules added since took the copy to 279,325, and stating each of
     // them once (in the skill that owns it, or behind its condition) brought it to this number. A text that makes it

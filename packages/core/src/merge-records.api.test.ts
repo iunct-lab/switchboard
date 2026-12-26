@@ -9,7 +9,7 @@ import { writeWorkspaceConfigs } from "./workspace-config.ts";
 import { mergeRecordsRoutes } from "./routes/merge-records.ts";
 import { OWNER } from "./merge-grants.ts";
 import { NO_GH, NO_HISTORY, fakeAdapter, j, startServer } from "./api-test-harness.ts";
-import { mergeHistory, mergeRecords } from "../../../ops-kit/src/merge-records.ts";
+import { mergeHistory, mergeRecords, tagCiRecords } from "../../../ops-kit/src/merge-records.ts";
 import { judge, readGitlabPr, readPr } from "../../../scripts/merge-gate.ts";
 
 const HEAD = "a".repeat(40);
@@ -51,6 +51,31 @@ describe("GET /api/merge-records", () => {
       // the same call through the terminal's client, with the app's origin only
       const via = await mergeRecords({ BACKLOG_URL: `${x.b}/api/backlog`, BACKLOG_TOKEN_FILE: x.tokenFile }, { repo: "acme/app", prs: [12], taskId: t.id, head: HEAD });
       expect([via.jobs.length, via.granted, via.direct]).toEqual([1, true, true]);
+    } finally {
+      await x.stop();
+    }
+  });
+
+  test("the tag CI's results are read by commit from the jobs the app ran: the commits a run walked back to as well, the last run's result, and nothing for a commit no job judged", async () => {
+    const x = await boot();
+    try {
+      const t = x.task("complete");
+      const [newest, older, never] = [HEAD, OTHER, "c".repeat(40)];
+      const run = (head: string, judged: Array<{ sha: string; ok: boolean }>, repo = "acme/app") => {
+        const job = x.c.db.insertJob({ kind: "tag-ci", taskId: t.id, pr: 0, runner: null, cwd: "/c", startedAt: 1, repo, head, as: null, kinds: [] });
+        const mine = judged.find((e) => e.sha === head);
+        x.c.db.setJobResult(job.id, { result: { ...(mine ? { tagCi: { ok: mine.ok } } : {}), tagCiJudged: judged } });
+        x.c.db.finishJob(job.id, { status: "pass", exitCode: 0, summary: "s", endedAt: 2 });
+      };
+      const read = (shas: string[], repo = "Acme/App") => tagCiRecords({ MERGE_RECORDS_URL: x.b, MERGE_RECORDS_TOKEN_FILE: x.tokenFile }, { repo, shas });
+      run(newest, [{ sha: newest, ok: false }, { sha: older, ok: true }]);
+      // another repository's run of the same commit is not this repository's result
+      run(never, [{ sha: never, ok: true }], "acme/other");
+      expect(Object.fromEntries(await read([newest, older, never]))).toEqual({ [newest]: "fail", [older]: "pass" });
+      run(newest, [{ sha: newest, ok: true }]);
+      expect([...(await read([newest]))]).toEqual([[newest, "pass"]]);
+      for (const q of ["repo=acme/app", `sha=${newest}`, "repo=acme/app&sha=abc", `repo=acme/app&sha=${newest.toUpperCase()}`, `repo=acme/app&${Array.from({ length: 101 }, () => `sha=${newest}`).join("&")}`])
+        expect([q.slice(0, 40), (await fetch(`${x.b}/api/merge-records/tag-ci?${q}`)).status]).toEqual([q.slice(0, 40), 400]);
     } finally {
       await x.stop();
     }

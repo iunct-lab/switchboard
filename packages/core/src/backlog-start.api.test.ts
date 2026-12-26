@@ -23,6 +23,7 @@ const agentsOf = (o: StartOptions): Record<string, { model: string }> | null => 
 const namedAgent = (prompt: string) => /`subagent_type` に `([^`]+)`/.exec(prompt)?.[1];
 const TASK_PARAGRAPH = "Agent ツールの `subagent_type` に `task-implementer` を指定したサブエージェントに前景で任せてください";
 import { canStartStoredBacklog } from "./backlog-stored.ts";
+import { answerStoredDecision, askStoredDecision } from "./backlog-edit.ts";
 import { driveOf } from "./server/pr-drive.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { DECOMPOSED_READY, FAKE_ORIGIN, backlogNextSchedule, boot, choiceSettings, closeTried, decomposedGh, fakeAdapter, fakeGh, holdingClaude, SCRIPT, importedAs, limitedGh, metaId, openTaskAndConfirmationGh, overlapReadyGh, patch, queued, refreshed, runSchedule, scheduleLogAll, start, startedTasks, putQueue, until, threeWorkspaces, startServer, useBacklogDaemon, waitsGh } from "./api-test-harness.ts";
@@ -1090,8 +1091,8 @@ test("created rows: a Task's detail lists the requests and PBIs it opened; a row
   const opener = openerTask();
   const detail = async (q = "") => (await (await fetch(`${base}/api/tasks/${opener}${q}`)).json()) as CreatedRowsDetail & { task: Task; events: unknown[] };
   const first = await detail();
-  // the request with a derived PBI (301) has no item: no stage to start
-  expect(first.createdRows!.map((r) => [r.number, r.workspaceId, r.kind, r.item?.stage ?? null])).toEqual([[302, metaId(), "request", "request"], [301, metaId(), "request", null], [304, metaId(), "pbi", "ready"]]);
+  // the request with a derived PBI (301) is listed as `derived`: no stage to start
+  expect(first.createdRows!.map((r) => [r.number, r.workspaceId, r.kind, r.item?.stage ?? null])).toEqual([[302, metaId(), "request", "request"], [301, metaId(), "request", "derived"], [304, metaId(), "pbi", "ready"]]);
   // the turn's end reads them (limit=0); a page back and the catch-up do not
   expect((await detail("?limit=0")).createdRows!.map((r) => r.number)).toEqual([302, 301, 304]);
   expect((await detail("?before=2")).createdRows).toBeUndefined();
@@ -1378,4 +1379,21 @@ test("start: a Ready PBI with an unconfirmed 推奨で進める question still s
   expect(listed.items.find((i) => i.number === 304)).toMatchObject({ stage: "ready", unconfirmed: [304] });
   const r = await start(base, 304, { action: "complete" });
   expect(r.status).toBe(201);
+});
+
+test("start: a request with PBIs takes no stage without an answer left to carry out, and to-pbi with one", async () => {
+  const base = await boot(fakeGh().gh, holdingClaude().adapter);
+  const r = await start(base, 301, { action: "to-pbi" });
+  expect(r.status).toBe(409);
+  expect((await r.json() as { error: string }).error).toBe("#301 には未反映の回答がありません");
+  expect((await start(base, 301, { action: "direct" })).status).toBe(409);
+  expect(core!.db.listTasks()).toHaveLength(0);
+  const source = core!.db.getWorkspaceBacklogSource(metaId())!;
+  const asked = Date.now();
+  askStoredDecision(core!.db, source, 301, "\n**問い**: どうするか", asked);
+  answerStoredDecision(core!.db, source, 301, "PBI を足す", Date.now(), { question: { at: new Date(asked).toISOString() }, screen: true, heads: {} });
+  expect((await start(base, 301, { action: "direct" })).status).toBe(409);
+  const started = await start(base, 301, { action: "to-pbi" });
+  expect(started.status).toBe(201);
+  expect(await started.json()).toMatchObject({ stage: { issue: 301, action: "to-pbi" } });
 });

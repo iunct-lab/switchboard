@@ -14,7 +14,7 @@ import type { MergeHistory } from "../ops-kit/src/merge-records.ts";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const kind = RECHECK_KINDS[0]!;
 const pr = (n: number, o: Partial<MergedPr> = {}): MergedPr => ({
-  number: n, mergedAt: `2026-11-0${(n % 7) + 1}T00:00:00Z`, headSha: SHA, mergeSha: `${n}`.padStart(40, "0"), marks: [], reviewed: true, audited: false, uncountedAudits: 0, implementer: null, ...o,
+  number: n, mergedAt: `2026-11-0${(n % 7) + 1}T00:00:00Z`, headSha: SHA, mergeSha: `${n}`.padStart(40, "0"), marks: [], reviewed: true, audited: false, implementer: null, ...o,
 });
 const recheck = { kind: "recheck" as const, kinds: [kind], sha: SHA, at: "2026-11-01T00:00:00Z" };
 const yes = { kind: "yes" as const, kinds: [kind], sha: SHA, at: "2026-11-01T01:00:00Z" };
@@ -125,8 +125,9 @@ describe("main", () => {
       // 13: a main review and a merge, and an audit job that passed: audited
       job(3, 13, { kind: "review", runner: "codex", result: { review: { findings: [], firstLine: "[codex] review" } } }),
       job(4, 13, { result: gate(true) }),
-      // 13's audit job read another commit (SHA, not its merge commit): not a record; its [post-audit] comment of the owner (below) is
-      job(5, 13, { kind: "review", runner: "claude", as: "audit", taskId: "audit", taskRunner: "claude", result: { review: { findings: [], firstLine: "pass" } } }),
+      job(5, 13, { kind: "review", runner: "claude", as: "audit", taskId: "audit", taskRunner: "claude", head: "c".repeat(40), result: { review: { findings: [], firstLine: "pass" } } }),
+      // 15's audit job read another commit (SHA, not its merge commit): not a record
+      job(11, 15, { kind: "review", runner: "codex", as: "audit", taskId: "audit", taskRunner: "codex", result: { review: { findings: [], firstLine: "pass" } } }),
       // 16: the app's audit job read its merge commit and kept `pass`: audited, with no comment
       job(9, 16, { kind: "review", runner: "claude", as: "audit", taskId: "audit", head: "e".repeat(40), result: { review: { findings: [], firstLine: "pass" } } }),
       job(10, 16, { result: gate(true) }),
@@ -139,9 +140,8 @@ describe("main", () => {
     grants: [],
     pulls: [pull(11, "2026-11-02T00:00:00Z", "a".repeat(40)), pull(12, "2026-11-09T00:00:00Z", "b".repeat(40)), pull(13, "2026-11-03T00:00:00Z", "c".repeat(40)), pull(14, null, null), pull(15, "2026-11-04T00:00:00Z", "d".repeat(40)), pull(16, "2026-11-05T00:00:00Z", "e".repeat(40))],
     comments: [
-      { issue: 13, body: `[post-audit] pass ${"c".repeat(40)}`, createdAt: "2026-11-06T00:00:00Z", authorAssociation: "OWNER" },
-      // a comment by someone else, and one stored with no author: not counted, the PR is selected again, and both are said
-      { issue: 11, body: `[post-audit] pass ${"a".repeat(40)}`, createdAt: "2026-11-06T00:00:00Z", authorAssociation: "NONE" },
+      // `[post-audit]` comments are no record of an audit, the owner's included: 11 and 15 have one and no audit job that read their merge commit, and are selected
+      { issue: 11, body: `[post-audit] pass ${"a".repeat(40)}`, createdAt: "2026-11-06T00:00:00Z", authorAssociation: "OWNER" },
       { issue: 15, body: `[post-audit] pass ${"d".repeat(40)}`, createdAt: "2026-11-06T00:00:00Z" },
     ],
     since: Date.parse("2026-10-01T00:00:00Z"),
@@ -177,7 +177,6 @@ describe("main", () => {
     ]);
     expect(r.json.repo).toBe("o/r");
     expect(r.json.unsaved).toEqual([14]);
-    expect(r.json.uncountedAudits).toBe(2);
   });
 
   test("select on a repository the app has no GitHub workspace for (404) → exit 2 naming it, with nothing selected", async () => {

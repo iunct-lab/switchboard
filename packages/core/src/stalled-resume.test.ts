@@ -8,6 +8,8 @@ import { NO_GH, NO_HISTORY, startServer, waitFor } from "./api-test-harness.ts";
 import { loadConfig } from "./config.ts";
 import { Db, type BacklogSnapshotEntry } from "./db.ts";
 import { resumeDepends, STOP_WAITS_MS } from "./depends-resume.ts";
+import { answerStoredDecision, askStoredDecision, commentStoredIssue } from "./backlog-edit.ts";
+import { buildStartPrompt } from "./backlog-prompt.ts";
 import { STOP_RESUME_PROMPT } from "./interrupted.ts";
 import { outcomeFromStops, REPORT_LANGUAGE_LINE, type StopReport } from "./stops.ts";
 import { RETRY_SENT_ACTION } from "./stop-retry.ts";
@@ -40,11 +42,12 @@ function adapter(sends: string[], ctl: { plays: Play[]; failSend?: boolean }): R
     async detect() {
       return { available: true };
     },
-    start(_opts, emit) {
+    start(opts, emit) {
       let resolveExit!: (c: number | null) => void;
       const exited = new Promise<number | null>((r) => (resolveExit = r));
       const play = (events: Play) => queueMicrotask(() => events.forEach(emit));
-      play(ctl.plays.shift() ?? turn());
+      // the first prompt is on the record as the real adapters put it there
+      play([{ t: "message.delta", role: "user", text: opts.prompt }, ...(ctl.plays.shift() ?? turn())]);
       const session: RunnerSession = {
         send: (text) => {
           if (ctl.failSend) {
@@ -98,9 +101,9 @@ describe("stalled Tasks", () => {
   };
 
   /** A Task that runs `reply` as its first turn and ends there (no send). */
-  const stopped = async (over: { stage?: { issue: number; action: "complete" | "to-pbi" | "to-tasks" | "close" | "direct" | "check" } }, reply?: string) => {
+  const stopped = async (over: { stage?: { issue: number; action: "complete" | "to-pbi" | "to-tasks" | "close" | "direct" | "check" } }, reply?: string, prompt = "go") => {
     ctl.plays.push(turn(reply));
-    const t = tasks.create({ cwd: home, title: "t", prompt: "go", runner: "claude", workspaceId: "ws_app", ...over });
+    const t = tasks.create({ cwd: home, title: "t", prompt, runner: "claude", workspaceId: "ws_app", ...over });
     await settle();
     expect(db.getTask(t.id)!.status).toBe("done");
     return t;
@@ -173,7 +176,7 @@ describe("stalled Tasks", () => {
       status(14, "Done"),
       issue(15, { labels: ["type:pbi"], subIssues: [61] }),
       status(15, "Ready"),
-      issue(7, { labels: [], body: "## 派生 PBI\n#5" }), // a request that already has its PBI
+      issue(7, { labels: ["type:request"], body: "## 派生 PBI\n#5" }), // a request that already has its PBI
       issue(8, { labels: ["direct-returned"] }), // a direct Task that came back without a change
       issue(12, { labels: ["type:pbi"], subIssues: [] }),
       status(12, "Ready"), // to-tasks is over once the PBI is Ready
@@ -187,6 +190,7 @@ describe("stalled Tasks", () => {
       { issue: 14, action: "complete" },
       { issue: 15, action: "complete" },
       { issue: 7, action: "to-pbi" }, // the PBI exists
+      { issue: 7, action: "direct" }, // PBIs took its work over
       { issue: 8, action: "direct" }, // came back
       { issue: 12, action: "to-tasks" }, // Ready
       { issue: 5, action: "check" }, // a status check reads and reports
@@ -268,6 +272,24 @@ describe("stalled Tasks", () => {
     // the same Task with nothing that moves it is woken, so the cases above are left for their own reason
     const plain = await asked();
     expect((await sweep()).sort()).toEqual([newer.id, plain.id, retried.id, ...wrongKeys].sort());
+  });
+
+  test("a request with PBIs: a Task told to carry out an answer is woken until its ## 結果; the Task that made the PBIs is not", async () => {
+    storeBacklog([issue(20, { labels: ["type:request"], body: "## 派生 PBI\n- #5" })]);
+    const asked = now() - 1000;
+    askStoredDecision(db, SOURCE, 20, "\n**問い**: どうするか", asked);
+    answerStoredDecision(db, SOURCE, 20, "PBI を足す", now(), { question: { at: new Date(asked).toISOString() }, screen: true, heads: {} });
+    const stage = { issue: 20, action: "to-pbi" as const };
+    // the to-pbi that made the PBIs ran after the same answer and was told nothing of it
+    await stopped({ stage }, "done", buildStartPrompt({ number: 20, stage: "request" }, "to-pbi"));
+    expect(await sweep()).toEqual([]);
+    const carrying = await stopped({ stage }, "done", buildStartPrompt({ number: 20, stage: "derived" }, "to-pbi"));
+    ctl.plays.push(turn(fence({ ...WAIT_ON_PR, id: "after" })));
+    expect(await sweep()).toEqual([carrying.id]);
+    await settle();
+    const done = await stopped({ stage }, "done", buildStartPrompt({ number: 20, stage: "derived" }, "to-pbi"));
+    commentStoredIssue(db, SOURCE, 20, "## 結果\n\n足した", now() + 1000);
+    expect(await sweep()).not.toContain(done.id);
   });
 
   test("second stall goes to the person", async () => {

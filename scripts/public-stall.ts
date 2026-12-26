@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { derivedPbisOf } from "../packages/core/src/backlog-item.ts";
 import { findSecrets, hostAws, type HostAws } from "../ops-kit/src/secrets.ts";
 import { checkResult } from "./release-check.ts";
-import { failedIn, hidePaths, tagResult, type FollowDeps } from "./tag-ci.ts";
+import { failedIn, hidePaths, type FollowDeps, type TagResults } from "./tag-ci.ts";
 
 /** The request's fixed title: an open one with it gets comments instead of a second request. */
 export const STALL_TITLE = "要望: 公開の同期が進んでいない";
@@ -86,7 +86,7 @@ export function stallRequest(j: Extract<Stall, { stalled: true }>, date = new Da
     ...stallDetail(j, host),
     "````",
     "",
-    "公開の同期はタグの CI を通った最新のタグ（`bun scripts/tag-ci.ts --latest-pass`）を公開し、公開前の確認（`scripts/release-check.ts`）を通ったものだけが Latest になる。それより新しいタグの結果は各タグの Release の `## CI`（`gh release view <タグ> --json body -q .body`）。判定なしは、タグの CI がまだ回していないか、録画が足りないなどで判定せず印を付けなかったタグ。",
+    "公開の同期はタグの CI を通った最新のタグ（`bun scripts/tag-ci.ts --latest-pass`）を公開し、公開前の確認（`scripts/release-check.ts`）を通ったものだけが Latest になる。それより新しいタグの結果は各タグの Release の `## CI`（`gh release view <タグ> --json body -q .body`）。判定なしは、タグの CI がまだ回していないか、録画が足りないなどで判定しなかったタグ。",
     "",
     "## 出典",
     "- 誰の言葉: 定期の検査",
@@ -104,25 +104,25 @@ export function stallRequest(j: Extract<Stall, { stalled: true }>, date = new Da
   return { title: STALL_TITLE, body };
 }
 
-/** The `vX.Y.Z` tags of the clone at `root`, newest first, read back to the newest pass (at most MAX_TAGS). `skipped`: tags this run did not judge, and why. */
-export async function readStallTags(root: string, repo: string, sh: FollowDeps["sh"], skipped: Record<string, string> = {}): Promise<StallTag[]> {
+/**
+ * The `vX.Y.Z` tags of the clone at `root`, newest first, read back to the newest pass (at most MAX_TAGS). `skipped`: tags this run did not judge, and why.
+ * A tag's result is the app's record of its tag CI jobs (`results`, as `--latest-pass` reads; it throws when they cannot be read); its Release gives only the words of the reason.
+ */
+export async function readStallTags(root: string, repo: string, sh: FollowDeps["sh"], results: TagResults, skipped: Record<string, string> = {}): Promise<StallTag[]> {
   const fmt = "%(refname:short)\t%(creatordate:unix)\t%(objectname)\t%(*objectname)";
   const lines = (await sh(["git", "-C", root, "for-each-ref", "--sort=-v:refname", `--format=${fmt}`, "refs/tags/v*"])).split("\n");
+  const rows = lines.map((line) => line.split("\t")).filter(([tag]) => tag && /^v\d+\.\d+\.\d+$/.test(tag)).slice(0, MAX_TAGS);
+  const recorded = await results(repo, [...new Set(rows.map(([, , object, peeled]) => peeled || object!))]);
   const out: StallTag[] = [];
-  for (const line of lines) {
-    const [tag, unix, object, peeled] = line.split("\t");
-    if (!tag || !/^v\d+\.\d+\.\d+$/.test(tag)) continue;
-    const sha = peeled || object!;
-    // the host as tag-ci writes the marks (github.com), so GH_HOST cannot make this read another host than --latest-pass
-    const body = await sh(["gh", "release", "view", tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
-    const result = body === null ? null : tagResult(body, sha);
-    const reason = body === null
-      ? "Release が無いか読めない"
-      : result === "fail"
-        ? (() => { const f = failedIn(body); return f ? `\`${f.step}\` が落ちた` : undefined; })()
-        : result === null ? (skipped[tag] ?? "Release に [tag-ci] の印が無い") : undefined;
-    out.push({ tag, at: Number(unix) * 1000, result, ...(reason ? { reason } : {}) });
-    if (result === "pass" || out.length >= MAX_TAGS) break;
+  for (const [tag, unix, object, peeled] of rows as string[][]) {
+    const result = recorded.get(peeled || object!) ?? null;
+    // the host as tag-ci writes the Releases (github.com), so GH_HOST cannot make this read another host
+    const body = await sh(["gh", "release", "view", tag!, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
+    const reason = result === "fail"
+      ? (() => { const f = body === null ? null : failedIn(body); return f ? `\`${f.step}\` が落ちた` : undefined; })()
+      : result === null ? (body === null ? "Release が無いか読めない" : skipped[tag!] ?? "タグの CI の記録が無い") : undefined;
+    out.push({ tag: tag!, at: Number(unix) * 1000, result, ...(reason ? { reason } : {}) });
+    if (result === "pass") break;
   }
   return out;
 }
@@ -199,7 +199,7 @@ export async function stallFollow(
 ): Promise<void> {
   const now = o.now ?? Date.now();
   const date = o.date ?? new Date(now).toISOString().slice(0, 10);
-  const tags = await readStallTags(root, repo, d.sh, o.skipped);
+  const tags = await readStallTags(root, repo, d.sh, d.results, o.skipped);
   const j = judgeStall({ now, tags, publicLatest: null }, o.hours ?? STALL_HOURS);
   const open = (await d.open()).find((r) => r.title === STALL_TITLE)?.ref ?? null;
   if (open === null && !j.stalled) return;

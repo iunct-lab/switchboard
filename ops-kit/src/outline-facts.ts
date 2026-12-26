@@ -4,16 +4,13 @@
  * a quote that is not in the file is dropped (quoteAt). Runners are asked `passes` times; a fact that only some of the
  * answers give is checked again by a question about that one fact, and a fact that all of them give is taken as it is.
  *
- * A unit's answer is kept under its file's hash and the key of the unit (the version of the fixed instructions, the
- * ask, and the hash of the file's text), so a unit whose file did not change is not asked again. The answers are read-only
- * (`runPrompt`: claude with only the tools Read, Grep and Glob; codex in its read-only sandbox).
- *
- * A unit whose answer is not kept is asked with the facts of the previous answer for the same file and question (the "prior"),
- * as one line each, so the runner keeps what the file still has. A section's title is checked against the unit's file and texts
- * (`titleIsReal`), so an untitled section can be told apart from a titled one.
+ * Every build asks every unit again: no answer of an earlier build is read, and no fact of one is given to the runner. The answer
+ * is written to the state folder of the build (`<state>/units/`), where `outline file-dups` and `outline compare` read it. The
+ * answers are read-only (`runPrompt`: claude with only the tools Read, Grep and Glob; codex in its read-only sandbox). A section's
+ * title is checked against the unit's file and texts (`titleIsReal`), so an untitled section can be told apart from a titled one.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { ASKS, type Ask, canonicalJson, jsonObjectOf, PROMPT_DIR, RUNNERS } from "./outline.ts";
@@ -121,14 +118,11 @@ export const UnitResult = z.object({
   facts: z.array(Fact),
   record: z.object({
     passes: z.number().int().positive(),
-    /** How many facts of the previous answer for this file and ask were given to the runner (0 when there was none). */
-    prior: z.number().int().nonnegative().default(0),
     disputed: z.array(z.string()),
     rejectedQuotes: z.array(z.string()),
     verifiedNo: z.array(z.string()),
     runner: z.enum(RUNNERS),
     at: z.string(),
-    mode: z.enum(["new", "reused"]),
   }),
 });
 export type UnitResult = z.infer<typeof UnitResult>;
@@ -304,73 +298,16 @@ export function titleIsReal(title: string, texts: string[]): boolean {
 /** The sections of a result, with `titled` set by the check of their titles against the texts. */
 const withTitled = (facts: Fact[], texts: string[]): Fact[] => facts.map((f) => (f.kind === "section" ? { ...f, titled: titleIsReal(f.title, texts) } : f));
 
-/** The file that keeps a unit's answer: `<sha1 of the unit's ask and file, 16>.<key, 16>.json` under `<stateDir>/units`. */
+/** The file of a unit's answer: `<sha1 of the unit's ask and file, 16>.<key, 16>.json` under `<stateDir>/units`. */
 function unitFile(stateDir: string, file: string, ask: Ask, key: string): { dir: string; name: string } {
   const prefix = createHash("sha1").update(`${ask}\0${file}`).digest("hex").slice(0, 16);
   return { dir: join(stateDir, "units"), name: `${prefix}.${key.slice(0, 16)}.json` };
 }
 
-/**
- * The facts of the answer kept for the same file and ask under another key (the newest of them, when there are several), or none.
- * It is the previous version of the file: it is read only when the unit's own key has no answer.
- */
-function previousFacts(stateDir: string, unit: UnitRef, key: string): Fact[] {
-  const { dir, name } = unitFile(stateDir, unit.file, unit.ask, key);
-  if (!existsSync(dir)) return [];
-  const prefix = name.slice(0, name.indexOf(".") + 1);
-  const others = readdirSync(dir)
-    // The answer under the same key is there too when the unit is asked again (`fresh`): it is the one to carry over.
-    .filter((f) => f.startsWith(prefix))
-    .map((f) => ({ path: join(dir, f), at: statSync(join(dir, f)).mtimeMs }))
-    .sort((a, b) => b.at - a.at);
-  for (const o of others) {
-    let json: unknown;
-    try {
-      json = JSON.parse(readFileSync(o.path, "utf8"));
-    } catch {
-      continue;
-    }
-    const r = UnitResult.safeParse(json);
-    if (r.success && r.data.file === unit.file && r.data.ask === unit.ask) return r.data.facts;
-  }
-  return [];
-}
-
-const PRIOR_RULE =
-  "前の版でこのファイルから挙がっていたもの。今のファイルにまだあるものは同じ題・同じ鍵・同じ種類で挙げ直し（行と引用は今のファイルから取り直す）、無くなったものは挙げず、新しいものは足す";
-
-/** One line per fact of the previous answer: what it is (sink and target, key, or title) and what it does; no line and no quote. */
-const priorLine = (f: Fact): string =>
-  f.kind === "write" ? `- ${f.sink}: ${f.target} — ${f.what}` : f.kind === "setting" ? `- ${f.key}: ${f.label} — ${f.what}` : `- ${f.kind}: ${f.title} — ${f.what}`;
-
-/** The block that the unit prompt's `{PREVIOUS}` is filled with: empty when there is no previous fact. */
-function previousBlock(facts: Fact[]): string {
-  if (facts.length === 0) return "";
-  return `# 前の版で挙がっていたもの\n${PRIOR_RULE}\n${facts.map(priorLine).join("\n")}`;
-}
-
-/** The answer kept for the unit, or undefined when there is none or it cannot be read (then the unit is asked again). */
-function readSaved(stateDir: string, unit: UnitRef, key: string): UnitResult | undefined {
-  const { dir, name } = unitFile(stateDir, unit.file, unit.ask, key);
-  const path = join(dir, name);
-  if (!existsSync(path)) return undefined;
-  let json: unknown;
-  try {
-    json = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return undefined;
-  }
-  const r = UnitResult.safeParse(json);
-  if (!r.success || r.data.file !== unit.file || r.data.ask !== unit.ask) return undefined;
-  return { ...r.data, covers: unit.covers ?? [], record: { ...r.data.record, mode: "reused" } };
-}
-
-/** Keeps the answer, and removes the answers kept for the same file and ask under another key (they are not used again). */
-function saveResult(stateDir: string, unit: UnitRef, key: string, result: UnitResult): void {
+/** The file of a unit's answer in the state folder: `<state>/units/<name>`. */
+function writeResult(stateDir: string, unit: UnitRef, key: string, result: UnitResult): void {
   const { dir, name } = unitFile(stateDir, unit.file, unit.ask, key);
   mkdirSync(dir, { recursive: true });
-  const prefix = name.slice(0, name.indexOf(".") + 1);
-  for (const f of readdirSync(dir)) if (f.startsWith(prefix) && f !== name) unlinkSync(join(dir, f));
   writeFileSync(join(dir, name), JSON.stringify(result, null, 1));
 }
 
@@ -385,19 +322,13 @@ export type ExtractOptions = {
   passes?: number;
   run: UnitRun;
   stateDir: string;
-  /** Asks again even when an answer is kept. */
-  fresh?: boolean;
-  /** Gives the facts of the previous answer for this file (another key) to the runner (default true; false: the unit is asked without them). */
-  prior?: boolean;
   /** The folder of the fixed instructions (default: the kit's `PROMPT_DIR`). */
   promptDir?: string;
 };
 
 /**
- * The facts of one unit. A kept answer for the same file, ask and instructions is returned as it is (`mode: "reused"`); otherwise
- * the unit is asked `passes` times (with the facts of the previous answer for the file, when there is one), the quotes are checked,
- * the answers are matched (reconcile), and each disputed fact is checked once. `fresh` asks again even when an answer is kept.
- * The sections get `titled` from the check of their titles against the unit's file and its `texts`; a kept answer gets it again.
+ * The facts of one unit: the unit is asked `passes` times, the quotes are checked, the answers are matched (reconcile), and each
+ * disputed fact is checked once. The sections get `titled` from the check of their titles against the unit's file and its `texts`.
  */
 export async function extractUnit(o: ExtractOptions): Promise<UnitResult> {
   const passes = o.passes ?? 2;
@@ -408,14 +339,8 @@ export async function extractUnit(o: ExtractOptions): Promise<UnitResult> {
   const dir = o.promptDir ?? PROMPT_DIR;
   const texts = [text, ...(o.unit.texts ?? []).flatMap((f) => (existsSync(join(o.cwd, f)) ? [readFileSync(join(o.cwd, f), "utf8")] : []))];
   const key = unitKey(factsPromptVersion(o.unit.ask, dir), o.unit.ask, text);
-  if (!o.fresh) {
-    const saved = readSaved(o.stateDir, o.unit, key);
-    if (saved) return { ...saved, facts: withTitled(saved.facts, texts) };
-  }
-
-  const previous = o.prior === false ? [] : previousFacts(o.stateDir, o.unit, key);
   const template = readFileSync(join(dir, `unit-${o.unit.ask}.md`), "utf8");
-  const prompt = template.replaceAll("{FILE}", () => o.unit.file).replaceAll("{PREVIOUS}", () => previousBlock(previous));
+  const prompt = template.replaceAll("{FILE}", () => o.unit.file);
   const answers: (PassAnswer & { rejected: string[] })[] = [];
   for (let i = 0; i < passes; i++) answers.push(await askPass(o.run, prompt, o.unit, text));
   const first = answers[0]!;
@@ -444,15 +369,13 @@ export async function extractUnit(o: ExtractOptions): Promise<UnitResult> {
     facts,
     record: {
       passes,
-      prior: previous.length,
       disputed: disputedNames,
       rejectedQuotes: answers.flatMap((a) => a.rejected),
       verifiedNo,
       runner: o.runner,
       at: new Date().toISOString(),
-      mode: "new",
     },
   };
-  saveResult(o.stateDir, o.unit, key, result);
+  writeResult(o.stateDir, o.unit, key, result);
   return result;
 }

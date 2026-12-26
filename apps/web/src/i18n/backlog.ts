@@ -271,6 +271,7 @@ export const backlog = msgs({
   queueEndedClosed: { ja: "閉じた", en: "closed" },
   queueEndedRemoved: { ja: "外した", en: "taken out" },
   queueEndedDerived: { ja: "PBI にした", en: "made into PBIs" },
+  derivedRest: { ja: "PBI が進行中 {n} 件", en: "PBIs in progress: {n}" },
   queueNext: { ja: "次: {text}", en: "Next: {text}" },
   queueHolderOverlap: { ja: "重なり {n} ファイル（{ref}）", en: "overlap in {n} files ({ref})" },
   queueHolderTurn: { ja: "#{n} の順番", en: "#{n}'s turn" },
