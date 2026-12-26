@@ -151,15 +151,15 @@ PROMPT
 
 ## 回し方
 
-モデルは決めてある（Claude Code は Fable 5.1、Codex は Astra 6）。CLI の名前は `claude-fable-5-1` と `gpt-6-astra`。変えるのは利用者の指定でこのファイルを直す（設定は足さない）。
+モデルは指定せず、各ランナーの既定で回す。使ったモデルは CLI の記録で読み、報告に書く。
 
 ゲートは `ops-kit job` の仕事の種類に無いので、このブロックを直接回す（実行の作法は `cross-runner-review` の 2）。1 回の Bash の呼び出しで、バックグラウンド（`run_in_background`、timeout は上限いっぱい）で回し、出力は 2 本とも終わるまで `$W` の外（`$O`）に置く（片方の出力をもう片方の材料に入れないため）:
 
 ```bash
 rm -f "$W/claude.jsonl" "$W/claude.md" "$W/claude.log" "$W/codex.md" "$W/codex.log" "$W"/*.post.md
 O=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.gate-out.XXXXXX")
-( cd "$W/claude" && ops-kit heavy --name "gate claude" -- claude -p --model claude-fable-5-1 --permission-mode plan --output-format stream-json --verbose "$(cat _gate/prompt.md)" ) > "$O/claude.jsonl" 2> "$O/claude.log" & P1=$!
-( cd "$W/codex" && ops-kit heavy --name "gate codex" -- codex exec -m gpt-6-astra --sandbox read-only --skip-git-repo-check --ephemeral -o "$O/codex.md" - < _gate/prompt.md ) > "$O/codex.log" 2>&1 & P2=$!
+( cd "$W/claude" && ops-kit heavy --name "gate claude" -- claude -p --permission-mode plan --output-format stream-json --verbose "$(cat _gate/prompt.md)" ) > "$O/claude.jsonl" 2> "$O/claude.log" & P1=$!
+( cd "$W/codex" && ops-kit heavy --name "gate codex" -- codex exec --sandbox read-only --skip-git-repo-check --ephemeral -o "$O/codex.md" - < _gate/prompt.md ) > "$O/codex.log" 2>&1 & P2=$!
 wait $P1; C1=$?; wait $P2; C2=$?; echo "claude exit=$C1 codex exit=$C2"   # 0 でないランナーの出力は使わない
 mv "$O"/* "$W"/ && rmdir "$O"
 jq -r 'select(.type=="result") | .result' "$W/claude.jsonl" > "$W/claude.md"
@@ -171,7 +171,6 @@ grep -m1 -E '^model: ' "$W/codex.log"
 - 入れ子の `claude -p` が拒まれたら `env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT claude -p …` にする
 <!-- end when -->
 - 実行したモデルは CLI の記録で確かめる（上の 2 行。報告の 1 行目 `model:` はランナー自身の申告）
-- CLI が名前を受け付けない、または実行したモデルが指定と違うときは、**そのランナーの報告を使わずに止め**、公開の PBI に `## 判断待ち`（`issue-workflow` の「判断待ちの出し方」。選択肢は「そのランナーで選べる別のモデルの名前」と「待つ」、推奨は「待つ」）
 - 利用上限で止まったら、もう片方で代替せず止まる（停止の報告 `usage-limit`）。もう片方の結果は捨てず `$W` に置いたまま、枠が戻ってから同じ材料で回す
 - `### Findings` か `verdict:` が無い出力は、一度だけやり直す。それでも無ければ止めて報告する
 - **Claude Code の `-p` はバックグラウンドのサブエージェントの戻りを待たずに終わることがある**。`claude.md` が `verdict:` の行で終わっていなければ、同じセッションを `claude -p --resume <session_id>`（上と同じ引数）で再開し、前景で続けさせる（「Finish the audits that did not return, in the foreground, then output the full report in the format of the original instructions.」）。終わったら `jq` の 2 行をやり直してから転記し、報告の `note:` の行に再開したことを書く
@@ -182,7 +181,7 @@ grep -m1 -E '^model: ' "$W/codex.log"
 1. 報告は公開の PBI へのコメント 2 件（ランナーごと）。1 行目 `[public-release-gate] <runner> <model>`（`<runner>` は `claude` / `codex`）、2 行目に tree の sha、本文は出力のまま。投稿の前に `ops-kit scan-text` に通す（値が出ていたらその行を場所と種類だけに直す）:
 
    ```bash
-   { echo "[public-release-gate] claude claude-fable-5-1"; echo "tree: <tree sha>"; echo; cat "$W/claude.md"; } > "$W/claude.post.md"
+   { echo "[public-release-gate] claude <実行したモデル>"; echo "tree: <tree sha>"; echo; cat "$W/claude.md"; } > "$W/claude.post.md"
    ops-kit scan-text "$W/claude.post.md" && ops-kit backlog comment <公開の PBI> --body-file "$W/claude.post.md"
    ```
 
@@ -205,7 +204,7 @@ grep -m1 -E '^model: ' "$W/codex.log"
 3. 振り分け表（# / ランナー / 観点 / 場所 / 振り分け / Task・PR・理由）を公開の PBI の決定ログに貼る（日付、tree の sha）
 
 4. 合格 = 「直す」と「公開側から外す」が全部 Done で、もう一度 dry-run した tree を **新しい `W` で（「入力」から）2 ランナーとも回し直し**（前の回の報告を材料に混ぜない）、ブロッカーが 0 件であること（ランナーの `verdict: fail` は、その `high` を利用者がブロッカーでないと認めれば合格を止めない）。回し直しの報告も 1 と同じ形で公開の PBI に残す。合格したら決定ログに 1 行 `public-release-gate: pass <tree sha>`（回し直した tree の sha）。公開の Task は、**初回の push の前**（push した後にツリーを直すと、直す前のツリーが公開側の履歴の祖先に残る）と Public にする直前の 2 回、公開側へ送る tree（dry-run の `with tree`、push 済みなら公開側の main のツリー）がその sha と同じことを確かめる（違えばツリーが変わっているので回し直す）
-5. 2 回目以降のリポジトリも同じ（初回で足した種で回す）。報告の 1 行目の `<model>` が指定と違う報告は合格の根拠にしない
+5. 2 回目以降のリポジトリも同じ（初回で足した種で回す）
 
 ## 観点の追記
 

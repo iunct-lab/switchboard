@@ -641,13 +641,14 @@ test("skills: the review clones are removed by their own path, and a cut session
   }
 });
 
-test("skills: public-release-gate runs both runners apart with the seeds, the models and the three-way triage", () => {
+test("skills: public-release-gate runs both runners apart with the seeds, the default models and the three-way triage", () => {
   const text = readFileSync(join(skills, "public-release-gate", "SKILL.md"), "utf8");
   const seeds = text.slice(text.indexOf("## 観点の種"), text.indexOf("## 指示"));
   for (const seed of ["鍵と認証の値", "個人情報", "ライセンスと NOTICE", "各ランナーと LLM 提供者の規約", "商標と名前", "依存のライセンス", "録画 fixture とテストデータ", "内部のホスト名・URL・クラウドの ID", "secrets を使う workflow", "コンテナ像と配布物", "Issue 番号の参照", "既定の設定の安全性", "同期のコミットの本文", "検査済みでも見る", "Git で管理するファイルか", "外部への通信", "検査の一覧そのもの", "運用の記録と発言の転載", "配布経路の固定", "公開側で自動で動く投稿", "製品の表示の正確さ", "伏せ字の痕跡", "隠れた内容", "ブラウザに残るデータ", "公開側の CI が確かめる範囲", "Actions のログの公開", "ホストの安全姿勢の開示", "コードに埋め込んだプロンプト", "第三者について公に述べる値", "利用者の会話・履歴の取り込みと保管", "実行可能な成果物の通信", "通知による二次開示", "バックアップの保持と削除", "移行・バックアップの完全性", "書き出すデータの境界", "二次処理と提供者間のデータ共有", "他アプリのデータの不可逆な削除", "利用者側に残る識別子", "ブラウザへの HTML 注入", "サーバーログのデータ保持", "利用者間の記憶の分離", "決済・認証の検証の完全性", "破壊的な後片付け", "公開時に読者のマシンで実行される設定", "依存取得先の乗っ取り・認証情報の混入"]) expect({ seed, listed: seeds.includes(`| ${seed} |`) }).toEqual({ seed, listed: true });
   expect(seeds).toContain("### 追記の記録");
-  // the two runners, their models, apart and without a fallback on usage limits
-  for (const word of ["claude -p --model claude-fable-5-1", "codex exec -m gpt-6-astra", "片方の出力をもう片方の材料に入れない", "もう片方で代替せず止まる", ".message.model", "^model: ", "wait $P1; C1=$?; wait $P2; C2=$?", "grep -q '^nothing to sync'", "git log -1 --format=%B refs/public-sync/main", ".parent_tool_use_id==null", "初回の push の前"]) expect({ word, says: text.includes(word) }).toEqual({ word, says: true });
+  // the two runners, each on its default model, apart and without a fallback on usage limits
+  for (const word of ["claude -p --permission-mode plan", "codex exec --sandbox read-only", "片方の出力をもう片方の材料に入れない", "もう片方で代替せず止まる", ".message.model", "^model: ", "wait $P1; C1=$?; wait $P2; C2=$?", "grep -q '^nothing to sync'", "git log -1 --format=%B refs/public-sync/main", ".parent_tool_use_id==null", "初回の push の前"]) expect({ word, says: text.includes(word) }).toEqual({ word, says: true });
+  expect(text).not.toMatch(/claude-fable|gpt-6|--model|codex exec -m|モデルは決めてある|名前を受け付けない|指定と違う/);
   // the report, the triage and the pass mark
   for (const word of ["[public-release-gate] <runner> <model>", "種の外は無し", "### 種の外の観点", "verdict: pass", "verdict: fail", "**直す**", "**公開側から外す**", "**受け入れる**", "**Issue（公開を止めない）**", "ランナーが付けた重さによらず", "ブロッカーが 0 件", "--resume", "`ops-kit heavy` が順に回す", "## 判断待ち", "public-release-gate: pass <tree sha>", "## 観点の追記"]) expect({ word, says: text.includes(word) }).toEqual({ word, says: true });
 });
@@ -1316,7 +1317,7 @@ test("skills: the owner's own rules, the tool-read labels and the stop condition
   const wanted = [
     ...has("request-to-backlog", ["自動か手動かが書かれていない要望は、自動の側に読む**（利用者の方針: 開発を自動化できるところは自動化する）", "同じ矛盾で `## 判断待ち` を出し直さない"]),
     ...has("pbi-complete", ["切れたら上へ進まない）", "dry-run のために一時タグを作らない"]),
-    ...has("public-release-gate", ["モデルは決めてある（Claude Code は", "変えるのは利用者の指定でこのファイルを直す（設定は足さない）", "find \"$W/claude/tree\" -name .git", "git ls-tree -r --name-only \"$T\"", "| ブラウザに残るデータ |", "| 公開側の CI が確かめる範囲 |"]),
+    ...has("public-release-gate", ["モデルは指定せず、各ランナーの既定で回す。使ったモデルは CLI の記録で読み、報告に書く", "find \"$W/claude/tree\" -name .git", "git ls-tree -r --name-only \"$T\"", "| ブラウザに残るデータ |", "| 公開側の CI が確かめる範囲 |"]),
     ...has("issue-workflow", ["**確かめてから言う**", "実行環境の権限で止められたときは、その事実と要る許可を書く", "そのサービスの脆弱性と要る最小権限を調べて", "「古い前提を持つ既存の箇所」の行と続く字下げか `-` `*` 行"]),
     ...has("pbi-to-tasks", ["`古い前提を持つ既存の箇所:` の行"]),
   ];
