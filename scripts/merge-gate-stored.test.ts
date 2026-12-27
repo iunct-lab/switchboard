@@ -81,7 +81,7 @@ function gh(o: { limit?: boolean; view?: (n: number) => Record<string, unknown>;
     if (o.limit && GRAPHQL(a)) throw new Error("gh failed: GraphQL: API rate limit already exceeded");
     if (a[0] === "pr" && a[1] === "view") {
       const n = Number(a[2]);
-      return JSON.stringify({ body: "Closes #5", files: [{ path: "scripts/a.ts", additions: 3, deletions: 1, changeType: "MODIFIED" }], baseRefName: baseOf(n), baseRefOid: BASE, headRefName: branch(n), headRefOid: heads[n], mergeStateStatus: "CLEAN", ...o.view?.(n) });
+      return JSON.stringify({ body: "Closes #5", files: [{ path: "scripts/a.ts", additions: 3, deletions: 1, changeType: "MODIFIED" }], changedFiles: 1, baseRefName: baseOf(n), baseRefOid: BASE, headRefName: branch(n), headRefOid: heads[n], mergeStateStatus: "CLEAN", ...o.view?.(n) });
     }
     if (a[0] === "pr" && a[1] === "list") return a.includes("--base") ? JSON.stringify(STACK.filter((m) => baseOf(m) === a[a.indexOf("--base") + 1]).map((m) => ({ number: m, headRefName: branch(m) }))) : "[]";
     if (a[1] === "rate_limit") return "1790000000\n";

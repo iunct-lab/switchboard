@@ -1,6 +1,6 @@
 // test-reads: scripts/merge-gate.ts
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ASK_KINDS, askQuestion, grantLines, bodySection, RECHECK_WAY, gatePaths, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, main, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, SECURITY_KINDS, readGitlabPr, readPr as readPrWith, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
+import { ASK_KINDS, askQuestion, grantLines, bodySection, RECHECK_WAY, gatePaths, configScopeOf, designRulesTouched, judge, scopeMaterial, viewpointsMaterial, sharedMoved, main as mainOf, mergePr, commentOnlyChange, fileSecurityKinds, plainDiffHeader, PROTECTED, RECHECK_KINDS, SECURITY_KINDS, readGitlabPr, readPr as readPrOf, readChange, appJobs, appRecords, writeGateResult, type JobsOf, type RecordsOf, type PrFacts, type RecheckKind } from "./merge-gate";
 import { VIEWPOINTS } from "./review-viewpoints";
 import { Db } from "../packages/core/src/db";
 import { mergeRecordsOf } from "../packages/core/src/merge-records";
@@ -19,7 +19,16 @@ import { join } from "node:path";
 const REPO = "example/development";
 const savedRepo = process.env.GH_REPO;
 beforeAll(() => { process.env.GH_REPO = REPO; });
-type ReadPrArgs = Parameters<typeof readPrWith>;
+type ReadPrArgs = Parameters<typeof readPrOf>;
+/** `gh pr view` counts a PR's files (`changedFiles`): an answer that names its files and not their number gets it here. */
+const counted = <R extends (args: string[], env?: Record<string, string>) => Promise<string>>(run: R) => (async (args: string[], env?: Record<string, string>) => {
+  const out = await run(args, env);
+  if (args[0] !== "pr" || args[1] !== "view" || !out.startsWith("{")) return out;
+  const pr = JSON.parse(out);
+  return pr.files && !("changedFiles" in pr) ? JSON.stringify({ ...pr, changedFiles: pr.files.length }) : out;
+}) as R;
+const readPrWith = (...[n, run, ...rest]: ReadPrArgs) => readPrOf(n, run && counted(run), ...rest);
+const main = (...[args, run, ...rest]: Parameters<typeof mainOf>) => mainOf(args, run && counted(run), ...rest);
 /** `readPr` with no job of the app unless a test gives them (the app's records are read, never a comment). */
 const readPr = (n: number, run?: ReadPrArgs[1], repo?: ReadPrArgs[2], git?: ReadPrArgs[3], held?: ReadPrArgs[4], jobsOf: JobsOf = async () => []) => readPrWith(n, run, repo, git, held, recordsOfJobs(jobsOf));
 
@@ -1568,6 +1577,61 @@ describe("merge-gate readPr", () => {
     expect(security(odd)).toEqual(["[聞く] セキュリティ（security:words）: a/fixtures/auth.ts, b/auth.test.ts"]);
     const view2 = await readPr(1, async (args) => (args[0] === "pr" ? JSON.stringify({ ...view, files: [{ path: "b/auth.test.ts", additions: 1, deletions: 0 }] }) : args.some((s) => s.includes("/pulls/1/files")) ? "" : args[1]?.includes("/actions/runs") ? JSON.stringify(runs) : JSON.stringify({})));
     expect(security(view2)).toEqual(["[聞く] セキュリティ（security:words）: b/auth.test.ts"]);
+  });
+
+  /**
+   * A PR with more files than `gh pr view` lists: its `files` stops at 100, `changedFiles` counts all of them and GitHub's
+   * REST list has `rest` after the 100 `gh pr view` has.
+   */
+  const cut = (rest: { filename: string; status: string; additions?: number; deletions?: number; previous_filename?: string }[], changedFiles: number | null = 100 + rest.length) => {
+    const listed = Array.from({ length: 100 }, (_, i) => `src/f${i}.ts`);
+    const rows = [...listed.map((filename) => ({ filename, status: "modified", additions: 9, deletions: 9 })), ...rest];
+    const asked: string[][] = [];
+    const run = async (args: string[]) => {
+      asked.push(args);
+      if (args[0] === "pr") return JSON.stringify({ ...view, baseRefOid: "base1", changedFiles, files: listed.map((path) => ({ path, additions: 1, deletions: 0, changeType: "MODIFIED" })) });
+      // the call for the README's patch picks its one row (`-q`)
+      if (args.some((x) => x.includes("/pulls/1/files"))) return rows.filter((x) => !args.some((q) => q.includes("select(.filename")) || x.filename === "README.md").map((x) => JSON.stringify(x)).join("\n");
+      if (args.some((x) => x.includes("/compare/"))) return "mb1\n";
+      if (args.some((x) => x.includes("/contents/README.md"))) return "# T\n\n## Design rules\n- a\n";
+      return JSON.stringify(args[1]?.includes("/actions/runs") ? runs : {});
+    };
+    return { asked, run };
+  };
+
+  test("files past the 100 `gh pr view` lists are judged, from GitHub's REST list", async () => {
+    const f = await readPr(1, cut([{ filename: "ops-kit/invariants.md", status: "modified", additions: 3, deletions: 2 }]).run);
+    expect(f.files).toHaveLength(101);
+    // a file `gh pr view` lists keeps its line counts; one only the REST list has takes that list's
+    expect(f.files[0]).toEqual({ path: "src/f0.ts", additions: 1, deletions: 0, status: "modified" });
+    expect(f.files[100]).toEqual({ path: "ops-kit/invariants.md", additions: 3, deletions: 2, status: "modified" });
+    const j = judge(f, off);
+    expect([j.verdict, j.ask]).toEqual(["stop", ["security:gates"]]);
+  });
+
+  test("a rename past the 100 is judged by its old path, and a row with no old path stays in the list", async () => {
+    const f = await readPr(1, cut([{ filename: "src/list.ts", status: "renamed", previous_filename: "ops-kit/invariants.md" }, { filename: "src/moved.ts", status: "renamed" }]).run);
+    expect(f.files.slice(100).map((x) => [x.path, x.status, x.previous])).toEqual([["src/list.ts", "renamed", "ops-kit/invariants.md"], ["src/moved.ts", undefined, undefined]]);
+    expect(judge(f, off).ask).toEqual(["security:gates"]);
+  });
+
+  test("a README past the 100 is read for its Design rules, unless the PR adds it", async () => {
+    const readme = (status: string) => readPr(1, cut([{ filename: "README.md", status }]).run);
+    expect((await readme("modified")).designRulesTouched).toBe(true); // the row has no patch: counts as touched
+    expect((await readme("added")).designRulesTouched).toBeUndefined();
+  });
+
+  test("a list that is not as long as the PR's changed files, or a PR without their number, is no judgement and merges nothing", async () => {
+    // the longer list: the PR's diff changed between the two reads, so neither says what the other left out
+    for (const [x, why] of [[cut([], 101), "100 / 101"], [cut([{ filename: "src/new.ts", status: "added" }], 100), "101 / 100"], [cut([], null), "100 / null"]] as const) {
+      await expect(readPr(1, x.run)).rejects.toThrow(`変更したファイルの一覧が件数と合わない（${why}）`);
+      const app = appWith([]);
+      const errs: string[] = [];
+      const code = await main(["1", "--repo", REPO, "--merge"], x.run, () => {}, (e) => errs.push(e), () => REPO, undefined, undefined, { env: app.env, fetch: app.fetch });
+      expect(code).toBe(2);
+      expect(errs.join("\n")).toContain("判定できなかった: 変更したファイルの一覧が件数と合わない");
+      expect(x.asked.some((a) => a[0] === "pr" && a[1] === "merge")).toBe(false);
+    }
   });
 
   test("another repository (--repo): the PR and its runs are read there", async () => {

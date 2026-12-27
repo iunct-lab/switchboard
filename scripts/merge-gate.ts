@@ -971,18 +971,20 @@ async function readmeDesignRulesTouched(n: number, run: (args: string[]) => Prom
 }
 
 /**
- * How each file of a PR changed, from GitHub's REST list (`gh pr view` has no path before a rename). A rename or a
- * copy counts only with its `previous_filename`; a row that is missing or says anything else leaves the file without a
- * status (not known: `fileSecurityKinds` then takes it for no test).
+ * Every file of a PR from GitHub's REST list, by path: its line counts and how it changed. `gh pr view` stops at 100
+ * files and has no path before a rename. A rename or a copy counts only with its `previous_filename`; a row without one,
+ * or that says anything else, keeps the file without a status (not known: `fileSecurityKinds` then takes it for no test).
  */
-async function readFileStatus(n: number, run: (args: string[]) => Promise<string>, repo: string): Promise<Map<string, Pick<PrFacts["files"][number], "status" | "previous">>> {
-  const listed = (await run(["api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "-q", ".[] | {filename, status, previous_filename}"])).split("\n").filter(Boolean).map((l) => JSON.parse(l) as { filename?: string; status?: string; previous_filename?: string | null });
-  const out = new Map<string, Pick<PrFacts["files"][number], "status" | "previous">>();
+async function readFiles(n: number, run: (args: string[]) => Promise<string>, repo: string): Promise<Map<string, Pick<PrFacts["files"][number], "additions" | "deletions" | "status" | "previous">>> {
+  const listed = (await run(["api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "-q", ".[] | {filename, status, previous_filename, additions, deletions}"])).split("\n").filter(Boolean).map((l) => JSON.parse(l) as { filename?: string; status?: string; previous_filename?: string | null; additions: number; deletions: number });
+  const out = new Map<string, Pick<PrFacts["files"][number], "additions" | "deletions" | "status" | "previous">>();
   for (const x of listed) {
     if (typeof x.filename !== "string") continue;
     const st = x.status;
-    if (st === "added" || st === "removed" || st === "modified" || st === "changed") out.set(x.filename, { status: st });
-    else if ((st === "renamed" || st === "copied") && x.previous_filename) out.set(x.filename, { status: st, previous: x.previous_filename });
+    const how = st === "added" || st === "removed" || st === "modified" || st === "changed" ? { status: st } as const
+      : (st === "renamed" || st === "copied") && x.previous_filename ? { status: st, previous: x.previous_filename } as const
+      : {};
+    out.set(x.filename, { additions: x.additions, deletions: x.deletions, ...how });
   }
   return out;
 }
@@ -1096,11 +1098,21 @@ export const appJobs = (env: Record<string, string | undefined>, f?: (url: strin
 export async function readPr(n: number, run = gh, repo = currentRepo(), git = { root: process.cwd(), url: `https://github.com/${repo}.git` }, held: HeldSettings | undefined = heldSettingsOf(git.root), recordsOf: RecordsOf = appRecords(process.env), stored?: StoredReads): Promise<PrFacts> {
   const got = stored ? await storedPr(n, stored) : null;
   const pr = got?.pr ?? JSON.parse(
-    await run(["pr", "view", String(n), "-R", repo, "--json", "body,files,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus"]),
+    await run(["pr", "view", String(n), "-R", repo, "--json", "body,files,changedFiles,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus"]),
   );
   // GitHub has not worked it out yet (just after a push or a base change): nothing to judge by
   if (pr.mergeStateStatus === "UNKNOWN") throw new Error("mergeStateStatus が UNKNOWN（GitHub が計算中。少し待ってやり直す）");
-  const rules = pr.files.some((x: { path: string; changeType?: string }) => x.path === "README.md" && x.changeType !== "ADDED")
+  // the files judged: those `gh pr view` lists (it stops at 100), then the ones only the REST list has
+  const rest = await readFiles(n, run, repo);
+  const inView = new Set<string>(pr.files.map((x: { path: string }) => x.path));
+  const listed: (PrFacts["files"][number] & { changeType?: string })[] = [...pr.files, ...[...rest].filter(([path]) => !inView.has(path)).map(([path, x]) => ({ path, ...x, ...(x.status === "added" ? { changeType: "ADDED" } : {}) }))];
+  // more than the count is a diff that changed between the two reads. The stored PR has no count: it is read only when it has every file
+  if (!got && listed.length !== pr.changedFiles) throw new Error(`変更したファイルの一覧が件数と合わない（${listed.length} / ${pr.changedFiles}）`);
+  const files: PrFacts["files"] = listed.map((x) => {
+    const { additions: _a, deletions: _d, ...how } = rest.get(x.path) ?? {};
+    return { path: x.path, additions: x.additions, deletions: x.deletions, ...how };
+  });
+  const rules = listed.some((x) => x.path === "README.md" && x.changeType !== "ADDED")
     && await readmeDesignRulesTouched(n, run, repo, pr.baseRefOid, pr.headRefOid);
   const runs = JSON.parse(await run(["api", `repos/${repo}/actions/runs?head_sha=${pr.headRefOid}&per_page=100`]));
   // what the app recorded for this PR and for the top of its stack, where local CI is run: one read of its records
@@ -1117,10 +1129,7 @@ export async function readPr(n: number, run = gh, repo = currentRepo(), git = { 
   const attacked = await attackedOf(own, covers);
   const reviewOpen = await openFindingsOf(own, covers, "main");
   const attackOpen = await openFindingsOf(own, covers, "attack");
-  const task = await readTask(pr, pr.files.map((x: { path: string }) => x.path), run, repo, stored);
-  // how each file changed, and its path before a rename: the security groups and the scope check both judge by them
-  const status = await readFileStatus(n, run, repo);
-  const files: PrFacts["files"] = pr.files.map((x: PrFacts["files"][number]) => ({ path: x.path, additions: x.additions, deletions: x.deletions, ...status.get(x.path) }));
+  const task = await readTask(pr, files.map((x) => x.path), run, repo, stored);
   // only a PR of a Task that touches ops.config.json: the file's two versions
   const configScope = task && files.some((x) => x.path === CONFIG_FILE) ? await readConfigScope(run, repo, pr.baseRefOid, pr.headRefOid) : undefined;
   const commentOnly = await readCommentOnly(n, files, run, repo, pr.baseRefOid, pr.headRefOid);

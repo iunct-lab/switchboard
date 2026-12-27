@@ -355,6 +355,24 @@ describe("--resume (recorded against Claude Code 2.1.261)", () => {
     expect(settings({ guards: [], allow: [] })).toBeUndefined();
   });
 
+  test("buildArgs: a one-off turn switches the commit attribution off, beside the other settings; a Task and a resume keep it", () => {
+    const settings = (o: { persistSession?: boolean; resumeSessionId?: string; guards?: string[] }) => {
+      const args = buildArgs({ cwd: "/w", scope: ["/w"], prompt: "p", ...o }, [], emptyHome());
+      expect(args.filter((a) => a === "--settings").length).toBeLessThanOrEqual(1);
+      const at = args.indexOf("--settings");
+      return at < 0 ? undefined : JSON.parse(args[at + 1]!);
+    };
+    const attribution = { commit: "", pr: "" };
+    expect(settings({ persistSession: false })).toEqual({ attribution });
+    expect(settings({ persistSession: false, guards: ["/k/guard"] })).toEqual({
+      hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "/k/guard", onFailure: "block" }] }] },
+      attribution,
+    });
+    expect(settings({})).toBeUndefined();
+    expect(settings({ persistSession: true })).toBeUndefined();
+    expect(settings({ persistSession: false, resumeSessionId: "abc" })).toBeUndefined();
+  });
+
   test("buildArgs: always --strict-mcp-config with only the handed MCP servers in --mcp-config", () => {
     const config = (args: string[]) => (args.includes("--strict-mcp-config") ? args[args.indexOf("--mcp-config") + 1] : undefined);
     expect(config(buildArgs({ cwd: "/w", scope: ["/w"], prompt: "p" }))).toBe('{"mcpServers":{}}');

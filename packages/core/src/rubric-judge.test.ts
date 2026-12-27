@@ -1,3 +1,4 @@
+// test-reads: ops-kit/skills/
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { WithChoice } from "./settings-choice.ts";
@@ -268,14 +269,30 @@ describe("rubric judge", () => {
       // edited after the daemon read it (the kit's source is a file too): the judge is still shown what was loaded
       put("kit/one/SKILL.md", "書き換えた one");
       const request = ".claude/skills/one/SKILL.md と .agents/skills/two/SKILL.md と .claude/skills/gone/SKILL.md";
-      expect(trustedNamedSkills(request, trusted)).toEqual([{ name: "one", text: "原本 one" }, { name: "two", text: "原本 two" }]);
+      expect(trustedNamedSkills(request, trusted, null)).toEqual([{ name: "one", text: "原本 one" }, { name: "two", text: "原本 two" }]);
       // no trusted copy at all (the source could not be read): no skill, so no section
       expect([...loadTrustedSkills(join(dir, "missing"))]).toEqual([]);
-      expect(trustedNamedSkills(request, new Map())).toEqual([]);
-      expect(buildRubricPrompt({ ...INPUT, skills: trustedNamedSkills(request, new Map()) })).not.toContain("## 依頼が名指ししたスキル");
+      expect(trustedNamedSkills(request, new Map(), null)).toEqual([]);
+      expect(buildRubricPrompt({ ...INPUT, skills: trustedNamedSkills(request, new Map(), null) })).not.toContain("## 依頼が名指ししたスキル");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("the stage's skill comes first: the request names others before it and the cap would end before its text; only a named skill moves, and a Task without a stage keeps the order named", () => {
+    const trusted = loadTrustedSkills(join(import.meta.dir, "../../../ops-kit/skills"));
+    const request = (...names: string[]) => names.map((n) => `.claude/skills/${n}/SKILL.md`).join(" と ");
+    const names = (prompt: string, action: Parameters<typeof trustedNamedSkills>[2]) => trustedNamedSkills(prompt, trusted, action).map((s) => s.name);
+    const scoped = request("cross-runner-review", "pbi-complete");
+    const resumed = request("issue-workflow", "pbi-complete", "cross-runner-review");
+    expect(names(scoped, "complete")).toEqual(["pbi-complete", "cross-runner-review"]);
+    expect(names(resumed, "complete")).toEqual(["pbi-complete", "issue-workflow", "cross-runner-review"]);
+    const whole = trusted.get("pbi-complete")!.trim();
+    for (const prompt of [scoped, resumed]) expect(buildRubricPrompt({ ...INPUT, skills: trustedNamedSkills(prompt, trusted, "complete") })).toContain(`### pbi-complete\n${whole}\n`);
+    expect(names(scoped, null)).toEqual(["cross-runner-review", "pbi-complete"]);
+    expect(names(resumed, null)).toEqual(["issue-workflow", "pbi-complete", "cross-runner-review"]);
+    // the stage's skill that the request does not name is not added: this Task follows another
+    expect(names(request("task-to-pr"), "complete")).toEqual(["task-to-pr"]);
   });
 
   test("transcriptLines keeps the newest part past maxChars, marked; the prompt uses RECAP_CHARS", () => {

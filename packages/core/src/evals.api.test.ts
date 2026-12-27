@@ -139,6 +139,25 @@ describe("rubric judge", () => {
     }
   });
 
+  test("the stage's skill comes first: a PBI's Task whose request names another skill before pbi-complete is scored with pbi-complete first", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-rubric-"));
+    const { calls, rubricJudge } = handRubricJudge();
+    const REQUEST = ".claude/skills/cross-runner-review/SKILL.md を使い、.claude/skills/pbi-complete/SKILL.md に従って進めて";
+    const c = await daemon(h, rubricJudge);
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const now = Date.now();
+      c.db.insertTask({ id: "task_stage", workspaceId: null, title: "stage", runner: "claude", cwd: h, scope: [h], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: { issue: 1, action: "complete" }, statusAt: now, createdAt: now, updatedAt: now });
+      c.db.appendEvent("task_stage", { t: "message.delta", role: "user", text: REQUEST });
+      expect((await post(`${b}/api/tasks/task_stage/evals/judge`)).status).toBe(202);
+      await waitFor(async () => calls.length === 1);
+      expect(calls[0]!.input.skills!.map((s) => s.name)).toEqual(["pbi-complete", "cross-runner-review"]);
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
   test("instruction files from main: the judge reads the committed text of the workspace's default branch, not the working tree; no workspace or no git → no files and the judge still runs", async () => {
     const g = mkdtempSync(join(tmpdir(), "switchboard-rubric-instr-"));
     const h = mkdtempSync(join(tmpdir(), "switchboard-rubric-"));

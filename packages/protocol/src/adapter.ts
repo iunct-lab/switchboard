@@ -58,7 +58,7 @@ export interface StartOptions {
   /**
    * `false` = the runner keeps no record of the session on disk: a one-off turn that is never resumed, such as
    * the daemon's judge and suggestion turns. Claude Code gets `--no-session-persistence` (not with `resumeSessionId`,
-   * which needs the session file); other runners ignore it. Unset = saved as before.
+   * which needs the session file) and also has its commit and PR attribution instruction switched off; other runners ignore it. Unset = saved as before.
    */
   persistSession?: boolean;
   /**
