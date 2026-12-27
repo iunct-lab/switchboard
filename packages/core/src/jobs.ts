@@ -163,7 +163,7 @@ export function jobCommand(req: ResolvedJobRequest, idleS = 900, choice: { model
   // an outline: the daemon's own `ops-kit outline build` (the code this daemon runs), started in the daemon's folder (see `requestJob`) with the checkout
   // named by `--repo`. It counts with the Task's runner, read only, and writes its page into the job's folder (`out`); the runner's own memory-only slot is inside it.
   // Each runner call's usage goes to `--usage` (the job's folder), which the job's end books to the Task's ledger
-  // a resumed one (`resumeState`) continues the state of the failed job it names: the kit reads its `run.json` and answers, and writes the rest there
+  // a resumed one (`resumeState`) continues the state of the failed job it names: the kit checks its `run.json`'s sha, copies its answers, and asks again only the units whose answer is not of their current instructions
   if (req.kind === "outline") return { argv: ["bun", "--no-env-file", DAEMON_OPS_KIT, "outline", "build", "--repo", req.cwd, ...(req.ref ? ["--ref", req.ref] : []), "--runner", req.runner, "--out", req.out, "--usage", req.usage, "--result", req.result, ...(req.resumeState ? ["--resume", req.resumeState] : []), ...(req.attach ? ["--attach"] : []), ...(req.dups ? ["--dups"] : [])], tail: "" };
   // a review takes no heavy slot, only waits for the memory floor (the kit README, Heavy-process slots): local CI keeps its slot
   const head = ["ops-kit", "heavy", "--memory-only", "--name", `review ${req.runner}`, "--", "ops-kit", "idle-run", "--idle", String(idleS), "--"];
@@ -835,7 +835,7 @@ export function requestJob(deps: JobDeps, req: JobRequest, opts: { app?: true } 
     reviewer = taskRunner;
   }
   // a resumed outline continues the run of a failed one: the named job must be an outline of this workspace that ended with `fail` or
-  // `aborted`. The state folder is built here from the job's id, never from the request; the kit checks the run's ref, sha and prompts
+  // `aborted`. The state folder is built here from the job's id, never from the request; the kit checks the run's sha
   let resumeState: string | undefined;
   if (req.kind === "outline" && req.resume !== undefined) {
     const prev = deps.db.getJob(req.resume);

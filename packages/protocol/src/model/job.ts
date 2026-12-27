@@ -140,7 +140,7 @@ export const JobRequest = z.discriminatedUnion("kind", [
     attach: z.boolean().optional(),
     /** `--dups`: after the page is written, judges the groups of outputs and settings that may be duplicates. */
     dups: z.boolean().optional(),
-    /** `--resume <job id>`: the failed (`fail` or `aborted`) outline job of the same workspace whose run continues. The daemon names its state folder; the kit takes the run's ref unless the request gives one, and checks the run's sha and prompts. */
+    /** `--resume <job id>`: the failed (`fail` or `aborted`) outline job of the same workspace whose run continues. The daemon names its state folder; the kit takes the run's ref unless the request gives one, and checks the run's sha. */
     resume: z.number().int().positive().optional(),
   }).strict(),
   z.object({

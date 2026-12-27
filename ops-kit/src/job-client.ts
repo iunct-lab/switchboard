@@ -26,7 +26,7 @@ export const JOB_USAGE = `  job request local-ci <PR> [--cwd <dir>] [--fixtures 
   job request outline [--ref <tag|sha>] [--attach] [--dups] [--resume <job id>] [--cwd <dir>]
       アプリに全体像（ops-kit outline build。版の数え上げと HTML）を仕事として頼む。ランナーは Task のランナー（claude か codex）で、読み取りだけ。--ref を省けば手元の一番新しい v* のタグ
       --attach は --ref がタグのとき、その Release に HTML を添付する（Release は作らず、ノートも変えない。同じ名前の添付は置き換える）。毎回の作り直しで、前の回の答えは読まない。HTML は仕事のフォルダの outline.html に出る
-      --resume <job id> は終わって失敗した（fail・aborted）同じリポジトリの outline の仕事の続きを、同じ回のまま頼む。その仕事の state を写して、答えの残っている単位は聞き直さず残りだけを聞く。版（ref）は省けばその仕事のもの。版か指示が違えば仕事は失敗する（別の回の答えは使わない）
+      --resume <job id> は終わって失敗した（fail・aborted）同じリポジトリの outline の仕事の続きを、同じ回のまま頼む。その仕事の state を写して、答えの残っている単位は聞き直さず残りだけを聞く。版（ref）は省けばその仕事のもの。指示が変わった単位は聞き直す。版（sha）が違えば仕事は失敗する（別の回の答えは使わない）
       --dups は HTML を書いた後に、二重の組（同じ事実を出すアウトプット、同じことを決める設定）を作って確かめる（起票はしない。起票は仕事の後の ops-kit outline file-dups --state <仕事のフォルダの outline-state>）
       数え上げは数分から 45 分かかるので、request の出力と待ち方は local-ci と同じ
   job request test-changed [--cwd <dir>]

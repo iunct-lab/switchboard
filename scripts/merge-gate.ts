@@ -60,7 +60,7 @@ export const SECURITY_GROUPS: Record<Exclude<SecurityKind, "security:docs" | "se
   // the gate and local CI decide merges like CI does, local-merge makes them (change-tasks.ts holds its record and the Tasks it closes) and forge-resync pushes the sync branch that becomes a PR:
   // a small change to them is still the user's to approve. The lines that decide stay in gates; the files that support
   // them (notes, records, the outside build, the --report of a local change) are gate-support, read by a recheck
-  "security:gates": glob(["scripts/merge-gate.ts", "scripts/merge-gate-limits.ts", "scripts/local-ci.ts", "scripts/local-merge.ts", "scripts/forge-resync.ts", "packages/core/src/change-tasks.ts"]),
+  "security:gates": glob(["scripts/merge-gate.ts", "scripts/merge-gate-limits.ts", "scripts/local-ci.ts", "scripts/local-merge.ts", "scripts/forge-resync.ts", "packages/core/src/change-tasks.ts", "ops-kit/invariants.md"]),
   "security:gate-support": glob(["scripts/local-ci-notes.ts", "scripts/local-ci-records.ts", "scripts/local-ci-offload.ts", "scripts/forge-resync-report.ts"]),
   // Switchboard's own (a --repo without aws/host never meets it): the cloud host runs main's host scripts as root at
   // every start (sb-host-update)
@@ -68,9 +68,10 @@ export const SECURITY_GROUPS: Record<Exclude<SecurityKind, "security:docs" | "se
 };
 /**
  * Documents that instruct the Task (skills, CLAUDE.md, AGENTS.md) are not security:docs: they decide what a Task does. Nor is
- * a .md under .github (the PR and Issue templates are inputs of the development, and GitHub reads them as settings).
+ * a .md under .github (the PR and Issue templates are inputs of the development, and GitHub reads them as settings). Nor is
+ * the list of invariants: it is in security:gates, asked of the person.
  */
-const INSTRUCTIONS = glob([".claude/skills/**", "ops-kit/skills/**", "**/CLAUDE.md", "**/AGENTS.md", ".github/**"]);
+const INSTRUCTIONS = glob([".claude/skills/**", "ops-kit/skills/**", "**/CLAUDE.md", "**/AGENTS.md", ".github/**", "ops-kit/invariants.md"]);
 /** Tests and fixtures: they run in CI and local CI only (security:tests). */
 const SECURITY_TEST_FILES = glob(["**/*.test.ts", "scripts/*-e2e.ts", "**/fixtures/**"]);
 /** The host files where a line starting with `#` is a comment (shell, systemd units, YAML): only these can be comment-only. */

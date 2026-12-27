@@ -1,10 +1,10 @@
 // test-reads: ops-kit/src/fixtures/outline/repo-other/
 import { describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendRunnerUsage, buildOutline, type BuildOptions, readRunFile, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
-import { promptFilesVersion, type UnitRun } from "./outline-facts.ts";
+import { appendRunnerUsage, buildOutline, type BuildOptions, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
+import type { UnitRun } from "./outline-facts.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures/outline/repo-other");
 
@@ -442,7 +442,7 @@ describe("outline build", () => {
     }
   });
 
-  test("resume refuses a run whose sha or fixed instructions differ, or that has no run.json: exit 2 and nothing is asked", async () => {
+  test("resume refuses a run whose sha differs, or that has no run.json: exit 2 and nothing is asked", async () => {
     const repo = makeRepo(FILES);
     const base = mkdtempSync(join(tmpdir(), "outline-run.refuse."));
     try {
@@ -454,16 +454,9 @@ describe("outline build", () => {
       const asked: string[] = [];
       const cap = io();
       expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(base, "p2.html"), "--resume", s1], cap.io, fakeRun(asked, ANSWERS))).toBe(2);
-      expect(cap.err.join("\n")).toContain("版か指示の版が今の回と違う");
+      expect(cap.err.join("\n")).toContain("版（sha）が今の回と違う");
       expect(asked).toEqual([]);
       expect(existsSync(join(base, "p2.html"))).toBe(false);
-
-      // the same version but other fixed instructions (the prompts in run.json)
-      const s4 = join(base, "s4");
-      cpSync(s1, s4, { recursive: true });
-      const saved = JSON.parse(readFileSync(join(s1, "run.json"), "utf8")) as { prompts: Record<string, string> };
-      writeFileSync(join(s4, "run.json"), JSON.stringify({ ref: "HEAD", sha: git(repo, "rev-parse", "HEAD"), prompts: { ...saved.prompts, group: "0".repeat(12) } }));
-      expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(base, "p4.html"), "--resume", s4], io().io, fakeRun(asked, ANSWERS))).toBe(2);
 
       // a folder with no run.json is not a run to continue
       const s5 = join(base, "s5");
@@ -472,6 +465,58 @@ describe("outline build", () => {
       expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(base, "p5.html"), "--resume", s5], cap5.io, fakeRun(asked, ANSWERS))).toBe(2);
       expect(cap5.err.join("\n")).toContain("run.json");
       expect(asked).toEqual([]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("resume continues a run whose fixed instructions differ (an older run.json with prompts): no answer is asked again, and the new run.json has only ref and sha", async () => {
+    const repo = makeRepo(FILES);
+    const base = mkdtempSync(join(tmpdir(), "outline-run.oldprompts."));
+    try {
+      const s1 = join(base, "s1");
+      expect((await buildOutline(opts(repo, s1, join(base, "p1.html"), fakeRun([], ANSWERS)))).ok).toBe(true);
+      // the stopped run as an older build wrote it: its run.json has the prompts (the instructions of that build)
+      const sha = git(repo, "rev-parse", "HEAD");
+      writeFileSync(join(s1, "run.json"), JSON.stringify({ ref: "HEAD", sha, prompts: { group: "0".repeat(12), links: "0".repeat(12) } }));
+
+      const s2 = join(base, "s2");
+      const asked: string[] = [];
+      const r = await buildOutline(opts(repo, s2, join(base, "p2.html"), fakeRun(asked, ANSWERS), { resumeFrom: s1 }));
+      expect(r.ok).toBe(true);
+      expect(r.ok && r.resumed).toBe(3);
+      expect(asked).toEqual([]);
+      expect(JSON.parse(readFileSync(join(s2, "run.json"), "utf8"))).toEqual({ ref: "HEAD", sha });
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("resume asks again only the units whose instructions changed, and the answer of the other instructions is removed from the state", async () => {
+    const repo = makeRepo(FILES);
+    const base = mkdtempSync(join(tmpdir(), "outline-run.changed."));
+    try {
+      const s1 = join(base, "s1");
+      expect((await buildOutline(opts(repo, s1, join(base, "p1.html"), fakeRun([], ANSWERS)))).ok).toBe(true);
+      // the writes unit's answer of the stopped run is one of other instructions: its file has another key (the unit's key is
+      // its instructions' version and its file's text, so the answer that the current instructions give is not there)
+      const units = join(s1, "units");
+      const writes = readdirSync(units).filter((f) => (JSON.parse(readFileSync(join(units, f), "utf8")) as { ask: string }).ask === "writes");
+      expect(writes).toHaveLength(1);
+      renameSync(join(units, writes[0]!), join(units, writes[0]!.replace(/\.[0-9a-f]{16}\.json$/, ".0000000000000000.json")));
+
+      const s2 = join(base, "s2");
+      const asked: string[] = [];
+      const r = await buildOutline(opts(repo, s2, join(base, "p2.html"), fakeRun(asked, ANSWERS), { resumeFrom: s1 }));
+      expect(r.ok).toBe(true);
+      expect(r.ok && r.resumed).toBe(2);
+      // only the writes unit is asked again (once per pass); the sections and settings answers are taken from the state
+      expect(asked).toEqual(["writes cli.ts", "writes cli.ts"]);
+      // one answer per unit in the new state: the one of the other instructions is not left there (outline compare reads them all)
+      expect(readdirSync(join(s2, "units"))).toHaveLength(3);
+      expect(readdirSync(join(s1, "units"))).toHaveLength(3);
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(base, { recursive: true, force: true });
@@ -503,7 +548,7 @@ describe("outline build", () => {
 });
 
 describe("outline build: the makers and the settings", () => {
-  test("links: a build gives each output its makers and the names of its settings, one call per scope; run.json records the version of the links instructions", async () => {
+  test("links: a build gives each output its makers and the names of its settings, one call per scope", async () => {
     const repo = makeRepo(FILES);
     const base = mkdtempSync(join(tmpdir(), "outline-run.links."));
     const state = join(base, "state");
@@ -515,7 +560,7 @@ describe("outline build: the makers and the settings", () => {
       const html = readFileSync(out, "utf8");
       expect(html).toContain("作る者: 人の操作");
       expect(html).toContain("関わる設定: 時間の上限");
-      expect(readRunFile(state).prompts.links).toBe(promptFilesVersion(["links.md"]));
+      expect(Object.keys(JSON.parse(readFileSync(join(state, "run.json"), "utf8"))).sort()).toEqual(["ref", "sha"]);
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(base, { recursive: true, force: true });
