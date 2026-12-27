@@ -357,7 +357,12 @@ raising as one request. The page is in the Task's artifacts; it is attached to t
     `ops-kit outline file-dups --state "$SWITCHBOARD_DAEMON_HOME/jobs/<id>/outline-state"` once, from the folder the job was
     requested from (`<id>` is the job's id; that folder is the job's own, and the build left its answers there beside the
     page), and copy its last line (`要望: …`) into the report, with the reasons of the judgements that failed (`確かめの失敗: …`), if any. When it fails (exit 2), report the reason as well and end.
-  - Failed or not found: report a summary of the job's output in a few lines (no raw conversation, no value that can be
+  - Failed at the runner's usage limit (its summary says so) with a `続き: ops-kit job request outline --resume <id>` line:
+    while the limit has not reset, report the stop (reason `usage-limit`, with the reset time) and end the turn. After the
+    reset, run that command with the `--dups` (and `--attach`, when the stopped request had it) of the request, and no
+    `--ref` (the stopped run's ref is kept). It continues the same run, so the answers already given are kept and only the
+    rest is asked. Report its `job#<id>` as in the Request step (the same stop), and end the turn.
+  - Failed for any other reason (with a `続き:` line or not; the same failure would come again), or not found: report a summary of the job's output in a few lines (no raw conversation, no value that can be
     used to authenticate) and end. Do not run `file-dups`. When the summary has a `成果物:` line (only the attachment
     failed, for one), report its title or reason as well.
 - **File**: only what `file-dups` files, at most one request a run, to the repository (its whose-words line is

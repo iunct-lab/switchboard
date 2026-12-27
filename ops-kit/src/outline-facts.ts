@@ -311,6 +311,19 @@ function writeResult(stateDir: string, unit: UnitRef, key: string, result: UnitR
   writeFileSync(join(dir, name), JSON.stringify(result, null, 1));
 }
 
+/** The answer of a unit with this key in the state folder; null when there is none, or it does not read as one. */
+function readResult(stateDir: string, unit: UnitRef, key: string): UnitResult | null {
+  const { dir, name } = unitFile(stateDir, unit.file, unit.ask, key);
+  const path = join(dir, name);
+  if (!existsSync(path)) return null;
+  try {
+    const r = UnitResult.safeParse(JSON.parse(readFileSync(path, "utf8")));
+    return r.success && r.data.file === unit.file && r.data.ask === unit.ask ? r.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One runner call: the prompt is written to a folder of its own, read back, and the folder is removed. */
 export type UnitRun = (prompt: string) => Promise<string>;
 
@@ -324,6 +337,10 @@ export type ExtractOptions = {
   stateDir: string;
   /** The folder of the fixed instructions (default: the kit's `PROMPT_DIR`). */
   promptDir?: string;
+  /** A resumed build: a unit whose answer of the same key is in the state folder is taken from it and not asked. */
+  resume?: boolean;
+  /** Called when the unit's answer is taken from the state folder (`resume`), not asked. */
+  onResumed?: () => void;
 };
 
 /**
@@ -339,6 +356,13 @@ export async function extractUnit(o: ExtractOptions): Promise<UnitResult> {
   const dir = o.promptDir ?? PROMPT_DIR;
   const texts = [text, ...(o.unit.texts ?? []).flatMap((f) => (existsSync(join(o.cwd, f)) ? [readFileSync(join(o.cwd, f), "utf8")] : []))];
   const key = unitKey(factsPromptVersion(o.unit.ask, dir), o.unit.ask, text);
+  if (o.resume) {
+    const saved = readResult(o.stateDir, o.unit, key);
+    if (saved) {
+      o.onResumed?.();
+      return saved;
+    }
+  }
   const template = readFileSync(join(dir, `unit-${o.unit.ask}.md`), "utf8");
   const prompt = template.replaceAll("{FILE}", () => o.unit.file);
   const answers: (PassAnswer & { rejected: string[] })[] = [];

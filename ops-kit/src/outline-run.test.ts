@@ -1,6 +1,6 @@
 // test-reads: ops-kit/src/fixtures/outline/repo-other/
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendRunnerUsage, buildOutline, type BuildOptions, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
@@ -263,7 +263,7 @@ describe("outline build", () => {
         const code = await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(dir, "page.html"), "--dups"], cap.io, fakeRun([], ANSWERS));
         expect(code).toBe(0);
         expect(readdirSync(dir).sort()).toEqual(["outline-state", "page.html"]);
-        expect(cap.out.at(-1)).toMatch(/^units 3; groups \d+$/);
+        expect(cap.out.at(-1)).toBe("units new 3, resumed 0");
       }
 
       writeFileSync(join(busy, "old.json"), "{}");
@@ -394,6 +394,103 @@ describe("outline build", () => {
       process.env.PATH = savedPath;
       rmSync(repo, { recursive: true, force: true });
       rmSync(state, { recursive: true, force: true });
+    }
+  });
+  test("resume: a stopped run's answers are copied and its units are not asked again; a resumed run that stops again resumes the same way, and the source is not changed", async () => {
+    const repo = makeRepo(FILES);
+    const base = mkdtempSync(join(tmpdir(), "outline-run.resume."));
+    try {
+      // the first run stops at the screen's unit; the writes and settings units are answered and kept
+      const s1 = join(base, "s1");
+      const asked1: string[] = [];
+      expect((await buildOutline(opts(repo, s1, join(base, "p1.html"), fakeRun(asked1, ANSWERS, "web.tsx")))).ok).toBe(false);
+      expect(asked1).toContain("sections web.tsx");
+      const kept = readdirSync(s1).sort();
+      const runJson = readFileSync(join(s1, "run.json"), "utf8");
+
+      // resumed from s1, the screen's unit is asked again and fails again: only that unit was asked
+      const s2 = join(base, "s2");
+      const asked2: string[] = [];
+      expect((await buildOutline(opts(repo, s2, join(base, "p2.html"), fakeRun(asked2, ANSWERS, "web.tsx"), { resumeFrom: s1 }))).ok).toBe(false);
+      expect(asked2).toEqual(["sections web.tsx"]);
+      // the answers of s1 were copied into s2, and s1 is unchanged
+      expect(readdirSync(s2).sort()).toEqual(expect.arrayContaining(kept));
+      expect(readdirSync(s1).sort()).toEqual(kept);
+      expect(readFileSync(join(s1, "run.json"), "utf8")).toBe(runJson);
+
+      // the command resumes from s2 without --ref: the run.json's ref is used, the page is written, and the counts say what ran
+      const cap = io();
+      const dir = join(base, "c");
+      const asked3: string[] = [];
+      expect(await runOutlineBuild(["--repo", repo, "--out", join(dir, "page.html"), "--resume", s2], cap.io, fakeRun(asked3, ANSWERS))).toBe(0);
+      expect(cap.err.join("\n")).toContain("resumed cli.ts writes");
+      expect(cap.err.join("\n")).toContain("new web.tsx sections");
+      expect(readdirSync(dir).sort()).toEqual(["outline-state", "page.html"]);
+      expect(cap.out.at(-1)).toBe("units new 1, resumed 2");
+      // the screen's unit is asked once per pass (two passes), and nothing else is asked
+      expect(asked3).toEqual(["sections web.tsx", "sections web.tsx"]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("resume refuses a run whose sha or fixed instructions differ, or that has no run.json: exit 2 and nothing is asked", async () => {
+    const repo = makeRepo(FILES);
+    const base = mkdtempSync(join(tmpdir(), "outline-run.refuse."));
+    try {
+      const s1 = join(base, "s1");
+      expect((await buildOutline(opts(repo, s1, join(base, "p1.html"), fakeRun([], ANSWERS, "web.tsx")))).ok).toBe(false);
+
+      // another version: the repository has a new commit, so the sha differs
+      commitFiles(repo, { "web.tsx": `${WEB}// changed\n` });
+      const asked: string[] = [];
+      const cap = io();
+      expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(base, "p2.html"), "--resume", s1], cap.io, fakeRun(asked, ANSWERS))).toBe(2);
+      expect(cap.err.join("\n")).toContain("版か指示の版が今の回と違う");
+      expect(asked).toEqual([]);
+      expect(existsSync(join(base, "p2.html"))).toBe(false);
+
+      // the same version but other fixed instructions (the prompts in run.json)
+      const s4 = join(base, "s4");
+      cpSync(s1, s4, { recursive: true });
+      const saved = JSON.parse(readFileSync(join(s1, "run.json"), "utf8")) as { prompts: Record<string, string> };
+      writeFileSync(join(s4, "run.json"), JSON.stringify({ ref: "HEAD", sha: git(repo, "rev-parse", "HEAD"), prompts: { ...saved.prompts, group: "0".repeat(12) } }));
+      expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(base, "p4.html"), "--resume", s4], io().io, fakeRun(asked, ANSWERS))).toBe(2);
+
+      // a folder with no run.json is not a run to continue
+      const s5 = join(base, "s5");
+      mkdirSync(s5);
+      const cap5 = io();
+      expect(await runOutlineBuild(["--repo", repo, "--ref", "HEAD", "--out", join(base, "p5.html"), "--resume", s5], cap5.io, fakeRun(asked, ANSWERS))).toBe(2);
+      expect(cap5.err.join("\n")).toContain("run.json");
+      expect(asked).toEqual([]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["claude", [{ type: "result", is_error: true, result: "Claude AI usage limit reached.\nYour limit resets at 5pm" }], "Claude AI usage limit reached. Your limit resets at 5pm"],
+    ["codex", [{ type: "thread.started", thread_id: "t" }, { type: "turn.failed", error: { message: "You've hit your usage limit.\nTry again at 5pm" } }], "You've hit your usage limit. Try again at 5pm"],
+  ] as const)("a %s call that exits non-zero names its reason in the error (one line)", async (runner, events, reason) => {
+    const dir = mkdtempSync(join(tmpdir(), "outline-run.limit."));
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, runner), `#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n${events.map((e) => JSON.stringify(e)).join("\n")}\nEOF\nexit 1\n`);
+    chmodSync(join(bin, runner), 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}:${savedPath}`;
+    try {
+      const message = await runPrompt(runner, "prompt", dir, join(dir, "answer.out")).then(
+        () => "",
+        (e: Error) => e.message,
+      );
+      expect(message).toContain(`終了コード 1 で終わった: ${reason}`);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

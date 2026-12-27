@@ -324,6 +324,71 @@ describe("jobs", () => {
     expect(sessions("t-outline-session-codex")).toEqual([{ session: "th-1", input_tokens: 1000 }, { session: "th-2", input_tokens: 500 }]);
   });
 
+  test("outline --resume: the argv names the failed job's state folder (built by the daemon from its id); only a failed or aborted outline of the same repository is continued (else 400); a failed run that kept its state says how to continue, in one line", async () => {
+    const out = join(root, "outline-resume", "outline.html");
+    const state = join(root, "jobs", "7", "outline-state");
+    const built = jobCommand({ kind: "outline", taskId: "t1", cwd: repo, runner: "claude", out, usage: "/u/claude.jsonl", result: "/u/result.json", resumeState: state }).argv;
+    expect(built.slice(built.indexOf("--resume"), built.indexOf("--resume") + 2)).toEqual(["--resume", state]);
+    expect(built).not.toContain("--state");
+    expect(built).not.toContain("--ref");
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, resume: 3 }).success).toBe(true);
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, resume: 0 }).success).toBe(false);
+    expect(JobRequest.safeParse({ kind: "outline", taskId: "t1", cwd: repo, resume: "3" }).success).toBe(false);
+
+    const outlineJob = (status: "fail" | "pass" | "aborted", cwd = repo, kind: "outline" | "local-ci" = "outline", key = "") => {
+      const j = db.insertJob({ kind, taskId: "t1", pr: kind === "outline" ? 0 : 12, runner: kind === "outline" ? "claude" : null, cwd, startedAt: Date.now(), repo: key, head: null, as: null, kinds: [] });
+      db.finishJob(j.id, { status, exitCode: status === "pass" ? 0 : 1, summary: "", endedAt: Date.now() });
+      return j.id;
+    };
+    const refusedStatus = (resume: number) => {
+      const { deps } = fake("exit 0");
+      try {
+        requestJob(deps, { kind: "outline", taskId: "t1", cwd: repo, resume });
+        return 0;
+      } catch (e) {
+        return (e as JobError).status;
+      }
+    };
+    const failed = outlineJob("fail");
+    const aborted = outlineJob("aborted");
+    expect(refusedStatus(999_999)).toBe(400);
+    expect(refusedStatus(outlineJob("pass"))).toBe(400);
+    expect(refusedStatus(outlineJob("fail", repo, "local-ci"))).toBe(400);
+    const elsewhere = join(root, "elsewhere-checkout");
+    mkdirSync(elsewhere, { recursive: true });
+    Bun.spawnSync(["git", "init", "-q", elsewhere]);
+    expect(refusedStatus(outlineJob("fail", elsewhere))).toBe(400);
+    // a checkout that is gone: the job's own record of the repository tells
+    const gone = join(root, "gone-checkout");
+    expect(refusedStatus(outlineJob("fail", gone, "outline", "acme/other"))).toBe(400);
+    expect(refusedStatus(outlineJob("fail", gone, "outline", "acme/app"))).toBe(0);
+
+    const seen: ResolvedJobRequest[] = [];
+    const { deps, ended } = fake("exit 0");
+    deps.command = (r) => {
+      seen.push(r);
+      return { argv: ["sh", "-c", "exit 0"], tail: "" };
+    };
+    const job = requestJob(deps, { kind: "outline", taskId: "t1", cwd: repo, resume: failed });
+    expect(seen[0]).toMatchObject({ kind: "outline", resumeState: join(root, "jobs", String(failed), "outline-state") });
+    await ended;
+    expect(db.getJob(job.id)!.status).toBe("pass");
+    expect(refusedStatus(aborted)).toBe(0);
+    await Bun.sleep(0);
+
+    // a failed run whose folder holds the run's state names the continuation once; one without the state does not
+    const withState = fake('mkdir -p "$J/outline-state" && echo "{}" > "$J/outline-state/run.json"; echo "usage limit, resets 5pm" >&2; exit 1');
+    const stated = requestJob(withState.deps, { kind: "outline", taskId: "t1", cwd: repo });
+    const stoppedEnd = await withState.ended;
+    expect(stoppedEnd.status).toBe("fail");
+    expect(stoppedEnd.summary!.split("\n").filter((l) => l.startsWith("続き:"))).toEqual([`続き: ops-kit job request outline --resume ${stated.id}`]);
+    const bare = fake("exit 1");
+    const bareJob = requestJob(bare.deps, { kind: "outline", taskId: "t1", cwd: repo });
+    const bareEnd = await bare.ended;
+    expect(bareEnd.summary).not.toContain("続き:");
+    expect(bareEnd.id).toBe(bareJob.id);
+  });
+
   /**
    * The app keeps an outline's page as an artifact of the Task: the real `ops-kit outline build` (no `command`) on a repository
    * whose skeleton has no scope, so no runner is called, into a real artifact store. Only `gh` is a fake: it fails.

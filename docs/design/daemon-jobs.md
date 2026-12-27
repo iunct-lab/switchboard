@@ -20,7 +20,7 @@ the job runs, so the session closes at the timeout like any other finished turn.
 ```bash
 ops-kit job request local-ci <PR> [--cwd <dir>] [--fixtures <dir>] [--local] [--change]
 ops-kit job request review <PR> [--runner codex|claude] [--as fallback|recheck|audit|attack|arbiter|exhaust|confirm] [--kinds <k,k>] [--change] --prompt <file> --out <file> [--cwd <dir>]
-ops-kit job request outline [--ref <tag|sha>] [--attach] [--dups] [--cwd <dir>]
+ops-kit job request outline [--ref <tag|sha>] [--attach] [--dups] [--resume <job id>] [--cwd <dir>]
 ops-kit job request test-changed [--cwd <dir>]
 ops-kit job list [--json]
 ```
@@ -64,6 +64,7 @@ asked, with source `job`, so what the job cost can be told; a job that left noth
 ends normally. An outline calls its runner many times (for each unit, and again to check and group the answers), so its folder gets the usage of each call: `ops-kit outline build --usage`
 appends each call's usage as the call ends (before its exit code is read), so a failed or aborted outline books the calls it finished.
 Each usage row names the runner session it belongs to: a Claude `result` gives its `session_id`, and a Codex turn the thread its call started (`thread.started`). The outline's `TMPDIR` is `tmp` in the job's folder, so the build's checkout is made in that folder: a build removes it when it returns, and one left by a build that was killed is removed with `tmp` when the job ends.
+A stopped outline (failed or aborted; a usage limit is one cause) can continue as the same run: `--resume <job id>` names the failed job of the same repository, and the daemon sets the argv's `--resume` to that job's `outline-state` folder, built from its id (a request never names a path). The build checks that folder's `run.json` (the sha and the fixed instructions must equal this build's, and the ref is the run's unless the request gives one), copies its answers into the new job's own `outline-state`, and asks only the units that have no answer. The source folder is not changed, so a resumed run that stops again can be resumed the same way. When a failed outline's `outline-state/run.json` exists, its summary names that command in one line (`続き: ops-kit job request outline --resume <id>`).
 The job's end reads the folder once, whichever way the job ends (including a daemon's start that ends a job left running), and a job
 ends only once, so its usage is booked once. This guards against mistakes. It is not a boundary against the Task itself, which runs as the same OS user.
 
