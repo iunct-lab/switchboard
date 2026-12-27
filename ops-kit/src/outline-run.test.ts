@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendRunnerUsage, buildOutline, type BuildOptions, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
-import type { UnitRun } from "./outline-facts.ts";
+import { appendRunnerUsage, buildOutline, type BuildOptions, readRunFile, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
+import { promptFilesVersion, type UnitRun } from "./outline-facts.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures/outline/repo-other");
 
@@ -31,11 +31,18 @@ function commitFiles(dir: string, files: Record<string, string>): void {
 }
 
 const GROUP_HEADING = "「アウトプット」にまとめて名前を付ける";
+const LINKS_HEADING = "作る者（makers）と関わる設定（settings）を挙げる";
 
 /** The answers a fake runner gives for each unit, by file; `fail` makes a unit's call throw. Every unit it is asked is recorded in `asked`. */
 type Answers = { writes?: Record<string, unknown[]>; sections?: Record<string, unknown[]>; settings?: Record<string, unknown[]> };
 function fakeRun(asked: string[], answers: Answers = {}, fail?: string): UnitRun {
   return async (prompt) => {
+    if (prompt.includes(LINKS_HEADING)) {
+      // every output gets the first setting of the list (the ids are in the table)
+      const settings = [...prompt.matchAll(/"id": "(s\d+)"/g)].map((m) => m[1]!);
+      const outputs = [...prompt.matchAll(/"id": "(o\d+)"/g)].map((m) => m[1]!);
+      return JSON.stringify({ outputs: outputs.map((id) => ({ id, makers: ["person"], settings: settings.slice(0, 1), unsure: null })) });
+    }
     if (prompt.includes(GROUP_HEADING)) {
       // one output per sink: the rows are the JSON array after the table heading
       const rows = JSON.parse(prompt.match(/\n\[\n[\s\S]*?\n\]/)![0]) as { id: string }[];
@@ -491,6 +498,43 @@ describe("outline build", () => {
     } finally {
       process.env.PATH = savedPath;
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("outline build: the makers and the settings", () => {
+  test("links: a build gives each output its makers and the names of its settings, one call per scope; run.json records the version of the links instructions", async () => {
+    const repo = makeRepo(FILES);
+    const base = mkdtempSync(join(tmpdir(), "outline-run.links."));
+    const state = join(base, "state");
+    const out = join(base, "page.html");
+    try {
+      const asked: string[] = [];
+      const r = await buildOutline(opts(repo, state, out, fakeRun(asked, ANSWERS)));
+      expect(r.ok).toBe(true);
+      const html = readFileSync(out, "utf8");
+      expect(html).toContain("作る者: 人の操作");
+      expect(html).toContain("関わる設定: 時間の上限");
+      expect(readRunFile(state).prompts.links).toBe(promptFilesVersion(["links.md"]));
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("links: a runner error of the links call stops the build (it is not written as a page with no makers)", async () => {
+    const repo = makeRepo(FILES);
+    const base = mkdtempSync(join(tmpdir(), "outline-run.links."));
+    const out = join(base, "page.html");
+    try {
+      const asked: string[] = [];
+      const inner = fakeRun(asked, ANSWERS);
+      const run: UnitRun = (p) => (p.includes(LINKS_HEADING) ? Promise.reject(new Error("usage limit reached")) : inner(p));
+      await expect(buildOutline(opts(repo, join(base, "state"), out, run))).rejects.toThrow("usage limit reached");
+      expect(existsSync(out)).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

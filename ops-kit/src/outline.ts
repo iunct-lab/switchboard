@@ -20,6 +20,8 @@ import { renderOutline } from "./outline-render.ts";
 /** The places an output can be shown in (a fixed vocabulary: the page groups the outputs by it). */
 export const PLACES = ["画面", "リポジトリ", "外のサービス", "通知", "マシンのファイル", "動いている版", "クラウド"] as const;
 export const SCOPE_KINDS = ["screen", "outside", "settings"] as const;
+/** Who makes an output (the links step): a person, an agent run for a unit of work, a reaction to an event, a timer, or a helper model call. */
+export const MAKERS = ["person", "task", "event", "timer", "llm"] as const;
 /** The fixed instructions the kit ships (the unit prompts, the check prompts, the group prompt). */
 export const PROMPT_DIR = join(import.meta.dir, "../outline/prompts");
 /** The runners a count can be made by: only the ones the kit can read as the reviews are. */
@@ -105,6 +107,8 @@ const Output = z.object({
   data: z.array(z.string()).default([]),
   actions: z.array(z.string()).default([]),
   unsure: z.string().optional(),
+  /** Who makes the output and the settings that decide it (the links step); absent when no answer passed its checks (the page says so). */
+  links: z.object({ makers: z.array(z.enum(MAKERS)), settings: z.array(z.string()), unsure: z.string().nullish() }).optional(),
   notices: z.array(Notice).default([]),
   /** The file the output is drawn or written in, and what that file does (a screen part); outputs of one part are shown together. */
   part: z.string().optional(),

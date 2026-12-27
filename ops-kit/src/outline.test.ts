@@ -150,3 +150,19 @@ describe("outline: the coverage check", () => {
     expect(missingEntries(skeleton, [{ ...counts[0]!, covered: [] }]).map((m) => m.name)).toEqual(["report", "export"]);
   });
 });
+
+describe("outline: the makers and the settings of each output", () => {
+  test("links: each output's card shows 作る者 (the Japanese names of the makers) and 関わる設定 (the setting names, なし when none); an output with no answer says 確かめられなかった", () => {
+    const skeleton = OutlineSkeleton.parse({ scopes: [{ id: "a", title: "A", kind: "screen", files: [], entries: [] }] });
+    const linked = { name: "受信箱", place: "画面", what: "w", links: { makers: ["person", "timer"], settings: ["上限", "保存先"] } };
+    const none = { name: "報告", place: "マシンのファイル", what: "w", links: { makers: ["llm"], settings: [] } };
+    const unknown = { name: "空の出力", place: "画面", what: "w" };
+    const count = OutlineCount.parse({ scope: "a", outputs: [linked, none, unknown], settings: [], actions: [], covered: [] });
+    const page = renderOutline({ skeleton, counts: [count], record: { at: "t", sha: "s" } });
+    expect(page).toContain("作る者: 人の操作、定期");
+    expect(page).toContain("関わる設定: 上限、保存先");
+    expect(page).toContain("作る者: 補助の LLM");
+    expect(page).toContain("関わる設定: なし");
+    expect(page.match(/確かめられなかった/g)).toHaveLength(2);
+  });
+});

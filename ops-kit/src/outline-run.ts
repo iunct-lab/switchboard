@@ -18,6 +18,7 @@ import { withHeavySlot } from "./heavy.ts";
 import { IDLE_KILLED_LINE, runIdle } from "./idle-run.ts";
 import { assembleScope, coveredOf, resultKey } from "./outline-assemble.ts";
 import { judgeDups } from "./outline-dups-run.ts";
+import { addLinks } from "./outline-links.ts";
 import { extractUnit, factsPromptVersion, promptFilesVersion, type UnitResult, type UnitRun } from "./outline-facts.ts";
 import { renderOutline, type RunStats } from "./outline-render.ts";
 import { type Ask, canonicalJson, type MissingEntry, missingEntries, type OutlineCount, OutlineSkeleton, PROMPT_DIR, pool, RUNNERS } from "./outline.ts";
@@ -151,6 +152,7 @@ export function runKeyOf(sha: string, dir = PROMPT_DIR): RunKey {
       sections: factsPromptVersion("sections", dir),
       settings: factsPromptVersion("settings", dir),
       group: promptFilesVersion(["group.md"], dir),
+      links: promptFilesVersion(["links.md"], dir),
       dups: promptFilesVersion(["dup-group.md", "dup-output.md", "dup-setting.md"], dir),
     },
   };
@@ -327,11 +329,13 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
     const missing = missingEntries(skeleton, skeleton.scopes.map((s) => ({ scope: s.id, covered: coveredOf(s, results) })));
     if (missing.length) return { ok: false, missing, failed: [] };
 
-    const counts: OutlineCount[] = [];
+    const assembled: OutlineCount[] = [];
     for (const scope of skeleton.scopes) {
       const count = await assembleScope(scope, results, { run: ask, stateDir: o.stateDir, log });
-      counts.push({ ...count, run: { runner: o.runner, at: now().toISOString() } });
+      assembled.push({ ...count, run: { runner: o.runner, at: now().toISOString() } });
     }
+    // after every scope is counted: who makes each output and which settings decide it (one call per scope)
+    const counts = await addLinks(assembled, ask, { parallel: o.parallel, log });
     const all = [...results.values()];
     const title = (id: string): string => skeleton.scopes.find((s) => s.id === id)?.title ?? id;
     const stats: RunStats = {

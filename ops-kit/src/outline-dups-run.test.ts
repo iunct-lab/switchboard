@@ -61,6 +61,10 @@ const SETTING = { verdict: "layered", combine: "one-place", uses: [], howCombine
 function fakeRun(judged: string[], answer: (topic: string) => string | undefined = () => undefined, extra: object[] = []): UnitRun {
   let groupings = 0;
   return async (prompt) => {
+    // the makers and the settings of a scope's outputs (the links step): every output is a person's
+    if (prompt.includes("作る者（makers）と関わる設定（settings）を挙げる")) {
+      return JSON.stringify({ outputs: [...prompt.matchAll(/"id": "(o\d+)"/g)].map((m) => ({ id: m[1], makers: ["person"], settings: [] })) });
+    }
     // the naming of a scope's rows (assembly): one output per row
     if (prompt.includes("「アウトプット」にまとめて名前を付ける")) {
       const rows = JSON.parse(prompt.match(/\n\[\n[\s\S]*?\n\]/)![0]) as { id: string }[];
