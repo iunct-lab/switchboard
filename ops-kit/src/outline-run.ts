@@ -7,7 +7,8 @@
  *
  * The runner only reads: codex in its read-only sandbox, claude with only the tools Read, Grep and Glob. A build asks every unit,
  * group and duplicate again, and reads nothing of an earlier build, except when it resumes a stopped run (`--resume`): then the
- * answers of that run (the same sha and fixed instructions, its `run.json`) are copied and its units are not asked again.
+ * answers of that run (the same sha, its `run.json`) are copied, and a unit whose answer is of its current instructions is not
+ * asked again (the group, links and duplicate checks are asked again).
  */
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,9 +20,9 @@ import { IDLE_KILLED_LINE, runIdle } from "./idle-run.ts";
 import { assembleScope, coveredOf, resultKey } from "./outline-assemble.ts";
 import { judgeDups } from "./outline-dups-run.ts";
 import { addLinks } from "./outline-links.ts";
-import { extractUnit, factsPromptVersion, promptFilesVersion, type UnitResult, type UnitRun } from "./outline-facts.ts";
+import { extractUnit, type UnitResult, type UnitRun } from "./outline-facts.ts";
 import { renderOutline, type RunStats } from "./outline-render.ts";
-import { type Ask, canonicalJson, type MissingEntry, missingEntries, type OutlineCount, OutlineSkeleton, PROMPT_DIR, pool, RUNNERS } from "./outline.ts";
+import { type Ask, type MissingEntry, missingEntries, type OutlineCount, OutlineSkeleton, pool, RUNNERS } from "./outline.ts";
 import { REVIEWER_ISOLATION, type Reviewer } from "./review-note.ts";
 
 /** A runner that is silent this long is stopped (claude prints its answer only at the end, so this is most of a long unit). */
@@ -137,33 +138,12 @@ export function runnerRun(runner: Reviewer, cwd: string, model?: string, usage?:
   };
 }
 
-/**
- * What the answers of a run are for: the sha of the version and the versions of the fixed instructions that its units, groups and
- * duplicate checks read. A resumed run must have the same sha and prompts (its `run.json`), so no answer of another version or
- * instructions is used.
- */
-export type RunKey = { sha: string; prompts: Record<string, string> };
-
-export function runKeyOf(sha: string, dir = PROMPT_DIR): RunKey {
-  return {
-    sha,
-    prompts: {
-      writes: factsPromptVersion("writes", dir),
-      sections: factsPromptVersion("sections", dir),
-      settings: factsPromptVersion("settings", dir),
-      group: promptFilesVersion(["group.md"], dir),
-      links: promptFilesVersion(["links.md"], dir),
-      dups: promptFilesVersion(["dup-group.md", "dup-output.md", "dup-setting.md"], dir),
-    },
-  };
-}
-
-/** `--resume` names a state folder that cannot be continued (no `run.json`, or another version or instructions). */
+/** `--resume` names a state folder that cannot be continued (no `run.json`, or another version). */
 export class ResumeRefused extends Error {}
 
-const RunFile = z.object({ ref: z.string(), sha: z.string(), prompts: z.record(z.string(), z.string()) });
+const RunFile = z.object({ ref: z.string(), sha: z.string() });
 
-/** The `run.json` of a state folder: the ref, sha and prompts its build ran with. */
+/** The `run.json` of a state folder: the ref and sha its build ran with. */
 export function readRunFile(stateDir: string): z.infer<typeof RunFile> {
   const file = join(stateDir, "run.json");
   let saved: z.infer<typeof RunFile> | undefined;
@@ -175,11 +155,9 @@ export function readRunFile(stateDir: string): z.infer<typeof RunFile> {
   return saved;
 }
 
-/** A resumed build continues only a run with the same sha and prompts as this build (the answers of another are not used). */
-function checkSameRun(saved: z.infer<typeof RunFile>, key: RunKey, stateDir: string): void {
-  if (canonicalJson({ sha: saved.sha, prompts: saved.prompts }) !== canonicalJson(key)) {
-    throw new ResumeRefused(`--resume: ${stateDir} の版か指示の版が今の回と違う（sha か prompts）。続けられない`);
-  }
+/** A resumed build continues only a run of the same sha as this build (the answers of another version are not used). */
+function checkSameRun(saved: z.infer<typeof RunFile>, sha: string, stateDir: string): void {
+  if (saved.sha !== sha) throw new ResumeRefused(`--resume: ${stateDir} の版（sha）が今の回と違う。続けられない`);
 }
 
 export type BuildOptions = {
@@ -195,8 +173,8 @@ export type BuildOptions = {
   /** The folder the build writes its answers to: empty when the build starts (the command checks it). */
   stateDir: string;
   /**
-   * Continues a stopped run: the state folder of that run. Its `run.json` must have this build's sha and prompts; its contents are
-   * copied into `stateDir` (the source is not changed), and a unit answered there is not asked again.
+   * Continues a stopped run: the state folder of that run. Its `run.json` must have this build's sha; its contents are copied into
+   * `stateDir` (the source is not changed), and a unit answered there with its current instructions is not asked again.
    */
   resumeFrom?: string;
   out: string;
@@ -277,13 +255,12 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
   const tags = git(o.repo, "tag", "--list", o.ref);
   const tag = tags.split("\n").includes(o.ref) ? o.ref : undefined;
   if (o.attach && !tag) throw new Error("--attach は Release のタグ（--ref にタグ名）の版にだけ使える");
-  // the run's key is written before anything is asked: a resumed run is checked against it, a new one records it
-  const key = runKeyOf(sha);
+  // the run's sha is written before anything is asked: a resumed run is checked against it, a new one records it
   const resume = o.resumeFrom !== undefined;
-  if (o.resumeFrom !== undefined) checkSameRun(readRunFile(o.resumeFrom), key, o.resumeFrom);
+  if (o.resumeFrom !== undefined) checkSameRun(readRunFile(o.resumeFrom), sha, o.resumeFrom);
   mkdirSync(o.stateDir, { recursive: true });
   if (o.resumeFrom !== undefined) cpSync(o.resumeFrom, o.stateDir, { recursive: true });
-  writeFileSync(join(o.stateDir, "run.json"), JSON.stringify({ ref: o.ref, ...key }));
+  writeFileSync(join(o.stateDir, "run.json"), JSON.stringify({ ref: o.ref, sha }));
   const checkout = mkdtempSync(join(tmpdir(), "outline.checkout."));
   const work = mkdtempSync(join(tmpdir(), "outline.run."));
   try {

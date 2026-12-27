@@ -567,11 +567,18 @@ describe("security sub-kinds", () => {
     ["scripts/forge-resync.ts", "security:gates"],
     ["scripts/merge-gate-limits.ts", "security:gates"],
     ["aws/host/sb-host-update.sh", "security:host"],
+    ["ops-kit/invariants.md", "security:gates"],
   ] as const)("%s → %s: the reason names the group, ask has it, still asked", (path, kind) => {
     const j = one(path);
     expect(j).toMatchObject({ verdict: "stop", impact: "large", ask: [kind], recheck: [] });
     expect(j.reasons).toHaveLength(1);
     expect(j.reasons[0]).toStartWith(`[聞く] セキュリティ（${kind}）: ${path}`);
+  });
+
+  test("the invariants list renamed away is asked by its old path; the kit's other documents ask nothing", () => {
+    const moved = judge(base({ files: [{ path: "ops-kit/limits.md", previous: "ops-kit/invariants.md", additions: 0, deletions: 0, status: "renamed" }] }), off);
+    expect(moved).toMatchObject({ verdict: "stop", ask: ["security:gates"], recheck: [] });
+    for (const path of ["ops-kit/README.md", "ops-kit/skills/x/SKILL.md"]) expect(one(path)).toMatchObject({ verdict: "merge", ask: [], recheck: [] });
   });
 
   test("security:tests: a word or a host path met only by tests, fixtures or comment-only host files is rechecked; anything else is asked as before", () => {

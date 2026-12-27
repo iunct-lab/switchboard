@@ -10,7 +10,7 @@
  * title is checked against the unit's file and texts (`titleIsReal`), so an untitled section can be told apart from a titled one.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { ASKS, type Ask, canonicalJson, jsonObjectOf, PROMPT_DIR, RUNNERS } from "./outline.ts";
@@ -298,20 +298,24 @@ export function titleIsReal(title: string, texts: string[]): boolean {
 /** The sections of a result, with `titled` set by the check of their titles against the texts. */
 const withTitled = (facts: Fact[], texts: string[]): Fact[] => facts.map((f) => (f.kind === "section" ? { ...f, titled: titleIsReal(f.title, texts) } : f));
 
-/** The file of a unit's answer: `<sha1 of the unit's ask and file, 16>.<key, 16>.json` under `<stateDir>/units`. */
-function unitFile(stateDir: string, file: string, ask: Ask, key: string): { dir: string; name: string } {
+/** The file of a unit's answer: `<sha1 of the unit's ask and file, 16>.<key, 16>.json` under `<stateDir>/units`; the prefix is the unit's. */
+function unitFile(stateDir: string, file: string, ask: Ask, key: string): { dir: string; prefix: string; name: string } {
   const prefix = createHash("sha1").update(`${ask}\0${file}`).digest("hex").slice(0, 16);
-  return { dir: join(stateDir, "units"), name: `${prefix}.${key.slice(0, 16)}.json` };
+  return { dir: join(stateDir, "units"), prefix, name: `${prefix}.${key.slice(0, 16)}.json` };
 }
 
-/** The file of a unit's answer in the state folder: `<state>/units/<name>`. */
+/**
+ * Writes a unit's answer to the state folder (`<state>/units/<name>`). The unit's answers under another key (those of other
+ * instructions or another text) are removed first: a state folder keeps one answer per unit, and `outline compare` reads every file.
+ */
 function writeResult(stateDir: string, unit: UnitRef, key: string, result: UnitResult): void {
-  const { dir, name } = unitFile(stateDir, unit.file, unit.ask, key);
+  const { dir, prefix, name } = unitFile(stateDir, unit.file, unit.ask, key);
   mkdirSync(dir, { recursive: true });
+  for (const f of readdirSync(dir)) if (f.startsWith(`${prefix}.`) && f !== name) rmSync(join(dir, f));
   writeFileSync(join(dir, name), JSON.stringify(result, null, 1));
 }
 
-/** The answer of a unit with this key in the state folder; null when there is none, or it does not read as one. */
+/** The answer of a unit with this key in the state folder; null when there is none (or only one of other instructions), or it does not read as one. */
 function readResult(stateDir: string, unit: UnitRef, key: string): UnitResult | null {
   const { dir, name } = unitFile(stateDir, unit.file, unit.ask, key);
   const path = join(dir, name);
