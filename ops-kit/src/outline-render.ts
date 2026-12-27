@@ -8,7 +8,7 @@
  * It says only what the files say; a value the files do not have is not written in.
  */
 import type { OutlineCount, OutlineSkeleton } from "./outline.ts";
-import { PLACES, SCOPE_KINDS } from "./outline.ts";
+import { MAKERS, PLACES, SCOPE_KINDS } from "./outline.ts";
 
 /** What a build counted: the units asked, the checks that split or dropped a quote, and the scopes whose names were asked. */
 export type RunStats = {
@@ -53,6 +53,7 @@ svg{max-width:100%;height:auto;display:block;margin:10px auto}
 </style>`;
 
 const KIND_LABEL: Record<(typeof SCOPE_KINDS)[number], string> = { screen: "画面", outside: "画面の外", settings: "設定" };
+const MAKER_LABEL: Record<(typeof MAKERS)[number], string> = { person: "人の操作", task: "Task", event: "デーモンの出来事", timer: "定期", llm: "補助の LLM" };
 /** A shown-when that means "always" is not written out (it would repeat the output's own description). */
 const ALWAYS = new Set(["常に", "always"]);
 
@@ -72,6 +73,16 @@ type Output = OutlineCount["outputs"][number];
 function linesOf(o: Output): string {
   if (o.where) return `<code>${esc(o.where)}</code>`;
   return o.members.length ? o.members.map((m) => `<code>${esc(`${m.file}:${m.line}`)}</code>`).join(" ") : "—";
+}
+
+/** The makers and the settings of an output (the links step); an output with no answer says so. */
+function linksOf(o: Output): string {
+  if (!o.links) return `<p>作る者: 確かめられなかった</p><p>関わる設定: 確かめられなかった</p>`;
+  const settings = o.links.settings.length ? esc(o.links.settings.join("、")) : "なし";
+  return (
+    `<p>作る者: ${esc(o.links.makers.map((m) => MAKER_LABEL[m]).join("、"))}</p><p>関わる設定: ${settings}</p>` +
+    (o.links.unsure ? `<p class="note">作る者と設定の不確かな点: ${esc(o.links.unsure)}</p>` : "")
+  );
 }
 
 /** The table of the writes an output is made of: where it is entered (the file), when, what it does (its target and what it leaves), and the line. */
@@ -162,6 +173,7 @@ export function renderOutline(input: { skeleton: OutlineSkeleton; counts: Outlin
         `<div class="card"><b>${esc(o.name)}</b> <span class="b pl">${esc(o.place)}</span><p>${esc(o.what)}</p>` +
           (shown ? `<p>出る条件: ${esc(shown)}</p>` : "") +
           `<p>根拠の行: ${linesOf(o)}</p>` +
+          linksOf(o) +
           (o.data.length ? `<p>中身の元: ${list(o.data)}</p>` : "") +
           (o.actions.length ? `<p>できる操作: ${list(o.actions)}</p>` : "") +
           (o.unsure ? `<p class="note">不確かな点: ${esc(o.unsure)}</p>` : "") +
