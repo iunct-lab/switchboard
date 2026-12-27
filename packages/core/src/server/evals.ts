@@ -68,7 +68,7 @@ export const judgeEvals = (sc: Pick<ServerContext, "rubricSeqNext" | "rubricSeq"
   const lastSeq = events[events.length - 1]?.seq ?? 0;
   const jc = sc.settings().judgeAndChoice;
   const repoPath = t.workspaceId ? sc.db.getWorkspace(t.workspaceId)?.path : undefined;
-  const input = { title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, costUsd: sc.db.taskCost(taskId).costUsd, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) };
+  const input = { title: t.title, prompt: sc.db.firstUserText(taskId) ?? "", later: personMessages(events.map((e) => e.ev)).slice(1), events: events.map((e) => e.ev), metrics, costUsd: sc.db.taskCost(taskId).costUsd, rubric: sc.rubric, skills: trustedNamedSkills(sc.db.firstUserText(taskId) ?? "", sc.trustedSkills, t.stage?.action ?? null), stage: stageRequestOf(t, storedIssueReader(sc.db), sc.settings().judge) };
   void (repoPath ? mainInstructionFiles(repoPath) : Promise.resolve([]))
     .then((instructions) => (sc.opts.rubricJudge ?? judgeRubric)({ ...input, instructions }, { adapters: sc.adapterMap, settings: { ...sc.settings().judge, ...sc.choiceOf("judge") }, cwd: sc.suggestDir, onUsage, log: (m) => console.warn(m), signal: sc.judgeStop.signal, fallback: sc.choiceOf("judgeFallback") }))
     .then((j) => {

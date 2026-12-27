@@ -196,8 +196,10 @@ export function buildArgs(opts: StartOptions, extra: string[] = [], claudeHome?:
     : undefined;
   const permissions = opts.allow?.length ? { allow: opts.allow } : undefined;
   const skillOverrides = syncedSkillOverrides(claudeHome);
-  if (hooks || permissions || skillOverrides) {
-    args.push("--settings", JSON.stringify({ ...(hooks ? { hooks } : {}), ...(permissions ? { permissions } : {}), ...(skillOverrides ? { skillOverrides } : {}) }));
+  // a one-off turn commits nothing, yet the CLI adds an instruction to sign commits as its own model, which a judge read as one given to the Task
+  const attribution = opts.persistSession === false && !opts.resumeSessionId ? { commit: "", pr: "" } : undefined;
+  if (hooks || permissions || skillOverrides || attribution) {
+    args.push("--settings", JSON.stringify({ ...(hooks ? { hooks } : {}), ...(permissions ? { permissions } : {}), ...(skillOverrides ? { skillOverrides } : {}), ...(attribution ? { attribution } : {}) }));
   }
   // only the MCP servers Switchboard hands over: the user-wide ones would start per task, used or not
   args.push("--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: opts.mcpServers ?? {} }));

@@ -310,7 +310,7 @@ describe("the merge verdict reads the jobs the app ran", () => {
   const view = (head: string, comments: unknown[]) => ({
     // 400 lines of a path the attacking review looks at: an attacking review, a main review and CI are asked of it (a large diff no longer asks a recheck)
     files: [{ path: "scripts/promote.ts", additions: 400, deletions: 0, changeType: "MODIFIED" }],
-    baseRefName: "main", baseRefOid: BASE, body: "", headRefName: "work-a", headRefOid: head, mergeStateStatus: "CLEAN", comments,
+    baseRefName: "main", baseRefOid: BASE, body: "", headRefName: "work-a", headRefOid: head, mergeStateStatus: "CLEAN", changedFiles: 1, comments,
   });
   const gh = (head: string, comments: unknown[]) => async (args: string[]) => JSON.stringify(
     args[0] === "pr" ? view(head, comments) : args[1]?.includes("/actions/runs") ? { workflow_runs: [] } : {},

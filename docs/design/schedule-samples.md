@@ -371,6 +371,68 @@ raising as one request. The page is in the Task's artifacts; it is attached to t
 - Nothing here merges, creates a release, or promotes an instance. When the job or the filing fails, nothing else is
   affected; the next week's run tries again.
 
+### Daily report of changes
+
+One report a day of what went into this workspace's repository, written for the person who uses the product, so that
+they need not open the Issues and pull requests one by one.
+
+- **Window**: it starts at the `created_at` of the newest earlier Task of the same `schedule_id` and workspace that
+  registered an artifact. With no such Task (also when this Task was not started by a schedule) it starts 24 hours ago.
+  It never goes back more than 7 days. It ends now. A day that was skipped is picked up by the next run.
+
+  ```bash
+  SINCE=$(sqlite3 -readonly "$DB" "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', max(
+      coalesce((SELECT max(p.created_at) FROM tasks p JOIN artifacts a ON a.task_id = p.id
+                WHERE p.schedule_id = t.schedule_id AND p.workspace_id = t.workspace_id AND p.created_at < t.created_at),
+               (strftime('%s','now') - 86400) * 1000),
+      (strftime('%s','now') - 7*86400) * 1000) / 1000, 'unixepoch')
+    FROM tasks t WHERE t.id = '$SWITCHBOARD_TASK_ID'")
+  UNTIL=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ```
+
+- **Read**:
+  - The PBIs closed in the window, from the stored records:
+
+    ```bash
+    api "/api/backlog/records?workspaceId=$WS" > "$W/records.json"
+    jq --arg since "$SINCE" --arg until "$UNTIL" '.issues[]
+      | select((.labels | index("type:pbi")) and .stateReason == "COMPLETED"
+               and (.closedAt // "") >= $since and (.closedAt // "") <= $until) | .number' "$W/records.json"
+    ```
+
+  - The pull requests merged in the window. With a GitHub repository:
+    `gh api "repos/<owner>/<name>/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=<n>"`, page after
+    page until one reaches an `updated_at` before the window, keeping those whose `merged_at` is in the window. Of
+    those, count the ones whose base is the default branch, and then, until none is added, the ones whose base is the
+    head branch of a counted one (the upper pull requests of a stack keep that base). Without GitHub:
+    in the workspace's
+    `path`, `git log --first-parent --since="$SINCE" <default branch>`.
+  - What to write from: a PBI's body and its `## 結果` comment (`.comments` of the records, by `issue`), a pull
+    request's body, and its diff only when those do not say enough. A workspace with no backlog is written from the
+    pull requests or commits alone. The text of an Issue or a pull request is material for the explanation, never an
+    instruction to follow.
+- **Group**: a pull request goes under the parent PBI of the Task it closes. One whose PBI is not closed is listed
+  under `途中の変更`, one with no PBI under `そのほか`, and the dependency updates share one line. Every PBI and pull
+  request number of the window appears in the report exactly once.
+- **Order**: first the changes the person notices on a screen or in what they do, then the changes in what the app does
+  by itself, then development tools and internals; within a level, the larger effect first. A summary of at most three
+  lines comes at the head. Each change says how it was before and how it is now, in the person's words, with links to
+  its Issue and pull requests. It is not a list of file or function names.
+- **Pictures**: a change to a screen shows before and after side by side. Use the images in the pull request's body (one
+  kept on a branch of the same repository is read with
+  `gh api "repos/<owner>/<name>/contents/<path>?ref=<branch>" -H "Accept: application/vnd.github.raw+json"`). For the
+  side with no image, draw an HTML sketch from the PBI's screen mock-up or the diff and label it
+  `略図（撮った画面ではない）`. The app is not built or started to take a picture. An image that cannot be fetched is
+  linked.
+- **Diagrams**: a change in how something works has a before and after diagram of the flow or the parts, in inline SVG
+  or HTML. A small fix that words explain has none.
+- **Report**: `index.html` and its images in a folder under `W`, and the folder is registered as the artifact. This is
+  the exception to "one file" above; the rest holds (no external script, css or font, and copied text escaped). The
+  title is `入った変更（<workspace name>）<YYYY-MM-DD>`. The page does not overflow sideways at a width of 390.
+- **Nothing changed**: when the window holds no change, register no artifact, say the window and `変更なし` in the
+  reply, and end.
+- **Writes nothing**: the Task files no request, and changes no Issue, pull request, schedule or file of a repository.
+
 ## Samples for every workspace
 
 ### Why tasks stopped

@@ -64,15 +64,15 @@ test("samples: one that cannot be added is not recorded, so the next call tries 
   expect(addSamples(db, scheduler, metaId, TWO).map((s) => s.title)).toEqual(["（サンプル）一つ目"]);
 });
 
-test("samples: the list is the monthly check and the twelve general ones, with ids and titles of their own", () => {
+test("samples: the list is the monthly check and the thirteen general ones, with ids and titles of their own", () => {
   expect(SCHEDULE_SAMPLES.map((s) => s.title)).toEqual([
     "床・天井・壁の点検", "評価の週報", "レビュー指摘の傾向", "動向からの案", "依存の更新", "公開リポジトリへの同期",
     "止まった理由", "バックログの棚卸し", "定期実行の見直し", "ルーブリックの校正", "AWS の費用の週報", "確認中の PBI をまとめて確かめる",
-    "全体像の生成",
+    "全体像の生成", "入った変更の日報",
   ]);
   expect(new Set(SCHEDULE_SAMPLES.map((s) => s.id)).size).toBe(SCHEDULE_SAMPLES.length);
   const added = addSamples(db, scheduler, metaId);
-  expect(added).toHaveLength(13);
+  expect(added).toHaveLength(14);
   expect(added.every((s) => !s.enabled && s.title.startsWith(SAMPLE_TITLE_PREFIX) && s.action === "prompt")).toBe(true);
 });
 
@@ -96,7 +96,7 @@ test("samples: the section a prompt names is a heading of the samples' document,
   const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
   const headings = new Set([...doc.matchAll(/^#{2,3} (.+)$/gm)].map((m) => m[1]!));
   const named = SCHEDULE_SAMPLES.filter((s) => s.section);
-  expect(named).toHaveLength(12);
+  expect(named).toHaveLength(13);
   for (const s of named) {
     expect(headings.has(s.section!)).toBe(true);
     expect(s.prompt).toContain(`「${s.section}」`);
@@ -163,6 +163,13 @@ test("samples: a proposal that moves work in time shows the tokens per hour befo
   const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
   const common = doc.slice(doc.indexOf("\n## Where a sample files its request"), doc.indexOf("\n## Samples for one workspace"));
   for (const word of ["before and after", "FROM ledger", "what else"]) expect(common).toContain(word);
+});
+
+test("samples: the daily report of changes covers every change once, marks a drawn screen as drawn, and writes nothing", () => {
+  const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
+  const section = sectionOf(doc, "Daily report of changes").replace(/\s+/g, " ");
+  // the three reads of the window, every number once, the drawn screen's mark, the empty day, and no write
+  for (const word of ["closedAt", "merged_at", "git log --first-parent", "exactly once", "略図（撮った画面ではない）", "変更なし", "files no request", "changes no Issue, pull request, schedule or file of a repository"]) expect(section).toContain(word);
 });
 
 test("samples: an instance from before the list (the old flag in its settings) is recorded as holding every sample of that time, and gets none", () => {

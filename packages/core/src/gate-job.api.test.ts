@@ -28,7 +28,7 @@ const cfg = JSON.parse(fs.readFileSync(dir + "/cfg.json", "utf8"));
 const out = (s) => { process.stdout.write(typeof s === "string" ? s : JSON.stringify(s)); process.exit(0); };
 if (a[0] === "pr" && a[1] === "view") {
   if (a.includes("-q")) out(cfg.sha + " main\\n");
-  out({ files: cfg.files, commits: [{ authoredDate: "2026-09-24T10:00:00Z" }], baseRefName: "main", baseRefOid: cfg.base, headRefName: "feat/x", headRefOid: cfg.sha, mergeStateStatus: "CLEAN", comments: [], body: "" });
+  out({ files: cfg.files, changedFiles: cfg.files.length, commits: [{ authoredDate: "2026-09-24T10:00:00Z" }], baseRefName: "main", baseRefOid: cfg.base, headRefName: "feat/x", headRefOid: cfg.sha, mergeStateStatus: "CLEAN", comments: [], body: "" });
 }
 if (a[0] === "api" && /\\/stacks\\/\\d+$/.test(a[1])) { process.stderr.write("gh: Not Found (HTTP 404)"); process.exit(1); }
 if (a[0] === "api" && a[1].includes("/stacks?")) out([{ number: 100, base: { ref: "main" }, pull_requests: [{ number: 7, state: "open", draft: false, merged_at: null, head: { sha: cfg.sha, ref: "feat/x" } }] }]);
