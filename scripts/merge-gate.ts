@@ -8,7 +8,7 @@ import { linkedIssues } from "./task-paths.ts";
 import { overlaps, scopeIn } from "../ops-kit/src/task-paths.ts";
 import { client, runBacklog, type Detail, type StoredRecords } from "../ops-kit/src/backlog-client.ts";
 import { CONFIG_FILE, sharedFilesOf } from "../ops-kit/src/config.ts";
-import { LIMIT_FILES, limitsRaisedOf } from "./merge-gate-limits.ts";
+import { limitFilesOf, limitsRaisedOf } from "./merge-gate-limits.ts";
 import { heldSettingsOf, type HeldSettings } from "./workspace-settings.ts";
 import { mergeRecords, type MergeRecordJob, type MergeRecords } from "../ops-kit/src/merge-records.ts";
 import { mergeRecordsEnv } from "./merge-records-env.ts";
@@ -1134,7 +1134,7 @@ export async function readPr(n: number, run = gh, repo = currentRepo(), git = { 
   const configScope = task && files.some((x) => x.path === CONFIG_FILE) ? await readConfigScope(run, repo, pr.baseRefOid, pr.headRefOid) : undefined;
   const commentOnly = await readCommentOnly(n, files, run, repo, pr.baseRefOid, pr.headRefOid);
   for (const x of files) if (commentOnly.has(x.path)) x.commentOnly = true;
-  const limitFiles = files.some((x) => LIMIT_FILES.includes(x.path));
+  const limitFiles = limitFilesOf(files).length > 0;
   const forked = limitFiles ? (await run(["api", `repos/${repo}/compare/${pr.baseRefOid}...${pr.headRefOid}`, "-q", ".merge_base_commit.sha"])).trim() : "";
   const raised = limitFiles ? await limitsRaisedOf(files, (side, path) => run(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${contentsPath(path)}?ref=${side === "head" ? pr.headRefOid : forked}`])) : [];
   return {

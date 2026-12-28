@@ -110,12 +110,21 @@ export function limitsRaised(path: string, base: string | null, head: string | n
 }
 
 /**
+ * The limit files among a change's files: the rows at a limit file's path, and each limit file renamed to another path, by
+ * its old path and as removed (from where the limit is read, a rename away is a removal). A copy leaves the file where it was.
+ */
+export function limitFilesOf(files: { path: string; status?: FileStatus; previous?: string }[]): { path: string; status?: FileStatus }[] {
+  const away = files.flatMap((x) => (x.status === "renamed" && x.previous !== undefined && LIMIT_FILES.includes(x.previous) ? [{ path: x.previous, status: "removed" as const }] : []));
+  return [...files.filter((x) => LIMIT_FILES.includes(x.path)), ...away];
+}
+
+/**
  * The raised limits of the limit files among a change's files. `read` gives a file's text on one side (it throws when it
  * cannot): a file that was added has no base, a file that was removed has no head, and a side that cannot be read counts as raised.
  */
-export async function limitsRaisedOf(files: { path: string; status?: FileStatus }[], read: (side: "base" | "head", path: string) => Promise<string>): Promise<string[]> {
+export async function limitsRaisedOf(files: { path: string; status?: FileStatus; previous?: string }[], read: (side: "base" | "head", path: string) => Promise<string>): Promise<string[]> {
   const out: string[] = [];
-  for (const f of files.filter((x) => LIMIT_FILES.includes(x.path))) {
+  for (const f of limitFilesOf(files)) {
     try {
       const base = f.status === "added" ? null : await read("base", f.path);
       const head = f.status === "removed" ? null : await read("head", f.path);

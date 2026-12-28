@@ -104,7 +104,7 @@ Kinds of experiment whose results never change decisions losing budget is not bu
 
 A separate share, older than the exploration share and not a form of it, is a per-workspace share of the week's spend: it divides the spend between workspaces, not between known and uncertain candidates. The owner sets it (`PATCH /api/workspaces/:id` with `allocation`) and nothing adjusts it automatically. The backlog sweep reads it through `sweepOrder`: workspaces under their share are visited first, the largest shortfall first, and a workspace at or over its share is visited only in a firing where nothing else started, so the share orders the work and never leaves a slot idle. The record to review it against is `GET /api/backlog/allocation` (each workspace's actual part of the window and its shortfall, with the flow-improvement part) and the week's spend in the `ledger` table.
 
-The cost ceilings sit in one settings group, `quotaAndResume`: `backlogQuotaLimit` (the usage at which the backlog holds back) and `defaultBudgetUsd` (the budget of a Task made without one; null = none). Changing the group's value changes the default for every path that makes a local Task (a Cloud Task takes no budget); `autoStart.fallbackAt` switches runner by usage and is not a cost ceiling.
+The cost ceilings sit in one settings group, `quotaAndResume`: `defaultBudgetUsd` (the budget of a Task made without one; null = none). Changing the group's value changes the default for every path that makes a local Task (a Cloud Task takes no budget); `autoStart.usageLimit` holds or switches automatic starts by usage and is not a cost ceiling.
 
 ## K6 Invariants
 

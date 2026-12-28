@@ -250,9 +250,11 @@ test("triage: an empty or omitted Phase position leaves Phase untouched, with a 
   const ok = app((m, p) => (m === "GET" ? { body: p === "/syncs" ? LIST : { issue: { number: 3, body: "", subIssues: [] } } } : { status: 202, body: { localId: "L1", operations: ["o"] } }));
   expect((await run(["triage", "3", "P2", "", "891", "Ready"], ok, {}, false)).code).toBe(0);
   expect((await run(["triage", "3", "P2", "", "Ready"], ok, {}, false)).code).toBe(0);
+  expect((await run(["triage", "3", "P2", "", "", "In review"], ok, {}, false)).code).toBe(0);
   expect(ok.calls.filter((c) => c.method !== "GET").map((c) => c.body)).toEqual([
     { workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Ready" }, parent: 891 },
     { workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Ready" } },
+    { workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "In review" } },
   ]);
   // with a Phase in the configuration: a Phase position of "" or none leaves Phase untouched; a given Phase is written
   const writesOf = async (argv: string[]) => {
@@ -261,6 +263,7 @@ test("triage: an empty or omitted Phase position leaves Phase untouched, with a 
     return ok.calls.filter((c) => c.method !== "GET").slice(before).map((c) => c.body);
   };
   expect(await writesOf(["triage", "3", "P2", "", "891", "Ready"])).toEqual([{ workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Ready" }, parent: 891 }]);
+  expect(await writesOf(["triage", "3", "P2", "", "", "In review"])).toEqual([{ workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "In review" } }]);
   expect(await writesOf(["triage", "3", "P2"])).toEqual([{ workspaceId: "ws1", project: true, fields: { Priority: "P2", Status: "Backlog" } }]);
   expect(await writesOf(["triage", "3", "P2", "Phase 1"])).toEqual([{ workspaceId: "ws1", project: true, fields: { Priority: "P2", Phase: "Phase 1", Status: "Backlog" } }]);
 });

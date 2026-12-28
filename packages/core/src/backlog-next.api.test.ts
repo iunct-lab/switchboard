@@ -344,23 +344,6 @@ test("backlog-next slots: a running implement Task leaves the plan slot open", a
   expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 実装の枠が埋まっている: 工程 Task ${manual.id}`));
 });
 
-test("backlog-next slots: Claude usage at 0.8 or more — one stage Task only while none runs anywhere; none while one runs", async () => {
-  const base = await boot(fakeGh().gh, holdingClaude().adapter);
-  closeTried();
-  const later = Math.floor(Date.now() / 1000) + 3600; // resetsAt is in seconds, as Claude reports it
-  core!.db.upsertQuota("claude", "seven_day", 0.5, later);
-  core!.db.upsertQuota("claude", "five_hour", 0.85, later);
-  const id = await backlogNextSchedule(base);
-  expect((await runSchedule(base, id)).status).toBe(201);
-  expect(startedTasks()).toHaveLength(1);
-  expect(startedTasks()[0]!.title.startsWith("#304 実装: ")).toBe(true);
-  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: claude の使用量 five_hour が 85%`));
-  // the one it started runs: the next firing starts nothing, and says which window
-  expect((await runSchedule(base, id)).status).toBe(409);
-  expect(await scheduleLog(base)).toContain("飛ばした (manual): claude の使用量 five_hour が 85%（80% 以上）: 工程 Task が動いているので始めない");
-  expect(startedTasks()).toHaveLength(1);
-});
-
 /** The other runner: what the tests below write on the schedule row, which must have no say. */
 const other = (runner: "claude" | "codex") => (runner === "claude" ? "codex" : "claude");
 
@@ -376,7 +359,7 @@ async function bootTwo(runner: "claude" | "codex") {
   return { base, id: (await r.json() as { id: string }).id, claude: claude.starts, codex: codex.starts };
 }
 
-test("backlog quota: with autoStart on codex the sweep is not held back by Claude's usage; Codex's own at 0.85 holds it to one", async () => {
+test("backlog quota: with autoStart on codex the sweep is not held back by Claude's usage; Codex's own at 0.95 holds it", async () => {
   const later = Math.floor(Date.now() / 1000) + 3600;
   const a = await bootTwo("codex");
   core!.db.upsertQuota("claude", "five_hour", 0.85, later);
@@ -386,10 +369,10 @@ test("backlog quota: with autoStart on codex the sweep is not held back by Claud
   expect((await scheduleLogAll(a.base)).some((l) => l.includes("の使用量"))).toBe(false);
   await shutdown();
   const b = await bootTwo("codex");
-  core!.db.upsertQuota("codex", "five_hour", 0.85, later);
-  expect((await runSchedule(b.base, b.id)).status).toBe(201);
-  expect(startedTasks()).toHaveLength(1);
-  expect(await scheduleLogAll(b.base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: codex の使用量 five_hour が 85%`));
+  core!.db.upsertQuota("codex", "five_hour", 0.95, later);
+  expect((await runSchedule(b.base, b.id)).status).toBe(409);
+  expect(startedTasks()).toHaveLength(0);
+  expect(await scheduleLog(b.base)).toContain("codex の使用量 five_hour が 95%（上限 90%）");
 });
 
 test("backlog quota: autoStart on claude at Claude's limit with the fallback codex starts on codex and is judged by Codex's usage", async () => {
@@ -403,12 +386,12 @@ test("backlog quota: autoStart on claude at Claude's limit with the fallback cod
   expect(core!.db.listEvents(startedTasks()[0]!.id).some((e) => e.ev.t === "status" && e.ev.text.startsWith("claude が上限（0.95、"))).toBe(true);
   await shutdown();
   const b = await bootTwo("claude");
-  core!.db.upsertQuota("claude", "seven_day", 1, later); // at its limit: no longer "start nothing" while codex can take it
-  core!.db.upsertQuota("codex", "five_hour", 0.85, later);
+  core!.db.upsertQuota("claude", "seven_day", 1, later); // both at the limit: nothing to give way to
+  core!.db.upsertQuota("codex", "five_hour", 0.95, later);
   core!.db.setSetting("settings", { autoStart: { runner: "claude", fallback: ["codex"] } });
-  expect((await runSchedule(b.base, b.id)).status).toBe(201);
-  expect(startedTasks().map((t) => t.runner)).toEqual(["codex"]);
-  expect(await scheduleLogAll(b.base)).toContainEqual(expect.stringContaining("codex の使用量 five_hour が 85%（80% 以上）: 全体で 1 件まで"));
+  expect((await runSchedule(b.base, b.id)).status).toBe(409);
+  expect(startedTasks()).toHaveLength(0);
+  expect(await scheduleLog(b.base)).toContain("claude の使用量 seven_day が 100%（上限 90%）");
 });
 
 test("backlog-next: the usage check counts the settings' runner — claude at its limit holds 実装, whose kind's own runner is claude, and not Task に分解 on the common codex", async () => {
@@ -516,58 +499,26 @@ test("backlog-next login: after logging in again (ok, expiry in 30 days) the nex
   }
 });
 
-test("backlog-next slots: settings tunables — backlogQuotaLimit 0.5 holds back at Claude usage 0.6, read at each firing", async () => {
+test("backlog-next slots: settings tunables — usageLimit 0.5 holds at Claude usage 0.6, read at each firing", async () => {
   const base = await boot(fakeGh().gh, holdingClaude().adapter);
   closeTried();
   core!.db.upsertQuota("claude", "five_hour", 0.6, Math.floor(Date.now() / 1000) + 3600);
-  core!.db.setSetting("settings", { quotaAndResume: { backlogQuotaLimit: 0.5 } });
+  core!.db.setSetting("settings", { autoStart: { usageLimit: 0.5 } });
   const id = await backlogNextSchedule(base);
-  expect((await runSchedule(base, id)).status).toBe(201);
-  expect(startedTasks()).toHaveLength(1);
-  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 計画の枠: claude の使用量 five_hour が 60%`));
   expect((await runSchedule(base, id)).status).toBe(409);
-  expect(await scheduleLog(base)).toContain("飛ばした (manual): claude の使用量 five_hour が 60%（50% 以上）: 工程 Task が動いているので始めない");
+  expect(await scheduleLog(base)).toContain("claude の使用量 five_hour が 60%（上限 50%）");
+  core!.db.setSetting("settings", { autoStart: { usageLimit: 0.7 } });
+  expect((await runSchedule(base, id)).status).toBe(201);
+  expect(startedTasks()).toHaveLength(2);
 });
 
-test("backlog-next slots: settings tunables — with the default threshold, Claude usage 0.6 starts per slot", async () => {
+test("backlog-next slots: settings tunables — with the default usage limit, Claude usage 0.6 starts per slot", async () => {
   const base = await boot(fakeGh().gh, holdingClaude().adapter);
   closeTried();
   core!.db.upsertQuota("claude", "five_hour", 0.6, Math.floor(Date.now() / 1000) + 3600);
   const id = await backlogNextSchedule(base);
   expect((await runSchedule(base, id)).status).toBe(201);
   expect(startedTasks().map((t) => t.title.split(":")[0]).sort()).toEqual(["#303 Task に分解", "#304 実装"]);
-});
-
-test("backlog-next slots: Claude usage at 0.8 or more — a stage Task that starts while GitHub is read counts; the firing starts nothing", async () => {
-  const ok = fakeGh();
-  let during: (() => void) | null = null;
-  const gh: GhRunner = async (args, cwd) => {
-    // a read of the backlog, not of GitHub's budget, which comes before the quota check
-    if (args[0] === "api" && !args.some((a) => a.includes("rateLimit {")) && during) { during(); during = null; }
-    return ok.gh(args, cwd);
-  };
-  const base = await boot(gh, holdingClaude().adapter);
-  core!.db.upsertQuota("claude", "five_hour", 0.85, Math.floor(Date.now() / 1000) + 3600);
-  const id = await backlogNextSchedule(base);
-  // Issue 303's plan Task (a button's) is running by the time GitHub answers: after the firing's quota check, before its start
-  const meta = core!.db.listWorkspaces().find((w) => w.kind === "meta")!;
-  during = () => { core!.db.insertTask({ id: "task_button303", workspaceId: meta.id, title: "#303 Task に分解: x", runner: "claude", cwd: meta.path, scope: [meta.path], status: "running", runnerSessionId: null, executionMode: "local" as const, cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: fixtureStage("#303 Task に分解: x"), statusAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now() }); };
-  expect((await runSchedule(base, id)).status).toBe(409);
-  expect(core!.db.listTasks().map((t) => t.title.split(":")[0])).toEqual(["#303 Task に分解"]);
-  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining(`${metaName()}: 実装の枠: claude の使用量 five_hour が 85%`));
-});
-
-test("backlog-next slots: Claude usage at 0.8 or more — one start per firing, even when the one it started has already ended", async () => {
-  // a runner whose turn is over right after it starts: the Task started first is no longer running when the next is picked
-  const quick: RunnerAdapter = { ...holdingClaude().adapter, start(opts, emit) {
-    queueMicrotask(() => { for (const t of core!.db.listTasksByStatus("running")) core!.db.updateTask(t.id, { status: "done" }); });
-    return holdingClaude().adapter.start(opts, emit);
-  } };
-  const base = await boot(fakeGh().gh, quick);
-  core!.db.upsertQuota("claude", "five_hour", 0.85, Math.floor(Date.now() / 1000) + 3600);
-  const id = await backlogNextSchedule(base);
-  expect((await runSchedule(base, id)).status).toBe(201);
-  expect(core!.db.listTasks()).toHaveLength(1);
 });
 
 test("backlog-next slots: a button's Task holds that slot while its routing turn is still thinking; the other slot starts", async () => {
@@ -597,18 +548,17 @@ test("backlog-next slots: Claude usage at 100% — the firing starts nothing and
   const id = await backlogNextSchedule(base);
   expect((await runSchedule(base, id)).status).toBe(409);
   expect(startedTasks()).toHaveLength(0);
-  expect(await scheduleLog(base)).toContain(`飛ばした (manual): claude の使用量 seven_day が 100%: ${fmtTime(later * 1000, now)} に戻るまで始めない`);
-  // the window reset: the 0.8 rule applies again (one start while none runs)
+  expect(await scheduleLog(base)).toContain(`飛ばした (manual): claude の使用量 seven_day が 100%（上限 90%）: ${fmtTime(later * 1000, now)} に戻るまで始めない`);
+  // the window reset: the other window, under the limit, holds nothing
   core!.db.upsertQuota("claude", "seven_day", 1, Math.floor(now / 1000) - 60);
   core!.db.upsertQuota("claude", "five_hour", 0.85, later);
   expect((await runSchedule(base, id)).status).toBe(201);
-  expect(startedTasks()).toHaveLength(1);
-  expect(await scheduleLogAll(base)).toContainEqual(expect.stringContaining("claude の使用量 five_hour が 85%（80% 以上）: 全体で 1 件まで"));
+  expect(startedTasks()).toHaveLength(2);
 });
 
 test("backlog-next: a high usage row whose window has already reset does not hold the sweep", async () => {
   const base = await boot(fakeGh().gh, holdingClaude().adapter);
-  core!.db.upsertQuota("claude", "five_hour", 0.85, Math.floor(Date.now() / 1000) - 60);
+  core!.db.upsertQuota("claude", "five_hour", 0.95, Math.floor(Date.now() / 1000) - 60);
   const id = await backlogNextSchedule(base);
   expect((await runSchedule(base, id)).status).toBe(201);
   expect(core!.db.listTasks()).toHaveLength(2);
@@ -1159,4 +1109,35 @@ test("backlog-next: 返事待ちの相手は数えない is said once for the it
   expect(lines.filter((l) => l.startsWith("返事待ちの相手は数えない: "))).toEqual(["返事待ちの相手は数えない: #3（PR #90: src/a.ts） #4（PR #90: src/a.ts）"]);
   expect(lines.filter((l) => l.startsWith("重なり: ")).join("\n")).toBe("重なり: #4（PR #91: src/b.ts）");
   expect(lines.filter((l) => /^PR #\d+ が \d+ 件を止めている/.test(l))).toEqual([]);
+});
+
+test("one usage limit: below it, with no runner to give way to, a firing fills the slots on the decided runner", async () => {
+  const a = await bootTwo("claude");
+  core!.db.setSetting("settings", { autoStart: { usageLimit: 0.99 } });
+  core!.db.upsertQuota("claude", "five_hour", 0.95, Math.floor(Date.now() / 1000) + 3600);
+  expect((await runSchedule(a.base, a.id)).status).toBe(201);
+  expect(startedTasks().map((t) => [t.runner, t.resumeReason])).toEqual([["claude", null], ["claude", null]]);
+});
+
+test("one usage limit: at it, a firing starts on the fallback order's next runner", async () => {
+  const a = await bootTwo("claude");
+  core!.db.setSetting("settings", { autoStart: { usageLimit: 0.8, fallback: ["codex"] } });
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  core!.db.upsertQuota("claude", "five_hour", 0.85, later);
+  core!.db.upsertQuota("codex", "five_hour", 0.1, later);
+  expect((await runSchedule(a.base, a.id)).status).toBe(201);
+  expect(startedTasks().map((t) => [t.runner, t.resumeReason])).toEqual([["codex", null], ["codex", null]]);
+});
+
+test("one usage limit: at it with no runner to give way to, a firing starts nothing and logs when it is back, and starts after that", async () => {
+  const a = await bootTwo("claude");
+  core!.db.setSetting("settings", { autoStart: { usageLimit: 0.99 } });
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  core!.db.upsertQuota("claude", "five_hour", 0.99, later);
+  expect((await runSchedule(a.base, a.id)).status).toBe(409);
+  expect(startedTasks()).toEqual([]);
+  expect(await scheduleLog(a.base)).toContain(`飛ばした (manual): claude の使用量 five_hour が 99%（上限 99%）: ${fmtTime(later * 1000, Date.now())} に戻るまで始めない`);
+  core!.db.upsertQuota("claude", "five_hour", 0.99, Math.floor(Date.now() / 1000) - 60);
+  expect((await runSchedule(a.base, a.id)).status).toBe(201);
+  expect(startedTasks().map((t) => t.runner)).toEqual(["claude", "claude"]);
 });

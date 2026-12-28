@@ -73,8 +73,8 @@ export class Scheduler {
     private now: () => number = Date.now,
     private startNext: (scheduleId: string, only?: { workspaceId: string; numbers: number[] }) => Promise<BacklogNextResult> = async () => ({ started: [], skipped: ["backlog-next is not available"] }),
     private scanSecrets: (schedule: { id: string; title: string }, cursors: ScanCursors) => Promise<{ lines: string[]; summary: ScanSummary; cursors?: ScanCursors }> = async () => ({ lines: ["secret-scan is not available"], summary: { repos: 0, hits: 0, failed: 1 } }),
-    /** Claude's 7-day utilization at or above this and an insights firing is skipped: the backlog's `backlogQuotaLimit`. */
-    private quotaLimit: () => number = () => 0.8,
+    /** Claude's 7-day utilization at or above this and an insights firing is skipped: the setting `autoStart.usageLimit`. */
+    private usageLimit: () => number = () => 0.9,
     /** 上限のときの代わり: the runner a prompt schedule's Task starts on, and the status line when it is another. */
     private autoRunner: (r: RunnerId) => { runner: RunnerId; note?: string; deferUntil?: number; deferNote?: string } = (r) => ({ runner: r }),
     /** approval-window: reads the batches still waiting (判断待ち shows them as a notice) and says so, in a line. */
@@ -191,12 +191,12 @@ export class Scheduler {
     const fixed = claudeOnly(s.action);
     if (fixed) {
       // the report's session summaries (insights) spend the subscription: not while
-      // Claude's 7-day window is at the backlog's threshold
-      const limit = this.quotaLimit();
+      // Claude's 7-day window is at `autoStart.usageLimit`
+      const limit = this.usageLimit();
       const hot = this.db.quotaFor("claude").find((q) => q.window === "seven_day" && q.utilization >= limit && q.resetsAt * 1000 > this.now());
       if (hot) {
         this.db.updateSchedule(id, { nextRunAt: nextRun(s.cron, new Date(this.now()))?.getTime() ?? null });
-        this.note(`${s.title}: ${s.action} を飛ばした (${reason}): Claude の 7 日枠が ${Math.round(hot.utilization * 100)}% で閾値 ${Math.round(limit * 100)}% 以上`, s.id);
+        this.note(`${s.title}: ${s.action} を飛ばした (${reason}): Claude の 7 日枠が ${Math.round(hot.utilization * 100)}% で上限 ${Math.round(limit * 100)}% 以上`, s.id);
         return null;
       }
     }

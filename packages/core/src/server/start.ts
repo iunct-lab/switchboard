@@ -3,7 +3,7 @@ import { choiceFor, type AutoStartKind, FeedbackInput, RunnerId, BacklogAction, 
 import { displayPath } from "../db.ts";
 import { buildFeedbackPrompt, type FeedbackSource, feedbackTitle, upstreamRequest } from "../feedback.ts";
 import { delegatedNote, taskModelSkippedNote } from "../evals.ts";
-import { deferNote, fallbackNote, fallbackRunner, RESUME_MARGIN_MS } from "../ratelimit.ts";
+import { deferNote, type FallbackFrom, fallbackNote, fallbackRunner, fmtTime, RESUME_MARGIN_MS } from "../ratelimit.ts";
 import { heldLine } from "../lease.ts";
 import { DEV_FLOW_OFF, otherRepo } from "./helpers.ts";
 import { loadProcess } from "../process-defs.ts";
@@ -35,14 +35,26 @@ export const decidedRunner = (sc: Pick<ServerContext, "settings" | "adapterMap">
 
 /**
  * 上限のときの代わり: the runner a Task that starts by itself (a stage button, feedback, a schedule) starts on,
- * and the transcript's status line when it is not the decided one.
+ * and the transcript's status line when it is not the decided one. `held`: it must wait (at 上限, no runner to give way to).
  */
-export const autoRunner = (sc: Pick<ServerContext, "settings" | "db" | "adapterMap">, decided: RunnerId): { runner: RunnerId; note?: string; deferUntil?: number; deferNote?: string } => {
+export const autoRunner = (sc: Pick<ServerContext, "settings" | "db" | "adapterMap">, decided: RunnerId): { runner: RunnerId; note?: string; held?: FallbackFrom; deferUntil?: number; deferNote?: string } => {
   const now = Date.now();
   const r = fallbackRunner(decided, sc.settings().autoStart, (x) => sc.db.quotaFor(x), (x) => sc.adapterMap.has(x), now);
   // no way round the limit: the Task is made without starting and starts when the window resets
-  if (r.held) return { runner: r.runner, deferUntil: r.held.resetsAt + RESUME_MARGIN_MS, deferNote: deferNote(r.held, now) };
+  if (r.held) return { runner: r.runner, held: r.held, deferUntil: r.held.resetsAt + RESUME_MARGIN_MS, deferNote: deferNote(r.held, now) };
   return r.from ? { runner: r.runner, note: fallbackNote(r.runner, r.from, now) } : { runner: r.runner };
+};
+
+/**
+ * Why an action the backlog queue or バックログを進める would start does not start now: `autoRunner` says to wait, as it
+ * does for a button's Task (which is made and held). "" = it may start.
+ */
+export const usageHeld = (sc: Pick<ServerContext, "settings" | "decidedRunner" | "autoRunner">, action: BacklogAction): string => {
+  const decided = sc.decidedRunner(action);
+  const held = decided ? sc.autoRunner(decided).held : undefined;
+  if (!held) return "";
+  const percent = (n: number) => `${Math.round(n * 100)}%`;
+  return `${held.runner} の使用量 ${held.window} が ${percent(held.utilization)}（上限 ${percent(sc.settings().autoStart.usageLimit)}）: ${fmtTime(held.resetsAt, Date.now())} に戻るまで始めない`;
 };
 
 /**
@@ -158,9 +170,17 @@ export const activeStageTask = (sc: Pick<ServerContext, "db">, workspaceId: stri
 export const autoHeldOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: BacklogItem, action: BacklogAction): { previousTaskId: string } | null => readAutoHeld(sc.db, ws.id, item, action);
 
 /**
+ * A Task of an operation that opens no PR, by the mark issue-workflow gives it: `PR なし` in the title, or in the body right after
+ * `、` `。` `（` and not going on with `で` or `に`. The words alone are not enough: a Task that does open a PR writes them in a
+ * sentence too (`PR なしで上書きできる`).
+ */
+const isNoPrTask = (issue: { title: string; body: string }): boolean => issue.title.includes("PR なし") || /[、。（]PR なし(?![でに])/.test(issue.body);
+
+/**
  * The one Task a start under the drive process (p4-drive) names, or why the PBI cannot be driven. The start button's route and the
  * alternation of `alternateDrive` (startStage) both come here, so the same PBI gets the same answer. A workspace whose PR the app
  * cannot carry (no GitHub origin, or its changes are the app's own: `changesInApp`) and a PBI that does not have exactly one listed Task are refused.
+ * So is one whose Task opens no PR (`isNoPrTask`): with no PR the daemon's drive never begins, and nobody closes the PBI.
  */
 export const driveTaskOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: BacklogItem): { task: number } | { why: string; status: 409 } => {
   // the drive asks a PR's local CI and merge verdict by number: a workspace with no GitHub origin (another repository), or whose
@@ -173,6 +193,8 @@ export const driveTaskOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: 
   const count = subs.length + (detail?.waitingSubIssues.length ?? 0);
   if (item.type !== "pbi" || count !== 1) return { why: `進行型で始められるのは Task が 1 件の PBI だけです（#${item.number} は Task ${count} 件）`, status: 409 };
   if (subs.length !== 1) return { why: `#${item.number} の Task がまだ一覧に載っていません（載ってから始めてください）`, status: 409 };
+  const only = readStoredIssue(sc.db, ws, subs[0]!)?.issue;
+  if (only && isNoPrTask(only)) return { why: `進行型で始められるのは PR を出す Task の PBI だけです（#${subs[0]} は PR なしの運用 Task）`, status: 409 };
   return { task: subs[0]! };
 };
 

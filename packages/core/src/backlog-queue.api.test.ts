@@ -8,6 +8,7 @@ import { MAX_RUNNERS } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { saveQueue } from "./backlog-queue.ts";
+import { fmtTime } from "./ratelimit.ts";
 import { resumeDepends } from "./depends-resume.ts";
 import { createStoredIssue } from "./backlog-edit.ts";
 import { sendGithubOperations } from "./backlog-send.ts";
@@ -864,3 +865,46 @@ test("queueCreated: an import that finds on-hold gone from an Issue the app made
   expect(stored.issue.labels).not.toContain("on-hold");
   expect((await getQueue(base)).items).toEqual([]);
 }, 30_000);
+
+/** Claude (the decided runner) and codex, both holding; the queue has PBI 304 alone. */
+async function queuedWithTwo(autoStart: { usageLimit: number; fallback?: string[] }) {
+  const claude = holdingClaude();
+  const codex = holdingClaude();
+  const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
+  closeTried();
+  core!.db.setSetting("settings", { autoStart });
+  saveQueue(core!.db, { items: queueOf(304) });
+  return base;
+}
+
+test("one usage limit: below it, with no runner to give way to, the queue starts on the decided runner", async () => {
+  const base = await queuedWithTwo({ usageLimit: 0.99 });
+  core!.db.upsertQuota("claude", "five_hour", 0.95, Math.floor(Date.now() / 1000) + 3600);
+  await putQueue(base, { enabled: true });
+  await until(() => startedTasks().length > 0);
+  expect(startedTasks().map((t) => [t.title.split(":")[0], t.runner, t.resumeReason])).toEqual([["#304 実装", "claude", null]]);
+});
+
+test("one usage limit: at it, the queue starts on the fallback order's next runner", async () => {
+  const base = await queuedWithTwo({ usageLimit: 0.8, fallback: ["codex"] });
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  core!.db.upsertQuota("claude", "five_hour", 0.85, later);
+  core!.db.upsertQuota("codex", "five_hour", 0.1, later);
+  await putQueue(base, { enabled: true });
+  await until(() => startedTasks().length > 0);
+  expect(startedTasks().map((t) => [t.title.split(":")[0], t.runner, t.resumeReason])).toEqual([["#304 実装", "codex", null]]);
+});
+
+test("one usage limit: at it with no runner to give way to, the queue starts nothing and says when it is back, and starts after that", async () => {
+  const base = await queuedWithTwo({ usageLimit: 0.99 });
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  core!.db.upsertQuota("claude", "five_hour", 0.99, later);
+  await putQueue(base, { enabled: true });
+  await until(async () => (await getQueue(base)).lastNote !== null);
+  expect((await getQueue(base)).lastNote).toBe(`claude の使用量 five_hour が 99%（上限 99%）: ${fmtTime(later * 1000, Date.now())} に戻るまで始めない`);
+  expect(startedTasks()).toEqual([]);
+  core!.db.upsertQuota("claude", "five_hour", 0.99, Math.floor(Date.now() / 1000) - 60);
+  await putQueue(base, { enabled: true });
+  await until(() => startedTasks().length > 0);
+  expect(startedTasks().map((t) => [t.title.split(":")[0], t.runner])).toEqual([["#304 実装", "claude"]]);
+});

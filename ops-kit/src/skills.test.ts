@@ -720,9 +720,10 @@ test("skills: the five delivery skills say what a workspace without a remote doe
   expect(read("pbi-complete")).toContain("<ローカル CI> --change <変更>");
   expect(read("pbi-complete")).toContain("を回し直してから判定する");
   // the examples carry no Phase or Milestone; a repository that uses Phase is pointed to the kit fixture once, in issue-workflow
-  for (const name of ["request-to-backlog", "pbi-to-tasks"]) expect(read(name)).toContain("ops-kit backlog triage <num> <P0-P3>");
+  expect(read("request-to-backlog")).toContain("ops-kit backlog triage <num> <P0-P3>");
+  expect(read("pbi-to-tasks")).toContain("ops-kit backlog triage <num> <P0-P3> \"\" <PBI番号> Backlog");
   for (const name of ["issue-workflow", "request-to-backlog", "pbi-to-tasks"]) expect(read(name)).not.toContain("<area> <kind>");
-  expect(read("issue-workflow")).toContain("例: ops-kit backlog triage 56 P1 \"\" \"In review\"");
+  expect(read("issue-workflow")).toContain("例: ops-kit backlog triage 56 P1 \"\" \"\" \"In review\"");
   for (const name of ["issue-workflow", "request-to-backlog", "pbi-to-tasks", "pbi-complete"]) expect(read(name)).not.toMatch(/Phase N|--milestone/);
   expect(read("issue-workflow")).toContain("（形はキットの `ops-kit/fixtures/config-with-phase.json`）");
   for (const name of ["request-to-backlog", "pbi-to-tasks", "pbi-complete"]) expect(read(name)).not.toMatch(/Phase|Milestone/);
@@ -768,7 +769,11 @@ test("skills: a 利用者確認 line checked by answering decisions names them a
 test("skills: task-to-pr: a change greps the other places that say the same fact and fixes them in the same PR", () => {
   const skill = readFileSync(join(skills, "task-to-pr", "SKILL.md"), "utf8");
   const rules = skill.slice(skill.indexOf("### 3. 実装の規律"), skill.indexOf("### 4. テスト"));
-  expect(rules).toContain("同じ事実を書いているほかの文書・スキル・コード内コメントを `grep -rn` し、食い違うものは同じ PR で直す");
+  const grep = rules.split("\n").find((line) => line.includes("`grep -rn`")) ?? "";
+  // the search words are the ones before the change: text that restates the old behaviour does not carry the new names
+  expect(grep).toContain("変える前の語");
+  expect(grep).toContain("画面の語");
+  expect(grep).toContain("同じ事実を書く文書・スキル・コード内コメントを `grep -rn` し、食い違いは同じ PR で直す");
   expect(rules).toContain("ただし設計文書の実装の説明の段落は直さず消す（`issue-workflow` の「設計文書に書くもの」）");
   expect(rules).toContain("直さず残すものは「変えなかったこと」に書く");
 });
@@ -786,6 +791,11 @@ test("skills: the design-document rule is defined once, in issue-workflow, and t
   const review = readFileSync(join(skills, "cross-runner-review", "SKILL.md"), "utf8");
   expect(review).toContain("(`issue-workflow`, 設計文書に書くもの) and now disagrees with it: `[nit]`, the paragraph is deleted.");
   expect(review).toContain("設計文書の実装の説明の段落は、拠れるルールに数えない（`issue-workflow` の「設計文書に書くもの」）");
+  // in a public design document numbers and history are kept to the conclusion and its grounds, and the measurements stay in the Issue; procedures, rules and outside behaviour stay
+  const section = issueWorkflow.split("\n### 設計文書に書くもの\n")[1]!.split("\n### ")[0]!;
+  expect(section).toContain("公開に出す設計文書では、数字と経緯は結論と根拠の要点にとどめ、計測の期間・件数・日付つきの経緯・自分の環境の記録は Issue（PBI の背景・決定ログ）に置く");
+  expect(section).toContain("受け入れ条件・Task の手順も、公開する文書にそれらを求めない");
+  expect(section).toContain("手順・決まり・外部製品の挙動は公開の文書にも書く");
   const kitRoot = join(import.meta.dir, "..");
   const dodRule = "今の挙動を言い直すだけの行は作らない（`issue-workflow` の「設計文書に書くもの」）";
   expect(issueWorkflow).toContain("触る doc のファイルと書く背景・手順を名指ししたときだけ（`### 設計文書に書くもの`）");

@@ -100,7 +100,8 @@ describe("migration: the runner / model / effort of every job moves into setting
       expect(s.autoStart.byKind.fix).toEqual({ permissionMode: "plan", budgetUsd: 4, shadow: "codex" });
       expect(s.autoStart.byKind.request).toBeUndefined(); // a kind whose row held only a choice has no row left
       expect(s.autoStart.byKind["to-pbi"]).toEqual({ permissionMode: "plan", budgetUsd: 3 }); // a kind with no runner of its own: its unused model and effort are dropped
-      expect(s.autoStart).toMatchObject({ fallback: ["claude"], fallbackAt: 0.7 });
+      // a usage limit saved in an old field is at least what the other one shipped with (0.8)
+      expect(s.autoStart).toMatchObject({ fallback: ["claude"], usageLimit: 0.8 });
       expect(s.judge).toMatchObject({ enabled: false, recapChars: 5000, skillChars: 10_000 });
       expect(s.judgeAndChoice).toEqual({ judgeTimeoutMs: 30_000, workspaceChoiceTimeoutMs: 45_000 });
       expect(s.routing.llm).toEqual({ enabled: true, timeoutMs: 9000 });

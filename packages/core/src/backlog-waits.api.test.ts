@@ -242,15 +242,16 @@ describe("resume when waits clear", () => {
       expect(implementing307()).toHaveLength(0);
       await core!.stop(); core = undefined; rmSync(home!, { recursive: true, force: true });
     }
-    // usage at backlogQuotaLimit or more and a stage Task running: one at a time, though the slot has room
+    // usage at the usage limit: nothing starts, though the slot has room
     {
       const { claude, states, base, id } = await waitingOn778();
-      core!.db.upsertQuota("claude", "five_hour", 0.85, Math.floor(Date.now() / 1000) + 3600); // over the backlog limit, under fallbackAt (at it the start is held)
-      await sweepAll(base, { implement: 2, plan: 0 });
+      await sweepAll(base, { implement: 3, plan: 0 });
       expect((await runSchedule(base, id)).status).toBe(201);
-      expect(claude.starts).toHaveLength(1);
+      const firing = claude.starts.length;
+      expect(firing).toBeLessThan(3);
+      core!.db.upsertQuota("claude", "five_hour", 0.95, Math.floor(Date.now() / 1000) + 3600);
       await merge778(base, states);
-      expect(claude.starts).toHaveLength(1);
+      expect(claude.starts).toHaveLength(firing);
       expect(implementing307()).toHaveLength(0);
       await core!.stop(); core = undefined; rmSync(home!, { recursive: true, force: true });
     }

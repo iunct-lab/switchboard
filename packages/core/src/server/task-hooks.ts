@@ -2,7 +2,7 @@ import { otherMachineOf } from "../machine.ts";
 import { githubRepoOfRemote } from "../claude-cloud.ts";
 import { capSnapshot, collectTaskDiff, mergeSnapshot, WRITE_TOOLS } from "../taskdiff.ts";
 import { API, OWNER, changeRepoOf, grantHeadKey, parseMergeGrants, type GrantHeads, type MergeGrant } from "../merge-grants.ts";
-import { ownReposOf, readyConsent } from "./merge-consent.ts";
+import { ownReposOf, readyConsent, waitForConsentRead } from "./merge-consent.ts";
 import { changeSourceOf } from "../backlog-gh.ts";
 import { branchTip } from "../backlog-local.ts";
 import { readStoredIssue } from "../backlog-stored.ts";
@@ -224,6 +224,31 @@ export const grantRecorder = (sc: GrantContext, taskId: string, text: string, fr
       if (head) sc.db.recordMergeGrant({ ...r, head }, at);
     }
   };
+};
+
+/**
+ * What a send of the Task `from` carries of the person's permission to `task`: null = `text` holds no grant sentence;
+ * `record` writes the rows, to be called once the text is handed over; `refused` = a sentence the person did not give in
+ * `from`'s conversation, so nothing of the send goes on. The key is the app's own record of the person's grant to `from`
+ * for the same PR (`lastOwnerGrant`), never the words `from` sent. The record keeps the head and the time the person
+ * allowed: the PR is not read again.
+ */
+export const relayedGrants = async (sc: Pick<ServerContext, "db" | "originRepoOf" | "settings" | "pendingConsent">, from: string, task: Task, text: string): Promise<{ refused: string } | { record: () => void } | null> => {
+  const grants = parseMergeGrants(text);
+  if (!grants.length) return null;
+  // the person's words to the sender may still be being read
+  await waitForConsentRead(sc, from);
+  const own = ownGrantRepos(sc, task.workspaceId ? { id: task.workspaceId } : null, task.cwd);
+  const carried = grants.map((g) => ({
+    g,
+    rows: grantRepos(g, () => own, task.workspaceId).flatMap((repo) => {
+      const kept = sc.db.lastOwnerGrant(from, repo, g.kind, g.target, true);
+      return kept ? [{ row: { taskId: task.id, repo, kind: g.kind, target: g.target, by: OWNER, source: `task:${from}`, head: kept.head }, at: kept.at }] : [];
+    }),
+  }));
+  const missing = carried.filter((c) => !c.rows.length).map(({ g }) => `${g.repo ? `${g.repo} の ` : ""}${g.change ? `変更 L${g.target} をマージ` : `PR #${g.target} を${g.kind === "merge" ? "判定の外で" : ""}マージ`}`);
+  if (missing.length) return { refused: `Task ${from} の会話に、利用者が出した許可の記録がありません（${missing.join("、")}）。何も届けていません。利用者がその会話に許可の文を書いた後で送り直してください` };
+  return { record: () => carried.forEach((c) => c.rows.forEach(({ row, at }) => sc.db.recordMergeGrant(row, at))) };
 };
 
 /**

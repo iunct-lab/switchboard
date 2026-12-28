@@ -1,8 +1,10 @@
 // test-reads: apps/web/src/i18n/
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
+import { backlog } from "./i18n/backlog.ts";
 import { common } from "./i18n/common.ts";
 import { home } from "./i18n/home.ts";
+import { settings } from "./i18n/settings.ts";
 import { RAIL_FACETS } from "./railFilter.ts";
 import { browserLang, LANG_KEY, missingText, readLang, t, type Msg } from "./i18n.ts";
 
@@ -22,6 +24,11 @@ describe("dictionaries", () => {
     const dicts = await allDicts();
     expect(Object.keys(dicts).length).toBeGreaterThan(0);
     expect(missingText(dicts)).toEqual([]);
+  });
+
+  test("the schedule descriptions name the usage limit by its label on the settings screen", () => {
+    for (const lang of ["ja", "en"] as const)
+      for (const hint of [backlog.backlogNextHint, backlog.insightsAfter]) expect(hint[lang]).toContain(settings.usageLimit[lang]);
   });
 
   test("missingText names an empty side and placeholders that differ", () => {

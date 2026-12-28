@@ -22,7 +22,7 @@ describe("core daemon", () => {
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
       // a row with only the auto-start choices saved: a common choice and a kind of its own
-      c.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", model: "gpt-6-luna", effort: "" }, "kind:request": { runner: "claude", model: "claude-opus-5-5", effort: "high" }, completeTask: { model: "claude-sonnet-5-5" } }, { autoStart: { ...Settings.parse({}).autoStart, fallbackAt: 1 } }));
+      c.db.setSetting("settings", choiceSettings({ autoStart: { runner: "codex", model: "gpt-6-luna", effort: "" }, "kind:request": { runner: "claude", model: "claude-opus-5-5", effort: "high" }, completeTask: { model: "claude-sonnet-5-5" } }, { autoStart: { ...Settings.parse({}).autoStart, usageLimit: 1 } }));
       const t = await fetch(`${b}/api/feedback`, { method: "POST", body: JSON.stringify({ text: "要望" }) }).then(j);
       await waitFor(async () => claudeStarts.some((s) => s.persistSession !== false));
       expect(t.runner).toBe("claude");

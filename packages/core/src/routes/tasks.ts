@@ -32,7 +32,7 @@ export function afterSeq(raw: string | null): number {
 }
 
 /** The routes under /api/tasks. */
-export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "readModel" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings">): Routes {
+export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "readModel" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "relayedGrants" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings">): Routes {
   /** Under `<home>/releases` (the link the meta workspace is at, and every release directory), followed through links. */
   // the situation from the whole record, with the stored summary and the tool calls it has not read
   const overviewNow = (t: Task): TaskOverview => {
@@ -316,11 +316,11 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           const why = sc.attachments.check(attachmentIds);
           if (why) return sc.bad(why.message, why.status);
         }
-        // another Task's words (`from`) reach the runner under a line that says so, and a grant sentence in them is not the person's.
+        // another Task's words (`from`) reach the runner under a line that says so. A grant sentence in them goes on only when
+        // the app holds the person's own grant of it to that Task (`relayedGrants`); else nothing of the send does.
         // Without `from` the daemon cannot tell who sent the text (on loopback a Task reaches this route as the person does):
         // a grant sentence is recorded as the person's only when the request looks like the web UI's, as a bare call's
         // otherwise — a help against a forgotten `from` and a relayed text, not a boundary (merge-grants.ts)
-        const text = from ? `（Task ${from} からの返信）\n\n${parsed.data.text}` : parsed.data.text;
         try {
           sc.catchUpWithShadow(String(req.params.id)); // a terminal turn that just finished goes in before this one
           // the order: ask early whether the reply can go (`checkSend`), read the source of a grant sentence and its heads (what is
@@ -330,11 +330,21 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           // the check in front of `gh` does not pass for it, and what it grants is still what stood when it came in
           await sc.tasks.checkSend(String(req.params.id));
           const source = await sc.grantSource(req, srv, from);
-          // the person's reply from the screen is the signal a login may show its code on (a reply that names a sending Task is not)
+          // the person's reply from the screen is the signal a login may show its code on (a reply that names a sending Task is not one: it only hands on the signal its sender holds, below)
           if (source.via === "screen") sc.deviceAuths.arm(String(req.params.id));
           const task = sc.db.getTask(String(req.params.id));
+          const relayed = from && task ? await sc.relayedGrants(from, task, parsed.data.text) : null;
+          if (relayed && "refused" in relayed) return sc.bad(relayed.refused, 409);
+          const text = from ? `（Task ${from} からの返信）${relayed ? `（マージの許可は、利用者が Task ${from} の会話で出した記録とアプリが照合しました）` : ""}\n\n${parsed.data.text}` : parsed.data.text;
           const heads = task && !from && source.via === "screen" ? await sc.taskGrantHeads(task, parsed.data.text) : {};
-          const record = sc.grantRecorder(String(req.params.id), parsed.data.text, { ...source, heads });
+          const noted = relayed ? relayed.record : sc.grantRecorder(String(req.params.id), parsed.data.text, { ...source, heads });
+          // the sender's signal goes on with its words, for the time it has left
+          const record = from
+            ? () => {
+                noted();
+                sc.deviceAuths.armFrom(from, String(req.params.id));
+              }
+            : noted;
           // another Task's reply is no person's answer: it marks none of this Task's stops answered, and the runner is told it is not the person's
           return sc.json(await sc.tasks.send(String(req.params.id), text, { attachmentIds, ...(from ? { answers: () => false, sender: "task" as const } : {}), sent: record }));
         } catch (e) {

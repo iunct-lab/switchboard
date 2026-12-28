@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { importing } from "../fixtures/github-import.ts";
-import type { Backlog, BacklogItem, RunnerAdapter, StartOptions, Task } from "@switchboard/protocol";
+import { Settings, type Backlog, type BacklogItem, type RunnerAdapter, type StartOptions, type Task } from "@switchboard/protocol";
 import { choicePatch } from "@switchboard/protocol";
 import { type CoreServer } from "./server.ts";
 import { RESUME_MARGIN_MS } from "./ratelimit.ts";
@@ -409,13 +409,13 @@ describe("complete task model: the chosen id goes to the CLI as a subagent defin
     }
   });
 
-  test("a resume on claude keeps the definition while claude's usage is over fallbackAt (the fallback picks the runner of a new start, not of a running Task)", async () => {
+  test("a resume on claude keeps the definition while claude's usage is over the usage limit (the fallback picks the runner of a new start, not of a running Task)", async () => {
     const id = "jp.anthropic.claude-sonnet-5-5";
     const claude = { starts: [] as StartOptions[] };
     const codex: RunnerAdapter = { id: "codex", detect: async () => ({ available: true }), start() { throw new Error("no runs"); } };
     const base = await boot(fakeGh().gh, [fakeAdapter(quick, { lingers: true, starts: claude.starts }), codex]);
     await choose(base, id);
-    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { fallback: ["claude", "codex"], fallbackAt: 0.9 } }) })).status).toBe(200);
+    expect((await fetch(`${base}/api/settings`, { method: "PATCH", body: JSON.stringify({ autoStart: { fallback: ["claude", "codex"], usageLimit: 0.9 } }) })).status).toBe(200);
     const t = (await (await start(base, 305, { action: "complete" })).json()) as Task;
     for (let i = 0; !claude.starts.length && i < 100; i++) await Bun.sleep(10);
     expect(agentsOf(claude.starts[0]!)!["task-implementer"]!.model).toBe(id);
@@ -1160,6 +1160,14 @@ describe("p4-drive: the start button's 進行型", () => {
     };
   };
 
+  /** PBI 304 whose only Task is an operation that opens no PR, marked in the body only. */
+  const noPrByBody = () => boot(overlapReadyGh({ 304: "src/a.ts", 309: "src/b.ts", 310: "src/c.ts" }, { 304: "設定を上書きする（運用作業、PR なし）" }), holdingClaude().adapter);
+  /** The same, marked in the title only. The fake import names every Task `Task <number>`, so the title is changed on its answer. */
+  const noPrByTitle = () => boot(oneTask(), holdingClaude().adapter, {}, undefined, (inner) => async (args, cwd) => {
+    const r = await inner(args, cwd);
+    return { ...r, stdout: r.stdout.replaceAll(`"title":"Task 3041"`, `"title":"Task: 設定を上書きする（PR なし）"`) };
+  });
+
   test("a PBI with one Task starts under p4-drive: the provenance says so, the first prompt is the drive entry naming the Task", async () => {
     const claude = holdingClaude();
     const base = await boot(oneTask(), claude.adapter);
@@ -1183,6 +1191,23 @@ describe("p4-drive: the start button's 進行型", () => {
     expect(core!.db.listTasks()).toHaveLength(0);
     // the same PBI still starts by the pipeline
     expect((await start(base, 304, { action: "complete" })).status).toBe(201);
+  });
+
+  test.each([["body", noPrByBody], ["title", noPrByTitle]] as const)("a PBI whose only Task is marked PR なし in the %s is refused with 409 and why, no Task is made, and the pipeline starts it", async (_, booted) => {
+    const base = await booted();
+    const r = await start(base, 304, { action: "complete", process: "p4-drive" });
+    expect(r.status).toBe(409);
+    expect(((await r.json()) as { error: string }).error).toBe("進行型で始められるのは PR を出す Task の PBI だけです（#3041 は PR なしの運用 Task）");
+    expect(core!.db.listTasks()).toHaveLength(0);
+    expect((await start(base, 304, { action: "complete" })).status).toBe(201);
+  });
+
+  test("a Task that only mentions PR なし inside a sentence still starts under p4-drive", async () => {
+    const base = await boot(overlapReadyGh({ 304: "src/a.ts", 309: "src/b.ts", 310: "src/c.ts" }, { 304: "設定は PR なしで上書きできる" }), holdingClaude().adapter);
+    const r = await start(base, 304, { action: "complete", process: "p4-drive" });
+    expect(r.status).toBe(201);
+    const task = await r.json() as Task;
+    expect(await fetch(`${base}/api/tasks/${task.id}/provenance`).then((x) => x.json())).toMatchObject({ process: { id: "p4-drive" } });
   });
 
   test("the 進行型 is for 実装 only", async () => {
@@ -1356,6 +1381,17 @@ describe("p4-drive: the start button's 進行型", () => {
       expect(await provenanceOf(base, ((await next.json()) as Task).id)).toMatchObject({ process: { id: "p4-drive" }, processReason: "設定で交互: p4-drive" });
     });
 
+    test("on: a PBI whose only Task opens no PR starts on the pipeline and is not counted in the turns", async () => {
+      const base = await noPrByBody();
+      expect((await setAlternate(base, true)).status).toBe(200);
+      const noPr = await start(base, 304, { action: "complete" });
+      expect(noPr.status).toBe(201);
+      expect(await provenanceOf(base, ((await noPr.json()) as Task).id)).toMatchObject({ process: { id: "p0-pipeline" }, processReason: "backlog stage complete" });
+      const next = await start(base, 309, { action: "complete" });
+      expect(next.status).toBe(201);
+      expect(await provenanceOf(base, ((await next.json()) as Task).id)).toMatchObject({ process: { id: "p4-drive" }, processReason: "設定で交互: p4-drive" });
+    });
+
     test("on: a workspace with no GitHub origin starts on the pipeline and is not counted in the turns", async () => {
       // lib has no origin, so it cannot be driven: no 409, the pipeline, and the next drivable PBI is the first p4-drive
       const { base, ids } = await threeWorkspaces(holdingClaude().adapter, undefined, oneTask());
@@ -1396,4 +1432,22 @@ test("start: a request with PBIs takes no stage without an answer left to carry 
   const started = await start(base, 301, { action: "to-pbi" });
   expect(started.status).toBe(201);
   expect(await started.json()).toMatchObject({ stage: { issue: 301, action: "to-pbi" } });
+});
+
+test("one usage limit: a stage button starts on the decided runner below it, on the order's next one at it, and is held to the reset with none to give way to", async () => {
+  const claude = holdingClaude();
+  const codex = holdingClaude();
+  const base = await boot(fakeGh().gh, [claude.adapter, { ...codex.adapter, id: "codex" }]);
+  const resetSec = Math.floor(Date.now() / 1000) + 3600;
+  const press = async (issue: number, autoStart: { usageLimit: number; fallback?: "codex"[] }, used: number) => {
+    core!.db.setSetting("settings", choiceSettings({ autoStart: { runner: "claude", model: "claude-opus-5-5" } }, { autoStart: { ...Settings.parse({}).autoStart, ...autoStart } }));
+    core!.db.upsertQuota("claude", "five_hour", used, resetSec);
+    core!.db.upsertQuota("codex", "five_hour", 0.1, resetSec);
+    const r = await start(base, issue, { action: "complete" });
+    expect(r.status).toBe(201);
+    return (await r.json()) as Task;
+  };
+  expect(await press(304, { usageLimit: 0.99 }, 0.95)).toMatchObject({ runner: "claude", model: "claude-opus-5-5", resumeReason: null });
+  expect(await press(305, { usageLimit: 0.8, fallback: ["codex"] }, 0.85)).toMatchObject({ runner: "codex", resumeReason: null });
+  expect(await press(307, { usageLimit: 0.99 }, 0.99)).toMatchObject({ runner: "claude", resumeReason: "start", resumeAt: resetSec * 1000 + RESUME_MARGIN_MS });
 });

@@ -206,17 +206,17 @@ export interface FallbackFrom {
 
 /**
  * 上限のときの代わり: the runner a Task that starts by itself starts on. A runner is at its limit while one of its
- * windows is at `fallbackAt` or more and has not reset; a runner with no quota rows never is. When `runner` is,
+ * windows is at `usageLimit` or more and has not reset; a runner with no quota rows never is. When `runner` is,
  * the candidates are the order after it, then before it (from the head when it is not in the order); the first
  * installed one not at its limit wins, with `from` naming why. No such candidate (an empty order too) = `runner` as it
  * is, with `held` naming its window: the caller may hold the start until `held.resetsAt` instead of starting
  * (a stop on the limit is then the automatic resume's).
  */
-export function fallbackRunner(runner: RunnerId, cfg: { fallback: RunnerId[]; fallbackAt: number }, quotaFor: (r: RunnerId) => QuotaWindow[], installed: (r: RunnerId) => boolean, now: number): { runner: RunnerId; from?: FallbackFrom; held?: FallbackFrom } {
+export function fallbackRunner(runner: RunnerId, cfg: { fallback: RunnerId[]; usageLimit: number }, quotaFor: (r: RunnerId) => QuotaWindow[], installed: (r: RunnerId) => boolean, now: number): { runner: RunnerId; from?: FallbackFrom; held?: FallbackFrom } {
   const hot = (r: RunnerId) =>
     quotaFor(r)
       .map((w) => ({ ...w, resetsAt: w.resetsAt > 1e12 ? w.resetsAt : w.resetsAt * 1000 })) // Claude reports seconds
-      .find((w) => w.utilization >= cfg.fallbackAt && w.resetsAt > now);
+      .find((w) => w.utilization >= cfg.usageLimit && w.resetsAt > now);
   const at = hot(runner);
   if (!at) return { runner };
   const i = cfg.fallback.indexOf(runner);

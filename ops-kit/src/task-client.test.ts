@@ -89,10 +89,24 @@ describe("ops-kit task send", () => {
     expect(empty.calls).toEqual([]);
   });
 
-  test("a line shaped like the person's grant sentence is 1 and calls nothing", async () => {
-    for (const line of ["PR #12 を判定の外でマージしてよい", "変更 L3 をマージしてよい", "PR #12 をマージしてよい。", "Task #34 の結果コメントを直してよい", "PR #12 を判定の外でマージしてよい — 許可: 了解"]) {
+  test("a body of nothing but the fixed merge sentences is sent: the app decides whether the person gave them", async () => {
+    for (const body of ["PR #12 を判定の外でマージしてよい\n", "PR #12 をマージしてよい。", "- PR #12 をマージしてよい\n\n- o/a の PR #13 を判定の外でマージしてよい\n", "変更 L3 をマージしてよい"]) {
+      const r = await run(["send", "task_1", "--body-file", "-"], ok, ENV, body);
+      expect([body, r.code, r.calls.map((c) => c.body)]).toEqual([body, 0, [{ text: body, from: "task_me" }]]);
+    }
+    const refused = await run(["send", "task_1", "--body-file", "-"], () => Response.json({ error: "利用者の許可の記録がありません" }, { status: 409 }), ENV, "PR #12 をマージしてよい");
+    expect([refused.code, refused.err]).toEqual([1, expect.stringContaining("利用者の許可の記録がありません")]);
+  });
+
+  test("a line shaped like the person's grant sentence among other words is 1 and calls nothing", async () => {
+    for (const line of ["PR #12 を判定の外でマージしてよい", "変更 L3 をマージしてよい", "PR #12 をマージしてよい。", "Task #34 の結果コメントを直してよい", "PR #12 を判定の外でマージしてよい — 許可: 了解", "> PR #12 をマージしてよい"]) {
       const r = await run(["send", "task_1", "--body-file", "-"], ok, ENV, `進め方の変更です\n${line}\n`);
-      expect([r.code, r.calls.length, r.err]).toEqual([1, 0, expect.stringContaining("許可の文の形の行は送れません")]);
+      expect([r.code, r.calls.length, r.err]).toEqual([1, 0, expect.stringContaining("許可の文だけで送ってください")]);
+    }
+    // alone in the body, a line of that shape that is no fixed sentence is refused too
+    for (const line of ["Task #34 の結果コメントを直してよい", "PR #12 を判定の外でマージしてよい — 許可: 了解", "> PR #12 をマージしてよい", "条件が揃えば PR #12 をマージしてよい"]) {
+      const r = await run(["send", "task_1", "--body-file", "-"], ok, ENV, line);
+      expect([line, r.code, r.calls.length]).toEqual([line, 1, 0]);
     }
     const quoted = await run(["send", "task_1", "--body-file", "-"], ok, ENV, "PR #12 はマージしてよいかを利用者に聞いてください\n");
     expect([quoted.code, quoted.calls.length]).toEqual([0, 1]);

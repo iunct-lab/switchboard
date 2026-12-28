@@ -148,7 +148,7 @@ Task の完了条件に文書更新を加えるのは、触る doc のファイ�
 
 ### 設計文書に書くもの
 
-設計文書（リポジトリの記載が名指しする設計の文書。例: `docs/design/`）に書くのは、なぜそうしたか・測った数字・捨てた案・経緯・利用者の決定・コードから読めない外部製品の挙動・人やエージェントが従う手順と決まり。書かないのは、今のコードが何をするかの言い直し（関数名・定数・API の形・分岐の列挙）で、今の挙動はコードを読む。挙動を変えて食い違った実装の説明の段落は、直さずに消す（背景・手順の文は直す）。スキル・CLAUDE.md・工程のプロンプトは対象外。
+設計文書（リポジトリの記載が名指しする設計の文書。例: `docs/design/`）に書くのは、なぜそうしたか・測った数字・捨てた案・経緯・利用者の決定・コードから読めない外部製品の挙動・人やエージェントが従う手順と決まり。ただしリポジトリが公開に出す設計文書では、数字と経緯は結論と根拠の要点にとどめ、計測の期間・件数・日付つきの経緯・自分の環境の記録は Issue（PBI の背景・決定ログ）に置く（受け入れ条件・Task の手順も、公開する文書にそれらを求めない）。手順・決まり・外部製品の挙動は公開の文書にも書く。書かないのは、今のコードが何をするかの言い直し（関数名・定数・API の形・分岐の列挙）で、今の挙動はコードを読む。挙動を変えて食い違った実装の説明の段落は、直さずに消す（背景・手順の文は直す）。スキル・CLAUDE.md・工程のプロンプトは対象外。
 
 ### Task 本文（テンプレ: `.github/ISSUE_TEMPLATE/task.yml`）
 
@@ -344,9 +344,9 @@ ops-kit backlog comment <num> --body-file <書いたファイルの絶対パス>
 ops-kit task send <task-id> --body-file <書いたファイルの絶対パス>   # ほかの Task への返信
 <!-- end when -->
 ops-kit backlog set <num> Status Ready
-ops-kit backlog triage <num> <P0-P3> [<parent>] [<Status>]
+ops-kit backlog triage <num> <P0-P3> ["" <parent> <Status>]
 #   注意: triage は毎回 Priority と Status を上書きする（Status を省くと Backlog）。Status だけ変えたいときは set を使う
-#   親を飛ばすなら "" を渡す。例: ops-kit backlog triage 56 P1 "" "In review"
+#   親を飛ばすなら親の位置にも "" を渡す。例: ops-kit backlog triage 56 P1 "" "" "In review"
 ops-kit lint --fresh [--issue <PBI>]
 ```
 
