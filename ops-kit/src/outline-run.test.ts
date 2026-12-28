@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runOutlineCompare } from "./outline-compare.ts";
 import { appendRunnerUsage, buildOutline, type BuildOptions, runnerCommand, runOutlineBuild, runPrompt } from "./outline-run.ts";
 import type { UnitRun } from "./outline-facts.ts";
 
@@ -339,6 +340,10 @@ describe("outline build", () => {
     expect(claude).not.toContain("Write");
     const withModel = runnerCommand("claude", "/checkout", "/tmp/out.json", "sonnet-x").argv;
     expect(withModel[withModel.indexOf("--model") + 1]).toBe("sonnet-x");
+
+    // each call is a conversation of one turn, so claude is told to write its cache with the 5-minute lifetime
+    expect(runnerCommand("claude", "/checkout", "/tmp/out.json").env.FORCE_PROMPT_CACHING_5M).toBe("1");
+    expect(runnerCommand("codex", "/checkout", "/tmp/out.json").env).not.toHaveProperty("FORCE_PROMPT_CACHING_5M");
   });
 
   test("usage: codex's --json and claude's JSON output are asked for; each call's usage lines go to the usage file, its result's to the answer", async () => {
@@ -582,4 +587,165 @@ describe("outline build: the makers and the settings", () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+});
+
+describe("outline build --unit: only the named units", () => {
+  /** A fake runner that keeps every prompt it was given (grouping and links calls too). */
+  function recording(asked: string[], prompts: string[], fail?: string): UnitRun {
+    const inner = fakeRun(asked, ANSWERS, fail);
+    return (p) => {
+      prompts.push(p);
+      return inner(p);
+    };
+  }
+
+  test("only the named units are asked; no grouping or links call, no page and no result; outline compare reads the state", async () => {
+    const repo = makeRepo(FILES);
+    const base = mkdtempSync(join(tmpdir(), "outline-run.unit."));
+    try {
+      const asked: string[] = [];
+      const prompts: string[] = [];
+      const cap = io();
+      const state = join(base, "state");
+      const args = ["--repo", repo, "--ref", "HEAD", "--out", join(base, "page.html"), "--state", state, "--result", join(base, "result.json"), "--unit", "web.tsx", "--unit", "cli.ts"];
+      expect(await runOutlineBuild(args, cap.io, recording(asked, prompts))).toBe(0);
+      expect([...new Set(asked)].sort()).toEqual(["sections web.tsx", "writes cli.ts"]);
+      expect(prompts.length).toBe(asked.length);
+      expect(cap.out).toEqual(["outline: units only 2; no page written", "units new 2, resumed 0"]);
+      expect(readdirSync(base).sort()).toEqual(["state"]);
+      expect(existsSync(join(state, "page.json"))).toBe(false);
+      expect(JSON.parse(readFileSync(join(state, "run.json"), "utf8")).units).toEqual(["web.tsx", "cli.ts"]);
+      const compared = io();
+      expect(runOutlineCompare([state, state], compared.io)).toBe(0);
+      expect(compared.out.join("\n")).toContain("write\ta=2\tb=2");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a run of some units refuses --attach and --dups, and a name the skeleton does not have: exit 2 and nothing is asked", async () => {
+    const repo = makeRepo(FILES);
+    git(repo, "tag", "v1.0.0");
+    const base = mkdtempSync(join(tmpdir(), "outline-run.unit."));
+    try {
+      for (const [i, [extra, named]] of (
+        [
+          [["--unit", "web.tsx", "--attach"], "--attach"],
+          [["--unit", "web.tsx", "--dups"], "--dups"],
+          [["--unit", "web.tsx", "--unit", "nowhere.ts"], "nowhere.ts"],
+          [["--unit", "web.tsx", "--resume", join(base, "none")], "--resume"],
+        ] as const
+      ).entries()) {
+        const asked: string[] = [];
+        const cap = io();
+        const args = ["--repo", repo, "--ref", "v1.0.0", "--out", join(base, `p${i}.html`), "--state", join(base, `s${i}`), ...extra];
+        expect(await runOutlineBuild(args, cap.io, fakeRun(asked, ANSWERS))).toBe(2);
+        expect(cap.err.join("\n")).toContain(named);
+        expect(asked).toEqual([]);
+        expect(existsSync(join(base, `p${i}.html`))).toBe(false);
+        // the same state folder can be given again after the mistake is corrected
+        expect(existsSync(join(base, `s${i}`)) ? readdirSync(join(base, `s${i}`)) : []).toEqual([]);
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a resumed run of some units asks only the ones left and writes no page; it keeps no page.json of the stopped run and refuses --attach", async () => {
+    const repo = makeRepo(FILES);
+    git(repo, "tag", "v1.0.0");
+    const base = mkdtempSync(join(tmpdir(), "outline-run.unit."));
+    try {
+      const s1 = join(base, "s1");
+      const first = io();
+      const args = ["--repo", repo, "--ref", "v1.0.0", "--out", join(base, "p1.html"), "--state", s1, "--unit", "web.tsx", "--unit", "cli.ts"];
+      expect(await runOutlineBuild(args, first.io, fakeRun([], ANSWERS, "web.tsx"))).toBe(1);
+      expect(first.err.join("\n")).toContain("failed web.tsx (sections)");
+      writeFileSync(join(s1, "page.json"), "{}");
+
+      for (const flag of ["--attach", "--dups"]) {
+        const asked: string[] = [];
+        expect(await runOutlineBuild(["--repo", repo, "--out", join(base, "p2.html"), "--state", join(base, `s${flag}`), "--resume", s1, flag], io().io, fakeRun(asked, ANSWERS))).toBe(2);
+        expect(asked).toEqual([]);
+      }
+
+      const asked: string[] = [];
+      const cap = io();
+      const s3 = join(base, "s3");
+      expect(await runOutlineBuild(["--repo", repo, "--out", join(base, "p3.html"), "--state", s3, "--resume", s1], cap.io, fakeRun(asked, ANSWERS))).toBe(0);
+      expect(asked).toEqual(["sections web.tsx", "sections web.tsx"]);
+      expect(cap.out).toEqual(["outline: units only 2; no page written", "units new 1, resumed 1"]);
+      expect(existsSync(join(base, "p3.html"))).toBe(false);
+      expect(existsSync(join(s3, "page.json"))).toBe(false);
+      expect(JSON.parse(readFileSync(join(s3, "run.json"), "utf8")).units).toEqual(["web.tsx", "cli.ts"]);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("outline render --state: the page of a finished run again", () => {
+  const redraw = (env: Record<string, string | undefined>, ...args: string[]) => {
+    const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "cli.ts"), "outline", "render", ...args], { env, stdout: "pipe", stderr: "pipe" });
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+  };
+
+  test("the same bytes as the build's page, with no runner call; a state with no page.json, or one that cannot be read, is exit 2", async () => {
+    const repo = makeRepo({
+      ...FILES,
+      "ops.config.json": JSON.stringify({ outline: { skeleton: ["cat", "skeleton.json"], architecture: "diagram.html" } }),
+      "diagram.html": "<svg><title>the diagram</title></svg>",
+    });
+    const base = mkdtempSync(join(tmpdir(), "outline-run.redraw."));
+    // a runner that leaves a mark when it is called
+    const bin = join(base, "bin");
+    mkdirSync(bin);
+    for (const name of ["claude", "codex"]) {
+      writeFileSync(join(bin, name), `#!/bin/sh\ntouch "${base}/runner-called"\nexit 1\n`);
+      chmodSync(join(bin, name), 0o755);
+    }
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+    try {
+      const state = join(base, "state");
+      const out = join(base, "page.html");
+      let calls = 0;
+      // an empty label is an answer the build takes, so the redraw takes it too
+      const unnamed = { "settings.ts": [{ ...(ANSWERS.settings!["settings.ts"]![0] as object), label: "" }] };
+      const inner = fakeRun([], { ...ANSWERS, settings: unnamed });
+      const r = await buildOutline(
+        opts(repo, state, out, (p) => {
+          calls++;
+          return inner(p);
+        }),
+      );
+      expect(r.ok).toBe(true);
+      const built = readFileSync(out);
+      for (const part of ["the diagram", "作る者: 人の操作", "file の出力", "まとめを聞いた範囲: Command", "割れて確かめた数"]) expect(built.toString()).toContain(part);
+      const after = calls;
+      // the repository moves on: the redraw draws the version of the run
+      commitFiles(repo, { "skeleton.json": SKELETON.replace("Test: overview", "Changed") });
+
+      const again = redraw(env, "--state", state, "--out", join(base, "again.html"), "--repo", repo);
+      expect(again.err).toBe("");
+      expect(again.code).toBe(0);
+      expect(Buffer.compare(readFileSync(join(base, "again.html")), built)).toBe(0);
+      expect(calls).toBe(after);
+      expect(existsSync(join(base, "runner-called"))).toBe(false);
+
+      for (const text of [undefined, "{", "{}"]) {
+        rmSync(join(state, "page.json"), { force: true });
+        if (text !== undefined) writeFileSync(join(state, "page.json"), text);
+        const refused = redraw(env, "--state", state, "--out", join(base, "no.html"), "--repo", repo);
+        expect(refused.code).toBe(2);
+        expect(refused.err).toContain(join(state, "page.json"));
+        expect(existsSync(join(base, "no.html"))).toBe(false);
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

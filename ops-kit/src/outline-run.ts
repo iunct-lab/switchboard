@@ -9,6 +9,9 @@
  * group and duplicate again, and reads nothing of an earlier build, except when it resumes a stopped run (`--resume`): then the
  * answers of that run (the same sha, its `run.json`) are copied, and a unit whose answer is of its current instructions is not
  * asked again (the group, links and duplicate checks are asked again).
+ *
+ * A build of named units (`--unit`) asks only those and writes no page. A build of the page keeps what the page is drawn from in
+ * `<state>/page.json`, so `outline render --state` draws the same page again without a runner.
  */
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,7 +57,8 @@ export function runnerCommand(runner: Reviewer, cwd: string, outFile: string, mo
   }
   // `--tools` is what the session has at all (not only what it may run without asking), and `dontAsk` refuses anything
   // else, so neither the user's nor the checkout's settings can widen it.
-  return { argv: ["claude", "-p", "--output-format", "json", ...(model ? ["--model", model] : []), "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", ...iso.args], env: isolationEnv(runner) };
+  // FORCE_PROMPT_CACHING_5M: the conversation is one turn, so it does not pay the price of a 1-hour cache write.
+  return { argv: ["claude", "-p", "--output-format", "json", ...(model ? ["--model", model] : []), "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", ...iso.args], env: { ...isolationEnv(runner), FORCE_PROMPT_CACHING_5M: "1" } };
 }
 
 /**
@@ -138,26 +142,37 @@ export function runnerRun(runner: Reviewer, cwd: string, model?: string, usage?:
   };
 }
 
-/** `--resume` names a state folder that cannot be continued (no `run.json`, or another version). */
-export class ResumeRefused extends Error {}
+/** A build that is refused as a misuse: a state folder that cannot be continued, or options that do not go together. */
+export class BuildRefused extends Error {}
 
-const RunFile = z.object({ ref: z.string(), sha: z.string() });
+/** `units` is there only for a run of some units (`--unit`). */
+const RunFile = z.object({ ref: z.string(), sha: z.string(), units: z.array(z.string()).optional() });
 
-/** The `run.json` of a state folder: the ref and sha its build ran with. */
+/** The `run.json` of a state folder: the ref and sha its build ran with, and the units it was limited to. */
 export function readRunFile(stateDir: string): z.infer<typeof RunFile> {
   const file = join(stateDir, "run.json");
   let saved: z.infer<typeof RunFile> | undefined;
   try {
     saved = RunFile.parse(JSON.parse(readFileSync(file, "utf8")));
   } catch {
-    throw new ResumeRefused(`--resume: ${file} が無い、または読めない（止まった回の state フォルダを渡す）`);
+    throw new BuildRefused(`--resume: ${file} が無い、または読めない（止まった回の state フォルダを渡す）`);
   }
   return saved;
 }
 
+/** What the page of a finished build is drawn from, besides the sources of its version (`<state>/page.json`). */
+const PageFile = z.object({
+  at: z.string(),
+  sha: z.string(),
+  stats: z.object({ units: z.number(), disputed: z.number(), verifiedNo: z.number(), rejectedQuotes: z.number(), groups: z.array(z.string()) }),
+  // the build's own counts, taken as they were written: a check stricter than the build's would refuse a page it drew
+  counts: z.array(z.custom<OutlineCount>((v) => typeof v === "object" && v !== null)),
+});
+type PageFile = z.infer<typeof PageFile>;
+
 /** A resumed build continues only a run of the same sha as this build (the answers of another version are not used). */
 function checkSameRun(saved: z.infer<typeof RunFile>, sha: string, stateDir: string): void {
-  if (saved.sha !== sha) throw new ResumeRefused(`--resume: ${stateDir} の版（sha）が今の回と違う。続けられない`);
+  if (saved.sha !== sha) throw new BuildRefused(`--resume: ${stateDir} の版（sha）が今の回と違う。続けられない`);
 }
 
 export type BuildOptions = {
@@ -177,6 +192,11 @@ export type BuildOptions = {
    * `stateDir` (the source is not changed), and a unit answered there with its current instructions is not asked again.
    */
   resumeFrom?: string;
+  /**
+   * Asks only the units of these files (of the skeleton) and writes no page. A resumed build takes the files of the stopped run,
+   * so it is not given with `resumeFrom`.
+   */
+  units?: string[];
   out: string;
   /** Where each runner call's usage is added (`appendRunnerUsage`); omitted, nothing is written (a run from a terminal). */
   usage?: string;
@@ -192,7 +212,8 @@ export type BuildOptions = {
 };
 
 export type BuildResult =
-  | { ok: true; page: string; units: number; resumed: number; groups: number; tag?: string; dups?: { judged: number; failed: number } }
+  | { ok: true; partial?: false; page: string; units: number; resumed: number; groups: number; tag?: string; dups?: { judged: number; failed: number } }
+  | { ok: true; partial: true; units: number; resumed: number; dups?: undefined }
   | { ok: false; missing: MissingEntry[]; failed: string[] };
 
 const git = (cwd: string, ...args: string[]): string => {
@@ -216,6 +237,43 @@ function outlineConfigOf(checkout: string): OutlineConfig {
   const json = JSON.parse(readFileSync(file, "utf8"));
   if (!json || typeof json !== "object" || !("outline" in json)) throw new Error("ops.config.json に outline の鍵が無い");
   return OutlineConfig.parse(json.outline);
+}
+
+type SkeletonRead = { cfg: OutlineConfig; skeleton: OutlineSkeleton; architectureHtml?: string };
+
+/** The skeleton and the diagram fragment of a checkout of a version. */
+async function readSkeleton(checkout: string): Promise<SkeletonRead> {
+  const cfg = outlineConfigOf(checkout);
+  const skeleton = OutlineSkeleton.parse(JSON.parse(await runIn(checkout, cfg.skeleton)));
+  const architecturePath = cfg.architecture ? resolve(checkout, cfg.architecture) : undefined;
+  const architectureHtml = architecturePath && existsSync(architecturePath) ? readFileSync(architecturePath, "utf8") : undefined;
+  return { cfg, skeleton, architectureHtml };
+}
+
+/** Runs `fn` in a temporary worktree of `repo` at `sha`, and removes the worktree afterwards. */
+async function withCheckout<T>(repo: string, sha: string, fn: (checkout: string) => Promise<T>): Promise<T> {
+  const checkout = mkdtempSync(join(tmpdir(), "outline.checkout."));
+  try {
+    git(repo, "worktree", "add", "--detach", checkout, sha);
+    return await fn(checkout);
+  } finally {
+    try {
+      git(repo, "worktree", "remove", "--force", checkout);
+    } catch {
+      /* the checkout is removed below either way */
+    }
+    rmSync(checkout, { recursive: true, force: true });
+    try {
+      git(repo, "worktree", "prune");
+    } catch {
+      /* nothing to prune */
+    }
+  }
+}
+
+/** The page of a build's answers: the one way a page is drawn, by the build and by the redraw. */
+function drawPage({ skeleton, architectureHtml }: SkeletonRead, page: PageFile): string {
+  return renderOutline({ skeleton, counts: page.counts, record: { at: page.at, sha: page.sha.slice(0, 12), stats: page.stats }, architectureHtml });
 }
 
 /** The newest `v*` tag of the local repository, by version (the default of `--ref`; nothing is fetched). */
@@ -254,119 +312,170 @@ export async function buildOutline(o: BuildOptions): Promise<BuildResult> {
   const sha = git(o.repo, "rev-parse", "--verify", `${o.ref}^{commit}`);
   const tags = git(o.repo, "tag", "--list", o.ref);
   const tag = tags.split("\n").includes(o.ref) ? o.ref : undefined;
-  if (o.attach && !tag) throw new Error("--attach は Release のタグ（--ref にタグ名）の版にだけ使える");
   // the run's sha is written before anything is asked: a resumed run is checked against it, a new one records it
   const resume = o.resumeFrom !== undefined;
-  if (o.resumeFrom !== undefined) checkSameRun(readRunFile(o.resumeFrom), sha, o.resumeFrom);
+  const saved = o.resumeFrom !== undefined ? readRunFile(o.resumeFrom) : undefined;
+  if (saved) checkSameRun(saved, sha, o.resumeFrom!);
+  if (saved && o.units) throw new BuildRefused("--resume と --unit は一緒に使えない（続きは止まった回の単位を引き継ぐ）");
+  const only = saved ? saved.units : o.units;
+  if (only && (o.attach || o.dups)) throw new BuildRefused("一部の単位だけの回は文書を書かないので、--attach と --dups は使えない");
+  if (o.attach && !tag) throw new Error("--attach は Release のタグ（--ref にタグ名）の版にだけ使える");
   mkdirSync(o.stateDir, { recursive: true });
-  if (o.resumeFrom !== undefined) cpSync(o.resumeFrom, o.stateDir, { recursive: true });
-  writeFileSync(join(o.stateDir, "run.json"), JSON.stringify({ ref: o.ref, sha }));
-  const checkout = mkdtempSync(join(tmpdir(), "outline.checkout."));
+  if (o.resumeFrom !== undefined) {
+    cpSync(o.resumeFrom, o.stateDir, { recursive: true });
+    // the stopped run's page material is not this run's
+    rmSync(join(o.stateDir, "page.json"), { force: true });
+  }
   const work = mkdtempSync(join(tmpdir(), "outline.run."));
   try {
-    git(o.repo, "worktree", "add", "--detach", checkout, sha);
-    const cfg = outlineConfigOf(checkout);
-    const skeleton = OutlineSkeleton.parse(JSON.parse(await runIn(checkout, cfg.skeleton)));
-    const architecturePath = cfg.architecture ? resolve(checkout, cfg.architecture) : undefined;
-    const architectureHtml = architecturePath && existsSync(architecturePath) ? readFileSync(architecturePath, "utf8") : undefined;
-    const ask = o.run ?? runnerRun(o.runner, checkout, o.model ?? cfg.model, o.usage);
+    return await withCheckout(o.repo, sha, async (checkout): Promise<BuildResult> => {
+      const read = await readSkeleton(checkout);
+      const { cfg, skeleton } = read;
+      const ask = o.run ?? runnerRun(o.runner, checkout, o.model ?? cfg.model, o.usage);
 
-    const units = distinctUnits(skeleton);
-    const results = new Map<string, UnitResult>();
-    const failed: string[] = [];
-    let done = 0;
-    let resumed = 0;
-    await pool(units, o.parallel, async (unit) => {
-      let fromState = false;
-      try {
-        const r = await extractUnit({
-          unit,
-          cwd: checkout,
-          runner: o.runner,
-          passes: o.passes,
-          run: ask,
-          stateDir: o.stateDir,
-          resume,
-          onResumed: () => {
-            fromState = true;
-            resumed++;
-          },
-        });
-        results.set(resultKey(unit.file, unit.ask), r);
-        done++;
-        log(`[${done}/${units.length}] ${fromState ? "resumed" : "new"} ${unit.file} ${unit.ask} ${r.facts.length}`);
-      } catch (e) {
-        failed.push(`${unit.file} (${unit.ask}): ${(e as Error).message}`);
-        done++;
-        log(`[${done}/${units.length}] failed ${unit.file} ${unit.ask}`);
+      let units = distinctUnits(skeleton);
+      if (only) {
+        const known = new Set(units.map((u) => u.file));
+        const unknown = only.filter((f) => !known.has(f));
+        if (unknown.length) throw new BuildRefused(`--unit: 骨組みの単位に無いファイル: ${unknown.join(", ")}`);
+        units = units.filter((u) => only.includes(u.file));
       }
+      writeFileSync(join(o.stateDir, "run.json"), JSON.stringify({ ref: o.ref, sha, units: only }));
+      const results = new Map<string, UnitResult>();
+      const failed: string[] = [];
+      let done = 0;
+      let resumed = 0;
+      await pool(units, o.parallel, async (unit) => {
+        let fromState = false;
+        try {
+          const r = await extractUnit({
+            unit,
+            cwd: checkout,
+            runner: o.runner,
+            passes: o.passes,
+            run: ask,
+            stateDir: o.stateDir,
+            resume,
+            onResumed: () => {
+              fromState = true;
+              resumed++;
+            },
+          });
+          results.set(resultKey(unit.file, unit.ask), r);
+          done++;
+          log(`[${done}/${units.length}] ${fromState ? "resumed" : "new"} ${unit.file} ${unit.ask} ${r.facts.length}`);
+        } catch (e) {
+          failed.push(`${unit.file} (${unit.ask}): ${(e as Error).message}`);
+          done++;
+          log(`[${done}/${units.length}] failed ${unit.file} ${unit.ask}`);
+        }
+      });
+      if (failed.length) return { ok: false, missing: [], failed };
+
+      if (only) return { ok: true, partial: true, units: results.size, resumed };
+
+      const missing = missingEntries(skeleton, skeleton.scopes.map((s) => ({ scope: s.id, covered: coveredOf(s, results) })));
+      if (missing.length) return { ok: false, missing, failed: [] };
+
+      const assembled: OutlineCount[] = [];
+      for (const scope of skeleton.scopes) {
+        const count = await assembleScope(scope, results, { run: ask, stateDir: o.stateDir, log });
+        assembled.push({ ...count, run: { runner: o.runner, at: now().toISOString() } });
+      }
+      // after every scope is counted: who makes each output and which settings decide it (one call per scope)
+      const counts = await addLinks(assembled, ask, { parallel: o.parallel, log });
+      const all = [...results.values()];
+      const title = (id: string): string => skeleton.scopes.find((s) => s.id === id)?.title ?? id;
+      const stats: RunStats = {
+        units: all.length,
+        disputed: sumOf(all, (r) => r.record.disputed.length),
+        verifiedNo: sumOf(all, (r) => r.record.verifiedNo.length),
+        rejectedQuotes: sumOf(all, (r) => r.record.rejectedQuotes.length),
+        groups: counts.filter((c) => c.groups).map((c) => title(c.scope)),
+      };
+      const material: PageFile = { at: now().toISOString(), sha, stats, counts };
+      writeFileSync(join(o.stateDir, "page.json"), JSON.stringify(material));
+      const page = drawPage(read, material);
+      writeFileSync(o.out, page);
+      // after the page is whole, before what may still fail: its presence says the page can be read
+      if (o.result) writeFileSync(o.result, JSON.stringify({ name: tag ?? sha.slice(0, 12) }));
+      if (o.attach && tag) {
+        const named = join(work, `outline-${tag}.html`);
+        writeFileSync(named, page);
+        await runIn(o.repo, ["gh", "release", "upload", tag, named, "--clobber"]);
+      }
+      // after the page and its attachment: the duplicates stop neither
+      const dups = o.dups
+        ? await judgeDups({ counts, stateDir: o.stateDir, run: ask, parallel: o.parallel, log, ref: o.ref, sha: sha.slice(0, 12), at: now().toISOString() })
+        : undefined;
+      return { ok: true, page, units: stats.units, resumed, groups: stats.groups.length, tag, dups };
     });
-    if (failed.length) return { ok: false, missing: [], failed };
-
-    const missing = missingEntries(skeleton, skeleton.scopes.map((s) => ({ scope: s.id, covered: coveredOf(s, results) })));
-    if (missing.length) return { ok: false, missing, failed: [] };
-
-    const assembled: OutlineCount[] = [];
-    for (const scope of skeleton.scopes) {
-      const count = await assembleScope(scope, results, { run: ask, stateDir: o.stateDir, log });
-      assembled.push({ ...count, run: { runner: o.runner, at: now().toISOString() } });
-    }
-    // after every scope is counted: who makes each output and which settings decide it (one call per scope)
-    const counts = await addLinks(assembled, ask, { parallel: o.parallel, log });
-    const all = [...results.values()];
-    const title = (id: string): string => skeleton.scopes.find((s) => s.id === id)?.title ?? id;
-    const stats: RunStats = {
-      units: all.length,
-      disputed: sumOf(all, (r) => r.record.disputed.length),
-      verifiedNo: sumOf(all, (r) => r.record.verifiedNo.length),
-      rejectedQuotes: sumOf(all, (r) => r.record.rejectedQuotes.length),
-      groups: counts.filter((c) => c.groups).map((c) => title(c.scope)),
-    };
-    const page = renderOutline({ skeleton, counts, record: { at: now().toISOString(), sha: sha.slice(0, 12), stats }, architectureHtml });
-    writeFileSync(o.out, page);
-    // after the page is whole, before what may still fail: its presence says the page can be read
-    if (o.result) writeFileSync(o.result, JSON.stringify({ name: tag ?? sha.slice(0, 12) }));
-    if (o.attach && tag) {
-      const named = join(work, `outline-${tag}.html`);
-      writeFileSync(named, page);
-      await runIn(o.repo, ["gh", "release", "upload", tag, named, "--clobber"]);
-    }
-    // after the page and its attachment: the duplicates stop neither
-    const dups = o.dups
-      ? await judgeDups({ counts, stateDir: o.stateDir, run: ask, parallel: o.parallel, log, ref: o.ref, sha: sha.slice(0, 12), at: now().toISOString() })
-      : undefined;
-    return { ok: true, page, units: stats.units, resumed, groups: stats.groups.length, tag, dups };
   } finally {
-    try {
-      git(o.repo, "worktree", "remove", "--force", checkout);
-    } catch {
-      /* the checkout is removed below either way */
-    }
-    rmSync(checkout, { recursive: true, force: true });
-    try {
-      git(o.repo, "worktree", "prune");
-    } catch {
-      /* nothing to prune */
-    }
     rmSync(work, { recursive: true, force: true });
   }
 }
 
 const BUILD_USAGE =
-  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--dups] [--resume <state dir>]";
+  "outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--dups] [--resume <state dir>] [--unit <file>]...";
 const VALUE_FLAGS = new Set(["--repo", "--ref", "--out", "--runner", "--model", "--parallel", "--passes", "--state", "--usage", "--result", "--resume"]);
 const SWITCH_FLAGS = new Set(["--attach", "--dups"]);
 
+const repoOf = (flag: string | undefined): string => resolve(flag ?? process.cwd());
+
+const REDRAW_USAGE = "outline render --state <dir> --out <file.html> [--repo <dir>]";
+
 /**
- * `ops-kit outline build`. Exit 0 = the page was written; 1 = an entry is not covered or a unit failed (no page; each on its own
+ * `ops-kit outline render --state`: draws the page of a finished build again from its `page.json` and the sources of its
+ * version, with no runner. Exit 0 = written; 2 = a misuse, or a state or version that cannot be read.
+ */
+export async function runOutlineRedraw(args: string[], io: { out: (s: string) => void; err: (s: string) => void }): Promise<number> {
+  const flags = new Map<string, string>();
+  for (let i = 0; i < args.length; i += 2) {
+    const [name, value] = [args[i]!, args[i + 1]];
+    if (!["--state", "--out", "--repo"].includes(name) || value === undefined || value.startsWith("--")) {
+      io.err(`usage: ${REDRAW_USAGE}`);
+      return 2;
+    }
+    flags.set(name, value);
+  }
+  const state = flags.get("--state");
+  const out = flags.get("--out");
+  if (!state || !out) {
+    io.err(`usage: ${REDRAW_USAGE}`);
+    return 2;
+  }
+  const file = join(state, "page.json");
+  let page: PageFile;
+  try {
+    page = PageFile.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch {
+    io.err(`outline render: ${file} が無い、または読めない（描き直せるのは、文書を書くところまで進んだ回の state）`);
+    return 2;
+  }
+  try {
+    const repo = repoOf(flags.get("--repo"));
+    const html = await withCheckout(repo, readRunFile(state).sha, async (checkout) => drawPage(await readSkeleton(checkout), page));
+    writeFileSync(out, html);
+  } catch (e) {
+    io.err(`outline render: ${(e as Error).message}`);
+    return 2;
+  }
+  io.out(`outline: wrote ${resolve(out)}`);
+  return 0;
+}
+
+/**
+ * `ops-kit outline build`. Exit 0 = the page was written (with `--unit`: the named units were answered); 1 = an entry is not covered or a unit failed (no page; each on its own
  * line), or a run failed; 2 = a misuse. `run` is the runner (the test gives a fake).
  */
 export async function runOutlineBuild(args: string[], io: { out: (s: string) => void; err: (s: string) => void }, run?: UnitRun): Promise<number> {
   const flags = new Map<string, string>();
   const switches = new Set<string>();
+  const unitFiles: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (SWITCH_FLAGS.has(a)) switches.add(a);
+    else if (a === "--unit" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("--")) unitFiles.push(args[++i]!);
     else if (VALUE_FLAGS.has(a) && args[i + 1] !== undefined && !args[i + 1]!.startsWith("--")) flags.set(a, args[++i]!);
     else {
       io.err(`usage: ${BUILD_USAGE}`);
@@ -381,7 +490,7 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
     io.err(`usage: ${BUILD_USAGE}`);
     return 2;
   }
-  const repo = resolve(flags.get("--repo") ?? process.cwd());
+  const repo = repoOf(flags.get("--repo"));
   const outPath = resolve(out);
   // a build starts from nothing: the answers are written to a folder that is empty when the build starts (`--resume` copies the
   // answers of a stopped run into it, after its `run.json` is checked in `buildOutline`)
@@ -410,6 +519,7 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       model: flags.get("--model"),
       stateDir,
       resumeFrom,
+      units: unitFiles.length ? unitFiles : undefined,
       out: outPath,
       usage: flags.get("--usage"),
       result: flags.get("--result"),
@@ -425,13 +535,16 @@ export async function runOutlineBuild(args: string[], io: { out: (s: string) => 
       if (r.missing.length) io.err(`outline: ${r.missing.length} entr${r.missing.length === 1 ? "y" : "ies"} not covered; no page written`);
       return 1;
     }
-    io.out(`outline: wrote ${outPath}${r.tag ? `, attached to ${r.tag}` : ""}`);
-    if (r.dups) io.out(`outline: duplicates judged ${r.dups.judged}, failed ${r.dups.failed}`);
-    io.out(`groups ${r.groups}`);
+    if (r.partial) io.out(`outline: units only ${r.units}; no page written`);
+    else {
+      io.out(`outline: wrote ${outPath}${r.tag ? `, attached to ${r.tag}` : ""}`);
+      if (r.dups) io.out(`outline: duplicates judged ${r.dups.judged}, failed ${r.dups.failed}`);
+      io.out(`groups ${r.groups}`);
+    }
     io.out(`units new ${r.units - r.resumed}, resumed ${r.resumed}`);
     return 0;
   } catch (e) {
-    if (e instanceof ResumeRefused) {
+    if (e instanceof BuildRefused) {
       io.err(`outline build: ${e.message}`);
       return 2;
     }

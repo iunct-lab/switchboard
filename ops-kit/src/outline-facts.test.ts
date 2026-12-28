@@ -126,6 +126,43 @@ describe("outline facts", () => {
     rmSync(state, { recursive: true, force: true });
   });
 
+  test("the prompt of a writes or sections unit and its check carry every line of the file with its number, as it is; a settings unit's do not", async () => {
+    const quote = `log.replace("{SOURCE}", "$& $1 $$ {FILE} {CLAIM} {KIND}");`;
+    const lines = ["// $` $' {SINK} {TITLE} {KEY}", quote, "", "export {};"];
+    const source = lines.map((l, i) => `${i + 1}\t${l}`).join("\n");
+    const answers = {
+      writes: [writesAnswer([write("file", 2, quote)]), writesAnswer([]), JSON.stringify({ writes: true, line: 2, quote })],
+      sections: [
+        JSON.stringify({ items: [{ kind: "section", title: "{SOURCE}", line: 2, quote, what: "節" }] }),
+        JSON.stringify({ items: [] }),
+        JSON.stringify({ shown: true, line: 2, quote }),
+      ],
+      settings: [
+        JSON.stringify({ items: [{ key: "{SOURCE}", label: "値", what: "値", line: 2, quote }] }),
+        JSON.stringify({ items: [] }),
+        JSON.stringify({ holds: true, line: 2, quote }),
+      ],
+    };
+    const dir = folder({ "entry.ts": `${lines.join("\n")}\n` });
+    const state = mkdtempSync(join(tmpdir(), "outline-facts.state."));
+    try {
+      for (const ask of ["writes", "sections", "settings"] as const) {
+        const { run, prompts } = scripted([...answers[ask]]);
+        const r = await extractUnit({ unit: { file: "entry.ts", ask }, cwd: dir, runner: "claude", passes: 2, run, stateDir: state });
+        expect(prompts).toHaveLength(3);
+        // With the source in the prompt, the runner wrote its expressions (`${runner}`) as the keys of the settings.
+        for (const p of prompts) expect(p.endsWith(`\n\n${source}\n`)).toBe(ask !== "settings");
+        // The claim of the check keeps the placeholder-like words it quotes.
+        expect(prompts[2]).toContain(JSON.stringify(quote));
+        // The line numbers are not part of the file: the answer's quote is checked against the file's own text.
+        expect(r.facts.map((f) => f.line)).toEqual([2]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+
   test("every build asks every unit again: an unchanged file is asked again, and each answer is written to the state folder", async () => {
     const files = { "entry.ts": ENTRY, "other.ts": "// other\nawait Bun.write(out, text);\n" };
     const dir = folder(files);
@@ -229,7 +266,8 @@ describe("outline facts: the previous answer, the titles, and the instructions p
       const second = scripted([writesAnswer([write("git", 3, TAG)])]);
       const r = await extractUnit({ unit: { file: "entry.ts", ask: "writes" }, cwd: dir, runner: "claude", passes: 1, run: second.run, stateDir: state });
       expect(second.prompts[0]).not.toContain("前の版");
-      expect(second.prompts[0]).not.toContain(TAG);
+      // The words of the earlier answer (the file has the quoted line itself, which the prompt now carries).
+      expect(second.prompts[0]).not.toContain("持ち主の手元に残る");
       expect(r.facts.map((f) => (f.kind === "write" ? f.sink : ""))).toEqual(["git"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

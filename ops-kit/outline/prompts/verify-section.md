@@ -10,3 +10,9 @@
 
 返す形（JSON だけ）: {"shown": true|false, "line": 123, "quote": "その行の文字を 20〜80 字そのまま", "reason": "1 文"}
 出していない（section なら節でない）なら shown は false、line・quote は null。
+
+# ファイルの中身（行番号つき）
+
+このファイルは下に全部ある。読み直さない。`line` は下の行番号。行頭の行番号とタブはファイルの中身ではないので、`quote` に含めない。
+
+{SOURCE}

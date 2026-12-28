@@ -248,17 +248,27 @@ async function askPass(run: UnitRun, prompt: string, unit: UnitRef, text: string
   return last!;
 }
 
+/** The text with each line's number and a tab at its head, the lines as `quoteAt` counts them. */
+export function numbered(text: string): string {
+  return text.replace(/\n$/, "").split("\n").map((line, i) => `${i + 1}\t${line}`).join("\n");
+}
+
+/** Fills the `{NAME}` placeholders of the instructions in one pass, so that what is put in is never read for placeholders or `$`. */
+const fill = (template: string, values: Record<string, string>): string => template.replace(/\{[A-Z]+\}/g, (k) => values[k] ?? k);
+
 /** The check of one disputed group: is the fact really in the file (the quote is in the text, at the line it names). */
 async function verifyDisputed(run: UnitRun, unit: UnitRef, text: string, d: Disputed, promptDir: string): Promise<boolean> {
   const first = d.facts[0]!;
   const name = VERIFY[unit.ask].name;
   const value = first.kind === "write" ? first.sink : first.kind === "setting" ? first.key : isSection(first) ? first.title : "";
   const template = readFileSync(join(promptDir, VERIFY[unit.ask].prompt), "utf8");
-  const prompt = template
-    .replaceAll("{FILE}", () => unit.file)
-    .replaceAll("{KIND}", () => first.kind)
-    .replaceAll(name, () => value)
-    .replaceAll("{CLAIM}", () => JSON.stringify(d.facts, null, 1));
+  const prompt = fill(template, {
+    "{FILE}": unit.file,
+    "{KIND}": first.kind,
+    [name]: value,
+    "{CLAIM}": JSON.stringify(d.facts, null, 1),
+    "{SOURCE}": numbered(text),
+  });
   const v = await askJson(run, prompt, Verdict, `${unit.file} の確かめ（${nameOf(d)}）`);
   return v[VERDICT_FIELD[unit.ask]] === true && quoteAt(text, v.line, v.quote) !== null;
 }
@@ -368,7 +378,7 @@ export async function extractUnit(o: ExtractOptions): Promise<UnitResult> {
     }
   }
   const template = readFileSync(join(dir, `unit-${o.unit.ask}.md`), "utf8");
-  const prompt = template.replaceAll("{FILE}", () => o.unit.file);
+  const prompt = fill(template, { "{FILE}": o.unit.file, "{SOURCE}": numbered(text) });
   const answers: (PassAnswer & { rejected: string[] })[] = [];
   for (let i = 0; i < passes; i++) answers.push(await askPass(o.run, prompt, o.unit, text));
   const first = answers[0]!;
