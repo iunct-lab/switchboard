@@ -22,3 +22,9 @@
 
 返す形（JSON だけ。前置き・後書き・コードフェンスなし）:
 {"file":"{FILE}","role":"この部品が何をするか 1 文","items":[{"kind":"section|notice","title":"…","line":123,"quote":"…","shownWhen":"always か、出る条件を 1 文","what":"何が分かるか・何を決めるか 1 文","data":["path:名前"],"actions":["できる操作"],"exports":["部品の名前"],"unsure":null}],"none":null}
+
+# ファイルの中身（行番号つき）
+
+このファイルは下に全部ある。読み直さない。`line` は下の行番号。行頭の行番号とタブはファイルの中身ではないので、`quote` に含めない。
+
+{SOURCE}
