@@ -7,7 +7,7 @@ import { scanAllRepos } from "../secretscan.ts";
 import { numbersOf, readQueue } from "../backlog-queue.ts";
 import { allocationOf, sweepOrder, weekWindowStart } from "../allocation.ts";
 import { askWithdrawnPrereqs } from "../backlog-waits.ts";
-import { gateHeldIn, notGateHeld, onGateLine, GATE_LINE, plannedResumeIn, claimedIn, checksOnlyIn, checkingIn, flowShareHeldIn, maintenanceHeldIn, plannedResumeLine, checksOnlyLine, claimedLine, creatorHeldLine, checkingLine, unconfirmedLine, pickNext, dueSoonOf, replyWaitingIn, overlapIn, QUOTA_FULL, unchangedIn, heldIn, onHoldIn, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, allocationHeldLines, type AllocationHold, flowStopped, type FlowLimit } from "../backlog-pick.ts";
+import { gateHeldIn, notGateHeld, onGateLine, GATE_LINE, plannedResumeIn, claimedIn, checksOnlyIn, checkingIn, flowShareHeldIn, maintenanceHeldIn, plannedResumeLine, checksOnlyLine, claimedLine, creatorHeldLine, checkingLine, unconfirmedLine, pickNext, dueSoonOf, replyWaitingIn, overlapIn, unchangedIn, heldIn, onHoldIn, flowCounted, flowHeldIn, flowHeldLine, flowLimitOf, allocationHeldLines, type AllocationHold, flowStopped, type FlowLimit } from "../backlog-pick.ts";
 import { storedFlowIssues, canStartStoredBacklog } from "../backlog-stored.ts";
 import { overlapLine, overlapLinesUnder, swapOverlapLines, uncountedLine } from "../backlog-overlap.ts";
 import { SLOT_OF_ACTION, type Slot } from "../backlog-item.ts";
@@ -111,11 +111,11 @@ export const readFlowLimit = async (sc: Pick<ServerContext, "settings" | "db" | 
 /**
  * One backlog-next firing: for every registered workspace and each of its two slots (implement / plan),
  * start the slot's next item while fewer stage Tasks of that slot run there than the workspace's own slots allow
- * (`Workspace.sweep`; read per firing). While the usage of the runner it starts them on is high, one stage Task at most runs anywhere; while the newest tag waits to be
+ * (`Workspace.sweep`; read per firing). An action whose runner waits at 上限 (`usageHeld`) starts nothing; while the newest tag waits to be
  * promoted, nothing starts anywhere. `only`: one workspace's implement slot and those items only, the waits
  * of which an import closed; the same checks hold.
  */
-export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" | "askPromotion" | "promotionHold" | "scheduler" | "db" | "activeAs" | "autoRunner" | "decidedRunner" | "settings" | "runnerInfo" | "applyPolicies" | "withActive" | "itemsToAdvance" | "backlogReads" | "backlog" | "notSettled" | "ghLoginRefused" | "readAllocation" | "authStopHeld" | "leftLines" | "storedBacklogReleased" | "startStage" | "autoHeldOf">, scheduleId: string, only?: { workspaceId: string; numbers: number[] }): Promise<BacklogNextResult> => {
+export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" | "askPromotion" | "promotionHold" | "scheduler" | "db" | "activeAs" | "autoRunner" | "decidedRunner" | "usageHeld" | "settings" | "runnerInfo" | "applyPolicies" | "withActive" | "itemsToAdvance" | "backlogReads" | "backlog" | "notSettled" | "ghLoginRefused" | "readAllocation" | "authStopHeld" | "leftLines" | "storedBacklogReleased" | "startStage" | "autoHeldOf">, scheduleId: string, only?: { workspaceId: string; numbers: number[] }): Promise<BacklogNextResult> => {
   const started: BacklogNextResult["started"] = [];
   const skipped: string[] = [];
   // a work machine chooses no PBI by itself, also when the schedule is fired by hand: there a PBI is started by its own button
@@ -141,23 +141,6 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
   const dueSoonBy = new Map<string, Set<number>>();
   const dueSoon = (ws: Workspace) => dueSoonBy.get(ws.id) ?? (dueSoonBy.set(ws.id, dueSoonOf(ws.path, dueSoonAt)), dueSoonBy.get(ws.id)!);
   const targetOf = Object.fromEntries(sweepActions.map((a) => [a, ((d) => (d ? sc.autoRunner(d).runner : null))(sc.decidedRunner(a))])) as Record<BacklogAction, RunnerId | null>;
-  // Only a window that has not reset yet counts: a row from before the reset would otherwise hold the sweep for good,
-  // since only a turn of that runner writes a new one (resetsAt is in seconds).
-  const limit = sc.settings().quotaAndResume.backlogQuotaLimit;
-  const windowAt = (r: RunnerId | null, at: number) => (r ? sc.db.quotaFor(r).find((q) => q.utilization >= at && q.resetsAt * 1000 > Date.now()) : undefined);
-  // A window at its limit: the stage Task would end at once on the limit, so it is not started.
-  const fullOf = (r: RunnerId | null) => {
-    const w = windowAt(r, QUOTA_FULL);
-    return w ? `${r} の使用量 ${w.window} が ${Math.round(w.utilization * 100)}%: ${fmtTime(w.resetsAt * 1000, Date.now())} に戻るまで始めない` : "";
-  };
-  const usageOf = (r: RunnerId | null) => {
-    const w = windowAt(r, limit);
-    return w ? `${r} の使用量 ${w.window} が ${Math.round(w.utilization * 100)}%（${Math.round(limit * 100)}% 以上）` : "";
-  };
-  // Why an action's stage Task is not started now: its runner at the limit, or its runner's usage high and a stage Task
-  // already running anywhere or started by this firing (one start per firing, asked again before each start: one a
-  // button started while GitHub was read counts too). "" = it may start.
-  const quotaHeld = (a: BacklogAction) => fullOf(targetOf[a]) || (usageOf(targetOf[a]) && (started.length > 0 || stageTasks().length > 0) ? usageOf(targetOf[a]) : "");
   // The login of the runner an action starts on: a lapsed login holds every slot (the stage Task would end at once on
   // "not logged in"), a Claude login that lapses within LOGIN_SOON_MS holds the implement slot only (a long run would
   // be cut off on the way). The button (startStage) is not held. Memory only: runnerInfo() starts no runner. "" = it may start.
@@ -170,11 +153,12 @@ export const startNext = async (sc: Pick<ServerContext, "cfg" | "metaWorkspace" 
     const left = info.loginExpiresAt === undefined ? undefined : info.loginExpiresAt - Date.now();
     return r === "claude" && left !== undefined && left < LOGIN_SOON_MS && SLOT_OF_ACTION[a] === "implement" ? `${r} のログインが ${fmtTime(info.loginExpiresAt!, Date.now())} に切れる: 実装の枠を始めない` : "";
   };
-  const stageHeld = (a: BacklogAction) => loginHeld(a) || quotaHeld(a);
+  // asked again before each start: the usage may have risen while the firing went on
+  const stageHeld = (a: BacklogAction) => loginHeld(a) || sc.usageHeld(a);
   const lines = (xs: string[]) => [...new Set(xs.filter(Boolean))];
   // nothing could start: GitHub is not read
-  if (sweepActions.every(stageHeld)) return { started, skipped: lines(sweepActions.map((a) => loginHeld(a) || fullOf(targetOf[a]) || `${usageOf(targetOf[a])}: 工程 Task が動いているので始めない`)) };
-  skipped.push(...lines(sweepActions.map(loginHeld)), ...lines(sweepActions.map((a) => fullOf(targetOf[a]))), ...lines(sweepActions.map((a) => (fullOf(targetOf[a]) ? "" : usageOf(targetOf[a])))).map((u) => `${u}: 全体で 1 件まで`));
+  if (sweepActions.every(stageHeld)) return { started, skipped: lines(sweepActions.map(stageHeld)) };
+  skipped.push(...lines(sweepActions.map(loginHeld)), ...lines(sweepActions.map((a) => sc.usageHeld(a))));
   // a saved policy answers the decisions it matches before the next one is picked
   await sc.applyPolicies();
   const SLOTS: Slot[] = only ? ["implement"] : ["implement", "plan"];
@@ -409,7 +393,7 @@ export const approvalWindow = async (sc: Pick<ServerContext, "currentAsks">) => 
 };
 
 export function setupScheduler(sc: Pick<ServerContextInit, "scheduler" | "db" | "tasks" | "startNext" | "scanSecrets" | "settings" | "autoRunner" | "approvalWindow" | "defaultBudgetFor" | "metaWorkspace">): void {
-  sc.scheduler = new Scheduler(sc.db, sc.tasks, Date.now, sc.startNext, sc.scanSecrets, () => sc.settings().quotaAndResume.backlogQuotaLimit, sc.autoRunner, sc.approvalWindow, sc.defaultBudgetFor);
+  sc.scheduler = new Scheduler(sc.db, sc.tasks, Date.now, sc.startNext, sc.scanSecrets, () => sc.settings().autoStart.usageLimit, sc.autoRunner, sc.approvalWindow, sc.defaultBudgetFor);
   // The samples are put in once, disabled; one the person deleted is not put back (the row is theirs to turn on,
   // rewrite or remove in Schedules). The list and the rule are in scheduleSamples.ts.
   const seedMeta = sc.metaWorkspace();

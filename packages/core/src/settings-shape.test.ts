@@ -17,7 +17,7 @@ const SAVED: Record<string, any> = {
     "default:codex": { runner: "codex", model: "gpt-6-luna", effort: "high" },
     completeTask: { model: "claude-sonnet-5-5", effort: "" },
   },
-  autoStart: { byKind: { check: { permissionMode: "plan" } }, fallback: [], fallbackAt: 1 },
+  autoStart: { byKind: { check: { permissionMode: "plan" } }, fallback: [], usageLimit: 1 },
   judge: { enabled: true, recapChars: 12000, laterChars: 4000, laterEachChars: 600, pbiChars: 800, requestChars: 800, skillChars: 20_000 },
   judgeAndChoice: { judgeTimeoutMs: 60000, workspaceChoiceTimeoutMs: 60000 },
   routing: { llm: { enabled: false, timeoutMs: 5000 } },

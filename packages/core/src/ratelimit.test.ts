@@ -1639,7 +1639,7 @@ describe("fallbackRunner", () => {
   const later = Math.floor(now / 1000) + 3600; // seconds, like the quota rows
   const rows = (q: Partial<Record<RunnerId, Array<[string, number, number]>>>) => (r: RunnerId) => (q[r] ?? []).map(([window, utilization, resetsAt]) => ({ window, utilization, resetsAt }));
   const all = () => true;
-  const cfg = (fallback: RunnerId[], fallbackAt = 0.9) => ({ fallback, fallbackAt });
+  const cfg = (fallback: RunnerId[], usageLimit = 0.9) => ({ fallback, usageLimit });
   test.each<[string, RunnerId, RunnerId[], Partial<Record<RunnerId, Array<[string, number, number]>>>, (r: RunnerId) => boolean, RunnerId, boolean]>([
     ["not at its limit: as it is", "claude", ["codex"], { claude: [["five_hour", 0.89, later]] }, all, "claude", false],
     ["at its limit: the order's next", "claude", ["claude", "codex", "custom:sample"], { claude: [["five_hour", 0.95, later]] }, all, "codex", true],

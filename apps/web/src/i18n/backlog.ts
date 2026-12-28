@@ -371,16 +371,16 @@ export const backlog = msgs({
   budgetOptional: { ja: "予算 USD（任意）", en: "Budget USD (optional)" },
   insightsBefore: { ja: "Claude Code の ", en: "Runs Claude Code's " },
   insightsAfter: {
-    ja: " を meta workspace で走らせ、できたレポート（最近のセッションの傾向・つまずき・改善案）を Insights の画面の「レポート」に載せます。ランナーは claude、prompt はありません。Claude の 7 日枠が設定の閾値（使用量と自動再開）以上のときは飛ばします。1 回の対象は 200 セッションまでなので、週 2 回が目安です。",
-    en: " on the meta workspace and puts the report it makes (recent sessions' trends, stumbles and ideas to improve) under Reports on the Insights screen. The runner is claude, with no prompt. Skipped while Claude's 7-day window is at or above the threshold in Settings (Usage and auto-resume). One run covers up to 200 sessions, so twice a week is a good pace.",
+    ja: " を meta workspace で走らせ、できたレポート（最近のセッションの傾向・つまずき・改善案）を Insights の画面の「レポート」に載せます。ランナーは claude、prompt はありません。Claude の 7 日枠が 設定 の「自動で使う上限（使用率）」以上のときは飛ばします。1 回の対象は 200 セッションまでなので、週 2 回が目安です。",
+    en: " on the meta workspace and puts the report it makes (recent sessions' trends, stumbles and ideas to improve) under Reports on the Insights screen. The runner is claude, with no prompt. Skipped while Claude's 7-day window is at or above Settings' \"Usage limit for automatic starts\". One run covers up to 200 sessions, so twice a week is a good pace.",
   },
   secretScanHint: {
     ja: "登録したリポジトリを全部（同じリポジトリの作業フォルダは 1 回）、Issue・PR・コメント・レビューに認証に使える値が書かれていないか検査します。ランナーは使いません（ホストの gh のログインで読む）。当たりか検査できなかったリポジトリがあれば判断待ちに出します（場所と種類だけ）。スケジュールは meta に置きます。",
     en: "Scans every registered repository (a repository's working folders once) for values usable as credentials in Issues, PRs, comments and reviews. No runner is used (it reads with the host's gh login). A hit, or a repository it could not scan, goes to Awaiting you (place and kind only). The schedule lives on meta.",
   },
   backlogNextHint: {
-    ja: "登録したリポジトリごとに、実装の枠（Ready → 実装）と計画の枠（分解待ち → 要望）に空きがあれば 1 件ずつ選んで始めます（枠の数は 設定 画面で変える。判断待ち・実行中の項目は飛ばす。Claude の使用量 80% 以上のときは全体で同時に 1 件まで）。スケジュールは meta に置きます。無人で始めた実装は、各 PR を merge-gate が通したときだけマージし、それ以外は判断待ちで止まります。工程の Task のランナー・モデル・思考の深さ・予算は 設定 の「自動で始まる Task の既定」に従います。",
-    en: "For each registered repository, when the implementation slot (Ready → implementing) or the planning slot (waiting to split → requests) has room, picks one item for each and starts it (change the slot counts on the Settings screen; items awaiting you or running are skipped; at 80% or more of Claude's usage, one at a time overall). The schedule lives on meta. Work started unattended merges each PR only when merge-gate passes it; otherwise it stops and awaits you. The runner, model, thinking effort and budget of a stage's Task follow Settings' \"Defaults for auto-started Tasks\".",
+    ja: "登録したリポジトリごとに、実装の枠（Ready → 実装）と計画の枠（分解待ち → 要望）に空きがあれば 1 件ずつ選んで始めます（枠の数は 設定 画面で変える。判断待ち・実行中の項目は飛ばす。ランナーの使用量が 設定 の「自動で使う上限（使用率）」以上のときは代わりのランナーで始め、代わりも無ければ戻るまで始めません）。スケジュールは meta に置きます。無人で始めた実装は、各 PR を merge-gate が通したときだけマージし、それ以外は判断待ちで止まります。工程の Task のランナー・モデル・思考の深さ・予算は 設定 の「自動で始まる Task の既定」に従います。",
+    en: "For each registered repository, when the implementation slot (Ready → implementing) or the planning slot (waiting to split → requests) has room, picks one item for each and starts it (change the slot counts on the Settings screen; items awaiting you or running are skipped; when the runner's usage is at or above Settings' \"Usage limit for automatic starts\", the fallback runner starts it, and with none nothing starts until the usage resets). The schedule lives on meta. Work started unattended merges each PR only when merge-gate passes it; otherwise it stops and awaits you. The runner, model, thinking effort and budget of a stage's Task follow Settings' \"Defaults for auto-started Tasks\".",
   },
   openSettings: { ja: "設定 を開く", en: "Open Settings" },
   promptPlaceholder: { ja: "毎回渡すプロンプト", en: "The prompt given each time" },

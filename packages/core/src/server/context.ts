@@ -3,6 +3,7 @@ import type { ReleaseOrigin } from "../release-origin.ts";
 import type { ReleaseCheck } from "./promotion.ts";
 import type { ModelReader } from "../model-id.ts";
 import type { TaskModelUse } from "./start.ts";
+import type { FallbackFrom } from "../ratelimit.ts";
 import type { ChosenUsage, LlmRouting } from "./routing.ts";
 import type { SuggestionUsageHandler } from "../suggest-llm.ts";
 import type { ServerWebSocket } from "bun";
@@ -205,7 +206,7 @@ export interface ServerContext {
   readonly countRules: (t: Task) => ReturnType<typeof rulesEvalOf>;
   readonly evalsFor: (t: Task) => TaskEvals;
   readonly decidedRunner: (kind: AutoStartKind, runner?: RunnerId) => RunnerId | null;
-  readonly autoRunner: (decided: RunnerId) => { runner: RunnerId; note?: string; deferUntil?: number; deferNote?: string; };
+  readonly autoRunner: (decided: RunnerId) => { runner: RunnerId; note?: string; held?: FallbackFrom; deferUntil?: number; deferNote?: string; };
   readonly startMetaTask: (req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; cwd?: string; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string; }) => Promise<{ task: Task; } | { error: string; status: number; }>;
   readonly upstreamFor: (ws: Workspace, text: string) => { url: string | null; text: string; };
   readonly startRequestTask: (input: { text: string; screen?: string; attachmentIds?: string[]; workspaceId?: string; source?: FeedbackInput["source"]; auto?: boolean | { what: string }; }) => Promise<{ task: Task; } | { upstream: { url: string | null; text: string; }; } | { error: string; status: number; }>;
@@ -303,7 +304,7 @@ export interface ServerContext {
   readonly queueKey: (workspaceId: string, n: number) => string;
   readonly queueRunning: (queue: BacklogQueue) => number;
   readonly queueRunningIn: (queue: BacklogQueue, workspaceId: string) => number;
-  readonly queueUsage: (action: BacklogAction) => string;
+  readonly usageHeld: (action: BacklogAction) => string;
   readonly queueOnce: (reason: string) => Promise<void>;
   readonly queueTaskEnded: (_id: string, task: Task) => void;
   readonly queueTaskFreed: (taskId: string, reason: "judged" | "job-end") => void;
@@ -421,6 +422,7 @@ export interface ServerContext {
   readonly grantSource: (req: Request, srv: Peer, sender?: string) => Promise<{ sender?: string; via: "screen" | "api" }>;
   readonly noteMergeGrant: (taskId: string, text: string, from?: { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads?: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] }) => Promise<void>;
   readonly grantRecorder: (taskId: string, text: string, from: { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] }) => () => void;
+  readonly relayedGrants: (from: string, task: Task, text: string) => Promise<{ refused: string } | { record: () => void } | null>;
   readonly ownGrantRepos: (ws: { id: string } | null, cwd: string) => string[];
   readonly answerGrantHeads: (ws: { id: string; path: string }, text: string, checked?: GrantHeads, parts?: string[]) => Promise<GrantHeads>;
   readonly pendingGrantHeads: (ws: { id: string; path: string }, text: string, checked?: GrantHeads, parts?: string[]) => GrantHeads;

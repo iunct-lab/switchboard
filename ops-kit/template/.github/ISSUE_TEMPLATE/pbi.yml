@@ -59,7 +59,7 @@ body:
         - `ops-kit backlog triage <num> <prio>` で Project のフィールドを付ける
         - 今のゴールに効く PBI なら `ops-kit backlog edit <num> --milestone "<今のゴール>"`。効かないなら Milestone は付けない（着手順は Priority が決める）
         - **PBI に親 Issue は付けない**（付けると Project の Backlog ビューから消える）
-        - triage は Status も毎回上書きする。最後の引数を省くと `Backlog` になるので、着手済みの Issue には `… <prio> "" "In progress"` のように今の Status を渡す
+        - triage は Status も毎回上書きする。最後の引数を省くと `Backlog` になるので、着手済みの Issue には `… <prio> "" "" "In progress"` のように今の Status を渡す
   - type: textarea
     id: tasks
     attributes:

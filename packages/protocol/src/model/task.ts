@@ -277,8 +277,9 @@ export type PatchTaskInput = z.infer<typeof PatchTaskInput>;
 
 /**
  * `POST /api/tasks/:id/send`. Text, attachments, or both (an attachment-only turn gets a fixed sentence). `from`: the id of
- * the Task that sends it, when it is not the person: the text then goes under a line that names the sender, and a
- * merge-grant sentence in it is not recorded as the person's.
+ * the Task that sends it, when it is not the person: the text then goes under a line that names the sender. A
+ * merge-grant sentence in it is recorded only when the person gave that grant to the sending Task itself; else the send
+ * is refused (409).
  */
 export const SendTaskInput = z.object({
   text: z.string().default(""),

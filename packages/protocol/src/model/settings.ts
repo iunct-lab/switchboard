@@ -132,11 +132,15 @@ export const AutoStartSettings = z
       })
       .prefault({}),
     /**
-     * 上限のときの代わり: while the decided runner has a usage window at `fallbackAt` or more that has not reset,
-     * the next usable runner of this order starts the Task instead, on its CLI default model. Empty = no switch.
+     * 上限のときの代わり: while the decided runner is at `usageLimit`, the next usable runner of this order starts
+     * the Task instead, on its CLI default model. Empty = no switch.
      */
     fallback: z.array(RunnerId).default([]),
-    fallbackAt: z.number().min(0.5).max(1).default(0.9),
+    /**
+     * 自動で使う上限（使用率）: nothing starts by itself on a runner that has a usage window at this value or more that has
+     * not reset. The order's next usable runner starts it; with none, it waits for the window's reset.
+     */
+    usageLimit: z.number().min(0.5).max(1).default(0.9),
   })
   .prefault({});
 export type AutoStartSettings = z.infer<typeof AutoStartSettings>;
@@ -153,8 +157,6 @@ const kernelFields = {
  * The defaults are the constants core used before; those constants stay in core as the source of the defaults.
  */
 const quotaAndResumeFields = {
-  /** backlog-next holds back to one stage Task overall when the Claude usage is at or above this (`QUOTA_LIMIT`). */
-  backlogQuotaLimit: z.number().gt(0).max(1),
   /** Wait before resuming a usage-limit stop whose reset time is unknown; doubles per attempt up to `retryMaxDelayMs`. */
   retryDelayMs: z.number().int().min(60_000).max(86_400_000),
   retryMaxDelayMs: z.number().int().min(60_000).max(86_400_000),
@@ -178,7 +180,7 @@ const quotaAndResumeFields = {
   flowLimit: z.number().int().min(0).max(100),
   /** The most the `flow-improvement` work may take of the week's usage (0〜1); backlog-next starts no more of it above this (P0 excepted). */
   flowShareLimit: z.number().min(0).max(1),
-  /** The budget (USD) of a Task made without one (a request, a schedule with none). null = no budget. Cost caps live in this group: this, `fableBudgetUsd` and `backlogQuotaLimit`. */
+  /** The budget (USD) of a Task made without one (a request, a schedule with none). null = no budget. Cost caps live in this group: this and `fableBudgetUsd`. */
   defaultBudgetUsd: z.number().positive().max(10_000).nullable(),
   /** Fable の Task に、予算が無ければ付ける既定の予算。Fable の Task では `defaultBudgetUsd` より先に使う。null = 付けない */
   fableBudgetUsd: z.number().positive().max(10_000).nullable(),
@@ -254,7 +256,6 @@ export type CliUpdateSettings = z.infer<typeof CliUpdateSettings>;
 
 export const QuotaAndResumeSettings = z
   .object({
-    backlogQuotaLimit: quotaAndResumeFields.backlogQuotaLimit.default(0.8),
     retryDelayMs: quotaAndResumeFields.retryDelayMs.default(15 * 60_000),
     retryMaxDelayMs: quotaAndResumeFields.retryMaxDelayMs.default(4 * 3600_000),
     maxLimitStops: quotaAndResumeFields.maxLimitStops.default(8),
@@ -516,7 +517,7 @@ export const SettingsPatch = z.object({
   /** Partial: `{ judge: { enabled: false } }` leaves the other values alone. */
   judge: z.object({ enabled: z.boolean(), recapChars: z.number().int().positive(), laterChars: z.number().int().positive(), laterEachChars: z.number().int().positive(), pbiChars: z.number().int().positive(), requestChars: z.number().int().positive(), skillChars: z.number().int().positive() }).partial().nullable().optional(),
   /**
-   * Partial: `{ autoStart: { fallbackAt: 0.8 } }` leaves the rest alone. `byKind`: a partial permission mode / budget / 並走
+   * Partial: `{ autoStart: { usageLimit: 0.8 } }` leaves the rest alone. `byKind`: a partial permission mode / budget / 並走
    * per kind over that kind's saved one; `null` = removed.
    */
   autoStart: z
@@ -543,7 +544,7 @@ export const SettingsPatch = z.object({
         .partial(),
       /** Replaces the whole order. */
       fallback: z.array(RunnerId),
-      fallbackAt: z.number().min(0.5).max(1),
+      usageLimit: z.number().min(0.5).max(1),
     })
     .partial()
     .nullable().optional(),

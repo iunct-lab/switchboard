@@ -1537,6 +1537,13 @@ describe("merge-gate readPr", () => {
     expect((await x.facts).limitsRaised).toEqual(["scripts/perf-budget.json local.journeys.launch.layoutCount: 7 → 10"]);
   });
 
+  test("limit files: an ops.config.json moved to another path is asked as limits", async () => {
+    const x = hostPr([{ filename: "conf/moved.json", status: "renamed", previous_filename: "ops.config.json" }], { "ops.config.json": { mb1: JSON.stringify({ fileSize: { sourceLimit: 1000, testLimit: 2000 } }) } }, {}, "mb1");
+    const f = await x.facts;
+    expect(f.limitsRaised).toEqual(["ops.config.json fileSize.sourceLimit: 1000 → (なし)", "ops.config.json fileSize.testLimit: 2000 → (なし)"]);
+    expect(judge(f, off).ask).toContain("limits");
+  });
+
   test("host files: a # line in the sudoers here-document, a # or blank line between continued lines, and a mode change are asked", async () => {
     const asked = [expect.stringMatching(/^\[聞く\] セキュリティ（security:host）: aws\/host\/bootstrap\.sh/)];
     const pr = (head: string, modes?: string[]) => hostPr([{ filename: "aws/host/bootstrap.sh", status: "modified" }], { "aws/host/bootstrap.sh": { base1: BOOT.join("\n"), abc123: head } }, modes ? { "aws/host/bootstrap.sh": modes } : {});

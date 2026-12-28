@@ -12,7 +12,6 @@ import { JUDGE_FALLBACK, JUDGE_TIMEOUT_MS } from "./judge.ts";
 import { FALLBACK_DELAY_MS, fmtTime, MAX_CONSECUTIVE_STOPS, MAX_FALLBACK_DELAY_MS, RESUME_MARGIN_MS, RESUME_PROMPT } from "./ratelimit.ts";
 import { prepareEventsArchive } from "./events-archive.ts";
 import { settings } from "./server/settings.ts";
-import { QUOTA_LIMIT } from "./backlog-pick.ts";
 import { AUTO_RESUME_HEAD } from "./evals.ts";
 import { MAX_STOP_RESUMES } from "./interrupted.ts";
 import { DEPENDS_LIMIT_MS, SILENT_AFTER_MS, WAIT_LIMIT_MS } from "./waits.ts";
@@ -30,7 +29,7 @@ const kindRows = (s: Settings): Record<string, unknown> => Object.fromEntries(Au
 function autoIs(s: Settings, want: RunnerChoice, completeTask = ""): void {
   expect(choiceFor(s, "autoStart")).toEqual(want);
   expect(choiceFor(s, "completeTask")).toEqual({ model: completeTask, effort: "" });
-  expect({ byKind: kindRows(s), fallback: s.autoStart.fallback, fallbackAt: s.autoStart.fallbackAt }).toEqual({ byKind: {}, fallback: [], fallbackAt: 0.9 });
+  expect({ byKind: kindRows(s), fallback: s.autoStart.fallback, usageLimit: s.autoStart.usageLimit }).toEqual({ byKind: {}, fallback: [], usageLimit: 0.9 });
 }
 
 useCoreDaemon();
@@ -247,7 +246,7 @@ describe("core daemon", () => {
       const common = await patch(choicePatch("autoStart", { runner: "codex" })).then(j);
       expect(choiceFor(common, "autoStart")).toEqual({ runner: "codex", model: "", effort: "" });
       expect(choiceFor(common, "completeTask")).toEqual({ model: "", effort: "" });
-      expect({ byKind: kindRows(common), fallback: common.autoStart.fallback, fallbackAt: common.autoStart.fallbackAt }).toEqual({ byKind: { check: { runner: "codex", model: "gpt-mini", effort: "medium" }, complete: { runner: "claude", model: "m-big", effort: "high" } }, fallback: [], fallbackAt: 0.9 });
+      expect({ byKind: kindRows(common), fallback: common.autoStart.fallback, usageLimit: common.autoStart.usageLimit }).toEqual({ byKind: { check: { runner: "codex", model: "gpt-mini", effort: "medium" }, complete: { runner: "claude", model: "m-big", effort: "high" } }, fallback: [], usageLimit: 0.9 });
       // null: back to 共通
       expect(kindRows(await patch(choicePatch("kind:check", null)).then(j))).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
       expect(kindRows(await get())).toEqual({ complete: { runner: "claude", model: "m-big", effort: "high" } });
@@ -382,12 +381,12 @@ describe("core daemon", () => {
     const patch = (body: unknown) => fetch(`${b}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     try {
       const first = await fetch(`${b}/api/settings`).then(j);
-      expect(first.autoStart).toMatchObject({ fallback: [], fallbackAt: 0.9 });
+      expect(first.autoStart).toMatchObject({ fallback: [], usageLimit: 0.9 });
       expect(choiceFor(first, "completeTask").model).toBe("");
-      expect((await patch({ autoStart: { fallback: ["codex", "claude"], fallbackAt: 0.85 } }).then(j)).autoStart).toMatchObject({ fallback: ["codex", "claude"], fallbackAt: 0.85 });
-      expect((await patch({ autoStart: { fallback: ["codex"] } }).then(j)).autoStart).toMatchObject({ fallback: ["codex"], fallbackAt: 0.85 });
-      for (const body of [{ autoStart: { fallback: ["codex", "custom:sample"] } }, { autoStart: { fallbackAt: 0.4 } }, { autoStart: { fallbackAt: 1.1 } }]) expect((await patch(body)).status).toBe(400);
-      expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toMatchObject({ fallback: ["codex"], fallbackAt: 0.85 }); // a refused PATCH saves nothing
+      expect((await patch({ autoStart: { fallback: ["codex", "claude"], usageLimit: 0.85 } }).then(j)).autoStart).toMatchObject({ fallback: ["codex", "claude"], usageLimit: 0.85 });
+      expect((await patch({ autoStart: { fallback: ["codex"] } }).then(j)).autoStart).toMatchObject({ fallback: ["codex"], usageLimit: 0.85 });
+      for (const body of [{ autoStart: { fallback: ["codex", "custom:sample"] } }, { autoStart: { usageLimit: 0.4 } }, { autoStart: { usageLimit: 1.1 } }]) expect((await patch(body)).status).toBe(400);
+      expect((await fetch(`${b}/api/settings`).then(j)).autoStart).toMatchObject({ fallback: ["codex"], usageLimit: 0.85 }); // a refused PATCH saves nothing
       expect((await patch({ autoStart: { fallback: [] } }).then(j)).autoStart.fallback).toEqual([]);
       // a runner saved in the order that is no longer detected does not lock it: the order can be edited around it
       const saved = c.db.getSetting("settings", {}) as Record<string, any>;
@@ -396,6 +395,35 @@ describe("core daemon", () => {
       expect((await patch({ autoStart: { fallback: ["custom:sample", "codex"] } }).then(j)).autoStart.fallback).toEqual(["custom:sample", "codex"]);
       expect((await patch({ autoStart: { fallback: ["codex"] } }).then(j)).autoStart.fallback).toEqual(["codex"]);
       expect((await patch({ autoStart: { fallback: ["codex", "custom:sample"] } })).status).toBe(400); // once out of the order, custom:sample is new again
+    } finally {
+      await c.stop();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  test("one usage limit: feedback and a prompt schedule start on the decided runner below it, on the order's next one at it, and are held to the reset with none to give way to", async () => {
+    const h = mkdtempSync(join(tmpdir(), "switchboard-test-one-limit-"));
+    const quiet = SCRIPT.filter((e) => e.t !== "permission.ask" && e.t !== "quota");
+    const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter(quiet), fakeAdapter(quiet, { id: "codex" })], { port: 0, selfdevChecks: false, dryRunRestart: true });
+    const b = `http://127.0.0.1:${c.server.port}`;
+    try {
+      const settingsNow = await fetch(`${b}/api/settings`).then(j);
+      expect(settingsNow.autoStart).toMatchObject({ usageLimit: 0.9 });
+      expect(JSON.stringify(settingsNow)).not.toMatch(/QuotaLimit|fallbackAt/);
+      const resetSec = Math.floor(Date.now() / 1000) + 3600;
+      const wsId = c.db.listWorkspaces().find((w) => w.kind === "meta")!.id;
+      const sch = await fetch(`${b}/api/schedules`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "nightly", cron: "@nightly", workspaceId: wsId, runner: "claude", model: "m-sch", prompt: "run" }) }).then(j);
+      const both = async (autoStart: { usageLimit: number; fallback?: string[] }, used: number) => {
+        c.db.setSetting("settings", { autoStart });
+        c.db.upsertQuota("claude", "five_hour", used, resetSec);
+        c.db.upsertQuota("codex", "five_hour", 0.1, resetSec);
+        const fed = (await fetch(`${b}/api/feedback`, { method: "POST", body: JSON.stringify({ text: "要望" }) }).then(j)) as Task;
+        const ran = (await fetch(`${b}/api/schedules/${sch.id}/run`, { method: "POST" }).then(j)) as Task;
+        return [fed, ran];
+      };
+      for (const t of await both({ usageLimit: 0.99 }, 0.95)) expect(t).toMatchObject({ runner: "claude", resumeReason: null });
+      for (const t of await both({ usageLimit: 0.8, fallback: ["codex"] }, 0.85)) expect(t).toMatchObject({ runner: "codex", resumeReason: null });
+      for (const t of await both({ usageLimit: 0.99 }, 0.99)) expect(t).toMatchObject({ runner: "claude", resumeReason: "start", resumeAt: resetSec * 1000 + RESUME_MARGIN_MS });
     } finally {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
@@ -555,7 +583,7 @@ describe("core daemon", () => {
       // (a) the defaults are today's constants, and GET says what they are
       const first = await get();
       const constants = {
-        quotaAndResume: { backlogQuotaLimit: QUOTA_LIMIT, retryDelayMs: FALLBACK_DELAY_MS, retryMaxDelayMs: MAX_FALLBACK_DELAY_MS, maxLimitStops: MAX_CONSECUTIVE_STOPS, resumePrompt: first.quotaAndResume.resumePrompt, maxStopResumes: MAX_STOP_RESUMES, silentAfterMs: SILENT_AFTER_MS, waitLimitMs: WAIT_LIMIT_MS, queueStallMs: 3_600_000, dependsLimitMs: DEPENDS_LIMIT_MS, thinSample: 5, flowLimit: 1, flowShareLimit: 0.25, defaultBudgetUsd: null, fableBudgetUsd: null },
+        quotaAndResume: { retryDelayMs: FALLBACK_DELAY_MS, retryMaxDelayMs: MAX_FALLBACK_DELAY_MS, maxLimitStops: MAX_CONSECUTIVE_STOPS, resumePrompt: first.quotaAndResume.resumePrompt, maxStopResumes: MAX_STOP_RESUMES, silentAfterMs: SILENT_AFTER_MS, waitLimitMs: WAIT_LIMIT_MS, queueStallMs: 3_600_000, dependsLimitMs: DEPENDS_LIMIT_MS, thinSample: 5, flowLimit: 1, flowShareLimit: 0.25, defaultBudgetUsd: null, fableBudgetUsd: null },
         judgeAndChoice: { judgeTimeoutMs: JUDGE_TIMEOUT_MS, workspaceChoiceTimeoutMs: 60_000 },
         newDefaults: { scheduleCron: "0 3 * * *" },
       };
@@ -565,13 +593,13 @@ describe("core daemon", () => {
         expect(first.defaults[k]).toEqual(constants[k]);
       }
       // (b) a partial patch keeps the other items; null puts the group back
-      const changed = await patch({ quotaAndResume: { backlogQuotaLimit: 0.5, maxLimitStops: 3 }, ...choicePatch("judgeFallback", { runner: "codex", model: "m" }), newDefaults: { scheduleCron: "0 4 * * *" } }).then(j);
-      expect(changed.quotaAndResume).toEqual({ ...constants.quotaAndResume, backlogQuotaLimit: 0.5, maxLimitStops: 3 });
+      const changed = await patch({ quotaAndResume: { maxLimitStops: 3 }, ...choicePatch("judgeFallback", { runner: "codex", model: "m" }), newDefaults: { scheduleCron: "0 4 * * *" } }).then(j);
+      expect(changed.quotaAndResume).toEqual({ ...constants.quotaAndResume, maxLimitStops: 3 });
       expect(choiceFor(changed, "judgeFallback")).toEqual({ runner: "codex", model: "m", effort: "" });
       expect(changed.judgeAndChoice).toEqual(constants.judgeAndChoice);
       expect(changed.newDefaults).toEqual({ scheduleCron: "0 4 * * *" });
       expect(changed.defaults.quotaAndResume).toEqual(constants.quotaAndResume);
-      expect((await patch({ quotaAndResume: { retryDelayMs: 60_000 } }).then(j)).quotaAndResume).toMatchObject({ backlogQuotaLimit: 0.5, maxLimitStops: 3, retryDelayMs: 60_000 });
+      expect((await patch({ quotaAndResume: { retryDelayMs: 60_000 } }).then(j)).quotaAndResume).toMatchObject({ maxLimitStops: 3, retryDelayMs: 60_000 });
       expect((await patch({ quotaAndResume: null }).then(j)).quotaAndResume).toEqual(constants.quotaAndResume);
       const reset = await get();
       expect(reset.quotaAndResume).toEqual(constants.quotaAndResume);
@@ -583,9 +611,6 @@ describe("core daemon", () => {
       await patch({ quotaAndResume: { maxLimitStops: 4 }, ...choicePatch("manual", { runner: "codex" }) });
       const saved = await get();
       for (const body of [
-        { quotaAndResume: { backlogQuotaLimit: 0 } },
-        { quotaAndResume: { backlogQuotaLimit: 1.1 } },
-        { quotaAndResume: { backlogQuotaLimit: -0.1 } },
         { quotaAndResume: { maxLimitStops: 0 } },
         { quotaAndResume: { maxStopResumes: 0 } },
         { quotaAndResume: { thinSample: 0 } },
@@ -655,7 +680,7 @@ describe("core daemon", () => {
         judge: { enabled: !first.defaults.judge.enabled },
         evals: { judge: { enabled: !first.defaults.evals.judge.enabled } },
         routing: { llm: { timeoutMs: 30_000 } },
-        autoStart: { fallbackAt: 0.6, byKind: { fix: { budgetUsd: 3 } } },
+        autoStart: { usageLimit: 0.6, byKind: { fix: { budgetUsd: 3 } } },
         release: { checkMinutes: 99 },
         quotaAndResume: { maxLimitStops: 3 },
         kernel: { explorationShare: 0.25 },

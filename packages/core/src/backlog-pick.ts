@@ -26,11 +26,6 @@ export function dueSoonOf(dir: string, now = Date.now()): Set<number> {
   try { return dueSoonIssues(parseKnownFailures(readFileSync(join(dir, KNOWN_FAILURES_FILE), "utf8")), now); } catch { return new Set(); }
 }
 
-/** While any usage window of the runner the stage Tasks start on (after 上限のときの代わり) is at or above this, the scheduler starts a stage Task only when none runs anywhere. The default of `quotaAndResume.backlogQuotaLimit`. */
-export const QUOTA_LIMIT = 0.8;
-/** A usage window of the runner the stage Tasks start on at this has hit its limit: a stage Task would end at once, so the scheduler starts none until it resets. */
-export const QUOTA_FULL = 1;
-
 const STAGE_ORDER: BacklogStage[] = ["ready", "needs-tasks", "request"];
 const SLOT_STAGES: Record<Slot, BacklogStage[]> = { implement: ["ready"], plan: ["needs-tasks", "request"] };
 /** Priority as an order: P0 first, unset last. */

@@ -182,6 +182,7 @@
       "docs/design/backlog.md",
       "docs/design/claude-history-import.md",
       "docs/design/codex-stage-check.md",
+      "docs/design/desk.md",
       "docs/design/dev-history.md",
       "docs/design/ec2-container.md",
       "docs/design/host-placement.md",

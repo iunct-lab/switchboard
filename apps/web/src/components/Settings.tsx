@@ -241,7 +241,8 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
               </select>
             )}
           </div>
-          <NumberField label={t(settings.fallbackAt)} hint={t(settings.fallbackAtHint)} value={s.autoStart.fallbackAt} def={d.autoStart.fallbackAt} step={0.05} min={0.5} max={1} disabled={saving} onSave={(v) => save({ autoStart: { fallbackAt: v } })} />
+          <NumberField label={t(settings.usageLimit)} hint={t(settings.usageLimitHint)} value={s.autoStart.usageLimit} def={d.autoStart.usageLimit} step={0.05} min={0.5} max={1} disabled={saving} onSave={(v) => save({ autoStart: { usageLimit: v } })} />
+          <div className="hint">{t(settings.usageLimitHint)}</div>
         </div>
         {reset.jobsCard}
       </SettingsCard>
@@ -276,7 +277,6 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
       <SettingsCard title={t(settings.usage)} className="tunables">
         <div className="hint">{t(settings.usageWait)}</div>
         <div className="muted">{t(settings.usageHint)}</div>
-        <NumberField label={t(settings.backlogQuotaLimit)} hint={t(settings.backlogQuotaLimitHint)} value={qr.backlogQuotaLimit} def={d.quotaAndResume.backlogQuotaLimit} step={0.05} disabled={saving} onSave={(v) => save({ quotaAndResume: { backlogQuotaLimit: v } })} />
         <NumberField label={t(settings.retryDelay)} unit={t(settings.unitMinutes)} scale={60_000} hint={t(settings.retryDelayHint)} value={qr.retryDelayMs} def={d.quotaAndResume.retryDelayMs} disabled={saving} onSave={(v) => save({ quotaAndResume: { retryDelayMs: v } })} />
         <NumberField label={t(settings.retryMaxDelay)} unit={t(settings.unitMinutes)} scale={60_000} value={qr.retryMaxDelayMs} def={d.quotaAndResume.retryMaxDelayMs} disabled={saving} onSave={(v) => save({ quotaAndResume: { retryMaxDelayMs: v } })} />
         <NumberField label={t(settings.maxLimitStops)} unit={t(settings.unitTimes)} value={qr.maxLimitStops} def={d.quotaAndResume.maxLimitStops} disabled={saving} onSave={(v) => save({ quotaAndResume: { maxLimitStops: v } })} />

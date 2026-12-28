@@ -79,7 +79,7 @@ PBI のユーザーストーリーが CLAUDE.md（`AGENTS.md`）の前提（信�
 
 ```bash
 ops-kit backlog create --title "Task: <触る場所 — 何をするか>" --label type:task --body-file "$W/task.md" --parent <PBI番号>     # W=$(mktemp -d "${TMPDIR:-/tmp}/<リポジトリ名>.tasks<PBI>.XXXXXX")。exit 1 で相手の Task と子の一覧が出たら、自分の分解をやめる
-ops-kit backlog triage <num> <P0-P3> <PBI番号> Backlog     # 親 = PBI
+ops-kit backlog triage <num> <P0-P3> "" <PBI番号> Backlog     # 親 = PBI
 ```
 
 Task 本文は `.github/ISSUE_TEMPLATE/task.yml` の見出し（`## 親 PBI` / `## やること` / `## 手順` / `## 検証` / `## 完了条件 (DoD)`）。`## やること` に満たす受け入れ条件、字下げしない `**前提**: #K`（無ければ `**前提**: なし`）、`設計チェック: 〜はしない（理由）/ 既存の〜に足す`、`負荷: <頻度> × <大きさ>（今 / 3 か月後）`（繰り返し呼ぶものが無ければ「負荷: なし」）、`守る条件: …`（無ければ「守る条件: なし」）、`古い前提を持つ既存の箇所:` の行を書く。2 の `ops-kit old-paths list` の出力はこの行の下に貼る（箇条か字下げ。この行の下のパスは Task の触る場所に数えられない）。当たらなければ「古い前提を持つ既存の箇所: なし」。手順は関数名・型名・エンドポイント・設定キーを決めて書く。

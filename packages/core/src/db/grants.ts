@@ -62,10 +62,11 @@ export class GrantQueries extends AskAnswerQueries {
   /**
    * The person's newest grant (`by = 'owner'`) answering `kind` for a PR of a repository given to the task, recorded with
    * a head (a grant answers only the task it was given to, for that head, and a merge grant answers an answer question
-   * too: `mergeGrantAt`): when, and the head. null = none.
+   * too: `mergeGrantAt`): when, and the head. null = none. `said`: only what the person gave in this Task's own conversation
+   * (`source` empty), not a row another Task's send carried to it or one of an Issue's screen answer — what a send from this Task may carry on.
    */
-  lastOwnerGrant(taskId: string, repo: string, kind: string, target: number): { at: number; head: string } | null {
-    return (this.sqlite.query("SELECT at, head FROM task_grants WHERE task_id = ? AND repo = ? AND kind IN (?, ?) AND target = ? AND by = ? AND head != '' ORDER BY at DESC LIMIT 1").get(taskId, repo.toLowerCase(), kind, kind === "answer" ? "merge" : kind, target, OWNER) as { at: number; head: string } | null) ?? null;
+  lastOwnerGrant(taskId: string, repo: string, kind: string, target: number, said = false): { at: number; head: string } | null {
+    return (this.sqlite.query(`SELECT at, head FROM task_grants WHERE task_id = ? AND repo = ? AND kind IN (?, ?) AND target = ? AND by = ? AND head != ''${said ? " AND source = ''" : ""} ORDER BY at DESC LIMIT 1`).get(taskId, repo.toLowerCase(), kind, kind === "answer" ? "merge" : kind, target, OWNER) as { at: number; head: string } | null) ?? null;
   }
 
   hasMergeGrant(taskId: string, repo: string, kind: string, target: number, head?: string): boolean {

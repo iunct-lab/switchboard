@@ -1,6 +1,6 @@
 // test-reads: scripts/merge-gate-limits.ts
 import { describe, expect, test } from "bun:test";
-import { limitsRaised, limitsRaisedOf } from "./merge-gate-limits";
+import { LIMIT_FILES, limitsRaised, limitsRaisedOf } from "./merge-gate-limits";
 
 const j = (v: unknown) => JSON.stringify(v);
 const PERF = "scripts/perf-budget.json";
@@ -101,5 +101,33 @@ describe("limitsRaised unreadable asks", () => {
     });
     expect(out).toEqual([`${PERF}: 読めない（上げたとして聞く）`]);
     expect(asked).toEqual([`base ${PERF}`, `head ${KNOWN}`, `base ${LICENSES}`]);
+  });
+});
+
+describe("limitsRaisedOf renames", () => {
+  const texts: Record<string, string> = {
+    [PERF]: budget(5),
+    [LICENSES]: j({ allowed: ["MIT"], exceptions: [] }),
+    [KNOWN]: j([{ test: "a", issue: 1, until: "2026-12-01" }]),
+    [CONF]: sizeConf(1000, 2000),
+  };
+  /** A file is at its own path on the base side only. */
+  const read = async (side: "base" | "head", path: string) => {
+    if (side === "head" || texts[path] === undefined) throw new Error("not found");
+    return texts[path];
+  };
+
+  test("renaming a limit file away is judged as removing it", async () => {
+    const results: Record<string, string[]> = {};
+    for (const file of LIMIT_FILES) {
+      const renamed = await limitsRaisedOf([{ path: "moved.json", status: "renamed", previous: file }], read);
+      expect(renamed).toEqual(await limitsRaisedOf([{ path: file, status: "removed" }], read));
+      results[file] = renamed;
+    }
+    expect(results[CONF]).toEqual([`${CONF} fileSize.sourceLimit: 1000 → (なし)`, `${CONF} fileSize.testLimit: 2000 → (なし)`]);
+  });
+
+  test("a copy leaves the limit file where it was", async () => {
+    expect(await limitsRaisedOf([{ path: "moved.json", status: "copied", previous: CONF }], read)).toEqual([]);
   });
 });

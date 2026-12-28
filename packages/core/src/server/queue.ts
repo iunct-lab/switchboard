@@ -98,16 +98,6 @@ export const queueRunningIn = (sc: Pick<ServerContext, "queueKey" | "db">, queue
     .filter((t) => t.workspaceId === workspaceId && SLOT_OF_ACTION[t.stage!.action] === "implement" && queued.has(sc.queueKey(workspaceId, t.stage!.issue))).length;
 };
 
-/** Why an action the queue starts (実装 or 計画) does not start now: its runner's usage at the limit, as backlog-next's; "" = it may. */
-export const queueUsage = (sc: Pick<ServerContext, "decidedRunner" | "autoRunner" | "settings" | "db">, action: BacklogAction): string => {
-  const decided = sc.decidedRunner(action);
-  const runner = decided ? sc.autoRunner(decided).runner : null;
-  if (!runner) return "始めるランナーがない";
-  const limit = sc.settings().quotaAndResume.backlogQuotaLimit;
-  const hot = sc.db.quotaFor(runner).find((q) => q.utilization >= limit && q.resetsAt * 1000 > Date.now());
-  return hot ? `${runner} の使用量 ${hot.window} が ${Math.round(hot.utilization * 100)}%（${Math.round(limit * 100)}% 以上）: 始めない` : "";
-};
-
 /**
  * The queue's requests whose 計画 Task has made PBIs (the stored PBIs whose `origin` is the request) and is no longer
  * active: each goes out of the queue as "derived" and its PBIs take its place, made in order. Returns what it replaced
@@ -138,7 +128,7 @@ const replaceDerived = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: Ba
   return replaced.map((r) => ({ number: r.number, numbers: r.numbers.filter((n) => queued.has(n)), skipped: r.numbers.filter((n) => !queued.has(n)) }));
 };
 
-export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "scheduler" | "db" | "metaWorkspace" | "queueRunning" | "queueRunningIn" | "QUEUE_ACTIONS" | "queueUsage" | "backlogReads" | "withActive" | "itemsToAdvance" | "leftLines" | "settings" | "queueKey" | "startStage" | "storedBacklogReleased">, reason: string): Promise<void> => {
+export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "scheduler" | "db" | "metaWorkspace" | "queueRunning" | "queueRunningIn" | "QUEUE_ACTIONS" | "decidedRunner" | "usageHeld" | "backlogReads" | "withActive" | "itemsToAdvance" | "leftLines" | "settings" | "queueKey" | "startStage" | "storedBacklogReleased">, reason: string): Promise<void> => {
   const queue = sc.prunedQueue();
   if (!queue.enabled) return;
   const lines: string[] = [];
@@ -153,7 +143,8 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
   const meta = sc.metaWorkspace();
   if (!meta) return (lines.push("meta workspace がありません"), finish());
   if (sc.queueRunning(queue) >= queue.concurrency) return (lines.push(`同時に動かす数 ${queue.concurrency} に達している`), finish());
-  const usage = sc.QUEUE_ACTIONS.map(sc.queueUsage);
+  const held = (action: BacklogAction) => (sc.decidedRunner(action) ? sc.usageHeld(action) : "始めるランナーがない");
+  const usage = sc.QUEUE_ACTIONS.map(held);
   if (usage.every(Boolean)) return (lines.push(...new Set(usage)), finish());
   // each workspace of the queue, as stored, its queued items only
   const read: Array<{ ws: Workspace; items: BacklogItem[]; flowCounted: number[]; flowStopped: number; overlapLines: string[] }> = [];
@@ -252,7 +243,7 @@ export const queueOnce = async (sc: Pick<ServerContext, "prunedQueue" | "schedul
     if (!next) break;
     const { ws, p } = next;
     picked.add(sc.queueKey(ws.id, p.item.number));
-    const why = sc.queueUsage(p.action);
+    const why = held(p.action);
     if (why) {
       usageHeld = true;
       lines.push(`${ws.name}: #${p.item.number} を始めない: ${why}`);
