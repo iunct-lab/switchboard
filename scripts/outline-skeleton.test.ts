@@ -39,13 +39,16 @@ test("every component App.tsx imports is in a screen's files, and no screen is u
   expect(skeleton.scopes.map((s) => s.id)).not.toContain("unassigned");
 });
 
-test("every top-level script (not a test) is a script entry", () => {
-  const expected = readdirSync(join(root, "scripts"))
-    .filter((f) => f.endsWith(".ts") && !f.includes(".test."))
+test("every top-level script (not a test, not an E2E) is a script entry and a unit", () => {
+  const all = readdirSync(join(root, "scripts")).filter((f) => f.endsWith(".ts") && !f.includes(".test."));
+  expect(all.some((f) => f.endsWith("-e2e.ts"))).toBe(true);
+  const expected = all
+    .filter((f) => !f.endsWith("-e2e.ts"))
     .map((f) => `scripts/${f}`)
     .sort();
   const scripts = skeleton.scopes.find((s) => s.id === "scripts");
   expect(scripts?.entries.filter((e) => e.kind === "script").map((e) => e.name).sort()).toEqual(expected);
+  expect(scripts?.units.map((u) => u.file).sort()).toEqual(expected);
 });
 
 test("a web call resolves to the daemon route it reaches, the most literal match first in any order", () => {

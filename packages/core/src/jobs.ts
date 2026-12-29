@@ -1,4 +1,4 @@
-import { APP_JOB_TASK, JobCi, TaskStatus, type AgentEvent, type Job, type JobRequest, type JobResult, type LoginKind, type PricingTable, type RunnerId } from "@switchboard/protocol";
+import { APP_JOB_TASK, JobCi, TagCiFailed, TaskStatus, type AgentEvent, type Job, type JobRequest, type JobResult, type LoginKind, type PricingTable, type RunnerId } from "@switchboard/protocol";
 import { z } from "zod";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
@@ -612,8 +612,8 @@ function adoptLateResults(deps: JobDeps): void {
   }
 }
 
-/** What a tag CI run leaves in its folder (`scripts/tag-ci.ts`, with or without `--sha`): the commits it judged, as this run (not a mark read back from a Release). */
-const TagCiFile = z.object({ judged: z.array(z.object({ sha: z.string().regex(SHA), ok: z.boolean() })) });
+/** What a tag CI run leaves in its folder (`scripts/tag-ci.ts`, with or without `--sha`): the commits it judged, as this run (not a mark read back from a Release), and what failed in each. */
+const TagCiFile = z.object({ judged: z.array(z.object({ sha: z.string().regex(SHA), ok: z.boolean(), failed: TagCiFailed.optional() })) });
 
 /** A tag-ci job's result is the outcome of the commit the job was asked for (its head), when its run judged it (`tagCi`), and every commit the run judged (`tagCiJudged`: a walk back judges older tags too). A run that judged nothing (recordings missing, the build not started, cut, or the newest tag already judged in a job without `sha`) leaves no result. */
 function recordTagCi(deps: JobDeps, job: Job, jobDir: string): void {

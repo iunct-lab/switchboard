@@ -104,6 +104,20 @@ export const AgentEvent = z.discriminatedUnion("t", [
     runnerVersion: z.string().optional(),
   }),
   z.object({ t: z.literal("status"), text: z.string() }),
+  /**
+   * What became of one operation the conductor asked for (model/conductor.ts), recorded by the daemon on the conductor's
+   * Task and never emitted by an adapter. `op` null = its fence could not be read. `taskId` / `askId` / `workspaceId` are
+   * what the screen links to.
+   */
+  z.object({
+    t: z.literal("conduct.result"),
+    op: z.enum(["answer", "request", "start", "send"]).nullable(),
+    ok: z.boolean(),
+    text: z.string(),
+    workspaceId: z.string().optional(),
+    taskId: z.string().optional(),
+    askId: z.string().optional(),
+  }),
   z.object({
     t: z.literal("message.delta"),
     role: z.enum(["assistant", "user"]),

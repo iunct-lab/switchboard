@@ -2,11 +2,11 @@
 import { diskFullHit, diskFullText } from "../diskfull.ts";
 import { githubLimitHit, usesGraphql } from "../ratelimit.ts";
 import type { AgentEvent, ApprovalRuleMatch, StopRecord, Attachment, PendingApproval, PermissionDecision, StoredOutcome, Task } from "@switchboard/protocol";
-import { CloudSessionRef, isWorkingStatus } from "@switchboard/protocol";
+import { CloudSessionRef, isWorkingStatus, MAX_CONDUCT_FENCE, readConductFence } from "@switchboard/protocol";
 import { ledgerRowFor, usageSince } from "../pricing.ts";
 import { ARTIFACT_REFUSAL_HEADING, type ArtifactFence } from "../artifacts.ts";
 import { canTransition, IN_FLIGHT, InvalidTaskTransitionError, outcomeOf, STORED_OUTCOMES, TERMINAL } from "../task-status.ts";
-import { lastAttempt, meetEndedJobs, REPORT_LANGUAGE_LINE, openStops, outcomeFromStops, RETRY_DELAYS_MS, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
+import { FenceReader, lastAttempt, meetEndedJobs, REPORT_LANGUAGE_LINE, openStops, outcomeFromStops, RETRY_DELAYS_MS, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
 import { isRetryMark, plannedRetry, retryPlannedAction, type RetryPlan } from "../stop-retry.ts";
 import { type LiveSession, type TurnEnd, TaskManagerState } from "./state.ts";
 
@@ -326,6 +326,10 @@ export abstract class TaskEvents extends TaskManagerState {
     if (thinking && live.thinkingRecorded) return;
     // Approval rules run before the ask is persisted so the recorded event carries the matched rule.
     let autoAllow: ApprovalRuleMatch | undefined;
+    if (ev.t === "permission.ask" && cloudTask?.origin === "conductor") {
+      this.denyConductorAsk(taskId, live, ev);
+      return;
+    }
     if (ev.t === "permission.ask" && this.approval) {
       const t = this.db.getTask(taskId);
       const verdict = t ? this.approval(t, ev) : { decision: "ask" as const };
@@ -373,7 +377,8 @@ export abstract class TaskEvents extends TaskManagerState {
       case "session.start":
         {
           // a runner's event moves a task only while a turn is in flight; the session id and model are kept either way
-          const extra = { runnerSessionId: ev.runnerSessionId ?? task.runnerSessionId, model: live.modelChanged ? task.model : (ev.model ?? task.model) };
+          // the conductor's row keeps the model of the setting, which the next message is compared with
+          const extra = { runnerSessionId: ev.runnerSessionId ?? task.runnerSessionId, model: live.modelChanged || task.origin === "conductor" ? task.model : (ev.model ?? task.model) };
           // A turn the attached runner starts on its own after the last one ended (Claude Code on a background job's
           // notification) is in flight like a sent one: the idle release must not kill it mid-command (Exit code 137),
           // and its end must be reported. A released or aborted process is no longer attached.
@@ -383,6 +388,7 @@ export abstract class TaskEvents extends TaskManagerState {
             live.turnErrors = [];
             live.turnQuota = undefined;
             live.turnQuestion = undefined;
+            live.conduct = undefined;
           }
           if (!(IN_FLIGHT.has(task.status) || ownTurn) || !this.transition(taskId, "running", extra)) this.db.updateTask(taskId, extra);
           const budget = this.fableBudgetFor({ ...task, model: extra.model }, task.model);
@@ -401,7 +407,8 @@ export abstract class TaskEvents extends TaskManagerState {
         }
         break;
       case "question.ask":
-        live.turnQuestion = true;
+        // the conductor's question stands in its conversation: it puts its Task in no list of what waits
+        if (task.origin !== "conductor") live.turnQuestion = true;
         live.questionAsked = true;
         break;
       case "permission.resolved":
@@ -490,7 +497,8 @@ export abstract class TaskEvents extends TaskManagerState {
         if (IN_FLIGHT.has(task.status)) {
           const after = this.db.getTask(taskId);
           const github = [...live.turnGithub.values()].at(-1);
-          const turn: TurnEnd = { end, errors: live.turnErrors, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [end.status === "error" ? end.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) ?? (live.turnDiskStop && (live.turnDiskStop.evidence || "ディスクの空き切れ（Task の報告）")), diskStop: live.turnDiskStop?.id };
+          const turn: TurnEnd = { end, errors: live.turnErrors, quota: live.turnQuota, githubLimit: github?.line, githubLimitAt: github?.at, diskFull: live.turnDisk ?? [end.status === "error" ? end.summary : undefined, ...live.turnErrors].map(diskFullText).find(Boolean) ?? (live.turnDiskStop && (live.turnDiskStop.evidence || "ディスクの空き切れ（Task の報告）")), diskStop: live.turnDiskStop?.id, ...(live.conduct ? { conduct: live.conduct.found } : {}) };
+          live.conduct = undefined;
           live.turnCalls.clear();
           live.turnGithub.clear();
           live.turnDisk = undefined;
@@ -545,6 +553,26 @@ export abstract class TaskEvents extends TaskManagerState {
   }
 
   /**
+   * The conductor is read-only: an ask of its runner is denied at once, whatever a rule would allow, and never waits
+   * for anyone. The ask is recorded and not sent to the screens, so no notice or approval row comes of it.
+   */
+  private denyConductorAsk(taskId: string, live: LiveSession, ev: Extract<AgentEvent, { t: "permission.ask" }>) {
+    this.db.appendEvent(taskId, ev);
+    const host = live.hostAsks.get(ev.id);
+    if (host) {
+      live.hostAsks.delete(ev.id);
+      host("deny");
+      this.onEvent(taskId, live, { t: "permission.resolved", id: ev.id, decision: "deny", by: "rule" });
+      return;
+    }
+    try {
+      live.session.respondPermission(ev.id, "deny", "指揮は読み取り専用です。実装や変更は Task に出してください", "rule");
+    } catch (e) {
+      this.onEvent(taskId, live, { t: "status", text: `指揮の確認を断れませんでした（${String((e as Error).message ?? e)}）。中断してください` });
+    }
+  }
+
+  /**
    * Stop reports in the runner's own reply: assistant text only — a tool's output or the person's message is
    * never read; a tool call, an ask, the turn's end or the person's message closes the message. A person's answer to a tool's approval answers the task's open stops that wait on one and show no grant.
    */
@@ -562,6 +590,7 @@ export abstract class TaskEvents extends TaskManagerState {
    * ends the reply (`endsReply`, the person's next message) closes a fence still open in it.
    */
   private readFences(taskId: string, live: LiveSession, ev: AgentEvent) {
+    if (this.db.getTask(taskId)?.origin === "conductor") return this.readConduct(live, ev); // it is told of its own fence alone
     const text = ev.t === "message.delta" && ev.role === "assistant" ? ev : null;
     const reports = text ? live.stopReader.feed(text.text, text.messageId) : live.stopReader.end();
     for (const r of reports) {
@@ -573,6 +602,16 @@ export abstract class TaskEvents extends TaskManagerState {
     }
     const found = text ? live.artifactReader.feed(text.text, text.messageId) : live.artifactReader.end();
     for (const a of found) this.saveArtifact(taskId, a);
+  }
+
+  /**
+   * The conductor's `switchboard-conduct` fences, carried out after its turn (server/conductor-ops.ts). The person's own
+   * message is no part of the reply: one that comes in while a fence is written does not cut it.
+   */
+  private readConduct(live: LiveSession, ev: AgentEvent) {
+    if (ev.t === "message.delta" && ev.role !== "assistant") return;
+    const c = (live.conduct ??= { reader: new FenceReader("switchboard-conduct", readConductFence, { max: MAX_CONDUCT_FENCE, lost: (why) => ({ ok: false, why }) }), found: [] });
+    c.found.push(...(ev.t === "message.delta" ? c.reader.feed(ev.text, ev.messageId) : c.reader.end()));
   }
 
   /**

@@ -131,6 +131,7 @@ export function settingsRoutes(sc: Pick<ServerContext, "readModel" | "opts" | "a
           const routingRunner = choiceFor(next, "routing").runner!;
           if (next.routing.llm.enabled && !sc.adapterMap.has(routingRunner)) return sc.bad(`runner "${routingRunner}" is not installed`);
         }
+        if (data.conductor) next.conductor = { ...next.conductor, ...data.conductor };
         if (data.outbound) next.outbound = { ...next.outbound, ...data.outbound };
         // Shadow run: the default shadow runner must be detected; null switches the default off.
         if (data.shadowRunner !== undefined) {

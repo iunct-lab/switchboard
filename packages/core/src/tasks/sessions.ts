@@ -9,11 +9,13 @@ import { basename, delimiter, dirname, join } from "node:path";
 import type { Attachment, RunnerAdapter, RunnerSession, Task } from "@switchboard/protocol";
 import { readCloudPreparation } from "../claude-cloud.ts";
 import { artifactPrompt, artifactRefusalPrompt, parseArtifactFence } from "../artifacts.ts";
+import { conductorPreamble, handoverOf, rotationDue } from "../conductor-context.ts";
 import { planResumeAfterStop } from "../interrupted.ts";
 import { recapOf } from "../recap.ts";
 import { IN_FLIGHT } from "../task-status.ts";
 import { setupScripts, skillCopiesCurrent, syncSkills, type SkillSyncOptions } from "../skillsync.ts";
 import { savedConfigFile } from "../workspace-config.ts";
+import { chosenSkills } from "../workspace-skills.ts";
 import { FenceReader, issueOf, reduceStops, isSlashCommand, openStopsPrompt, REPORT_LANGUAGE_LINE, StopFenceReader, stopRecordsFor, stopRecoveryPrompt } from "../stops.ts";
 import { originMismatch } from "../workspace-clone.ts";
 import type { LiveSession } from "./state.ts";
@@ -163,6 +165,9 @@ export function taskAllowRules(metaPath: string, cwd: string): string[] {
   ];
 }
 
+/** What the conductor's runner may run without asking: reading the backlog. Every ask of it is denied (events.ts). */
+export const CONDUCTOR_ALLOW_RULES = ["Bash(ops-kit backlog view:*)", "Bash(ops-kit backlog list:*)"];
+
 /**
  * PATH for a Task's runner and for the jobs the daemon starts for it: the kit's bin first (the check in front of `gh`),
  * then the daemon's own PATH, and the folder of the bun this daemon runs on last (a daemon started by bun's full
@@ -218,6 +223,9 @@ export abstract class TaskSessions extends TaskEvents {
   /** The resume of a start that continues the Task's session: its id, or (when this machine has no record of it) a recap for a new session. */
   protected resumeArgs(task: Task): { resume?: string; preamble?: string } {
     const resume = task.runnerSessionId ?? undefined;
+    // the conductor goes on in a new session when its context is large or it has been quiet; what it is handed then, as
+    // on every start, is put together by startSession
+    if (task.origin === "conductor") return resume && !this.conductorRotates(task, resume) ? { resume } : {};
     // A task moved from another machine whose session record did not come along: `--resume` would fail at once
     // (error_during_execution), so start a new session and hand it the transcript Switchboard kept.
     if (resume && this.adapters.get(task.runner)?.hasSession?.(resume) === false) {
@@ -225,6 +233,27 @@ export abstract class TaskSessions extends TaskEvents {
       return { preamble: recapOf(this.db.listEvents(task.id).map((e) => e.ev)) };
     }
     return { resume };
+  }
+
+  private conductorRotates(task: Task, session: string): boolean {
+    if (this.adapters.get(task.runner)?.hasSession?.(session) === false) return true;
+    if (!this.conductor) return false;
+    const ended = this.db.lastTurnEndedAt(task.id);
+    return rotationDue({ contextTokens: this.db.lastTurnUsage(task.id), idleMs: ended === null ? 0 : Date.now() - ended }, this.conductor.settings());
+  }
+
+  /** The state of this moment for a turn of the conductor, and for a new session the hand-over before it. */
+  private conductorStart(task: Task, prompt: string, resumed: boolean): string | undefined {
+    if (!this.conductor) return undefined;
+    let situation: string;
+    try {
+      situation = this.conductor.situation(prompt);
+    } catch (e) {
+      // the person's way in stays open when a record cannot be read: the turn goes, told that it has no state
+      console.error("the conductor's state could not be read:", e);
+      situation = "【今の状況】読めませんでした。件数や問いは分からないものとして答えてください。";
+    }
+    return conductorPreamble(situation, resumed ? null : handoverOf(this.db.listEvents(task.id).map((e) => e.ev), this.conductor.settings().recentExchanges));
   }
 
   /* ---------- internals ---------- */
@@ -290,7 +319,10 @@ export abstract class TaskSessions extends TaskEvents {
     const review = this.reviewRunner?.() ?? "other";
     const recheck = this.recheckRunner?.() ?? review;
     const meta = this.db.listWorkspaces().find((w) => w.kind === "meta");
-    if (meta) {
+    // the conductor only reads and answers: no skill copies, no allow rules of a Task, no tools of the workspace, and no
+    // words on how to report a stop or register an artifact
+    const conductor = task.origin === "conductor";
+    if (meta && !conductor) {
       let sync: SkillSyncOptions | undefined;
       try {
         // Rendered for this Task: its runner's place only, the review setting as it is now, and each repository's own backlog
@@ -299,11 +331,21 @@ export abstract class TaskSessions extends TaskEvents {
         const metaRoot = realpathOr(meta.path);
         const backlog = (root: string) => (root === metaRoot ? meta.backlog : (own ?? workspaces.find((w) => realpathOr(w.path) === root))?.backlog) ?? "github";
         // the settings kept on Switchboard's side decide the copies' conditions when the repository has no file of its own
-        const savedConfig = (root: string) => savedConfigFile((root === metaRoot ? meta : own ?? workspaces.find((w) => realpathOr(w.path) === root))?.id);
-        sync = { metaPath: meta.path, cwd: task.cwd, runner: task.runner, review, recheck, backlog, savedConfig, devFlow: own?.devFlow ?? true };
-        for (const s of syncSkills(sync).skipped) {
+        const idAt = (root: string) => (root === metaRoot ? meta : own ?? workspaces.find((w) => realpathOr(w.path) === root))?.id;
+        const savedConfig = (root: string) => savedConfigFile(idAt(root));
+        // the skills added to that workspace, placed beside the fixed ones
+        const chosen = (root: string) => {
+          const id = idAt(root);
+          return id && this.home ? chosenSkills(this.db, this.home, meta.path, id) : [];
+        };
+        sync = { metaPath: meta.path, cwd: task.cwd, runner: task.runner, review, recheck, backlog, savedConfig, chosen, devFlow: own?.devFlow ?? true };
+        const placed = syncSkills(sync);
+        for (const s of placed.skipped) {
           this.record(task.id, { t: "status", text: `スキル ${s.name} はリポジトリにあるもの（${s.path}）を使います。Switchboard の正本は置いていません` });
         }
+        const unplaced = [...placed.missing.map((name) => ({ name, reason: "元の SKILL.md がありません（サンプルが無くなった、など）" })), ...placed.broken];
+        for (const s of unplaced) this.record(task.id, { t: "status", text: `足したスキル ${s.name} は置けませんでした: ${s.reason}` });
+        for (const name of placed.shadowed) this.record(task.id, { t: "status", text: `足したスキル ${name} は全部のリポジトリに配るスキルと同じ名前なので置いていません。配るほうを使います` });
       } catch (e) {
         // The copies are the only place the runner reads the review setting from (no environment variable carries it):
         // one left from an earlier start may be rendered for the other setting, and the runner would follow it. So the
@@ -343,7 +385,7 @@ export abstract class TaskSessions extends TaskEvents {
     const env = { ...path, ...deviceAuth, ...this.dockerEnv?.(task.id), SWITCHBOARD_TASK_ID: task.id, OPS_KIT_TASK_ID: task.id, OPS_KIT_REVIEW_RUNNER: review, OPS_KIT_RECHECK_RUNNER: recheck, ...(this.workMachine ? { [FORGE_READ_ONLY_ENV]: "1" } : {}) };
     // The stop for writes to fixed names right under /tmp (docs/design/shared-tmp-guard.md): the kit's hook
     const guards = meta ? [shellQuote(join(meta.path, "ops-kit/bin/deny-shared-tmp"))] : undefined;
-    const allow = meta ? taskAllowRules(meta.path, task.cwd) : undefined;
+    const allow = conductor ? CONDUCTOR_ALLOW_RULES : meta ? taskAllowRules(meta.path, task.cwd) : undefined;
     // How to report a stop and when to retry, and how to register an artifact: once per session, with only the
     // sentences that hold for this Task. A process started again on the same session (a reply after the idle release,
     // a queued reply, an automatic resume) already has them in its conversation and is told only the stops still
@@ -353,7 +395,7 @@ export abstract class TaskSessions extends TaskEvents {
     // (the same series) neither hides this Task's stop nor adds to its count. A stage Task keeps its Issue's.
     const records = stopRecordsFor(this.db, task);
     const open = reduceStops(issueOf(task) !== null ? records : records.filter((r) => r.work.taskId === task.id)).filter((s) => s.state !== "resolved");
-    const servers = this.mcpServers?.(task);
+    const servers = conductor ? undefined : this.mcpServers?.(task);
     // in flight before the adapter can emit anything: its events only move a running / waiting task (onEvent)
     this.setStatus(task.id, "running");
     const live: LiveSession = { session: undefined as unknown as RunnerSession, lastEventAt: Date.now(), held: [], pendingPermissions: new Map(), hostAsks: new Map(), ruleMatches: new Map(), effort: task.effort ?? "", turnErrors: [], turnCalls: new Map(), turnGithub: new Map(), stopReader: new StopFenceReader(), artifactReader: new FenceReader("switchboard-artifact", parseArtifactFence) };
@@ -369,6 +411,8 @@ export abstract class TaskSessions extends TaskEvents {
       const refused = this.isBareCommand(task.scheduleId) || (resumeSessionId && !fork && isSlashCommand(prompt)) ? [] : this.db.artifactRefusals(task.id);
       const refusals = artifactRefusalPrompt(refused, { tmp: privateTmp ?? tmpdir(), cwd: task.cwd });
       if (this.isBareCommand(task.scheduleId)) preamble = undefined;
+      // the person's text is words, whatever it opens with: no slash command is run here (the app itself keeps the session small)
+      else if (conductor) preamble = this.conductorStart(task, prompt, !!resumeSessionId);
       else if (resumeSessionId && !fork) preamble = [openStopsPrompt(open), isSlashCommand(prompt) ? "" : REPORT_LANGUAGE_LINE, refusals].filter(Boolean).join("\n\n") || undefined;
       else preamble = [stopRecoveryPrompt(open, { workspaceMcp: !!servers && "workspace" in servers, stage: !!task.stage, planMode: task.permissionMode === "plan" }), artifactPrompt(undefined, privateTmp), refusals, preamble].filter((p): p is string => !!p).join("\n\n");
       // The heavy slots are writable to the sandbox too: only for this start, never into the saved scope

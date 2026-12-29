@@ -11,6 +11,7 @@ import { findRepoRoot } from "./config.ts";
  * project skills, and the copies are listed in `.git/info/exclude` so the repository's tracked files never change.
  * The copy is rendered for the Task: of the source's condition blocks (`ops-kit/src/conditions.ts`) only the side that
  * matches the Task's runner, the review setting and the repository stays.
+ * The skills a person added to the repository's workspace are placed the same way (`SkillSyncOptions.chosen`).
  * A copy, not a link: the permission check resolves a link to where it points, outside the repository's workspace.
  */
 /** The shared development-flow skills, in the kit (the meta repository's own skills stay tracked in .claude/skills). */
@@ -30,6 +31,12 @@ export interface SkillSyncResult {
   removed: string[];
   /** A skill the repository has of its own (a real folder, or a link somewhere else); left as it is. */
   skipped: Array<{ name: string; path: string }>;
+  /** An added skill whose source folder has no SKILL.md; not placed. */
+  missing: string[];
+  /** An added skill whose source cannot be read or rendered; not placed. */
+  broken: Array<{ name: string; reason: string }>;
+  /** An added skill with the name of a fixed one; the fixed one is placed. */
+  shadowed: string[];
 }
 
 /** Where a repository keeps its operating tools (the scripts that run the backlog). */
@@ -145,13 +152,35 @@ export interface SkillSyncOptions {
   backlog?: (root: string) => "github" | "switchboard";
   /** The saved settings' file of the workspace of the repository at `root` (default none): `mergeGate` and `extraReviewer` are read from it when the repository has no `ops.config.json`. */
   savedConfig?: (root: string) => string;
-  /** false = the Task's workspace does not use the development flow (default true): nothing is placed, the copies and old links Switchboard placed are removed, and the meta checkout is left as it is. */
+  /** false = the Task's workspace does not use the development flow (default true): no fixed skill is placed (the added ones are), the other copies and old links Switchboard placed are removed, and the meta checkout is left as it is. */
   devFlow?: boolean;
+  /** The skills added to the workspace of the repository at `root`, as name → source folder (default none); asked for the Task's repository and for the meta checkout. */
+  chosen?: (root: string) => Array<{ name: string; dir: string }>;
 }
 
+/**
+ * The skills to place in the repository at `root`, name → source folder: the fixed ones of `source` (with the development
+ * flow) and the added ones. Only an added one can be `missing` or `shadowed`.
+ */
+function skillsToPlace(source: string, root: string, devFlow: boolean, chosen: NonNullable<SkillSyncOptions["chosen"]>) {
+  const fixed = devFlow && existsSync(source) ? readdirSync(source).filter((n) => existsSync(join(source, n, "SKILL.md"))).sort() : [];
+  const skills = new Map(fixed.map((name) => [name, { dir: join(source, name), added: false }]));
+  const missing: string[] = [];
+  const shadowed: string[] = [];
+  for (const { name, dir } of chosen(root)) {
+    if (skills.has(name)) shadowed.push(name);
+    else if (!existsSync(join(dir, "SKILL.md"))) missing.push(name);
+    else skills.set(name, { dir, added: true });
+  }
+  return { skills, missing, shadowed };
+}
+
+/** The hash of the copy that `source` rendered for `conds` gives. */
+const renderedHash = (source: string, conds: Conditions) => treeHash(source, (rel) => renderedFile(source, rel, conds));
+
 export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
-  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "", devFlow = true } = opts;
-  const result: SkillSyncResult = { linked: [], unchanged: [], removed: [], skipped: [] };
+  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "", devFlow = true, chosen = () => [] } = opts;
+  const result: SkillSyncResult = { linked: [], unchanged: [], removed: [], skipped: [], missing: [], broken: [], shadowed: [] };
   const top = git(cwd, "rev-parse", "--show-toplevel");
   if (top === null) return result;
   const root = realpathSync(top);
@@ -161,7 +190,7 @@ export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
   if (devFlow && metaTop !== null && realpathSync(metaTop) !== root) syncSkills({ ...opts, cwd: metaPath });
 
   const source = existsSync(join(metaPath, SKILL_SOURCE)) ? realpathSync(join(metaPath, SKILL_SOURCE)) : resolve(metaPath, SKILL_SOURCE);
-  const names = devFlow && existsSync(source) ? readdirSync(source).filter((n) => existsSync(join(source, n, "SKILL.md"))).sort() : [];
+  const { skills, missing, shadowed } = skillsToPlace(source, root, devFlow, chosen);
   const inSource = (p: string) => p.startsWith(source + sep);
   const linkTarget = (p: string) => resolve(dirname(p), readlinkSync(p));
   // An old link Switchboard placed (before the copies): it points into the source, or leads there through another
@@ -180,15 +209,25 @@ export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
   };
 
   const mine = (Object.entries(SKILL_TARGET_OF) as Array<["claude" | "codex", string]>).filter(([r]) => runner === undefined || r === runner);
+  if (mine.length) Object.assign(result, { missing, shadowed });
   for (const [targetRunner, target] of mine) {
     const dir = join(root, target);
     const conds = conditionsOf(root, targetRunner, review, recheck, backlog(root), savedConfig(root));
     // A target that is the source directory itself (a link to it): nothing to place, and nothing there to remove
     if (existsSync(dir) && realpathSync(dir) === source) continue;
-    for (const name of names) {
+    // what a copy is left of: an added skill that cannot be rendered is not one, so an earlier copy of it goes
+    const kept = new Set<string>();
+    for (const [name, { dir: want, added }] of skills) {
       const p = join(dir, name);
-      const want = join(source, name);
-      const hash = treeHash(want, (rel) => renderedFile(want, rel, conds));
+      let hash: string;
+      try {
+        hash = renderedHash(want, conds);
+      } catch (e) {
+        if (!added) throw e;
+        result.broken.push({ name, reason: (e as Error).message });
+        continue;
+      }
+      kept.add(name);
       const st = lstatSync(p, { throwIfNoEntry: false });
       if (st && isCopy(p) && readFileSync(join(p, SKILL_MARKER), "utf8").trim() === hash && treeHash(p) === hash) {
         result.unchanged.push(name);
@@ -212,7 +251,7 @@ export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
     if (!existsSync(dir)) continue;
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
-      if (names.includes(name)) continue;
+      if (kept.has(name)) continue;
       if (isCopy(p)) rmSync(p, { recursive: true });
       else if (oldLink(p)) unlinkSync(p);
       else continue;
@@ -222,6 +261,7 @@ export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
   result.linked = [...new Set(result.linked)];
   result.unchanged = [...new Set(result.unchanged)].filter((n) => !result.linked.includes(n));
   result.removed = [...new Set(result.removed)];
+  result.broken = [...new Map(result.broken.map((b) => [b.name, b])).values()];
 
   // info/exclude is shared by every worktree of the repository, so the block lists every Switchboard copy (or old link) in
   // any of them — including one of a skill that left the source, until that worktree's next start removes it — and
@@ -254,11 +294,12 @@ export function syncSkills(opts: SkillSyncOptions): SkillSyncResult {
  * of Switchboard's. It throws when the source cannot be rendered — the copies are then not verified.
  */
 export function skillCopiesCurrent(opts: SkillSyncOptions): boolean {
-  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "", devFlow = true } = opts;
+  const { metaPath, cwd, runner, review = "other", recheck = review, backlog = () => "github" as const, savedConfig = () => "", devFlow = true, chosen = () => [] } = opts;
   const top = git(cwd, "rev-parse", "--show-toplevel");
   if (top === null) return true;
   const root = realpathSync(top);
   const source = existsSync(join(metaPath, SKILL_SOURCE)) ? realpathSync(join(metaPath, SKILL_SOURCE)) : resolve(metaPath, SKILL_SOURCE);
+  const { skills } = skillsToPlace(source, root, devFlow, chosen);
   for (const [targetRunner, target] of Object.entries(SKILL_TARGET_OF) as Array<["claude" | "codex", string]>) {
     if (runner !== undefined && targetRunner !== runner) continue;
     const dir = join(root, target);
@@ -267,12 +308,10 @@ export function skillCopiesCurrent(opts: SkillSyncOptions): boolean {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       if (!isCopy(p)) continue;
-      // a workspace that does not use the development flow has no copy of Switchboard's that is current
-      if (!devFlow) return false;
-      const want = join(source, name);
-      // a copy of a skill the source no longer has is not what a sync would leave there
-      if (!existsSync(join(want, "SKILL.md"))) return false;
-      const hash = treeHash(want, (rel) => renderedFile(want, rel, conds));
+      // a copy of a skill that is not one to place now is not what a sync would leave there
+      const want = skills.get(name)?.dir;
+      if (want === undefined) return false;
+      const hash = renderedHash(want, conds);
       if (readFileSync(join(p, SKILL_MARKER), "utf8").trim() !== hash || treeHash(p) !== hash) return false;
     }
   }

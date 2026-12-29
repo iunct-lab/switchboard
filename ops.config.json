@@ -89,6 +89,7 @@
       "docs/design/cloud-hosting.md",
       "docs/design/code-layout.md",
       "docs/design/codex-app-server.md",
+      "docs/design/conductor.md",
       "docs/design/custom-adapter.md",
       "docs/design/daemon-jobs.md",
       "docs/design/device-auth.md",

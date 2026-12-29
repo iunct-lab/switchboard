@@ -1,4 +1,4 @@
-import type { CustomRunner, ModelCandidates, RemedyOp, RunnerInfo, Settings, SettingsPatch } from "@switchboard/protocol";
+import type { CustomRunner, ModelCandidates, RemedyOp, RunnerInfo, Settings, SettingsPatch, SkillSampleInfo, WorkspaceSkill, WorkspaceSkillInput } from "@switchboard/protocol";
 import { saveDevelopSelf } from "../composeDetails.ts";
 import { req } from "./request.ts";
 
@@ -24,4 +24,9 @@ export const settingsApi = {
   setRemedy: (key: string, op: RemedyOp | null) => req<SettingsResponse>("/api/settings", { method: "PATCH", body: JSON.stringify({ remedies: { [key]: op } }) }),
   /** 「CLI の表を読む」: the installed CLIs' models neither listed nor hidden, or why a table could not be read. Reads the tables (the claude executable is about 240 MB), so only on the button. */
   modelCandidates: () => req<ModelCandidates>("/api/settings/model-candidates"),
+  /** The sample skills in Git, and the skills added to a workspace (/api/skills). A PUT adds or replaces the skill of that name. */
+  skillSamples: () => req<SkillSampleInfo[]>("/api/skills/samples"),
+  workspaceSkills: (workspaceId: string) => req<WorkspaceSkill[]>(`/api/skills/${workspaceId}`),
+  putWorkspaceSkill: (workspaceId: string, name: string, input: WorkspaceSkillInput) => req<WorkspaceSkill>(`/api/skills/${workspaceId}/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify(input) }),
+  deleteWorkspaceSkill: (workspaceId: string, name: string) => req<{ ok: boolean }>(`/api/skills/${workspaceId}/${encodeURIComponent(name)}`, { method: "DELETE" }),
 };

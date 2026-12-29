@@ -1,0 +1,139 @@
+/**
+ * What the conductor's runner is given with a turn, built from the app's records: the current state, held under a size,
+ * and, when a new session takes over, the fixed instructions and the last exchanges. Also says when one does.
+ */
+import { myTurnAsks, type AgentEvent, type Ask, type ConductorSettings, type Task, type Workspace } from "@switchboard/protocol";
+import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
+import { isConfigAsk } from "./server/workspace-config.ts";
+
+/** How many of the questions are written out, and how many lines of each other list. */
+const TOP = 10;
+const CHOICES = 8;
+const WORKSPACES = 30;
+const RUNNING = 20;
+const RESULTS = 5;
+const OPERATIONS = 30;
+/** The longest a sentence of a question is written; halved until the state fits its size, down to the shortest. */
+const CLIP = 400;
+const SHORTEST = 25;
+
+/** What one operation the app carried out for the conductor came to. */
+export type ConductResult = { ok: boolean; text: string };
+
+export const resultsOf = (events: AgentEvent[]): ConductResult[] => events.flatMap((ev) => (ev.t === "conduct.result" ? [ev] : []));
+
+/** A question words may not answer: what it allows has to be seen on its button (a tool approval, a grant, a change of settings, a confirmation whose button asks for the `passkey`). */
+export const buttonsOnly = (a: Ask, passkey: boolean): boolean => (passkey && a.id.startsWith("proceed:")) || a.kind === "approval" || a.grant !== null || a.grants.some((g) => g !== null) || isConfigAsk(a.id);
+
+/** What another Task wrote stays on its own line: a line break in it would let it write lines of the state, or the person's message. */
+const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
+/** An id as it is but for its line breaks: one that has them names no question, so an answer to it goes nowhere. */
+const idLine = (id: string): string => id.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
+/** `s` on one line, cut to `n` characters. */
+const clip = (s: string, n: number): string => {
+  const chars = [...oneLine(s)];
+  return chars.length > n ? `${chars.slice(0, n).join("")}…` : chars.join("");
+};
+const bytes = (s: string): number => Buffer.byteLength(s);
+/** `s` cut to at most `max` bytes, at a character's end. */
+const cutBytes = (s: string, max: number): string => (bytes(s) <= max ? s : new TextDecoder().decode(Buffer.from(s).subarray(0, max), { stream: true }));
+const lines = <T>(all: T[], max: number, line: (x: T) => string): string[] => [...all.slice(0, max).map(line), ...(all.length > max ? [`- ほか ${all.length - max} 件`] : [])];
+const resultLine = (r: ConductResult, n: number) => `- ${r.ok ? "成功" : "失敗"}: ${clip(r.text, n)}`;
+
+export interface SituationInput {
+  asks: Ask[];
+  workspaces: Array<Pick<Workspace, "id" | "name">>;
+  /** The Tasks at work. */
+  tasks: Array<Pick<Task, "id" | "title" | "status" | "workspaceId">>;
+  results: ConductResult[];
+  /** The person's message: a question it names by its number is written out though it is not one of the first. */
+  words?: string;
+  /** The passkey login is on: a confirmation is answered by its button alone. */
+  passkey?: boolean;
+  maxBytes: number;
+}
+
+/**
+ * The state of this moment, at most `maxBytes` of UTF-8: how many questions wait on the person, the first ten of them (the
+ * ids whole, so that an answer can name one) and those `words` names by number, the workspaces, the Tasks at work and the last results. A question's last
+ * reply is left out.
+ */
+export function situationOf({ asks, workspaces, tasks, results, words = "", passkey = false, maxBytes }: SituationInput): string {
+  const mine = myTurnAsks(asks);
+  const numbers = new Set((words.match(/(?<![\d.])\d+(?![\d.]*\d)/g) ?? []).map(Number));
+  const named = mine.slice(TOP).filter((a) => numbers.has(a.pbi?.number ?? -1) || numbers.has(a.issue?.number ?? -1)).slice(0, TOP);
+  const nameOf = new Map(workspaces.map((w) => [w.id, w.name]));
+  const render = (n: number): string => {
+    const short = Math.ceil(n / 2);
+    const question = (a: Ask, i: number) =>
+      [
+        `${i + 1}. 問い id: ${idLine(a.id)}${buttonsOnly(a, passkey) ? "（ボタンだけで答える）" : ""}`,
+        `   題: ${a.workspace ? `[${a.workspace.name}] ` : ""}${clip(a.pbi ? `#${a.pbi.number} ${a.pbi.title}` : (a.task?.title ?? a.source.label), short)}${a.issue && a.issue.number !== a.pbi?.number ? `（Issue #${a.issue.number}）` : ""}`,
+        `   問い: ${clip(a.question ?? a.reason ?? "", n)}`,
+        a.choices.length ? `   選択肢: ${a.choices.slice(0, CHOICES).map((c) => clip(c, short)).join(" / ")}` : null,
+        a.recommendation ? `   推奨: ${clip(a.recommendation.choice, short)} — ${clip(a.recommendation.why, short)}` : null,
+      ]
+        .filter((l) => l !== null)
+        .join("\n");
+    return [
+      "【今の状況】",
+      `利用者の番の問い: ${mine.length} 件${mine.length > TOP ? `（下は先頭 ${TOP} 件）` : ""}`,
+      ...mine.slice(0, TOP).map(question),
+      ...(named.length ? ["今回のメッセージにある番号の問い:", ...named.map((a, i) => question(a, TOP + i))] : []),
+      `workspace: ${workspaces.length} 件`,
+      ...lines(workspaces, WORKSPACES, (w) => `- ${w.id} ${clip(w.name, short)}`),
+      `動いている Task: ${tasks.length} 件`,
+      ...lines(tasks, RUNNING, (t) => `- ${t.id} ${clip(t.title, short)}（${(t.workspaceId && nameOf.get(t.workspaceId)) || "workspace なし"}・${t.status}）`),
+      ...(results.length ? ["直近の操作の結果:", ...results.slice(-RESULTS).map((r) => resultLine(r, short))] : []),
+    ].join("\n");
+  };
+  let n = CLIP;
+  let text = render(n);
+  while (bytes(text) > maxBytes && n > SHORTEST) text = render((n = Math.max(SHORTEST, Math.floor(n / 2))));
+  // the lists stand after the questions, so what a size this small cannot hold is cut from their end
+  return cutBytes(text, maxBytes);
+}
+
+export interface Handover {
+  /** The person's words and the reply to them, oldest first. */
+  exchanges: Array<{ person: string; reply: string }>;
+  /** What was carried out before those exchanges. */
+  operations: ConductResult[];
+}
+
+/** The last `n` exchanges of the conversation as they were written, and the operations made before them. */
+export function handoverOf(events: AgentEvent[], n: number): Handover {
+  const said: Array<{ person: string; reply: string; at: number; messageId?: string }> = [];
+  events.forEach((ev, at) => {
+    if (ev.t !== "message.delta") return;
+    if (ev.role === "user") return void said.push({ person: ev.text, reply: "", at });
+    const last = said.at(-1);
+    if (!last) return;
+    // the deltas of one message are one text; another message of the same turn starts a line
+    last.reply += `${last.reply && ev.messageId !== last.messageId ? "\n" : ""}${ev.text}`;
+    last.messageId = ev.messageId;
+  });
+  const kept = said.slice(-n);
+  return {
+    exchanges: kept.map(({ person, reply }) => ({ person, reply: reply.trim() })),
+    operations: resultsOf(events.slice(0, kept[0]?.at ?? events.length)),
+  };
+}
+
+const handoverText = ({ exchanges, operations }: Handover): string =>
+  [
+    ...(operations.length ? ["それより前の操作:", ...operations.slice(-OPERATIONS).map((r) => resultLine(r, CLIP))] : []),
+    ...(exchanges.length ? ["<直近のやり取り>", ...exchanges.map((e) => `利用者: ${e.person}\n指揮: ${e.reply}`), "</直近のやり取り>"] : []),
+  ].join("\n");
+
+/**
+ * What goes ahead of the person's message. A new session (`handover`) is given the fixed instructions, the state and what
+ * was said before; a session that goes on has those already and is given the state alone.
+ */
+export function conductorPreamble(situation: string, handover: Handover | null): string {
+  return [handover && CONDUCTOR_PROMPT, situation, handover && handoverText(handover), "利用者の今回のメッセージ:"].filter((p) => !!p).join("\n\n");
+}
+
+/** Whether the next turn starts a new session: the context is over its size, or the conversation has been quiet for its time. */
+export const rotationDue = (now: { contextTokens: number; idleMs: number }, s: Pick<ConductorSettings, "rotateTokens" | "rotateIdleMs">): boolean =>
+  now.contextTokens > s.rotateTokens || now.idleMs >= s.rotateIdleMs;

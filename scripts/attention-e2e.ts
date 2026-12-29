@@ -95,13 +95,19 @@ try {
   const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
   const click = (js: string, label: string) => until(() => evaluate(`(() => { const el = ${js}; if (!el || el.disabled) return false; el.click(); return true; })()`), label);
   const openFromRail = (title: string) => click(`[...document.querySelectorAll('.rail-list button.it')].find((b) => b.querySelector('.t')?.textContent === ${JSON.stringify(title)})`, `open ${title}`);
-  const goHome = () => click(`[...document.querySelectorAll('button, a')].find((b) => b.textContent.trim() === 'Home')`, "Home tab");
+  // Home's cards are behind its band, closed on each arrival
+  const openBand = () => until(() => evaluate(`(() => { const b = document.querySelector('.home-band'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`), "the cards open");
+  const goHome = async () => {
+    await click(`[...document.querySelectorAll('button, a')].find((b) => b.textContent.trim() === 'Home')`, "Home tab");
+    await openBand();
+  };
 
   await call("Runtime.enable");
   await call("Log.enable");
   await call("Page.enable");
   await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await call("Page.navigate", { url: `${base}/` });
+  await openBand();
 
   // (a) the two a person can move under 要対応, as question rows newest first, on Home and in the rail; the 未判定 one in 最近
   const a = await until(async () => { const s = await state(); return !s.fallback && s.home.length === 2 && s.rail === 2 ? s : null; }, "two question rows under 要対応");

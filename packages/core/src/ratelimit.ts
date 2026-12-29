@@ -375,7 +375,7 @@ export class RateLimitResumer {
 
   /** Subscribe to turn ends and start the ticker. */
   start(intervalMs = 30_000) {
-    if (!this.unsubscribe) this.unsubscribe = this.tasks.onTurnEnd((taskId, task, turn) => this.onTurnEnd(taskId, task, turn));
+    if (!this.unsubscribe) this.unsubscribe = this.tasks.onTurnEnd((taskId, task, turn) => void (task.origin !== "conductor" && this.onTurnEnd(taskId, task, turn))); // the conductor waits for the person to write again
     if (!this.unsubscribeQueued) this.unsubscribeQueued = this.tasks.onQueuedStart((taskId, r, resume) => this.queuedStarted(taskId, r, resume));
     if (!this.unsubscribeForget) this.unsubscribeForget = this.tasks.onPlanForgotten((taskId) => this.forgetPlan(taskId));
     if (!this.unsubscribeStops) this.unsubscribeStops = this.tasks.onStopRecorded((taskId, stop, prev) => this.planReported(taskId, stop, prev));
@@ -485,7 +485,7 @@ export class RateLimitResumer {
   private planReported(taskId: string, stop: StopRecord, prev: StopRecord | undefined): void {
     try {
       const task = this.db.getTask(taskId);
-      if (!task) return;
+      if (!task || task.origin === "conductor") return;
       const standing = task.resumeReason === "limit" && task.resumeAt !== null;
       const reported = reportedLimit(stop);
       if (!reported) {

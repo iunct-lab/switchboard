@@ -818,6 +818,7 @@ export function App() {
             onOpenWorkspaces={() => openSettingsAt("workspace")}
             onOpenReport={(id) => setView({ name: "evals", report: id })}
             onOpenArtifacts={() => setView({ name: "evals", artifacts: true })}
+            conversation={{ details, load: loadTask, loadOlder, asks, approvals, tasks: live }}
           />
         )}
 

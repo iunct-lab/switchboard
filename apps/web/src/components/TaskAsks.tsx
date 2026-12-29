@@ -60,7 +60,7 @@ export function TaskAsks(props: { task: Task; stops: StopSummary[]; pick: (list:
     if (busy) return;
     setBusy(true);
     api
-      .answerAsk(x.id, a, policy)
+      .answerAsk(x, a, policy)
       // a reply the Task refused (its budget) is a 200 whose resume failed: said, as the 判断待ち screen's badge says it
       .then((r) => r.ask?.resume?.state === "failed" && props.onError(r.ask.resume.reason ? t(m.resumeFailedWhy, { reason: r.ask.resume.reason }) : t(m.resumeFailed)))
       .catch((e) => props.onError(String((e as Error).message ?? e)))

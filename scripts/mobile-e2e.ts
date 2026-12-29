@@ -293,6 +293,8 @@ try {
   for (const [width, height] of [[390, 844], [844, 390]] as const) {
     const label = `home ${width}x${height}`;
     await size(width, height, true);
+    // Home arrives on the conductor's box: the form that starts a Task is one switch away
+    await until(() => evaluate(`(() => { const b = document.querySelector('.conductor-mode button:nth-child(2)'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`), `${label}: the input switches to the form`);
     const sideways = await evaluate(`(() => { const m = document.querySelector('.main.home'); return { over: Math.max(document.documentElement.scrollWidth - ${width}, m.scrollWidth - m.clientWidth), wide: [...m.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > ${width + 1}).slice(0, 6).map(e => e.tagName + '.' + e.className) }; })()`);
     assert(sideways.over <= 0, `${label}: scrolls sideways by ${sideways.over}: ${JSON.stringify(sideways.wide)}`);
     const short = await evaluate(`[...document.querySelectorAll('.compose > .row > button')].filter(b => b.getBoundingClientRect().height < 44).map(b => b.textContent)`) as string[];
@@ -388,6 +390,7 @@ try {
 
     // 2: Home's new-task form: its composer and 今すぐ始める are in the visible area (scrolled to, if need be).
     await tap(`[...document.querySelectorAll('.tabs button')].find(b => b.textContent === 'Home')`, true);
+    await until(() => evaluate(`(() => { const b = document.querySelector('.conductor-mode button:nth-child(2)'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`), `${label}: the input switches to the form`);
     await until(() => evaluate(`!!document.querySelector('.main.home .compose textarea')`), `${label}: Home opens`);
     // Home's runner row grows once its data arrives (about 150ms after it opens): wait for the form's height to hold, so a
     // late reflow unrelated to the keyboard does not move the start row after the app has scrolled it into view.

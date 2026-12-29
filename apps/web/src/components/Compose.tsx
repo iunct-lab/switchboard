@@ -54,8 +54,8 @@ export function Compose(props: {
   initialWorkspace?: FeedbackTarget;
   /** A draft with where it came from (改善要望にする, 要望にする): its `source` goes with 「バックログに積む」; its text starts the form unless `draft` holds the text. */
   prefill?: FeedbackPrefill;
-  /** The text kept outside, so a closed dialog does not lose it. */
-  draft?: { text: string; onText: (v: string) => void };
+  /** The text kept outside, so a closed dialog does not lose it. A new `gone` says the text went elsewhere: the title and the brief made for it go too, the other choices stay. */
+  draft?: { text: string; onText: (v: string) => void; gone?: number };
   /** The attachments kept outside, for the same reason. */
   attach?: ReturnType<typeof useAttachments>;
   /** Takes a picture of the screen (the dialog steps aside while it does); with it a 「画面を撮る」 button is drawn. */
@@ -127,6 +127,13 @@ export function Compose(props: {
   /** The text a 定型の指示 put in and the workspace it was expanded for: sent only while that workspace is chosen. */
   const [draft, setDraft] = useState<{ workspaceId: string | null; text: string } | null>(null);
   const briefSeq = useRef(0);
+  useEffect(() => {
+    if (!props.draft?.gone) return;
+    briefSeq.current++; // a brief on its way was for the text that went
+    setTitle("");
+    setBrief(null);
+    setDraft(null);
+  }, [props.draft?.gone]);
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
   const titleRef = useRef(title);

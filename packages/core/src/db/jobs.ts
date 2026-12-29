@@ -1,6 +1,6 @@
 /** The jobs the daemon runs for Tasks. */
 
-import type { Job, JobKind, JobResult, JobStatus, ReviewAs } from "@switchboard/protocol";
+import type { Job, JobKind, JobResult, JobStatus, ReviewAs, TagCiFailed } from "@switchboard/protocol";
 import { ScheduleQueries } from "./schedules.ts";
 
 /** The jobs the daemon runs for Tasks. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */
@@ -54,15 +54,16 @@ export class JobQueries extends ScheduleQueries {
    * The tag CI's last result of each of `shas` in a repository (`repo` as recorded), from the jobs the app ran: every
    * commit a run judged (`result.tagCiJudged`) and, in a record from before that was kept, the job's own head
    * (`result.tagCi`). A later job's result outweighs an earlier one's; `before` is the result it outweighed (null for a
-   * commit judged once); a commit no job judged is left out.
+   * commit judged once); `failed` / `beforeFailed` are what failed in each, when the record holds it; a commit no job
+   * judged is left out.
    */
-  tagCiResultsOf(repo: string, shas: string[]): Array<{ sha: string; ok: boolean; before: boolean | null }> {
+  tagCiResultsOf(repo: string, shas: string[]): Array<{ sha: string; ok: boolean; before: boolean | null; failed?: TagCiFailed; beforeFailed?: TagCiFailed }> {
     const asked = new Set(shas);
-    const last = new Map<string, { ok: boolean; before: boolean | null }>();
+    const last = new Map<string, { ok: boolean; before: boolean | null; failed?: TagCiFailed; beforeFailed?: TagCiFailed }>();
     for (const r of this.sqlite.query("SELECT head, result FROM jobs WHERE kind = 'tag-ci' AND repo = ? AND result IS NOT NULL ORDER BY id").all(repo) as Array<{ head: string | null; result: string }>) {
       const result = JSON.parse(r.result) as JobResult;
-      const judged = result.tagCiJudged ?? (result.tagCi && r.head ? [{ sha: r.head, ok: result.tagCi.ok }] : []);
-      for (const j of judged) if (asked.has(j.sha)) last.set(j.sha, { ok: j.ok, before: last.get(j.sha)?.ok ?? null });
+      const judged: NonNullable<JobResult["tagCiJudged"]> = result.tagCiJudged ?? (result.tagCi && r.head ? [{ sha: r.head, ok: result.tagCi.ok }] : []);
+      for (const j of judged) if (asked.has(j.sha)) last.set(j.sha, { ok: j.ok, before: last.get(j.sha)?.ok ?? null, failed: j.failed, beforeFailed: last.get(j.sha)?.failed });
     }
     return [...last].map(([sha, r]) => ({ sha, ...r }));
   }

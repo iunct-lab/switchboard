@@ -120,9 +120,13 @@ try {
     const s = await call("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
     await Bun.write(join(process.env.SCREENSHOT_DIR, name), Buffer.from(s.data, "base64"));
   };
+  // Home arrives on the conductor's box with its cards behind the band: the form is one switch away, the rows one press
+  const toForm = `(() => { const b = document.querySelector('.conductor-mode button:nth-child(2)'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`;
+  const openBand = `(() => { const b = document.querySelector('.home-band'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`;
   const nav = async (label: string, ready: string) => {
     await until(() => evaluate(`!!document.querySelector('nav button')`), "nav");
     await page(`button(document.querySelector('nav'), ${JSON.stringify(label)}).click()`);
+    if (label === "Home") await until(() => evaluate(toForm), "the input switches to the form");
     await until(() => evaluate(`!!document.querySelector(${JSON.stringify(ready)})`), `${label}: ${ready}`).catch(async (e) => { console.error(await evaluate(`document.querySelector(".main")?.innerText.slice(0, 600)`)); throw e; });
     if (label === "Settings") await openSettingsCard("定型の指示");
   };
@@ -290,6 +294,10 @@ try {
   const boxOf = (where: "home" | "task") => (where === "home" ? ".compose textarea" : ".composer textarea");
   const gotoBox = async (where: "home" | "task") => {
     await call("Page.navigate", { url: where === "home" ? base : `${base}/task/${task.id}` });
+    if (where === "home") {
+      await until(() => evaluate(openBand), "the cards open");
+      await until(() => evaluate(toForm), "the input switches to the form");
+    }
     await until(() => evaluate(`!!document.querySelector(${JSON.stringify(boxOf(where))}) && !!document.querySelector('.preset-box')`), `${where}: the box and its wrapper`);
     if (where === "home") {
       await until(() => evaluate(`[...document.querySelectorAll('.compose select option')].some((o) => o.value === ${JSON.stringify(wsDev.id)})`), "the Workspace in the request box");

@@ -97,9 +97,11 @@ async function boot(gh: GhRunner, adapter: RunnerAdapter = holding, pulls: Array
 
 const asks = async (base: string) => ((await (await fetch(`${base}/api/asks`)).json()) as AskList).asks;
 const decisionOf306 = async (base: string) => (await asks(base)).find((a) => a.kind === "decision" && a.pbi?.number === 306)!;
+/** What a card shows for a permission of one PR of the fake gh's repository. */
+const shown = (head = "1".repeat(40)) => [{ repo: "acme/app", pr: 12, head }];
 /** The screen's answer: the headers a browser adds on its own page (`page: false` = a bare call, as a Task's curl sends). */
 const answer = async (base: string, id: string, a: unknown, page = true, more: object = {}) => {
-  return fetch(`${base}/api/asks/answer`, { method: "POST", headers: page ? { origin: base, "sec-fetch-site": "same-origin" } : {}, body: JSON.stringify({ id, answer: a, ...more }) });
+  return fetch(`${base}/api/asks/answer`, { method: "POST", headers: page ? { origin: base, "sec-fetch-site": "same-origin" } : {}, body: JSON.stringify({ id, answer: a, seenHeads: shown(), ...more }) });
 };
 /** What waits to be sent to GitHub: per operation, its Issue's number, kind, field and what is sent. */
 const queued = () =>
@@ -287,7 +289,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
     const fake = fakeGh({ place: "PR #12（+40/-3）", pr: { state: "OPEN", head: HEAD, comments: [], commits: [] } });
     const base = await boot(fake.gh);
     const ask = await decisionOf306(base);
-    expect((await answer(base, ask.id, { kind: "text", text: GRANT })).status).toBe(200);
+    expect((await answer(base, ask.id, { kind: "text", text: GRANT }, true, { seenHeads: shown(HEAD) })).status).toBe(200);
     expect(queued()[0]).toEqual([306, "comment", null, { body: `## 回答\n\n${GRANT}`, screen: true, heads: { "acme/app#12": HEAD } }]);
     expect(fake.calls.filter((a) => a[0] === "pr")).toEqual([["pr", "view", "12", "-R", "acme/app", "--json", "state,headRefOid,commits"]]);
   });
@@ -297,7 +299,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
     // moved since the question: words still go, and their grant is for the head read now (the head when the answer was taken)
     const moved = fakeGh({ place: "PR #12（+40/-3）", pr: { state: "OPEN", head: HEAD, comments: [{ body: `[merge-ask] security ${ASKED}`, createdAt: "2026-09-22T02:00:00Z" }], commits: [] } });
     const base = await boot(moved.gh);
-    expect((await answer(base, (await decisionOf306(base)).id, { kind: "text", text: GRANT })).status).toBe(200);
+    expect((await answer(base, (await decisionOf306(base)).id, { kind: "text", text: GRANT }, true, { seenHeads: shown(HEAD) })).status).toBe(200);
     expect((queued()[0]![3] as { heads: unknown }).heads).toEqual({ "acme/app#12": HEAD });
     expect(moved.calls.filter((a) => a[0] === "pr")).toHaveLength(1);
   });
@@ -564,6 +566,22 @@ describe("POST /api/asks/answer — the Issue side", () => {
     expect(await run({ kind: "text", text: "PR #12 をマージしてよい" })).toBe(true);
     expect(await run({ kind: "choice", choice: B, note: "条件\nPR #12 をマージしてよい" })).toBe(false);
     expect(await run({ kind: "text", text: "条件\nPR #12 をマージしてよい" })).toBe(false);
+  });
+
+  test("merge grant: an Issue's question shows the PR of its option's sentence, and an answer is kept only for the head shown", async () => {
+    const GRANT_B = `${B} — 許可: PR #12 をマージしてよい`;
+    const base = await boot(fakeGh({ pr: PR12, grantB: "PR #12 をマージしてよい" }).gh);
+    const ask = await decisionOf306(base);
+    expect(ask.grantHeads).toEqual([{ repo: "acme/app", pr: 12, head: ask.grantHeads[0]!.head }]);
+    const press = (seenHeads: Ask["grantHeads"]) => answer(base, ask.id, { kind: "choice", choice: GRANT_B }, true, { seenHeads });
+    const refused = await press(shown("2".repeat(40)));
+    expect(refused.status).toBe(409);
+    expect((await refused.json()) as AskChanged).toMatchObject({ error: "PR に新しい push がありました", current: { id: ask.id, grantHeads: shown() } });
+    expect([queued(), stageTasks(306)]).toEqual([[], []]);
+    expect((await press((await decisionOf306(base)).grantHeads)).status).toBe(200);
+    const t = stageTasks(306)[0]!;
+    for (let n = 0; n < 30 && !core!.db.hasMergeGrant(t.id, "acme/app", "answer", 12, HEAD12); n++) await Bun.sleep(10);
+    expect(core!.db.hasMergeGrant(t.id, "acme/app", "answer", 12, HEAD12)).toBe(true);
   });
 
   test("merge grant: a chosen option whose own line ends in the sentence for a merge outside the gate is recorded, as it always was", async () => {
@@ -1416,8 +1434,9 @@ describe("POST /api/asks/answer — the stop the person saw", () => {
     await Bun.sleep(50);
     expect(userTurns(t.id)).toEqual([]);
     expect(grantCount(t.id)).toBe(0);
-    // the grant the stop shows now is taken
-    expect((await answer(base, seen.id, { kind: "grant", grant: GB })).status).toBe(200);
+    // the grant the stop shows now is taken, with the PRs the card shows for it
+    const card = await stopOf306(base);
+    expect((await answer(base, seen.id, { kind: "grant", grant: GB }, true, { seenHeads: card.grantHeads.map((h) => ({ ...h, head: "1".repeat(40) })) })).status).toBe(200);
     await until(() => userTurns(t.id).length === 1);
     expect(userTurns(t.id)).toEqual([GB]);
   });

@@ -17,6 +17,7 @@ import { ledgerApi } from "./ledger.ts";
 import { opsApi } from "./ops.ts";
 import { evalsApi } from "./evals.ts";
 import { bundleApi } from "./bundle.ts";
+import { conductorApi } from "./conductor.ts";
 
 export const api = {
   ...daemonApi,
@@ -37,4 +38,5 @@ export const api = {
   ...opsApi,
   ...evalsApi,
   ...bundleApi,
+  ...conductorApi,
 };

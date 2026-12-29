@@ -69,6 +69,30 @@ export const OverviewSettings = z
 export type OverviewSettings = z.infer<typeof OverviewSettings>;
 
 /**
+ * The conductor's sessions (tasks/sessions.ts): when a new one takes over, and how much its turns are given. The ranges
+ * are written once here, for the settings and for their PATCH. Why the rotation defaults are these: docs/design/conductor.md.
+ */
+const conductorFields = {
+  /** A new session once the last API call's context is over this many tokens. */
+  rotateTokens: z.number().int().min(1000).max(1_000_000),
+  /** … or once the conversation has been quiet this long. */
+  rotateIdleMs: z.number().int().min(60_000).max(30 * 86_400_000),
+  /** The most the current state given with a turn takes, in bytes of UTF-8. */
+  situationBytes: z.number().int().min(2000).max(100_000),
+  /** How many of the last exchanges a new session is given as they were written. */
+  recentExchanges: z.number().int().min(1).max(50),
+};
+export const ConductorSettings = z
+  .object({
+    rotateTokens: conductorFields.rotateTokens.default(60_000),
+    rotateIdleMs: conductorFields.rotateIdleMs.default(3_600_000),
+    situationBytes: conductorFields.situationBytes.default(20_000),
+    recentExchanges: conductorFields.recentExchanges.default(6),
+  })
+  .prefault({});
+export type ConductorSettings = z.infer<typeof ConductorSettings>;
+
+/**
  * Evals: the rubric judge at the end of a `done` turn. On by default, like the two-way judge; the runner and
  * model are the `judge` setting's (one setting, one subscription), so this only switches it off.
  */
@@ -312,9 +336,9 @@ export type RunnerChoice = z.infer<typeof RunnerChoice>;
  * Which job a RunnerChoice belongs to: the screen's job rows (`review:<runner>` is a review job's), a runner's default
  * (`default:<runner>`), its subagents (`subagent:<runner>`) and the model each Task of an 実装 is handed to (`completeTask`).
  */
-export type ChoiceId = "manual" | "autoStart" | `kind:${AutoStartKind}` | `review:${string}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview" | `default:${string}` | `subagent:${string}` | "completeTask";
+export type ChoiceId = "manual" | "autoStart" | `kind:${AutoStartKind}` | `review:${string}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview" | "conductor" | `default:${string}` | `subagent:${string}` | "completeTask";
 
-const SINGLE_CHOICE_IDS = new Set<string>(["manual", "autoStart", "judge", "judgeFallback", "routing", "titles", "overview", "completeTask"]);
+const SINGLE_CHOICE_IDS = new Set<string>(["manual", "autoStart", "judge", "judgeFallback", "routing", "titles", "overview", "conductor", "completeTask"]);
 /** Reads a string as a ChoiceId: a name of a job, or a prefix with a runner after the colon. */
 export const ChoiceIdSchema = z.custom<ChoiceId>((v) => {
   if (typeof v !== "string") return false;
@@ -375,6 +399,8 @@ export const Settings = z.object({
   judge: JudgeSettings.prefault({}),
   /** The summary on a Task's situation tab. */
   overview: OverviewSettings.prefault({}),
+  /** When the conductor's conversation goes on in a new session, and what its turns are given. */
+  conductor: ConductorSettings,
   /** Runner and model of the Tasks that start by themselves. */
   autoStart: AutoStartSettings.prefault({}),
   /** Main reviewer of a PR (`ReviewRunnerChoice` says where it takes effect). */
@@ -447,6 +473,7 @@ export const SHIPPED_CHOICES: Partial<Record<ChoiceId, RunnerChoice>> = {
   routing: { runner: "claude", model: "", effort: "" },
   titles: { runner: "codex", model: "gpt-6-luna", effort: "" },
   overview: { runner: "claude", model: "claude-sonnet-5-5", effort: "" },
+  conductor: { runner: "claude", model: "", effort: "" },
 };
 
 /** The choice of one job: its saved row, else what it ships with (a runner's `review:` / `default:` / `subagent:` row names its own runner). */
@@ -505,6 +532,8 @@ export const SettingsPatch = z.object({
    */
   hiddenModels: z.record(z.string(), z.array(z.string()).nullable()).nullable().optional(),
   shadowRunner: RunnerId.nullable().optional(),
+  /** Partial: `{ conductor: { rotateTokens: 80000 } }` leaves the other values alone. */
+  conductor: z.object(conductorFields).partial().nullable().optional(),
   developSelf: z.boolean().nullable().optional(),
   stalledResume: z.boolean().nullable().optional(),
   /** Only `enabled` can be sent: `since` and `seenAt` are set by the daemon. Turning it on sets `since` to now. */

@@ -1,4 +1,4 @@
-import { peersOf, personWait, taskLane, type Ask, type StopMarkCondition, type StopReasonCode, type StopState, type Task, type TaskOutcome, type TaskListItem, type TaskStopMark, type TaskStatus, type TaskSummary, type TerminalStatus } from "@switchboard/protocol";
+import { myTurnAsks, peersOf, personWait, taskLane, type Ask, type StopMarkCondition, type StopReasonCode, type StopState, type Task, type TaskOutcome, type TaskListItem, type TaskStopMark, type TaskStatus, type TaskSummary, type TerminalStatus } from "@switchboard/protocol";
 import { t } from "./i18n.ts";
 import { task as m } from "./i18n/task.ts";
 import { home } from "./i18n/home.ts";
@@ -175,9 +175,8 @@ export function waitOwnerLine(cond: StopMarkCondition, tasks: TaskSummary[], ask
   const stage = o.taskId !== null ? tasks.find((x) => x.id === o.taskId) : undefined;
   // a PBI's number names it in one Workspace only: the stage Task's, else the waiting Task's (`workspaceId`)
   const ws = stage?.workspaceId ?? workspaceId;
-  const ask = asks.find(
+  const ask = myTurnAsks(asks).find(
     (a) =>
-      a.needs === "person" && (a.state === "open" || a.state === "held") && !a.deferred &&
       ((o.taskId !== null && (a.task?.id === o.taskId || a.source.taskId === o.taskId)) || (ws !== null && a.workspace?.id === ws && (a.pbi?.number === o.pbi.number || a.issue?.number === o.pbi.number))),
   );
   if (ask) return { kind: "ask", text: t(home.ownerAsk, { pbi: o.pbi.number }), askId: ask.id };

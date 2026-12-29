@@ -103,10 +103,13 @@ try {
   /** Sets a field as a person does: the native setter and an input / change event (React reads it). */
   const setField = (selector: string, value: string) => evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : e instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event(e instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })); })()`);
   const BOX = "main.home section.card.compose";
+  // Home arrives on the conductor's box: the form that starts a Task is one switch away
+  const toForm = `(() => { const b = document.querySelector('.conductor-mode button:nth-child(2)'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`;
   const openHome = async () => {
     await evaluate(`window.__before = 1`).catch(() => undefined);
     await call("Page.navigate", { url: base });
     await until(() => evaluate(`window.__before === undefined`).catch(() => false), "the page is new");
+    await until(() => evaluate(toForm), "the input switches to the form");
     await until(() => evaluate(`!!document.querySelector('${BOX}[data-compose]') || !!document.querySelector('main.home [data-compose]')`), "Home box");
   };
   const openDetails = async () => {

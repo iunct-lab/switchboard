@@ -8,6 +8,7 @@ import { loadProcess, type ProcessDef } from "../process-defs.ts";
 import { changesInApp, openChangeNumbers, openPullNumbers, unreportedChangeNumbers } from "../backlog-local.ts";
 import { originOf } from "../../../../ops-kit/src/forge.ts";
 import { savedConfigFile, writeConfigFiles } from "../workspace-config.ts";
+import { writeSkillFiles } from "../workspace-skills.ts";
 import { configView, saveWorkspaceConfig } from "../server/workspace-config.ts";
 import { enableGithubSync } from "../backlog-enable.ts";
 import { RUNNER_CONFIG_PATHS, runnerConfigOf } from "../runner-config.ts";
@@ -111,6 +112,7 @@ export function workspacesRoutes(sc: Pick<ServerContext, "json" | "clones" | "db
         sc.pty?.close(id); // the Workspace's own shell (opened without a Task) has no cwd left to be in
         sc.db.deleteWorkspace(id);
         writeConfigFiles(sc.cfg.home, sc.db); // its saved settings' file goes with it
+        writeSkillFiles(sc.cfg.home, sc.db); // and the files of its added skills
         sc.logOp(req, srv, "workspace.remove", { detail: { path: ws.path, deleteCopy } });
         sc.broadcast({ type: "workspaces.updated" });
         return sc.json({ ok: true });

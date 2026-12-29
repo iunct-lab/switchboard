@@ -72,6 +72,8 @@ test("tagCiHistory answers a commit's last result and the one before; an answer 
     expect(await tagCiHistory(env, { repo: "o/a", sha: A }, async (url) => (seen.push(url), Response.json({ results: [{ sha: A, ok: false, before: true }] })))).toEqual({ last: "fail", before: "pass" });
     expect(seen).toEqual([`http://127.0.0.1:47900/api/merge-records/tag-ci?repo=o%2Fa&sha=${A}`]);
     expect(await tagCiHistory(env, { repo: "o/a", sha: A }, answer([{ sha: A, ok: true, before: false }]))).toEqual({ last: "pass", before: "fail" });
+    const [failed, beforeFailed] = ["a", "b"].map((l) => ({ step: "bun test", fails: [`(fail) ${l}`] }));
+    expect(await tagCiHistory(env, { repo: "o/a", sha: A }, answer([{ sha: A, ok: false, before: false, failed, beforeFailed }]))).toEqual({ last: "fail", before: "fail", lastFailed: failed, beforeFailed });
     expect(await tagCiHistory(env, { repo: "o/a", sha: A }, answer([{ sha: A, ok: true, before: null }]))).toEqual({ last: "pass", before: null });
     expect(await tagCiHistory(env, { repo: "o/a", sha: A }, answer([]))).toEqual({ last: null, before: null });
     await expect(tagCiHistory(env, { repo: "o/a", sha: A }, answer([{ sha: A, ok: true }]))).rejects.toThrow();

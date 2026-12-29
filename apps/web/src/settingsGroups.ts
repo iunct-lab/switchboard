@@ -17,11 +17,11 @@ export interface SettingsGroup {
 
 export const SETTINGS_GROUPS: SettingsGroup[] = [
   { id: "settings-login", title: settings.groupLogin, sections: ["ログイン"] },
-  { id: "settings-runner", title: settings.groupRunner, sections: ["ランナーごとの既定", "どの仕事をどのランナーで", "接続先（ADK / AG-UI）", "並走の既定", "CLI の更新"] },
+  { id: "settings-runner", title: settings.groupRunner, sections: ["ランナーごとの既定", "どの仕事をどのランナーで", "指揮の会話", "接続先（ADK / AG-UI）", "並走の既定", "CLI の更新"] },
   { id: "settings-auto", title: settings.groupAuto, sections: ["Switchboard 自体の開発", "バックログを進める", "使用量と自動再開", "回答の方針", "新しい予定の既定", "定型の指示"] },
   { id: "settings-judge", title: settings.groupJudge, sections: ["判定と自動選択", "LLM 提案", "タスク名の自動付与"] },
   { id: "settings-model", title: settings.groupModel, sections: ["モデルの価格", "予算"] },
-  { id: "settings-workspace", title: settings.groupWorkspace, sections: ["Workspace", "GitHub 同期", "Workspace MCP", "Knowledge"] },
+  { id: "settings-workspace", title: settings.groupWorkspace, sections: ["Workspace", "スキル", "GitHub 同期", "Workspace MCP", "Knowledge"] },
   { id: "settings-app", title: settings.groupApp, sections: ["言語", "端末通知", "動いている版", "会話の本文を手元に置く日数", "海外から使う", "外への送信", "Terminal の履歴（Claude Code）"] },
 ];
 

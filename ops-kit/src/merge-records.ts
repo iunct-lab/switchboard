@@ -52,8 +52,11 @@ export async function mergeRecords(env: Env, q: { repo: string; prs: number[]; t
   return { jobs: a.jobs, granted: typeof a.granted === "boolean" ? a.granted : null, direct: a.direct };
 }
 
+/** What failed in a tag CI run: the failed step's name and the lines it kept. */
+export interface TagCiFailed { step: string; fails: string[] }
+
 /** The rows of GET /api/merge-records/tag-ci for `shas`; it throws when the app cannot answer, like `mergeRecords`: no answer is not "no result". */
-async function tagCiRows(env: Env, q: { repo: string; shas: string[] }, f: Fetch): Promise<Array<{ sha: string; ok: boolean; before?: unknown }>> {
+async function tagCiRows(env: Env, q: { repo: string; shas: string[] }, f: Fetch): Promise<Array<{ sha: string; ok: boolean; before?: unknown; failed?: TagCiFailed; beforeFailed?: TagCiFailed }>> {
   const { url, tokenFile } = appLocation(env);
   const params = new URLSearchParams({ repo: q.repo });
   for (const s of q.shas) params.append("sha", s);
@@ -71,12 +74,12 @@ export async function tagCiRecords(env: Env, q: { repo: string; shas: string[] }
   return new Map((await tagCiRows(env, q, f)).map((r) => [r.sha, resultOf(r.ok)]));
 }
 
-/** The tag CI's last result of the commit `sha` and the one before it, from the app's job records; null = no job recorded it. An answer without the one before is no answer (it throws). */
-export async function tagCiHistory(env: Env, q: { repo: string; sha: string }, f: Fetch = fetch): Promise<{ last: "pass" | "fail" | null; before: "pass" | "fail" | null }> {
+/** The tag CI's last result of the commit `sha` and the one before it, from the app's job records; null = no job recorded it. `lastFailed` / `beforeFailed`: what failed in each, absent for a pass and where the record does not hold it. An answer without the one before is no answer (it throws). */
+export async function tagCiHistory(env: Env, q: { repo: string; sha: string }, f: Fetch = fetch): Promise<{ last: "pass" | "fail" | null; before: "pass" | "fail" | null; lastFailed?: TagCiFailed; beforeFailed?: TagCiFailed }> {
   const row = (await tagCiRows(env, { repo: q.repo, shas: [q.sha] }, f)).find((r) => r.sha === q.sha);
   if (!row) return { last: null, before: null };
   if (row.before !== null && typeof row.before !== "boolean") throw new Error("merge-records: the app's answer has no earlier tag CI result");
-  return { last: resultOf(row.ok), before: row.before === null ? null : resultOf(row.before) };
+  return { last: resultOf(row.ok), before: row.before === null ? null : resultOf(row.before), lastFailed: row.failed, beforeFailed: row.beforeFailed };
 }
 
 export interface MergeHistoryJob extends MergeRecordJob {

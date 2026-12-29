@@ -7,9 +7,10 @@ import type { AgentEvent, RunnerAdapter, RunnerSession, StartOptions } from "@sw
 import { Db } from "./db.ts";
 import { jobCommand } from "./jobs.ts";
 import { type Conditions, renderConditions } from "../../../ops-kit/src/conditions.ts";
-import { SKILL_INCOMPLETE, SKILL_MARKER, SKILL_SOURCE, SKILL_TARGETS, setupScripts, skillCopiesCurrent, skillHeader, skillPathsFor, syncSkills } from "./skillsync.ts";
+import { SKILL_INCOMPLETE, SKILL_MARKER, SKILL_SOURCE, SKILL_TARGET_OF, SKILL_TARGETS, setupScripts, skillCopiesCurrent, skillHeader, skillPathsFor, syncSkills } from "./skillsync.ts";
 import { stopArmedQueues } from "./tasks/state.ts";
 import { TaskManager } from "./tasks/manager.ts";
+import { chosenSkills, SKILL_SAMPLE_SOURCE, writeSkillFiles } from "./workspace-skills.ts";
 
 let root: string;
 let meta: string;
@@ -289,7 +290,7 @@ describe("syncSkills", () => {
     expect(lstatSync(join(meta, ".claude/skills/task-to-pr")).isDirectory()).toBe(true);
     const plain = join(root, "plain");
     mkdirSync(plain);
-    expect(syncSkills({ metaPath: meta, cwd: plain })).toEqual({ linked: [], unchanged: [], removed: [], skipped: [] });
+    expect(syncSkills({ metaPath: meta, cwd: plain })).toEqual({ linked: [], unchanged: [], removed: [], skipped: [], missing: [], broken: [], shadowed: [] });
     expect(existsSync(join(plain, ".claude"))).toBe(false);
   });
 });
@@ -918,5 +919,153 @@ describe("skillPathsFor", () => {
   test("Claude Code's text, and a runner that reads neither place, are left as written", () => {
     expect(skillPathsFor(text, "claude")).toBe(text);
     expect(skillPathsFor(text, "custom:adk")).toBe(text);
+  });
+});
+
+describe("skills added to a workspace", () => {
+  let db: Db;
+  let tasks: TaskManager;
+  let home: string;
+  let other: string;
+  let ids: { meta: string; repo: string; other: string };
+  /** What the runner found in its place at the moment it started: folder name → SKILL.md. */
+  let seen: Array<Record<string, string>>;
+
+  const sampleDir = (name: string) => join(meta, SKILL_SAMPLE_SOURCE, name);
+  const writeSample = (name: string, body: string) => {
+    mkdirSync(sampleDir(name), { recursive: true });
+    writeFileSync(join(sampleDir(name), "SKILL.md"), body);
+  };
+  /** Adds a skill to a workspace as the API does: kept as the sample is (`files` null), or with files of its own. */
+  const add = (workspaceId: string, name: string, over: { sample?: string | null; files?: Record<string, string> | null } = {}) => {
+    db.putWorkspaceSkill({ workspaceId, name, sample: over.sample === undefined ? (over.files ? null : name) : over.sample, files: over.files ?? null, at: 1 });
+    writeSkillFiles(home, db);
+  };
+  const remove = (workspaceId: string, name: string) => {
+    db.deleteWorkspaceSkill(workspaceId, name);
+    writeSkillFiles(home, db);
+  };
+  const runner = (id: "claude" | "codex"): RunnerAdapter => {
+    const base = fakeAdapter([]);
+    return {
+      ...base,
+      id,
+      start: (opts, emit) => {
+        const dir = join(opts.cwd, SKILL_TARGET_OF[id]);
+        seen.push(Object.fromEntries((existsSync(dir) ? readdirSync(dir) : []).map((n) => [n, readFileSync(join(dir, n, "SKILL.md"), "utf8")])));
+        return base.start(opts, emit);
+      },
+    };
+  };
+  const start = (cwd: string, id: "claude" | "codex" = "claude") => {
+    const workspaceId = cwd === meta ? ids.meta : cwd === repo ? ids.repo : ids.other;
+    const t = tasks.create({ cwd, workspaceId, title: "t", prompt: "go", runner: id });
+    return { found: seen.at(-1)!, status: db.getTask(t.id)!.status, notes: db.listEvents(t.id).flatMap((e) => (e.ev.t === "status" ? [e.ev.text] : [])) };
+  };
+  const names = (found: Record<string, string>) => Object.keys(found).sort();
+  const FIXED = ["issue-workflow", "task-to-pr"];
+
+  beforeEach(() => {
+    home = join(root, "home");
+    other = join(root, "other");
+    initRepo(other);
+    db = new Db(join(root, "db.sqlite"));
+    ids = {
+      meta: db.upsertWorkspace({ name: "switchboard", path: meta, kind: "meta" }).id,
+      repo: db.upsertWorkspace({ name: "repo", path: repo, kind: "repo" }).id,
+      other: db.upsertWorkspace({ name: "other", path: other, kind: "repo" }).id,
+    };
+    seen = [];
+    tasks = new TaskManager(db, new Map([["claude", runner("claude")], ["codex", runner("codex")]]), () => undefined, { idleMs: 0, home });
+    writeSample("doc-to-slides", "# slides\n");
+  });
+  afterEach(async () => {
+    await tasks.shutdown();
+    db.close();
+  });
+
+  test("a Task of the workspace gets them in its runner's place, out of git's sight; no other workspace and not the meta checkout; removed ones go at the next start", () => {
+    add(ids.repo, "doc-to-slides");
+    add(ids.repo, "mine", { files: { "SKILL.md": "# mine\n" } });
+    add(ids.meta, "for-meta", { files: { "SKILL.md": "# for-meta\n" } });
+    for (const id of ["claude", "codex"] as const) {
+      const r = start(repo, id);
+      expect(names(r.found)).toEqual(["doc-to-slides", ...FIXED, "mine"].sort());
+      expect(r.found["doc-to-slides"]).toContain("# slides");
+      expect(r.found["mine"]).toContain("# mine");
+      // the meta checkout, placed first by the same start, has its own added one only
+      expect(readdirSync(join(meta, SKILL_TARGET_OF[id])).sort()).toEqual(["for-meta", ...FIXED].sort());
+    }
+    expect(git(repo, "status", "--porcelain")).toBe("");
+    expect(names(start(other).found)).toEqual(FIXED);
+    // a second start reads them as they are, and the copies count as current
+    expect(skillCopiesCurrent(optsOf(ids.repo))).toBe(true);
+
+    remove(ids.repo, "doc-to-slides");
+    remove(ids.repo, "mine");
+    expect(skillCopiesCurrent(optsOf(ids.repo))).toBe(false);
+    expect(names(start(repo).found)).toEqual(FIXED);
+  });
+
+  const optsOf = (workspaceId: string, devFlow = true) => ({ metaPath: meta, cwd: repo, runner: "claude", devFlow, chosen: (at: string) => (at === repo ? chosenSkills(db, home, meta, workspaceId) : []) });
+
+  test("a workspace that does not use the development flow gets the added ones only", () => {
+    add(ids.repo, "doc-to-slides");
+    start(repo);
+    db.setWorkspaceDevFlow(ids.repo, false);
+    expect(names(start(repo).found)).toEqual(["doc-to-slides"]);
+    expect(skillCopiesCurrent(optsOf(ids.repo, false))).toBe(true);
+  });
+
+  test("the repository's own folder of the same name is left as it is and noted", () => {
+    mkdirSync(join(repo, ".claude/skills/doc-to-slides"), { recursive: true });
+    writeFileSync(join(repo, ".claude/skills/doc-to-slides/SKILL.md"), "# the repository's\n");
+    add(ids.repo, "doc-to-slides");
+    const r = start(repo);
+    expect(r.found["doc-to-slides"]).toBe("# the repository's\n");
+    expect(r.notes).toContain(`スキル doc-to-slides はリポジトリにあるもの（${join(repo, ".claude/skills/doc-to-slides")}）を使います。Switchboard の正本は置いていません`);
+    remove(ids.repo, "doc-to-slides");
+    expect(start(repo).found["doc-to-slides"]).toBe("# the repository's\n");
+  });
+
+  test("a sample that is gone, or that cannot be rendered, does not stop the Task: the reason is noted, and an earlier copy of it goes", () => {
+    add(ids.repo, "doc-to-slides");
+    expect(names(start(repo).found)).toContain("doc-to-slides");
+    rmSync(sampleDir("doc-to-slides"), { recursive: true });
+    const gone = start(repo);
+    expect(gone.status).not.toBe("error");
+    expect(names(gone.found)).toEqual(FIXED);
+    expect(gone.notes).toContain("足したスキル doc-to-slides は置けませんでした: 元の SKILL.md がありません（サンプルが無くなった、など）");
+
+    writeSample("doc-to-slides", "# slides\n");
+    start(repo);
+    // a condition a placed copy is given no value for, and a mark that is not closed
+    for (const body of ["<!-- when changes=app -->\nx\n<!-- end when -->\n", "<!-- when runner=claude -->\nx\n"]) {
+      writeSample("doc-to-slides", body);
+      const broken = start(repo);
+      expect(broken.status).not.toBe("error");
+      expect(names(broken.found)).toEqual(FIXED);
+      expect(broken.notes.filter((n) => n.startsWith(`足したスキル doc-to-slides は置けませんでした: ${join(sampleDir("doc-to-slides"), "SKILL.md")}:1:`))).toHaveLength(1);
+    }
+  });
+
+  test("a changed sample reaches only the ones kept as the sample is", () => {
+    add(ids.repo, "doc-to-slides");
+    add(ids.repo, "my-slides", { sample: "doc-to-slides", files: { "SKILL.md": "# changed by me\n" } });
+    const before = start(repo).found;
+    writeSample("doc-to-slides", "# slides, newer\n");
+    const after = start(repo).found;
+    expect(after["doc-to-slides"]).toContain("# slides, newer");
+    expect(after["my-slides"]).toBe(before["my-slides"]!);
+    expect(after["my-slides"]).toContain("# changed by me");
+  });
+
+  test("a name the fixed skills have since taken: the fixed one is placed and the clash is noted", () => {
+    add(ids.repo, "later", { files: { "SKILL.md": "# added\n" } });
+    expect(start(repo).found["later"]).toContain("# added");
+    writeSkill("later", "# fixed\n");
+    const r = start(repo);
+    expect(r.found["later"]).toContain("# fixed");
+    expect(r.notes).toContain("足したスキル later は全部のリポジトリに配るスキルと同じ名前なので置いていません。配るほうを使います");
   });
 });

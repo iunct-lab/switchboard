@@ -14,6 +14,9 @@ import { type HeldReply, type LiveSession, ResumeSupersededError } from "./state
 import { TaskAdmission } from "./admission.ts";
 import type { TaskManager } from "./manager.ts";
 
+/** Why anything but the conductor's own route is refused a turn of the conductor, or a change of its Task. */
+export const CONDUCTOR_ONLY = "指揮の会話は、画面の指揮の入力欄からだけ送れます";
+
 /** Every held reply was refused right before the hand-over: nothing goes, and each refusal already has its line. */
 class NothingHanded extends Error {}
 
@@ -100,6 +103,7 @@ export abstract class TaskSending extends TaskAdmission {
    * `sender`: who the text is from (TaskSender). Unset = `daemon` for a daemon or asResume turn, else `person`. Any sender
    * but `person` is handed over marked synthetic (the runner is told the text is not the person's), on the live process, a
    * new one, the run-slot queue and a held reply alike.
+   * `conductor`: the text is the person's from the conductor's input (server/conductor.ts); a turn of that Task is refused without it.
    * `answers`: which of the Task's answerable stops this reply is the person's answer to (none given = all of them, as a
    * reply typed in the Task's conversation is). A reply to one question passes the stops of that question; a reply
    * another Task sent (`from` on the send route) is no person's answer and passes none, so it leaves every stop open.
@@ -108,7 +112,7 @@ export abstract class TaskSending extends TaskAdmission {
    * another turn forgot it too while `send` waited. `sent`: called
    * synchronously right after the hand-over, before the stops are marked answered — never when the hand-over failed.
    */
-  async send(taskId: string, text: string, opts: { asResume?: boolean; daemon?: boolean; sender?: TaskSender; mirror?: boolean; attachmentIds?: string[]; answers?: (s: StopRecord) => boolean; going?: () => void; sent?: () => void; dropped?: () => void } = {}): Promise<Task> {
+  async send(taskId: string, text: string, opts: { conductor?: boolean; asResume?: boolean; daemon?: boolean; sender?: TaskSender; mirror?: boolean; attachmentIds?: string[]; answers?: (s: StopRecord) => boolean; going?: () => void; sent?: () => void; dropped?: () => void } = {}): Promise<Task> {
     // Everything that can refuse the turn (unknown task, a superseded resume, the budget) runs before any file moves:
     // a refused turn leaves the uploads in the inbox, reusable. Attachments are taken once, by the primary;
     // the shadow reads the same files (its scope is widened to them).
@@ -207,15 +211,17 @@ export abstract class TaskSending extends TaskAdmission {
   async checkSend(taskId: string): Promise<void> {
     const task = this.mustGet(taskId);
     this.requireLocal(task);
+    if (task.origin === "conductor") throw new Error(CONDUCTOR_ONLY);
     await this.turnGate?.(task, "person");
     const refusal = this.resumeRefusal(this.mustGet(taskId));
     if (refusal !== null) throw new Error(refusal);
   }
 
   /** The checks that can refuse a turn, before anything is moved or recorded. Throws; returns the task as it stands. */
-  private async preflight(taskId: string, opts: { asResume?: boolean; daemon?: boolean }): Promise<Task> {
+  private async preflight(taskId: string, opts: { conductor?: boolean; asResume?: boolean; daemon?: boolean }): Promise<Task> {
     let task = this.mustGet(taskId);
     this.requireLocal(task);
+    if (task.origin === "conductor" && !opts.conductor) throw new Error(CONDUCTOR_ONLY);
     // a turn nobody asked for is the daemon deciding by itself: a work machine has none
     if (opts.daemon && this.workMachine) throw new Error(WORK_MACHINE_OFF);
     await this.turnGate?.(task, opts.asResume || opts.daemon ? "daemon" : "person");
@@ -297,7 +303,7 @@ export abstract class TaskSending extends TaskAdmission {
       go();
       return { task: this.queueReply(task, text, this.startBlock(task), atts, auto, synthetic), held: false };
     }
-    const live = this.live.get(taskId);
+    let live = this.live.get(taskId);
     // a new turn is a new start: under the hold a process left open after its turn is closed and the reply waits (a turn
     // in flight is sent to as before). A process still running background jobs keeps them: the reply waits on it
     // (heldReplies) and is dispatched when the jobs and turns are over or the hold ends.
@@ -329,15 +335,22 @@ export abstract class TaskSending extends TaskAdmission {
     }
     // A process flagged for restart is released first; release() refuses while a turn is in flight, and then the
     // live process takes the text as before (the mode change waits for the next turn) — never two processes.
-    if (live && (!live.restartNext || !(await this.release(taskId)))) {
+    // The conductor is given the state as it is now with every turn, which only a start carries: its process is closed too.
+    let released = false;
+    if (live && (live.restartNext || task.origin === "conductor") && (await this.release(taskId))) {
+      released = true;
+      live = this.live.get(taskId); // another reply may have started one while this one closed
+    }
+    if (live) {
       if (widened) {
         this.onEvent(taskId, live, { t: "status", text: "添付ディレクトリを scope に加えました。実行中のプロセスには渡せないため、この返信の添付を読むときに承認が出ることがあります。次のターンで再開します" });
       }
       go();
       this.disarmIdle(live);
       // a reply to the runner's open question is taken whole as the answer (AG-UI), a slash command runs only as the
-      // whole message, and a bare schedule's command has no words of Switchboard's: these go as written
-      const plain = !!live.questionAsked || isSlashCommand(text) || this.isBareCommand(task.scheduleId);
+      // whole message, and a bare schedule's command has no words of Switchboard's: these go as written, and so does what
+      // the person adds to a turn of the conductor (its conversation holds their words alone)
+      const plain = !!live.questionAsked || isSlashCommand(text) || this.isBareCommand(task.scheduleId) || task.origin === "conductor";
       live.questionAsked = undefined;
       live.turnErrors = [];
       live.turnQuota = undefined;
@@ -349,7 +362,7 @@ export abstract class TaskSending extends TaskAdmission {
       if (refused.length) this.db.clearArtifactRefusals(taskId, refused);
       return { task: this.setStatus(taskId, "running"), held: false };
     }
-    if (widened && live) this.record(taskId, { t: "status", text: "添付ディレクトリを scope に加えたので、プロセスを再開します（--resume）" });
+    if (widened && released) this.record(taskId, { t: "status", text: "添付ディレクトリを scope に加えたので、プロセスを再開します（--resume）" });
     task = this.mustGet(taskId); // the release above was awaited: a model or mode chosen meanwhile is the one to start with
     // no process, and no slot for a new one (preflight saw a live process that a release above may have closed): wait in the queue
     const block = this.startBlock(task);

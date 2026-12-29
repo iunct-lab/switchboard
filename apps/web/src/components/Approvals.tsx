@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, PendingApproval, PolicyInput, TaskStopMark, TaskSummary } from "@switchboard/protocol";
 import { heldKey, outcomeLabel, waitingRows } from "../attention.ts";
 import { REASON_LABEL } from "../interventions.ts";
@@ -20,18 +20,19 @@ import { runnerLabel } from "../runners.ts";
 import { asksInScope, stallOutsideScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
-import { askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
+import { grantHeadLine, headsBeside, headsOfGrant, askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
 /** The 「次回も使う」 form of a card: the range, target, conditions and expiry, and what would be saved. */
 function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setForm: Dispatch<SetStateAction<PolicyForm | null>>; policy: PolicyInput | undefined; answerText: string }) {
   const { ask: x, busy, form, setForm, policy, answerText } = props;
+  const name = useId(); // as in QuestionFields: each drawing is its own radio group
   return (
     <details className="ask-policy" onToggle={(e) => { const open = e.currentTarget.open; setForm((f) => (f && f.opened !== open ? { ...f, opened: open } : f)); }}>
       <summary>{t(m.policyReuse, { scope: scopeLabel(form.scope, x) })}</summary>
       <div className="ask-policy-body">
         {x.policy.scopes.map((s) => (
           <label key={s} className="ask-policy-scope">
-            <input type="radio" name={`scope-${x.id}`} checked={form.scope === s} disabled={busy} onChange={() => setForm({ ...form, scope: s })} /> {scopeLabel(s, x)}
+            <input type="radio" name={name} checked={form.scope === s} disabled={busy} onChange={() => setForm({ ...form, scope: s })} /> {scopeLabel(s, x)}
           </label>
         ))}
         {form.scope !== "once" && (
@@ -71,6 +72,7 @@ function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setFo
 function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer) => void }) {
   const { ask: x, busy } = props;
   const [choices, setChoices] = useState<(QuestionChoice | undefined)[]>([]); // indexed like x.questions
+  const name = useId(); // one question can be drawn twice on a page (Home): each drawing is its own radio group
   const answer = answersOf(x.questions, choices);
   const update = (i: number, fn: (c: QuestionChoice) => QuestionChoice) => setChoices((s) => Object.assign([...s], { [i]: fn(s[i] ?? { labels: [], text: "" }) }));
   return (
@@ -88,7 +90,7 @@ function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswe
             <label key={o.label} className="opt">
               <input
                 type={q.multiSelect ? "checkbox" : "radio"}
-                name={`${x.id}:${i}`}
+                name={`${name}:${i}`}
                 checked={(choices[i]?.labels ?? []).includes(o.label)}
                 disabled={busy}
                 onChange={(e) => update(i, (c) => ({ ...c, labels: q.multiSelect ? (e.target.checked ? [...c.labels, o.label] : c.labels.filter((l) => l !== o.label)) : [o.label] }))}
@@ -108,6 +110,19 @@ function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswe
       </button>
       <div className="hint ask-answer-route">{answerRoute(x)}</div>
     </div>
+  );
+}
+
+/** The PRs a permission is for, each with the head the answer is checked against. */
+function GrantHeadLines(props: { heads: Ask["grantHeads"] }) {
+  return (
+    <>
+      {props.heads.map((h) => (
+        <div key={`${h.repo}#${h.pr}`} className="ask-grant ask-grant-head">
+          {grantHeadLine(h)}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -131,6 +146,7 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
             {l}
           </div>
         ))}
+        <GrantHeadLines heads={headsBeside(x.grantHeads, grants.map((b) => b.grant))} />
         {grants.length > 0 && (
           <div className="ask-buttons">
             {grants.map((b) => (
@@ -140,6 +156,7 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
                   {b.sub && <span className="ask-button-sub">{b.sub}</span>}
                 </button>
                 {b.grant && <div className="ask-grant">{t(m.grant, { grant: b.grant })}</div>}
+                {b.grant && <GrantHeadLines heads={headsOfGrant(x.grantHeads, b.grant)} />}
               </div>
             ))}
           </div>
@@ -171,6 +188,8 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
           {l}
         </div>
       ))}
+      {/* a PR a permission sentence names that no button's line shows */}
+      <GrantHeadLines heads={headsBeside(x.grantHeads, buttons.map((b) => b.grant))} />
       {(buttons.length > 0 || takesText) && form && <PolicyDetails ask={x} busy={busy} form={form} setForm={setForm} policy={policy} answerText={buttons[0]?.send ?? t(m.typedText)} />}
       {/* a grant's note (not saved as a policy) is the API's refusal only: the card is as its mockup */}
       {x.policy.note && !form && !compact && !x.grant && !x.grants.some(Boolean) && <div className="hint ask-policy-note">{x.policy.note}</div>}
@@ -183,6 +202,7 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
                 {b.sub && !(compact && (b.answer.kind === "choice" || b.answer.kind === "hold")) && <span className="ask-button-sub">{b.sub}</span>}
               </button>
               {b.grant && <div className="ask-grant">{t(m.grant, { grant: b.grant })}</div>}
+              {b.grant && <GrantHeadLines heads={headsOfGrant(x.grantHeads, b.grant)} />}
             </div>
           ))}
         </div>
@@ -491,7 +511,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
       setAnsweredRows((r) => [...r, here]);
     };
     api
-      .answerAsk(x.id, answer, policy)
+      .answerAsk(x, answer, policy)
       .then((r) => {
         if (wait) setWaitAnswered((w) => new Map(w).set(x.id, answer.kind === "choice" && answer.choice === wait.keep ? "keep" : "stop"));
         else done({ ask: r.ask ?? x, changes: r.changes.length ? r.changes : undefined });
@@ -528,10 +548,10 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   // since is not), each with its own choice. One that fails says so on its own; the others stay answered
   const answerWaits = (shown: Ask[], which: "stop" | "keep") => {
     if (sending || confirming || waitSending) return;
-    const targets = shown.flatMap((x) => { const c = waitChoices(x); const choice = c ? c[which] : null; return choice !== null && !waitAnswered.has(x.id) ? [{ id: x.id, label: x.task?.title ?? x.task?.id ?? x.id, choice }] : []; });
+    const targets = shown.flatMap((x) => { const c = waitChoices(x); const choice = c ? c[which] : null; return choice !== null && !waitAnswered.has(x.id) ? [{ id: x.id, ask: x, label: x.task?.title ?? x.task?.id ?? x.id, choice }] : []; });
     setWaitSending(true);
     setWaitFailed([]);
-    Promise.all(targets.map((g) => api.answerAsk(g.id, { kind: "choice", choice: g.choice }).then((): WaitFailure[] => [], (e): WaitFailure[] => [{ id: g.id, text: t(m.waitAnswerFailed, { label: g.label, error: String(e.message ?? e) }) }])))
+    Promise.all(targets.map((g) => api.answerAsk(g.ask, { kind: "choice", choice: g.choice }).then((): WaitFailure[] => [], (e): WaitFailure[] => [{ id: g.id, text: t(m.waitAnswerFailed, { label: g.label, error: String(e.message ?? e) }) }])))
       .then((r) => setWaitFailed(r.flat()))
       .finally(() => {
         setWaitSending(false);

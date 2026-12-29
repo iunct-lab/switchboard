@@ -21,7 +21,7 @@
  * on each open tag-CI request and closes the ones whose `## 派生 PBI` names no Issue (nobody is fixing it: it got well on its
  * own); one that names an Issue gets "<tag> で通った" once and stays open (the PBI that fixes it closes it). A comment or close
  * that fails is logged and the next request goes on. What an open request already says is not said again. With --repo (another repository, named to the filing) a request is filed in that repository only when the
- * newest tag's fail is at the same step and lines as the result before it (markedFailBefore: the results are the app's records, the failed step and lines the Release's `## CI`): the first fail, a fail at
+ * newest tag's fail is at the same step and lines as the result before it (markedFailBefore: the results, the failed steps and their lines are the app's records): the first fail, a fail at
  * another step, or one after a pass only prints the request's text to stderr on every run (the scheduled Task reports it as its
  * stop). A request filed or commented prints `要望: <#N|localId>（分類: <class>）` on stderr (classifyCause).
  * The container's two E2E scripts (container/e2e-release.sh and container/e2e.sh, scripts/tag-ci-container.ts) count toward the result too: they start together with a CI build this run starts (not after it; they use neither its result nor its changes to the tree), one after the other between themselves, so a tag takes the longer of the two; when that CI build could not start, the running E2E is waited for and its result dropped; after a build an earlier run left, they start once its result is read (a record that cannot be read starts no build); the start and end of each print a timestamp on stderr. They are not steps of the CI (not measured under the rootless docker the ci build starts for the steps), but each runs in an `sb-offload --size medium '<command>'` build of the tag's tree (`deps.offload.exec`), and one that exits non-zero fails the tag (the Release's `## CI` names it and its `FAIL:` lines). Where the CI's steps run on the host because of `use: false`, `"containerE2E": "offload"` in the same file still runs them in their builds (`deps.e2eOffload`). Without `sb-offload` (or `--local`, or `use: false` with no `containerE2E`, or a tag with no container/e2e-release.sh) they are not run and one line says so; for another repository (--repo) they are not run at all; a build that ended without the command's exit line judges nothing (no mark, as a CI build that could not start) unless something else failed, and one that timed out counts as the script's failure.
@@ -718,16 +718,24 @@ export function parseArgs(args: string[]): { latestPass: boolean; containedIn: s
 /** The builds off the host to run in: none with `--local`, else the host's (none where `sb-offload` is not on PATH), as local-ci chooses. */
 export const offloadFor = (local: boolean, host: () => Offload | undefined = hostOffload): Offload | undefined => (local ? undefined : host());
 
+/** What failed in a tag run now, as the app's record keeps it (at most 20 lines, as the Release); undefined for a pass and for lines with a value usable for auth. */
+function failedOf(e: TagCiEntry): { step: string; fails: string[] } | undefined {
+  if (e.result === "pass" || e.step === undefined) return undefined;
+  const failed = { step: hidePaths(e.step), fails: (e.fails ?? []).slice(0, 20).map((l) => hidePaths(l)) };
+  return findSecrets([failed.step, ...failed.fails].join("\n"), hostAws()).length === 0 ? failed : undefined;
+}
+
 /**
  * `$J/result.json`, when the run is the app's job (`J` names the job's folder): the commits this run judged — the ones it ran, not a mark
- * read back from a Release — for the app to record as the job's result. A run that judged none writes an empty list.
+ * read back from a Release — for the app to record as the job's result, a fail with its step and lines (left out, as in the
+ * Release, when they hold a value usable for auth). A run that judged none writes an empty list.
  * Written after each tag the run judges (`onJudged`) and once more at the end, so a walk cut on an older tag keeps the newer ones.
  */
 export function writeJobResult(dir: string | undefined, entries: TagCiEntry[], log: (l: string) => void = console.error): void {
   if (!dir) return;
   try {
     const file = join(dir, "result.json");
-    writeFileSync(`${file}.tmp`, JSON.stringify({ judged: entries.filter((e) => e.ran).map((e) => ({ sha: e.sha, ok: e.result === "pass" })) }));
+    writeFileSync(`${file}.tmp`, JSON.stringify({ judged: entries.filter((e) => e.ran).map((e) => ({ sha: e.sha, ok: e.result === "pass", failed: failedOf(e) })) }));
     renameSync(`${file}.tmp`, file);
   } catch (e) {
     log(`仕事の結果を書けなかった（${(e as Error).message}）`);
@@ -902,30 +910,28 @@ export function failedIn(releaseBody: string): { step: string; fails: string[] }
 
 /**
  * The result before the newest tag's own, from the app's records: the one recorded for the same commit before it (a
- * commit judged twice), else the newest older tag's that has one, read as passBefore reads (at most 50; a tag without a
- * Release stops it). A run that judged the tag now is not in the record until its job ends, so the record's last result
- * is the one before; a result read from the record is that last one. A fail gives its step and lines, which only the
- * Release's `## CI` keeps (for the same commit, the section before the last); a pass, a fail without them, or nothing
- * found, null. `walking` = asked from onNewest, before the walk has judged the older tags: a tag with no result yet may
+ * commit judged twice), else the newest older tag's that has one, read as passBefore reads (at most 50). A run that judged the tag now is not in the record until its job ends, so the record's last result
+ * is the one before; a result read from the record is that last one. A fail gives its step and lines from the same
+ * record, or from `entries` for a tag this walk judged (its job has not ended, so the record does not hold it yet); a pass, a fail recorded without them (a record from before they were kept), or nothing found, null. `walking` = asked from onNewest, before the walk has judged the older tags: a tag with no result yet may
  * be judged by this same walk, so it is not read past then (the follow-up after the walk reads past what stayed
  * unjudged). Nothing is stored for it.
  */
-async function markedFailBefore(newest: TagCiEntry, repo: string, root: string, sh: TagCiDeps["sh"], walking: boolean, results: TagResults, history: TagHistory): Promise<{ step: string; fails: string[] } | null> {
-  const read = (tag: string) => sh(["gh", "release", "view", tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]).catch(() => null);
+async function markedFailBefore(entries: TagCiEntry[], repo: string, root: string, sh: TagCiDeps["sh"], walking: boolean, results: TagResults, history: TagHistory): Promise<{ step: string; fails: string[] } | null> {
+  const newest = entries[0]!;
   const recordedHere = await history(repo, newest.sha);
   const same = newest.ran ? recordedHere.last : recordedHere.before;
   if (same === "pass") return null;
-  if (same === "fail") return failedIn(sectionsOf((await read(newest.tag)) ?? "").at(-2) ?? "");
+  if (same === "fail") return (newest.ran ? recordedHere.lastFailed : recordedHere.beforeFailed) ?? null;
   const tags = await listTags(root, sh);
   const older = tags.slice(tags.indexOf(newest.tag) + 1, tags.indexOf(newest.tag) + 51);
   const recorded = recordedOf(older, repo, root, sh, results);
   for (const t of older) {
-    const body = await read(t);
-    if (body === null) return null;
-    const { result } = await recorded(t);
+    const { sha, result } = await recorded(t);
     if (result === "pass") return null;
-    // the last step written as failed: a section added later with none does not hide it
-    if (result === "fail") return failedIn(body);
+    if (result === "fail") {
+      const now = entries.find((e) => e.ran && e.sha === sha);
+      return (now ? failedOf(now) : (await history(repo, sha)).lastFailed) ?? null;
+    }
     if (walking) return null;
   }
   return null;
@@ -976,7 +982,8 @@ const PASS_CLOSE_REASON = "派生 PBI が無いのでタグの CI が閉じた�
 /**
  * See the file's comment. `self` = Switchboard itself (no --repo). It runs on every run, for the newest
  * tag whether it was run now or read from before, and says only what the open request does not say yet: a run whose
- * filing or comment failed is made up by the next one. A fail read from before is read back from its Release.
+ * filing or comment failed is made up by the next one. A fail read from before is read back from its Release,
+ * with --repo from the app's record.
  */
 export async function followUp(entries: TagCiEntry[], repo: string, root: string, self: boolean, d: FollowDeps, date?: string, host?: HostAws): Promise<void> {
   const newest = entries[0];
@@ -1004,9 +1011,10 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
     return;
   }
   const readBack = newest.ran ? null : await d.sh(["gh", "release", "view", newest.tag, "-R", `github.com/${repo}`, "--json", "body", "-q", ".body"]);
-  const failed = readBack === null ? { step: newest.step ?? "", fails: newest.fails ?? [] } : failedIn(readBack);
+  // with --repo a fail read back is compared with the one before it: both come from the app's record, not from the Release
+  const failed = readBack === null ? { step: newest.step ?? "", fails: newest.fails ?? [] } : self ? failedIn(readBack) : ((await d.history(repo, newest.sha)).lastFailed ?? null);
   if (failed === null) {
-    d.log(`${newest.tag}: Release に落ちた手順が書かれていない（認証に使える値で省いた）。要望は立てない`);
+    d.log(`${newest.tag}: ${self ? "Release に落ちた手順が書かれていない（認証に使える値で省いた）" : "アプリの記録に落ちた手順が無い（認証に使える値で省いたか、残す前の記録）"}。要望は立てない`);
     return;
   }
   const lastPass = await lastPassBefore(entries, repo, root, d.sh, d.results);
@@ -1014,7 +1022,7 @@ export async function followUp(entries: TagCiEntry[], repo: string, root: string
   const req = failureRequest({ tag: newest.tag, sha: newest.sha, ...failed, lastPass, commits, repo }, date, host);
   if (!self) {
     // the same step as the result before (the request's title is the step and its lines' hash): the failure stays
-    const before = await markedFailBefore(newest, repo, root, d.sh, d.walking ?? false, d.results, d.history);
+    const before = await markedFailBefore(entries, repo, root, d.sh, d.walking ?? false, d.results, d.history);
     if (before === null || failureRequest({ tag: newest.tag, sha: newest.sha, ...before, lastPass: null, commits: [], repo }, date, host).title !== req.title) {
       d.print(`要望は立てない（--repo）。止まった理由として報告する:\n${req.title}\n\n${req.body}`);
       return;

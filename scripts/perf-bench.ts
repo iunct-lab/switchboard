@@ -276,9 +276,12 @@ interface Tab {
 const runOnce = (chromePort: string, base: string, cwd: string) => withTab(chromePort, async ({ call, journey, click, type, evaluate, settle }) => {
   const out = {} as Record<BenchJourney, Sample>;
   out.launch = await journey("launch", () => call("Page.navigate", { url: `${base}/` }));
+  // Home arrives on the conductor's box: the form is one switch away, and its own reads are let finish before the next journey
+  await until(() => click(".conductor-mode button", "Task を直接始める"), "the switch to the form");
+  await settle();
   // the Workspace is picked, not left to 自動 (that asks the runner which one, a turn of its own)
   await until(() => evaluate(`(() => { const s = document.querySelector("main.home select"); const o = s && [...s.options].find((o) => o.value); if (!o) return false; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, o.value); s.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`), "a workspace to pick");
-  await type("main.home textarea", "bench");
+  await type(".compose textarea", "bench");
   await until(() => evaluate(`!![...document.querySelectorAll("main .pri")].find((b) => b.textContent.trim() === "今すぐ始める" && !b.disabled)`), "the start button");
   out["new-task"] = await journey("new-task", () => click("main .pri", "今すぐ始める"));
   await until(() => click("header .tabs button", "Home"), "Home");

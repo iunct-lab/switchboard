@@ -37,9 +37,10 @@ export type StoredOutcome = z.infer<typeof StoredOutcome>;
 /**
  * Where a task was started: `switchboard` = created here (UI, API, schedule); `terminal` = a Claude Code
  * session the person ran in a terminal, imported from `~/.claude/projects`. The origin never changes: a terminal
- * session continued from Switchboard (`--resume`) stays `terminal`, and the other way round.
+ * session continued from Switchboard (`--resume`) stays `terminal`, and the other way round. `conductor` = the one
+ * Task behind the conductor's conversation: in no Task list, read-only, and only the person starts its turns.
  */
-export const TaskOrigin = z.enum(["switchboard", "terminal", "release-review"]);
+export const TaskOrigin = z.enum(["switchboard", "terminal", "release-review", "conductor"]);
 export type TaskOrigin = z.infer<typeof TaskOrigin>;
 
 export const ExecutionMode = z.enum(["local", "cloud"]);

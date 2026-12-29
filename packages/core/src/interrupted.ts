@@ -59,7 +59,8 @@ export function lastStopWasDaemon(events: AgentEvent[]): boolean {
  * `record` writes the note and the stop (the TaskManager's, so the UI sees it; the bare database at start-up).
  */
 export function planResumeAfterStop(db: Db, task: Task, now: number, record: (ev: AgentEvent) => void, max = MAX_STOP_RESUMES): boolean {
-  if (!task.runnerSessionId) return false;
+  // the conductor goes on only when the person writes to it again
+  if (!task.runnerSessionId || task.origin === "conductor") return false;
   const before = consecutiveStops(db.listEvents(task.id).map((e) => e.ev));
   if (before >= max) {
     record({ t: "status", text: `${STOP_NOTE}。${before + 1} 回続けて中断されたので自動再開しません（返信すると再開します）` });

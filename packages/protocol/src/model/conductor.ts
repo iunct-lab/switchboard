@@ -1,0 +1,35 @@
+import { z } from "zod";
+
+/**
+ * One operation the conductor asks the app for, written in its reply as a `switchboard-conduct` fence. The app carries it
+ * out after the turn (the conductor itself writes nothing). Strict: a key that is none of these refuses the whole fence.
+ */
+const id = z.string().min(1);
+const text = z.string().trim().min(1).max(20_000);
+/** The longest fence read, in characters: the longest text with its escapes, and the rest of the operation. */
+export const MAX_CONDUCT_FENCE = 60_000;
+export const ConductOp = z.union([
+  /** A choice of the question `ask`: its whole line, or its short head (`A`). */
+  z.strictObject({ op: z.literal("answer"), ask: id, choice: text }),
+  z.strictObject({ op: z.literal("answer"), ask: id, text }),
+  /** A check of the person's own, or a question the work went on from: true = checked / the recommendation stands, false = not so (`text` says why). */
+  z.strictObject({ op: z.literal("answer"), ask: id, confirm: z.boolean(), text: text.optional() }),
+  z.strictObject({ op: z.literal("request"), workspaceId: id, text }),
+  z.strictObject({ op: z.literal("start"), workspaceId: id, text }),
+  z.strictObject({ op: z.literal("send"), taskId: id, text }),
+]);
+export type ConductOp = z.infer<typeof ConductOp>;
+
+/** One fence read: the operation, or why its body is not one — a broken fence is told in the conversation, not dropped. */
+export type ConductFence = { ok: true; op: ConductOp } | { ok: false; why: string };
+
+export function readConductFence(json: string): ConductFence {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return { ok: false, why: "JSON として読めません" };
+  }
+  const r = ConductOp.safeParse(value);
+  return r.success ? { ok: true, op: r.data } : { ok: false, why: "形に合いません" };
+}

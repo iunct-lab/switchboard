@@ -15,6 +15,7 @@ import { boundsOf, checkWaits, WAIT_CHECK_MS, waitsDirOf } from "../waits.ts";
 import { startWorktreeSweep } from "../worktree-sweep.ts";
 import { startSettleSweep } from "../task-settle.ts";
 import { writeConfigFiles } from "../workspace-config.ts";
+import { writeSkillFiles } from "../workspace-skills.ts";
 import { TURN_DONE } from "../task-status.ts";
 import { REPLY_PREFIX } from "../asks-reply.ts";
 import { sweepPrivateTmps } from "../tasks/sessions.ts";
@@ -135,6 +136,8 @@ export function setupHome(sc: Pick<ServerContextInit, "db" | "cfg" | "webhookOpe
   seedWorkspaces(sc.db, sc.cfg);
   // the settings kept here for repositories that have no `ops.config.json`: written where the kit and the scripts read them
   writeConfigFiles(sc.cfg.home, sc.db);
+  // the added skills that hold their own text, written where the Tasks' copies are made from
+  writeSkillFiles(sc.cfg.home, sc.db);
   // The Webhook route is open without the token only with a Secret to verify the deliveries against
   sc.webhookOpen = sc.cfg.githubWebhook && !!sc.cfg.githubWebhookSecret;
   if (sc.cfg.githubWebhook && !sc.cfg.githubWebhookSecret) console.warn("backlog: SWITCHBOARD_GITHUB_WEBHOOK=1 but SWITCHBOARD_GITHUB_WEBHOOK_SECRET is unset: the webhook route stays closed (asks for the token)");

@@ -3,7 +3,7 @@
  * the managers whose queue timer is armed.
  */
 import { otherMachineOf, requireOwn } from "../machine.ts";
-import type { AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, PermissionDecision, PricingTable, ModelReading, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, StartOptions, Task, LoginKind } from "@switchboard/protocol";
+import type { ConductFence, AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, ConductorSettings, PermissionDecision, PricingTable, ModelReading, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, StartOptions, Task, LoginKind } from "@switchboard/protocol";
 import type { AttachmentStore } from "../attachments.ts";
 import type { ArtifactFence, ArtifactStore } from "../artifacts.ts";
 import { Db } from "../db.ts";
@@ -95,6 +95,8 @@ export interface LiveSession {
   questionAsked?: boolean;
   /** `switchboard-stop` reports in the runner's reply as it streams. */
   stopReader: StopFenceReader;
+  /** The conductor's turn: the `switchboard-conduct` fences read so far. Only on its Task. */
+  conduct?: { reader: FenceReader<ConductFence>; found: ConductFence[] };
 }
 
 /** What a turn ended with: its session.end, the error messages raised during it, and its last quota report. */
@@ -110,6 +112,8 @@ export interface TurnEnd {
   diskFull?: string;
   /** The id of the `disk-full` stop the Task reported itself this turn; the resumer closes it when it takes the wait over. */
   diskStop?: string;
+  /** The `switchboard-conduct` fences of the conductor's turn, in the order written. */
+  conduct?: ConductFence[];
 }
 
 /** `send(…, { asResume: true })` found the task moved on meanwhile (a reply, 中断, a cancel): nothing was sent. */
@@ -158,6 +162,8 @@ export interface TaskManagerOptions {
   originOf?: (path: string) => string | null;
   /** Where a Codex task's own temp directory is made: `<daemon home>/tmp`. Unset = none is made. */
   privateTmpRoot?: string;
+  /** The daemon's home, where the files of the skills added to a workspace are (`chosenSkills`). Unset = no added skill is placed. */
+  home?: string;
   /**
    * The machine's heavy-process slots (`ops-kit heavy`, the kit's README "Heavy-process slots"): added to a Codex task's scope
    * at start so that its sandbox can take a slot like every other process. Unset = not added.
@@ -237,6 +243,8 @@ export interface TaskManagerOptions {
    * starting; a turn already running is not touched. The caller tells the queue when the hold ends (`resumeAdmission`).
    */
   admissionHold?: () => { wait: string; detail: string } | null;
+  /** The conductor's turns: when a new session takes over, and the state of this moment each turn is given. Absent = neither. */
+  conductor?: { settings: () => ConductorSettings; situation: (words: string) => string };
   /**
    * true = never start the waiting Tasks: a candidate daemon (`SWITCHBOARD_CANDIDATE`) runs on a copy of the database,
    * whose queue is the live daemon's; starting it there would run those Tasks twice, with their real runner sessions.
@@ -302,6 +310,7 @@ export abstract class TaskManagerState {
   protected attachments: TaskManagerOptions["attachments"];
   protected artifacts: TaskManagerOptions["artifacts"];
   protected privateTmpRoot: string | undefined;
+  protected home: string | undefined;
   protected heavyStateDir: string | undefined;
   protected waitsDir: string | undefined;
   protected deviceAuthEnv: TaskManagerOptions["deviceAuthEnv"];
@@ -317,6 +326,7 @@ export abstract class TaskManagerState {
   protected maxRunners: () => number;
   protected memoryHeadroom: TaskManagerOptions["memoryHeadroom"];
   protected admissionHold: TaskManagerOptions["admissionHold"];
+  protected conductor: TaskManagerOptions["conductor"];
   protected holdQueue: boolean;
   protected workMachine: boolean;
   protected draining = false;
@@ -357,6 +367,7 @@ export abstract class TaskManagerState {
     this.attachments = opts.attachments;
     this.artifacts = opts.artifacts;
     this.privateTmpRoot = opts.privateTmpRoot;
+    this.home = opts.home;
     this.heavyStateDir = opts.heavyStateDir;
     this.waitsDir = opts.waitsDir;
     this.deviceAuthEnv = opts.deviceAuthEnv;
@@ -372,6 +383,7 @@ export abstract class TaskManagerState {
     this.maxRunners = opts.maxRunners ?? (() => Infinity);
     this.memoryHeadroom = opts.memoryHeadroom;
     this.admissionHold = opts.admissionHold;
+    this.conductor = opts.conductor;
     this.holdQueue = opts.holdQueue ?? false;
     this.workMachine = opts.workMachine ?? false;
     if (!this.holdQueue) {

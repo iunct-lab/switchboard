@@ -1,6 +1,6 @@
 /** Workspaces. */
 
-import type { BacklogSource, Workspace, WorkspaceAllocation, WorkspaceSweep } from "@switchboard/protocol";
+import type { BacklogSource, SkillFiles, Workspace, WorkspaceAllocation, WorkspaceSweep } from "@switchboard/protocol";
 import { basename, dirname } from "node:path";
 import { newId } from "./util.ts";
 import { DbCore } from "./core.ts";
@@ -78,6 +78,9 @@ export class WorkspaceQueries extends DbCore {
     // the key is (workspace_id, issue): where both have the issue, the surviving row's entry stays
     this.sqlite.query("UPDATE OR IGNORE request_evals SET workspace_id = ? WHERE workspace_id = ?").run(to, from);
     this.sqlite.query("DELETE FROM request_evals WHERE workspace_id = ?").run(from);
+    // added skills move too; where both rows have the name, the surviving row's stays
+    this.sqlite.query("UPDATE OR IGNORE workspace_skills SET workspace_id = ? WHERE workspace_id = ?").run(to, from);
+    this.sqlite.query("DELETE FROM workspace_skills WHERE workspace_id = ?").run(from);
     this.sqlite.query("DELETE FROM workspaces WHERE id = ?").run(from);
   }
 
@@ -244,16 +247,44 @@ export class WorkspaceQueries extends DbCore {
     return this.getWorkspace(id);
   }
 
+  /** The skills added to one workspace, or to every one (no id), by workspace and name. */
+  listWorkspaceSkills(workspaceId?: string): WorkspaceSkillRow[] {
+    const rows = workspaceId === undefined
+      ? this.sqlite.query("SELECT * FROM workspace_skills ORDER BY workspace_id, name").all()
+      : this.sqlite.query("SELECT * FROM workspace_skills WHERE workspace_id = ? ORDER BY name").all(workspaceId);
+    return rows.map(rowToSkill);
+  }
+
+  /** Adds the skill to the workspace, or replaces the one of that name (its `createdAt` stays). `files` null = as the sample is. */
+  putWorkspaceSkill(s: { workspaceId: string; name: string; sample: string | null; files: SkillFiles | null; at: number }): void {
+    this.sqlite.query("INSERT INTO workspace_skills (workspace_id, name, sample, files, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT (workspace_id, name) DO UPDATE SET sample = ?3, files = ?4, updated_at = ?5")
+      .run(s.workspaceId, s.name, s.sample, s.files === null ? null : JSON.stringify(s.files), s.at);
+  }
+
+  /** False when the workspace has no skill of that name. */
+  deleteWorkspaceSkill(workspaceId: string, name: string): boolean {
+    return this.sqlite.query("DELETE FROM workspace_skills WHERE workspace_id = ? AND name = ?").run(workspaceId, name).changes > 0;
+  }
+
   /** The registration only: Tasks keep their `workspace_id` (their history stays readable). */
   deleteWorkspace(id: string): void {
     // a change still waiting for the person has nothing left to change: its record stays, closed
     this.sqlite.query("UPDATE workspace_config_changes SET state = 'superseded', decided_at = ? WHERE workspace_id = ? AND state = 'pending'").run(Date.now(), id);
+    this.sqlite.query("DELETE FROM workspace_skills WHERE workspace_id = ?").run(id);
     this.sqlite.query("DELETE FROM workspaces WHERE id = ?").run(id);
   }
 }
 
 /** One row of `workspace_config_changes` (schema.ts says what each state means). */
 export interface WorkspaceConfigChange { id: number; workspaceId: string; at: number; source: string; before: string | null; after: string | null; keys: string[]; state: "pending" | "confirmed" | "rejected" | "superseded"; decidedAt: number | null; decidedBy: string | null; note: string | null }
+
+/** One row of `workspace_skills` (schema.ts). */
+export interface WorkspaceSkillRow { workspaceId: string; name: string; sample: string | null; files: SkillFiles | null; createdAt: number; updatedAt: number }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function rowToSkill(r: any): WorkspaceSkillRow {
+  return { workspaceId: r.workspace_id, name: r.name, sample: r.sample ?? null, files: r.files === null ? null : (JSON.parse(r.files) as SkillFiles), createdAt: r.created_at, updatedAt: r.updated_at };
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToConfigChange(r: any): WorkspaceConfigChange {

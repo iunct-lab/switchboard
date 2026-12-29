@@ -67,7 +67,8 @@ test("pressing the merge choice records the person's grant once with the head, a
   expect(card).toMatchObject({ choices: [`マージしてよい — 許可: ${SENTENCE}`], grants: [SENTENCE], source: { label: "マージ判定の記録" } });
   const before = prompts.length;
   expect(rows(t.id)).toEqual([]);
-  expect((await post("/api/asks/answer", { id: card.id, answer: { kind: "choice", choice: card.choices[0] } })).status).toBe(200);
+  expect(card.grantHeads).toEqual([{ repo: "acme/gate", pr: PR, head: HEAD }]);
+  expect((await post("/api/asks/answer", { id: card.id, answer: { kind: "choice", choice: card.choices[0] }, seenHeads: card.grantHeads })).status).toBe(200);
   await waitFor(async () => prompts.length === before + 1);
   expect(prompts.at(-1)).toContain(SENTENCE);
   expect(rows(t.id)).toEqual([{ kind: "answer", target: PR, head: HEAD, by: "owner" }]);

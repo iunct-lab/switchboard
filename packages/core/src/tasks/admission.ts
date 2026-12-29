@@ -14,19 +14,21 @@ export abstract class TaskAdmission extends TaskSessions {
 
   /** Local Tasks with a turn in progress: the same count as the busy list and the backlog's stage count (running / waiting). */
   private occupied(): number {
-    return [...this.db.listTasksByStatus("running"), ...this.db.listTasksByStatus("waiting")].filter((t) => t.executionMode === "local").length;
+    return [...this.db.listTasksByStatus("running"), ...this.db.listTasksByStatus("waiting")].filter((t) => t.executionMode === "local" && t.origin !== "conductor").length;
   }
 
   /**
    * Why a new start has to wait (null = it may start). The count is the limit; the memory is read only while something
    * runs — with nothing running no event would ever call drain() again, so a first Task is never held for memory.
+   * The conductor takes no slot and waits for none (the person's way in does not stand in the Tasks' line): only for the
+   * hold and the memory.
    */
-  private slotBlock(): { wait: string; detail: string; memory?: true; promotion?: true } | null {
+  private slotBlock(task?: Task): { wait: string; detail: string; memory?: true; promotion?: true } | null {
     const hold = this.holdBlock();
     if (hold) return hold;
     const occupied = this.occupied();
     const max = this.maxRunners();
-    if (occupied >= max) return { wait: "実行枠が埋まっているため待機", detail: `実行中 ${occupied} / 上限 ${max}` };
+    if (occupied >= max && task?.origin !== "conductor") return { wait: "実行枠が埋まっているため待機", detail: `実行中 ${occupied} / 上限 ${max}` };
     const mem = occupied > 0 ? this.memoryHeadroom?.() : null;
     if (mem && mem.free < mem.safety)
       return {
@@ -45,7 +47,7 @@ export abstract class TaskAdmission extends TaskSessions {
 
   /** What a new start of this Task waits for: the hold on every Task, then the run count and memory for a local one. */
   protected startBlock(task: Task): ReturnType<TaskManager["slotBlock"]> {
-    return task.executionMode === "local" ? this.slotBlock() : this.holdBlock();
+    return task.executionMode === "local" ? this.slotBlock(task) : this.holdBlock();
   }
 
   /** A start that goes ahead with less free memory than the `ops-kit heavy` floor (still above the safety valve): the line to write, else null. */
@@ -58,8 +60,9 @@ export abstract class TaskAdmission extends TaskSessions {
 
   /** Why the queue waits: null = nothing queued or no block (the memory is not read for an empty queue), "promotion" = the admission hold, "memory" = free memory below the safety valve, "slot" = the run count. */
   queueWait(): "slot" | "memory" | "promotion" | null {
-    if (!this.db.listQueuedTasks()[0]) return null;
-    const block = this.slotBlock();
+    const first = this.db.listQueuedTasks()[0];
+    if (!first) return null;
+    const block = this.slotBlock(first);
     return block === null ? null : block.promotion ? "promotion" : block.memory ? "memory" : "slot";
   }
 
@@ -141,8 +144,10 @@ export abstract class TaskAdmission extends TaskSessions {
     if (!waiting[0]) return; // nothing waits: do not read the memory
     this.draining = true;
     try {
-      while (this.freeSlots() > 0) {
-        const queued = this.db.listQueuedTasks();
+      for (;;) {
+        // with no free slot, only the conductor's own wait can have ended
+        const free = this.freeSlots() > 0;
+        const queued = this.db.listQueuedTasks().filter((t) => free || (t.origin === "conductor" && this.slotBlock(t) === null));
         // a queued reply (the Task has a session) goes through the same refusals as a direct one; one that is refused
         // keeps its place and the Tasks behind it may start. A first prompt has no session and no refusal.
         const next = queued.find((t) => {
@@ -159,7 +164,7 @@ export abstract class TaskAdmission extends TaskSessions {
         const taken = this.db.takeQueued(next.id);
         if (taken === null) continue;
         const { prompt } = taken;
-        for (const [id] of this.live) {
+        for (const [id] of next.origin === "conductor" ? [] : this.live) {
           if (this.live.size < this.maxRunners()) break;
           const st = this.db.getTask(id)?.status;
           if (st && !IN_FLIGHT.has(st)) void this.release(id); // takes the entry out of `live` at once

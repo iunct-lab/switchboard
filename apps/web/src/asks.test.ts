@@ -11,7 +11,7 @@ import { asksInScope } from "./scope.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, BATCH_LABEL, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
-  id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grant: null, recommendation: null, next: null,
+  id: "a", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], questions: [], grants: [], grantHeads: [], grant: null, recommendation: null, next: null,
   source: { label: "記録", url: null, taskId: null }, route: "none", conditions: [], answers: [], place: null, blockers: [], resume: null, subject: null, policy: { scopes: [], note: null, defaults: null, applied: null, previous: null }, unblocks: [], waiting: [], priority: null, ...over,
 });
 
@@ -1008,4 +1008,19 @@ test("askCardParts: a question from a last reply has its source as `from`, and �
   const plain = askCardParts(ask({ question: "どちらか", source: { label: "Task の会話", url: null, taskId: "tk" } }));
   expect(plain.from).toBeNull();
   expect(plain.facts.map((f) => f.label)).toContain("元の記録");
+});
+
+test("a permission on a card shows the PR and the first 9 digits of its head, once, beside its sentence; a head not read is said", () => {
+  const SENTENCE = "PR #41 をマージしてよい";
+  const grantHeads = [{ repo: "acme/app", pr: 41, head: "1234567890".repeat(4) }, { repo: "acme/app", pr: 4, head: null }];
+  const html = (over: Partial<Ask>) => renderToStaticMarkup(createElement(AnswerArea, { ask: ask({ grantHeads, ...over }), busy: false, onAnswer: () => undefined }));
+  const card = html({ kind: "stop", answers: ["grant", "text"], grant: SENTENCE });
+  const line41 = "対象: acme/app の PR #41（head 123456789）";
+  const line4 = "対象: acme/app の PR #4（head は未取得）";
+  expect(card.split(line41)).toHaveLength(2);
+  expect(card.split(line4)).toHaveLength(2);
+  expect(card.indexOf(line41)).toBeGreaterThan(card.indexOf(`許可: ${SENTENCE}`));
+  // a question tool's options carry the sentence: no button of the card's shows it, the line is there all the same
+  const q = { header: null, question: "進めるか", options: [{ label: "A", description: `する — 許可: ${SENTENCE}` }], multiSelect: false };
+  expect(html({ kind: "check", answers: ["questions"], questions: [q] })).toContain(line41);
 });

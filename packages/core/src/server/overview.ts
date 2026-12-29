@@ -72,7 +72,10 @@ export function setupOverview(sc: Pick<ServerContextInit, "tasks" | "db" | "sett
   sc.summarizing = null;
   sc.summaryCalls = new Map();
   sc.summaryWaiting = new Set();
-  const run = (taskId: string) => void sc.summarizeNow(taskId).catch((e) => console.warn(`overview: ${String((e as Error).message ?? e)}`));
+  const run = (taskId: string) => {
+    if (sc.db.getTask(taskId)?.origin === "conductor") return; // a conversation, not a piece of work to summarize
+    void sc.summarizeNow(taskId).catch((e) => console.warn(`overview: ${String((e as Error).message ?? e)}`));
+  };
   sc.tasks.onTurnEnd((taskId) => run(taskId));
   sc.tasks.onToolCall((taskId) => {
     const every = sc.settings().overview.everyToolCalls;
