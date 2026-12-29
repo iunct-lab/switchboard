@@ -56,6 +56,11 @@ export class ScheduleQueries extends StagingQueries {
     })();
   }
 
+  /** Whether the schedule has a row that ends in `ending`, written at `since` or later. */
+  hasScheduleLog(scheduleId: string, since: number, ending: string): boolean {
+    return this.sqlite.query("SELECT 1 FROM schedule_log WHERE schedule_id = ? AND ts >= ? AND substr(text, -length(?)) = ? LIMIT 1").get(scheduleId, since, ending, ending) !== null;
+  }
+
   /** The last `limit` lines of the schedules log, oldest first. */
   recentScheduleLog(limit: number): Array<{ ts: number; scheduleId: string | null; text: string }> {
     const rows = this.sqlite.query("SELECT ts, schedule_id, text FROM schedule_log ORDER BY ts DESC, rowid DESC LIMIT ?").all(limit) as Array<{ ts: number; schedule_id: string | null; text: string }>;

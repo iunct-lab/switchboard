@@ -207,6 +207,7 @@ export interface ServerContext {
   readonly evalsFor: (t: Task) => TaskEvals;
   readonly decidedRunner: (kind: AutoStartKind, runner?: RunnerId) => RunnerId | null;
   readonly autoRunner: (decided: RunnerId) => { runner: RunnerId; note?: string; held?: FallbackFrom; deferUntil?: number; deferNote?: string; };
+  readonly loginLapsed: (runner: RunnerId) => Promise<boolean>;
   readonly startMetaTask: (req: { kind: AutoStartKind; title: string; prompt: string | ((runner: RunnerId) => string); attachmentIds?: string[]; runner?: RunnerId; model?: string; effort?: string; scheduleId?: string; shadowRunner?: null; ws?: Workspace; cwd?: string; stage?: Task["stage"]; process?: string; processReason?: string; issues?: number[]; note?: string; }) => Promise<{ task: Task; } | { error: string; status: number; }>;
   readonly upstreamFor: (ws: Workspace, text: string) => { url: string | null; text: string; };
   readonly startRequestTask: (input: { text: string; screen?: string; attachmentIds?: string[]; workspaceId?: string; source?: FeedbackInput["source"]; auto?: boolean | { what: string }; }) => Promise<{ task: Task; } | { upstream: { url: string | null; text: string; }; } | { error: string; status: number; }>;

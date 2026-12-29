@@ -433,7 +433,8 @@ export const armPromotionCheck = (sc: Pick<ServerContext, "cfg" | "promotionTime
   sc.promotionTimer.unref();
 };
 
-export const nextWakeAt = (sc: Pick<ServerContext, "db" | "savedAutoResume">) => nextWakeFrom(sc.db.listTasksWithResume().map((t) => ({ resumeAt: t.resumeAt ?? null, auto: sc.savedAutoResume(t.runner) })), sc.db.listSchedules());
+// a schedule that waits for its runner's login is left out: its past time would keep the host up for as long as it waits
+export const nextWakeAt = (sc: Pick<ServerContext, "db" | "savedAutoResume" | "scheduler">) => nextWakeFrom(sc.db.listTasksWithResume().map((t) => ({ resumeAt: t.resumeAt ?? null, auto: sc.savedAutoResume(t.runner) })), sc.db.listSchedules().filter((s) => !sc.scheduler.heldForLogin(s)));
 
 export function setupPromotion(sc: Pick<ServerContextInit, "askedWatch" | "idleRetry" | "promotionHold" | "heldSince" | "promotionAsked" | "updatePressed" | "tasks" | "releaseReviewEnded" | "reviewStartFailed" | "REVIEW_RETRY_MS" | "sourceLatest" | "rechecking" | "releaseKnown" | "promotionAsking" | "promoteWhenIdle">): void {
   /**

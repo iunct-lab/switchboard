@@ -392,8 +392,8 @@ export const approvalWindow = async (sc: Pick<ServerContext, "currentAsks">) => 
   return approvalWindowLine(batches, asks);
 };
 
-export function setupScheduler(sc: Pick<ServerContextInit, "scheduler" | "db" | "tasks" | "startNext" | "scanSecrets" | "settings" | "autoRunner" | "approvalWindow" | "defaultBudgetFor" | "metaWorkspace">): void {
-  sc.scheduler = new Scheduler(sc.db, sc.tasks, Date.now, sc.startNext, sc.scanSecrets, () => sc.settings().autoStart.usageLimit, sc.autoRunner, sc.approvalWindow, sc.defaultBudgetFor);
+export function setupScheduler(sc: Pick<ServerContextInit, "scheduler" | "db" | "tasks" | "startNext" | "scanSecrets" | "settings" | "autoRunner" | "approvalWindow" | "defaultBudgetFor" | "loginLapsed" | "metaWorkspace">): void {
+  sc.scheduler = new Scheduler(sc.db, sc.tasks, Date.now, sc.startNext, sc.scanSecrets, () => sc.settings().autoStart.usageLimit, sc.autoRunner, sc.approvalWindow, sc.defaultBudgetFor, sc.loginLapsed);
   // The samples are put in once, disabled; one the person deleted is not put back (the row is theirs to turn on,
   // rewrite or remove in Schedules). The list and the rule are in scheduleSamples.ts.
   const seedMeta = sc.metaWorkspace();

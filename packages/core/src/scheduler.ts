@@ -8,10 +8,14 @@ import { collectProvenance } from "./provenance.ts";
 import { isWorking, workPhase } from "./task-status.ts";
 import { stuckSchedule } from "./stops.ts";
 
+/** The log row a wait for a login begins with, after the runner's name: `heldForLogin` finds the wait by it. */
+const LOGIN_HELD = "のログインが切れている: 戻ったら 1 回だけ始める";
+
 /**
  * Scheduler: nightly jobs started from Switchboard. A schedule is a cron expression plus everything a
  * task needs; each firing creates an ordinary task (same approvals, same ledger, same budget). A schedule never
- * overlaps itself: while its last task is still running or waiting, a due firing is skipped and noted.
+ * overlaps itself: while its last task is still running or waiting, a due firing is skipped and noted. A due firing
+ * whose runner's login is lapsed starts nothing and stays due until the login is back.
  * The queue (`/api/queue`) is the morning view: tasks waiting for an approval, staged writes to apply, and what the
  * schedules did overnight.
  */
@@ -55,6 +59,8 @@ export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   /** backlog-next / secret-scan / approval-window schedules whose firing is still in progress. */
   private starting = new Set<string>();
+  /** `stop()` was called: a tick that was reading a login when the daemon stopped starts nothing. */
+  private stopped = false;
   /** A runUnblocked asked while a firing was in progress: per schedule, the items per workspace, run after it. */
   private unblocked = new Map<string, Map<string, Set<number>>>();
   /** The backlog-next firings in progress that read one workspace's items only, with what they read. */
@@ -81,7 +87,17 @@ export class Scheduler {
     private approvalWindow: (schedule: { id: string; title: string }) => Promise<string> = async () => "approval-window is not available",
     /** The budget of a schedule's Task of this model on this runner when the schedule has none: the settings' default for it (null = none). */
     private defaultBudgetUsd: (model: string | null | undefined, runner: RunnerId) => number | null = () => null,
+    /** Whether the runner's login is lapsed, read again before it answers. */
+    private loginLapsed: (runner: RunnerId) => Promise<boolean> = async () => false,
   ) {}
+
+  /**
+   * A due schedule that waits for its runner's login: its past `nextRunAt` is no time to wake the host for. Read from the
+   * log row the wait began with, so a restart keeps it; a row from before `nextRunAt` belongs to an earlier run's wait.
+   */
+  heldForLogin(s: Schedule): boolean {
+    return s.nextRunAt !== null && s.nextRunAt <= this.now() && this.db.hasScheduleLog(s.id, s.nextRunAt, LOGIN_HELD);
+  }
 
   list(): Schedule[] {
     return this.db.listSchedules();
@@ -392,14 +408,31 @@ export class Scheduler {
     // long firing kept the ticker from (a secret-scan reads for minutes) — counted the same, written apart
     const afterStart = !this.ticked;
     this.ticked = true;
-    for (const s of this.db.listSchedules()) {
+    for (let s of this.db.listSchedules()) {
       if (!s.enabled || s.nextRunAt === null || s.nextRunAt > t) continue;
       try {
+        let waited = false;
+        if (s.action === "prompt" || claudeOnly(s.action)) {
+          const runnerOf = (x: Schedule) => (claudeOnly(x.action) ? "claude" : this.autoRunner(x.runner).runner);
+          const runner = runnerOf(s);
+          const lapsed = await this.loginLapsed(runner);
+          if (this.stopped) return started;
+          // read again: it can be run by hand, edited or deleted while the login is read
+          const cur = this.db.getSchedule(s.id);
+          if (!cur?.enabled || cur.nextRunAt === null || cur.nextRunAt > t) continue;
+          if (runnerOf(cur) !== runner) continue; // the usage or the settings moved it to a runner not checked: the next tick checks that one
+          waited = this.heldForLogin(cur);
+          if (lapsed) {
+            if (!waited) this.note(`${cur.title}: 飛ばした (due): ${runner} ${LOGIN_HELD}`, s.id);
+            continue;
+          }
+          s = cur;
+        }
         // runs that passed are not fired again: only this one fires, the count is kept
-        const missed = missedRuns(s.cron, s.nextRunAt, t);
+        const missed = missedRuns(s.cron, s.nextRunAt!, t);
         if (missed > 0) {
           const n = missed >= MISSED_RUNS_CAP ? `${MISSED_RUNS_CAP} 回以上` : `${missed} 回`;
-          this.note(`${s.title}: ${afterStart ? "停止中に過ぎた" : "前の発火が長引いて過ぎた"} ${n}を飛ばした (due)`, s.id);
+          this.note(`${s.title}: ${waited ? "ログインを待つ間に過ぎた" : afterStart ? "停止中に過ぎた" : "前の発火が長引いて過ぎた"} ${n}を飛ばした (due)`, s.id);
         }
         const task = await this.runNow(s.id, "due");
         if (task && !("promotion" in task)) started.push(task);
@@ -407,6 +440,7 @@ export class Scheduler {
         // reads for minutes: the next run from before it could be due again at once)
         else if ((this.db.getSchedule(s.id)?.nextRunAt ?? 0) <= t) this.db.updateSchedule(s.id, { nextRunAt: nextRun(s.cron, new Date(t))?.getTime() ?? null });
       } catch (e) {
+        if (this.stopped) return started; // the database may be closed
         this.note(`${s.title}: failed to start (${String((e as Error).message ?? e)})`, s.id);
         this.db.updateSchedule(s.id, { nextRunAt: nextRun(s.cron, new Date(t))?.getTime() ?? null });
       }
@@ -416,11 +450,13 @@ export class Scheduler {
 
   start(intervalMs = 30_000) {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => void this.tick(), intervalMs);
     this.timer.unref?.();
   }
 
   stop() {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
