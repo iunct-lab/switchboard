@@ -118,6 +118,33 @@ export const AgentEvent = z.discriminatedUnion("t", [
     taskId: z.string().optional(),
     askId: z.string().optional(),
   }),
+  /**
+   * A PBI came to its end (closed, or built and only checked after the merge), put together by the daemon from the stored
+   * records and recorded on the conductor's Task; never emitted by an adapter, and no turn is started for it. What the
+   * records do not hold is left empty, never guessed. Every text is as an Issue wrote it: drawn as plain text.
+   */
+  z.object({
+    t: z.literal("conduct.report"),
+    workspaceId: z.string(),
+    workspaceName: z.string(),
+    /** `id`: its record's first id (`BacklogRecord.firstId`), the same whatever number it has later. */
+    pbi: z.object({ id: z.string(), number: z.number(), title: z.string(), url: z.string() }),
+    state: z.enum(["closed", "checking"]),
+    /** When the PBI closed, or for one being checked its last Task (epoch ms). */
+    endedAt: z.number(),
+    /** The ids (as `pbi.id`) of its Tasks closed by then: the PBI is reported again only once another one is closed. */
+    tasks: z.array(z.string()),
+    /** Its Tasks, each with the merged pull requests and the merged local changes that closed it. */
+    changed: z.array(z.object({ title: z.string(), pulls: z.array(z.number()), changes: z.array(z.number()) })),
+    /** The acceptance criteria: how many are checked, and their sentences. */
+    checked: z.object({ done: z.number(), total: z.number(), items: z.array(z.object({ text: z.string(), ok: z.boolean() })) }),
+    /** What is left for the person to look at: the unchecked criteria by kind, and what the result says was left. */
+    look: z.array(z.object({ kind: z.enum(["confirm", "after-merge", "unchecked", "left"]), text: z.string() })),
+    /** `url`: of one that is a URL, opened as it is; null = one the app shows. */
+    artifacts: z.array(z.object({ id: z.string(), taskId: z.string(), title: z.string(), url: z.string().nullable() })),
+    /** The PBI has its `## 結果` section. */
+    hasResult: z.boolean(),
+  }),
   z.object({
     t: z.literal("message.delta"),
     role: z.enum(["assistant", "user"]),

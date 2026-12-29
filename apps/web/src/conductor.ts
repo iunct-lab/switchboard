@@ -1,4 +1,4 @@
-import { IN_FLIGHT, myTurnAsks, type Ask, type EventEnvelope, type Task } from "@switchboard/protocol";
+import { IN_FLIGHT, myTurnAsks, type AgentEvent, type Ask, type EventEnvelope, type Task } from "@switchboard/protocol";
 import { issueOpenLink } from "./asks.ts";
 import type { IssueRef } from "./issueLink.ts";
 import { foldTranscript, type Item } from "./transcript.ts";
@@ -46,17 +46,20 @@ export function hideConductFences(text: string): string {
 
 type Said = Extract<Item, { kind: "user" | "assistant" | "note" | "end" }>;
 export type ResultRow = { kind: "result"; key: string; at: number; ok: boolean; text: string; workspaceId?: string; taskId?: string; askId?: string };
-export type ConductorRow = Said | ResultRow;
+export type Report = Extract<AgentEvent, { t: "conduct.report" }>;
+/** Reports with nothing said between them, the first to end first (one look records those of several workspaces one workspace after another); `looks` = how many of them hold something for the person to look at. */
+export type ReportsRow = { kind: "reports"; key: string; at: number; reports: Report[]; looks: number };
+export type ConductorRow = Said | ResultRow | ReportsRow;
 
 /**
  * The conversation as the person reads it, oldest first: what they said, the replies (no fences), what the app carried out
- * for them (`conduct.result`), and why something did not go (an error, a turn that did not end well, a reply held in the
+ * for them (`conduct.result`), the PBIs that ended (`conduct.report`, those in a row as one), and why something did not go (an error, a turn that did not end well, a reply held in the
  * queue). The runner's tool calls are left out.
  */
 export function conductorRows(events: EventEnvelope[]): ConductorRow[] {
   const rows: ConductorRow[] = [];
   let part: EventEnvelope[] = [];
-  let results: ResultRow[] = [];
+  let results: Array<ResultRow | ReportsRow> = [];
   const replying = (ev?: EventEnvelope["ev"]) => ev?.t === "message.delta" && ev.role === "assistant";
   const fold = () => {
     for (const it of foldTranscript(part).items) {
@@ -65,19 +68,26 @@ export function conductorRows(events: EventEnvelope[]): ConductorRow[] {
         if (text.trim() || it.attachments) rows.push({ ...it, text });
       } else if (it.kind === "user" || it.kind === "note" || (it.kind === "end" && it.status !== "ok")) rows.push(it);
     }
-    rows.push(...results);
+    for (const r of results) {
+      const last = rows.at(-1);
+      // under the row of the first, whose key stays while more come
+      if (r.kind === "reports" && last?.kind === "reports") rows[rows.length - 1] = { ...last, at: r.at, reports: [...last.reports, ...r.reports].sort((x, y) => x.endedAt - y.endedAt), looks: last.looks + r.looks };
+      else rows.push(r);
+    }
     part = [];
     results = [];
   };
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
     const ev = e.ev;
-    // a result recorded while a reply is being written goes below that reply: the reply is folded whole, or half a fence would show
-    if (results.length && !replying(ev) && ev.t !== "conduct.result") fold();
-    if (ev.t !== "conduct.result") {
+    const ours = ev.t === "conduct.result" || ev.t === "conduct.report";
+    // what is recorded while a reply is being written goes below that reply: the reply is folded whole, or half a fence would show
+    if (results.length && !replying(ev) && !ours) fold();
+    if (!ours) {
       part.push(e);
       continue;
     }
-    results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}) });
+    if (ev.t === "conduct.report") results.push({ kind: "reports", key: String(e.seq), at: e.ts, reports: [ev], looks: ev.look.length ? 1 : 0 });
+    else results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}) });
     if (!replying(part.at(-1)?.ev)) fold();
   }
   fold();

@@ -6,8 +6,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, repliesToTask, takesReply, unlistedApprovals } from "./asks.ts";
 import { asksInScope } from "./scope.ts";
+import { asksApi } from "./api/asks.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, BATCH_LABEL, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
 
 const ask = (over: Partial<Ask>): Ask => ({
@@ -914,6 +915,27 @@ test("a reply-waiting line is answered in words from the Task's own box, so the 
   expect(takesReply(ask({ kind: "check", answers: ["text"], choices: ["A"] }))).toBe(false);
   expect(takesReply(ask({ kind: "stop", answers: ["text"] }))).toBe(true);
   expect(takesReply(ask({ kind: "decision", answers: ["text"] }))).toBe(false);
+});
+
+test("words reach the Task from a stop and from a check with no Issue, choices beside them or not; the answer carries the card's heads and the ones drawn over the box", async () => {
+  const t = { id: "tk", title: "t" };
+  const issue = { number: 1, url: "u" };
+  expect([ask({ kind: "stop", answers: ["text"], task: t, issue }), ask({ kind: "check", answers: ["text"], task: t }), ask({ kind: "check", answers: ["text"], task: t, issue }), ask({ kind: "stop", answers: ["text"] }), ask({ kind: "check", answers: ["choice", "text"], choices: ["A"], task: t }), ask({ kind: "stop", answers: ["grant"], task: t })].map(repliesToTask)).toEqual([true, true, false, false, true, false]);
+  const card = { repo: "o/a", pr: 1, head: "a".repeat(40) };
+  const box = { repo: "o/a", pr: 2, head: "b".repeat(40) };
+  const bodies: unknown[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    await asksApi.answerAsk({ id: "x", grantHeads: [card] }, { kind: "text", text: "進めてよい" }, undefined, [box]);
+    await asksApi.answerAsk({ id: "x", grantHeads: [card] }, { kind: "hold" });
+  } finally {
+    globalThis.fetch = real;
+  }
+  expect(bodies.map((b) => (b as { seenHeads: unknown }).seenHeads)).toEqual([[card, box], [card]]);
 });
 
 test("AnswerArea compact: no 「次回も使う」 form and no choice's impact line; the grant line stays", () => {

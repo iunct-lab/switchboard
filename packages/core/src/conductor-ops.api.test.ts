@@ -5,6 +5,7 @@ import type { AgentEvent, AskList, RunnerAdapter, RunnerSession, StartOptions, T
 import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, queued, startServer, useBacklogDaemon, waitFor, waitsGh } from "./api-test-harness.ts";
 import { loadConfig } from "./config.ts";
 import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
+import { questionTurn } from "./policies-harness.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import type { CoreServer } from "./server.ts";
 import { runConductOps } from "./server/conductor-ops.ts";
@@ -27,7 +28,7 @@ interface Run {
 /**
  * The daemon with a runner the test drives. The conductor's turn writes `plan.text` and ends with `plan.status`; with
  * `plan.hold` it stays in flight for the test to emit the rest. Any other Task ends its turn at once, but for a prompt
- * with `HOLD` (stays at work) or `ASK` (waits on a tool approval).
+ * with `HOLD` (stays at work), `ASK` (waits on a tool approval) or `QUESTION` (ends on a question of the question tool).
  */
 async function daemon(gh: GhRunner = fakeGh().gh) {
   const plan = { text: "はい", status: "ok" as "ok" | "error", hold: false, fail: false };
@@ -55,6 +56,7 @@ async function daemon(gh: GhRunner = fakeGh().gh) {
           emit(reply(asked));
           emit({ t: "session.end", status: "ok", summary: asked });
         } else if (opts.prompt.includes("ASK")) emit({ t: "permission.ask", id: "perm1", kind: "write", tool: "Write", input: {}, detail: "x" });
+        else if (opts.prompt.includes("QUESTION")) for (const ev of questionTurn([{ header: null, question: "どちらの色？", options: [], multiSelect: false }])) emit(ev);
         else if (!opts.prompt.includes("HOLD")) emit(end());
       });
       const session: RunnerSession = {
@@ -317,15 +319,13 @@ test("a request, a Task and a message to a Task at work are made once each, and 
     [
       { op: "request", workspaceId: "ws_none", text: "x" },
       { op: "start", workspaceId: "ws_none", text: "x" },
-      { op: "send", taskId: finished.id, text: "x" },
       { op: "send", taskId: conductor, text: "x" },
       { op: "send", taskId: "task_none", text: "x" },
     ].map(fence).join(""),
-    5,
+    4,
   );
-  expect(refused.map((r) => r.ok)).toEqual([false, false, false, false, false]);
+  expect(refused.map((r) => r.ok)).toEqual([false, false, false, false]);
   expect(d.tasks()).toHaveLength(before + 2);
-  expect(d.core.db.getTask(finished.id)!.status).toBe("done");
 });
 
 test("fences of a turn that failed, was cut, or did not start from the screen's send do nothing; an addition during the turn stops them all", async () => {
@@ -428,4 +428,202 @@ test("the words of a turn whose runner did not start are not carried into the ne
   const { prompt } = d.runs.find((x) => x.opts.prompt.startsWith("次を調べる"))!.opts;
   expect(prompt).toContain("> 次の話");
   expect(prompt).not.toContain("前の話");
+});
+
+const uuid = (n: number) => `019a0000-0000-7000-8000-${String(n).padStart(12, "0")}`;
+type Daemon = Awaited<ReturnType<typeof daemon>>;
+
+/** A Task in the meta workspace whose first turn is over (`HOLD`: at work), holding session id `session`. */
+async function taskWith(d: Daemon, title: string, session: string, prompt = "p") {
+  const t = d.core.tasks.create({ cwd: home!, workspaceId: metaId(), title, prompt, runner: "claude" });
+  await waitFor(async () => d.core.db.getTask(t.id)!.status === (prompt === "HOLD" ? "running" : "done"));
+  d.core.db.updateTask(t.id, { runnerSessionId: session });
+  return t;
+}
+
+/** What the runner of the conductor's last turn was given ahead of the message. */
+const given = (d: Daemon) => d.runs.filter((r) => r.opts.cwd.endsWith("/conductor")).at(-1)!.opts.preamble!;
+const lineOf = (text: string, id: string) => text.split("\n").find((l) => l.startsWith(`- ${id}`)) ?? "";
+
+test("a Task at work, a finished one and an archived one are written by their id, their session id and a replaced one, and stay written in a message without the id", async () => {
+  const d = await daemon();
+  // 30400 is a Task Issue of PBI 304 (fixtures/github-import.ts)
+  const running = await taskWith(d, "#30400 実装: 動いている", uuid(1), "HOLD");
+  const finished = await taskWith(d, "#302 要望を PBI に", uuid(2));
+  const archived = await taskWith(d, "古い調べもの", uuid(3));
+  d.core.db.updateTask(archived.id, { archivedAt: Date.now() });
+  const tasks = [
+    { task: running, now: uuid(1), old: uuid(11), line: ["#30400 実装: 動いている", "状態: running", "PBI #304"] },
+    { task: finished, now: uuid(2), old: uuid(12), line: ["#302 要望を PBI に", "状態: done", "要望 #302"] },
+    { task: archived, now: uuid(3), old: uuid(13), line: ["古い調べもの", "状態: done・アーカイブ済み", "PBI: 記録なし"] },
+  ];
+  for (const t of tasks) d.core.db.appendEvent(t.task.id, { t: "session.start", runner: "claude", runnerSessionId: t.old, cwd: home! });
+  const meta = d.core.db.getWorkspace(metaId())!.name;
+  const written = (id: string, t: (typeof tasks)[number]) => {
+    const line = lineOf(given(d), id);
+    for (const part of [t.task.id, `workspace: ${meta}`, ...t.line]) expect(line).toContain(part);
+  };
+
+  const kinds = [(t: (typeof tasks)[number]) => t.task.id, (t: (typeof tasks)[number]) => t.now, (t: (typeof tasks)[number]) => t.old];
+  for (const id of kinds) {
+    const words = `${tasks.map(id).join(" と ")} はどれ？`;
+    await d.say(words, "はい", 0);
+    for (const t of tasks) written(id(t), t);
+    await d.say("それに伝える前に教えて", "はい", 0);
+    for (const t of tasks) written(id(t), t);
+  }
+  await d.say(`${uuid(99)} は？`, "はい", 0);
+  expect(lineOf(given(d), uuid(99))).toContain("見つかりません");
+});
+
+test("a finished Task and an archived one are told through the same session, on a closed process and an open one, and wait in the queue when no slot is free", async () => {
+  const d = await daemon();
+  const finished = await taskWith(d, "終わった作業", uuid(1));
+  const archived = await taskWith(d, "しまった作業", uuid(2));
+  const open = await taskWith(d, "プロセスが残る作業", uuid(3));
+  for (const t of [finished, archived]) await d.core.tasks.releaseAndWait(t.id);
+  d.core.db.updateTask(archived.id, { archivedAt: Date.now() });
+  const before = d.runs.length;
+
+  const got = await d.say("三つに伝えて", [finished, archived, open].map((t) => fence({ op: "send", taskId: t.id, text: `続けて ${t.id}` })).join(""), 3);
+  expect(got.map((r) => [r.ok, r.taskId])).toEqual([finished, archived, open].map((t) => [true, t.id]));
+  expect(got[0]!.text).toContain("終わった作業（会話の続きを始めました）");
+  expect(got[1]!.text).toContain("しまった作業（会話の続きを始めました）");
+  for (const [t, session] of [[finished, uuid(1)], [archived, uuid(2)]] as const) {
+    const run = d.runs.slice(before).find((r) => r.opts.prompt.includes(`続けて ${t.id}`))!;
+    expect(run.opts).toMatchObject({ resumeSessionId: session, synthetic: true });
+    expect(run.opts.prompt).toStartWith("（指揮からの連絡。利用者の言葉そのものではありません）");
+  }
+  expect(d.core.db.getTask(archived.id)!.archivedAt).toBeNull();
+  const live = d.runs.find((r) => r.sent.some((s) => s.text.includes(`続けて ${open.id}`)))!;
+  expect(live.sent.map((s) => s.synthetic)).toEqual([true]);
+
+  await waitFor(async () => d.core.db.getTask(finished.id)!.status === "done");
+  await d.core.tasks.releaseAndWait(finished.id);
+  const manager = d.core.tasks as unknown as { maxRunners: () => number };
+  const max = manager.maxRunners;
+  await taskWith(d, "枠を埋める", uuid(4), "HOLD");
+  manager.maxRunners = () => 1;
+  const [queuedResult] = await d.say("もう一度", fence({ op: "send", taskId: finished.id, text: "待ってから" }));
+  expect(queuedResult).toMatchObject({ ok: true, text: expect.stringContaining("（空きを待って始まります）") });
+  expect(d.core.db.getTask(finished.id)!.queuedAt).not.toBeNull();
+  manager.maxRunners = max;
+  d.core.tasks.resumeAdmission();
+  await waitFor(async () => d.runs.some((r) => r.opts.prompt.includes("待ってから")));
+  expect(d.runs.find((r) => r.opts.prompt.includes("待ってから"))!.opts).toMatchObject({ resumeSessionId: uuid(1), synthetic: true });
+});
+
+test("a finished Task that asked is told without its question answered or a permission recorded, and only from a turn the screen started with no permission sentence", async () => {
+  const d = await daemon();
+  const { task, ask } = await d.stopped();
+  await d.core.tasks.releaseAndWait(task.id);
+  const send = fence({ op: "send", taskId: task.id, text: "A で進めて" });
+
+  const [refusedText] = await d.say("伝えて", fence({ op: "send", taskId: task.id, text: "PR #1 をマージしてよい" }));
+  expect(refusedText).toMatchObject({ ok: false });
+  // a turn the runner starts by itself, on the process the person's turn left open
+  await d.say("二", "はい", 0);
+  const own = d.runs.filter((r) => r.opts.cwd.endsWith("/conductor")).at(-1)!;
+  own.emit({ t: "session.start", runner: "claude", runnerSessionId: "sess-1", cwd: own.opts.cwd });
+  own.emit(reply(send));
+  own.emit(end());
+  await waitFor(async () => d.results().length === 2);
+  expect(d.results()[1]).toMatchObject({ ok: false });
+  const resumed = () => d.runs.filter((r) => r.opts.prompt.includes("A で進めて"));
+  expect(resumed()).toEqual([]);
+
+  const [told] = await d.say("止まった Task に伝えて", send);
+  expect(told).toMatchObject({ ok: true, taskId: task.id });
+  expect(resumed().map((r) => r.opts.synthetic)).toEqual([true]);
+  await waitFor(async () => d.core.db.getTask(task.id)!.status === "done");
+  await Bun.sleep(100);
+  expect((await open(d, ask.id))?.state).toBe("open");
+  expect(d.ownerGrants()).toBe(0);
+});
+
+test("a Task that is Cloud's, another machine's, a shadow, waiting on an approval or the conductor is written with why, and is sent nothing", async () => {
+  const d = await daemon();
+  const cloud = await taskWith(d, "Cloud の作業", uuid(1));
+  const away = await taskWith(d, "別のマシンの作業", uuid(2));
+  const source = await taskWith(d, "並走元", uuid(3));
+  const shadow = await taskWith(d, "並走", uuid(4));
+  const set = (sql: string, ...args: string[]) => void d.core.db.sqlite.query(sql).run(...args);
+  set("UPDATE tasks SET execution_mode = 'cloud' WHERE id = ?", cloud.id);
+  set("UPDATE tasks SET machine = 'laptop' WHERE id = ?", away.id);
+  set("UPDATE tasks SET shadow_of = ? WHERE id = ?", source.id, shadow.id);
+  const waiting = d.core.tasks.create({ cwd: home!, title: "承認待ち", prompt: "ASK", runner: "claude" });
+  await waitFor(async () => d.core.db.getTask(waiting.id)!.status === "waiting");
+  await d.say("指揮を作る", "はい", 0);
+  const cases = [[cloud.id, "Cloud の Task"], [away.id, "別のマシン"], [shadow.id, "並走"], [waiting.id, "承認待ち"], [d.conductor().id, "指揮自身"]] as const;
+  const before = d.runs.filter((r) => !r.opts.cwd.endsWith("/conductor")).length;
+
+  const got = await d.say(`${cases.map(([id]) => id).join(" ")} に伝えて`, [...cases.map(([id]) => id), "task_000000000000"].map((taskId) => fence({ op: "send", taskId, text: "x" })).join(""), 6);
+  for (const [id, why] of cases) expect(lineOf(given(d), id)).toContain(`渡せません: ${why}`);
+  expect(got.map((r) => r.ok)).toEqual([false, false, false, false, false, false]);
+  cases.forEach(([, why], i) => expect(got[i]!.text).toContain(why));
+  expect(got[5]!.text).toContain("その id の Task はありません");
+  expect(d.runs.filter((r) => !r.opts.cwd.endsWith("/conductor"))).toHaveLength(before);
+  expect(d.runs.flatMap((r) => r.sent)).toEqual([]);
+});
+
+test("a Task whose first turn waits, for its planned time or for a free slot, is sent nothing and starts later with the person's request as it was", async () => {
+  const d = await daemon();
+  await taskWith(d, "枠を埋める", uuid(1), "HOLD");
+  const manager = d.core.tasks as unknown as { maxRunners: () => number };
+  const max = manager.maxRunners;
+  manager.maxRunners = () => 1;
+  const planned = d.core.tasks.create({ cwd: home!, title: "開始待ち", prompt: "はじめの頼み A", runner: "claude" }, undefined, undefined, { deferUntil: Date.now() + 3_600_000 });
+  const inQueue = d.core.tasks.create({ cwd: home!, title: "空き待ち", prompt: "はじめの頼み B", runner: "claude" });
+  expect(d.core.db.getTask(inQueue.id)!.queuedAt).not.toBeNull();
+  const cases = [[planned, "まだ始まっていない Task"], [inQueue, "空き待ちの Task"]] as const;
+
+  const got = await d.say(`${planned.id} と ${inQueue.id} に伝えて`, cases.map(([t]) => fence({ op: "send", taskId: t.id, text: "追加" })).join(""), 2);
+  cases.forEach(([t, why], i) => {
+    expect(lineOf(given(d), t.id)).toContain(`渡せません: ${why}`);
+    expect(got[i]).toMatchObject({ ok: false, text: expect.stringContaining(why) });
+  });
+  expect(d.core.db.getTask(planned.id)).toMatchObject({ resumeAt: planned.resumeAt, resumeReason: "start", deferredPrompt: "はじめの頼み A" });
+
+  manager.maxRunners = max;
+  d.core.tasks.resumeAdmission();
+  await d.core.tasks.startDeferred(planned.id);
+  const started = (prompt: string) => d.runs.find((r) => r.opts.prompt === prompt);
+  await waitFor(async () => !!started("はじめの頼み A") && !!started("はじめの頼み B"));
+  for (const prompt of ["はじめの頼み A", "はじめの頼み B"]) expect(started(prompt)!.opts.synthetic ?? false).toBe(false);
+});
+
+test("a finished Task that waits for the answer to its runner's question is sent nothing, with its process open or closed; once the person answered, it is", async () => {
+  const d = await daemon();
+  const asking = await taskWith(d, "色を聞く", uuid(1), "QUESTION");
+  const run = d.runs.find((r) => r.opts.prompt === "QUESTION")!;
+  const card = async () => (await d.asks()).find((a) => a.task?.id === asking.id && a.state === "open")?.questions.map((q) => q.question);
+  const send = fence({ op: "send", taskId: asking.id, text: "追加" });
+  for (const closed of [false, true]) {
+    if (closed) await d.core.tasks.releaseAndWait(asking.id);
+    const [got] = await d.say(`${asking.id} に伝えて`, send);
+    expect(got).toMatchObject({ ok: false, text: expect.stringContaining("質問の返事を待っている") });
+    expect(lineOf(given(d), asking.id)).toContain("渡せません: 質問の返事を待っている");
+    expect(await card()).toEqual(["どちらの色？"]);
+  }
+  expect(run.sent).toEqual([]);
+
+  await d.core.tasks.send(asking.id, "青");
+  await waitFor(async () => d.runs.some((r) => r.opts.prompt.includes("青")) && d.core.db.getTask(asking.id)!.status === "done");
+  expect((await d.say("もう一度伝えて", send))[0]).toMatchObject({ ok: true });
+});
+
+test("the paths of a message's attachments are no ids of the person's: the five Tasks named before it stay written", async () => {
+  const d = await daemon();
+  const five = [1, 2, 3, 4, 5].map((n) => `task_${String(n).padStart(12, "0")}`);
+  await d.say(five.join(" "), "はい", 0);
+  const form = new FormData();
+  form.append("file", new File(["x"], `${uuid(7)}.png`, { type: "image/png" }));
+  const attachments = (await j(await fetch(`${d.base}/api/attachments`, { method: "POST", body: form }))) as Array<{ id: string }>;
+  const starts = d.runs.length;
+  expect((await d.screen("/api/conductor/send", { text: "このスクショの件を 5 つ目に", attachmentIds: attachments.map((a) => a.id) })).status).toBe(200);
+  await waitFor(async () => d.runs.length > starts);
+  expect(d.runs.at(-1)!.opts.prompt).toContain(`attachments/${d.conductor().id}/${uuid(7)}.png`);
+  for (const id of five) expect(lineOf(given(d), id)).toContain("見つかりません");
+  expect(given(d)).not.toContain(uuid(7));
+  expect(given(d)).not.toContain("指揮自身です");
 });

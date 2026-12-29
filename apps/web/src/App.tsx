@@ -3,6 +3,7 @@ import { t } from "./i18n.ts";
 import { app } from "./i18n/app.ts";
 import { home } from "./i18n/home.ts";
 import { taskLane } from "@switchboard/protocol";
+import { grantHeadsChanged } from "./api/tasks.ts";
 import type { DeviceAuthView, EventEnvelope, LedgerSummary, PendingApproval, ServerMessage, Task, TaskListItem, TaskStopMark, TaskSummary, TeleportProgress, TerminalStatus, Workspace } from "@switchboard/protocol";
 import { APPROVALS_SOCKET_WAIT_MS, applyApprovalEvent, mergeFetched, readApprovalsAtLaunch, readAtTurnEnd } from "./approvals.ts";
 import { sendStartsWithoutWait } from "./deviceAuth.ts";
@@ -833,14 +834,15 @@ export function App() {
               stopMark={stopMarks?.[currentTask.id] ?? null}
               deviceAuth={deviceAuths[currentTask.id]}
               teleport={teleports[currentTask.id]}
-              onSend={(text, attachmentIds) => {
+              onSend={(text, attachmentIds, seenHeads) => {
                 const id = currentTask.id;
                 // the turn this starts is the first that can make a wait; the socket brings it, so it is not asked
                 if (sendStartsWithoutWait(currentTask.status, connectedRef.current)) setDeviceAuths((prev) => (id in prev ? prev : { ...prev, [id]: null }));
-                return api.send(id, text, attachmentIds).then(
+                return api.send(id, text, attachmentIds, seenHeads).then(
                   () => undefined,
                   (e) => {
-                    setError(e.message);
+                    // a refusal for the heads is drawn where the reply was written, with the heads to send again with
+                    if (!grantHeadsChanged(e)) setError(e.message);
                     throw e;
                   },
                 );

@@ -1223,6 +1223,9 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .login-bedrock input { min-width: 0; width: 9em; }
 .aws-login-command input { flex: 1 1 100%; width: auto; }
 
+/* what a reply's permission would be for, over its box; the refusal for another head stands out */
+.reply-grant { flex: none; max-width: 760px; min-width: 0; overflow-wrap: anywhere; }
+.reply-grant.refused { color: var(--amber); border: 1px solid var(--amber); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
 /* One-press replies under a stop: one line that never wraps (3 at most; the overflow scrolls sideways) and takes no height when empty */
 .preset-replies { flex: none; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow-x: auto; padding: 4px 0; }
 .preset-replies button { flex: 0 0 auto; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1339,6 +1342,20 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
 .conductor-box.direct { position: static; margin: 0; padding-bottom: 0; }
 .conductor-mode { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .conductor-mode button[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); color: var(--acc-ink); font-weight: 600; }
+/* The PBIs that ended (ConductorReports.tsx): several are one closed line. */
+.conduct-reports { border-left: 3px solid var(--green); }
+.conduct-reports > summary { cursor: pointer; overflow-wrap: anywhere; }
+.conduct-reports > summary .last { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; color: var(--ink2); }
+.conduct-report + .conduct-report, .conduct-reports > summary + .conduct-report { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.conduct-report h6 { margin: 0 0 4px; font-size: 13.5px; }
+.conduct-report h6 span { font-weight: 400; font-size: 12px; color: var(--ink2); }
+.conduct-report dl { display: grid; grid-template-columns: 7.5em 1fr; gap: 2px 10px; margin: 0; font-size: 13px; }
+.conduct-report dt { color: var(--ink2); }
+.conduct-report dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.conduct-report ul { margin: 0; padding-left: 1.2em; }
+.conduct-report .refs { font-size: 12px; color: var(--ink2); }
+.conduct-report .refs a { white-space: nowrap; }
+.conduct-report .look { color: var(--amber); font-weight: 600; }
 /* The one line over the conversation that opens the cards: the window's name gives way on a narrow screen. */
 .home-band { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 760px; align-self: center; flex: none; min-width: 0; white-space: nowrap; overflow: hidden; text-align: left; font-size: 12.5px; color: var(--ink2); }
 .home-band > span { flex: none; }
@@ -1350,4 +1367,9 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
   .home-band { min-height: 44px; gap: 8px; padding: 0 10px; font-size: 12px; }
   .conductor button:not(.compose *) { min-height: 44px; } /* the direct form keeps its own sizes */
   .conductor-box { bottom: -8px; margin: 0; padding-bottom: 8px; }
+  .conduct-reports > summary { min-height: 44px; }
+  .conduct-report :is(.needs-foot, .refs) a { display: inline-flex; align-items: center; min-height: 44px; }
+  .conduct-report dd summary { padding: 12px 0; }
+  .conduct-report dl { grid-template-columns: 1fr; }
+  .conduct-report dt { margin-top: 4px; }
 }

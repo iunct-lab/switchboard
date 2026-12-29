@@ -2,7 +2,7 @@ import { otherMachineOf } from "../machine.ts";
 import { githubRepoOfRemote } from "../claude-cloud.ts";
 import { capSnapshot, collectTaskDiff, mergeSnapshot, WRITE_TOOLS } from "../taskdiff.ts";
 import { API, OWNER, changeRepoOf, grantHeadKey, parseMergeGrants, type GrantHeads, type MergeGrant } from "../merge-grants.ts";
-import { ownReposOf, readyConsent, waitForConsentRead } from "./merge-consent.ts";
+import { grantSaid, ownReposOf, readyConsent, waitForConsentRead } from "./merge-consent.ts";
 import { changeSourceOf } from "../backlog-gh.ts";
 import { branchTip } from "../backlog-local.ts";
 import { readStoredIssue } from "../backlog-stored.ts";
@@ -12,7 +12,7 @@ import { gitlabTargetOf } from "../workspace-config.ts";
 import { runGlab, viewGitlabMr } from "../../../../ops-kit/src/forge-gitlab.ts";
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import type { RunnerId, AgentEvent, EventEnvelope, Task } from "@switchboard/protocol";
+import { GRANT_SAID, type RunnerId, type AgentEvent, type EventEnvelope, type Task } from "@switchboard/protocol";
 import { suggestTitle } from "../suggest-title.ts";
 import { loadRubric } from "../rubric.ts";
 import { loadTrustedSkills } from "../rubric-judge.ts";
@@ -211,6 +211,7 @@ const grantsOf = (sc: GrantContext, taskId: string, text: string, from: GrantFro
  * head not in it is none): what the text grants is taken now — the time of the grant, the reply and the heads a read of
  * the person's own words goes by — and recorded, with nothing waited for, when the returned function is called. The
  * caller calls it right after the hand-over (`send`'s `sent`), so a reply that was not handed over leaves no grant.
+ * The person's fixed sentences also leave one line in the task's conversation: each grant and the head it is for.
  */
 export const grantRecorder = (sc: GrantContext, taskId: string, text: string, from: Omit<GrantFrom, "heads"> & { heads: GrantHeads }): (() => void) => {
   const g = grantsOf(sc, taskId, text, from);
@@ -220,11 +221,16 @@ export const grantRecorder = (sc: GrantContext, taskId: string, text: string, fr
     if ("consent" in g) return void g.consent();
     sc.db.recordMergeGrants(g.rows, at, from.source);
     // only a record that can answer needs the head; a trace of another sender's text keeps none
-    if (g.by !== OWNER || !g.task) return;
+    if (g.by !== OWNER || !g.task || !g.rows.length) return;
+    // one grant may be recorded under more than one repository of the task: said once, with the head read
+    const said = new Map<string, string | null>();
     for (const r of g.rows) {
       const head = from.heads[grantHeadKey(r.repo, r.target)] ?? null;
       if (head) sc.db.recordMergeGrant({ ...r, head }, at);
+      const what = grantSaid({ kind: r.kind, target: r.target, ...(r.repo.startsWith("local:") ? { change: true as const } : {}) });
+      said.set(what, said.get(what) ?? head);
     }
+    sc.tasks.record(taskId, { t: "status", text: `${GRANT_SAID}: ${[...said].map(([what, head]) => `${what}（${head ? `head ${head.slice(0, 7)}` : "head を読めず、まだ通りません"}）`).join("、")}` });
   };
 };
 

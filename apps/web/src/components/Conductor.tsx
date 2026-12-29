@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Ask, AskAnswer, EventEnvelope, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
+import type { Ask, AskAnswer, AskAnswerResult, EventEnvelope, GrantHead, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { OLDER_PAGE, type TaskDetail } from "../api/tasks.ts";
 import { needsItems } from "../asks.ts";
@@ -12,7 +12,9 @@ import { jstDateTime, jstTime } from "../time.ts";
 import { AttachButton, AttachmentBar, AttachmentGallery, useAttachments, useDropZone } from "./Attachments.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { ConductorReports } from "./ConductorReports.tsx";
 import { NeedsRow } from "./NeedsList.tsx";
+import { SaidLines, useSaidLines } from "./GrantHeads.tsx";
 import { WorkspaceTag } from "./ui.tsx";
 
 /** What the conversation reads from the app: the Task's detail kept like any open Task's, and every Workspace's questions. */
@@ -29,7 +31,7 @@ export type ConversationSource = {
 type Props = ConversationSource & {
   workspaces: Workspace[];
   stopMarks: Record<string, TaskStopMark> | null;
-  onAnswer: (ask: Ask, a: AskAnswer) => Promise<void>;
+  onAnswer: (ask: Ask, answer: AskAnswer, seen?: GrantHead[]) => Promise<AskAnswerResult | void>;
   onApprovalAnswered: (a: PendingApproval) => void;
   onAsksChanged: () => void;
   onOpenTask: (id: string) => void;
@@ -70,6 +72,12 @@ export function Conductor(props: Props) {
   const lastStatus = useMemo(() => detail?.events.filter((e) => e.ev.t === "status" && e.ev.text !== "thinking").at(-1)?.ev, [detail?.events]);
   const state = detail ? turnState(detail.task, lastStatus?.t === "status" ? lastStatus.text : undefined) : null;
   const waiting = props.asks ? conversationAsks(props.asks) : null;
+  // an answered question leaves the conversation's cards: what was recorded of it is said where they are
+  const { said, read: readSaid } = useSaidLines();
+  const onAnswer: Props["onAnswer"] = async (ask, answer, seen) => {
+    const done = await props.onAnswer(ask, answer, seen);
+    if (done) readSaid(ask, answer, done);
+  };
 
   // an operation the app carried out may have answered a question: no listed Task has to move for it
   const lastResult = rows.filter((r) => r.kind === "result").at(-1)?.key;
@@ -162,13 +170,14 @@ export function Conductor(props: Props) {
             tasks={props.tasks}
             workspaces={props.workspaces}
             stopMarks={props.stopMarks}
-            onAnswer={props.onAnswer}
+            onAnswer={onAnswer}
             onApprovalAnswered={props.onApprovalAnswered}
             onOpenTask={props.onOpenTask}
             onOpenAsks={props.onOpenAsks}
             onError={props.onError}
           />
         ))}
+        <SaidLines lines={said} />
         {waiting.rest > 0 && (
           <button className="ghost link conductor-rest" onClick={props.onOpenAsks}>
             {t(home.conductorRest, { n: waiting.rest })}
@@ -184,7 +193,7 @@ export function Conductor(props: Props) {
         )}
         {taskId && !detail && <div className="muted">{t(home.loading)}</div>}
         {rows.map((r) => (
-          <Row key={r.key} row={r} asks={props.asks} workspaces={props.workspaces} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} />
+          <Row key={r.key} row={r} asks={props.asks} workspaces={props.workspaces} onError={props.onError} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} />
         ))}
         {state && (
           <div className="hint" role="status">
@@ -210,7 +219,7 @@ export function Conductor(props: Props) {
   );
 }
 
-function Row(props: { row: ConductorRow; asks: Ask[] | null; workspaces: Workspace[]; onOpenTask: (id: string) => void; onOpenAsks: () => void }) {
+function Row(props: { row: ConductorRow; asks: Ask[] | null; workspaces: Workspace[]; onError: (msg: string) => void; onOpenTask: (id: string) => void; onOpenAsks: () => void }) {
   const r = props.row;
   const [view] = useMdView();
   const at = r.at !== undefined && (
@@ -233,6 +242,8 @@ function Row(props: { row: ConductorRow; asks: Ask[] | null; workspaces: Workspa
       );
     case "result":
       return <Result row={r} asks={props.asks} workspaces={props.workspaces} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} />;
+    case "reports":
+      return <ConductorReports row={r} onError={props.onError} />;
     case "note":
       return <div className={r.tone === "error" ? "note" : "hint"}>{r.text}</div>;
     case "end":

@@ -1,4 +1,4 @@
-import type { AgentEvent, RunnerId, Task } from "@switchboard/protocol";
+import { CONSENT_SAID, type AgentEvent, type RunnerId, type Task } from "@switchboard/protocol";
 import { OWNER, changeRepoOf, grantHeadKey, type GrantHeads } from "../merge-grants.ts";
 import { CONSENT_CHARS, consentCandidates, readConsent, requestedGrants, type ConsentGrant } from "../merge-consent.ts";
 import { ledgerRowFor } from "../pricing.ts";
@@ -27,12 +27,6 @@ export const ownReposOf = (sc: Pick<ServerContext, "db" | "originRepoOf">, task:
 
 type ConsentContext = Pick<ServerContext, "db" | "originRepoOf" | "grantHeadOf" | "adapterMap" | "settings" | "choiceOf" | "suggestDir" | "judgeStop" | "tasks" | "pendingConsent" | "pricingTable" | "readModel" | "loginKindOf">;
 
-/**
- * The line a read of a person's reply writes to the task's conversation, by its outcome. A tool that groups the past
- * replies by these lines names the prefixes here and does not write the sentences itself.
- */
-export const CONSENT_SAID = { recorded: "返信を許可として記録しました", failed: "返信から許可を読めませんでした", tooLong: "文が長すぎて許可を読めませんでした" } as const;
-
 /** How long the check waits for the read of `taskId`'s reply: twice the setting's turn time (the configured runner, then the fallback), up to `CONSENT_WAIT_CAP_MS`. */
 export const consentWaitMs = (sc: Pick<ServerContext, "settings">): number => Math.min(2 * sc.settings().judgeAndChoice.judgeTimeoutMs, CONSENT_WAIT_CAP_MS);
 
@@ -42,7 +36,7 @@ export async function waitForConsentRead(sc: Pick<ServerContext, "settings" | "p
   for (let reading = sc.pendingConsent.get(taskId); reading && Date.now() < until; reading = sc.pendingConsent.get(taskId)) await Promise.race([reading, Bun.sleep(until - Date.now())]);
 }
 
-const SAID = (g: ConsentGrant): string => (g.kind === "merge" ? `PR #${g.target} を判定の外でマージ` : g.change ? `変更 L${g.target} をマージ` : `PR #${g.target} をマージ`);
+export const grantSaid = (g: ConsentGrant): string => (g.kind === "merge" ? `PR #${g.target} を判定の外でマージ` : g.change ? `変更 L${g.target} をマージ` : `PR #${g.target} をマージ`);
 
 /**
  * Reads the grants in a text the person sent that holds no fixed sentence (`readConsent`) and records them as the
@@ -61,7 +55,8 @@ export function noteConsent(sc: ConsentContext, task: Task, text: string, read?:
  * the heads its PRs have now — taken at once; the read itself starts when the returned function is called (null = there
  * is nothing to read). A caller that hands the text to the Task calls it once the text is handed over, so a text that
  * was not handed over is not read, and what it grants is still what stood when the person sent it. `shown`: the heads a
- * permission question showed, when the text is an answer on its card: only a grant of one of them is recorded.
+ * screen showed (a permission question's card, or a reply in the task's conversation): only a grant of one of them is
+ * recorded.
  */
 export function readyConsent(sc: ConsentContext, task: Task, text: string, read?: { said: string; asked: string; full?: string }, shown?: GrantHeads): (() => Promise<void>) | null {
   // what the person answers: the Task's last reply, and the questions of a question tool it asked (the Task's words, not the
@@ -110,12 +105,24 @@ export function readyConsent(sc: ConsentContext, task: Task, text: string, read?
       // a merge / answer row whose head could not be read answers for no head, and written it would take the place of an
       // earlier grant of the same kind that has one: it is said in the line below and not recorded
       const wasShown = (r: { repo: string; target: number; head?: string }) => !shown || shown[grantHeadKey(r.repo, r.target)] === r.head;
-      sc.db.recordMergeGrants(rows.filter((r) => r.head && wasShown(r)).map(({ change: _change, ...r }) => r), said);
+      const stands = (r: (typeof rows)[number]) => !!r.head && wasShown(r);
+      sc.db.recordMergeGrants(rows.filter(stands).map(({ change: _change, ...r }) => r), said);
+      let recorded = false;
+      let again = false;
       const lines = grants.map((g) => {
-        const row = rows.find((r) => r.kind === g.kind && r.target === g.target && r.change === (g.change === true));
-        return `${SAID(g)}（${!row?.head ? "head を読めず、まだ通りません" : wasShown(row) ? `head ${row.head.slice(0, 7)}` : "問いのカードで見せた head ではないので、まだ通りません"}）`;
+        const mine = rows.filter((r) => r.kind === g.kind && r.target === g.target && r.change === (g.change === true));
+        const ok = mine.find(stands);
+        if (ok) {
+          recorded = true;
+          return `${grantSaid(g)}（head ${ok.head!.slice(0, 7)}）`;
+        }
+        again = true;
+        const row = mine.find((r) => r.head);
+        if (!row?.head) return `${grantSaid(g)}（head を読めず、まだ通りません）`;
+        const before = shown?.[grantHeadKey(row.repo, row.target)];
+        return `${grantSaid(g)}（${before ? `見せた head ${before.slice(0, 7)}、今の head ${row.head.slice(0, 7)}` : `画面で見せていない head ${row.head.slice(0, 7)}`} なので、まだ通りません）`;
       });
-      say(`${CONSENT_SAID.recorded}: ${lines.join("、")}`);
+      say(`${recorded ? CONSENT_SAID.recorded : CONSENT_SAID.unrecorded}: ${lines.join("、")}${again ? "。もう一度返信すれば許可できます" : ""}`);
     } catch (e) {
       // read, but the record failed: said as such, not as a read that failed
       if (!sc.judgeStop.signal.aborted) say(`返信から読んだ許可を記録できませんでした（${why(e)}）。決まった文でも送れます`);

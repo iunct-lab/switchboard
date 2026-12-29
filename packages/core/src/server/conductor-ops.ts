@@ -1,6 +1,6 @@
 /**
  * What the conductor asked for in its reply, carried out by the app after its turn: answer a question, file a request,
- * start a Task, or tell a Task at work. The conductor writes nothing itself, and its reply may hold what other Tasks
+ * start a Task, or tell a Task, at work or finished. The conductor writes nothing itself, and its reply may hold what other Tasks
  * wrote, so nothing here is taken on its say: an operation goes only from a turn the person's message from the screen
  * started, an answer only to a question open now that words may answer, and none ever grants a permission.
  */
@@ -9,7 +9,8 @@ import { choiceKey, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type 
 import { GATE_PREFIX } from "../asks-gate.ts";
 import { findGrantSentences, parseMergeGrants } from "../merge-grants.ts";
 import { inReleaseFolder, RELEASE_FOLDER_CLOSED } from "../release-folder.ts";
-import { takeWords, type Heard } from "./conductor.ts";
+import { isWorking } from "../task-status.ts";
+import { noSendReason, takeWords, type Heard } from "./conductor.ts";
 import type { ServerContext } from "./context.ts";
 import { isConfigAsk } from "./workspace-config.ts";
 
@@ -112,14 +113,16 @@ function start(sc: Context, op: ConductOp & { op: "start" }, ws: Workspace, word
 }
 
 async function send(sc: Context, op: ConductOp & { op: "send" }): Promise<Result> {
-  // the Tasks the state lists as at work: not a finished one, the conductor itself, or one in no list
-  const to = sc.db.listWorkingTasks("display").find((t) => t.id === op.taskId && t.origin !== "conductor" && t.archivedAt === null && !t.shadowOf);
-  if (!to) return refused(op, "動いている Task ではありません（終わった Task と、一覧に出ない Task には渡せません）");
-  // a text pushed into a Task with an open approval can end it as denied
-  if (to.status === "waiting") return refused(op, "その Task は承認待ちです。承認に答えてから渡してください");
+  // by its whole id, whether it is at work, finished or archived
+  const to = sc.db.getTask(op.taskId);
+  if (!to) return refused(op, "その id の Task はありません");
+  const why = noSendReason(sc.db, to);
+  if (why) return refused(op, why);
+  const finished = !isWorking(to, "display");
   // another Task's words to the runner: not the person's, and no answer to any of the Task's stops
-  await sc.tasks.send(to.id, `（指揮からの連絡。利用者の言葉そのものではありません）\n\n${op.text}`, { sender: "task", answers: () => false });
-  return { ok: true, text: `Task に渡しました: ${short(to.title)}`, taskId: to.id, ...(to.workspaceId ? { workspaceId: to.workspaceId } : {}) };
+  const now = await sc.tasks.send(to.id, `（指揮からの連絡。利用者の言葉そのものではありません）\n\n${op.text}`, { sender: "task", answers: () => false });
+  const how = now.queuedAt !== null ? "（空きを待って始まります）" : finished ? "（会話の続きを始めました）" : "";
+  return { ok: true, text: `Task に渡しました: ${short(to.title)}${how}`, taskId: to.id, ...(to.workspaceId ? { workspaceId: to.workspaceId } : {}) };
 }
 
 async function carryOut(sc: Context, op: ConductOp, words: string[]): Promise<Result> {

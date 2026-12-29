@@ -723,6 +723,12 @@ export const replyTarget = (a: Pick<Ask, "task">): string => t(pm.replyTarget, {
 /** A stop the person answers in words, and a check with no question and no choice that takes words (a reply-waiting line): the reply is sent to its Task. */
 export const takesReply = (a: Pick<Ask, "kind" | "answers" | "questions" | "choices">) => a.answers.includes("text") && (a.kind === "stop" || (a.kind === "check" && a.questions.length === 0 && a.choices.length === 0));
 
+/** Whether an answer to this card goes to its Task, as the daemon routes it (`answerAsk`): a stop's, and a check's with no Issue. The others are written to the Issue. */
+export const reachesTask = <T extends Pick<Ask, "kind" | "task" | "issue">>(a: T): a is T & { task: NonNullable<Ask["task"]> } => !!a.task && (a.kind === "stop" || (a.kind === "check" && !a.issue));
+
+/** Whether words typed in this card's box reach its Task (also a box beside choices). */
+export const repliesToTask = <T extends Pick<Ask, "kind" | "answers" | "task" | "issue">>(a: T): a is T & { task: NonNullable<Ask["task"]> } => a.answers.includes("text") && reachesTask(a);
+
 /** The PRs of `heads` a permission sentence names (`PR #n`, a change's `変更 Ln`). */
 // ui-strings: value "変更 L" — matched against the permission sentence
 export const headsOfGrant = (heads: Ask["grantHeads"], grant: string): Ask["grantHeads"] => heads.filter((h) => new RegExp(`${h.repo.startsWith("local:") ? "変更 L" : "PR #"}${h.pr}(?!\\d)`).test(grant));

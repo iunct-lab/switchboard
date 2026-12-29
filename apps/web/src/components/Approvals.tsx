@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, PendingApproval, PolicyInput, TaskStopMark, TaskSummary } from "@switchboard/protocol";
+import type { Artifact, Ask, AskAnswer, AskBatch, AskChanged, AskList, GrantHead, PendingApproval, PolicyInput, TaskStopMark, TaskSummary } from "@switchboard/protocol";
 import { heldKey, outcomeLabel, waitingRows } from "../attention.ts";
 import { REASON_LABEL } from "../interventions.ts";
 import { common } from "../i18n/common.ts";
@@ -15,12 +15,13 @@ import { panels as m } from "../i18n/panels.ts";
 import { home as hm } from "../i18n/home.ts";
 import { stallRows } from "../queueStall.ts";
 import { WorkspaceTag } from "./ui.tsx";
+import { ReplyGrantHeads, SaidLines, useCardGrantHeads, useSaidLines } from "./GrantHeads.tsx";
 import { AwsLoginBox } from "./AwsLoginBox.tsx";
 import { runnerLabel } from "../runners.ts";
 import { asksInScope, stallOutsideScope, type Scope } from "../scope.ts";
 import { task as tm } from "../i18n/task.ts";
 import { answerOf, answersOf, type QuestionChoice } from "../questions.ts";
-import { grantHeadLine, headsBeside, headsOfGrant, askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
+import { grantHeadLine, headsBeside, headsOfGrant, askTaskId, waitCardPage, answerButtons, answeredHere, deferredLine, cardState, answeredInRow, answerRoute, appliedLine, askCardParts, askRows, questionHead, repliesToTask, replyPreview, replyTarget, takesReply, BATCH_LABEL, batchLines, blockerLines, groupAsks, confirmable, settledCount, hiddenByBatches, isQuick, initialPolicyForm, keptAnswers, KIND_LABEL, policyInput, policySummary, previousLines, pruneAnswered, quickRows, resumeLabel, rowKey, scopeLabel, STATE_LABEL, issueOpenLink, unblockLinks, waitChoices, waitersLine, waitGroups, workspaceChips, workspaceKey, workspaceSections, needsCount, unlistedApprovals, type Answered, type AnsweredHere, type AskRow, type PolicyForm } from "../asks.ts";
 
 /** The 「次回も使う」 form of a card: the range, target, conditions and expiry, and what would be saved. */
 function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setForm: Dispatch<SetStateAction<PolicyForm | null>>; policy: PolicyInput | undefined; answerText: string }) {
@@ -69,8 +70,10 @@ function PolicyDetails(props: { ask: Ask; busy: boolean; form: PolicyForm; setFo
  * free-text field for a question without options — and one 回答する once every question has an answer. The first
  * question's text is the card's own question above, so its fieldset does not say it again.
  */
-function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer) => void }) {
+function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void }) {
   const { ask: x, busy } = props;
+  // the heads an answer's permission would be for: read as the card is drawn, and never waited for by a send
+  const grant = useCardGrantHeads(x, true, busy);
   const [choices, setChoices] = useState<(QuestionChoice | undefined)[]>([]); // indexed like x.questions
   const name = useId(); // one question can be drawn twice on a page (Home): each drawing is its own radio group
   const answer = answersOf(x.questions, choices);
@@ -105,7 +108,8 @@ function QuestionFields(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswe
           {answerOf(q, choices[i]) && <div className="hint">{t(tm.answerLine, { answer: answerOf(q, choices[i]) })}</div>}
         </fieldset>
       ))}
-      <button className="pri" disabled={busy || !answer} title={answer ? "" : t(tm.answerAllTitle)} onClick={() => answer && props.onAnswer(answer)}>
+      <ReplyGrantHeads state={grant} />
+      <button className="pri" disabled={busy || !answer} title={answer ? "" : t(tm.answerAllTitle)} onClick={() => answer && props.onAnswer(answer, undefined, grant.seen())}>
         {t(tm.answer)}
       </button>
       <div className="hint ask-answer-route">{answerRoute(x)}</div>
@@ -132,7 +136,7 @@ function GrantHeadLines(props: { heads: Ask["grantHeads"] }) {
  * being sent, so a second tap sends nothing. A grant is on a line of its own. Also the Task screen's (TaskView).
  * A question tool's questions are answered together by QuestionFields, with no free-text box of the card's own.
  */
-export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void; compact?: boolean }) {
+export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; compact?: boolean }) {
   const { ask: x, busy } = props;
   // a grant the check folded in is shown and pressed here too: the options' answer is sent with it as the grant seen
   const grants = x.answers.includes("questions") ? answerButtons(x).filter((b) => b.answer.kind === "grant") : [];
@@ -167,17 +171,21 @@ export function AnswerArea(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAn
   return <AnswerButtons {...props} from={from} />;
 }
 
-function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void; compact?: boolean; from: string | null }) {
+function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; compact?: boolean; from: string | null }) {
   const { ask: x, busy, compact, from } = props;
   const [text, setText] = useState("");
   // compact (Home's row): no 「次回も使う」 form (nor its note), and no choice's impact line or 保留's under its button
   const [form, setForm] = useState<PolicyForm | null>(() => (compact ? null : initialPolicyForm(x)));
   const policy = policyInput(form);
-  const answer = (a: AskAnswer) => props.onAnswer(a, a.kind === "hold" || a.kind === "deny" || a.kind === "confirm" ? undefined : policy);
+  const answer = (a: AskAnswer, seen?: GrantHead[]) => props.onAnswer(a, a.kind === "hold" || a.kind === "deny" || a.kind === "confirm" ? undefined : policy, seen);
   const buttons = answerButtons(x);
   const takesText = x.answers.includes("text");
   const reply = takesReply(x);
   const confirm = x.answers.includes("confirm");
+  // the heads a reply's permission would be for: read once its box is touched
+  const toTask = repliesToTask(x);
+  const [touched, setTouched] = useState(false);
+  const grant = useCardGrantHeads(x, toTask && touched, busy);
   if (!buttons.length && !takesText && !confirm && !x.blockers.length && !x.policy.note) return null;
   return (
     <div className="ask-answer">
@@ -216,10 +224,11 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
       )}
       {/* a reply and a grant both go to the Task: said right above its box */}
       {reply && <div className="hint ask-reply-target">{replyTarget(x)}</div>}
+      {toTask && <ReplyGrantHeads state={grant} />}
       {(takesText || confirm) && (
         <div className="ask-text">
-          <textarea value={text} placeholder={confirm ? t(m.reasonPlaceholder) : t(m.textPlaceholder)} onChange={(e) => setText(e.target.value)} disabled={busy} />
-          <button disabled={busy || !text.trim()} onClick={() => answer(confirm ? { kind: "confirm", ok: false, text: text.trim() } : { kind: "text", text: text.trim() })}>
+          <textarea value={text} placeholder={confirm ? t(m.reasonPlaceholder) : t(m.textPlaceholder)} onFocus={toTask ? () => setTouched(true) : undefined} onChange={(e) => setText(e.target.value)} disabled={busy} />
+          <button disabled={busy || !text.trim()} onClick={() => answer(confirm ? { kind: "confirm", ok: false, text: text.trim() } : { kind: "text", text: text.trim() }, toTask ? grant.seen() : undefined)}>
             {confirm ? t(m.sendWrong) : reply ? t(m.replyAndContinue) : t(m.sendAnswer)}
           </button>
         </div>
@@ -233,7 +242,7 @@ function AnswerButtons(props: { ask: Ask; busy: boolean; onAnswer: (a: AskAnswer
  * mockups, the answer, and the facts the records have folded in 記録. `liveHead` is a live approval's own head (its title
  * and command); `standalone` is a card of its own (a row's questions are drawn inside the row).
  */
-function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "stop" | "keep"; live: boolean; liveHead: ReactNode; sending: boolean; standalone: boolean; onAnswer: (a: AskAnswer, policy?: PolicyInput) => void; onOpenTask: (id: string) => void }) {
+function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "stop" | "keep"; live: boolean; liveHead: ReactNode; sending: boolean; standalone: boolean; /** What was recorded of the answer in words given here. */ said?: string; onAnswer: (a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => void; onOpenTask: (id: string) => void }) {
   const { ask: x, was, live, sending } = props;
   const resume = resumeLabel(x);
   const state = cardState(x, props.waitAnswer);
@@ -314,6 +323,7 @@ function AskCard(props: { ask: Ask; was: Answered | undefined; waitAnswer?: "sto
       ))}
       {/* seen before the answer buttons, to compare and then choose */}
       <Mockups list={x.mockups} />
+      {props.said && <div className="reply-grant hint" role="status">{props.said}</div>}
       {/* before the facts: on a phone the buttons stay in the first screenful */}
       {props.waitAnswer ? (
         <div className="hint ask-wait-answered">{t(props.waitAnswer === "stop" ? m.waitAnsweredStop : m.waitAnsweredKeep)}</div>
@@ -457,6 +467,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   const [waitFailed, setWaitFailed] = useState<WaitFailure[]>([]);
   // the waits answered from their own card, by the id and what was answered: the card says it in place of its buttons until the list read again no longer has it (not kept anywhere)
   const [waitAnswered, setWaitAnswered] = useState<Map<string, "stop" | "keep">>(new Map());
+  const { said, read: readSaid } = useSaidLines();
   const { onError } = props;
   const seq = useRef(0);
   const load = useCallback(() => {
@@ -498,7 +509,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
       .finally(() => setBusy(null));
   };
   const askId = (a: PendingApproval) => `approval:${a.taskId}:${a.id}`;
-  const send = (x: Ask, answer: AskAnswer, policy?: PolicyInput) => {
+  const send = (x: Ask, answer: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => {
     if (sending || waitSending || waitAnswered.has(x.id)) return;
     setSending(x.id);
     setWaitFailed((f) => f.filter((y) => y.id !== x.id));
@@ -511,8 +522,9 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
       setAnsweredRows((r) => [...r, here]);
     };
     api
-      .answerAsk(x, answer, policy)
+      .answerAsk(x, answer, policy, seen)
       .then((r) => {
+        readSaid(x, answer, r);
         if (wait) setWaitAnswered((w) => new Map(w).set(x.id, answer.kind === "choice" && answer.choice === wait.keep ? "keep" : "stop"));
         else done({ ask: r.ask ?? x, changes: r.changes.length ? r.changes : undefined });
         const pending = props.approvals.find((a) => askId(a) === x.id);
@@ -632,7 +644,7 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); if (!n.delete(key)) n.add(key); return n; });
   const card = (x: Ask, standalone: boolean) => {
     const a = live(x);
-    return <AskCard key={x.id} ask={x} was={answered.get(x.id)} waitAnswer={waitAnswered.get(x.id)} live={!!a} liveHead={a ? approvalHead(a, !x.answers.length) : null} sending={anySending} standalone={standalone} onAnswer={(an, policy) => send(x, an, policy)} onOpenTask={props.onOpenTask} />;
+    return <AskCard key={x.id} ask={x} was={answered.get(x.id)} waitAnswer={waitAnswered.get(x.id)} live={!!a} liveHead={a ? approvalHead(a, !x.answers.length) : null} sending={anySending} standalone={standalone} said={said.find((l) => l.id === x.id)?.said} onAnswer={(an, policy, seen) => send(x, an, policy, seen)} onOpenTask={props.onOpenTask} />;
   };
   const rowView = (r: AskRow) => {
     const isOpen = expanded.has(r.key);
@@ -700,6 +712,8 @@ export function Approvals(props: { approvals: PendingApproval[]; /** The header'
           {approvalHead(a)}
         </section>
       ))}
+      {/* of an answer whose card is gone */}
+      <SaidLines lines={said.filter((l) => !all.some((a) => a.id === l.id))} />
       {scoped.map((g) => {
         const isPerson = g.key === "person";
         if (isPerson && personShown === 0) return null;

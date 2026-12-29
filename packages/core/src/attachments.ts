@@ -157,12 +157,17 @@ export class AttachmentStore {
   }
 }
 
+const NOTE_HEAD = "添付ファイル（このマシン上のパス。必要なら読んでください）:";
+
 /** The block appended to a turn's text so the runner knows what was attached and where to read it. Empty for none. */
 export function attachmentNote(atts: Attachment[]): string {
   if (!atts.length) return "";
   const lines = atts.map((a) => `- ${a.path} (${a.mime}, ${formatBytes(a.size)})`);
-  return `\n\n添付ファイル（このマシン上のパス。必要なら読んでください）:\n${lines.join("\n")}`;
+  return `\n\n${NOTE_HEAD}\n${lines.join("\n")}`;
 }
+
+/** A sent text less its attachment blocks: the words alone, without the paths (which hold a Task's id and file names). */
+export const withoutAttachments = (text: string): string => text.replace(new RegExp(`\\n\\n${NOTE_HEAD}(?:\\n- .+ \\([^\\n]+, [^\\n]+\\))+`, "g"), "");
 
 /** Text plus the attachment block; an empty text with attachments becomes the fixed sentence. */
 export function withAttachments(text: string, atts: Attachment[]): string {

@@ -1,4 +1,4 @@
-import { REPLY_QUEUED, type AgentEvent, type EventEnvelope } from "@switchboard/protocol";
+import { CONSENT_SAID, GRANT_SAID, REPLY_QUEUED, type AgentEvent, type EventEnvelope } from "@switchboard/protocol";
 import { fmtDuration } from "./evals.ts";
 import { t } from "./i18n.ts";
 import { task as m } from "./i18n/task.ts";
@@ -20,6 +20,10 @@ export type Item = (
   /** An artifact the agent registered with its fence: the row opens it on the 成果物 tab. */
   | { kind: "artifact"; key: string; id: string; title: string }
 ) & { at?: number };
+
+/** The daemon's status lines that stay in the conversation, by how they start. */
+// ui-strings: value "Codex 自動審査:" — matched against the daemon's status line
+const KEPT_STATUS = ["Codex 自動審査: ", REPLY_QUEUED, GRANT_SAID, ...Object.values(CONSENT_SAID)];
 
 export interface Transcript {
   items: Item[];
@@ -149,7 +153,8 @@ export function foldTranscript(events: EventEnvelope[]): Transcript {
         lastStatus = ev.text;
         // compared with the daemon's status line
         // and a reply put in the queue: the log says where it waits and what it said, until the runner echoes it
-        if (ev.text.startsWith("Codex 自動審査: ") || ev.text.startsWith(REPLY_QUEUED)) items.push({ kind: "note", key, at: ts, tone: "info", text: ev.text });
+        // and what a reply was recorded as permitting, or why not: the person reads the head there
+        if (KEPT_STATUS.some((start) => ev.text.startsWith(start))) items.push({ kind: "note", key, at: ts, tone: "info", text: ev.text });
         break;
       case "artifact.saved":
         items.push({ kind: "artifact", key, at: ts, id: ev.id, title: ev.title });

@@ -47,5 +47,14 @@ export const PROTOCOL_VERSION = "0.1.0";
 
 /** The start of the daemon's status line for a reply put in the run-slot queue (the screen shows that line in the conversation). */
 export const REPLY_QUEUED = "実行枠待ちに返信を入れました";
+
+/**
+ * The starts of the daemon's status lines about a permission in a reply (the screen shows those lines in the conversation).
+ * `CONSENT_SAID`: what a read of the person's own words writes, by its outcome; a tool that groups the past replies names
+ * these and does not write the sentences itself.
+ */
+export const CONSENT_SAID = { recorded: "返信を許可として記録しました", unrecorded: "返信から許可を読みましたが、記録していません", failed: "返信から許可を読めませんでした", tooLong: "文が長すぎて許可を読めませんでした" } as const;
+/** The line that says which grant of a fixed permission sentence was recorded, and for which head. */
+export const GRANT_SAID = "許可を記録しました";
 /** The words in the status line of a reply held in memory for a process's background jobs (not yet in the stored queue; lost if the daemon stops). */
 export const REPLY_HELD = "裏の処理の終わりを待って待ち列に入れます";

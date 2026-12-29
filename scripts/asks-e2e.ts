@@ -3,6 +3,9 @@
  * The 判断待ち screen end to end: a fake runner and the backlog fixtures' fake `gh` (as
  * scripts/backlog-e2e.ts) give every kind of question, twice where the same question comes from two records; the screen
  * is read at 1280 × 800, answered, and read again at 390 × 844. SCREENSHOT_DIR=<dir> saves both widths.
+ * first, on a Task's screen: the PR and head a reply's permission would be for are over the box; a permission sentence
+ * sent after a push keeps the draft and shows the new head, sent again it is recorded and the conversation says the head;
+ * the same for a one-press reply and for a note of resume now — at 1280, and nothing sideways at 390.
  * a second Workspace with one tool approval; the header's scope narrows every group to it, すべて goes back (the screen has no Workspace buttons of its own).
  * the questions are answered with the cards' buttons and go on — a tool approval, `#306`'s decision, merge checks
  * (one whose PR moved), a refused reply, the usage limit, a hold, a decision a stop condition still holds, and a Task the
@@ -29,6 +32,10 @@
  * Waits past their limit: two Tasks stopped on an open PR for four days are under the heading 「PR・Issue 2」 with its two buttons, a card each
  * with 待ち続ける / 止める and 「Task を開く」 — at 1280 and 390 (nothing sideways, no title or button broken); a third comes up after the
  * screen was drawn, 「2 件を止める」 answers the two that were shown and the third stays open, then its own 待ち続ける answers it.
+ * last, a question card with no permission sentence: nothing over its box until it is touched, then the PR and head; answered
+ * in words, the card says the head recorded (判断待ち, at 1280 and 390), and where the card goes away (Home's row, the Task
+ * screen's card) a line in its place does. a question tool's card with no permission sentence shows the PR and head by its
+ * options as soon as it is drawn, and the option chosen there is recorded for that head (at 1280 and 390).
  */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -39,6 +46,7 @@ import { importing, sending } from "../packages/core/fixtures/github-import.ts";
 import type { GhRunner } from "../packages/core/src/backlog-gh.ts";
 import { loadConfig } from "../packages/core/src/config.ts";
 import { startServer } from "../packages/core/src/server.ts";
+import { REPORT_LANGUAGE_LINE } from "../packages/core/src/stops.ts";
 import { boundsOf, checkWaits, DEPENDS_LIMIT_MS, SILENT_AFTER_MS, WAIT_LIMIT_MS, waitsDirOf } from "../packages/core/src/waits.ts";
 import { rowKey } from "../apps/web/src/asks.ts";
 import { releaseBody } from "./parallel-guard.ts";
@@ -85,6 +93,8 @@ if (origin.status === 0) Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT
 const OPTION = "マージする (Recommended)";
 const mergeQuestion = (pr: number, more = ""): AskQuestion => ({ header: null, question: `PR #${pr} をマージしてよいか${more}`, options: [{ label: OPTION, description: "影響: main に入る" }, { label: "待つ", description: "影響: 後続が止まる" }], multiSelect: false });
 const confirmQuestion = (yes: string, no?: string): AskQuestion => ({ header: null, question: "続けるか", options: [{ label: yes, description: "影響: 進む" }, ...(no ? [{ label: no, description: "影響: 止まる" }] : [])], multiSelect: false });
+/** A reply in the person's own words, with no permission sentence in it. */
+const GO = "進めてよい";
 /** The question of a check prompt ("check" / "check13" / "check14": a merge check of that PR). */
 const CHECKS: Record<string, AskQuestion> = {
   check: mergeQuestion(12),
@@ -94,8 +104,13 @@ const CHECKS: Record<string, AskQuestion> = {
   checknopr: confirmQuestion("はい", "いいえ"),
   limit: confirmQuestion("続ける"),
   budget: confirmQuestion("続ける"),
+  grantq: { header: null, question: "PR #41 をどうするか", options: [{ label: GO, description: "影響: main に入る" }, { label: "待つ", description: "影響: 後続が止まる" }], multiSelect: false },
   checkmock: { header: null, question: "どちらの画面にするか", options: [{ label: "上に並べる (Recommended)", description: "影響: 1 回で届く" }, { label: "下に並べる", description: "影響: 2 回で届く" }], multiSelect: false },
 };
+/** A Task whose reply asks for a permission, and the head its PR has on the remote until a scene pushes to it. */
+const GRANT_ASK = "PR #41 をマージしてよいですか";
+const headOf = (n: number) => String(n).repeat(40);
+let remoteNow = headOf(1);
 const LIMIT = "You've hit your session limit · resets 4:10am (Asia/Tokyo)";
 const answered: string[] = [];
 /** the question tool's questions of the "questions" and "questionfree" prompts. */
@@ -123,13 +138,17 @@ const runner = (id: RunnerId): RunnerAdapter => ({
     const exited = new Promise<number | null>((r) => (exit = r));
     const execAsk = (command: string): AgentEvent[] => [{ t: "permission.ask", id: "perm1", kind: "exec", tool: "Bash", input: { command }, detail: command }];
     const asked = CHECKS[opts.prompt] ? [CHECKS[opts.prompt]!] : QUESTION_SCRIPTS[opts.prompt];
-    const script: AgentEvent[] = asked ? [{ t: "question.ask", id: "q1", questions: asked }, { t: "session.end", status: "ok", summary: "Waiting for your choices" }] : opts.prompt.includes("/pbi-complete") ? [] : opts.prompt === "exec" ? execAsk("bun test packages/core") : opts.prompt === "exec2" ? execAsk("bun test apps/web") : opts.prompt === "exec3" ? execAsk("git status --short") : opts.prompt === "stopreply" ? [{ t: "session.end", status: "ok", summary: STOP_REPLY }] : opts.prompt === "write" ? [{ t: "permission.ask", id: "perm1", kind: "write", tool: "Write", input: { file_path: "/tmp/x" }, detail: "write x" }] : [{ t: "session.end", status: "ok", summary: "done" }];
-    queueMicrotask(() => script.forEach((ev) => emit(ev)));
+    const script: AgentEvent[] = asked ? [{ t: "question.ask", id: "q1", questions: asked }, { t: "session.end", status: "ok", summary: "Waiting for your choices" }] : opts.prompt.includes("/pbi-complete") ? [] : opts.prompt === "exec" ? execAsk("bun test packages/core") : opts.prompt === "exec2" ? execAsk("bun test apps/web") : opts.prompt === "exec3" ? execAsk("git status --short") : opts.prompt === "grantask" ? [{ t: "session.start", runner: "claude", runnerSessionId: "sess-grant", cwd: "/tmp" }, { t: "session.end", status: "ok", summary: GRANT_ASK }] : opts.prompt === "stopreply" ? [{ t: "session.end", status: "ok", summary: STOP_REPLY }] : opts.prompt === "write" ? [{ t: "permission.ask", id: "perm1", kind: "write", tool: "Write", input: { file_path: "/tmp/x" }, detail: "write x" }] : [{ t: "session.end", status: "ok", summary: "done" }];
+    // the reader of the person's own words: a go-ahead is a permission for the PR the reply asked about
+    const reading = opts.prompt.includes('"grants"') && opts.prompt.includes(GO);
+    queueMicrotask(() => (reading ? [{ t: "session.start", runner: id, runnerSessionId: "reader", cwd: "/tmp" }, { t: "message.delta", role: "assistant", text: JSON.stringify({ grants: [{ kind: "answer", target: 41 }] }) }, { t: "session.end", status: "ok" }] as AgentEvent[] : script).forEach((ev) => emit(ev)));
     return {
       send(text: string) {
-        replies.push({ prompt: opts.prompt, text });
+        // a reply to a live process goes under the report-language line; what the person sent is what is kept here
+        replies.push({ prompt: opts.prompt, text: text.replace(`${REPORT_LANGUAGE_LINE}\n\n`, "") });
         // a stage Task that goes on after a reply echoes it and says so, as a real runner does: the stop's answer is read from the echoed message
         if (opts.prompt === "stopreply") queueMicrotask(() => [{ t: "message.delta", role: "user", text } as AgentEvent, { t: "message.delta", role: "assistant", text: "続けます" } as AgentEvent].forEach((ev) => emit(ev)));
+        if (opts.prompt === "grantask") queueMicrotask(() => [{ t: "message.delta", role: "user", text } as AgentEvent, { t: "message.delta", role: "assistant", text: GRANT_ASK } as AgentEvent, { t: "session.end", status: "ok", summary: GRANT_ASK } as AgentEvent].forEach((ev) => emit(ev)));
         if (opts.prompt !== "limit") return;
         const resetsAt = Math.floor(Date.now() / 1000) + 3600;
         queueMicrotask(() => [{ t: "quota", runner: "claude", windows: { five_hour: { utilization: 1.06, resetsAt } }, status: "rejected", limitType: "five_hour" } as AgentEvent, { t: "message.delta", role: "assistant", text: LIMIT } as AgentEvent, { t: "session.end", status: "error", summary: LIMIT } as AgentEvent].forEach((ev) => emit(ev)));
@@ -149,7 +168,7 @@ const runner = (id: RunnerId): RunnerAdapter => ({
 // and a Task held back is idle with no card — which scene met it changed from run to run.
 process.env.NODE_ENV = "test";
 const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-const core = await startServer(cfg, [runner("claude"), runner("codex")], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: importing(sending(gh)), backlogAutoImport: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined) });
+const core = await startServer(cfg, [runner("claude"), runner("codex")], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: importing(sending(gh)), remoteHead: async (_repo: string, pr: number) => (pr === 41 ? remoteNow : null), backlogAutoImport: true, judge: () => new Promise(() => undefined), rubricJudge: () => new Promise(() => undefined) });
 const base = `http://127.0.0.1:${core.server.port}`;
 const assert = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
 async function until<T>(fn: () => T | Promise<T>, label: string, seen?: () => unknown): Promise<NonNullable<T>> {
@@ -172,6 +191,8 @@ await imported(false);
 const limit = await fetch(`${base}/api/settings`, { method: "PATCH", headers: { origin: base, "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify({ maxRunners: 8 }) });
 assert(limit.ok && (await limit.json() as Json).maxRunners === 8, `maxRunners 8: ${limit.status}`);
 const meta = core.db.listWorkspaces().find((w) => w.kind === "meta")!;
+/** An Issue's link on the screen leads to its page in the app. */
+const issuePage = (n: number) => `${base}/backlog/${meta.id}/${n}`;
 const status = (id: string) => core.db.getTask(id)!.status;
 /** What a wait on a Task prints when it times out: where the Task is, what it recorded, and which Tasks hold the run slots. */
 const taskState = (id: string) => {
@@ -319,6 +340,112 @@ try {
   const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
   const report: Json = {};
 
+  // 1. A Task's screen: what a reply's permission would be for is over the box, and a head pushed since is shown before
+  // anything is recorded
+  {
+    const id = await task("許可を尋ねる Task", "claude", "grantask", (s) => s === "done");
+    const rows = () => core.db.sqlite.query("SELECT head FROM task_grants WHERE task_id = ?").all(id) as Array<{ head: string }>;
+    const granted = (n: number) => until(() => rows().some((r) => r.head === headOf(n)), `a grant of head ${n}`, rows);
+    const grantText = (where: string) => evaluateNow(`document.querySelector(${JSON.stringify(where)})?.innerText ?? ""`) as Promise<string>;
+    const shows = (where: string, part: string) => until(async () => { const x = await grantText(where); return x.includes(part) ? x : null; }, `${where} shows ${part}`, () => grantText(where));
+    const short = (n: number) => headOf(n).slice(0, 9);
+    const LINE = ".main.task > .reply-grant";
+    const openTask = async () => {
+      await call("Page.navigate", { url: `${base}/task/${id}` });
+      await until(() => evaluateNow(`!!document.querySelector('.composer textarea')`), "the Task screen");
+    };
+    const type = (where: string, text: string) => evaluateNow(`(() => { const t = document.querySelector(${JSON.stringify(where)}); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(text)}); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const press = (where: string) => evaluateNow(`document.querySelector(${JSON.stringify(where)}).click()`);
+    const narrow = async (label: string) => assert((await evaluateNow("document.documentElement.scrollWidth") as number) <= 390, `${label} scrolls sideways at 390px`);
+    const bottom = () => evaluateNow(`(() => { const m = document.querySelector('.main.task'); m.scrollTop = m.scrollHeight; })()`);
+    const SENTENCE = "PR #41 をマージしてよい";
+    await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await openTask();
+    const line = await shows(LINE, short(1));
+    assert(line.includes("この返信が許可になるなら、付く先:") && line.includes("acme/app の PR #41"), `the line over the box: ${line}`);
+    await shot("grant-task-before-1280.png");
+    remoteNow = headOf(2);
+    await type(".composer textarea", SENTENCE);
+    await press(".composer button.pri");
+    const refused = await shows(".main.task > .reply-grant.refused", short(2));
+    assert(refused.includes("PR に新しい push がありました") && refused.includes(`${short(1)} → ${short(2)}`), `the refusal: ${refused}`);
+    assert((await evaluateNow(`document.querySelector('.composer textarea').value`)) === SENTENCE && rows().length === 0, "a refused sentence keeps the draft and records nothing");
+    await shot("grant-task-refused-1280.png");
+    await press(".composer button.pri");
+    await granted(2);
+    await until(() => evaluateNow(`document.querySelector('.transcript').innerText.includes(${JSON.stringify(`許可を記録しました: PR #41 をマージ（head ${headOf(2).slice(0, 7)}）`)})`), "the conversation says the head recorded");
+    assert((await evaluateNow(`document.querySelector('.composer textarea').value`)) === "" && !(await evaluateNow(`!!document.querySelector('.reply-grant.refused')`)), "the sent draft and the refusal are gone");
+    await bottom();
+    await shot("grant-task-recorded-1280.png");
+
+    // a one-press reply: the press reads, the line is up while it waits, and a push during the wait is refused
+    const PRESS_LINE = ".reply-grant:has(+ .preset-replies)"; // the press's own, not the box's
+    const preset = await post("/api/presets", { name: "許可", text: SENTENCE });
+    const stopNow = (n: number) => core.db.appendEvent(id, { t: "stop.record", stop: { id: `s-grant-${n}`, work: { workspaceId: meta.id, issue: null, taskId: id }, op: "ask", target: "", reason: "input", evidence: "返信が要る", safety: "unknown", conditions: [], answer: null, actions: [], state: "waiting", at: Date.now() } } as AgentEvent);
+    stopNow(1);
+    await post(`/api/presets/${preset.id}/expand`, { scene: "task", taskId: id });
+    remoteNow = headOf(3);
+    await openTask();
+    await until(() => evaluateNow(`!!document.querySelector('.preset-replies button')`), "the one-press reply");
+    await press(".preset-replies button");
+    await shows(PRESS_LINE, short(3));
+    await shot("grant-onepress-waiting-1280.png");
+    remoteNow = headOf(4);
+    await shows(".reply-grant.refused:has(+ .preset-replies)", short(4));
+    assert(!rows().some((r) => r.head === headOf(3) || r.head === headOf(4)), "a one-press sentence refused for its head records nothing");
+    // the box sends the heads of its own line: that line stays on the screen beside the one-press refusal
+    const own = await evaluateNow(`(() => { const l = document.querySelector('.main.task > .reply-grant.hint:has(+ .composer)'); return { drawn: !!l && l.checkVisibility(), text: l?.textContent ?? "" }; })()`) as { drawn: boolean; text: string };
+    assert(own.drawn && own.text.includes(short(3)), `the box's own heads are on the screen: ${JSON.stringify(own)}`);
+    await until(() => evaluateNow(`document.querySelector('.preset-replies button')?.textContent === ${JSON.stringify(SENTENCE)}`), "the one-press reply can be pressed again");
+    await press(".preset-replies button");
+    await shows(PRESS_LINE, short(4));
+    await granted(4);
+    assert((await fetch(`${base}/api/presets/${preset.id}`, { method: "DELETE" })).ok, "the preset is removed");
+
+    // a note of resume now, in the panel beside the conversation
+    core.db.updateTask(id, { resumeAt: Date.now() + 3_600_000 });
+    remoteNow = headOf(5);
+    await openTask();
+    await shows(".reply-grant:has(+ #resume-note)", short(5));
+    remoteNow = headOf(6);
+    await type("#resume-note", SENTENCE);
+    const resume = `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '今すぐ再開').click()`;
+    await evaluateNow(resume);
+    await shows(".reply-grant.refused:has(+ #resume-note)", short(6));
+    assert((await evaluateNow(`document.querySelector('#resume-note').value`)) === SENTENCE && !rows().some((r) => r.head === headOf(6)), "a refused note is kept and records nothing");
+    await evaluateNow(`document.querySelector('#resume-note').scrollIntoView({ block: "center" })`);
+    await shot("grant-resume-refused-1280.png");
+    await evaluateNow(resume);
+    await granted(6);
+
+    // 390: the same line and refusal over the box, nothing sideways
+    await until(() => core.db.getTask(id)!.status === "done", "the resumed turn ends");
+    core.db.updateTask(id, { resumeAt: null });
+    await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+    remoteNow = headOf(7);
+    await openTask();
+    await shows(LINE, short(7));
+    await narrow("the line over the box");
+    await bottom();
+    await shot("grant-task-before-390.png");
+    remoteNow = headOf(8);
+    await type(".composer textarea", SENTENCE);
+    await press(".composer button.pri");
+    await shows(".main.task > .reply-grant.refused", short(8));
+    await narrow("the refusal");
+    await bottom();
+    await shot("grant-task-refused-390.png");
+    await press(".composer button.pri");
+    await granted(8);
+    await until(() => core.db.getTask(id)!.status === "done", "the last turn ends");
+    await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+    // out of the lists the scenes below count: the Task, and the stops it was given here
+    core.db.sqlite.query(`DELETE FROM events WHERE task_id = ? AND substr(json, 1, 19) = '{"t":"stop.record",'`).run(id);
+    await post(`/api/tasks/${id}/archive`, { archived: true });
+    report.grantHeads = { task: id, heads: rows().map((r) => r.head.slice(0, 9)), widths: [1280, 390] };
+  }
+
   // 2. 1280 × 800: the person's seven (the two pairs one each, and the second Workspace's approval), the full card and the
   // one with 不明, the automatic two
   await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -356,7 +483,7 @@ try {
   await openRow(`decision:${meta.id}#306@`);
   await openRow(`decision:${meta.id}#303@`);
   const full = await facts(`decision:${meta.id}#306@`);
-  assert((await questionOf(`decision:${meta.id}#306@`)) === "保存先をどちらにするか" && !((await unknownOf(`decision:${meta.id}#306@`)) ?? "").match(/問い|推奨と根拠|PBI|元の記録/) && full["推奨と根拠"]!.text === "B — 小さい" && full["PBI"]!.href === "https://github.com/acme/app/issues/306" && full["元の記録"]!.href === "https://github.com/acme/app/issues/306" && full["対象リポジトリ"]!.text === meta.name, `#306: ${JSON.stringify(full)} q=${await questionOf(`decision:${meta.id}#306@`)} u=${await unknownOf(`decision:${meta.id}#306@`)} name=${meta.name}`);
+  assert((await questionOf(`decision:${meta.id}#306@`)) === "保存先をどちらにするか" && !((await unknownOf(`decision:${meta.id}#306@`)) ?? "").match(/問い|推奨と根拠|PBI|元の記録/) && full["推奨と根拠"]!.text === "B — 小さい" && full["PBI"]!.href === issuePage(306) && full["元の記録"]!.href === issuePage(306) && full["対象リポジトリ"]!.text === meta.name, `#306: ${JSON.stringify(full)} q=${await questionOf(`decision:${meta.id}#306@`)} u=${await unknownOf(`decision:${meta.id}#306@`)} name=${meta.name}`);
   const missing = await facts(`decision:${meta.id}#303@`);
   // 不明 facts are one line now: 「不明: 問い・推奨と根拠…」, no question, no rows of their own
   const missingUnknown = await unknownOf(`decision:${meta.id}#303@`);
@@ -366,7 +493,7 @@ try {
   // the row of the question other PBIs wait on says how many and which; a decision's answer does not close its PBI, so
   // the line is "waiting for this PBI", not "answering lets … go on" (the tool approvals are cards above the rows)
   const first = await evaluate(`(() => { const r = document.querySelector('.ask-group-person .ask-row[data-row="${meta.id}:pbi:306"]'); return { id: r?.dataset.row ?? null, line: r?.querySelector('.ask-row-head .ask-unblocks')?.textContent ?? null, links: r ? [...r.querySelectorAll('.ask-unblocks-list a')].map(a => a.href) : [], before: [...document.querySelectorAll('.ask-group-person > [data-ask]')].length }; })()`) as { id: string | null; line: string | null; links: string[]; before: number };
-  assert(first.id === `${meta.id}:pbi:306` && first.line === "この PBI が済むのを待っている 1 件" && same(first.links, ["https://github.com/acme/app/issues/309"]) && first.before === 2, `#306's row: ${JSON.stringify(first)}`);
+  assert(first.id === `${meta.id}:pbi:306` && first.line === "この PBI が済むのを待っている 1 件" && same(first.links, [issuePage(309)]) && first.before === 2, `#306's row: ${JSON.stringify(first)}`);
   assert(await evaluate(`[...document.querySelectorAll('.ask-row-head')].filter(c => c.querySelector('.ask-unblocks')).length`) === 1, "only #306's row says how many wait for it");
   report.first = first;
   report.before = before;
@@ -467,13 +594,13 @@ try {
   assert(firstOrder.kids.lastIndexOf("approval") < firstOrder.kids.indexOf("rows") && firstOrder.kids.filter((k) => k === "approval").length >= 2 && firstOrder.inRow === 0 && firstOrder.folded === 0, `the approvals go first, open: ${JSON.stringify(firstOrder)}`);
   await Promise.all([post(`/api/tasks/${arriving}/abort`, {})]);
   // where to go is a link, from each state: a row's Issue and Task, a resolved stop's Task, an answered approval's Task; none of them leads to the Backlog tab
-  assert((await facts(`decision:${meta.id}#303@`))["元の記録"]!.href === "https://github.com/acme/app/issues/303", "#303's record");
+  assert((await facts(`decision:${meta.id}#303@`))["元の記録"]!.href === issuePage(303), "#303's record");
   const links = async (prefix: string) => { await openRow(prefix); return evaluate(`(() => { const c = ${card(prefix)}; const s = c.closest('.ask-row') ?? c.parentElement; return [...s.querySelectorAll('.ask-links .link')].map(l => ({ tag: l.tagName, text: l.textContent.trim(), href: l.href ?? null })); })()`) as Promise<Array<{ tag: string; text: string; href: string | null }>>; };
   const l303 = await links(`decision:${meta.id}#303@`);
   // a decision has no Task of its own: its Issue is the one link of its row; the Task that asks is the one link of its row
   const l306 = await links(`decision:${meta.id}#306@`);
   const lb = await links(`check:${b}:`);
-  const issueLink = (n: number) => [["A", "Issue を開く", `https://github.com/acme/app/issues/${n}`]];
+  const issueLink = (n: number) => [["A", "Issue を開く", issuePage(n)]];
   assert(same(l303.map((l) => [l.tag, l.text, l.href]), issueLink(303)) && same(l306.map((l) => [l.tag, l.text, l.href]), issueLink(306)) && same(lb.map((l) => [l.tag, l.text]), [["BUTTON", "Task の会話を見る"]]), `links: #303 ${JSON.stringify(l303)}, #306 ${JSON.stringify(l306)}, the Task's ${JSON.stringify(lb)}`);
   assert(await evaluate(`!/Backlog\\sで答える/.test(document.body.textContent)`), "the screen has a way to answer in the Backlog tab");
   await link(`check:${b}:`, "Task の会話を見る");
@@ -1052,6 +1179,105 @@ stageOf(ci, 304);
     await until(async () => evaluateNow(`!${card(own.ask)}`), `the answered wait is gone when the list is read again at ${width}`);
   }
   report.waits = { tasks: [over1.id, over2.id, over3.id], stopped: [over1.ask, over2.ask], kept: over3.ask, widths: [1280, 390] };
+
+  // a question card with no permission sentence: its box, once touched, draws the PR and head a reply in words could be
+  // for; what was recorded of the answer is said on the card, or where the card was
+  {
+    remoteNow = headOf(9);
+    const asking = async (title: string) => {
+      const id = await qTask(title, "grantask");
+      core.db.appendEvent(id, { t: "stop.record", stop: { id: `s-say-${id}`, work: { workspaceId: meta.id, issue: null, taskId: id }, op: "ask", target: "", reason: "input", evidence: "返信が要る", safety: "unknown", conditions: [], answer: null, actions: [], state: "waiting", at: Date.now() - 60_000 } } as AgentEvent);
+      await post(`/api/tasks/${id}/outcome`, { outcome: "needs_action" });
+      core.db.updateTask(id, { judgingAt: null });
+      return { id, ask: `stop:task:${id}` };
+    };
+    const recorded = `返信を許可として記録しました: PR #41 をマージ（head ${headOf(9).slice(0, 7)}）`;
+    const rowsOf = (id: string) => core.db.sqlite.query("SELECT head FROM task_grants WHERE task_id = ?").all(id) as Array<{ head: string }>;
+    const textOf = (expr: string) => evaluateNow(`(${expr})?.innerText ?? ""`) as Promise<string>;
+    /** Types the go-ahead in the box under `scope` and presses its button; before that: nothing over the box, then the line. */
+    const sayGo = async (scope: string, name: string) => {
+      assert(!(await evaluate(`(${scope}).querySelector('.reply-grant')`)), `${name}: nothing over the box before it is touched`);
+      // touched as a person does: a real press on the box
+      const at = await evaluate(`(() => { const t = (${scope}).querySelector('.ask-text textarea'); t.scrollIntoView({ block: "center" }); const r = t.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`) as { x: number; y: number };
+      for (const type of ["mousePressed", "mouseReleased"]) await call("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+      const line = await until(async () => { const x = await textOf(`(${scope}).querySelector('.reply-grant')`); return x.includes(headOf(9).slice(0, 9)) ? x : null; }, `${name}: the heads over the box`, () => textOf(scope));
+      assert(line.includes("この返信が許可になるなら、付く先:") && line.includes("acme/app の PR #41"), `${name}: ${line}`);
+      assert(await evaluate(`(() => { const l = (${scope}).querySelector('.reply-grant'); return l.checkVisibility() && !!(l.compareDocumentPosition((${scope}).querySelector('.ask-text')) & Node.DOCUMENT_POSITION_FOLLOWING); })()`), `${name}: the line is on the screen, over the box`);
+      await evaluate(`(() => { const t = (${scope}).querySelector('.ask-text textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(GO)}); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await evaluate(`(${scope}).scrollIntoView({ block: "center" })`);
+      await shot(`grant-card-before-${name}.png`);
+      await evaluate(`(${scope}).querySelector('.ask-text button').click()`);
+    };
+    const said: Json = {};
+    for (const width of [1280, 390]) {
+      await call("Emulation.setTouchEmulationEnabled", { enabled: width === 390 });
+      await call("Emulation.setDeviceMetricsOverride", { width, height: width === 390 ? 844 : 800, deviceScaleFactor: width === 390 ? 3 : 1, mobile: width === 390 });
+      const q = await asking(`許可の文の無い問いの Task ${width}`);
+      await open();
+      await openRow(q.ask);
+      await sayGo(card(q.ask), String(width));
+      said[width] = await until(async () => { const x = await textOf(`${card(q.ask)}?.querySelector('.reply-grant[role="status"]')`); return x.includes(recorded) ? x : null; }, `the card says what was recorded at ${width}`, () => textOf(card(q.ask)));
+      assert(rowsOf(q.id).length === 1 && rowsOf(q.id)[0]!.head === headOf(9), `the grant at ${width}: ${JSON.stringify(rowsOf(q.id))}`);
+      await sideways(width, "the answered card");
+      await evaluate(`${card(q.ask)}.querySelector('.reply-grant[role="status"]').scrollIntoView({ block: "center" })`);
+      await shot(`grant-card-recorded-${width}.png`);
+    }
+    // Home: the answered row leaves the list, the line stays in the list
+    await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    const h = await asking("ホームで答える Task");
+    await call("Page.navigate", { url: `${base}/` });
+    await until(() => evaluate(`!!document.querySelector('.home-band')`), "Home");
+    await evaluate(`document.querySelector('.home-band').click()`);
+    const row = `document.querySelector('.grid2 .needs-row[data-ask^="${h.ask}|"]')`;
+    await until(() => evaluate(`window.dispatchEvent(new Event('switchboard:show-all-needs')), !!${row}?.querySelector('.ask-text textarea')`), "the row on Home");
+    await sayGo(row, "home");
+    const homeLine = `document.querySelector('.grid2 .reply-grant[role="status"]')`;
+    said.home = await until(async () => { const x = await textOf(homeLine); return x.includes(recorded) && !(await evaluate(`!!${row}`)) ? x : null; }, "Home says it where the row was", () => textOf(homeLine));
+    assert(said.home.startsWith("ホームで答える Task: "), `Home's line names the Task: ${said.home}`);
+    await evaluate(`${homeLine}.scrollIntoView({ block: "center" })`);
+    await shot("grant-home-recorded-1280.png");
+    // the Task screen at 390: the card goes, the line is in its place
+    await call("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    const k = await asking("Task 画面で答える Task");
+    await call("Page.navigate", { url: `${base}/task/${k.id}` });
+    const onTask = `[...document.querySelectorAll('.task-asks [data-ask^="${k.ask}|"]')].find(c => c.checkVisibility())`;
+    await until(() => evaluate(`!!${onTask}?.querySelector('.ask-text textarea')`), "the card on the Task screen");
+    await sayGo(onTask, "task-390");
+    const taskLine = `[...document.querySelectorAll('.task-asks > .reply-grant[role="status"]')].find(c => c.checkVisibility())`;
+    said.task = await until(async () => { const x = await textOf(taskLine); return x.includes(recorded) && !(await evaluate(`!!${onTask}`)) ? x : null; }, "the Task screen says it where the card was", () => textOf("document.querySelector('.task-asks')"));
+    assert(said.task === recorded, `the Task screen's line is the recorded one alone: ${said.task}`);
+    await sideways(390, "the Task screen with the line");
+    await evaluate(`${taskLine}.scrollIntoView({ block: "center" })`);
+    await shot("grant-task-card-recorded-390.png");
+    // a question tool's card: the heads are by its options without a box being touched, and the chosen option goes with them
+    for (const width of [1280, 390]) {
+      await call("Emulation.setTouchEmulationEnabled", { enabled: width === 390 });
+      await call("Emulation.setDeviceMetricsOverride", { width, height: width === 390 ? 844 : 800, deviceScaleFactor: width === 390 ? 3 : 1, mobile: width === 390 });
+      const t = await post("/api/tasks", { workspaceId: meta.id, title: `質問ツールで許可する Task ${width}`, prompt: "grantq", runner: "codex" });
+      await until(() => reached(t.id, `grantq ${width}`, (st) => st !== "running") && (core.db.lastTurnQuestions(t.id)?.questions.length ?? 0) > 0, `the question of ${width}`, () => taskState(t.id));
+      await post(`/api/tasks/${t.id}/outcome`, { outcome: "needs_action" });
+      const prefix = `check:${t.id}:`;
+      await open();
+      await openRow(prefix);
+      const line = await until(async () => { const x = await textOf(`${card(prefix)}.querySelector('.ask-questions .reply-grant')`); return x.includes(headOf(9).slice(0, 9)) ? x : null; }, `the heads on the questions' card at ${width}`, () => textOf(card(prefix)));
+      assert(line.includes("acme/app の PR #41"), `the questions' card at ${width}: ${line}`);
+      assert(await evaluate(`(() => { const q = ${card(prefix)}.querySelector('.ask-questions'); const l = q.querySelector('.reply-grant'); const after = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); return l.checkVisibility() && after(q.querySelector('label.opt'), l) && after(l, q.querySelector('button')); })()`), `the line is between the options and the button at ${width}`);
+      await choose(prefix, GO);
+      await evaluate(`${card(prefix)}.querySelector('.ask-questions button').scrollIntoView({ block: "center" })`);
+      await sideways(width, "the questions' card with the heads");
+      await shot(`grant-question-before-${width}.png`);
+      await evaluate(`${card(prefix)}.querySelector('.ask-questions button').click()`);
+      said[`question${width}`] = await until(async () => { const x = await textOf(`${card(prefix)}?.querySelector('.reply-grant[role="status"]')`); return x.includes(recorded) ? x : null; }, `the questions' card says what was recorded at ${width}`, () => textOf(card(prefix)));
+      assert(rowsOf(t.id).length === 1 && rowsOf(t.id)[0]!.head === headOf(9), `the grant of the chosen option at ${width}: ${JSON.stringify(rowsOf(t.id))}`);
+      await sideways(width, "the answered questions' card");
+      await evaluate(`${card(prefix)}.querySelector('.reply-grant[role="status"]').scrollIntoView({ block: "center" })`);
+      await shot(`grant-question-recorded-${width}.png`);
+      await post(`/api/tasks/${t.id}/abort`, {});
+    }
+    report.grantCards = said;
+  }
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
   console.log(JSON.stringify({ ...report, answered, consoleErrors: errors.length }));

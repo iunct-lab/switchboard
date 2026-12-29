@@ -6,7 +6,11 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { choiceFor, type Task } from "@switchboard/protocol";
-import { resultsOf, situationOf } from "../conductor-context.ts";
+import { withoutAttachments } from "../attachments.ts";
+import { storedIssueReader } from "../backlog-stored.ts";
+import { handoverOf, idsIn, reportsOf, resultsOf, situationOf, type NamedTask } from "../conductor-context.ts";
+import { issueOfTask } from "../interventions.ts";
+import { otherMachineOf } from "../machine.ts";
 import { readOnlyMode } from "../suggest-llm.ts";
 import { IN_FLIGHT } from "../task-status.ts";
 import type { ServerContext } from "./context.ts";
@@ -33,18 +37,91 @@ export const takeWords = (sc: Pick<ServerContext, "db">): Heard[] => {
 
 export const conductorTask = (sc: Pick<ServerContext, "db">): Task | null => sc.db.conductorTask();
 
-/** The state of this moment as a turn of the conductor is given it: the questions as the screen reads them, the workspaces and the Tasks at work. */
+/** Why the conductor can send nothing to `t`; null = it can (at work, or finished). */
+export const noSendReason = (db: ServerContext["db"], t: Task): string | null => {
+  if (t.origin === "conductor") return "指揮自身です";
+  if (t.shadowOf) return "並走の Task です";
+  if (otherMachineOf(t)) return "別のマシンの Task です";
+  if (t.executionMode === "cloud") return "Cloud の Task です。公式の Web で操作してください";
+  // a text pushed into a Task with an open approval can end it as denied
+  if (t.status === "waiting") return "承認待ちです。承認に答えてから渡してください";
+  // a turn sent before the planned start drops the request that waits for it
+  if (t.deferredPrompt !== null) return "まだ始まっていない Task です。始まってから渡してください";
+  // a text added to the queue marks the words already in it, the person's too, as not the person's
+  if (t.queuedAt !== null) return "空き待ちの Task です。始まってから渡してください";
+  // the runner waits for the person's answer as the next message, and an AG-UI one takes any text as that answer
+  if (!IN_FLIGHT.has(t.status) && db.lastTurnQuestions(t.id)?.questions.length) return "質問の返事を待っている Task です。先にその質問に答えてください";
+  return null;
+};
+
+/** The Tasks the ids in `texts` (newest first) name, each with the PBI or request it works on as the stored backlog has it. */
+const namedTasks = (db: ServerContext["db"], texts: string[]): NamedTask[] => {
+  const ids = idsIn(texts);
+  if (!ids.length) return [];
+  const byTaskId = new Map(ids.map((id) => [id, db.getTask(id)]));
+  const bySession = db.tasksOfSessionIds(ids.filter((id) => !byTaskId.get(id)));
+  const reader = storedIssueReader(db);
+  const issueText = (t: Task): string => {
+    const number = issueOfTask({ title: t.title, stageIssue: t.stage?.issue ?? null });
+    if (number === null) return "PBI: 記録なし";
+    const issue = t.workspaceId ? reader.issue(t.workspaceId, number) : null;
+    if (!issue) return `PBI: 記録なし（Issue #${number} は写しにありません）`;
+    if (issue.labels.includes("type:pbi")) return `PBI #${number}`;
+    if (issue.labels.includes("type:task") && issue.parent !== null) return `PBI #${issue.parent}`;
+    return issue.labels.includes("type:request") ? `要望 #${number}` : `PBI: 記録なし（Issue #${number}）`;
+  };
+  return ids.flatMap((id): NamedTask[] => {
+    const direct = byTaskId.get(id);
+    const tasks = direct ? [direct] : (bySession.get(id) ?? []);
+    if (!tasks.length) return [{ id, task: null, workspace: null, issue: null, noSend: null }];
+    return tasks.map((task) => ({ id, task, workspace: (task.workspaceId && db.getWorkspace(task.workspaceId)?.name) || null, issue: issueText(task), noSend: noSendReason(db, task) }));
+  });
+};
+
+/** The state of this moment as a turn of the conductor is given it: the Tasks the ids in the person's words name, the questions as the screen reads them, the workspaces and the Tasks at work. */
 export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "settings" | "storedBacklogNow" | "asksOf">, words: string): string => {
   const own = conductorTask(sc);
+  const events = own ? sc.db.listEvents(own.id).map((e) => e.ev) : [];
+  // the ids of the earlier messages too: the next one may speak of the Task without its id
+  const said = handoverOf(events, sc.settings().conductor.recentExchanges).exchanges.map((e) => e.person).reverse();
   return situationOf({
     asks: sc.asksOf(sc.storedBacklogNow()).asks,
     workspaces: sc.db.listWorkspaces(),
     tasks: sc.db.listWorkingTasks("display").filter((t) => t.origin !== "conductor" && t.archivedAt === null),
-    results: own ? resultsOf(sc.db.listEvents(own.id).map((e) => e.ev)) : [],
+    results: resultsOf(events),
     words,
+    reports: reportsOf(events),
+    named: namedTasks(sc.db, [words, ...said].map(withoutAttachments)),
     passkey: !!sc.cfg.sessionPublicKey,
     maxBytes: sc.settings().conductor.situationBytes,
   });
+};
+
+/** What the conductor's Task runs with, by the settings of now. Throws why it cannot run. */
+const conductorRun = (sc: Pick<ServerContext, "cfg" | "adapterMap" | "choiceOf">) => {
+  const choice = sc.choiceOf("conductor");
+  const adapter = sc.adapterMap.get(choice.runner);
+  if (!adapter) throw new Error(`runner "${choice.runner}" is not installed`);
+  const permissionMode = readOnlyMode(adapter).mode;
+  if (!permissionMode) throw new Error(`${choice.runner} には読み取り専用の権限モードが無いので、指揮は動かせません。設定で指揮のランナーを変えてください`);
+  // made every time: the folder is empty, so one that was removed or did not move with the home is only made again
+  const cwd = join(sc.cfg.home, "conductor");
+  mkdirSync(cwd, { recursive: true });
+  return { cwd, runner: choice.runner, model: choice.model || null, effort: choice.effort || null, permissionMode };
+};
+
+/** The conductor's Task, made without a turn when there is none yet (a report may come before the person's first message). Throws why it cannot run. */
+export const ensureConductor = (sc: Pick<ServerContext, "db" | "tasks" | "cfg" | "adapterMap" | "choiceOf">): Task => {
+  const found = conductorTask(sc);
+  if (found) return found;
+  const { model, effort, ...run } = conductorRun(sc);
+  return sc.tasks.create(
+    { ...run, model: model ?? undefined, effort: effort ?? undefined, prompt: "", title: CONDUCTOR_TITLE, origin: "conductor", shadowRunner: null },
+    null,
+    // no budget: the one Task of every conversation would pass any, and no screen raises it
+    (t) => sc.db.updateTask(t.id, { budgetUsd: null }),
+    { rowOnly: true },
+  );
 };
 
 /**
@@ -53,27 +130,8 @@ export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "setti
  * Throws why the message cannot go.
  */
 export const sendToConductor = async (sc: Pick<ServerContext, "db" | "tasks" | "cfg" | "adapterMap" | "choiceOf" | "settings">, text: string, attachmentIds?: string[]): Promise<Task> => {
-  const choice = sc.choiceOf("conductor");
-  const adapter = sc.adapterMap.get(choice.runner);
-  if (!adapter) throw new Error(`runner "${choice.runner}" is not installed`);
-  const permissionMode = readOnlyMode(adapter).mode;
-  if (!permissionMode) throw new Error(`${choice.runner} には読み取り専用の権限モードが無いので、指揮は動かせません。設定で指揮のランナーを変えてください`);
-  // made on every message: the folder is empty, so one that was removed or did not move with the home is only made again
-  const cwd = join(sc.cfg.home, "conductor");
-  mkdirSync(cwd, { recursive: true });
-  const found = conductorTask(sc);
-  if (!found) {
-    return sc.tasks.create(
-      { runner: choice.runner, model: choice.model || undefined, effort: choice.effort || undefined, permissionMode, prompt: text, attachmentIds, cwd, title: CONDUCTOR_TITLE, origin: "conductor", shadowRunner: null },
-      null,
-      // no budget: the one Task of every conversation would pass any, and no screen raises it
-      (t) => {
-        sc.db.updateTask(t.id, { budgetUsd: null });
-        heard(sc, null, text);
-      },
-    );
-  }
-  const want = { cwd, runner: choice.runner, model: choice.model || null, effort: choice.effort || null, permissionMode };
+  const want = conductorRun(sc);
+  const found = ensureConductor(sc);
   const changed = (t: Task) => t.cwd !== want.cwd || t.runner !== want.runner || t.model !== want.model || t.effort !== want.effort || t.permissionMode !== want.permissionMode;
   // a turn under way keeps its session: the change is taken by a message after it
   const between = (t: Task) => !IN_FLIGHT.has(t.status) && t.status !== "background";

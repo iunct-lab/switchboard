@@ -1,3 +1,4 @@
+import { reportDone } from "./conductor-report.ts";
 import { decidesNothing, isWorkMachine } from "../machine.ts";
 import { realpathSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -181,7 +182,7 @@ export const resumeDueWaits = async (sc: Pick<ServerContextInit, "db" | "tasks" 
   return [...due, ...stalled];
 };
 
-export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "startRequestTask" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits">): void {
+export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "startRequestTask" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits" | "choiceOf">): void {
   // The stop command is this daemon's alone: runners, terminal shells and what they start must not inherit it. A
   // scratch daemon a Task boots with `loadConfig({ ...process.env, … })` would otherwise count only its own empty
   // database, and 20 minutes later stop the host under the Tasks this daemon is running.
@@ -217,7 +218,10 @@ export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db
   if (!decidesNothing(sc.cfg)) resumeRetriesOnTurnEnd(sc.db, sc.tasks);
   // a stop that waits on a date goes on once the date has passed, in a workspace with no import too, and one that waits on a
   // promotion once the running version contains it (looked at once more after the port is ours: setupAfterListen)
-  const resumeDue = () => void sc.resumeDueWaits();
+  const resumeDue = () => {
+    void sc.resumeDueWaits();
+    reportDone(sc);
+  };
   sc.afterTimer = decidesNothing(sc.cfg) ? null : setInterval(resumeDue, sc.opts.afterCheckMs ?? AFTER_CHECK_MS);
   sc.afterTimer?.unref();
   // a new error starts an investigation by itself when `autoInvestigate` is on (none where the daemon decides nothing)
@@ -241,7 +245,7 @@ export function setupTimers(sc: Pick<ServerContextInit, "hostIdle" | "cfg" | "db
   sc.restarting = false;
 }
 
-export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "currentAsks" | "judgeStop" | "summarizeNow" | "firstPass" | "history">): void {
+export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "currentAsks" | "judgeStop" | "summarizeNow" | "firstPass" | "history" | "backlogReads" | "adapterMap" | "choiceOf">): void {
   // Only once the port is ours: a second daemon on the same home would otherwise close the live daemon's tasks and
   // then die on EADDRINUSE. Tasks still running / waiting now belong to nobody.
   const orphaned = abortOrphanedTasks(sc.db, Date.now(), sc.settings().quotaAndResume.maxStopResumes);
@@ -251,6 +255,8 @@ export function setupAfterListen(sc: Pick<ServerContextInit, "db" | "settings" |
   // A promotion restarts the daemon, so a Task waiting on it can go on right now (a date that passed while no daemon ran too).
   // Not before the port is ours: a second daemon on the same home would otherwise resolve the live daemon's waits.
   if (sc.afterTimer) void sc.resumeDueWaits();
+  // the PBIs that ended while no daemon ran
+  if (sc.afterTimer) reportDone(sc);
   // a runner's retry the previous daemon left planned goes on (its timer died with that daemon; stop-retry.ts)
   if (sc.afterTimer) void resumeDueRetries(sc.db, sc.tasks, Date.now()).catch((e) => console.error(`[stops] retry after a restart: ${String((e as Error)?.message ?? e)}`));
   // their rows were saved at the turn before the cut; the stop just written changes the counts

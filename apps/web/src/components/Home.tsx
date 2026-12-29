@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { type Ask, type AskAnswer, type AskChanged, type CreateTaskInput, type PendingApproval, type LedgerSummary, type RunnerId, type Schedule, type Task, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
+import { type Ask, type AskAnswer, type AskAnswerResult, type AskChanged, type GrantHead, type CreateTaskInput, type PendingApproval, type LedgerSummary, type RunnerId, type Schedule, type Task, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { type Health } from "../api/daemon.ts";
 import { fmtUsd, pct } from "./ui.tsx";
@@ -81,9 +81,10 @@ export function Home(props: {
     };
   }, [props.listed, tasksAt, settled.length, props.stopRev]);
   // the answer of a row: the same call the 判断待ち screen makes; a 409 (the question changed) sends nothing and reads again
-  const answerAsk = async (ask: Ask, answer: AskAnswer) => {
+  const answerAsk = async (ask: Ask, answer: AskAnswer, seen?: GrantHead[]) => {
+    let done: AskAnswerResult | undefined;
     try {
-      const done = await api.answerAsk(ask, answer);
+      done = await api.answerAsk(ask, answer, undefined, seen);
       // taken, but the Task did not go on (a refused send): said here, as the row is drawn again without it
       const why = notResumed(done);
       if (why !== null) props.onError(t(pm.answerNotResumed, { why }));
@@ -94,6 +95,7 @@ export function Home(props: {
       props.onError(err.status === 409 && err.body?.changes ? t(pm.answerChanged, { error: err.body.error, changes: err.body.changes.join(" / ") }) : t(pm.answerFailed, { error: String(err.message ?? err) }));
     }
     props.onAsksChanged();
+    return done;
   };
   const stuck = useMemo(() => stuckSchedules(schedules), [schedules]);
   // the cards are drawn when the band is pressed, and stay open while this screen is shown

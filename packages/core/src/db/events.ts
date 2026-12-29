@@ -121,6 +121,13 @@ export class EventQueries extends TaskQueries {
     return r ? { text: r.text ?? "", seq: r.seq } : null;
   }
 
+  /** The reports of ended PBIs on a Task (the conductor's), oldest first: what was reported is known from them alone. */
+  conductReports(taskId: string): Array<Extract<AgentEvent, { t: "conduct.report" }>> {
+    const prefix = '{"t":"conduct.report",';
+    const rows = this.sqlite.query("SELECT json FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? ORDER BY seq").all(taskId, prefix, prefix) as Array<{ json: string }>;
+    return rows.map((r) => JSON.parse(r.json));
+  }
+
   /** When the task's last `session.end` was written (epoch ms); null when it never ended a turn. */
   lastTurnEndedAt(taskId: string): number | null {
     const end = '{"t":"session.end",';
@@ -282,6 +289,18 @@ export class EventQueries extends TaskQueries {
     const end = '{"t":"session.end",';
     const row = this.sqlite.query("SELECT json_extract(json, '$.summary') AS summary FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? ORDER BY seq DESC LIMIT 1").get(taskId, end, end) as { summary: string | null } | null;
     return row?.summary ?? null;
+  }
+
+  /** The last status line of a task, written at `since` (ms) or later, that starts with one of `leads`; null when none. */
+  lastStatusLine(taskId: string, since: number, leads: readonly string[]): string | null {
+    const rows = this.sqlite.query("SELECT json_extract(json, '$.text') AS text FROM events WHERE task_id = ? AND ts >= ? AND json_extract(json, '$.t') = 'status' ORDER BY seq DESC").all(taskId, since) as Array<{ text: string | null }>;
+    return rows.find((r) => leads.some((l) => r.text?.startsWith(l)))?.text ?? null;
+  }
+
+  /** The text of the last message sent to a task; null when none. */
+  lastUserText(taskId: string): string | null {
+    const row = this.sqlite.query("SELECT json_extract(json, '$.text') AS text FROM events WHERE task_id = ? AND json_extract(json, '$.t') = 'message.delta' AND json_extract(json, '$.role') = 'user' ORDER BY seq DESC LIMIT 1").get(taskId) as { text: string | null } | null;
+    return row?.text ?? null;
   }
 }
 

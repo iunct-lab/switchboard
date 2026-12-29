@@ -397,7 +397,7 @@ describe("admission hold", () => {
           answers = answered();
           if (!answers) throw new Error("問いが新しくなりました");
         },
-        sent: grantRecorder({ db, originRepoOf: () => "o/r" } as unknown as Parameters<typeof grantRecorder>[0], taskId, grant, { via: "screen", heads: { [grantHeadKey("o/r", 12)]: "1".repeat(40) }, taskWrote: true }),
+        sent: grantRecorder({ db, tasks: held, originRepoOf: () => "o/r" } as unknown as Parameters<typeof grantRecorder>[0], taskId, grant, { via: "screen", heads: { [grantHeadKey("o/r", 12)]: "1".repeat(40) }, taskWrote: true }),
       });
     };
     /** A Task left on background jobs with a permission stop, under the hold; the reply to it is held. */

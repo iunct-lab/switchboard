@@ -13,6 +13,7 @@ import { resumeBlock } from "../resumeTag.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { EffortSelect } from "./EffortSelect.tsx";
 import { AttachmentGallery } from "./Attachments.tsx";
+import { ReplyGrantHeads, useReplyGrantHeads } from "./GrantHeads.tsx";
 import { firstInstruction, foldTranscript } from "../transcript.ts";
 import { HumanEvalForm, humanEvalKey } from "./HumanEvalForm.tsx";
 import { humanAnswerMark, humanLabel, judgeAverage, judgeMin, judgeRows, metricRows, modelsLabel } from "../evals.ts";
@@ -146,12 +147,16 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
   const [resumeNote, setResumeNote] = useState("");
   useEffect(() => setResumeNote(""), [props.task.id]);
   useEffect(() => setResumeErr(null), [props.task.id]);
-  const resumeCall = (fn: () => Promise<Task>) => {
+  // a note for the resume is words to the Task as a reply is: what its permission could be for is drawn with the box
+  const noteShown = props.task.executionMode !== "cloud" && props.task.resumeAt !== null && resumeBlock(props.task, autoResumeOn).canNote;
+  const grant = useReplyGrantHeads(props.task.id, noteShown ? props.task.resumeAt : null);
+  /** `null` = nothing changed: the refusal is drawn over the note. */
+  const resumeCall = (fn: () => Promise<Task | null>) => {
     setResumeBusy(true);
     fn()
       .then((t) => {
         setResumeErr(null);
-        props.onTask?.(t);
+        if (t) props.onTask?.(t);
       })
       .catch((e) => setResumeErr(String(e.message ?? e)))
       .finally(() => setResumeBusy(false));
@@ -647,12 +652,23 @@ export function Brief(props: { task: Task; detail?: TaskDetail; ledger: LedgerSu
           {rb.canNote && (
             <>
               <label htmlFor="resume-note" style={{ display: "block", marginTop: 8 }}>{t(m.resumeNoteLabel)}</label>
+              <ReplyGrantHeads state={grant} />
               <textarea id="resume-note" rows={3} value={resumeNote} disabled={resumeBusy} placeholder={t(m.resumeNotePlaceholder)} onChange={(e) => setResumeNote(e.target.value)} />
               <div className="hint">{t(m.resumeNoteHint)}</div>
             </>
           )}
           <div className="actions" style={{ marginTop: 6 }}>
-            <button className="pri" disabled={resumeBusy || busy || !rb.canResumeNow} onClick={() => resumeCall(async () => { const next = await api.resumeNow(props.task.id, resumeNote); setResumeNote(""); return next; })} title={rb.nowTitle}>
+            <button className="pri" disabled={resumeBusy || busy || !rb.canResumeNow} onClick={() => resumeCall(async () => {
+              try {
+                const next = await api.resumeNow(props.task.id, resumeNote, grant.seen());
+                grant.sent();
+                setResumeNote("");
+                return next;
+              } catch (e) {
+                if (grant.refused(e)) return null;
+                throw e;
+              }
+            })} title={rb.nowTitle}>
               {t(m.resumeNow)}
             </button>
             <button disabled={resumeBusy} onClick={() => resumeCall(() => api.cancelResume(props.task.id))} title={t(m.cancelResumeTitle)}>
