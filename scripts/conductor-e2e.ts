@@ -6,18 +6,26 @@
  * leads to its Task; the conductor is in neither `GET /api/tasks` nor the list; earlier messages are read on demand; a
  * refusal is said under the box; the cards are not drawn until the band is pressed; the input switches to the form that
  * starts a Task directly, with the same words; and at 390px nothing runs off the side, the band is one line and the box
- * stands above the lower bands.
- * SHOTS=<dir> saves the screens.
+ * stands above the lower bands. Ten PBIs that ended are one closed line, opened to all ten in the order they ended.
+ * SHOTS=<dir> saves the screens. `--db <copy>` (`scripts/db-copy.ts`) runs the scene of the ended PBIs alone, on the last ten
+ * of that database: it is copied again and read by a daemon that decides and sends nothing.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import { loadConfig } from "../packages/core/src/config.ts";
+import { closedBacklogOf } from "../packages/core/src/backlog-closed.ts";
 import { startServer } from "../packages/core/src/server.ts";
-import type { AgentEvent, AskList, RunnerAdapter, Task } from "@switchboard/protocol";
+import { backlogReads } from "../packages/core/src/server/backlog-read.ts";
+import { reportDone } from "../packages/core/src/server/conductor-report.ts";
+import { copyDbForScreens } from "./db-copy.ts";
+import { Settings, type AgentEvent, type AskList, type RunnerAdapter, type Task, type Workspace } from "@switchboard/protocol";
 
 const home = mkdtempSync(join(tmpdir(), "sb-conductor-e2e-"));
 const shots = process.env.SHOTS;
+const { values: args } = parseArgs({ options: { db: { type: "string" } } });
+if (args.db && !existsSync(args.db)) throw new Error(`no such copy: ${args.db}`);
 let workspaceId = "";
 let starts = 0;
 let turns = 0;
@@ -50,8 +58,9 @@ const adapter: RunnerAdapter = {
     return { send() {}, respondPermission: (permId, decision) => queueMicrotask(() => { emit({ t: "permission.resolved", id: permId, decision, by: "user" }); emit({ t: "session.end", status: "ok" }); exit(0); }), async abort() { exit(null); }, async close() { exit(0); }, exited };
   },
 };
-const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-const core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true });
+const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0", ...(args.db ? { SWITCHBOARD_CANDIDATE: "1" } : {}) });
+if (args.db) copyDbForScreens(args.db, join(home, "switchboard.db"), { eventsDays: 1 });
+const core = await startServer(cfg, [adapter], { port: 0, selfdevChecks: false, dryRunRestart: true, afterCheckMs: 200 });
 const base = `http://127.0.0.1:${core.server.port}`;
 const assert = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
 async function until<T>(fn: () => T | Promise<T>, label: string): Promise<NonNullable<T>> {
@@ -64,10 +73,50 @@ const tasks = () => get<Task[]>("/api/tasks");
 const ledger = () => (core.db.sqlite.query("SELECT count(*) AS n FROM ledger").get() as { n: number }).n;
 
 const demo = join(home, "demo");
-mkdirSync(demo);
-const added = await fetch(`${base}/api/workspaces`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ path: demo, backlog: "switchboard" }) });
-assert(added.ok, `workspace: ${await added.clone().text()}`);
-workspaceId = ((await added.json()) as { id: string }).id;
+const post = async <T>(path: string, body: object, method = "POST"): Promise<T> => {
+  const res = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
+  assert(res.ok, `${method} ${path}: ${await res.clone().text()}`);
+  return (await res.json()) as T;
+};
+if (!args.db) {
+  mkdirSync(demo);
+  workspaceId = (await post<{ id: string }>("/api/workspaces", { path: demo, backlog: "switchboard" })).id;
+}
+
+const REPORTED = 10;
+const SINCE = "conductor.reportSince";
+type Since = Record<string, { since: number; ended: unknown[] }>;
+/** Ten PBIs of the demo workspace made and closed, a Task each: the daemon's own look reports them. */
+async function endTen(): Promise<void> {
+  await until(() => Object.keys(core.db.getSetting<Since>(SINCE, {})).some((k) => k.endsWith(`/${workspaceId}`)), "the first look at the workspace");
+  for (let i = 1; i <= REPORTED; i++) {
+    const make = (title: string, body: string, type: string, parent?: number) => post<{ number: number }>("/api/backlog", { workspaceId, title, body, labels: [`type:${type}`], ...(parent ? { parent } : {}) });
+    const look = i % 3 === 0 ? `\n- [ ] 2. 3 日使って足りる（利用者確認: 昇格の後 3 日）` : "";
+    const pbi = (await make(`PBI: 終わった話 ${i} <b>太字</b> ${"abcdefgh".repeat(12)}`, `## 到達点 / 受け入れ条件\n\n- [x] 1. 一覧に出る（検証: API テスト）${look}\n\n## 結果\n\n- 残したもの: なし\n`, "pbi")).number;
+    const task = (await make(`Task: 作る ${i}`, "x", "task", pbi)).number;
+    for (const n of [task, pbi]) await post(`/api/backlog/${n}`, { workspaceId, state: "CLOSED" }, "PATCH");
+  }
+}
+/** The last ten of the copy to end, put together by the same look: this daemon decides nothing, so the look is called here. */
+function endTenOfCopy(): void {
+  const { db, tasks } = core;
+  const sc = { db, cfg, adapterMap: new Map([[adapter.id, adapter]]), choiceOf: () => ({ runner: "claude" }), backlogReads: (w: Workspace) => backlogReads({ settings: () => Settings.parse(db.getSetting("settings", {})) } as never, w) };
+  const look = (since: number, record: typeof tasks.record) => {
+    const all = db.getSetting<Since>(SINCE, {});
+    db.setSetting(SINCE, Object.fromEntries(Object.entries(all).map(([k, v]) => [k, { ...v, since }])));
+    reportDone({ ...sc, tasks: { create: tasks.create.bind(tasks), record } } as never);
+  };
+  reportDone({ ...sc, tasks } as never); // the first look only marks from when
+  const closed = closedBacklogOf(db, db.listWorkspaces().filter(sc.backlogReads)).filter((r) => r.type === "pbi" && !r.dropped);
+  assert(closed.length >= REPORTED, `the copy has ${closed.length} closed PBIs`);
+  // those being checked end among them, so the tenth from the last is read off a look that records nothing
+  const ends: number[] = [];
+  look(Date.parse(closed[REPORTED - 1]!.closedAt) - 1, ((_id: string, ev: AgentEvent) => void (ev.t === "conduct.report" && ends.push(ev.endedAt))) as never);
+  look(ends.sort((a, b) => b - a)[REPORTED - 1]!, tasks.record.bind(tasks) as never);
+  const other = db.listTasks().find((t) => t.status === "done" && !t.stage && t.origin === "switchboard");
+  assert(other, "the copy has no finished Task to stop");
+  tasks.recordStop(other!.id, { id: "e2e", op: "方式を選ぶ", target: "x", reason: "decision", safety: "unknown", evidence: "どちらの方式にするか", state: "waiting", conditions: [], actions: [] }, "runner");
+}
 
 const profile = join(home, "chrome");
 const chrome = Bun.spawn([process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
@@ -117,6 +166,48 @@ try {
   await call("Page.addScriptToEvaluateOnNewDocument", { source: `addEventListener('DOMContentLoaded', () => document.head.insertAdjacentHTML('beforeend', '<style>.banner { display: none !important }</style>'))` });
   const size = (width: number, height: number, mobile: boolean) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await size(1280, 900, false);
+
+  // (h) ten PBIs that ended: one closed line; opened, all of them in the order they ended, four parts each, and no turn
+  const ended = async () => {
+    const before = { ledger: ledger(), starts };
+    await (args.db ? endTenOfCopy() : endTen());
+    const own = await until(async () => (await get<{ taskId: string | null }>("/api/conductor")).taskId, "(h) the conductor");
+    const made = await until(() => { const r = core.db.conductReports(own); return r.length >= REPORTED ? r.sort((x, y) => x.endedAt - y.endedAt) : null; }, "(h) ten reports");
+    assert(made.length === REPORTED, `(h) ${made.length} reports`);
+    const stopped = (await get<AskList>("/api/asks")).asks.filter((a) => a.needs === "person" && a.state === "open" && a.kind !== "approval");
+    assert(stopped.length > 0, "(h) nothing stopped waits for the person");
+    const read = () => evaluate<{ groups: number; line: string; open: boolean; height: number; wide: number; small: number; bold: number; all: Array<{ head: string; title: string; parts: number; links: number }> }>(`(() => {
+      const groups = [...document.querySelectorAll('.conductor-log .conduct-reports')]; const g = groups.at(-1); const main = document.querySelector('.main.home');
+      if (!main) return { all: [] };
+      return { groups: groups.length, line: g?.querySelector('summary')?.textContent ?? '', open: !!g?.open, height: g?.getBoundingClientRect().height ?? 0, bold: g?.querySelectorAll('b b').length ?? 0,
+        wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth, ...[...(g?.querySelectorAll('*') ?? [])].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => r.right - g.getBoundingClientRect().right)),
+        small: [...(g?.querySelectorAll('button, a, summary') ?? [])].filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length,
+        all: [...(g?.querySelectorAll('.conduct-report') ?? [])].map((n) => ({ head: n.querySelector('h6').textContent, title: n.querySelector('dd b').textContent, parts: n.querySelectorAll(':scope > dl > dt').length, links: n.querySelectorAll('dd.needs-foot a, dd.needs-foot button').length })) }; })()`);
+    const inView = () => evaluate(`document.querySelector('.conductor-log .conduct-reports').scrollIntoView({ block: 'start' })`);
+    for (const [name, width, height, mobile] of [["pc", 1280, 900, false], ["phone", 390, 844, true]] as const) {
+      await size(width, height, mobile);
+      await call("Page.navigate", { url: `${base}/` });
+      const shut = await until(async () => { const s = await read(); return s.all.length === REPORTED ? s : null; }, `(h) ${name} the reports`);
+      assert(shut.groups === 1 && !shut.open && shut.line.includes(`終わったこと ${REPORTED} 件`) && shut.height <= 80 && shut.wide <= 0.5, `(h) ${name} closed ${JSON.stringify({ ...shut, all: 0 })}`);
+      await until(() => evaluate(`${JSON.stringify(stopped.map((a) => a.id))}.some((id) => !!document.querySelector('.conductor-asks [data-ask="' + id + '"]'))`), `(h) ${name} what stopped is not among the questions`);
+      await inView();
+      await shot(`${name}-reports-closed`);
+      await click(`document.querySelector('.conduct-reports > summary')`, `(h) ${name} open`);
+      const open = await until(async () => { const s = await read(); return s.open ? s : null; }, `(h) ${name} opened`);
+      assert(JSON.stringify(open.all.map((a) => a.title)) === JSON.stringify(made.map((m) => m.pbi.title)), `(h) ${name} order ${JSON.stringify(open.all)}`);
+      assert(open.all.every((a, i) => a.parts === 4 && a.links > 0 && a.head.includes(`#${made[i]!.pbi.number}`)) && open.bold === 0, `(h) ${name} parts ${JSON.stringify(open)}`);
+      assert(open.wide <= 0.5 && (!mobile || open.small === 0), `(h) ${name} layout ${JSON.stringify({ ...open, all: 0 })}`);
+      await inView();
+      await shot(`${name}-reports-open`);
+    }
+    assert(ledger() === before.ledger && starts === before.starts, "(h) the reports took a turn");
+    return { reports: made.length, looks: made.filter((m) => m.look.length).length };
+  };
+  if (args.db) {
+    const result = await ended();
+    assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
+    console.log(JSON.stringify({ ...result, consoleErrors: errors.length }));
+  } else {
   await call("Page.navigate", { url: `${base}/` });
 
   // (a) an empty database: the box is there, and opening made nothing
@@ -277,6 +368,8 @@ try {
   await click(`[...document.querySelectorAll('.conductor-asks .needs-row button')].find((x) => x.textContent === '返信して続ける' || x.textContent === '回答する')`, "(f) reply");
   await until(async () => (await mine()).every((a) => a.id !== first), "(f) the reply answered");
 
+  const reported = await ended();
+
   // (g) a refusal is said under the box, and the words stay
   Object.assign(adapter, { permissionModes: [{ value: "auto", label: "auto", description: "auto" }] });
   await write("読み取り専用が無いとき");
@@ -285,7 +378,8 @@ try {
   await shot("phone-refused");
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
-  console.log(JSON.stringify({ count: b.head, rest: b.rest, rows: d.rows, consoleErrors: errors.length, ledgerOnOpen: before.ledger }));
+  console.log(JSON.stringify({ count: b.head, rest: b.rest, rows: d.rows, consoleErrors: errors.length, ledgerOnOpen: before.ledger, ...reported }));
+  }
 } finally {
   ws?.close();
   chrome.kill();

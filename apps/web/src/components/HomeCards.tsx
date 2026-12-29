@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { type Ask, type AskAnswer, type LedgerSummary, type PendingApproval, type ReportRow, taskLane, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
+import { type Ask, type AskAnswer, type AskAnswerResult, type GrantHead, type LedgerSummary, type PendingApproval, type ReportRow, taskLane, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { fmtUsd, OriginTag, pct, ResumeTag, RunnerPill, ShadowTag, WorkspaceTag } from "./ui.tsx";
 import { dotClass, waitParts, workspaceTag } from "../taskList.ts";
@@ -41,7 +41,7 @@ export function HomeCards(props: {
   onOpenArtifacts: () => void;
   /** The schedules stuck on a stop: Home reads them for the band. */
   stuck: StuckSchedule[];
-  onAnswer: (ask: Ask, answer: AskAnswer) => Promise<void>;
+  onAnswer: (ask: Ask, answer: AskAnswer, seen?: GrantHead[]) => Promise<AskAnswerResult | void>;
 }) {
   // The newest report across Tasks, read each time the cards are opened, and whether any artifact exists: the
   // レポート heading and its link to every artifact show when either does; nothing at all when neither does. Both are read
@@ -58,7 +58,7 @@ export function HomeCards(props: {
     };
   }, [reportScope]);
   const active = useMemo(() => props.tasks.filter((x) => taskLane(x) === "active"), [props.tasks]);
-  const sendReply = (id: string) => async (text: string) => { await api.send(id, text); };
+  const sendReply = (id: string) => async (text: string, seenHeads: GrantHead[]) => { await api.send(id, text, undefined, seenHeads); };
   // a wait past its limit moves to 要対応 as time passes: the lanes are read again each minute a draw happens in
   const minute = Math.floor(Date.now() / 60_000);
   const { needs, waiting } = useMemo(() => attentionGroups(props.tasks, props.stopMarks, minute * 60_000), [props.tasks, props.stopMarks, minute]);

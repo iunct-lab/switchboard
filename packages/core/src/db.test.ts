@@ -9,6 +9,7 @@ import type { AgentEvent, BacklogIssueData, BacklogRepositoryKey, Task } from "@
 import { InvalidTaskOutcomeError } from "./task-status.ts";
 import { abortOrphanedTasks, copyRoom, createdIssuesOf, createdPullsOf, Db, deferredOf, schemaLevel, DEFERRED_WORDS, eventsByPrefixSql, EVENTS_PAGE_MAX, issuesInText, needsMigration, scheduledIssuesSince, sizeClass, snapshotBeforeMigrate, type BacklogSnapshotEntry, type NewBacklogOperation } from "./db.ts";
 import { FIRST_SAY_SQL, permissionEventsSql } from "./db/events.ts";
+import { sessionStartTasksSql } from "./db/tasks.ts";
 import { MIGRATIONS } from "./db/migrations/index.ts";
 import { columnsOf } from "./db/migrate.ts";
 import { SCHEMA } from "./db/schema.ts";
@@ -2078,4 +2079,29 @@ test("migration numbers: no two migrations carry the same number or the same use
   } finally {
     raw.close();
   }
+});
+
+test("tasksOfSessionIds looks in the Tasks' session ids, then the Cloud sessions, then every session.start, and takes the first that has any", () => {
+  const db = new Db(join(dir, "switchboard.db"));
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const add = (id: string, over: Partial<Task>) =>
+    db.insertTask({ id, workspaceId: null, title: "t", stage: null, runner: "claude", cwd: dir, scope: [dir], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: 1, createdAt: 1, updatedAt: 1, ...over } as Task);
+  const start = (taskId: string, runnerSessionId: string) => db.appendEvent(taskId, { t: "session.start", runner: "claude", runnerSessionId, cwd: dir });
+  add("task_now", { runner: "codex", runnerSessionId: uuid(1) });
+  add("task_cloud", { executionMode: "cloud", cloudSession: { id: "session_01abcdefgh", url: "https://claude.ai/code/session_01abcdefgh" } });
+  add("task_replaced", { runnerSessionId: uuid(3), archivedAt: 5 });
+  start("task_replaced", uuid(2));
+  start("task_replaced", uuid(2));
+  start("task_replaced", uuid(3));
+  // an id a Task holds now is that Task's, though another one once started with it
+  add("task_earlier", {});
+  start("task_earlier", uuid(1));
+  db.appendEvent("task_earlier", { t: "session.end", status: "ok" });
+
+  const found = db.tasksOfSessionIds([uuid(1), "session_01abcdefgh", uuid(2), uuid(9)]);
+  expect([...found].map(([id, tasks]) => [id, tasks.map((t) => t.id)])).toEqual([[uuid(1), ["task_now"]], ["session_01abcdefgh", ["task_cloud"]], [uuid(2), ["task_replaced"]]]);
+  expect(db.tasksOfSessionIds([]).size).toBe(0);
+  const plan = db.sqlite.query(`EXPLAIN QUERY PLAN ${sessionStartTasksSql(2)}`).all(uuid(1), uuid(2)) as Array<{ detail: string }>;
+  expect(plan.map((p) => p.detail).join("\n")).toContain("events_session");
+  db.close();
 });

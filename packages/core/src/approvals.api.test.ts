@@ -728,8 +728,14 @@ describe("approval batches", () => {
 });
 
 describe("merge grants", () => {
-  // as the screen sends it: this origin and Sec-Fetch-Site. `bare`: a call of the API that names no sender and has neither
-  const post = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
+  // as the screen sends it: this origin and Sec-Fetch-Site, and a permission for a head not shown yet is shown and sent
+  // again. `bare`: a call of the API that names no sender and has neither
+  const post = async (b: string, path: string, body: unknown): Promise<Response> => {
+    const send = (sent: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(sent) });
+    const res = await send(body);
+    const shown = res.status === 409 ? ((await res.clone().json()) as { grantHeads?: unknown }).grantHeads : undefined;
+    return shown ? send({ ...(body as object), seenHeads: shown }) : res;
+  };
   const bare = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   // the head every PR has in these tests until a test moves it, and the head a check asks with
   const HEAD = "a".repeat(40);

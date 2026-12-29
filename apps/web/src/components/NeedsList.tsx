@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { Ask, AskAnswer, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
+import type { Ask, AskAnswer, AskAnswerResult, GrantHead, PendingApproval, TaskStopMark, TaskSummary, Workspace } from "@switchboard/protocol";
 import { IssueLink } from "./BacklogOwner.tsx";
 import { api } from "../api/index.ts";
 import { mcpHintLabel, summarize } from "../approvals.ts";
@@ -13,6 +13,7 @@ import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
 import { panels as pm } from "../i18n/panels.ts";
 import { AnswerArea, AskQuestion } from "./Approvals.tsx";
+import { SaidLines, useSaidLines } from "./GrantHeads.tsx";
 import { HolderLine } from "./HolderLine.tsx";
 import { PresetReplies } from "./PresetReplies.tsx";
 import { WorkspaceTag } from "./ui.tsx";
@@ -32,8 +33,8 @@ type Props = {
   tasks: TaskSummary[];
   workspaces: Workspace[];
   stopMarks: Record<string, TaskStopMark> | null;
-  /** The question answered by the answer given (the same call the 判断待ち screen makes). */
-  onAnswer: (ask: Ask, a: AskAnswer) => Promise<void>;
+  /** The question answered by the answer given (the same call the 判断待ち screen makes); nothing back = it was not taken. */
+  onAnswer: (ask: Ask, a: AskAnswer, seen?: GrantHead[]) => Promise<AskAnswerResult | void>;
   onOpenTask: (id: string) => void;
   onOpenAsks: () => void;
   onError: (m: string) => void;
@@ -66,14 +67,21 @@ export function NeedsList(props: Props) {
   }, []);
   const shown = items.filter((i, n) => all || n < ATTENTION_SHOWN || alwaysShown(i));
   const folded = items.length - shown.length;
+  // an answered row is gone from the list: what was recorded of it is said here
+  const { said, read } = useSaidLines();
+  const onAnswer: Props["onAnswer"] = async (ask, ans, seen) => {
+    const done = await props.onAnswer(ask, ans, seen);
+    if (done) read(ask, ans, done);
+  };
   return (
     <>
       {unlisted.map((a) => (
         <UnlistedApproval key={`${a.taskId}/${a.id}`} approval={a} onOpenTask={props.onOpenTask} onError={props.onError} onAnswered={props.onApprovalAnswered} />
       ))}
       {shown.map((i) => (
-        <NeedsRow key={i.key} item={i} {...props} />
+        <NeedsRow key={i.key} item={i} {...props} onAnswer={onAnswer} />
       ))}
+      <SaidLines lines={said} />
       {(folded > 0 || (all && items.length > ATTENTION_SHOWN)) && (
         <button className="ghost link" onClick={() => setAll(!all)}>
           {all ? t(home.attentionFewer) : t(home.attentionAll, { n: items.length })}
@@ -120,10 +128,10 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
       setBusy(false);
     }
   };
-  const answer = async (ask: Ask, ans: AskAnswer) => {
+  const answer = async (ask: Ask, ans: AskAnswer, seen?: GrantHead[]) => {
     setBusy(true);
     try {
-      await props.onAnswer(ask, ans);
+      await props.onAnswer(ask, ans, seen);
     } finally {
       setBusy(false);
     }
@@ -152,12 +160,12 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
           {t(home.needsAnswer)}
         </button>
       ) : (
-        <AnswerArea key={a.id} ask={a} busy={busy} compact onAnswer={(ans) => void answer(a, ans)} />
+        <AnswerArea key={a.id} ask={a} busy={busy} compact onAnswer={(ans, _policy, seen) => void answer(a, ans, seen)} />
       )}
       {granting.map((x) => (
         <div key={x.id} className="needs-granting" data-ask={x.id}>
           <div className="needs-lead">{questionHead(askCardParts(x).question ?? x.reason ?? KIND_LABEL[x.kind]).head}</div>
-          <AnswerArea ask={x} busy={busy} compact onAnswer={(ans) => void answer(x, ans)} />
+          <AnswerArea ask={x} busy={busy} compact onAnswer={(ans, _policy, seen) => void answer(x, ans, seen)} />
         </div>
       ))}
       {elsewhere > 0 && (
@@ -166,7 +174,7 @@ export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
         </button>
       )}
       {wordsOnly && taskId && task && (
-        <PresetReplies taskId={taskId} replies={repliesFor(task.status, props.stopMarks?.[taskId], hasChoices(props.asks, taskId, a.task?.stageIssue != null ? { workspaceId: a.workspace?.id ?? null, issue: a.task.stageIssue } : null))} onSend={async (text) => { await api.send(taskId, text); }} onError={props.onError} />
+        <PresetReplies taskId={taskId} replies={repliesFor(task.status, props.stopMarks?.[taskId], hasChoices(props.asks, taskId, a.task?.stageIssue != null ? { workspaceId: a.workspace?.id ?? null, issue: a.task.stageIssue } : null))} onSend={async (text, seenHeads) => { await api.send(taskId, text, undefined, seenHeads); }} onError={props.onError} />
       )}
       {isReplyAsk(a) && taskId && (
         <div className="needs-settle">
@@ -250,7 +258,7 @@ function UnlistedApproval(props: { approval: PendingApproval; onOpenTask: (id: s
  * by themselves, a line each with its title and why it waits. A confirmation
  * put off for later can be checked or taken back to 要対応; one that waits on another (blocked) opens its Task's conversation.
  */
-export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen lists by themselves: their own waits are not a row again (`waitingAskRows`). */ taskIds?: ReadonlySet<string>; workspaces: Workspace[]; onAnswer: (ask: Ask, a: AskAnswer) => Promise<void>; onOpenTask: (id: string) => void; now?: number }) {
+export function DeferredList(props: { asks: Ask[]; /** The Tasks the screen lists by themselves: their own waits are not a row again (`waitingAskRows`). */ taskIds?: ReadonlySet<string>; workspaces: Workspace[]; onAnswer: Props["onAnswer"]; onOpenTask: (id: string) => void; now?: number }) {
   const rows = waitingAskRows(props.asks, props.taskIds ?? new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const press = async (a: Ask, ans: AskAnswer) => {

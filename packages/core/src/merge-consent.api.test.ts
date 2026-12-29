@@ -17,8 +17,8 @@ import { NO_GH, NO_HISTORY, fakeAdapter, j, startServer, waitFor } from "./api-t
 
 // A person's own words are read for a merge grant by the judge's runner: here a second fake runner ("codex") that answers
 // with the grants it is told to, so the daemon's real `readConsent` runs. The Task's own runner is the fake "claude".
-/** An answer on a card goes with the heads the card showed: the PR the tests name, at the head it had. */
-const asCard = (path: string, body: unknown) => (path === "/api/asks/answer" ? { seenHeads: [{ repo: "o/a", pr: 12, head: "a".repeat(40) }], ...(body as object) } : body);
+/** An answer on a card and a reply from the Task screen go with the heads shown there: the PR the tests name, at the head it had. */
+const asCard = (path: string, body: unknown) => (path === "/api/asks/answer" || /^\/api\/tasks\/[^/]+\/(send|resume)$/.test(path) ? { seenHeads: [{ repo: "o/a", pr: 12, head: "a".repeat(40) }], ...(body as object) } : body);
 
 describe("a reply in the person's own words as a merge grant", () => {
   const HEAD = "a".repeat(40);
@@ -117,7 +117,7 @@ describe("a reply in the person's own words as a merge grant", () => {
       await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "PR #12 を判定の外でマージしてよい" });
       expect(await grantedAt(x.b, x.t.id, "merge", 12)).toEqual({ granted: true });
       expect(x.readerStarts).toHaveLength(0);
-      expect(await statuses(x.b, x.t.id)).toEqual([]); // nothing was read, so nothing is said of a reading
+      expect(await statuses(x.b, x.t.id)).toEqual([`許可を記録しました: PR #12 を判定の外でマージ（head ${HEAD.slice(0, 7)}）`]); // nothing was read, so nothing is said of a reading
     } finally {
       await x.stop();
     }
@@ -394,7 +394,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     const x = await boot(reads({ kind: "answer", target: 12 }, { kind: "answer", target: 5 }));
     try {
       x.c.db.appendEvent(x.t.id, { t: "stop.record", stop: { id: "old", work: { workspaceId: null, issue: null, taskId: x.t.id }, op: "gh pr merge", target: "PR #5", reason: "permission", evidence: "refused", safety: "before-effect", conditions: [], answer: null, actions: [], state: "waiting", grant: "PR #5 を判定の外でマージしてよい", at: Date.now() } });
-      await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "はい。#5 も yes の印でどうぞ" });
+      await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "はい。#5 も yes の印でどうぞ", seenHeads: [12, 5].map((pr) => ({ repo: "o/a", pr, head: HEAD })) });
       expect(await grantedAt(x.b, x.t.id, "answer", 12)).toEqual({ granted: true });
       // the reader read an answer consent of 5: the stop's merge is not added to it
       expect(await grantedAt(x.b, x.t.id, "answer", 5)).toEqual({ granted: true });
@@ -604,7 +604,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     try {
       await post(x.b, `/api/tasks/${x.t.id}/outcome`, { outcome: "needs_action" });
       const ask = ((await fetch(`${x.b}/api/asks`).then(j)).asks as Array<{ id: string; kind: string; task: { id: string } | null; grant?: string | null }>).find((a) => a.kind === "check" && a.task?.id === x.t.id)!;
-      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: ["はい"] }] } })).status).toBe(200);
+      expect((await post(x.b, "/api/asks/answer", { id: ask.id, answer: { kind: "questions", answers: [{ choices: ["はい"] }] }, seenHeads: [{ repo: "o/a", pr: 77, head: HEAD }] })).status).toBe(200);
       expect(await grantedAt(x.b, x.t.id, "answer", 77)).toEqual({ granted: true });
     } finally {
       await x.stop();
@@ -691,7 +691,7 @@ describe("a reply in the person's own words as a merge grant", () => {
       };
       const facts = () => readGitlabPr(7, glab, target, undefined, recordsOf);
       expect(await facts()).not.toHaveProperty("granted");
-      await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "PR #7 をマージしてよい" });
+      await post(x.b, `/api/tasks/${x.t.id}/send`, { text: "PR #7 をマージしてよい", seenHeads: [{ repo: "group/app", pr: 7, head: MR_HEAD }] });
       const granted = await facts();
       expect(granted).toMatchObject({ granted: true, head: MR_HEAD, subject: "PR #7" });
       // the stop that told the person it cannot be lifted in a Task is gone

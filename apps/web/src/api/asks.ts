@@ -1,4 +1,4 @@
-import type { AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, AskBatchResult, AskList, PendingApproval, PolicyInput, PolicyList, PolicyPatch } from "@switchboard/protocol";
+import type { AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, AskBatchResult, AskList, GrantHead, PendingApproval, PolicyInput, PolicyList, PolicyPatch } from "@switchboard/protocol";
 import { req } from "./request.ts";
 
 /** The calls of this group; `api` (index.ts) holds every group's. */
@@ -14,8 +14,8 @@ export const asksApi = {
   /** 「全部推奨のままで確定」: every open question of the Workspace that went on by its recommendation gets its confirmation. */
   /** `askIds`: the questions the screen shows under the button — only these are confirmed. */
   confirmProceeding: (workspaceId: string, askIds: string[]) => req<{ confirmed: string[] }>("/api/asks/answer", { method: "POST", body: JSON.stringify({ id: `proceed-all:${workspaceId}`, answer: { kind: "confirm", ok: true }, askIds }) }),
-  /** `ask`: the question as the card showed it — its PRs and heads go with the answer, and a grant is recorded for those only. */
-  answerAsk: (ask: Pick<Ask, "id" | "grantHeads">, answer: AskAnswer, policy?: PolicyInput) => req<AskAnswerResult>("/api/asks/answer", { method: "POST", body: JSON.stringify({ id: ask.id, answer, seenHeads: ask.grantHeads, ...(policy ? { policy } : {}) }) }),
+  /** `ask`: the question as the card showed it, and `seen`: the heads drawn over its reply box as the answer was sent — a grant is recorded for those only. */
+  answerAsk: (ask: Pick<Ask, "id" | "grantHeads">, answer: AskAnswer, policy?: PolicyInput, seen: GrantHead[] = []) => req<AskAnswerResult>("/api/asks/answer", { method: "POST", body: JSON.stringify({ id: ask.id, answer, seenHeads: [...ask.grantHeads, ...seen], ...(policy ? { policy } : {}) }) }),
   /** the saved answer policies, and one edited / revoked. */
   listPolicies: () => req<PolicyList>("/api/policies"),
   patchPolicy: (id: string, patch: PolicyPatch) => req<AnswerPolicy>(`/api/policies/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),

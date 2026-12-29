@@ -4,8 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { myTurnAsks, type AgentEvent, type Ask, type EventEnvelope } from "@switchboard/protocol";
 import { unanswered } from "../../../packages/core/src/asks.ts";
 import { needsItems } from "./asks.ts";
+import { ConductorReports } from "./components/ConductorReports.tsx";
 import { NeedsRow } from "./components/NeedsList.tsx";
-import { conductorRows, conversationAsks, hideConductFences, resultLinks, turnState, type ResultRow } from "./conductor.ts";
+import { conductorRows, conversationAsks, hideConductFences, resultLinks, turnState, type Report, type ReportsRow, type ResultRow } from "./conductor.ts";
 
 beforeAll(() => {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
@@ -13,7 +14,7 @@ beforeAll(() => {
 
 const log = (...evs: AgentEvent[]): EventEnvelope[] => evs.map((ev, i) => ({ taskId: "tk_c", seq: i + 1, ts: 1_000 + i, ev }));
 const said = (role: "user" | "assistant", text: string, messageId?: string): AgentEvent => ({ t: "message.delta", role, text, ...(messageId ? { messageId } : {}) });
-const texts = (events: EventEnvelope[]) => conductorRows(events).map((r) => (r.kind === "end" ? r.status : r.text));
+const texts = (events: EventEnvelope[]) => conductorRows(events).map((r) => (r.kind === "end" ? r.status : r.kind === "reports" ? `reports ${r.reports.map((x) => x.pbi.number).join(" ")}` : r.text));
 const fence = '```switchboard-conduct\n{"op":"answer","ask":"a","choice":"A"}\n```';
 const mk = (over: Partial<Ask>): Ask =>
   ({ ...unanswered, id: "x", kind: "decision", needs: "person", state: "open", at: 1, changedAt: 1, workspace: null, pbi: null, issue: null, task: null, reason: null, question: null, choices: [], recommendation: null, next: null, source: { label: "記録", url: null, taskId: null }, route: "none", conditions: [], ...over }) as Ask;
@@ -115,4 +116,44 @@ test("a result recorded while the next reply is written goes below it, and the f
   ];
   const rows = conductorRows(evs.map((ev, i) => ({ taskId: "tk_c", seq: i + 1, ts: 1_000 + i, ev })));
   expect(rows.map((r) => ("text" in r ? r.text : r.kind))).toEqual(["次です。", "要望にしました", "ありがとう"]);
+});
+
+const report = (n: number, over: Partial<Report> = {}): Report => ({
+  t: "conduct.report", workspaceId: "ws_1", workspaceName: "app", pbi: { id: `I_${n}`, number: n, title: `題 ${n}`, url: `https://github.com/acme/app/issues/${n}` }, state: "closed", endedAt: Date.UTC(2026, 11, 1, 3, n), tasks: [],
+  changed: [{ title: "作る", pulls: [n + 100], changes: [] }], checked: { done: 1, total: 1, items: [{ text: "一覧に出る", ok: true }] }, look: [], artifacts: [], hasResult: true, ...over,
+});
+
+test("reports in a row are one row, what is said between them parts them, and what is not shown does not", () => {
+  const ten = Array.from({ length: 10 }, (_, i) => report(i + 1, i < 2 ? { look: [{ kind: "left", text: "x" }] } : {}));
+  const rows = conductorRows(log(...ten));
+  expect(rows).toMatchObject([{ kind: "reports", key: "1", looks: 2 }]);
+  expect((rows[0] as ReportsRow).reports.map((r) => r.pbi.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  // recorded one workspace after another, shown in the order they ended
+  expect(texts(log(report(2), report(4), report(1), report(3)))).toEqual(["reports 1 2 3 4"]);
+  expect(texts(log(report(1), said("user", "確認"), report(2), { t: "status", text: "thinking" }, report(3)))).toEqual(["reports 1", "確認", "reports 2 3"]);
+  expect(texts(log(report(1), { t: "conduct.result", op: "start", ok: true, text: "始めました" }, report(2)))).toEqual(["reports 1", "始めました", "reports 2"]);
+});
+
+test("a report that comes while a reply is written goes below the whole reply", () => {
+  expect(texts(log(said("user", "状況は"), said("assistant", "3 件", "m"), report(1), said("assistant", "動いています", "m"), report(2), said("user", "はい")))).toEqual(["状況は", "3 件動いています", "reports 1 2", "はい"]);
+});
+
+test("a report is drawn with its four parts, and what an Issue wrote stays text", () => {
+  const draw = (...reports: Report[]) => renderToStaticMarkup(createElement(ConductorReports, { row: { kind: "reports", key: "1", at: 1, reports, looks: reports.filter((r) => r.look.length).length }, onError: () => undefined }));
+  const one = draw(report(7, {
+    pbi: { id: "I_7", number: 7, title: "<b>太字</b> **x**", url: "https://github.com/acme/app/issues/7" }, state: "checking",
+    changed: [{ title: "作る", pulls: [40], changes: [2] }, { title: "文書", pulls: [], changes: [] }],
+    look: [{ kind: "after-merge", text: "<img src=x>" }, { kind: "confirm", text: "使う" }], artifacts: [{ id: "a", taskId: "t", title: "画面", url: null }, { id: "b", taskId: "t", title: "外の頁", url: "https://example.com/x" }],
+  }));
+  expect(one).toStartWith('<div class="card conduct-reports">');
+  for (const s of ["&lt;b&gt;太字&lt;/b&gt; **x**", "確認中", 'href="https://github.com/acme/app/pull/40"', "変更 #2", '文書 <span class="refs">PR の記録なし</span>', "受け入れ条件 1 件中 1 件を確認済み", "マージの後に確かめる</span>: &lt;img src=x&gt;", "あなたの確認</span>: 使う", ">成果物: 画面</button>", '<a href="https://example.com/x" target="_blank" rel="noreferrer">成果物: 外の頁</a>', "PBI #7"]) expect(one).toContain(s);
+  expect(one).not.toContain("結果の記録なし");
+
+  const bare = draw(report(8, { changed: [], checked: { done: 0, total: 0, items: [] }, hasResult: false }));
+  for (const s of ["Task の記録なし", "記録なし", "結果の記録なし", "<dd>なし</dd>"]) expect(bare).toContain(s);
+
+  const two = draw(report(1), report(2, { look: [{ kind: "left", text: "#30" }] }));
+  expect(two).toStartWith('<details class="card conduct-reports"><summary><b>終わったこと 2 件</b> 見てほしい所あり 1 件');
+  expect(two).toMatch(/最後は [^<]*「題 2」/);
+  expect(two.indexOf("app #1")).toBeLessThan(two.indexOf("app #2"));
 });

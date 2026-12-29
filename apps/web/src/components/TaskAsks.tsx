@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { type Ask, type AskAnswer, type PolicyInput, type StopSummary, type Task } from "@switchboard/protocol";
+import { type Ask, type AskAnswer, type GrantHead, type PolicyInput, type StopSummary, type Task } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { hasChoices, KIND_LABEL, readsTaskAsks, STATE_LABEL } from "../asks.ts";
 import { t } from "../i18n.ts";
 import { task as m } from "../i18n/task.ts";
 import { AnswerArea } from "./Approvals.tsx";
+import { SaidLines, useSaidLines } from "./GrantHeads.tsx";
 
 /**
  * The Task's open operational checks and the stops a person answers, with the 判断待ち screen's buttons: a choice
@@ -14,10 +15,12 @@ import { AnswerArea } from "./Approvals.tsx";
  * `always`: read whenever shown (the 「いま」 tab, drawn only for a 要対応 or 待機中 Task, whose approvals and waits past
  * their limit are not told by the stored outcome or a stop).
  */
-export function TaskAsks(props: { task: Task; stops: StopSummary[]; pick: (list: Ask[], taskId: string) => Ask[]; always?: boolean; hidden?: boolean; onError: (msg: string) => void; onChoices?: (has: boolean | null) => void; onRead?: (list: Ask[]) => void }) {
+export function TaskAsks(props: { task: Task; /** What answers in words recorded, held by the screen: the card's tab can go away with the answer. */ saidState: ReturnType<typeof useSaidLines>; stops: StopSummary[]; pick: (list: Ask[], taskId: string) => Ask[]; always?: boolean; hidden?: boolean; onError: (msg: string) => void; onChoices?: (has: boolean | null) => void; onRead?: (list: Ask[]) => void }) {
   const [asks, setAsks] = useState<Ask[]>([]);
   const [busy, setBusy] = useState(false);
   const id = props.task.id;
+  const { read: readSaid } = props.saidState;
+  const said = props.saidState.said.filter((l) => l.taskId === id);
   // only the newest read is shown: an older one answering late would bring back a list from before the Task changed
   const reads = useRef(0);
   const load = () => {
@@ -56,20 +59,25 @@ export function TaskAsks(props: { task: Task; stops: StopSummary[]; pick: (list:
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, cur.updatedAt, cur.status, may, props.hidden]);
-  const answer = (x: Ask, a: AskAnswer, policy?: PolicyInput) => {
+  const answer = (x: Ask, a: AskAnswer, policy?: PolicyInput, seen?: GrantHead[]) => {
     if (busy) return;
     setBusy(true);
     api
-      .answerAsk(x, a, policy)
+      .answerAsk(x, a, policy, seen)
       // a reply the Task refused (its budget) is a 200 whose resume failed: said, as the 判断待ち screen's badge says it
-      .then((r) => r.ask?.resume?.state === "failed" && props.onError(r.ask.resume.reason ? t(m.resumeFailedWhy, { reason: r.ask.resume.reason }) : t(m.resumeFailed)))
+      .then((r) => {
+        readSaid(x, a, r);
+        if (r.ask?.resume?.state === "failed") props.onError(r.ask.resume.reason ? t(m.resumeFailedWhy, { reason: r.ask.resume.reason }) : t(m.resumeFailed));
+      })
       .catch((e) => props.onError(String((e as Error).message ?? e)))
       .finally(() => {
         setBusy(false);
         load();
       });
   };
-  if (props.hidden || !asks.length) return null;
+  // a card that is gone leaves what was recorded of its answer in its place
+  const gone = said.filter((l) => !asks.some((x) => x.id === l.id));
+  if (props.hidden || (!asks.length && !said.length)) return null;
   return (
     <div className="task-asks">
       {asks.map((x) => (
@@ -79,9 +87,11 @@ export function TaskAsks(props: { task: Task; stops: StopSummary[]; pick: (list:
             <span className={`badge ask-state ask-state-${x.state}`}>{STATE_LABEL[x.state]}</span>
           </div>
           <b>{x.question ?? x.reason}</b>
-          <AnswerArea key={x.id} ask={x} busy={busy} onAnswer={(a, policy) => answer(x, a, policy)} />
+          {said.filter((l) => l.id === x.id).map((l) => <div key={l.id} className="reply-grant hint" role="status">{l.said}</div>)}
+          <AnswerArea key={x.id} ask={x} busy={busy} onAnswer={(a, policy, seen) => answer(x, a, policy, seen)} />
         </section>
       ))}
+      <SaidLines lines={gone} untitled />
     </div>
   );
 }

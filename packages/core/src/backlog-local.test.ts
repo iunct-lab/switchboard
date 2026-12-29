@@ -459,7 +459,12 @@ test("a change of the workspace is allowed with its own sentence, for the tip it
   const task = (await send("POST", "/api/tasks", { workspaceId: ws.id, cwd: ws.path, title: "t", prompt: "p", runner: "claude" })).body as Task;
   await waitFor(async () => core!.db.getTask(task.id)!.status === "done");
   // as the screen sends it
-  const say = (text: string) => fetch(`${base}/api/tasks/${task.id}/send`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ text }) });
+  // as the screen: a permission for a head not shown yet is shown and sent again
+  const say = async (text: string): Promise<Response> => {
+    const send = (seenHeads?: unknown) => fetch(`${base}/api/tasks/${task.id}/send`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ text, seenHeads }) });
+    const res = await send();
+    return res.status === 409 ? send(((await res.json()) as { grantHeads?: unknown }).grantHeads) : res;
+  };
   const granted = (kind: string, n: number, head: string, repo = `local:${ws.id}`) => core!.db.hasMergeGrant(task.id, repo, kind, n, head);
   expect((await say("変更 L1 をマージしてよい")).status).toBe(200);
   expect([granted("answer", 1, tips.head), granted("answer", 1, tips.main), granted("answer", 2, tips.head), granted("answer", 1, tips.head, "local:other"), granted("merge", 1, tips.head)]).toEqual([true, false, false, false, false]);

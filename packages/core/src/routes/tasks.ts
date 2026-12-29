@@ -2,7 +2,7 @@ import { readCloudPreparation, cloudTransferNotice } from "../claude-cloud.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { CreateTaskInput, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskLane, taskSummary, SendTaskInput, SetArchivedInput, SetOutcomeInput, SuggestInput, type Task, type TaskOverview } from "@switchboard/protocol";
+import { CONSENT_SAID, CreateTaskInput, GRANT_SAID, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskLane, taskSummary, SendTaskInput, SetArchivedInput, SetOutcomeInput, SuggestInput, type Task, type TaskGrantHeads, type TaskOverview } from "@switchboard/protocol";
 import { createdIssuesOf, deferredOf } from "../db.ts";
 import { measureFootprint } from "../footprint.ts";
 import { skillCommandTitle } from "../suggest-title.ts";
@@ -24,6 +24,8 @@ import { dbPeers, waitMarkEnv } from "../wait-owner.ts";
 import { IN_FLIGHT, InvalidTaskOutcomeError, OutcomeNotSettableError } from "../task-status.ts";
 import { type DeviceAuthInput, NotArmed } from "../deviceauth.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
+import { checkSeenHeads, replyGrantHeads, shownGrantHeads } from "../server/ask-grant-heads.ts";
+import { waitForConsentRead } from "../server/merge-consent.ts";
 import { clampLimit } from "./shared.ts";
 
 
@@ -33,7 +35,7 @@ export function afterSeq(raw: string | null): number {
 }
 
 /** The routes under /api/tasks. */
-export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "readModel" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "noteMergeGrant" | "grantRecorder" | "relayedGrants" | "taskGrantHeads" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings">): Routes {
+export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "readModel" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "grantRecorder" | "relayedGrants" | "taskGrantHeads" | "originRepoOf" | "grantHeadOf" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings" | "pendingConsent">): Routes {
   /** Under `<home>/releases` (the link the meta workspace is at, and every release directory), followed through links. */
   // the situation from the whole record, with the stored summary and the tool calls it has not read
   const overviewNow = (t: Task): TaskOverview => {
@@ -302,13 +304,33 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         return why ? sc.bad(why, 409) : sc.json({ started: true }, 202);
       },
     },
+    // the PRs and heads a reply's permission could be for (and, with `since`, what an answer recorded): read when the screen asks, never with the task itself
+    "/api/tasks/:id/grant-heads": {
+      GET: async (req) => {
+        const id = String(req.params.id);
+        const task = sc.db.getTask(id);
+        if (!task) return sc.bad("not found", 404);
+        const away = sc.ranElsewhere(id) ?? ofConductor(id);
+        if (away) return away;
+        // after an answer in words: what was recorded of it, once its read is over
+        const asked = new URL(req.url).searchParams.get("since");
+        const since = asked === null ? null : Number(asked);
+        if (since !== null && !Number.isFinite(since)) return sc.bad("since must be a time in ms");
+        let said: string | null = null;
+        if (since !== null) {
+          await waitForConsentRead(sc, id);
+          said = sc.db.lastStatusLine(id, since, [...Object.values(CONSENT_SAID), GRANT_SAID]);
+        }
+        return sc.json({ heads: await replyGrantHeads(sc, task), said } satisfies TaskGrantHeads);
+      },
+    },
     "/api/tasks/:id/send": {
       POST: async (req, srv) => {
         const away = sc.ranElsewhere(String(req.params.id)) ?? ofConductor(String(req.params.id));
         if (away) return away;
         const parsed = SendTaskInput.safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
-        const { attachmentIds, from } = parsed.data;
+        const { attachmentIds, from, seenHeads } = parsed.data;
         if (!parsed.data.text.trim() && !attachmentIds?.length) return sc.bad("text or attachmentIds required");
         if (attachmentIds?.length) {
           const why = sc.attachments.check(attachmentIds);
@@ -328,14 +350,19 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
           // the check in front of `gh` does not pass for it, and what it grants is still what stood when it came in
           await sc.tasks.checkSend(String(req.params.id));
           const source = await sc.grantSource(req, srv, from);
+          const task = sc.db.getTask(String(req.params.id));
+          const heads = task && !from && source.via === "screen" ? await sc.taskGrantHeads(task, parsed.data.text) : {};
+          // what the screen showed: a permission for another head, or for a PR it did not show, sends and records nothing.
+          // A screen request that says nothing has shown nothing
+          const seen = !from && source.via === "screen" ? (seenHeads ?? []) : undefined;
+          const changed = seen ? checkSeenHeads(seen, heads) : null;
+          if (changed) return sc.json(changed, 409);
           // the person's reply from the screen is the signal a login may show its code on (a reply that names a sending Task is not one: it only hands on the signal its sender holds, below)
           if (source.via === "screen") sc.deviceAuths.arm(String(req.params.id));
-          const task = sc.db.getTask(String(req.params.id));
           const relayed = from && task ? await sc.relayedGrants(from, task, parsed.data.text) : null;
           if (relayed && "refused" in relayed) return sc.bad(relayed.refused, 409);
           const text = from ? `（Task ${from} からの返信）${relayed ? `（マージの許可は、利用者が Task ${from} の会話で出した記録とアプリが照合しました）` : ""}\n\n${parsed.data.text}` : parsed.data.text;
-          const heads = task && !from && source.via === "screen" ? await sc.taskGrantHeads(task, parsed.data.text) : {};
-          const noted = relayed ? relayed.record : sc.grantRecorder(String(req.params.id), parsed.data.text, { ...source, heads });
+          const noted = relayed ? relayed.record : sc.grantRecorder(String(req.params.id), parsed.data.text, { ...source, heads, ...(seen ? { shown: shownGrantHeads(seen) } : {}) });
           // the sender's signal goes on with its words, for the time it has left
           const record = from
             ? () => {
@@ -393,15 +420,23 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         if (!sc.db.getTask(String(req.params.id))) return sc.bad("not found", 404);
         const away = sc.ranElsewhere(String(req.params.id)) ?? ofConductor(String(req.params.id));
         if (away) return away;
-        const parsed = SendTaskInput.pick({ text: true }).safeParse(await req.json().catch(() => ({})));
+        const parsed = SendTaskInput.pick({ text: true, seenHeads: true }).safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
         const source = await sc.grantSource(req, srv);
         try {
+          const id = String(req.params.id);
+          const screen = source.via === "screen";
+          // as a reply: the heads are read, checked against what the screen showed, and the grant taken before the resume
+          const heads = screen ? await sc.taskGrantHeads(sc.db.getTask(id)!, parsed.data.text) : {};
+          const seen = screen ? (parsed.data.seenHeads ?? []) : undefined;
+          const changed = seen ? checkSeenHeads(seen, heads) : null;
+          if (changed) return sc.json(changed, 409);
+          const record = sc.grantRecorder(id, parsed.data.text, { ...source, heads, ...(seen ? { shown: shownGrantHeads(seen) } : {}) });
           // the person's 今すぐ再開 from the screen is a signal as a reply is (the automatic resume does not come through here)
           if (source.via === "screen") sc.deviceAuths.arm(String(req.params.id));
           const resumed = await sc.resumer.resumeNow(String(req.params.id), parsed.data.text);
           // a note is words to the task as a reply is: a grant in it is recorded the same way (the screen's, or a bare call's)
-          await sc.noteMergeGrant(resumed.id, parsed.data.text, source);
+          record();
           return sc.json(resumed);
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e), 409);

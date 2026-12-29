@@ -54,3 +54,7 @@ export type ExecutionMode = z.infer<typeof ExecutionMode>;
  */
 export const BacklogAction = z.enum(["to-pbi", "to-tasks", "complete", "check", "close", "direct"]);
 export type BacklogAction = z.infer<typeof BacklogAction>;
+
+/** A PR a permission sentence on a question names, with the head the question shows for it; null = not read. A change kept here has the repository `local:<workspace id>`. */
+export const GrantHead = z.object({ repo: z.string().max(500), pr: z.number().int().positive(), head: z.string().max(40).nullable() });
+export type GrantHead = z.infer<typeof GrantHead>;

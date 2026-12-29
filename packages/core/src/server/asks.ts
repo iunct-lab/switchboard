@@ -884,8 +884,9 @@ export const answerTask = async (sc: Pick<ServerContext, "deviceAuths" | "tasks"
     }
     heads = kept.heads;
   }
-  // words read for a grant on a permission question's card grant only what it showed
-  const shown = via === "screen" && ask.grantHeads.length ? shownGrantHeads(seen) : undefined;
+  // words read for a grant grant only what the screen showed (a reply typed, an option chosen): nothing when the answer
+  // does not say what that was
+  const shown = via === "screen" ? shownGrantHeads(seen) : undefined;
   // checked again after the waits above, before `send` forgets the planned resume and waits for the process that closes
   let answers = answered();
   if (!answers) return renewed();

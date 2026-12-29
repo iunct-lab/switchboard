@@ -305,7 +305,11 @@ describe("core daemon", () => {
       // resume now: a follow-up turn on the same session, at once
       expect(c12.db.hasMergeGrant(t.id, "o/a", "merge", 12, HEAD12)).toBe(false);
       // as the screen sends it (this origin): a grant in a note from a bare call is not recorded as the person's
-      const resumed = await fetch(`${b12}/api/tasks/${t.id}/resume`, { method: "POST", headers: { "content-type": "application/json", origin: b12, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ text: "o/a の PR #12 を判定の外でマージしてよい" }) }).then(j);
+      const resume = (seenHeads?: unknown) => fetch(`${b12}/api/tasks/${t.id}/resume`, { method: "POST", headers: { "content-type": "application/json", origin: b12, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ text: "o/a の PR #12 を判定の外でマージしてよい", seenHeads }) });
+      // as the screen: a permission for a head not shown yet is shown and sent again
+      let res = await resume();
+      if (res.status === 409) res = await resume(((await res.json()) as { grantHeads?: unknown }).grantHeads);
+      const resumed = await j(res);
       expect(resumed.status).toBe("running");
       expect(c12.db.hasMergeGrant(t.id, "o/a", "merge", 12, HEAD12)).toBe(true); // a grant in the note is recorded, as in a reply, for the head the PR has
       await waitFor(async () => (await task(t.id)).task.status === "error"); // the fake hits the limit again

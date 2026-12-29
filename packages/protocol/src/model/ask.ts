@@ -5,6 +5,7 @@ import { AskAnswer, AskAnswerKind } from "./answer.ts";
 import { Artifact } from "./artifact.ts";
 import { Backlog } from "./backlog.ts";
 import { AnswerPolicy, AskPolicy, PolicyInput, PolicySubject } from "./policy.ts";
+import { GrantHead } from "./shared.ts";
 import { DeviceAuthView } from "./task.ts";
 import { WaitKind } from "./waits.ts";
 
@@ -75,10 +76,6 @@ export const StallRow = z.object({
   askId: z.string().nullable(),
 });
 export type StallRow = z.infer<typeof StallRow>;
-
-/** A PR a permission sentence on a question names, with the head the question shows for it; null = not read. A change kept here has the repository `local:<workspace id>`. */
-export const GrantHead = z.object({ repo: z.string().max(500), pr: z.number().int().positive(), head: z.string().max(40).nullable() });
-export type GrantHead = z.infer<typeof GrantHead>;
 
 export const Ask = z.object({
   id: z.string(),

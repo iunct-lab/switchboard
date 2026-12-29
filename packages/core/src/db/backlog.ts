@@ -431,8 +431,8 @@ export class BacklogQueries extends WorkspaceQueries {
 
   /**
    * Records what came of sending an operation, in one transaction. `record` = what the service now has for its
-   * target: stored as `remote` and `base` (a `local:<uuid>` record takes the service's id `externalId`, and the
-   * operations that name it follow), and `local` is the operations still to send applied to it (none = null).
+   * target: stored as `remote` and `base` (a `local:<uuid>` record takes the service's id `externalId`, keeping its own as
+   * `firstId`, and the operations that name it follow), and `local` is the operations still to send applied to it (none = null).
    * `follow` = operations queued after it (what a `create` sends next: its Project item, parent).
    */
   setBacklogOperationResult(
@@ -452,9 +452,11 @@ export class BacklogQueries extends WorkspaceQueries {
         const to = result.record.externalId;
         if (to !== op.target) {
           // an import may have stored the service's record first: that one stays, the local one goes
-          if (this.getBacklogRecord({ ...op, objectKind: op.targetKind, externalId: to }))
+          if (this.getBacklogRecord({ ...op, objectKind: op.targetKind, externalId: to })) {
+            const first = this.getBacklogRecord({ ...op, objectKind: op.targetKind, externalId: op.target });
+            if (first) this.sqlite.query("UPDATE backlog_records SET first_id = ? WHERE service = ? AND host = ? AND repository = ? AND object_kind = ? AND external_id = ?").run(first.firstId ?? first.externalId, ...key, op.targetKind, to);
             this.sqlite.query("DELETE FROM backlog_records WHERE service = ? AND host = ? AND repository = ? AND object_kind = ? AND external_id = ?").run(...key, op.targetKind, op.target);
-          else this.sqlite.query("UPDATE backlog_records SET external_id = ? WHERE service = ? AND host = ? AND repository = ? AND object_kind = ? AND external_id = ?").run(to, ...key, op.targetKind, op.target);
+          } else this.sqlite.query("UPDATE backlog_records SET external_id = ?, first_id = COALESCE(first_id, external_id) WHERE service = ? AND host = ? AND repository = ? AND object_kind = ? AND external_id = ?").run(to, ...key, op.targetKind, op.target);
           this.sqlite.query("UPDATE backlog_operations SET target = ? WHERE service = ? AND host = ? AND repository = ? AND target_kind = ? AND target = ?").run(to, ...key, op.targetKind, op.target);
           if (op.targetKind === "issue") this.sqlite.query("UPDATE backlog_operations SET issue = ? WHERE service = ? AND host = ? AND repository = ? AND issue = ?").run(to, ...key, op.target);
         }
@@ -715,7 +717,7 @@ function rowToBacklogRecord(r: any): BacklogRecord {
   const json = (v: string | null) => (v === null ? null : JSON.parse(v));
   return {
     service: r.service, host: r.host, repository: r.repository, objectKind: r.object_kind, externalId: r.external_id,
-    remote: json(r.remote), base: json(r.base), local: json(r.local), fetchedAt: r.fetched_at, fetchState: r.fetch_state,
+    remote: json(r.remote), base: json(r.base), local: json(r.local), fetchedAt: r.fetched_at, fetchState: r.fetch_state, ...(r.first_id ? { firstId: r.first_id } : {}),
   } as BacklogRecord;
 }
 

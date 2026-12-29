@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { REPLY_QUEUED, type AgentEvent, type EventEnvelope } from "@switchboard/protocol";
+import { CONSENT_SAID, GRANT_SAID, REPLY_QUEUED, type AgentEvent, type EventEnvelope } from "@switchboard/protocol";
 import { firstInstruction, foldTranscript, itemText, spanText, transcriptMarkdown, turnReply } from "./transcript.ts";
 
 const env = (evs: AgentEvent[]): EventEnvelope[] => evs.map((ev, i) => ({ taskId: "t", seq: i + 1, ts: i, ev }));
@@ -247,4 +247,10 @@ describe("times", () => {
     expect(spanText(400)).toBe("<1 秒");
     expect(spanText(65000)).toBe("1 分 5 秒");
   });
+});
+
+test("the lines about a permission in a reply stay in the conversation; another status line does not", () => {
+  const said = [`${GRANT_SAID}: PR #41 をマージ（head 2222222）`, ...Object.values(CONSENT_SAID).map((s) => `${s}: PR #41 をマージ`)];
+  const events = [...said, "応答を待っています"].map((text, i) => ({ seq: i + 1, ts: i, taskId: "t", ev: { t: "status", text } as const }));
+  expect(foldTranscript(events).items.map((it) => (it.kind === "note" ? it.text : it.kind))).toEqual(said);
 });

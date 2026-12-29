@@ -27,6 +27,11 @@ export const task = msgs({
   presetReplySending: { ja: "「{text}」を送ります…", en: "Sending \"{text}\"…" },
   presetReplyUndo: { ja: "取り消す", en: "Cancel" },
 
+  // GrantHeads.tsx: what a reply's permission would be for
+  grantHeadsLead: { ja: "この返信が許可になるなら、付く先:", en: "If this reply gives a permission, it is for:" },
+  grantHeadsPushed: { ja: "{error}。まだ送っていません。確かめて、もう一度送ってください", en: "{error} — not sent yet. Check it and send again" },
+  grantHeadsUnshown: { ja: "まだ送っていません。{error}", en: "Not sent yet. {error}" },
+
   // Fork: a Task branched from a finished turn
   forkHere: { ja: "ここから分岐", en: "Fork from here" },
   forkTitle: { ja: "このターンまでの会話を引き継いだ新しい Task を作ります。この Task は変わりません。ファイルは同じ作業ツリーです", en: "Makes a new Task that continues the conversation up to this turn. This Task does not change. The files are the same working tree" },

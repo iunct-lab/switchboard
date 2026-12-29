@@ -92,6 +92,7 @@ export type BacklogPullRequestData = z.infer<typeof BacklogPullRequestData>;
  * One stored record. `externalId` = the service's id of the object (a node id). `remote` = what the service last
  * answered, `base` = the value both sides agreed on at the last sync, `local` = an edit not sent yet (null = none);
  * null `remote` / `base` = never read. `fetchedAt` = when `remote` was read (ms).
+ * `firstId` = the id it had first, of one made here whose id the service then changed: the same object whatever its number.
  */
 const record = <K extends BacklogObjectKind, D extends z.ZodTypeAny>(kind: K, data: D) =>
   BacklogRepositoryKey.extend({
@@ -102,6 +103,7 @@ const record = <K extends BacklogObjectKind, D extends z.ZodTypeAny>(kind: K, da
     local: data.nullable(),
     fetchedAt: z.number().nullable(),
     fetchState: BacklogFetchState,
+    firstId: z.string().optional(),
   });
 export const BacklogRecord = z.discriminatedUnion("objectKind", [record("issue", BacklogIssueData), record("comment", BacklogCommentData), record("project-item", BacklogProjectItemData), record("pull-request", BacklogPullRequestData)]);
 export type BacklogRecord = z.infer<typeof BacklogRecord>;

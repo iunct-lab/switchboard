@@ -96,7 +96,7 @@ function answerRoute(taskId: string) {
     basisLine: () => "",
     taskGrantHeads: async () => ({}),
     deviceAuths: { arm: () => undefined },
-    grantRecorder: (id: string, text: string, from: any) => grantRecorder({ db, originRepoOf: () => "o/r" } as any, id, text, from),
+    grantRecorder: (id: string, text: string, from: any) => grantRecorder({ db, tasks, originRepoOf: () => "o/r" } as any, id, text, from),
   };
   sc.failed = (id: string) => failed(sc, id);
   sc.nowOf = (r: any) => nowOf(sc, r);

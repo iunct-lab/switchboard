@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isWorkingStatus, type RunnerInfo, type TaskStopMark, DeviceAuthView, EventEnvelope, Task, StoredOutcome, TaskDiffFile, TaskSummary, TeleportProgress } from "@switchboard/protocol";
+import { isWorkingStatus, type RunnerInfo, type TaskStopMark, DeviceAuthView, EventEnvelope, GrantHead, Task, StoredOutcome, TaskDiffFile, TaskSummary, TeleportProgress } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
-import { OLDER_PAGE, type TaskDetail } from "../api/tasks.ts";
+import { grantHeadsChanged, OLDER_PAGE, type TaskDetail } from "../api/tasks.ts";
 import { journeyCancel, journeyEnd, journeyStart } from "../perf.ts";
 import { eventsArchiveNotice } from "../events-archive.ts";
 import { foldTranscript, itemText, spanText, toolInputText, toolResultText, transcriptMarkdown, turnReply, type Item, type PermissionAsk } from "../transcript.ts";
@@ -20,6 +20,7 @@ import { AttachButton, AttachmentBar, AttachmentGallery, useAttachments, useDrop
 import { PresetPicker } from "./PresetPicker.tsx";
 import { SlashPicker } from "./SlashPicker.tsx";
 import { PresetReplies } from "./PresetReplies.tsx";
+import { ReplyGrantHeads, useReplyGrantHeads, useSaidLines } from "./GrantHeads.tsx";
 import { repliesFor } from "../presetReplies.ts";
 import { jstDateTime, jstTime } from "../time.ts";
 import { titleToSave } from "../taskTitle.ts";
@@ -53,7 +54,7 @@ export function TaskView(props: {
   /** The last stop of this Task from `/api/tasks/stops` (App reads it once for Home and the Rail): its `replies` are the one-press buttons. */
   stopMark?: TaskStopMark | null;
   /** Resolves once the daemon took the turn; rejects (after showing the error) otherwise — the composer keeps its text and chips then. */
-  onSend: (text: string, attachmentIds?: string[]) => Promise<void>;
+  onSend: (text: string, attachmentIds?: string[], seenHeads?: GrantHead[]) => Promise<void>;
   onPermission: (id: string, decision: "allow" | "deny") => void;
   onError: (msg: string) => void;
   shadowTask?: TaskSummary;
@@ -167,6 +168,10 @@ export function TaskView(props: {
     fromBottom.current = null;
   }, [firstSeq]);
 
+  // the PRs a reply's permission could be for: read when the Task is opened and when a reply of its ends, not while it works
+  const lastEnd = useMemo(() => props.detail?.events.filter((e) => e.ev.t === "session.end").at(-1)?.seq ?? 0, [props.detail?.events]);
+  const grant = useReplyGrantHeads(props.task.id, !cloud && readOnly === null && props.detail && !isWorkingStatus(props.task.status) ? lastEnd : null);
+
   // `send` ends once a session.end newer than the send is drawn; null = no send being timed
   const sentAfter = useRef<number | null>(null);
   useEffect(() => {
@@ -184,12 +189,14 @@ export function TaskView(props: {
     sentAfter.current = Math.max(0, ...(props.detail?.events ?? []).map((e) => e.seq));
     setSending(true);
     try {
-      await props.onSend(body, attach.ids.length ? attach.ids : undefined);
+      await props.onSend(body, attach.ids.length ? attach.ids : undefined, grant.seen());
+      grant.sent();
       setText("");
       attach.clear();
     } catch (e) {
       sentAfter.current = null;
       journeyCancel("send");
+      grant.refused(e);
       // The daemon refused: text and chips stay for a retry. Ids it says were already sent (a turn that failed after
       // taking the files) are dropped — they are in the transcript now and cannot go again.
       const msg = String((e as Error).message ?? e);
@@ -223,6 +230,7 @@ export function TaskView(props: {
   };
   const hold = props.detail?.pbiHold ?? null;
   const first = firstTab(props.task, hold);
+  const saidState = useSaidLines();
   const [tab, setTab] = useState<"now" | "chat" | "overview" | "diff" | "terminal" | "artifacts">(first);
   // The user chose a tab of this Task: the first tab is not moved under them when the detail arrives
   const [picked, setPicked] = useState(false);
@@ -467,7 +475,7 @@ export function TaskView(props: {
         </div>
       )}
 
-      {first === "now" && <TaskNow task={props.task} stops={props.detail?.stopSummary ?? []} stopMark={props.stopMark} hidden={tab !== "now"} onError={props.onError} onChoices={setTaskChoices} onOpenTask={props.onOpenTask} />}
+      {first === "now" && <TaskNow task={props.task} saidState={saidState} stops={props.detail?.stopSummary ?? []} stopMark={props.stopMark} hidden={tab !== "now"} onError={props.onError} onChoices={setTaskChoices} onOpenTask={props.onOpenTask} />}
 
       {!cloud && overviewOpened && <TaskOverview task={props.task} hidden={tab !== "overview"} />}
 
@@ -516,9 +524,9 @@ export function TaskView(props: {
       <CreatedIssues rows={props.detail?.createdRows ?? []} onStarted={props.onStarted} onOpenTask={(id) => props.onOpenTask?.(id)} onError={props.onError} />
       {props.detail?.stopSummary && props.detail.stopSummary.length > 0 && <Stops stops={props.detail.stopSummary} issue={props.task.id} />}
       {!cloud && <DeviceAuth auth={props.deviceAuth} onError={props.onError} />}
-      {!cloud && <TaskAsks task={props.task} stops={props.detail?.stopSummary ?? []} pick={taskAsks} hidden={tab === "now"} onError={props.onError} onChoices={setTaskChoices} />}
+      {!cloud && <TaskAsks task={props.task} saidState={saidState} stops={props.detail?.stopSummary ?? []} pick={taskAsks} hidden={tab === "now"} onError={props.onError} onChoices={setTaskChoices} />}
       {/* onSend shows its own error, so the buttons do not show it a second time */}
-      {!cloud && <PresetReplies taskId={props.task.id} replies={repliesFor(props.task.status, props.stopMark, taskChoices ?? true)} onSend={(text) => props.onSend(text).catch(() => undefined)} onError={props.onError} />}
+      {!cloud && <PresetReplies taskId={props.task.id} replies={repliesFor(props.task.status, props.stopMark, taskChoices ?? true)} onSend={(text, seenHeads) => props.onSend(text, undefined, seenHeads).catch((e) => { if (grantHeadsChanged(e)) throw e; })} onError={props.onError} />}
       {/* on 「いま」 an approval is answered with the 判断待ち screen's card there, not with a second control */}
       {tab !== "now" && transcript.pending.map((p) => {
         return (
@@ -552,6 +560,7 @@ export function TaskView(props: {
           <button disabled={budgetChoosing} onClick={cutNewTask} title={t(m.budgetCutTitle)}>{t(m.budgetCut)}</button>
         </div>
       )}
+      {!cloud && <ReplyGrantHeads state={grant} />}
       {!cloud && <div className="composer" data-keyboard-area>
         <div className={`dropzone ${drop.dropping ? "dropping" : ""}`} {...drop.handlers}>
           <PresetPicker scene="task" taskId={props.task.id} workspaceId={props.task.workspaceId} text={text} onText={(s) => setText(s)} onError={props.onError}>

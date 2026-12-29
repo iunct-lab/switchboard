@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 const ending: RunnerAdapter = {
-  id: "claude", detect: async () => ({ available: true }),
+  id: "claude", permissionModes: ["auto", "plan"].map((value) => ({ value, label: value, description: value })), defaultPermissionMode: "auto", detect: async () => ({ available: true }),
   start(_opts, emit) {
     queueMicrotask(() => emit({ t: "session.end", status: "ok" }));
     return { send() {}, respondPermission() {}, async abort() {}, async close() {}, exited: new Promise(() => {}) };
@@ -40,7 +40,7 @@ function github(numbers: number[]) {
     fieldValues: { totalCount: Object.keys(it.fields).length, nodes: Object.entries(it.fields).map(([name, v]) => (typeof v === "number" ? { number: v, field: { name } } : { name: v, field: { name } })) },
   }));
   const raw = (i: Issue) => ({
-    id: i.node_id, number: i.number, title: i.title, url: `https://github.com/acme/app/issues/${i.number}`, state: i.state, body: i.body, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", milestone: null,
+    id: i.node_id, number: i.number, title: i.title, url: `https://github.com/acme/app/issues/${i.number}`, state: i.state, body: i.body, createdAt: "2026-10-01T00:00:00Z", updatedAt: i.closedAt ?? "2026-10-01T00:00:00Z", closedAt: i.closedAt ?? null, milestone: null,
     parent: i.parent ? { number: i.parent } : null, labels: { totalCount: i.labels.length, nodes: i.labels.map((name) => ({ name })) },
     subIssues: { totalCount: 0, nodes: [...g.issues.values()].filter((c) => c.parent === i.number).map((c) => ({ number: c.number })) },
     comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: i.comments.map((c) => ({ id: c.node_id, body: c.body, createdAt: c.created_at })) },
@@ -65,10 +65,10 @@ function github(numbers: number[]) {
   return { ...g, gh, down };
 }
 
-async function boot(gh: GhRunner) {
+async function boot(gh: GhRunner, afterCheckMs?: number) {
   home = mkdtempSync(join(tmpdir(), "sb-backlog-enable-"));
   const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(home, "knowledge"), SWITCHBOARD_CLAUDE_PROJECTS: join(home, "history"), SWITCHBOARD_HISTORY_POLL_MS: "0" });
-  core = await startServer(cfg, [ending], { port: 0, selfdevChecks: false, dryRunRestart: true, gh });
+  core = await startServer(cfg, [ending], { port: 0, selfdevChecks: false, dryRunRestart: true, gh, afterCheckMs });
   const base = `http://127.0.0.1:${core.server.port}`;
   const send = async (method: string, path: string, body?: object) => {
     const r = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -362,3 +362,65 @@ test("an Issue made here and not on GitHub yet is not asked of GitHub by its num
   expect((await view(ws, 2)).issue.title).toBe("PBI: b");
   expect(core!.db.listBacklogRecords(sourceOf(ws), "issue").filter((r) => r.externalId.startsWith("sb:")).map((r) => r.fetchState)).toEqual(["fetched"]);
 });
+
+test("the reports of ended PBIs across turning the sync on: each end once, none of those that had ended before the first look", async () => {
+  // its numbers go on past those given here: of two Issues with one number the app shows GitHub's
+  const g = github([1, 100]);
+  // GitHub's own times: an Issue made or closed now is dated now
+  const gh: GhRunner = async (args, cwd) => {
+    const r = await g.gh(args, cwd);
+    for (const i of g.issues.values()) if (i.state === "CLOSED") i.closedAt ??= new Date().toISOString();
+    return { ...r, stdout: r.stdout.replaceAll("2026-10-08T00:00:00Z", new Date().toISOString()) };
+  };
+  const LOOK = 25;
+  const { send, settled, dir } = await boot(gh, LOOK);
+  const looks = () => Bun.sleep(LOOK * 4);
+  const looked = async (id: string) => { while (!Object.keys(core!.db.getSetting<Record<string, unknown>>("conductor.reportSince", {})).some((k) => k.endsWith(`/${id}`))) await Bun.sleep(5); };
+  const titles = () => { const own = core!.db.conductorTask(); return own ? core!.db.conductReports(own.id).map((r) => r.pbi.title) : []; };
+  const make = async (ws: Workspace, title: string, type: string, parent?: number) => (await send("POST", "/api/backlog", { workspaceId: ws.id, title, body: "", labels: [`type:${type}`], ...(parent ? { parent } : {}) })).body.number as number;
+  const close = async (ws: Workspace, ...ns: number[]) => { for (const n of ns) expect((await send("PATCH", `/api/backlog/${n}`, { workspaceId: ws.id, state: "CLOSED" })).status).toBe(202); };
+  const ended = async (ws: Workspace, title: string) => { const pbi = await make(ws, `PBI: ${title}`, "pbi"); await close(ws, await make(ws, "Task: t", "task", pbi), pbi); };
+
+  const ws = (await send("POST", "/api/workspaces", { path: dir("local"), backlog: "switchboard" })).body as Workspace;
+  await looked(ws.id);
+  // one that had ended before the first look: the look is made to be the first again
+  await ended(ws, "昔");
+  await looks();
+  core!.db.sqlite.query("DELETE FROM events WHERE task_id = ?").run(core!.db.conductorTask()!.id);
+  core!.db.setSetting("conductor.reportSince", {});
+  await looked(ws.id);
+  await ended(ws, "前");
+  await looks();
+  expect(titles()).toEqual(["前"]);
+
+  // GitHub refuses one Issue: the turning on stays under way, and what ends meanwhile is reported
+  g.fail.push({ match: (a) => a.includes("title=PBI: 残る"), status: 422 });
+  const left = await make(ws, "PBI: 残る", "pbi");
+  expect((await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "github" })).status).toBe(202);
+  await settled(ws, (s) => s.enabling?.done === 4);
+  await looks();
+  await close(ws, left);
+  await looks();
+  expect(titles()).toEqual(["前", "残る"]);
+  await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "github" });
+  await settled(ws);
+  await looks();
+  expect(titles()).toEqual(["前", "残る"]);
+
+  // off, and on again before the next look: the same Issues with new numbers and new times
+  await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "switchboard" });
+  await ended(ws, "無効の間");
+  await looks();
+  expect(titles()).toEqual(["前", "残る", "無効の間"]);
+  expect((await send("PATCH", `/api/workspaces/${ws.id}`, { backlog: "github" })).status).toBe(202);
+  await settled(ws);
+  await looks();
+  expect(titles()).toEqual(["前", "残る", "無効の間"]);
+
+  // another checkout reads the same repository; the one it was all made in goes away
+  await send("POST", "/api/workspaces", { path: dir("other"), backlog: "github" });
+  await looks();
+  expect((await send("DELETE", `/api/workspaces/${ws.id}`)).status).toBeLessThan(300);
+  await looks();
+  expect(titles()).toEqual(["前", "残る", "無効の間"]);
+}, 20_000);

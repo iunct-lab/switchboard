@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS perf_samples (
 CREATE INDEX IF NOT EXISTS perf_samples_ts ON perf_samples (ts);
 CREATE TABLE IF NOT EXISTS backlog_records (
   service TEXT NOT NULL, host TEXT NOT NULL, repository TEXT NOT NULL, object_kind TEXT NOT NULL, external_id TEXT NOT NULL,
-  remote TEXT, base TEXT, local TEXT, fetched_at INTEGER, fetch_state TEXT NOT NULL,
+  remote TEXT, base TEXT, local TEXT, fetched_at INTEGER, fetch_state TEXT NOT NULL, first_id TEXT,
   PRIMARY KEY (service, host, repository, object_kind, external_id)
 );
 CREATE TABLE IF NOT EXISTS backlog_repositories (

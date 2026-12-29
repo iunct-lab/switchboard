@@ -8,6 +8,7 @@ import { task as m } from "../i18n/task.ts";
 import { OverviewReader, refreshOutcome, unchangedMessage } from "../taskOverview.ts";
 import { askJobRows, chainRows, holdingRows, nowRows, oddWaits, pbiHoldRows, type ChainBlock, type ChainRow } from "../taskNow.ts";
 import { TaskAsks } from "./TaskAsks.tsx";
+import type { useSaidLines } from "./GrantHeads.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
 
 /** One step's open button: a Task of the app opens on its own screen, a page outside in a new tab; none when the step opens nowhere. */
@@ -38,7 +39,7 @@ function ChainList(props: { c: ChainBlock; onOpenTask?: (id: string) => void }) 
  * screen's own cards), the state, and the summary's conclusion, what is done and what comes next with who wrote it and
  * how far the record has gone since. Only the questions and the state are the app's; the sentences are the summary's.
  */
-export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: TaskStopMark | null; hidden: boolean; onError: (msg: string) => void; onChoices?: (has: boolean | null) => void; onOpenTask?: (id: string) => void }) {
+export function TaskNow(props: { task: Task; saidState: ReturnType<typeof useSaidLines>; stops: StopSummary[]; stopMark?: TaskStopMark | null; hidden: boolean; onError: (msg: string) => void; onChoices?: (has: boolean | null) => void; onOpenTask?: (id: string) => void }) {
   const [o, setO] = useState<TaskOverview | null>(null);
   const [tick, setTick] = useState(0);
   const [asks, setAsks] = useState<Ask[]>([]);
@@ -98,7 +99,7 @@ export function TaskNow(props: { task: Task; stops: StopSummary[]; stopMark?: Ta
   return (
     <div className="task-now" hidden={props.hidden}>
       {/* the shown one of the two tells the screen whether its one-press replies stand beside a question's choices */}
-      <TaskAsks task={props.task} stops={props.stops} pick={nowAsks} always hidden={props.hidden} onError={props.onError} onChoices={props.onChoices} onRead={setAsks} />
+      <TaskAsks task={props.task} saidState={props.saidState} stops={props.stops} pick={nowAsks} always hidden={props.hidden} onError={props.onError} onChoices={props.onChoices} onRead={setAsks} />
       {nowAsks(asks, props.task.id).map((a) => {
         const rows = askJobRows(a, o?.jobs ?? [], now);
         return rows.length > 0 && (

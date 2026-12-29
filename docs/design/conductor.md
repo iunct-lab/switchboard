@@ -10,9 +10,15 @@ It remembers through the app's records, not through its context. Each turn is gi
 
 ## The app carries out the operations
 
-The conductor runs in the runner's read-only mode, in an empty folder of its own. To answer a question, file a request, start a Task or tell a Task at work, it writes a `switchboard-conduct` fence in its reply, and the app carries the fence out after the turn. The same path works with every runner that has a read-only mode, and the app can check each operation before it happens: the turn started from a message the person sent from the screen, the question is open and may be answered by words, and the operation grants nothing. The result is written into the conversation by the app, so what was done does not rest on what the model says it did.
+The conductor runs in the runner's read-only mode, in an empty folder of its own. To answer a question, file a request, start a Task or tell a Task, it writes a `switchboard-conduct` fence in its reply, and the app carries the fence out after the turn. The same path works with every runner that has a read-only mode, and the app can check each operation before it happens: the turn started from a message the person sent from the screen, the question is open and may be answered by words, and the operation grants nothing. The result is written into the conversation by the app, so what was done does not rest on what the model says it did.
 
 Read-only is the runner's mode, not a sandbox. What the runner runs without asking is the runner's decision (it has run a `curl` that only reads the app's own API), and the app denies every ask it makes.
+
+## A Task named by its id
+
+The person pastes the id of a Task or of a session and expects the conductor to know which Task it is. The app looks it up and writes the Task into the state; the conductor is given no command to look it up with. What a runner runs without asking differs between the read-only modes of the runners, so a command would work with some and not with others, and every question would take one more round trip.
+
+What is told may go to a finished Task. The Task a person names is usually one that has finished, and a reply typed on its screen goes on with its conversation, so the conductor's words do the same. They carry the mark of words that are not the person's there too: they answer none of its stops and permit nothing.
 
 ## Words do not permit a merge
 

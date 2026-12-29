@@ -34,6 +34,15 @@ const QUEUED_SQL = "(status = 'idle' AND queued_at IS NOT NULL)";
  */
 const activeStage = (purpose: "dedupe" | "slot") => `(${workingSql(purpose)} OR ${QUEUED_SQL} OR judging_at IS NOT NULL OR id IN (SELECT task_id FROM jobs WHERE status = 'running'))`;
 
+/**
+ * The `session.start` rows that name one of `n` runner session ids, for the ids no `tasks` row holds any more. The WHERE has the
+ * events_session index's condition word for word, so the query reads that partial index (the test reads this query's plan).
+ */
+export const sessionStartTasksSql = (n: number): string =>
+  `SELECT DISTINCT task_id AS taskId, json_extract(json, '$.runnerSessionId') AS sessionId FROM events INDEXED BY events_session
+   WHERE substr(json, 1, 16) IN ('{"t":"session.st', '{"t":"session.en') AND substr(json, 1, 16) = '{"t":"session.st'
+     AND json_extract(json, '$.runnerSessionId') IN (${Array(n).fill("?").join(",")})`;
+
 /** Task rows: reads, the run queue, stage Tasks, waits, the diff copy. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */
 export class TaskQueries extends GrantQueries {
   /* ---------- tasks ---------- */
@@ -71,7 +80,7 @@ export class TaskQueries extends GrantQueries {
     return r ? rowToTask(r) : null;
   }
 
-  /** The conductor's Task of this machine; null = the person has not written to the conductor yet. */
+  /** The conductor's Task of this machine; null = nobody has written to it and nothing was reported in it yet. */
   conductorTask(): Task | null {
     const r = this.sqlite.query("SELECT * FROM tasks WHERE origin = 'conductor' AND machine IS NULL ORDER BY created_at LIMIT 1").get();
     return r ? rowToTask(r) : null;
@@ -355,6 +364,30 @@ export class TaskQueries extends GrantQueries {
   /** Tasks of a runner session, earliest first (Switchboard tasks record theirs from session.start; imported ones at creation). */
   listTasksBySession(runner: RunnerId, sessionId: string): Task[] {
     return this.sqlite.query("SELECT * FROM tasks WHERE runner = ? AND runner_session_id = ? ORDER BY created_at").all(runner, sessionId).map(rowToTask);
+  }
+
+  /**
+   * The Tasks of each runner or Cloud session id, whatever the runner; an id that names none has no entry. An id is looked for in
+   * the Tasks' own session id, then their Cloud session, then every `session.start` (an id a Task had before its session was
+   * replaced), and takes the Tasks of the first of these that has any.
+   */
+  tasksOfSessionIds(sessionIds: string[]): Map<string, Task[]> {
+    const found = new Map<string, Task[]>();
+    const missing = () => sessionIds.filter((id) => !found.has(id));
+    const add = (id: string, task: Task) => void found.set(id, [...(found.get(id) ?? []), task]);
+    for (const column of ["runner_session_id", "json_extract(cloud_session, '$.id')"]) {
+      const ids = missing();
+      if (!ids.length) return found;
+      const rows = this.sqlite.query(`SELECT *, ${column} AS matched FROM tasks WHERE ${column} IN (${ids.map(() => "?").join(",")}) ORDER BY created_at, id`).all(...ids) as Array<{ matched: string }>;
+      for (const r of rows) add(r.matched, rowToTask(r));
+    }
+    const ids = missing();
+    if (!ids.length) return found;
+    for (const r of this.sqlite.query(sessionStartTasksSql(ids.length)).all(...ids) as Array<{ taskId: string; sessionId: string }>) {
+      const task = this.getTask(r.taskId);
+      if (task) add(r.sessionId, task);
+    }
+    return found;
   }
 
   /**

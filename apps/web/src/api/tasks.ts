@@ -1,4 +1,4 @@
-import type { Artifact, Attachment, CheckRun, CloudPreparation, CreatedIssue, CreatedIssueRow, CreateTaskInput, DeviceAuthView, EventEnvelope, Footprint, HumanAnswers, HistorySession, Queue, RoutingSuggestion, StagedChange, StopSummary, SuggestInput, Task, TaskDiffFile, TaskEvals, TaskOutcome, TaskListItem, TaskOverview, TaskStopMark, TeleportProgress } from "@switchboard/protocol";
+import type { Artifact, Attachment, CheckRun, CloudPreparation, CreatedIssue, CreatedIssueRow, CreateTaskInput, DeviceAuthView, EventEnvelope, Footprint, GrantHead, GrantHeadsChanged, HumanAnswers, HistorySession, Queue, RoutingSuggestion, StagedChange, StopSummary, SuggestInput, Task, TaskDiffFile, TaskEvals, TaskGrantHeads, TaskOutcome, TaskListItem, TaskOverview, TaskStopMark, TeleportProgress } from "@switchboard/protocol";
 import type { EventsArchive } from "../events-archive.ts";
 import { req } from "./request.ts";
 
@@ -35,6 +35,12 @@ export interface TaskDetail {
 /** Events per 「以前の会話を読む」; the daemon sends the last 200 when a Task is opened. */
 export const OLDER_PAGE = 200;
 
+/** The 409 of a send or a resume whose permission is for a head the screen did not show; null = another failure. */
+export function grantHeadsChanged(e: unknown): GrantHeadsChanged | null {
+  const x = e as { status?: number; body?: Partial<GrantHeadsChanged> } | null;
+  return x?.status === 409 && Array.isArray(x.body?.grantHeads) && Array.isArray(x.body.changes) ? (x.body as GrantHeadsChanged) : null;
+}
+
 /** The calls of this group; `api` (index.ts) holds every group's. */
 /** What `/api/tasks/suggest` returns besides a recommendation; without a usable runner the response is only this. */
 type SuggestExtra = { source: string; problems: string[]; cloudPreparation?: CloudPreparation };
@@ -63,7 +69,11 @@ export const tasksApi = {
   renameTask: (id: string, title: string) => req<Task>(`/api/tasks/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   createTask: (input: CreateTaskInput) => req<Task>("/api/tasks", { method: "POST", body: JSON.stringify(input) }),
   suggest: (input: SuggestInput) => req<(RoutingSuggestion & SuggestExtra) | SuggestExtra>("/api/tasks/suggest", { method: "POST", body: JSON.stringify(input) }),
-  send: (id: string, text: string, attachmentIds?: string[]) => req<Task>(`/api/tasks/${id}/send`, { method: "POST", body: JSON.stringify({ text, attachmentIds }) }),
+  /** The open PRs a reply's permission could be for, each with its head now. */
+  /** `since`: after an answer in words, waits for its read and returns `said`, what was recorded of it. */
+  grantHeads: (id: string, since?: number) => req<TaskGrantHeads>(`/api/tasks/${id}/grant-heads${since === undefined ? "" : `?since=${since}`}`),
+  /** `seenHeads`: what the screen drew as the PRs a permission would be for; the daemon takes none as shown without it. */
+  send: (id: string, text: string, attachmentIds?: string[], seenHeads?: GrantHead[]) => req<Task>(`/api/tasks/${id}/send`, { method: "POST", body: JSON.stringify({ text, attachmentIds, seenHeads }) }),
   /** Fork a Task from the finished turn whose `session.end` is at `seq`: the new Task, idle until its first reply. */
   forkTask: (id: string, seq: number) => req<Task>(`/api/tasks/${id}/fork`, { method: "POST", body: JSON.stringify({ seq }) }),
   /** Artifacts: reports registered on the Task screen. `viewArtifact` gives the url the daemon serves it from. */
@@ -78,7 +88,7 @@ export const tasksApi = {
   /** Change the thinking effort of an existing task: used from the next turn. null = the CLI's default. */
   setTaskEffort: (id: string, effort: string | null) => req<Task>(`/api/tasks/${id}/effort`, { method: "POST", body: JSON.stringify({ effort }) }),
   /** Usage-limit resume: send the follow-up now, or forget the planned resume. */
-  resumeNow: (id: string, text?: string) => req<Task>(`/api/tasks/${id}/resume`, { method: "POST", ...(text?.trim() ? { body: JSON.stringify({ text: text.trim() }) } : {}) }),
+  resumeNow: (id: string, text?: string, seenHeads?: GrantHead[]) => req<Task>(`/api/tasks/${id}/resume`, { method: "POST", ...(text?.trim() ? { body: JSON.stringify({ text: text.trim(), seenHeads }) } : {}) }),
   cancelResume: (id: string) => req<Task>(`/api/tasks/${id}/resume`, { method: "DELETE" }),
   footprint: (id: string) => req<Footprint>(`/api/tasks/${id}/footprint`),
   mcpEndpoint: (id: string) => req<{ url: string; token: string }>(`/api/tasks/${id}/mcp`),

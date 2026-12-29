@@ -7,7 +7,7 @@ import type { AgentEvent, Attachment, EventEnvelope, RunnerAdapter, RunnerId, Ru
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { startServer } from "./server.ts";
-import { ATTACHMENT_ONLY_TEXT, AttachmentStore, attachmentNote, extValue, MAX_NAME_BYTES, mimeFor, safeName, withAttachments } from "./attachments.ts";
+import { ATTACHMENT_ONLY_TEXT, AttachmentStore, attachmentNote, extValue, MAX_NAME_BYTES, mimeFor, safeName, withAttachments, withoutAttachments } from "./attachments.ts";
 
 const NO_HISTORY = { SWITCHBOARD_CLAUDE_PROJECTS: join(tmpdir(), "switchboard-test-no-claude-projects"), SWITCHBOARD_HISTORY_POLL_MS: "0" };
 
@@ -430,6 +430,11 @@ describe("attachments", () => {
     const a = { id: "att_1", taskId: "t", name: "a.png", mime: "image/png", size: 2048, path: "/x/a.png", createdAt: 0 };
     expect(withAttachments("", [a])).toBe(`${ATTACHMENT_ONLY_TEXT}\n\n添付ファイル（このマシン上のパス。必要なら読んでください）:\n- /x/a.png (image/png, 2.0 KB)`);
     expect(withAttachments("look", [a, { ...a, path: "/x/b.pdf", mime: "application/pdf", size: 3 * 1024 * 1024 }])).toBe("look\n\n添付ファイル（このマシン上のパス。必要なら読んでください）:\n- /x/a.png (image/png, 2.0 KB)\n- /x/b.pdf (application/pdf, 3.0 MB)");
+    // and off again: each block of a text, not the words around them
+    const two = [a, { ...a, path: "/x/b (1).pdf" }];
+    expect(withoutAttachments(withAttachments("look", two))).toBe("look");
+    expect(withoutAttachments(`${withAttachments("one", two)}\n\n${withAttachments("- two", [a])}`)).toBe("one\n\n- two");
+    expect(withoutAttachments("- /x/a.png (image/png, 2.0 KB)")).toBe("- /x/a.png (image/png, 2.0 KB)");
   });
 });
 

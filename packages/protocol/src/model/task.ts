@@ -2,7 +2,7 @@ import { z } from "zod";
 import { RunnerId, StopCondition } from "../events.ts";
 import { PresetReply } from "./preset.ts";
 import { TaskRouting } from "./routing.ts";
-import { BacklogAction, ExecutionMode, StoredOutcome, TaskOrigin, TaskOutcome, TaskStatus } from "./shared.ts";
+import { BacklogAction, ExecutionMode, GrantHead, StoredOutcome, TaskOrigin, TaskOutcome, TaskStatus } from "./shared.ts";
 import { StopSummary } from "./stop.ts";
 import { WaitRecord, waitOver } from "./waits.ts";
 
@@ -279,14 +279,30 @@ export type PatchTaskInput = z.infer<typeof PatchTaskInput>;
  * `POST /api/tasks/:id/send`. Text, attachments, or both (an attachment-only turn gets a fixed sentence). `from`: the id of
  * the Task that sends it, when it is not the person: the text then goes under a line that names the sender. A
  * merge-grant sentence in it is recorded only when the person gave that grant to the sending Task itself; else the send
- * is refused (409).
+ * is refused (409). `seenHeads`: the PRs and heads the screen showed as the ones the reply's permission would be for
+ * (`GET /api/tasks/:id/grant-heads`); `/resume` takes it too. A permission sentence for a PR head other than the shown
+ * one, or for a PR not shown, is 409 (`GrantHeadsChanged`) with nothing sent; words read for a permission grant only a
+ * shown head. A request of the screen without it has shown nothing; a `from` or a bare call is not checked.
  */
 export const SendTaskInput = z.object({
   text: z.string().default(""),
   attachmentIds: z.array(z.string()).optional(),
   from: z.string().trim().min(1).max(200).regex(/^[\w.:-]+$/).optional(),
+  seenHeads: z.array(GrantHead).max(50).optional(),
 });
 export type SendTaskInput = z.infer<typeof SendTaskInput>;
+
+/**
+ * `GET /api/tasks/:id/grant-heads`: the open PRs a reply's permission could be for, each with the head it has now. With
+ * `?since=<ms>` the read of the person's words is waited for first, and `said` is the last line about a permission the
+ * conversation got from then on (recorded, read and not recorded, or not read); else null.
+ */
+export const TaskGrantHeads = z.object({ heads: z.array(GrantHead), said: z.string().nullable() });
+export type TaskGrantHeads = z.infer<typeof TaskGrantHeads>;
+
+/** 409's body of a send or a resume: what differs from the shown heads, and the heads now (to show and send again). */
+export const GrantHeadsChanged = z.object({ error: z.string(), changes: z.array(z.string()), grantHeads: z.array(GrantHead) });
+export type GrantHeadsChanged = z.infer<typeof GrantHeadsChanged>;
 
 /** `POST /api/tasks/:id/outcome`: mark reviewed / not reviewed, set the outcome by hand, or both. Only a stored outcome can be set by hand (`failed` comes from the status). */
 export const SetOutcomeInput = z

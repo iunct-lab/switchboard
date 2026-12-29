@@ -12,6 +12,7 @@ const CHOICES = 8;
 const WORKSPACES = 30;
 const RUNNING = 20;
 const RESULTS = 5;
+const REPORTS = 10;
 const OPERATIONS = 30;
 /** The longest a sentence of a question is written; halved until the state fits its size, down to the shortest. */
 const CLIP = 400;
@@ -21,6 +22,11 @@ const SHORTEST = 25;
 export type ConductResult = { ok: boolean; text: string };
 
 export const resultsOf = (events: AgentEvent[]): ConductResult[] => events.flatMap((ev) => (ev.t === "conduct.result" ? [ev] : []));
+
+/** A PBI that came to its end, as the state names it: what it says is in the conversation, on the screen. */
+export type ConductReport = Pick<Extract<AgentEvent, { t: "conduct.report" }>, "workspaceName" | "pbi" | "state">;
+
+export const reportsOf = (events: AgentEvent[]): ConductReport[] => events.flatMap((ev) => (ev.t === "conduct.report" ? [ev] : []));
 
 /** A question words may not answer: what it allows has to be seen on its button (a tool approval, a grant, a change of settings, a confirmation whose button asks for the `passkey`). */
 export const buttonsOnly = (a: Ask, passkey: boolean): boolean => (passkey && a.id.startsWith("proceed:")) || a.kind === "approval" || a.grant !== null || a.grants.some((g) => g !== null) || isConfigAsk(a.id);
@@ -40,25 +46,54 @@ const cutBytes = (s: string, max: number): string => (bytes(s) <= max ? s : new 
 const lines = <T>(all: T[], max: number, line: (x: T) => string): string[] => [...all.slice(0, max).map(line), ...(all.length > max ? [`- ほか ${all.length - max} 件`] : [])];
 const resultLine = (r: ConductResult, n: number) => `- ${r.ok ? "成功" : "失敗"}: ${clip(r.text, n)}`;
 
+/** How many ids of the person's words are looked up. */
+const NAMED = 5;
+/** A Task's id, a runner's session id (a UUID) and a Cloud session id; one inside a URL counts. A Cloud id holds a digit: an identifier in code does not. */
+const ID = /(?<![A-Za-z0-9])(?:task_[0-9a-f]{12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|session_(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{8,})(?![A-Za-z0-9])/g;
+
+/** The first ids `texts` hold (given newest first), each once. */
+export const idsIn = (texts: string[]): string[] => [...new Set(texts.flatMap((t) => t.match(ID) ?? []))].slice(0, NAMED);
+
+/** A Task an id of the person's words names, as the state writes it; `task` = null: the id names none. */
+export interface NamedTask {
+  id: string;
+  task: Pick<Task, "id" | "title" | "status" | "resumeAt" | "queuedAt" | "archivedAt"> | null;
+  workspace: string | null;
+  /** The PBI or request the Task works on, in words. */
+  issue: string | null;
+  /** Why nothing can be sent to it; null = it can be. */
+  noSend: string | null;
+}
+
+const namedLine = ({ id, task, workspace, issue, noSend }: NamedTask, n: number): string => {
+  if (!task) return `- ${id}: 見つかりません（探した所: Task の id、今と過去のセッション id、Cloud のセッション id。アーカイブした Task も含む）`;
+  const state = [task.status, task.resumeAt !== null && "再開待ち", task.queuedAt !== null && "空き待ち", task.archivedAt !== null && "アーカイブ済み"].filter((s) => !!s).join("・");
+  return `- ${id === task.id ? id : `${id} → ${task.id}`} ${clip(task.title, n)}（workspace: ${clip(workspace ?? "なし", n)}・状態: ${state}・${issue ?? "PBI: 記録なし"}）${noSend ? `渡せません: ${noSend}` : ""}`;
+};
+
 export interface SituationInput {
   asks: Ask[];
   workspaces: Array<Pick<Workspace, "id" | "name">>;
   /** The Tasks at work. */
   tasks: Array<Pick<Task, "id" | "title" | "status" | "workspaceId">>;
   results: ConductResult[];
+  /** The PBIs reported in the conversation, oldest first. */
+  reports?: ConductReport[];
   /** The person's message: a question it names by its number is written out though it is not one of the first. */
   words?: string;
   /** The passkey login is on: a confirmation is answered by its button alone. */
   passkey?: boolean;
+  /** The Tasks the ids of the person's words name. */
+  named?: NamedTask[];
   maxBytes: number;
 }
 
 /**
- * The state of this moment, at most `maxBytes` of UTF-8: how many questions wait on the person, the first ten of them (the
- * ids whole, so that an answer can name one) and those `words` names by number, the workspaces, the Tasks at work and the last results. A question's last
+ * The state of this moment, at most `maxBytes` of UTF-8: first the Tasks the person's ids name, then how many questions wait on the person, the first ten of them (the
+ * ids whole, so that an answer can name one) and those `words` names by number, the workspaces, the Tasks at work, the PBIs reported last and the last results. A question's last
  * reply is left out.
  */
-export function situationOf({ asks, workspaces, tasks, results, words = "", passkey = false, maxBytes }: SituationInput): string {
+export function situationOf({ asks, workspaces, tasks, results, reports = [], words = "", passkey = false, named: byId = [], maxBytes }: SituationInput): string {
   const mine = myTurnAsks(asks);
   const numbers = new Set((words.match(/(?<![\d.])\d+(?![\d.]*\d)/g) ?? []).map(Number));
   const named = mine.slice(TOP).filter((a) => numbers.has(a.pbi?.number ?? -1) || numbers.has(a.issue?.number ?? -1)).slice(0, TOP);
@@ -77,6 +112,8 @@ export function situationOf({ asks, workspaces, tasks, results, words = "", pass
         .join("\n");
     return [
       "【今の状況】",
+      // ahead of the lists: what a small size cuts is cut from the end
+      ...(byId.length ? ["会話にある id の Task:", ...byId.map((t) => namedLine(t, short))] : []),
       `利用者の番の問い: ${mine.length} 件${mine.length > TOP ? `（下は先頭 ${TOP} 件）` : ""}`,
       ...mine.slice(0, TOP).map(question),
       ...(named.length ? ["今回のメッセージにある番号の問い:", ...named.map((a, i) => question(a, TOP + i))] : []),
@@ -84,6 +121,7 @@ export function situationOf({ asks, workspaces, tasks, results, words = "", pass
       ...lines(workspaces, WORKSPACES, (w) => `- ${w.id} ${clip(w.name, short)}`),
       `動いている Task: ${tasks.length} 件`,
       ...lines(tasks, RUNNING, (t) => `- ${t.id} ${clip(t.title, short)}（${(t.workspaceId && nameOf.get(t.workspaceId)) || "workspace なし"}・${t.status}）`),
+      ...(reports.length ? ["会話に報告した、終わった PBI（新しい順）:", ...reports.slice(-REPORTS).reverse().map((r) => `- [${clip(r.workspaceName, short)}] #${r.pbi.number} ${clip(r.pbi.title, short)}（${r.state === "closed" ? "閉じた" : "確認中"}）`)] : []),
       ...(results.length ? ["直近の操作の結果:", ...results.slice(-RESULTS).map((r) => resultLine(r, short))] : []),
     ].join("\n");
   };

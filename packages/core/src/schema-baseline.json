@@ -4,7 +4,7 @@
   "ask_answers": ["id","at","result","failure"],
   "attachments": ["id","task_id","name","mime","size","path","created_at"],
   "backlog_operations": ["seq","id","service","host","repository","issue","target_kind","target","kind","field","payload","base","status","attempt","retry_at","remote_id","error","created_at","updated_at","overwritten","task_id"],
-  "backlog_records": ["service","host","repository","object_kind","external_id","remote","base","local","fetched_at","fetch_state"],
+  "backlog_records": ["service","host","repository","object_kind","external_id","remote","base","local","fetched_at","fetch_state","first_id"],
   "backlog_repositories": ["service","host","repository","cursor","last_successful_sync","retry_at"],
   "check_runs": ["task_id","ok","json","ts"],
   "daemon_runs": ["id","started_at","ended_at","end_reason","end_detail","clean_exit","version","boot_id","interrupted_task_ids"],
