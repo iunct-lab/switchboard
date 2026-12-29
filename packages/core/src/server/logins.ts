@@ -16,6 +16,7 @@ export const refreshLogins = (sc: Pick<ServerContext, "loginCheckedAt" | "loginC
       .map(async (d) => {
         const r = await d.adapter.detect().catch(() => null);
         if (!r?.available || r.login === undefined) return;
+        if (r.login === "unknown" && d.info.login === "expired") return; // it could not answer: a lapsed login stays lapsed until a check says otherwise
         d.info = { ...d.info, login: r.login, loginKind: r.loginKind, bedrockFrom: r.bedrockFrom, loginExpiresAt: r.loginExpiresAt, loginHint: r.loginHint, note: r.note };
         if (r.login === "ok") sc.loginExpired.delete(d.adapter.id);
       }),

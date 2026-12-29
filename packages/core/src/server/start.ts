@@ -45,6 +45,15 @@ export const autoRunner = (sc: Pick<ServerContext, "settings" | "db" | "adapterM
   return r.from ? { runner: r.runner, note: fallbackNote(r.runner, r.from, now) } : { runner: r.runner };
 };
 
+/** How long a due schedule waits for the runners' status commands before it decides on their last answer: one that never answers must not stop the ticker. */
+const LOGIN_CHECK_WAIT_MS = 15_000;
+
+/** Whether the runner's login is lapsed, read again first (the last answer is as old as the last time a screen was open). */
+export const loginLapsed = async (sc: Pick<ServerContext, "refreshLogins" | "runnerInfo">, runner: RunnerId, waitMs = LOGIN_CHECK_WAIT_MS): Promise<boolean> => {
+  await Promise.race([sc.refreshLogins(), Bun.sleep(waitMs)]);
+  return sc.runnerInfo().find((x) => x.id === runner)?.login === "expired";
+};
+
 /**
  * Why an action the backlog queue or バックログを進める would start does not start now: `autoRunner` says to wait, as it
  * does for a button's Task (which is made and held). "" = it may start.
