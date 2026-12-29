@@ -129,6 +129,20 @@ export class EventQueries extends TaskQueries {
   }
 
   /**
+   * The size of a Task's context at the last API call of its turns: the input, the cache read and written, and the output
+   * of the newest `usage` of one call; 0 = the runner reported none.
+   */
+  lastTurnUsage(taskId: string): number {
+    const prefix = '{"t":"usage",';
+    const r = this.sqlite
+      .query("SELECT json FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? AND json_extract(json, '$.source') = 'turn' ORDER BY seq DESC LIMIT 1")
+      .get(taskId, prefix, prefix) as { json: string } | null;
+    if (!r) return 0;
+    const u = JSON.parse(r.json) as Extract<AgentEvent, { t: "usage" }>;
+    return u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens + u.outputTokens;
+  }
+
+  /**
    * The newest user message of a Task (the person's, or one the daemon handed over): its text and when it was written;
    * null when none. The predicate is the partial index's (`events_user_say`), so this reads one row.
    */

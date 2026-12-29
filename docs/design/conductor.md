@@ -1,0 +1,78 @@
+# The conductor
+
+The first screen is one conversation: the person writes goals into it and answers the questions that wait on them. This document says why it is built the way it is, why its sessions rotate where they do, and how to count what it costs. What it does is in the code: `packages/core/src/server/conductor.ts`, `conductor-ops.ts`, `conductor-context.ts` and `conductor-prompt.ts`.
+
+## One Task that is in no list
+
+The conductor is one Task of the origin `conductor`. A conversation needs a history, sending, a runner process, resuming and a record of tokens, and a Task has all of them. It is in no Task list and takes no run slot, because it is the way in to the other Tasks and not one of them: the person does not file it, and a full queue does not keep them from writing. There is one per instance, because the list of questions covers every workspace.
+
+It remembers through the app's records, not through its context. Each turn is given the state of that moment, held under a size. A new session is also given the fixed instructions and the last exchanges. The app cuts the sessions and does not rely on the runner's own compaction.
+
+## The app carries out the operations
+
+The conductor runs in the runner's read-only mode, in an empty folder of its own. To answer a question, file a request, start a Task or tell a Task at work, it writes a `switchboard-conduct` fence in its reply, and the app carries the fence out after the turn. The same path works with every runner that has a read-only mode, and the app can check each operation before it happens: the turn started from a message the person sent from the screen, the question is open and may be answered by words, and the operation grants nothing. The result is written into the conversation by the app, so what was done does not rest on what the model says it did.
+
+Read-only is the runner's mode, not a sandbox. What the runner runs without asking is the runner's decision (it has run a `curl` that only reads the app's own API), and the app denies every ask it makes.
+
+## Words do not permit a merge
+
+A merge permission, a tool approval, a choice that carries a permission sentence and a change of a workspace's settings are answered by their buttons. A button records what was on the screen when it was pressed: the question, the PR and its head. A sentence such as "go ahead and merge" names none of these exactly. The conductor's reading of it is a model's reading, made in a conversation that also holds text other Tasks wrote. So the conductor points to the button, and the app refuses the fence whatever the model wrote.
+
+## When a new session takes over
+
+The next turn starts a new session when the last API call's context is over `conductor.rotateTokens`, or when the conversation has been quiet for `conductor.rotateIdleMs` (the defaults are in `packages/protocol/src/model/settings.ts`).
+
+Measured with a real runner, on an isolated daemon with made-up questions:
+
+- A new session starts at about 25,000 tokens, and a turn adds about 2,000 (more when it reads the backlog)
+- A turn that goes on in a session costs about a third of the first turn of a new one, which writes its context to the prompt cache again
+- The runner wrote the conductor's prompt cache with a lifetime of one hour
+
+**Idle time.** Within an hour the context is still cached, and going on is the cheaper way. After it the cache has expired, so going on writes the whole context again, which costs more than a new session as soon as the context is larger than a new session's (worked out from the prices; a turn after an expired cache was not measured). So the interval is the cache's lifetime.
+
+**Size.** A larger context costs a little more on every call (cache reads), and a new session costs one cache write. With the measured growth and the prices of the measured model, the two balance near 60,000 tokens, about 17 turns. The estimate is flat around that point, so the exact value matters little. The time a turn takes did not grow visibly up to about 48,000 tokens. Above that nothing was measured.
+
+A model with other cache prices or another cache lifetime would give other values. That has not been measured, and both values are settings.
+
+## What it costs
+
+The queries below read the daemon's database and write nothing. Set `FROM` and `TO` to the ends of the period. To compare the follow-ups a person writes into Tasks before and after, run it once for a period before the conductor and once for the same kind of period after it.
+
+```bash
+FROM='<start, ISO 8601 with offset>'
+TO='<end>'
+timeout 60 sqlite3 -readonly -header "$SWITCHBOARD_DAEMON_HOME/switchboard.db" <<SQL
+CREATE TEMP VIEW period AS SELECT unixepoch('$FROM') * 1000 AS a, unixepoch('$TO') * 1000 AS b;
+CREATE TEMP VIEW conductor AS SELECT id FROM tasks WHERE origin = 'conductor';
+-- one row per message: its chunks are consecutive events
+CREATE TEMP VIEW msg AS
+  WITH d AS (
+    SELECT task_id, seq, ts, json_extract(json, '\$.text') AS text, seq - row_number() OVER (PARTITION BY task_id ORDER BY seq) AS grp
+    FROM events INDEXED BY events_user_say
+    WHERE substr(json, 1, 34) = '{"t":"message.delta","role":"user"'
+  ),
+  m AS (SELECT task_id, min(seq) AS seq, min(ts) AS ts, group_concat(text, '') AS text FROM (SELECT * FROM d ORDER BY task_id, seq) GROUP BY task_id, grp)
+  SELECT *, row_number() OVER (PARTITION BY task_id ORDER BY seq) AS nth FROM m;
+
+-- follow-ups to Tasks: every message after a Task's first one, but the daemon's own and another Task's reply
+SELECT count(*) AS followups,
+  count(DISTINCT task_id) AS tasks,
+  count(*) FILTER (WHERE instr(text, '利用者の発言（指揮の会話）:') > 0) AS answered_in_conductor,
+  count(*) FILTER (WHERE instr(text, '（指揮からの連絡。') > 0) AS told_by_conductor
+FROM msg, period
+WHERE nth > 1 AND task_id NOT IN conductor AND substr(text, 1, 12) != '[Switchboard' AND text NOT LIKE '（Task % からの返信）%' AND ts >= a AND ts < b;
+
+SELECT
+  (SELECT count(*) FROM msg, period WHERE task_id IN conductor AND ts >= a AND ts < b) AS person_messages,
+  (SELECT count(*) FROM events e, period WHERE e.task_id IN conductor AND substr(e.json, 1, 18) = '{"t":"session.end"' AND e.ts >= a AND e.ts < b) AS turns,
+  (SELECT count(DISTINCT json_extract(e.json, '\$.runnerSessionId')) FROM events e, period WHERE e.task_id IN conductor AND substr(e.json, 1, 20) = '{"t":"session.start"' AND e.ts >= a AND e.ts < b) AS sessions;
+
+-- usd is the API price of the tokens, as the runner reported it
+SELECT coalesce(sum(input_tokens), 0) AS input, coalesce(sum(cache_read), 0) AS cache_read, coalesce(sum(cache_write), 0) AS cache_write,
+  coalesce(sum(output_tokens), 0) AS output, coalesce(sum(input_tokens + cache_read + cache_write + output_tokens), 0) AS tokens,
+  round(coalesce(sum(cost_usd), 0), 2) AS usd
+FROM ledger, period WHERE task_id IN conductor AND ts >= a AND ts < b;
+SQL
+```
+
+`followups` counts what reached Tasks as a follow-up, however it was sent. `answered_in_conductor` and `told_by_conductor` are the words that came through the conversation. The rest is not only what a person typed into a Task: an answer given with a button, on any screen and in the conversation too, reaches the Task without a mark of where it was pressed, and some of the daemon's own messages do not open with `[Switchboard`. So `followups` less those two is an upper bound of what was typed into Tasks. The same rule counts both periods, so they can be compared with each other.

@@ -510,7 +510,7 @@ export class Scheduler {
     const since = this.now() - 36 * 3600 * 1000;
     const schedules = new Map(this.db.listSchedules().map((s) => [s.id, s.title]));
     const scheduled: Queue["scheduled"] = this.db.scheduledTasks(since).map((t) => ({ taskId: t.id, title: t.title, runner: t.runner, status: t.status, scheduleId: t.scheduleId!, scheduleTitle: schedules.get(t.scheduleId!) ?? "(deleted)", costUsd: this.db.taskCost(t.id).costUsd, createdAt: t.createdAt }));
-    const queued: Queue["queued"] = this.db.listQueuedTasks().map((t, i) => ({ taskId: t.id, title: t.title, runner: t.runner, since: t.queuedAt!, position: i + 1 }));
+    const queued: Queue["queued"] = this.db.listQueuedTasks().filter((t) => t.origin !== "conductor").map((t, i) => ({ taskId: t.id, title: t.title, runner: t.runner, since: t.queuedAt!, position: i + 1 }));
     return { waiting, staged, scheduled, queued };
   }
 }

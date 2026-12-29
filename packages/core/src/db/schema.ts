@@ -170,6 +170,12 @@ CREATE TABLE IF NOT EXISTS workspace_config_changes (
   keys TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL, decided_at INTEGER, decided_by TEXT, note TEXT
 );
 CREATE INDEX IF NOT EXISTS workspace_config_changes_state ON workspace_config_changes (state, workspace_id);
+-- the skills added to a workspace (workspace-skills.ts): sample = the sample one came from (NULL = the person's own), files =
+-- a JSON object of path -> text (NULL = as the sample is: nothing of it is copied here)
+CREATE TABLE IF NOT EXISTS workspace_skills (
+  workspace_id TEXT NOT NULL, name TEXT NOT NULL, sample TEXT, files TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, name)
+);
 -- the local passkeys were reverted; the table stays empty and unused because migrations only add (schema.test.ts, releases-and-rescue.md)
 CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, rp_id TEXT NOT NULL, public_key TEXT NOT NULL, algorithm INTEGER NOT NULL, counter INTEGER NOT NULL, created INTEGER NOT NULL, last_used INTEGER);
 -- one row per daemon start (ops-stops.ts): the stopping daemon writes clean_exit / ended_at, the next start end_reason

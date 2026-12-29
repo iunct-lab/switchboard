@@ -13,6 +13,9 @@ export type FindingSeverity = z.infer<typeof FindingSeverity>;
 /** What a local CI run records: `outcome` of the head merged into the base (the `[local-ci]` comment's first word), and the hash of the steps when they came from the workspace's settings. `tests`: on a pass, the test files its test step ran (paths from the repository's root); `null` = every test. Absent = no record (a fail, a run whose test step is not known to have run them, a pass with known failures taken off, or a record from before this was kept). */
 export const JobCi = z.object({ outcome: z.enum(["pass", "fail"]), stepsHash: z.string().optional(), tests: z.array(z.string()).nullable().optional() });
 export type JobCi = z.infer<typeof JobCi>;
+/** What failed in a tag CI run: the failed step's name and the lines it kept. */
+export const TagCiFailed = z.object({ step: z.string(), fails: z.array(z.string()) });
+export type TagCiFailed = z.infer<typeof TagCiFailed>;
 /** What a job's end records of its output. `review`: the findings of a review's output (one per line of its `### Findings` section) and the output's first line. `ci`: a local CI run's outcome; its head and base are the job's own. */
 export const JobResult = z.object({
   ci: JobCi.optional(),
@@ -33,8 +36,8 @@ export const JobResult = z.object({
   }).optional(),
   /** What a tag CI run records: whether the tag's commit (the job's `head`) passed. Only a run that judged it leaves this; a run that was cut, or did not judge the commit, leaves none. */
   tagCi: z.object({ ok: z.boolean() }).optional(),
-  /** Every commit a tag CI run judged, the tags it walked back to as well (`tagCi` is the job's own `head` alone): what a later read of a tag's result goes by. A record from before this was kept has none. */
-  tagCiJudged: z.array(z.object({ sha: z.string(), ok: z.boolean() })).optional(),
+  /** Every commit a tag CI run judged, the tags it walked back to as well (`tagCi` is the job's own `head` alone): what a later read of a tag's result goes by. A record from before this was kept has none. `failed` = a fail's step and its lines (at most 20, without host paths); absent for a pass, for lines with a value usable for auth, and in a record from before it was kept. */
+  tagCiJudged: z.array(z.object({ sha: z.string(), ok: z.boolean(), failed: TagCiFailed.optional() })).optional(),
   /** A confirm's output (`as: "confirm"`, the `### Lines` section): one line per acceptance line the PBI was asked about. `confirmed` = the check was run (`where` says where its trace is), `met` / `unmet` = the line was checked by the confirm itself and holds / does not hold, `cannot` = it could not be checked here (`where` says what was tried and why). `unreadable`: lines the record could not keep (off the line shape, or an empty section). Absent = no `### Lines` section. */
   confirm: z.object({
     lines: z.array(z.object({ n: z.number().int().positive(), verdict: z.enum(["confirmed", "met", "unmet", "cannot"]), where: z.string() })),

@@ -1,7 +1,7 @@
 import { readCloudPreparation, cloudTransferNotice } from "../claude-cloud.ts";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { CreateTaskInput, ForkTaskInput, HumanEvalInput, PatchTaskInput, taskLane, taskSummary, SendTaskInput, SetArchivedInput, SetOutcomeInput, SuggestInput, type Task, type TaskOverview } from "@switchboard/protocol";
 import { createdIssuesOf, deferredOf } from "../db.ts";
 import { measureFootprint } from "../footprint.ts";
@@ -14,9 +14,11 @@ import { holdingOf } from "../queue-stall.ts";
 import { chainFactsOf, jobPlace, pbiChains, pbiHoldOf, waitChains } from "../wait-chain.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { loadProcess } from "../process-defs.ts";
+import { inReleaseFolder, RELEASE_FOLDER_CLOSED } from "../release-folder.ts";
 import { otherMachineOf } from "../machine.ts";
 import { collectTaskDiff, withSnapshot } from "../taskdiff.ts";
 import { privateRootOk } from "../tasks/sessions.ts";
+import { CONDUCTOR_ONLY } from "../tasks/sending.ts";
 import { JOB_KEY, answerableStops, reduceStops, stopMarks, stopRecordsFor, tasksWithStops } from "../stops.ts";
 import { dbPeers, waitMarkEnv } from "../wait-owner.ts";
 import { IN_FLIGHT, InvalidTaskOutcomeError, OutcomeNotSettableError } from "../task-status.ts";
@@ -24,7 +26,6 @@ import { type DeviceAuthInput, NotArmed } from "../deviceauth.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 import { clampLimit } from "./shared.ts";
 
-const RELEASE_FOLDER_CLOSED = "この構成では Switchboard 自身のフォルダに Task を始められません（Release から入れた版は書き換えても次の更新で替わります）";
 
 export function afterSeq(raw: string | null): number {
   const n = raw === null || raw.trim() === "" ? 0 : Number(raw);
@@ -58,12 +59,9 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     const holding = held && needs() ? { ...held, at: queue!.holdersAt! } : null;
     return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events), {}, sc.db.stopUnread(t.id)), summary, jobs, holding, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: [...waitChains(t, facts), ...(hold ? pbiChains(t, hold, facts) : [])] };
   };
-  const inReleaseFolder = (dir: string | undefined): boolean => {
-    if (dir === undefined) return false;
-    const real = (p: string) => (existsSync(p) ? realpathSync(p) : resolve(p));
-    const d = real(dir), root = real(join(sc.cfg.home, "releases"));
-    return d === root || d.startsWith(root + sep);
-  };
+  /** The conductor's Task is not reached through the routes of a Task: its turns come from /api/conductor/send alone. */
+  const ofConductor = (id: string): Response | null => (sc.db.getTask(id)?.origin === "conductor" ? sc.bad(CONDUCTOR_ONLY, 409) : null);
+  const listed = (archived?: boolean): Task[] => sc.db.listTasks(archived).filter((t) => t.origin !== "conductor");
   return {
     "/api/tasks/:id/mcp": {
       GET: (req) => {
@@ -147,7 +145,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     "/api/tasks": {
       GET: (req) => {
         const archived = new URL(req.url).searchParams.get("archived") === "1";
-        return sc.json(archived ? sc.db.listTasks(true).map(taskSummary) : tasksWithStops(sc.db, sc.db.listTasks(false), waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs)));
+        return sc.json(archived ? listed(true).map(taskSummary) : tasksWithStops(sc.db, listed(false), waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs)));
       },
       POST: async (req, srv) => {
         const parsed = CreateTaskInput.safeParse(await req.json().catch(() => ({})));
@@ -162,7 +160,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
         if (parsed.data.cwd === undefined && named && !existsSync(named.path)) return sc.bad("workspace directory does not exist", 409);
         // a person does not start a Task on a Release's own row or in its folder: a change there is replaced by the next update.
         // Schedules start theirs inside the daemon, not through this route, so a schedule id here opens nothing.
-        if (sc.cfg.releaseOnly && (named?.kind === "meta" || inReleaseFolder(parsed.data.cwd ?? named?.path))) return sc.bad(RELEASE_FOLDER_CLOSED, 409);
+        if (sc.cfg.releaseOnly && (named?.kind === "meta" || inReleaseFolder(sc.cfg.home, parsed.data.cwd ?? named?.path))) return sc.bad(RELEASE_FOLDER_CLOSED, 409);
         if (parsed.data.executionMode === "cloud" && named) {
           if (!existsSync(named.path)) return sc.bad("workspace directory does not exist", 409);
           if (parsed.data.cwd !== undefined && resolve(parsed.data.cwd) !== resolve(named.path)) return sc.bad("Cloud cwd must match the selected Workspace");
@@ -230,7 +228,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       },
     },
     // The last stop of each Task that may need the person. Before `/api/tasks/:id`, which would read "stops" as an id.
-    "/api/tasks/stops": { GET: () => sc.json(stopMarks(sc.db, sc.db.listTasks(), Date.now(), waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs))) },
+    "/api/tasks/stops": { GET: () => sc.json(stopMarks(sc.db, listed(), Date.now(), waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs))) },
     "/api/tasks/suggest": {
       POST: async (req) => {
         const parsed = SuggestInput.safeParse(await req.json().catch(() => ({})));
@@ -306,7 +304,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     },
     "/api/tasks/:id/send": {
       POST: async (req, srv) => {
-        const away = sc.ranElsewhere(String(req.params.id));
+        const away = sc.ranElsewhere(String(req.params.id)) ?? ofConductor(String(req.params.id));
         if (away) return away;
         const parsed = SendTaskInput.safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
@@ -365,7 +363,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     },
     "/api/tasks/:id/permission": {
       POST: async (req, srv) => {
-        const away = sc.ranElsewhere(String(req.params.id));
+        const away = sc.ranElsewhere(String(req.params.id)) ?? ofConductor(String(req.params.id));
         if (away) return away;
         const body = await sc.readJson(req, (x) => x as { id?: string; decision?: "allow" | "deny" });
         if (!body.id || (body.decision !== "allow" && body.decision !== "deny")) return sc.bad("id and decision required");
@@ -393,7 +391,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     "/api/tasks/:id/resume": {
       POST: async (req, srv) => {
         if (!sc.db.getTask(String(req.params.id))) return sc.bad("not found", 404);
-        const away = sc.ranElsewhere(String(req.params.id));
+        const away = sc.ranElsewhere(String(req.params.id)) ?? ofConductor(String(req.params.id));
         if (away) return away;
         const parsed = SendTaskInput.pick({ text: true }).safeParse(await req.json().catch(() => ({})));
         if (!parsed.success) return sc.bad(parsed.error.message);
@@ -419,7 +417,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       POST: async (req, srv) => {
         const t = sc.db.getTask(String(req.params.id));
         if (!t) return sc.bad("not found", 404);
-        const away = sc.ranElsewhere(t.id);
+        const away = sc.ranElsewhere(t.id) ?? ofConductor(t.id);
         if (away) return away;
         const body = await sc.readJson(req, (x) => x as { mode?: unknown });
         if (typeof body.mode !== "string" || !body.mode) return sc.bad("mode required");
@@ -585,6 +583,8 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       POST: async (req) => {
         const t = sc.db.getTask(String(req.params.id));
         if (!t) return sc.bad("not found", 404);
+        const refused = ofConductor(t.id);
+        if (refused) return refused;
         const parsed = SetArchivedInput.safeParse(await req.json().catch(() => null));
         if (!parsed.success) return sc.bad(parsed.error.message);
         try {
@@ -599,7 +599,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       POST: async (req) => {
         const t = sc.db.getTask(String(req.params.id));
         if (!t) return sc.bad("not found", 404);
-        const away = sc.ranElsewhere(t.id);
+        const away = sc.ranElsewhere(t.id) ?? ofConductor(t.id);
         if (away) return away;
         if (sc.cfg.releaseOnly && sc.db.getWorkspace(t.workspaceId ?? "")?.kind === "meta") return sc.bad(RELEASE_FOLDER_CLOSED, 409);
         const parsed = ForkTaskInput.safeParse(await req.json().catch(() => null));

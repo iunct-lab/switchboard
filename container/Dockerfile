@@ -24,9 +24,9 @@ ARG DOCKER_SHA256_X86_64
 ARG COMPOSE_VERSION=5.8.1
 ARG COMPOSE_SHA256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
 ARG COMPOSE_SHA256_X86_64=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
-ARG UV_VERSION=0.13.15
-ARG UV_SHA256=9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767
-ARG UV_SHA256_X86_64=0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
+ARG UV_VERSION=0.14.0
+ARG UV_SHA256=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
+ARG UV_SHA256_X86_64=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 ARG GITLEAKS_SHA256_X86_64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -40,7 +40,7 @@ ARG GH_SHA256_X86_64=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633
 ARG GH_STACK_VERSION=v0.3.0
 ARG GH_STACK_SHA256=803ec91eeba9b2ac38827e299a79830fe75ca7284f0c28d60e6a2704bb34ed13
 ARG GH_STACK_SHA256_X86_64=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 ARG CLAUDE_VERSION=2.1.322
 ARG CODEX_VERSION=0.167.0
 
@@ -88,7 +88,7 @@ RUN npm install -g --no-fund --no-audit "bun@$BUN_VERSION" "@anthropic-ai/claude
 
 # Playwright's Chromium at the host's pin (aws/host/devtools.sh) and Noto Sans and Noto Sans CJK JP for the screenshots, in the base
 # stage so that the stand-alone image and the ci stage both have them: a task in the container runs the screens audit and the e2e scripts
-ARG PLAYWRIGHT_VERSION=1.66.0
+ARG PLAYWRIGHT_VERSION=1.66.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN dnf install -y -q fontconfig google-noto-sans-fonts google-noto-sans-cjk-ttc-fonts nss atk at-spi2-atk \
     cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib \

@@ -2,15 +2,15 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { TaskSummary } from "@switchboard/protocol";
-import { Home } from "./components/Home.tsx";
+import { HomeCards } from "./components/HomeCards.tsx";
 
-// Home's Task card, drawn once: which heading a row is under, its dot and its words.
+// Home's Task card (behind the band), drawn once: which heading a row is under, its dot and its words.
 const task = (id: string, over: Partial<TaskSummary>): TaskSummary =>
   ({ id, workspaceId: null, title: id, runner: "claude", status: "done", outcome: "finished", reviewedAt: null, queuedAt: null, resumeAt: null, resumeReason: null, resumePlannedAt: null, shadowOf: null, shadowStopped: false, origin: "switchboard", executionMode: "local", updatedAt: 1, createdAt: 1, statusAt: 1, archivedAt: null, ...over }) as TaskSummary;
 const noop = () => undefined;
 function rows(tasks: TaskSummary[], stopMarks: unknown = null, queue: TaskSummary[] = tasks): Record<string, { heading: string; html: string }> {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: noop, removeItem: noop } });
-  const html = renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks, queue, ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop } as never));
+  const html = renderToStaticMarkup(createElement(HomeCards as never, { workspaces: [], tasks, queue, ledger: null, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopMarks, onOpenReport: noop, onOpenArtifacts: noop, stuck: [], onAnswer: async () => undefined } as never));
   const out: Record<string, { heading: string; html: string }> = {};
   let heading = "";
   for (const part of html.split(/(?=<h5|<button|<summary)/)) {

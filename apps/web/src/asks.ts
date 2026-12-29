@@ -722,3 +722,15 @@ export const replyTarget = (a: Pick<Ask, "task">): string => t(pm.replyTarget, {
 
 /** A stop the person answers in words, and a check with no question and no choice that takes words (a reply-waiting line): the reply is sent to its Task. */
 export const takesReply = (a: Pick<Ask, "kind" | "answers" | "questions" | "choices">) => a.answers.includes("text") && (a.kind === "stop" || (a.kind === "check" && a.questions.length === 0 && a.choices.length === 0));
+
+/** The PRs of `heads` a permission sentence names (`PR #n`, a change's `変更 Ln`). */
+// ui-strings: value "変更 L" — matched against the permission sentence
+export const headsOfGrant = (heads: Ask["grantHeads"], grant: string): Ask["grantHeads"] => heads.filter((h) => new RegExp(`${h.repo.startsWith("local:") ? "変更 L" : "PR #"}${h.pr}(?!\\d)`).test(grant));
+
+/** The PRs of `heads` none of the permission sentences shown names. */
+export const headsBeside = (heads: Ask["grantHeads"], grants: Array<string | null | undefined>): Ask["grantHeads"] => heads.filter((h) => !grants.some((g) => g && headsOfGrant([h], g).length));
+
+export const grantHeadLine = (h: Ask["grantHeads"][number]): string => {
+  const head = h.head ? t(pm.grantHeadSha, { sha: h.head.slice(0, 9) }) : t(pm.grantHeadUnread);
+  return h.repo.startsWith("local:") ? t(pm.grantHeadChange, { pr: h.pr, head }) : t(pm.grantHeadPr, { repo: h.repo, pr: h.pr, head });
+};

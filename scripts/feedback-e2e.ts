@@ -127,8 +127,11 @@ async function scenario(capture: boolean) {
     await call("Page.navigate", { url: base });
     await until(() => evaluate(`!!document.querySelector('.rail')`), "Rail").catch(async (e) => { console.error(await evaluate(`({url:location.href,body:document.body.innerText})`), errors); throw e; });
     let shot: Record<string, unknown> = {};
+    // Home arrives on the conductor's box: the form that starts a Task is one switch away
+    const toForm = `(() => { const b = document.querySelector('.conductor-mode button:nth-child(2)'); if (!b) return false; if (b.getAttribute('aria-pressed') !== 'true') b.click(); return true; })()`;
 
     // (a) the box on Home, and the same box (same marks) in the dialog from Backlog, Schedules and a Task screen
+    await until(() => evaluate(toForm), "the input switches to the form");
     await until(() => evaluate(`!!document.querySelector('main.home [data-compose]')`), "Home box");
     await assertBox("main.home", "Home box");
     // a closed dialog draws no box: Home has one .compose, so a script reading `.compose` cannot take a hidden one
@@ -150,6 +153,7 @@ async function scenario(capture: boolean) {
       await assertBox(DIALOG, "Schedules dialog");
       await closeDialog();
       await click("Home", "nav");
+      await until(() => evaluate(toForm), "the input switches to the form");
       await until(() => evaluate(`!!document.querySelector('main.home [data-compose]')`), "Home again");
       shot = { ...shot, boxOn: ["home", "backlog", "schedules"], narrowedTo: narrowed };
     }
@@ -282,6 +286,7 @@ async function scenario(capture: boolean) {
         if (width === 390) {
           // Home with the list open (the list hides Home at this width): ＋ 指示 still opens the dialog
           await evaluate(`[...document.querySelectorAll('nav button')].find(b => b.textContent.trim() === 'Home').click()`);
+          await until(() => evaluate(toForm), "the input switches to the form");
           await until(() => evaluate(`!!document.querySelector('main.home [data-compose]')`), "Home at 390");
           await evaluate(`document.querySelector('.rail-tasks').click()`);
           await until(() => evaluate(`document.querySelector('.rail').classList.contains('open')`), "the list opens at 390");

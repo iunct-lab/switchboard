@@ -27,6 +27,7 @@ export const CHOICE_RULES: Record<string, ChoiceRule> = {
   routing: { runner: "choose" },
   titles: { runner: "choose" },
   overview: { runner: "choose" },
+  conductor: { runner: "choose" },
   review: { runner: "key", needsModels: true },
   default: { runner: "key", needsModels: true },
   subagent: { runner: "key", subagentsOnly: true },

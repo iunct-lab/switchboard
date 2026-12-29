@@ -41,7 +41,7 @@ describe("SETTINGS_GROUPS", () => {
   test("the seven groups, named after what their cards are about, in the order of the table of contents", () => {
     expect(SETTINGS_GROUPS.map((g) => g.title.ja)).toEqual(["ログイン", "ランナー", "自動で進める", "判定と提案", "モデルと費用", "Workspace と GitHub", "このアプリ"]);
     expect(settingsGroup("settings-auto").sections).toEqual(["Switchboard 自体の開発", "バックログを進める", "使用量と自動再開", "回答の方針", "新しい予定の既定", "定型の指示"]);
-    expect(settingsGroup("settings-workspace").sections).toEqual(["Workspace", "GitHub 同期", "Workspace MCP", "Knowledge"]);
+    expect(settingsGroup("settings-workspace").sections).toEqual(["Workspace", "スキル", "GitHub 同期", "Workspace MCP", "Knowledge"]);
     expect(settingsGroup("settings-app").sections).toEqual(["言語", "端末通知", "動いている版", "会話の本文を手元に置く日数", "海外から使う", "外への送信", "Terminal の履歴（Claude Code）"]);
     // the table of contents draws the same list
     expect(source).toContain("{SETTINGS_GROUPS.map((g) => (\n        <a\n          key={g.id}\n          href={`#${g.id}`}");
@@ -123,7 +123,7 @@ describe("SETTINGS_GROUPS", () => {
     // (the review's rows save in ReviewJobCells.tsx; recheckRunner, reviewModel and reviewEffort were added with them)
     // (bedrockLogin is the AWS login command of a Bedrock runner, saved in the login group beside its bedrock switch)
     const keys = new Set([...(source + reviewCells).matchAll(/save\(\{ ?(\w+):/g)].map((m) => m[1]));
-    expect([...keys].sort()).toEqual(["alternateDrive", "autoInvestigate", "autoResume", "autoStart", "bedrock", "bedrockLogin", "cliUpdate", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "stalledResume", "titles"]);
+    expect([...keys].sort()).toEqual(["alternateDrive", "autoInvestigate", "autoResume", "autoStart", "bedrock", "bedrockLogin", "cliUpdate", "conductor", "defaultPermissionMode", "developSelf", "evals", "eventsArchiveDays", "hiddenModels", "judge", "judgeAndChoice", "maxRunners", "models", "newDefaults", "outbound", "prices", "quotaAndResume", "recheckRunner", "release", "reviewRunner", "routing", "shadowRunner", "stalledResume", "titles"]);
   });
 
   test("レビュー is a row of どの仕事をどのランナーで and saves reviewRunner with its two choices", () => {
@@ -148,7 +148,7 @@ describe("SETTINGS_GROUPS", () => {
     const runner = groupBody("settings-runner");
     for (const part of ["runnerOptions(", "<ModelSelect", "<EffortSelect"]) expect(runner).toContain(part);
     // the runner group holds every section it names, and the cards that moved are not in the groups they left
-    expect(settingsGroup("settings-runner").sections).toEqual(["ランナーごとの既定", "どの仕事をどのランナーで", "接続先（ADK / AG-UI）", "並走の既定", "CLI の更新"]);
+    expect(settingsGroup("settings-runner").sections).toEqual(["ランナーごとの既定", "どの仕事をどのランナーで", "指揮の会話", "接続先（ADK / AG-UI）", "並走の既定", "CLI の更新"]);
     expect(settingsGroup("settings-model").sections).toEqual(["モデルの価格", "予算"]);
   });
 

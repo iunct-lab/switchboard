@@ -94,17 +94,14 @@ export const withActive = (sc: Pick<ServerContext, "db" | "activeStageTask" | "m
   };
 };
 
-/** Every workspace's stored backlog with its stage Tasks (withActive); `refresh` imports each first (GET /api/backlog). */
-export const readBacklog = async (sc: Pick<ServerContext, "db" | "settings" | "backlog" | "storedBacklogReleased" | "withActive" | "syncEntry">, refresh: boolean): Promise<Backlog> => {
-  // the settings are parsed once for this read, and only when a meta workspace asks (a setting saved before the read is in it)
+/** The workspaces the backlog is read from, the settings parsed once for this read and only when a meta workspace asks (a setting saved before the read is in it). */
+const readWorkspaces = (sc: Pick<ServerContext, "db" | "settings">): Workspace[] => {
   let developSelf: boolean | undefined;
-  const reads = (ws: Workspace) => readsWorkspace(() => (developSelf ??= sc.settings().developSelf), ws);
-  const read = await Promise.all(sc.db.listWorkspaces().filter(reads).map(async (ws) => {
-    if (!existsSync(ws.path)) return { ws, stored: null };
-    if (refresh) await sc.backlog.sync(ws, undefined, { full: true }).catch(() => undefined);
-    // the prerequisites judged as backlog-next judges them
-    return { ws, stored: await sc.storedBacklogReleased(ws) };
-  }));
+  return sc.db.listWorkspaces().filter((ws) => readsWorkspace(() => (developSelf ??= sc.settings().developSelf), ws));
+};
+
+/** The one backlog of what was read of each workspace (`stored` null = its folder is gone). */
+const assembled = (sc: Pick<ServerContext, "withActive" | "syncEntry">, read: Array<{ ws: Workspace; stored: StoredBacklog | null }>): Backlog => {
   const errors = read.flatMap(({ ws, stored }) => {
     const message = !stored ? "workspace directory does not exist" : (stored.error ?? (stored.fetchedAt === null ? "まだ GitHub から取り込んでいません" : null));
     return message ? [{ workspaceId: ws.id, workspaceName: ws.name, message, kind: stored?.errorKind ?? ("other" as const) }] : [];
@@ -120,6 +117,24 @@ export const readBacklog = async (sc: Pick<ServerContext, "db" | "settings" | "b
     proceeding: read.flatMap(({ stored }) => stored?.proceeding ?? []),
   });
 };
+
+/** Every workspace's stored backlog with its stage Tasks (withActive); `refresh` imports each first (GET /api/backlog). */
+export const readBacklog = async (sc: Pick<ServerContext, "db" | "settings" | "backlog" | "storedBacklogReleased" | "withActive" | "syncEntry">, refresh: boolean): Promise<Backlog> => {
+  const read = await Promise.all(readWorkspaces(sc).map(async (ws) => {
+    if (!existsSync(ws.path)) return { ws, stored: null };
+    if (refresh) await sc.backlog.sync(ws, undefined, { full: true }).catch(() => undefined);
+    // the prerequisites judged as backlog-next judges them
+    return { ws, stored: await sc.storedBacklogReleased(ws) };
+  }));
+  return assembled(sc, read);
+};
+
+/**
+ * `readBacklog` for a caller that cannot wait (the start of a runner): what is stored now, with no `（リリース）` answer asked
+ * for, so a prerequisite of that kind reads as not met.
+ */
+export const storedBacklogNow = (sc: Pick<ServerContext, "db" | "settings" | "storedBacklog" | "withActive" | "syncEntry">): Backlog =>
+  assembled(sc, readWorkspaces(sc).map((ws) => ({ ws, stored: existsSync(ws.path) ? sc.storedBacklog(ws) : null })));
 
 /** One workspace's row of `syncs`: what GET /api/backlog and GET /api/backlog/syncs both answer. */
 export const syncEntry = (sc: Pick<ServerContext, "db">, ws: Workspace, stored: Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">) => ({ workspaceId: ws.id, backlog: ws.backlog, enabling: enablingOf(sc.db, sc.db.getWorkspaceBacklogSource(ws.id)), repository: sc.db.getWorkspaceBacklogSource(ws.id)?.repository ?? null, syncing: stored.syncing, syncedAt: stored.fetchedAt, unsent: unsentOf(ws), ...workspaceSyncOf(sc.db, ws, { importFailed: stored.error !== null }) });

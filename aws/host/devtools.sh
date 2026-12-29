@@ -17,24 +17,24 @@ DOCKER_SHA256=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
 DOCKER_ROOTLESS_SHA256=9cdadfde2a77c27308ed06d0b610e9ddaf8b21449cb38f99f674020de91fc932
 COMPOSE_VERSION=5.8.1
 COMPOSE_SHA256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
-UV_VERSION=0.13.15
-UV_SHA256=9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767
+UV_VERSION=0.14.0
+UV_SHA256=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
 GITLEAKS_VERSION=8.30.1
 GITLEAKS_SHA256=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 SAM_VERSION=1.175.0
 SAM_SHA256=d465d80b5902112993e37d8b0882a49b8c9d1cce744c120aba19e217daf0f62e
 # sigstore's verifier: the daemon checks the signature of a new Codex CLI with it (cli-update-source.ts).
 # (the release's asset digest and cosign_checksums.txt agree)
-COSIGN_VERSION=3.1.6
-COSIGN_SHA256=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334
-PLAYWRIGHT_VERSION=1.66.0
-PLAYWRIGHT_MCP_VERSION=0.0.87
+COSIGN_VERSION=3.1.7
+COSIGN_SHA256=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977
+PLAYWRIGHT_VERSION=1.66.1
+PLAYWRIGHT_MCP_VERSION=0.0.88
 GH_STACK_VERSION=v0.3.0
 # bun is installed by bootstrap.sh (bun install runs before this script, which may fail without stopping the bootstrap); the
 # pin lives here so the versions sit in one place. The sha256 is checked against SHASUMS256.txt of the release (bun-linux-aarch64.zip);
 # container/Dockerfile installs the same version from npm
-BUN_VERSION=1.4.5
-BUN_SHA256=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+BUN_VERSION=1.5.0
+BUN_SHA256=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159
 DOCKER_BIN=/usr/local/lib/docker-rootless/bin
 
 # --- from the distribution (signed): sqlite3, pasta and iptables for rootless docker, Chromium's libraries, CJK fonts,

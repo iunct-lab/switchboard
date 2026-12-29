@@ -110,7 +110,7 @@ export function kindPick(own: KindOwn | undefined, shown: { model: string; effor
   return { model: shown.model, effort, ...change };
 }
 
-export type JobRowId = "manual" | "autoStart" | `kind:${AutoStartKind}` | "review" | "recheck" | `review:${RunnerId}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview";
+export type JobRowId = "manual" | "autoStart" | `kind:${AutoStartKind}` | "review" | "recheck" | `review:${RunnerId}` | "judge" | "judgeFallback" | "routing" | "titles" | "overview" | "conductor";
 /** `runner` "" = the recheck row left unset: it follows the review setting. */
 export type JobRow = { id: JobRowId; label: Msg; runner: RunnerId | "other" | "same" | ""; model: string; effort: string; runnerOnly?: boolean };
 
@@ -142,6 +142,7 @@ export function jobRows(s: Settings, reviewers: RunnerId[]): JobRow[] {
     choiceRow(s, "routing", settings.jobRouting),
     choiceRow(s, "titles", settings.jobTitles),
     choiceRow(s, "overview", settings.jobOverview),
+    choiceRow(s, "conductor", settings.jobConductor),
   ];
 }
 

@@ -83,6 +83,8 @@ test("upsertSummary keeps a task.updated in the list shape", () => {
   expect(replaced[1]!.status).toBe("running");
   const added = upsertSummary(listed, task("z", "New", "/work/new"));
   expect(added.map((t) => t.id)).toEqual(["z", ...ids(list)]);
+  // the conductor's Task is in no list
+  expect(upsertSummary(listed, { ...task("y", "指揮", "/x"), origin: "conductor" })).toBe(listed);
   for (const t of [...replaced, ...added]) expect(Object.keys(t).sort()).toEqual(keys);
   expect(keys.length).toBe(25); // 23, `waits` (what the Task waits on is shown on its row in the list) and `auto` (it started by itself: a schedule, a self-started stage, a release review)
 });

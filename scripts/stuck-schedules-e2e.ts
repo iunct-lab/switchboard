@@ -101,12 +101,16 @@ try {
     await call("Runtime.enable");
     await call("Page.enable");
     const section = `document.querySelector('.stuck-schedules')?.innerText ?? ''`;
+    const openBand = `(() => { const b = document.querySelector('.home-band'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`;
     const overflow = `document.documentElement.scrollWidth > document.documentElement.clientWidth`;
 
     // (b) Home: one row with name / count / reason / since / "not firing"; pressing it opens the newest Task. At 1280 and 390
     for (const [width, mobile] of [[1280, false], [390, true]] as const) {
       await call("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile });
       await call("Page.navigate", { url: `${base}/` });
+      // on arriving only the band says it, drawn to be noticed; the row is behind it
+      await until(() => evaluate(`(() => { const b = document.querySelector('.home-band.alert'); return !!b && b.textContent.includes('止まった定期実行 1') && !document.querySelector('.stuck-schedules'); })()`), `${width}: the band says one is stuck`);
+      await until(() => evaluate(openBand), `${width}: the cards open`);
       const text: string = await until(async () => { const t = await evaluate(section); return t.includes(TITLE) ? t : null; }, `${width}: the row on Home`);
       for (const want of ["止まり続けている定期実行 · 1", "2 回続けて同じ理由", "判断待ち: lock が残っている", "から", "発火を止めている"]) assert(text.includes(want), `(b) ${width}px lacks ${JSON.stringify(want)}: ${text}`);
       assert(await evaluate(`document.querySelectorAll('.stuck-schedules .row').length === 1`), "(b) one row");
@@ -126,6 +130,7 @@ try {
 
     // (d) the person's reply to the Task takes the row away — from the Home already open, without reloading it
     await call("Page.navigate", { url: `${base}/` });
+    await until(() => evaluate(openBand), "the cards open");
     await until(async () => ((await evaluate(section)) as string).includes(TITLE) || null, "the row on Home before the reply");
     // a stop resolved (and stopped again) within a turn moves no Task's row: the open Home follows the stop records all the same
     const report = (state: "resolved" | "waiting") => StopReport.parse({ id: "lock", op: "gh pr merge", target: "PR #12", reason: "decision", safety: "unknown", state, evidence: "lock が残っている", conditions: [{ key: "pr#12", value: "open", met: false }] });

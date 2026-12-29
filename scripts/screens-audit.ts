@@ -97,7 +97,7 @@ const OPEN_PINNED_PAGE = afterRows(".insights-band-item", "const first = documen
 /** The header's screens and the Backlog's three layouts; `issue` is the page of the open PBI with the most comments; `task` opens the newest stage Task (`taskId`), `task-now` the newest Task that waits on the person or is on hold (`nowTaskId`; it opens on 「いま」). */
 export function screens(taskId: string | null, nowTaskId: string | null = null, issue: { workspaceId: string; number: number } | null = null, change: { workspaceId: string; number: number } | null = null): Screen[] {
   return [
-    { name: "home", path: "/", focus: ".compose textarea" },
+    { name: "home", path: "/", focus: ".conductor-box textarea" },
     { name: "rail", path: "/", prepare: OPEN_LIST },
     ...(taskId ? [{ name: "task", path: `/task/${taskId}`, focus: ".composer textarea" }, { name: "task-overview", path: `/task/${taskId}`, prepare: OPEN_OVERVIEW }] : []),
     ...(nowTaskId ? [{ name: "task-now", path: `/task/${nowTaskId}` }] : []),

@@ -84,7 +84,7 @@ export async function prepareEventsArchive(db: Database, outDir: string, opts: {
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const tasks = db
     .query(
-      `SELECT t.id FROM tasks t WHERE t.status IN ('done', 'error', 'aborted') AND t.updated_at < ? AND (t.events_archived_at IS NULL OR EXISTS (SELECT 1 FROM events n WHERE n.task_id = t.id AND n.seq > t.events_archived_max_seq))
+      `SELECT t.id FROM tasks t WHERE t.status IN ('done', 'error', 'aborted') AND t.origin IS NOT 'conductor' AND t.updated_at < ? AND (t.events_archived_at IS NULL OR EXISTS (SELECT 1 FROM events n WHERE n.task_id = t.id AND n.seq > t.events_archived_max_seq))
          AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id) ORDER BY t.updated_at`,
     )
     .all(cutoff) as Array<{ id: string }>;

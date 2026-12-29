@@ -10,8 +10,9 @@
  *   components it imports, so a child's sections are shown on the parent screen too. A file that six or more screens
  *   reach is placed in one scope only (the shell when it reaches it, else the first screen that does), so its facts are
  *   asked once and its calls are counted once. The entries of a screen are the web API calls its files make (`screen-route`).
- * - outside: the daemon routes that no web API function reaches (`daemon-route`), the scripts in `scripts/` (`script`),
- *   and the kit (`ops-kit/`), which has no entries of its own: its units are its entry files.
+ * - outside: the daemon routes that no web API function reaches (`daemon-route`), the scripts in `scripts/` (`script`;
+ *   an E2E script, `*-e2e.ts`, is a test, so it is left out), and the kit (`ops-kit/`), which has no entries of its own:
+ *   its units are its entry files.
  * - settings: the settings model and the files that the owner changes (no entries; each file is a unit).
  *
  * Each screen unit is a `*.tsx` file (`sections`). A web call made by a `*.ts` file goes to the `*.tsx` unit that imports it
@@ -263,13 +264,13 @@ export function buildSkeleton(root: string): OutlineSkeleton {
     return { id: g.id, title: g.title, kind: "screen", files, entries: [...entries.values()], units };
   });
 
-  // The daemon routes that no web API function reaches, and the scripts (top level, not tests).
+  // The daemon routes that no web API function reaches, and the scripts (top level; a test or an E2E script is not one).
   const reached = new Set([...api.values()].map((a) => routeOf(routes, a.path)?.path).filter((p): p is string => p !== undefined));
   const daemon = new Map<string, Entry>();
   for (const r of routes) if (!reached.has(r.path) && !daemon.has(r.path)) daemon.set(r.path, { kind: "daemon-route", name: r.path, where: r.where });
   const daemonFiles = [...new Set([...daemon.values()].map((e) => e.where.replace(/:\d+$/, "")))].sort();
   const scripts = readdirSync(resolve(root, "scripts"))
-    .filter((f) => f.endsWith(".ts") && !f.includes(".test."))
+    .filter((f) => f.endsWith(".ts") && !f.includes(".test.") && !f.endsWith("-e2e.ts"))
     .sort()
     .map((f) => `scripts/${f}`);
   const kitUnits = ["ops-kit/src/cli.ts", ...walk(root, "ops-kit/bin", () => true).filter((f) => isText(root, f))].sort();
@@ -292,7 +293,7 @@ export function buildSkeleton(root: string): OutlineSkeleton {
     },
     {
       id: "scripts",
-      title: "scripts/*.ts（開発・運用の入口）",
+      title: "scripts/*.ts（開発・運用の入口。E2E は除く）",
       kind: "outside",
       files: scripts,
       entries: scripts.map((s) => ({ kind: "script", name: s, where: s })),

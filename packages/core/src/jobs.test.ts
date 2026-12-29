@@ -639,19 +639,21 @@ describe("jobs", () => {
           return ended.result;
         };
         expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: true }])).toEqual({ tagCi: { ok: true }, tagCiJudged: [{ sha: head, ok: true }] });
-        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true }])).toEqual({ tagCi: { ok: false }, tagCiJudged: [{ sha: head, ok: false }] });
+        // what failed is kept with the result, and read back with it and with the one that outweighs it
+        const failed = (l: string) => ({ step: "bun test", fails: [`(fail) ${l}`] });
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true, ...failed("a") }])).toEqual({ tagCi: { ok: false }, tagCiJudged: [{ sha: head, ok: false, failed: failed("a") }] });
         expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: false }])).toBeNull();
         // a walk back: the run judged the job's own commit (fail) and an older tag's (pass); both are read back, the older one too
         const older = "c".repeat(40);
-        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: false, before: true }]);
-        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true }, { tag: "v0.9.0", sha: older, result: "pass", ran: true }])).toEqual({ tagCi: { ok: false }, tagCiJudged: [{ sha: head, ok: false }, { sha: older, ok: true }] });
-        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: false, before: false }, { sha: older, ok: true, before: null }]);
+        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: false, before: true, failed: failed("a") }]);
+        expect(await judged([{ tag: "v1.0.0", sha: head, result: "fail", ran: true, ...failed("b") }, { tag: "v0.9.0", sha: older, result: "pass", ran: true }])).toEqual({ tagCi: { ok: false }, tagCiJudged: [{ sha: head, ok: false, failed: failed("b") }, { sha: older, ok: true }] });
+        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: false, before: false, failed: failed("b"), beforeFailed: failed("a") }, { sha: older, ok: true, before: null }]);
         // a later run's result outweighs the earlier one's; a commit not asked for is not answered
         expect(await judged([{ tag: "v1.0.0", sha: head, result: "pass", ran: true }])).toMatchObject({ tagCi: { ok: true } });
-        expect(db3.tagCiResultsOf(repo, [head])).toEqual([{ sha: head, ok: true, before: false }]);
+        expect(db3.tagCiResultsOf(repo, [head])).toEqual([{ sha: head, ok: true, before: false, beforeFailed: failed("b") }]);
         // a run that judged only another commit than the job's own: no result of its own, and the commit it judged is kept
         expect(await judged([{ tag: "v0.9.0", sha: older, result: "fail", ran: true }])).toEqual({ tagCiJudged: [{ sha: older, ok: false }] });
-        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: true, before: false }, { sha: older, ok: false, before: true }]);
+        expect(db3.tagCiResultsOf(repo, [head, older])).toEqual([{ sha: head, ok: true, before: false, beforeFailed: failed("b") }, { sha: older, ok: false, before: true }]);
         // a record from before the judged commits were kept: the job's own head is its result
         const before = db3.insertJob({ kind: "tag-ci", taskId: "t1", pr: 0, runner: null, cwd: meta, startedAt: Date.now(), repo, head: "d".repeat(40), as: null, kinds: [] });
         db3.setJobResult(before.id, { result: { tagCi: { ok: true } } });

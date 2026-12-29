@@ -133,11 +133,16 @@ export const answerGrantHeads = async (sc: Pick<ServerContext, "db" | "opts" | "
 
 /** The PRs the merge / answer grants in an answer's `text` name, by the key their heads are kept under (`grantHeadKey`); none when the text has no such grant. */
 function answerGrantPrs(sc: Pick<ServerContext, "db" | "originRepoOf">, ws: { id: string; path: string }, text: string, parts?: string[]): Map<string, { repo: string; target: number }> {
+  return grantPrs(sc, { workspaceId: ws.id, cwd: ws.path }, parts ?? [text]);
+}
+
+/** The PRs the merge / answer grants in `texts` name (each a message of its own), by `grantHeadKey`, for a Task's or a workspace's repositories. */
+export function grantPrs(sc: Pick<ServerContext, "db" | "originRepoOf">, at: { workspaceId?: string | null; cwd: string }, texts: string[]): Map<string, { repo: string; target: number }> {
   const asked = new Map<string, { repo: string; target: number }>();
-  const grants = parts ? parts.flatMap(parseMergeGrants) : parseMergeGrants(text);
+  const grants = texts.flatMap(parseMergeGrants);
   if (!grants.length) return asked;
-  const own = ownGrantRepos(sc, ws, ws.path);
-  for (const g of grants) for (const repo of grantRepos(g, () => own, ws.id)) asked.set(grantHeadKey(repo, g.target), { repo, target: g.target });
+  const own = ownGrantRepos(sc, at.workspaceId ? { id: at.workspaceId } : null, at.cwd);
+  for (const g of grants) for (const repo of grantRepos(g, () => own, at.workspaceId)) asked.set(grantHeadKey(repo, g.target), { repo, target: g.target });
   return asked;
 }
 
@@ -159,11 +164,7 @@ const grantRepos = (g: MergeGrant, own: () => string[], workspaceId: string | nu
  * grant answers for no head. A text with no such grant reads nothing.
  */
 export const taskGrantHeads = async (sc: Pick<ServerContext, "db" | "opts" | "originRepoOf">, task: { workspaceId?: string | null; cwd: string }, text: string, parts?: string[]): Promise<GrantHeads> => {
-  const grants = parts ? parts.flatMap(parseMergeGrants) : parseMergeGrants(text);
-  if (!grants.length) return {};
-  const own = ownGrantRepos(sc, task.workspaceId ? { id: task.workspaceId } : null, task.cwd);
-  const asked = new Map<string, { repo: string; target: number }>();
-  for (const g of grants) for (const repo of grantRepos(g, () => own, task.workspaceId)) asked.set(grantHeadKey(repo, g.target), { repo, target: g.target });
+  const asked = grantPrs(sc, task, parts ?? [text]);
   return Object.fromEntries(await Promise.all([...asked].map(async ([key, a]) => [key, await grantHeadOf(sc, task, a.repo, a.target).catch(() => null)] as const)));
 };
 
@@ -177,7 +178,7 @@ export const taskGrantHeads = async (sc: Pick<ServerContext, "db" | "opts" | "or
 export const grantSource = async (sc: Pick<ServerContext, "screenLook">, req: Request, srv: Parameters<ServerContext["screenLook"]>[1], sender?: string): Promise<{ sender?: string; via: "screen" | "api" }> =>
   sender ? { sender, via: "api" } : { via: (await sc.screenLook(req, srv)) ? "screen" : "api" };
 
-type GrantFrom = { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads?: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] };
+type GrantFrom = { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads?: GrantHeads; shown?: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] };
 type GrantContext = Pick<ServerContext, "db" | "originRepoOf" | "opts" | "grantHeadOf" | "adapterMap" | "settings" | "choiceOf" | "suggestDir" | "judgeStop" | "tasks" | "pendingConsent" | "pricingTable" | "readModel" | "loginKindOf">;
 type GrantRow = { taskId: string; repo: string; kind: MergeGrant["kind"]; target: number; by: string; source?: string };
 
@@ -192,10 +193,11 @@ const grantsOf = (sc: GrantContext, taskId: string, text: string, from: GrantFro
   const task = sc.db.getTask(taskId);
   const by = from.sender ? `task:${from.sender}` : (from.via ?? "api") === "screen" ? OWNER : API;
   // a Task of another machine gets no grant here: this instance neither answers for it nor merges for it
-  if (otherMachineOf(task)) return null;
+  // nothing said in the conductor's conversation is a record of a permission: that is the buttons of a question alone
+  if (otherMachineOf(task) || task?.origin === "conductor") return null;
   if (!grants.length) {
     // no fixed sentence: the person's own words are read for one, without the caller waiting (the check in front of `gh` does)
-    const consent = by === OWNER && task && !from.source && !from.taskWrote ? readyConsent(sc, task, text, from.read) : null;
+    const consent = by === OWNER && task && !from.source && !from.taskWrote ? readyConsent(sc, task, text, from.read, from.shown) : null;
     return consent ? { consent } : null;
   }
   // the task's own repositories: the ones its workspace's backlog and its directory's origin name
@@ -334,7 +336,7 @@ export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" |
 
   // Evals: the rule counts of every finished turn. Synchronous and cheap; a failure must not stop the turn's end.
   sc.tasks.onTurnEnd((taskId, t) => {
-    if (t.executionMode === "cloud") return;
+    if (t.executionMode === "cloud" || t.origin === "conductor") return;
     try {
       sc.countRules(t);
     } catch (e) {
@@ -386,7 +388,7 @@ export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" |
   sc.tasks.onBackgroundEmpty((taskId, lost) => void sc.batchAnswers.turnEnded(taskId, lost).catch((e) => console.warn(`sso batch: ${String((e as Error).message ?? e)}`)));
   sc.tasks.onTurnEnd((taskId, t, turn) => {
     const lastReply = turn.end.summary?.trim() ?? "";
-    if (t.executionMode === "cloud" || !sc.settings().judge.enabled || !TURN_DONE.has(t.status) || t.shadowOf || t.outcome !== "unknown" || !lastReply) return;
+    if (t.executionMode === "cloud" || t.origin === "conductor" || !sc.settings().judge.enabled || !TURN_DONE.has(t.status) || t.shadowOf || t.outcome !== "unknown" || !lastReply) return;
     sc.judgeReply(taskId, t, lastReply, (sc.lastJudgingAt = Math.max(Date.now(), sc.lastJudgingAt + 1)));
   });
 
@@ -439,7 +441,7 @@ export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" |
   sc.rubricSeq = new Map<string, number>();
   sc.tasks.onTurnEnd((taskId, t, turn) => {
     // a turn that ended without a reply is not scored, as the turn judge does not judge it: there is no work reported to score
-    if (t.executionMode === "cloud" || t.shadowOf || !TURN_DONE.has(t.status) || !sc.settings().evals.judge.enabled || !turn.end.summary?.trim()) return;
+    if (t.executionMode === "cloud" || t.origin === "conductor" || t.shadowOf || !TURN_DONE.has(t.status) || !sc.settings().evals.judge.enabled || !turn.end.summary?.trim()) return;
     sc.judgeEvals(taskId, t);
   });
 }

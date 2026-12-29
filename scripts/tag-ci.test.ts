@@ -1,6 +1,6 @@
 // test-reads: .github/workflows/ci.yml scripts/ci.ts
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readHeavyHistory, withHeavySlot } from "../ops-kit/src/heavy";
@@ -326,7 +326,15 @@ describe("tag-ci", () => {
     expect(await tagCi({ ...fake([{ tag: "v2.0.0", body: "" }]).d, sha: "f".repeat(40) }, "o/r", "/repo", CACHE)).toEqual([]);
     const dir = mkdtempSync(join(CACHE, "job-"));
     writeJobResult(dir, r, () => undefined);
-    expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8"))).toEqual({ judged: [{ sha: A, ok: false }] });
+    const judged = () => JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).judged;
+    expect(judged()).toEqual([{ sha: A, ok: false, failed: { step: r[0]!.step, fails: r[0]!.fails } }]);
+    // at most 20 lines, no host path, and nothing of a failure that holds a value usable for auth
+    const failing = (fails: string[]) => writeJobResult(dir, [{ tag: "v2.0.0", sha: A, result: "fail", ran: true, step: "bun test", fails }], () => undefined);
+    failing([`(fail) ${homedir()}/x`, ...Array.from({ length: 30 }, (_, i) => `(fail) ${i}`)]);
+    expect(judged()[0].failed.fails).toHaveLength(20);
+    expect(judged()[0].failed.fails[0]).not.toContain(homedir());
+    failing([`(fail) ghp_${"a1B2".repeat(9)}`]);
+    expect(judged()).toEqual([{ sha: A, ok: false }]);
     // not a job (no folder): nothing is written, and a run that judged nothing writes an empty list
     writeJobResult(undefined, r, () => undefined);
     writeJobResult(dir, [{ tag: "v2.0.0", sha: A, result: "pass", ran: false }], () => undefined);
@@ -352,7 +360,7 @@ describe("tag-ci", () => {
     const dir = mkdtempSync(join(CACHE, "job-"));
     const sh: TagCiDeps["sh"] = (cmd, cwd, input) => (cmd.join(" ").startsWith("gh release edit v1.0.0") ? Promise.reject(new Error("HTTP 502")) : f.d.sh(cmd, cwd, input));
     await expect(tagCi({ ...f.d, sh, onJudged: (e) => writeJobResult(dir, e, () => undefined) }, "o/r", "/repo", CACHE)).rejects.toThrow("HTTP 502");
-    expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8"))).toEqual({ judged: [{ sha: shaOf("v2.0.0"), ok: false }] });
+    expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8"))).toEqual({ judged: [{ sha: shaOf("v2.0.0"), ok: false, failed: { step: "bun test", fails: ["(fail) a > b"] } }] });
   });
 
   test("--sha of an older tag: the follow-up of the newest tag (the request, the comment on the open ones) is left to a run that judged it", async () => {
@@ -1110,6 +1118,8 @@ describe("tag-ci requests", () => {
     expect(q.printed).toHaveLength(1);
     expect(q.printed[0]).toContain("落ちたタグ: v1.0.0");
     // a later run that reads the recorded fail prints it again (the scheduled Task's stop has its reason every time)
+    // the first run's job has ended: its result is in the record
+    q.d.history = historyOf(() => f.bodies.values());
     await followUp(await tagCi(f.d, "o/r", "/repo", CACHE, NO_HOST), "o/r", "/repo", false, q.d, "2026-10-30", NO_HOST);
     expect(q.printed).toHaveLength(2);
     expect(q.open).toHaveLength(0);
@@ -1133,6 +1143,7 @@ describe("tag-ci requests", () => {
     expect(q.bodies[0]).toContain("落ちたタグ: v2.0.0");
     // a newer tag failing the same way: the open request is commented, nothing new is filed
     const g = fake([{ tag: "v3.0.0", body: "", fail: testFail }, { tag: "v2.0.0", body: f.bodies.get("v2.0.0")! }, { tag: "v1.0.0", body: f.bodies.get("v1.0.0")! }]);
+    q.d.history = historyOf(() => f.bodies.values());
     await repoFollow(await tagCi(g.d, "o/r", "/repo", CACHE, NO_HOST), q, g.d.sh);
     expect(q.open).toHaveLength(1);
     expect(q.comments.some((c) => c.ref === "#100" && c.body.includes("v3.0.0"))).toBe(true);

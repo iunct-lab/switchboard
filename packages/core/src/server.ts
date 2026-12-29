@@ -34,11 +34,13 @@ import { settingsRoutes } from "./routes/settings.ts";
 import { customRunnersRoutes } from "./routes/custom-runners.ts";
 import { schedulesRoutes } from "./routes/schedules.ts";
 import { presetsRoutes } from "./routes/presets.ts";
+import { skillsRoutes } from "./routes/skills.ts";
 import { queueRoutes } from "./routes/queue.ts";
 import { approvalsRoutes } from "./routes/approvals.ts";
 import { asksRoutes } from "./routes/asks.ts";
 import { policiesRoutes } from "./routes/policies.ts";
 import { tasksRoutes } from "./routes/tasks.ts";
+import { conductorRoutes } from "./routes/conductor.ts";
 import { mcpRoutes } from "./routes/mcp.ts";
 import { otelRoutes } from "./routes/otel.ts";
 import { workspacesRoutes } from "./routes/workspaces.ts";
@@ -96,6 +98,7 @@ import { summarizeTask } from "./task-summary.ts";
 import { setupOverview } from "./server/overview.ts";
 import { modelReaderOf } from "./model-id.ts";
 import { setupTurnEndHooks, setupSnapshots } from "./server/task-hooks.ts";
+import { setupConductorOps } from "./server/conductor-ops.ts";
 
 /**
  * A HOME with no database yet starts with `developSelf: false`: a new instance does not develop Switchboard itself.
@@ -266,6 +269,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
   setupCliUpdate(sc);
   setupTimers(sc);
   setupTurnEndHooks(sc);
+  setupConductorOps(sc);
   setupOverview(sc);
 
   setupRequestLog(sc);
@@ -291,11 +295,13 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
       customRunnersRoutes(sc),
       schedulesRoutes(sc),
       presetsRoutes(sc),
+      skillsRoutes(sc),
       queueRoutes(sc),
       approvalsRoutes(sc),
       asksRoutes(sc),
       policiesRoutes(sc),
       tasksRoutes(sc),
+      conductorRoutes(sc),
       mcpRoutes(sc),
       otelRoutes(sc),
       workspacesRoutes(sc),

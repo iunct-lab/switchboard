@@ -15,7 +15,7 @@ import { ReleasePanel } from "./ReleasePanel.tsx";
 import { ReleaseAutoFields } from "./ReleaseAutoFields.tsx";
 import { PolicySettings } from "./PolicySettings.tsx";
 import { CliUpdateSettings } from "./CliUpdateSettings.tsx";
-import { EventsArchiveCard } from "./EventsArchiveCard.tsx";
+import { EventsArchiveCard } from "./EventsArchiveCard.tsx"; import { ConductorSettings } from "./ConductorSettings.tsx";
 import { EffortSelect } from "./EffortSelect.tsx";
 import { isReviewRow, ReviewJobCells } from "./ReviewJobCells.tsx";
 import { notifyPermission } from "../notify.ts";
@@ -30,6 +30,7 @@ import { WorkspaceDevFlow, WorkspaceDevFlowRow } from "./WorkspaceDevFlow.tsx"; 
 import { Knowledge } from "./Knowledge.tsx";
 import { ShadowDefaultCard } from "./ShadowDefaultCard.tsx";
 import { WorkspaceCard } from "./WorkspaceCard.tsx";
+import { SkillsCard } from "./SkillsCard.tsx";
 import { jstTime } from "../time.ts";
 import { SETTINGS_GROUPS, settingsGroup } from "../settingsGroups.ts";
 import { RESETTABLE_CARDS, resetCard, type ResettableCard } from "../settingsDefaults.ts";
@@ -246,9 +247,9 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
         </div>
         {reset.jobsCard}
       </SettingsCard>
+      <SettingsCard title={t(settings.conductorCard)} className="tunables"><ConductorSettings value={s.conductor} def={d.conductor} disabled={saving} Field={NumberField} onSave={(v) => save({ conductor: v })} />{reset.conductorCard}</SettingsCard>
       <CustomRunnersSection onError={props.onError} Card={SettingsCard} />
       <WorkMachineSettings health={props.health} clones={props.clones} onTaskStarted={props.onTaskStarted} onError={props.onError} Card={SettingsCard} />
-
       <SettingsCard title={t(settings.shadowDefault)}>
         <ShadowDefaultCard value={s.shadowRunner} listed={listed} runnerOk={props.runnerOk} disabled={saving} onChange={(runner) => void save({ shadowRunner: runner })} note={<DefaultNote on={d.shadowRunner !== null} />} reset={reset.shadowDefault} />
       </SettingsCard>
@@ -377,6 +378,8 @@ export function Settings(props: { tasks: TaskSummary[]; focus?: { id: string; n:
 
       <SettingsGroupHeading id="settings-workspace" />
       <WorkspaceCard workspaces={props.workspaces} clones={props.clones} onAddWorkspaceFromGithub={props.onAddWorkspaceFromGithub} onAddWorkspace={props.onAddWorkspace} onTaskStarted={props.onTaskStarted} onError={props.onError} />
+
+      <SettingsCard title={t(settings.skills)} lazy><SkillsCard workspaces={props.workspaces} onError={props.onError} /></SettingsCard>
 
       <SettingsCard title={t(settings.githubSync)}>
         <GithubSync />

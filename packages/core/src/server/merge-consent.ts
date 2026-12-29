@@ -1,5 +1,5 @@
 import type { AgentEvent, RunnerId, Task } from "@switchboard/protocol";
-import { OWNER, changeRepoOf } from "../merge-grants.ts";
+import { OWNER, changeRepoOf, grantHeadKey, type GrantHeads } from "../merge-grants.ts";
 import { CONSENT_CHARS, consentCandidates, readConsent, requestedGrants, type ConsentGrant } from "../merge-consent.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { gitlabTargetOf } from "../workspace-config.ts";
@@ -60,9 +60,10 @@ export function noteConsent(sc: ConsentContext, task: Task, text: string, read?:
  * The part of `noteConsent` that belongs to the moment the text comes in — the reply it answers, the time of the grant,
  * the heads its PRs have now — taken at once; the read itself starts when the returned function is called (null = there
  * is nothing to read). A caller that hands the text to the Task calls it once the text is handed over, so a text that
- * was not handed over is not read, and what it grants is still what stood when the person sent it.
+ * was not handed over is not read, and what it grants is still what stood when the person sent it. `shown`: the heads a
+ * permission question showed, when the text is an answer on its card: only a grant of one of them is recorded.
  */
-export function readyConsent(sc: ConsentContext, task: Task, text: string, read?: { said: string; asked: string; full?: string }): (() => Promise<void>) | null {
+export function readyConsent(sc: ConsentContext, task: Task, text: string, read?: { said: string; asked: string; full?: string }, shown?: GrantHeads): (() => Promise<void>) | null {
   // what the person answers: the Task's last reply, and the questions of a question tool it asked (the Task's words, not the
   // person's). `read.said` pairs each chosen answer with its question by number; the Task's own ask is its reply's
   const reply = sc.db.lastReplyText(task.id) ?? "";
@@ -108,10 +109,11 @@ export function readyConsent(sc: ConsentContext, task: Task, text: string, read?
       const rows = await Promise.all(grants.flatMap((g) => repoOf(g).map(async (repo) => ({ taskId: task.id, repo, kind: g.kind, target: g.target, change: g.change === true, by: OWNER, head: (await heads.get(`${repo}#${g.target}`)) ?? undefined }))));
       // a merge / answer row whose head could not be read answers for no head, and written it would take the place of an
       // earlier grant of the same kind that has one: it is said in the line below and not recorded
-      sc.db.recordMergeGrants(rows.filter((r) => r.head).map(({ change: _change, ...r }) => r), said);
+      const wasShown = (r: { repo: string; target: number; head?: string }) => !shown || shown[grantHeadKey(r.repo, r.target)] === r.head;
+      sc.db.recordMergeGrants(rows.filter((r) => r.head && wasShown(r)).map(({ change: _change, ...r }) => r), said);
       const lines = grants.map((g) => {
-        const head = rows.find((r) => r.kind === g.kind && r.target === g.target && r.change === (g.change === true))?.head;
-        return `${SAID(g)}（${head ? `head ${head.slice(0, 7)}` : "head を読めず、まだ通りません"}）`;
+        const row = rows.find((r) => r.kind === g.kind && r.target === g.target && r.change === (g.change === true));
+        return `${SAID(g)}（${!row?.head ? "head を読めず、まだ通りません" : wasShown(row) ? `head ${row.head.slice(0, 7)}` : "問いのカードで見せた head ではないので、まだ通りません"}）`;
       });
       say(`${CONSENT_SAID.recorded}: ${lines.join("、")}`);
     } catch (e) {

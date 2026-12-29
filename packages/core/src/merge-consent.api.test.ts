@@ -17,12 +17,15 @@ import { NO_GH, NO_HISTORY, fakeAdapter, j, startServer, waitFor } from "./api-t
 
 // A person's own words are read for a merge grant by the judge's runner: here a second fake runner ("codex") that answers
 // with the grants it is told to, so the daemon's real `readConsent` runs. The Task's own runner is the fake "claude".
+/** An answer on a card goes with the heads the card showed: the PR the tests name, at the head it had. */
+const asCard = (path: string, body: unknown) => (path === "/api/asks/answer" ? { seenHeads: [{ repo: "o/a", pr: 12, head: "a".repeat(40) }], ...(body as object) } : body);
+
 describe("a reply in the person's own words as a merge grant", () => {
   const HEAD = "a".repeat(40);
   const MOVED = "b".repeat(40);
   const QUESTION = "PR #12 をマージしてよいですか？（判定は止まっています）";
   // as the screen sends it: this origin and Sec-Fetch-Site; a bare call has neither
-  const post = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
+  const post = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(asCard(path, body)) });
   const bare = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const grantedAt = (b: string, taskId: string, kind: string, target: number, head: string | null = HEAD) =>
     fetch(`${b}/api/merge-grants?taskId=${taskId}&repo=o%2Fa&kind=${kind}&target=${target}${head ? `&head=${head}` : ""}`).then(j) as Promise<{ granted: boolean }>;
@@ -802,7 +805,7 @@ describe("the hand-over keeps what came before it", () => {
 describe("when a conversation reply's grant is recorded", () => {
   const HEAD = "a".repeat(40);
   const MOVED = "b".repeat(40);
-  const post = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
+  const post = (b: string, path: string, body: unknown) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(asCard(path, body)) });
   const granted = (b: string, id: string, head: string) => fetch(`${b}/api/merge-grants?taskId=${id}&repo=o%2Fa&kind=merge&target=12&head=${head}`).then(j) as Promise<{ granted: boolean }>;
 
   const boot = async () => {

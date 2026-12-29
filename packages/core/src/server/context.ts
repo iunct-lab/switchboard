@@ -1,3 +1,4 @@
+import type { ShownHeads } from "./ask-grant-heads.ts";
 import type { ReleaseReview } from "../release-review.ts";
 import type { ReleaseOrigin } from "../release-origin.ts";
 import type { ReleaseCheck } from "./promotion.ts";
@@ -7,7 +8,7 @@ import type { FallbackFrom } from "../ratelimit.ts";
 import type { ChosenUsage, LlmRouting } from "./routing.ts";
 import type { SuggestionUsageHandler } from "../suggest-llm.ts";
 import type { ServerWebSocket } from "bun";
-import type { ChoiceId, DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
+import type { ChoiceId, DriveInput, DriveStarted, Job, AutoStartKind, FeedbackInput, LoginKind, RunnerId, Settings, AgentEvent, EventEnvelope, AnswerPolicy, Ask, AskAnswer, AskAnswerInput, AskAnswerResult, AskBatch, Backlog, BacklogAllocation, McpServerConfig, BacklogQueue, BacklogAction, BacklogItem, PolicyInput, PolicySubject, Task, TaskEvals, TeleportProgress, TerminalStatus, PricingTable, RoutingSuggestion, RunnerAdapter, RunnerInfo, ServerMessage, ScanCursors, Workspace, BacklogSyncInfo, BacklogSyncState, BacklogIssueData, CustomRunner, Artifact, BundleHold, CreatedIssue, CreatedIssueRow } from "@switchboard/protocol";
 import type { CoreConfig, UplinkConfig } from "../config.ts";
 import type { Db, ApiRequestRow } from "../db.ts";
 import type { GhRunner } from "../backlog-gh.ts";
@@ -228,6 +229,7 @@ export interface ServerContext {
   /** The open requests and PBIs a Task opened, with their backlog items (created-rows.ts). */
   readonly createdRowsOf: (created: CreatedIssue[]) => CreatedIssueRow[];
   readonly readBacklog: (refresh: boolean) => Promise<Backlog>;
+  readonly storedBacklogNow: () => Backlog;
   readonly syncEntry: (ws: Workspace, stored: Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">) => { sync: BacklogSyncInfo; creates: Array<{ localId: string; title: string; state: BacklogSyncState; }>; issues: Array<{ number: number; title: string; url: string; closed: boolean; state: BacklogSyncState; pendingCount: number; conflictCount: number; }>; workspaceId: string; backlog: "switchboard" | "github"; enabling: { total: number; done: number; } | null; repository: string | null; syncing: boolean; syncedAt: number | null; unsent: { base: string; commits: number; local: string; origin: string | null; diverged: boolean; } | null; };
   readonly queuedIssues: () => (e: { workspaceId: string; number: number | null; }) => { state: BacklogIssueData["state"]; title: string; } | null;
   readonly prunedQueue: () => BacklogQueue;
@@ -236,22 +238,25 @@ export interface ServerContext {
   readonly policyEnv: (b: Backlog) => PolicyEnv;
   readonly tieAnswers: (all: Ask[]) => void;
   readonly headMisses: Map<string, NonNullable<Ask["policy"]["previous"]>>;
+  /** The heads read at an answer that were not the ones shown, for the permission questions to show (server/ask-grant-heads.ts). */
+  readonly shownHeads: ShownHeads;
   readonly currentNotices: (now: number, batches: AskBatch[], asks: Ask[]) => Ask[];
   readonly currentAsks: () => Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[]; }>;
+  readonly asksOf: (b: Backlog) => { backlog: Backlog; asks: Ask[]; batches: AskBatch[]; };
   readonly batchAnswers: BatchAnswers;
   readonly approvalPendingOf: () => (i: BacklogItem) => boolean;
   readonly nowOf: (r: AskAnswerResult) => AskAnswerResult;
   readonly answering: Map<string, Promise<{ status: number; body: object; }>>;
   readonly leaseGate: (task: Task, by: "person" | "daemon") => Promise<void>;
-  readonly answerAsk: (id: string, answer: AskAnswer, pre?: { pr: number; facts: PrFacts; } | null, by?: AnswerPolicy | null, batch?: boolean, via?: "screen" | "api", person?: boolean) => Promise<{ status: number; body: object; }>;
+  readonly answerAsk: (id: string, answer: AskAnswer, pre?: { pr: number; facts: PrFacts; } | null, by?: AnswerPolicy | null, batch?: boolean, via?: "screen" | "api", person?: boolean, words?: boolean, seen?: AskAnswerInput["seenHeads"]) => Promise<{ status: number; body: object; }>;
   readonly policyGone: (by: AnswerPolicy | null) => string | null;
   readonly basisLine: (p: AnswerPolicy, subject: PolicySubject | null) => string;
-  readonly submitAnswer: (id: string, answer: AskAnswer, policy?: PolicyInput, by?: AnswerPolicy | null, pre?: { pr: number; facts: PrFacts; } | null, batch?: boolean, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
+  readonly submitAnswer: (id: string, answer: AskAnswer, policy?: PolicyInput, by?: AnswerPolicy | null, pre?: { pr: number; facts: PrFacts; } | null, batch?: boolean, via?: "screen" | "api", words?: boolean, seen?: AskAnswerInput["seenHeads"]) => Promise<{ status: number; body: object; }>;
   readonly confirmProceeding: (workspaceId: string, shown: readonly string[]) => Promise<{ confirmed: string[]; }>;
   applying: Promise<void>;
   readonly applyPolicies: () => Promise<void>;
   readonly answerWithPolicy: (id: string, answer: AskAnswer, input: PolicyInput) => Promise<{ status: number; body: object; }>;
-  readonly answerTask: (id: string, ask: Ask, answer: AskAnswer, by?: AnswerPolicy | null, via?: "screen" | "api") => Promise<{ status: number; body: object; }>;
+  readonly answerTask: (id: string, ask: Ask, answer: AskAnswer, by?: AnswerPolicy | null, via?: "screen" | "api", words?: boolean, seen?: AskAnswerInput["seenHeads"]) => Promise<{ status: number; body: object; }>;
   readonly releaseStatus: () => Promise<RescueStatus | { managed: false; error?: string; }>;
   readonly bundleHolds: () => BundleHold[];
   readonly bundlePromotionHold: () => BundleHold | null;
@@ -422,10 +427,11 @@ export interface ServerContext {
   readonly grantHeadOf: (task: { workspaceId?: string | null; cwd: string }, repo: string, target: number) => Promise<string | null>;
   readonly grantSource: (req: Request, srv: Peer, sender?: string) => Promise<{ sender?: string; via: "screen" | "api" }>;
   readonly noteMergeGrant: (taskId: string, text: string, from?: { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads?: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] }) => Promise<void>;
-  readonly grantRecorder: (taskId: string, text: string, from: { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] }) => () => void;
+  readonly grantRecorder: (taskId: string, text: string, from: { sender?: string; source?: string; via?: "screen" | "api"; taskWrote?: boolean; heads: GrantHeads; shown?: GrantHeads; read?: { said: string; asked: string; full?: string }; parts?: string[] }) => () => void;
   readonly relayedGrants: (from: string, task: Task, text: string) => Promise<{ refused: string } | { record: () => void } | null>;
   readonly ownGrantRepos: (ws: { id: string } | null, cwd: string) => string[];
   readonly answerGrantHeads: (ws: { id: string; path: string }, text: string, checked?: GrantHeads, parts?: string[]) => Promise<GrantHeads>;
+  readonly grantPrs: (at: { workspaceId?: string | null; cwd: string }, texts: string[]) => Map<string, { repo: string; target: number }>;
   readonly pendingGrantHeads: (ws: { id: string; path: string }, text: string, checked?: GrantHeads, parts?: string[]) => GrantHeads;
   readonly taskGrantHeads: (task: { workspaceId?: string | null; cwd: string }, text: string, parts?: string[]) => Promise<GrantHeads>;
   readonly guard: (h: AnyHandler | Record<string, AnyHandler>) => AnyHandler | Record<string, AnyHandler>;

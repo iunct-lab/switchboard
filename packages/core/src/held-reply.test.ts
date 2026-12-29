@@ -86,7 +86,7 @@ async function heldTask() {
 
 /** The real answer route (`submitAnswer` → `answerAsk` → `answerTask`) for the Task's stop question. */
 function answerRoute(taskId: string) {
-  const ask = { id: stopAskId(stopOf(taskId)), kind: "stop", state: "open", needs: "person", grant: GA, answers: ["grant", "text"], choices: [], blockers: [], questions: [], task: { id: taskId, title: "t", stageIssue: null }, issue: null, subject: null, resume: null } as unknown as Ask;
+  const ask = { id: stopAskId(stopOf(taskId)), kind: "stop", state: "open", needs: "person", grant: GA, answers: ["grant", "text"], choices: [], blockers: [], questions: [], grantHeads: [], task: { id: taskId, title: "t", stageIssue: null }, issue: null, subject: null, resume: null } as unknown as Ask;
   const sc: any = {
     db,
     tasks,

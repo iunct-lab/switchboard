@@ -71,6 +71,19 @@ export class TaskQueries extends GrantQueries {
     return r ? rowToTask(r) : null;
   }
 
+  /** The conductor's Task of this machine; null = the person has not written to the conductor yet. */
+  conductorTask(): Task | null {
+    const r = this.sqlite.query("SELECT * FROM tasks WHERE origin = 'conductor' AND machine IS NULL ORDER BY created_at LIMIT 1").get();
+    return r ? rowToTask(r) : null;
+  }
+
+  /** The conductor's runner settings or its folder changed: the row follows them and has no session, so its next turn starts a new one. */
+  retargetConductor(id: string, to: Pick<Task, "cwd" | "runner" | "model" | "effort" | "subagentEffort" | "subagentModel" | "permissionMode">): void {
+    this.sqlite
+      .query("UPDATE tasks SET cwd = ?, runner = ?, model = ?, effort = ?, subagent_effort = ?, subagent_model = ?, permission_mode = ?, runner_session_id = NULL, updated_at = ? WHERE id = ? AND origin = 'conductor'")
+      .run(to.cwd, to.runner, to.model, to.effort, to.subagentEffort ?? null, to.subagentModel ?? null, to.permissionMode, Date.now(), id);
+  }
+
   /** The task's provenance (K1), written once right after creation; a task from before it was recorded has none. */
   setTaskProvenance(id: string, p: Provenance): void {
     this.sqlite.query("UPDATE tasks SET provenance = ?, updated_at = MAX(updated_at, ?) WHERE id = ?").run(JSON.stringify(p), Date.now(), id);

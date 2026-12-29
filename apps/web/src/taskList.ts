@@ -124,6 +124,7 @@ export function waitPartLine(p: WaitPart, now: number, owner: string | null): st
 
 /** A Task as the daemon sent it (socket, a request's response) into the list: replaces the row with the same id, else goes first. Only the list's fields are kept. */
 export function upsertSummary(prev: TaskSummary[], task: Task): TaskSummary[] {
+  if (task.origin === "conductor") return prev; // the conductor's Task is in no list
   const s = taskSummary(task);
   const i = prev.findIndex((t) => t.id === task.id);
   if (i < 0) return [s, ...prev];

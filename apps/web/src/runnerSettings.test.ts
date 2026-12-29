@@ -68,7 +68,7 @@ describe("jobRows", () => {
     expect(r).toMatchObject({ runner: "codex", model: "m", effort: "low" });
   });
   test("order: manual, common, only the kinds with their own choice, then the rest", () => {
-    expect(rows.map((r) => r.id)).toEqual(["manual", "autoStart", "kind:fix", "kind:complete", "review", "recheck", "review:claude", "review:codex", "judge", "judgeFallback", "routing", "titles", "overview"]);
+    expect(rows.map((r) => r.id)).toEqual(["manual", "autoStart", "kind:fix", "kind:complete", "review", "recheck", "review:claude", "review:codex", "judge", "judgeFallback", "routing", "titles", "overview", "conductor"]);
     expect(rows.find((r) => r.id === "kind:fix")).toMatchObject({ runner: "codex", model: "m", effort: "e" });
     expect(rows.find((r) => r.id === "kind:complete")?.runner).toBe("same");
     const kinds = AUTO_START_KINDS.map(([k]) => k);

@@ -5,7 +5,8 @@ import { home } from "../i18n/home.ts";
 import { waitPartLine, waitParts } from "../taskList.ts";
 import { SHOW_ALL_NEEDS } from "./NeedsList.tsx";
 
-const rowOf = (id: string) => Array.from(document.querySelectorAll("[data-ask]")).find((e) => (e.getAttribute("data-ask") ?? "").split(" ").includes(id));
+// the conversation above shows the same questions with the same mark: its rows are not the 要対応 ones
+const rowOf = (id: string) => Array.from(document.querySelectorAll("[data-ask]")).find((e) => !e.closest(".conductor") && (e.getAttribute("data-ask") ?? "").split(" ").includes(id));
 
 /**
  * Scrolls to the row of Home's 要対応 that holds the question (`data-ask` lists the ids of a row's questions). A row folded

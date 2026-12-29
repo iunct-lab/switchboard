@@ -150,6 +150,8 @@ describe("currentAsks without a server", () => {
       mockupsOf: () => [],
       approvalPendingOf: () => () => false,
       tieAnswers: () => undefined,
+      grantPrs: () => new Map(),
+      shownHeads: new Map(),
       headMisses: new Map(),
       batchAnswers: { decorate: (b: never) => b } as never,
       currentNotices: () => [],

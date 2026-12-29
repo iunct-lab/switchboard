@@ -83,7 +83,8 @@ export function NeedsList(props: Props) {
   );
 }
 
-function NeedsRow(props: Props & { item: NeedsItem }) {
+/** One line of 要対応; also a question in the conductor's conversation, where `whole` keeps the text of one that grants uncut. */
+export function NeedsRow(props: Props & { item: NeedsItem; whole?: boolean }) {
   const { item } = props;
   const a = item.asks[0]!;
   const [busy, setBusy] = useState(false);
@@ -94,7 +95,8 @@ function NeedsRow(props: Props & { item: NeedsItem }) {
   const granting = item.asks.slice(1).filter((x) => (x.state === "open" || x.state === "held") && carriesGrant(x));
   const elsewhere = item.asks.length - 1 - granting.length;
   const parts = askCardParts(a);
-  const lead = item.row ? item.row.lead : parts.question ?? a.reason;
+  const whole = props.whole === true && carriesGrant(a);
+  const lead = item.row && !whole ? item.row.lead : parts.question ?? a.reason;
   const taskId = item.asks.map(askTaskId).find((id) => id !== null) ?? null;
   const task = taskId ? props.tasks.find((x) => x.id === taskId) : undefined;
   const link = taskId ? null : item.asks.map(issueOpenLink).find((l) => l !== null) ?? null;
@@ -137,7 +139,7 @@ function NeedsRow(props: Props & { item: NeedsItem }) {
       )}
       {mcp && <span className="tag mcp-mark">{mcp}</span>}
       {/* what a tool approval allows is read whole (never cut to two lines); another question's lead is its first lines */}
-      {lead && (a.kind === "approval" ? <pre className="approval-detail needs-detail">{lead}</pre> : <div className="needs-lead">{questionHead(lead).head}</div>)}
+      {lead && (a.kind === "approval" ? <pre className="approval-detail needs-detail">{lead}</pre> : <div className={whole ? "needs-whole" : "needs-lead"}>{whole ? lead : questionHead(lead).head}</div>)}
       {/* what a confirmation is of (a settings change: the warning and every changed value) is above its button, whole */}
       {parts.confirm.map((f, i) => (
         <div key={f.label} className={`ask-confirm-part${i === 0 ? " warn" : ""}`}>

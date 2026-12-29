@@ -201,7 +201,12 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
   const HEAD = "c".repeat(40);
   const bare = (b: string, path: string, body: object) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   // as the screen sends it (a policy is made from the screen only)
-  const post = (b: string, path: string, body: object) => fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(body) });
+  // an answer on a card goes with the PRs the card shows, at the head the app has read for them
+  const post = async (b: string, path: string, body: object) => {
+    const card = path === "/api/asks/answer" ? ((await fetch(`${b}/api/asks`).then(j)) as AskList).asks.find((a) => a.id === (body as { id: string }).id) : null;
+    const sent = card ? { ...body, seenHeads: card.grantHeads.map((h) => ({ ...h, head: HEAD })) } : body;
+    return fetch(`${b}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: b, "sec-fetch-site": "same-origin" }, body: JSON.stringify(sent) });
+  };
   /** A daemon whose fake runner says `text` and ends its turn; `sends` = what the Task was sent after. */
   /** The fake adapter with the `synthetic` mark of each send recorded in `marks`, in order (true / false). */
   const marking = (ad: RunnerAdapter, marks: boolean[]): RunnerAdapter => ({

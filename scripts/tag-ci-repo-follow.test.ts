@@ -63,7 +63,8 @@ describe("--repo follow-up", () => {
     const releases: Array<[string, string]> = [["v2.0.0", fail("v2.0.0", lines)], ["v1.0.0", `${fail("v1.0.0", lines)}\n${pass("v1.0.0")}`]];
     const newest = { tag: "v2.0.0", result: "fail" as const, ran: true, step: "bun test", fails: lines };
     const record = (v1: "pass" | "fail"): FollowDeps["results"] => async () => new Map([[shaOf("v2.0.0"), "fail" as const], [shaOf("v1.0.0"), v1]]);
-    expect((await follow(releases, newest, false, record("fail"))).filed).toHaveLength(1);
+    const history: FollowDeps["history"] = async (_r, sha) => (sha === shaOf("v1.0.0") ? { last: "fail", before: null, lastFailed: { step: "bun test", fails: lines } } : { last: null, before: null });
+    expect((await follow(releases, newest, false, record("fail"), history)).filed).toHaveLength(1);
     expect((await follow(releases, newest, false, record("pass"))).filed).toEqual([]);
   });
 
@@ -72,11 +73,32 @@ describe("--repo follow-up", () => {
     const newest = { tag: "v2.0.0", result: "fail" as const, step: "bun test", fails: lines };
     const nothing: FollowDeps["results"] = async () => new Map();
     for (const ran of [true, false]) {
+      const failed = (r: "pass" | "fail") => (r === "fail" ? { step: "bun test", fails: lines } : undefined);
       // a run that judged it now is not in the record yet; a result read from the record is its last one
-      const record = (before: "pass" | "fail"): FollowDeps["history"] => async () => (ran ? { last: before, before: null } : { last: "fail", before });
+      const record = (before: "pass" | "fail"): FollowDeps["history"] => async () => (ran ? { last: before, before: null, lastFailed: failed(before) } : { last: "fail", before, lastFailed: failed("fail"), beforeFailed: failed(before) });
       const releases = (line: "pass" | "fail"): Array<[string, string]> => [["v2.0.0", fail("v2.0.0", lines).replace("[tag-ci] fail", `[tag-ci] ${line}`) + fail("v2.0.0", lines)]];
       expect((await follow(releases("fail"), { ...newest, ran }, false, nothing, record("pass"))).filed).toEqual([]);
       expect((await follow(releases("pass"), { ...newest, ran }, false, nothing, record("fail"))).filed).toHaveLength(1);
+    }
+  });
+
+  test("the failed step and lines compared are the app's record: a rewritten Release changes nothing, and a record without them files nothing", async () => {
+    const same = { step: "bun test", fails: ["(fail) a"] };
+    const other = { step: "bun test", fails: ["(fail) b"] };
+    const results: FollowDeps["results"] = async () => new Map([[shaOf("v2.0.0"), "fail" as const], [shaOf("v1.0.0"), "fail" as const]]);
+    for (const ran of [true, false]) {
+      const newest = { tag: "v2.0.0", result: "fail" as const, ran, ...(ran ? same : {}) };
+      const record = (v1: typeof same | undefined, v2: typeof same | null = same): FollowDeps["history"] => async (_r, sha) =>
+        sha === shaOf("v1.0.0") ? { last: "fail", before: null, lastFailed: v1 } : ran ? { last: null, before: null } : { last: "fail", before: null, lastFailed: v2 ?? undefined };
+      const written = (v2: string[], v1: string[]): Array<[string, string]> => [["v2.0.0", fail("v2.0.0", v2)], ["v1.0.0", fail("v1.0.0", v1)]];
+      // the Releases say another failure, the record the same one: filed, with the record's lines
+      expect((await follow(written(["(fail) x"], ["(fail) y"]), newest, false, results, record(same))).filed).toHaveLength(1);
+      // the Releases say the same failure, the record another one
+      expect((await follow(written(["(fail) a"], ["(fail) a"]), newest, false, results, record(other))).filed).toEqual([]);
+      // a tag judged before the lines were kept: not known to be the same failure
+      const old = await follow(written(["(fail) a"], ["(fail) a"]), newest, false, results, record(undefined));
+      expect([old.filed, old.printed.length]).toEqual([[], 1]);
+      if (!ran) expect((await follow(written(["(fail) a"], ["(fail) a"]), newest, false, results, record(same, null))).filed).toEqual([]);
     }
   });
 
@@ -113,7 +135,7 @@ describe("--repo follow-up", () => {
     await followUp([{ tag: "v2.0.0", sha: shaOf("v2.0.0"), result: "fail", ran: true, step: "bun test", fails: ["(fail) a"] }], "o/r", "/repo", false, {
       sh: async (cmd) => (cmd.includes("tag") ? "v2.0.0\nv1.0.0" : cmd.includes("rev-parse") ? shaOf(cmd.at(-1)!.replace("^{commit}", "")) : cmd.includes("log") ? "" : releases[cmd[3]!]!),
       results: recordsOf(() => Object.values(releases)),
-      history: historyOf(() => []),
+      history: historyOf(() => [releases["v1.0.0"]]),
       log: (l) => void logs.push(l),
       file: (req) => fileRequest(req, { env: { BACKLOG_URL: "x" }, records: async () => ({ issues: [] }), out: () => undefined, exec: async (cmd) => ({ code: 0, out: cmd[0] === "bash" ? `${out.join("\n")}\n` : "{}" }) }),
       comment: async () => undefined, close: async () => undefined, open: async () => [], text: async () => "", print: () => undefined,

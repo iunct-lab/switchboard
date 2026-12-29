@@ -481,8 +481,8 @@ const MAX_FENCE = 8_000;
 /**
  * Reads one kind of fence (` ```<name> `) out of a runner's reply as it streams: only a fence opened at the
  * start of a line, outside any other fence (a quoted example is not a report); its body goes to `parse`, which answers
- * null for anything that is not one. Holds at most one line and one fence body (`MAX_FENCE`); a message id change or
- * `end()` closes the message.
+ * null for anything that is not one. Holds at most one line and one fence body (`MAX_FENCE`, or `opts.max`); a message id change or
+ * `end()` closes the message. A fence that is too long or never closed is dropped, unless `opts.lost` makes something of it.
  */
 export class FenceReader<T> {
   private line = "";
@@ -494,6 +494,7 @@ export class FenceReader<T> {
   constructor(
     name: string,
     private parse: (json: string) => T | null,
+    private opts: { max?: number; lost?: (why: string) => T } = {},
   ) {
     this.open = new RegExp(`^\`\`\`${name.replace(/[^a-z0-9-]/gi, "")}[ \\t]*$`);
   }
@@ -502,7 +503,7 @@ export class FenceReader<T> {
     const out = messageId !== this.messageId ? this.end() : [];
     this.messageId = messageId;
     const parts = (this.line + text).split("\n");
-    this.line = parts.pop()!.slice(-MAX_FENCE);
+    this.line = parts.pop()!.slice(-this.max);
     for (const l of parts) this.take(l, out);
     return out;
   }
@@ -510,10 +511,15 @@ export class FenceReader<T> {
   end(): T[] {
     const out: T[] = [];
     if (this.line) this.take(this.line, out);
+    if (this.body && this.opts.lost) out.push(this.opts.lost("閉じていません"));
     this.line = "";
     this.body = null;
     this.other = null;
     return out;
+  }
+
+  private get max(): number {
+    return this.opts.max ?? MAX_FENCE;
   }
 
   private take(raw: string, out: T[]) {
@@ -526,7 +532,8 @@ export class FenceReader<T> {
       } else {
         this.body.push(l);
         // too long: dropped, not held without bound — and skipped to its closing line, which must not open a fence
-        if (this.body.reduce((n, b) => n + b.length + 1, 0) > MAX_FENCE) {
+        if (this.body.reduce((n, b) => n + b.length + 1, 0) > this.max) {
+          if (this.opts.lost) out.push(this.opts.lost("長すぎます"));
           this.body = null;
           this.other = "```";
         }

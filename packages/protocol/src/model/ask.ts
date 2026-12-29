@@ -76,6 +76,10 @@ export const StallRow = z.object({
 });
 export type StallRow = z.infer<typeof StallRow>;
 
+/** A PR a permission sentence on a question names, with the head the question shows for it; null = not read. A change kept here has the repository `local:<workspace id>`. */
+export const GrantHead = z.object({ repo: z.string().max(500), pr: z.number().int().positive(), head: z.string().max(40).nullable() });
+export type GrantHead = z.infer<typeof GrantHead>;
+
 export const Ask = z.object({
   id: z.string(),
   kind: AskKind,
@@ -98,6 +102,8 @@ export const Ask = z.object({
   questions: z.array(AskQuestion).default([]),
   /** Each choice's grant (the ` — 許可: <文>` of its line), in the order of `choices`; null = the choice has none. */
   grants: z.array(z.string().nullable()).default([]),
+  /** The PRs the permission sentences of `grant`, `grants`, the choices and the questions' options name, with their heads; empty = none. */
+  grantHeads: z.array(GrantHead).default([]),
   /** A permission stop's grant, sent once by the `grant` answer. */
   grant: z.string().nullable().default(null),
   recommendation: z.object({ choice: z.string(), why: z.string() }).nullable(),
@@ -172,6 +178,9 @@ export const choiceKey = (c: string): string => /^([^:：\s]{1,12})(?::\s|：)/.
 /** Whether `choice` is the one the question recommends: the same short head. */
 export const isRecommendedChoice = (choice: string, recommendation: { choice: string } | null): boolean => !!recommendation && choiceKey(choice) === choiceKey(recommendation.choice);
 
+/** The questions that are the person's turn: theirs to answer, open or held, and not put off. In the order given (the API's). */
+export const myTurnAsks = (asks: Ask[]): Ask[] => asks.filter((a) => a.needs === "person" && (a.state === "open" || a.state === "held") && !a.deferred);
+
 /** POST /api/asks/answer: the answer to the question `id` as it was on screen. */
 export const AskAnswerInput = z.object({
   id: z.string().min(1),
@@ -193,6 +202,12 @@ export const AskAnswerInput = z.object({
    * another version when the approval is handed over is not sent it (409 with the batch now and who was sent).
    */
   stopIds: z.array(z.string()).max(500).optional(),
+  /**
+   * The question's `grantHeads` as the screen showed them when the button was pressed. A grant the answer carries is
+   * recorded only for a PR and head in it: 409 (AskChanged) and nothing written when a PR's head read now is another one,
+   * or the PR is not in it; without this field the answer is written and no head is kept, so its grant answers for none.
+   */
+  seenHeads: z.array(GrantHead).max(50).optional(),
 });
 export type AskAnswerInput = z.infer<typeof AskAnswerInput>;
 /**
