@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { BacklogAnswerInput, BacklogCommentInput, BacklogCreateInput, BacklogEditInput, BacklogQueueInput, BacklogStartInput, BacklogSyncInput, RequestEvalInput, type RequestEval, type BacklogAllocation, type BacklogSource, type ChangeLink, type ClosedBacklog } from "@switchboard/protocol";
+import { BacklogAnswerInput, BacklogCommentInput, BacklogCreateInput, BacklogEditInput, BacklogQueueInput, BacklogStartInput, BacklogSyncInput, RequestEvalInput, type RequestEval, type BacklogAllocation, type BacklogSource, type ChangeLink, type ClosedBacklog, type GrantHead } from "@switchboard/protocol";
 import type { Db } from "../db.ts";
 import { sameOrigin } from "../auth.ts";
 import { githubOutage, outageRefusal } from "../forge-outage.ts";
@@ -16,9 +16,10 @@ import { appendCreated, entersQueueOnCreate, queuedRow, readQueue, saveQueue, ta
 import { pendingRejection } from "../asks-rejected.ts";
 import { ACTION_FOR_STAGE, ON_HOLD_LABEL, requestOf } from "../backlog-item.ts";
 import { answerLeft } from "../backlog-pick.ts";
+import { checkSeenHeads, grantHeadList } from "../server/ask-grant-heads.ts";
 import { turnTimes } from "../db/issue-work.ts";
 import { closedJudgement } from "../flow-outliers.ts";
-import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, setAnswerHeads, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
+import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
 import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childNumbersOf, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog, withStageTask } from "../backlog-stored.ts";
 import { changeDiff } from "../change-diff.ts";
@@ -430,6 +431,7 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         const item = stored.items.find((i) => i.number === n);
         if (!item) return sc.bad(`#${req.params.number} はバックログにありません`, 404);
         const { confirm } = parsed.data;
+        let granted: GrantHead[] | undefined;
         try {
           if (confirm) {
             // a confirmation of an in-progress PBI: that line of its body as stored, the body it is sent with
@@ -454,19 +456,23 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
           const question = at === undefined ? undefined : { at };
           const { text } = parsed.data;
           if (by.via === "screen") {
-            // a grant sentence in the screen's answer is for the PR as it is when the answer is taken. The answer is kept
-            // first, each such PR with no head. The read of the heads starts right after the answer is saved; the reply does
-            // not wait for it, and the heads are put with the answer when the read returns. One not read, or read after a
-            // stage Task took the answer, stays without a head: the grant then answers for none
-            const operation = answerStoredDecision(sc.db, source, asked, text, Date.now(), { question, screen: true, heads: sc.pendingGrantHeads(ws, text) });
-            void sc.answerGrantHeads(ws, text).then((heads) => Object.keys(heads).length && setAnswerHeads(sc.db, operation, heads)).catch((e) => console.warn(`backlog answer: heads not kept (${String((e as Error).message ?? e)})`));
+            // a grant sentence in the screen's answer is for a PR and head the screen showed: the heads are read before
+            // anything is saved, and one not shown is 409 with the heads now. A head that cannot be read is kept as none
+            // (its grant answers for no head), so the answer is not lost while GitHub cannot be reached. An answer with
+            // no grant sentence reads nothing
+            const pending = sc.pendingGrantHeads(ws, text);
+            const heads = Object.keys(pending).length ? await sc.answerGrantHeads(ws, text).catch(() => pending) : pending;
+            const changed = checkSeenHeads(parsed.data.seenHeads ?? [], heads);
+            if (changed) return sc.json(changed, 409);
+            answerStoredDecision(sc.db, source, asked, text, Date.now(), { question, screen: true, heads });
+            if (Object.keys(heads).length) granted = grantHeadList(heads);
           } else answerStoredDecision(sc.db, source, asked, text, Date.now(), { question, by: by.sender ? `task:${by.sender}` : "api" });
           sc.backlog.send(ws);
         } catch (e) {
           if (e instanceof BacklogEditError) return sc.bad(e.message, e.status);
           throw e;
         }
-        return sc.json({ ok: true }, 202);
+        return sc.json({ ok: true, ...(granted ? { grantHeads: granted } : {}) }, 202);
       },
     },
     /** A plain comment on a stored Issue: kept here at once (202) and sent to GitHub later, as an answer is. */

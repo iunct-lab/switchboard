@@ -224,6 +224,10 @@ export const backlog = msgs({
   noDecision: { ja: "「## 判断待ち」のコメントが見つかりません（Issue を開いて確かめてください）", en: "The question's comment was not found (open the Issue to check)" },
   answerPlaceholder: { ja: "回答（Issue に「## 回答」として書かれ、判断待ちのラベルが外れます）", en: "Answer (written on the Issue as the answer comment; the awaiting-you label comes off)" },
   answer: { ja: "回答する", en: "Answer" },
+  answerHeadsUnsaved: { ja: "まだ保存していません。許可が付く head を確かめて、もう一度押してください", en: "Not saved yet. Check the head the permission is for, and press again" },
+  answerHeadsPushed: { ja: "{error}。まだ保存していません。確かめて、もう一度押してください", en: "{error} — not saved yet. Check it and press again" },
+  answeredFor: { ja: "#{n} に回答しました。許可の付く先:", en: "Answered #{n}. The permission is for:" },
+  answeredClose: { ja: "閉じる", en: "Close" },
 
   // Backlog.tsx: a row's facts, waits, prerequisites and overlap
   updated: { ja: "更新 {ago}", en: "Updated {ago}" },

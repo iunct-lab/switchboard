@@ -1,4 +1,4 @@
-import type { Backlog, BacklogAllocation, BacklogAction, BacklogCreateInput, BacklogEditInput, BacklogIssueDetail, BacklogQueue, BacklogQueueInput, ClosedBacklog, EvalStage, RequestEval, Task } from "@switchboard/protocol";
+import type { Backlog, BacklogAllocation, BacklogAction, BacklogCreateInput, BacklogEditInput, BacklogIssueDetail, BacklogQueue, BacklogQueueInput, ClosedBacklog, EvalStage, GrantHead, RequestEval, Task } from "@switchboard/protocol";
 import { req } from "./request.ts";
 
 /** The calls of this group; `api` (index.ts) holds every group's. */
@@ -14,8 +14,12 @@ export const backlogApi = {
   saveBacklogQueue: (input: BacklogQueueInput) => req<BacklogQueue>("/api/backlog/queue", { method: "PUT", body: JSON.stringify(input) }),
   /** Starts a row's next stage as a meta Task. 409 with `body.taskId` = that stage is already running. */
   startBacklog: (workspaceId: string, n: number, action: BacklogAction, opts?: { process?: "p4-drive" }) => req<Task>(`/api/backlog/${n}/start`, { method: "POST", body: JSON.stringify({ workspaceId, action, ...opts }) }),
-  /** Answers a needs-decision item: `## 回答` on the Issue and the label off. */
-  answerBacklog: (workspaceId: string, n: number, text: string, issue?: number, at?: string) => req<{ ok: boolean }>(`/api/backlog/${n}/answer`, { method: "POST", body: JSON.stringify({ workspaceId, text, issue, at }) }),
+  /**
+   * Answers a needs-decision item: `## 回答` on the Issue and the label off. `seenHeads`: the heads the box showed; a
+   * permission sentence for a head not in them is 409 with the heads now (`grantHeadsChanged`) and nothing is saved.
+   * `grantHeads` of the reply: what the saved answer's permission is for.
+   */
+  answerBacklog: (workspaceId: string, n: number, text: string, issue?: number, at?: string, seenHeads?: GrantHead[]) => req<{ ok: boolean; grantHeads?: GrantHead[] }>(`/api/backlog/${n}/answer`, { method: "POST", body: JSON.stringify({ workspaceId, text, issue, at, seenHeads }) }),
   /** One stored Issue with its stored edits, held conflicts and sync; `ref` = its number or the localId of one made here. */
   backlogIssue: (workspaceId: string, ref: number | string) => req<BacklogIssueDetail>(`/api/backlog/${ref}?workspaceId=${encodeURIComponent(workspaceId)}`),
   /** One stored Issue with what its page shows besides it (`page`: its row, its stage Tasks, its child Issues), all stored. */

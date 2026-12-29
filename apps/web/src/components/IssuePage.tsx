@@ -6,7 +6,7 @@ import { t } from "../i18n.ts";
 import { backlog as m } from "../i18n/backlog.ts";
 import { issuePageSections, type IssueRow, outlierOf } from "../issuePage.ts";
 import { jstStamp } from "../time.ts";
-import { Decision } from "./Backlog.tsx";
+import { AnsweredLines, Decision, useAnswered } from "./Backlog.tsx";
 import { ChildTasks } from "./ChildTasks.tsx";
 import { pullLinks } from "../childTasks.ts";
 import { GithubLink, IssueLink } from "./BacklogOwner.tsx";
@@ -35,6 +35,8 @@ export function IssueView(props: {
   /** Something was written from the page: read it again. */
   onChanged?: () => void;
   onError?: (msg: string) => void;
+  /** What the answer given from the page permits: held by the page, since the answer box goes away. */
+  said?: ReturnType<typeof useAnswered>;
 }) {
   const { read } = props;
   // the way back, and the link out beside it when there is one: the head under it stays a title and a line of facts
@@ -98,7 +100,8 @@ export function IssueView(props: {
       <EditToggle target={target} comment={false} onChanged={onChanged} onError={onError} />
       <h3 className="issue-h">{t(m.pageState)}</h3>
       <div className="issue-state">{sections.state.map((line, i) => <div key={i}>{line}</div>)}</div>
-      {asked && <Decision item={asked} onAnswered={onChanged} onError={onError} />}
+      {asked && <Decision item={asked} onAnswered={(item, grantHeads) => { props.said?.add(item, grantHeads); onChanged(); }} onError={onError} />}
+      <AnsweredLines lines={props.said?.lines ?? []} />
       {sections.changes.map((c) => (
         <button key={c.number} className="ghost issue-row" data-change={c.number} onClick={() => props.onOpenChange?.(read.detail.workspaceId, c.number)}>
           <span className="issue-row-title">L{c.number}</span>
@@ -149,6 +152,7 @@ export function IssuePage(props: { workspaceId: string; number: number; workspac
   const [outlier, setOutlier] = useState<FlowOutlier | null>(null);
   // the read that counts: an answer to an earlier one, or to another number's, is dropped
   const latest = useRef(0);
+  const said = useAnswered();
   const { workspaceId, number, onError } = props;
   /** `again`: after a write — what is on screen stays until the new read arrives, and a read that fails leaves it. */
   const load = useCallback(
@@ -202,7 +206,7 @@ export function IssuePage(props: { workspaceId: string; number: number; workspac
   return (
     <KeptHere.Provider value={keptHere}>
       <main className="main issue-main">
-        <IssueView read={read} row={row} outlier={outlier} onBack={props.onBack} onOpenTask={props.onOpenTask} onOpenIssue={props.onOpenIssue} onOpenChange={props.onOpenChange} onChanged={() => load(true)} onError={onError} />
+        <IssueView read={read} row={row} outlier={outlier} onBack={props.onBack} onOpenTask={props.onOpenTask} onOpenIssue={props.onOpenIssue} onOpenChange={props.onOpenChange} onChanged={() => load(true)} onError={onError} said={said} />
       </main>
     </KeptHere.Provider>
   );

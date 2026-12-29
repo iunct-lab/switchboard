@@ -149,7 +149,7 @@ export function grantPrs(sc: Pick<ServerContext, "db" | "originRepoOf">, at: { w
 /**
  * What a screen answer keeps for its grants before any PR is read: every PR `answerGrantHeads` would read, with no head
  * (null — a grant of it answers for no head) unless the answer was already checked against one (`checked`). Nothing is
- * awaited, so the answer is kept at once; what `answerGrantHeads` reads afterwards replaces it (`setAnswerHeads`).
+ * awaited: it says whether there is anything to read, and stands in when the read fails.
  */
 export const pendingGrantHeads = (sc: Pick<ServerContext, "db" | "originRepoOf">, ws: { id: string; path: string }, text: string, checked: GrantHeads = {}, parts?: string[]): GrantHeads =>
   Object.fromEntries([...answerGrantPrs(sc, ws, text, parts).keys()].map((key) => [key, checked[key] ?? null] as const));

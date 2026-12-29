@@ -11,7 +11,7 @@ const VERSION = 11;
  * The price table the daemon uses (server/settings.ts `pricingTable`): the file's table with the settings' `prices` over it.
  * The file is the one next to the database, else the shipped one; the settings are read as `settings()` reads them.
  */
-function pricingOf(db: Database): PricingTable {
+export function pricingOf(db: Database): PricingTable {
   const beside = db.filename && db.filename !== ":memory:" ? [join(dirname(db.filename), "pricing.json")] : [];
   const { table } = loadPricing([...beside, join(import.meta.dir, "..", "..", "..", "config", "pricing.json")]);
   const row = db.query("SELECT json FROM settings WHERE key = 'settings'").get() as { json: string } | null;

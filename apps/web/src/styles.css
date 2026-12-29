@@ -743,6 +743,12 @@ label.toggle.off { opacity: .45; cursor: default; }
 .backlog .queue-ended { margin-top: 8px; }
 /* the row's box sits in front of the title; the bar sticks to the foot of the screen while anything is chosen */
 .backlog .select-box { width: 18px; height: 18px; margin: 0 6px 0 0; vertical-align: middle; flex: none; }
+/* what an answer's permission is for, stuck to the bottom over the bar of the rows chosen */
+.backlog .backlog-bottom { position: sticky; bottom: 0; z-index: 2; }
+.backlog .backlog-bottom.none { display: contents; }
+.backlog .backlog-said { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 10px; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.backlog .backlog-said .reply-grant { flex: 1 1 100%; }
+.backlog .backlog-said button { min-height: 44px; }
 .backlog .select-bar { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.12); }
 .backlog .select-bar .select-reason { flex: 1 1 100%; margin: 0; overflow-wrap: anywhere; }
 dialog.bundle-confirm { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; box-sizing: border-box; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }

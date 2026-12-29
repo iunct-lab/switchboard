@@ -1,7 +1,9 @@
 import { Fragment, useEffect, useState } from "react";
-import type { Backlog as BacklogData, BacklogAction, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, Task, Workspace } from "@switchboard/protocol";
+import type { Backlog as BacklogData, BacklogAction, BacklogIssuePage, BacklogItem, BacklogQueue, BacklogQueueEntry, BacklogQueueInput, BacklogStage, GrantHead, GrantHeadsChanged, Task, Workspace } from "@switchboard/protocol";
 import { resolveScope, type Scope } from "../scope.ts"; import { devFlowWorkspaces } from "../workspaceList.ts";
 import { api } from "../api/index.ts";
+import { grantHeadsChanged } from "../api/tasks.ts";
+import { grantHeadLine } from "../asks.ts";
 import { BACKLOG_CHANGED_EVENT, backlogHeading, createWord, decisionQuestion, draftQuestion, syncSummary, githubSyncText, heldIssueText, workspaceErrorGuide } from "../backlogSync.ts";
 import { activeTaskLine, ago, autoByWorkspace, inProgressState, readyPending, startButton, directButton, lastTaskLine, prereqLine, waitChain, waitOwner, waitRef, waitText, waitUrl, type PrereqPart } from "../inProgress.ts";
 import { promotionLine } from "../release.ts";
@@ -150,17 +152,57 @@ export function Changes(props: { changes: BacklogData["changes"]; onOpen: (works
   );
 }
 
-/** The open question of a needs-decision item as plain text (no Markdown renderer) and a free-text answer. */
-export function Decision(props: { item: BacklogItem; folded?: boolean; onAnswered: (item: BacklogItem) => void; onError: (msg: string) => void }) {
+type Answered = { key: string; n: number; heads: GrantHead[] };
+
+/** What the answers given here permit: held by the screen, since an answered item's box goes away. An answer with no permission adds nothing. */
+export function useAnswered() {
+  const [lines, setLines] = useState<Answered[]>([]);
+  const add = (item: BacklogItem, heads?: GrantHead[]) => {
+    if (!heads?.length) return;
+    const key = `${item.workspaceId}:${item.number}`;
+    setLines((s) => [...s.filter((l) => l.key !== key), { key, n: item.number, heads }]);
+  };
+  return { lines, add, clear: () => setLines([]) };
+}
+
+/** 「#n に回答しました。許可の付く先: …」, one block per answered item. */
+export function AnsweredLines(props: { lines: Answered[] }) {
+  return (
+    <>
+      {props.lines.map((l) => (
+        <div key={l.key} className="reply-grant hint" role="status">
+          {t(m.answeredFor, { n: l.n })}
+          {l.heads.map((h) => (
+            <div key={`${h.repo}#${h.pr}`}>{grantHeadLine(h)}</div>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The open question of a needs-decision item as plain text (no Markdown renderer) and a free-text answer. An answer with
+ * a permission sentence is not saved on the first press: the heads it would be for are drawn under the box, and the next
+ * press sends them as shown.
+ */
+export function Decision(props: { item: BacklogItem; folded?: boolean; onAnswered: (item: BacklogItem, grantHeads?: GrantHead[]) => void; onError: (msg: string) => void }) {
   const [draft, setDraft] = useState<{ text: string; asked: { issue: number; at: string } | null }>({ text: "", asked: null }); // `asked`: the question on screen when the draft was started; the answer goes to it
   const [sending, setSending] = useState(false);
   const d = props.item.decision;
+  const [refusal, setRefusal] = useState<GrantHeadsChanged | null>(null);
+  // ui-strings: value "→" — matched against the daemon's lines: a head that moved says from which to which
+  const moved = refusal?.changes.filter((l) => l.includes("→")) ?? [];
   const send = () => {
     setSending(true);
     api
-      .answerBacklog(props.item.workspaceId, props.item.number, draft.text, draft.asked?.issue, draft.asked?.at)
-      .then(() => { setDraft({ text: "", asked: null }); props.onAnswered(props.item); })
-      .catch((e) => props.onError(t(m.answerFailed, { n: props.item.number, error: String(e.message ?? e) })))
+      .answerBacklog(props.item.workspaceId, props.item.number, draft.text, draft.asked?.issue, draft.asked?.at, refusal?.grantHeads)
+      .then((r) => { setDraft({ text: "", asked: null }); setRefusal(null); props.onAnswered(props.item, r.grantHeads); })
+      .catch((e) => {
+        const heads = grantHeadsChanged(e);
+        if (heads) return setRefusal(heads);
+        props.onError(t(m.answerFailed, { n: props.item.number, error: String(e.message ?? e) }));
+      })
       .finally(() => setSending(false));
   };
   const body = (
@@ -184,6 +226,17 @@ export function Decision(props: { item: BacklogItem; folded?: boolean; onAnswere
         <div className="muted">{t(m.noDecision)}</div>
       )}
       <textarea rows={3} value={draft.text} placeholder={t(m.answerPlaceholder)} onChange={(e) => setDraft({ text: e.target.value, asked: draftQuestion(draft, e.target.value, d ?? null) })} />
+      {refusal && (
+        <div className="reply-grant refused" role="alert">
+          <div>{moved.length ? t(m.answerHeadsPushed, { error: refusal.changes[0] ?? "" }) : t(m.answerHeadsUnsaved)}</div>
+          {moved.map((l) => (
+            <div key={l}>{l}</div>
+          ))}
+          {refusal.grantHeads.map((h) => (
+            <div key={`${h.repo}#${h.pr}`}>{grantHeadLine(h)}</div>
+          ))}
+        </div>
+      )}
       <button className="pri" disabled={sending || !draft.text.trim()} onClick={send}>
         {t(m.answer)}
       </button>
@@ -539,7 +592,7 @@ function ListRow(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean
  * opens on the list card's parts: the sync line, the question and the answer box (which stays, with what was typed,
  * when it is closed again) and 編集.
  */
-function Tile(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; now: number; starting: number | null; onStart: (action: BacklogAction) => void; onContinue: (pbi: number) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
+function Tile(props: { item: BacklogItem; items: BacklogItem[]; auto: boolean; now: number; starting: number | null; onStart: (action: BacklogAction) => void; onContinue: (pbi: number) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem, grantHeads?: GrantHead[]) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { item: i } = props;
   const [opened, setOpened] = useState(false);
   const [open, setOpen] = useState(false);
@@ -708,7 +761,9 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
   const shownItems = scoped ? applyView(scoped.items, view) : [];
   const columns = stages.map(([stage, label]) => ({ stage, label, items: shownItems.filter((i) => i.stage === stage) }));
   const currentStage = columns.find((c) => c.stage === boardStage)?.stage ?? columns.find((c) => c.items.length > 0)?.stage ?? columns[0]?.stage;
-  const answered = (item: BacklogItem) => {
+  const said = useAnswered();
+  const answered = (item: BacklogItem, grantHeads?: GrantHead[]) => {
+    said.add(item, grantHeads);
     // from lastBacklog, not this render's data: another answer may have landed since (two in flight)
     lastBacklog = lastBacklog && { ...lastBacklog, items: lastBacklog.items.filter((i) => key(i) !== key(item)) };
     setData(lastBacklog);
@@ -956,6 +1011,16 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
       {/* after the list's first read: interventions reads the whole event log in one synchronous pass, which holds the daemon and the list behind it */}
       {(data !== null || failure !== null) && <Interventions inView={(workspaceId) => workspaceId === null || inView(workspaceId)} onOpenTask={props.onOpenTask} />}
       {/* the rows chosen stay chosen while the closed list shows; the bar comes back with the open rows */}
+      {/* stuck to the bottom with the bar of the rows chosen: the answered card may have been anywhere in the list */}
+      <div className={said.lines.length ? "backlog-bottom" : "backlog-bottom none"}>
+      {said.lines.length > 0 && (
+        <div className="backlog-said">
+          <AnsweredLines lines={said.lines} />
+          <button className="ghost" onClick={said.clear}>
+            {t(m.answeredClose)}
+          </button>
+        </div>
+      )}
       {!closed && <SelectBar
         count={selected.length}
         canPlace={queue !== null}
@@ -978,6 +1043,7 @@ export function Backlog(props: { /** The header's Workspace scope: a Workspace i
         />
         <DriveDoor chosen={chosen} onChanged={() => load(false)} onStarted={(task) => { setSelected([]); props.onStarted(task); }} onError={props.onError} />
       </SelectBar>}
+      </div>
     </main>
     </Selection.Provider>
     </KeptHere.Provider>

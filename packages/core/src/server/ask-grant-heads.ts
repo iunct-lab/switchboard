@@ -56,6 +56,9 @@ const labelOf = (key: string): string => {
 };
 const partsOf = (key: string): { repo: string; pr: number } => ({ repo: key.slice(0, key.lastIndexOf("#")), pr: Number(key.slice(key.lastIndexOf("#") + 1)) });
 
+/** The heads read, as the screen takes them. */
+export const grantHeadList = (read: GrantHeads): GrantHead[] => Object.entries(read).map(([key, head]) => ({ ...partsOf(key), head }));
+
 /** The numbers the stored read of the workspace's repository knows as an Issue or as a PR that is not open: no PR to grant. A change kept here is an Issue with a `change`, and stays. */
 const storedNotOpen = (db: Db, workspaceId: string | null | undefined): { repo: string; numbers: Set<number> } | null => {
   const source = workspaceId ? db.getWorkspaceBacklogSource(workspaceId) : null;
@@ -113,7 +116,7 @@ export const checkSeenHeads = (seen: GrantHead[], read: GrantHeads): GrantHeadsC
   }
   if (!changes.length) return null;
   const error = pushed ? "PR に新しい push がありました" : "許可の付く PR の head を確かめて、もう一度送ってください";
-  return { error, changes: [error, ...changes], grantHeads: Object.entries(read).map(([key, head]) => ({ ...partsOf(key), head })) };
+  return { error, changes: [error, ...changes], grantHeads: grantHeadList(read) };
 };
 
 /**

@@ -3,7 +3,7 @@ import { RunnerId } from "../events.ts";
 import type { TaskLane } from "../person-wait.ts";
 import { Artifact } from "./artifact.ts";
 import { MaxRunners } from "./settings.ts";
-import { BacklogAction, TaskOutcome, TaskStatus } from "./shared.ts";
+import { BacklogAction, GrantHead, TaskOutcome, TaskStatus } from "./shared.ts";
 import { StopSummary } from "./stop.ts";
 import { WorkspaceMode } from "./workspace.ts";
 
@@ -348,6 +348,8 @@ export const BacklogAnswerInput = z
     confirm: z.object({ n: z.number().int().positive(), ok: z.boolean() }).optional(),
     /** The Task that sends the answer (as `SendTaskInput.from`): the answer is then that Task's, never the person's words or permission. */
     from: z.string().trim().min(1).max(200).regex(/^[\w.:-]+$/).optional(),
+    /** The PRs and heads the screen showed for the answer's permission sentences: a screen answer with one is saved only for a head in them (409 with the heads now otherwise). */
+    seenHeads: z.array(GrantHead).max(50).optional(),
   })
   .refine((a) => a.confirm?.ok || a.text.length > 0, { message: "text is required", path: ["text"] });
 export type BacklogAnswerInput = z.infer<typeof BacklogAnswerInput>;
