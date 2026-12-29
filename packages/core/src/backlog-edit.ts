@@ -312,7 +312,7 @@ function shownComments(db: Db, source: BacklogSource, n: number): Comment[] {
  * Who gives an answer and to which question. `question`: the `## 判断待ち` the answer is to, by the time it was asked
  * (what the person's screen showed). `screen` = the person gave it on the app's screen: its comment's operation keeps the
  * mark screenAnswer reads, and `heads` — required with it — the heads of the PRs its grant sentences name: null for a PR
- * not read (yet: `setAnswerHeads` puts in what is read after the answer is kept), and a grant of it then answers for no head.
+ * not read, and a grant of it then answers for no head.
  * `person` = the person gave it on the screen and saved it as a policy: theirs to carry out (`recordedAnswers`), but no
  * grant is read from it. `by` = who else gave it (`task:<id>`, `api`): kept with the operation as a trace, and never read as the person's.
  */
@@ -360,14 +360,6 @@ export function answerStoredDecision(db: Db, source: BacklogSource, n: number, t
   }
   const [operation] = db.applyBacklogEdit(source, { records: [c.record], operations: [c.op, ...(off ? [{ issue: rec.externalId, targetKind: "issue" as const, target: rec.externalId, kind: "set" as const, field: "label:needs-decision", payload: false, base: true }] : [])] }, now);
   return operation!;
-}
-
-/**
- * The heads read for a screen answer's grants (`answerGrantHeads`), put with the answer's operation after the answer was
- * kept: the answer is not held back by the read, and a PR not read stays null. Not a screen answer's operation: nothing.
- */
-export function setAnswerHeads(db: Db, operationId: string, heads: GrantHeads): void {
-  db.setBacklogAnswerHeads(operationId, heads);
 }
 
 /**

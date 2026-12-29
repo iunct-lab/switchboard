@@ -321,10 +321,8 @@ const headsGh = (gh: GhRunner, heads: Record<string, string>) => {
 };
 const HEAD_A = "a".repeat(40);
 const HEAD_B = "b".repeat(40);
-/** Waits until the screen answer of Issue `n` keeps a head read for `key` (the heads are put with the answer after its reply). */
-const headsKept = async (db: CoreServer["db"], source: Parameters<typeof screenAnswer>[1], n: number, key: string) => {
-  for (let i = 0; i < 400 && !screenAnswer(db, source, n)?.heads?.[key]; i++) await Bun.sleep(5);
-};
+/** What the screen showed: PR 12 at head A (PR 13 could not be read). */
+const SEEN_A = [{ repo: "acme/app", pr: 12, head: HEAD_A }];
 const answerOnScreen = (base: string, n: number, body: object) => fetch(`${base}/api/backlog/${n}/answer`, { method: "POST", headers: { origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: metaId(), ...body }) });
 
 test("a screen answer with a grant keeps the head the PR had when it was answered", async () => {
@@ -339,9 +337,7 @@ test("a screen answer with a grant keeps the head the PR had when it was answere
   expect(screenAnswer(db, source, 305)).toEqual({ issue: 321, text: "B で\nTask #321 の本文に名指しのパスを足してよい", id: expect.any(String), heads: {} });
   // one with grants: each PR's head as it is now, once per PR, under the repository the grant is recorded for
   const GRANTS = "A で\nPR #12 を判定の外でマージしてよい\nPR #13 を判定の外でマージしてよい";
-  expect((await answerOnScreen(base, 306, { text: GRANTS })).status).toBe(202);
-  // the answer is kept before its PRs are read; the heads come in after the reply
-  await headsKept(db, source, 306, "acme/app#12");
+  expect((await answerOnScreen(base, 306, { text: GRANTS, seenHeads: SEEN_A })).status).toBe(202);
   expect(fake.reads.sort()).toEqual(["acme/app#12", "acme/app#13"]);
   // PR 13 could not be read: kept as not read, which is not the same as an answer that keeps no heads at all
   expect(screenAnswer(db, source, 306)).toEqual({ issue: 306, text: GRANTS, id: expect.any(String), heads: { "acme/app#12": HEAD_A, "acme/app#13": null } });
@@ -362,8 +358,7 @@ test("a grant in a screen answer holds for the head at the answer, not a head pu
   const fake = headsGh(fakeGh().gh, heads);
   const base = await boot(fake.gh, holdingClaude().adapter);
   const db = core!.db;
-  expect((await answerOnScreen(base, 306, { text: "A で\nPR #12 を判定の外でマージしてよい\nPR #13 を判定の外でマージしてよい" })).status).toBe(202);
-  await headsKept(db, db.getWorkspaceBacklogSource(metaId())!, 306, "acme/app#12");
+  expect((await answerOnScreen(base, 306, { text: "A で\nPR #12 を判定の外でマージしてよい\nPR #13 を判定の外でマージしてよい", seenHeads: SEEN_A })).status).toBe(202);
   expect(fake.reads.sort()).toEqual(["acme/app#12", "acme/app#13"]);
   // before the next stage starts both PRs get a head the person did not answer for
   heads[12] = HEAD_B;

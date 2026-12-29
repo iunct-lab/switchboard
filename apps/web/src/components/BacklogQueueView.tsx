@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { BacklogQueueLimits, MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEntry, type BacklogQueueInput, type Workspace } from "@switchboard/protocol";
+import { BacklogQueueLimits, MAX_RUNNERS, type BacklogAction, type BacklogItem, type BacklogQueue, type BacklogQueueEntry, type BacklogQueueInput, type GrantHead, type Workspace } from "@switchboard/protocol";
 import { SelectBox, QueueAutoSwitch, QueueOutside } from "./BacklogSelect.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
 import { HolderLine } from "./HolderLine.tsx";
@@ -20,7 +20,7 @@ import { EditToggle, SyncLine } from "./IssueEditor.tsx";
  * marks, its buttons and 外す; ▶ opens what the list row shows under it (a needs-decision item: the question and the
  * answer box). `item` null = its workspace's backlog does not have it here: the number and 外す only.
  */
-function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: number | null; onDown: (e: React.PointerEvent<HTMLSpanElement>) => void; onMove: (e: React.PointerEvent<HTMLSpanElement>) => void; onUp: (e: React.PointerEvent<HTMLSpanElement>) => void; onCancel: () => void }; items: BacklogItem[]; auto: boolean; now: number; starting: number | null; onStart: (action: BacklogAction) => void; onContinue: (pbi: number) => void; onFirst?: () => void; top?: boolean; narrowed?: boolean; onRemove: () => void; held?: boolean; /** the workspace's limit, when it holds this waiting row */ heldAt?: number; /** a row waiting for its number: the title its creation was sent with */ waitTitle?: string; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
+function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: number | null; onDown: (e: React.PointerEvent<HTMLSpanElement>) => void; onMove: (e: React.PointerEvent<HTMLSpanElement>) => void; onUp: (e: React.PointerEvent<HTMLSpanElement>) => void; onCancel: () => void }; items: BacklogItem[]; auto: boolean; now: number; starting: number | null; onStart: (action: BacklogAction) => void; onContinue: (pbi: number) => void; onFirst?: () => void; top?: boolean; narrowed?: boolean; onRemove: () => void; held?: boolean; /** the workspace's limit, when it holds this waiting row */ heldAt?: number; /** a row waiting for its number: the title its creation was sent with */ waitTitle?: string; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem, grantHeads?: GrantHead[]) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { row, order } = props;
   const [open, setOpen] = useState(false);
   const i = row.item;
@@ -143,7 +143,7 @@ function QueueItem(props: { row: QueueRow; order: number | null; drag?: { dy: nu
  * and the waiting PBIs in order (先頭へ, 外す), the PBIs not in it (a box on each row; the selection bar's 先頭に入れる / 末尾に入れる add the chosen ones) and the newest left ones (folded). Every
  * change is saved at once (`PUT /api/backlog/queue`); no save button, no draft.
  */
-export function QueueView(props: { queue: BacklogQueue; maxRunners: number | null; items: BacklogItem[]; syncs: Array<{ workspaceId: string; backlog: "github" | "switchboard"; creates: Array<{ localId: string; title: string }> }>; workspace: Workspace | null; onWorkspace: (w: Workspace) => void; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; now: number; starting: number | null; onSave: (input: BacklogQueueInput) => unknown; held: boolean; onSelect: (entries: BacklogQueueEntry[]) => void; onStart: (item: BacklogItem, action: BacklogAction) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem) => void; onChanged: () => void; onError: (msg: string) => void }) {
+export function QueueView(props: { queue: BacklogQueue; maxRunners: number | null; items: BacklogItem[]; syncs: Array<{ workspaceId: string; backlog: "github" | "switchboard"; creates: Array<{ localId: string; title: string }> }>; workspace: Workspace | null; onWorkspace: (w: Workspace) => void; inView: (workspaceId: string) => boolean; auto: Record<string, boolean>; now: number; starting: number | null; onSave: (input: BacklogQueueInput) => unknown; held: boolean; onSelect: (entries: BacklogQueueEntry[]) => void; onStart: (item: BacklogItem, action: BacklogAction) => void; onOpenTask: (id: string) => void; onAnswered: (item: BacklogItem, grantHeads?: GrantHead[]) => void; onChanged: () => void; onError: (msg: string) => void }) {
   const { queue, items } = props;
   const s = queueSections(queue, items);
   // the concurrency field's text while it is edited: saved as soon as it is a whole number in the run slots' range; on blur it shows the saved value again

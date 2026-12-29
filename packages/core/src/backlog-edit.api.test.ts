@@ -7,7 +7,7 @@ import type { BacklogIssueDetail } from "@switchboard/protocol";
 import { loadConfig } from "./config.ts";
 import { startServer, type CoreServer } from "./server.ts";
 import { importing } from "../fixtures/github-import.ts";
-import { answerStoredDecision, BacklogEditError, checkFieldTypes, screenAnswer } from "./backlog-edit.ts";
+import { answerStoredDecision, BacklogEditError, checkFieldTypes } from "./backlog-edit.ts";
 import type { GhRunner } from "./backlog-gh.ts";
 import { FAKE_ORIGIN, boot, detailOf, fakeGh, holdingClaude, importedAs, limitedGh, metaId, patch, queued, refreshed, start, until, useBacklogDaemon } from "./api-test-harness.ts";
 
@@ -602,61 +602,56 @@ function slowHeadsGh(heads: Record<string, string>) {
   };
   return { gh, reads, release };
 }
-const GRANTS = "A で\nPR #12 を判定の外でマージしてよい\nPR #13 を判定の外でマージしてよい";
 const HEAD12 = "a".repeat(40);
-const grantRows = (task: string) => core!.db.sqlite.query("SELECT target, by, head FROM task_grants WHERE task_id = ? ORDER BY target").all(task);
 
-test("a screen answer is kept before its heads are read: the reply does not wait for GitHub, the answer keeps each PR of its grants with no head, the heads read afterwards are put with it, and the next stage Task's grant is for the head read", async () => {
-  const slow = slowHeadsGh({ 12: HEAD12 });
-  const base = await boot(slow.gh, holdingClaude().adapter);
-  const db = core!.db;
-  const source = db.getWorkspaceBacklogSource(metaId())!;
-  // gh does not answer the head reads yet: the answer is taken all the same, within a second
-  const r = await Promise.race([answerOnScreen(base, 306, { text: GRANTS, at: Q306 }), Bun.sleep(1000).then(() => null)]);
-  expect(r?.status).toBe(202);
-  const NONE = { "acme/app#12": null, "acme/app#13": null };
-  expect(queued().find((o) => o[0] === 306 && o[1] === "comment")![3]).toEqual({ body: `## 回答\n\n${GRANTS}`, screen: true, heads: NONE });
-  expect(screenAnswer(db, source, 306)).toEqual({ issue: 306, text: GRANTS, id: expect.any(String), heads: NONE });
-  await until(() => slow.reads.length === 2);
-  // gh answers: PR 12's head is put with the same operation; PR 13 could not be read and stays without one
-  slow.release();
-  await until(() => screenAnswer(db, source, 306)?.heads?.["acme/app#12"] === HEAD12);
-  const READ = { "acme/app#12": HEAD12, "acme/app#13": null };
-  expect(screenAnswer(db, source, 306)?.heads).toEqual(READ);
-  expect(queued().find((o) => o[0] === 306 && o[1] === "comment")![3]).toEqual({ body: `## 回答\n\n${GRANTS}`, screen: true, heads: READ });
-  // the start of the stage records the grant for the head read at the answer, and for none where none was read
+const PERMIT = "A で\nPR #12 を判定の外でマージしてよい";
+const MOVED12 = "c".repeat(40);
+const at12 = (head: string | null) => [{ repo: "acme/app", pr: 12, head }];
+const allGrantRows = () => core!.db.sqlite.query("SELECT task_id, target, by, head FROM task_grants").all();
+
+test("a screen answer with a permission sentence is saved only for a head the screen showed: until then it is 409 with the head now, nothing kept and the question still waiting; the next stage Task's grant is for the head shown", async () => {
+  const heads: Record<string, string> = { 12: HEAD12 };
+  const fake = fakeGh();
+  const gh: GhRunner = async (args, cwd) => (args[0] === "pr" && args[1] === "view" && args.at(-1) === "headRefOid" ? { code: 0, stdout: JSON.stringify({ headRefOid: heads[args[2]!] }), stderr: "" } : fake.gh(args, cwd));
+  const base = await boot(gh, holdingClaude().adapter);
+  const labels = async () => ((await (await fetch(`${base}/api/backlog/306?workspaceId=${metaId()}`)).json()) as BacklogIssueDetail).issue.labels;
+  const refusedWith = async (body: object, head: string) => {
+    const r = await answerOnScreen(base, 306, body);
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({ error: expect.any(String), changes: expect.any(Array), grantHeads: at12(head) });
+    expect(queued()).toEqual([]);
+    expect(await labels()).toContain("needs-decision");
+    expect(allGrantRows()).toEqual([]);
+  };
+  // the first press shows nothing yet
+  await refusedWith({ text: PERMIT, at: Q306 }, HEAD12);
+  // a push after the head was shown: shown again
+  heads[12] = MOVED12;
+  await refusedWith({ text: PERMIT, at: Q306, seenHeads: at12(HEAD12) }, MOVED12);
+  const r = await answerOnScreen(base, 306, { text: PERMIT, at: Q306, seenHeads: at12(MOVED12) });
+  expect([r.status, await r.json()]).toEqual([202, { ok: true, grantHeads: at12(MOVED12) }]);
+  expect(queued().find((o) => o[1] === "comment")![3]).toEqual({ body: `## 回答\n\n${PERMIT}`, screen: true, heads: { "acme/app#12": MOVED12 } });
   const started = await start(base, 306, { action: "complete" });
   expect(started.status).toBe(201);
   const task = ((await started.json()) as { id: string }).id;
-  expect(grantRows(task)).toEqual([{ target: 12, by: "owner", head: HEAD12 }, { target: 13, by: "owner", head: "" }]);
-  expect(db.mergeGrantAt(task, "acme/app", "merge", 12, HEAD12)).not.toBeNull();
-  expect(db.mergeGrantAt(task, "acme/app", "merge", 13, HEAD12)).toBeNull();
-  expect(slow.reads).toHaveLength(2);
+  expect(allGrantRows()).toEqual([{ task_id: task, target: 12, by: "owner", head: MOVED12 }]);
 });
 
-test("a screen answer is kept before its heads are read: a stage Task started before they are read gets its grant for no head, and a head read afterwards does not reach it", async () => {
-  const slow = slowHeadsGh({ 12: HEAD12 });
-  const base = await boot(slow.gh, holdingClaude().adapter);
-  const db = core!.db;
-  const source = db.getWorkspaceBacklogSource(metaId())!;
-  expect((await answerOnScreen(base, 306, { text: GRANTS, at: Q306 })).status).toBe(202);
-  const started = await start(base, 306, { action: "complete" });
-  expect(started.status).toBe(201);
-  const task = ((await started.json()) as { id: string }).id;
-  expect(grantRows(task)).toEqual([{ target: 12, by: "owner", head: "" }, { target: 13, by: "owner", head: "" }]);
+test("a screen answer with no permission sentence is saved at once, without a read of any head", async () => {
+  const slow = slowHeadsGh({});
+  const base = await boot(slow.gh);
+  const plain = await Promise.race([answerOnScreen(base, 306, { text: "A で", at: Q306 }), Bun.sleep(1000).then(() => null)]);
+  expect([plain?.status, await plain?.json(), slow.reads]).toEqual([202, { ok: true }, []]);
+});
+
+test("a screen answer whose PR head cannot be read is saved all the same, with no head for it", async () => {
+  const slow = slowHeadsGh({});
+  const base = await boot(slow.gh);
   slow.release();
-  await until(() => screenAnswer(db, source, 306)?.heads?.["acme/app#12"] === HEAD12);
-  // the answer's grants were given once, to that Task, with no head: they answer for none, whatever is read later
-  expect(grantRows(task)).toEqual([{ target: 12, by: "owner", head: "" }, { target: 13, by: "owner", head: "" }]);
-  expect(db.mergeGrantAt(task, "acme/app", "merge", 12, HEAD12)).toBeNull();
-  // the head read late does not reach a second stage Task either: the answer was spent by the first, so a second started once the first has stopped is not granted it
-  db.sqlite.run("UPDATE tasks SET status = 'done' WHERE id = ?", [task]);
-  const again = await start(base, 306, { action: "complete" });
-  expect(again.status).toBe(201);
-  const second = ((await again.json()) as { id: string }).id;
-  expect(second).not.toBe(task);
-  expect(grantRows(second)).toEqual([]);
-  expect(db.mergeGrantAt(second, "acme/app", "merge", 12, HEAD12)).toBeNull();
+  const r = await answerOnScreen(base, 306, { text: PERMIT, at: Q306 });
+  expect([r.status, await r.json()]).toEqual([202, { ok: true, grantHeads: at12(null) }]);
+  expect(slow.reads).toEqual(["12"]);
+  expect(queued().find((o) => o[1] === "comment")![3]).toEqual({ body: `## 回答\n\n${PERMIT}`, screen: true, heads: { "acme/app#12": null } });
 });
 
 test("an operation keeps the Task that asked for it: the proof's Task on a create, an edit and a comment; no proof is null; an edit of a create not sent yet keeps its Task", async () => {

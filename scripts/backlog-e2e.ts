@@ -2,7 +2,7 @@
  * Run after `bun run --cwd apps/web build`: bun scripts/backlog-e2e.ts. Requires Chrome (CHROME_BIN overrides).
  * The daemon's `gh` answers from packages/core/fixtures/backlog-graphql.json (the meta workspace, acme/app) and
  * backlog-graphql-2.json (a second registered workspace, acme/lib), so no GitHub access is needed.
- * SCREENSHOT=<file.png> also saves what the screen looked like; SCREENSHOT_DIR=<dir> saves the answer box of a waiting question (390 and 1280 wide).
+ * SCREENSHOT=<file.png> also saves what the screen looked like; SCREENSHOT_DIR=<dir> saves the answer box of a waiting question, and of one with a permission sentence (390 and 1280 wide).
  */
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,6 +48,8 @@ let graphqlCalls = 0;
 const issueWrites: string[][] = [];
 /** The states of the PRs / Issues a PBI waits for, as `issueOrPullRequest` answers; a number not here is not found. */
 const waitStates: Record<string, { __typename: string; state: string; stateReason?: string; parent?: { number: number }; body?: string; headRefName?: string }> = {};
+/** acme/app PR 12's head, which a permission sentence in an answer is for. */
+let pr12Head = "1a2b3c4d5".padEnd(40, "0");
 const gh: GhRunner = async (args, cwd) => {
   // a reason of kind other: the row shows it as it is and takes the repository variable; gh-login is backlogSync.test.ts's
   if (failing) return { code: 1, stdout: "", stderr: "unexpected response" };
@@ -114,7 +116,7 @@ const cfg = loadConfig({ SWITCHBOARD_HOME: home, SWITCHBOARD_KNOWLEDGE: join(hom
 let projectUnreadable = false;
 const imports = importing(sending(gh), () => openPulls);
 const gated: GhRunner = async (args, cwd) => (projectUnreadable && cwd === libDir && args.some((a) => a.includes("ProjectV2FieldCommon{ name dataType }")) ? { code: 0, stdout: '{"data":{"repositoryOwner":{"projectV2":null}}}', stderr: "" } : imports(args, cwd));
-const core = await startServer(cfg, [adapter, { ...adapter, id: "codex" }], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: gated, tagCi: async () => "pass" });
+const core = await startServer(cfg, [adapter, { ...adapter, id: "codex" }], { port: 0, selfdevChecks: false, dryRunRestart: true, gh: gated, tagCi: async () => "pass", remoteHead: async (name, pr) => (name === "acme/app" && pr === 12 ? pr12Head : null) });
 const base = `http://127.0.0.1:${core.server.port}`;
 await fetch(`${base}/api/workspaces`, { method: "POST", body: JSON.stringify({ backlog: "github", path: libDir, name: "lib" }) });
 await fetch(`${base}/api/backlog?refresh=1`); // both workspaces imported before the screen first reads what is stored
@@ -209,7 +211,7 @@ try {
   await Bun.sleep(1000); // the app's own first read of the asks is done
   const asksBefore = asksReads;
   await click("Backlog");
-  await until(() => evaluate(`document.querySelectorAll('.backlog section[data-stage]').length === 5`), "stage cards");
+  await until(() => evaluate(`document.querySelectorAll('.backlog section[data-stage]').length === 6`), "stage cards");
   // the questions' cards draw from the backlog's own list: opening the Backlog reads the asks list no more as the cards grow
   await Bun.sleep(1000);
   const cards = await evaluate(`document.querySelectorAll('section[data-stage="needs-decision"] .decision').length`) as number;
@@ -223,7 +225,7 @@ try {
   const columns = await evaluate(`Object.fromEntries([...document.querySelectorAll('.backlog section[data-stage]')].map(s => [s.dataset.stage, [...s.querySelectorAll('.backlog-item a')].map(a => a.textContent.split(' ')[0])]))`) as Record<string, string[]>;
   // acme/lib's Ready `#304` and 判断待ち `#306` sit next to acme/app's; the workspaces come repo first, meta last;
   // in a workspace the newest created first
-  const expected = { "needs-decision": ["#306", "#306"], request: ["#302"], "needs-tasks": ["#303"], ready: ["#304", "#304"], "in-progress": ["#305", "#307", "#308"] };
+  const expected = { "needs-decision": ["#306", "#306"], request: ["#302"], "needs-tasks": ["#303"], ready: ["#304", "#304"], "in-progress": ["#305", "#307", "#308"], derived: ["#301"] };
   assert(JSON.stringify(columns) === JSON.stringify(expected), `columns: ${JSON.stringify(columns)}`);
   // 閉じた: not read until it is chosen → chosen → narrowed by title → a row's page → ← Backlog keeps the choice and the search
   assert(closedReads === 0, `closed list read before it was chosen: ${closedReads}`);
@@ -348,7 +350,7 @@ try {
 
   // A row's stage button: Ready → 実装する → the Task screen → back on the backlog the row says 実行中
   const buttons = await evaluate(`Object.fromEntries([...document.querySelectorAll('.backlog section[data-stage]')].map(s => [s.dataset.stage, [...s.querySelectorAll('.backlog-item button:not([data-open-row])')].map(b => b.textContent)]))`) as Record<string, string[]>;
-  const expectedButtons = { "needs-decision": [], request: ["PBI にする", "直行で直す"], "needs-tasks": ["Task に分解"], ready: ["実装する"], "in-progress": ["状況を確認", "状況を確認", "閉じる", "状況を確認"] };
+  const expectedButtons = { "needs-decision": [], request: ["PBI にする", "直行で直す"], "needs-tasks": ["Task に分解"], ready: ["実装する"], "in-progress": ["状況を確認", "状況を確認", "閉じる", "状況を確認"], derived: [] };
   assert(JSON.stringify(buttons) === JSON.stringify(expectedButtons), `buttons: ${JSON.stringify(buttons)}`);
   await click("実装する");
   const startedTitle = await until(() => evaluate(`document.querySelector('.backlog') ? null : [...document.querySelectorAll('h1,h2,h3,h4,h5,.title,.t')].map(e => e.textContent.trim()).find(t => t.startsWith('#304 実装: ')) ?? null`), "Task screen");
@@ -947,6 +949,54 @@ try {
   await until(() => issueWrites.length >= writesBeforeTask + 2 || null, "the Task's answer sent", SEND_WAIT_MS);
   const taskAnswer = issueWrites.slice(writesBeforeTask).map((a) => a.slice(0, 3).join(" ") + (a.includes("--remove-label") ? " --remove-label " + a[a.indexOf("--remove-label") + 1] : ""));
   assert(JSON.stringify(taskAnswer) === JSON.stringify(["issue comment 330", "issue edit 330 --remove-label needs-decision"]), `task answer: ${JSON.stringify(taskAnswer)}`);
+
+  // a permission sentence typed in the answer box: the first press saves nothing and shows the head, a push after it is
+  // shown again, and the press after that saves and says what the permission is for. Seen at 390px: nothing runs off
+  decisions.data.repository.i307!.subIssues!.nodes.push({ number: 331, state: "OPEN", labels: { nodes: [{ name: "type:task" }, { name: "needs-decision" }] }, comments: { nodes: [{ body: "## 判断待ち\n**問い**: PR #12 を進めるか", createdAt: "2026-09-28T03:30:00Z" }] } } as never);
+  await click("再読込");
+  await until(async () => (await evaluate(`${read} && !!${card307}`)) || null, "#307 waits again");
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  const grantShot = async (name: string, target: string) => {
+    if (!process.env.SCREENSHOT_DIR) return;
+    for (const [prefix, width, height, mobile] of [["1280", 1280, 900, false], ["390", 390, 844, true]] as const) {
+      await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+      // the lines that name this machine's temporary directory are left out of the picture
+      await evaluate(`(() => { const s = document.createElement('style'); s.id = 'shot'; s.textContent = '.banner.error, .statusbar { display: none !important; }'; document.head.append(s); })()`);
+      await Bun.sleep(300);
+      await evaluate(`(${target}).scrollIntoView({ block: 'center' })`);
+      const png = await call("Page.captureScreenshot", { format: "png" });
+      await Bun.write(join(process.env.SCREENSHOT_DIR, `${prefix}-${name}.png`), Buffer.from(png.data, "base64"));
+      await evaluate(`document.getElementById('shot').remove()`);
+    }
+  };
+  const fits = async (selector: string) => assert((await evaluate(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('${selector}')].every((e) => e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth)`)) === true, `${selector} runs off at 390px`);
+  const writesBeforeGrant = issueWrites.length;
+  await evaluate(`${card307}.querySelector('details.decision').open = true`);
+  await evaluate(`(() => { const t = ${card307}.querySelector('textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'PR #12 を判定の外でマージしてよい'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const pressAnswer = () => evaluate(`${card307}.querySelector('button.pri').click()`);
+  const refusalShows = (word: string) => until(() => evaluate(`(() => { const r = ${card307}?.querySelector('.reply-grant.refused'); return r && r.textContent.includes('${word}') ? r.textContent : null; })()`), `the refusal with ${word}`) as Promise<string>;
+  await pressAnswer();
+  const grantUnsaved = await refusalShows("head 1a2b3c4d5");
+  assert(grantUnsaved.startsWith("まだ保存していません") && grantUnsaved.includes("acme/app の PR #12"), `first press: ${grantUnsaved}`);
+  await fits(".decision-card .reply-grant");
+  await grantShot("grant-unsaved", `${card307}.querySelector('.reply-grant')`);
+  pr12Head = "9f8e7d6c5".padEnd(40, "0");
+  await pressAnswer();
+  const grantPushed = await refusalShows("head 9f8e7d6c5");
+  assert(grantPushed.includes("新しい push") && grantPushed.includes("1a2b3c4d5 → 9f8e7d6c5"), `after a push: ${grantPushed}`);
+  await grantShot("grant-pushed", `${card307}.querySelector('.reply-grant')`);
+  assert(issueWrites.length === writesBeforeGrant, `written before the head was shown: ${JSON.stringify(issueWrites.slice(writesBeforeGrant))}`);
+  await pressAnswer();
+  const grantSaved = await until(() => evaluate(`document.querySelector('.backlog .backlog-said [role="status"]')?.textContent ?? null`), "what was permitted") as string;
+  assert(grantSaved.startsWith("#307 に回答しました。許可の付く先:") && grantSaved.includes("head 9f8e7d6c5"), `saved: ${grantSaved}`);
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await fits(".backlog-said, .backlog-said .reply-grant");
+  await grantShot("grant-saved", `document.querySelector('.backlog-said')`);
+  await until(() => issueWrites.length >= writesBeforeGrant + 2 || null, "the permission's answer sent", SEND_WAIT_MS);
+  await click("閉じる");
+  await until(() => evaluate(`!document.querySelector('.backlog-said')`), "the line closes");
+  await call("Emulation.clearDeviceMetricsOverride");
+  console.log(`grant answer: ${JSON.stringify({ grantUnsaved, grantPushed, grantSaved })}`);
 
   // The promotion line: a newer tag while a Task runs → 昇格待ち; that tag went back by itself → 失敗 + 救援画面.
   git("commit", "-q", "--allow-empty", "-m", "feat: second (#2)");

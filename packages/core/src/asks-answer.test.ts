@@ -701,7 +701,7 @@ describe("POST /api/asks/answer — the Issue side", () => {
     const GRANT = "PR #12 を判定の外でマージしてよい";
     const base = await boot(fakeGh({ pr: PR12 }).gh, { ...holding, start: (o) => holding.start(o, () => {}) });
     const source = core!.db.getWorkspaceBacklogSource(meta().id)!;
-    const r = await fetch(`${base}/api/backlog/306/answer`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: meta().id, text: GRANT }) });
+    const r = await fetch(`${base}/api/backlog/306/answer`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: meta().id, text: GRANT, seenHeads: [{ repo: "acme/app", pr: 12, head: HEAD12 }] }) });
     expect(r.status).toBe(202);
     expect(screenAnswer(core!.db, source, 306)?.text).toBe(GRANT);
     const first = await startStage(base, 306);
@@ -763,10 +763,9 @@ describe("POST /api/asks/answer — the Issue side", () => {
     const pr = { ...PR12 }; // this test moves the PR's head
     const base = await boot(fakeGh({ pr }).gh, { ...holding, start: (o) => holding.start(o, () => {}) });
     const source = core!.db.getWorkspaceBacklogSource(meta().id)!;
-    const r = await fetch(`${base}/api/backlog/306/answer`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: meta().id, text: GRANT }) });
+    const r = await fetch(`${base}/api/backlog/306/answer`, { method: "POST", headers: { "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" }, body: JSON.stringify({ workspaceId: meta().id, text: GRANT, seenHeads: [{ repo: "acme/app", pr: 12, head: HEAD12 }] }) });
     expect(r.status).toBe(202);
-    // the head the PR has when the answer is taken is kept with the answer (the read starts once the answer is saved; the reply does not wait for it)
-    for (let n = 0; n < 200 && !screenAnswer(core!.db, source, 306)?.heads?.["acme/app#12"]; n++) await Bun.sleep(10);
+    // the head the screen showed is the one kept with the answer
     expect(screenAnswer(core!.db, source, 306)?.heads).toEqual({ "acme/app#12": HEAD12 });
     // a commit is pushed between the answer and the start: the grant is of what the person saw
     pr.head = MOVED;
