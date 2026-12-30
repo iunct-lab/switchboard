@@ -1,6 +1,7 @@
 import type { BalanceCapacity, BalanceKinds, BalanceRow, BalanceView, RunnerId, Workspace } from "@switchboard/protocol";
 import { FLOW_LABEL } from "./backlog-item.ts";
 import { readStoredRecords } from "./backlog-stored.ts";
+import { currentQuota } from "./db/quota.ts";
 import type { Db, QuotaWindowRow } from "./db.ts";
 import { backlogGrowth, closedPbis, flowOfStored, median } from "./flow.ts";
 import { collectInterventions, issueOfTask } from "./interventions.ts";
@@ -85,11 +86,13 @@ export function balanceRows(db: Db, workspaces: Workspace[], days: 7 | 30, now =
 
 /**
  * What the weekly quota leaves, from the 7-day rows, the runners' windows (newest first) and the interventions of the last 7 days.
- * `spent` is what each runner's current window has cost so far. A runner's remaining money is `spent / use * (1 - use)`; a runner with no
- * window, a window already reset, or no spend gives no estimate (null, not 0). Any runner whose current or previous window (one that reset
- * within the last 7 days) reached 100% limits the capacity: `moreRepos` is 0 then.
+ * `spent` is what each runner's current window has cost so far, `reports` the last report of each runner's weekly quota (through
+ * `currentQuota`), which is the use and the reset time shown. A runner's remaining money is `spent / peak * (1 - use)`: the window's cost is
+ * turned into a share by its highest use, not by the last one, since the cost includes what was spent before the provider handed use back.
+ * A runner with no current window, no report of a window still running, or no spend gives no estimate (null, not 0). Any runner whose
+ * current or previous window (one that reset within the last 7 days) reached 100% limits the capacity: `moreRepos` is 0 then.
  */
-export function capacityOf(rows7: BalanceRow[], windows: QuotaWindowRow[], interventions7: number, now: number, spent: ReadonlyMap<RunnerId, number> = new Map()): BalanceCapacity {
+export function capacityOf(rows7: BalanceRow[], windows: QuotaWindowRow[], interventions7: number, now: number, spent: ReadonlyMap<RunnerId, number> = new Map(), reports: ReadonlyMap<RunnerId, { utilization: number; resetsAt: number }> = new Map()): BalanceCapacity {
   const byRunner = new Map<RunnerId, QuotaWindowRow[]>();
   for (const w of windows) byRunner.set(w.runner, [...(byRunner.get(w.runner) ?? []), w]);
   let remaining = 0;
@@ -100,14 +103,14 @@ export function capacityOf(rows7: BalanceRow[], windows: QuotaWindowRow[], inter
     // the previous window counts only when it reset within the last 7 days: an old window of a runner not used since is not "recent"
     const before = live ? ws[1] : ws[0];
     const previous = before && before.resetsAt * 1000 > now - 7 * DAY ? before : undefined;
-    const utilization = current ? current.peak : 0;
+    const report = reports.get(runner);
     const saturated = (current?.peak ?? 0) >= 1 || (previous?.peak ?? 0) >= 1;
     const cost = spent.get(runner) ?? 0;
-    if (current && utilization > 0 && cost > 0) {
-      remaining += utilization >= 1 ? 0 : (cost / utilization) * (1 - utilization);
+    if (current && current.peak > 0 && report && report.resetsAt > 0 && cost > 0) {
+      remaining += report.utilization >= 1 ? 0 : (cost / current.peak) * (1 - report.utilization);
       known = true;
     }
-    return { runner, utilization, resetsAt: current?.resetsAt ?? null, saturated };
+    return { runner, utilization: report?.utilization ?? null, resetsAt: report?.resetsAt || null, saturated };
   });
   const medianWeeklyUsd = median(rows7.filter((r) => r.costUsd > 0).map((r) => r.costUsd));
   const limited = runners.some((r) => r.saturated);
@@ -120,7 +123,12 @@ export function balanceView(db: Db, workspaces: Workspace[], days: 7 | 30, now =
   const rows7 = balanceRows(db, workspaces, 7, now);
   const windows = db.quotaWindows();
   const spent = new Map<RunnerId, number>();
+  const reports = new Map<RunnerId, { utilization: number; resetsAt: number }>();
+  for (const runner of new Set(windows.map((w) => w.runner))) {
+    const report = db.quotaFor(runner).find((q) => q.window === "seven_day");
+    if (report) reports.set(runner, currentQuota(report, now));
+  }
   for (const w of windows) if (w.resetsAt * 1000 > now && !spent.has(w.runner)) spent.set(w.runner, db.windowShares(w.runner, w.resetsAt).reduce((s, x) => s + x.costUsd, 0));
   const interventions7 = rows7.reduce((s, r) => s + (r.interventions ?? 0), 0);
-  return { days, rows: days === 7 ? rows7 : balanceRows(db, workspaces, 30, now), capacity: capacityOf(rows7, windows, interventions7, now, spent) };
+  return { days, rows: days === 7 ? rows7 : balanceRows(db, workspaces, 30, now), capacity: capacityOf(rows7, windows, interventions7, now, spent, reports) };
 }

@@ -35,7 +35,12 @@ export function afterSeq(raw: string | null): number {
 }
 
 /** The routes under /api/tasks. */
-export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "readModel" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "grantRecorder" | "relayedGrants" | "taskGrantHeads" | "originRepoOf" | "grantHeadOf" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings" | "pendingConsent">): Routes {
+export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "workOf" | "createdRowsOf" | "bad" | "json" | "mcp" | "deviceAuths" | "tasks" | "staging" | "adapterMap" | "dangerMode" | "recentCheck" | "attachments" | "metaWorkspace" | "chooseWorkspace" | "opts" | "pricingTable" | "readModel" | "loginKindOf" | "recordProvenance" | "createRouted" | "logOp" | "suggestFor" | "routing" | "taskMcpServers" | "history" | "teleports" | "titling" | "ranElsewhere" | "startTeleport" | "catchUpWithShadow" | "grantRecorder" | "relayedGrants" | "taskGrantHeads" | "originRepoOf" | "grantHeadOf" | "screenLook" | "artifacts" | "readJson" | "artifactResult" | "resumer" | "selfdev" | "isMeta" | "selfDevOn" | "cfg" | "evalsFor" | "judgeEvals" | "broadcast" | "applyPolicies" | "summarizeNow" | "settings" | "pendingConsent">): Routes {
+  // what holds the PBI the Task ran, judged with the same view of what is at work as the backlog's
+  const holdOf = (t: Task) => {
+    const ws = t.workspaceId ? sc.db.getWorkspace(t.workspaceId) : null;
+    return ws ? pbiHoldOf(sc.db, t, sc.workOf(ws)) : null;
+  };
   /** Under `<home>/releases` (the link the meta workspace is at, and every release directory), followed through links. */
   // the situation from the whole record, with the stored summary and the tool calls it has not read
   const overviewNow = (t: Task): TaskOverview => {
@@ -43,7 +48,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     const summary = sc.db.taskSummary(t.id);
     const home = homedir();
     const facts = chainFactsOf(sc.db, home);
-    const hold = pbiHoldOf(sc.db, t);
+    const hold = holdOf(t);
     // the jobs the open stops wait for, read from the jobs table: the stop's own sentence is not where their state comes from
     const jobIds = [...new Set(answerableStops(stopRecordsFor(sc.db, t)).flatMap((r) => r.conditions.flatMap((c) => { const m = JOB_KEY.exec(c.key); return m ? [Number(m[1])] : []; })))];
     // a job's verdict is the one the way's job steps show (`ChainFacts.verdictOf`: the Resources screen's, on its run)
@@ -277,7 +282,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
       const limit = q.get("limit") === "0" ? 0 : clampLimit(q.get("limit"));
       const created = createdIssuesOf(sc.db.sqlite, t.id);
       const events = q.has("after") ? sc.db.listEvents(t.id, afterSeq(q.get("after"))) : limit === 0 ? [] : before !== null ? sc.db.listEventsBefore(t.id, Number(before), limit) : sc.db.listEventsTail(t.id, limit);
-      return sc.json({ task: t, mcpServers: t.runner === "claude" && t.executionMode !== "cloud" ? Object.keys(sc.taskMcpServers(t)) : [], events, instructionEvents: sc.db.instructionEvents(t.id), cost: sc.db.taskCost(t.id), history: t.executionMode === "cloud" ? null : sc.history.forTask(t.id), localContinuations: sc.db.listLocalTasksForCloud(t.id), sourceCloudTask: t.sourceCloudTaskId ? sc.db.getTask(t.sourceCloudTaskId) : null, attachments: sc.attachments.listForTask(t.id), teleport: sc.teleports.get(t.id) ?? null, stopSummary: reduceStops(stopRecordsFor(sc.db, t)), eventsArchive: sc.db.eventsArchiveOf(t.id), createdIssues: created, ...(before === null && !q.has("after") ? { createdRows: sc.createdRowsOf(created) } : {}), deferred: deferredOf(sc.db.sqlite, t.id), pbiHold: ((h) => (h ? { pbi: h.pbi, keys: h.keys } : null))(pbiHoldOf(sc.db, t)) });
+      return sc.json({ task: t, mcpServers: t.runner === "claude" && t.executionMode !== "cloud" ? Object.keys(sc.taskMcpServers(t)) : [], events, instructionEvents: sc.db.instructionEvents(t.id), cost: sc.db.taskCost(t.id), history: t.executionMode === "cloud" ? null : sc.history.forTask(t.id), localContinuations: sc.db.listLocalTasksForCloud(t.id), sourceCloudTask: t.sourceCloudTaskId ? sc.db.getTask(t.sourceCloudTaskId) : null, attachments: sc.attachments.listForTask(t.id), teleport: sc.teleports.get(t.id) ?? null, stopSummary: reduceStops(stopRecordsFor(sc.db, t)), eventsArchive: sc.db.eventsArchiveOf(t.id), createdIssues: created, ...(before === null && !q.has("after") ? { createdRows: sc.createdRowsOf(created) } : {}), deferred: deferredOf(sc.db.sqlite, t.id), pbiHold: ((h) => (h ? { pbi: h.pbi, keys: h.keys } : null))(holdOf(t)) });
       },
       // The person renames the task: it is not set again automatically.
       PATCH: async (req) => {

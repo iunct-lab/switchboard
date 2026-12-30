@@ -3,7 +3,8 @@ import { diskFullHit, diskFullText } from "../diskfull.ts";
 import { githubLimitHit, usesGraphql } from "../ratelimit.ts";
 import type { AgentEvent, ApprovalRuleMatch, StopRecord, Attachment, PendingApproval, PermissionDecision, StoredOutcome, Task } from "@switchboard/protocol";
 import { CloudSessionRef, isWorkingStatus, MAX_CONDUCT_FENCE, readConductFence } from "@switchboard/protocol";
-import { ledgerRowFor, usageSince } from "../pricing.ts";
+import { ledgerRowFor } from "../pricing.ts";
+import { bookRunningTotal } from "../usage-log.ts";
 import { ARTIFACT_REFUSAL_HEADING, type ArtifactFence } from "../artifacts.ts";
 import { canTransition, IN_FLIGHT, InvalidTaskTransitionError, outcomeOf, STORED_OUTCOMES, TERMINAL } from "../task-status.ts";
 import { FenceReader, lastAttempt, meetEndedJobs, REPORT_LANGUAGE_LINE, openStops, outcomeFromStops, RETRY_DELAYS_MS, reserveStopRetry, stopRecordsFor, stopWork, type StopReport } from "../stops.ts";
@@ -429,12 +430,7 @@ export abstract class TaskEvents extends TaskManagerState {
           this.checkBudget(taskId, live, task);
         } else if (ev.source === "reported") {
           // a running total of the session (Claude): the row is what it grew by since the last one of this model
-          const prev = this.db.lastReportedTotal(taskId, ev.model ?? null);
-          const turn = usageSince(prev, ev, task.runnerSessionId, prev ? 0 : this.db.migratedCredit(taskId, task.runnerSessionId));
-          if (turn) {
-            this.db.insertLedger(ledgerRowFor(this.pricing?.(), this.readModel, task, turn.usage, env.ts, { session: task.runnerSessionId ?? null, login: this.loginKind?.(task) }), turn.total);
-            this.checkBudget(taskId, live, task);
-          }
+          if (bookRunningTotal(this.db, this.pricing?.(), this.readModel, task, ev, env.ts, this.loginKind?.(task), (t) => (live.startTotal ??= { usage: this.savedTotal?.(t) }).usage)) this.checkBudget(taskId, live, task);
         }
         break;
       case "artifact": {
@@ -545,7 +541,7 @@ export abstract class TaskEvents extends TaskManagerState {
 
     this.broadcast({ type: "event", env });
     const updated = this.db.getTask(taskId);
-    if (updated && (updated.status !== task.status || updated.runnerSessionId !== task.runnerSessionId)) {
+    if (updated && (updated.status !== task.status || updated.runnerSessionId !== task.runnerSessionId || updated.model !== task.model)) {
       this.broadcast({ type: "task.updated", task: updated });
     }
     // a Task that left running / waiting frees a slot

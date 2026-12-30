@@ -1,4 +1,4 @@
-import type { DeviceAuthView } from "@switchboard/protocol";
+import { isWorkingStatus, type DeviceAuthView, type TaskStatus } from "@switchboard/protocol";
 
 /**
  * A Task's wait for an approval elsewhere (docs/design/device-auth.md): the card's time left and whether it is
@@ -25,11 +25,16 @@ export function hostOf(url: string): string {
   }
 }
 
+/** Whether a Task in this status may hold an approval wait: a turn, or a command it left running in the background. */
+export function mayHoldWait(status: TaskStatus): boolean {
+  return isWorkingStatus(status);
+}
+
 /**
  * Whether a send from this page needs no read of the Task's approval wait: the turn it starts is the first thing that can
- * make a wait, the open WebSocket brings it (`task.deviceAuth`), and a Task already running or waiting may hold one the page
- * has not been told of. A closed socket reads, as a reconnect does.
+ * make a wait, the open WebSocket brings it (`task.deviceAuth`), and a Task already working (`mayHoldWait`) may hold one the
+ * page has not been told of. A closed socket reads, as a reconnect does.
  */
-export function sendStartsWithoutWait(status: string, connected: boolean): boolean {
-  return connected && status !== "running" && status !== "waiting";
+export function sendStartsWithoutWait(status: TaskStatus, connected: boolean): boolean {
+  return connected && !mayHoldWait(status);
 }

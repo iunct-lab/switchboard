@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentEvent } from "../events.ts";
+import { NotifyWhen } from "./nudge.ts";
 
 /**
  * One operation the conductor asks the app for, written in its reply as a `switchboard-conduct` fence. The app carries it
@@ -9,6 +10,8 @@ const id = z.string().min(1);
 const text = z.string().trim().min(1).max(20_000);
 /** The longest fence read, in characters: the longest text with its escapes, and the rest of the operation. */
 export const MAX_CONDUCT_FENCE = 60_000;
+/** Every one of them is written out to each turn and patrol of the conductor. */
+export const MAX_NOTIFY_TEXT = 200;
 export const ConductOp = z.union([
   /** A choice of the question `ask`: its whole line, or its short head (`A`). */
   z.strictObject({ op: z.literal("answer"), ask: id, choice: text }),
@@ -21,6 +24,8 @@ export const ConductOp = z.union([
   /** A Task of no stage; `issue`: the request or PBI it is about. */
   z.strictObject({ op: z.literal("start"), workspaceId: id, text, issue: z.number().int().positive().optional() }),
   z.strictObject({ op: z.literal("send"), taskId: id, text }),
+  /** What the person decided to be told of, in their words; `when`: the words as conditions the app can hold the nudges to. */
+  z.strictObject({ op: z.literal("notify"), text: text.max(MAX_NOTIFY_TEXT), when: NotifyWhen.optional() }),
 ]);
 export type ConductOp = z.infer<typeof ConductOp>;
 

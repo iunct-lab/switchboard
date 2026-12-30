@@ -1,14 +1,16 @@
 /**
  * The conductor: the one conversation the person gives goals to and answers in. It is one Task of the origin
  * `conductor`, in no Task list, run in the runner's read-only mode in an empty folder of its own, so it changes no
- * repository. Its turns start from the person's message alone (`CONDUCTOR_ONLY`, tasks/sending.ts).
+ * repository. The turns of its conversation start from the person's message alone (`CONDUCTOR_ONLY`, tasks/sending.ts);
+ * what the app looks around with by the clock is no turn of it (conductor-patrol.ts).
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { choiceFor, type ConductorRead, type Task } from "@switchboard/protocol";
 import { withoutAttachments } from "../attachments.ts";
 import { storedIssueReader } from "../backlog-stored.ts";
-import { handoverOf, idsIn, reportsOf, resultsOf, returnsOf, situationOf, type NamedTask } from "../conductor-context.ts";
+import { handoverOf, idsIn, patrolsOf, reportsOf, resultsOf, returnsOf, situationOf, type NamedTask } from "../conductor-context.ts";
+import { rulesOf } from "../conductor-rules.ts";
 import { issueOfTask } from "../interventions.ts";
 import { otherMachineOf } from "../machine.ts";
 import { readOnlyMode } from "../suggest-llm.ts";
@@ -104,7 +106,8 @@ const namedTasks = (db: ServerContext["db"], texts: string[]): NamedTask[] => {
 /** The state of this moment as a turn of the conductor is given it: the Tasks the ids in the person's words name, the questions as the screen reads them, the workspaces, the Tasks at work and the results that arrived. */
 export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "settings" | "storedBacklogNow" | "asksOf">, words: string): string => {
   const own = conductorTask(sc);
-  const events = own ? sc.db.listEvents(own.id).map((e) => e.ev) : [];
+  const records = own ? sc.db.listEvents(own.id) : [];
+  const events = records.map((e) => e.ev);
   // the ids of the earlier messages too: the next one may speak of the Task without its id
   const said = handoverOf(events, sc.settings().conductor.recentExchanges).exchanges.map((e) => e.person).reverse();
   return situationOf({
@@ -115,6 +118,8 @@ export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "setti
     words,
     reports: reportsOf(events),
     returns: returnsOf(events),
+    patrols: patrolsOf(records),
+    rules: rulesOf(sc.db),
     named: namedTasks(sc.db, [words, ...said].map(withoutAttachments)),
     passkey: !!sc.cfg.sessionPublicKey,
     maxBytes: sc.settings().conductor.situationBytes,
@@ -122,7 +127,7 @@ export const conductorSituation = (sc: Pick<ServerContext, "db" | "cfg" | "setti
 };
 
 /** What the conductor's Task runs with, by the settings of now. Throws why it cannot run. */
-const conductorRun = (sc: Pick<ServerContext, "cfg" | "adapterMap" | "choiceOf">) => {
+export const conductorRun = (sc: Pick<ServerContext, "cfg" | "adapterMap" | "choiceOf">) => {
   const choice = sc.choiceOf("conductor");
   const adapter = sc.adapterMap.get(choice.runner);
   if (!adapter) throw new Error(`runner "${choice.runner}" is not installed`);

@@ -21,6 +21,8 @@ export * from "./model/kernel-report.ts";
 export * from "./model/job.ts";
 export * from "./model/knowledge.ts";
 export * from "./model/ledger.ts";
+export * from "./model/conductor-watch.ts";
+export * from "./model/nudge.ts";
 export * from "./model/ops.ts";
 export * from "./model/overview.ts";
 export * from "./model/perf.ts";

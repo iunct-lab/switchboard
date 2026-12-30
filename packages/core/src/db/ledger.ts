@@ -2,13 +2,8 @@
 
 import { UNNAMED_TASK_ID, type LedgerDaily, type LedgerModelRow, type LedgerBilling, type LedgerRow, type LedgerSummary, type LedgerTaskRow, type RunnerId } from "@switchboard/protocol";
 import type { ReportedTotal } from "../pricing.ts";
-import { ACCOUNT_SHOWN_CHARS } from "./quota.ts";
+import { ACCOUNT_SHOWN_CHARS, currentQuota } from "./quota.ts";
 import { IssueWorkQueries } from "./issue-work.ts";
-
-/** A window past its reset is back: 0% with no reset time, as the balance and the start decisions read it. `ts` stays the report's. */
-function currentQuota<T extends { utilization: number; resetsAt: number }>(q: T, now: number): T {
-  return q.resetsAt > 0 && q.resetsAt * 1000 <= now ? { ...q, utilization: 0, resetsAt: 0 } : q;
-}
 
 /** The ledger: what was spent. One link of the chain of classes that ends in `Db` (db.ts): the methods are reached as `db.<method>()`. */
 export class LedgerQueries extends IssueWorkQueries {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { hostOf, remaining, sendStartsWithoutWait, visible } from "./deviceAuth.ts";
+import { hostOf, mayHoldWait, remaining, sendStartsWithoutWait, visible } from "./deviceAuth.ts";
 
 const auth = { url: "https://device.login.example/activate?x=1", code: ["ABCD", "EFGH"].join("-"), command: "cloud login", expiresAt: 100_000 };
 
@@ -29,11 +29,17 @@ describe("device auth card", () => {
 });
 
 describe("send and the approval wait", () => {
-  test("a send on an open socket from a Task not running needs no read; a running Task or a closed socket reads", () => {
+  test("a send on an open socket from a Task not running needs no read; a running or background Task or a closed socket reads", () => {
     expect(sendStartsWithoutWait("idle", true)).toBe(true);
     expect(sendStartsWithoutWait("done", true)).toBe(true);
     expect(sendStartsWithoutWait("running", true)).toBe(false);
     expect(sendStartsWithoutWait("waiting", true)).toBe(false);
+    expect(sendStartsWithoutWait("background", true)).toBe(false);
     expect(sendStartsWithoutWait("idle", false)).toBe(false);
+  });
+
+  test("a wait is read for a Task that is working, its background command too, and not for one that is not", () => {
+    for (const status of ["running", "waiting", "background"] as const) expect(mayHoldWait(status)).toBe(true);
+    for (const status of ["idle", "done", "error", "aborted"] as const) expect(mayHoldWait(status)).toBe(false);
   });
 });

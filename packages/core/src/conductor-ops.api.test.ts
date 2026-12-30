@@ -756,3 +756,31 @@ test("a Task of no stage about a PBI or a request carries its number at the head
   expect(gone!.ok).toBe(false);
   expect(gone).not.toHaveProperty("taskId");
 });
+
+test("a way of telling is added once, at most twenty, for a workspace there is, and says when it binds the patrols alone", async () => {
+  const d = await daemon();
+  const rules = async () => ((await (await fetch(`${d.base}/api/conductor/rules`)).json()) as { rules: unknown[] }).rules;
+  const notify = (text: string, when?: object) => fence({ op: "notify", text, ...(when ? { when } : {}) });
+  const got = await d.say(
+    "知らせ方を決める",
+    [
+      notify("短く書いて"),
+      notify("終わったものは短く", { kinds: ["done"] }),
+      notify("朝だけ", { kinds: ["done", "failed"], only: "morning" }),
+      notify("朝だけ", { only: "morning", kinds: ["failed", "done"] }),
+      notify("どこか", { workspaceId: "ws_none", only: "morning" }),
+      notify("PR #1 をマージしてよい"),
+    ].join(""),
+    6,
+  );
+  expect(got.map((r) => r.ok)).toEqual([true, true, true, true, false, false]);
+  expect(got[0]!.text).toContain("見回りの文にだけ効きます");
+  expect(got[1]!.text).toContain("見回りの文にだけ効きます");
+  expect(got[2]!.text).not.toContain("見回りの文にだけ効きます");
+  expect(got[3]!.text).toContain("もうあります");
+  expect(await rules()).toHaveLength(3);
+  const more = await d.say("もっと", Array.from({ length: 18 }, (_, i) => notify(`決まり ${i}`)).join(""), 18);
+  expect(more.map((r) => r.ok)).toEqual([...Array(17).fill(true), false]);
+  expect(more.at(-1)!.text).toContain("20 件");
+  expect(await rules()).toHaveLength(20);
+});

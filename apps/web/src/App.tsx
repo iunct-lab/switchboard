@@ -4,9 +4,9 @@ import { app } from "./i18n/app.ts";
 import { home } from "./i18n/home.ts";
 import { taskLane } from "@switchboard/protocol";
 import { grantHeadsChanged } from "./api/tasks.ts";
-import type { DeviceAuthView, EventEnvelope, LedgerSummary, PendingApproval, ServerMessage, Task, TaskListItem, TaskStopMark, TaskSummary, TeleportProgress, TerminalStatus, Workspace } from "@switchboard/protocol";
+import type { DeviceAuthView, EventEnvelope, LedgerSummary, NudgeList, PendingApproval, ServerMessage, Task, TaskListItem, TaskStopMark, TaskSummary, TeleportProgress, TerminalStatus, Workspace } from "@switchboard/protocol";
 import { APPROVALS_SOCKET_WAIT_MS, applyApprovalEvent, mergeFetched, readApprovalsAtLaunch, readAtTurnEnd } from "./approvals.ts";
-import { sendStartsWithoutWait } from "./deviceAuth.ts";
+import { mayHoldWait, sendStartsWithoutWait } from "./deviceAuth.ts";
 import { mergeEvents, taskReader } from "./catchup.ts";
 import { liveCountByWorkspace, openTask as openTaskShown, upsertSummary } from "./taskList.ts";
 import { noticesFor, showNotice } from "./notify.ts";
@@ -105,6 +105,18 @@ export function App() {
   // the unread of the conductor's conversation: conductor.read after hello replaces it, what arrives adds to it
   const [unread, setUnread] = useState<UnreadCount | null>(null);
   const conductorId = useRef<string | null>(null);
+  // what moved that the person is told of: the list is read on nudges.updated (the first comes right after the connection),
+  // and again when the conversation takes in an end or is read, which can change the unread with no such message
+  const [nudges, setNudges] = useState<NudgeList | null>(null);
+  const [nudgeUnread, setNudgeUnread] = useState(0);
+  const [nudgeRev, setNudgeRev] = useState(0);
+  const nudgesHeard = useRef(false);
+  const nudgesSeq = useRef(0);
+  const takeNudges = useCallback((list: NudgeList) => {
+    nudgesSeq.current++;
+    setNudges(list);
+    setNudgeUnread(list.unread);
+  }, []);
   const [view, setView] = useState<View>(screenAt);
   // the Workspace every screen shows: the URL's `ws` first (a link to another tab), else the saved one; null = all
   const [scope, setScope] = useState<Scope>(() => scopeFromSearch(location.search) ?? loadScope(localStorage));
@@ -161,6 +173,21 @@ export function App() {
       .then((d) => openFeedback({ text: d.text, source: { kind: "eval", taskId } }))
       .catch((e) => setError(String(e.message ?? e)));
   };
+  useEffect(() => {
+    if (nudgeRev === 0) return;
+    const seq = ++nudgesSeq.current;
+    api.nudges().then(
+      (list) => seq === nudgesSeq.current && takeNudges(list),
+      // the screen goes on without the rows; the next signal reads again
+      () => seq === nudgesSeq.current && setNudges((held) => held ?? { nudges: [], unread: 0 }),
+    );
+  }, [nudgeRev, takeNudges]);
+  const markNudges = useCallback(
+    (mark: typeof api.readNudges, ids: string[]) => void mark(ids).then(takeNudges, (e) => setError(String(e.message ?? e))),
+    [takeNudges],
+  );
+  const readNudges = useCallback((ids: string[]) => markNudges(api.readNudges, ids), [markNudges]);
+  const closeNudges = useCallback((ids: string[]) => markNudges(api.closeNudges, ids), [markNudges]);
   const refreshLedger = useCallback(() => api.ledger().then(setLedger).catch(() => undefined), []);
   const refreshApprovals = useCallback(() => {
     const since = Date.now();
@@ -385,6 +412,7 @@ export function App() {
       if (m.type === "event") {
         const env: EventEnvelope = m.env;
         setUnread((held) => held && countArrived(held, env, conductorId.current));
+        if (env.ev.t === "conduct.return") setNudgeRev((n) => n + 1);
         setApprovals((prev) => applyApprovalEvent(prev, env));
         if (env.ev.t === "session.end" && readAtTurnEnd(approvalsRef.current, env.taskId)) refreshApprovals(); // the daemon decides whether the turn's asks are still open
         if (!detailsRef.current[env.taskId]) reader.missed(env.taskId); // a whole read on its way follows past its snapshot
@@ -427,6 +455,12 @@ export function App() {
         setTerminals(({ [taskId]: _, ...rest }) => (status === null ? rest : { ...rest, [taskId]: status }));
       } else if (m.type === "conductor.read") {
         setUnread(readCount(m.read));
+        // the one sent on connecting comes before nudges.updated, which reads the list itself
+        if (nudgesHeard.current) setNudgeRev((n) => n + 1);
+      } else if (m.type === "nudges.updated") {
+        nudgesHeard.current = true;
+        setNudgeUnread(m.unread);
+        setNudgeRev((n) => n + 1);
       } else if (m.type === "task.terminals") {
         setTerminals(m.terminals);
       } else if (m.type === "task.deviceAuth") {
@@ -514,11 +548,11 @@ export function App() {
     const d = detailsRef.current[view.id];
     if (d?.task.stage && taskLane(d.task) === "ended") refreshTaskMeta(view.id);
   }, [view, refreshTaskMeta]);
-  // A wait exists only while a command of a turn runs: asked once for a running Task (the WebSocket brings the rest),
-  // never for a finished one (opening it costs no extra request).
+  // A wait exists only while a command of a working Task runs, in the turn or in the background after it: asked once for a
+  // working Task (the WebSocket brings the rest), never for a finished one (opening it costs no extra request).
   const openStatus = view.name === "task" ? tasks.find((t) => t.id === view.id)?.status : undefined;
   useEffect(() => {
-    if (view.name === "task" && (openStatus === "running" || openStatus === "waiting") && !(view.id in deviceAuths)) void loadDeviceAuth(view.id);
+    if (view.name === "task" && openStatus !== undefined && mayHoldWait(openStatus) && !(view.id in deviceAuths)) void loadDeviceAuth(view.id);
   }, [view, openStatus, deviceAuths, loadDeviceAuth]);
 
   // only a pick in the rail is the `open-task` journey; the other ways in (Ledger, approvals, …) are not timed
@@ -584,6 +618,13 @@ export function App() {
   // where the instruction forms start: the scope's Workspace, 自動 for all (the form's own select can still move off it)
   const scopeTarget: FeedbackTarget | undefined = scope === null ? undefined : { id: scope, name: workspaces.find((w) => w.id === scope)?.name ?? scope };
   const backlogTab = backlogTabShown(scope, workspaces);
+  // one number on the Home tab: the conversation's unread and what moved (an end told in the conversation is not in the latter)
+  const homeUnread = (unread?.unread ?? 0) + nudgeUnread;
+  // the queue is of every Workspace: a scope without a Backlog tab is left for all
+  const openBacklog = () => {
+    if (!backlogTabShown(scope, workspaces)) setScope(null);
+    setView({ name: "backlog" });
+  };
   const scopeChoices = scopeOptions(workspaces, asks, approvals, needsAll, releaseOnly);
   // the picked Workspace (the top band's path, ターミナル and 設定) and its settings (the top band and Home's band)
   const scopeWorkspace = scope === null ? null : workspaces.find((w) => w.id === scope) ?? null;
@@ -654,9 +695,9 @@ export function App() {
         <nav className="tabs">
           <button className={view.name === "home" ? "on" : ""} onClick={() => setView({ name: "home" })}>
             {t(app.home)}
-            {!!unread?.unread && (
-              <span className="badge" role="img" aria-label={t(home.tabUnread, { n: unread.unread })}>
-                {unread.unread}
+            {!!homeUnread && (
+              <span className="badge" role="img" aria-label={t(home.tabUnread, { n: homeUnread })}>
+                {homeUnread}
               </span>
             )}
           </button>
@@ -832,7 +873,7 @@ export function App() {
             onOpenWorkspaces={() => openSettingsAt("workspace")}
             onOpenReport={(id) => setView({ name: "evals", report: id })}
             onOpenArtifacts={() => setView({ name: "evals", artifacts: true })}
-            conversation={{ details, load: loadTask, loadOlder, asks, approvals, tasks: live, unread }}
+            conversation={{ details, load: loadTask, loadOlder, asks, approvals, tasks: live, unread, nudges, onReadNudges: readNudges, onCloseNudges: closeNudges, onOpenBacklog: openBacklog }}
           />
         )}
 

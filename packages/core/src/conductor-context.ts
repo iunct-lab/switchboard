@@ -2,8 +2,9 @@
  * What the conductor's runner is given with a turn, built from the app's records: the current state, held under a size,
  * and, when a new session takes over, the fixed instructions and the last exchanges. Also says when one does.
  */
-import { myTurnAsks, type AgentEvent, type Ask, type ConductorSettings, type Task, type Workspace } from "@switchboard/protocol";
+import { MAX_NOTIFY_TEXT, myTurnAsks, type AgentEvent, type Ask, type ConductorSettings, type NotifyRule, type Task, type Workspace } from "@switchboard/protocol";
 import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
+import { hidesNudges } from "./conductor-rules.ts";
 import { isConfigAsk } from "./server/workspace-config.ts";
 
 /** How many of the questions are written out, and how many lines of each other list. */
@@ -36,21 +37,38 @@ export type ConductReturn = Pick<Extract<AgentEvent, { t: "conduct.return" }>, "
 
 export const returnsOf = (events: AgentEvent[]): ConductReturn[] => events.flatMap((ev) => (ev.t === "conduct.return" ? [ev] : []));
 
+/** What a patrol wrote into the conversation, with when; its proposals run only when the person asks or presses their button. `ran`: the places of those carried out by a press. */
+export type ConductPatrol = Extract<AgentEvent, { t: "conduct.patrol" }> & { at: number; ran: number[] };
+
+export const patrolsOf = (events: Array<{ ev: AgentEvent; ts: number; seq: number }>): ConductPatrol[] => {
+  const ran = events.flatMap(({ ev }) => (ev.t === "conduct.result" && ev.ok && ev.proposal ? [ev.proposal] : []));
+  return events.flatMap(({ ev, ts, seq }) => (ev.t === "conduct.patrol" ? [{ ...ev, at: ts, ran: ran.filter((p) => p.seq === seq).map((p) => p.index) }] : []));
+};
+
+/** How many of the newest patrols the state holds. */
+const PATROLS = 2;
+const proposalLine = (p: ConductPatrol["proposals"][number], ran: boolean, n: number) => {
+  const to = p.op === "send" ? p.taskId : p.op === "answer" ? p.ask : p.op === "notify" ? "知らせ方" : `${p.workspaceId}${"issue" in p && p.issue !== undefined ? ` #${p.issue}` : ""}${p.op === "stage" ? ` ${p.do}` : ""}`;
+  return `  ${ran ? "案（利用者がボタンで実行済み）" : "案"}: ${p.op} ${clip(to, n)} — ${clip(("text" in p && p.text) || "", n)}`;
+};
+
 /** A question words may not answer: what it allows has to be seen on its button (a tool approval, a grant, a change of settings, a confirmation whose button asks for the `passkey`). */
 export const buttonsOnly = (a: Ask, passkey: boolean): boolean => (passkey && a.id.startsWith("proceed:")) || a.kind === "approval" || a.grant !== null || a.grants.some((g) => g !== null) || isConfigAsk(a.id);
 
 /** What another Task wrote stays on its own line: a line break in it would let it write lines of the state, or the person's message. */
 const oneLine = (s: string): string => s.replace(/[\s\u0085]+/g, " ").trim();
+/** A way of telling the person decided, on its own line. */
+export const ruleLine = (r: NotifyRule, n: number): string => `- ${clip(r.text, n)}（${hidesNudges(r.when) ? "促しにも効く" : "見回りの文にだけ効く"}）`;
 /** An id as it is but for its line breaks: one that has them names no question, so an answer to it goes nowhere. */
 const idLine = (id: string): string => id.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
 /** `s` on one line, cut to `n` characters. */
-const clip = (s: string, n: number): string => {
+export const clip = (s: string, n: number): string => {
   const chars = [...oneLine(s)];
   return chars.length > n ? `${chars.slice(0, n).join("")}…` : chars.join("");
 };
 const bytes = (s: string): number => Buffer.byteLength(s);
 /** `s` cut to at most `max` bytes, at a character's end. */
-const cutBytes = (s: string, max: number): string => (bytes(s) <= max ? s : new TextDecoder().decode(Buffer.from(s).subarray(0, max), { stream: true }));
+export const cutBytes = (s: string, max: number): string => (bytes(s) <= max ? s : new TextDecoder().decode(Buffer.from(s).subarray(0, max), { stream: true }));
 const lines = <T>(all: T[], max: number, line: (x: T, i: number) => string): string[] => [...all.slice(0, max).map(line), ...(all.length > max ? [`- ほか ${all.length - max} 件`] : [])];
 const resultLine = (r: ConductResult, n: number) => `- ${r.ok ? "成功" : "失敗"}: ${clip(r.text, n)}`;
 
@@ -92,6 +110,10 @@ export interface SituationInput {
   returns?: ConductReturn[];
   /** The PBIs reported in the conversation, oldest first. */
   reports?: ConductReport[];
+  /** What the patrols wrote in the conversation, oldest first. */
+  patrols?: ConductPatrol[];
+  /** What the person decided to be told of. */
+  rules?: NotifyRule[];
   /** The person's message: a question it names by its number is written out though it is not one of the first. */
   words?: string;
   /** The passkey login is on: a confirmation is answered by its button alone. */
@@ -104,9 +126,9 @@ export interface SituationInput {
 /**
  * The state of this moment, at most `maxBytes` of UTF-8: first the Tasks the person's ids name and what the Tasks asked for came back with (newest first), then how many
  * questions wait on the person, the first ten of them (the ids whole, so that an answer can name one) and those `words` names by number, the workspaces, the Tasks at work,
- * the PBIs reported last and the last operations. A question's last reply is left out.
+ * the PBIs reported last, what the patrols wrote last and the last operations. A question's last reply is left out.
  */
-export function situationOf({ asks, workspaces, tasks, results, returns = [], reports = [], words = "", passkey = false, named: byId = [], maxBytes }: SituationInput): string {
+export function situationOf({ asks, workspaces, tasks, results, returns = [], reports = [], patrols = [], rules = [], words = "", passkey = false, named: byId = [], maxBytes }: SituationInput): string {
   const mine = myTurnAsks(asks);
   const numbers = new Set((words.match(/(?<![\d.])\d+(?![\d.]*\d)/g) ?? []).map(Number));
   const named = mine.slice(TOP).filter((a) => numbers.has(a.pbi?.number ?? -1) || numbers.has(a.issue?.number ?? -1)).slice(0, TOP);
@@ -136,6 +158,8 @@ export function situationOf({ asks, workspaces, tasks, results, returns = [], re
       ...(named.length ? ["今回のメッセージにある番号の問い:", ...named.map((a, i) => question(a, TOP + i))] : []),
       `workspace: ${workspaces.length} 件`,
       ...lines(workspaces, WORKSPACES, (w) => `- ${w.id} ${clip(w.name, short)}`),
+      ...(rules.length ? ["利用者が決めた知らせ方（消すのは画面のボタン）:", ...rules.map((r) => ruleLine(r, MAX_NOTIFY_TEXT))] : []),
+      ...(patrols.length ? ["直近の見回りで書いたこと（新しい順。案は利用者が頼むまで実行しない）:", ...patrols.slice(-PATROLS).reverse().flatMap((p) => [`- ${new Date(p.at + 9 * 3600_000).toISOString().slice(5, 16).replace("T", " ")}${p.morning ? " 朝" : ""}: ${clip(p.text, n * 3)}`, ...p.proposals.map((x, i) => proposalLine(x, p.ran.includes(i), n))])] : []),
       `動いている Task: ${tasks.length} 件`,
       ...lines(tasks, RUNNING, (t) => `- ${t.id} ${clip(t.title, short)}（${(t.workspaceId && nameOf.get(t.workspaceId)) || "workspace なし"}・${t.status}）`),
       ...(reports.length ? ["会話に報告した、終わった PBI（新しい順）:", ...reports.slice(-REPORTS).reverse().map((r) => `- [${clip(r.workspaceName, short)}] #${r.pbi.number} ${clip(r.pbi.title, short)}（${r.state === "closed" ? "閉じた" : "確認中"}）`)] : []),

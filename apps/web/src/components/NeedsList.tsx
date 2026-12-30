@@ -67,8 +67,8 @@ export function NeedsList(props: Props) {
   }, []);
   const shown = items.filter((i, n) => all || n < ATTENTION_SHOWN || alwaysShown(i));
   const folded = items.length - shown.length;
-  // an answered row is gone from the list: what was recorded of it is said here
-  const { said, read } = useSaidLines();
+  // an answered row is gone from the list: what was recorded of it, and why the work waits, is said here
+  const { said, read } = useSaidLines({ waits: true });
   const onAnswer: Props["onAnswer"] = async (ask, ans, seen) => {
     const done = await props.onAnswer(ask, ans, seen);
     if (done) read(ask, ans, done);

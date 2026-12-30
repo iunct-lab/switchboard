@@ -1,9 +1,8 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
-import { countsAsUnread, type Ask, type AskAnswer, type AskAnswerResult, type ConductorRead, type EventEnvelope, type GrantHead, type PendingApproval, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
+import { countsAsUnread, type Ask, type AskAnswer, type AskAnswerResult, type ConductorRead, type EventEnvelope, type GrantHead, type NudgeList, type PendingApproval, type TaskStopMark, type TaskSummary, type Workspace } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { OLDER_PAGE, type TaskDetail } from "../api/tasks.ts";
-import { needsItems } from "../asks.ts";
 import { conductorRows, conversationAsks, conversationMarkdown, cutLine, followUpText, partedByPerson, resultLinks, rowText, spanStart, turnState, unreadFrom, type ConductorRow, type ResultRow, type ReturnRow } from "../conductor.ts";
 import { t } from "../i18n.ts";
 import { home } from "../i18n/home.ts";
@@ -13,10 +12,11 @@ import { jstDateTime, jstTime } from "../time.ts";
 import { AttachButton, AttachmentBar, AttachmentGallery, useAttachments, useDropZone } from "./Attachments.tsx";
 import { IssueLink } from "./BacklogOwner.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { ConductorPatrol } from "./ConductorPatrol.tsx";
 import { ConductorReports } from "./ConductorReports.tsx";
 import { ConductorReturn } from "./ConductorReturn.tsx";
-import { NeedsRow } from "./NeedsList.tsx";
-import { SaidLines, useSaidLines } from "./GrantHeads.tsx";
+import { ConductorWatch } from "./ConductorWatch.tsx";
+import { NextForYou } from "./NextForYou.tsx";
 import { CopyButton, WorkspaceTag } from "./ui.tsx";
 
 /** What the conversation reads from the app: the Task's detail kept like any open Task's, and every Workspace's questions. */
@@ -30,6 +30,11 @@ export type ConversationSource = {
   tasks: TaskSummary[];
   /** What of the conductor's conversation has not been read, as the daemon last said and what arrived since. */
   unread: ConductorRead | null;
+  /** What moved that the person is told of; null until the first read came. */
+  nudges: NudgeList | null;
+  onReadNudges: (ids: string[]) => void;
+  onCloseNudges: (ids: string[]) => void;
+  onOpenBacklog: () => void;
 };
 
 type Props = ConversationSource & {
@@ -51,7 +56,7 @@ const AT_END_PX = 60;
 /** How long after a failed read of what the view starts from it is asked again. */
 const RETRY_MS = 2000;
 
-/** The conductor's conversation at the top of Home: the questions waiting on the person, what was said, and the box. */
+/** The conductor's conversation at the top of Home: what the person does next (what moved, and the questions), what it watches, what was said, and the box. */
 export function Conductor(props: Props) {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [read, setRead] = useState(false);
@@ -124,12 +129,10 @@ export function Conductor(props: Props) {
   const lastMessage = [...rows].reverse().find((r) => r.kind === "user" || r.kind === "assistant");
   const writing = state?.kind === "working" && lastMessage?.kind === "assistant" ? lastMessage.key : null;
   const waiting = props.asks ? conversationAsks(props.asks) : null;
-  // an answered question leaves the conversation's cards: what was recorded of it is said where they are
-  const { said, read: readSaid } = useSaidLines();
-  const onAnswer: Props["onAnswer"] = async (ask, answer, seen) => {
-    const done = await props.onAnswer(ask, answer, seen);
-    if (done) readSaid(ask, answer, done);
-  };
+  // a change of how the person is told comes with no message of its own: the conversation's record of it says so
+  const rulesRev = useMemo(() => detail?.events.filter((e) => e.ev.t === "conduct.result" && e.ev.op === "notify").at(-1)?.seq, [detail?.events]);
+  // what the conductor watches stands above the conversation: the view is placed once it is there
+  const [watched, setWatched] = useState(false);
 
   // an operation the app carried out may have answered a question: no listed Task has to move for it
   const lastResult = rows.filter((r) => r.kind === "result").at(-1)?.key;
@@ -202,12 +205,12 @@ export function Conductor(props: Props) {
   }, [firstSeq]);
 
   // Where the view starts: on the unread line when there is one, whatever waits above it; else, the first time, on the last
-  // of the conversation with nothing to answer, and on the questions with some.
+  // of the conversation with nothing to answer and nothing told as moved, and on the top with either.
   const unreadLine = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   const lineDrawn = rows.some((r) => r.kind === "unread");
   useLayoutEffect(() => {
-    if (placed || !visible || !anchor || !waiting || !read || (taskId && !held)) return;
+    if (placed || !visible || !anchor || !waiting || !props.nudges || !watched || !read || (taskId && !held)) return;
     if (unreadAt !== null && detail) {
       if (!reaches && !loadingOlder && !olderFailed) loadOlder(false);
       // not back at it yet, or what the daemon counted has not all come
@@ -221,13 +224,13 @@ export function Conductor(props: Props) {
       // the view does not keep its place for the pages read on the way to the line
       fromBottom.current = null;
       unreadLine.current?.scrollIntoView({ block: "start" });
-    } else if (opened.current ? follow.current : waiting.total === 0 && rows.length) {
+    } else if (opened.current ? follow.current : waiting.total === 0 && !props.nudges.nudges.length && rows.length) {
       follow.current = true;
       toEnd();
     }
     opened.current = true;
     setPlaced(true);
-  }, [placed, visible, anchor, !!waiting, read, taskId, held, reaches, lineDrawn, loadingOlder, olderFailed]);
+  }, [placed, visible, anchor, !!waiting, !!props.nudges, watched, read, taskId, held, reaches, lineDrawn, loadingOlder, olderFailed]);
 
   // Read = the conversation's end has been in view while the screen is visible. Watched only once the view is placed, so
   // what the page shows on the way there does not count. The box stuck over the bottom hides what is under it.
@@ -277,7 +280,7 @@ export function Conductor(props: Props) {
         )}
         {detail && rows.length > 0 && (
           // the screen holds the last page alone: the whole record is read at the press
-          <CopyButton label={t(home.conductorCopyAll)} text={() => api.taskSince(detail.task.id, 0).then((d) => conversationMarkdown(conductorRows(d.events)))} partial={state?.kind === "working"} onError={props.onError} />
+          <CopyButton label={t(home.conductorCopyAll)} text={() => api.taskSince(detail.task.id, 0).then((d) => conversationMarkdown(conductorRows(d.events), { workspaces: props.workspaces, tasks: props.tasks }))} partial={state?.kind === "working"} onError={props.onError} />
         )}
         {detail && rows.length > 0 && (
           <button className="ghost conductor-new" disabled={cutting || state !== null || parted || !span?.exchanges} onClick={cut}>
@@ -287,33 +290,25 @@ export function Conductor(props: Props) {
       </div>
       {/* nothing until the questions are read: they come in the same draw as the cards' own */}
       {waiting && (
-      <div className="card conductor-asks">
-        <b className="conductor-count">{waiting.total ? t(home.conductorAsks, { n: waiting.total }) : t(home.conductorNoAsks)}</b>
-        {waiting.top.map((a) => (
-          <NeedsRow
-            key={a.id}
-            item={needsItems([a])[0]!}
-            whole
-            asks={props.asks!}
-            approvals={props.approvals}
-            tasks={props.tasks}
-            workspaces={props.workspaces}
-            stopMarks={props.stopMarks}
-            onAnswer={onAnswer}
-            onApprovalAnswered={props.onApprovalAnswered}
-            onOpenTask={props.onOpenTask}
-            onOpenAsks={props.onOpenAsks}
-            onError={props.onError}
-          />
-        ))}
-        <SaidLines lines={said} />
-        {waiting.rest > 0 && (
-          <button className="ghost link conductor-rest" onClick={props.onOpenAsks}>
-            {t(home.conductorRest, { n: waiting.rest })}
-          </button>
-        )}
-      </div>
+        <NextForYou
+          asks={props.asks!}
+          nudges={props.nudges}
+          approvals={props.approvals}
+          tasks={props.tasks}
+          workspaces={props.workspaces}
+          stopMarks={props.stopMarks}
+          onAnswer={props.onAnswer}
+          onApprovalAnswered={props.onApprovalAnswered}
+          onOpenTask={props.onOpenTask}
+          onOpenAsks={props.onOpenAsks}
+          onError={props.onError}
+          onReadNudges={props.onReadNudges}
+          onCloseNudges={props.onCloseNudges}
+          onOpenBacklog={props.onOpenBacklog}
+        />
       )}
+      {/* drawn as soon as it is read: it does not wait for the questions, which take longer on a full instance */}
+      <ConductorWatch nudges={props.nudges} rulesRev={rulesRev} workspaces={props.workspaces} onOpenTask={props.onOpenTask} onError={props.onError} onDrawn={() => setWatched(true)} />
       <div className="conductor-log" ref={log}>
         {detail && span && span.since !== null && (
           <div className="conductor-cut conductor-span">
@@ -327,7 +322,7 @@ export function Conductor(props: Props) {
         )}
         {taskId && !detail && <div className="muted">{t(home.loading)}</div>}
         {rows.map((r) => (
-          <Row key={r.key} unreadRef={unreadLine} row={r} partial={r.key === writing} asks={props.asks} workspaces={props.workspaces} onError={props.onError} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} onFollowUp={(row) => box.current?.followUp(row)} />
+          <Row key={r.key} unreadRef={unreadLine} row={r} partial={r.key === writing} asks={props.asks} workspaces={props.workspaces} tasks={props.tasks} onError={props.onError} onOpenTask={props.onOpenTask} onOpenAsks={props.onOpenAsks} onFollowUp={(row) => box.current?.followUp(row)} />
         ))}
         {state && (
           <div className="hint" role="status">
@@ -355,7 +350,7 @@ export function Conductor(props: Props) {
   );
 }
 
-function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial: boolean; asks: Ask[] | null; workspaces: Workspace[]; onError: (msg: string) => void; onOpenTask: (id: string) => void; onOpenAsks: () => void; onFollowUp: (row: ReturnRow) => void }) {
+function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial: boolean; asks: Ask[] | null; workspaces: Workspace[]; tasks: TaskSummary[]; onError: (msg: string) => void; onOpenTask: (id: string) => void; onOpenAsks: () => void; onFollowUp: (row: ReturnRow) => void }) {
   const r = props.row;
   const [view] = useMdView();
   const at = r.kind !== "unread" && r.at !== undefined && (
@@ -383,6 +378,8 @@ function Row(props: { unreadRef: Ref<HTMLDivElement>; row: ConductorRow; partial
       return <ConductorReports row={r} onError={props.onError} onOpenTask={props.onOpenTask} />;
     case "return":
       return <ConductorReturn row={r} workspaces={props.workspaces} onError={props.onError} onOpenTask={props.onOpenTask} onFollowUp={props.onFollowUp} />;
+    case "patrol":
+      return <ConductorPatrol row={r} workspaces={props.workspaces} tasks={props.tasks} onError={props.onError} onOpenTask={props.onOpenTask} />;
     case "cut":
       return (
         <div className="conductor-cut" title={jstDateTime(r.at)}>

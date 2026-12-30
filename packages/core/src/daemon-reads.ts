@@ -64,8 +64,8 @@ export const RUNTIME_READS: Record<string, { sites: number; reads: string[] }> =
   "packages/core/src/server/settings.ts": { sites: 4, reads: ["packages/core/config/"] },
   // the shipped pricing and MCP policy, from liveRoot
   "packages/core/src/server/setup.ts": { sites: 3, reads: ["packages/core/config/"] },
-  // loadTrustedSkills reads the kit's skills
-  "packages/core/src/server/task-hooks.ts": { sites: 1, reads: ["ops-kit/skills/"] },
+  // loadTrustedSkills reads the kit's skills and samples
+  "packages/core/src/server/task-hooks.ts": { sites: 1, reads: ["ops-kit/skills/", "ops-kit/skill-samples/"] },
   // skillPathsFor lists the kit's skills
   "packages/core/src/skillsync.ts": { sites: 1, reads: ["ops-kit/skills/"] },
   // fileRequest runs request_issue.sh, which runs the kit's cli.ts with the release root's ops.config.json

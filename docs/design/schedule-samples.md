@@ -284,9 +284,11 @@ Reads the AWS bill of the account this instance runs in and reports where the mo
 ### Checking PBIs in one pass
 
 Checks, in one run, the lines that only a look after the merge can tick, in the PBIs of this workspace that are being
-checked. It closes a PBI whose lines are all met, and sends a PBI with an unmet line back to be fixed. This is the one
-sample that writes a PBI: its body (the ticks), its comments and its Status, through `ops-kit backlog` and the
-steps of the `pbi-complete` skill, and a repair Task for a line that failed. It changes no file of the repository.
+checked. It closes a PBI whose lines are all met. For an unmet line it sends the PBI back to be fixed, or, when the
+line's pass value was provisional and the fix is not what is missing, asks the person. This is the one sample that
+writes a PBI: its body (the ticks), its comments, its Status and, with a question, its label, through `ops-kit backlog`
+and the steps of the `pbi-complete` skill, and a repair Task for a line that needs one. It changes no file of the
+repository.
 
 - **Collect**: `GET /api/backlog` (`api /api/backlog`, as above). Keep the items with `workspaceId == WS` and
   `progress.checking == true`: the PBI is built, every Task is closed, and the unchecked criteria are after-merge
@@ -329,13 +331,26 @@ steps of the `pbi-complete` skill, and a repair Task for a line that failed. It 
 - **An unmet line** is not ticked. Write a comment `## 確認の結果` on the PBI: what was done and how it differed from
   what the line asks. Cut a Task that fixes it (`pbi-to-tasks`) and set the PBI's Status back to In progress. The new
   open Task takes the PBI out of "checking", so the backlog's own run goes on with the implementation.
+- **An unmet line with a provisional value** (`仮の値` in the `issue-workflow` skill, which includes a value with no
+  mark that was set from an expected effect and whose grounds are neither on the line nor in the `決定ログ`): before any
+  Task is cut, read the records and sort the cause into the first of `値か数え方が合っていない`, `狙いは届いている` and
+  `直しが残る` that fits, as that skill defines them, and write the cause and the records read in `## 確認の結果`. Only
+  `直しが残る` gets the repair Task above. For the
+  other two cut no Task: put `## 判断待ち` on the PBI with the analysis, the options `直す`, `条件を直す` and
+  `効果を認めて閉じる`, the line `**進め方**: 止めて待つ` and the label `needs-decision`, and leave the Status at
+  In review. The value and the way it is counted change only after the answer, and the change goes in the `決定ログ`.
+- **A line whose question is answered** and whose answer is not carried out yet is not asked about again: do what the
+  same paragraph of `issue-workflow` says for the answer. `直す` gets the repair Task above and the Status In progress;
+  `条件を直す` corrects the line, which is then checked as corrected; `効果を認めて閉じる` turns the line into one
+  confirmed by the answer (its post-merge mark comes off), ticked with the URL of the answer, and the PBI closes as for
+  a met line when nothing else is left.
 - **A line that could not be checked** — the preparation failed, the runner's limit was too near, the check named no
   command, a `観測` line has no readable date — is left as it is: the PBI is not changed for it, and no stop report is made. The reason goes into the result
   of this run, and the next run takes the line again. A line whose date has not come is not "left" in this sense.
 - **Untouched**: a PBI that is not `checking`, a `観測` line before its date, a user check. Nothing else of a PBI is
   written but what the steps above name.
 - **Report** (in the Task's final reply; no Issue and no HTML): a table with one row per line checked or left, in the
-  columns PBI / line / kind / closed, sent back or left / reason, and below it how many times each kind was prepared
+  columns PBI / line / kind / closed, sent back, asked or left / reason, and below it how many times each kind was prepared
   (each is 0 or 1). A PBI that was closed has the place of its proof named in the row. With no row, say why.
 
 ### Outline of the latest release

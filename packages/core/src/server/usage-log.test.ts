@@ -1,20 +1,23 @@
 // The usage-log scan without a server: the real readers of the two runners over fixture record files, a Db, and a context
 // made by hand (only the fields the scan reads). No daemon, no port, no runner.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createClaudeAdapter } from "@switchboard/adapter-claude";
 import { createCodexAdapter } from "@switchboard/adapter-codex";
 import type { AgentEvent, LoggedResponse, RunnerAdapter, RunnerId } from "@switchboard/protocol";
 import { PricingTable, UNNAMED_TASK_ID } from "@switchboard/protocol";
-import { Db } from "../db.ts";
+import { fakeAdapter, NO_HISTORY, startServer, waitFor } from "../api-test-harness.ts";
+import { loadConfig } from "../config.ts";
+import { abortOrphanedTasks, Db } from "../db.ts";
 import { HistoryImporter } from "../history.ts";
 import { readBuiltinModel } from "../model-id.ts";
 import { runSuggestionTurn } from "../suggest-llm.ts";
-import { bookLoggedResponses } from "../usage-log.ts";
+import { TaskManager } from "../tasks/manager.ts";
+import { bookLoggedResponses, bookRunningTotal } from "../usage-log.ts";
 import type { ServerContext } from "./context.ts";
-import { ledgerSessions, scanAndFile, scanUsageLogs, startUsageLog, type UsageLogScanDeps } from "./usage-log.ts";
+import { bookCutTurns, ledgerSessions, savedTotalOf, scanAndFile, scanUsageLogs, startUsageLog, type UsageLogScanDeps } from "./usage-log.ts";
 
 let dir: string;
 let db: Db;
@@ -733,4 +736,361 @@ test("a pass that the byte budget cuts short is not a complete one, and the file
   expect(db.usageScannedAt()).toBe(2_000);
   const left = [one, two].map((p) => db.usageLogFile(p)!).filter((f) => f.offset < f.size);
   expect(left.length).toBe(1);
+});
+
+// a turn's report as the daemon writes it at the turn's end: a row of the app's, with no response id and the running total
+const appRow = (taskId: string, session: string, ts: number, input: number) =>
+  db.insertLedger({ taskId, runner: "claude", model: "claude-opus-5-5", inputTokens: input, outputTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0, billedUsd: 0, billing: "console", source: "reported", ts, session }, { session, inputTokens: input, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 });
+const at = (seconds: number) => new Date(Date.parse(T) + seconds * 1000).toISOString();
+const ledgerInput = (session: string) => (db.sqlite.query("SELECT COALESCE(SUM(input_tokens), 0) AS n FROM ledger WHERE session = ?").get(session) as { n: number }).n;
+
+test("a turn the daemon died in is booked at the next start: with the ended turn's and the resumed turn's rows, each response is counted once and no request is filed for it", async () => {
+  db.startUsageLogScan(1);
+  rawTask("task-cut", join(dir, "work"), "sess-cut");
+  const file = join(projects, "p", "sess-cut.jsonl");
+  const line = (msg: string, input: number, seconds: number, o: { sidechain?: boolean } = {}) => claude({ session: "sess-cut", msg, input, ts: at(seconds), ...o });
+  writeFile(file, [line("ended", 100, 1)]);
+  appRow("task-cut", "sess-cut", Date.parse(at(2)), 100);
+  appendFileSync(file, line("cut", 20, 3) + "\n");
+  writeFile(join(projects, "p", "sess-cut", "subagents", "agent-1.jsonl"), [line("cut-sub", 3, 4, { sidechain: true })]);
+  const requests: Request[] = [];
+  const sc = filingContext(requests);
+
+  expect(bookCutTurns(sc, ["task-cut"])).toBe(2);
+  appendFileSync(file, line("resumed", 7, 10) + "\n");
+  appRow("task-cut", "sess-cut", Date.parse(at(11)), 7);
+  await pass(sc, Date.parse(at(20)));
+  await pass(sc, Date.parse(at(30)));
+
+  expect(ledgerInput("sess-cut")).toBe(100 + 20 + 3 + 7);
+  expect(rows().map((r) => [r.responseId, r.taskId]).sort()).toEqual([["cut", "task-cut"], ["cut-sub", "task-cut"]]);
+  expect(requests.length).toBe(0);
+  // another origin is still filed, once
+  run("sess-other", "Ab12Cd34");
+  await pass(sc, Date.parse(at(40)));
+  await pass(sc, Date.parse(at(50)));
+  expect(requests.length).toBe(1);
+});
+
+test("a first turn the daemon died in, with no row of the app's yet, is booked once, however often the start's booking and the scan run", async () => {
+  db.startUsageLogScan(1);
+  rawTask("task-first", join(dir, "work"), "sess-first");
+  const file = join(projects, "p", "sess-first.jsonl");
+  writeFile(file, [claude({ session: "sess-first", msg: "cut", input: 20, ts: at(1) })]);
+  const sc = filingContext([]);
+
+  expect(bookCutTurns(sc, ["task-first"])).toBe(1);
+  expect(bookCutTurns(sc, ["task-first"])).toBe(0);
+  appendFileSync(file, claude({ session: "sess-first", msg: "resumed", input: 7, ts: at(10) }) + "\n");
+  appRow("task-first", "sess-first", Date.parse(at(11)), 7);
+  await pass(sc, Date.parse(at(20)));
+  await pass(sc, Date.parse(at(30)));
+
+  expect(ledgerInput("sess-first")).toBe(27);
+});
+
+test("a cut turn in a record file whose path names no session is found by the session an earlier pass kept", () => {
+  db.startUsageLogScan(1);
+  rawTask("task-codex", join(dir, "work"), "cx-cut");
+  db.sqlite.run("UPDATE tasks SET runner = 'codex' WHERE id = 'task-codex'");
+  writeFile(join(codexSessions, "2026", "12", "01", "rollout-cut.jsonl"), [codexMeta("cx-cut", join(dir, "work"), "switchboard"), codexResponse("cx-r", 10)]);
+  live.add("task-codex");
+  expect(scanUsageLogs(contextFor(), 1_000).deferred).toBe(1);
+
+  expect(bookCutTurns(contextFor(), ["task-codex"])).toBe(1);
+  expect(rows().map((r) => [r.responseId, r.taskId])).toEqual([["cx-r", "task-codex"]]);
+});
+
+const codexTask = (id: string, session: string) => {
+  rawTask(id, join(dir, "work"), session);
+  db.sqlite.run("UPDATE tasks SET runner = 'codex' WHERE id = ?", [id]);
+};
+
+test("a cut turn in a record file no pass has read, whose path names no session, is found by the session in its records", () => {
+  db.startUsageLogScan(1);
+  codexTask("task-codex", "cx-cut");
+  writeFile(join(codexSessions, "2026", "12", "01", "rollout-new.jsonl"), [codexMeta("cx-cut", join(dir, "work"), "switchboard"), codexResponse("cx-r", 10)]);
+  writeFile(join(codexSessions, "2026", "12", "01", "rollout-other.jsonl"), [codexMeta("cx-other", join(dir, "work"), "switchboard"), codexResponse("cx-o", 10)]);
+
+  expect(bookCutTurns(contextFor(), ["task-codex"])).toBe(1);
+  expect(rows().map((r) => [r.responseId, r.taskId])).toEqual([["cx-r", "task-codex"]]);
+});
+
+// a Codex Task whose first turn ended (its row and its session.end), and whose second was cut after `mid` wrote its row
+function codexCut(mid: { input: number; seconds: number; cacheWrite?: number }) {
+  db.startUsageLogScan(1);
+  codexTask("task-codex", "cx-cut");
+  const reported = (input: number, seconds: number, cacheWrite = 0) =>
+    db.insertLedger({ taskId: "task-codex", runner: "codex", model: "gpt-6-luna", inputTokens: input, outputTokens: 1, cacheRead: 0, cacheWrite, cacheWrite1h: 0, costUsd: 0, billedUsd: 0, billing: "console", source: "reported", ts: Date.parse(at(seconds)), session: "cx-cut" });
+  reported(100, 2);
+  db.sqlite.query("INSERT INTO events (task_id, seq, ts, json) VALUES ('task-codex', 1, ?, ?)").run(Date.parse(at(2)), JSON.stringify({ t: "session.end", status: "ok", summary: "" }));
+  reported(mid.input, mid.seconds, mid.cacheWrite);
+}
+const rollout = (name: string, source: unknown, lines: string[]) =>
+  writeFile(join(codexSessions, "2026", "12", "01", `rollout-${name}.jsonl`), [JSON.stringify({ type: "session_meta", timestamp: T, payload: { session_id: "cx-cut", cwd: join(dir, "work"), originator: "switchboard", source } }), ...lines]);
+
+test("a row a subagent's end wrote inside the cut turn holds that subagent's responses only: not the parent's before it, nor a sibling's", () => {
+  codexCut({ input: 3, seconds: 6 });
+  rollout("parent", "exec", [codexResponse("ended", 100, at(1)), codexResponse("before", 20, at(4)), codexResponse("after", 7, at(7))]);
+  rollout("sub", { subagent: {} }, [codexResponse("sub", 3, at(5))]);
+  rollout("sibling", { subagent: {} }, [codexResponse("sibling", 40, at(5))]);
+
+  expect(bookCutTurns(contextFor(), abortOrphanedTasks(db))).toBe(3);
+  expect(responseIds()).toEqual(["after", "before", "sibling"]);
+  expect(ledgerInput("cx-cut")).toBe(100 + 20 + 3 + 7 + 40);
+});
+
+test("a record file of another session that cannot be read does not keep a cut turn out", () => {
+  codexCut({ input: 3, seconds: 6 });
+  rollout("mine", "exec", [codexResponse("mine", 20, at(4))]);
+  const locked = join(codexSessions, "2026", "12", "01", "rollout-locked.jsonl");
+  writeFile(locked, [codexMeta("cx-other", join(dir, "work"), "switchboard"), codexResponse("theirs", 1)]);
+  chmodSync(locked, 0);
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(bookCutTurns(contextFor(), ["task-codex"])).toBe(1);
+    expect(responseIds()).toEqual(["mine"]);
+    expect(errors.mock.calls.length).toBe(1);
+  } finally {
+    errors.mockRestore();
+    chmodSync(locked, 0o600);
+  }
+});
+
+// one Claude session of the Task "task-s": record lines, the runner's saved total, and a `result`'s running total
+const S = "sess-s";
+const sessionFile = () => join(projects, "p", `${S}.jsonl`);
+const line = (msg: string, input: number, seconds: number, entrypoint?: string) => claude({ session: S, msg, input, cwd: join(dir, "work"), entrypoint, ts: at(seconds) });
+const savedLine = (input: number) => JSON.stringify({ type: "cost-state", modelUsage: { "claude-opus-5-5": { inputTokens: input, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0 } } });
+const append = (...lines: string[]) => appendFileSync(sessionFile(), lines.join("\n") + "\n");
+const daemonStarted = (seconds: number) => db.sqlite.query("INSERT INTO daemon_runs (started_at) VALUES (?)").run(Date.parse(at(seconds)));
+const report = (input: number, seconds: number) =>
+  bookRunningTotal(db, PRICING, readBuiltinModel, db.getTask("task-s")!, { t: "usage", source: "reported", model: "claude-opus-5-5", inputTokens: input, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, cumulative: true }, Date.parse(at(seconds)), "console", (t) => savedTotalOf(contextFor(), t));
+const importTerminal = () => new HistoryImporter(db, { projectsDir: projects, pollMs: 0 }).scan();
+// a terminal's response as the import reads a turn's end from it
+const terminal = (msg: string, input: number, seconds: number) => {
+  const rec = JSON.parse(line(msg, input, seconds, "cli"));
+  return JSON.stringify({ ...rec, message: { ...rec.message, role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] } });
+};
+const terminalEnd = (seconds: number) => JSON.stringify({ type: "system", subtype: "turn_duration", sessionId: S, timestamp: at(seconds), cwd: join(dir, "work"), entrypoint: "cli", durationMs: 1000 });
+function claudeTask() {
+  db.startUsageLogScan(1);
+  rawTask("task-s", join(dir, "work"), S);
+}
+
+test.each([["saved its total before the next start", true], ["still ran at the next start, and saved its total after it", false]] as const)("a cut turn whose runner %s is counted once, before a resume and after it", async (_how, early) => {
+  claudeTask();
+  writeFile(sessionFile(), [line("ended", 100, 1)]);
+  report(100, 2);
+  append(line("unreported", 20, 3));
+  if (early) append(savedLine(120));
+  daemonStarted(5);
+  expect(bookCutTurns(contextFor(), ["task-s"])).toBe(1);
+  if (!early) append(savedLine(120));
+  await pass(filingContext([]), Date.parse(at(8)));
+  expect(ledgerInput(S)).toBe(120); // never resumed: counted all the same
+
+  append(line("resumed", 7, 10));
+  expect(report(127, 11)).toBe(true); // the resume goes on from the saved total
+  append(line("next", 3, 12));
+  expect(report(130, 13)).toBe(true); // the same process: from its own last report
+  expect(ledgerInput(S)).toBe(130);
+});
+
+test("a killed turn's runner saved nothing: the resumed report grows from the older saved total, though it is above the last reported one", () => {
+  claudeTask();
+  writeFile(sessionFile(), [line("first", 100, 1)]);
+  report(100, 2);
+  append(savedLine(100), line("second", 5, 3));
+  report(105, 4);
+  append(line("killed", 20, 5));
+  daemonStarted(6);
+  expect(bookCutTurns(contextFor(), ["task-s"])).toBe(1);
+  append(line("resumed", 30, 10));
+  report(130, 11); // 100 saved + 30: neither "second" nor "killed" is in it
+  expect(ledgerInput(S)).toBe(100 + 5 + 20 + 30);
+});
+
+test("a runner killed before it ever saved a total: the resumed report grew from 0; where the record cannot be read, the last reported total stays the start", () => {
+  claudeTask();
+  writeFile(sessionFile(), [line("ended", 100, 1)]);
+  report(100, 2);
+  append(line("killed", 20, 3));
+  daemonStarted(5);
+  expect(bookCutTurns(contextFor(), ["task-s"])).toBe(1);
+  append(line("resumed", 130, 10));
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  chmodSync(sessionFile(), 0);
+  try {
+    db.sqlite.run("SAVEPOINT unread");
+    report(130, 11);
+    expect(ledgerInput(S)).toBe(100 + 20 + 30);
+    db.sqlite.run("ROLLBACK TO unread");
+    db.sqlite.run("RELEASE unread");
+  } finally {
+    errors.mockRestore();
+    chmodSync(sessionFile(), 0o600);
+  }
+  report(130, 11);
+  expect(ledgerInput(S)).toBe(100 + 20 + 130);
+  expect(savedTotalOf(contextFor(), db.getTask("task-s")!)).toEqual([]);
+  rmSync(sessionFile());
+  expect(savedTotalOf(contextFor(), db.getTask("task-s")!)).toBeUndefined(); // no record: not known
+});
+
+test("a turn cut again after its runner saved a total that holds the turn booked before is booked alone", () => {
+  claudeTask();
+  writeFile(sessionFile(), [line("ended", 100, 1)]);
+  report(100, 2);
+  append(line("turn1", 20, 3));
+  expect(bookCutTurns(contextFor(), ["task-s"])).toBe(1);
+  append(savedLine(120), line("turn2", 5, 30));
+  expect(bookCutTurns(contextFor(), ["task-s"])).toBe(1);
+  expect(ledgerInput(S)).toBe(125);
+});
+
+test("what a terminal resume used stays the import's, and hides no killed turn before it", () => {
+  claudeTask();
+  writeFile(sessionFile(), [line("ended", 100, 1)]);
+  report(100, 2);
+  append(line("killed", 5, 10), terminal("terminal", 20, 20), terminalEnd(21), savedLine(120));
+  importTerminal();
+  expect(ledgerInput(S)).toBe(120);
+  expect(db.lastReply("task-s")).not.toBeNull(); // the import wrote the terminal turn's end
+  expect(bookCutTurns(contextFor(), ["task-s"])).toBe(1);
+  expect(responseIds()).toEqual(["killed"]);
+});
+
+test("an imported terminal session with no total of the app's yet: only the cut turn is booked, and the next report grows from the terminal's total", () => {
+  claudeTask();
+  writeFile(sessionFile(), [terminal("terminal", 100, 1), terminalEnd(2), savedLine(100)]);
+  importTerminal();
+  append(line("cut", 5, 30));
+  expect(bookCutTurns(contextFor(), ["task-s"])).toBe(1);
+  expect(ledgerInput(S)).toBe(105);
+  daemonStarted(31);
+  report(107, 41);
+  expect(ledgerInput(S)).toBe(112);
+});
+
+test("a subagent's row is found with cache writes, and after a response no row holds", () => {
+  codexCut({ input: 10, seconds: 6, cacheWrite: 4 });
+  const written = JSON.stringify({ type: "token_usage_record", timestamp: at(5), payload: { response_id: "reported", model: "gpt-6-luna", usage: { input_tokens: 10, cache_write_input_tokens: 4, output_tokens: 1 } } });
+  rollout("sub", { subagent: {} }, [codexResponse("cut-before", 8, at(3)), written]);
+  expect(bookCutTurns(contextFor(), ["task-codex"])).toBe(1);
+  expect(responseIds()).toEqual(["cut-before"]);
+});
+
+test("a subagent's row is not taken for a response of the same size that an earlier start booked", () => {
+  codexCut({ input: 3, seconds: 3 });
+  rollout("sub", { subagent: {} }, [codexResponse("cut", 10, at(4))]);
+  expect(bookCutTurns(contextFor(), ["task-codex"])).toBe(1);
+  // the resumed turn's subagent goes on in the same file, and its end is reported
+  rollout("sub", { subagent: {} }, [codexResponse("cut", 10, at(4)), codexResponse("reported", 10, at(8))]);
+  db.insertLedger({ taskId: "task-codex", runner: "codex", model: "gpt-6-luna", inputTokens: 10, outputTokens: 1, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, costUsd: 0, billedUsd: 0, billing: "console", source: "reported", ts: Date.parse(at(9)), session: "cx-cut" });
+  expect(bookCutTurns(contextFor(), ["task-codex"])).toBe(0);
+  expect(responseIds()).toEqual(["cut"]);
+});
+
+test("a Task whose record cannot be read does not keep the next Task's cut turn out", () => {
+  db.startUsageLogScan(1);
+  rawTask("task-locked", join(dir, "work"), "sess-locked");
+  rawTask("task-next", join(dir, "work"), "sess-next");
+  const locked = join(projects, "p", "sess-locked.jsonl");
+  writeFile(locked, [claude({ session: "sess-locked", msg: "locked", ts: at(1) })]);
+  writeFile(join(projects, "p", "sess-next.jsonl"), [claude({ session: "sess-next", msg: "next", ts: at(1) })]);
+  chmodSync(locked, 0);
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(bookCutTurns(contextFor(), ["task-locked", "task-next"])).toBe(1);
+    expect(responseIds()).toEqual(["next"]);
+    expect(errors.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringContaining("task-locked")]);
+  } finally {
+    errors.mockRestore();
+    chmodSync(locked, 0o600);
+  }
+});
+
+test("a daemon start books the cut turn of a Task it finds left running, before anything resumes it", async () => {
+  db.startUsageLogScan(1);
+  rawTask("task-orphan", dir, "sess-orphan");
+  writeFile(join(projects, "p", "sess-orphan.jsonl"), [claude({ session: "sess-orphan", msg: "orphan-r", input: 20, cwd: dir, ts: at(1) }), savedLine(20)]);
+  const starts: unknown[] = [];
+  // the resumed turn's report: the runner's total goes on from the 20 it saved
+  const resumed: AgentEvent[] = [
+    { t: "session.start", runner: "claude", runnerSessionId: "sess-orphan", cwd: dir },
+    { t: "usage", source: "reported", model: "claude-opus-5-5", inputTokens: 27, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, cumulative: true },
+    // a model that did not grow writes no row, and does not read the record again
+    { t: "usage", source: "reported", model: "claude-haiku-5-5", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, cumulative: true },
+    { t: "usage", source: "reported", model: "claude-haiku-5-5", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, cumulative: true },
+    { t: "session.end", status: "ok", summary: "" },
+  ];
+  const cfg = loadConfig({ SWITCHBOARD_HOME: dir, SWITCHBOARD_PORT: "0", ...NO_HISTORY, SWITCHBOARD_CLAUDE_PROJECTS: projects, SWITCHBOARD_CODEX_HOME: join(dir, "codex") });
+  const usageLog = createClaudeAdapter().usageLog!;
+  // what another connection sees of the Task while the records are read: the abort is not committed before the booking is
+  const seen: string[] = [];
+  const files: typeof usageLog.files = (d) => {
+    seen.push(db.getTask("task-orphan")!.status);
+    return usageLog.files(d);
+  };
+  const adapter = { ...fakeAdapter(resumed, { starts: starts as never[], hasSession: () => true }), usageLog: { ...usageLog, files } };
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const server = await startServer(cfg, [adapter], { port: 0 });
+    try {
+      expect(rows().map((r) => [r.responseId, r.taskId])).toEqual([["orphan-r", "task-orphan"]]);
+      expect(starts).toEqual([]);
+      expect(seen[0]).toBe("running");
+      expect(db.getTask("task-orphan")!.status).toBe("aborted");
+      const listed = seen.length;
+      const sent = await fetch(`http://127.0.0.1:${server.server.port}/api/tasks/task-orphan/send`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "続けて" }) });
+      expect(sent.status).toBe(200);
+      await waitFor(async () => db.getTask("task-orphan")!.status === "done");
+      expect(ledgerInput("sess-orphan")).toBe(27);
+      expect(seen.length - listed).toBe(1);
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    log.mockRestore();
+    warn.mockRestore();
+  }
+});
+
+test("a Task cut before its runner's first event gets its cut turn, not another Task working in the same folder", async () => {
+  db.startUsageLogScan(1);
+  const work = join(dir, "work");
+  mkdirSync(work);
+  const claudeAdapter = createClaudeAdapter();
+  const given: (string | undefined)[] = [];
+  // the runner as far as its id goes: it takes the one it is given (as the real adapter says it does), else chooses one
+  const adapter: RunnerAdapter = {
+    id: "claude",
+    takesSessionId: claudeAdapter.takesSessionId,
+    async detect() {
+      return { available: true };
+    },
+    start(o) {
+      given.push(o.sessionId);
+      let exit!: (code: null) => void;
+      const exited = new Promise<null>((r) => (exit = r));
+      return { send: () => undefined, respondPermission: () => undefined, abort: async () => exit(null), close: async () => exit(null), exited };
+    },
+  };
+  const tasks = new TaskManager(db, new Map([["claude", adapter]]), () => undefined, { idleMs: 0 });
+  const cut = tasks.create({ cwd: work, title: "切れる", prompt: "p", runner: "claude" });
+  const other = tasks.create({ cwd: work, title: "同じフォルダ", prompt: "p", runner: "claude" });
+  const [cutSession, otherSession] = [given[0] ?? "chosen-by-the-runner-1", given[1] ?? "chosen-by-the-runner-2"];
+  db.updateTask(other.id, { runnerSessionId: otherSession }); // the other one's first event had arrived
+  writeFile(join(projects, "p", `${cutSession}.jsonl`), [claude({ session: cutSession, msg: "cut-r", input: 20, cwd: work, ts: new Date().toISOString() })]);
+
+  // the next daemon
+  const closed = abortOrphanedTasks(db);
+  // the other one goes on after the restart: the folder rule picks it for a response it cannot name
+  db.updateTask(other.id, { updatedAt: Date.now() + 60_000 });
+  bookCutTurns(contextFor(), closed);
+  scanUsageLogs(contextFor(), Date.now());
+  expect(rows().map((r) => [r.responseId, r.taskId, r.session])).toEqual([["cut-r", cut.id, cutSession]]);
+  await tasks.shutdown();
 });

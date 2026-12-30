@@ -3,10 +3,11 @@
  * Settings' スキル card end to end on a daemon with a fake runner, whose meta checkout is a temporary folder holding one
  * small sample: added as it is, changed (the name and an attached file) and from nothing; the list's words for each; a
  * refusal of the API shown with the typed text kept; edited, removed; and what a Task started then finds in its folder.
- * A sample gone from Git is listed and can be removed. No sideways scroll at 1280 and 390 wide.
+ * A sample gone from Git is listed and can be removed. No sideways scroll at 1280 and 390 wide. Last, with this checkout's
+ * real samples copied in: the API lists them and each can be added as it is.
  * SCREENSHOT_DIR=<dir> saves the card (the list, the form from a sample, the form from nothing) at both widths.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig } from "../packages/core/src/config.ts";
@@ -264,6 +265,17 @@ try {
   await until(async () => (await target()) === aaa.id, "the card moves to the first Workspace");
   await listIs(["tone / 独自"]);
   assert(await page(`return !card.querySelector('.skill-form')`), "the edit is closed with its Workspace");
+
+  // 8. this checkout's real samples: listed by the API, each added as it is and placed for the next Task
+  cpSync(join(import.meta.dir, "../ops-kit/skill-samples"), join(meta, "ops-kit/skill-samples"), { recursive: true });
+  const real = ((await (await fetch(`${base}/api/skills/samples`)).json()) as Array<{ name: string; description: string }>);
+  assert(JSON.stringify(real.map((s) => s.name)) === JSON.stringify(["doc-to-slides", "public-release-gate"]) && real.every((s) => s.description), `real samples: ${JSON.stringify(real.map((s) => s.name))}`);
+  for (const { name } of real) {
+    const added = await fetch(`${base}/api/skills/${app.id}/${name}`, { method: "PUT", body: JSON.stringify({ sample: name, files: null }) });
+    assert(added.ok, `add ${name}: ${added.status} ${await added.clone().text()}`);
+  }
+  const fourth = await startTask(app.id);
+  for (const { name } of real) assert(readFileSync(placed(fourth, name), "utf8").includes(`\nname: ${name}\n`), `${name} in the Task's folder`);
 
   assert(errors.length === 0, `page errors: ${JSON.stringify(errors)}`);
   console.log("skills-e2e: ok");

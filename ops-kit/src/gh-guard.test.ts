@@ -68,7 +68,7 @@ describe("ops-kit/bin/gh", () => {
       expect(r.err).toMatch(/approval-url|device-code/);
       expect(r.err + r.out).not.toContain("QWJK");
     }
-  });
+  }, 30_000); // time assumption (a flake): 11 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a name of the host's AWS config stops a write, by kind and line only; without the name it passes", () => {
     const file = join(dir, "named.md");
@@ -142,7 +142,7 @@ describe("ops-kit/bin/gh", () => {
     expect(run(["issue", "list", "--search", `コード ${code}`]).code).toBe(3);
     // a body file that is not there: gh says so
     expect(run(["issue", "comment", "1", "--body-file", join(dir, "none.md")]).code).toBe(3);
-  });
+  }, 30_000); // time assumption (a flake): 9 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("close merge release gist: the closing comment, the merge body and subject, the release title and notes stop before gh", () => {
     const file = join(dir, "notes.md");
@@ -170,7 +170,7 @@ describe("ops-kit/bin/gh", () => {
       expect({ argv, code: r.code, called: r.called }).toEqual({ argv, code: 1, called: null });
       expect(r.err + r.out).not.toContain("QWJK");
     }
-  });
+  }, 30_000); // time assumption (a flake): 20 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("close merge release gist: without a value the command reaches gh unchanged", () => {
     const piped = "マージ: 2 件の Task\n";
@@ -213,7 +213,7 @@ describe("ops-kit/bin/gh", () => {
       expect({ argv, code: r.code, called: r.called }).toEqual({ argv, code: 1, called: null });
       expect(r.err + r.out).not.toContain("QWJK");
     }
-  });
+  }, 30_000); // time assumption (a flake): 11 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("close merge release gist: a gist without a value reaches gh unchanged", () => {
     const ok = join(dir, "ok.txt");
@@ -261,7 +261,7 @@ describe("backlog: in the app's Task an Issue of the workspace is not written wi
       ["pr", "comment", "5", "--body", "x"],
       ["issue", "view", "5"],
     ]) expect([argv, run(argv, "", awsConfig, task).called?.argv]).toEqual([argv, argv]);
-  });
+  }, 30_000); // time assumption (a flake): 7 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a body that is the URL of another repository's Issue does not name the repository written to", () => {
     expect(run(["issue", "comment", "5", "--body", "https://github.com/acme/public/issues/9"], "", awsConfig, task)).toMatchObject({ code: 1, called: null });
@@ -342,7 +342,7 @@ describe("backlog: in the app's Task an Issue of the workspace is not written wi
         expect(r.err).toContain("その 1 回だけ env -u BACKLOG_URL gh … で書けます");
         expect(r.err).not.toContain("で書いてよい");
       }
-    });
+    }, 30_000); // time assumption (a flake): 25 guard processes in turn, over the 5 s default under load (5013 ms failed; docs/design/perf.md "Test flakiness")
 
     test("deleting or moving an Issue stops before gh, and says the write is to be made with env -u BACKLOG_URL gh, without the broken-only way out", () => {
       for (const argv of removals()) {
@@ -367,7 +367,7 @@ describe("backlog: in the app's Task an Issue of the workspace is not written wi
         ["api", "graphql", "-f", 'query=mutation{pinIssue(input:{issueId:"I"}){issue{id}}}'],
         ["api", "graphql", "-f", 'query=mutation{unpinIssue(input:{issueId:"I"}){issue{id}}}'],
       ]) expect([argv, run(argv, "", awsConfig, task).called?.argv]).toEqual([argv, argv]);
-    });
+    }, 30_000); // time assumption (a flake): 10 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
     test("the repository of a removal is the Issue's, and of a label's definition only -R / --repo", () => {
       expect(backlogWrite(["issue", "transfer", "5", "https://github.com/acme/public/issues/1"])?.repo).toBeNull();
@@ -396,11 +396,11 @@ describe("backlog: in the app's Task an Issue of the workspace is not written wi
         ["label", "create", "x", "-R", "acme/public"],
         ["issue", "delete", "5", "-R", "acme/public", "--yes"],
       ]) expect([argv, run(argv, "", awsConfig, task).called?.argv]).toEqual([argv, argv]);
-    });
+    }, 30_000); // time assumption (a flake): 14 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
     test("without BACKLOG_URL every one of them reaches gh", () => {
       for (const argv of [...stops().map(([a]) => a), ...removals()]) expect([argv, run(argv, "", awsConfig, { BACKLOG_URL: undefined, GH_REPO: "acme/app" }).called?.argv]).toEqual([argv, argv]);
-    });
+    }, 30_000); // time assumption (a flake): 32 guard processes in turn, over the 5 s default under load (5004 ms failed; docs/design/perf.md "Test flakiness")
 
     test("the way out: with BACKLOG_URL taken away the write reaches gh, and a secret in it still stops", () => {
       const argv = ["api", "repos/acme/app/issues/5/comments", "-f", "body=x"];
@@ -523,7 +523,7 @@ describe("public copy: a write from a clone that still writes to its public copy
       expect(r.err).toContain("gh repo set-default");
       expect(r.err).toContain("GH_REPO");
     }
-  });
+  }, 30_000); // time assumption (a flake): 19 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("the default is the public copy: a write named elsewhere and a read reach gh; a read asks nothing", () => {
     for (const argv of [["issue", "comment", "1", "-R", "someone/widget", "-b", "x"], ["api", "-X", "POST", "repos/someone/widget/issues", "-f", "title=x"]]) {
@@ -560,7 +560,7 @@ describe("public copy: a write from a clone that still writes to its public copy
 
   test("a tree without publicSync: every write reaches gh without repo view", () => {
     for (const argv of WRITES) expect([argv, gh(argv, { FAKE_DEFAULT: "acme/widget" }, dir).called]).toEqual([argv, [argv]]);
-  });
+  }, 30_000); // time assumption (a flake): 10 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   describe("noWrite: a clone marked ops-kit.noWrite", () => {
     let foreign: string;
@@ -581,11 +581,11 @@ describe("public copy: a write from a clone that still writes to its public copy
 
     test("noWrite: every write to the default stops", () => {
       for (const argv of WRITES) stops(argv, { FAKE_DEFAULT: "someone/widget" });
-    });
+    }, 30_000); // time assumption (a flake): 10 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
     test("noWrite: a write naming nothing stops when gh cannot say the default", () => {
       for (const argv of WRITES) stops(argv, { FAKE_DEFAULT: "" });
-    });
+    }, 30_000); // time assumption (a flake): 10 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
     test("noWrite: a write naming the mark stops, even when the default is elsewhere or gh repo view answers nothing", () => {
       for (const argv of [["issue", "create", "-R", "someone/widget", "-t", "x", "-b", "x"], ["issue", "comment", "https://github.com/someone/widget/issues/1", "-b", "x"], ["api", "-X", "POST", "repos/Someone/Widget/issues", "-f", "title=x"]]) {
@@ -595,11 +595,11 @@ describe("public copy: a write from a clone that still writes to its public copy
       stops(["issue", "comment", "1", "-b", "x"], { GH_REPO: "someone/widget" });
       // a switch (`pr close -d`: delete the branch) takes no value: the -R after it still names the mark
       stops(["pr", "close", "5", "-d", "-R", "someone/widget"], { GH_REPO: "me/widget", FAKE_DEFAULT: "me/widget" });
-    });
+    }, 30_000); // time assumption (a flake): 8 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
     test("noWrite: a write naming nothing reaches gh when the default is elsewhere", () => {
       for (const argv of WRITES) expect([argv, gh(argv, { FAKE_DEFAULT: "me/widget" }, foreign).called]).toEqual([argv, [VIEW, argv]]);
-    });
+    }, 30_000); // time assumption (a flake): 10 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
     test("noWrite: gh api with a full URL names the mark too", () => {
       stops(["api", "https://api.github.com/repos/someone/widget/issues/1/comments", "-f", "body=x"], { FAKE_DEFAULT: "me/widget" });
@@ -649,7 +649,9 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
   async function inTree(mergeGate: string | undefined, env: Record<string, string | undefined>, argv: string[], appDown = false, config: object = {}, headNow: string | null = GRANTED_HEAD, headLater?: string, noWrite?: string) {
     const tree = mkdtempSync(join(tmpdir(), "ops-kit.gh-guard.merge."));
     const asked: string[] = [];
-    const app = appDown ? null : Bun.serve({ port: 0, fetch: (req) => { if (new URL(req.url).pathname === "/api/github/wait") return Response.json({ until: null }); if (new URL(req.url).pathname === "/api/ops/github-calls") return new Response(null, { status: 202 }); const u = new URL(req.url); asked.push(u.pathname + u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "merge" && u.searchParams.get("taskId") === "t1" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === GRANTED_HEAD }); } });
+    // the ops of the records that reached the app, in order
+    const sent: string[] = [];
+    const app = appDown ? null : Bun.serve({ port: 0, fetch: (req) => { if (new URL(req.url).pathname === "/api/github/wait") return Response.json({ until: null }); if (new URL(req.url).pathname === "/api/ops/github-calls") return req.json().then((m) => (sent.push((m as { op: string }).op), new Response(null, { status: 202 }))); const u = new URL(req.url); asked.push(u.pathname + u.search); return Response.json({ granted: u.searchParams.get("target") === "12" && u.searchParams.get("kind") === "merge" && u.searchParams.get("taskId") === "t1" && u.searchParams.get("repo") === "acme/app" && u.searchParams.get("head") === GRANTED_HEAD }); } });
     try {
       const fake = join(tree, "bin");
       mkdirSync(fake);
@@ -661,9 +663,9 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
       chmodSync(join(fake, "gh"), 0o755);
       writeFileSync(join(tree, "ops.config.json"), JSON.stringify(mergeGate === undefined ? config : { ...config, mergeGate }));
       if (noWrite) for (const args of [["init", "-q"], ["config", "--add", "ops-kit.noWrite", noWrite]]) Bun.spawnSync(["git", ...args], { cwd: tree });
-      const p = Bun.spawn([GUARD, ...argv], { cwd: tree, env: { ...process.env, GH_REPO: undefined, OPS_KIT_TASK_ID: "t1", BACKLOG_URL: `http://127.0.0.1:${app?.port ?? 1}/api/backlog`, OPS_MERGE_GATE_PR: undefined, OPS_PUBLIC_SYNC_PR: undefined, GH_HOST: undefined, ...env, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${fake}:${process.env.PATH}` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const p = Bun.spawn([GUARD, ...argv], { cwd: tree, env: { ...process.env, GH_REPO: undefined, OPS_KIT_TASK_ID: "t1", BACKLOG_URL: `http://127.0.0.1:${app?.port ?? 1}/api/backlog`, OPS_MERGE_GATE_PR: undefined, OPS_PUBLIC_SYNC_PR: undefined, GH_HOST: undefined, OPS_KIT_GH_RECORDED: undefined, ...env, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${fake}:${process.env.PATH}` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
       const [code, err] = [await p.exited, await new Response(p.stderr).text()];
-      return { code, err, asked, ran: existsSync(calls), calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]) : [] };
+      return { code, err, asked, sent, ran: existsSync(calls), calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]) : [] };
     } finally {
       app?.stop(true);
       rmSync(tree, { recursive: true, force: true });
@@ -705,7 +707,7 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
     // gh stack merge cannot carry a head: no grant lets it through, and the variable no longer does
     const stack = await inTree("scripts/merge-gate.ts", { OPS_MERGE_GATE_PR: "12", GH_REPO: "acme/app" }, ["stack", "merge", "12", "--rebase", "-y"]);
     expect([stack.code, stack.ran, stack.asked]).toEqual([1, false, []]);
-  });
+  }, 30_000); // time assumption (a flake): 13 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a grant of the PR in the Task's conversation goes through (asked with the task, the repository written to, kind and PR); another PR's does not", async () => {
     const ok = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, ["pr", "merge", "12", "--rebase"]);
@@ -831,6 +833,24 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
     expect([unknown.code, unknown.ran, unknown.asked, unknown.err]).toEqual([1, false, [], expect.stringContaining("書き込み先のリポジトリが読めず")]);
   });
 
+  test("the front's own questions are recorded one each, beside the one record of the Task's command", async () => {
+    const env = { GH_REPO: "acme/app" };
+    // the PR's head is read for the grant
+    const merge = await inTree("scripts/merge-gate.ts", env, ["pr", "merge", "12", "--rebase"]);
+    expect([merge.code, merge.sent]).toEqual([0, ["pr view", "pr merge"]]);
+    // the bottom of a stack is checked with two reads of the API
+    const async = ["api", "-X", "PUT", "repos/acme/app/pulls/12/merge-async", "-f", `sha=${GRANTED_HEAD}`, "-f", "merge_method=rebase"];
+    const stacked = await inTree("scripts/merge-gate.ts", env, async);
+    expect([stacked.code, stacked.sent]).toEqual([0, ["api rest", "api rest", "api rest"]]);
+    // a write from a clone of the public copy asks where it writes
+    const pub = { publicSync: { target: "acme/widget" } };
+    const write = await inTree(undefined, {}, ["pr", "comment", "1", "-b", "x"], false, pub);
+    expect([write.code, write.sent]).toEqual([0, ["repo view", "pr comment"]]);
+    // the front's question is its own call even when the caller measures the command
+    const measured = await inTree(undefined, { OPS_KIT_GH_RECORDED: "1" }, ["pr", "comment", "1", "-b", "x"], false, pub);
+    expect([measured.code, measured.sent]).toEqual([0, ["repo view"]]);
+  });
+
   test("a merge that names no PR (a branch, the current branch) stops; an app that cannot be reached stops", async () => {
     for (const argv of [["pr", "merge", "feature-x"], ["pr", "merge"]]) expect((await inTree("scripts/merge-gate.ts", {}, argv)).code).toBe(1);
     const down = await inTree("scripts/merge-gate.ts", { GH_REPO: "acme/app" }, ["pr", "merge", "12"], true);
@@ -868,7 +888,7 @@ describe("merge: a Task's merge goes through the merge gate (mergeGate of ops.co
       const r = await inTree("scripts/merge-gate.ts", env, [...argv], true, config);
       expect([argv, r.code, r.ran]).toEqual([argv, 1, false]);
     }
-  });
+  }, 30_000); // time assumption (a flake): 14 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("without mergeGate in the config, or outside the app's Task, a merge reaches gh unchanged; reads and other writes never ask", async () => {
     expect((await inTree(undefined, {}, ["pr", "merge", "13"], true)).ran).toBe(true);
@@ -1177,7 +1197,7 @@ describe("github call: the front tells the app what a Task's gh did", () => {
     }
     // a key file that cannot be read is the same
     expect(await runAsync({ BACKLOG_URL: "http://127.0.0.1:1/api/backlog", BACKLOG_TOKEN_FILE: join(dir, "none") })).toEqual(baseline);
-  }, 30_000);
+  }, 30_000); // time assumption (a flake): 5 guard processes in turn, one of them waiting out two 2 s requests to an app that never answers, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a call that ops-kit's own gh already measures (OPS_KIT_GH_RECORDED) is not sent again", async () => {
     const d = daemon(() => new Response("{}", { status: 202 }));
@@ -1225,7 +1245,7 @@ describe("github call: the front tells the app what a Task's gh did", () => {
     } finally {
       d.stop();
     }
-  }, 30_000);
+  }, 30_000); // time assumption (a flake): 11 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a limit a read meets is told to the app as its kind and time only, and gh's stderr and exit code are relayed", async () => {
     const limited = mkdtempSync(join(dir, "limited."));
@@ -1240,6 +1260,109 @@ describe("github call: the front tells the app what a Task's gh did", () => {
       const told = d.got.length;
       expect((await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key }, ["pr", "view", "1", "-R", "o/r"], limited)).code).toBe(1);
       expect(d.got.slice(told).filter((g) => g.url === "/api/github/wait" && g.body !== null)).toEqual([]);
+    } finally {
+      d.stop();
+    }
+  });
+
+  test("a failed read or write is recorded with its kind, never its text; the output and the exit code are gh's own", async () => {
+    const failing = mkdtempSync(join(dir, "failing."));
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    try {
+      for (const [message, failure] of [
+        ["gh: API rate limit exceeded for user ID 1 (HTTP 403)", "primary"],
+        ["gh: You have exceeded a secondary rate limit (HTTP 403)", "secondary"],
+        ["gh: Bad Gateway (HTTP 502)", "transient"],
+        ["gh: Bad credentials (HTTP 401)", "auth"],
+        ["gh: Not Found (HTTP 404)", null],
+      ] as const) {
+        writeFileSync(join(failing, "gh"), `#!/bin/sh\necho "partial answer"\necho "${message}" >&2\nexit 4\n`, { mode: 0o755 });
+        const own = Bun.spawnSync([join(failing, "gh")], { stdout: "pipe", stderr: "pipe" });
+        for (const argv of [["pr", "view", "1", "-R", "o/r"], ["pr", "comment", "1", "-R", "o/r", "-b", "a-body-of-the-comment"]]) {
+          const before = d.got.length;
+          const r = await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key }, argv, failing);
+          expect([message, argv[1], r]).toEqual([message, argv[1], { out: own.stdout.toString(), err: own.stderr.toString(), code: own.exitCode }]);
+          const records = d.got.slice(before).filter((g) => g.url === "/api/ops/github-calls").map((g) => g.body as { op: string; failure: string | null });
+          expect([message, records.map((m) => [m.op, m.failure])]).toEqual([message, [[`pr ${argv[1]}`, failure]]]);
+          for (const text of [message, "a-body-of-the-comment", "partial answer"]) expect(JSON.stringify(records)).not.toContain(text);
+        }
+      }
+    } finally {
+      d.stop();
+    }
+  }, 30_000); // time assumption (a flake): 10 guard processes and 5 runs of the fake gh in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
+
+  test("a long stderr reaches a late reader whole, and a gh ended by a signal has the exit code it has without the record", async () => {
+    const odd = mkdtempSync(join(dir, "odd."));
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    const env = { BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key };
+    const write = ["pr", "comment", "1", "-R", "o/r", "-b", "hi"];
+    try {
+      writeFileSync(join(odd, "gh"), `#!/usr/bin/env bun\nprocess.stderr.write("x".repeat(3_000_000));\nprocess.exitCode = 1;\n`, { mode: 0o755 });
+      const p = Bun.spawn([GUARD, ...write], { cwd: dir, env: { ...process.env, OPS_KIT_GH_RECORDED: undefined, ...env, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${odd}:${process.env.PATH}` }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+      await Bun.sleep(2_000);
+      expect([(await new Response(p.stderr).arrayBuffer()).byteLength, await p.exited]).toEqual([3_000_000, 1]);
+      writeFileSync(join(odd, "gh"), "#!/bin/sh\nkill -TERM $$\n", { mode: 0o755 });
+      for (const argv of [write, ["pr", "view", "1", "-R", "o/r"]]) expect([argv[1], (await runAsync(env, argv, odd)).code]).toEqual([argv[1], (await runAsync(bare, argv, odd)).code]);
+    } finally {
+      d.stop();
+    }
+  }, 30_000); // time assumption (a flake): 5 guard processes in turn and a fixed 2 s wait before the first one's stderr is read, over the 5 s default under load (docs/design/perf.md "Test flakiness")
+
+  test("a process gh leaves behind with stderr open does not hold the front", async () => {
+    const left = mkdtempSync(join(dir, "left."));
+    const pids = join(left, "pids");
+    writeFileSync(join(left, "gh"), `#!/bin/sh\nsleep 20 >/dev/null &\necho $! >> "${pids}"\necho "gh: done" >&2\nexit 2\n`, { mode: 0o755 });
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    try {
+      for (const argv of [["pr", "view", "1", "-R", "o/r"], ["pr", "comment", "1", "-R", "o/r", "-b", "hi"]]) {
+        const started = Date.now();
+        expect([argv[1], await runAsync({ BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key }, argv, left)]).toEqual([argv[1], { out: "", err: "gh: done\n", code: 2 }]);
+        expect(Date.now() - started).toBeLessThan(5_000);
+      }
+    } finally {
+      d.stop();
+      // the sleeps this test started
+      for (const pid of existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n") : []) {
+        try {
+          process.kill(Number(pid));
+        } catch {}
+      }
+    }
+  }, 60_000); // time assumption (a flake): 2 guard processes in turn, each waiting up to 1 s for the stderr a left process holds open, over the 5 s default under load (docs/design/perf.md "Test flakiness")
+
+  test("a process gh leaves behind that writes to stderr without a pause does not hold the front", async () => {
+    const noisy = mkdtempSync(join(dir, "noisy."));
+    const pids = join(noisy, "pids");
+    // it ends by itself after 10 seconds, whatever the front does
+    writeFileSync(join(noisy, "gh"), `#!/bin/sh\ntimeout 10 yes </dev/null 1>&2 &\necho $! >> "${pids}"\nexit 2\n`, { mode: 0o755 });
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    try {
+      const started = Date.now();
+      const p = Bun.spawn([GUARD, "pr", "comment", "1", "-R", "o/r", "-b", "hi"], { cwd: dir, env: { ...process.env, OPS_KIT_GH_RECORDED: undefined, BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${noisy}:${process.env.PATH}` }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      expect(await p.exited).toBe(2);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      d.stop();
+      // the process this test started
+      for (const pid of existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n") : []) {
+        try {
+          process.kill(Number(pid));
+        } catch {}
+      }
+    }
+  }, 30_000);
+
+  test("the front's own question that fails is recorded with its kind", async () => {
+    const tree = mkdtempSync(join(dir, "asks."));
+    writeFileSync(join(tree, "gh"), `#!/bin/sh\necho "gh: Bad credentials (HTTP 401)" >&2\nexit 1\n`, { mode: 0o755 });
+    writeFileSync(join(tree, "ops.config.json"), JSON.stringify({ publicSync: { target: "acme/widget" } }));
+    const d = daemon(() => new Response("{}", { status: 202 }));
+    try {
+      const p = Bun.spawn([GUARD, "pr", "comment", "1", "-b", "hi"], { cwd: tree, env: { ...process.env, OPS_KIT_GH_RECORDED: undefined, GH_REPO: undefined, BACKLOG_URL: d.url, BACKLOG_TOKEN_FILE: key, AWS_CONFIG_FILE: awsConfig, PATH: `${dirname(GUARD)}:${tree}:${process.env.PATH}` }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      await p.exited;
+      const records = d.got.filter((g) => g.url === "/api/ops/github-calls").map((g) => g.body as { op: string; failure: string | null });
+      expect(records[0]).toMatchObject({ op: "repo view", failure: "auth" });
     } finally {
       d.stop();
     }

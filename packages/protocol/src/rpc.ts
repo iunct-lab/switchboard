@@ -33,6 +33,8 @@ export const ServerMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.terminals"), terminals: z.record(z.string(), TerminalStatus) }),
   /** Right after hello, and each time the read position of the conductor's conversation moves on. */
   z.object({ type: z.literal("conductor.read"), read: ConductorRead }),
+  /** The nudges or their unread count changed; the screen reads `GET /api/conductor/nudges` again. */
+  z.object({ type: z.literal("nudges.updated"), unread: z.number() }),
   /** The daemon is about to re-exec itself; clients should expect the socket to drop and reconnect. */
   z.object({ type: z.literal("daemon.restarting") }),
   z.object({ type: z.literal("error"), message: z.string() }),

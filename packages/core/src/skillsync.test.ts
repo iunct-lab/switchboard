@@ -1,4 +1,4 @@
-// test-reads: ops-kit/skills/
+// test-reads: ops-kit/skills/ ops-kit/skill-samples/
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -633,9 +633,13 @@ describe("skills by repository conditions", () => {
 
 describe("the kit's skills as a Task reads them", () => {
   const kit = join(import.meta.dir, "../../../ops-kit/skills");
-  const names = readdirSync(kit);
+  const fixed = readdirSync(kit);
+  const sampleKit = join(import.meta.dir, "../../../ops-kit/skill-samples");
+  /** The fixed skills and the samples: a sample is rendered the same way once a workspace adds it. */
+  const names = [...fixed, ...readdirSync(sampleKit)];
+  const sourceOf = (name: string) => join(fixed.includes(name) ? kit : sampleKit, name, "SKILL.md");
   const BASE: Conditions = { runner: "claude", review: "other", recheck: "other", reviewer: "codex", task: "in", backlog: "github", mergeGate: "on", extra: "off" };
-  const render = (name: string, conds: Conditions = {}) => renderConditions(readFileSync(join(kit, name, "SKILL.md"), "utf8"), { ...BASE, ...conds }, name);
+  const render = (name: string, conds: Conditions = {}) => renderConditions(readFileSync(sourceOf(name), "utf8"), { ...BASE, ...conds }, name);
   const PAIRS = [
     { review: "same", recheck: "same", runner: "claude", reviewer: "claude" },
     { review: "same", recheck: "same", runner: "codex", reviewer: "codex" },
@@ -793,10 +797,10 @@ describe("the kit's skills as a Task reads them", () => {
     expect(line).not.toContain("Switchboard");
   });
 
-  test("a Task's copies of the 10 skills stay under the measured ceiling, and are smaller than their sources", () => {
-    const bytes = names.reduce((n, name) => n + Buffer.byteLength(render(name)), 0);
-    const sources = names.reduce((n, name) => n + Buffer.byteLength(readFileSync(join(kit, name, "SKILL.md"))), 0);
-    expect(names.length).toBe(10);
+  test("a Task's copies of the 8 fixed skills stay under the measured ceiling, and are smaller than their sources", () => {
+    const bytes = fixed.reduce((n, name) => n + Buffer.byteLength(render(name)), 0);
+    const sources = fixed.reduce((n, name) => n + Buffer.byteLength(readFileSync(sourceOf(name))), 0);
+    expect(fixed.length).toBe(8);
     // A ratchet: the bytes a Task is handed, as measured when the ceiling was last set. The texts were 264,343 before
     // they were split by condition and 257,417 after; rules added since took the copy to 279,325, and stating each of
     // them once (in the skill that owns it, or behind its condition) brought it to this number. A text that makes it
@@ -903,7 +907,8 @@ describe("the kit's skills as a Task reads them", () => {
     // covers and the command that takes the label off (issue-workflow, the same section).
     // Raised to 210_950 (+350 bytes over 210_600; the copy measures 210,933): request-to-backlog's scope of what it tidies has the rule that a request
     // to catch failures of any shape is not narrowed to the one shape observed.
-    expect(bytes).toBeLessThanOrEqual(210_950);
+    // Lowered to 177_950 (the copy measures 177,906): two skills the flow does not go through became samples, placed only where added.
+    expect(bytes).toBeLessThanOrEqual(177_950);
     // the other sides of the conditions are not carried: a rule written on both sides without marks would not shrink the copy
     expect(bytes).toBeLessThan(sources);
   });

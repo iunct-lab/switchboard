@@ -71,7 +71,7 @@ export const SECURITY_GROUPS: Record<Exclude<SecurityKind, "security:docs" | "se
  * a .md under .github (the PR and Issue templates are inputs of the development, and GitHub reads them as settings). Nor is
  * the list of invariants: it is in security:gates, asked of the person.
  */
-const INSTRUCTIONS = glob([".claude/skills/**", "ops-kit/skills/**", "**/CLAUDE.md", "**/AGENTS.md", ".github/**", "ops-kit/invariants.md"]);
+const INSTRUCTIONS = glob([".claude/skills/**", "ops-kit/skills/**", "ops-kit/skill-samples/**", "**/CLAUDE.md", "**/AGENTS.md", ".github/**", "ops-kit/invariants.md"]);
 /** Tests and fixtures: they run in CI and local CI only (security:tests). */
 const SECURITY_TEST_FILES = glob(["**/*.test.ts", "scripts/*-e2e.ts", "**/fixtures/**"]);
 /** The host files where a line starting with `#` is a comment (shell, systemd units, YAML): only these can be comment-only. */
@@ -81,7 +81,7 @@ const HOST_ROOT_NOTE = "（aws/host は起動のたびに root が main から�
 // match nearly every PR. Whether a PBI's scope holds for them is the main review's (cross-runner-review).
 export const RESPONSIBILITY = ["ops.config.json"].map((p) => new Bun.Glob(p));
 /** The files that instruct the Task: the main review reads them (a direct PR does not skip it); nothing is asked of them. */
-export const INSTRUCTIONS_FILES = ["**/CLAUDE.md", "**/AGENTS.md", ".claude/skills/**", "ops-kit/skills/**"].map((p) => new Bun.Glob(p));
+export const INSTRUCTIONS_FILES = ["**/CLAUDE.md", "**/AGENTS.md", ".claude/skills/**", "ops-kit/skills/**", "ops-kit/skill-samples/**"].map((p) => new Bun.Glob(p));
 const DESIGN_RULES = "README.md の ## Design rules";
 
 /**
@@ -474,7 +474,7 @@ export function designRulesTouched(readme: string, patch: string): boolean {
 
 function countsTowardSize(path: string): boolean {
   if (matches(TESTS, path)) return false;
-  if (path.startsWith(".claude/skills/") || path.startsWith("ops-kit/skills/")) return true;
+  if (path.startsWith(".claude/skills/") || path.startsWith("ops-kit/skills/") || path.startsWith("ops-kit/skill-samples/")) return true;
   return !matches(DOCS, path);
 }
 

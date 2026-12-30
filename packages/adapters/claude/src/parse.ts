@@ -177,20 +177,7 @@ export function mapClaudeMessage(m: Any, s: ClaudeParserState): AgentEvent[] {
       // one process and carry on after `--resume` (recorded with Claude Code 2.1.311, resume-cost.jsonl); `result.usage`
       // counts this process only and leaves out subagents. So one usage per model of `modelUsage`, marked cumulative —
       // the daemon books the difference. `modelUsage` has no 1-hour cache split; the cost is the runner's own.
-      const mu = m.modelUsage && typeof m.modelUsage === "object" ? (m.modelUsage as Record<string, Any>) : {};
-      for (const [model, v] of Object.entries(mu)) {
-        out.push({
-          t: "usage",
-          source: "reported",
-          model,
-          inputTokens: num(v?.inputTokens),
-          outputTokens: num(v?.outputTokens),
-          cacheReadTokens: num(v?.cacheReadInputTokens),
-          cacheWriteTokens: num(v?.cacheCreationInputTokens),
-          costUsd: num(v?.costUSD),
-          cumulative: true,
-        });
-      }
+      out.push(...modelTotals(m.modelUsage));
       const isError = m.is_error === true || (typeof m.subtype === "string" && m.subtype !== "success");
       out.push({
         t: "session.end",
@@ -251,6 +238,22 @@ export function cacheWrite1h(u: { cache_creation?: unknown; iterations?: unknown
   if (typeof of(u.cache_creation) === "number") return of(u.cache_creation) as number;
   const parts = Array.isArray(u.iterations) ? u.iterations.map((i) => of((i as { cache_creation?: unknown })?.cache_creation)).filter((n): n is number => typeof n === "number") : [];
   return parts.length ? parts.reduce((a, b) => a + b, 0) : undefined;
+}
+
+/** One cumulative usage per model of a `modelUsage` (a `result`'s, or a `cost-state` record's). */
+export function modelTotals(modelUsage: unknown): Array<Extract<AgentEvent, { t: "usage" }>> {
+  const mu = modelUsage && typeof modelUsage === "object" ? (modelUsage as Record<string, Any>) : {};
+  return Object.entries(mu).map(([model, v]) => ({
+    t: "usage",
+    source: "reported",
+    model,
+    inputTokens: num(v?.inputTokens),
+    outputTokens: num(v?.outputTokens),
+    cacheReadTokens: num(v?.cacheReadInputTokens),
+    cacheWriteTokens: num(v?.cacheCreationInputTokens),
+    costUsd: num(v?.costUSD),
+    cumulative: true,
+  }));
 }
 
 function num(v: unknown): number {

@@ -1,5 +1,6 @@
 import { reportDone } from "./conductor-report.ts";
 import { returnDone } from "./conductor-returns.ts";
+import { lookAndPatrol } from "./conductor-patrol.ts";
 import { decidesNothing, isWorkMachine } from "../machine.ts";
 import { realpathSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -24,7 +25,7 @@ import { sweepPrivateTmps } from "../tasks/sessions.ts";
 import { HostIdle, type IdleInput } from "../hostidle.ts";
 import { createDockerdIdle } from "../dockerd-idle.ts";
 import { AUTO_INVESTIGATE_MS, startAutoInvestigate } from "../auto-investigate.ts";
-import { startUsageLog, USAGE_LOG_MS } from "./usage-log.ts";
+import { startUsageLog, USAGE_LOG_MS, bookCutTurns } from "./usage-log.ts";
 
 export async function performRestart(sc: Pick<ServerContext, "db" | "restarting" | "broadcast" | "stopAll" | "cfg" | "server">, argv: string[], supervised: boolean, force: boolean) {
   // Re-check the gate right before stopping: a task may have started in the meantime.
@@ -183,7 +184,7 @@ export const resumeDueWaits = async (sc: Pick<ServerContextInit, "db" | "tasks" 
   return [...due, ...stalled];
 };
 
-export function setupTimers(sc: Pick<ServerContextInit, "resumer" | "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "startRequestTask" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits" | "choiceOf">): void {
+export function setupTimers(sc: Pick<ServerContextInit, "resumer" | "hostIdle" | "cfg" | "db" | "tasks" | "wsCount" | "pty" | "nextWakeAt" | "dockerdIdle" | "afterTimer" | "autoInvestigateTimer" | "usageLogTimer" | "adapterMap" | "pricingTable" | "readModel" | "loginKindOf" | "releaseStatus" | "metaWorkspace" | "startMetaTask" | "backlogReads" | "upstreamFor" | "startRequestTask" | "opts" | "waitsChecking" | "waitTimer" | "settings" | "broadcast" | "stopWorktreeSweep" | "stopSettleSweep" | "restarting" | "resumeDueWaits" | "choiceOf" | "currentAsks" | "lastAsks" | "judgeStop" | "queueRunningIn" | "decidedRunner" | "usageHeld" | "leftLines" | "watch" | "autoRunner">): void {
   // The stop command is this daemon's alone: runners, terminal shells and what they start must not inherit it. A
   // scratch daemon a Task boots with `loadConfig({ ...process.env, … })` would otherwise count only its own empty
   // database, and 20 minutes later stop the host under the Tasks this daemon is running.
@@ -223,6 +224,7 @@ export function setupTimers(sc: Pick<ServerContextInit, "resumer" | "hostIdle" |
     void sc.resumeDueWaits();
     reportDone(sc);
     returnDone(sc);
+    void lookAndPatrol(sc);
   };
   sc.afterTimer = decidesNothing(sc.cfg) ? null : setInterval(resumeDue, sc.opts.afterCheckMs ?? AFTER_CHECK_MS);
   sc.afterTimer?.unref();
@@ -247,11 +249,19 @@ export function setupTimers(sc: Pick<ServerContextInit, "resumer" | "hostIdle" |
   sc.restarting = false;
 }
 
-export function setupAfterListen(sc: Pick<ServerContextInit, "resumer" | "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "currentAsks" | "judgeStop" | "summarizeNow" | "firstPass" | "history" | "backlogReads" | "adapterMap" | "choiceOf">): void {
+export function setupAfterListen(sc: Pick<ServerContextInit, "resumer" | "db" | "settings" | "tasks" | "resumeDueWaits" | "afterTimer" | "countRules" | "opsLoadSampler" | "cfg" | "runId" | "lastJudgingAt" | "judgeReply" | "currentAsks" | "judgeStop" | "summarizeNow" | "firstPass" | "history" | "backlogReads" | "adapterMap" | "choiceOf" | "lastAsks" | "broadcast" | "opts" | "queueRunningIn" | "decidedRunner" | "usageHeld" | "leftLines" | "watch" | "autoRunner" | "pricingTable" | "readModel" | "loginKindOf">): void {
   // Only once the port is ours: a second daemon on the same home would otherwise close the live daemon's tasks and
   // then die on EADDRINUSE. Tasks still running / waiting now belong to nobody.
-  const orphaned = abortOrphanedTasks(sc.db, Date.now(), sc.settings().quotaAndResume.maxStopResumes);
+  // The turns that daemon died in left responses no row holds: booked before anything resumes their sessions, and with the
+  // abort in one transaction, as a start killed between the two would leave the next one no Task to book for.
+  let cut = 0;
+  const orphaned = sc.db.sqlite.transaction(() => {
+    const ids = abortOrphanedTasks(sc.db, Date.now(), sc.settings().quotaAndResume.maxStopResumes);
+    if (!decidesNothing(sc.cfg)) cut = bookCutTurns(sc, ids);
+    return ids;
+  })();
   if (orphaned.length) console.warn(`tasks: ${orphaned.length} left running/waiting by a previous daemon marked aborted (${orphaned.join(", ")})`);
+  if (cut) console.log(`usage-log: ${cut} row(s) of cut turns booked`);
   // The Tasks the previous daemon left waiting for a slot start now (a candidate leaves them: `holdQueue`)
   sc.tasks.drain();
   // A promotion restarts the daemon, so a Task waiting on it can go on right now (a date that passed while no daemon ran too).
@@ -260,6 +270,7 @@ export function setupAfterListen(sc: Pick<ServerContextInit, "resumer" | "db" | 
   // the PBIs, and the Tasks the conductor asked for, that ended while no daemon ran
   if (sc.afterTimer) reportDone(sc);
   if (sc.afterTimer) returnDone(sc);
+  if (sc.afterTimer) void lookAndPatrol(sc);
   // a runner's retry the previous daemon left planned goes on (its timer died with that daemon; stop-retry.ts)
   if (sc.afterTimer) void resumeDueRetries(sc.db, sc.tasks, Date.now()).catch((e) => console.error(`[stops] retry after a restart: ${String((e as Error)?.message ?? e)}`));
   // their rows were saved at the turn before the cut; the stop just written changes the counts

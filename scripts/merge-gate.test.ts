@@ -161,7 +161,7 @@ describe("merge-gate judge", () => {
   });
 
   test("skill markdown counts and is an instruction file: large, merges (the instruction files ask nothing)", () => {
-    for (const path of [".claude/skills/pbi-complete/SKILL.md", "ops-kit/skills/pbi-complete/SKILL.md"]) {
+    for (const path of [".claude/skills/pbi-complete/SKILL.md", "ops-kit/skills/pbi-complete/SKILL.md", "ops-kit/skill-samples/doc-to-slides/SKILL.md"]) {
       expect(judge(base({ files: [{ path, additions: 1, deletions: 0 }] }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [] });
       expect(judge(base({ files: [{ path, additions: 301, deletions: 0 }] }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [] });
     }
@@ -779,7 +779,7 @@ describe("security sub-kinds", () => {
     // and an instruction file is asked as instructions too, whatever group its path is in
     // and an instruction file asks nothing of its own: only the group its path is in
     expect(groups(one(".claude/skills/auth/SKILL.md"))).toEqual(["security:words"]);
-    expect(groups(one("ops-kit/skills/secret-x/SKILL.md"))).toEqual(["security:words"]);
+    for (const dir of ["skills", "skill-samples"]) expect(groups(one(`ops-kit/${dir}/secret-x/SKILL.md`))).toEqual(["security:words"]);
     expect(groups(one("aws/host/CLAUDE.md"))).toEqual(["security:host"]);
     expect(groups(one("auth/AGENTS.md"))).toEqual(["security:words"]);
   });
@@ -866,7 +866,7 @@ describe("gate-support", () => {
 describe("instructions", () => {
   const file = (path: string, over: Partial<PrFacts["files"][number]> = {}) => ({ path, additions: 1, deletions: 0, ...over });
 
-  test.each(["CLAUDE.md", "packages/core/CLAUDE.md", "AGENTS.md", ".claude/skills/a/SKILL.md", "ops-kit/skills/a/SKILL.md"])(
+  test.each(["CLAUDE.md", "packages/core/CLAUDE.md", "AGENTS.md", ".claude/skills/a/SKILL.md", "ops-kit/skills/a/SKILL.md", "ops-kit/skill-samples/a/SKILL.md"])(
     "instructions: one line in %s asks nothing: large, merges with the review in place",
     (path) => {
       expect(judge(base({ files: [file(path)] }), off)).toEqual({ verdict: "merge", impact: "large", reasons: [], ask: [], recheck: [] });

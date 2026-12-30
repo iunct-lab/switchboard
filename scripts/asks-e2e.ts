@@ -36,6 +36,8 @@
  * in words, the card says the head recorded (判断待ち, at 1280 and 390), and where the card goes away (Home's row, the Task
  * screen's card) a line in its place does. a question tool's card with no permission sentence shows the PR and head by its
  * options as soon as it is drawn, and the option chosen there is recorded for that head (at 1280 and 390).
+ * at the end, on Home: two decisions a stop condition still holds are answered, one from 要対応 and one from the conversation's
+ * questions; each row leaves, and its place says the answer was taken and the work waits, with why — at 1280 and 390.
  */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -65,7 +67,7 @@ comments(304).push({ body: releaseBody("後回し: 前提 PR #779", [779]), crea
 // `#309`, a Ready PBI no other check uses, names `#306` as its prerequisite, so `#306`'s row names it as waiting for `#306`
 pages[0].data.repository.issues.nodes.push({ ...structuredClone(issue(304)), number: 309, title: "PBI: #306 を待つ PBI", url: "https://github.com/acme/app/issues/309", body: "**Story Points**: 2\n\n**前提**: #306\n", subIssuesSummary: { total: 0, completed: 0 } });
 // two Ready PBIs whose stage Tasks stop below with a long last reply (they are in the first import: a PBI added later is not read)
-for (const [n, title] of [[310, "返信を待つ工程 Task"], [311, "スマホで見る工程 Task"]] as const) pages[0].data.repository.issues.nodes.push({ ...structuredClone(issue(304)), number: n, title: `PBI: ${title}`, url: `https://github.com/acme/app/issues/${n}`, body: "**Story Points**: 2\n", subIssuesSummary: { total: 0, completed: 0 } });
+for (const [n, title] of [[310, "返信を待つ工程 Task"], [311, "スマホで見る工程 Task"], [312, "ホームの要対応で答える判断"], [313, "会話の中で答える判断"]] as const) pages[0].data.repository.issues.nodes.push({ ...structuredClone(issue(304)), number: n, title: `PBI: ${title}`, url: `https://github.com/acme/app/issues/${n}`, body: "**Story Points**: 2\n", subIssuesSummary: { total: 0, completed: 0 } });
 const waitStates: Json = { w779: { __typename: "PullRequest", state: "OPEN" }, w306: { __typename: "Issue", state: "OPEN" } };
 
 const home = mkdtempSync(join(tmpdir(), "sb-asks-e2e-"));
@@ -1277,6 +1279,46 @@ stageOf(ci, 304);
       await post(`/api/tasks/${t.id}/abort`, {});
     }
     report.grantCards = said;
+  }
+
+  // Home: a decision answered while a stop condition still holds it — the row leaves, and its place says the work waits and why
+  {
+    const places = [
+      { n: 312, name: "needs", area: ".grid2" },
+      { n: 313, name: "conversation", area: ".conductor-asks" },
+    ];
+    for (const { n } of places) {
+      issue(n).labels.nodes.push({ name: "needs-decision" });
+      comments(n).push({ body: "## 判断待ち\n**問い**: どちらで作るか\n**選択肢**:\n- A: 小さく — 影響: 速い\n- B: 大きく — 影響: 遅い\n**推奨**: A — 小さい", createdAt: new Date().toISOString() });
+      const id = await task(`#${n} 実装: 条件の残る判断`, "codex", "done", (s) => s !== "running");
+      stageOf(id, n);
+      core.db.appendEvent(id, { t: "stop.record", stop: { id: `s-ci-${n}`, work: { workspaceId: meta.id, issue: n, taskId: id }, op: "gh pr merge", target: "#20", reason: "depends", evidence: "CI が失敗", safety: "before-effect", conditions: [{ key: "ci", value: "failure", met: false }], answer: null, actions: [], state: "waiting", at: Date.now() } } as AgentEvent);
+    }
+    await imported(true);
+    const lines: Json = {};
+    for (const { n, name, area } of places) {
+      await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await call("Page.navigate", { url: `${base}/` });
+      await until(() => evaluate(`!!document.querySelector('.home-band')`), "Home");
+      await evaluate(`document.querySelector('.home-band').click()`);
+      const row = `document.querySelector(${JSON.stringify(`${area} .needs-row[data-ask*="decision:${meta.id}#${n}@"]`)})`;
+      const button = `[...(${row}?.querySelectorAll('button') ?? [])].find(b => (b.childNodes[0]?.textContent ?? '').trim() === "A: 小さく（推奨）")`;
+      await until(() => evaluate(`window.dispatchEvent(new Event('switchboard:show-all-needs')), !!${button}`), `#${n}'s row in ${area}`);
+      await evaluate(`${button}.click()`);
+      const line = `document.querySelector(${JSON.stringify(`${area} .reply-grant[role="status"]`)})`;
+      const text = () => evaluate(`${line}?.innerText ?? ""`) as Promise<string>;
+      lines[name] = await until(async () => { const x = await text(); return x.includes("再開待ち") && !(await evaluate(`!!${row}`)) ? x : null; }, `${area} says #${n} waits where the row was`, text);
+      assert(lines[name] === `#${n} ${issue(n).title}: 答えは受け付けました。再開待ち: ci: failure`, `the line of #${n}: ${lines[name]}`);
+      for (const width of [1280, 390]) {
+        await call("Emulation.setTouchEmulationEnabled", { enabled: width === 390 });
+        await call("Emulation.setDeviceMetricsOverride", { width, height: width === 390 ? 844 : 800, deviceScaleFactor: width === 390 ? 3 : 1, mobile: width === 390 });
+        await sideways(width, `Home with the line of #${n}`);
+        await evaluate(`${line}.scrollIntoView({ block: "center" })`);
+        await shot(`home-waits-${name}-${width}.png`);
+      }
+    }
+    report.homeWaits = lines;
   }
 
   assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);

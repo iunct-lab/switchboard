@@ -41,7 +41,7 @@ describe("the check in front of gh on a machine that must not write to the forge
   const guard = join(import.meta.dir, "..", "bin", "gh");
   const run = (argv: string[], env: Record<string, string>) => Bun.spawnSync([process.execPath, guard, ...argv], { cwd: dir, env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 
-  test("a write is stopped before it reaches gh, with what to do instead; a read goes through; without the variable nothing changes", () => {
+  test("a write is stopped before it reaches gh, with what to do instead; a read goes through; without the variable nothing changes", async () => {
     for (const argv of [["pr", "create", "--title", "x", "--body", "y"], ["pr", "comment", "5", "--body", "x"], ["pr", "merge", "5"], ["api", "-X", "PUT", "repos/o/r/contents/feedback/1.png", "--input", "/dev/null"], ["issue", "comment", "3", "--body", "x"]]) {
       const r = run(argv, { [FORGE_READ_ONLY_ENV]: "1" });
       expect([argv[1], r.exitCode]).toEqual([argv[1], 1]);
@@ -50,6 +50,6 @@ describe("the check in front of gh on a machine that must not write to the forge
     expect(existsSync(reached)).toBe(false);
     expect(run(["pr", "view", "5"], { [FORGE_READ_ONLY_ENV]: "1" }).exitCode).toBe(0);
     expect(run(["pr", "comment", "5", "--body", "x"], {}).exitCode).toBe(0);
-    expect(Bun.file(reached).text()).resolves.toBe("pr view 5\npr comment 5 --body x\n");
+    await expect(Bun.file(reached).text()).resolves.toBe("pr view 5\npr comment 5 --body x\n");
   });
 });

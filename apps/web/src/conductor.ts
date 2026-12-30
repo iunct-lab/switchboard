@@ -1,4 +1,4 @@
-import { countsAsUnread, IN_FLIGHT, myTurnAsks, type AgentEvent, type Ask, type ConductorRead, type EventEnvelope, type Task } from "@switchboard/protocol";
+import { countsAsUnread, IN_FLIGHT, myTurnAsks, type AgentEvent, type Ask, type ConductOp, type ConductorRead, type EventEnvelope, type Task, type Workspace } from "@switchboard/protocol";
 import { issueOpenLink } from "./asks.ts";
 import { lang, t } from "./i18n.ts";
 import { home } from "./i18n/home.ts";
@@ -58,7 +58,12 @@ export type ReportsRow = { kind: "reports"; key: string; at: number; reports: Re
 export type CutRow = { kind: "cut"; key: string; at: number } & Pick<Extract<AgentEvent, { t: "conduct.cut" }>, "by" | "exchanges">;
 /** The line 「ここから未読」; `n` = how many of what arrived lies below it unread. A mark of the screen, not of the conversation. */
 export type UnreadRow = { kind: "unread"; key: string; n: number };
-export type ConductorRow = Said | ResultRow | ReportsRow | ReturnRow | CutRow | UnreadRow;
+/**
+ * What the conductor wrote at a patrol (`conduct.patrol`), each row its own. A proposal is named by `seq` and its place;
+ * `done`: a press of it succeeded, by the record.
+ */
+export type PatrolRow = { kind: "patrol"; key: string; seq: number; at: number; morning: boolean; text: string; proposals: Array<{ op: ConductOp; done: boolean }> };
+export type ConductorRow = Said | ResultRow | ReportsRow | ReturnRow | CutRow | PatrolRow | UnreadRow;
 /** Where the unread line goes (`unreadFrom`), and the read position it was decided by. */
 export type UnreadLine = { from: number; readSeq: number };
 
@@ -96,21 +101,23 @@ export function countArrived(held: UnreadCount, env: EventEnvelope, conductorId:
 
 /**
  * The conversation as the person reads it, oldest first: what they said, the replies (no fences), what the app carried out
- * for them (`conduct.result`), where it is parted (`conduct.cut`), the PBIs that ended (`conduct.report`, those in a row as one), the ends of the Tasks it asked for (`conduct.return`, each its own row), and why something did not go (an error, a turn that did not end well, a reply held in the
+ * for them (`conduct.result`), what it wrote at a patrol (`conduct.patrol`), where it is parted (`conduct.cut`), the PBIs that ended (`conduct.report`, those in a row as one), the ends of the Tasks it asked for (`conduct.return`, each its own row), and why something did not go (an error, a turn that did not end well, a reply held in the
  * queue). The runner's tool calls are left out. With `line`, the unread line is put before the rows from `line.from` on,
  * and no reports are put together across it. It is there also over nothing: a turn that showed nothing counts too.
  */
 export function conductorRows(events: EventEnvelope[], line?: UnreadLine): ConductorRow[] {
-  if (!line) return rowsOf(events);
+  // over the whole log: a result may stand on the other side of the unread line from its proposal
+  const carried = new Set(events.flatMap(({ ev }) => (ev.t === "conduct.result" && ev.ok && ev.proposal ? [`${ev.proposal.seq}:${ev.proposal.index}`] : [])));
+  if (!line) return rowsOf(events, carried);
   const below = events.filter((e) => e.seq >= line.from);
   const n = below.filter((e) => e.seq > line.readSeq && countsAsUnread(e.ev)).length;
-  return [...rowsOf(events.filter((e) => e.seq < line.from)), { kind: "unread", key: "unread", n }, ...rowsOf(below)];
+  return [...rowsOf(events.filter((e) => e.seq < line.from), carried), { kind: "unread", key: "unread", n }, ...rowsOf(below, carried)];
 }
 
-function rowsOf(events: EventEnvelope[]): ConductorRow[] {
+function rowsOf(events: EventEnvelope[], carried: ReadonlySet<string>): ConductorRow[] {
   const rows: ConductorRow[] = [];
   let part: EventEnvelope[] = [];
-  let results: Array<ResultRow | ReportsRow | ReturnRow | CutRow> = [];
+  let results: Array<ResultRow | ReportsRow | ReturnRow | CutRow | PatrolRow> = [];
   const replying = (ev?: EventEnvelope["ev"]) => ev?.t === "message.delta" && ev.role === "assistant";
   const fold = () => {
     for (const it of foldTranscript(part).items) {
@@ -130,7 +137,7 @@ function rowsOf(events: EventEnvelope[]): ConductorRow[] {
   };
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
     const ev = e.ev;
-    const ours = ev.t === "conduct.result" || ev.t === "conduct.report" || ev.t === "conduct.return" || ev.t === "conduct.cut";
+    const ours = ev.t === "conduct.result" || ev.t === "conduct.report" || ev.t === "conduct.return" || ev.t === "conduct.cut" || ev.t === "conduct.patrol";
     // what is recorded while a reply is being written goes below that reply: the reply is folded whole, or half a fence would show
     if (results.length && !replying(ev) && !ours) fold();
     if (!ours) {
@@ -139,6 +146,7 @@ function rowsOf(events: EventEnvelope[]): ConductorRow[] {
     }
     if (ev.t === "conduct.report") results.push({ kind: "reports", key: String(e.seq), at: e.ts, reports: [ev], looks: ev.look.length ? 1 : 0 });
     else if (ev.t === "conduct.cut") results.push({ kind: "cut", key: String(e.seq), at: e.ts, by: ev.by, exchanges: ev.exchanges });
+    else if (ev.t === "conduct.patrol") results.push({ kind: "patrol", key: String(e.seq), seq: e.seq, at: e.ts, morning: ev.morning, text: ev.text, proposals: ev.proposals.map((op, i) => ({ op, done: carried.has(`${e.seq}:${i}`) })) });
     else if (ev.t === "conduct.return") results.push({ kind: "return", key: String(e.seq), at: e.ts, taskId: ev.taskId, title: ev.title, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), status: ev.status, asks: ev.asks, text: ev.text, cut: ev.cut });
     else results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}) });
     if (!replying(part.at(-1)?.ev)) fold();
@@ -182,8 +190,65 @@ export function cutLine(row: CutRow): string {
   return t(row.by === "app" ? home.conductorCutApp : home.conductorCutPerson, { at: jstClock(row.at), n: row.exchanges });
 }
 
+/** The places a proposal may name, as the screen holds them. */
+export type Places = { workspaces: Array<Pick<Workspace, "id" | "name">>; tasks: Array<Pick<Task, "id" | "title">> };
+
+/** Where a proposal goes, as its card says it. A place the screen does not know is said to be unknown, with its id. */
+export function proposalTarget(op: ConductOp, places: Places): string {
+  if (op.op === "answer") return op.ask;
+  if (op.op === "notify") return "";
+  if (op.op === "send") return places.tasks.find((x) => x.id === op.taskId)?.title ?? t(home.patrolUnknownTask, { id: op.taskId });
+  const name = places.workspaces.find((w) => w.id === op.workspaceId)?.name ?? t(home.patrolUnknownWorkspace, { id: op.workspaceId });
+  return "issue" in op && op.issue !== undefined ? `${name} #${op.issue}` : name;
+}
+
+/** The place as a copy names it: the list the screen holds has no archived Task, so one not in it is named by its id alone. */
+const copiedTarget = (op: ConductOp, places: Places): string => (op.op === "send" && !places.tasks.some((x) => x.id === op.taskId) ? op.taskId : proposalTarget(op, places));
+
+const STAGE_DO = { advance: home.patrolDoAdvance, check: home.patrolDoCheck, close: home.patrolDoClose };
+const STAGE_BUTTON = { advance: home.patrolRunAdvance, check: home.patrolRunCheck, close: home.patrolRunClose };
+
+/**
+ * What a proposal's card says of its operation: the kind, what the text is, and the button's name, which is the operation
+ * itself. No button for what a patrol does not propose.
+ */
+export function proposalSays(op: ConductOp): { kind: string; label: string; button: string | null } {
+  switch (op.op) {
+    case "stage":
+      return { kind: t(home.patrolKindStage, { do: t(STAGE_DO[op.do]) }), label: t(home.patrolTextStage), button: t(STAGE_BUTTON[op.do]) };
+    case "request":
+      return { kind: t(home.patrolKindRequest), label: t(home.patrolTextRequest), button: t(home.patrolRunRequest) };
+    case "start":
+      return { kind: t(home.patrolKindStart), label: t(home.patrolTextStart), button: t(home.patrolRunStart) };
+    case "send":
+      return { kind: t(home.patrolKindSend), label: t(home.patrolTextSend), button: t(home.patrolRunSend) };
+    case "answer":
+      return { kind: t(home.patrolKindAnswer), label: t(home.patrolTextAnswer), button: null };
+    case "notify":
+      return { kind: t(home.patrolKindNotify), label: t(home.patrolTextNotify), button: null };
+  }
+}
+
+/** The words a proposal carries, whole. */
+export const proposalText = (op: ConductOp): string => ("choice" in op ? op.choice : (op.text ?? ""));
+
+/** A proposal's text over this is shown cut: decided by the text alone, so no width shows less than it says. */
+const SHOWN_CHARS = 300;
+const SHOWN_LINES = 8;
+
+/** The head of a proposal's text that is too long to show before it is opened; null when it is shown whole. */
+export function proposalHead(text: string): string | null {
+  const chars = [...text];
+  const lines = text.split("\n");
+  if (chars.length <= SHOWN_CHARS && lines.length <= SHOWN_LINES) return null;
+  return `${[...lines.slice(0, SHOWN_LINES - 2).join("\n")].slice(0, SHOWN_CHARS - 100).join("")}…`;
+}
+
+/** The head of a patrol's row. */
+export const patrolHead = (row: Pick<PatrolRow, "morning">) => (row.morning ? home.patrolMorning : home.patrolName);
+
 /** One row as the words its copy holds: what the screen says of it. A message, a note and an end read as in a Task's copy. */
-export function rowText(row: ConductorRow): string {
+export function rowText(row: ConductorRow, places: Places = { workspaces: [], tasks: [] }): string {
   switch (row.kind) {
     case "user":
     case "assistant":
@@ -199,14 +264,20 @@ export function rowText(row: ConductorRow): string {
       return [t(returnHead(row)), row.title, row.text || t(home.conductorReturnEmpty), ...(row.cut ? [t(home.conductorReturnCut)] : [])].join("\n");
     case "cut":
       return cutLine(row);
+    case "patrol":
+      return [
+        t(patrolHead(row)),
+        row.text,
+        ...row.proposals.map((x) => [`${t(home.patrolProposal, { kind: proposalSays(x.op).kind })}`, copiedTarget(x.op, places), proposalText(x.op), ...(x.done ? [t(home.patrolRan)] : [])].filter(Boolean).join("\n")),
+      ].join("\n\n");
     case "unread":
       return t(home.conductorUnread, { n: row.n });
   }
 }
 
 /** The whole conversation: what was said under a heading per message, as in a Task's copy; every other row as its own words. */
-export function conversationMarkdown(rows: ConductorRow[]): string {
-  return rows.filter((r) => r.kind !== "unread").map((r) => (r.kind === "user" || r.kind === "assistant" ? transcriptMarkdown([r], t(home.conductorName)) : rowText(r))).join("\n\n");
+export function conversationMarkdown(rows: ConductorRow[], places?: Places): string {
+  return rows.filter((r) => r.kind !== "unread").map((r) => (r.kind === "user" || r.kind === "assistant" ? transcriptMarkdown([r], t(home.conductorName)) : rowText(r, places))).join("\n\n");
 }
 
 /** Whether the person has started a new topic and written nothing since: there is nothing more to part. */

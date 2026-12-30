@@ -1,7 +1,8 @@
 import { CloudSession, cloudChildEnv } from "./cloud.ts";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { AgentEvent, Attachment, ModelOption, ModelReading, PermissionDecision, PermissionModeOption, RunnerAdapter, RunnerDetection, LoginKind, RunnerLogin, RunnerSession, StartOptions } from "@switchboard/protocol";
 import { QUESTION_DEFERRED_REPLY } from "@switchboard/protocol";
 import { listClaudeCommands } from "./commands.ts";
@@ -184,7 +185,10 @@ export function buildArgs(opts: StartOptions, extra: string[] = [], claudeHome?:
   if (opts.resumeSessionId) {
     args.push("--resume", opts.resumeSessionId);
     if (opts.fork) args.push("--fork-session", "--resume-session-at", opts.fork.turn);
-  } else if (opts.persistSession === false) args.push("--no-session-persistence"); // a resume needs the session file
+  } else {
+    if (opts.sessionId) args.push("--session-id", opts.sessionId);
+    if (opts.persistSession === false) args.push("--no-session-persistence"); // a resume needs the session file
+  }
   for (const dir of opts.scope) {
     if (dir && dir !== opts.cwd) args.push("--add-dir", dir);
   }
@@ -319,9 +323,9 @@ function expiresAtOf(v: unknown): number | undefined {
 }
 
 /**
- * Whether `<claudeHome>/projects/<any project>/<id>.jsonl` exists — the transcript `--resume` reads. Any project folder
- * counts: the folder name is derived from the cwd, and a wrong guess here must not start a new session needlessly.
- * The default home is the spawned claude's: CLAUDE_CONFIG_DIR (childEnv passes it on), else ~/.claude.
+ * Whether `<claudeHome>/projects/<any project>/<id>.jsonl` — the transcript `--resume` reads — holds a conversation. Any
+ * project folder counts: the folder name is derived from the cwd, and a wrong guess here must not start a new session
+ * needlessly. The default home is the spawned claude's: CLAUDE_CONFIG_DIR (childEnv passes it on), else ~/.claude.
  */
 export function claudeSessionExists(sessionId: string, claudeHome = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")): boolean {
   const projects = join(claudeHome, "projects");
@@ -331,7 +335,46 @@ export function claudeSessionExists(sessionId: string, claudeHome = process.env.
   } catch {
     return false;
   }
-  return dirs.some((d) => existsSync(join(projects, d, `${sessionId}.jsonl`)));
+  return dirs.some((d) => holdsMessage(join(projects, d, `${sessionId}.jsonl`)));
+}
+
+/**
+ * Whether a transcript has a `user` or `assistant` line. A process killed as it started can leave the file without one,
+ * and `--resume` answers "No conversation found" for it (2.1.358). Read up to the first such line only.
+ */
+function holdsMessage(path: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch {
+    return false;
+  }
+  try {
+    const chunk = Buffer.alloc(64 * 1024);
+    const decoder = new StringDecoder("utf8");
+    let rest = "";
+    for (;;) {
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) return isMessageLine(rest);
+      const lines = (rest + decoder.write(chunk.subarray(0, n))).split("\n");
+      rest = lines.pop()!;
+      if (lines.some(isMessageLine)) return true;
+    }
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function isMessageLine(line: string): boolean {
+  if (!line.includes('"user"') && !line.includes('"assistant"')) return false;
+  try {
+    const type = (JSON.parse(line) as { type?: unknown } | null)?.type;
+    return type === "user" || type === "assistant";
+  } catch {
+    return false; // a line cut mid-write
+  }
 }
 
 /** How long reading the "/" list may take: `SWITCHBOARD_RUNNER_COMMANDS_TIMEOUT_MS`, 15 s when unset or not a positive number (a name shared by the runners that read a list). */
@@ -344,6 +387,7 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): RunnerA
   const bin = options.bin ?? "claude";
   return {
     id: "claude",
+    takesSessionId: true,
     forks: true,
     forkMinVersion: "2.1.314",
     permissionModes: CLAUDE_PERMISSION_MODES,

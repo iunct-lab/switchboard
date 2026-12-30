@@ -145,7 +145,7 @@ function shellQuote(s: string): string {
  * Also allowed: promotion (`scripts/promote.ts` checks the CLAUDE.md conditions itself) and the parallel guard's `release` (a step of the skills; `claim` / `overlap` stay out).
  */
 export function taskAllowRules(metaPath: string, cwd: string): string[] {
-  const skills = [cwd, `${cwd}-*`].flatMap((root) => ["ops-kit/skills", ".claude/skills"].map((dir) => `/${root}/${dir}/**`));
+  const skills = [cwd, `${cwd}-*`].flatMap((root) => ["ops-kit/skills", "ops-kit/skill-samples", ".claude/skills"].map((dir) => `/${root}/${dir}/**`));
   return [
     "Bash(bun scripts/merge-gate.ts:*)",
     `Bash(bun ${join(metaPath, "scripts/merge-gate.ts")}:*)`,
@@ -226,8 +226,8 @@ export abstract class TaskSessions extends TaskEvents {
     // the conductor goes on in a new session when its context is large or it has been quiet; what it is handed then, as
     // on every start, is put together by startSession
     if (task.origin === "conductor") return resume && !this.conductorRotates(task, resume) ? { resume } : {};
-    // A task moved from another machine whose session record did not come along: `--resume` would fail at once
-    // (error_during_execution), so start a new session and hand it the transcript Switchboard kept.
+    // No record of the session (a task moved from another machine, or a process that ended before it kept a conversation):
+    // `--resume` would fail at once (error_during_execution), so start a new session and hand it the transcript Switchboard kept.
     if (resume && this.adapters.get(task.runner)?.hasSession?.(resume) === false) {
       this.record(task.id, { t: "status", text: `前のセッション（${resume}）の記録がこの機械に無いため、これまでのやり取りを渡して新しいセッションで続けます` });
       return { preamble: recapOf(this.db.listEvents(task.id).map((e) => e.ev)) };
@@ -409,6 +409,8 @@ export abstract class TaskSessions extends TaskEvents {
     this.setStatus(task.id, "running");
     const live: LiveSession = { session: undefined as unknown as RunnerSession, lastEventAt: Date.now(), held: [], pendingPermissions: new Map(), hostAsks: new Map(), ruleMatches: new Map(), effort: task.effort ?? "", turnErrors: [], turnCalls: new Map(), turnGithub: new Map(), stopReader: new StopFenceReader(), artifactReader: new FenceReader("switchboard-artifact", parseArtifactFence) };
     this.live.set(task.id, live);
+    let sessionId: string | undefined;
+    let earlier: string | null = null;
     try {
       // A temp directory of the task's own (its TMPDIR). Codex needs it as its stop (it cannot run the hook): not made =
       // the task does not start (the error below), never a Codex without the stop. Claude Code gets the same directory so
@@ -419,7 +421,8 @@ export abstract class TaskSessions extends TaskEvents {
       // it. Not in front of a slash command that continues the session (it runs only as the whole message): kept for the next turn
       const refused = this.isBareCommand(task.scheduleId) || (resumeSessionId && !fork && isSlashCommand(prompt)) ? [] : this.db.artifactRefusals(task.id);
       const refusals = artifactRefusalPrompt(refused, { tmp: privateTmp ?? tmpdir(), cwd: task.cwd });
-      if (this.isBareCommand(task.scheduleId)) preamble = undefined;
+      // a slash command of a bare schedule goes alone; other words to it (a resume of a cut turn) keep what a new session is told
+      if (this.isBareCommand(task.scheduleId) && isSlashCommand(prompt)) preamble = undefined;
       // the person's text is words, whatever it opens with: no slash command is run here (the app itself keeps the session small)
       else if (conductor) preamble = this.conductorStart(task, prompt, !!resumeSessionId);
       else if (resumeSessionId && !fork) preamble = [openStopsPrompt(open), isSlashCommand(prompt) ? "" : REPORT_LANGUAGE_LINE, refusals].filter(Boolean).join("\n\n") || undefined;
@@ -428,14 +431,27 @@ export abstract class TaskSessions extends TaskEvents {
       const heavy = meta && task.runner === "codex" ? this.heavySlotsDir(task.id) : undefined;
       // so are the records of its waits (`ops-kit wait`): without them the screen cannot say what a sandboxed Task waits for
       const waits = task.runner === "codex" ? this.waitsDirFor() : undefined;
+      // A new session's id is chosen and saved before the process starts: a daemon that dies before the runner's first
+      // event still knows whose the session is. A fork's first start has none: no id is how it is known not to have forked.
+      if (!resumeSessionId && !fork && adapter.takesSessionId) {
+        sessionId = crypto.randomUUID();
+        // read now, not from `task`: the conductor's start may have dropped its session since
+        earlier = this.db.getTask(task.id)?.runnerSessionId ?? null;
+        const saved = this.db.updateTask(task.id, { runnerSessionId: sessionId });
+        if (saved) this.broadcast({ type: "task.updated", task: saved });
+      }
       live.session = adapter.start(
-        { cwd: task.cwd, scope: [...task.scope, ...[heavy, waits].filter((d): d is string => !!d && !task.scope.includes(d))], prompt, model: task.model ?? undefined, permissionMode: task.permissionMode ?? undefined, effort: task.effort ?? undefined, subagentEffort: task.subagentEffort ?? undefined, subagentModel: task.subagentModel ?? undefined, resumeSessionId, fork, preamble, env, guards, allow, privateTmp, bedrock: this.bedrock?.(task), taskAgent: this.taskAgentOf?.(task), attachments, synthetic, attachmentDir: this.attachments?.taskDir(task.id), mcpServers: servers, otel: this.otelFor?.(task.id), runnerTelemetry: this.runnerTelemetry?.() ?? false },
+        { sessionId, cwd: task.cwd, scope: [...task.scope, ...[heavy, waits].filter((d): d is string => !!d && !task.scope.includes(d))], prompt, model: task.model ?? undefined, permissionMode: task.permissionMode ?? undefined, effort: task.effort ?? undefined, subagentEffort: task.subagentEffort ?? undefined, subagentModel: task.subagentModel ?? undefined, resumeSessionId, fork, preamble, env, guards, allow, privateTmp, bedrock: this.bedrock?.(task), taskAgent: this.taskAgentOf?.(task), attachments, synthetic, attachmentDir: this.attachments?.taskDir(task.id), mcpServers: servers, otel: this.otelFor?.(task.id), runnerTelemetry: this.runnerTelemetry?.() ?? false },
         (ev) => this.fromRunner(task.id, live, ev),
       );
       if (refused.length) this.db.clearArtifactRefusals(task.id, refused);
     } catch (e) {
       // An adapter that throws from start() must not leave a session-less entry behind (shutdown would trip on it).
       this.live.delete(task.id);
+      // no process was started: the chosen id names no session, so the one before comes back (unless it was written since)
+      if (sessionId && !live.session && this.db.getTask(task.id)?.runnerSessionId === sessionId) {
+        this.db.updateTask(task.id, { runnerSessionId: earlier });
+      }
       this.setStatus(task.id, "error");
       throw e;
     }

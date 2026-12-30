@@ -159,6 +159,21 @@ test("samples: the weekly eval report opens on the outcome conditions and the ef
   for (const title of others) expect(section(title)).not.toMatch(/[Ss]earch first|扱い中/);
 });
 
+test("samples: an unmet line with a provisional value is sorted by cause, and only a fix that is left gets a Task; the others ask the person", () => {
+  const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
+  const section = sectionOf(doc, "Checking PBIs in one pass").replace(/\s+/g, " ");
+  for (const words of [
+    "when the line's pass value was provisional and the fix is not what is missing, asks the person",
+    "a value with no mark that was set from an expected effect and whose grounds are neither on the line nor in the `決定ログ`",
+    "before any Task is cut, read the records and sort the cause into the first of `値か数え方が合っていない`, `狙いは届いている` and `直しが残る` that fits, as that skill defines them",
+    "Only `直しが残る` gets the repair Task above. For the other two cut no Task",
+    "the options `直す`, `条件を直す` and `効果を認めて閉じる`, the line `**進め方**: 止めて待つ` and the label `needs-decision`",
+    "The value and the way it is counted change only after the answer",
+    "whose answer is not carried out yet is not asked about again",
+    "`効果を認めて閉じる` turns the line into one confirmed by the answer (its post-merge mark comes off), ticked with the URL of the answer",
+  ]) expect(section).toContain(words);
+});
+
 test("samples: a proposal that moves work in time shows the tokens per hour before and after", () => {
   const doc = readFileSync(join(import.meta.dir, "../../..", SAMPLES_DOC), "utf8");
   const common = doc.slice(doc.indexOf("\n## Where a sample files its request"), doc.indexOf("\n## Samples for one workspace"));

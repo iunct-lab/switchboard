@@ -15,7 +15,15 @@ describe("claudeSessionExists", () => {
       expect(claudeSessionExists("abc", home)).toBe(false);
       mkdirSync(join(home, "projects", "-Volumes-x-capsule-host"), { recursive: true });
       expect(claudeSessionExists("abc", home)).toBe(false);
-      writeFileSync(join(home, "projects", "-Volumes-x-capsule-host", "abc.jsonl"), "{}\n");
+      const path = join(home, "projects", "-Volumes-x-capsule-host", "abc.jsonl");
+      // what a process killed as it started leaves (2.1.358): the file, with no message in it, and `--resume` refuses it
+      const early = [{ type: "session-owner" }, { type: "api-request-route" }, { type: "queue-operation", content: 'say "user"' }].map((l) => JSON.stringify(l) + "\n").join("");
+      writeFileSync(path, early);
+      expect(claudeSessionExists("abc", home)).toBe(false);
+      writeFileSync(path, early + '{"type":"user","message":{"ro');
+      expect(claudeSessionExists("abc", home)).toBe(false);
+      // the first message may sit past the first chunk read, on a line longer than a chunk
+      writeFileSync(path, early + JSON.stringify({ type: "attachment", text: "x".repeat(200_000) }) + "\n" + JSON.stringify({ type: "user", message: { role: "user", content: "あ".repeat(100_000) } }) + "\n");
       expect(claudeSessionExists("abc", home)).toBe(true);
       expect(claudeSessionExists("ab", home)).toBe(false);
     } finally {
@@ -28,7 +36,7 @@ describe("claudeSessionExists", () => {
     const before = process.env.CLAUDE_CONFIG_DIR;
     try {
       mkdirSync(join(home, "projects", "p"), { recursive: true });
-      writeFileSync(join(home, "projects", "p", "in-config-dir.jsonl"), "{}\n");
+      writeFileSync(join(home, "projects", "p", "in-config-dir.jsonl"), '{"type":"assistant"}\n');
       process.env.CLAUDE_CONFIG_DIR = home;
       expect(claudeSessionExists("in-config-dir")).toBe(true);
       expect(createClaudeAdapter().hasSession?.("in-config-dir")).toBe(true);

@@ -4,6 +4,7 @@ import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { ClientMessage, PROTOCOL_VERSION, type ServerMessage } from "@switchboard/protocol";
 import { type PtyAttached, PtyClientMessage } from "../pty.ts";
 import { conductorRead } from "./conductor.ts";
+import { nudgeList } from "./conductor-nudges.ts";
 import type { Peer, ServerContext, WsData } from "./context.ts";
 import { TOPIC } from "./helpers.ts";
 
@@ -72,6 +73,7 @@ export function socketHandlers(sc: Pick<ServerContext, "cookieSockets" | "pty" |
       ws.send(JSON.stringify({ type: "hello", version: PROTOCOL_VERSION } satisfies ServerMessage));
       ws.send(JSON.stringify({ type: "task.terminals", terminals: Object.fromEntries(sc.terminals) } satisfies ServerMessage));
       ws.send(JSON.stringify({ type: "conductor.read", read: conductorRead(sc) } satisfies ServerMessage));
+      ws.send(JSON.stringify({ type: "nudges.updated", unread: nudgeList(sc).unread } satisfies ServerMessage));
     },
     message(ws: ServerWebSocket<WsData>, raw) {
       if (ws.data?.ptyKey !== undefined) {

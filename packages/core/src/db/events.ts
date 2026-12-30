@@ -128,6 +128,13 @@ export class EventQueries extends TaskQueries {
     return rows.map((r) => JSON.parse(r.json));
   }
 
+  /** The Tasks the operations of a Task (the conductor's) reached, each once, the latest asked first. */
+  conductResultTasks(taskId: string): string[] {
+    const prefix = '{"t":"conduct.result",';
+    const rows = this.sqlite.query("SELECT json_extract(json, '$.taskId') AS id FROM events WHERE task_id = ? AND substr(json, 1, length(?)) = ? AND json_extract(json, '$.ok') = 1 AND id IS NOT NULL GROUP BY id ORDER BY max(seq) DESC").all(taskId, prefix, prefix) as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
   /** The Task's last event whose stored JSON begins with one of the prefixes (constants of the callers, not input). */
   private lastEventOf(taskId: string, ...prefixes: string[]): AgentEvent | null {
     const part = (prefix: string) => `SELECT seq, json FROM events WHERE task_id = ?1 AND substr(json, 1, ${prefix.length}) = '${prefix}'`;
@@ -267,6 +274,16 @@ export class EventQueries extends TaskQueries {
   getEvent(taskId: string, seq: number): EventEnvelope | null {
     const r = this.sqlite.query("SELECT seq, ts, json FROM events WHERE task_id = ? AND seq = ?").get(taskId, seq) as { seq: number; ts: number; json: string } | null;
     return r ? { taskId, seq: r.seq, ts: r.ts, ev: JSON.parse(r.json) as AgentEvent } : null;
+  }
+
+  /**
+   * Whether a runner ever reported a session for the task (`session.start`). The id on the row does not say it: a new
+   * session's id is saved before its process starts. The WHERE has the events_session index's condition word for word.
+   */
+  sessionReported(taskId: string): boolean {
+    return this.sqlite
+      .query(`SELECT 1 FROM events INDEXED BY events_session WHERE task_id = ? AND substr(json, 1, 16) IN ('{"t":"session.st', '{"t":"session.en') AND substr(json, 1, 16) = '{"t":"session.st' LIMIT 1`)
+      .get(taskId) !== null;
   }
 
   /** The runner session a task's turn ran in: the session id of its last `session.start` before `seq`; null = none recorded. */

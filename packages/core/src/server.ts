@@ -220,6 +220,8 @@ export interface StartServerOptions {
   tagCi?: (tag: string, sha: string) => Promise<"pass" | "fail" | "none" | { waiting: string }>;
   /** How often the daemon looks for a depends stop whose date has passed (`resumeDueAfters`); tests shorten it. Unset = AFTER_CHECK_MS. */
   afterCheckMs?: number;
+  /** The clock of the look for nudges and of the conductor's patrol, which a test moves. Unset = `Date.now`. */
+  patrolNow?: () => number;
   /** How often a new error starts an investigation when `autoInvestigate` is on (tests shorten it). */
   autoInvestigateMs?: number;
   /** How often the runners' record files are scanned for the ledger (server/usage-log.ts); tests shorten it. Unset = USAGE_LOG_MS. */

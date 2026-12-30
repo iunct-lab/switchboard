@@ -25,7 +25,7 @@ screen     the card on the Task's screen                     apps/web/src/compon
 | Destination | `startSession` in `packages/core/src/tasks/sessions.ts` | Adds `DEVICE_AUTH_URL=http://127.0.0.1:<port>/api/tasks/<id>/device-auth` and `DEVICE_AUTH_TOKEN_FILE=<the API key file>` to the runner's environment (`StartOptions.env`; the same channel as the `PATH` of the front of `gh`) |
 | Container | `DeviceAuths` in `packages/core/src/deviceauth.ts` | One per Task. A non-`https:` URL, a code over 64 characters, or an expiry outside 1 to 900 seconds gets 400. It is removed on expiry, DELETE, or the Task's end (`onTaskEnd`), and `auth: null` is sent to the screen |
 | API | `GET / POST / DELETE /api/tasks/:id/device-auth` | POST is accepted only for a Task whose runner is running (an ended Task gets 409) and only within the person's signal, or as the code that follows a URL shown alone (otherwise 409 `not armed`). An error response does not include values from the body |
-| Screen | `apps/web/src/components/DeviceAuth.tsx` | "`<ホスト> で承認してください`", the link to the approval page, the code and a copy button, the remaining time, and the command. It removes itself at `expiresAt`. It is fetched when a running / waiting Task is opened, and after a WS reconnect |
+| Screen | `apps/web/src/components/DeviceAuth.tsx` | "`<ホスト> で承認してください`", the link to the approval page, the code and a copy button, the remaining time, and the command. It removes itself at `expiresAt` |
 
 No approve button is placed. The user approves in their own browser, and Switchboard holds no cloud credentials ("No keys" in the README's Design rules).
 

@@ -22,6 +22,7 @@ approves safe actions and only the uncertain ones reach the host as `can_use_too
 
 - `-p` with `--input-format stream-json` keeps the process alive for multiple user turns until stdin closes.
 - The child must **not** inherit the parent's `CLAUDECODE` / `CLAUDE_CODE_*` variables when launched from inside another Claude Code session.
+- A new session is given its id (`--session-id <uuid>`) by the daemon, which saves it before the process starts: a daemon that dies before the first event still knows whose the session is. A resume and a fork are not given one.
 - Do **not** pass `--no-session-persistence` for a Task — its session must persist for `--resume`. The one exception is the daemon's one-off judge and suggestion turns (`runSuggestionTurn` in `packages/core/src/suggest-llm.ts` passes `StartOptions.persistSession: false`): they are never resumed, and saving them would fill `~/.claude/projects` and the recent sessions Claude Code's `/insights` reads.
 
 ## Handshake
@@ -148,4 +149,5 @@ message's usage twice when its blocks straddle a slice.
 - A subagent's records carry the parent's session id. Not every one of them has `isSidechain`, so the reader marks a subagent by `isSidechain` or by its file path.
 - A record whose model is `<synthetic>` (Claude Code's own banner) or missing is not a response.
 - The records hold account and organization ids (`session-owner` lines and fields on each record). The reader does not return them.
+- A `cost-state` record holds the running total that `--resume` goes on from. Claude Code writes it when it exits by itself, and not when it is killed (measured on 2.1.358). It has no time of its own; the reader gives it the time of the newest record before it (`saved`).
 - Calls that write no assistant record (for example, context compaction) cannot be read from here.

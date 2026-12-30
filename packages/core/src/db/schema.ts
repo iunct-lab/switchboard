@@ -221,6 +221,14 @@ CREATE TABLE IF NOT EXISTS jobs (
   model TEXT, effort TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);
+-- what moved that the person is told (conductor-nudges.ts): one row per question of theirs and per end of a Task.
+-- raises = 0: there at the first look, never told. mark = the Task's status time when it was last raised ('' with no Task).
+-- done_at = closed by the person, or the ended Task moved on. gone_at = its question is not there since then
+CREATE TABLE IF NOT EXISTS nudges (id TEXT PRIMARY KEY, kind TEXT NOT NULL, task_id TEXT, ask_id TEXT, schedule_id TEXT, workspace_id TEXT, title TEXT NOT NULL, detail TEXT NOT NULL, auto INTEGER NOT NULL, at INTEGER NOT NULL, raised_at INTEGER NOT NULL, raises INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, mark TEXT NOT NULL, gone_at INTEGER);
+-- the conductor's patrols (server/conductor-patrol.ts): one row per look, written when it starts and filled when it ends.
+-- session = the runner session of the turn, null when no runner was called; retry = it follows a failed one; wrote = it
+-- put words into the conductor's conversation.
+CREATE TABLE IF NOT EXISTS patrols (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, morning INTEGER NOT NULL, retry INTEGER NOT NULL, session TEXT, runner TEXT, changes INTEGER NOT NULL, wrote INTEGER NOT NULL, error TEXT);
 `;
 
 /**

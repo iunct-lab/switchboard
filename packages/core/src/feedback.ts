@@ -1,5 +1,5 @@
 import type { RunnerId } from "@switchboard/protocol";
-import { LOCAL_ISSUE_RULES, localChangeRules, type OtherRepo, otherRepoRules } from "./backlog-prompt.ts";
+import { LOCAL_ISSUE_RULES, localChangeRules, type OtherRepo, otherRepoRules, PROPOSAL_PRESSED } from "./backlog-prompt.ts";
 import { skillPathsFor } from "./skillsync.ts";
 import { entryConditions, renderEntry, REVIEWER_WORDS, type ProcessDef, type ReviewSetting } from "./process-defs.ts";
 
@@ -30,6 +30,8 @@ export function buildFeedbackPrompt({ text, when, screen, other, local, source, 
     ? `あなたは Switchboard に登録された別のリポジトリ（このディレクトリ）で動いている。要望 Issue・PBI・Task はこのリポジトリ（\`gh repo view\` が答えるもの）とその Project に作る。${otherRepoRules(other, { merges: false })}`
     : "あなたは Switchboard の meta workspace で動いている。";
   const assets = other ? "置き場はこのリポジトリの CLAUDE.md。書かれていなければ request-to-backlog のとおり保留" : "feedback-assets ブランチ";
+  // a request made by the button of a patrol's proposal is in the conductor's words, not the person's: the backlog's word for those is エージェント
+  const whose = text.endsWith(PROPOSAL_PRESSED) ? "エージェント（指揮の見回りの案）\n見回りの案のボタン" : "利用者\nフィードバックボタン";
   // the person's words follow the app's own text, which alone is read for the runner
   return `${skillPathsFor(`${where}
 .claude/skills/request-to-backlog/SKILL.md に従って要望 Issue を作り、続けて .claude/skills/pbi-to-tasks/SKILL.md で PBI を Ready にせよ。`, runner)}
@@ -44,7 +46,7 @@ ${text}
 ${fence}
 
 ## 出典
-${auto ? `- 誰の言葉: 定期の検査（${auto === true ? "使い捨てアプリが使われた日数" : auto.what}から Switchboard が起こした）\n自動` : "- 誰の言葉: 利用者\nフィードバックボタン"}、${when.toISOString()}${screen ? `\n画面: ${screen.replace(/\s+/g, " ").trim()}` : ""}${source ? `\n${sourceLine(source)}` : ""}`;
+${auto ? `- 誰の言葉: 定期の検査（${auto === true ? "使い捨てアプリが使われた日数" : auto.what}から Switchboard が起こした）\n自動` : `- 誰の言葉: ${whose}`}、${when.toISOString()}${screen ? `\n画面: ${screen.replace(/\s+/g, " ").trim()}` : ""}${source ? `\n${sourceLine(source)}` : ""}`;
 }
 
 /** Text the person typed, as data in a prompt: a `text` fence longer than any run of backticks in it, so the text cannot close it. */

@@ -3,7 +3,9 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BacklogIssueData, Job, Task, WaitRecord } from "@switchboard/protocol";
+import { taskLane, type BacklogIssueData, type BacklogSource, type Job, type Task, type WaitRecord } from "@switchboard/protocol";
+import { readStoredBacklog } from "./backlog-stored.ts";
+import { Db } from "./db.ts";
 import { CHAIN_MAX_HOPS, chainFactsOf, jobPlace, jobRun, pbiChains, pbiHoldOf, waitChains, type ChainFacts, type ChainOwner, type ChainPbi } from "./wait-chain.ts";
 
 const wait = (kind: WaitRecord["kind"], key: string, since = 1000): WaitRecord => ({ kind, key, label: key, since, until: Number.MAX_SAFE_INTEGER });
@@ -287,15 +289,19 @@ test("the stored PBI gives its Status, unchecked count and asks, and a Task numb
 /** A stored workspace where PBI 11 ran the Task `last`, with the comments of PBI 11 and the stored PRs; the PBI is open unless told. */
 function pbiDb(o: { last: string; comments?: string[]; pbi?: Partial<BacklogIssueData> | null; pulls?: Array<{ number: number; state: string }> }) {
   const records = [
-    ...(o.pbi === null ? [] : [{ externalId: "I_11", ...record("issue", { number: 11, title: "PBI", url: "", state: "OPEN", labels: ["type:pbi"], body: "", parent: null, ...o.pbi }) }]),
+    { externalId: "PVTI_11", ...record("project-item", { issue: 11, owner: "o", project: 1, fields: { Status: "Ready" } }) },
+    ...(o.pbi === null ? [] : [{ externalId: "I_11", ...record("issue", { number: 11, title: "PBI", url: "", state: "OPEN", labels: ["type:pbi"], body: "", parent: null, subIssues: [], ...o.pbi }) }]),
     ...(o.comments ?? []).map((body, i) => ({ externalId: `C_${i}`, ...record("comment", { issue: 11, body, createdAt: `2026-12-0${i + 1}T00:00:00Z` }) })),
-    ...(o.pulls ?? []).map((p) => ({ externalId: `PR_${p.number}`, ...record("pull-request", { number: p.number, state: p.state, mergedAt: null, closedAt: null, updatedAt: "2026-12-05T00:00:00Z" }) })),
+    ...(o.pulls ?? []).map((p) => ({ externalId: `PR_${p.number}`, ...record("pull-request", { number: p.number, state: p.state, isDraft: false, labels: [], closes: [], mergedAt: null, closedAt: null, updatedAt: "2026-12-05T00:00:00Z" }) })),
   ];
   return {
     lastStageTask: () => ({ id: o.last }),
-    getWorkspaceBacklogSource: () => ({ service: "github", host: "github.com", repository: "o/r" }),
+    getWorkspaceBacklogSource: () => ({ service: "github", host: "github.com", repository: "o/r", project: { owner: "o", number: 1 } }),
     listBacklogRecords: (_s: unknown, kind?: string) => (kind ? records.filter((r) => r.objectKind === kind) : records),
     listBacklogAnswerOperations: () => [],
+    listPendingBacklogOperations: () => [],
+    endedStageRanAt: () => false,
+    backlogOperationTask: () => null,
   } as never;
 }
 const released = (waits: string) => `<!-- pbi-complete:release waits=${waits} -->`;
@@ -305,7 +311,7 @@ test("a PBI waiting for an open PR holds its newest ended stage Task: pr#N, and 
   const t = ended("A") as Task;
   const a = { ...t, stage } as Task;
   const db = pbiDb({ last: "A", comments: [released("7335")], pulls: [{ number: 7335, state: "OPEN" }] });
-  const hold = pbiHoldOf(db, a);
+  const hold = pbiHoldOf(db, a, {});
   expect(hold).toEqual({ pbi: 11, at: Date.parse("2026-12-01T00:00:00Z"), keys: ["pr#7335"] });
   const chains = pbiChains(a, hold!, facts([a], { owners: { "pr#7335": { taskId: null, url: "https://x/pull/7335", decision: null } } }));
   expect(chains).toEqual([{ from: "pbi", key: "pr#7335", steps: [
@@ -318,14 +324,14 @@ test("a PBI waiting for an open PR holds its newest ended stage Task: pr#N, and 
 test("pbiHoldOf: no hold for a closed PBI, a closed PR, a newer stage Task, a Task that has not ended, a later mark or an unstored PBI", () => {
   const a = { ...ended("A"), stage } as Task;
   const open = [{ number: 7335, state: "OPEN" }];
-  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), a)).not.toBeNull();
-  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open, pbi: { state: "CLOSED" } }), a)).toBeNull();
-  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: [{ number: 7335, state: "MERGED" }] }), a)).toBeNull();
-  expect(pbiHoldOf(pbiDb({ last: "B", comments: [released("7335")], pulls: open }), a)).toBeNull();
-  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, status: "running", outcome: "unknown" } as Task)).toBeNull();
-  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335"), "<!-- pbi-complete:claim abc -->"], pulls: open }), a)).toBeNull();
-  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open, pbi: null }), a)).toBeNull();
-  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, stage: null } as Task)).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), a, {})).not.toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open, pbi: { state: "CLOSED" } }), a, {})).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: [{ number: 7335, state: "MERGED" }] }), a, {})).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "B", comments: [released("7335")], pulls: open }), a, {})).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, status: "running", outcome: "unknown" } as Task, {})).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335"), "<!-- pbi-complete:claim abc -->"], pulls: open }), a, {})).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open, pbi: null }), a, {})).toBeNull();
+  expect(pbiHoldOf(pbiDb({ last: "A", comments: [released("7335")], pulls: open }), { ...a, stage: null } as Task, {})).toBeNull();
 });
 
 test("jobRun: a local-ci run named for another PR is not this job's run (the same Task's run of PR 5 is no run of PR 4's job)", () => {
@@ -397,4 +403,95 @@ test("jobRun: the newer of two reviews of one Task does not take the older revie
   const queued = { pid: 3, name: "review claude", taskId: "A", cwd: "/x", queuedAt: "2026-12-05T00:41:00.000Z", reason: "slot" };
   const onlyWaiting = { heavy: () => ({ running: [] as never, beside: [] as never, waiting: [queued] as never }) };
   expect(jobRun(job(2, { kind: "review", runner: "claude" }), onlyWaiting)).toBeNull();
+});
+
+const SRC: BacklogSource = { service: "github", host: "github.com", repository: "o/r", project: { owner: "o", number: 1 } };
+const PBI = 11;
+/** The PBI and the other side of its wait, as one case's records hold them. */
+type Case = {
+  waits?: string; after?: string; labels?: string[]; status?: string; active?: number[]; subIssues?: number[];
+  pulls?: Array<{ number: number; isDraft?: boolean; labels?: string[] }>;
+  issues?: Array<{ number: number; state?: string; labels?: string[]; parent?: number; comments?: string[] }>;
+};
+const dir = mkdtempSync(join(tmpdir(), "switchboard-test-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+let cases = 0;
+/** A real database holding one stored workspace, read by both the backlog and the Task's screen. */
+function both(c: Case) {
+  const db = new Db(join(dir, `${++cases}.db`));
+  const ws = db.upsertWorkspace({ path: join(dir, `ws${cases}`), name: "ws", kind: "repo" });
+  db.setWorkspaceBacklogSource(ws.id, SRC);
+  const at = "2026-12-01T00:00:00Z";
+  const issue = (number: number, more: Record<string, unknown>) => ({ objectKind: "issue" as const, externalId: `I_${number}`, fetchState: "fetched" as const, remote: { number, title: `Issue ${number}`, url: "", state: "OPEN", stateReason: null, body: "", labels: [], milestone: null, parent: null, subIssues: [], createdAt: at, updatedAt: at, closedAt: null, ...more } as never });
+  const mark = `<!-- pbi-complete:release${c.waits ? ` ${c.waits}` : ""}${c.after ? ` after=${c.after}` : ""} -->`;
+  db.putBacklogSnapshot(SRC, {
+    cursor: null, syncedAt: 1,
+    records: [
+      issue(PBI, { labels: ["type:pbi", ...(c.labels ?? [])], subIssues: c.subIssues ?? [] }),
+      { objectKind: "comment" as const, externalId: "C_wait", fetchState: "fetched" as const, remote: { issue: PBI, body: mark, createdAt: at } as never },
+      { objectKind: "project-item" as const, externalId: "P_11", fetchState: "fetched" as const, remote: { issue: PBI, owner: "o", project: 1, fields: { Status: c.status ?? "Ready" } } as never },
+      ...(c.issues ?? []).flatMap((i) => [
+        issue(i.number, { state: i.state ?? "OPEN", labels: i.labels ?? [], parent: i.parent ?? null }),
+        ...(i.comments ?? []).map((body, k) => ({ objectKind: "comment" as const, externalId: `C_${i.number}_${k}`, fetchState: "fetched" as const, remote: { issue: i.number, body, createdAt: at } as never })),
+      ]),
+      ...(c.pulls ?? []).map((p) => ({ objectKind: "pull-request" as const, externalId: `PR_${p.number}`, fetchState: "fetched" as const, remote: { number: p.number, state: "OPEN", isDraft: p.isDraft ?? false, labels: p.labels ?? [], closes: [], mergeCommit: null, updatedAt: at, files: null, closedAt: null, mergedAt: null, head: null } as never })),
+    ],
+  });
+  const t = { ...ended("tsk_stage"), workspaceId: ws.id, stage } as Task;
+  db.insertTask({ ...t, title: "t", runner: "codex", executionMode: "local", cwd: ws.path, scope: [ws.path], origin: "switchboard", sourceCloudTaskId: null, permissionMode: "auto", outcome: "unknown", reviewedAt: null, archivedAt: null, runnerSessionId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, effort: null, resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, workspaceReason: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, cloudSession: null, createdAt: 1, updatedAt: 7000 } as never);
+  const work = { active: (n: number) => !!c.active?.includes(n), parked: () => false };
+  return (now: number) => {
+    const item = readStoredBacklog(db, ws, { ...work, now }).items.find((i) => i.number === PBI)!;
+    const backlog = item.waits.filter((w) => w.state !== "met").map((w) => `${w.kind}#${w.number}`);
+    if (item.waitsUntil && !item.waitsUntil.met) backlog.push(`after:${item.waitsUntil.at}`);
+    return { backlog, screen: pbiHoldOf(db, t, work, now)?.keys ?? [] };
+  };
+}
+const NOW = Date.parse("2026-12-05T00:00:00Z");
+/** A PBI that yielded to the Task 21 of PBI 20 on an overlap. */
+const overlap = (active: number[], claim?: string): Case => ({ waits: "overlap=21", active, issues: [{ number: 20, labels: ["type:pbi"], comments: claim ? [claim] : [] }, { number: 21, parent: 20 }] });
+
+test.each<[string, Case, string[]]>([
+  ["an open PR", { waits: "waits=30", pulls: [{ number: 30 }] }, ["pr#30"]],
+  ["a Draft PR", { waits: "waits=30", pulls: [{ number: 30, isDraft: true }] }, []],
+  ["a PR that asks for a decision", { waits: "waits=30", pulls: [{ number: 30, labels: ["needs-decision"] }] }, []],
+  ["a closed Issue", { waits: "waits=40", issues: [{ number: 40, state: "CLOSED" }] }, []],
+  ["an overlap whose other PBI is at work", overlap([20]), ["issue#21"]],
+  ["an overlap whose other PBI no session works on", overlap([]), []],
+  ["an overlap whose other PBI a claim holds", overlap([], "<!-- pbi-complete:claim abc -->"), ["issue#21"]],
+  ["a PBI that asks for a decision", { waits: "waits=30", labels: ["needs-decision"], pulls: [{ number: 30 }] }, []],
+])("the backlog's waits and the Task screen's keys are the same: %s", (_name, c, keys) => {
+  expect(both(c)(NOW)).toEqual({ backlog: keys, screen: keys });
+});
+
+test("a Task's open question holds an in-progress PBI's waits on both screens, not a Ready one's; a PBI before Ready shows none", () => {
+  const asking: Case = { waits: "waits=30", pulls: [{ number: 30 }], subIssues: [12], issues: [{ number: 12, parent: PBI, labels: ["needs-decision"] }] };
+  expect(both({ ...asking, status: "In progress" })(NOW)).toEqual({ backlog: [], screen: [] });
+  expect(both({ ...asking, status: "Ready" })(NOW)).toEqual({ backlog: ["pr#30"], screen: ["pr#30"] });
+  expect(both({ ...asking, status: "Backlog" })(NOW)).toEqual({ backlog: [], screen: [] });
+});
+
+test("a date the PBI waits for is a key until it comes, and its way is the wait alone", () => {
+  const date = "2026-12-05T09:00:00+09:00";
+  const read = both({ after: date });
+  expect(read(Date.parse(date) - 1)).toEqual({ backlog: [`after:${date}`], screen: [`after:${date}`] });
+  expect(read(Date.parse(date))).toEqual({ backlog: [], screen: [] });
+  const a = { ...ended("A"), stage } as Task;
+  expect(pbiChains(a, { at: 1000, keys: [`after:${date}`] }, facts([a]))).toEqual([{ from: "pbi", key: `after:${date}`, steps: [
+    { kind: "wait", wait: { kind: "date", key: `after:${date}`, label: `after:${date}`, since: 1000 }, url: null },
+  ] }]);
+});
+
+test("pbiHoldOf: the newest stage Task holds in every lane but the running one, a wait its stop mark makes 要対応 included", () => {
+  const db = pbiDb({ last: "A", comments: [released("7335")], pulls: [{ number: 7335, state: "OPEN" }] });
+  const a = { ...ended("A"), reviewedAt: null, stage } as Task;
+  const keys = (over: object) => pbiHoldOf(db, { ...a, ...over } as Task, {})?.keys;
+  expect(keys({ outcome: "needs_action" })).toEqual(["pr#7335"]);
+  // 待機中 by the record alone; with its stop's conditions all met the lists show it as 要対応
+  const waiting = { ...a, outcome: "waits", waits: [] } as Task;
+  expect(taskLane(waiting)).toBe("waits");
+  expect(taskLane(waiting, { state: "waiting", conditions: [{ key: "pr#29", met: true }] } as never, NOW)).toBe("needs");
+  expect(keys({ outcome: "waits", waits: [] })).toEqual(["pr#7335"]);
+  expect(keys({ status: "running", outcome: "unknown" })).toBeUndefined();
+  expect(keys({ outcome: "waits", queuedAt: 1 })).toBeUndefined();
 });

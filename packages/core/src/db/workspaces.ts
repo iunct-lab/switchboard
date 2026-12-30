@@ -74,7 +74,7 @@ export class WorkspaceQueries extends DbCore {
   private foldWorkspace(from: string, to: string): void {
     // a change still waiting for the person was asked against the removed row's settings: its record stays, closed (as on removal)
     this.sqlite.query("UPDATE workspace_config_changes SET state = 'superseded', decided_at = ? WHERE workspace_id = ? AND state = 'pending'").run(Date.now(), from);
-    for (const t of ["tasks", "schedules", "routing_log", "workspace_config_changes"]) this.sqlite.query(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id = ?`).run(to, from);
+    for (const t of ["tasks", "schedules", "routing_log", "workspace_config_changes", "nudges"]) this.sqlite.query(`UPDATE ${t} SET workspace_id = ? WHERE workspace_id = ?`).run(to, from);
     // the key is (workspace_id, issue): where both have the issue, the surviving row's entry stays
     this.sqlite.query("UPDATE OR IGNORE request_evals SET workspace_id = ? WHERE workspace_id = ?").run(to, from);
     this.sqlite.query("DELETE FROM request_evals WHERE workspace_id = ?").run(from);

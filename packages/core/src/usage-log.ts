@@ -6,12 +6,12 @@
 
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import type { AgentEvent, Job, LedgerRow, LedgerSessionCompare, LedgerSessionRow, LedgerTokens, LoggedResponse, LoginKind, PricingTable, RunnerId, Task } from "@switchboard/protocol";
+import type { AgentEvent, Job, LedgerRow, LedgerSessionCompare, LedgerSessionRow, LedgerTokens, LoggedResponse, LoginKind, PricingTable, RunnerId, SavedTotal, Task } from "@switchboard/protocol";
 import { UNNAMED_TASK_ID } from "@switchboard/protocol";
 import type { Db } from "./db.ts";
 import type { LedgerSessionRows, LoggedSessionTotals, UnnamedLog } from "./db/usage-log.ts";
 import type { ModelReader } from "./model-id.ts";
-import { ledgerRowFor } from "./pricing.ts";
+import { ledgerRowFor, usageSince } from "./pricing.ts";
 
 /**
  * What a scan reads once and uses for every response it books: the Tasks and the jobs (listed once, not per response),
@@ -129,8 +129,72 @@ export interface BookOptions {
    * started under a Workspace and moved outside is the import's in full, not half of it.
    */
   terminal?: (r: LoggedResponse) => boolean;
+  /**
+   * The responses are of turns a daemon died in: a session with a row of the app's is not left out whole, only the
+   * responses this says a row of the app's holds. Set at a daemon's start only, before anything resumes.
+   */
+  covered?: (r: LoggedResponse) => boolean;
   /** Called for each response this call booked, inside its transaction: what it gathers counts once the call has returned. */
   onBooked?: (r: LoggedResponse, taskId: string) => void;
+}
+
+/**
+ * Books what a cumulative report (Claude's `result`) grew by since the Task's last row of this model and session. After a
+ * turn booked from the records it grows from the total the runner had `saved` when it last exited by itself, as
+ * that is where a resume starts: the saved total may hold the booked turn, or not (killed). Empty = it never saved one, so
+ * the resume started from 0; undefined = not known, and the last row stays the start. False when nothing grew.
+ */
+export function bookRunningTotal(
+  db: Db,
+  pricing: PricingTable | undefined,
+  readModel: ModelReader,
+  task: Task,
+  ev: Extract<AgentEvent, { t: "usage" }>,
+  ts: number,
+  login: LoginKind | undefined,
+  saved?: (task: Task) => SavedTotal["usage"] | undefined,
+): boolean {
+  const session = task.runnerSessionId ?? null;
+  const model = ev.model ?? null;
+  const from = session !== null && db.bookedSinceTotal(task.runner, session, task.id, model) ? saved?.(task) : undefined;
+  let prev = db.lastReportedTotal(task.id, model);
+  let credit = prev ? 0 : db.migratedCredit(task.id, session);
+  if (from) {
+    const of = from.find((u) => (u.model ?? null) === model);
+    prev = of ? { session, inputTokens: of.inputTokens, outputTokens: of.outputTokens, cacheReadTokens: of.cacheReadTokens, cacheWriteTokens: of.cacheWriteTokens, costUsd: of.costUsd ?? 0 } : null;
+    credit = 0;
+  }
+  const turn = usageSince(prev, ev, session, credit);
+  if (!turn) return false;
+  db.insertLedger(ledgerRowFor(pricing, readModel, task, turn.usage, ts, { session, login }), turn.total);
+  return true;
+}
+
+/**
+ * The responses of one subagent's file that the app's rows hold: a row is the sum of one turn of it, so a run of responses
+ * that adds up to a row is that turn. A row found is taken out of `rows`; what adds up to none was never reported.
+ * The app's row counts the written tokens in its input too (the Codex adapter takes only the cached ones off).
+ */
+export function heldByRows(responses: readonly LoggedResponse[], rows: LedgerTokens[]): Set<LoggedResponse> {
+  const held = new Set<LoggedResponse>();
+  let first = 0; // after the last turn found
+  for (let end = 0; end < responses.length && rows.length > 0; end++) {
+    const sum = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    for (let start = end; start >= first; start--) {
+      const u = responses[start]!.usage;
+      sum.input += u.inputTokens + u.cacheWriteTokens;
+      sum.output += u.outputTokens;
+      sum.cacheRead += u.cacheReadTokens;
+      sum.cacheWrite += u.cacheWriteTokens;
+      const at = rows.findIndex((w) => w.input === sum.input && w.output === sum.output && w.cacheRead === sum.cacheRead && w.cacheWrite === sum.cacheWrite);
+      if (at < 0) continue;
+      rows.splice(at, 1);
+      for (const r of responses.slice(start, end + 1)) held.add(r);
+      first = end + 1;
+      break;
+    }
+  }
+  return held;
 }
 
 export interface BookResult {
@@ -140,8 +204,8 @@ export interface BookResult {
 
 /**
  * Books the responses as ledger rows, one transaction for the whole call. A response is left out when it is before the
- * cutoff; when its session already has a row the app wrote (a subagent's response of an interactive session is booked
- * anyway: the terminal import reads one level only); when a person's Claude Code terminal session under a Workspace is the
+ * cutoff; when its session already has a row the app wrote (with `covered`, when that says a row holds the
+ * response; a subagent's response of an interactive session is booked anyway: the terminal import reads one level only); when a person's Claude Code terminal session under a Workspace is the
  * terminal import's (`history`). The rest is booked under the Task `attributeCwd` names, priced as the app's own rows are, with
  * `(runner, response_id)` as the duplicate check.
  */
@@ -154,7 +218,7 @@ export function bookLoggedResponses(db: Db, responses: readonly LoggedResponse[]
         skipped["before-since"]++;
         continue;
       }
-      if (!(r.interactive && r.subagent) && db.sessionHasLiveRow(r.runner, r.session)) {
+      if (!(r.interactive && r.subagent) && (o.covered ? o.covered(r) : db.sessionHasLiveRow(r.runner, r.session))) {
         skipped["live-session"]++;
         continue;
       }

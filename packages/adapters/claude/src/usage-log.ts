@@ -1,8 +1,8 @@
 import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { LoggedResponse, UsageLogReader } from "@switchboard/protocol";
+import type { LoggedResponse, SavedTotal, UsageLogReader } from "@switchboard/protocol";
 import { isTerminalRecord } from "./history.ts";
-import { cacheWrite1h } from "./parse.ts";
+import { cacheWrite1h, modelTotals } from "./parse.ts";
 
 /**
  * Reads Claude Code's session records for the API responses they hold (docs/design/claude-stream-json.md, "Reading
@@ -20,6 +20,8 @@ export const MAX_READ_BYTES = 16 * 1024 * 1024;
 interface ClaudeLogState {
   /** The `message.id` of the last response line read: a later line of the same message is not a new response. */
   lastMessageId?: string;
+  /** The newest record's time so far (epoch ms): a `cost-state` record has none of its own. */
+  lastTs?: number;
 }
 
 /** A file under a session's `subagents` folder, at any depth (a subagent's line does not always carry `isSidechain`, so the path marks it too). */
@@ -70,11 +72,13 @@ export const claudeUsageLog: UsageLogReader = {
     const { text, offset } = readCompleteLines(path, from);
     const subagentFile = SUBAGENT_FILE.test(path);
     const responses: LoggedResponse[] = [];
+    let saved: SavedTotal | undefined;
     for (const line of text.split("\n")) {
-      const r = responseOf(line, subagentFile, state);
-      if (r) responses.push(r);
+      const r = recordOf(line, subagentFile, state);
+      if (r && "responseId" in r) responses.push(r);
+      else if (r) saved = r;
     }
-    return { responses, offset, state: JSON.stringify(state) };
+    return { responses, offset, state: JSON.stringify(state), saved };
   },
 };
 
@@ -82,12 +86,15 @@ function parseState(json: string): ClaudeLogState {
   if (!json) return {};
   const j = JSON.parse(json) as unknown;
   if (!j || typeof j !== "object") throw new Error("claude usage-log state is not an object");
-  const id = (j as { lastMessageId?: unknown }).lastMessageId;
-  return typeof id === "string" ? { lastMessageId: id } : {};
+  const { lastMessageId, lastTs } = j as Record<keyof ClaudeLogState, unknown>;
+  return {
+    ...(typeof lastMessageId === "string" ? { lastMessageId } : {}),
+    ...(typeof lastTs === "number" ? { lastTs } : {}),
+  };
 }
 
-/** One record line → its response, or nothing (not an assistant record, a repeat of the same message, a fork copy, a synthetic message, no usage). */
-function responseOf(line: string, subagentFile: boolean, state: ClaudeLogState): LoggedResponse | undefined {
+/** One record line → its response, the running total a `cost-state` record saves, or nothing (not an assistant record, a repeat of the same message, a fork copy, a synthetic message, no usage). */
+function recordOf(line: string, subagentFile: boolean, state: ClaudeLogState): LoggedResponse | SavedTotal | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
   let rec: any;
@@ -96,7 +103,15 @@ function responseOf(line: string, subagentFile: boolean, state: ClaudeLogState):
   } catch {
     return undefined;
   }
-  if (!rec || typeof rec !== "object" || rec.type !== "assistant") return undefined;
+  if (!rec || typeof rec !== "object") return undefined;
+  // Written when the CLI exits by itself (not when it is killed): `--resume` goes on from this running total
+  if (rec.type === "cost-state") {
+    const usage = modelTotals(rec.modelUsage);
+    return usage.length > 0 && state.lastTs !== undefined ? { ts: state.lastTs, usage } : undefined;
+  }
+  const time = Date.parse(rec.timestamp);
+  if (Number.isFinite(time)) state.lastTs = Math.max(state.lastTs ?? time, time);
+  if (rec.type !== "assistant") return undefined;
   const msg = rec.message;
   const id = typeof msg?.id === "string" ? msg.id : undefined;
   const u = msg?.usage;

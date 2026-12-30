@@ -30,7 +30,7 @@ describe("daemonReads", () => {
     expect(r.unknown).toEqual([]);
     expect(r.complete).toBe(true);
     for (const f of [ENTRY, "scripts/parallel-guard.ts", "ops-kit/src/config.ts", "docs/design/scratch-apps.md"]) expect(r.files).toContain(f);
-    expect(r.dirs).toContain("ops-kit/skills/");
+    for (const d of ["ops-kit/skills/", "ops-kit/skill-samples/"]) expect(r.dirs).toContain(d);
     expect(r.files.filter((f) => f.endsWith(".test.ts"))).toEqual([]);
     expect(r.files).not.toContain("docs/design/local-ci.md");
     expect(r.files.filter((f) => f.startsWith(".github/"))).toEqual([]);

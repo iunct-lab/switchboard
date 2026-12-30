@@ -1,4 +1,5 @@
 import type { ShownHeads } from "./ask-grant-heads.ts";
+import type { KeptWatch } from "../conductor-watch.ts";
 import type { ReleaseReview } from "../release-review.ts";
 import type { ReleaseOrigin } from "../release-origin.ts";
 import type { ReleaseCheck } from "./promotion.ts";
@@ -203,6 +204,7 @@ export interface ServerContext {
   readonly storedBacklog: (ws: Workspace, released?: (oid: string) => boolean | null) => StoredBacklog;
   readonly lightBacklog: (ws: Workspace) => Pick<StoredBacklog, "fetchedAt" | "syncing" | "error">;
   readonly backlogReads: (ws: Pick<Workspace, "kind" | "devFlow">) => boolean;
+  readonly workOf: (ws: Workspace) => { active: (pbi: number) => boolean; parked: (pbi: number) => boolean };
   readonly metaWorkspace: () => Workspace | undefined;
   readonly DEVELOP_SELF_OFF: "Switchboard 自体を開発しない設定です（設定画面で切り替え）";
   readonly countRules: (t: Task) => ReturnType<typeof rulesEvalOf>;
@@ -245,6 +247,10 @@ export interface ServerContext {
   readonly currentNotices: (now: number, batches: AskBatch[], asks: Ask[]) => Ask[];
   readonly currentAsks: () => Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[]; }>;
   readonly asksOf: (b: Backlog) => { backlog: Backlog; asks: Ask[]; batches: AskBatch[]; };
+  /** The questions as they were last read, the backlog they were read from, and when; unset until something has read them. */
+  lastAsks?: { at: number; asks: Ask[]; backlog: Backlog };
+  /** What the conductor watches, as of the last look (server/conductor-watch.ts); unset until the first. */
+  watch?: KeptWatch & { at: number };
   readonly batchAnswers: BatchAnswers;
   readonly approvalPendingOf: () => (i: BacklogItem) => boolean;
   readonly nowOf: (r: AskAnswerResult) => AskAnswerResult;

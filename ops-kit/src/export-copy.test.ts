@@ -30,7 +30,7 @@ function wordsFile(): string {
 function fixtureKit(): string {
   const repo = scratch();
   const kit = join(repo, "kit");
-  for (const d of ["src", "skills/a", "bin", "public", "fixtures", "template"]) mkdirSync(join(kit, d), { recursive: true });
+  for (const d of ["src", "skills/a", "skill-samples", "bin", "public", "fixtures", "template"]) mkdirSync(join(kit, d), { recursive: true });
   writeFileSync(join(repo, "LICENSE"), "license\n");
   writeFileSync(join(repo, "tsconfig.base.json"), '{"compilerOptions":{"strict":true}}');
   for (const f of ["README.md", "src/cli.ts", "bin/x", "public/SECURITY.md", "package.json", "fixtures/config-with-phase.json", "template/ops.config.json"]) writeFileSync(join(kit, f), "{}\n");
@@ -62,7 +62,7 @@ describe("export-copy", () => {
     const got = all(dest);
     expect(version).toMatch(/^commit [0-9a-f]{40}\ndate 2026-10-11T00:00:00.000Z\n/);
     expect(readFileSync(join(dest, "KIT_VERSION"), "utf8")).toBe(version);
-    for (const f of ["LICENSE", "README.md", "package.json", "tsconfig.json", "src/cli.ts", "src/export-copy.ts", "bin/gh", "bin/ops-kit", "skills/issue-workflow/SKILL.md", "public/SECURITY.md", "public/.github/workflows/close-pull-requests.yml", "fixtures/config-with-phase.json", "template/ops.config.json"]) expect(got).toContain(f);
+    for (const f of ["LICENSE", "README.md", "package.json", "tsconfig.json", "src/cli.ts", "src/export-copy.ts", "bin/gh", "bin/ops-kit", "skills/issue-workflow/SKILL.md", "skill-samples/doc-to-slides/SKILL.md", "public/SECURITY.md", "public/.github/workflows/close-pull-requests.yml", "fixtures/config-with-phase.json", "template/ops.config.json"]) expect(got).toContain(f);
     expect(got.filter((f) => f.endsWith(".test.ts"))).toEqual([]);
     expect(got.filter((f) => f.startsWith("fixtures/") && f !== "fixtures/config-with-phase.json")).toEqual([]);
     expect(statSync(join(dest, "bin/gh")).mode & 0o111).not.toBe(0);

@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Runs the usage-log scan over a COPY of the database and the runners' real record files, and shows that the rows the
- * app wrote stay as they are and that no row read from the records belongs to a session the app wrote a row for.
+ * app wrote stay as they are and that no row read from the records belongs to a session the app wrote a row for, except
+ * those of a turn a daemon's stop cut (the next start books them itself; `daemon_runs` of the copy says which).
  *
  *   sqlite3 ~/.switchboard/switchboard.db ".backup <dir>/switchboard.db"
  *   bun scripts/usage-log-check.ts --db <dir>/switchboard.db [--since auto|<epoch ms>]
@@ -13,7 +14,7 @@
  * session got a row of the app's afterwards would be left out by the second reading and go unseen.
  * The record folders, the price table and the job folders are those of the daemon's configuration; only the copy is written.
  * Exit 0 = the checks pass, 1 = one fails (a row of the app's changed, or a session has both a row of the app's and one
- * read from the records), 2 = it could not run.
+ * read from the records that no cut turn explains), 2 = it could not run.
  */
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
@@ -27,7 +28,7 @@ import { modelReaderOf } from "../packages/core/src/model-id.ts";
 import { loadPricing } from "../packages/core/src/pricing.ts";
 import { scanUsageLogs, type UsageLogScanDeps } from "../packages/core/src/server/usage-log.ts";
 import { originKey } from "../packages/core/src/usage-log-origin.ts";
-import { IN_FLIGHT } from "../packages/core/src/task-status.ts";
+import { ABORTED_AT_START, IN_FLIGHT } from "../packages/core/src/task-status.ts";
 import { type LoggedResponse, type LoginKind, type PricingTable, type RunnerAdapter, type RunnerId, UNNAMED_TASK_ID, type UsageLogReader } from "../packages/protocol/src/index.ts";
 
 export interface CheckOptions {
@@ -71,6 +72,8 @@ export interface CheckReport {
   origins: Map<string, Totals>;
   /** A person's terminal subagents in a session with a row of the app's: booked by design. */
   interactiveSubagents: Totals;
+  /** Rows of turns a daemon's stop cut, in a session with a row of the app's: booked by design. */
+  cutTurns: Totals;
   /** Sessions that have both a row of the app's and a row read from the records: the suspects of counting twice. */
   doubles: Array<{ runner: string; session: string; rows: number }>;
   /** Rows added that are not rows read from the records. */
@@ -130,6 +133,27 @@ function bySource(db: Db): Map<string, Totals> {
   const out = new Map<string, Totals>();
   for (const r of db.sqlite.query("SELECT * FROM ledger").iterate() as IterableIterator<Row>) addTo(out, r.source, r);
   return out;
+}
+
+/**
+ * Whether this response's turn was cut by a daemon's stop: a stop after it that names the row's Task among those it cut,
+ * with no row of the app's that ended a turn of the session from the response to that stop (the turn never reported; a
+ * subagent's own end writes a row in a turn still going, which is a row with no running total and no `session.end` after it but the next start's abort, and in a session
+ * the terminal import reads such a row and end are the terminal's).
+ */
+function inCutTurn(db: Db, r: Row): boolean {
+  return (
+    db.sqlite
+      .query(
+        `SELECT 1 FROM daemon_runs d, json_each(d.interrupted_task_ids) i
+         WHERE i.value = ?1 AND d.ended_at > ?2
+           AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.runner = ?3 AND l.session = ?4 AND l.response_id IS NULL AND l.ts >= ?2 AND l.ts <= d.ended_at
+             AND (l.reported_total IS NOT NULL OR NOT EXISTS (SELECT 1 FROM history_imports h WHERE h.session_id = ?4) AND EXISTS (SELECT 1 FROM events e WHERE e.task_id = ?1 AND e.ts >= l.ts AND e.ts <= d.ended_at AND substr(e.json, 1, 19) = '{"t":"session.end",'
+                    AND COALESCE(json_extract(e.json, '$.summary'), '') NOT LIKE ?5 || '%')))
+         LIMIT 1`,
+      )
+      .get(r.task_id, r.ts, r.runner, r.session, ABORTED_AT_START) !== null
+  );
 }
 
 export function checkUsageLog(o: CheckOptions): CheckReport {
@@ -218,6 +242,7 @@ export function checkUsageLog(o: CheckOptions): CheckReport {
   const models = new Map<string, Totals>();
   const origins = new Map<string, Totals>();
   const interactiveSubagents = zero();
+  const cutTurns = zero();
   const doubles = new Map<string, { runner: string; session: string; rows: number }>();
   const foreignAdded = (db.sqlite.query("SELECT COUNT(*) AS n FROM ledger WHERE id > ? AND response_id IS NULL").get(maxId) as { n: number }).n;
   // a row read from the records is one with a response id: an unpriced one's source is `unpriced`, not `log`
@@ -231,6 +256,7 @@ export function checkUsageLog(o: CheckOptions): CheckReport {
     addTo(origins, meta ? originKey({ ...meta, named: r.task_id !== UNNAMED_TASK_ID }, o.userHome) : `${r.runner}|${entrypoint}|${named}|(記録に無い)`, r);
     if (r.session === null || !db.sessionHasLiveRow(r.runner, r.session)) continue;
     if (meta?.interactive && meta.subagent) add(interactiveSubagents, r);
+    else if (inCutTurn(db, r)) add(cutTurns, r);
     else {
       const key = `${r.runner} ${r.session}`;
       const d = doubles.get(key) ?? { runner: r.runner, session: r.session, rows: 0 };
@@ -251,6 +277,7 @@ export function checkUsageLog(o: CheckOptions): CheckReport {
     models,
     origins,
     interactiveSubagents,
+    cutTurns,
     doubles: [...doubles.values()],
     foreignAdded,
     ok: sumBefore.hash === sumAfter.hash && sumBefore.rows === sumAfter.rows && doubles.size === 0 && foreignAdded === 0,
@@ -299,6 +326,7 @@ export function formatReport(r: CheckReport): string {
     `二重の疑い（アプリの行もあるセッションの、拾った行）: ${r.doubles.length} セッション / ${r.doubles.reduce((a, d) => a + d.rows, 0)} 行`,
     ...r.doubles.map((d) => `- ${d.runner} ${d.session}: ${d.rows} 行`),
     `設計どおりの対話のサブエージェント（アプリの行もあるセッション）: ${r.interactiveSubagents.rows} 行 / $${r.interactiveSubagents.cost.toFixed(2)}`,
+    `設計どおりの切れたターンの分（アプリの行もあるセッション）: ${r.cutTurns.rows} 行 / $${r.cutTurns.cost.toFixed(2)}`,
     `記録から拾ったのでない追加の行: ${r.foreignAdded}`,
     `判定: ${r.ok ? "pass" : "fail"}`,
   ].join("\n");

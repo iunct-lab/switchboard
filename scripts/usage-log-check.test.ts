@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { ABORTED_AT_START } from "../packages/core/src/task-status.ts";
 import { Db } from "../packages/core/src/db.ts";
 import { scanUsageLogs } from "../packages/core/src/server/usage-log.ts";
 import type { LedgerRow } from "../packages/protocol/src/index.ts";
@@ -94,6 +95,43 @@ test("a booked row in a session that also has a row of the app's fails the check
   const passed = run();
   expect(passed.code).toBe(0);
   expect(passed.out).toContain("設計どおりの対話のサブエージェント（アプリの行もあるセッション）: 1 行");
+});
+
+test("a booked row of a turn a daemon's stop cut passes the check beside the resumed turn's row of the app's, and fails where the turn had reported before that stop", () => {
+  // "early" was cut: its response, then the stop that names its Task, then the resumed turn's row
+  const db = new Db(dbPath);
+  db.insertLedger(row({ ts: T + 2_000, session: "early" }));
+  db.sqlite.query("INSERT INTO daemon_runs (started_at, ended_at, end_reason, interrupted_task_ids) VALUES (?, ?, 'oomd', ?)").run(T - 10_000, T + 1_000, '["unnamed"]');
+  db.close();
+  const passed = run();
+  expect(passed.code).toBe(0);
+  expect(passed.out).toContain("設計どおりの切れたターンの分（アプリの行もあるセッション）: 1 行");
+  // a row of the app's between the response and the stop with no turn's end after it (a subagent's): still the cut turn
+  const rebook = (db: Db) => db.insertLedgerOnce(row({ ts: T, session: "early", responseId: "m-early", source: "log", inputTokens: 100, outputTokens: 7 }));
+  const sub = new Db(dbPath);
+  sub.insertLedger(row({ ts: T + 500, session: "early" }));
+  // the next start's own abort, written before the stop's time where nothing tells an earlier one, ends no turn
+  sub.sqlite.query("INSERT INTO events (task_id, seq, ts, json) VALUES ('unnamed', 0, ?, ?)").run(T + 900, JSON.stringify({ t: "session.end", status: "aborted", summary: `${ABORTED_AT_START}（返信すると同じセッションを再開します）` }));
+  rebook(sub);
+  sub.close();
+  expect(run().code).toBe(0);
+  // a terminal went on with the session and was imported: the row and the end are the terminal's, not the cut turn's
+  const end = (db: Db) => db.sqlite.query("INSERT INTO events (task_id, seq, ts, json) VALUES ('unnamed', 1, ?, ?)").run(T + 600, JSON.stringify({ t: "session.end", status: "ok", summary: "" }));
+  const imported = new Db(dbPath);
+  end(imported);
+  imported.upsertHistoryImport({ sessionId: "early", taskId: "unnamed", path: "/none", offset: 0, state: "{}", importedAt: T });
+  rebook(imported);
+  imported.close();
+  expect(run().code).toBe(0);
+  // the turn ended before the stop: it reported, so the booked row counts it twice
+  const again = new Db(dbPath);
+  again.sqlite.run("DELETE FROM history_imports");
+  // the run above wrote the copy: the daemon's booked row, set aside and not booked again, is put back
+  rebook(again);
+  again.close();
+  const failed = run();
+  expect(failed.code).toBe(1);
+  expect(failed.out).toContain("- claude early: 1 行");
 });
 
 test("a terminal session imported later, with its records' old time, does not move the cutoff back", () => {

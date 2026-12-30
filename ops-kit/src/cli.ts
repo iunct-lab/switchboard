@@ -228,7 +228,7 @@ ${DEPS_CHECK_USAGE}
       アプリの Task の中では待っている内容と上限がアプリの画面に出て、fail で切れた待ちは利用者に知らされる。設定ファイルは要らない。
       exit 0 = 判定が成功した / proceed で切れた（理由を stderr に出す）、124 = fail で切れた、127 = 判定コマンドを起動できない、2 = 使い方の誤り
   export-copy <dest> --words-file <file>
-      キットを読めないリポジトリ（公開リポジトリなど）が同梱するコピーを <dest> に作る（テストを除くコード、skills、bin、
+      キットを読めないリポジトリ（公開リポジトリなど）が同梱するコピーを <dest> に作る（テストを除くコード、skills、skill-samples、bin、
       README。<dest>/KIT_VERSION に元のコミットと日時）。--words-file で指定した固有語のリスト（キットの外）の語が 1 件でもあればコピーを消して exit 1
       <dest> は無い・空・前のコピー（KIT_VERSION がある）のどれか。前のコピーは置き換える。設定ファイルは要らない
 

@@ -1417,6 +1417,20 @@ describe("autoHeld is the gate's answer", () => {
   });
 });
 
+test("a request whose direct Task has an id but no session its runner reported is picked again; one that ran is not", () => {
+  const ws = imported([issue(6, ["type:request"])]);
+  const at = Date.now() - 60_000;
+  // the row as it is after a process that exited at once: the id saved before the start, and no `session.start`
+  db.insertTask({ id: "t_direct", workspaceId: ws.id, title: "t", runner: "claude", cwd: "/work/app", scope: ["/work/app"], status: "error", runnerSessionId: "chosen", executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: null, effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, queuedAt: null, deferredPrompt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, stage: { issue: 6, action: "direct" }, statusAt: at, createdAt: at, updatedAt: at });
+  db.appendEvent("t_direct", { t: "session.end", status: "error", summary: "runner exited (1)" });
+  const read = () => withStageTask(db, byNumber(ws)[6]!);
+  expect(read().lastTask).toMatchObject({ id: "t_direct", started: false });
+  expect(pickNext([read()], "plan")).toMatchObject({ item: { number: 6 }, action: "to-pbi" });
+  db.appendEvent("t_direct", { t: "session.start", runner: "claude", runnerSessionId: "chosen", cwd: "/work/app" });
+  expect(read().lastTask).toMatchObject({ started: true });
+  expect(pickNext([read()], "plan")).toBeNull();
+});
+
 describe("readStoredPull", () => {
   const pr = (n: number, head: string, base: string, over: Partial<BacklogSnapshotEntry["remote"]> & { fetchState?: "fetched" | "missing" } = {}): BacklogSnapshotEntry => {
     const { fetchState = "fetched", ...rest } = over;

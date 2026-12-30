@@ -17,6 +17,7 @@ import { suggestTitle } from "../suggest-title.ts";
 import { loadRubric } from "../rubric.ts";
 import { loadTrustedSkills } from "../rubric-judge.ts";
 import { SKILL_SOURCE } from "../skillsync.ts";
+import { SKILL_SAMPLE_SOURCE } from "../workspace-skills.ts";
 import { findRepoRoot } from "../config.ts";
 import { ledgerRowFor } from "../pricing.ts";
 import { isAuthText } from "../login.ts";
@@ -441,8 +442,9 @@ export function setupTurnEndHooks(sc: Pick<ServerContextInit, "pendingConsent" |
    * `rubricSeq` drops a score of an older reply, as `judgingAt` does for the two-way judge.
    */
   sc.rubric = loadRubric(sc.cfg.home, (m) => console.warn(m));
-  // the skills a request can name, read now from the tree this daemon runs from: the judge is never shown the judged Task's own copy
-  sc.trustedSkills = loadTrustedSkills(join(findRepoRoot(import.meta.dir), SKILL_SOURCE));
+  // the skills a request can name (the kit's fixed ones and samples), read now from the tree this daemon runs from: the judge is never shown the judged Task's own copy
+  const root = findRepoRoot(import.meta.dir);
+  sc.trustedSkills = new Map([...loadTrustedSkills(join(root, SKILL_SAMPLE_SOURCE)), ...loadTrustedSkills(join(root, SKILL_SOURCE))]);
   sc.rubricSeqNext = 0;
   sc.rubricSeq = new Map<string, number>();
   sc.tasks.onTurnEnd((taskId, t, turn) => {

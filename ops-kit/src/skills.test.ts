@@ -1,4 +1,4 @@
-// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/processes/ ops-kit/template/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md .claude/skills/repo-rules/testing.md .github/ISSUE_TEMPLATE/task.yml
+// test-reads: ops-kit/bin/ ops-kit/skills/ ops-kit/skill-samples/ ops-kit/processes/ ops-kit/template/ ops-kit/src/cli.ts ops-kit/src/idle-run.ts docs/design/skill-sync.md .claude/skills/repo-rules/testing.md .github/ISSUE_TEMPLATE/task.yml .github/ISSUE_TEMPLATE/pbi.yml
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { ANSWER_ON_RECORD } from "./ask-line.ts";
 import { checkConditions, CONDITION_KEYS, parseConditions, renderConditions, unmarkedConditions } from "./conditions.ts";
+import { criteriaRows } from "./pbi-confirm.ts";
 import { REVIEW_RULES, REVIEWER_ISOLATION, REVIEWER_NOTE, reviewPrompt } from "./review-note.ts";
 import { TRIAGE_HEADING } from "./review-material.ts";
 import { DOC_RULES, docViolations } from "./runner-docs.ts";
@@ -17,14 +18,18 @@ import { DOC_RULES, docViolations } from "./runner-docs.ts";
  * unless it adds its own list.
  */
 const skills = join(import.meta.dir, "../skills");
+const samples = join(import.meta.dir, "../skill-samples");
+/** Every skill the kit ships, the fixed ones and the samples: name → folder. A check of "every skill" reads this. */
+const shipped = new Map([skills, samples].flatMap((root) => readdirSync(root).map((name) => [name, join(root, name)] as const)));
+const skillPath = (name: string) => join(shipped.get(name)!, "SKILL.md");
 const REPOSITORY_SPECIFIC = /bun test|bun run|packages\/|apps\/|\bsb\/|feedback-assets|projects\/\d+/; // repository names: owner's private/private-words.test.ts (requires its own list in a public copy or fork)
 
 test("skills: the shared skills carry no command or path of one repository", () => {
-  const names = readdirSync(skills);
-  expect(names.length).toBe(10);
+  expect([readdirSync(skills).length, readdirSync(samples).length]).toEqual([8, 2]);
+  const names = [...shipped.keys()];
   const hits: string[] = [];
   for (const name of names) {
-    readFileSync(join(skills, name, "SKILL.md"), "utf8")
+    readFileSync(skillPath(name), "utf8")
       .split("\n")
       .forEach((line, i) => {
         // the one command a reviewer may run is the kit's own (`HOW_IT_RUNS` in review-note.ts, the app's review job), not this repository's
@@ -49,7 +54,7 @@ test("skills: what must not be written to an Issue is said once, in issue-workfl
 
 test("skills: scan-issues runs through the kit's command in every repository, not an entry", () => {
   const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
-  for (const name of readdirSync(skills)) expect({ name, skips: read(name).includes("入口が無い") }).toEqual({ name, skips: false });
+  for (const name of shipped.keys()) expect({ name, skips: readFileSync(skillPath(name), "utf8").includes("入口が無い") }).toEqual({ name, skips: false });
   const rules = read("issue-workflow");
   const owned = rules.slice(rules.indexOf("## 使う側のリポジトリが持つもの"), rules.indexOf("\n## ", rules.indexOf("## 使う側のリポジトリが持つもの") + 1));
   expect(owned).toContain("`ops-kit <command>`");
@@ -367,7 +372,7 @@ test("skills: condition markers in every skill and process definition render for
   const processes = join(import.meta.dir, "../processes");
   const kit = join(import.meta.dir, "..");
   // a skill's frontmatter keeps one name and one description on every side of a block
-  const ofSkills = readdirSync(skills).flatMap((n) => checkConditions(readFileSync(join(skills, n, "SKILL.md"), "utf8"), relative(kit, join(skills, n, "SKILL.md")), ["name", "description"]));
+  const ofSkills = [...shipped.keys()].flatMap((n) => checkConditions(readFileSync(skillPath(n), "utf8"), relative(kit, skillPath(n)), ["name", "description"]));
   const ofProcesses = readdirSync(processes).filter((n) => n.endsWith(".md")).flatMap((n) => checkConditions(readFileSync(join(processes, n), "utf8"), relative(kit, join(processes, n))));
   expect([...ofSkills, ...ofProcesses]).toEqual([]);
 });
@@ -642,7 +647,7 @@ test("skills: the review clones are removed by their own path, and a cut session
 });
 
 test("skills: public-release-gate runs both runners apart with the seeds, the default models and the three-way triage", () => {
-  const text = readFileSync(join(skills, "public-release-gate", "SKILL.md"), "utf8");
+  const text = readFileSync(skillPath("public-release-gate"), "utf8");
   const seeds = text.slice(text.indexOf("## 観点の種"), text.indexOf("## 指示"));
   for (const seed of ["鍵と認証の値", "個人情報", "ライセンスと NOTICE", "各ランナーと LLM 提供者の規約", "商標と名前", "依存のライセンス", "録画 fixture とテストデータ", "内部のホスト名・URL・クラウドの ID", "secrets を使う workflow", "コンテナ像と配布物", "Issue 番号の参照", "既定の設定の安全性", "同期のコミットの本文", "検査済みでも見る", "Git で管理するファイルか", "外部への通信", "検査の一覧そのもの", "運用の記録と発言の転載", "配布経路の固定", "公開側で自動で動く投稿", "製品の表示の正確さ", "伏せ字の痕跡", "隠れた内容", "ブラウザに残るデータ", "公開側の CI が確かめる範囲", "Actions のログの公開", "ホストの安全姿勢の開示", "コードに埋め込んだプロンプト", "第三者について公に述べる値", "利用者の会話・履歴の取り込みと保管", "実行可能な成果物の通信", "通知による二次開示", "バックアップの保持と削除", "移行・バックアップの完全性", "書き出すデータの境界", "二次処理と提供者間のデータ共有", "他アプリのデータの不可逆な削除", "利用者側に残る識別子", "ブラウザへの HTML 注入", "サーバーログのデータ保持", "利用者間の記憶の分離", "決済・認証の検証の完全性", "破壊的な後片付け", "公開時に読者のマシンで実行される設定", "依存取得先の乗っ取り・認証情報の混入"]) expect({ seed, listed: seeds.includes(`| ${seed} |`) }).toEqual({ seed, listed: true });
   expect(seeds).toContain("### 追記の記録");
@@ -660,12 +665,12 @@ test("skills: the backlog is read and written only through ops-kit backlog", () 
   const ALLOWED: { file: string; has: string }[] = [
     { file: "skills/issue-workflow/SKILL.md", has: "Project 全件を読み" }, // the warning itself
     { file: "skills/issue-workflow/SKILL.md", has: "gh api user --silent" }, // telling a network limit from an expired login
-    { file: "skills/public-release-gate/SKILL.md", has: "gh issue list --state all --limit 1000" }, // the check before going public
+    { file: "skill-samples/public-release-gate/SKILL.md", has: "gh issue list --state all --limit 1000" }, // the check before going public
     { file: "skills/pbi-complete/SKILL.md", has: "gh issue close <URL>" }, // an Issue on the public copy, which the app does not sync
   ];
   const kit = join(import.meta.dir, "..");
   const files = [
-    ...readdirSync(skills).map((name) => `skills/${name}/SKILL.md`),
+    ...[...shipped.keys()].map((name) => relative(join(import.meta.dir, ".."), skillPath(name))),
     ...(readdirSync(join(kit, "template"), { recursive: true, withFileTypes: true }) as Dirent[])
       .filter((entry) => entry.isFile())
       .map((entry) => relative(kit, join(entry.parentPath, entry.name))),
@@ -804,6 +809,40 @@ test("skills: the design-document rule is defined once, in issue-workflow, and t
   // the public copy replaces the repository's Issue forms with the kit's own set, so its task.yml is checked only where it exists
   const repoTask = join(kitRoot, "../.github/ISSUE_TEMPLATE/task.yml");
   if (existsSync(repoTask)) expect(readFileSync(repoTask, "utf8")).toContain(dodRule);
+});
+
+test("skills: a provisional pass value is defined once, in issue-workflow, with its grounds and what an unmet one does; request-to-backlog and the PBI forms point there", () => {
+  const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
+  const definition = "効果の見込みから置いた合格の値（利用者の決定・仕様・外部の上限のどれからも来ない数）";
+  expect(readdirSync(skills).filter((name) => read(name).includes(definition))).toEqual(["issue-workflow"]);
+  const rules = read("issue-workflow");
+  expect(rules).toContain("仮の値（変更前と比べる条件の数や、実測から置いた上限も当たる）");
+  expect(rules).toContain("`合格（仮）: <値>。根拠: <変更前の値とばらつき、届かないと何が失われるか>`");
+  expect(rules).toContain("根拠を書けない値（変更前の値が測れない、ばらつきが目標の幅より大きい）は合否に使わず、前後の表を書く観測の行と、表を見て続けるか閉じるかを決める利用者確認の行にする");
+  const unmet = rules.split("\n").find((line) => line.startsWith("**確認中の行を確かめる者と、満たさなかったとき**")) ?? "";
+  for (const sentence of [
+    "印が無くても、効果の見込みの値で根拠が行にも決定ログにも無いものを含む",
+    "直す Task を切る前に記録を読んで、原因を次の順に当てて 1 つに分ける: 「値か数え方が合っていない」",
+    "数えているものが行の狙いと違う、行が引く変更前の値が同じ数え方の実測と合わない、または値の振れの中に合格の値があって測り直すと合否が入れ替わる",
+    "「狙いは届いている」（行が狙った原因は減り、未達の分はその外）、「直しが残る」（どちらでもなく、入れた変更が効いていないか漏れがある）",
+    "直す Task を切るのは直しが残るときだけ",
+    "分析を添えた `## 判断待ち`（選択肢「直す」「条件を直す」「効果を認めて閉じる」、`**進め方**: 止めて待つ`、ラベル `needs-decision`）を PBI に出し",
+    "値と数え方を変えるのは回答の後だけ",
+    "聞き直さずに回答のとおりにする: 「直す」は直す Task を切り（閉じる前の確認が起票した Task があればそれを進め）、Status を `In progress` にする",
+    "「条件を直す」は行の値か数え方を直し、直した行で確かめ直す",
+    "「効果を認めて閉じる」は、行の `（マージの後: …）` を外して `（利用者確認: 回答で確かめる #<この PBI> — 効果を認めて閉じる）` を付け",
+  ]) expect(unmet).toContain(sentence);
+  // the form the accepted line takes is one no later check reads again: neither the confirmation before closing nor the post-merge pass
+  const mark = /（利用者確認: 回答で確かめる #<この PBI> — 効果を認めて閉じる）/.exec(unmet)?.[0].replace("<この PBI>", "12") ?? "";
+  const [accepted] = criteriaRows(`## 到達点 / 受け入れ条件\n- [x] 1. 減る（検証: 集計）${mark} — 利用者確認: 判断待ち #12 の回答`);
+  expect(accepted).toMatchObject({ checked: true, answer: true, post: false, target: false });
+  expect(read("request-to-backlog")).toContain("「仮の値」");
+  const kitRoot = join(import.meta.dir, "..");
+  const pointer = "`合格（仮）: <値>。根拠: <変更前の値とばらつき、届かないと何が失われるか>` と書く（`issue-workflow` の「仮の値」）";
+  expect(readFileSync(join(kitRoot, "template/.github/ISSUE_TEMPLATE/pbi.yml"), "utf8")).toContain(pointer);
+  // the public copy has the kit's own Issue forms, so the repository's is checked only where it exists
+  const repoPbi = join(kitRoot, "../.github/ISSUE_TEMPLATE/pbi.yml");
+  if (existsSync(repoPbi)) expect(readFileSync(repoPbi, "utf8")).toContain(pointer);
 });
 
 test("skills: task-to-pr: an added test is seen red by breaking the implementation once, and the PR names the break", () => {
@@ -994,9 +1033,9 @@ test("task-to-pr / pbi-complete: a failure that also fails on the base goes to a
 });
 
 test("skills: doc-to-slides keeps the user's rules and its template keeps the phone reading mode, notes and print", () => {
-  const text = readFileSync(join(skills, "doc-to-slides", "SKILL.md"), "utf8");
+  const text = readFileSync(skillPath("doc-to-slides"), "utf8");
   for (const word of ["**構成**", "**余計なことを書かない**", "**文章量**", "**決めていないことを決めない**", "**スマホで見られる**", "**資料側の決まりを当てる**", "template.html", "?read=1", "1280x720"]) expect({ word, says: text.includes(word) }).toEqual({ word, says: true });
-  const html = readFileSync(join(skills, "doc-to-slides", "template.html"), "utf8");
+  const html = readFileSync(join(samples, "doc-to-slides", "template.html"), "utf8");
   for (const part of ["#deck{width:1280px;height:720px;position:relative;transform-origin:center center;flex:none}", "body.read .slide{", "q.has('read')", "data-notes=", "requestFullscreen", "touchend", "@media print", "break-after:page", "beforeprint"]) expect({ part, has: html.includes(part) }).toEqual({ part, has: true });
   expect(html).toContain("#hud,#bar,#notes,#help,#mode{display:none!important}"); // the mode button does not print
   expect(html).not.toContain("localStorage"); // the mode follows the screen or ?read=, not a value saved by an earlier deck
@@ -1025,15 +1064,15 @@ function inventory(): Array<{ keys: string[]; file: string; phrase: string; side
     return { keys: code(cells[0]!).split("+"), file: code(cells[1]!), phrase: code(cells[2]!), side: code(cells[3]!).split("+"), decision: cells[4]! };
   });
 }
-const skillFile = (name: string) => `ops-kit/skills/${name}/SKILL.md`;
+const skillFile = (name: string) => relative(join(import.meta.dir, "../.."), skillPath(name));
 
 test("skills: every row of the conditional text inventory opens with grep", () => {
   const repo = join(import.meta.dir, "../..");
   const rows = inventory();
   expect(rows.length).toBeGreaterThan(50);
   // every skill with a mark has rows, and every decision is one of the two
-  for (const name of readdirSync(skills)) {
-    const marked = readFileSync(join(skills, name, "SKILL.md"), "utf8").includes("<!-- when ");
+  for (const name of shipped.keys()) {
+    const marked = readFileSync(skillPath(name), "utf8").includes("<!-- when ");
     expect({ name, listed: !marked || rows.some((r) => r.file === skillFile(name) && r.decision === "split") }).toEqual({ name, listed: true });
   }
   for (const r of rows) {
@@ -1045,8 +1084,8 @@ test("skills: every row of the conditional text inventory opens with grep", () =
 test("skills: a conditional phrase outside a when block is in the inventory", () => {
   const keep = inventory().filter((r) => r.decision === "keep");
   const missing: string[] = [];
-  for (const name of readdirSync(skills)) {
-    for (const hit of unmarkedConditions(readFileSync(join(skills, name, "SKILL.md"), "utf8"), skillFile(name))) {
+  for (const name of shipped.keys()) {
+    for (const hit of unmarkedConditions(readFileSync(skillPath(name), "utf8"), skillFile(name))) {
       if (!keep.some((r) => r.file === skillFile(name) && hit.text.includes(r.phrase))) missing.push(`${skillFile(name)}:${hit.line} [${hit.key}] ${hit.text.trim().slice(0, 60)}`);
     }
   }
@@ -1071,7 +1110,7 @@ test("skills: every split row of the inventory sits inside a when block", () => 
 
 // ---- one way to say an operation (runner-docs.ts): the kit's half; a repository checks its own CLAUDE.md with the same rules
 
-const skillTexts = () => readdirSync(skills).map((name) => ({ name, path: `${name}/SKILL.md`, text: readFileSync(join(skills, name, "SKILL.md"), "utf8") }));
+const skillTexts = () => [...shipped.keys()].map((name) => ({ name, path: `${name}/SKILL.md`, text: readFileSync(skillPath(name), "utf8") }));
 
 test("skills: no skill says the other side of an operation that is decided (working directory, who posts a review, attribution, asking, waiting, telling a Task)", () => {
   expect(skillTexts().flatMap((s) => docViolations(s.text, s.path))).toEqual([]);
@@ -1135,7 +1174,7 @@ test("skills: asking — no skill says the question tool does not reach a Task, 
 
 test("skills: waiting — a line that waits with run_in_background or a sleep loop says it is outside the app's Task or names why it runs directly", () => {
   for (const s of skillTexts()) expect(docViolations(s.text, s.path).filter((v) => v.includes(": waiting — "))).toEqual([]);
-  const gate = readFileSync(join(skills, "public-release-gate", "SKILL.md"), "utf8").split("\n").find((l) => l.includes("`run_in_background`"))!;
+  const gate = readFileSync(skillPath("public-release-gate"), "utf8").split("\n").find((l) => l.includes("`run_in_background`"))!;
   expect(gate).toContain("ゲートは `ops-kit job` の仕事の種類に無いので");
   expect(gate).toContain("直接回す");
 });
@@ -1322,7 +1361,7 @@ test("review-triage-and-merge and cross-runner-review: same head — a repositor
 });
 
 test("skills: the owner's own rules, the tool-read labels and the stop conditions the trim once cut are still in the skills", () => {
-  const read = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
+  const read = (name: string) => readFileSync(skillPath(name), "utf8");
   const has = (name: string, words: string[]) => words.map((word) => ({ name, word, says: read(name).includes(word) }));
   const wanted = [
     ...has("request-to-backlog", ["自動か手動かが書かれていない要望は、自動の側に読む**（利用者の方針: 開発を自動化できるところは自動化する）", "同じ矛盾で `## 判断待ち` を出し直さない"]),
