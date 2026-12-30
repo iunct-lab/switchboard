@@ -111,7 +111,7 @@ export const AgentEvent = z.discriminatedUnion("t", [
    */
   z.object({
     t: z.literal("conduct.result"),
-    op: z.enum(["answer", "request", "start", "send"]).nullable(),
+    op: z.enum(["answer", "request", "stage", "start", "send"]).nullable(),
     ok: z.boolean(),
     text: z.string(),
     workspaceId: z.string().optional(),

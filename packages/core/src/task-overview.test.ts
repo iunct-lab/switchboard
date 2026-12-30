@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AgentEvent, BacklogIssueDetail, EventEnvelope, Task } from "@switchboard/protocol";
 import { backlogOf, overviewOf } from "./task-overview.ts";
 
-const task = (over: Partial<Task> = {}): Task => ({ id: "t1", status: "done", runner: "claude", model: "opus", stage: null, ...over }) as unknown as Task;
+const task = (over: Partial<Task> = {}): Task => ({ id: "t1", status: "done", runner: "claude", model: "opus", stage: null, title: "t", ...over }) as unknown as Task;
 let seq = 0;
 const at = (ts: number, ev: AgentEvent): EventEnvelope => ({ taskId: "t1", seq: ++seq, ts, ev });
 const user = (ts: number, text: string) => at(ts, { t: "message.delta", role: "user", text });
@@ -43,10 +43,21 @@ describe("Issue に紐づかない Task", () => {
   test("最初の依頼の頭（300 字まで）が出て、Backlog は無く、保存値が無いとは言わない", () => {
     const o = overviewOf(task(), [user(1, `${"い".repeat(400)}\n2 行目`), end(2)], null);
     expect(o.what.firstRequest).toBe(`${"い".repeat(300)}…`);
-    expect(o.what).toMatchObject({ backlog: null, backlogMissing: false, stage: null, runner: "claude", model: "opus" });
+    expect(o.what).toMatchObject({ backlog: null, backlogMissing: false, kind: null, runner: "claude", model: "opus" });
   });
   test("Issue に紐づく Task の保存値が無いときは backlogMissing", () => {
-    expect(overviewOf(task({ stage: { issue: 7133, action: "complete" } }), [user(1, "x")], null).what).toMatchObject({ backlog: null, backlogMissing: true, stage: "#7133 complete" });
+    expect(overviewOf(task({ stage: { issue: 7133, action: "complete" } }), [user(1, "x")], null).what).toMatchObject({ backlog: null, backlogMissing: true, kind: { kind: "stage", issue: 7133, action: "complete" } });
+  });
+});
+
+describe("何の Task か（kind）", () => {
+  const kind = (t: Task, reason: string | null, stored = false) => overviewOf(t, [user(1, "x")], stored ? backlogOf(issue(), [], []) : null, {}, null, reason).what.kind;
+  test("工程の記録 → stage、番号の Issue が写しにある → about、指揮の start → plain、ほかは null", () => {
+    expect(kind(task({ stage: { issue: 7131, action: "check" } }), "conductor", true)).toEqual({ kind: "stage", issue: 7131, action: "check" });
+    expect(kind(task({ title: "#7131 見直す" }), "conductor start", true)).toEqual({ kind: "about", issue: 7131 });
+    expect(kind(task(), "conductor start")).toEqual({ kind: "plain" });
+    expect(kind(task(), "schedule s1")).toBeNull();
+    expect(kind(task(), null)).toBeNull();
   });
 });
 

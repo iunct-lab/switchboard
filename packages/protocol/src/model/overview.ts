@@ -2,6 +2,7 @@ import { z } from "zod";
 import { RunnerId } from "../events.ts";
 import { WaitKind } from "./waits.ts";
 import { JobKind, JobStatus } from "./job.ts";
+import { BacklogAction } from "./shared.ts";
 
 /** One child Task of the Issue a Task runs, with the stored pull requests that name it and when this Task's record first and last named it. */
 export const OverviewChild = z.object({
@@ -100,11 +101,23 @@ export type ChainStep = z.infer<typeof ChainStep>;
 export const WaitChain = z.object({ /** What the way starts from: the Task's own wait, or the wait of the PBI the Task ran (it is the newest stage Task and has ended). */ from: z.enum(["task", "pbi"]).default("task"), key: z.string(), steps: z.array(ChainStep) });
 export type WaitChain = z.infer<typeof WaitChain>;
 
+/**
+ * What a Task is to the development flow: a stage of the Issue `issue`, a request about it that is no stage, or a request
+ * of no stage and no Issue from the conductor's conversation.
+ */
+export const OverviewKind = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("stage"), issue: z.number().int(), action: BacklogAction }),
+  z.object({ kind: z.literal("about"), issue: z.number().int() }),
+  z.object({ kind: z.literal("plain") }),
+]);
+export type OverviewKind = z.infer<typeof OverviewKind>;
+
 /** `GET /api/tasks/:id/overview`: the Task's situation, built from its whole record each time it is asked for. */
 export const TaskOverview = z.object({
   what: z.object({
     firstRequest: z.string(),
-    stage: z.string().nullable(),
+    /** null = none of the three (nothing is said). */
+    kind: OverviewKind.nullable(),
     runner: RunnerId,
     model: z.string().nullable(),
     backlog: OverviewBacklog.nullable(),

@@ -10,7 +10,7 @@ It remembers through the app's records, not through its context. Each turn is gi
 
 ## The app carries out the operations
 
-The conductor runs in the runner's read-only mode, in an empty folder of its own. To answer a question, file a request, start a Task or tell a Task, it writes a `switchboard-conduct` fence in its reply, and the app carries the fence out after the turn. The same path works with every runner that has a read-only mode, and the app can check each operation before it happens: the turn started from a message the person sent from the screen, the question is open and may be answered by words, and the operation grants nothing. The result is written into the conversation by the app, so what was done does not rest on what the model says it did.
+The conductor runs in the runner's read-only mode, in an empty folder of its own. To answer a question, file a request, start a stage or a Task, or tell a Task, it writes a `switchboard-conduct` fence in its reply, and the app carries the fence out after the turn. The same path works with every runner that has a read-only mode, and the app can check each operation before it happens: the turn started from a message the person sent from the screen, the question is open and may be answered by words, and the operation grants nothing. The result is written into the conversation by the app, so what was done does not rest on what the model says it did.
 
 Read-only is the runner's mode, not a sandbox. What the runner runs without asking is the runner's decision (it has run a `curl` that only reads the app's own API), and the app denies every ask it makes.
 
@@ -19,6 +19,14 @@ Read-only is the runner's mode, not a sandbox. What the runner runs without aski
 The person pastes the id of a Task or of a session and expects the conductor to know which Task it is. The app looks it up and writes the Task into the state; the conductor is given no command to look it up with. What a runner runs without asking differs between the read-only modes of the runners, so a command would work with some and not with others, and every question would take one more round trip.
 
 What is told may go to a finished Task. The Task a person names is usually one that has finished, and a reply typed on its screen goes on with its conversation, so the conductor's words do the same. They carry the mark of words that are not the person's there too: they answer none of its stops and permit nothing.
+
+## Work on a PBI starts as a stage
+
+A request to take a PBI or a request further, to check it or to close it starts the stage the Backlog row's button would start, through the same checks. A Task started from the conductor's text alone does the work outside the flow: nothing has it record what it did on the Issue, and nothing keeps a second Task from the same Issue.
+
+The conductor names what the person wants done (go on, check, close), not the stage. The app picks the stage from where the item is, with the table the button uses, so a stage the model reads wrong starts no other stage. An item in progress is taken further by its implementation.
+
+A Task of no stage stays possible, for an investigation or a review. One about a PBI or a request is tied to it by `#<number> ` at the head of its title, which the cost and Task counts already read.
 
 ## Words do not permit a merge
 

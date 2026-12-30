@@ -7,6 +7,8 @@
  * refusal is said under the box; the cards are not drawn until the band is pressed; the input switches to the form that
  * starts a Task directly, with the same words; and at 390px nothing runs off the side, the band is one line and the box
  * stands above the lower bands. Ten PBIs that ended are one closed line, opened to all ten in the order they ended.
+ * A request about a PBI, a request of no stage and a stage of the PBI each say which they are on the result line and at
+ * the head of their 状況 tab, with the PBI's content for the first and the last; a refused stage links the Task at work.
  * SHOTS=<dir> saves the screens. `--db <copy>` (`scripts/db-copy.ts`) runs the scene of the ended PBIs alone, on the last ten
  * of that database: it is copied again and read by a daemon that decides and sends nothing.
  */
@@ -27,6 +29,7 @@ const shots = process.env.SHOTS;
 const { values: args } = parseArgs({ options: { db: { type: "string" } } });
 if (args.db && !existsSync(args.db)) throw new Error(`no such copy: ${args.db}`);
 let workspaceId = "";
+let aboutPbi = 0;
 let starts = 0;
 let turns = 0;
 const conductorReply = (message: string): AgentEvent[] => {
@@ -34,6 +37,9 @@ const conductorReply = (message: string): AgentEvent[] => {
   // many small pieces: the page of the latest 200 events does not reach the message before them
   if (message.includes("長い返答")) return Array.from({ length: 230 }, (_, i) => say(i === 0 ? "長い返答です。\n" : "。"));
   const op = (body: object) => "```switchboard-conduct\n" + JSON.stringify(body) + "\n```\n";
+  if (message.includes("見直して")) return [say(`見直しを頼みます。\n${op({ op: "start", workspaceId, issue: aboutPbi, text: "全体像の文書を見直す" })}`)];
+  if (message.includes("調べて")) return [say(`調べます。\n${op({ op: "start", workspaceId, text: "費用が二重に数えられていないか調べる" })}`)];
+  if (message.includes("進めて")) return [say(`進めます。\n${op({ op: "stage", workspaceId, issue: aboutPbi, do: "advance", text: "PBI を進める" })}`)];
   return [say(`受け取りました。workspace demo で Task を始めます。\n${op({ op: "start", workspaceId, text: "体重のグラフに目標の線を引く" })}${op({ op: "send", taskId: "tk_none", text: "x" })}`)];
 };
 const adapter: RunnerAdapter = {
@@ -50,6 +56,8 @@ const adapter: RunnerAdapter = {
       emit({ t: "session.start", runner: "claude", runnerSessionId: opts.resumeSessionId ?? `s-${id}`, cwd: opts.cwd });
       emit({ t: "message.delta", role: "user", text: opts.prompt });
       emit({ t: "quota", runner: "claude", windows: { five_hour: { utilization: 0.87, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } });
+      // a stage Task told to stay at work: its turn does not end
+      if (opts.cwd !== join(home, "conductor") && opts.prompt.includes("そのまま実行中にして")) return;
       if (opts.prompt === "ask") return void emit({ t: "permission.ask", id: "p1", kind: "write", tool: "Write", input: { file_path: "src/a.ts" }, detail: "write src/a.ts" });
       for (const ev of opts.cwd === join(home, "conductor") ? conductorReply(opts.prompt.split("利用者の今回のメッセージ:").at(-1)!) : [{ t: "message.delta", role: "assistant", text: "ok" } as AgentEvent]) emit(ev);
       emit({ t: "session.end", status: "ok", summary: "ok" });
@@ -369,6 +377,59 @@ try {
   await until(async () => (await mine()).every((a) => a.id !== first), "(f) the reply answered");
 
   const reported = await ended();
+
+  // (i) which PBI and stage a Task is: the result line, and the head of its 状況 tab
+  const make = (title: string, body: string, type: string, parent?: number) => post<{ number: number }>("/api/backlog", { workspaceId, title, body, labels: [`type:${type}`], ...(parent ? { parent } : {}) });
+  aboutPbi = (await make("PBI: 全体像の文書が今の形と合う", "## ユーザーストーリー\n\n利用者として、全体像の文書を読んで今の形を知りたい。\n\n## 到達点 / 受け入れ条件\n\n- [x] 1. 図が今の構成と合う（検証: 画面を見る）\n- [ ] 2. 古い名前が残っていない（検証: grep）\n", "pbi")).number;
+  await make("Task: 図を描き直す", "## やること\n図を描き直す", "task", aboutPbi);
+  await size(1280, 900, false);
+  await call("Page.navigate", { url: `${base}/` });
+  const results = () => evaluate<Array<{ text: string; ok: boolean; link: boolean; linkHeight: number }>>(`[...document.querySelectorAll('.conductor .conduct-result')].map((n) => { const b = [...n.querySelectorAll('button')].find((x) => x.textContent === 'Task を開く');
+    return { text: n.firstElementChild.textContent.trim(), ok: n.classList.contains('ok'), link: !!b, linkHeight: b?.getBoundingClientRect().height ?? 0 }; })`);
+  const asked = async (words: string, expected: string) => {
+    await write(words);
+    return until(async () => (await results()).find((r) => r.text.includes(expected)), `(i) ${expected}`);
+  };
+  const lines = {
+    about: `PBI #${aboutPbi} についての Task を始めました（工程ではない）`,
+    plain: "工程に当たらない Task を始めました",
+    stage: `#${aboutPbi} の工程「`,
+    refused: `#${aboutPbi} の工程は始めていません`,
+  };
+  for (const [words, line] of [["全体像の文書を見直して", lines.about], ["費用を調べて", lines.plain], ["その PBI を進めて。そのまま実行中にして", lines.stage], ["もう一度進めて", lines.refused]] as const) {
+    const r = await asked(words, line);
+    assert(r.link && r.ok === (line !== lines.refused), `(i) ${words} ${JSON.stringify(r)}`);
+  }
+  const wide = () => evaluate<number>(`(() => { const main = document.querySelector('.main'); return Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth); })()`);
+  const head = () => evaluate<{ line: string; aim: string; children: number; criteria: number; link: number } | null>(`(() => { const card = document.querySelector('.overview:not([hidden]) .ov-card'); if (!card) return null; const k = card.querySelector('.ov-kind');
+    return { line: k?.textContent ?? '', aim: card.querySelector('.ov-aim').textContent, children: card.querySelectorAll('.ov-child').length, criteria: card.querySelectorAll('.ov-crit').length, link: k?.querySelector('a')?.getBoundingClientRect().height ?? 0 }; })()`);
+  for (const [name, width, height, mobile] of [["pc", 1280, 900, false], ["phone", 390, 844, true]] as const) {
+    await size(width, height, mobile);
+    for (const [kind, line, expected] of [
+      ["about", lines.about, `PBI #${aboutPbi} についての頼み（工程ではない）`],
+      ["plain", lines.plain, "工程に当たらない頼み（指揮の会話から）"],
+      ["stage", lines.stage, `PBI #${aboutPbi} の工程: `],
+      ["refused", lines.refused, `PBI #${aboutPbi} の工程: `],
+    ] as const) {
+      await call("Page.navigate", { url: `${base}/` });
+      // the newest of them: an earlier scene started a Task of no stage too
+      const row = `[...document.querySelectorAll('.conductor .conduct-result')].findLast((n) => n.textContent.includes(${JSON.stringify(line)}))`;
+      await until(() => evaluate(`!!${row}`), `(i) ${name} ${kind} row`);
+      await evaluate(`${row}.scrollIntoView({ block: 'center' })`);
+      assert((await wide()) <= 0 && (!mobile || (await results()).every((r) => !r.link || r.linkHeight >= 44)), `(i) ${name} ${kind} result layout`);
+      if (kind === "about" || kind === "refused") await shot(`${name}-result-${kind}`);
+      await click(`[...${row}.querySelectorAll('button')].find((x) => x.textContent === 'Task を開く')`, `(i) ${name} ${kind} open`);
+      // the Task's screen picks its first tab once its record is read: the press comes after
+      await until(() => evaluate(`document.querySelector('.main.task .transcript')?.textContent?.includes('そのまま') || document.querySelector('.main.task .transcript')?.textContent?.includes('利用者の発言')`), `(i) ${name} ${kind} the Task`);
+      await click(`[...document.querySelectorAll('.task .task-tabs button')].find((x) => x.textContent === '状況')`, `(i) ${name} ${kind} 状況`);
+      const h = await until(async () => { const s = await head(); return s?.line.startsWith(expected) ? s : null; }, `(i) ${name} ${kind} line`);
+      if (kind === "plain") assert(h.children === 0 && h.criteria === 0 && h.aim.includes("費用が二重に"), `(i) ${name} plain ${JSON.stringify(h)}`);
+      else assert(h.aim.includes("全体像の文書を読んで今の形を知りたい") && h.children === 1 && h.criteria === 2 && (!mobile || h.link >= 44), `(i) ${name} ${kind} ${JSON.stringify(h)}`);
+      assert((await wide()) <= 0, `(i) ${name} ${kind} runs off the side`);
+      if (kind !== "refused") await shot(`${name}-overview-${kind}`);
+    }
+  }
+  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
 
   // (g) a refusal is said under the box, and the words stay
   Object.assign(adapter, { permissionModes: [{ value: "auto", label: "auto", description: "auto" }] });

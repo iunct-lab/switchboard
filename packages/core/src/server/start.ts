@@ -222,7 +222,7 @@ const alternatedDriveOf = (sc: Pick<ServerContext, "db">, ws: Workspace, item: B
 };
 
 /**
- * Starts one stage Task of an Issue: the button, backlog-next and the resume after an answer all come here, so
+ * Starts one stage Task of an Issue: the button, the conductor, backlog-next and the resume after an answer all come here, so
  * the same Issue never has two. A running / waiting one is answered instead of a second; a stage Task waiting for a
  * date or a promotion that the app itself sends its turn for is answered too, with what it awaits (`awaits`);
  * nothing awaits between that check and the Task's creation in startMetaTask, so a second start of the same Issue always finds the first one.
@@ -243,9 +243,11 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
    * such: the buttons leave it out, are never held and do not count as the last automatic start.
    */
   auto?: A;
+  /** The person's words to the conductor, put at the end of the prompt as what they said there. */
+  words?: string;
   extra?: Pick<Parameters<typeof sc.startMetaTask>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner">;
 }): Promise<{ task: Task } | { active: Task; awaits?: string[] } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)> => {
-  const { ws, item, action } = input;
+  const { ws, item, action, words } = input;
   // before the lease, so a held start takes nothing and gives nothing back
   if (input.auto) {
     const held = autoHeldOf(sc, ws, item, action);
@@ -309,8 +311,8 @@ export const startStage = async <A extends true | undefined = undefined>(sc: Pic
   const changes = changesInApp(ws, savedConfigFile(ws.id));
   if (action === "direct") return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDirectPrompt(item, { other, review: sc.settings().reviewRunner, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, runner }, def), process: def.id, processReason: input.processReason ?? "direct button", ...input.extra })));
   const { taskAgent, note } = taskModelParts(action === "complete" ? sc.completeTaskModelFor(input.extra?.runner) : null);
-  if (drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: drive.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, taskAgent, runner }, def), process: def.id, processReason: processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
-  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, taskAgent, runner }, def), process: def.id, processReason: processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
+  if (drive) return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildDrivePrompt(item, { task: drive.task, review: sc.settings().reviewRunner, other, local: ws.backlog === "switchboard", answer, words, taskAgent, runner }, def), process: def.id, processReason: processReason ?? "drive button", ...(note ? { note } : {}), ...input.extra })));
+  return orGiveBack(await granting(await sc.startMetaTask({ kind: action, ws, title: startTitle(item, action), stage, prompt: (runner) => buildStartPrompt(item, action, { review: sc.settings().reviewRunner, other, resume: input.resume, local: ws.backlog === "switchboard", localForge: changes.local, push: changes.push, answer, words, taskAgent, runner }, def), process: def.id, processReason: processReason ?? `backlog stage ${action}`, ...(note ? { note } : {}), ...input.extra })));
 };
 
 // the login GitHub refused (the import's failure kind): a stage is not started on it, a stored edit could not be sent either

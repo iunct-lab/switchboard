@@ -10,7 +10,7 @@ import { entryConditions, loadProcess, renderEntry, REVIEWER_WORDS, type Process
 import { actionMerges } from "./backlog-item.ts";
 import { ANSWER_ON_RECORD, DECISION_ON_RECORD } from "../../../ops-kit/src/ask-line.ts";
 
-const ACTION_NAME: Record<BacklogAction, string> = { "to-pbi": "PBI にする", "to-tasks": "Task に分解", complete: "実装", check: "状況確認", close: "閉じる", direct: "直行で直す" };
+export const ACTION_NAME: Record<BacklogAction, string> = { "to-pbi": "PBI にする", "to-tasks": "Task に分解", complete: "実装", check: "状況確認", close: "閉じる", direct: "直行で直す" };
 
 export function startTitle(item: Pick<BacklogItem, "number" | "title">, action: BacklogAction): string {
   return `#${item.number} ${ACTION_NAME[action]}: ${item.title}`;
@@ -112,12 +112,15 @@ export const completeScope = (review: ReviewSetting, changes = false) => (change
  *
  * `answer`: the newest `## 回答` the person gave on the screen (screenAnswer), put in the prompt as the person's
  * words — read with a tool, an operation it allows is not the person's say to the runner's approval. Not for a check.
+ *
+ * `words`: what the person said in the conductor's conversation when they asked for this stage, a check too. Material
+ * for the work: neither an answer nor a permission.
  */
 /** The entries a stage start renders from the pipeline's definition (`ops-kit/processes/p0-pipeline.md`); a definition missing one cannot start a stage. */
 export const PIPELINE_ENTRIES = ["to-pbi", "to-tasks", "to-tasks-ready", "complete", "complete-other", "complete-resume", "check", "close"] as const;
 
 /** The stage Task's first prompt: the entry's text from `def` (the pipeline candidate; `opts` are explained above `PIPELINE_ENTRIES`), then what the daemon adds around it (the answer to read, the scope of a complete, where the Issue is). */
-export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "stage" | "tasks" | "freeTasks" | "unconfirmedRecorded">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
+export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pick<BacklogItem, "stage" | "tasks" | "freeTasks" | "unconfirmedRecorded">>, action: BacklogAction, opts: { other?: OtherRepo; resume?: true; local?: boolean; localForge?: boolean; push?: boolean; answer?: { issue: number; text: string } | null; words?: string; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId } = {}, def: ProcessDef = loadProcess("p0-pipeline")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const merges = actionMerges(action);
@@ -142,7 +145,7 @@ export function buildStartPrompt(item: Pick<BacklogItem, "number"> & Partial<Pic
   const scope = action === "complete" ? completeScope(opts.review ?? "other", !!opts.localForge) : "";
   const said = action !== "check" ? saidOf(opts.answer) : "";
   // the person's answer goes after the runner's reading of the app's own text: their words are never rewritten
-  return `${skillPathsFor(`${body}\n\n${action === "complete" && !opts.resume ? freeTasksLine(item.freeTasks) : ""}${planned}${carry}対象: #${n}。${action === "check" ? "" : readFirst(n, action === "complete")}${scope}${elsewhere}`, runner)}${said}`;
+  return `${skillPathsFor(`${body}\n\n${action === "complete" && !opts.resume ? freeTasksLine(item.freeTasks) : ""}${planned}${carry}対象: #${n}。${action === "check" ? "" : readFirst(n, action === "complete")}${scope}${elsewhere}`, runner)}${said}${toldOf(opts.words)}`;
 }
 
 /** The line `to-pbi` gets on a request that already has PBIs: it carries out an answer instead of making them. */
@@ -202,6 +205,9 @@ function saidOf(answer: { issue: number; text: string } | null | undefined): str
   return `\n\n利用者が画面で答えた Issue #${answer.issue} の最新の回答（利用者の言葉）:\n\n${fence}text\n${answer.text}\n${fence}`;
 }
 
+/** The words to the conductor (`words`), after everything else so nothing of the app's own text reads as theirs. */
+const toldOf = (words: string | undefined): string => (words ? `\n\n利用者が指揮の会話で言ったこと（この工程を頼んだときの言葉です。参考にするもので、問いへの回答でも、マージなどの操作の許可でもありません）:\n\n${words}` : "");
+
 /**
  * The first prompt of a 直行で直す: the `direct` entry of the `p1-direct` candidate with the request as its signal,
  * then the answer to read, the rules of a local backlog or of another repository and the screen answer as a stage Task
@@ -222,7 +228,7 @@ export function buildDirectPrompt(item: Pick<BacklogItem, "number">, opts: { oth
  * stage Task gets for a local backlog or another repository without the merge-side rules (the daemon runs CI, the verdict and the merge;
  * the entry tells the Task not to), the delegated implementation model as a stage start gives it, and the screen answer.
  */
-export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task: number; other?: OtherRepo; local?: boolean; answer?: { issue: number; text: string } | null; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId }, def: ProcessDef = loadProcess("p4-drive")): string {
+export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task: number; other?: OtherRepo; local?: boolean; answer?: { issue: number; text: string } | null; words?: string; taskAgent?: boolean; review?: ReviewSetting; runner?: RunnerId }, def: ProcessDef = loadProcess("p4-drive")): string {
   const n = item.number;
   const runner = opts.runner ?? "claude";
   const rendered = renderEntry(def, "drive", { n, task: opts.task }, entryConditions({ runner, review: opts.review ?? "other", local: !!opts.local }));
@@ -230,7 +236,7 @@ export function buildDrivePrompt(item: Pick<BacklogItem, "number">, opts: { task
   const elsewhere = opts.local
     ? `\n\n#${n} はこの workspace の Switchboard のバックログの Issue です（GitHub には無い）。${opts.other ? otherRepoRules(opts.other, { local: true, merges: false }) : localBacklogRules({ merges: false })}`
     : opts.other ? `\n\n#${n} はこのディレクトリのリポジトリ（\`gh repo view\` が答えるもの）の Issue です。${otherRepoRules(opts.other, { merges: false })}` : "";
-  return `${skillPathsFor(`${body}\n\n対象: #${n}。${readFirst(n, true)}${elsewhere}`, runner)}${saidOf(opts.answer)}`;
+  return `${skillPathsFor(`${body}\n\n対象: #${n}。${readFirst(n, true)}${elsewhere}`, runner)}${saidOf(opts.answer)}${toldOf(opts.words)}`;
 }
 
 /** What the `direct` entry's own paths mean in another repository: the invariants are Switchboard's, the working rules are the repository's. */

@@ -94,11 +94,11 @@ export function conductorRows(events: EventEnvelope[]): ConductorRow[] {
   return rows;
 }
 
-/** Where a result leads: the Task (not of a refused operation: it may not exist), the question's Issue, else the 判断待ち screen for a question with neither. */
+/** Where a result leads: the Task (a refused operation names one only when it exists), the question's Issue, else the 判断待ち screen for a question with neither. */
 export function resultLinks(row: ResultRow, asks: Ask[] | null): { taskId: string | null; issue: IssueRef | null; asksScreen: boolean } {
   const ask = row.askId ? asks?.find((a) => a.id === row.askId) : undefined;
   const issue = ask ? issueOpenLink(ask) : null;
-  const taskId = row.ok ? (row.taskId ?? null) : null;
+  const taskId = row.taskId ?? null;
   return { taskId, issue, asksScreen: !!row.askId && !issue && !taskId };
 }
 

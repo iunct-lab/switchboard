@@ -78,6 +78,15 @@ export function TaskOverview(props: { task: Task; hidden: boolean }) {
         <>
           <section className="ov-card">
             <div className="ov-head"><h3>{t(m.ovWhat)}</h3><span className="ov-from record">{t(m.ovFromRecord)}</span></div>
+            {rows.what.kind && (
+              <p>
+                <span className="ov-kind">
+                  {rows.what.kind.before}
+                  {rows.what.kind.number !== null && <IssueLink workspaceId={props.task.workspaceId} number={rows.what.kind.number} url="" className="num">#{rows.what.kind.number}</IssueLink>}
+                  {rows.what.kind.after}
+                </span>
+              </p>
+            )}
             <p className="ov-aim">{rows.what.aim}</p>
             {rows.what.note && <p className="muted">{rows.what.note}</p>}
             {rows.what.storedAt && <p className="muted ov-stored">{rows.what.storedAt}</p>}

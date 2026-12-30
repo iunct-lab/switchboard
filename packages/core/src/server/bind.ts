@@ -13,6 +13,7 @@ import * as cliUpdate from "./cli-update.ts";
 import * as lease from "./lease.ts";
 import * as evals from "./evals.ts";
 import * as start from "./start.ts";
+import * as stageRequest from "./stage-request.ts";
 import * as queue from "./queue.ts";
 import * as asks from "./asks.ts";
 import * as releaseReview from "./release-review.ts";
@@ -51,6 +52,7 @@ export function bindFunctions(sc: ServerContextInit): void {
   bind(sc, lease);
   bind(sc, evals);
   bind(sc, start);
+  bind(sc, stageRequest);
   bind(sc, queue);
   bind(sc, asks);
   bind(sc, releaseReview);

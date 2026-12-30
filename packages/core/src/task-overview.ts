@@ -1,9 +1,10 @@
-import { isWorkingStatus, type BacklogIssueData, type EventEnvelope, type OverviewBacklog, type OverviewChild, type OverviewNotable, type OverviewTurn, type Task, type TaskOverview } from "@switchboard/protocol";
+import { isWorkingStatus, type BacklogIssueData, type EventEnvelope, type OverviewBacklog, type OverviewChild, type OverviewKind, type OverviewNotable, type OverviewTurn, type Task, type TaskOverview } from "@switchboard/protocol";
 import { aimOf, criteria } from "./backlog-item.ts";
 import { withoutMarker } from "./backlog-merge.ts";
 import { childNumbersOf, childPulls, issueRecord, shown, shownRecords, storedIssueHeads, waitingChildrenOf } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
 import { isAutomaticUserText } from "./evals.ts";
+import { issueOfTask } from "./interventions.ts";
 
 /**
  * The most lines the lists hold (the newest are kept), the longest a line and an acceptance criterion are, and the most
@@ -83,15 +84,17 @@ export function backlogOf(issue: { issue: Pick<BacklogIssueData, "number" | "bod
 }
 
 /**
- * The stored Backlog of the Issue a Task runs, read without GitHub. null = the Task runs no Issue, or none is stored
- * for it (not imported, or a workspace with no Backlog): `overviewOf` tells the two apart by `task.stage`.
+ * The stored Backlog of the Issue a Task runs or is about (`issueOfTask`), read without GitHub. null = the Task names no
+ * Issue, or none is stored for it (not imported, or a workspace with no Backlog): `overviewOf` says the value is missing
+ * only for a stage Task.
  */
 export function storedBacklogOf(db: Db, task: Task, events: EventEnvelope[]): OverviewBacklog | null {
-  if (!task.stage) return null;
+  const number = issueOfTask({ title: task.title, stageIssue: task.stage?.issue ?? null });
+  if (number === null) return null;
   const ws = task.workspaceId ? db.getWorkspace(task.workspaceId) : null;
   const source = ws ? db.getWorkspaceBacklogSource(ws.id) : null;
   // not `readStoredIssue`: it builds the comments, sync state and Project fields of the whole repository, which this does not show
-  const rec = source ? issueRecord(db, source, task.stage.issue) : null;
+  const rec = source ? issueRecord(db, source, number) : null;
   const value = rec && ((shown(rec) ?? rec.local ?? rec.remote) as BacklogIssueData | null);
   if (!ws || !source || !rec || !value) return null;
   const issue = { issue: value, fetchedAt: rec.fetchedAt };
@@ -110,8 +113,9 @@ export function storedBacklogOf(db: Db, task: Task, events: EventEnvelope[]): Ov
  * A Task's situation from its whole record: pure, nothing is stored. A turn ends at `session.end`; `notable` holds the
  * stops, refused approvals, errors, the person's words after the first turn and runs of 3 or more failed tools, in the
  * order they came. The lists keep the newest lines when they are over `caps`; the counts are of the whole record.
+ * `backlog` is what `storedBacklogOf` gave for this Task; `reason` is why its process was chosen (its provenance).
  */
-export function overviewOf(task: Task, events: EventEnvelope[], backlog: OverviewBacklog | null, limits: Partial<OverviewCaps> = {}, unread: { at: number; why: string } | null = null): TaskOverview {
+export function overviewOf(task: Task, events: EventEnvelope[], backlog: OverviewBacklog | null, limits: Partial<OverviewCaps> = {}, unread: { at: number; why: string } | null = null, reason: string | null = null): TaskOverview {
   const caps = { ...CAPS, ...limits };
   const notable: OverviewNotable[] = [];
   // `stops`: the turn's stops still open, by id, with their line (the newest last)
@@ -207,7 +211,7 @@ export function overviewOf(task: Task, events: EventEnvelope[], backlog: Overvie
   const first = events[0]?.ts ?? 0;
   const last = events.at(-1);
   return fit({
-    what: { firstRequest, stage: task.stage ? `#${task.stage.issue} ${task.stage.action}` : null, runner: task.runner, model: task.model, backlog, backlogMissing: task.stage !== null && backlog === null },
+    what: { firstRequest, kind: kindOf(task, backlog, reason), runner: task.runner, model: task.model, backlog, backlogMissing: task.stage !== null && backlog === null },
     now: isWorkingStatus(task.status) ? { turn: turns.at(-1)?.n ?? 0, lastTool, lastSaid: said ? { text: head(said.text, caps.lineChars), ts: said.ts } : null } : null,
     counts: { turns: turns.length, tools, toolFailures: failures, elapsedMs: last ? last.ts - first : 0, waitedMs: waited, stops, denials },
     notable: notable.slice(-caps.notable),
@@ -221,6 +225,13 @@ export function overviewOf(task: Task, events: EventEnvelope[], backlog: Overvie
     // the last turn only: the next message of the person starts a turn that begins after it
     stopUnread: unread && turns.length > 0 && unread.at >= turns.at(-1)!.startedAt ? unread : null,
   }, caps.bytes);
+}
+
+/** A Task of no stage has a Backlog only by the number at the head of its title. */
+function kindOf(task: Task, backlog: OverviewBacklog | null, reason: string | null): OverviewKind | null {
+  if (task.stage) return { kind: "stage", issue: task.stage.issue, action: task.stage.action };
+  if (backlog) return { kind: "about", issue: backlog.number };
+  return reason === "conductor start" ? { kind: "plain" } : null;
 }
 
 /** Drops the oldest lines of the longer list until the answer is within `bytes` (the lines are capped in characters, not bytes). */

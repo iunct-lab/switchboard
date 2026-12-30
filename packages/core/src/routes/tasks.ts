@@ -59,7 +59,7 @@ export function tasksRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "crea
     const now = Date.now();
     const needs = () => taskLane(t, stopMarks(sc.db, [t], now, waitMarkEnv(sc.settings().quotaAndResume.waitLimitMs))[t.id], now, dbPeers(sc.db)) === "needs";
     const holding = held && needs() ? { ...held, at: queue!.holdersAt! } : null;
-    return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events), {}, sc.db.stopUnread(t.id)), summary, jobs, holding, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: [...waitChains(t, facts), ...(hold ? pbiChains(t, hold, facts) : [])] };
+    return { ...overviewOf(t, events, storedBacklogOf(sc.db, t, events), {}, sc.db.stopUnread(t.id), sc.db.getTaskProvenance(t.id)?.processReason), summary, jobs, holding, sinceSummary: sc.db.toolCallsAfter(t.id, summary?.summary ? summary.seq : 0), chains: [...waitChains(t, facts), ...(hold ? pbiChains(t, hold, facts) : [])] };
   };
   /** The conductor's Task is not reached through the routes of a Task: its turns come from /api/conductor/send alone. */
   const ofConductor = (id: string): Response | null => (sc.db.getTask(id)?.origin === "conductor" ? sc.bad(CONDUCTOR_ONLY, 409) : null);
