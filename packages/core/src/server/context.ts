@@ -4,6 +4,7 @@ import type { ReleaseOrigin } from "../release-origin.ts";
 import type { ReleaseCheck } from "./promotion.ts";
 import type { ModelReader } from "../model-id.ts";
 import type { TaskModelUse } from "./start.ts";
+import type { StageRequest, StageRequested } from "./stage-request.ts";
 import type { FallbackFrom } from "../ratelimit.ts";
 import type { ChosenUsage, LlmRouting } from "./routing.ts";
 import type { SuggestionUsageHandler } from "../suggest-llm.ts";
@@ -217,7 +218,8 @@ export interface ServerContext {
   /** The previous automatic Task a start of this item and stage is held for (stage-start-gate.ts), or null: backlog-next says it before it reads GitHub again. */
   readonly autoHeldOf: (ws: Workspace, item: BacklogItem, action: BacklogAction) => { previousTaskId: string } | null;
   /** `{ held }` comes back only to a start made with `auto`: the button's and the API's never get it. */
-  readonly startStage: <A extends true | undefined = undefined>(input: { ws: Workspace; meta: Workspace; item: BacklogItem; action: BacklogAction; resume?: true; processReason?: string; auto?: A; extra?: Pick<Parameters<ServerContext["startMetaTask"]>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner"> }) => Promise<{ task: Task } | { active: Task; awaits?: string[] } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)>;
+  readonly startStage: <A extends true | undefined = undefined>(input: { ws: Workspace; meta: Workspace; item: BacklogItem; action: BacklogAction; resume?: true; processReason?: string; auto?: A; words?: string; extra?: Pick<Parameters<ServerContext["startMetaTask"]>[0], "runner" | "model" | "effort" | "scheduleId" | "shadowRunner"> }) => Promise<{ task: Task } | { active: Task; awaits?: string[] } | { error: string; status: number; held?: true } | (A extends true ? { held: { previousTaskId: string } } : never)>;
+  readonly requestStage: (input: StageRequest) => Promise<StageRequested>;
   /** The one Task a start under p4-drive names, or why the PBI cannot be driven (start.ts): the start button and the `alternateDrive` alternation both ask it. */
   readonly driveTaskOf: (ws: Workspace, item: BacklogItem) => { task: number } | { why: string; status: 409 };
   readonly ghLoginRefused: (ws: Workspace) => boolean;

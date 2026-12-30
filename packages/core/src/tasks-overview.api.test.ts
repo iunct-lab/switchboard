@@ -14,9 +14,9 @@ const SRC: BacklogSource = { service: "github", host: "github.com", repository: 
 const issue = (number: number, more: Partial<BacklogIssueData> = {}): BacklogIssueData => ({ number, title: `Issue ${number}`, url: "", state: "OPEN", stateReason: null, body: "", labels: ["type:task"], milestone: null, parent: null, subIssues: [], createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", closedAt: null, ...more });
 const PBI = ["## ユーザーストーリー", "利用者として、状況を読みたい。", "", "## 到達点 / 受け入れ条件", ...[1, 2, 3, 4, 5, 6].map((n) => `- [${n <= 2 ? "x" : " "}] ${n}. 条件 ${n}`)].join("\n");
 const pull = (number: number, closes: number[]) => ({ number, state: "OPEN", isDraft: false, labels: [], closes, mergeCommit: null, updatedAt: "2026-12-02T00:00:00Z", files: null, closedAt: null, mergedAt: null, head: null });
-const mkTask = (id: string, workspaceId: string | null, stage: Task["stage"]): Task => {
+const mkTask = (id: string, workspaceId: string | null, stage: Task["stage"], title = "t"): Task => {
   const at = Date.now();
-  return { id, workspaceId, title: "t", stage, runner: "claude", cwd: "/x", scope: ["/x"], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: at, createdAt: at, updatedAt: at } as unknown as Task;
+  return { id, workspaceId, title, stage, runner: "claude", cwd: "/x", scope: ["/x"], status: "done", runnerSessionId: null, executionMode: "local", cloudSession: null, sourceCloudTaskId: null, model: null, routing: null, budgetUsd: null, scheduleId: null, permissionMode: "auto", effort: null, origin: "switchboard", resumeAt: null, resumeReason: null, resumeWindow: null, resumeSince: null, resumePlannedAt: null, shadowOf: null, forkOf: null, forkSeq: null, forkTurn: null, shadowStopped: false, workspaceReason: null, outcome: "unknown", reviewedAt: null, archivedAt: null, judgedResult: null, judgedReason: null, judgedBy: null, judgingAt: null, titlePending: false, statusAt: at, createdAt: at, updatedAt: at } as unknown as Task;
 };
 
 let home: string;
@@ -90,6 +90,25 @@ test("保存値が無い: 最初の依頼に落ちて backlogMissing。Issue に
   const missing = await overview("tsk_missing");
   expect(missing.what).toMatchObject({ backlog: null, backlogMissing: true, firstRequest: "9999 を進めて" });
   expect(await overview("tsk_plain")).toMatchObject({ what: { backlog: null, backlogMissing: false, firstRequest: "ただの依頼" } });
+  expect(ghCalls).toEqual([]);
+});
+
+test("工程でない Task: 題の頭の番号が写しにあれば PBI の中身と about、無ければ最初の依頼で backlogMissing は false。指揮の start だけが plain", async () => {
+  const ws = core.db.getTask("tsk_stage")!.workspaceId;
+  core.db.insertTask(mkTask("tsk_about", ws, null, "#7131 全体像を見直す"));
+  core.db.insertTask(mkTask("tsk_about_gone", ws, null, "#9999 調べる"));
+  core.db.appendEventAt("tsk_about_gone", { t: "message.delta", role: "user", text: "9999 を調べて" }, Date.now());
+  core.db.insertTask(mkTask("tsk_conductor", ws, null));
+  core.db.setTaskProvenance("tsk_conductor", { v: 1, process: null, processReason: "conductor start", bundle: { skills: null, repoSkills: null, claudeMd: null, processes: null }, repo: { head: null }, runner: "claude", model: null } as never);
+  const about = (await overview("tsk_about")).what;
+  expect(about.kind).toEqual({ kind: "about", issue: 7131 });
+  expect(about.backlog!.aim).toBe("利用者として、状況を読みたい。");
+  expect(about.backlog!.criteria).toHaveLength(6);
+  expect(about.backlog!.children.map((c) => c.number)).toEqual([7133, 7134, 7135]);
+  expect((await overview("tsk_about_gone")).what).toMatchObject({ kind: null, backlog: null, backlogMissing: false, firstRequest: "9999 を調べて" });
+  expect((await overview("tsk_conductor")).what.kind).toEqual({ kind: "plain" });
+  expect((await overview("tsk_stage")).what.kind).toEqual({ kind: "stage", issue: 7131, action: "complete" });
+  expect((await overview("tsk_plain")).what.kind).toBeNull();
   expect(ghCalls).toEqual([]);
 });
 

@@ -8,24 +8,21 @@ import { landedTip } from "../landing.ts";
 import { cleanModel } from "../model-id.ts";
 import { noticeTargets } from "../backlog-sync.ts";
 import { heldLine } from "../lease.ts";
-import { DEV_FLOW_OFF } from "../server/helpers.ts";
 import { applyLocalOperations, branchTip, checkFieldChoices, checkLocalChange, checkLocalFields, checkLocalParent, localProjectFields } from "../backlog-local.ts";
 import { savedConfigFile } from "../workspace-config.ts";
 import { readProjectFields } from "../backlog-send.ts";
 import { appendCreated, entersQueueOnCreate, queuedRow, readQueue, saveQueue, takenOut } from "../backlog-queue.ts";
 import { pendingRejection } from "../asks-rejected.ts";
-import { ACTION_FOR_STAGE, ON_HOLD_LABEL, requestOf } from "../backlog-item.ts";
-import { answerLeft } from "../backlog-pick.ts";
+import { ON_HOLD_LABEL, requestOf } from "../backlog-item.ts";
 import { checkSeenHeads, grantHeadList } from "../server/ask-grant-heads.ts";
 import { turnTimes } from "../db/issue-work.ts";
 import { closedJudgement } from "../flow-outliers.ts";
 import { checkFieldTypes, answerStoredConfirmation, answerStoredDecision, BacklogEditError, createStoredIssue, editStoredIssue, resolveStoredConflict, retryStoredOperation, cancelStoredOperation, withdrawStoredOperation, commentStoredIssue } from "../backlog-edit.ts";
 import { changeSourceOf, changesApart, syncsGithub } from "../backlog-gh.ts";
-import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childNumbersOf, changeLinks, shownChangeTasks, childPulls, canStartStoredBacklog, withStageTask } from "../backlog-stored.ts";
+import { issueRecord, readStoredIssue, readStoredPull, readStoredRecords, storedIssueReader, storedChildren, childNumbersOf, changeLinks, shownChangeTasks, childPulls } from "../backlog-stored.ts";
 import { changeDiff } from "../change-diff.ts";
 import { closedBacklogOf } from "../backlog-closed.ts";
 import { heldParentRefusal } from "../backlog-worker.ts";
-import { overlapLine, isOverlapped } from "../backlog-overlap.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 
 /** GitHub's `sha256=<hex>` signature of the delivery body under the Webhook's Secret; no signature or another length is false. */
@@ -111,7 +108,7 @@ function withRunTimes<T extends { id: string }>(sqlite: Parameters<typeof turnTi
 }
 
 /** The routes under /api/backlog. */
-export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "driveTaskOf" | "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "scheduler">): Routes {
+export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLook" | "driveTaskOf" | "callingTask" | "grantSource" | "answerGrantHeads" | "pendingGrantHeads" | "json" | "readBacklog" | "bad" | "db" | "backlog" | "readCapped" | "WEBHOOK_MAX_BYTES" | "cfg" | "UPSTREAM_FAILED" | "backlogReads" | "syncEntry" | "lightBacklog" | "storedBacklog" | "storedBacklogReleased" | "prunedQueue" | "queuedIssues" | "onQueueSaved" | "readFlowLimit" | "readAllocation" | "issueRef" | "opts" | "readJson" | "leaseRepository" | "leases" | "DEVELOP_SELF_OFF" | "metaWorkspace" | "adapterMap" | "activeStageTask" | "startStage" | "requestStage" | "scheduler">): Routes {
   return {
     /**
      * Open requests and PBIs of every registered workspace's repository and the stage each is at, as the
@@ -535,49 +532,13 @@ export function backlogRoutes(sc: Pick<ServerContext, "deviceAuths" | "screenLoo
         if (!parsed.success) return sc.bad(parsed.error.message);
         const ws = sc.db.getWorkspace(parsed.data.workspaceId);
         if (!ws) return sc.bad("workspace not found", 404);
-        if (!existsSync(ws.path)) return sc.bad("workspace directory does not exist", 409);
-        if (!sc.backlogReads(ws)) return sc.bad(ws.devFlow === false ? DEV_FLOW_OFF : sc.DEVELOP_SELF_OFF, 409);
-        const meta = sc.metaWorkspace();
-        if (ws.kind !== "meta" && !meta) return sc.bad("meta workspace がありません（工程のスキルはそこから読みます）", 409);
-        const n = Number(req.params.number);
-        // the stored data is what is true: GitHub is brought up to date first when it can be reached, and a
-        // limit or an outage does not hold the start
-        await sc.backlog.settle(ws).catch(() => undefined);
-        const stored = await sc.storedBacklogReleased(ws);
-        if (stored.fetchedAt === null) return sc.bad(stored.error ?? "まだ GitHub から取り込んでいません", sc.UPSTREAM_FAILED);
-        const items = stored.items;
-        const item = items.find((i) => i.number === n);
-        if (!item) return sc.bad(`#${req.params.number} はバックログにありません`, 404);
-        const can = canStartStoredBacklog(item);
-        if (!can.ok) return sc.bad(`#${n} は始めません: ${can.why}`, 409);
         const { action, runner: wantRunner, model: rawModel, effort: wantEffort, process: wantProcess } = parsed.data;
         const wantModel = rawModel === undefined ? undefined : cleanModel(rawModel);
-        if (wantRunner && !sc.adapterMap.has(wantRunner)) return sc.bad("ランナーが検出されていません", 409);
-        // 閉じる goes with progress.closableByApi (Tasks all closed, 利用者確認 may remain), not with a stage; complete on an in-progress item is backlog-next's resume
-        // of a stalled one, started from a waiting row's 続きを始める
-        const resume = action === "complete" && item.stage === "in-progress";
-        // 直行で直す only from a request with no PBI yet, like PBI にする; it is not a stage (backlog-next never starts a request in p1-direct by itself)
-        if (action === "direct" && item.stage !== "request") return sc.bad(`直行で始められるのは派生 PBI の無い要望だけです（#${n} は ${item.stage}）`, 409);
-        if (action === "direct" && ws.kind === "meta" && sc.cfg.releaseOnly) return sc.bad("この構成では Switchboard 自身のフォルダに Task を始められません（Release から入れた版は書き換えても次の更新で替わります）", 409);
-        if (action !== "direct" && (action === "close" ? !item.progress.closableByApi : !(ACTION_FOR_STAGE[item.stage] === action || resume))) return sc.bad(`#${n} は ${item.stage}${action === "close" ? "（閉じられない）" : ""} なので ${action} は始められません`, 409);
-        // a request with PBIs takes a stage only to carry out an answer; its running stage Task is the 409 with its taskId below
-        if (item.stage === "derived" && !sc.activeStageTask(ws.id, n) && !answerLeft(withStageTask(sc.db, item))) return sc.bad(`#${n} には未反映の回答がありません`, 409);
-        // the row's button does not start what backlog-next leaves for its overlap: the reason is the log's;
-        // a running stage Task is the 409 with its taskId below (the row opens it), not a refusal
-        if (action === "complete" && !sc.activeStageTask(ws.id, n) && isOverlapped(item)) return sc.json({ error: overlapLine([item]).join("・") }, 409);
-        // 進行型: the PBI's one Task is what the entry names; the count is checked here, not on the screen only
-        let drive: { task: number } | undefined;
-        if (wantProcess) {
-          if (action !== "complete") return sc.bad("進行型で始められるのは実装（complete）だけです", 409);
-          const d = sc.driveTaskOf(ws, item);
-          if ("why" in d) return sc.bad(d.why, d.status);
-          drive = d;
-        }
-        const r = await sc.startStage({ ws, meta: meta!, item, action, resume: resume || undefined, ...(drive ? { drive } : {}), ...(wantRunner ? { extra: { runner: wantRunner, model: wantModel, effort: wantEffort } } : {}) });
+        const r = await sc.requestStage({ ws, number: req.params.number!, action, process: wantProcess, ...(wantRunner ? { extra: { runner: wantRunner, model: wantModel, effort: wantEffort } } : {}) });
+        if ("error" in r) return r.taskId ? sc.json({ error: r.error, taskId: r.taskId }, r.status) : sc.bad(r.error, r.status);
         // started from the screen: its login may show its code
-        if ("task" in r && (await sc.screenLook(req, srv))) sc.deviceAuths.arm(r.task.id);
-        if ("active" in r) return sc.json({ error: r.awaits ? `#${n} の工程 Task ${r.active.id} が待っています（${r.awaits.join("・")}）。先に進めるならその Task に返信してください` : `#${n} の工程 Task が実行中です`, taskId: r.active.id }, 409);
-        return "task" in r ? sc.json(r.task, 201) : sc.bad(r.error, r.status);
+        if (await sc.screenLook(req, srv)) sc.deviceAuths.arm(r.task.id);
+        return sc.json(r.task, 201);
       },
     },
     // The person's evaluation of a closed request with its PBIs as one unit: the stages that went wrong, a rating and a

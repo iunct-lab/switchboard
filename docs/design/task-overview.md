@@ -19,7 +19,9 @@ The lists are capped (100 notable lines, 100 turns, 200 characters a line, 500 c
 
 ## What the Task is for
 
-A title says little that the screen does not already show, so the answer carries the content of the Issue the Task runs (`Task.stage`), read from the stored Backlog without asking the service:
+`what.kind` says what the Task is to the development flow: `stage` (a stage of an Issue, `Task.stage`), `about` (no stage, but the number at the head of its title is a stored Issue: `issueOfTask`), `plain` (neither, and started by the conductor's `start`), or null (nothing is said).
+
+A title says little that the screen does not already show, so the answer carries the content of the Issue the Task runs or is about, read from the stored Backlog without asking the service:
 
 - the aim: a PBI's `## ユーザーストーリー` or a Task's `## やること` (first paragraph), a request's `## 要望` (the words inside its fence), cut at 400 characters. The section's own words are shown, never rewritten or summarized;
 - the acceptance criteria, line by line with their checkbox state;
@@ -28,7 +30,7 @@ A title says little that the screen does not already show, so the answer carries
 
 Each child is set against the record: the time the Task's `tool.call` summaries and messages first and last named it (the streamed pieces of one message are joined first, so a number split between two pieces is still one name). A name is `#N` (not inside a longer number or a word) or an Issue or pull request URL. Nothing else is matched, such as a branch naming rule, so it works the same in every registered repository. The open child named last is marked as the current one.
 
-When the Task runs no Issue, the first request (300 characters) stands in. When it runs an Issue but none is stored (not imported, or a workspace without a Backlog), the answer says so and the first request stands in.
+When the Task names no Issue, or the Issue's body has none of the sections above, the first request (300 characters) stands in. When a stage Task's Issue is not stored (not imported, or a workspace without a Backlog), the answer says so and the first request stands in; a Task of no stage whose number is not stored gets the first request and no such note.
 
 ## Why the aggregates are not stored
 

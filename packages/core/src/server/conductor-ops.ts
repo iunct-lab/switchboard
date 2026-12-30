@@ -1,12 +1,14 @@
 /**
  * What the conductor asked for in its reply, carried out by the app after its turn: answer a question, file a request,
- * start a Task, or tell a Task, at work or finished. The conductor writes nothing itself, and its reply may hold what other Tasks
+ * start a stage of a request or PBI, start a Task, or tell a Task, at work or finished. The conductor writes nothing itself, and its reply may hold what other Tasks
  * wrote, so nothing here is taken on its say: an operation goes only from a turn the person's message from the screen
  * started, an answer only to a question open now that words may answer, and none ever grants a permission.
  */
 import { existsSync } from "node:fs";
 import { choiceKey, myTurnAsks, type AgentEvent, type Ask, type AskAnswer, type AskAnswerResult, type ConductFence, type ConductOp, type Workspace } from "@switchboard/protocol";
 import { GATE_PREFIX } from "../asks-gate.ts";
+import { ACTION_NAME } from "../backlog-prompt.ts";
+import { storedIssueReader } from "../backlog-stored.ts";
 import { findGrantSentences, parseMergeGrants } from "../merge-grants.ts";
 import { inReleaseFolder, RELEASE_FOLDER_CLOSED } from "../release-folder.ts";
 import { isWorking } from "../task-status.ts";
@@ -14,7 +16,7 @@ import { noSendReason, takeWords, type Heard } from "./conductor.ts";
 import type { ServerContext } from "./context.ts";
 import { isConfigAsk } from "./workspace-config.ts";
 
-type Context = Pick<ServerContext, "db" | "cfg" | "tasks" | "currentAsks" | "submitAnswer" | "startRequestTask" | "createRouted" | "choiceOf" | "deviceAuths" | "judgeStop">;
+type Context = Pick<ServerContext, "db" | "cfg" | "tasks" | "currentAsks" | "submitAnswer" | "startRequestTask" | "createRouted" | "choiceOf" | "deviceAuths" | "judgeStop" | "requestStage" | "activeStageTask">;
 type Result = Omit<Extract<AgentEvent, { t: "conduct.result" }>, "t" | "op">;
 type Answer = Extract<ConductOp, { op: "answer" }>;
 
@@ -34,8 +36,14 @@ const quoteOf = (words: string[]): string => `利用者の発言（指揮の会�
 const subjectOf = (op: ConductOp): string =>
   op.op === "answer" ? `問い ${oneLine(op.ask)} への回答` : op.op === "send" ? `Task ${oneLine(op.taskId)} への連絡` : `workspace ${oneLine(op.workspaceId)} への${op.op === "request" ? "要望" : " Task の開始"}`;
 const idsOf = (op: ConductOp): Pick<Result, "askId" | "taskId" | "workspaceId"> =>
-  op.op === "answer" ? { askId: op.ask } : op.op === "send" ? { taskId: op.taskId } : { workspaceId: op.workspaceId };
-const refused = (op: ConductOp, why: string): Result => ({ ok: false, text: `${subjectOf(op)}は実行していません: ${why}`, ...idsOf(op) });
+  op.op === "answer" ? { askId: op.ask } : op.op === "send" ? {} : { workspaceId: op.workspaceId };
+/** A result of an operation not carried out. A `taskId` is a link to that Task, so it names one that exists. */
+const refused = (op: ConductOp, why: string, taskId?: string): Result => ({
+  ok: false,
+  text: op.op === "stage" ? `#${op.issue} の工程は始めていません: ${why}` : `${subjectOf(op)}は実行していません: ${why}`,
+  ...idsOf(op),
+  ...(taskId ? { taskId } : {}),
+});
 
 async function answer(sc: Context, op: Answer, words: string[]): Promise<Result> {
   const no = (why: string) => refused(op, why);
@@ -103,13 +111,26 @@ async function request(sc: Context, op: ConductOp & { op: "request" }, ws: Works
   return { ok: true, text: `要望にしました（${ws.name}）: ${short(r.task.title)}`, workspaceId: ws.id, taskId: r.task.id };
 }
 
+async function stage(sc: Context, op: ConductOp & { op: "stage" }, ws: Workspace, words: string[]): Promise<Result> {
+  const r = await sc.requestStage({ ws, number: op.issue, action: op.do, words: `指揮の読み取り: ${op.text}\n\n${quoteOf(words)}` });
+  // the Task at the Issue's stage, when one is: a refusal by the item's stage does not look for it
+  if ("error" in r) return refused(op, r.error, r.taskId ?? sc.activeStageTask(ws.id, op.issue)?.id);
+  sc.deviceAuths.arm(r.task.id);
+  return { ok: true, text: `#${op.issue} の工程「${ACTION_NAME[r.action]}」を始めました（${ws.name}）: ${short(r.item.title)}`, workspaceId: ws.id, taskId: r.task.id };
+}
+
 function start(sc: Context, op: ConductOp & { op: "start" }, ws: Workspace, words: string[]): Result {
   if (sc.cfg.releaseOnly && (ws.kind === "meta" || inReleaseFolder(sc.cfg.home, ws.path))) return refused(op, RELEASE_FOLDER_CLOSED);
   if (!existsSync(ws.path)) return refused(op, "workspace のフォルダがありません");
+  const about = op.issue === undefined ? null : storedIssueReader(sc.db).issue(ws.id, op.issue);
+  if (op.issue !== undefined && !about) return refused(op, `#${op.issue} はこの workspace のバックログの写しにありません`);
   const { runner, model, effort } = sc.choiceOf("manual");
-  const task = sc.createRouted({ runner, model: model || undefined, effort: effort || undefined, cwd: ws.path, workspaceId: ws.id, prompt: `${op.text}\n\n（指揮が利用者の発言から起こした依頼です）\n${quoteOf(words)}` });
+  // `#<number> ` at the head of a title is what ties a Task of no stage to its Issue
+  const title = op.issue === undefined ? {} : { title: `#${op.issue} ${short(op.text)}` };
+  const task = sc.createRouted({ runner, model: model || undefined, effort: effort || undefined, cwd: ws.path, workspaceId: ws.id, ...title, processReason: "conductor start", prompt: `${op.text}\n\n（指揮が利用者の発言から起こした依頼です）\n${quoteOf(words)}` });
   sc.deviceAuths.arm(task.id);
-  return { ok: true, text: `Task を始めました（${ws.name}）: ${short(task.title)}`, workspaceId: ws.id, taskId: task.id };
+  const what = about ? `${about.labels.includes("type:request") ? "要望" : about.labels.includes("type:pbi") ? "PBI" : "Issue"} #${op.issue} についての Task を始めました（工程ではない）` : "工程に当たらない Task を始めました";
+  return { ok: true, text: `${what}（${ws.name}）: ${short(op.text)}`, workspaceId: ws.id, taskId: task.id };
 }
 
 async function send(sc: Context, op: ConductOp & { op: "send" }): Promise<Result> {
@@ -117,7 +138,7 @@ async function send(sc: Context, op: ConductOp & { op: "send" }): Promise<Result
   const to = sc.db.getTask(op.taskId);
   if (!to) return refused(op, "その id の Task はありません");
   const why = noSendReason(sc.db, to);
-  if (why) return refused(op, why);
+  if (why) return refused(op, why, to.id);
   const finished = !isWorking(to, "display");
   // another Task's words to the runner: not the person's, and no answer to any of the Task's stops
   const now = await sc.tasks.send(to.id, `（指揮からの連絡。利用者の言葉そのものではありません）\n\n${op.text}`, { sender: "task", answers: () => false });
@@ -125,14 +146,17 @@ async function send(sc: Context, op: ConductOp & { op: "send" }): Promise<Result
   return { ok: true, text: `Task に渡しました: ${short(to.title)}${how}`, taskId: to.id, ...(to.workspaceId ? { workspaceId: to.workspaceId } : {}) };
 }
 
+/** The Task a `send` names, when there is one. */
+const taskOf = (sc: Context, op: ConductOp): string | undefined => (op.op === "send" ? sc.db.getTask(op.taskId)?.id : undefined);
+
 async function carryOut(sc: Context, op: ConductOp, words: string[]): Promise<Result> {
   if (op.op === "answer") return answer(sc, op, words);
   // the text is the conductor's: a grant sentence in it goes nowhere
-  if (holdsGrant(op.text)) return refused(op, "許可の文は、指揮からは運びません");
+  if (holdsGrant(op.text)) return refused(op, "許可の文は、指揮からは運びません", taskOf(sc, op));
   if (op.op === "send") return send(sc, op);
   const ws = sc.db.getWorkspace(op.workspaceId);
   if (!ws) return refused(op, "その workspace はありません");
-  return op.op === "request" ? request(sc, op, ws, words) : start(sc, op, ws, words);
+  return op.op === "request" ? request(sc, op, ws, words) : op.op === "stage" ? stage(sc, op, ws, words) : start(sc, op, ws, words);
 }
 
 /**
@@ -153,14 +177,14 @@ export async function runConductOps(sc: Context, taskId: string, turn: { found: 
     }
     const why = !turn.ok ? "ターンが正常に終わりませんでした" : !words.length ? "画面の指揮の入力欄から始まったターンではありません（前のターンの途中の書き足しへの返事なら、もう一度書いてください）" : turn.heard.some((h) => h.added) ? "返答の途中で利用者の書き足しがありました。必要ならもう一度書いてください" : done.has(JSON.stringify(f.op)) ? "同じフェンスは 1 回だけ実行します" : null;
     if (why) {
-      record(f.op, refused(f.op, why));
+      record(f.op, refused(f.op, why, taskOf(sc, f.op)));
       continue;
     }
     done.add(JSON.stringify(f.op));
     try {
       record(f.op, await carryOut(sc, f.op, words));
     } catch (e) {
-      record(f.op, refused(f.op, String((e as Error).message ?? e)));
+      record(f.op, refused(f.op, String((e as Error).message ?? e), taskOf(sc, f.op)));
     }
   }
 }

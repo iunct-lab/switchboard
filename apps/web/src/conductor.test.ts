@@ -54,9 +54,11 @@ test("a result links to its Task, to the question's Issue, or to the approvals s
   const row = (over: Partial<ResultRow>): ResultRow => ({ kind: "result", key: "1", at: 1, ok: true, text: "", ...over });
   const asks = [mk({ id: "d", workspace: { id: "ws_1", name: "w" }, issue: { number: 7, title: "選ぶ", url: "https://example.test/7" }, route: "issue" })];
   expect(resultLinks(row({ taskId: "tk_1" }), asks)).toEqual({ taskId: "tk_1", issue: null, asksScreen: false });
-  // one link is enough, and a refused operation may name a Task that does not exist
+  // one link is enough
   expect(resultLinks(row({ askId: "gone", taskId: "tk_1" }), asks)).toEqual({ taskId: "tk_1", issue: null, asksScreen: false });
-  expect(resultLinks(row({ ok: false, taskId: "tk_none" }), asks).taskId).toBeNull();
+  // a refused operation names only a Task that exists: the one already at work is opened from it
+  expect(resultLinks(row({ ok: false, taskId: "tk_running" }), asks).taskId).toBe("tk_running");
+  expect(resultLinks(row({ ok: false }), asks).taskId).toBeNull();
   expect(resultLinks(row({ askId: "d" }), asks)).toMatchObject({ issue: { workspaceId: "ws_1", number: 7 }, asksScreen: false });
   // gone from the list, or never there
   expect(resultLinks(row({ askId: "gone" }), asks)).toEqual({ taskId: null, issue: null, asksScreen: true });

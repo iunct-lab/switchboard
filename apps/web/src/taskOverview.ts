@@ -1,6 +1,7 @@
-import { isWorkingStatus, type OverviewChild, type OverviewNotable, type StoredTaskSummary, type Task, type TaskOverview } from "@switchboard/protocol";
+import { isWorkingStatus, type BacklogAction, type OverviewChild, type OverviewNotable, type StoredTaskSummary, type Task, type TaskOverview } from "@switchboard/protocol";
 import { fmtDuration } from "./evals.ts";
 import { t } from "./i18n.ts";
+import { backlog as backlogMsg } from "./i18n/backlog.ts";
 import { task as m } from "./i18n/task.ts";
 import { jstClock } from "./time.ts";
 
@@ -69,6 +70,23 @@ export function refreshOutcome(e: unknown): { overview: TaskOverview | null; mes
   return { overview, message: t(m.ovSummaryFailed, { reason: x.body?.error ?? x.message ?? String(e) }) };
 }
 
+/** A stage in the words of the Backlog row's button. */
+const actionWord = (a: BacklogAction): string =>
+  t(({ "to-pbi": m.toPbi, "to-tasks": m.toTasks, complete: m.implement, check: m.checkStatus, close: backlogMsg.close, direct: m.direct } satisfies Record<BacklogAction, unknown>)[a]);
+
+/** The line at the head of 「何の Task か」, in the words around the Issue's number (`number` null = it names none). */
+function kindLine(o: TaskOverview): { before: string; number: number | null; after: string } | null {
+  const k = o.what.kind;
+  if (!k) return null;
+  if (k.kind === "plain") return { before: t(m.ovKindLinePlain), number: null, after: "" };
+  const stored = o.what.backlog?.kind;
+  // a stage whose Issue is not stored: its sort is not known
+  const type = stored === "pbi" ? "PBI" : stored === "request" ? t(m.ovTypeRequest) : stored === "task" ? "Task" : "Issue";
+  // `{n}` is not given, so it stays where the number goes
+  const [before, after] = (k.kind === "stage" ? t(m.ovKindLineStage, { type, action: actionWord(k.action) }) : t(m.ovKindLineAbout, { type })).split("{n}");
+  return { before: before!, number: k.issue, after: after! };
+}
+
 /** The Task's situation as the words and rows the 状況 tab draws: the daemon's numbers, only phrased here. */
 export function overviewRows(o: TaskOverview, now: number) {
   const b = o.what.backlog;
@@ -78,8 +96,9 @@ export function overviewRows(o: TaskOverview, now: number) {
   const lines = (list: NonNullable<typeof b>["criteria"]) => list.map((c) => ({ n: c.n, checked: c.checked, text: c.text }));
   return {
     what: {
-      /** The Issue's own words; with no stored Backlog, the head of the first request. */
-      aim: b ? b.aim : o.what.firstRequest,
+      kind: kindLine(o),
+      /** The Issue's own words; with no stored Backlog, or a body without the section they are read from, the head of the first request. */
+      aim: b?.aim || o.what.firstRequest,
       /** One line saying the stored value is missing (the Task runs an Issue but none is stored); null = nothing to say. */
       note: !b && o.what.backlogMissing ? t(m.ovNoBacklog) : null,
       storedAt: b?.fetchedAt != null ? t(m.ovStoredAt, { time: jstClock(b.fetchedAt, now) }) : null,

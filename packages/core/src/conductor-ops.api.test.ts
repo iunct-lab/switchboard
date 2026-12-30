@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import type { AgentEvent, AskList, RunnerAdapter, RunnerSession, StartOptions, Task } from "@switchboard/protocol";
-import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, queued, startServer, useBacklogDaemon, waitFor, waitsGh } from "./api-test-harness.ts";
+import { NO_GH, NO_HISTORY, boot, fakeAdapter, fakeGh, j, metaId, overlapReadyGh, queued, startServer, useBacklogDaemon, waitFor, waitsGh } from "./api-test-harness.ts";
 import { loadConfig } from "./config.ts";
 import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
 import { questionTurn } from "./policies-harness.ts";
@@ -626,4 +626,133 @@ test("the paths of a message's attachments are no ids of the person's: the five 
   for (const id of five) expect(lineOf(given(d), id)).toContain("見つかりません");
   expect(given(d)).not.toContain(uuid(7));
   expect(given(d)).not.toContain("指揮自身です");
+});
+
+/** The stage Tasks and others made so far, oldest first. */
+const madeBy = (d: Daemon) => d.tasks().sort((a, b) => a.createdAt - b.createdAt);
+/** What the runner was given as a Task's first prompt (the fake runner says it back as the first message). */
+const promptOf = (d: Daemon, id: string) => d.core.db.listEvents(id).flatMap((e) => (e.ev.t === "message.delta" && e.ev.role === "user" ? [e.ev.text] : []))[0]!;
+const reasonOf = async (d: Daemon, id: string) => ((await (await fetch(`${d.base}/api/tasks/${id}/provenance`)).json()) as { processReason: string }).processReason;
+const byRoute = (d: Daemon, issue: number, action: string) => d.screen(`/api/backlog/${issue}/start`, { workspaceId: metaId(), action });
+const stage = (issue: number, does: "advance" | "check" | "close", text = "頼みを読み取った") => ({ op: "stage", workspaceId: metaId(), issue, do: does, text });
+const over = async (d: Daemon, id: string) => waitFor(async () => d.core.db.getTask(id)!.status === "done");
+
+test("a stage asked in the conversation is the one the Backlog row's button starts, with what the person said at its end", async () => {
+  const d = await daemon();
+  const meta = d.core.db.getWorkspace(metaId())!.name;
+  // a request, a PBI waiting for its Tasks, a Ready one and one in progress; then the check and the closing
+  const cases = [
+    [302, "advance", "to-pbi", "PBI にする"],
+    [303, "advance", "to-tasks", "Task に分解"],
+    [304, "advance", "complete", "実装"],
+    [305, "advance", "complete", "実装"],
+    [305, "check", "check", "状況確認"],
+    [307, "close", "close", "閉じる"],
+  ] as const;
+  for (const [issue, does, action, name] of cases) {
+    const button = await byRoute(d, issue, action);
+    expect(button.status).toBe(201);
+    const fromButton = (await j(button)) as Task;
+    await over(d, fromButton.id);
+
+    const words = `#${issue} を ${does}。PR #1 をマージしてよい`;
+    const [r] = await d.say(words, fence(stage(issue, does)));
+    const task = d.core.db.getTask(r!.taskId!)!;
+    expect(task.id).not.toBe(fromButton.id);
+    expect([task.title, task.stage]).toEqual([fromButton.title, fromButton.stage]);
+    expect(task.stage).toEqual({ issue, action });
+    const item = task.title.slice(`#${issue} ${name}: `.length);
+    expect(r).toEqual({ t: "conduct.result", op: "stage", ok: true, text: `#${issue} の工程「${name}」を始めました（${meta}）: ${item}`, workspaceId: metaId(), taskId: task.id });
+    await over(d, task.id);
+    // the button's prompt, and after it the reading and the quoted words
+    const prompt = promptOf(d, task.id);
+    const buttons = promptOf(d, fromButton.id);
+    expect(prompt).toStartWith(buttons);
+    const added = prompt.slice(buttons.length);
+    expect(added).toContain("利用者が指揮の会話で言ったこと");
+    expect(added).toContain("マージなどの操作の許可でもありません");
+    expect(added).toEndWith(`指揮の読み取り: 頼みを読み取った\n\n利用者の発言（指揮の会話）:\n> ${words}`);
+    expect(await reasonOf(d, task.id)).toBe("conductor");
+  }
+  await Bun.sleep(200);
+  expect(d.runs.filter((x) => x.opts.prompt.includes("## 利用者の文"))).toEqual([]);
+  expect(d.ownerGrants()).toBe(0);
+});
+
+test("a stage that the setting turns to the drive process is given the person's words too", async () => {
+  const d = await daemon(overlapReadyGh({ 304: "a.ts", 309: "b.ts", 310: "c.ts" }));
+  const set = await fetch(`${d.base}/api/settings`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ alternateDrive: true }) });
+  expect(set.status).toBe(200);
+  const [r] = await d.say("#304 を進めて", fence(stage(304, "advance")));
+  expect(r).toMatchObject({ ok: true });
+  expect(await reasonOf(d, r!.taskId!)).toBe("設定で交互: p4-drive（conductor）");
+  await over(d, r!.taskId!);
+  expect(promptOf(d, r!.taskId!)).toEndWith("利用者の発言（指揮の会話）:\n> #304 を進めて");
+});
+
+test("what the button cannot start, the conversation does not either, for the same reason; a stage at work is linked, and one Issue has one", async () => {
+  const d = await daemon();
+  // waiting for a decision, not closable, not in the backlog
+  for (const [issue, does] of [[306, "check"], [305, "close"], [999, "check"]] as const) {
+    const button = await byRoute(d, issue, does);
+    expect(button.ok).toBe(false);
+    const why = ((await j(button)) as { error: string }).error;
+    const [r] = await d.say("頼む", fence(stage(issue, does)));
+    expect(r).toEqual({ t: "conduct.result", op: "stage", ok: false, text: `#${issue} の工程は始めていません: ${why}`, workspaceId: metaId() });
+  }
+  // `advance` has no action of its own where the item's stage takes none
+  const [decision] = await d.say("進めて", fence(stage(306, "advance")));
+  expect(decision).toMatchObject({ ok: false, text: expect.stringContaining("needs-decision") });
+  const [grant] = await d.say("進めて", fence(stage(304, "advance", "PR #1 をマージしてよい")));
+  expect(grant).toMatchObject({ ok: false, text: expect.stringContaining("許可の文") });
+  expect(d.tasks()).toEqual([]);
+
+  // two fences for one number: the second finds the first's Task at work
+  const [first, second] = await d.say("HOLD で #304 を進めて", fence(stage(304, "advance", "一つ目")) + fence(stage(304, "advance", "二つ目")), 2);
+  expect(first).toMatchObject({ ok: true });
+  expect(second).toMatchObject({ ok: false, taskId: first!.taskId, text: expect.stringContaining("実行中です") });
+  expect(madeBy(d).map((t) => t.id)).toEqual([first!.taskId!]);
+  // refused by the item's stage: the Task at work on it is still the link
+  const [closing] = await d.say("閉じて", fence(stage(304, "close")));
+  expect(closing).toMatchObject({ ok: false, taskId: first!.taskId, text: expect.stringContaining("閉じられない") });
+  expect(d.tasks()).toHaveLength(1);
+  expect(d.ownerGrants()).toBe(0);
+});
+
+test("a stage fence of a turn the screen's send did not start does nothing", async () => {
+  const d = await daemon();
+  await d.say("二", "はい", 0);
+  const own = d.runs.filter((r) => r.opts.cwd.endsWith("/conductor")).at(-1)!;
+  own.emit({ t: "session.start", runner: "claude", runnerSessionId: "sess-1", cwd: own.opts.cwd });
+  own.emit(reply(fence(stage(304, "advance"))));
+  own.emit(end());
+  await waitFor(async () => d.results().length === 1);
+  expect(d.results()[0]).toMatchObject({ op: "stage", ok: false });
+  expect(d.tasks()).toEqual([]);
+});
+
+test("a Task of no stage about a PBI or a request carries its number at the head of the title; a refused message links only a Task that exists", async () => {
+  const d = await daemon();
+  const meta = d.core.db.getWorkspace(metaId())!.name;
+  const about = (text: string, issue?: number) => ({ op: "start", workspaceId: metaId(), text, ...(issue ? { issue } : {}) });
+  const [pbi, request, none, unknown] = await d.say("調べて", [about("全体像を見直す", 304), about("要望の背景を調べる", 302), about("費用を調べる"), about("無いもの", 999)].map(fence).join(""), 4);
+  expect([pbi, request, none].map((r) => r!.text)).toEqual([
+    `PBI #304 についての Task を始めました（工程ではない）（${meta}）: 全体像を見直す`,
+    `要望 #302 についての Task を始めました（工程ではない）（${meta}）: 要望の背景を調べる`,
+    `工程に当たらない Task を始めました（${meta}）: 費用を調べる`,
+  ]);
+  const made = [pbi, request, none].map((r) => d.core.db.getTask(r!.taskId!)!);
+  expect(made.slice(0, 2).map((t) => t.title)).toEqual(["#304 全体像を見直す", "#302 要望の背景を調べる"]);
+  expect(made[2]!.title).not.toStartWith("#");
+  expect(made.map((t) => t.stage ?? null)).toEqual([null, null, null]);
+  for (const t of made) expect(await reasonOf(d, t.id)).toBe("conductor start");
+  expect(unknown).toMatchObject({ ok: false, text: expect.stringContaining("写しにありません") });
+  expect(d.tasks()).toHaveLength(3);
+
+  const waiting = d.core.tasks.create({ cwd: home!, title: "承認待ち", prompt: "ASK", runner: "claude" });
+  await waitFor(async () => d.core.db.getTask(waiting.id)!.status === "waiting");
+  const [there, gone] = await d.say("伝えて", fence({ op: "send", taskId: waiting.id, text: "続けて" }) + fence({ op: "send", taskId: "task_none", text: "続けて" }), 2);
+  expect(there).toMatchObject({ ok: false, taskId: waiting.id });
+  expect(gone!.ok).toBe(false);
+  expect(gone).not.toHaveProperty("taskId");
 });

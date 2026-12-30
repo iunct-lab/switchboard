@@ -4,7 +4,7 @@ import { clockToTs, OverviewReader, overviewRows, refreshOutcome, unchangedMessa
 
 const NOW = Date.UTC(2026, 11, 3, 3, 0, 0);
 const base = (over: Partial<TaskOverview> = {}): TaskOverview => ({
-  what: { firstRequest: "最初の依頼", stage: null, runner: "claude", model: null, backlog: null, backlogMissing: false },
+  what: { firstRequest: "最初の依頼", kind: null, runner: "claude", model: null, backlog: null, backlogMissing: false },
   now: null,
   counts: { turns: 3, tools: 120, toolFailures: 4, elapsedMs: 3_725_000, waitedMs: 90_000, stops: 2, denials: 1 },
   notable: [],
@@ -21,7 +21,7 @@ const crit = (n: number, checked: boolean) => ({ n, checked, text: `${n}. 条件
 
 describe("何の Task か", () => {
   const withBacklog = (children: TaskOverview["what"]["backlog"] extends infer B ? NonNullable<B>["children"] : never, criteria = [crit(1, true), crit(2, false)]) =>
-    base({ what: { ...base().what, stage: "pbi", backlog: { number: 7131, kind: "pbi", aim: "ねらいの文", criteria, children, fetchedAt: NOW } } });
+    base({ what: { ...base().what, kind: { kind: "stage", issue: 7131, action: "complete" }, backlog: { number: 7131, kind: "pbi", aim: "ねらいの文", criteria, children, fetchedAt: NOW } } });
   const child = (number: number, over: object = {}) => ({ number, title: `子 ${number}`, closed: false, pulls: [], firstAt: null, lastAt: null, current: false, ...over });
 
   test("子 Task は 済 / 今 / 未 の印と PR と触れた時刻、触れていないものはそう出る", () => {
@@ -45,11 +45,37 @@ describe("何の Task か", () => {
   });
 
   test("保存値が無いときは最初の依頼の頭と 1 行の説明、題は出さない", () => {
-    const r = overviewRows(base({ what: { ...base().what, stage: "pbi", backlogMissing: true } }), NOW);
+    const r = overviewRows(base({ what: { ...base().what, kind: { kind: "stage", issue: 9, action: "complete" }, backlogMissing: true } }), NOW);
     expect(r.what.aim).toBe("最初の依頼");
     expect(r.what.note).toBe("Backlog の保存値がありません。最初の依頼の頭を出しています");
     expect(r.what.criteria).toBeNull();
     expect(overviewRows(base(), NOW).what.note).toBeNull();
+  });
+  test("写しの本文にねらいの節が無い Issue は、最初の依頼を出す", () => {
+    const backlog = { number: 12, kind: "task" as const, aim: "", criteria: [], children: [], fetchedAt: NOW };
+    const r = overviewRows(base({ what: { ...base().what, firstRequest: "12 の原因を調べて", kind: { kind: "about", issue: 12 }, backlog } }), NOW);
+    expect(r.what.aim).toBe("12 の原因を調べて");
+    expect(r.what.note).toBeNull();
+  });
+});
+
+describe("何の Task かの 1 行", () => {
+  const backlog = (kind: "pbi" | "request" | "task") => ({ number: 8600, kind, aim: "", criteria: [], children: [], fetchedAt: NOW });
+  const line = (kind: TaskOverview["what"]["kind"], stored: "pbi" | "request" | "task" | null = null) => {
+    const k = overviewRows(base({ what: { ...base().what, kind, backlog: stored && backlog(stored) } }), NOW).what.kind;
+    return k && `${k.before}${k.number === null ? "" : `#${k.number}`}${k.after}`;
+  };
+  test("工程 / PBI についての頼み / 工程に当たらない / 何も足さない の 4 通り", () => {
+    expect(line({ kind: "stage", issue: 8665, action: "close" }, "pbi")).toBe("PBI #8665 の工程: 閉じる");
+    expect(line({ kind: "about", issue: 8600 }, "pbi")).toBe("PBI #8600 についての頼み（工程ではない）");
+    expect(line({ kind: "plain" })).toBe("工程に当たらない頼み（指揮の会話から）");
+    expect(line(null)).toBeNull();
+  });
+  test("写しの種類で書き分け、工程の名前は Backlog の行のボタンと同じ語", () => {
+    expect(line({ kind: "about", issue: 8600 }, "request")).toBe("要望 #8600 についての頼み（工程ではない）");
+    expect(line({ kind: "about", issue: 8600 }, "task")).toBe("Task #8600 についての頼み（工程ではない）");
+    const actions = ["to-pbi", "to-tasks", "complete", "check", "close", "direct"] as const;
+    expect(actions.map((action) => line({ kind: "stage", issue: 1, action }))).toEqual(["PBI にする", "Task に分解", "実装する", "状況を確認", "閉じる", "直行で直す"].map((w) => `Issue #1 の工程: ${w}`));
   });
 });
 

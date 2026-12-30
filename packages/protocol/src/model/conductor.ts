@@ -15,7 +15,10 @@ export const ConductOp = z.union([
   /** A check of the person's own, or a question the work went on from: true = checked / the recommendation stands, false = not so (`text` says why). */
   z.strictObject({ op: z.literal("answer"), ask: id, confirm: z.boolean(), text: text.optional() }),
   z.strictObject({ op: z.literal("request"), workspaceId: id, text }),
-  z.strictObject({ op: z.literal("start"), workspaceId: id, text }),
+  /** A stage of the request or PBI `issue`, as its Backlog row's button starts it; with `advance` the app picks the stage. */
+  z.strictObject({ op: z.literal("stage"), workspaceId: id, issue: z.number().int().positive(), do: z.enum(["advance", "check", "close"]), text }),
+  /** A Task of no stage; `issue`: the request or PBI it is about. */
+  z.strictObject({ op: z.literal("start"), workspaceId: id, text, issue: z.number().int().positive().optional() }),
   z.strictObject({ op: z.literal("send"), taskId: id, text }),
 ]);
 export type ConductOp = z.infer<typeof ConductOp>;
