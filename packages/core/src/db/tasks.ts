@@ -93,6 +93,11 @@ export class TaskQueries extends GrantQueries {
       .run(to.cwd, to.runner, to.model, to.effort, to.subagentEffort ?? null, to.subagentModel ?? null, to.permissionMode, Date.now(), id);
   }
 
+  /** The conductor forgets its session, so that the next turn starts a new one. */
+  dropConductorSession(id: string): void {
+    this.sqlite.query("UPDATE tasks SET runner_session_id = NULL, updated_at = ? WHERE id = ? AND origin = 'conductor'").run(Date.now(), id);
+  }
+
   /** The task's provenance (K1), written once right after creation; a task from before it was recorded has none. */
   setTaskProvenance(id: string, p: Provenance): void {
     this.sqlite.query("UPDATE tasks SET provenance = ?, updated_at = MAX(updated_at, ?) WHERE id = ?").run(JSON.stringify(p), Date.now(), id);

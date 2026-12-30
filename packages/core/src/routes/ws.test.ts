@@ -140,10 +140,12 @@ describe("the close message", () => {
 });
 
 describe("the event socket and the host's idle count", () => {
+  // what the socket's greeting reads of the store: no conversation of the conductor's
+  const noConductor = { conductorTask: () => null, getSetting: (_key: string, fallback: unknown) => fallback };
   /** Opens and closes one /ws socket with this data; how many times the idle count was restarted. */
   const touches = (data: object | undefined) => {
     let n = 0;
-    const h = socketHandlers({ hostIdle: { touch: () => void n++ }, cookieSockets: new Set(), wsCount: 0, terminals: new Map() } as never);
+    const h = socketHandlers({ hostIdle: { touch: () => void n++ }, cookieSockets: new Set(), wsCount: 0, terminals: new Map(), db: noConductor } as never);
     const ws = { data, subscribe: () => undefined, unsubscribe: () => undefined, send: () => undefined };
     h.open!(ws as never);
     h.close!(ws as never, 1000, "");
@@ -167,7 +169,7 @@ describe("the event socket and the host's idle count", () => {
   });
 
   // a real loopback server: /api/health answers ok, /ws goes through the real route and the real socket handlers
-  const eventSocketContext = () => ({ cookieSockets: new Set(), pty: null, setTerminal: () => undefined, hostIdle: undefined as HostIdle | undefined, wsCount: 0, terminals: new Map(), catchUpWithShadow: () => undefined, noteMergeGrant: async () => undefined, tasks: {} });
+  const eventSocketContext = () => ({ cookieSockets: new Set(), pty: null, setTerminal: () => undefined, hostIdle: undefined as HostIdle | undefined, wsCount: 0, terminals: new Map(), catchUpWithShadow: () => undefined, noteMergeGrant: async () => undefined, tasks: {}, db: noConductor });
   const serveEvents = (sc: ReturnType<typeof eventSocketContext>) => {
     const ctx = { refused: (_q: Request, _s: unknown, res: Response) => res, bad, authorize: async () => ({ ok: true }), recentRefusal: () => null, pty: null, db: null, cfg: { uplink: { mode: null } }, clientOf: () => "", logOp: () => undefined } as never;
     const route = wsRoutes(ctx)["/ws"] as (req: Request, srv: unknown) => Promise<Response | undefined>;

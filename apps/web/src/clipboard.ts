@@ -6,9 +6,29 @@ import { task as m } from "./i18n/task.ts";
  * HTTP (a phone on the LAN, docs/design/mobile-approval.md) the old `execCommand("copy")` still works. When neither
  * does, the caller gets an error to show instead of a button that silently does nothing.
  */
-export type CopyEnv = { clipboard?: { writeText(t: string): Promise<void> }; execCopy: (t: string) => boolean };
+export type CopyEnv = {
+  clipboard?: { writeText(t: string): Promise<void>; write?(items: ClipboardItem[]): Promise<void> };
+  /** A clipboard item over words still being read; absent where the browser has no `ClipboardItem`. */
+  item?: (text: Promise<string>) => ClipboardItem;
+  execCopy: (t: string) => boolean;
+};
 
-export async function copyText(text: string, env: CopyEnv = browserEnv()): Promise<void> {
+/**
+ * `text` may still be on its way. A browser can refuse a write made after waiting for it, as no longer part of the press:
+ * the clipboard is then given the promise itself, at once. A failed read rejects with its own reason.
+ */
+export async function copyText(text: string | Promise<string>, env: CopyEnv = browserEnv()): Promise<void> {
+  if (typeof text !== "string") {
+    if (env.clipboard?.write && env.item) {
+      try {
+        await env.clipboard.write([env.item(text)]);
+        return;
+      } catch {
+        // denied, or the read failed: waiting for the words below tells which
+      }
+    }
+    return copyText(await text, env);
+  }
   if (env.clipboard) {
     try {
       await env.clipboard.writeText(text);
@@ -27,7 +47,13 @@ export async function copyText(text: string, env: CopyEnv = browserEnv()): Promi
 }
 
 function browserEnv(): CopyEnv {
-  return { clipboard: typeof navigator !== "undefined" ? navigator.clipboard : undefined, execCopy };
+  return { clipboard: typeof navigator !== "undefined" ? navigator.clipboard : undefined, item: typeof ClipboardItem !== "undefined" ? clipboardItem : undefined, execCopy };
+}
+
+function clipboardItem(text: Promise<string>): ClipboardItem {
+  const blob = text.then((s) => new Blob([s], { type: "text/plain" }));
+  blob.catch(() => undefined); // a write refused before it reads the item leaves this one unread
+  return new ClipboardItem({ "text/plain": blob });
 }
 
 function execCopy(text: string): boolean {

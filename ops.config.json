@@ -29,7 +29,16 @@
     "origin": {"name": "元要望", "pattern": "^(#[0-9]+([^0-9].*)?|なし[（(].+[）)].*)$", "hint": "`#N（要望のどの部分か）` か `なし（理由）`"}
   },
   "wordCheck": { "wordsFile": "private/product-words.txt", "baseline": 0 },
-  "outline": { "skeleton": ["bun", "scripts/outline-skeleton.ts"], "architecture": "scripts/outline-architecture.html" },
+  "outline": {
+    "leaveOut": [
+      { "name": "テスト・録画", "pattern": "\\.test\\.|(^|/)fixtures?/|fixture\\.|-e2e\\.|(^|/)(e2e|test|tests|__snapshots__)/|test-harness|\\.snap$" },
+      { "name": "文書", "pattern": "^docs/|^private/|^[^/]*\\.md$|LICENSE" },
+      { "name": "画像・字体・固定ファイル", "pattern": "\\.(png|svg|ico|woff2?|jpg|lock|webmanifest|gz)$" },
+      { "name": "DB の移行", "pattern": "/migrations/" }
+    ],
+    "details": ["bun", "scripts/outline-details.ts"],
+    "architecture": "scripts/outline-architecture.html"
+  },
   "fileSize": {
     "roots": ["packages/core/src", "packages/protocol/src", "apps/web/src"],
     "extensions": [".ts", ".tsx"],
@@ -134,15 +143,8 @@
       "ops-kit/outline/prompts/dup-group.md",
       "ops-kit/outline/prompts/dup-output.md",
       "ops-kit/outline/prompts/dup-setting.md",
-      "ops-kit/outline/prompts/group.md",
-      "ops-kit/outline/prompts/links.md",
-      "ops-kit/outline/prompts/unit-sections.md",
-      "ops-kit/outline/prompts/unit-settings.md",
-      "ops-kit/outline/prompts/unit-writes.md",
-      "ops-kit/outline/prompts/verify-section.md",
-      "ops-kit/outline/prompts/verify-setting.md",
-      "ops-kit/outline/prompts/verify-write.md",
-      "ops-kit/src/fixtures/outline/with-screen/architecture.html",
+      "ops-kit/outline/prompts/place.md",
+      "ops-kit/outline/prompts/summary.md",
       "ops-kit/src/fixtures/review-compare-round.md",
       "ops-kit/processes/p0-pipeline.md",
       "ops-kit/processes/p1-direct.md",
@@ -232,8 +234,7 @@
       "scripts/judge-trial.ts",
       "scripts/outline-architecture.html",
       "scripts/outline-dups.fixture.json",
-      "scripts/outline-dups.test.ts",
-      "scripts/outline-gold.json"
+      "scripts/outline-dups.test.ts"
     ],
     "rewrite": ["SECURITY.md"],
     "serviceUsers": ["switchboard"],

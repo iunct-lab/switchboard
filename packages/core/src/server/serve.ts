@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { ClientMessage, PROTOCOL_VERSION, type ServerMessage } from "@switchboard/protocol";
 import { type PtyAttached, PtyClientMessage } from "../pty.ts";
+import { conductorRead } from "./conductor.ts";
 import type { Peer, ServerContext, WsData } from "./context.ts";
 import { TOPIC } from "./helpers.ts";
 
@@ -44,7 +45,7 @@ export function fallbackFetch(sc: Pick<ServerContext, "viaEdge" | "refused" | "n
 }
 
 /** The handlers of the event socket (/ws) and of a terminal socket (/ws/pty). */
-export function socketHandlers(sc: Pick<ServerContext, "cookieSockets" | "pty" | "setTerminal" | "hostIdle" | "wsCount" | "terminals" | "catchUpWithShadow" | "noteMergeGrant" | "tasks">): WebSocketHandler<WsData> {
+export function socketHandlers(sc: Pick<ServerContext, "cookieSockets" | "pty" | "setTerminal" | "hostIdle" | "wsCount" | "terminals" | "catchUpWithShadow" | "noteMergeGrant" | "tasks" | "db">): WebSocketHandler<WsData> {
   return {
     open(ws: ServerWebSocket<WsData>) {
       if (ws.data?.session) sc.cookieSockets.add(ws);
@@ -70,6 +71,7 @@ export function socketHandlers(sc: Pick<ServerContext, "cookieSockets" | "pty" |
       ws.subscribe(TOPIC);
       ws.send(JSON.stringify({ type: "hello", version: PROTOCOL_VERSION } satisfies ServerMessage));
       ws.send(JSON.stringify({ type: "task.terminals", terminals: Object.fromEntries(sc.terminals) } satisfies ServerMessage));
+      ws.send(JSON.stringify({ type: "conductor.read", read: conductorRead(sc) } satisfies ServerMessage));
     },
     message(ws: ServerWebSocket<WsData>, raw) {
       if (ws.data?.ptyKey !== undefined) {

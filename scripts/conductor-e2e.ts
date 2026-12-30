@@ -1,16 +1,28 @@
 /**
  * Run after `bun run --cwd apps/web build`: bun scripts/conductor-e2e.ts. Requires Chrome (CHROME_BIN overrides).
+ * The copies are read back from the clipboard: on Linux CHROME_BIN has to be a chrome-headless-shell, as for copy-e2e
+ * (`--headless=new` of a full Chrome writes to a clipboard it cannot read).
  * The conductor's conversation at the top of Home, with a fake runner and an empty database: opening `/` makes no Task
  * and no turn; twelve questions wait (a tool approval and eleven stops) and the first ten are answered in place; a button
  * answers; a message makes the conductor's Task, its reply is shown without the fences, and what the app carried out
- * leads to its Task; the conductor is in neither `GET /api/tasks` nor the list; earlier messages are read on demand; a
+ * leads to its Task; the end of that Task comes as a card that opens the Task and puts its id ahead of the words being
+ * written, sending nothing until the person does, and then the words reach that Task; a long, a failed and an asking
+ * result fit a phone; the conductor is in neither `GET /api/tasks` nor the list; earlier messages are read on demand; a
  * refusal is said under the box; the cards are not drawn until the band is pressed; the input switches to the form that
  * starts a Task directly, with the same words; and at 390px nothing runs off the side, the band is one line and the box
- * stands above the lower bands. Ten PBIs that ended are one closed line, opened to all ten in the order they ended.
+ * stands above the lower bands. The head of the conversation says since when it goes on and how many messages it holds;
+ * after a context over the set size a line says how many exchanges went over to the new session. A reply, a result, a
+ * Task's end and a report are each copied as the screen says them, and 「全部コピー」 holds the conversation from the first
+ * message while the screen holds the latest page alone. 「新しい話を始める」
+ * draws a line, takes no turn, and the next message starts a session that is handed none of the earlier words. Ten PBIs that ended are one closed line, opened to all ten in the order they ended; a
+ * report's link of a Task that worked on the PBI opens that Task, and a PBI with none on record says so.
+ * What arrived while the page was closed is counted on the Home tab, the view starts on the unread line before it (the
+ * pages before the latest read back to it), and it is read once the conversation's end has been in view.
  * A request about a PBI, a request of no stage and a stage of the PBI each say which they are on the result line and at
  * the head of their 状況 tab, with the PBI's content for the first and the last; a refused stage links the Task at work.
- * SHOTS=<dir> saves the screens. `--db <copy>` (`scripts/db-copy.ts`) runs the scene of the ended PBIs alone, on the last ten
- * of that database: it is copied again and read by a daemon that decides and sends nothing.
+ * SHOTS=<dir> saves the screens. `--db <copy>` (`scripts/db-copy.ts`) runs two scenes alone on that database: the head of
+ * its conversation, read back to the first message, and the ended PBIs, the last ten of them. It is copied again and read
+ * by a daemon that decides and sends nothing. The screens of this run hold what was really said.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +34,7 @@ import { startServer } from "../packages/core/src/server.ts";
 import { backlogReads } from "../packages/core/src/server/backlog-read.ts";
 import { reportDone } from "../packages/core/src/server/conductor-report.ts";
 import { copyDbForScreens } from "./db-copy.ts";
-import { Settings, type AgentEvent, type AskList, type RunnerAdapter, type Task, type Workspace } from "@switchboard/protocol";
+import { Settings, type AgentEvent, type AskList, type RunnerAdapter, type StartOptions, type Task, type Workspace } from "@switchboard/protocol";
 
 const home = mkdtempSync(join(tmpdir(), "sb-conductor-e2e-"));
 const shots = process.env.SHOTS;
@@ -32,11 +44,19 @@ let workspaceId = "";
 let aboutPbi = 0;
 let starts = 0;
 let turns = 0;
+// what each of the conductor's processes was started with, and the end of a reply held open
+const handed: StartOptions[] = [];
+let finish: (() => void) | undefined;
+const CONCLUSION = "**結論: 目標の線は引けます。** グラフの部品に線を 1 本足すだけで済みます。\n\n- 目標の値は設定に置きます\n- 値が無いときは線を描きません";
 const conductorReply = (message: string): AgentEvent[] => {
   const say = (text: string): AgentEvent => ({ t: "message.delta", role: "assistant", text, messageId: `m${turns}` });
+  // the scene of the parted conversation: a plain reply, after a context over the set size when asked
+  if (message.includes("切れ目")) return [say("はい。"), { t: "usage", source: "turn", inputTokens: 100, outputTokens: 100, cacheReadTokens: message.includes("大きい") ? 9000 : 800, cacheWriteTokens: 0 }];
   // many small pieces: the page of the latest 200 events does not reach the message before them
   if (message.includes("長い返答")) return Array.from({ length: 230 }, (_, i) => say(i === 0 ? "長い返答です。\n" : "。"));
   const op = (body: object) => "```switchboard-conduct\n" + JSON.stringify(body) + "\n```\n";
+  const named = /task_[0-9a-z]+(?=「)/.exec(message)?.[0];
+  if (named) return [say(`その Task に渡します。\n${op({ op: "send", taskId: named, text: message.trim() })}`)];
   if (message.includes("見直して")) return [say(`見直しを頼みます。\n${op({ op: "start", workspaceId, issue: aboutPbi, text: "全体像の文書を見直す" })}`)];
   if (message.includes("調べて")) return [say(`調べます。\n${op({ op: "start", workspaceId, text: "費用が二重に数えられていないか調べる" })}`)];
   if (message.includes("進めて")) return [say(`進めます。\n${op({ op: "stage", workspaceId, issue: aboutPbi, do: "advance", text: "PBI を進める" })}`)];
@@ -51,6 +71,7 @@ const adapter: RunnerAdapter = {
     starts++;
     let exit!: (code: number | null) => void;
     const exited = new Promise<number | null>((r) => (exit = r));
+    if (opts.cwd === join(home, "conductor")) handed.push(opts);
     queueMicrotask(() => {
       const id = ++turns;
       emit({ t: "session.start", runner: "claude", runnerSessionId: opts.resumeSessionId ?? `s-${id}`, cwd: opts.cwd });
@@ -59,8 +80,11 @@ const adapter: RunnerAdapter = {
       // a stage Task told to stay at work: its turn does not end
       if (opts.cwd !== join(home, "conductor") && opts.prompt.includes("そのまま実行中にして")) return;
       if (opts.prompt === "ask") return void emit({ t: "permission.ask", id: "p1", kind: "write", tool: "Write", input: { file_path: "src/a.ts" }, detail: "write src/a.ts" });
-      for (const ev of opts.cwd === join(home, "conductor") ? conductorReply(opts.prompt.split("利用者の今回のメッセージ:").at(-1)!) : [{ t: "message.delta", role: "assistant", text: "ok" } as AgentEvent]) emit(ev);
-      emit({ t: "session.end", status: "ok", summary: "ok" });
+      if (opts.cwd === join(home, "conductor") && opts.prompt.includes("長く考える")) return void (finish = () => { emit({ t: "session.end", status: "ok", summary: "ok" }); exit(0); });
+      // the Task the conductor starts answers with a conclusion; a turn's summary is its last reply, as a runner's is
+      const reply = opts.cwd === join(home, "demo") && opts.prompt.includes("体重のグラフ") ? CONCLUSION : "ok";
+      for (const ev of opts.cwd === join(home, "conductor") ? conductorReply(opts.prompt.split("利用者の今回のメッセージ:").at(-1)!) : [{ t: "message.delta", role: "assistant", text: reply } as AgentEvent]) emit(ev);
+      emit({ t: "session.end", status: "ok", summary: reply });
       exit(0);
     });
     return { send() {}, respondPermission: (permId, decision) => queueMicrotask(() => { emit({ t: "permission.resolved", id: permId, decision, by: "user" }); emit({ t: "session.end", status: "ok" }); exit(0); }), async abort() { exit(null); }, async close() { exit(0); }, exited };
@@ -93,6 +117,7 @@ if (!args.db) {
 
 const REPORTED = 10;
 const SINCE = "conductor.reportSince";
+const STAGE_TASK = "task_e2eworkedby";
 type Since = Record<string, { since: number; ended: unknown[] }>;
 /** Ten PBIs of the demo workspace made and closed, a Task each: the daemon's own look reports them. */
 async function endTen(): Promise<void> {
@@ -102,6 +127,8 @@ async function endTen(): Promise<void> {
     const look = i % 3 === 0 ? `\n- [ ] 2. 3 日使って足りる（利用者確認: 昇格の後 3 日）` : "";
     const pbi = (await make(`PBI: 終わった話 ${i} <b>太字</b> ${"abcdefgh".repeat(12)}`, `## 到達点 / 受け入れ条件\n\n- [x] 1. 一覧に出る（検証: API テスト）${look}\n\n## 結果\n\n- 残したもの: なし\n`, "pbi")).number;
     const task = (await make(`Task: 作る ${i}`, "x", "task", pbi)).number;
+    // the last one has a stage Task on record (no turn is run for it); the others have none
+    if (i === REPORTED) core.db.insertTask({ ...core.db.listTasks().find((t) => t.status === "done" && !t.stage)!, id: STAGE_TASK, title: "終わった話を実装した Task", workspaceId, stage: { action: "complete", issue: pbi }, scheduleId: null });
     for (const n of [task, pbi]) await post(`/api/backlog/${n}`, { workspaceId, state: "CLOSED" }, "PATCH");
   }
 }
@@ -129,6 +156,7 @@ function endTenOfCopy(): void {
 const profile = join(home, "chrome");
 const chrome = Bun.spawn([process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "ignore" });
 let ws: WebSocket | undefined;
+let browser: WebSocket | undefined;
 try {
   const port = await until(() => { try { return readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { return null; } }, "Chrome port");
   const page = await until(async () => ((await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as Array<{ type: string; webSocketDebuggerUrl: string }>).find((t) => t.type === "page"), "Chrome page");
@@ -157,7 +185,7 @@ try {
   const typeWords = (text: string) => type(".conductor-box textarea", text);
   const conversation = () => evaluate<{ head: string; rows: string[]; asks: number; rest: string; log: string; older: boolean }>(`(() => { const c = document.querySelector('.conductor'); return {
     head: c?.querySelector('.conductor-count')?.textContent ?? '', asks: c?.querySelectorAll('.conductor-asks .needs-row').length ?? -1,
-    rows: [...(c?.querySelectorAll('.conductor-log > :not(button)') ?? [])].map((n) => n.className), rest: c?.querySelector('.conductor-rest')?.textContent ?? '',
+    rows: [...(c?.querySelectorAll('.conductor-log > :not(.conductor-span)') ?? [])].map((n) => n.className), rest: c?.querySelector('.conductor-rest')?.textContent ?? '',
     log: c?.querySelector('.conductor-log')?.textContent ?? '', older: !!c?.querySelector('.conductor-log .older') }; })()`);
 
   const cards = () => evaluate<string[]>(`[...document.querySelectorAll('.main.home .grid2 h5')].map((n) => n.textContent)`);
@@ -168,12 +196,63 @@ try {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(a, ${JSON.stringify(text)}); a.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`), `type ${selector}`);
   const value = (selector: string) => evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).value`);
 
+  // what the copy buttons write is read back: the permissions are the browser's to give, and last as long as its socket
+  const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as { webSocketDebuggerUrl: string };
+  browser = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise<void>((resolve, reject) => { browser!.onopen = () => resolve(); browser!.onerror = () => reject(new Error("CDP browser socket failed")); });
+  await new Promise<void>((resolve, reject) => { browser!.onmessage = (e) => (JSON.parse(String(e.data)).error ? reject(new Error(String(e.data))) : resolve()); browser!.send(JSON.stringify({ id: 1, method: "Browser.grantPermissions", params: { origin: base, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] } })); });
+  await call("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const clipboard = () => evaluate<string>(`navigator.clipboard.readText()`);
+  /** Presses a copy button and returns what the clipboard holds once the button says it took it. */
+  const copied = async (js: string, label: string) => {
+    await evaluate(`navigator.clipboard.writeText('')`);
+    await click(js, label);
+    await until(() => evaluate(`['コピーしました', '途中までコピーしました'].includes((${js})?.textContent)`), `${label}: copied`);
+    return clipboard();
+  };
   await call("Runtime.enable");
   await call("Page.enable");
   // the banner about a temporary data directory is this run's own, not what a person sees
   await call("Page.addScriptToEvaluateOnNewDocument", { source: `addEventListener('DOMContentLoaded', () => document.head.insertAdjacentHTML('beforeend', '<style>.banner { display: none !important }</style>'))` });
   const size = (width: number, height: number, mobile: boolean) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await size(1280, 900, false);
+
+  // the head of the conversation as the records say it, and as the screen does
+  const recorded = () => {
+    const events = core.db.listEvents(core.db.conductorTask()!.id);
+    const said = events.flatMap((e) => (e.ev.t === "message.delta" && e.ev.role === "user" ? [e.ev.text] : []));
+    const at = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", ...o }).format(events[0]!.ts);
+    const [, day, time] = /^(\S+) (.+)$/.exec(at({ month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))!;
+    return { line: `${day}（${at({ weekday: "short" })}）${time} から・全 ${said.length} 往復・全部残っている`, said };
+  };
+  const headLine = () => evaluate<string>(`document.querySelector('.conductor-span > span')?.textContent ?? ''`);
+  const phoneFit = () => evaluate<{ wide: number; small: number }>(`(() => { const main = document.querySelector('.main.home'); const lines = [...document.querySelectorAll('.conductor-cut')];
+    return { wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth, ...lines.map((n) => n.scrollWidth - n.clientWidth)), small: [...document.querySelectorAll('.conductor button')].filter((b) => b.checkVisibility() && !b.closest('.compose') && b.getBoundingClientRect().height < 44).length }; })()`);
+  // the whole of a real conversation: its head matches the records, and reading back reaches the first message
+  const readBack = async () => {
+    const want = recorded();
+    const before = { ledger: ledger(), starts };
+    let pages = 0;
+    for (const [name, width, height, mobile] of [["pc", 1280, 900, false], ["phone", 390, 844, true]] as const) {
+      await size(width, height, mobile);
+      await call("Page.navigate", { url: `${base}/` });
+      await until(async () => (await headLine()) === want.line, `(k) ${name} the head line ${want.line}`);
+      const rows = () => evaluate<number>(`document.querySelectorAll('.conductor-log > *').length`);
+      for (pages = 0; await evaluate(`!!document.querySelector('.conductor-log .older')`); pages++) {
+        const had = await rows();
+        await click(`document.querySelector('.conductor-log .older')`, `(k) ${name} older`);
+        await until(async () => (await rows()) > had || !(await evaluate(`!!document.querySelector('.conductor-log .older')`)), `(k) ${name} page ${pages}`);
+      }
+      const drawn = await evaluate<string[]>(`[...document.querySelectorAll('.conductor-log .msg.user')].map((n) => n.querySelector('.tx')?.textContent ?? '')`);
+      assert(drawn.length === want.said.length && drawn[0] === want.said[0], `(k) ${name} ${drawn.length} messages drawn of ${want.said.length}`);
+      assert((await headLine()) === want.line, `(k) ${name} the line after reading back`);
+      if (mobile) { const fit = await phoneFit(); assert(fit.wide <= 0 && fit.small === 0, `(k) phone ${JSON.stringify(fit)}`); }
+      await evaluate(`document.querySelector('.conductor-span').scrollIntoView({ block: 'start' })`);
+      await shot(`${name}-real-head`);
+    }
+    assert(ledger() === before.ledger && starts === before.starts, "(k) reading took a turn");
+    return { line: want.line, exchanges: want.said.length, events: core.db.listEvents(core.db.conductorTask()!.id).length, pages };
+  };
 
   // (h) ten PBIs that ended: one closed line; opened, all of them in the order they ended, four parts each, and no turn
   const ended = async () => {
@@ -184,10 +263,10 @@ try {
     assert(made.length === REPORTED, `(h) ${made.length} reports`);
     const stopped = (await get<AskList>("/api/asks")).asks.filter((a) => a.needs === "person" && a.state === "open" && a.kind !== "approval");
     assert(stopped.length > 0, "(h) nothing stopped waits for the person");
-    const read = () => evaluate<{ groups: number; line: string; open: boolean; height: number; wide: number; small: number; bold: number; all: Array<{ head: string; title: string; parts: number; links: number }> }>(`(() => {
+    const read = () => evaluate<{ groups: number; line: string; open: boolean; height: number; wide: number; small: number; bold: number; none: number; all: Array<{ head: string; title: string; parts: number; links: number }> }>(`(() => {
       const groups = [...document.querySelectorAll('.conductor-log .conduct-reports')]; const g = groups.at(-1); const main = document.querySelector('.main.home');
       if (!main) return { all: [] };
-      return { groups: groups.length, line: g?.querySelector('summary')?.textContent ?? '', open: !!g?.open, height: g?.getBoundingClientRect().height ?? 0, bold: g?.querySelectorAll('b b').length ?? 0,
+      return { groups: groups.length, line: g?.querySelector('summary')?.textContent ?? '', open: !!g?.open, height: g?.getBoundingClientRect().height ?? 0, bold: g?.querySelectorAll('b b').length ?? 0, none: [...(g?.querySelectorAll('.conduct-report > dl > dt:last-of-type + dd') ?? [])].filter((n) => n.textContent === '記録なし').length,
         wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth, ...[...(g?.querySelectorAll('*') ?? [])].map((n) => n.getBoundingClientRect()).filter((r) => r.width).map((r) => r.right - g.getBoundingClientRect().right)),
         small: [...(g?.querySelectorAll('button, a, summary') ?? [])].filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length,
         all: [...(g?.querySelectorAll('.conduct-report') ?? [])].map((n) => ({ head: n.querySelector('h6').textContent, title: n.querySelector('dd b').textContent, parts: n.querySelectorAll(':scope > dl > dt').length, links: n.querySelectorAll('dd.needs-foot a, dd.needs-foot button').length })) }; })()`);
@@ -203,15 +282,35 @@ try {
       await click(`document.querySelector('.conduct-reports > summary')`, `(h) ${name} open`);
       const open = await until(async () => { const s = await read(); return s.open ? s : null; }, `(h) ${name} opened`);
       assert(JSON.stringify(open.all.map((a) => a.title)) === JSON.stringify(made.map((m) => m.pbi.title)), `(h) ${name} order ${JSON.stringify(open.all)}`);
-      assert(open.all.every((a, i) => a.parts === 4 && a.links > 0 && a.head.includes(`#${made[i]!.pbi.number}`)) && open.bold === 0, `(h) ${name} parts ${JSON.stringify(open)}`);
+      assert(open.all.every((a, i) => a.parts === 5 && a.links > 0 && a.head.includes(`#${made[i]!.pbi.number}`)) && open.bold === 0, `(h) ${name} parts ${JSON.stringify(open)}`);
       assert(open.wide <= 0.5 && (!mobile || open.small === 0), `(h) ${name} layout ${JSON.stringify({ ...open, all: 0 })}`);
       await inView();
       await shot(`${name}-reports-open`);
+      // each report is copied on its own
+      if (!args.db) {
+        const got = await copied(`document.querySelectorAll('.conductor-log .conduct-reports:last-of-type .conduct-report button.copy')[1]`, `(h) ${name} copy a report`);
+        assert(got.startsWith(`demo #${made[1]!.pbi.number} 閉じた `) && got.includes(`変えたこと: ${made[1]!.pbi.title}\n`) && got.includes(`PBI #${made[1]!.pbi.number}: `) && !got.includes(made[0]!.pbi.title), `(h) ${name} the report's copy ${JSON.stringify(got)}`);
+        await evaluate(`document.querySelector('.conductor-log .conduct-reports').scrollIntoView({ block: 'start' })`);
+        await shot(`${name}-reports-copied`);
+      }
+      // a link of a Task that worked on a PBI opens that Task by one press
+      const worked = [...made].reverse().find((m) => m.workedBy.length)!;
+      assert(worked, `(h) ${name} no report names a Task`);
+      const link = `document.querySelectorAll('.conductor-log .conduct-report')[${made.indexOf(worked)}].querySelector('.report-tasks button')`;
+      await evaluate(`${link}.scrollIntoView({ block: 'center' })`);
+      const pressed = await evaluate<{ height: number; text: string }>(`({ height: ${link}.getBoundingClientRect().height, text: ${link}.textContent })`);
+      assert(!mobile || pressed.height >= 44, `(h) ${name} the Task link ${JSON.stringify(pressed)}`);
+      if (!args.db) assert(pressed.text === "工程: 実装" && open.none === REPORTED - 1, `(h) ${name} the Tasks ${JSON.stringify({ ...pressed, none: open.none })}`);
+      await shot(`${name}-reports-task`);
+      await click(link, `(h) ${name} the Task link`);
+      await until(() => evaluate(`location.pathname === ${JSON.stringify(`/task/${worked.workedBy[0]!.taskId}`)} && !!document.querySelector('.main.task')`), `(h) ${name} the Task the report names`);
     }
     assert(ledger() === before.ledger && starts === before.starts, "(h) the reports took a turn");
     return { reports: made.length, looks: made.filter((m) => m.look.length).length };
   };
   if (args.db) {
+    // said on its own line: the scene after it needs a copy whose conversation holds no report yet
+    if (core.db.conductorTask()) console.log(JSON.stringify({ head: await readBack(), consoleErrors: errors.length }));
     const result = await ended();
     assert(!errors.length, `console errors: ${JSON.stringify(errors)}`);
     console.log(JSON.stringify({ ...result, consoleErrors: errors.length }));
@@ -264,27 +363,89 @@ try {
 
   // (d) a message: the reply without its fences, what the app carried out, a refusal, and the link to the Task
   await write("体重のグラフに目標の線を引けるようにしたい");
-  const d = await until(async () => { const s = await conversation(); return s.log.includes("Task を始めました") && s.log.includes("実行していません") ? s : null; }, "(d) reply and results");
+  const d = await until(async () => { const s = await conversation(); return s.log.includes("Task を始めました") && s.log.includes("実行していません") && s.log.includes("調べた結果") ? s : null; }, "(d) reply, results and the Task's end");
   assert(!d.log.includes("switchboard-conduct") && !d.log.includes('"op"') && d.log.includes("受け取りました") && !d.log.includes("【指揮】"), `(d) ${d.log}`);
-  assert(JSON.stringify(d.rows) === JSON.stringify(["msg user", "msg assistant", "card conduct-result ok", "card conduct-result ng"]), `(d) rows ${JSON.stringify(d.rows)}`);
+  assert(JSON.stringify(d.rows) === JSON.stringify(["msg user", "msg assistant", "card conduct-result ok", "card conduct-result ng", "card conduct-return"]), `(d) rows ${JSON.stringify(d.rows)}`);
   const conductor = (await get<{ taskId: string }>("/api/conductor")).taskId;
   assert((await tasks()).every((t) => t.id !== conductor && t.origin !== "conductor"), "(d) the conductor is in the Task list");
   assert(!(await evaluate(`[...document.querySelectorAll('.rail-list .it .t')].some((n) => n.textContent === '指揮')`)), "(d) the conductor is in the rail");
   assert(await evaluate(`document.querySelector('.conductor-box textarea').value === ''`), "(d) the box is cleared");
+  await evaluate(`navigator.clipboard.writeText("probe")`);
+  assert((await clipboard()) === "probe", "this Chrome cannot read its clipboard back: pass CHROME_BIN=<…>/chrome-headless-shell");
+  // each row is copied as the screen says it
+  const shown = (selector: string) => evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).textContent.trim()`);
+  const rowCopy = (selector: string) => `document.querySelector(${JSON.stringify(`${selector} button.copy`)})`;
+  const reply = await copied(rowCopy(".conductor .msg.assistant"), "(d) copy the reply");
+  assert(reply === (await shown(".conductor .msg.assistant .tx")), `(d) the reply's copy ${JSON.stringify(reply)}`);
+  const message = await copied(rowCopy(".conductor .msg.user"), "(d) copy the message");
+  assert(message === "体重のグラフに目標の線を引けるようにしたい", `(d) the message's copy ${JSON.stringify(message)}`);
+  for (const [kind, mark] of [["ok", "✓"], ["ng", "✕"]] as const) {
+    const got = await copied(rowCopy(`.conductor .conduct-result.${kind}`), `(d) copy the ${kind} result`);
+    assert(got === `${mark} ${await shown(`.conductor .conduct-result.${kind} > div`)}`, `(d) the ${kind} result's copy ${JSON.stringify(got)}`);
+  }
+  const ending = await copied(rowCopy(".conductor .conduct-return"), "(d) copy the Task's end");
+  assert(ending.startsWith(`調べた結果\n${await shown(".conductor .conduct-return-title")}\n`) && ending.endsWith(CONCLUSION), `(d) the Task end's copy ${JSON.stringify(ending)}`);
   await evaluate(`document.querySelector('.conductor .conduct-result.ok').scrollIntoView({ block: 'center' })`);
   await shot("pc-conversation");
   await click(`[...document.querySelectorAll('.conductor .conduct-result button')].find((x) => x.textContent === 'Task を開く')`, "(d) Task を開く");
   await until(() => evaluate(`location.pathname.startsWith('/task/') && document.querySelector('.main.task .transcript')?.textContent?.includes('指揮が利用者の発言から起こした依頼')`), "(d) the Task it started");
   await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
 
+  // (d2) the card of the Task that ended: it opens the Task; a follow-up only writes in the box, and the person sends
+  const returnsOfConductor = () => core.db.listEvents(conductor).flatMap((e) => (e.ev.t === "conduct.return" ? [e.ev] : []));
+  const came = returnsOfConductor()[0]!;
+  const cardButton = (label: string) => `[...(document.querySelector('.conductor .conduct-return')?.querySelectorAll('button') ?? [])].find((x) => x.textContent === '${label}')`;
+  await until(() => evaluate(`!!document.querySelector('.conductor .conduct-return')`), "(d2) the card");
+  await evaluate(`document.querySelector('.conductor .conduct-return').scrollIntoView({ block: 'center' })`);
+  await shot("pc-return");
+  await click(cardButton("Task を開く"), "(d2) Task を開く");
+  await until(() => evaluate(`location.pathname === ${JSON.stringify(`/task/${came.taskId}`)} && !!document.querySelector('.main.task')`), "(d2) the Task of the card");
+  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
+  await until(() => evaluate(`!!document.querySelector('.conductor .conduct-return')`), "(d2) the card again");
+  await typeWords("目盛りも直して");
+  await mode(2);
+  // the form is brought into view a frame later: the press comes after it
+  await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+  const spent = { ledger: ledger(), starts };
+  const followed = `${came.taskId}「${came.title}」について: 目盛りも直して`;
+  const inBox = () => evaluate<{ value: string; focused: boolean; caret: number; shown: boolean }>(`(() => { const a = document.querySelector('.conductor-box textarea'); return { value: a.value, focused: document.activeElement === a, caret: a.selectionStart, shown: a.checkVisibility() }; })()`);
+  for (let press = 1; press <= 2; press++) {
+    await click(cardButton("これについて続きを頼む"), "(d2) 続きを頼む");
+    const got = await inBox();
+    assert(got.value === followed && got.focused && got.caret === followed.length && got.shown, `(d2) press ${press} ${JSON.stringify(got)}`);
+  }
+  await Bun.sleep(300);
+  assert(ledger() === spent.ledger && starts === spent.starts, "(d2) the press sent something");
+  await shot("pc-return-followup");
+  await write(`${followed}。お願いします`);
+  await until(() => core.db.listEvents(conductor).some((e) => e.ev.t === "conduct.result" && e.ev.op === "send" && e.ev.ok && e.ev.taskId === came.taskId), "(d2) sent to the Task");
+  await until(() => core.db.listEvents(came.taskId).some((e) => e.ev.t === "message.delta" && e.ev.role === "user" && e.ev.text.includes("目盛りも直して。お願いします")), "(d2) the words reach the Task");
+  await until(() => returnsOfConductor().length === 2, "(d2) the next end");
+
   // (e) earlier messages: the latest page does not reach the first, the button brings it
   await write("長い返答をください");
   await until(async () => (await conversation()).log.includes("長い返答です"), "(e) long reply");
+  // its end is followed, so it is read: left unread, opening again would read back to it
+  await until(async () => (await get<{ unread: number }>("/api/conductor")).unread === 0, "(e) the long reply read");
   await call("Page.navigate", { url: `${base}/` });
   const e = await until(async () => { const s = await conversation(); return s.log.includes("長い返答です") && s.older ? s : null; }, "(e) latest page only");
   assert(!e.log.includes("体重のグラフ"), "(e) the first message is already drawn");
+  // 「全部コピー」 reads the whole record at the press, the pages the screen does not hold included
+  const whole = await copied(`document.querySelector('.conductor > .row.head button.copy')`, "(e) copy all");
+  const said = recorded().said;
+  assert(whole.startsWith(`### YOU\n\n${said[0]}\n\n### 指揮\n\n受け取りました`) && !whole.includes("switchboard-conduct"), `(e) the copy of all starts ${JSON.stringify(whole.slice(0, 200))}`);
+  let from = 0;
+  for (const words of said) {
+    const at = whole.indexOf(`### YOU\n\n${words}\n\n`, from);
+    assert(at >= from, `(e) ${words} is not in the copy of all, in order`);
+    from = at + 1;
+  }
+  assert(whole.slice(from).includes("### 指揮\n\n長い返答です。") && whole.includes("\n\n✓ ") && whole.includes("\n\n調べた結果\n"), "(e) the replies, the results and the Task's end in the copy of all");
+  assert(!(await conversation()).log.includes("体重のグラフ"), "(e) copying drew the earlier messages");
   await click(`document.querySelector('.conductor-log .older')`, "(e) older");
   await until(async () => { const s = await conversation(); return s.log.includes("体重のグラフに目標の線") && !s.older; }, "(e) earlier messages");
+  // the line stays when there is nothing left to read, and says what the records do
+  assert((await headLine()) === recorded().line, `(e) head ${await headLine()} / ${recorded().line}`);
 
   // (e1) a title given in the form goes with the words that went to the conductor: the next Task does not take it, and the Workspace chosen there stays
   const title = `document.querySelector('.compose input[placeholder="空なら本文の先頭から生成"]')`;
@@ -333,6 +494,16 @@ try {
     assert(l.wide <= 0 && l.box.bottom <= l.bar + 0.5 && l.box.top > 0 && l.hit.every(Boolean) && l.small === 0, `(f) ${label} ${JSON.stringify(l)}`);
     return l;
   };
+  // every copy button is a finger's size both ways
+  const smallCopies = () => evaluate<{ all: number; small: number }>(`(() => { const all = [...document.querySelectorAll('.conductor button.copy')].filter((b) => b.checkVisibility()).map((b) => b.getBoundingClientRect());
+    return { all: all.length, small: all.filter((r) => r.width < 44 || r.height < 44).length }; })()`);
+  const copies = await smallCopies();
+  assert(copies.all > 4 && copies.small === 0, `(f) copy buttons ${JSON.stringify(copies)}`);
+  await evaluate(`document.querySelector('.conductor > .row.head').scrollIntoView({ block: 'start' })`);
+  await shot("phone-copy-heading");
+  await evaluate(`document.querySelector('.conductor .msg.assistant').scrollIntoView({ block: 'start' })`);
+  await shot("phone-copy-rows");
+  await evaluate(`document.querySelector('.main.home').scrollTo(0, 0)`);
   await usable("top");
   // the band is one line, the whole of it
   const oneLine = () => evaluate<{ height: number; over: number; tops: number }>(`(() => { const b = document.querySelector('.home-band'); const spans = [...b.children].map((n) => n.getBoundingClientRect());
@@ -375,6 +546,37 @@ try {
   const first = await evaluate<string>(`(() => { const row = document.querySelector('.conductor-asks .needs-row'); const a = row.querySelector('textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(a, '前者で'); a.dispatchEvent(new Event('input', { bubbles: true })); return row.getAttribute('data-ask'); })()`);
   await click(`[...document.querySelectorAll('.conductor-asks .needs-row button')].find((x) => x.textContent === '返信して続ける' || x.textContent === '回答する')`, "(f) reply");
   await until(async () => (await mine()).every((a) => a.id !== first), "(f) the reply answered");
+
+  // (j) a long, a failed and an asking result: the words are cut by height until pressed, and nothing runs off a phone
+  const long = `**結論: 二重には数えていません。**\n\n${Array.from({ length: 30 }, (_, i) => `- ${i + 1} 件目の内訳`).join("\n")}\n\n\`${"abcdefgh".repeat(20)}\``;
+  const arrive = (over: object) => core.tasks.record(conductor, { t: "conduct.return", taskId: started, title: `費用を調べる ${"abcdefgh".repeat(12)}`, workspaceId, status: "ok", asks: false, text: "", cut: false, endedAt: Date.now(), ...over } as AgentEvent);
+  arrive({ status: "error" });
+  arrive({ asks: true, text: long, cut: true });
+  for (const [name, width, height, mobile] of [["pc", 1280, 900, false], ["phone", 390, 844, true]] as const) {
+    await size(width, height, mobile);
+    await call("Page.navigate", { url: `${base}/` });
+    const card = `[...document.querySelectorAll('.conductor .conduct-return')].at(-1)`;
+    const read = () => evaluate<{ wide: number; height: number; small: number; more: string; failed: string } | null>(`(() => { const c = ${card}; const more = c?.querySelector('.conduct-return-more'); if (!more) return null; const main = document.querySelector('.main.home');
+      return { wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll('.conductor .conduct-return')].map((n) => n.scrollWidth - n.clientWidth)), height: c.querySelector('.conduct-return-text').getBoundingClientRect().height,
+        small: [...document.querySelectorAll('.conductor .conduct-return button')].filter((b) => b.getBoundingClientRect().height < 44).length, more: more.textContent, failed: [...document.querySelectorAll('.conductor .conduct-return')].at(-2).textContent }; })()`);
+    const shut = await until(read, `(j) ${name} the long card`);
+    assert(shut.wide <= 0 && shut.height < 320 && shut.more === "全部を表示" && shut.failed.includes("失敗しました") && shut.failed.includes("報告はありません") && (!mobile || shut.small === 0), `(j) ${name} ${JSON.stringify(shut)}`);
+    await evaluate(`${card}.previousElementSibling.scrollIntoView({ block: 'start' })`);
+    await shot(`${name}-return-states`);
+    await click(`${card}.querySelector('.conduct-return-more')`, `(j) ${name} show all`);
+    const opened = await until(async () => { const s = await read(); return s?.more === "たたむ" ? s : null; }, `(j) ${name} opened`);
+    assert(opened.height > 500 && opened.wide <= 0, `(j) ${name} opened ${JSON.stringify(opened)}`);
+    await evaluate(`${card}.scrollIntoView({ block: 'end' })`);
+    await shot(`${name}-return-open`);
+    if (mobile) {
+      await click(`[...${card}.querySelectorAll('button')].find((x) => x.textContent === 'これについて続きを頼む')`, "(j) phone follow-up");
+      const at = await evaluate<{ wide: number; shown: boolean }>(`(() => { const a = document.querySelector('.conductor-box textarea'); const b = a.getBoundingClientRect(); const main = document.querySelector('.main.home');
+        return { wide: Math.max(main.scrollWidth - main.clientWidth, document.documentElement.scrollWidth - innerWidth), shown: a.value.startsWith(${JSON.stringify(started)}) && document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === a }; })()`);
+      assert(at.wide <= 0 && at.shown, `(j) phone follow-up ${JSON.stringify(at)}`);
+      await shot("phone-return-followup");
+      await typeWords("");
+    }
+  }
 
   const reported = await ended();
 
@@ -431,6 +633,163 @@ try {
   }
   await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
 
+  // (k) where the conversation is parted: by the app after a context over the set size, and by the person
+  await post("/api/settings", { conductor: { rotateTokens: 5000, recentExchanges: 2 } }, "PATCH");
+  const idle = () => until(async () => (await get<{ status: string }>("/api/conductor")).status === "done", "(k) the turn ends");
+  const log = () => evaluate<Array<{ kind: string; text: string }>>(`[...document.querySelectorAll('.conductor-log > :not(.conductor-span, .conductor-unread)')].map((n) => ({ kind: n.className, text: n.textContent }))`);
+  const newTopic = () => evaluate<boolean | null>(`document.querySelector('.conductor button.conductor-new')?.disabled ?? null`);
+  await write("切れ目の前の大きい話");
+  await until(async () => (await log()).some((r) => r.text.includes("切れ目の前の大きい話")), "(k) the large turn");
+  await idle();
+  await write("切れ目の次の話");
+  // the line stands before the message whose turn started the new session
+  const appLines = async () => (await log()).filter((r) => r.text.startsWith("ここで区切り ")).length;
+  const parted = await until(async () => {
+    const rows = await log();
+    const at = rows.findIndex((r) => r.kind === "msg user" && r.text.includes("切れ目の次の話"));
+    return at > 0 && rows[at - 1]!.kind === "conductor-cut" ? rows[at - 1]! : null;
+  }, "(k) the app's line");
+  assert(parted.text.startsWith("ここで区切り ") && parted.text.includes("直近 2 往復と操作の記録"), `(k) ${parted.text}`);
+  assert(handed.at(-1)!.resumeSessionId === undefined, "(k) the large context did not start a new session");
+  await idle();
+  // the count follows what was written while the screen was open
+  await until(async () => (await headLine()) === recorded().line, "(k) the count follows");
+  // no new topic while a reply is under way, and the turn after a small context goes on in the session: no line
+  await write("切れ目を長く考える");
+  await until(async () => finish && (await newTopic()) === true, "(k) disabled while working");
+  finish!();
+  await until(async () => (await newTopic()) === false, "(k) enabled after the reply");
+  assert((await appLines()) === 1, `(k) ${await appLines()} lines of the app's`);
+  await call("Page.navigate", { url: `${base}/` });
+  const spentBefore = { ledger: ledger(), starts };
+  await until(async () => (await newTopic()) === false, "(k) the button on arriving");
+  const earlier = await log();
+  await click(`document.querySelector('.conductor button.conductor-new')`, "(k) 新しい話を始める");
+  const topic = await until(async () => { const rows = await log(); return rows.at(-1)?.text.startsWith("ここから新しい話 ") ? rows : null; }, "(k) the person's line");
+  assert(topic.length === earlier.length + 1 && JSON.stringify(topic.slice(0, -1)) === JSON.stringify(earlier), `(k) the conversation changed ${JSON.stringify(topic.slice(-3))}`);
+  await until(async () => (await newTopic()) === true, "(k) nothing more to part");
+  await Bun.sleep(300);
+  assert(ledger() === spentBefore.ledger && starts === spentBefore.starts, "(k) opening or parting took a turn");
+  await evaluate(`document.querySelector('.conductor-log > :last-child').scrollIntoView({ block: 'center' })`);
+  await shot("phone-parted-person");
+  await size(1280, 900, false);
+  await evaluate(`document.querySelector('.conductor-log > :last-child').scrollIntoView({ block: 'center' })`);
+  await shot("pc-parted-person");
+  await write("切れ目のあとの新しい話");
+  await until(() => handed.at(-1)!.prompt.includes("切れ目のあとの新しい話"), "(k) the next turn");
+  await idle();
+  assert(handed.at(-1)!.resumeSessionId === undefined && !handed.at(-1)!.preamble!.includes("切れ目の"), "(k) the new session was handed the earlier words");
+  await until(async () => (await newTopic()) === false, "(k) enabled again");
+  for (const [name, width, height, mobile] of [["pc", 1280, 900, false], ["phone", 390, 844, true]] as const) {
+    await size(width, height, mobile);
+    await call("Page.navigate", { url: `${base}/` });
+    await until(async () => (await log()).some((r) => r.text.startsWith("ここで区切り ")) && (await headLine()) === recorded().line, `(k) ${name} lines`);
+    if (mobile) { const fit = await phoneFit(); assert(fit.wide <= 0 && fit.small === 0, `(k) phone ${JSON.stringify(fit)}`); }
+    await evaluate(`document.querySelector('.conductor-log .conductor-cut.conductor-span').scrollIntoView({ block: 'start' })`);
+    await shot(`${name}-head`);
+    await evaluate(`[...document.querySelectorAll('.conductor-log > .conductor-cut')].find((n) => n.textContent.startsWith('ここで区切り')).scrollIntoView({ block: 'center' })`);
+    await shot(`${name}-parted-app`);
+    await evaluate(`document.querySelector('.conductor > .row.head').scrollIntoView({ block: 'start' })`);
+    await shot(`${name}-heading`);
+  }
+  await size(390, 844, true);
+
+  // (l) what arrived while the page was closed: the number on the Home tab, the line the view starts from, and read once the
+  // end has been in view. No turn is taken
+  const own = (await get<{ taskId: string }>("/api/conductor")).taskId;
+  const read = () => get<{ readSeq: number; unread: number }>("/api/conductor");
+  const homeTab = `[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home'))`;
+  const tab = () => evaluate<{ n: string; label: string; header: number }>(`(() => { const b = ${homeTab}?.querySelector('.badge'); return { n: b?.textContent ?? '', label: b?.getAttribute('aria-label') ?? '', header: document.querySelector('.chrome')?.getBoundingClientRect().height ?? 0 }; })()`);
+  const line = () => evaluate<{ text: string; top: number; next: string; reports: number; end: boolean } | null>(`(() => { const l = document.querySelector('.conductor-log > .conductor-unread'); if (!l) return null; const main = document.querySelector('.main.home'); const r = l.getBoundingClientRect(); const view = main.getBoundingClientRect();
+    return { text: l.textContent, top: Math.round(r.top - view.top), next: l.nextElementSibling?.className ?? '', reports: l.nextElementSibling?.querySelectorAll('.conduct-report').length ?? 0, end: main.scrollHeight - main.scrollTop - main.clientHeight < 2 }; })()`);
+  const toBottom = () => evaluate(`(() => { const m = document.querySelector('.main.home'); m.scrollTop = m.scrollHeight; })()`);
+  const allRead = async (label: string) => {
+    await until(async () => (await read()).unread === 0 && (await tab()).n === "", label);
+  };
+  // the page's reads of the addresses `match` (a regular expression) fail, until called with null
+  const failing = (match: string | null) => evaluate(`(() => { window.realFetch ??= window.fetch; window.fetch = ${match === null ? "window.realFetch" : `(u, o) => (${match}).test(String(u)) ? Promise.reject(new TypeError('offline')) : window.realFetch(u, o)`}; })()`);
+  const reportsMade = core.db.conductReports(own);
+  for (const [name, width, height, mobile] of [["pc", 1280, 900, false], ["phone", 390, 844, true]] as const) {
+    await size(width, height, mobile);
+    await call("Page.navigate", { url: `${base}/` });
+    await until(() => evaluate(`!!document.querySelector('.conductor-log .msg')`), `(l) ${name} Home`);
+    await toBottom();
+    await allRead(`(l) ${name} read to start with`);
+    await call("Page.navigate", { url: "about:blank" });
+    const spent = { ledger: ledger(), starts };
+    for (const r of reportsMade.slice(0, 2)) core.tasks.record(own, r);
+    await call("Page.navigate", { url: `${base}/backlog` });
+    const two = await until(async () => { const t = await tab(); return t.n === "2" ? t : null; }, `(l) ${name} the tab's number`);
+    assert(two.label === "未読 2 件", `(l) ${name} ${JSON.stringify(two)}`);
+    await shot(`${name}-unread-tab`);
+    await click(homeTab, `(l) ${name} Home`);
+    const at = await until(line, `(l) ${name} the line`);
+    assert(at.text === "ここから未読（2）" && at.next.includes("conduct-reports") && at.reports === 2 && at.top >= 0 && at.top < height - 200, `(l) ${name} ${JSON.stringify(at)}`);
+    await shot(`${name}-unread-reports`);
+    // its end is in view as it opens: read, and the header is no taller with the number than without
+    await allRead(`(l) ${name} read`);
+    assert((await tab()).header === two.header, `(l) ${name} the header grew by the number ${two.header}`);
+    // the line stands while the screen stays open
+    assert((await line())?.text === "ここから未読（2）", `(l) ${name} the line moved`);
+    await call("Page.navigate", { url: `${base}/` });
+    await until(() => evaluate(`!!document.querySelector('.conductor-log .conduct-reports')`), `(l) ${name} again`);
+    await Bun.sleep(300);
+    assert((await line()) === null && (await tab()).n === "", `(l) ${name} still unread on opening again`);
+
+    // more than the latest page, and more than a view: read back to the line, start there, and stay unread until the end
+    await call("Page.navigate", { url: "about:blank" });
+    core.tasks.record(own, { t: "conduct.result", op: "answer", ok: true, text: `${name} の長い結果。${"記録の中身。".repeat(300)}` });
+    for (let i = 0; i < 230; i++) core.tasks.record(own, { t: "message.delta", role: "assistant", text: i % 10 === 9 ? "続きです。\n\n" : "続きです。", messageId: `long-${name}` });
+    core.tasks.record(own, { t: "session.end", status: "ok" });
+    if (mobile) {
+      // the pages before cannot be read: the end is not taken for read, and the view goes to the line once they can
+      await call("Page.navigate", { url: `${base}/backlog` });
+      await until(async () => (await tab()).n === "2", `(l) ${name} the number before the failing read`);
+      await failing("/[?&]before=/");
+      await click(homeTab, `(l) ${name} Home without the pages before`);
+      await until(() => evaluate(`!!document.querySelector('.conductor-log .msg')`), `(l) ${name} the latest page`);
+      await Bun.sleep(300);
+      await toBottom();
+      await Bun.sleep(300);
+      assert((await read()).unread === 2, `(l) ${name} read though the unread part was never reached`);
+      await failing(null);
+    } else await call("Page.navigate", { url: `${base}/` });
+    const far = await until(async () => { const l = await line(); return l && Math.abs(l.top) <= 2 ? l : null; }, `(l) ${name} the view starts on the far line`);
+    assert(far.text === "ここから未読（2）" && far.next.includes("conduct-result") && !far.end, `(l) ${name} far ${JSON.stringify(far)}`);
+    await Bun.sleep(300);
+    assert((await read()).unread === 2 && (await tab()).n === "2", `(l) ${name} read before its end was seen`);
+    await shot(`${name}-unread-line`);
+    await toBottom();
+    await allRead(`(l) ${name} read at the end`);
+
+    // hidden: what comes is neither followed nor read; back in view, the line is before it
+    const see = (state: string) => evaluate(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${state}' }); document.dispatchEvent(new Event('visibilitychange')); })()`);
+    await see("hidden");
+    core.tasks.record(own, { t: "conduct.result", op: "answer", ok: true, text: "隠れている間の結果" });
+    await until(async () => (await tab()).n === "1", `(l) ${name} counted while hidden`);
+    await Bun.sleep(300);
+    assert((await read()).unread === 1, `(l) ${name} read while hidden`);
+    if (mobile) await failing("/\\/api\\/conductor$/");
+    await see("visible");
+    if (mobile) {
+      // back before the network is: nothing is read, and it is asked again
+      await Bun.sleep(300);
+      await failing(null);
+    }
+    await until(async () => (await line())?.text === "ここから未読（1）", `(l) ${name} the line on coming back`);
+    await toBottom();
+    await allRead(`(l) ${name} read after coming back`);
+
+    // a turn that ended with nothing to show counts, so it has its line, and is read at the end like any other
+    await call("Page.navigate", { url: "about:blank" });
+    core.tasks.record(own, { t: "session.end", status: "ok" });
+    await call("Page.navigate", { url: `${base}/` });
+    await until(async () => (await line())?.text === "ここから未読（1）", `(l) ${name} the line of a turn with nothing to show`);
+    await toBottom();
+    await allRead(`(l) ${name} read a turn with nothing to show`);
+    assert(ledger() === spent.ledger && starts === spent.starts, `(l) ${name} reading took a turn`);
+  }
+
   // (g) a refusal is said under the box, and the words stay
   Object.assign(adapter, { permissionModes: [{ value: "auto", label: "auto", description: "auto" }] });
   await write("読み取り専用が無いとき");
@@ -443,6 +802,7 @@ try {
   }
 } finally {
   ws?.close();
+  browser?.close();
   chrome.kill();
   await chrome.exited;
   await core.stop();

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { endedBefore, leftOf, reportOf, reportsDue, type EndedBefore, type ReportInput, type ReportIssue } from "./conductor-report.ts";
+import { endedBefore, leftOf, reportOf, reportsDue, workedByOf, type EndedBefore, type ReportInput, type ReportIssue } from "./conductor-report.ts";
 
 const body = (criteria: string, result = "") => `## ユーザーストーリー\n\n話\n\n## 到達点 / 受け入れ条件\n\n${criteria}\n\n## スコープ外\n\n- なし\n${result}`;
 const CHECKED = "- [x] 1. 一覧に出る（検証: API テスト） — 確認: job#12";
@@ -8,13 +8,13 @@ const input = (over: Partial<ReportInput> & { body?: string } = {}): ReportInput
   issue: { number: 7, title: "PBI: 一覧に出る", url: "https://example.com/7", body: over.body ?? body(CHECKED, "\n## 結果\n\n- 条件 1: 済み\n- 残したもの: なし\n") },
   state: "closed", endedAt: 100, closedTasks: ["I_8"],
   children: [{ title: "Task: core — 作る", pulls: [{ number: 9, state: "MERGED" }, { number: 10, state: "CLOSED" }], changes: [{ number: 2, state: "CLOSED", merged: true }, { number: 3, state: "CLOSED", merged: false }] }],
-  artifacts: [], ...over,
+  artifacts: [], jobs: [], stageTasks: [], ...over,
 });
 
 describe("reportOf", () => {
   test("the four parts come from the records: merged pull requests alone, the criteria without how they are checked", () => {
     expect(reportOf(input())).toEqual({
-      t: "conduct.report", workspaceId: "ws_1", workspaceName: "app", pbi: { id: "I_7", number: 7, title: "一覧に出る", url: "https://example.com/7" }, state: "closed", endedAt: 100, tasks: ["I_8"],
+      t: "conduct.report", workspaceId: "ws_1", workspaceName: "app", pbi: { id: "I_7", number: 7, title: "一覧に出る", url: "https://example.com/7" }, state: "closed", endedAt: 100, tasks: ["I_8"], workedBy: [],
       changed: [{ title: "core — 作る", pulls: [9], changes: [2] }],
       checked: { done: 1, total: 1, items: [{ text: "1. 一覧に出る", ok: true }] },
       look: [], artifacts: [], hasResult: true,
@@ -46,6 +46,31 @@ describe("reportOf", () => {
     expect(r.changed.at(-1)).toEqual({ title: "ほか 3 件", pulls: [120, 121, 122], changes: [] });
     expect(r.artifacts.map((a) => a.id)).toEqual(["a6", "a5", "a4", "a3", "a2"]);
     expect(r.artifacts.slice(0, 2).map((a) => a.url)).toEqual(["https://example.com/6", null]);
+  });
+});
+
+describe("workedByOf", () => {
+  const job = (id: number, taskId: string, pr: number, kind: "local-ci" | "gate" | "review" = "gate") => ({ id, taskId, pr, kind });
+
+  test("the Tasks of the merged pull requests come first, the newest pull request first, then the newest Task of each stage, each once", () => {
+    const worked = workedByOf({
+      pulls: [9, 11],
+      jobs: [job(1, "made-9", 9, "local-ci"), job(2, "both", 9), job(3, "both", 11, "local-ci"), job(4, "reviewer", 11, "review"), job(5, "open-pr", 12), job(6, "made-9", 9)],
+      // newest first
+      stageTasks: [{ id: "close-new", action: "close" }, { id: "both", action: "complete" }, { id: "close-old", action: "close" }, { id: "complete-old", action: "complete" }, { id: "split", action: "to-tasks" }, { id: "none", action: null }],
+    });
+    expect(worked).toEqual([
+      { taskId: "both", pull: 11, action: null },
+      { taskId: "made-9", pull: 9, action: null },
+      { taskId: "close-new", pull: null, action: "close" },
+      { taskId: "split", pull: null, action: "to-tasks" },
+    ]);
+  });
+
+  test("six at most, and none when nothing is recorded", () => {
+    const many = workedByOf({ pulls: [1, 2, 3, 4, 5], jobs: [1, 2, 3, 4, 5].map((n) => job(n, `t${n}`, n)), stageTasks: [{ id: "a", action: "complete" }, { id: "b", action: "close" }] });
+    expect(many.map((w) => w.taskId)).toEqual(["t5", "t4", "t3", "t2", "t1", "a"]);
+    expect(workedByOf({ pulls: [], jobs: [], stageTasks: [] })).toEqual([]);
   });
 });
 

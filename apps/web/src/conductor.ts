@@ -1,7 +1,10 @@
-import { IN_FLIGHT, myTurnAsks, type AgentEvent, type Ask, type EventEnvelope, type Task } from "@switchboard/protocol";
+import { countsAsUnread, IN_FLIGHT, myTurnAsks, type AgentEvent, type Ask, type ConductorRead, type EventEnvelope, type Task } from "@switchboard/protocol";
 import { issueOpenLink } from "./asks.ts";
+import { lang, t } from "./i18n.ts";
+import { home } from "./i18n/home.ts";
 import type { IssueRef } from "./issueLink.ts";
-import { foldTranscript, type Item } from "./transcript.ts";
+import { jstClock, jstStamp } from "./time.ts";
+import { foldTranscript, itemText, transcriptMarkdown, type Item } from "./transcript.ts";
 
 /** How many of the questions are answered in the conversation; the rest are on the 判断待ち screen. */
 export const CONDUCTOR_ASKS = 10;
@@ -46,20 +49,68 @@ export function hideConductFences(text: string): string {
 
 type Said = Extract<Item, { kind: "user" | "assistant" | "note" | "end" }>;
 export type ResultRow = { kind: "result"; key: string; at: number; ok: boolean; text: string; workspaceId?: string; taskId?: string; askId?: string };
+/** The end of a Task the conductor started or told (`conduct.return`). `text` is another Task's words: shown, never read. */
+export type ReturnRow = { kind: "return"; key: string; at: number } & Pick<Extract<AgentEvent, { t: "conduct.return" }>, "taskId" | "title" | "workspaceId" | "status" | "asks" | "text" | "cut">;
 export type Report = Extract<AgentEvent, { t: "conduct.report" }>;
 /** Reports with nothing said between them, the first to end first (one look records those of several workspaces one workspace after another); `looks` = how many of them hold something for the person to look at. */
 export type ReportsRow = { kind: "reports"; key: string; at: number; reports: Report[]; looks: number };
-export type ConductorRow = Said | ResultRow | ReportsRow;
+/** Where the conversation is parted (`conduct.cut`): a new session took over, or the person started a new topic. */
+export type CutRow = { kind: "cut"; key: string; at: number } & Pick<Extract<AgentEvent, { t: "conduct.cut" }>, "by" | "exchanges">;
+/** The line 「ここから未読」; `n` = how many of what arrived lies below it unread. A mark of the screen, not of the conversation. */
+export type UnreadRow = { kind: "unread"; key: string; n: number };
+export type ConductorRow = Said | ResultRow | ReportsRow | ReturnRow | CutRow | UnreadRow;
+/** Where the unread line goes (`unreadFrom`), and the read position it was decided by. */
+export type UnreadLine = { from: number; readSeq: number };
+
+/**
+ * The number of the event the unread line stands before, by the read position `readSeq`; null when nothing arrived after
+ * it. It is the first that arrived; for the end of a reply, and for what came while one was written, the head of that
+ * reply, so the line parts no reply.
+ */
+export function unreadFrom(events: EventEnvelope[], readSeq: number): number | null {
+  const sorted = [...events].sort((a, b) => a.seq - b.seq);
+  const at = sorted.findIndex((e) => e.seq > readSeq && countsAsUnread(e.ev));
+  if (at < 0) return null;
+  // the reply of the turn around it: looked for after the turn end before it
+  let start = at;
+  while (start > 0 && sorted[start - 1]!.ev.t !== "session.end") start--;
+  const turn = sorted.slice(start, at);
+  return (turn.find((e) => e.ev.t === "message.delta" && e.ev.role === "assistant") ?? sorted[at]!).seq;
+}
+
+/** How far the person has seen, with what arrived since it was told: `upTo` = the last event counted into `unread`. */
+export type UnreadCount = ConductorRead & { upTo: number };
+
+export const readCount = (read: ConductorRead): UnreadCount => ({ ...read, upTo: read.readSeq });
+
+/**
+ * The count after an event of any Task came: one more for what arrived in the conductor's conversation, once per number.
+ * `conductorId` names the conductor's Task while the daemon had none to name; its own records (`conduct.*`) name it too.
+ */
+export function countArrived(held: UnreadCount, env: EventEnvelope, conductorId: string | null): UnreadCount {
+  if (!countsAsUnread(env.ev)) return held;
+  const taskId = held.taskId ?? (env.ev.t.startsWith("conduct.") ? env.taskId : conductorId);
+  if (env.taskId !== taskId || env.seq <= held.upTo) return held;
+  return { ...held, taskId, unread: held.unread + 1, upTo: env.seq };
+}
 
 /**
  * The conversation as the person reads it, oldest first: what they said, the replies (no fences), what the app carried out
- * for them (`conduct.result`), the PBIs that ended (`conduct.report`, those in a row as one), and why something did not go (an error, a turn that did not end well, a reply held in the
- * queue). The runner's tool calls are left out.
+ * for them (`conduct.result`), where it is parted (`conduct.cut`), the PBIs that ended (`conduct.report`, those in a row as one), the ends of the Tasks it asked for (`conduct.return`, each its own row), and why something did not go (an error, a turn that did not end well, a reply held in the
+ * queue). The runner's tool calls are left out. With `line`, the unread line is put before the rows from `line.from` on,
+ * and no reports are put together across it. It is there also over nothing: a turn that showed nothing counts too.
  */
-export function conductorRows(events: EventEnvelope[]): ConductorRow[] {
+export function conductorRows(events: EventEnvelope[], line?: UnreadLine): ConductorRow[] {
+  if (!line) return rowsOf(events);
+  const below = events.filter((e) => e.seq >= line.from);
+  const n = below.filter((e) => e.seq > line.readSeq && countsAsUnread(e.ev)).length;
+  return [...rowsOf(events.filter((e) => e.seq < line.from)), { kind: "unread", key: "unread", n }, ...rowsOf(below)];
+}
+
+function rowsOf(events: EventEnvelope[]): ConductorRow[] {
   const rows: ConductorRow[] = [];
   let part: EventEnvelope[] = [];
-  let results: Array<ResultRow | ReportsRow> = [];
+  let results: Array<ResultRow | ReportsRow | ReturnRow | CutRow> = [];
   const replying = (ev?: EventEnvelope["ev"]) => ev?.t === "message.delta" && ev.role === "assistant";
   const fold = () => {
     for (const it of foldTranscript(part).items) {
@@ -79,7 +130,7 @@ export function conductorRows(events: EventEnvelope[]): ConductorRow[] {
   };
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
     const ev = e.ev;
-    const ours = ev.t === "conduct.result" || ev.t === "conduct.report";
+    const ours = ev.t === "conduct.result" || ev.t === "conduct.report" || ev.t === "conduct.return" || ev.t === "conduct.cut";
     // what is recorded while a reply is being written goes below that reply: the reply is folded whole, or half a fence would show
     if (results.length && !replying(ev) && !ours) fold();
     if (!ours) {
@@ -87,11 +138,98 @@ export function conductorRows(events: EventEnvelope[]): ConductorRow[] {
       continue;
     }
     if (ev.t === "conduct.report") results.push({ kind: "reports", key: String(e.seq), at: e.ts, reports: [ev], looks: ev.look.length ? 1 : 0 });
+    else if (ev.t === "conduct.cut") results.push({ kind: "cut", key: String(e.seq), at: e.ts, by: ev.by, exchanges: ev.exchanges });
+    else if (ev.t === "conduct.return") results.push({ kind: "return", key: String(e.seq), at: e.ts, taskId: ev.taskId, title: ev.title, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), status: ev.status, asks: ev.asks, text: ev.text, cut: ev.cut });
     else results.push({ kind: "result", key: String(e.seq), at: e.ts, ok: ev.ok, text: ev.text, ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}), ...(ev.taskId ? { taskId: ev.taskId } : {}), ...(ev.askId ? { askId: ev.askId } : {}) });
     if (!replying(part.at(-1)?.ev)) fold();
   }
   fold();
   return rows;
+}
+
+/** What a report calls each thing to look at, on its card and in its copy. */
+export const REPORT_LOOK: Record<Report["look"][number]["kind"], typeof home.reportLookLeft> = {
+  confirm: home.reportLookConfirm,
+  "after-merge": home.reportLookAfterMerge,
+  unchecked: home.reportLookUnchecked,
+  left: home.reportLookLeft,
+};
+
+/** One report as words: what its card says, and the PBI's address. */
+export function reportText(r: Report): string {
+  const changed = r.changed.map((c) => `- ${c.title} ${[...c.pulls.map((n) => `PR #${n}`), ...c.changes.map((n) => t(home.reportChange, { n }))].join(" · ") || t(home.reportNoPull)}`);
+  return [
+    `${r.workspaceName} #${r.pbi.number} ${t(r.state === "closed" ? home.reportClosed : home.reportChecking, { at: jstClock(r.endedAt) })}`,
+    `${t(home.reportChanged)}: ${r.pbi.title}`,
+    ...(changed.length ? changed : [t(home.reportNoTasks)]),
+    `${t(home.reportChecked)}: ${r.checked.total ? t(home.reportCriteria, { total: r.checked.total, done: r.checked.done }) : t(home.reportNoRecord)}`,
+    ...(r.hasResult ? [] : [t(home.reportNoResult)]),
+    ...r.checked.items.map((c) => `${c.ok ? "✓" : "–"} ${c.text}`),
+    `${t(home.reportLook)}: ${r.look.length ? "" : t(home.reportNone)}`.trimEnd(),
+    ...r.look.map((l) => `- ${t(REPORT_LOOK[l.kind])}: ${l.text}`),
+    `PBI #${r.pbi.number}: ${r.pbi.url}`,
+    ...r.artifacts.flatMap((a) => (a.url === null ? [] : [`${t(home.reportArtifact, { title: a.title })} ${a.url}`])),
+  ].join("\n");
+}
+
+/** The head of a result's card: how the Task ended. */
+export function returnHead(row: Pick<ReturnRow, "status" | "asks">) {
+  return row.status === "error" ? home.conductorReturnError : row.status === "aborted" ? home.conductorReturnAborted : row.asks ? home.conductorReturnAsks : home.conductorReturnOk;
+}
+
+/** The line drawn where the conversation is parted. */
+export function cutLine(row: CutRow): string {
+  return t(row.by === "app" ? home.conductorCutApp : home.conductorCutPerson, { at: jstClock(row.at), n: row.exchanges });
+}
+
+/** One row as the words its copy holds: what the screen says of it. A message, a note and an end read as in a Task's copy. */
+export function rowText(row: ConductorRow): string {
+  switch (row.kind) {
+    case "user":
+    case "assistant":
+      return itemText(row);
+    case "note":
+    case "end":
+      return transcriptMarkdown([row], t(home.conductorName));
+    case "result":
+      return `${row.ok ? "✓" : "✕"} ${row.text}`;
+    case "reports":
+      return row.reports.map(reportText).join("\n\n");
+    case "return":
+      return [t(returnHead(row)), row.title, row.text || t(home.conductorReturnEmpty), ...(row.cut ? [t(home.conductorReturnCut)] : [])].join("\n");
+    case "cut":
+      return cutLine(row);
+    case "unread":
+      return t(home.conductorUnread, { n: row.n });
+  }
+}
+
+/** The whole conversation: what was said under a heading per message, as in a Task's copy; every other row as its own words. */
+export function conversationMarkdown(rows: ConductorRow[]): string {
+  return rows.filter((r) => r.kind !== "unread").map((r) => (r.kind === "user" || r.kind === "assistant" ? transcriptMarkdown([r], t(home.conductorName)) : rowText(r))).join("\n\n");
+}
+
+/** Whether the person has started a new topic and written nothing since: there is nothing more to part. */
+export function partedByPerson(events: EventEnvelope[]): boolean {
+  const last = events.filter(({ ev }) => ev.t === "conduct.cut" || (ev.t === "message.delta" && ev.role === "user")).sort((a, b) => a.seq - b.seq).at(-1)?.ev;
+  return last?.t === "conduct.cut" && last.by === "person";
+}
+
+const WEEKDAY = new Intl.DateTimeFormat(lang === "ja" ? "ja-JP" : "en-US", { timeZone: "Asia/Tokyo", weekday: "short" });
+
+/** Since when the conversation goes on, as its head says it: the date with its weekday, and the time. */
+export function spanStart(at: number): string {
+  const [day, time] = jstStamp(at).split(" ");
+  return t(home.conductorSpanSince, { day: day!, weekday: WEEKDAY.format(at), time: time! });
+}
+
+/**
+ * The words in the box after 「これについて続きを頼む」: the Task's id and title ahead of what is being written, so the person
+ * goes on and sends. Unchanged when the id is already there. Nothing is sent here.
+ */
+export function followUpText(row: Pick<ReturnRow, "taskId" | "title">, draft: string): string {
+  if (draft.includes(row.taskId)) return draft;
+  return t(home.conductorFollowUpText, { id: row.taskId, title: row.title }) + draft;
 }
 
 /** Where a result leads: the Task (a refused operation names one only when it exists), the question's Issue, else the 判断待ち screen for a question with neither. */

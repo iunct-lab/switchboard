@@ -86,12 +86,15 @@ test("a PBI that closes is reported once in the conversation, from the records a
   await waitFor(async () => (await d.asks()).some((a) => a.id.includes(other.id) && a.state === "open"));
   pull(d.db, 40, TASK, "MERGED");
   pull(d.db, 41, TASK, "OPEN");
+  // the Tasks that asked for the merge verdict: one with no stage, one removed since, and one of a pull request not merged
+  for (const [taskId, pr] of [[other.id, 40], ["task_gone", 40], [stage.id, 41]] as const) d.db.insertJob({ kind: "gate", taskId, pr, runner: null, cwd: d.home, startedAt: 1, repo: S.repository.toLowerCase(), head: null, as: null, kinds: [] });
   const before = { ledger: d.count("ledger"), starts: d.starts.length, sends: d.sends.length };
 
   d.put(d.pbi(d.closed()), d.task(TASK, d.closed()));
   await waitFor(async () => (await d.reports()).length > 0);
   expect(await d.reports()).toMatchObject([{
     workspaceId: d.ws.id, workspaceName: "app", pbi: { number: PBI, title: "一覧に出る", url: `https://github.com/acme/app/issues/${PBI}` }, state: "closed",
+    workedBy: [{ taskId: other.id, pull: 40, action: null }, { taskId: stage.id, pull: null, action: "complete" }],
     changed: [{ title: `core — 作る ${TASK}`, pulls: [40], changes: [] }],
     checked: { done: 1, total: 1, items: [{ text: "1. 一覧に出る", ok: true }] },
     look: [{ kind: "left", text: "#30（狭い幅）" }],

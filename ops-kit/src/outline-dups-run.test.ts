@@ -1,287 +1,69 @@
-// test-reads: ops-kit/src/fixtures/outline/with-screen/ ops-kit/outline/prompts/
+// test-reads: ops-kit/outline/prompts/
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KitRun } from "./deps-check-io.ts";
 import { fileDups } from "./outline-dups-file.ts";
 import { judgeDups } from "./outline-dups-run.ts";
-import type { UnitRun } from "./outline-facts.ts";
-import { runOutlineBuild } from "./outline-run.ts";
-import { OutlineCount } from "./outline.ts";
+import type { Head, Summary } from "./outline-summary.ts";
+import type { Ask } from "./outline.ts";
 
 const made: string[] = [];
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
 });
-const tmp = (name: string): string => {
-  const d = mkdtempSync(join(tmpdir(), `outline-dups-run.${name}.`));
-  made.push(d);
-  return d;
-};
 
-function git(cwd: string, ...args: string[]): void {
-  const p = Bun.spawnSync(["git", "-C", cwd, "-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { stdout: "pipe", stderr: "pipe" });
-  if (p.exitCode !== 0) throw new Error(`git ${args[0]}: ${p.stderr.toString()}`);
-}
+const head = (n: number): Head => ({ id: `H${n}`, file: `ui/part${n}.tsx`, line: n, text: `文言${n}`, by: [{ name: `make${n}`, file: "core/make.ts", line: n }], own: [] });
+const HEADS = Array.from({ length: 20 }, (_, i) => head(i + 1));
+const SETTINGS = [1, 2].map((n) => ({ id: `S${n}`, key: `wait.limit${n}`, file: "settings.ts", line: n, doc: "How long." }));
+const SUMMARY: Summary = { features: [], unsorted: [], info: [{ name: "待ち", what: "何が待つか。", output: 0, auto: "auto", heads: HEADS.slice(0, 19) }], loose: [HEADS[19]!], settings: new Map([[0, [SETTINGS[0]!]]]), otherSettings: [SETTINGS[1]!] };
 
-/** Four files, each with one line that writes: two outputs' files and two settings' files, per side. */
-const source = (n: number): string => `await Bun.write("out-${n}.txt", value); // LIMIT_${n}\n`;
-const NAMES = ["a.ts", "b.ts", "c.ts", "d.ts"];
-const SKELETON = {
-  scopes: NAMES.map((file) => ({
-    id: file[0]!,
-    title: file,
-    kind: "outside",
-    files: [file],
-    entries: [{ kind: "script", name: file, where: file }],
-    units: [
-      { file, ask: "writes", covers: [file] },
-      { file, ask: "settings", covers: [file] },
-    ],
-  })),
-};
+const DIFFERENT = { verdict: "different-processing", sources: [], differences: [{ kind: "logic", text: "片方だけが閉じたものを数える", intended: null }], example: null, evidence: ["core/make.ts:1"] };
+const APART = { verdict: "independent-overlap", combine: "separate", uses: [], howCombined: "別々に効く", surprise: null, evidence: ["settings.ts:1"] };
 
-function makeRepo(): string {
-  const dir = tmp("repo");
-  git(dir, "init", "-q", "-b", "main");
-  writeFileSync(join(dir, "ops.config.json"), JSON.stringify({ outline: { skeleton: ["cat", "skeleton.json"] } }));
-  writeFileSync(join(dir, "skeleton.json"), JSON.stringify(SKELETON));
-  NAMES.forEach((f, i) => writeFileSync(join(dir, f), source(i)));
-  git(dir, "add", "-A");
-  git(dir, "commit", "-q", "-m", "init");
-  return dir;
-}
-
-const evidence = ["a.ts:1"];
-const OUTPUT = { verdict: "shared", sources: [], differences: [], example: null, evidence };
-const SETTING = { verdict: "layered", combine: "one-place", uses: [], howCombined: "one reader", surprise: null, evidence };
-
-/** Two groups of outputs and two of settings, over `{a, b}` and `{c, d}`; the topics are worded anew on every grouping. */
-function fakeRun(judged: string[], answer: (topic: string) => string | undefined = () => undefined, extra: object[] = []): UnitRun {
-  let groupings = 0;
-  return async (prompt) => {
-    // the makers and the settings of a scope's outputs (the links step): every output is a person's
-    if (prompt.includes("作る者（makers）と関わる設定（settings）を挙げる")) {
-      return JSON.stringify({ outputs: [...prompt.matchAll(/"id": "(o\d+)"/g)].map((m) => ({ id: m[1], makers: ["person"], settings: [] })) });
-    }
-    // the naming of a scope's rows (assembly): one output per row
-    if (prompt.includes("「アウトプット」にまとめて名前を付ける")) {
-      const rows = JSON.parse(prompt.match(/\n\[\n[\s\S]*?\n\]/)![0]) as { id: string }[];
-      return JSON.stringify({ outputs: rows.map((r) => ({ name: r.id, what: "writes", rows: [r.id] })) });
-    }
-    if (prompt.includes("\n# 一覧\n")) {
-      groupings++;
-      judged.push("group");
-      const list = JSON.parse(prompt.slice(prompt.indexOf("\n# 一覧\n") + "\n# 一覧\n".length)) as { outputs: { id: string }[]; settings: { key: string }[] };
-      const ids = (scope: string) => list.outputs.filter((o) => o.id.startsWith(`${scope}:`)).map((o) => o.id);
-      const keys = (scope: string) => list.settings.filter((s) => s.key.startsWith(`${scope}:`)).map((s) => s.key);
-      return JSON.stringify({
-        outputGroups: [
-          { topic: `out ab ${groupings}`, relation: "same-fact", ids: [...ids("a"), ...ids("b")] },
-          { topic: `out cd ${groupings}`, relation: "same-fact", ids: [...ids("c"), ...ids("d")] },
-          ...extra,
-        ],
-        settingGroups: [
-          { topic: `set ab ${groupings}`, keys: [...keys("a"), ...keys("b")] },
-          { topic: `set cd ${groupings}`, keys: [...keys("c"), ...keys("d")] },
-        ],
-      });
-    }
-    const topic = prompt.match(/(?:同じ事実|同じこと)「(.+?)」/)?.[1];
-    if (topic) {
-      const name = topic.replace(/ \d+$/, "");
-      judged.push(name);
-      return answer(name) ?? JSON.stringify(name.startsWith("out") ? OUTPUT : SETTING);
-    }
-    const file = prompt.match(/(?:入口のファイル|部品のファイル): (\S+)/)![1]!;
-    const n = NAMES.indexOf(file);
-    const quote = source(n).trim();
-    return prompt.includes("プロセスの外に残す")
-      ? JSON.stringify({ writes: [{ sink: "file", target: `out ${n}`, line: 1, quote, what: "writes the value" }] })
-      : JSON.stringify({ items: [{ key: `LIMIT_${n}`, label: "limit", what: "the limit", line: 1, quote }] });
+async function judge(groups: unknown, answer: (prompt: string) => string) {
+  const stateDir = mkdtempSync(join(tmpdir(), "outline-dups-run."));
+  made.push(stateDir);
+  const calls: { prompt: string; code: boolean }[] = [];
+  const ask: Ask = async (prompt, opts) => {
+    calls.push({ prompt, code: opts?.code ?? false });
+    return opts?.code ? answer(prompt) : JSON.stringify(Array.isArray(groups) ? { groups } : { outputGroups: [], settingGroups: [], ...(groups as object) });
   };
+  const r = await judgeDups({ summary: SUMMARY, ask, stateDir, ref: "v1.2.0", sha: "abc1234", at: "2026-01-02T00:00:00Z", log: () => {} });
+  return { ...r, calls, stateDir, latest: JSON.parse(readFileSync(join(stateDir, "dups", "latest.json"), "utf8")) };
 }
+const pair = (n: number) => ({ topic: `組${n}`, ids: [`H${n * 2 - 1}`, `H${n * 2}`] });
 
-async function build(repo: string, state: string, run: UnitRun, flags: string[] = ["--dups"]) {
-  const out: string[] = [];
-  const err: string[] = [];
-  // a build starts from nothing: its answers go to the default folder next to the page, which is emptied first
-  rmSync(join(state, "outline-state"), { recursive: true, force: true });
-  const code = await runOutlineBuild(
-    ["--repo", repo, "--ref", "HEAD", "--out", join(state, "page.html"), "--state", join(state, "outline-state"), "--passes", "1", ...flags],
-    { out: (s) => out.push(s), err: (s) => err.push(s) },
-    run,
-  );
-  return { code, last: out.at(-1), all: out.join("\n"), err: err.join("\n") };
-}
-
-type Latest = { at: string; results: { topic: string; members: string[]; verdict: { evidence: string[]; verdict: string } }[]; failed: { key: string; reason: string }[] };
-const latestOf = (state: string): Latest => JSON.parse(readFileSync(join(state, "outline-state", "dups", "latest.json"), "utf8"));
-
-test("every build judges every group again: a second build with nothing changed asks the same groups", async () => {
-  const repo = makeRepo();
-  const state = tmp("state");
-  const first: string[] = [];
-  expect((await build(repo, state, fakeRun(first))).code).toBe(0);
-  expect(first.sort()).toEqual(["group", "out ab", "out cd", "set ab", "set cd"]);
-
-  // nothing changed: everything is asked again, the groups and the judgements alike
-  const same: string[] = [];
-  expect((await build(repo, state, fakeRun(same))).all).toContain("duplicates judged 4, failed 0");
-  expect(same.sort()).toEqual(["group", "out ab", "out cd", "set ab", "set cd"]);
-  expect(latestOf(state).results.length).toBe(4);
-});
-
-test("broken: an answer that does not read is counted, not kept and asked again, and the page is written all the same", async () => {
-  const repo = makeRepo();
-  const state = tmp("state");
-  const first: string[] = [];
-  const r = await build(repo, state, fakeRun(first, (topic) => (topic === "out ab" ? '{"verdict": "shared", "evidence": [' : undefined)));
-  expect(r.code).toBe(0);
-  expect(r.all).toContain("duplicates judged 3, failed 1");
-  expect(existsSync(join(state, "page.html"))).toBe(true);
-  expect(latestOf(state).failed.length).toBe(1);
-  expect(latestOf(state).failed[0]!.reason).toStartWith("out ab");
-
-  const second: string[] = [];
-  expect((await build(repo, state, fakeRun(second))).all).toContain("duplicates judged 4, failed 0");
-  expect(second.sort()).toEqual(["group", "out ab", "out cd", "set ab", "set cd"]); // nothing of the first build is read
-});
-
-test("broken: an id that is not in the list, and a grouping that does not read, are counted and the grouping is asked again", async () => {
-  const repo = makeRepo();
-  const state = tmp("state");
-  const unknown = [{ topic: "ghost", relation: "same-fact", ids: ["a:nothing", "b:nothing"] }];
-  const r = await build(repo, state, fakeRun([], () => undefined, unknown));
-  expect(r.code).toBe(0);
-  expect(r.all).toContain("duplicates judged 4, failed 1");
-  expect(latestOf(state).failed[0]!.reason).toContain("a:nothing");
-
-  const facts = fakeRun([]);
-  const broken = await build(repo, state, async (p) => (p.includes("\n# 一覧\n") ? "no JSON" : facts(p)));
-  expect(broken.code).toBe(0);
-  expect(broken.all).toContain("duplicates judged 0, failed 1");
-  expect(latestOf(state).failed[0]!.key).toBe("group");
-});
-
-test("broken: without --dups nothing is grouped or written", async () => {
-  const repo = makeRepo();
-  const state = tmp("state");
-  const judged: string[] = [];
-  const r = await build(repo, state, fakeRun(judged), []);
-  expect(r.code).toBe(0);
-  expect(r.last).not.toContain("duplicates");
-  expect(judged).toEqual([]);
-  expect(existsSync(join(state, "outline-state", "dups"))).toBe(false);
-});
-
-test("pairs: the groups of the fixture counts are written with a judgement and path:line evidence, in the shape file-dups reads", async () => {
-  const fixtures = join(import.meta.dir, "fixtures/outline/with-screen/counts");
-  const counts = readdirSync(fixtures).map((f) => OutlineCount.parse(JSON.parse(readFileSync(join(fixtures, f), "utf8"))));
-  const state = tmp("state");
-  const asked: string[] = [];
-  const run: UnitRun = async (prompt) => {
-    if (prompt.includes("\n# 一覧\n")) {
-      return JSON.stringify({
-        outputGroups: [
-          { topic: "items", relation: "same-fact", ids: ["web:Inbox (web/inbox.ts)", "web:Items feed"] },
-          { topic: "list and one", relation: "list-detail", ids: ["web:Inbox (web/inbox.ts)", "web:Settings page (web/settings.ts)"] },
-          { topic: "report and copy", relation: "record-copy", ids: ["jobs:Nightly report (jobs/nightly.sh)", "web:Items feed"] },
-        ],
-        settingGroups: [],
-      });
-    }
-    asked.push(prompt);
-    return JSON.stringify({ ...OUTPUT, verdict: "different-processing", differences: [{ kind: "logic", text: "one drops the old ones", intended: null }], evidence: ["web/inbox.ts:21"] });
-  };
-  expect(await judgeDups({ counts, stateDir: join(state, "outline-state"), run, parallel: 2, ref: "v1.0.0", sha: "abc1234", at: "2026-01-02T00:00:00Z" })).toEqual({ judged: 3, failed: 0 });
-  // only the group of one fact from several places is asked about
-  expect(asked.length).toBe(1);
-  expect(asked[0]).toContain("web/api.ts:listItems");
-  expect(latestOf(state).results.map((r) => [r.verdict.verdict, r.verdict.evidence])).toEqual([
-    ["different-processing", ["web/inbox.ts:21"]],
-    ["same-source-different-view", ["web/inbox.ts:21", "web/settings.ts:9"]],
-    ["record-copy", ["jobs/nightly.sh:5", "server/items.ts:40"]],
-  ]);
-
+test("of nine groups the first eight are judged, each by one call that may read the code; file-dups files them by names made from the source", async () => {
+  const r = await judge({ outputGroups: Array.from({ length: 9 }, (_, i) => pair(i + 1)) }, () => JSON.stringify(DIFFERENT));
+  expect(r).toMatchObject({ judged: 8, failed: 0 });
+  expect(r.calls.map((c) => c.code)).toEqual([false, ...Array(8).fill(true)]);
+  expect(r.calls[1]!.prompt).toContain("core/make.ts:1 make1");
   const filed: string[] = [];
   const kit: KitRun = async (argv) => {
-    if (argv[0] === "request") {
-      filed.push(readFileSync(argv[2]!, "utf8"));
-      return { code: 0, out: ">> 要望を作成: #1" };
-    }
-    return { code: 0, out: JSON.stringify({ items: [] }) };
+    if (argv[0] === "request") filed.push(readFileSync(argv[2]!, "utf8"));
+    return { code: 0, out: argv[0] === "request" ? ">> 要望を作成: #7" : JSON.stringify({ items: [] }) };
   };
-  expect(await fileDups({ stateDir: join(state, "outline-state"), kit, now: new Date(2026, 0, 2), out: () => {}, err: () => {} })).toBe(0);
-  expect(filed[0]).toContain("- 出る所: web:Inbox (web/inbox.ts)・web:Items feed");
+  expect(await fileDups({ stateDir: r.stateDir, kit, now: new Date(2026, 0, 2), out: () => {}, err: () => {} })).toBe(0);
+  expect(filed[0]).toContain("- 出る所: ui/part1.tsx「文言1」・ui/part2.tsx「文言2」");
 });
 
-test("pairs: two settings with one key in two files of a scope are two members, and one key in one file is one", async () => {
-  const setting = (what: string, where: string) => ({ name: what, key: "model", what, where });
-  const counts = [OutlineCount.parse({ scope: "app", settings: [setting("of a schedule", "schedule.ts:1"), setting("of a task", "task.ts:1"), setting("of a task, again", "task.ts:9")] })];
-  const state = tmp("state");
-  let keys: string[] = [];
-  const run: UnitRun = async (prompt) => {
-    if (!prompt.includes("\n# 一覧\n")) return JSON.stringify(SETTING);
-    const list = JSON.parse(prompt.slice(prompt.indexOf("\n# 一覧\n") + "\n# 一覧\n".length)) as { settings: { key: string }[] };
-    keys = list.settings.map((s) => s.key);
-    return JSON.stringify({ outputGroups: [], settingGroups: [{ topic: "model", keys }] });
-  };
-  expect(await judgeDups({ counts, stateDir: join(state, "outline-state"), run, parallel: 1, ref: "v1.0.0", sha: "abc1234", at: "2026-01-02T00:00:00Z" })).toEqual({ judged: 1, failed: 0 });
-  expect(keys).toEqual(["app:model (schedule.ts)", "app:model (task.ts)"]);
-  expect(latestOf(state).results[0]!.members).toEqual(keys);
+test("settings are judged by their own instructions; a group of one member is passed over", async () => {
+  const r = await judge({ outputGroups: [{ topic: "1 つだけ", ids: ["H1", "H1"] }], settingGroups: [{ topic: "待つ長さ", ids: ["S1", "S2"] }] }, () => JSON.stringify(APART));
+  expect(r.latest.results).toMatchObject([{ kind: "setting", members: ["wait.limit1 (settings.ts)", "wait.limit2 (settings.ts)"] }]);
+  expect(r.calls.length).toBe(2);
 });
 
-test("pairs: a group closed as not planned is not filed again when a member's output is written in one more file", async () => {
-  const section = { place: "画面", name: "Status", what: "w", part: "view.tsx", where: "view.tsx:1" };
-  const output = (files: string[]) => ({ place: "マシンのファイル", name: "Status", what: "w", members: files.map((file) => ({ file, line: 1, target: "t", when: "", what: "w" })) });
-  const state = tmp("state");
-  const filed: string[] = [];
-  const kit: KitRun = async (argv) => {
-    if (argv[0] === "request") {
-      filed.push(readFileSync(argv[2]!, "utf8"));
-      return { code: 0, out: ">> 要望を作成: #1" };
-    }
-    if (argv[1] === "view") return { code: 0, out: JSON.stringify({ issue: { state: "CLOSED", stateReason: "NOT_PLANNED", body: filed[0] } }) };
-    return { code: 0, out: JSON.stringify({ items: filed.length && argv.includes("closed") ? [{ number: 1, title: "二重の検査: 2026-01-02" }] : [] }) };
-  };
-  const run: UnitRun = async (prompt) => {
-    if (!prompt.includes("\n# 一覧\n")) return JSON.stringify({ ...OUTPUT, verdict: "different-processing", differences: [{ kind: "logic", text: "d", intended: null }] });
-    const list = JSON.parse(prompt.slice(prompt.indexOf("\n# 一覧\n") + "\n# 一覧\n".length)) as { outputs: { id: string }[] };
-    return JSON.stringify({ outputGroups: [{ topic: "status", relation: "same-fact", ids: list.outputs.map((o) => o.id) }], settingGroups: [] });
-  };
-  const last: string[] = [];
-  for (const files of [["a.ts"], ["a.ts", "a2.ts"]]) {
-    const counts = [OutlineCount.parse({ scope: "app", outputs: [section, output(files)] })];
-    expect(await judgeDups({ counts, stateDir: join(state, "outline-state"), run, parallel: 1, ref: "v1.0.0", sha: "abc1234", at: "2026-01-02T00:00:00Z" })).toEqual({ judged: 1, failed: 0 });
-    expect(await fileDups({ stateDir: join(state, "outline-state"), kit, now: new Date(2026, 0, 2), out: (s) => last.push(s), err: () => {} })).toBe(0);
-  }
-  expect(last).toEqual(["要望: 起票した #1", "要望: 上げる組なし（既出 1 組）"]);
-  expect(filed[0]).toContain("- 出る所: app:Status・app:Status (view.tsx)\n");
-});
-
-test("pairs: groups of the same names from different files are judged, kept and filed apart", async () => {
-  const setting = (key: string, file: string) => ({ name: key, key, what: "w", where: `${file}:1` });
-  const both = (key: string) => [setting(key, "a.ts"), setting(key, "b.ts")];
-  const counts = [OutlineCount.parse({ scope: "app", settings: both("model") }), OutlineCount.parse({ scope: "run", settings: both("model") })];
-  const state = tmp("state");
-  let judged = 0;
-  const run: UnitRun = async (prompt) => {
-    if (prompt.includes("\n# 一覧\n")) {
-      const settingGroups = [["a.ts", "b.ts"], ["b.ts", "a.ts"]].map(([x, y]) => ({ topic: `${x} first`, keys: [`app:model (${x})`, `run:model (${y})`] }));
-      return JSON.stringify({ outputGroups: [], settingGroups });
-    }
-    judged++;
-    return JSON.stringify({ ...SETTING, verdict: "independent-overlap", combine: "separate" });
-  };
-  expect(await judgeDups({ counts, stateDir: join(state, "outline-state"), run, parallel: 1, ref: "v1.0.0", sha: "abc1234", at: "2026-01-02T00:00:00Z" })).toEqual({ judged: 2, failed: 0 });
-  expect(judged).toBe(2);
-  let body = "";
-  const kit: KitRun = async (argv) => {
-    if (argv[0] === "request") body = readFileSync(argv[2]!, "utf8");
-    return { code: 0, out: argv[0] === "request" ? ">> 要望を作成: #1" : JSON.stringify({ items: [] }) };
-  };
-  expect(await fileDups({ stateDir: join(state, "outline-state"), kit, now: new Date(2026, 0, 2), out: () => {}, err: () => {} })).toBe(0);
-  expect(body.split("\n").filter((l) => l.startsWith("- 出る所:"))).toEqual(["- 出る所: app:model (a.ts)・run:model (b.ts)", "- 出る所: app:model (b.ts)・run:model (a.ts)"]);
+test("broken: a judgement that does not read is named and the others are kept; a grouping with an id that is not in the list is asked once more, then named", async () => {
+  const one = await judge({ outputGroups: [pair(1), pair(2)] }, (p) => (p.includes("組1") ? "no" : JSON.stringify(DIFFERENT)));
+  expect(one).toMatchObject({ judged: 1, failed: 1 });
+  expect(one.latest.failed[0].key).toBe("ui/part1.tsx「文言1」・ui/part2.tsx「文言2」");
+  const unknown = await judge({ outputGroups: [{ topic: "x", ids: ["H1", "H99"] }] }, () => "");
+  expect(unknown.calls.length).toBe(2);
+  expect(unknown.latest).toMatchObject({ results: [], failed: [{ key: "group" }] });
+  expect(unknown.latest.failed[0].reason).toContain("H99");
+  // an answer that names its lists differently says nothing about duplicates: it is a failure, not "none"
+  const shape = await judge([pair(1)], () => "");
+  expect(shape).toMatchObject({ judged: 0, failed: 1 });
 });

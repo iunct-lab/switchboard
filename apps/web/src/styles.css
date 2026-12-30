@@ -1350,12 +1350,27 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
 .conductor-box.direct { position: static; margin: 0; padding-bottom: 0; }
 .conductor-mode { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .conductor-mode button[aria-pressed="true"] { border-color: var(--acc); background: var(--acc-soft); color: var(--acc-ink); font-weight: 600; }
+.conductor > .row.head { flex-wrap: wrap; }
+.conductor > .row.head h5 { margin-right: auto; }
+/* The head of the conversation and the lines where it is parted: the words between two dashed rules. */
+.conductor-cut { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--ink3); text-align: center; }
+.conductor-cut::before, .conductor-cut::after { content: ""; flex: 1 1 8px; border-top: 1px dashed var(--line); }
+.conductor-cut > span { min-width: 0; overflow-wrap: anywhere; }
+.conductor-cut > button { flex: none; }
+.conductor-cut.conductor-unread { color: var(--amber); font-weight: 600; }
+.conductor-cut.conductor-unread::before, .conductor-cut.conductor-unread::after { border-top: 1px solid var(--amber); }
+/* the conversation's end, watched for being seen: it takes no room of its own */
+.conductor-tail { flex: none; height: 1px; margin-top: -9px; }
+/* what has not been read, on the Home tab */
+.tabs button .badge { display: inline-block; margin-left: 4px; }
 /* The PBIs that ended (ConductorReports.tsx): several are one closed line. */
 .conduct-reports { border-left: 3px solid var(--green); }
 .conduct-reports > summary { cursor: pointer; overflow-wrap: anywhere; }
 .conduct-reports > summary .last { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; color: var(--ink2); }
 .conduct-report + .conduct-report, .conduct-reports > summary + .conduct-report { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
-.conduct-report h6 { margin: 0 0 4px; font-size: 13.5px; }
+.conduct-report-head { display: flex; align-items: baseline; gap: 8px; }
+.conduct-report-head h6 { margin: 0 0 4px; font-size: 13.5px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.conduct-report-head .copy { flex: none; }
 .conduct-report h6 span { font-weight: 400; font-size: 12px; color: var(--ink2); }
 .conduct-report dl { display: grid; grid-template-columns: 7.5em 1fr; gap: 2px 10px; margin: 0; font-size: 13px; }
 .conduct-report dt { color: var(--ink2); }
@@ -1363,7 +1378,18 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
 .conduct-report ul { margin: 0; padding-left: 1.2em; }
 .conduct-report .refs { font-size: 12px; color: var(--ink2); }
 .conduct-report .refs a { white-space: nowrap; }
+.conduct-report .report-tasks button { padding: 0; border: 0; background: none; font-size: 12px; color: var(--acc); text-decoration: underline; text-align: left; }
 .conduct-report .look { color: var(--amber); font-weight: 600; }
+/* The end of a Task the conductor asked for (ConductorReturn.tsx): a long text is cut by height until pressed. */
+.conduct-return { display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.conduct-return-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12.5px; }
+.conduct-return-head .at { font: 400 10px/1.4 var(--mono); color: var(--ink3); }
+.conduct-return-title { font-size: 12.5px; color: var(--ink2); }
+.conduct-return-text { white-space: pre-wrap; min-width: 0; }
+.conduct-return-text.clipped { max-height: 15em; overflow: hidden; }
+.conduct-return-text.faded { -webkit-mask-image: linear-gradient(#000 75%, transparent); mask-image: linear-gradient(#000 75%, transparent); }
+.conduct-return-more { align-self: flex-start; }
+.conduct-return-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 /* The one line over the conversation that opens the cards: the window's name gives way on a narrow screen. */
 .home-band { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 760px; align-self: center; flex: none; min-width: 0; white-space: nowrap; overflow: hidden; text-align: left; font-size: 12.5px; color: var(--ink2); }
 .home-band > span { flex: none; }
@@ -1374,6 +1400,7 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
 @media (max-width: 767px), (max-height: 480px) and (pointer: coarse) {
   .home-band { min-height: 44px; gap: 8px; padding: 0 10px; font-size: 12px; }
   .conductor button:not(.compose *) { min-height: 44px; } /* the direct form keeps its own sizes */
+  .conductor button.copy:not(.compose *) { min-width: 44px; }
   .conductor-box { bottom: -8px; margin: 0; padding-bottom: 8px; }
   .conduct-reports > summary { min-height: 44px; }
   .conduct-report :is(.needs-foot, .refs) a { display: inline-flex; align-items: center; min-height: 44px; }

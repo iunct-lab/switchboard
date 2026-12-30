@@ -36,9 +36,7 @@ import { realDepsCheckDeps } from "./deps-check-io.ts";
 import { check, spawnRun, sync, withStaleNote } from "./public-sync.ts";
 import { wordCheck } from "./word-check.ts";
 import { runFileSize } from "./file-size.ts";
-import { runOutline } from "./outline.ts";
-import { runOutlineBuild, runOutlineRedraw } from "./outline-run.ts";
-import { runOutlineCompare } from "./outline-compare.ts";
+import { runOutlineBuild } from "./outline-run.ts";
 import { runFileDups } from "./outline-dups-file.ts";
 import { formatHotspots, gitHotspots, hotspotsJson, sharedCandidates, sharedMarks, storedNamed } from "./hotspots.ts";
 import { checkRequestBody, createRequest } from "./request.ts";
@@ -67,14 +65,9 @@ const FILE_SIZE_USAGE = `  file-size
       base を読めない・その一覧が JSON でない・FILE_SIZE_BASE_LIST が形の違う JSON のときは理由を 1 行出して exit 1。設定が無ければ skipped の 1 行で exit 0。設定が OPS_KIT_CONFIG から来たとき（チェックアウトに ops.config.json が無い）は base と比べず、そう 1 行出して exit 0。exit 2 = 設定が読めない・roots が読めない
 `;
 
-const OUTLINE_USAGE = `  outline compare <stateA> <stateB> [--gold <file>]
-      2 回の outline build の --state の units（確かめ済みの事実）を、事実の鍵（書き込みは <ファイル>#<行き先>、設定は <ファイル>#<鍵>）で比べ、題のある節は同じファイルの中で同じ題か行の差が 3 以内のものを 1 対 1 に対応づけて比べ、種類ごとに両方にある数・どちらかにある数・一致率を出す。--gold は手で作った答え（{"<ファイル>": {"req": [[行き先, 行], …], "opt": […]}}）と比べ、req の行き先が無い漏れと、req も opt も無いのに書き込みがある誤りを数えて名指す。数字だけを出し exit は 0（読めなければ 2）
-  outline render --skeleton <file> --counts <dir> --out <file.html> [--sha <sha>] [--at <ISO 8601>]
-      骨組み（--skeleton の JSON: 範囲ごとの入口の列挙）と数え上げの結果（--counts の dir の範囲ごとの <範囲の id>.json）から、全体像の HTML を 1 ファイルで書く（構成・受け取り場所ごとの数・アウトプットの一覧・設定・生成の記録の 5 章）。骨組みの入口（画面の経路・画面から呼ばれないデーモンの経路・スクリプト）が、その範囲の数え上げのどのアウトプット・操作・設定にも入っていなければ、HTML を書かず漏れを 1 行ずつ出して exit 1。構成図は骨組みの architecture（骨組みのファイルからの相対パス）の HTML の断片を読むだけで、無ければ「構成図なし」。ランナーは呼ばない。設定ファイルは要らない。exit 0 = 書いた、1 = 漏れ、2 = 使い方の誤り・読めない・形が違う
-  outline build [--repo <dir>] [--ref <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--parallel <n>] [--passes <n>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--dups] [--resume <state dir>] [--unit <file>]...
-      版（--ref。省けば手元の一番新しい v* のタグ。fetch はしない）の ops.config.json の outline.skeleton を、その版の作業フォルダで実行して骨組みを取る。骨組みの単位（ファイル 1 つと問い 1 つ）ごとに、ランナー（読み取り専用）に確かめ済みの事実を取らせ（既定 --passes 2 回、割れたものだけ確かめ直す）、範囲ごとに組み、render と同じ検査で入口の漏れを見て HTML を 1 回で書く。失敗した単位・漏れは HTML を書かずに名指す。毎回作り直す: 前の回の答えは読まず、答えは --state の dir（既定は --out の隣の outline-state。空でない dir は exit 2）に残る。--resume <止まった回の state dir> は、その回の run.json（sha が今の版と同じときだけ。違えば exit 2）を見て、その回の答えを --state に写してから続ける（ref は --ref を省けば run.json の版。元の dir は変えない）。答えの鍵（単位の指示の版とファイルの中身）が今と同じ単位は聞き直さず、指示が変わった単位と答えの無い単位だけを聞く（変わった単位の古い答えは --state から消す）。まとめ・作る者と設定・二重の判定は毎回聞き直す。出力の units new / resumed で数える。--model はランナーのモデル（無ければ ops.config.json の outline.model）。--parallel は同時に聞く単位の数（既定 4）。構成図は outline.architecture の断片。--usage は各回のランナーの利用量を 1 回ずつ jsonl に追記する（claude は result 行、codex は turn.completed 行。仕事の利用料を Ledger に入れるため。読み取りには使わない）。--result は HTML を書き切った直後に版の名前（{"name": タグか sha の先頭 12 字}）を書く。--attach は --ref がタグのとき gh release upload で添付する（--clobber）。ランナーは重い処理の枠を持たずメモリだけ待つ（heavy --memory-only）。--dups は HTML を書いた後に、同じ事実を出すアウトプットの組と同じことを決める設定の組を作って確かめ、--state の dups/latest.json に書く（HTML には入れない。毎回判定し直す。確かめの失敗は exit を変えず、出力に数を出す）。exit 0 = 書いた、1 = 漏れか失敗、2 = 使い方の誤り。--unit <骨組みの単位のファイル>（繰り返せる）は名指したファイルの単位だけを聞き、答えを --state の units に書いて終える（--out と --result には何も書かない。漏れの検査・まとめ・作る者と設定はしない。exit 0 = 全部答えた、1 = 失敗した単位あり）。run.json に名指しが残り、--resume はそれを引き継ぐ。骨組みに無い名前、--resume との併用、一部の単位だけの回（続きを含む）の --attach と --dups は何も聞かずに exit 2
-  outline render --state <dir> --out <file.html> [--repo <dir>]
-      済んだ build の state（page.json: 生成の時刻・sha・記録・数え上げ）と run.json の版の骨組み・構成図から、ランナーを呼ばずに同じ HTML を書き直す。page.json が無い・読めないときは名指して exit 2
+const OUTLINE_USAGE = `  outline build [--repo <dir>] [--ref <tag|sha>] [--since <tag|sha>] --out <file.html> [--runner claude|codex] [--model <name>] [--state <dir>] [--usage <file.jsonl>] [--result <file.json>] [--attach] [--dups]
+      版（--ref。省けば手元の一番新しい v* のタグ。fetch はしない）の全体像を HTML 1 ファイルで書く（増えたもの・構成・アウトプット・どこにも入らなかったもの）。git の全ファイルから ops.config.json の outline.leaveOut に当たるものだけを除き、残りの全部をランナーにアウトプット・土台・不明へ置かせる。置かれなかったファイルがあれば 1 回だけ聞き直し、それでも残れば名前を出して HTML を書かない。--since（省けば --ref の前の一番近い v* のタグ）からの全コミットを触ったファイルの置き場所に当て、機能の追加でありうるものは最初の章に全部並べる。outline.details のコマンドが出す画面の文言・定期・設定は、アウトプットの中の詳細に使う（無くてもよい）
+      毎回作り直し、前の回の答えは読まない。答えは --state の dir（既定は --out の隣の outline-state。空でない dir は exit 2）に残る。--model はランナーのモデル（無ければ outline.model）。--usage は各回のランナーの利用量を 1 回ずつ jsonl に追記する。--result は HTML を書き切った直後に版（{"name", "sha"}）を書く。--attach は --ref がタグのとき gh release upload で添付する（--clobber）。--dups は HTML を書いた後に、食い違うかもしれない二重の組を挙げてコードで確かめ、--state の dups/latest.json に書く（HTML には入れない。確かめの失敗は exit を変えず、出力に数を出す）。ランナーは読むだけで、重い処理の枠を持たずメモリだけ待つ。exit 0 = 書いた、1 = 書けなかったか添付の失敗、2 = 使い方の誤り
   outline file-dups --state <dir>
       --state（必須。outline build の --state と同じフォルダ）の dups/latest.json から上げる二重の組を選び、まとめて 1 件の要望（題「二重の検査: <YYYY-MM-DD>」、Status Backlog）を request で起票する。開いている二重の要望か、やらない（not planned）で閉じた二重の要望の「- 出る所:」と同じ組は除く（完了で閉じたものは除かない）。最後の行に「要望: …」を出す。exit 0 = 起票した・上げる組なし、2 = 使い方の誤り・latest.json か既出を読めない（起票しない）・起票できなかった`;
 
@@ -843,10 +836,9 @@ export async function main(argv: string[], gh: GhClient = postingGh(), out: (s: 
       return 0;
     }
     if (rest[0] === "build") return runOutlineBuild(rest.slice(1), { out, err });
-    if (rest[0] === "render" && rest.includes("--state")) return runOutlineRedraw(rest.slice(1), { out, err });
-    if (rest[0] === "compare") return runOutlineCompare(rest.slice(1), { out, err });
     if (rest[0] === "file-dups") return runFileDups(rest.slice(1), { out, err }, kit);
-    return runOutline(rest, { out, err });
+    err(OUTLINE_USAGE);
+    return 2;
   }
   if (command === "file-size") {
     if (rest[0] === "--help" || rest[0] === "-h") {

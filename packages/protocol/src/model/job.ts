@@ -74,7 +74,7 @@ export const Job = z.object({
   summary: z.string().nullable(),
   /** The repository the PR is in: `owner/name` in lower case; a GitLab project is its path in lower case; the app's own change is `local:<workspaceId>` with the id in lower case; `""` when it was not read (and for a job from before this was recorded). */
   repo: z.string(),
-  /** The checkout's head a review was asked to read, or a recheck runs on (`git rev-parse HEAD` when it was requested); null for local CI and for a job from before this was recorded. */
+  /** The checkout's head a review was asked to read, or a recheck runs on (`git rev-parse HEAD` when it was requested); null for local CI and for a job from before this was recorded. An outline's is the commit of the version whose page was kept, set at its end. */
   head: z.string().nullable(),
   /** The base the job's result was measured against, when its end records one; null otherwise. */
   base: z.string().nullable(),
@@ -139,12 +139,12 @@ export const JobRequest = z.discriminatedUnion("kind", [
     kind: z.literal("outline"), taskId: z.string().min(1), cwd: z.string().min(1),
     /** The version to build: a tag or a commit id. Omitted: the newest local `v*` tag. The pattern keeps a leading `-` (a flag to the command) out. */
     ref: z.string().regex(/^\w[\w./-]*$/).optional(),
+    /** The version the changes are counted from, before `ref`. Omitted: the version of the newest page kept of this repository, else the tag before. */
+    since: z.string().regex(/^\w[\w./-]*$/).optional(),
     /** `--attach`: uploads the page to the release of `ref` (a tag). */
     attach: z.boolean().optional(),
-    /** `--dups`: after the page is written, judges the groups of outputs and settings that may be duplicates. */
+    /** `--dups`: after the page is written, judges the groups of wordings and settings that may be duplicates. */
     dups: z.boolean().optional(),
-    /** `--resume <job id>`: the failed (`fail` or `aborted`) outline job of the same workspace whose run continues. The daemon names its state folder; the kit takes the run's ref unless the request gives one, and checks the run's sha. */
-    resume: z.number().int().positive().optional(),
   }).strict(),
   z.object({
     kind: z.literal("tag-ci"), taskId: z.string().min(1), cwd: z.string().min(1),

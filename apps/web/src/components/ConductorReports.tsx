@@ -1,23 +1,23 @@
+import type { BacklogAction } from "@switchboard/protocol";
 import { type ReactNode } from "react";
 import { api } from "../api/index.ts";
 import { pullLinks } from "../childTasks.ts";
-import type { Report, ReportsRow } from "../conductor.ts";
+import { REPORT_LOOK, reportText, type Report, type ReportsRow } from "../conductor.ts";
 import { t } from "../i18n.ts";
+import { backlog as backlogMsg } from "../i18n/backlog.ts";
 import { home } from "../i18n/home.ts";
+import { task as taskMsg } from "../i18n/task.ts";
 import { jstClock, jstDateTime } from "../time.ts";
 import { GithubLink, IssueLink } from "./BacklogOwner.tsx";
+import { CopyButton } from "./ui.tsx";
 
-const LOOK: Record<Report["look"][number]["kind"], typeof home.reportLookLeft> = {
-  confirm: home.reportLookConfirm,
-  "after-merge": home.reportLookAfterMerge,
-  unchecked: home.reportLookUnchecked,
-  left: home.reportLookLeft,
-};
+/** A stage by its name in the line 「工程: …」. */
+const STAGE: Record<BacklogAction, typeof home.reportStageCheck> = { "to-pbi": taskMsg.toPbi, "to-tasks": taskMsg.toTasks, complete: home.reportStageImplement, check: home.reportStageCheck, close: backlogMsg.close, direct: taskMsg.direct };
 
 /** The PBIs that ended with nothing said between them: one closed line for several, one alone as it is. Every text is drawn as plain text. */
-export function ConductorReports(props: { row: ReportsRow; onError: (msg: string) => void }) {
+export function ConductorReports(props: { row: ReportsRow; onError: (msg: string) => void; onOpenTask: (id: string) => void }) {
   const { reports, looks } = props.row;
-  const all = reports.map((r) => <One key={`${r.workspaceId}#${r.pbi.number} ${r.endedAt}`} report={r} onError={props.onError} />);
+  const all = reports.map((r) => <One key={`${r.workspaceId}#${r.pbi.number} ${r.endedAt}`} report={r} onError={props.onError} onOpenTask={props.onOpenTask} />);
   if (reports.length === 1) return <div className="card conduct-reports">{all}</div>;
   const last = reports.at(-1)!;
   return (
@@ -31,7 +31,7 @@ export function ConductorReports(props: { row: ReportsRow; onError: (msg: string
   );
 }
 
-function One({ report: r, onError }: { report: Report; onError: (msg: string) => void }) {
+function One({ report: r, onError, onOpenTask }: { report: Report; onError: (msg: string) => void; onOpenTask: (id: string) => void }) {
   // the tab is opened at the press: one opened after the answer is a popup the browser holds back
   const openArtifact = (id: string) => {
     const w = window.open("about:blank", "_blank");
@@ -46,10 +46,13 @@ function One({ report: r, onError }: { report: Report; onError: (msg: string) =>
   };
   return (
     <article className="conduct-report">
-      <h6>
-        {r.workspaceName} #{r.pbi.number}{" "}
-        <span title={jstDateTime(r.endedAt)}>{t(r.state === "closed" ? home.reportClosed : home.reportChecking, { at: jstClock(r.endedAt) })}</span>
-      </h6>
+      <div className="conduct-report-head">
+        <h6>
+          {r.workspaceName} #{r.pbi.number}{" "}
+          <span title={jstDateTime(r.endedAt)}>{t(r.state === "closed" ? home.reportClosed : home.reportChecking, { at: jstClock(r.endedAt) })}</span>
+        </h6>
+        <CopyButton text={() => reportText(r)} onError={onError} />
+      </div>
       <dl>
         <dt>{t(home.reportChanged)}</dt>
         <dd>
@@ -86,7 +89,7 @@ function One({ report: r, onError }: { report: Report; onError: (msg: string) =>
           {r.look.length
             ? r.look.map((l, i) => (
                 <div key={i}>
-                  <span className="look">{t(LOOK[l.kind])}</span>: {l.text}
+                  <span className="look">{t(REPORT_LOOK[l.kind])}</span>: {l.text}
                 </div>
               ))
             : t(home.reportNone)}
@@ -108,6 +111,18 @@ function One({ report: r, onError }: { report: Report; onError: (msg: string) =>
             ),
           )}
         </dd>
+        <dt>{t(home.reportTasks)}</dt>
+        {r.workedBy.length ? (
+          <dd className="needs-foot report-tasks">
+            {r.workedBy.map((w) => (
+              <button key={w.taskId} className="ghost link" onClick={() => onOpenTask(w.taskId)}>
+                {w.pull !== null ? t(home.reportTaskPull, { n: w.pull }) : t(home.reportTaskStage, { stage: t(STAGE[w.action!]) })}
+              </button>
+            ))}
+          </dd>
+        ) : (
+          <dd>{t(home.reportNoRecord)}</dd>
+        )}
       </dl>
     </article>
   );

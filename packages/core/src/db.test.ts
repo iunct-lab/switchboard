@@ -1513,7 +1513,7 @@ test("delegated model note migration: the （試験） tail of the status note i
   expect(ruleMetrics(evs).delegatedModel).toBe("claude-sonnet-5-5");
   expect(JSON.stringify(evs[1]!.ev)).toContain(oldNote);
   expect(evs[2]!.ev).toEqual({ t: "status", text: "Task ごとの実装は  に任せます（試験）" });
-  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(12);
+  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(13);
   again.close();
 });
 
@@ -1531,7 +1531,7 @@ test("human answer migration: extra none becomes complexity and detour none, ext
   expect(again.getEval("a", "human")!.json).toEqual({ rating: 1, comment: "c", intent: "wrong", complexity: "none", detour: "none", value: "unused", by: "user", ts: 1 });
   expect(again.getEval("b", "human")!.json).toEqual({ rating: 3, comment: "", by: "user", ts: 2 });
   expect(again.getEval("c", "human")!.json).toEqual({ rating: 4, comment: "", by: "user", ts: 3 });
-  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(12);
+  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(13);
   again.close();
 });
 
@@ -1557,7 +1557,7 @@ test("repeated thinking status is folded once at open", () => {
   expect(kinds(again, "b")).toEqual(["thinking", "使用上限で止まりました", "使用上限で止まりました"]);
   // the task's last row stays: its last seq and ts do not move
   expect(again.listEvents("a").at(-1)!.seq).toBe(9);
-  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(12);
+  expect((again.sqlite.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(13);
   // once: a run written after it (an old daemon's copy restored, say) is not read again at the next open
   again.appendEvent("a", thinking);
   again.close();

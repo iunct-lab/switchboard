@@ -5,7 +5,7 @@
 // repository, working tree and Task on the machine takes from the same slots (the kit README, Heavy-process slots).
 import { appendFileSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** `floors`: a job name's own free-memory floor (MB), over the one its caller passes and over `minFreeMb`. */
 export type HeavyConfig = { max: number; minFreeMb: number; floors?: Record<string, number> };
@@ -17,24 +17,47 @@ export const heavyHistoryPath = (home: string) => join(heavyStateDir(home), "his
 
 /**
  * The machine's limits from `~/.config/ops-kit/heavy.json` (`{ "max": 2, "minFreeMb": 1536, "floors": { "typecheck": 768 } }`, all optional). No file, or
- * one that cannot be read, gives the defaults. A file that says something wrong stops with an error: falling back to the
- * defaults would quietly run another number of jobs than the one written.
+ * one that cannot be opened, gives the defaults. A file that says something wrong stops with an error: falling back to the
+ * defaults would quietly run another number of jobs than the one written. `unopened: "error"`: a file that is there but
+ * cannot be opened is an error too, for a caller that has values to keep or must not show the defaults as the file's.
  */
-export function heavyConfig(home: string): HeavyConfig {
+export function heavyConfig(home: string, unopened: "defaults" | "error" = "defaults"): HeavyConfig {
   const path = heavyConfigPath(home);
-  let text: string;
+  let text: string | null = null;
   try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return { ...HEAVY_DEFAULTS };
+    text = readText(path);
+  } catch (e) {
+    if (unopened === "error") throw e;
   }
-  let raw: unknown;
+  return text === null ? { ...HEAVY_DEFAULTS } : parseHeavyConfig(path, parseJson(path, text));
+}
+
+/** What the file holds, or null where there is no file. */
+function readText(path: string): string | null {
   try {
-    raw = JSON.parse(text);
+    return readFileSync(path, "utf8");
+  } catch (e) {
+    const { code, message } = e as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw new Error(`${path}: 開けません（${message}）`);
+  }
+}
+
+function parseJson(path: string, text: string): unknown {
+  try {
+    return JSON.parse(text);
   } catch (e) {
     throw new Error(`${path}: JSON として読めません（${(e as Error).message}）`);
   }
+}
+
+function parseShape(path: string, raw: unknown): asserts raw is object {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${path}: オブジェクト（{ "max": 1, "minFreeMb": 1536 }）ではありません`);
+}
+
+// the check of what the file says, for reading it and for writing it
+function parseHeavyConfig(path: string, raw: unknown): HeavyConfig {
+  parseShape(path, raw);
   const { max = HEAVY_DEFAULTS.max, minFreeMb = HEAVY_DEFAULTS.minFreeMb, floors } = raw as Record<string, unknown>;
   if (typeof max !== "number" || !Number.isInteger(max) || max < 1) throw new Error(`${path}: max は 1 以上の整数にしてください（${JSON.stringify(max)}）`);
   if (typeof minFreeMb !== "number" || !Number.isFinite(minFreeMb) || minFreeMb < 0) throw new Error(`${path}: minFreeMb は 0 以上の数にしてください（${JSON.stringify(minFreeMb)}）`);
@@ -44,6 +67,33 @@ export function heavyConfig(home: string): HeavyConfig {
     if (typeof v !== "number" || !Number.isFinite(v) || v < 0) throw new Error(`${path}: floors.${k} は 0 以上の数にしてください（${JSON.stringify(v)}）`);
   }
   return { max, minFreeMb, floors: floors as Record<string, number> };
+}
+
+/**
+ * Writes the two limits of `heavy.json` and leaves every other key as it was. A key left out of `patch` is not touched;
+ * `null` removes it (the default comes back). A file that cannot be read, or that would say something wrong after the
+ * change, stops with an error and is not written. The new file is renamed over the old one, so a waiter never reads half.
+ */
+export function writeHeavyLimits(home: string, patch: { max?: number | null; minFreeMb?: number | null }): HeavyConfig {
+  const path = heavyConfigPath(home);
+  const raw = parseJson(path, readText(path) ?? "{}");
+  parseShape(path, raw);
+  const next: Record<string, unknown> = { ...(raw as object) };
+  for (const key of ["max", "minFreeMb"] as const) {
+    if (patch[key] === null) delete next[key];
+    else if (patch[key] !== undefined) next[key] = patch[key];
+  }
+  const config = parseHeavyConfig(path, next);
+  mkdirSync(dirname(path), { recursive: true });
+  const draft = `${path}.${process.pid}-${crypto.randomUUID()}`;
+  try {
+    writeFileSync(draft, `${JSON.stringify(next, null, 2)}\n`);
+    renameSync(draft, path);
+  } catch (e) {
+    removeFile(draft);
+    throw e;
+  }
+  return config;
 }
 
 /** Linux's MemAvailable in MB; undefined where /proc/meminfo is not there (the number of slots alone decides). */
@@ -352,8 +402,9 @@ export type HeavyOptions = { home?: string; mem?: () => number | undefined; poll
 
 /**
  * Runs `fn` holding one of the machine's slots. Waits, polling every `pollMs`, while every slot is held or the free memory
- * is below the floor, and says so once each time the reason changes. The slot is given back when `fn` ends, also by an
- * exception; a holder killed outside `finally` (SIGKILL, a stopped Task) is found dead by the next waiter. A job that ends
+ * is below the floor, and says so once each time the reason changes. `heavy.json` is read again on every poll, so a changed
+ * limit counts from a waiter's next check (a lowered one stops no running job); while it cannot be opened or what it says is
+ * wrong, the limits read last stay. The slot is given back when `fn` ends, also by an exception; a holder killed outside `finally` (SIGKILL, a stopped Task) is found dead by the next waiter. A job that ends
  * (also by an exception) is added to the history (`appendHeavyHistory`); one killed is not. Where the
  * slots' directory cannot be written, says so and runs `fn` without a slot (a guard must not stop the work).
  * Called by a descendant of a live holder (an `ops-kit heavy -- bun scripts/local-ci.ts …`), it neither waits nor takes a
@@ -367,8 +418,7 @@ export async function withHeavySlot<T>(name: string, fn: () => Promise<T>, o: He
   const mem = o.mem ?? memAvailableMb;
   const pollMs = o.pollMs ?? 2000;
   const log = o.log ?? ((line: string) => console.error(line));
-  const cfg = heavyConfig(home);
-  const floorMb = cfg.floors?.[name] ?? o.minFreeMb ?? cfg.minFreeMb;
+  let cfg = heavyConfig(home);
   const dir = heavyStateDir(home);
   const taskId = o.taskId !== undefined ? o.taskId : (process.env.OPS_KIT_TASK_ID || null);
   const me: Holder = { pid: process.pid, name, cwd: process.cwd(), taskId, queuedAt: new Date().toISOString(), startedAt: "", procStart: procStart(process.pid), token: crypto.randomUUID() };
@@ -398,6 +448,12 @@ export async function withHeavySlot<T>(name: string, fn: () => Promise<T>, o: He
     const up = new Set(ancestorPids(process.pid));
     outer = up.size ? holders(dir).find((h) => up.has(h.pid)) : undefined;
     for (; !outer; ) {
+      try {
+        cfg = heavyConfig(home, "error");
+      } catch {
+        // the limits read last stay: the catch below would start the job without a slot
+      }
+      const floorMb = cfg.floors?.[name] ?? o.minFreeMb ?? cfg.minFreeMb;
       const free = mem();
       if (free !== undefined && free < floorMb) {
         say("memory", `空きメモリ ${free} MB < 下限 ${floorMb} MB`, "memory");

@@ -20,6 +20,10 @@ The person pastes the id of a Task or of a session and expects the conductor to 
 
 What is told may go to a finished Task. The Task a person names is usually one that has finished, and a reply typed on its screen goes on with its conversation, so the conductor's words do the same. They carry the mark of words that are not the person's there too: they answer none of its stops and permit nothing.
 
+## Code is looked at by a Task
+
+The conductor does not read a workspace's code, even for a short question. What a read-only mode lets a runner run without asking differs between runners, so reading would work with some and not with others, and every file read stays in the context of the one conversation that every question goes through, which makes its sessions rotate sooner. A question that needs the code, a screen or real data goes to a Task, and what the Task found comes back into the conversation.
+
 ## Work on a PBI starts as a stage
 
 A request to take a PBI or a request further, to check it or to close it starts the stage the Backlog row's button would start, through the same checks. A Task started from the conductor's text alone does the work outside the flow: nothing has it record what it did on the Issue, and nothing keeps a second Task from the same Issue.
@@ -27,6 +31,12 @@ A request to take a PBI or a request further, to check it or to close it starts 
 The conductor names what the person wants done (go on, check, close), not the stage. The app picks the stage from where the item is, with the table the button uses, so a stage the model reads wrong starts no other stage. An item in progress is taken further by its implementation.
 
 A Task of no stage stays possible, for an investigation or a review. One about a PBI or a request is tied to it by `#<number> ` at the head of its title, which the cost and Task counts already read.
+
+## The app brings back what a Task found
+
+The end of a Task the conductor started or told goes into the conversation as a record the app puts together: the head of the Task's last reply and the Task's id. No turn is used for it. So it costs no tokens, nothing starts because a result arrived, and the Task's words stay a record, not an instruction to the conductor.
+
+A turn that stopped to wait for something the app goes on after is not an end. One request often makes a Task stop several times for CI or a review, and telling the first stop would mean the conclusion never arrives. A turn that stopped on a question to the person is told: a Task that looked something up writes its conclusion and its question in the same reply. It is told again after the answer.
 
 ## Words do not permit a merge
 
@@ -47,6 +57,10 @@ Measured with a real runner, on an isolated daemon with made-up questions:
 **Size.** A larger context costs a little more on every call (cache reads), and a new session costs one cache write. With the measured growth and the prices of the measured model, the two balance near 60,000 tokens, about 17 turns. The estimate is flat around that point, so the exact value matters little. The time a turn takes did not grow visibly up to about 48,000 tokens. Above that nothing was measured.
 
 A model with other cache prices or another cache lifetime would give other values. That has not been measured, and both values are settings.
+
+**The cut is a record.** Where a new session takes over, and where the person starts a new topic, the app records the place in the conversation with the number of exchanges the new session was handed. A screen cannot work this out from the session ids: the page it loaded may not hold the session before, and how many exchanges went over is kept nowhere else.
+
+**After the person's cut.** A new topic is one the person does not want carried over, so no later session is handed what was said before it, whatever made that session start. The operations are handed over all the same: the work they started goes on whatever the talk is about.
 
 ## What it costs
 

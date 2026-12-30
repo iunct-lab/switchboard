@@ -348,7 +348,7 @@ raising as one request. The page is in the Task's artifacts; it is attached to t
   `ops-kit job request outline --ref <tag> --dups`, and add `--attach` only when `gh release view <tag>` succeeds (with no
   release for the tag, or with GitHub out of reach, ask without it). The output names the job as
   `job#<id>`. Report that id with a `switchboard-stop` fence (reason `depends`, the condition `job#<id>` with value `done`,
-  not met), and end the turn. A count takes minutes to 45 minutes, so do not wait for it in the shell.
+  not met), and end the turn. It takes some minutes, up to about 20 with the duplicates, so do not wait for it in the shell.
 - **When resumed**: find the job in `ops-kit job list` by its id. Its status and exit code are the result.
   - Done (exit 0): report the title of the artifact that the job's summary names in its `成果物:` line (the app added the
     page to this Task's artifacts; register nothing yourself), or that line's reason when it could not. Only when the request
@@ -357,12 +357,10 @@ raising as one request. The page is in the Task's artifacts; it is attached to t
     `ops-kit outline file-dups --state "$SWITCHBOARD_DAEMON_HOME/jobs/<id>/outline-state"` once, from the folder the job was
     requested from (`<id>` is the job's id; that folder is the job's own, and the build left its answers there beside the
     page), and copy its last line (`要望: …`) into the report, with the reasons of the judgements that failed (`確かめの失敗: …`), if any. When it fails (exit 2), report the reason as well and end.
-  - Failed at the runner's usage limit (its summary says so) with a `続き: ops-kit job request outline --resume <id>` line:
-    while the limit has not reset, report the stop (reason `usage-limit`, with the reset time) and end the turn. After the
-    reset, run that command with the `--dups` (and `--attach`, when the stopped request had it) of the request, and no
-    `--ref` (the stopped run's ref is kept). It continues the same run, so the answers already given are kept and only the
-    rest is asked. Report its `job#<id>` as in the Request step (the same stop), and end the turn.
-  - Failed for any other reason (with a `続き:` line or not; the same failure would come again), or not found: report a summary of the job's output in a few lines (no raw conversation, no value that can be
+  - Failed at the runner's usage limit (its summary says so): while the limit has not reset, report the stop (reason
+    `usage-limit`, with the reset time) and end the turn. After the reset, ask again with the same command as in the Request
+    step, once.
+  - Failed for any other reason, or not found: report a summary of the job's output in a few lines (no raw conversation, no value that can be
     used to authenticate) and end. Do not run `file-dups`. When the summary has a `成果物:` line (only the attachment
     failed, for one), report its title or reason as well.
 - **File**: only what `file-dups` files, at most one request a run, to the repository (its whose-words line is

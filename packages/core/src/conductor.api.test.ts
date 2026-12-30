@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent, AskList, StartOptions, Task } from "@switchboard/protocol";
+import type { AgentEvent, AskList, ServerMessage, StartOptions, Task } from "@switchboard/protocol";
 import { CONDUCTOR_PROMPT } from "./conductor-prompt.ts";
 import { loadConfig } from "./config.ts";
 import { prepareEventsArchive } from "./events-archive.ts";
@@ -67,12 +67,13 @@ describe("the conductor's Task", () => {
     };
     const d = await boot({ extra: { judge: saw("judge"), rubricJudge: saw("rubric"), titleSuggester: saw("title"), summarize: saw("summary") } });
     const before = rows(d, "ledger");
-    expect(await d.get("/api/conductor")).toEqual({ taskId: null, status: "idle" });
+    expect(await d.get("/api/conductor")).toEqual({ taskId: null, status: "idle", since: null, exchanges: 0, readSeq: 0, unread: 0 });
     expect([rows(d, "ledger"), d.starts.length]).toEqual([before, 0]);
 
     const t = await write(d, "ゴールです");
     await settled(d, t.id);
-    expect(await d.get("/api/conductor")).toEqual({ taskId: t.id, status: "done" });
+    const since = d.core.db.listEvents(t.id)[0]!.ts;
+    expect(await d.get("/api/conductor")).toEqual({ taskId: t.id, status: "done", since, exchanges: 0, readSeq: 0, unread: 1 });
     expect(t).toMatchObject({ origin: "conductor", title: "指揮", workspaceId: null, cwd: join(d.home, "conductor"), permissionMode: "plan", budgetUsd: null });
     for (const path of ["/api/tasks", "/api/tasks?archived=1"]) expect((await d.get(path)).map((x: Task) => x.id)).not.toContain(t.id);
     expect(Object.keys(await d.get("/api/tasks/stops"))).not.toContain(t.id);
@@ -90,6 +91,47 @@ describe("the conductor's Task", () => {
     await waitFor(async () => d.core.db.getTask(other.id)?.status === "done");
     const archived = (await prepareEventsArchive(d.core.db.sqlite, temp("conductor-archive"), { days: 0, now: Date.now() + 1000 })).map((e) => e.taskId);
     expect([archived.includes(other.id), archived.includes(t.id)]).toEqual([true, false]);
+  });
+
+  test("what arrived is counted until it is read; the read position only moves on, from the screen alone, and takes no turn", async () => {
+    const d = await boot();
+    const t = await write(d, "ゴールです");
+    await settled(d, t.id);
+    const last = () => d.core.db.listEvents(t.id).at(-1)!.seq;
+    const read = async () => {
+      const { readSeq, unread } = (await d.get("/api/conductor")) as { readSeq: number; unread: number };
+      return { readSeq, unread };
+    };
+    const mark = async (seq: number) => (await j(await d.screen("/api/conductor/read", { seq }))) as { readSeq: number; unread: number };
+    const seen = await mark(last());
+    const got: ServerMessage[] = [];
+    const ws = new WebSocket(`${d.base.replace("http", "ws")}/ws`);
+    ws.onmessage = (e) => void got.push(JSON.parse(String(e.data)));
+    await waitFor(async () => got.some((m) => m.type === "conductor.read"));
+    expect(got.map((m) => m.type).slice(0, 3)).toEqual(["hello", "task.terminals", "conductor.read"]);
+
+    const report = (n: number): AgentEvent => ({ t: "conduct.report", workspaceId: "ws_1", workspaceName: "app", pbi: { id: `I_${n}`, number: n, title: "話", url: "" }, state: "closed", endedAt: n, tasks: [], workedBy: [], changed: [], checked: { done: 0, total: 0, items: [] }, look: [], artifacts: [], hasResult: true });
+    for (const n of [1, 2]) d.core.tasks.record(t.id, report(n));
+    expect(await read()).toEqual({ readSeq: seen.readSeq, unread: 2 });
+    const done = () => [rows(d, "ledger"), d.core.db.listEvents(t.id).length, d.starts.length, d.sends.length];
+    const before = done();
+
+    // not the screen: nothing moves
+    expect((await d.post("/api/conductor/read", { seq: last() })).status).toBe(403);
+    expect((await d.screen("/api/conductor/read", { seq: "1" })).status).toBe(400);
+    expect((await read()).unread).toBe(2);
+    const end = last();
+    expect(await mark(end)).toEqual({ taskId: t.id, readSeq: end, unread: 0 } as never);
+    // a late call of an old tab or another device
+    expect(await mark(seen.readSeq)).toMatchObject({ readSeq: end, unread: 0 });
+    expect(await read()).toEqual({ readSeq: end, unread: 0 });
+    // past the conversation's end: the end
+    expect((await mark(end + 100)).readSeq).toBe(end);
+    expect(done()).toEqual(before);
+    // told when the position moved, and only then
+    await waitFor(async () => got.filter((m) => m.type === "conductor.read").length === 2);
+    expect(got.filter((m) => m.type === "conductor.read").at(-1)).toEqual({ type: "conductor.read", read: { taskId: t.id, readSeq: end, unread: 0 } });
+    ws.close();
   });
 
   test("the runner starts read-only with nothing of a Task's set-up, its asks are denied at once, and the work tree stays clean", async () => {
@@ -240,12 +282,13 @@ describe("the conductor's Task", () => {
     await write(d, "そのつぎ");
     await settled(d, t.id);
     expect(d.starts[2]!.resumeSessionId).toBe("sess-1");
+    expect(await d.get("/api/conductor")).toEqual({ taskId: t.id, status: "done", since: d.core.db.listEvents(t.id)[0]!.ts, exchanges: 0, readSeq: 0, unread: 3 });
 
     const open_ = await boot({ modes: ["auto"] });
     const r = await open_.screen("/api/conductor/send", { text: "はじめ" });
     expect(r.status).toBe(409);
     expect((await j(r)).error).toContain("読み取り専用");
-    expect(await open_.get("/api/conductor")).toEqual({ taskId: null, status: "idle" });
+    expect(await open_.get("/api/conductor")).toEqual({ taskId: null, status: "idle", since: null, exchanges: 0, readSeq: 0, unread: 0 });
   });
 
   test("a removed folder is made again, and a home that moved is followed in a new session", async () => {

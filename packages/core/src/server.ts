@@ -99,6 +99,7 @@ import { setupOverview } from "./server/overview.ts";
 import { modelReaderOf } from "./model-id.ts";
 import { setupTurnEndHooks, setupSnapshots } from "./server/task-hooks.ts";
 import { setupConductorOps } from "./server/conductor-ops.ts";
+import { setupConductorReturns } from "./server/conductor-returns.ts";
 
 /**
  * A HOME with no database yet starts with `developSelf: false`: a new instance does not develop Switchboard itself.
@@ -270,6 +271,7 @@ export async function startServer(cfg: CoreConfig, adapters: RunnerAdapter[], op
   setupTimers(sc);
   setupTurnEndHooks(sc);
   setupConductorOps(sc);
+  setupConductorReturns(sc);
   setupOverview(sc);
 
   setupRequestLog(sc);

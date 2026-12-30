@@ -11,6 +11,7 @@ import { mergeEvents, taskReader } from "./catchup.ts";
 import { liveCountByWorkspace, openTask as openTaskShown, upsertSummary } from "./taskList.ts";
 import { noticesFor, showNotice } from "./notify.ts";
 import { useAsksRead } from "./asksRead.ts";
+import { countArrived, readCount, type UnreadCount } from "./conductor.ts";
 import { needsTotal } from "./asks.ts";
 import { approvalsInScope, asksInScope, loadScope, resolveScope, saveScope, scopeFromSearch, scopeOptions, searchWithScope, tasksInScope, PickScope, type Scope } from "./scope.ts";
 import { ScopeBand } from "./components/ScopeBand.tsx";
@@ -101,6 +102,9 @@ export function App() {
   const [teleports, setTeleports] = useState<Record<string, TeleportProgress | null>>({});
   // Claude Code in each Task's terminal tab: task.terminals after hello replaces them all, task.terminal changes one
   const [terminals, setTerminals] = useState<Record<string, TerminalStatus>>({});
+  // the unread of the conductor's conversation: conductor.read after hello replaces it, what arrives adds to it
+  const [unread, setUnread] = useState<UnreadCount | null>(null);
+  const conductorId = useRef<string | null>(null);
   const [view, setView] = useState<View>(screenAt);
   // the Workspace every screen shows: the URL's `ws` first (a link to another tab), else the saved one; null = all
   const [scope, setScope] = useState<Scope>(() => scopeFromSearch(location.search) ?? loadScope(localStorage));
@@ -377,8 +381,10 @@ export function App() {
       // a task's ask can come before the render that lists it: the next notice names it all the same
       if (m.type === "task.updated") tasksRef.current = upsertSummary(tasksRef.current, m.task);
       if (m.type === "task.updated") readDrain(m.task.queuedAt !== null);
+      if (m.type === "task.updated" && m.task.origin === "conductor") conductorId.current = m.task.id;
       if (m.type === "event") {
         const env: EventEnvelope = m.env;
+        setUnread((held) => held && countArrived(held, env, conductorId.current));
         setApprovals((prev) => applyApprovalEvent(prev, env));
         if (env.ev.t === "session.end" && readAtTurnEnd(approvalsRef.current, env.taskId)) refreshApprovals(); // the daemon decides whether the turn's asks are still open
         if (!detailsRef.current[env.taskId]) reader.missed(env.taskId); // a whole read on its way follows past its snapshot
@@ -419,6 +425,8 @@ export function App() {
       } else if (m.type === "task.terminal") {
         const { taskId, status } = m;
         setTerminals(({ [taskId]: _, ...rest }) => (status === null ? rest : { ...rest, [taskId]: status }));
+      } else if (m.type === "conductor.read") {
+        setUnread(readCount(m.read));
       } else if (m.type === "task.terminals") {
         setTerminals(m.terminals);
       } else if (m.type === "task.deviceAuth") {
@@ -646,6 +654,11 @@ export function App() {
         <nav className="tabs">
           <button className={view.name === "home" ? "on" : ""} onClick={() => setView({ name: "home" })}>
             {t(app.home)}
+            {!!unread?.unread && (
+              <span className="badge" role="img" aria-label={t(home.tabUnread, { n: unread.unread })}>
+                {unread.unread}
+              </span>
+            )}
           </button>
           <button className={view.name === "task" ? "on" : ""} disabled={view.name !== "task"}>
             {t(app.task)}
@@ -819,7 +832,7 @@ export function App() {
             onOpenWorkspaces={() => openSettingsAt("workspace")}
             onOpenReport={(id) => setView({ name: "evals", report: id })}
             onOpenArtifacts={() => setView({ name: "evals", artifacts: true })}
-            conversation={{ details, load: loadTask, loadOlder, asks, approvals, tasks: live }}
+            conversation={{ details, load: loadTask, loadOlder, asks, approvals, tasks: live, unread }}
           />
         )}
 

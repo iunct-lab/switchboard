@@ -102,9 +102,27 @@ export type CiConfig = z.infer<typeof CiConfig>;
  */
 export const ciStepsHash = (steps: ReadonlyArray<{ run: string }>): string => new Bun.CryptoHasher("sha256").update(JSON.stringify(steps.map((s) => s.run))).digest("hex").slice(0, 12);
 
-/** `outline` (`ops-kit outline build`): the command that prints the skeleton (argv, run in the release's checkout), the diagram fragment (a path from that checkout's root), and the runner's model (`--model` wins). */
+const isPattern = (s: string): boolean => {
+  try {
+    return Boolean(new RegExp(s));
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * `outline` (`ops-kit outline build`), read from the version being built. `leaveOut`: the files that are no source of an output
+ * (tests, documents, pictures), as named patterns of their paths; every other file must get a place, and the page says how many each
+ * rule left out. `details`: the command that prints `OutlineDetails` (argv, run in that checkout). `architecture`: the diagram
+ * fragment (a path from its root). `model`: the runner's model (`--model` wins).
+ */
 export const OutlineConfig = z
-  .object({ skeleton: z.array(z.string().min(1)).min(1), architecture: z.string().min(1).optional(), model: z.string().min(1).optional() })
+  .object({
+    leaveOut: z.array(z.object({ name: z.string().min(1), pattern: z.string().min(1).refine(isPattern, "正規表現として読めない") }).strict()).optional(),
+    details: z.array(z.string().min(1)).min(1).optional(),
+    architecture: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+  })
   .strict();
 export type OutlineConfig = z.infer<typeof OutlineConfig>;
 
@@ -179,7 +197,7 @@ export const OpsConfig = z
      * local CI on the base once one of them moved there). Omitted = none: every overlap holds, as before.
      */
     sharedFiles: z.array(z.string().min(1)).optional(),
-    /** `ops-kit outline build`: the skeleton's command and the diagram fragment. Omitted = the command is not run. */
+    /** `ops-kit outline build`. Omitted = the command is not run. */
     outline: OutlineConfig.optional(),
     /** `ops-kit deps-check`: what this repository adds to the tool's own `## 更新の条件`, a line each. */
     depsCheck: z.object({ extraConditions: z.array(z.string().min(1)) }).strict().optional(),

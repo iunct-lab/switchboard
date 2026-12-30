@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BacklogAction } from "./model/shared.ts";
 
 /** The id of a connection the person added in Settings (an ADK server): `custom:<name>`. */
 export const CustomRunnerId = z.templateLiteral(["custom:", z.string()]).refine((id) => /^custom:[a-z0-9][a-z0-9-]{0,31}$/.test(id), "custom:<name> with a-z, 0-9 and -");
@@ -119,6 +120,12 @@ export const AgentEvent = z.discriminatedUnion("t", [
     askId: z.string().optional(),
   }),
   /**
+   * The conductor's conversation was parted here: a new session took over (`by: "app"`), or the person started a new topic
+   * (`by: "person"`). `exchanges` is how many of the last exchanges the new session was actually handed (`person`: none).
+   * Recorded by the daemon on the conductor's Task; never emitted by an adapter, and no turn is started for it.
+   */
+  z.object({ t: z.literal("conduct.cut"), by: z.enum(["app", "person"]), exchanges: z.number() }),
+  /**
    * A PBI came to its end (closed, or built and only checked after the merge), put together by the daemon from the stored
    * records and recorded on the conductor's Task; never emitted by an adapter, and no turn is started for it. What the
    * records do not hold is left empty, never guessed. Every text is as an Issue wrote it: drawn as plain text.
@@ -134,6 +141,11 @@ export const AgentEvent = z.discriminatedUnion("t", [
     endedAt: z.number(),
     /** The ids (as `pbi.id`) of its Tasks closed by then: the PBI is reported again only once another one is closed. */
     tasks: z.array(z.string()),
+    /**
+     * The Switchboard Tasks that worked on it (not `tasks`, which are Issues): first those that asked for the local CI or
+     * the merge verdict of a merged pull request (`pull`, the newest one), then the newest stage Task of each stage (`action`).
+     */
+    workedBy: z.array(z.object({ taskId: z.string(), pull: z.number().nullable(), action: BacklogAction.nullable() })),
     /** Its Tasks, each with the merged pull requests and the merged local changes that closed it. */
     changed: z.array(z.object({ title: z.string(), pulls: z.array(z.number()), changes: z.array(z.number()) })),
     /** The acceptance criteria: how many are checked, and their sentences. */
@@ -144,6 +156,25 @@ export const AgentEvent = z.discriminatedUnion("t", [
     artifacts: z.array(z.object({ id: z.string(), taskId: z.string(), title: z.string(), url: z.string().nullable() })),
     /** The PBI has its `## 結果` section. */
     hasResult: z.boolean(),
+  }),
+  /**
+   * A Task the conductor started or told came to its end, recorded by the daemon on the conductor's Task; never emitted by an
+   * adapter, and no turn is started for it. `taskId` is a Switchboard Task's id (as in `conduct.result`). `text` is the head of
+   * that Task's last reply (may be empty), written by another Task: drawn as plain text, never read for an operation or a permission.
+   */
+  z.object({
+    t: z.literal("conduct.return"),
+    taskId: z.string(),
+    title: z.string(),
+    workspaceId: z.string().optional(),
+    status: z.enum(["ok", "error", "aborted"]),
+    /** It stopped waiting for the person's answer. */
+    asks: z.boolean(),
+    text: z.string(),
+    /** There is more of the reply in the Task. */
+    cut: z.boolean(),
+    /** When that turn ended (epoch ms). */
+    endedAt: z.number(),
   }),
   z.object({
     t: z.literal("message.delta"),

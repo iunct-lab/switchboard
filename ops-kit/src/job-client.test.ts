@@ -152,32 +152,20 @@ describe("ops-kit job", () => {
   });
 
   test("job request outline sends the kind, the ref and the switches, names no PR, and a flag for another kind is a usage error (1) calling nothing", async () => {
-    const sent = await run(["request", "outline", "--ref", "v1.2.0", "--attach", "--dups"], () => job({ kind: "outline", pr: 0 }));
+    const sent = await run(["request", "outline", "--ref", "v1.2.0", "--since", "v1.0.0", "--attach", "--dups"], () => job({ kind: "outline", pr: 0 }));
     expect(sent.code).toBe(0);
-    expect(sent.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app", ref: "v1.2.0", attach: true, dups: true });
+    expect(sent.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app", ref: "v1.2.0", since: "v1.0.0", attach: true, dups: true });
     expect(sent.out.split("\n")[0]).toBe("job#7");
     expect(sent.out).toContain("全体像");
     // no ref: the app takes the newest local `v*` tag; a bare request names nothing else
     const bare = await run(["request", "outline"], () => job({ kind: "outline", pr: 0 }));
     expect(bare.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app" });
     // a PR, a runner, --attach without --ref, or a ref on another kind are usage errors
-    for (const argv of [["request", "outline", "12"], ["request", "outline", "--fresh"], ["request", "outline", "--runner", "codex"], ["request", "outline", "--attach"], ["request", "local-ci", "12", "--ref", "v1"], ["request", "review", "12", "--fresh", "--prompt", "p", "--out", "o"], ["request", "local-ci", "12", "--dups"]]) {
+    for (const argv of [["request", "outline", "12"], ["request", "outline", "--fresh"], ["request", "outline", "--resume", "7"], ["request", "outline", "--runner", "codex"], ["request", "outline", "--attach"], ["request", "local-ci", "12", "--ref", "v1"], ["request", "review", "12", "--fresh", "--prompt", "p", "--out", "o"], ["request", "local-ci", "12", "--dups"], ["request", "local-ci", "12", "--since", "v1"]]) {
       const r = await run(argv, () => job());
       expect([argv.join(" "), r.code, r.calls.length]).toEqual([argv.join(" "), 1, 0]);
     }
-    expect(JOB_USAGE).toContain("job request outline [--ref <tag|sha>] [--attach] [--dups] [--resume <job id>] [--cwd <dir>]");
-    // `--resume` names the failed job to continue: its id (with or without `job#`), sent as a number; a value that is not an id is a usage error
-    const resumed = await run(["request", "outline", "--resume", "job#7"], () => job({ kind: "outline", pr: 0 }));
-    expect(resumed.code).toBe(0);
-    expect(resumed.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app", resume: 7 });
-    const withAttach = await run(["request", "outline", "--resume", "12", "--attach", "--dups"], () => job({ kind: "outline", pr: 0 }));
-    expect(withAttach.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app", resume: 12, attach: true, dups: true });
-    const plain = await run(["request", "outline", "--resume", "12"], () => job({ kind: "outline", pr: 0 }));
-    expect(plain.calls[0]!.body).toEqual({ kind: "outline", taskId: "task_1", cwd: "/work/app", resume: 12 });
-    for (const argv of [["request", "outline", "--resume", "x"], ["request", "outline", "--resume", "0"], ["request", "local-ci", "12", "--resume", "7"]]) {
-      const r = await run(argv, () => job());
-      expect([argv.join(" "), r.code, r.calls.length]).toEqual([argv.join(" "), 1, 0]);
-    }
+    expect(JOB_USAGE).toContain("job request outline [--ref <tag|sha>] [--since <tag|sha>] [--attach] [--dups] [--cwd <dir>]");
   });
 
   test("usage errors are 1 and call nothing; the app's 400 is 1", async () => {

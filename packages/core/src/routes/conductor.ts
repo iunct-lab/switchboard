@@ -1,15 +1,15 @@
-import { SendTaskInput } from "@switchboard/protocol";
-import { conductorTask, sendToConductor } from "../server/conductor.ts";
+import { ConductorRead, SendTaskInput } from "@switchboard/protocol";
+import { conductorRead, conductorTask, cutConductor, markConductorRead, sendToConductor } from "../server/conductor.ts";
 import type { Routes, ServerContext } from "../server/context.ts";
 
 /** The routes under /api/conductor. */
-export function conductorRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "tasks" | "cfg" | "adapterMap" | "choiceOf" | "settings" | "attachments" | "bad" | "json">): Routes {
+export function conductorRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "tasks" | "cfg" | "adapterMap" | "choiceOf" | "settings" | "attachments" | "broadcast" | "bad" | "json">): Routes {
   return {
     // What the screen asks when it opens: reads only, so opening it starts no turn.
     "/api/conductor": {
       GET: () => {
         const t = conductorTask(sc);
-        return sc.json({ taskId: t?.id ?? null, status: t?.status ?? "idle" });
+        return sc.json({ ...conductorRead(sc), status: t?.status ?? "idle", ...(t ? sc.db.conversationSpan(t.id) : { since: null, exchanges: 0 }) });
       },
     },
     // The person's message from the screen. Anything else — a Task's call, a bare one — starts nothing. The text is no
@@ -30,6 +30,28 @@ export function conductorRoutes(sc: Pick<ServerContext, "grantSource" | "db" | "
         } catch (e) {
           return sc.bad(String((e as Error).message ?? e), 409);
         }
+      },
+    },
+    // The person saw the conversation up to an event of it. It starts no turn.
+    "/api/conductor/read": {
+      POST: async (req, srv) => {
+        if ((await sc.grantSource(req, srv)).via !== "screen") return sc.bad("指揮の会話の既読は画面（ブラウザ）からだけ付けられます", 403);
+        const body = (await req.json().catch(() => null)) as { seq?: unknown } | null;
+        const seq = ConductorRead.shape.readSeq.safeParse(body?.seq);
+        if (!seq.success) return sc.bad("seq required");
+        return sc.json(markConductorRead(sc, seq.data));
+      },
+    },
+    // The person's "start a new topic" on the screen. It starts no turn.
+    "/api/conductor/cut": {
+      POST: async (req, srv) => {
+        if ((await sc.grantSource(req, srv)).via !== "screen") return sc.bad("指揮の会話は画面（ブラウザ）からだけ区切れます", 403);
+        try {
+          await cutConductor(sc);
+        } catch (e) {
+          return sc.bad(String((e as Error).message ?? e), 409);
+        }
+        return sc.json({ ok: true });
       },
     },
   };

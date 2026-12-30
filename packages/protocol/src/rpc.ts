@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { EventEnvelope, PermissionDecision } from "./events.ts";
+import { ConductorRead } from "./model/conductor.ts";
 import { DeviceAuthView, Task, TeleportProgress, TerminalStatus } from "./model/task.ts";
 
 /** Client → daemon over WebSocket. REST covers the rest (see core/server.ts). */
@@ -30,6 +31,8 @@ export const ServerMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.terminal"), taskId: z.string(), status: TerminalStatus.nullable() }),
   /** Right after hello: every Task whose terminal has a Claude Code status now. What is, not a change. */
   z.object({ type: z.literal("task.terminals"), terminals: z.record(z.string(), TerminalStatus) }),
+  /** Right after hello, and each time the read position of the conductor's conversation moves on. */
+  z.object({ type: z.literal("conductor.read"), read: ConductorRead }),
   /** The daemon is about to re-exec itself; clients should expect the socket to drop and reconnect. */
   z.object({ type: z.literal("daemon.restarting") }),
   z.object({ type: z.literal("error"), message: z.string() }),

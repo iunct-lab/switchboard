@@ -19,6 +19,13 @@ export type OpsPromotions = z.infer<typeof OpsPromotions>;
 export const OpsStops = z.object({ days: z.number(), rows: z.array(OpsStopsRow), running: z.object({ startedAt: z.number(), version: z.string().nullable() }).nullable(), promotions: OpsPromotions });
 export type OpsStops = z.infer<typeof OpsStops>;
 
+/** `GET /api/ops/heavy`: the two limits of the daemon's machine as `ops-kit heavy` reads them from `heavy.json`, and what they are with nothing written. */
+export const HeavyLimits = z.object({ max: z.number(), minFreeMb: z.number(), defaults: z.object({ max: z.number(), minFreeMb: z.number() }) });
+export type HeavyLimits = z.infer<typeof HeavyLimits>;
+/** `PATCH /api/ops/heavy`: a key left out stays; `null` removes it from the file (the default comes back). */
+export const HeavyLimitsPatch = z.strictObject({ max: z.int().min(1).nullable().optional(), minFreeMb: z.number().nonnegative().nullable().optional() });
+export type HeavyLimitsPatch = z.infer<typeof HeavyLimitsPatch>;
+
 /** What a process of the daemon's unit is doing. */
 export const LoadKind = z.enum(["runner", "subagent", "test", "browser", "docker", "build", "judge", "archive", "backlog", "other"]);
 export type LoadKind = z.infer<typeof LoadKind>;
