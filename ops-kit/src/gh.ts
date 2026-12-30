@@ -188,8 +188,17 @@ export interface GithubCallMetric {
   taskId: string | null;
 }
 
-/** `api graphql`, `api rest`, or the gh command and its verb (`issue comment`) — the values are left out. */
-const opOf = (args: string[]) => (args[0] === "api" ? (args.includes("graphql") ? "api graphql" : "api rest") : args.slice(0, 2).join(" "));
+/** The gh commands whose second word is a subcommand. For any other command (`browse`, `co`, an extension) it can be an argument. */
+const GROUPS = new Set("agent-task alias attestation auth cache codespace config discussion extension gist gpg-key issue label org pr preview project release repo ruleset run search secret skill ssh-key stack variable workflow".split(" "));
+
+/** `api graphql`, `api rest`, or the gh command and its subcommand (`issue comment`) — the values are left out. */
+const opOf = (args: string[]) => {
+  const [command = "", sub = ""] = args;
+  if (command === "api") return args.includes("graphql") ? "api graphql" : "api rest";
+  const name = /^(--)?[a-z][a-z-]*$/;
+  if (!name.test(command)) return "other";
+  return GROUPS.has(command) && name.test(sub) ? `${command} ${sub}` : command;
+};
 
 /** The repository a call names: `-R`, the `o=` / `r=` (or `ro=` / `rn=`) fields, a `repos/<o>/<r>` path, or GraphQL variables. */
 function repoOfCall(args: string[], vars: Record<string, unknown> = {}): string | null {

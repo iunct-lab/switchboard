@@ -17,13 +17,13 @@ import { rejectionsOf } from "./asks-rejected.ts";
 import { isRecordedAnswer, judgedComments, recordedAnswers } from "./backlog-answers.ts";
 import { type BacklogWorkspace, localBacklogSource, syncsGithub, changesApart, changeSourceOf } from "./backlog-gh.ts";
 import { changeTasksOf } from "./change-tasks.ts";
-import { type RawBacklogIssue, FLOW_LABEL, confirmationsOf, toItem, derivedPbisOf, pullIssues } from "./backlog-item.ts";
+import { type RawBacklogIssue, FLOW_LABEL, confirmationsOf, toItem, derivedPbisOf, pullIssues, stageOf } from "./backlog-item.ts";
 import { holder } from "../../../scripts/parallel-guard.ts";
 import { claimOn, sessionOn, withOverlap } from "./backlog-overlap.ts";
 import { claimTaskOf } from "./backlog-worker.ts";
 import { awaitingReply, isUnblocked, isWaiting, notResumed, autoActionsOf } from "./backlog-pick.ts";
 import { reduceStops } from "./stops.ts";
-import { ANSWER_HEADING, DECISION_HEADING, type Comment, type SubTask, isRecordedQuestion, latestDecision, latestAnswer, answerToCarry, proceedingOf, heldSince, questionIdsOnRecord, taskDecision, latestReport } from "./backlog-comments.ts";
+import { ANSWER_HEADING, DECISION_HEADING, type Comment, type SubTask, isRecordedQuestion, latestDecision, latestAnswer, answerToCarry, proceedingOf, heldSince, questionIdsOnRecord, taskDecision, latestReport, PBI_COMPLETE_MARK } from "./backlog-comments.ts";
 import { type PbiWait, waitsOf, type WaitTarget, storedIssueTarget, readClosedTasks, withWaits, withConfirmDecisions, withPrereqs } from "./backlog-waits.ts";
 import { autoStartHeld, eventsOf } from "./stage-start-gate.ts";
 import type { BacklogCreatePayload } from "./backlog-edit.ts";
@@ -150,6 +150,112 @@ export function markUnconfirmed(items: BacklogItem[], proceeding: ProceedingQues
 }
 
 /**
+ * `shownRecords`, only those judging PBI `pbi`'s waits reads: what is stored under the numbers of the PBI, its Tasks,
+ * whatever one of its /pbi-complete marks names and the parents of those. Copying every record for one PBI is too slow
+ * for a Task's screen.
+ */
+export function waitRecordsOf(db: Db, source: BacklogSource, pbi: number): BacklogRecord[] {
+  const numberOf = (r: BacklogRecord) => {
+    const v = shown(r) as { number?: number; issue?: number } | null;
+    return r.objectKind === "issue" || r.objectKind === "pull-request" ? v?.number : v?.issue;
+  };
+  const records = db.listBacklogRecords(source);
+  const near = new Set([pbi]);
+  for (const r of records) {
+    if (numberOf(r) !== pbi) continue;
+    if (r.objectKind === "issue") for (const n of (shown(r) as BacklogIssueData).subIssues) near.add(n);
+    const mark = r.objectKind === "comment" ? PBI_COMPLETE_MARK.exec((shown(r) as { body: string }).body) : null;
+    for (const n of /(?:waits|overlap)=([\d,]+)/.exec(mark?.[2] ?? "")?.[1]?.split(",") ?? []) near.add(Number(n));
+  }
+  for (const r of records) {
+    const parent = r.objectKind === "issue" && near.has(numberOf(r)!) ? (shown(r) as BacklogIssueData).parent : null;
+    if (parent !== null) near.add(parent);
+  }
+  return shownRecords(db, source, undefined, (r) => near.has(numberOf(r)!));
+}
+
+/** A Project item's fields in the shape `toItem` and `stageOf` read. */
+const projectNodes = (item: BacklogProjectItemData): RawBacklogIssue["projectItems"]["nodes"] => [{
+  project: { number: item.project },
+  fieldValues: { nodes: Object.entries(item.fields).map(([name, v]) => (typeof v === "number" ? { number: v, field: { name } } : { name: v ?? undefined, field: { name } })) },
+}];
+
+/** A PBI's Tasks with their labels and comments, as `withComments` reads them. */
+const subTasksOf = (issues: Map<number, BacklogIssueData>, commentsOf: (n: number) => Comment[]) => (n: number): SubTask[] =>
+  (issues.get(n)?.subIssues ?? []).flatMap((m) => {
+    const t = issues.get(m);
+    return t ? [{ number: m, state: t.state, labels: { nodes: t.labels.map((name) => ({ name })) }, comments: { nodes: commentsOf(m) } }] : [];
+  });
+
+/**
+ * What judging a PBI's waits reads from a workspace's stored records, looked up by number: for the whole backlog
+ * (`readStoredBacklog`, `records` = `shownRecords`) and for the one PBI a Task's screen shows (`pbiHoldOf`, `records` =
+ * `waitRecordsOf`), which must not read the whole backlog. `waitOf` = what the backlog's row of that PBI waits for (null = no wait is read for it).
+ */
+export function waitReaderOf(db: Db, ws: Pick<BacklogWorkspace, "id">, source: BacklogSource, records: BacklogRecord[], opts: { active?: (pbi: number) => boolean; parked?: (pbi: number) => boolean }) {
+  const issues = new Map<number, BacklogIssueData>();
+  const prTargets = new Map<number, WaitTarget>();
+  const comments = new Map<number, Comment[]>();
+  const commentIds = new Map<Comment, string>();
+  const storedIssues = new Map(db.listBacklogRecords(source, "issue").map((r) => [r.externalId, r]));
+  const readOf = new Map<number, { externalId: string; fetchedAt: number | null; fetchState: BacklogFetchState }>();
+  const ids = issueIds(storedIssues.values());
+  const waitingChildren = waitingChildrenOf(records);
+  for (const r of records) {
+    // an Issue made here has no number until GitHub gives it one: read by its local id (readStoredIssue)
+    if (r.objectKind === "issue" && r.remote?.number === 0) continue;
+    if (r.objectKind === "issue" && r.remote) {
+      issues.set(r.remote.number, r.remote);
+      // as GitHub last answered, not as shown
+      const stored = storedIssues.get(r.externalId);
+      readOf.set(r.remote.number, { externalId: r.externalId, fetchedAt: stored?.fetchedAt ?? null, fetchState: stored?.fetchState ?? "unfetched" });
+    } else if (r.objectKind === "pull-request" && r.remote) {
+      prTargets.set(r.remote.number, { kind: "pr", state: r.remote.state, isDraft: r.remote.isDraft, labels: r.remote.labels, closes: pullIssues(r.remote), mergeCommit: r.remote.mergeCommit, stateReason: null, confirmOnly: false });
+    }
+    else if (r.objectKind === "comment" && r.remote) {
+      comments.set(r.remote.issue, [...(comments.get(r.remote.issue) ?? []), r.remote]);
+      commentIds.set(r.remote, r.externalId);
+    }
+  }
+  const unread = (n: number) => readOf.get(n)?.fetchState !== "fetched";
+  // an Issue's number wins over a PR's of the same one
+  const targetOf = (n: number): WaitTarget | undefined => storedIssueTarget(n, issues, unread, (m) => waitingChildren.get(m) ?? []) ?? prTargets.get(n);
+  for (const c of comments.values()) c.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  // who answered what is read from the app's own record of the answers it wrote, not from the stored `## 回答` comments
+  // (judgedComments): every reader below gets the same list. `commentedAt` alone reads the comments as stored
+  const numbers = new Map([...ids].map(([n, id]) => [id, n] as const));
+  const sentAt = new Map(records.flatMap((r) => (r.objectKind === "comment" && r.remote ? [[r.externalId, r.remote.createdAt] as const] : [])));
+  const answers = recordedAnswers(db.listBacklogAnswerOperations(source, ANSWER_HEADING), (id) => numbers.get(id), (id) => sentAt.get(id));
+  const judged = new Map<number, Comment[]>();
+  // the questions the app wrote, by the same record the view's mark reads (`questionIdsOnRecord`); read when the first
+  // question comment is met (the query goes through every operation, too slow to run for nothing on a Task's screen)
+  let questions: Map<string, string> | null = null;
+  const asRecorded = (c: Comment) => c.body.trimStart().startsWith(DECISION_HEADING) && isRecordedQuestion(c.body, commentIds.get(c) ?? "", (questions ??= questionIdsOnRecord(db.listBacklogAnswerOperations(source, DECISION_HEADING))));
+  const commentsOf = (n: number) => {
+    if (!judged.has(n)) judged.set(n, judgedComments(comments.get(n) ?? [], answers.get(n) ?? []).map((c) => (asRecorded(c) ? { ...c, recorded: true as const } : c)));
+    return judged.get(n)!;
+  };
+  // a claim left by a stage Task that ended is no session at work (`sessionOn`), unless the PBI's Task only waits for a planned resume
+  const ended = (n: number, at: number) => !opts.parked?.(n) && db.endedStageRanAt(ws.id, n, at);
+  // the Task that wrote a claim comment (a stored comment's id is the operation's target), so a claim another Task holds counts while that Task works or waits for the person
+  const taskOf = claimTaskOf(db, source);
+  const claimTask = (c: Comment) => { const id = commentIds.get(c); return id === undefined ? null : taskOf(id); };
+  const parentOf = (n: number) => issues.get(n)?.parent ?? null;
+  const worked = sessionOn({ active: opts.active, commentsOf, unread, ended, claimTask });
+  const waitOf = (n: number): PbiWait | null => {
+    const i = issues.get(n);
+    if (!i || i.state !== "OPEN" || !i.labels.includes("type:pbi")) return null;
+    const project = projectItemOf(records, source, n)?.remote as BacklogProjectItemData | undefined;
+    const raw = { body: i.body, labels: { nodes: i.labels.map((name) => ({ name })) }, projectItems: { nodes: project ? projectNodes(project) : [] } };
+    // the backlog's own row, as far as `withComments` reads it
+    const item = { number: n, type: "pbi", stage: stageOf(raw as RawBacklogIssue, source.project.number), updatedAt: i.updatedAt } as BacklogItem;
+    const asked = askedOf([item]);
+    return withComments(asked, buildingOf(asked), commentsOf, subTasksOf(issues, commentsOf), (m) => issues.get(m)?.body ?? "").get(item) ?? null;
+  };
+  return { issues, comments, commentIds, storedIssues, readOf, ids, waitingChildren, unread, targetOf, parentOf, commentsOf, ended, claimTask, worked, waitOf };
+}
+
+/**
  * The backlog of a workspace as stored by its last import, without asking GitHub: the same items, stages,
  * questions, reports, answers and waits as GitHub's own answer would give, from the records read in full (`fetched`). `fetchedAt` = when
  * the last complete import was stored. A workspace never imported answers `fetchedAt: null` and no items — never an
@@ -164,59 +270,28 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   const madeHere = db.listBacklogCreateTargets(source);
   const repoSync = db.getBacklogRepository(source);
   const now = opts.now ?? Date.now();
-  const issues = new Map<number, BacklogIssueData>();
+  const read = waitReaderOf(db, ws, source, records, opts);
+  const { issues, comments, readOf, ids, waitingChildren, unread, commentsOf, ended, claimTask } = read;
   const targets = new Map<number, WaitTarget>();
-  const comments = new Map<number, Comment[]>();
-  const commentIds = new Map<Comment, string>();
   const fields = new Map<number, RawBacklogIssue["projectItems"]["nodes"]>();
   const pulls: Array<NonNullable<Extract<BacklogRecord, { objectKind: "pull-request" }>["remote"]>> = [];
   const statuses = new Map<number, string | number | null>();
-  const storedIssues = new Map(db.listBacklogRecords(source, "issue").map((r) => [r.externalId, r]));
-  const readOf = new Map<number, { externalId: string; fetchedAt: number | null; fetchState: BacklogFetchState }>();
-  const ids = issueIds(storedIssues.values());
-  const waitingChildren = waitingChildrenOf(records);
   for (const r of records) {
-    // an Issue made here has no number until GitHub gives it one: read by its local id (readStoredIssue)
-    if (r.objectKind === "issue" && r.remote?.number === 0) continue;
-    if (r.objectKind === "issue" && r.remote) {
-      issues.set(r.remote.number, r.remote);
-      // as GitHub last answered, not as shown
-      const stored = storedIssues.get(r.externalId);
-      readOf.set(r.remote.number, { externalId: r.externalId, fetchedAt: stored?.fetchedAt ?? null, fetchState: stored?.fetchState ?? "unfetched" });
-    } else if (r.objectKind === "pull-request" && r.remote) {
-      targets.set(r.remote.number, { kind: "pr", state: r.remote.state, isDraft: r.remote.isDraft, labels: r.remote.labels, closes: pullIssues(r.remote), mergeCommit: r.remote.mergeCommit, stateReason: null, confirmOnly: false });
+    if (r.objectKind === "pull-request" && r.remote) {
+      targets.set(r.remote.number, read.targetOf(r.remote.number)!);
       pulls.push(r.remote);
-    }
-    else if (r.objectKind === "comment" && r.remote) {
-      comments.set(r.remote.issue, [...(comments.get(r.remote.issue) ?? []), r.remote]);
-      commentIds.set(r.remote, r.externalId);
     }
     // the Project the workspace reads, by owner (GitHub ignores its case; the URL is written by hand) and number:
     // another owner's Project #n is another Project
     else if (r.objectKind === "project-item" && r.remote && r.remote.owner.toLowerCase() === source.project.owner.toLowerCase() && r.remote.project === source.project.number) {
-      const values = Object.entries(r.remote.fields).map(([name, v]) => (typeof v === "number" ? { number: v, field: { name } } : { name: v ?? undefined, field: { name } }));
-      fields.set(r.remote.issue, [{ project: { number: r.remote.project }, fieldValues: { nodes: values } }]);
+      fields.set(r.remote.issue, projectNodes(r.remote));
       statuses.set(r.remote.issue, r.remote.fields.Status ?? null);
     }
   }
-  const unread = (n: number) => readOf.get(n)?.fetchState !== "fetched";
   for (const n of issues.keys()) {
-    const t = storedIssueTarget(n, issues, unread, (m) => waitingChildren.get(m) ?? []);
+    const t = read.targetOf(n);
     if (t) targets.set(n, t);
   }
-  for (const c of comments.values()) c.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  // who answered what is read from the app's own record of the answers it wrote, not from the stored `## 回答` comments
-  // (judgedComments): every reader below gets the same list. `commentedAt` alone reads the comments as stored
-  const numbers = new Map([...ids].map(([n, id]) => [id, n] as const));
-  const sentAt = new Map(records.flatMap((r) => (r.objectKind === "comment" && r.remote ? [[r.externalId, r.remote.createdAt] as const] : [])));
-  const answers = recordedAnswers(db.listBacklogAnswerOperations(source, ANSWER_HEADING), (id) => numbers.get(id), (id) => sentAt.get(id));
-  const judged = new Map<number, Comment[]>();
-  // the questions the app wrote, by the same record the view's mark reads (`questionIdsOnRecord`)
-  const questions = questionIdsOnRecord(db.listBacklogAnswerOperations(source, DECISION_HEADING));
-  const commentsOf = (n: number) => {
-    if (!judged.has(n)) judged.set(n, judgedComments(comments.get(n) ?? [], answers.get(n) ?? []).map((c) => (isRecordedQuestion(c.body, commentIds.get(c) ?? "", questions) ? { ...c, recorded: true as const } : c)));
-    return judged.get(n)!;
-  };
 
   const items: BacklogItem[] = [];
   for (const i of issues.values()) {
@@ -261,19 +336,10 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
   const estimates = estimatesOf(db.sqlite, ws.id, closed, open.map((i) => ({ number: i.number, storyPoints: i.storyPoints, taskCount: i.tasks?.total ?? 0 })));
   for (const i of open) i.estimate = estimates.get(i.number) ?? null;
   const asked = askedOf(items);
-  const tasksOf = (n: number): SubTask[] =>
-    (issues.get(n)?.subIssues ?? []).flatMap((m) => {
-      const t = issues.get(m);
-      return t ? [{ number: m, state: t.state, labels: { nodes: t.labels.map((name) => ({ name })) }, comments: { nodes: commentsOf(m) } }] : [];
-    });
-  // a claim left by a stage Task that ended is no session at work (`sessionOn`), unless the PBI's Task only waits for a planned resume
-  const ended = (n: number, at: number) => !opts.parked?.(n) && db.endedStageRanAt(ws.id, n, at);
-  // the Task that wrote a claim comment (a stored comment's id is the operation's target), so a claim another Task holds counts while that Task works or waits for the person
-  const taskOf = claimTaskOf(db, source);
-  const claimTask = (c: Comment) => { const id = commentIds.get(c); return id === undefined ? null : taskOf(id); };
+  const tasksOf = subTasksOf(issues, commentsOf);
   const claimed = claimOn({ commentsOf, ended, claimTask });
   for (const i of items) i.claim = claimed(i.number);
-  withWaits(withComments(asked, buildingOf(asked), commentsOf, tasksOf, (n) => issues.get(n)?.body ?? ""), targets, issues, now, sessionOn({ active: opts.active, commentsOf, unread, ended, claimTask }));
+  withWaits(withComments(asked, buildingOf(asked), commentsOf, tasksOf, (n) => issues.get(n)?.body ?? ""), targets, issues, now, read.worked);
   withConfirmDecisions(items, targets);
   const startable = withPrereqs(items, issues, targets, opts.released ?? (() => null));
   for (const i of items) i.events = eventsOf({ item: i, issues, pulls, commentsOf, now, runningSince: opts.runningSince ?? null });
@@ -302,7 +368,7 @@ export function readStoredBacklog(db: Db, ws: Pick<BacklogWorkspace, "id" | "nam
     return s.lastTask !== null && notResumed({ ...s, activeTaskId: null });
   }, sharedFiles: sharedFilesOf(ws.path, workspaceConfigPath(ws, ws.path) ?? CONFIG_FILE) });
   // the PBIs with a claim the app does not count as work: the guard in a Task counts the same
-  const worked = sessionOn({ active: opts.active, commentsOf, unread, ended, claimTask });
+  const { worked } = read;
   const unheld = [...issues.values()].filter((t) => t.state === "OPEN" && t.labels.includes("type:pbi")).map((t) => t.number).filter((n) => !worked(n) && holder(commentsOf(n).map((c, k) => ({ id: k, body: c.body }))) !== null);
   // a workspace whose Issues are a service's keeps its changes apart (changeSourceOf)
   const apart = changesApart(source);
@@ -345,7 +411,7 @@ export function withStageTask(db: Db, i: BacklogItem): BacklogItem {
     lastWorkAt,
     // an answer is left to carry out until a stage Task works after it (a `## 結果` after it already cleared `answeredAt`)
     pbis: i.pbis && { ...i.pbis, answerLeft: i.answeredAt !== null && (!t || Date.parse(i.answeredAt) > t.updatedAt) },
-    lastTask: t ? { id: t.id, status: t.status, statusAt: t.statusAt, createdAt: t.createdAt, updatedAt: t.updatedAt, action: t.stage?.action ?? null, outcome: t.outcome, reviewedAt: t.reviewedAt, resumeAt: t.resumeAt, started: t.runnerSessionId !== null, lane: taskLane(t, undefined, Date.now()) } : null,
+    lastTask: t ? { id: t.id, status: t.status, statusAt: t.statusAt, createdAt: t.createdAt, updatedAt: t.updatedAt, action: t.stage?.action ?? null, outcome: t.outcome, reviewedAt: t.reviewedAt, resumeAt: t.resumeAt, started: db.sessionReported(t.id), lane: taskLane(t, undefined, Date.now()) } : null,
     stopSummary: reduceStops(db.listStopRecords(db.stageTaskIds(i.workspaceId, i.number)), { newestTaskId: t?.id ?? null }),
   };
   // `autoHeld` is what this reads, so the stages are named as if the item were not held (`isUnblocked` reads it)
@@ -408,10 +474,10 @@ export function changesOf(workspaceId: string, issues: Iterable<BacklogIssueData
  * The records as shown, each with its shown value as `remote` (and `fetched`): an edit not sent yet over what GitHub answered,
  * and the records made here. A Project item whose last edit takes it out of the Project is not shown. Of one kind when `kind` is given.
  */
-export function shownRecords(db: Db, source: BacklogSource, kind?: BacklogRecord["objectKind"]): BacklogRecord[] {
+export function shownRecords(db: Db, source: BacklogSource, kind?: BacklogRecord["objectKind"], keep: (r: BacklogRecord) => boolean = () => true): BacklogRecord[] {
   const member = new Map(db.listPendingBacklogOperations(source).filter((o) => o.kind === "set" && o.field === "member").map((o) => [o.target, o.payload]));
   return db.listBacklogRecords(source, kind).flatMap((r) => {
-    const v = shown(r);
+    const v = keep(r) ? shown(r) : null;
     const value = v && (r.objectKind === "issue" || r.objectKind === "comment") ? { ...v, body: withoutMarker((v as { body: string }).body) } : v;
     // read like a record GitHub answered with that value
     return value && !(r.objectKind === "project-item" && member.get(r.externalId) === false) ? [{ ...r, remote: value, local: null, fetchState: "fetched" } as BacklogRecord] : [];

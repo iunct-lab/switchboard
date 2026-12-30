@@ -34,12 +34,17 @@ async function boot(again?: { home: string; sessions: number }) {
   const script: AgentEvent[] = [];
   // each started process announces a new session id unless it resumes one, as a real runner does
   let sessions = again?.sessions ?? 0;
+  // the ids of processes that died before they kept a conversation: no record of these to resume
+  const unkept = new Set<string>();
   const fake = fakeAdapter(script, { starts, sends, lingers: true, modes: ["auto", "plan"], defaultMode: "auto" });
   const adapter = {
     ...fake,
+    takesSessionId: true,
+    hasSession: (id: string) => !unkept.has(id),
     start: (...[opts, emit]: Parameters<typeof fake.start>) => {
       if (next.how === "throws") throw new Error("起動できない");
-      const id = opts.resumeSessionId ?? `sess-${++sessions}`;
+      const id = opts.resumeSessionId ?? opts.sessionId ?? `sess-${++sessions}`;
+      if (next.how === "dies") unkept.add(id);
       const said: AgentEvent = { t: "message.delta", role: "user", text: opts.prompt };
       const started: AgentEvent[] = [{ t: "session.start", runner: "claude", runnerSessionId: id, cwd: opts.cwd }, said];
       const ran = turn(size.context, next.reply?.(opts.prompt));
@@ -257,6 +262,8 @@ describe("the conductor's sessions", () => {
     d.next.how = "throws";
     for (const text of ["一回目", "二回目"]) expect((await d.screen("/api/conductor/send", { text })).status).toBe(409);
     expect(await d.conversation()).toEqual(["前の話", "app:1"]);
+    // the session dropped where the conversation was parted does not come back with the failed start
+    expect(d.core.db.conductorTask()!.runnerSessionId).toBeNull();
     expect((await d.cut()).status).toBe(200);
     d.next.how = undefined;
     await d.say("次の話");

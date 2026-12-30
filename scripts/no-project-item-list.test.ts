@@ -1,4 +1,4 @@
-// test-reads: scripts/ ops-kit/src/ ops-kit/skills/
+// test-reads: scripts/ ops-kit/src/ ops-kit/skills/ ops-kit/skill-samples/
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -12,7 +12,7 @@ const self = relative(root, import.meta.path);
 
 test("no gh project item-list outside the one warning in issue-workflow", () => {
   const hits: string[] = [];
-  for (const dir of ["scripts", "ops-kit/src", "ops-kit/skills"]) {
+  for (const dir of ["scripts", "ops-kit/src", "ops-kit/skills", "ops-kit/skill-samples"]) {
     for (const f of readdirSync(join(root, dir), { recursive: true }) as string[]) {
       const rel = join(dir, f);
       if (rel.split("/").includes("node_modules") || rel === self || !statSync(join(root, rel)).isFile()) continue;

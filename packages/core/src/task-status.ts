@@ -150,3 +150,6 @@ export function outcomeOnStatus(status: TaskStatus, executionMode: Task["executi
   if (from === "waiting" && (status === "done" || status === "background")) return { outcome: "needs_action" };
   return {};
 }
+
+/** How the `session.end` summary starts that a daemon's start writes for a Task its predecessor left running: no turn ended there. */
+export const ABORTED_AT_START = "前回のデーモンが終了したため中断扱い";

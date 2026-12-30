@@ -1174,6 +1174,9 @@ table.evals-table td button.open { font: inherit; color: inherit; padding: 0; te
 .ask .ask-unknown { margin-top: 2px; }
 /* a number of Settings: name, box, unit, default — the unit next to its box and the boxes in one column */
 .settings .num-field { display: grid; grid-template-columns: minmax(0, 1fr) 88px 2.5em minmax(8em, auto); align-items: center; gap: 6px; justify-content: stretch; }
+/* a time box holds AM / PM in some browsers' languages: it takes the unit's column too */
+.settings .time-field > input { grid-column: span 2; justify-self: start; }
+.settings .time-field > input + .hint { display: none; }
 @media (max-width: 767px) {
   .settings .num-field { grid-template-columns: 88px 2.5em minmax(0, 1fr); }
   .settings .num-field > :first-child { grid-column: 1 / -1; }
@@ -1363,6 +1366,41 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
 .conductor-tail { flex: none; height: 1px; margin-top: -9px; }
 /* what has not been read, on the Home tab */
 .tabs button .badge { display: inline-block; margin-left: 4px; }
+/* What moved, over the questions' cards (NextForYou.tsx). */
+.next-for-you { display: flex; flex-direction: column; min-width: 0; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.next-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.next-head .m, .next-meta { font-size: 12px; color: var(--ink3); }
+.next-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 8px 0; border-bottom: 1px solid var(--line2); }
+.next-row:last-child { border-bottom: 0; }
+.next-row > .dot { margin-top: 7px; }
+.next-body { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.next-title { font-weight: 600; }
+.next-detail { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; color: var(--ink2); }
+.next-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.next-quiet { color: var(--amber); }
+.next-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.next-buttons .next-danger { background: var(--red); border-color: var(--red); color: #fff; }
+.next-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.next-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; font-size: 12px; color: var(--ink3); }
+.next-list li > button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.next-fold { align-self: flex-start; }
+.next-new { display: inline-block; margin-top: 8px; padding: 0 6px; border-radius: 9px; background: var(--amber); color: #fff; font-size: 11px; font-weight: 600; }
+/* What the conductor watches and how the person is told (ConductorWatch.tsx): a line a section, its list under it. */
+.conductor-watch, .conductor-rules { display: flex; flex-direction: column; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.watch-line { min-width: 0; border-bottom: 1px solid var(--line2); }
+.watch-line > .next-list { padding: 0 0 8px 16px; }
+.watch-sum { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 6px 0; text-align: left; }
+button.watch-sum { border: 0; border-radius: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.watch-said { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+.watch-title { font-weight: 600; }
+.watch-part, .watch-patrol { font-size: 12px; color: var(--ink3); }
+.watch-alert { font-size: 12px; color: var(--red); }
+.watch-open { flex: none; font-size: 12px; color: var(--acc-ink); }
+.watch-patrol { padding-top: 6px; }
+.conductor-rules ul { margin: 0; padding: 0; list-style: none; }
+.conductor-rules li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; }
+.conductor-rules li > span { flex: 1; min-width: 0; }
+.conductor-rules li > button { flex: none; }
 /* The PBIs that ended (ConductorReports.tsx): several are one closed line. */
 .conduct-reports { border-left: 3px solid var(--green); }
 .conduct-reports > summary { cursor: pointer; overflow-wrap: anywhere; }
@@ -1390,6 +1428,13 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
 .conduct-return-text.faded { -webkit-mask-image: linear-gradient(#000 75%, transparent); mask-image: linear-gradient(#000 75%, transparent); }
 .conduct-return-more { align-self: flex-start; }
 .conduct-return-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* A patrol's words and its proposals (ConductorPatrol.tsx): what a press carries out is shown as written. */
+.conduct-patrol { min-width: 0; overflow-wrap: anywhere; }
+.conduct-proposal { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin-top: 8px; }
+.conduct-proposal-text { white-space: pre-wrap; min-width: 0; padding: 6px 10px; border-left: 3px solid var(--line); }
+.conduct-proposal-more { align-self: flex-start; }
+.conduct-proposal .conduct-return-actions { align-items: center; }
+.conduct-proposal-done { font-weight: 600; }
 /* The one line over the conversation that opens the cards: the window's name gives way on a narrow screen. */
 .home-band { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 760px; align-self: center; flex: none; min-width: 0; white-space: nowrap; overflow: hidden; text-align: left; font-size: 12.5px; color: var(--ink2); }
 .home-band > span { flex: none; }
@@ -1401,6 +1446,7 @@ table.work-machines td:nth-child(2) { overflow-wrap: break-word; }
   .home-band { min-height: 44px; gap: 8px; padding: 0 10px; font-size: 12px; }
   .conductor button:not(.compose *) { min-height: 44px; } /* the direct form keeps its own sizes */
   .conductor button.copy:not(.compose *) { min-width: 44px; }
+  .conductor-watch .next-list li :is(a, button) { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
   .conductor-box { bottom: -8px; margin: 0; padding-bottom: 8px; }
   .conduct-reports > summary { min-height: 44px; }
   .conduct-report :is(.needs-foot, .refs) a { display: inline-flex; align-items: center; min-height: 44px; }

@@ -46,6 +46,14 @@ const reads = bodiesOf(argv, (path) => {
   }
 }, !process.stdin.isTTY);
 
+// A question the front asks on its own is a call of its own: it is recorded whoever measures the Task's command
+// (without BACKLOG_URL nothing is sent)
+const ask = async (args: string[]) => {
+  const p = Bun.spawnSync([real, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  await postGithubCall(callMetric(args, "", p.stderr.toString(), p.exitCode ?? 1, Date.now()), process.env);
+  return { exitCode: p.exitCode, stdout: p.stdout.toString() };
+};
+
 // A grant is for one repository: the one this command writes to (named with -R / GH_REPO / the api path, else the clone's own).
 // The checks below keep a slip from passing; they are no fence: the Task and the record are told from the environment
 // (OPS_KIT_TASK_ID, BACKLOG_URL), which the Task's own shell can change (docs/design/permission-modes.md, "Merge grants")
@@ -123,8 +131,8 @@ if (merge && !publicSyncMerge(argv, process.env, publicCopyOf(), merge.pr)) {
   // the grant holds for the head the PR had when it was given: the head the command names, else the PR's head now
   let head = plain.head;
   if (repo !== null && head === null) {
-    const p = Bun.spawnSync([real, "pr", "view", String(plain.pr), "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    head = p.exitCode === 0 && /^[0-9a-f]{40}$/.test(p.stdout.toString().trim()) ? p.stdout.toString().trim() : null;
+    const p = await ask(["pr", "view", String(plain.pr), "-R", repo, "--json", "headRefOid", "-q", ".headRefOid"]);
+    head = p.exitCode === 0 && /^[0-9a-f]{40}$/.test(p.stdout.trim()) ? p.stdout.trim() : null;
   }
   const granted = repo === null || head === null ? false : await mergeGranted(process.env, repo, "merge", plain.pr, fetch, head);
   if (!granted) {
@@ -141,12 +149,12 @@ if (merge && !publicSyncMerge(argv, process.env, publicCopyOf(), merge.pr)) {
   // stack GitHub has registered (read apart from the base, as the gate reads both: the two can disagree) — and stops when
   // either cannot be read
   if (plain.stack) {
-    const p = Bun.spawnSync([real, "api", `repos/${repo}/pulls/${plain.pr}`, "--jq", '[.state, .base.ref, .base.repo.default_branch] | join(" ")'], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const [state, base, main] = p.exitCode === 0 ? p.stdout.toString().trim().split(" ") : [];
-    const s = Bun.spawnSync([real, "api", `repos/${repo}/stacks?pull_request=${plain.pr}`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const p = await ask(["api", `repos/${repo}/pulls/${plain.pr}`, "--jq", '[.state, .base.ref, .base.repo.default_branch] | join(" ")']);
+    const [state, base, main] = p.exitCode === 0 ? p.stdout.trim().split(" ") : [];
+    const s = await ask(["api", `repos/${repo}/stacks?pull_request=${plain.pr}`]);
     let below: number[] | null = null;
     try {
-      const stacks = s.exitCode === 0 ? (JSON.parse(s.stdout.toString()) as Array<{ pull_requests?: Array<{ number: number; merged_at?: string | null }> }>) : null;
+      const stacks = s.exitCode === 0 ? (JSON.parse(s.stdout) as Array<{ pull_requests?: Array<{ number: number; merged_at?: string | null }> }>) : null;
       // no registered stack: nothing is below; one: the unmerged ones before it; more than one, or it is not in it: not judged
       const prs = stacks === null || !Array.isArray(stacks) || stacks.length > 1 ? null : (stacks[0]?.pull_requests ?? []);
       const at = prs === null ? -1 : stacks!.length === 0 ? 0 : prs.findIndex((x) => x.number === plain.pr);
@@ -180,17 +188,17 @@ if (hits.length > 0) {
 // a granted merge goes to the repository the front names with -R, whatever the arguments read as
 const write = pin ? { repo: pin.repo } : writeTargetOf(argv, process.env);
 if (write && (write.repo === null ? noWriteTargets().length > 0 : noWriteRefusal(write.repo) !== null)) {
-  const view = () => {
-    const p = Bun.spawnSync([real, "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    return p.exitCode === 0 ? p.stdout.toString().trim() : "";
+  const view = async () => {
+    const p = await ask(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+    return p.exitCode === 0 ? p.stdout.trim() : "";
   };
   // a write that names nothing, where gh cannot say the default, may still land on the mark: a marked clone stops
-  const unknown = () => {
-    const answer = view();
+  const unknown = async () => {
+    const answer = await view();
     const mark = answer === "" && write.repo === null ? noWriteMarks()[0] : undefined;
     return mark ? noWriteMarkRefusal(mark) : noWriteRefusal(answer);
   };
-  const refusal = (write.repo ? noWriteMarkRefusal(write.repo) : null) ?? (process.env.GH_REPO ? noWriteRefusal(process.env.GH_REPO) : null) ?? unknown();
+  const refusal = (write.repo ? noWriteMarkRefusal(write.repo) : null) ?? (process.env.GH_REPO ? noWriteRefusal(process.env.GH_REPO) : null) ?? (await unknown());
   if (refusal) {
     console.error(`gh-guard: 投稿を止めました。${refusal}`);
     process.exit(1);
@@ -214,27 +222,47 @@ for (const r of reads ?? []) {
 // (or not answering in 2 seconds) is no wait: the call goes as it did. The wait is read only for a read, so a write costs no call.
 // A read that never asks GitHub's API (`gh auth token`, `gh --version`) is not held. ops-kit's own calls (OPS_KIT_GH_RECORDED)
 // read the wait and report what they meet themselves, so they are not asked about here a second time
-const readOnly = process.env.BACKLOG_URL && !process.env.OPS_KIT_GH_RECORDED ? ghReadsOnly(argv) && !ghLocalOnly(argv) : false;
+const recorded = !!process.env.BACKLOG_URL && !process.env.OPS_KIT_GH_RECORDED;
+const readOnly = recorded ? ghReadsOnly(argv) && !ghLocalOnly(argv) : false;
 const waiting = readOnly ? await githubWait(process.env) : null;
 if (waiting) {
   if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
   console.error(`gh-guard: ${waitMessage(waiting)}`);
   process.exit(1);
 }
-// A read's stderr is taken to tell the app a limit or an outage it met (only the kind and the time GitHub gave are sent), and is
-// written back as it comes, chunk by chunk (a long `gh run watch` shows its progress while it runs): gh's answer, the output and the
-// exit code do not change. stdout still goes straight to the terminal
+// A recorded call's stderr is taken for the kind of its failure (the record, and for a read the app's wait: only the kind and
+// the time GitHub gave are sent), and is written back as it comes, chunk by chunk (a long `gh run watch` shows its progress
+// while it runs): gh's answer, the output and the exit code do not change. stdout still goes straight to the terminal
 let exitCode: number;
 let stderr = "";
-if (readOnly) {
+if (recorded) {
   const child = Bun.spawn([real, ...pinned()], { stdin: stdin ?? "inherit", stdout: "inherit", stderr: "pipe" });
+  const reader = child.stderr.getReader();
   const decoder = new TextDecoder();
-  for await (const chunk of child.stderr) {
-    process.stderr.write(chunk);
+  const exited = child.exited.then(() => null);
+  // a process gh leaves behind may hold its stderr open: after gh has ended, the front waits for it 1 second at most
+  // (the time spent writing to a slow reader is not counted), and passes on 4 MiB at most: what gh itself wrote and the front
+  // has not read yet is no more than a pipe holds (1 MiB at most), so only such a process is cut off
+  let left = 1_000;
+  let room = 4 * 1_048_576;
+  for (;;) {
+    const reading = reader.read();
+    let next = await Promise.race([reading, exited]);
+    if (next === null) {
+      const from = Date.now();
+      next = await Promise.race([reading, Bun.sleep(Math.max(0, left)).then(() => null)]);
+      left -= Date.now() - from;
+    }
+    if (next === null || next.done) break;
+    if ((child.exitCode !== null || child.signalCode !== null) && (room -= next.value.length) < 0) break;
+    // a reader that went away does not change the exit code
+    await Bun.write(Bun.stderr, next.value).catch(() => {});
     // a long stream (a watch) keeps only its last 64 KiB for the kind
-    stderr = (stderr + decoder.decode(chunk, { stream: true })).slice(-65_536);
+    stderr = (stderr + decoder.decode(next.value, { stream: true })).slice(-65_536);
   }
-  exitCode = (await child.exited) ?? 1;
+  await child.exited;
+  // a gh ended by a signal: the same exit code as without the record
+  exitCode = child.signalCode ? 1 : (child.exitCode ?? 1);
 } else {
   exitCode = Bun.spawnSync([real, ...pinned()], { stdin: stdin ?? "inherit", stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
 }
@@ -247,6 +275,7 @@ if (readOnly && exitCode !== 0) {
   if (met && !own && (met.kind === "primary" || met.kind === "secondary" || met.kind === "transient")) await reportGithubFailure(process.env, met.kind, met.at);
 }
 // The call is told to the app after gh has finished and printed: what gh printed is not read (so `cost` and `remaining`
-// are null) and nothing here changes it or the exit code. ops-kit's own gh calls say they are measured themselves
-if (!process.env.OPS_KIT_GH_RECORDED) await postGithubCall(callMetric(argv, "", "", exitCode, Date.now()), process.env);
+// are null) and of its stderr only the kind of a failure is sent; nothing here changes it or the exit code. ops-kit's own gh calls
+// say they are measured themselves
+if (!process.env.OPS_KIT_GH_RECORDED) await postGithubCall(callMetric(argv, "", stderr, exitCode, Date.now()), process.env);
 process.exit(exitCode);

@@ -208,6 +208,8 @@ test("apply with an unmet line writes the comment and a Task, sets In progress, 
   expect(String(task.body?.title)).toBe("Task: 受け入れ条件 2 を満たす — two（検証: 画面で見る）");
   expect(task.body?.parent).toBe(3);
   expect(String(task.body?.body)).toContain("## 完了条件 (DoD)");
+  // a provisional pass value is sorted by cause before anything is fixed
+  expect(String(task.body?.body)).toContain("## 手順\n1. 合格の値が仮の値なら、先に `issue-workflow` の「確認中の行を確かめる者と、満たさなかったとき」のとおり原因を分ける。直しが残るとき以外は、親 PBI に `## 判断待ち` を出してこの Task を止める（回答が「条件を直す」「効果を認めて閉じる」なら、この Task は not planned で閉じる）\n2. ");
   expect(r.calls.at(-1)?.body?.fields).toEqual({ Status: "In progress" });
 });
 

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { noWriteTargets } from "./config.ts";
-import { fakeGh, GhError, waitMessage, GithubRetryState, outageOf, parseIncluded, realGh, repoOf, responseOf, retryAtFromResponse, type GithubCallMetric } from "./gh.ts";
+import { callMetric, fakeGh, GhError, waitMessage, GithubRetryState, outageOf, parseIncluded, realGh, repoOf, responseOf, retryAtFromResponse, type GithubCallMetric } from "./gh.ts";
 
 const dirs: string[] = [];
 const saved: Record<string, string | undefined> = {};
@@ -318,4 +318,25 @@ describe("realGh through the front of gh", () => {
       server.stop(true);
     }
   }, 20_000);
+});
+
+test("callMetric: the op is the command and its subcommand, never an argument", () => {
+  for (const [args, op] of [
+    [["pr", "view", "12"], "pr view"],
+    [["issue", "list"], "issue list"],
+    [["stack", "push"], "stack push"],
+    [["stack", "--version"], "stack --version"],
+    [["--version"], "--version"],
+    [["api", "repos/acme/app"], "api rest"],
+    [["api", "graphql", "-f", "query={ viewer { login } }"], "api graphql"],
+    // the second word is an argument, a flag with a value, or not a name
+    [["browse", "an-argument", "--no-browser"], "browse"],
+    [["co", "a-branch"], "co"],
+    [["some-extension", "an-argument"], "some-extension"],
+    [["pr", "-R", "acme/app", "view"], "pr"],
+    [["pr", "--repo=acme/app", "view"], "pr"],
+    [["-R", "acme/app", "pr", "view"], "other"],
+    [["--repo=acme/app", "pr", "view"], "other"],
+    [[], "other"],
+  ] as Array<[string[], string]>) expect([args, callMetric(args, "", "", 0, 1).op]).toEqual([args, op]);
 });

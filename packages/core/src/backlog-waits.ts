@@ -127,29 +127,42 @@ function pbiOf(n: number, t: WaitTarget, issues: Map<number, BacklogIssueData>):
   return null;
 }
 
+/** How a PBI's waits stand now, as `judgeWaits` reads them: `waits` = the other sides that are waits at all, `until` = the date it waits for. */
+export type JudgedWaits = { waits: Array<{ number: number; kind: WaitTarget["kind"]; state: BacklogPrereq["state"] }>; until: { at: string; met: boolean } | null };
+
 /**
- * Gives each waiting item its waits with their states, why it waits and the PBI that moves each forward
- * (`pbiOf`). A number with no known state stays, with `open: null`: not taken as closed. `worked` tells whether a session
- * works on a PBI: an overlap wait on an open Task whose PBI none works on is met.
+ * Whether each thing a PBI waits for is still waited for, for the backlog's rows and the Task's screen alike. A Draft PR,
+ * or one that asks for a decision, is no wait. `worked` tells whether a session works on a PBI: an overlap wait on an open
+ * Task whose PBI (`parentOf`) none works on is met. A number with no known state is `missing`: not taken as closed.
  */
+export function judgeWaits(w: PbiWait, targetOf: (n: number) => WaitTarget | undefined, parentOf: (n: number) => number | null, worked: (pbi: number) => boolean, now: number): JudgedWaits {
+  const waits = w.numbers.flatMap((n): JudgedWaits["waits"] => {
+    const t = targetOf(n);
+    if (!t) return [{ number: n, kind: "issue", state: "missing" }];
+    const decision = t.labels.includes("needs-decision");
+    // These PRs are deliberately parked, not prerequisites that must be completed first.
+    if (t.kind === "pr" && (t.isDraft || decision)) return [];
+    if (w.overlap && t.kind === "issue" && decision) return [];
+    // an overlap is over once the other side closes, or once it is a Task whose PBI no session works on (nothing of it
+    // changes while none does); a prerequisite only once it is done
+    const idle = t.kind === "issue" && t.state === "OPEN" && ((p) => p !== null && !worked(p))(parentOf(n));
+    const state = w.overlap ? (t.state === "OPEN" && !idle ? "pending" : "met") : prereqState(t, t.kind === "pr" ? "merged" : "done", () => null);
+    return [{ number: n, kind: t.kind, state }];
+  });
+  return { waits, until: w.after ? { at: w.after, met: afterTime(w.after) <= now } : null };
+}
+
+/** Gives each waiting item its waits with their states (`judgeWaits`), why it waits and the PBI that moves each forward (`pbiOf`). */
 export function withWaits(waiting: Map<BacklogItem, PbiWait>, targets: Map<number, WaitTarget>, issues: Map<number, BacklogIssueData>, now: number, worked: (pbi: number) => boolean = () => true): void {
   for (const [i, w] of waiting) {
     const reason = w.overlap ? ("overlap" as const) : ("prerequisite" as const);
-    i.waits = w.numbers.flatMap((n): BacklogItem["waits"] => {
-      const t = targets.get(n);
-      if (!t) return [{ number: n, kind: "issue", open: null, state: "missing", reason, pbi: null }];
-      const decision = t.labels.includes("needs-decision");
-      // These PRs are deliberately parked, not prerequisites that must be completed first.
-      if (t.kind === "pr" && (t.isDraft || decision)) return [];
-      if (w.overlap && t.kind === "issue" && decision) return [];
-      // an overlap is over once the other side closes, or once it is a Task whose PBI no session works on (nothing of it
-      // changes while none does); a prerequisite only once it is done
-      const idle = t.kind === "issue" && t.state === "OPEN" && ((p) => p !== null && !worked(p))(issues.get(n)?.parent ?? null);
-      const state = w.overlap ? (t.state === "OPEN" && !idle ? "pending" : "met") : prereqState(t, t.kind === "pr" ? "merged" : "done", () => null);
-      return [{ number: n, kind: t.kind, open: openOf(state), state, reason, pbi: pbiOf(n, t, issues) }];
+    const judged = judgeWaits(w, (n) => targets.get(n), (n) => issues.get(n)?.parent ?? null, worked, now);
+    i.waits = judged.waits.map(({ number, kind, state }): BacklogItem["waits"][number] => {
+      const t = targets.get(number);
+      return { number, kind, open: openOf(state), state, reason, pbi: t ? pbiOf(number, t, issues) : null };
     });
     i.waitsAt = w.at;
-    if (w.after) i.waitsUntil = { at: w.after, met: afterTime(w.after) <= now };
+    if (judged.until) i.waitsUntil = judged.until;
   }
 }
 

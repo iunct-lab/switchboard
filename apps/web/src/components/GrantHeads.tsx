@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Ask, AskAnswer, AskAnswerResult, GrantHead } from "@switchboard/protocol";
 import { api } from "../api/index.ts";
 import { grantHeadsChanged } from "../api/tasks.ts";
-import { grantHeadLine, reachesTask } from "../asks.ts";
+import { askCardParts, grantHeadLine, reachesTask, waitsToResume } from "../asks.ts";
 import { t } from "../i18n.ts";
 import { task as m } from "../i18n/task.ts";
 
@@ -81,7 +81,7 @@ export function ReplyGrantHeads(props: { state: ReplyGrantHeadsState }) {
   );
 }
 
-/** What was recorded of an answer in words, by the question it answered. */
+/** A line about an answer given here: what was recorded of an answer in words, or why the work does not go on yet. */
 export interface SaidLine {
   id: string;
   taskId: string;
@@ -107,10 +107,18 @@ export function useCardGrantHeads(ask: Ask, wanted: boolean, busy: boolean): Rep
 /**
  * After a card's answer in words (typed, or chosen for a question tool's questions): reads what was recorded of it (it waits for the read of the words), for the card that
  * stays, or for the place of one that is gone. Nothing for another answer, or when the words gave no permission.
+ * With `waits` (a screen that draws no resume state where the row was), any answer that waits to resume gets a line too.
  */
-export function useSaidLines() {
+export function useSaidLines(opts?: { waits?: boolean }) {
   const [said, setSaid] = useState<SaidLine[]>([]);
   const read = (ask: Ask, answer: AskAnswer, done: AskAnswerResult) => {
+    const why = opts?.waits ? waitsToResume(done) : null;
+    if (why !== null) {
+      // its own id: the line of a recorded permission for the same question stands beside it
+      const id = `${ask.id}:wait`;
+      const title = askCardParts(ask).title?.text ?? ask.id;
+      setSaid((s) => [...s.filter((l) => l.id !== id), { id, taskId: ask.task?.id ?? "", title, said: why }]);
+    }
     if ((answer.kind !== "text" && answer.kind !== "questions") || !reachesTask(ask) || !done.ask) return;
     const { id, title } = ask.task;
     api.grantHeads(id, done.ask.changedAt).then((r) => {

@@ -1,5 +1,10 @@
 import { z } from "zod";
+import { ConductOp } from "./model/conductor.ts";
 import { BacklogAction } from "./model/shared.ts";
+
+/** A proposal of a patrol, by the record that holds it: the event number of its `conduct.patrol` on the conductor's Task, and its place in `proposals`. */
+export const ConductProposalRef = z.object({ seq: z.number().int().nonnegative(), index: z.number().int().nonnegative() });
+export type ConductProposalRef = z.infer<typeof ConductProposalRef>;
 
 /** The id of a connection the person added in Settings (an ADK server): `custom:<name>`. */
 export const CustomRunnerId = z.templateLiteral(["custom:", z.string()]).refine((id) => /^custom:[a-z0-9][a-z0-9-]{0,31}$/.test(id), "custom:<name> with a-z, 0-9 and -");
@@ -112,12 +117,14 @@ export const AgentEvent = z.discriminatedUnion("t", [
    */
   z.object({
     t: z.literal("conduct.result"),
-    op: z.enum(["answer", "request", "stage", "start", "send"]).nullable(),
+    op: z.enum(["answer", "request", "stage", "start", "send", "notify"]).nullable(),
     ok: z.boolean(),
     text: z.string(),
     workspaceId: z.string().optional(),
     taskId: z.string().optional(),
     askId: z.string().optional(),
+    /** Set on the result of a proposal the person pressed: which one. */
+    proposal: ConductProposalRef.optional(),
   }),
   /**
    * The conductor's conversation was parted here: a new session took over (`by: "app"`), or the person started a new topic
@@ -176,6 +183,11 @@ export const AgentEvent = z.discriminatedUnion("t", [
     /** When that turn ended (epoch ms). */
     endedAt: z.number(),
   }),
+  /**
+   * What the conductor wrote at a patrol, a turn the app started by the clock: recorded by the daemon on the conductor's
+   * Task, never emitted by an adapter. `proposals` are only kept: nothing runs one by being recorded, and one runs when the person presses its button.
+   */
+  z.object({ t: z.literal("conduct.patrol"), morning: z.boolean(), text: z.string(), proposals: z.array(ConductOp) }),
   z.object({
     t: z.literal("message.delta"),
     role: z.enum(["assistant", "user"]),

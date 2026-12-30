@@ -1,4 +1,4 @@
-// test-reads: packages/core/fixtures/ scripts/parallel-guard.ts ops-kit/skills/
+// test-reads: packages/core/fixtures/ scripts/parallel-guard.ts ops-kit/skills/ ops-kit/skill-samples/
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -116,7 +116,7 @@ describe("rubric judge", () => {
   test("the judge is shown the daemon's own text of a skill the request names, not the copy in the judged Task's directory: what the Task wrote there does not reach the judge, and a skill only the Task's directory has is left out", async () => {
     const h = mkdtempSync(join(tmpdir(), "switchboard-rubric-"));
     const { calls, rubricJudge } = handRubricJudge();
-    const REQUEST = ".claude/skills/task-to-pr/SKILL.md と .claude/skills/only-here/SKILL.md に従って進めて";
+    const REQUEST = ".claude/skills/task-to-pr/SKILL.md と .claude/skills/only-here/SKILL.md と .claude/skills/doc-to-slides/SKILL.md に従って進めて";
     const c = await startServer(loadConfig({ SWITCHBOARD_HOME: h, SWITCHBOARD_PORT: "0", ...NO_HISTORY }), [fakeAdapter([{ t: "message.delta", role: "user", text: REQUEST }, ...script.slice(1)], { lingers: true })], { port: 0, selfdevChecks: false, gh: NO_GH, rubricJudge });
     const b = `http://127.0.0.1:${c.server.port}`;
     try {
@@ -130,7 +130,8 @@ describe("rubric judge", () => {
       await waitFor(async () => calls.length === 1);
       expect(readFileSync(join(h, ".claude/skills/task-to-pr/SKILL.md"), "utf8")).toBe(TAMPERED);
       const kit = readFileSync(join(import.meta.dir, "../../../ops-kit/skills/task-to-pr/SKILL.md"), "utf8");
-      expect(calls[0]!.input.skills).toEqual([{ name: "task-to-pr", text: kit }]);
+      const sample = readFileSync(join(import.meta.dir, "../../../ops-kit/skill-samples/doc-to-slides/SKILL.md"), "utf8");
+      expect(calls[0]!.input.skills).toEqual([{ name: "task-to-pr", text: kit }, { name: "doc-to-slides", text: sample }]);
       expect(JSON.stringify(calls[0]!.input.skills)).not.toContain(TAMPERED);
       expect(t.id).toBeString();
     } finally {

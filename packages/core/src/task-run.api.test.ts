@@ -577,6 +577,7 @@ describe("core daemon", () => {
       // the skills' operations as allow rules: the merge gate of this checkout and of the task's own folder
       expect(starts.map((s) => s.allow?.filter((r) => r.includes("merge-gate")))).toEqual([checkout, other].map(() => ["Bash(bun scripts/merge-gate.ts:*)", `Bash(bun ${checkout}/scripts/merge-gate.ts:*)`]));
       expect(starts[1]!.allow).toContain(`Edit(/${other}/ops-kit/skills/**)`);
+      expect(starts[1]!.allow).toContain(`Edit(/${other}/ops-kit/skill-samples/**)`);
       expect(starts[1]!.allow).toContain(`Write(/${other}-*/.claude/skills/**)`);
       expect(starts[1]!.allow).toContain("Bash(gh stack push:*)"); // the same for a folder other than the checkout
       expect(starts[1]!.allow).toContain("Bash(ops-kit backlog:*)");

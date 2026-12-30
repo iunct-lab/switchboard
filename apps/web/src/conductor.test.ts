@@ -1,13 +1,14 @@
 import { beforeAll, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { myTurnAsks, type AgentEvent, type Ask, type EventEnvelope } from "@switchboard/protocol";
+import { myTurnAsks, type AgentEvent, type Ask, type ConductOp, type EventEnvelope } from "@switchboard/protocol";
 import { unanswered } from "../../../packages/core/src/asks.ts";
 import { needsItems } from "./asks.ts";
+import { ConductorPatrol } from "./components/ConductorPatrol.tsx";
 import { ConductorReports } from "./components/ConductorReports.tsx";
 import { ConductorReturn } from "./components/ConductorReturn.tsx";
 import { NeedsRow } from "./components/NeedsList.tsx";
-import { conductorRows, conversationAsks, conversationMarkdown, countArrived, readCount, unreadFrom, followUpText, hideConductFences, partedByPerson, resultLinks, rowText, turnState, type Report, type ReportsRow, type ResultRow, type ReturnRow } from "./conductor.ts";
+import { conductorRows, conversationAsks, conversationMarkdown, countArrived, readCount, unreadFrom, followUpText, hideConductFences, partedByPerson, proposalTarget, resultLinks, rowText, turnState, type PatrolRow, type Report, type ReportsRow, type ResultRow, type ReturnRow } from "./conductor.ts";
 
 beforeAll(() => {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
@@ -277,4 +278,100 @@ test("what arrives in the conductor's conversation is counted once, and nothing 
   expect(countArrived(none, at(1, report(1)), null)).toMatchObject({ taskId: "tk_c", unread: 1 });
   expect(countArrived(none, at(3, ended), "tk_c")).toMatchObject({ taskId: "tk_c", unread: 1 });
   expect(countArrived(none, at(3, ended, "tk_other"), null)).toBe(none);
+});
+
+const send: ConductOp = { op: "send", taskId: "task_a1", text: "何を待っているかを確かめてください。" };
+const request: ConductOp = { op: "request", workspaceId: "ws_1", text: "定期実行を見直す" };
+const patrolled = (over: Partial<Extract<AgentEvent, { t: "conduct.patrol" }>> = {}): AgentEvent => ({ t: "conduct.patrol", morning: false, text: "状況タブの調査が止まっています", proposals: [send, request], ...over });
+const ran = (seq: number, index: number, ok = true): AgentEvent => ({ t: "conduct.result", op: "send", ok, text: ok ? "Task に渡しました" : "実行していません", proposal: { seq, index } });
+const patrolRows = (events: EventEnvelope[]) => conductorRows(events).filter((r): r is PatrolRow => r.kind === "patrol");
+
+test("a patrol is a row of its own that goes below the whole reply it came in, and two in a row stay two", () => {
+  const rows = conductorRows(log(said("user", "状況は"), said("assistant", "調べ", "m"), patrolled(), said("assistant", "ます", "m"), patrolled({ morning: true, proposals: [] }), patrolled({ proposals: [] }), said("user", "はい")));
+  expect(rows.map((r) => (r.kind === "patrol" ? `patrol ${r.seq}` : "text" in r ? r.text : r.kind))).toEqual(["状況は", "調べます", "patrol 3", "patrol 5", "patrol 6", "はい"]);
+  expect(rows[2]).toEqual({ kind: "patrol", key: "3", seq: 3, at: 1_002, morning: false, text: "状況タブの調査が止まっています", proposals: [{ op: send, done: false }, { op: request, done: false }] });
+});
+
+test("a proposal is done when a press of that one succeeded, on whichever side of the unread line its result stands", () => {
+  // the second patrol's proposals have the same places as the first's; a refused press leaves a proposal to press again
+  const events = log(patrolled(), patrolled(), ran(1, 1), ran(1, 0, false), { t: "conduct.result", op: "send", ok: true, text: "渡しました" }, ran(2, 0));
+  expect(patrolRows(events).map((r) => r.proposals.map((p) => p.done))).toEqual([[false, true], [true, false]]);
+  const lined = conductorRows(events, { from: 2, readSeq: 1 }).filter((r): r is PatrolRow => r.kind === "patrol");
+  expect(lined.map((r) => r.proposals.map((p) => p.done))).toEqual([[false, true], [true, false]]);
+});
+
+test("a patrol counts as unread and the line stands before it, above a reply it came in the middle of", () => {
+  const events = log(ended, patrolled());
+  expect(unreadFrom(events, 1)).toBe(2);
+  expect(conductorRows(events, { from: 2, readSeq: 1 }).map((r) => (r.kind === "unread" ? `unread ${r.n}` : r.kind))).toEqual(["unread 1", "patrol"]);
+  const between = log(ended, said("user", "状況は"), said("assistant", "調べ", "m"), patrolled(), said("assistant", "ます", "m"), ended);
+  expect(unreadFrom(between, 1)).toBe(3);
+  expect(countArrived(readCount({ taskId: "tk_c", readSeq: 0, unread: 0 }), between[3]!, null).unread).toBe(1);
+});
+
+const names = { workspaces: [{ id: "ws_1", name: "demo" }], tasks: [{ id: "task_a1", title: "状況タブの調査" }] };
+
+test("a proposal names where it goes, and says so when the screen does not know the place", () => {
+  const to = (op: ConductOp) => proposalTarget(op, names);
+  expect(to(send)).toBe("状況タブの調査");
+  expect(to({ ...send, taskId: "task_gone" } as ConductOp)).toBe("見つからない Task（task_gone）");
+  expect(to(request)).toBe("demo");
+  expect(to({ op: "request", workspaceId: "ws_gone", text: "x" })).toBe("知らない workspace（ws_gone）");
+  expect(to({ op: "stage", workspaceId: "ws_1", issue: 12, do: "close", text: "x" })).toBe("demo #12");
+  expect(to({ op: "start", workspaceId: "ws_1", issue: 12, text: "x" })).toBe("demo #12");
+  expect(to({ op: "start", workspaceId: "ws_1", text: "x" })).toBe("demo");
+});
+
+const drawPatrol = (ev: AgentEvent, tasks = names.tasks) =>
+  renderToStaticMarkup(createElement(ConductorPatrol, { row: patrolRows(log(ev))[0]!, workspaces: names.workspaces as never, tasks: tasks as never, onError: () => undefined, onOpenTask: () => undefined }));
+/** The markup of the button that carries the proposal out. */
+const runButton = (html: string) => /<button[^>]*data-do="run"[^>]*>[^<]*<\/button>/.exec(html)?.[0];
+
+test("a patrol is drawn with its head, its words as a reply and each proposal's kind, place and whole text, never as markup", () => {
+  const html = drawPatrol(patrolled({ text: "**急ぎ** <img src=x>", proposals: [{ ...send, text: "[読む](https://example.com/x) <img src=y> **強く**" } as ConductOp] }));
+  for (const s of ["指揮（見回り）", "<strong>急ぎ</strong>", "&lt;img src=x&gt;", "案: Task に渡す", "状況タブの調査", "渡す文（全文）", "[読む](https://example.com/x) &lt;img src=y&gt; **強く**", ">Task を開く</button>"]) expect(html).toContain(s);
+  expect(html).not.toContain("<img");
+  expect(runButton(html)).toContain(">渡す</button>");
+  expect(runButton(html)).not.toContain("disabled");
+  expect(drawPatrol(patrolled({ morning: true }))).toContain("指揮（朝のまとめ）");
+});
+
+test("each kind of proposal has a button named for what it does, a stage by what it does to the Issue", () => {
+  const button = (op: ConductOp) => runButton(drawPatrol(patrolled({ proposals: [op] })))?.replace(/<[^>]*>/g, "") ?? null;
+  const stage = (act: "advance" | "check" | "close"): ConductOp => ({ op: "stage", workspaceId: "ws_1", issue: 12, do: act, text: "x" });
+  expect([stage("advance"), stage("check"), stage("close"), request, { op: "start", workspaceId: "ws_1", text: "x" } as ConductOp, send].map(button)).toEqual(["工程を進める", "状況を確かめる", "閉じる工程を始める", "要望にする", "Task を始める", "渡す"]);
+  for (const [act, word] of [["advance", "進める"], ["check", "確かめる"], ["close", "閉じる"]] as const) expect(drawPatrol(patrolled({ proposals: [stage(act)] }))).toContain(`案: 工程を始める（${word}）`);
+  // no button for what a patrol does not propose
+  expect(button({ op: "answer", ask: "a", text: "x" })).toBeNull();
+  expect(button({ op: "notify", text: "朝だけ" })).toBeNull();
+});
+
+test("a long text is shown cut, saying so, and its button cannot be pressed", () => {
+  for (const text of [`${"あ".repeat(990)}ここが終わりです。`, Array.from({ length: 9 }, (_, i) => `${i} 行目`).join("\n")]) {
+    const html = drawPatrol(patrolled({ proposals: [{ ...send, text } as ConductOp] }));
+    expect(html).not.toContain(text);
+    expect(html).not.toContain("（全文）");
+    expect(html).toContain(`全文を表示（${[...text].length.toLocaleString()} 字）`);
+    expect(runButton(html)).toContain("disabled");
+  }
+});
+
+test("a proposal for a Task the screen does not hold cannot be pressed until the Task is looked up, and one already carried out has no button", () => {
+  const looking = drawPatrol(patrolled({ proposals: [send] }), []);
+  expect(looking).toContain("task_a1");
+  expect(runButton(looking)).toContain("disabled");
+  const done = renderToStaticMarkup(createElement(ConductorPatrol, { row: patrolRows(log(patrolled({ proposals: [send] }), ran(1, 0)))[0]!, workspaces: [], tasks: names.tasks as never, onError: () => undefined, onOpenTask: () => undefined }));
+  expect(done).toContain("実行しました");
+  expect(runButton(done)).toBeUndefined();
+});
+
+test("a patrol is copied with its proposals' places and whole texts", () => {
+  const rows = conductorRows(log(patrolled({ morning: true, proposals: [{ ...send, text: `${"あ".repeat(400)}。` } as ConductOp] }), ran(1, 0)));
+  const copy = rowText(rows[0]!, names);
+  for (const s of ["指揮（朝のまとめ）", "状況タブの調査が止まっています", "案: Task に渡す", "状況タブの調査", `${"あ".repeat(400)}。`, "実行しました"]) expect(copy).toContain(s);
+  expect(conversationMarkdown(rows, names)).toContain(copy);
+  // the screen's list holds no archived Task: the copy gives the id, and does not say the Task is gone
+  const unlisted = rowText(rows[0]!, { workspaces: [], tasks: [] });
+  expect(unlisted).toContain("task_a1");
+  expect(unlisted).not.toContain("見つからない");
 });

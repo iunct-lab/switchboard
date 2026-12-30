@@ -141,6 +141,22 @@ describe("claude usage log (session records → LoggedResponse)", () => {
     expect(r2.responses).toHaveLength(0);
   });
 
+  test("a cost-state record is the running total saved up to the record before it, also when a read starts at it", () => {
+    const path = join(projects, "p", "cost-state.jsonl");
+    mkdirSync(join(projects, "p"), { recursive: true });
+    writeFileSync(path, assistant({ session: SESSION, msg: "m1", ts: "2026-12-01T10:00:01.000Z" }) + "\n");
+    const before = claudeUsageLog.read(path, 0, "");
+    expect(before.saved).toBeUndefined();
+    appendFileSync(path, JSON.stringify({ type: "cost-state", modelUsage: { "claude-opus-5-5": { inputTokens: 4, outputTokens: 6, cacheReadInputTokens: 30, cacheCreationInputTokens: 10, costUSD: 0.5 } } }) + "\n");
+    const { responses, saved } = claudeUsageLog.read(path, before.offset, before.state);
+    expect(responses).toEqual([]);
+    expect(saved).toEqual({
+      ts: Date.parse("2026-12-01T10:00:01.000Z"),
+      usage: [{ t: "usage", source: "reported", model: "claude-opus-5-5", inputTokens: 4, outputTokens: 6, cacheReadTokens: 30, cacheWriteTokens: 10, costUsd: 0.5, cumulative: true }],
+    });
+    rmSync(path);
+  });
+
   test("records that are not responses are not returned, and the organization id in a record never leaves the reader", () => {
     const path = join(project, `${SESSION}-meta.jsonl`);
     writeFileSync(

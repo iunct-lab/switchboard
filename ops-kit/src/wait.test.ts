@@ -1,4 +1,4 @@
-// test-reads: ops-kit/bin/ ops-kit/src/cli.ts ops-kit/skills/
+// test-reads: ops-kit/bin/ ops-kit/src/cli.ts ops-kit/skills/ ops-kit/skill-samples/
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -180,11 +180,11 @@ test("ops-kit wait: runs from a directory outside any repository; a missing requ
 });
 
 test("the shared skills wait in no bare until / while loop: a wait has a limit and says what it is for", () => {
-  const skills = join(import.meta.dir, "..", "skills");
   const LOOP = /(^|[;&|(]\s*)(until|while)\s/;
   const loops: string[] = [];
-  for (const name of readdirSync(skills)) {
-    readFileSync(join(skills, name, "SKILL.md"), "utf8")
+  const names = ["skills", "skill-samples"].flatMap((dir) => readdirSync(join(import.meta.dir, "..", dir)).map((n) => `${dir}/${n}`));
+  for (const name of names) {
+    readFileSync(join(import.meta.dir, "..", name, "SKILL.md"), "utf8")
       .split("\n")
       .forEach((line, i) => {
         // a loop that reads lines (`| while IFS= read`) is no wait

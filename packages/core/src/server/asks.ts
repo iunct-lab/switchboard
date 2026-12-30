@@ -288,7 +288,13 @@ export const asksOf = (sc: Pick<ServerContext, "db" | "grantPrs" | "shownHeads" 
   return { backlog: b, asks: rankAsks(withDeferred(dedupeAsks([...asks, ...sc.currentNotices(now, batches, asks), ...queueStallNotice(sc, asks, now, reads), ...configAsks(sc, now)]), later, unfolded), b.items).map((a) => withGrantHeads(sc, a)), batches };
 };
 
-export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "grantPrs" | "shownHeads" | "db" | "policyEnv" | "tasks" | "failed" | "mockupsOf" | "approvalPendingOf" | "tieAnswers" | "headMisses" | "batchAnswers" | "currentNotices" | "settings" | "queueRunning" | "awsLogins">): Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[] }> => asksOf(sc, await sc.readBacklog(false));
+export const currentAsks = async (sc: Pick<ServerContext, "readBacklog" | "grantPrs" | "shownHeads" | "db" | "policyEnv" | "tasks" | "failed" | "mockupsOf" | "approvalPendingOf" | "tieAnswers" | "headMisses" | "batchAnswers" | "currentNotices" | "settings" | "queueRunning" | "awsLogins" | "lastAsks">): Promise<{ backlog: Backlog; asks: Ask[]; batches: AskBatch[] }> => {
+  const read = asksOf(sc, await sc.readBacklog(false));
+  // kept for the look for nudges, which then does not read them again (conductor-nudges.ts); not in `asksOf`, whose other
+  // caller reads the backlog without the `（リリース）` answers
+  sc.lastAsks = { at: Date.now(), asks: read.asks, backlog: read.backlog };
+  return read;
+};
 
 /** A stage Task's permission stop with a tool approval waiting is answered by that approval, not refused. */
 export const approvalPendingOf = (sc: Pick<ServerContext, "tasks" | "db">) => {

@@ -13,7 +13,7 @@ describe("recapOf", () => {
       { t: "session.end", status: "ok" },
     ]);
     expect(recap).toContain("利用者: PR をレビューして\nエージェント: 読みます\n(ツール Bash: gh pr view 12)\nエージェント: 指摘 2 件");
-    expect(recap).toContain("別の機械");
+    expect(recap).toContain("前のセッションの記録がこの機械に無い");
 
     const long = recapOf([{ t: "message.delta", role: "assistant", text: `${"古".repeat(100)}${"新".repeat(50)}` }], 40);
     expect(long).toContain("前半は省略");

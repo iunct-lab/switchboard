@@ -1329,3 +1329,190 @@ describe("preamble", () => {
     m.shutdown();
   });
 });
+
+describe("the session id chosen before the start", () => {
+  /**
+   * A runner that takes the id it is given and reports nothing until the test makes it (`emit`). Like the real adapter,
+   * start() echoes the prompt as the person's message. `has` = whether its record of a session is on this machine.
+   */
+  function silent(opts: { takes?: boolean; has?: () => boolean; start?: (o: StartOptions, emit: (ev: AgentEvent) => void) => void } = {}) {
+    const starts: StartOptions[] = [];
+    const emits: ((ev: AgentEvent) => void)[] = [];
+    const exits: ((code: number) => void)[] = [];
+    const adapter: RunnerAdapter = {
+      id: "claude",
+      forks: true,
+      takesSessionId: opts.takes ?? true,
+      hasSession: opts.has ?? (() => true),
+      async detect() {
+        return { available: true };
+      },
+      start(o, emit) {
+        starts.push(o);
+        opts.start?.(o, emit);
+        emits.push(emit);
+        emit({ t: "message.delta", role: "user", text: o.prompt });
+        const exited = new Promise<number | null>((r) => exits.push(r));
+        return { send: () => undefined, respondPermission: () => undefined, abort: async () => undefined, close: async () => undefined, exited };
+      },
+    };
+    const seen: Task[] = [];
+    const manager = () => new TaskManager(db, new Map([["claude", adapter]]), (m) => void (m.type === "task.updated" && seen.push(m.task)), { idleMs: 0 });
+    return { starts, emits, exits, seen, manager };
+  }
+  const sessionOf = (id: string) => db.getTask(id)!.runnerSessionId;
+  const create = (m: TaskManager, extra: { scheduleId?: string; prompt?: string } = {}) => m.create({ cwd: home, title: "t", prompt: extra.prompt ?? "最初の依頼", runner: "claude", ...(extra.scheduleId ? { scheduleId: extra.scheduleId } : {}) });
+  /** The next daemon: the Task left in flight is closed and planned, and its resume is sent by a manager of its own. */
+  async function nextDaemon(s: ReturnType<typeof silent>, id: string) {
+    abortOrphanedTasks(db);
+    expect(db.getTask(id)!.resumeAt).not.toBeNull();
+    await s.manager().send(id, "続けてください", { asResume: true });
+    return s.starts.at(-1)!;
+  }
+
+  test("a new session's id is saved before the runner's first event, and is the one the runner is given", () => {
+    let atStart: string | null | undefined;
+    const s = silent({ start: () => void (atStart = db.listTasks()[0]!.runnerSessionId) });
+    const t = create(s.manager());
+    const id = s.starts[0]!.sessionId!;
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(atStart).toBe(id);
+    expect(sessionOf(t.id)).toBe(id);
+    expect(s.starts[0]!.resumeSessionId).toBeUndefined();
+    expect(s.seen.at(-1)!.runnerSessionId).toBe(id);
+  });
+
+  test("an adapter that does not take an id is given none, and the Task has none until the runner names one", () => {
+    const s = silent({ takes: false });
+    const t = create(s.manager());
+    expect(s.starts[0]!.sessionId).toBeUndefined();
+    expect(sessionOf(t.id)).toBeNull();
+    abortOrphanedTasks(db);
+    expect(db.getTask(t.id)!.resumeAt).toBeNull();
+  });
+
+  test("a runner that names another id has that one saved, and the screens hear of the first turn's model", () => {
+    const s = silent();
+    const t = create(s.manager());
+    s.seen.length = 0;
+    s.emits[0]!({ t: "session.start", runner: "claude", runnerSessionId: s.starts[0]!.sessionId!, cwd: home, model: "claude-opus-5-5" });
+    expect(s.seen.at(-1)!.model).toBe("claude-opus-5-5");
+    s.emits[0]!({ t: "session.start", runner: "claude", runnerSessionId: "another", cwd: home });
+    expect(sessionOf(t.id)).toBe("another");
+  });
+
+  test("a start that throws leaves the id the Task had", async () => {
+    let fail = true;
+    let here = true;
+    const s = silent({ has: () => here, start: () => { if (fail) throw new Error("spawn failed"); } });
+    const m = s.manager();
+    expect(() => create(m)).toThrow("spawn failed");
+    const t = db.listTasks()[0]!;
+    expect(sessionOf(t.id)).toBeNull();
+    // a Task with a session whose record is gone: the new id it was to have goes with the failed start
+    db.updateTask(t.id, { runnerSessionId: "earlier" });
+    here = false;
+    await expect(m.send(t.id, "もう一度")).rejects.toThrow("spawn failed");
+    expect(s.starts.at(-1)!.sessionId).toBeDefined();
+    expect(sessionOf(t.id)).toBe("earlier");
+    fail = false;
+    await m.send(t.id, "三度目");
+    expect(sessionOf(t.id)).toBe(s.starts.at(-1)!.sessionId!);
+  });
+
+  test("a start that throws after its runner reported an id keeps the reported one", () => {
+    const s = silent({
+      start: (_o, emit) => {
+        emit({ t: "session.start", runner: "claude", runnerSessionId: "reported", cwd: home });
+        throw new Error("spawn failed");
+      },
+    });
+    expect(() => create(s.manager())).toThrow("spawn failed");
+    expect(db.listTasks()[0]!.runnerSessionId).toBe("reported");
+  });
+
+  test("a runner that exits before its first event keeps the id; with no record the next reply starts a new session that holds the first request", async () => {
+    let here = true;
+    const s = silent({ has: () => here });
+    const m = s.manager();
+    const t = create(m);
+    const first = s.starts[0]!.sessionId!;
+    s.exits[0]!(1);
+    await sleep(0);
+    expect(db.getTask(t.id)!.status).toBe("error");
+    expect(sessionOf(t.id)).toBe(first);
+    here = false;
+    await m.send(t.id, "もう一度");
+    expect(s.starts[1]!.resumeSessionId).toBeUndefined();
+    expect(s.starts[1]!.preamble).toContain("利用者: 最初の依頼");
+    expect(sessionOf(t.id)).toBe(s.starts[1]!.sessionId!);
+    expect(s.starts[1]!.sessionId).not.toBe(first);
+  });
+
+  test("a Task cut before the runner's first event resumes the same session when its record is there", async () => {
+    const s = silent();
+    const t = create(s.manager());
+    const id = s.starts[0]!.sessionId!;
+    const next = await nextDaemon(s, t.id);
+    expect(next.resumeSessionId).toBe(id);
+    expect(next.sessionId).toBeUndefined();
+    expect(sessionOf(t.id)).toBe(id);
+  });
+
+  test("with no record the resume starts a new session holding the first request, also when that one is cut the same way", async () => {
+    const s = silent({ has: () => false });
+    const t = create(s.manager());
+    const first = s.starts[0]!.sessionId!;
+    const second = await nextDaemon(s, t.id);
+    expect(second.resumeSessionId).toBeUndefined();
+    expect(second.sessionId).not.toBe(first);
+    expect(second.preamble).toContain("利用者: 最初の依頼");
+    expect(sessionOf(t.id)).toBe(second.sessionId!);
+    const third = await nextDaemon(s, t.id);
+    expect(third.sessionId).not.toBe(second.sessionId);
+    expect(third.preamble).toContain("利用者: 最初の依頼");
+    expect(sessionOf(t.id)).toBe(third.sessionId!);
+  });
+
+  test("a bare schedule's command goes alone; the resume of its cut turn with no record still holds it", async () => {
+    const workspaceId = db.upsertWorkspace({ name: "w", path: home, kind: "repo" }).id;
+    db.insertSchedule({ id: "sch_insights", title: "insights", cron: "0 0 * * *", workspaceId, runner: "claude", model: "", effort: "", prompt: "/insights", action: "insights", budgetUsd: null, enabled: true, lastRunAt: null, lastTaskId: null, nextRunAt: null, lastResult: null, stuck: null, createdAt: 1 });
+    const s = silent({ has: () => false });
+    const t = create(s.manager(), { scheduleId: "sch_insights", prompt: "/insights" });
+    expect(s.starts[0]!.preamble).toBeUndefined();
+    const next = await nextDaemon(s, t.id);
+    expect(next.preamble).toContain("利用者: /insights");
+    expect(next.sessionId).toBeDefined();
+  });
+
+  test("a queued reply to a Task with no record starts with the first request", async () => {
+    let here = true;
+    const s = silent({ has: () => here });
+    const m = s.manager();
+    const t = create(m);
+    s.exits[0]!(1);
+    await sleep(0);
+    here = false;
+    db.queueReply(t.id, "待っていた返信", Date.now(), [], { resume: false });
+    m.drain();
+    expect(s.starts[1]).toMatchObject({ prompt: "待っていた返信" });
+    expect(s.starts[1]!.preamble).toContain("利用者: 最初の依頼");
+    expect(sessionOf(t.id)).toBe(s.starts[1]!.sessionId!);
+    m.shutdown();
+  });
+
+  test("a fork's first start is given no id", async () => {
+    const s = silent();
+    const m = s.manager();
+    const parent = m.create({ cwd: home, title: "親", prompt: "p", runner: "claude" });
+    const id = s.starts[0]!.sessionId!;
+    s.emits[0]!({ t: "session.start", runner: "claude", runnerSessionId: id, cwd: home });
+    s.emits[0]!({ t: "session.end", status: "ok", turn: "turn-1" });
+    const child = m.forkTask(parent.id, db.listEvents(parent.id).find((e) => e.ev.t === "session.end")!.seq);
+    await m.send(child.id, "child reply");
+    expect(s.starts[1]).toMatchObject({ resumeSessionId: id, fork: { turn: "turn-1" } });
+    expect(s.starts[1]!.sessionId).toBeUndefined();
+    expect(sessionOf(child.id)).toBeNull();
+    m.shutdown();
+  });
+});

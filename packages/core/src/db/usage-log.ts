@@ -1,6 +1,7 @@
 /** The runner's own record files read for the ledger: how far each has been read, and whether a session already has rows the app wrote. */
 
 import { type LedgerTokens, type RunnerId, UNNAMED_TASK_ID } from "@switchboard/protocol";
+import { ABORTED_AT_START } from "../task-status.ts";
 import { OverviewQueries } from "./overview.ts";
 
 /** One row of usage_log_files: a record file and how far the ledger has read it. `state` is the reader's own state (opaque here). */
@@ -84,11 +85,48 @@ export class UsageLogQueries extends OverviewQueries {
   /**
    * Whether a row the app wrote belongs to this runner's session. A row the reader booked always has a `response_id`
    * (only the reader sets it), so the test is on that column, not on `source`: an unpriced reader row's source is
-   * `unpriced`, and it must not count as the app's. The reader leaves such a session's usage to the row the app wrote,
+   * `unpriced`, and it must not count as the app's. The scan leaves such a session's usage to the row the app wrote,
    * so it is not counted twice.
    */
   sessionHasLiveRow(runner: RunnerId, session: string): boolean {
     return this.sqlite.query("SELECT 1 FROM ledger WHERE runner = ? AND session = ? AND response_id IS NULL LIMIT 1").get(runner, session) !== null;
+  }
+
+  /**
+   * When the app's row of the session's last ended turn was written, null where none ended: a running total's row (written at
+   * a turn's end only); else, in a session of no terminal import (whose rows and ends are the terminal's), one no newer
+   * than the Task's last `session.end` (a start's own abort is not a turn's end).
+   */
+  lastTurnRowTs(runner: RunnerId, session: string, taskId: string): number | null {
+    const end = this.getHistoryImport(session)
+      ? null
+      : (this.sqlite
+          .query(`SELECT MAX(ts) AS ts FROM events WHERE task_id = ? AND substr(json, 1, 19) = '{"t":"session.end",' AND COALESCE(json_extract(json, '$.summary'), '') NOT LIKE ? || '%'`)
+          .get(taskId, ABORTED_AT_START) as { ts: number | null }).ts;
+    const row = this.sqlite
+      .query("SELECT MAX(ts) AS ts FROM ledger WHERE runner = ? AND session = ? AND response_id IS NULL AND (reported_total IS NOT NULL OR ts <= ?)")
+      .get(runner, session, end ?? -1) as { ts: number | null };
+    return row.ts;
+  }
+
+  /**
+   * Whether a turn of the session was booked from its records since the Task's last running total of this model, by a daemon
+   * started after it: the runner's process is a new one, and its total goes on from what the runner saved, not from that row.
+   */
+  bookedSinceTotal(runner: RunnerId, session: string, taskId: string, model: string | null): boolean {
+    const last = this.sqlite
+      .query("SELECT id, ts FROM ledger WHERE task_id = ? AND model IS ? AND reported_total IS NOT NULL AND json_extract(reported_total, '$.migrated') IS NULL ORDER BY id DESC LIMIT 1")
+      .get(taskId, model) as { id: number; ts: number } | null;
+    const booked = this.sqlite.query("SELECT 1 FROM ledger WHERE runner = ? AND session = ? AND response_id IS NOT NULL AND id > ? LIMIT 1").get(runner, session, last?.id ?? 0);
+    if (!booked || !last) return booked !== null;
+    return this.sqlite.query("SELECT 1 FROM daemon_runs WHERE started_at >= ? LIMIT 1").get(last.ts) !== null;
+  }
+
+  /** The tokens of the rows the app wrote for the session after `after`, oldest first: past its last ended turn, each is one subagent's turn. */
+  liveRowsAfter(runner: RunnerId, session: string, after: number): LedgerTokens[] {
+    return this.sqlite
+      .query("SELECT input_tokens AS input, output_tokens AS output, cache_read AS cacheRead, cache_write AS cacheWrite FROM ledger WHERE runner = ? AND session = ? AND response_id IS NULL AND ts > ? ORDER BY id")
+      .all(runner, session, after) as LedgerTokens[];
   }
 
   /**

@@ -492,6 +492,9 @@ export function resumeLabel(a: Pick<Ask, "state" | "resume">): { text: string; t
 /** An answer that was taken while the Task did not go on (a refused send): why, for a screen that draws no resume state on the row; null = it went on or nothing resumes. */
 export const notResumed = (r: { ask: Pick<Ask, "state" | "resume"> | null }): string | null => (r.ask?.resume?.state === "failed" ? resumeLabel(r.ask)!.text : null);
 
+/** An answer that was taken while the work waits to resume: a line that says so and why, for where the answered row was; null for any other state. */
+export const waitsToResume = (r: { ask: Pick<Ask, "state" | "resume"> | null }): string | null => (r.ask?.resume?.state === "queued" ? t(pm.answerWaits, { why: resumeLabel(r.ask)!.text }) : null);
+
 /** The Issues an Ask unblocks, each with its link — null when the Issue has no url (a workspace without GitHub sync). */
 export const unblockLinks = (unblocks: Ask["unblocks"], workspaceId: string | null): Array<IssueRef & { number: number; title: string }> => unblocks.map((u) => ({ workspaceId, number: u.number, title: u.title, url: u.url }));
 

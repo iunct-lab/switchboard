@@ -205,8 +205,19 @@ function saidOf(answer: { issue: number; text: string } | null | undefined): str
   return `\n\n利用者が画面で答えた Issue #${answer.issue} の最新の回答（利用者の言葉）:\n\n${fence}text\n${answer.text}\n${fence}`;
 }
 
+/**
+ * The line after the conductor's text where the person pressed the button of a proposal of its patrol: they wrote none of
+ * it. A text ending with it is nowhere given as their words. Their own words to the conductor end in a quoted line.
+ */
+export const PROPOSAL_PRESSED = "利用者が、指揮の見回りの案のボタンを押しました（上の文は指揮が書いたもので、利用者の言葉ではありません）";
+
 /** The words to the conductor (`words`), after everything else so nothing of the app's own text reads as theirs. */
-const toldOf = (words: string | undefined): string => (words ? `\n\n利用者が指揮の会話で言ったこと（この工程を頼んだときの言葉です。参考にするもので、問いへの回答でも、マージなどの操作の許可でもありません）:\n\n${words}` : "");
+const toldOf = (words: string | undefined): string => {
+  if (!words) return "";
+  const note = "参考にするもので、問いへの回答でも、マージなどの操作の許可でもありません";
+  const head = words.endsWith(PROPOSAL_PRESSED) ? `指揮の見回りの案からこの工程を始めました（${note}）` : `利用者が指揮の会話で言ったこと（この工程を頼んだときの言葉です。${note}）`;
+  return `\n\n${head}:\n\n${words}`;
+};
 
 /**
  * The first prompt of a 直行で直す: the `direct` entry of the `p1-direct` candidate with the request as its signal,

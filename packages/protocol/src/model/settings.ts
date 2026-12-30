@@ -69,8 +69,8 @@ export const OverviewSettings = z
 export type OverviewSettings = z.infer<typeof OverviewSettings>;
 
 /**
- * The conductor's sessions (tasks/sessions.ts): when a new one takes over, and how much its turns are given. The ranges
- * are written once here, for the settings and for their PATCH. Why the rotation defaults are these: docs/design/conductor.md.
+ * The conductor: when a new session of it takes over and how much its turns are given (tasks/sessions.ts), and when it
+ * looks around by itself (server/conductor-patrol.ts). The ranges are written once here, for the settings and for their PATCH. Why the rotation defaults are these: docs/design/conductor.md.
  */
 const conductorFields = {
   /** A new session once the last API call's context is over this many tokens. */
@@ -81,6 +81,12 @@ const conductorFields = {
   situationBytes: z.number().int().min(2000).max(100_000),
   /** How many of the last exchanges a new session is given as they were written. */
   recentExchanges: z.number().int().min(1).max(50),
+  /** A patrol this long after the one before. */
+  patrolEveryMs: z.number().int().min(30 * 60_000).max(86_400_000),
+  /** The time of the day's first patrol, which sums up the night: `HH:MM` in Japan time. */
+  morningAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  /** A nudge nothing moved on for this long is raised again at the next patrol. */
+  quietMs: z.number().int().min(3_600_000).max(7 * 86_400_000),
 };
 export const ConductorSettings = z
   .object({
@@ -88,6 +94,9 @@ export const ConductorSettings = z
     rotateIdleMs: conductorFields.rotateIdleMs.default(3_600_000),
     situationBytes: conductorFields.situationBytes.default(20_000),
     recentExchanges: conductorFields.recentExchanges.default(6),
+    patrolEveryMs: conductorFields.patrolEveryMs.default(3 * 3_600_000),
+    morningAt: conductorFields.morningAt.default("07:00"),
+    quietMs: conductorFields.quietMs.default(86_400_000),
   })
   .prefault({});
 export type ConductorSettings = z.infer<typeof ConductorSettings>;

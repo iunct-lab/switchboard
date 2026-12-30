@@ -40,9 +40,9 @@ export const BalanceRow = z.object({
 export type BalanceRow = z.infer<typeof BalanceRow>;
 
 /**
- * What the weekly quota leaves. Per runner: the use of the current window (0 once it has reset or when the current window has no record), when
- * it resets (epoch s, null when the current window has no record), and `saturated` when the current or the previous window (reset within
- * the last 7 days) reached 100%. A runner with no window recorded at all has no entry. `interventionsPerDay` is the last 7 days' count
+ * What the weekly quota leaves. Per runner: the use and the reset time (epoch s) of the last report of the account logged in now, as the
+ * ledger shows them (0 and null once past the reset; both null when that account has no report), and `saturated` when the highest use of
+ * the current or the previous window (reset within the last 7 days) reached 100%. A runner with no window recorded at all has no entry. `interventionsPerDay` is the last 7 days' count
  * over 7. `medianWeeklyUsd` is the median spend of the workspaces that spent in the last 7 days; `moreRepos` the whole number of such
  * workspaces the remaining quota would carry at the same use (0 when `limitedBy` is "quota"; null when the use or the median is unknown).
  */

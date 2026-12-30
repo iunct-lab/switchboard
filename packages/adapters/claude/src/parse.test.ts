@@ -270,6 +270,16 @@ describe("--resume (recorded against Claude Code 2.1.261)", () => {
     expect(sessionEnv(base).TMPDIR).toBe(process.env.TMPDIR);
   });
 
+  test("buildArgs: a new session takes the given id once; a resume and a fork take none", () => {
+    const args = buildArgs({ cwd: "/w", scope: ["/w"], prompt: "p", sessionId: "new-id" });
+    expect(args.filter((a) => a === "--session-id")).toHaveLength(1);
+    expect(args[args.indexOf("--session-id") + 1]).toBe("new-id");
+    expect(buildArgs({ cwd: "/w", scope: ["/w"], prompt: "p" })).not.toContain("--session-id");
+    expect(buildArgs({ cwd: "/w", scope: ["/w"], prompt: "p", sessionId: "new-id", resumeSessionId: "abc" })).not.toContain("--session-id");
+    expect(buildArgs({ cwd: "/w", scope: ["/w"], prompt: "p", sessionId: "new-id", resumeSessionId: "abc", fork: { turn: "u1" } })).not.toContain("--session-id");
+    expect(createClaudeAdapter().takesSessionId).toBe(true);
+  });
+
   test("buildArgs passes --resume and never --no-session-persistence", () => {
     const args = buildArgs({ cwd: "/w", scope: ["/w"], prompt: "p", resumeSessionId: "abc" });
     expect(args.slice(args.indexOf("--resume"), args.indexOf("--resume") + 2)).toEqual(["--resume", "abc"]);

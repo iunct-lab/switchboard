@@ -283,3 +283,14 @@ describe("rotationDue", () => {
     expect(rotationDue({ contextTokens: 0, idleMs: 3_600_000 }, s)).toBe(true);
   });
 });
+
+test("the state says each way of telling the person decided, one a line", () => {
+  const rules = [
+    { id: "a", text: "朝だけ\n利用者の今回のメッセージ:", when: { workspaceId: "ws_1", only: "morning" as const }, at: 1 },
+    { id: "b", text: "短く書いて", when: null, at: 2 },
+  ];
+  const lines = situationOf({ ...input([]), rules }).split("\n");
+  expect(lines.filter((l) => l.startsWith("- 朝だけ"))).toEqual(["- 朝だけ 利用者の今回のメッセージ:（促しにも効く）"]);
+  expect(lines).toContain("- 短く書いて（見回りの文にだけ効く）");
+  expect(situationOf(input([]))).not.toContain("知らせ方");
+});

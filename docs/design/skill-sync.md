@@ -3,9 +3,19 @@
 Just before a Task's runner is started (`startSession` in `packages/core/src/tasks/sessions.ts`, before `adapter.start`), `syncSkills()` in `packages/core/src/skillsync.ts` places the development-standard skills of the meta workspace in the repository of the Task's working folder (2026-09-28).
 It works in the same single place for a Task started by any route (a stage button, a hand-made Task, a schedule, a parallel run, a resume).
 
+## Fixed skills and samples
+
+The kit's skills are in two places, and there are only these two kinds.
+
+- **Fixed** (`ops-kit/skills/`): a skill the development flow always goes through — a stage's request or another fixed skill names it as the steps to follow. It is placed in every repository that uses the flow
+- **Sample** (`ops-kit/skill-samples/`): every other skill. Nothing places it until a person adds it to a workspace, as it is or changed, and it is also what a person reads to write their own
+- **Keeping one is decided by how useful it is, not by how often it was used.** A count of zero in one instance does not say the skill is unused elsewhere, and a skill needed once before a release is still worth having
+- **A skill whose job is over but which is still useful is a sample**, and its `description` says what does that job now. There is no kind for past samples: the person choosing a sample needs only what it does and what to use instead, which the description says, and a third kind would add a place and rules to maintain for the same choice
+- **What a person adds is kept by the app, not in the repository**: it is placed the same way as a fixed skill, so adding and removing needs no change to the repository's tracked files and no PR
+
 ## How skills are placed
 
-- Source of truth: of the meta workspace's `ops-kit/skills/<name>` (`SKILL_SOURCE`, the 10 of the common operations kit), those that have a `SKILL.md`. The skills specific to Switchboard (adopt-repo / flow-loop / new-repo / perf-loop / runner-adapter-recording / verify-live-ui / repo-rules, and any the repository keeps out of its public copy) stay in `.claude/skills` under Git management, and since they are not in the source of truth they are not placed (decided 2026-09-28)
+- Source of truth: of the meta workspace's `ops-kit/skills/<name>` (`SKILL_SOURCE`, the 8 fixed ones of the common operations kit; the samples are not placed by themselves, see "Fixed skills and samples"), those that have a `SKILL.md`. The skills specific to Switchboard (adopt-repo / flow-loop / new-repo / perf-loop / runner-adapter-recording / verify-live-ui / repo-rules, and any the repository keeps out of its public copy) stay in `.claude/skills` under Git management, and since they are not in the source of truth they are not placed (decided 2026-09-28)
 - Destinations: the place the Task's runner reads, at the root of the repository (`SKILL_TARGET_OF`): `.claude/skills/<name>` for a Claude Code Task, `.agents/skills/<name>` for a Codex Task. A Task writes only its own runner's place, so a Claude Code Task and a Codex Task running side by side in one repository never rewrite each other's copies. A Task of a runner that reads neither place (ADK, AG-UI) places nothing
 - Content: a **copy** of the source directory (real files. Links inside the source are copied as the real files, for both files and folders), with its Markdown files rendered for the Task (see "Splitting text by condition" below), and the marker file `.switchboard-skill` inside it (`SKILL_MARKER`; the hash of the copy's content as rendered, so a change of a condition — the review setting, the repository's `ops.config.json` — places the copy again). It is not a link because Claude Code's permission check looks at a link by its real path. With a link, in other repositories the real path is "outside the workspace", and reading the skill body with Bash (`sed` / `cat`) raises an approval prompt (decided 2026-10-05. Check it with `claude -p`). When the source is fixed, it is copied again at the next start
 - Not made a Git-managed target: in the managed block of the file at `git rev-parse --git-path info/exclude` (`# >>> switchboard skills (managed)` to `# <<< switchboard skills`), the placed copies are written as lines of `/<destination>/<name>`. Outside the block and `.gitignore` are not touched. `info/exclude` is one file for all worktrees of the repository, so the block looks at all worktrees of `git worktree list` and makes lines for the places where some worktree has a Switchboard copy (including one of a skill that has disappeared from the source, until that worktree's next start removes it) or an old link (here a place can be `skipped` and yet be a copy in another worktree). Lines that are in no worktree are removed (if the user replaced a copy with their own folder, it is visible to Git). With 0 lines, the block is removed. Lines the user wrote inside the block are left outside the block. If the end marker has been erased, the block is taken to end at the first line that is not a managed one
@@ -97,7 +107,7 @@ The documents a runner always reads must not describe one operation in two ways.
 
 ## Conditional text inventory
 
-Every place in the 10 shared skills (descriptions included) where the text depends on a condition. `split` rows are inside a block of that condition and side; `keep` rows stay as written, with the reason. Places are given by a phrase, not a line number (marks move the lines). `ops-kit/src/skills.test.ts` checks that every phrase is found in its file, that every `split` phrase occurs only inside a block of its condition and side, and that a line outside every block which holds one of the phrases that announce a condition (`CONDITION_PHRASES`: `アプリの Task の中` / `アプリの Task の外`, `GitHub 連携`, `ローカルのバックログ`, `mergeGate`, `<extra>`, `追加のレビュアー`, `別のランナー`, …) is a `keep` row here — so conditional text added without a mark fails the test until it is split or listed.
+Every place in the kit's skills, fixed ones and samples (descriptions included), where the text depends on a condition. `split` rows are inside a block of that condition and side; `keep` rows stay as written, with the reason. Places are given by a phrase, not a line number (marks move the lines). `ops-kit/src/skills.test.ts` checks that every phrase is found in its file, that every `split` phrase occurs only inside a block of its condition and side, and that a line outside every block which holds one of the phrases that announce a condition (`CONDITION_PHRASES`: `アプリの Task の中` / `アプリの Task の外`, `GitHub 連携`, `ローカルのバックログ`, `mergeGate`, `<extra>`, `追加のレビュアー`, `別のランナー`, …) is a `keep` row here — so conditional text added without a mark fails the test until it is split or listed.
 
 The branches of the form "if CLAUDE.md names it … otherwise …" are kept: what a repository states in prose is not known to the app when a Task starts. Conditions inside a repository's own tracked CLAUDE.md, or a file it points to, are listed and left to that repository.
 
@@ -141,7 +151,7 @@ The branches of the form "if CLAUDE.md names it … otherwise …" are kept: wha
 | `extra` | `ops-kit/skills/cross-runner-review/SKILL.md` | `post_review $N <extra>` | `on` | split | steps for the extra reviewer |
 | `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `NOTE=   # 0 の代替なら、その印の続き` | `other` | split | names the main reviewer, which the review setting decides |
 | `review` | `ops-kit/skills/cross-runner-review/SKILL.md` | `NOTE='（同じランナーの別セッション。設` | `same` | split | names the main reviewer, which the review setting decides |
-| `task` | `ops-kit/skills/doc-to-slides/SKILL.md` | `（渡し方は成果物の登` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `task` | `ops-kit/skill-samples/doc-to-slides/SKILL.md` | `（渡し方は成果物の登` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `runner` | `ops-kit/skills/issue-workflow/SKILL.md` | `を読む（中身は CLAUDE.md を指す` | `codex` | split | the runner's own tool or file |
 | `backlog` | `ops-kit/skills/issue-workflow/SKILL.md` | `この workspace の Task は` | `app` | split | issues live on GitHub, or only in the app |
 | `runner` | `ops-kit/skills/issue-workflow/SKILL.md` | `AskUserQuestio` | `claude` | split | the runner's own tool or file |
@@ -168,7 +178,7 @@ The branches of the form "if CLAUDE.md names it … otherwise …" are kept: wha
 | `mergeGate+task` | `ops-kit/skills/pbi-complete/SKILL.md` | ``gh` の前段が止める。通る` | `on+in` | split | the check in front of `gh` exists only where a merge gate is named |
 | `mergeGate` | `ops-kit/skills/pbi-complete/SKILL.md` | `マージ判定のコマンドが無いリポジトリでは` | `off` | split | a named merge gate judges and merges with --merge / --merge-stack, so the steps for a repository without one are not carried |
 | `mergeGate` | `ops-kit/skills/pbi-complete/SKILL.md` | `に `--merge` / `--merge-stack` が無いリポジトリでは` | `off` | split | same |
-| `task` | `ops-kit/skills/public-release-gate/SKILL.md` | `env -u CLAUDECODE -u C` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
+| `task` | `ops-kit/skill-samples/public-release-gate/SKILL.md` | `env -u CLAUDECODE -u C` | `in` | split | a Task asks the app (a job, a stop report); a session outside it runs the command itself |
 | `backlog` | `ops-kit/skills/request-to-backlog/SKILL.md` | `y Points・元要望への参照）にして G` | `github` | split | issues live on GitHub, or only in the app |
 | `backlog` | `ops-kit/skills/request-to-backlog/SKILL.md` | `ry Points・元要望への参照）にしてア` | `app` | split | issues live on GitHub, or only in the app |
 | `backlog` | `ops-kit/skills/request-to-backlog/SKILL.md` | `作った Issue は番号が付くまで` | `github` | split | issues live on GitHub, or only in the app |
@@ -186,8 +196,8 @@ The branches of the form "if CLAUDE.md names it … otherwise …" are kept: wha
 | `backlog` | `ops-kit/skills/task-to-pr/SKILL.md` | `（上の 1 行はこの節の先頭に、それだけで置` | `app` | split | issues live on GitHub, or only in the app |
 | `extra` | `ops-kit/skills/review-triage-and-merge/SKILL.md` | `<extra> ` | `on` | split | steps for the extra reviewer |
 | `extra` | `ops-kit/skills/issue-workflow/SKILL.md` | `追加のレビュアー（任意。例: ローカルモデル）とその呼び方` | both | keep | a line of the checklist of what a repository declares in its CLAUDE.md, not a step |
-| `review` | `ops-kit/skills/public-release-gate/SKILL.md` | `別のランナーや提供者へ送る経路` | both | keep | a seed of what to inspect in the tree, not the review setting |
-| `review` | `ops-kit/skills/public-release-gate/SKILL.md` | `片方のランナーを別のランナーで代替する` | both | keep | the gate always runs both runners; the line says not to substitute one |
+| `review` | `ops-kit/skill-samples/public-release-gate/SKILL.md` | `別のランナーや提供者へ送る経路` | both | keep | a seed of what to inspect in the tree, not the review setting |
+| `review` | `ops-kit/skill-samples/public-release-gate/SKILL.md` | `片方のランナーを別のランナーで代替する` | both | keep | the gate always runs both runners; the line says not to substitute one |
 | `CLAUDE.md` | `ops-kit/skills/pbi-complete/SKILL.md` | `CLAUDE.md が名指しする` | both | keep | a value the repository states in prose (a command, a procedure); the app does not know it when a Task starts |
 | `CLAUDE.md` | `ops-kit/skills/task-to-pr/SKILL.md` | `CLAUDE.md が名指しする` | both | keep | same: the repository states it in prose |
 | `CLAUDE.md` | `ops-kit/skills/issue-workflow/SKILL.md` | `使う側のリポジトリが持つもの` | both | keep | the section that lists what each repository states; every "if CLAUDE.md names it" branch of the skills resolves there |

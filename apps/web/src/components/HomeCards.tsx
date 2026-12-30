@@ -16,6 +16,7 @@ import { ago } from "../inProgress.ts";
 import { stuckLine, type StuckSchedule } from "../stuck.ts";
 import { STALL_ROWS_SHOWN } from "../queueStall.ts";
 import { StallRows } from "./Approvals.tsx";
+import { SaidLines, useSaidLines } from "./GrantHeads.tsx";
 import { ATTENTION_SHOWN, DeferredList, FixWaitList, NeedsList, type SameCause } from "./NeedsList.tsx";
 import { WaitInfo } from "./WaitInfo.tsx";
 import { fixWaitRows, hasChoices, needsTotal as needsTotalOf } from "../asks.ts";
@@ -76,6 +77,12 @@ export function HomeCards(props: {
   const fixWaits = useMemo(() => fixWaitRows(rowAsks).reduce((n, r) => n + r.asks.length, 0), [rowAsks]);
   const needsTotal = needsTotalOf(asksList, props.approvals, needs.length);
   const waitingTotal = useMemo(() => waitingCount(props.tasks, props.stopMarks, rowAsks, minute * 60_000), [props.tasks, props.stopMarks, rowAsks, minute]);
+  // the last answer of 待機中 takes its fold away: why the work waits is said after it, outside of it
+  const { said, read } = useSaidLines({ waits: true });
+  const answerDeferred = async (ask: Ask, answer: AskAnswer) => {
+    const done = await answerAsk(ask, answer);
+    if (done) read(ask, answer, done);
+  };
   const sameCause = useMemo(() => {
     const out: Record<string, SameCause> = {};
     for (const g of needs) if (g.count > 1) for (const x of g.tasks) out[x.id] = { n: g.count, onReview: () => void reviewGroup(g) };
@@ -200,9 +207,10 @@ export function HomeCards(props: {
                   <PresetReplies taskId={w.task.id} replies={repliesFor(w.task.status, props.stopMarks?.[w.task.id], hasChoices(asksList ?? [], w.task.id))} onSend={sendReply(w.task.id)} onError={props.onError} />
                 </div>
               ))}
-              <DeferredList asks={rowAsks} taskIds={listedTaskIds(props.tasks, props.stopMarks, minute * 60_000)} workspaces={props.workspaces} onAnswer={answerAsk} onOpenTask={props.onOpenTask} />
+              <DeferredList asks={rowAsks} taskIds={listedTaskIds(props.tasks, props.stopMarks, minute * 60_000)} workspaces={props.workspaces} onAnswer={answerDeferred} onOpenTask={props.onOpenTask} />
             </details>
           )}
+          <SaidLines lines={said} />
           {recent.length > 0 && <h5 style={{ marginTop: 14 }}>{t(home.recentHeading, { lane: t(common.laneEnded), n: recent.length })}</h5>}
           {recent.map((x) => (
             <button key={x.id} className="row link" onClick={() => props.onOpenTask(x.id)}>

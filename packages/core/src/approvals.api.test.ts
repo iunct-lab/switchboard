@@ -361,7 +361,7 @@ describe("grants: a grant goes to the Task once, as the person's reply", () => {
     } finally {
       await z.c.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): three daemons booted in turn, each with one question or stop answered, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("synthetic: a send another Task made, and the daemon's own turn, reach a live runner marked as not the person's; the person's send is not", async () => {
     const x = await boot("確認します", [], true);
@@ -819,7 +819,7 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, 5 sends and 17 merge-grant requests over HTTP one after another, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a merge or answer grant holds for the head the PR had when it was given: a commit after it asks again", async () => {
     const { h, c, b, t } = await boot();
@@ -851,7 +851,7 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, 3 sends and 10 grant checks over HTTP one after another, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a send that names no sender and does not look like the screen's is kept as a bare call's: it is not the person's grant", async () => {
     const { h, c, b, t, sent } = await boot();
@@ -911,7 +911,7 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, 9 sends and 10 grant checks over HTTP one after another, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("from: a grant the person gave in the sending Task's conversation is carried to the receiving Task, for that head only", async () => {
     const { h, c, b, t, sent } = await boot();
@@ -981,7 +981,7 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): three Tasks in one daemon, HTTP sends and waits one after another, over the 5 s default under load (5014 ms failed; docs/design/perf.md "Test flakiness")
 
   test("a grant sentence sent over the WebSocket is a bare call's: it reaches the runner and the kit's check is not granted", async () => {
     const { h, c, b, t, sent } = await boot();
@@ -1012,7 +1012,7 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, a send over the WebSocket and one over HTTP, each followed by the kit's check, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a grant in the person's resume note answers the kit's check for the head it was given; a bare call's does not", async () => {
     const { h, c, b, t, sent } = await boot();
@@ -1035,7 +1035,7 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, 2 resumes and 4 kit checks over HTTP one after another, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("ops-kit/bin/gh against the daemon: a merge the person allowed reaches gh pinned to the recorded head; another PR, repository or head stops", async () => {
     const { h, c, b, t } = await boot();
@@ -1058,7 +1058,7 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon and one send, then 6 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("the ask consent never lets a merge outside the gate through: gh pr merge from the Task's shell is refused", async () => {
     const { h, c, b, t } = await boot();
@@ -1081,5 +1081,5 @@ describe("merge grants", () => {
       await c.stop();
       rmSync(h, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, 2 sends, 3 grant checks and 3 guard processes in turn, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 });

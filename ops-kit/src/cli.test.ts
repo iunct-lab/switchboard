@@ -290,7 +290,7 @@ describe("cli", () => {
     // no argument: the repository of GH_REPO
     const none = await run(["scan-issues"], [() => [], () => [], () => []]);
     expect(none).toMatchObject({ code: 0, out: "hits: 0 / scanned: 0" });
-    expect(none.gh.calls[0]).toMatchObject({ path: "repos/example/repo/issues?state=all&per_page=100&page=1" });
+    expect(none.gh.calls[0]).toMatchObject({ path: "repos/example/repo/issues?state=all&sort=created&direction=asc&per_page=100&page=1" });
     expect((await run(["scan-issues", "o/r"], [() => { throw new Error("HTTP 403"); }])).code).toBe(2);
     expect((await run(["scan-issues", "not a repo"])).code).toBe(2);
   });
@@ -300,9 +300,9 @@ describe("cli", () => {
     const r = await run(["scan-issues", "--since", "2026-10-20T00:00:00Z", "--recheck", "https://github.com/o/r/issues/3", "o/r"], [() => [], () => [], () => [], () => ({ title: "題", body: `コード ${code}` })]);
     expect(r).toMatchObject({ code: 1, out: "https://github.com/o/r/issues/3: device-code（1 行目）\nhits: 1 / scanned: 1" });
     expect(r.gh.calls.map((c) => (c.kind === "api" ? c.path : ""))).toEqual([
-      "repos/o/r/issues?since=2026-10-20T00%3A00%3A00Z&state=all&per_page=100&page=1",
-      "repos/o/r/issues/comments?since=2026-10-20T00%3A00%3A00Z&per_page=100&page=1",
-      "repos/o/r/pulls/comments?since=2026-10-20T00%3A00%3A00Z&per_page=100&page=1",
+      "repos/o/r/issues?since=2026-10-20T00%3A00%3A00Z&state=all&sort=created&direction=asc&per_page=100&page=1",
+      "repos/o/r/issues/comments?since=2026-10-20T00%3A00%3A00Z&sort=created&direction=asc&per_page=100&page=1",
+      "repos/o/r/pulls/comments?since=2026-10-20T00%3A00%3A00Z&sort=created&direction=asc&per_page=100&page=1",
       "repos/o/r/issues/3",
     ]);
     expect((await run(["scan-issues", "o/r", "--since", "yesterday"])).code).toBe(2);

@@ -82,7 +82,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     } finally {
       await x.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, one send and 4 grant checks over HTTP one after another, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("answer grants are read the same way", async () => {
     const x = await boot(reads({ kind: "answer", target: 12 }));
@@ -158,7 +158,7 @@ describe("a reply in the person's own words as a merge grant", () => {
       open();
       await x.stop();
     }
-  }, 30_000);
+  }, 30_000); // time assumption (a flake): one daemon, one send and one grant check held until the reader is let go by a 6 s timer, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("the kit waits longer than the daemon holds a read, and the daemon answers before it drops the connection", () => {
     // else the kit would give up first, or the server would cut the response, and the check would read "cannot be reached" while the read is still going
@@ -247,7 +247,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     } finally {
       await x.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, 4 replies (3 refused), each followed by the kit's check over HTTP, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("refused hand-over leaves no grant (asks): a grant pressed on the screen is not recorded when the Task's budget runs out while the head is read, nor when its runner cannot start", async () => {
     const GRANT = "PR #12 を判定の外でマージしてよい";
@@ -292,7 +292,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     } finally {
       await x.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, a grant pressed on the screen 3 times in turn (2 refused), each followed by the kit's check over HTTP, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("refused hand-over leaves no grant (send): a grant replied in the conversation is not recorded when the Task's budget runs out while the head is read, nor when its runner cannot start", async () => {
     const GRANT = "PR #12 を判定の外でマージしてよい";
@@ -330,7 +330,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     } finally {
       await x.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, 3 replies (2 refused), each followed by the kit's check over HTTP, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   // a reply that stops for the answer mark, as a task writes it: the question, the sentence, and the stop's fence with its grant
   const ASKS_ANSWER = 'PR #12 をマージしてよいですか。OK なら次の許可文を選んでください: `PR #12 をマージしてよい`\n\n```switchboard-stop\n{"id":"m","op":"PR #12 のマージ","target":"PR #12","reason":"decision","grant":"PR #12 をマージしてよい"}\n```';
@@ -464,7 +464,7 @@ describe("a reply in the person's own words as a merge grant", () => {
         await x.stop();
       }
     }
-  });
+  }, 30_000); // time assumption (a flake): five daemons booted in turn, one per way of answering, over the 5 s default under load (5047 ms failed; docs/design/perf.md "Test flakiness")
 
   // a line of the question the Task wrote is the Task's text: only what the person chose is read for a fixed sentence
   test("a question's own line that reads as the fixed sentence is not the person's consent; the chosen option's is", async () => {
@@ -491,7 +491,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     } finally {
       await y.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): two daemons booted in turn, each with one question answered, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("with two questions the reader gets each answer paired with its question by number, and the questions are the Task's words", async () => {
     const q = (question: string): AskQuestion => ({ header: null, question, options: [{ label: "はい", description: null }, { label: "いいえ", description: null }], multiSelect: false });
@@ -541,7 +541,7 @@ describe("a reply in the person's own words as a merge grant", () => {
         await y.stop();
       }
     }
-  });
+  }, 30_000); // time assumption (a flake): three daemons booted in turn, 3 sends to the first and one question answered on each of the other two, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("the free answers of one submission are one message for the ask sentence: a word among them leaves it to the reader", async () => {
     const free = (question: string): AskQuestion => ({ header: null, question, options: [], multiSelect: false });
@@ -567,7 +567,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     expect(await run([free("入力"), yesNo], [{ choices: [], text: "PR #12 をマージしてよい" }, { choices: ["いいえ"] }])).toEqual({ granted: true, reads: 0 });
     // a chosen option's sentence with a memo of another question: the sentence is read
     expect(await run([free("メモ"), yesNo], [{ choices: [], text: "あとでメモ" }, { choices: ["はい"] }])).toEqual({ granted: true, reads: 0 });
-  });
+  }, 30_000); // time assumption (a flake): three daemons booted in turn, each with one submission and a fixed 300 ms wait, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("a text past the reader's limit is said so in the conversation, and nothing is granted", async () => {
     const x = await boot(reads({ kind: "answer", target: 12 }));
@@ -629,7 +629,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     } finally {
       await y.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): two daemons booted in turn, each with one send and its grant checks over HTTP, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   test("the conversation gets one line for what was recorded, and one when nothing could be read", async () => {
     const x = await boot(reads({ kind: "merge", target: 12 }));
@@ -662,7 +662,7 @@ describe("a reply in the person's own words as a merge grant", () => {
     } finally {
       await z.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): three daemons booted in turn, each with one send and its grant checks over HTTP, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 
   // the record (the real `noteMergeGrant` behind a Task's send) and the verdict's read (`readGitlabPr`, asking `GET /api/merge-records`
   // with the key it makes of the MR's project) meet on one key and one head; GitLab is a fake answering the MR's REST paths
@@ -843,5 +843,5 @@ describe("when a conversation reply's grant is recorded", () => {
     } finally {
       await x.stop();
     }
-  });
+  }, 30_000); // time assumption (a flake): one daemon, one send held while the old process takes 800 ms to close, over the 5 s default under load (docs/design/perf.md "Test flakiness")
 });

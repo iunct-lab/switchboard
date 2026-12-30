@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AnswerArea } from "./components/Approvals.tsx";
 import { t } from "./i18n.ts";
 import { task } from "./i18n/task.ts";
-import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, repliesToTask, takesReply, unlistedApprovals } from "./asks.ts";
+import { alwaysShown, fixWaitLine, fixWaitRows, readsTaskAsks, asksReadKey, asksReadOnView, deferredLine, deferredRowLine, deferredRows, confirmable, isWaitAsk, waitingAskRows, waitRowTarget, waitCardPage, askTaskId, notResumed, waitsToResume, isReplyAsk, needsCount, needsItems, needsTotal, settledCount, repliesToTask, takesReply, unlistedApprovals } from "./asks.ts";
 import { asksInScope } from "./scope.ts";
 import { asksApi } from "./api/asks.ts";
 import { answerButtons, answerRoute, choiceParts, askCardParts, batchLines, BATCH_LABEL, questionHead, replyPreview, replyTarget, hiddenByBatches, grantOf, taskAsks, nowAsks, withoutGrant, appliedLine, askFacts, initialPolicyForm, policyInput, policySummary, broadTarget, previousLines, scopeLabel, blockerLines, groupAsks, isQuick, keptAnswers, KIND_LABEL, quickRows, answeredHere, answeredInRow, askRows, rowKey, pruneAnswered, resumeLabel, UNKNOWN_WORKSPACE, issueOpenLink, unblockLinks, unblocksLine, waitersLine, waitingLine, workspaceChips, workspaceKey, workspaceSections, waitChoices, waitGroups, WAIT_KIND_LABEL, cardState, type Answered } from "./asks.ts";
@@ -902,6 +902,16 @@ describe("needsItems: the lines the person has to answer", () => {
     expect(notResumed({ ask: ask({ resume: { state: "running", reason: null, taskId: "tk" } as Ask["resume"] }) })).toBeNull();
     expect(notResumed({ ask: ask({}) })).toBeNull();
     expect(notResumed({ ask: null })).toBeNull();
+  });
+
+  test("waitsToResume: an answer taken while the work waits to resume says so, with the reason when there is one; nothing for another state", () => {
+    const of = (resume: unknown) => waitsToResume({ ask: ask({ state: "answered", resume: resume as Ask["resume"] }) });
+    expect(of({ state: "queued", reason: "ci: failure", taskId: null })).toBe("答えは受け付けました。再開待ち: ci: failure");
+    expect(of({ state: "queued", reason: null, taskId: null })).toBe("答えは受け付けました。再開待ち");
+    expect(of({ state: "running", reason: null, taskId: "tk" })).toBeNull();
+    expect(of({ state: "failed", reason: "budget exceeded", taskId: "tk" })).toBeNull();
+    expect(of(undefined)).toBeNull();
+    expect(waitsToResume({ ask: null })).toBeNull();
   });
 });
 

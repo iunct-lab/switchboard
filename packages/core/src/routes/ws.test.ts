@@ -140,8 +140,8 @@ describe("the close message", () => {
 });
 
 describe("the event socket and the host's idle count", () => {
-  // what the socket's greeting reads of the store: no conversation of the conductor's
-  const noConductor = { conductorTask: () => null, getSetting: (_key: string, fallback: unknown) => fallback };
+  // what the socket's greeting reads of the store: no conversation of the conductor's, no nudge
+  const noConductor = { conductorTask: () => null, nudgesSince: () => [], getSetting: (_key: string, fallback: unknown) => fallback };
   /** Opens and closes one /ws socket with this data; how many times the idle count was restarted. */
   const touches = (data: object | undefined) => {
     let n = 0;

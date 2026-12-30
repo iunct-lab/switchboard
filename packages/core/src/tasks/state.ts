@@ -3,7 +3,7 @@
  * the managers whose queue timer is armed.
  */
 import { otherMachineOf, requireOwn } from "../machine.ts";
-import type { ConductFence, AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, ConductorSettings, PermissionDecision, PricingTable, ModelReading, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, StartOptions, Task, LoginKind } from "@switchboard/protocol";
+import type { ConductFence, AgentEvent, ApprovalRuleMatch, McpServerConfig, StopRecord, Attachment, CreateTaskInput, ConductorSettings, PermissionDecision, PricingTable, ModelReading, RoutingSuggestion, RunnerAdapter, RunnerId, RunnerSession, ServerMessage, StartOptions, Task, LoginKind, SavedTotal } from "@switchboard/protocol";
 import type { AttachmentStore } from "../attachments.ts";
 import type { ArtifactFence, ArtifactStore } from "../artifacts.ts";
 import { Db } from "../db.ts";
@@ -89,6 +89,8 @@ export interface LiveSession {
   turnDiskStop?: { id: string; evidence: string };
   /** The last quota report of the turn in flight — the runner's own view of the window that stopped it. */
   turnQuota?: Extract<AgentEvent, { t: "quota" }>;
+  /** What `savedTotal` gave, read once per process: where this process's running total started. */
+  startTotal?: { usage: SavedTotal["usage"] | undefined };
   /** The turn in flight asked the person through the runner's question tool: its ok end leaves the Task 要対応. */
   turnQuestion?: boolean;
   /** The runner asked a question since the last reply was sent; unlike turnQuestion it outlives the turn's end. */
@@ -199,6 +201,8 @@ export interface TaskManagerOptions {
   pricing?: () => PricingTable;
   /** The login the Task's runner is on now (where the bill of its usage goes); undefined = not known, the price table's `billing` decides. */
   loginKind?: (task: Task) => LoginKind | undefined;
+  /** The running total the runner last saved in the record of the Task's session (`savedTotalOf`): where the first report after a cut turn grows from. */
+  savedTotal?: (task: Task) => SavedTotal["usage"] | undefined;
   /** Saved Amazon Bedrock region of the runner; undefined = the runner's own login. Not for cloud runs. */
   bedrock?: (task: Task) => { region: string } | undefined;
   /** Saved per-runner default permission mode; undefined = the adapter's own default. */
@@ -301,6 +305,7 @@ export abstract class TaskManagerState {
   protected readModel: ModelReader;
   protected pricing: TaskManagerOptions["pricing"];
   protected loginKind: TaskManagerOptions["loginKind"];
+  protected savedTotal: TaskManagerOptions["savedTotal"];
   private defaultPermissionMode: TaskManagerOptions["defaultPermissionMode"];
   protected subagentEffort: TaskManagerOptions["subagentEffort"];
   protected subagentModel: TaskManagerOptions["subagentModel"];
@@ -358,6 +363,7 @@ export abstract class TaskManagerState {
     this.readModel = opts.readModel ?? readBuiltinModel;
     this.pricing = opts.pricing;
     this.loginKind = opts.loginKind;
+    this.savedTotal = opts.savedTotal;
     this.defaultPermissionMode = opts.defaultPermissionMode;
     this.subagentEffort = opts.subagentEffort;
     this.subagentModel = opts.subagentModel;

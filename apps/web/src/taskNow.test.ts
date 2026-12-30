@@ -119,6 +119,15 @@ describe("止めている元までの道筋", () => {
     expect(pbiHoldRows([own], NOW, WS)).toEqual([]);
   });
 
+  test("a date the PBI waits for is one line, in the words of the list's wait", () => {
+    const key = "after:2026-12-06T00:00:00+09:00";
+    const step: ChainStep = { kind: "wait", wait: { kind: "date", key, label: key, since: NOW - 2 * HOUR }, url: null };
+    const [b] = pbiHoldRows([chain(key, [step], "pbi")], NOW, WS);
+    expect(b!.rows.map((r) => r.text)).toEqual(["12/6 00:00 まで · 2 時間 待っている"]);
+    expect(b!.rows[0]).toMatchObject({ link: null, linkLabel: null });
+    expect(b!.self).toBe("この Task — 12/6 00:00 まで を待って止まっている");
+  });
+
   test("a job in line says its place, and the runs using the slots follow: one in line + two running = three lines", () => {
     const [b] = chainRows([
       chain("job#3", [

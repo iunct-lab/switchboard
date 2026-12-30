@@ -51,6 +51,12 @@ export interface StartOptions {
   /** Resume a previous runner session (runner-native id). */
   resumeSessionId?: string;
   /**
+   * The id a new session is to have, chosen by the daemon before the start, so that it knows whose the session is even
+   * if it dies before the runner's first event. Not passed with `resumeSessionId` or `fork`, and only to an adapter with
+   * `takesSessionId`.
+   */
+  sessionId?: string;
+  /**
    * Fork instead of continuing: start a new session holding `resumeSessionId`'s conversation up to and including
    * `turn` (`session.end.turn`). The source session is left as it is. Only on adapters with `forks`.
    */
@@ -188,6 +194,8 @@ export interface RunnerAdapter {
   readonly readModel?: (id: string) => ModelReading;
   /** Thinking efforts this runner offers, in display order. Omit / empty when the runner decides itself (a runner added in Settings, such as an ADK app). */
   readonly efforts?: ModelOption[];
+  /** A new session can be given its id by the one who starts it (`StartOptions.sessionId`). Omit when the runner chooses it itself. */
+  readonly takesSessionId?: boolean;
   /** The runner can start from a past turn (`StartOptions.fork`). Omit when it cannot (a runner added in Settings, such as an ADK app). */
   readonly forks?: boolean;
   /** The oldest CLI version `forks` was recorded on: compare with `RunnerDetection.version`. */
@@ -201,7 +209,8 @@ export interface RunnerAdapter {
   start(opts: StartOptions, emit: (ev: AgentEvent) => void): RunnerSession;
   /**
    * Whether the runner's own record of a session is on this machine, so `resumeSessionId` can continue it. False =
-   * the task came from another machine without it; the daemon then starts a new session with a recap. Omit when
+   * the task came from another machine without it, or the session ended before the record held a conversation; the
+   * daemon then starts a new session with a recap. Omit when
    * the runner keeps its sessions elsewhere (a runner added in Settings, such as an ADK app).
    */
   hasSession?(sessionId: string): boolean;

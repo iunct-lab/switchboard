@@ -141,19 +141,21 @@ describe("capacityOf / balanceView", () => {
   const THIS = NOW_S + 3 * 86400; // the current window resets in 3 days
   const LAST = THIS - 7 * 86400;
   const win = (peak: number, resetsAt: number, runner: RunnerId = "claude"): QuotaWindowRow => ({ runner, window: "seven_day", resetsAt, peak, firstTs: 0, lastTs: 0 });
+  /** The last report of a runner's weekly quota, as `balanceView` hands it over. */
+  const last = (utilization: number, resetsAt = THIS) => new Map<RunnerId, { utilization: number; resetsAt: number }>([["claude", { utilization, resetsAt }]]);
   const rows = (...costs: number[]) => costs.map((costUsd, i) => ({ workspaceId: `w${i}`, costUsd, interventions: null }) as unknown as BalanceRow);
 
   test("a window that reached 100% (the current or the previous one) is limited by the quota, with no room", () => {
-    for (const windows of [[win(1, THIS)], [win(0.2, THIS), win(1, LAST)]]) {
-      const c = capacityOf(rows(2, 3, 4), windows, 7, NOW, new Map([["claude", 20]]));
+    for (const [windows, use] of [[[win(1, THIS)], 1], [[win(0.2, THIS), win(1, LAST)], 0.2]] as const) {
+      const c = capacityOf(rows(2, 3, 4), [...windows], 7, NOW, new Map([["claude", 20]]), last(use));
       expect(c).toMatchObject({ limitedBy: "quota", moreRepos: 0, interventionsPerDay: 1, runners: [{ runner: "claude", saturated: true }] });
     }
   });
 
   test("a window that reached 100% more than a week ago does not limit the capacity", () => {
     // the runner has not reported since: its newest window reset 3 weeks ago, and the one before that is older still
-    for (const windows of [[win(1, NOW_S - 21 * 86400)], [win(0.5, THIS), win(1, LAST - 14 * 86400)]]) {
-      const c = capacityOf(rows(2, 3, 4), windows, 7, NOW, new Map([["claude", 20]]));
+    for (const [windows, report] of [[[win(1, NOW_S - 21 * 86400)], last(0, 0)], [[win(0.5, THIS), win(1, LAST - 14 * 86400)], last(0.5)]] as const) {
+      const c = capacityOf(rows(2, 3, 4), [...windows], 7, NOW, new Map([["claude", 20]]), report);
       expect(c.limitedBy).toBeNull();
       expect(c.runners[0]!.saturated).toBe(false);
     }
@@ -161,15 +163,48 @@ describe("capacityOf / balanceView", () => {
 
   test("moreRepos is the remaining money over the median weekly spend of the workspaces that spent", () => {
     // 20 spent at 50% leaves 20; the median of 2, 3, 4 is 3 (a workspace with 0 is not counted): floor(20 / 3) = 6
-    const c = capacityOf(rows(0, 2, 3, 4), [win(0.5, THIS), win(0.9, LAST)], 14, NOW, new Map([["claude", 20]]));
+    const c = capacityOf(rows(0, 2, 3, 4), [win(0.5, THIS), win(0.9, LAST)], 14, NOW, new Map([["claude", 20]]), last(0.5));
     expect(c).toEqual({ runners: [{ runner: "claude", utilization: 0.5, resetsAt: THIS, saturated: false }], interventionsPerDay: 2, medianWeeklyUsd: 3, moreRepos: 6, limitedBy: null });
   });
 
   test("no record of use, a reset window or no spend gives null, not 0", () => {
     expect(capacityOf(rows(2), [], 0, NOW)).toMatchObject({ runners: [], moreRepos: null, limitedBy: null });
-    expect(capacityOf(rows(2), [win(0.5, NOW_S - 10)], 0, NOW, new Map([["claude", 5]]))).toMatchObject({ runners: [{ utilization: 0, resetsAt: null, saturated: false }], moreRepos: null });
-    expect(capacityOf(rows(2), [win(0.5, THIS)], 0, NOW)).toMatchObject({ moreRepos: null });
-    expect(capacityOf(rows(), [win(0.5, THIS)], 0, NOW, new Map([["claude", 5]]))).toMatchObject({ medianWeeklyUsd: null, moreRepos: null });
+    expect(capacityOf(rows(2), [win(0.5, NOW_S - 10)], 0, NOW, new Map([["claude", 5]]), last(0, 0))).toMatchObject({ runners: [{ utilization: 0, resetsAt: null, saturated: false }], moreRepos: null });
+    expect(capacityOf(rows(2), [win(0.5, THIS)], 0, NOW, new Map(), last(0.5))).toMatchObject({ moreRepos: null });
+    expect(capacityOf(rows(), [win(0.5, THIS)], 0, NOW, new Map([["claude", 5]]), last(0.5))).toMatchObject({ medianWeeklyUsd: null, moreRepos: null });
+  });
+
+  test("the money left takes its share from the last report, and its rate from the window's highest use", () => {
+    const left = (peak: number, report: ReturnType<typeof last>) => capacityOf(rows(2, 3, 4), [win(peak, THIS)], 0, NOW, new Map([["claude", 20]]), report);
+    // 20 spent up to 60% is 33.3 for the whole window; at 50% half of it is left: floor(16.7 / 3) = 5
+    expect(left(0.6, last(0.5))).toMatchObject({ moreRepos: 5, runners: [{ utilization: 0.5, resetsAt: THIS }] });
+    // the provider handed use back inside the window: the cost includes what was spent before, so it is not divided by the 1% of now
+    expect(left(0.67, last(0.01)).moreRepos).toBe(Math.floor(((20 / 0.67) * 0.99) / 3));
+    // the report is past its reset while the window's rounded key is not yet
+    expect(left(0.5, last(0, 0))).toMatchObject({ moreRepos: null, runners: [{ utilization: 0, resetsAt: null }] });
+    // no report of the account logged in now
+    expect(left(0.5, new Map())).toMatchObject({ moreRepos: null, runners: [{ utilization: null, resetsAt: null }] });
+  });
+
+  test("balanceView: the use and the reset time are the last report's, as the ledger shows them", () => {
+    db.upsertQuota("claude", "seven_day", 0.6, THIS + 1234, NOW - 2 * MIN);
+    db.upsertQuota("claude", "seven_day", 0.5, THIS + 1234, NOW - MIN);
+    const shown = db.ledgerSummary(NOW).quota.find((q) => q.runner === "claude" && q.window === "seven_day")!;
+    expect(shown).toMatchObject({ utilization: 0.5, resetsAt: THIS + 1234 });
+    expect(balanceView(db, db.listWorkspaces(), 7, NOW).capacity.runners).toEqual([{ runner: "claude", utilization: shown.utilization, resetsAt: shown.resetsAt, saturated: false }]);
+  });
+
+  test("balanceView: a window that reached 100% stays limited after a lower report", () => {
+    db.upsertQuota("claude", "seven_day", 1, THIS, NOW - 2 * MIN);
+    db.upsertQuota("claude", "seven_day", 0.9, THIS, NOW - MIN);
+    expect(balanceView(db, db.listWorkspaces(), 7, NOW).capacity).toMatchObject({ limitedBy: "quota", moreRepos: 0, runners: [{ utilization: 0.9, saturated: true }] });
+  });
+
+  test("balanceView: a report past its reset shows 0% with no reset time, before the window's rounded key passes", () => {
+    fixture();
+    db.upsertQuota("claude", "seven_day", 0.5, NOW_S - 1200, NOW - DAY); // the window is keyed by the hour: NOW
+    const c = balanceView(db, db.listWorkspaces(), 7, NOW - 10 * MIN).capacity;
+    expect(c).toMatchObject({ moreRepos: null, runners: [{ utilization: 0, resetsAt: null }] });
   });
 
   test("balanceView: the days' rows with the capacity of the last 7 days from the stored window and the ledger", () => {

@@ -12,7 +12,17 @@ const noop = () => undefined;
 const ws = { id: "ws_a", name: "alpha", path: "/srv/alpha", kind: "repo" } as Workspace;
 function home(over: Record<string, unknown>): string {
   Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: noop, removeItem: noop } });
-  return renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks: [], queue: [], ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks: null, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop, scopeWorkspace: null, onOpenWorkspaceSettings: noop, ...over } as never));
+  // the screen reads document.visibilityState as it draws; put back after, the other test files share this process
+  const g = globalThis as { document?: unknown };
+  const had = "document" in g;
+  const before = g.document;
+  g.document = { visibilityState: "visible" };
+  try {
+    return renderToStaticMarkup(createElement(Home as never, { health: null, workspaces: [], tasks: [], queue: [], ledger: null, runnerOk: new Set(), onCreate: async () => undefined, onOpenTask: noop, onOpenAsks: noop, onError: noop, approvals: [], onApprovalAnswered: noop, stopRev: 0, stopMarks: null, onOpenSettings: noop, screen: "Home", onSent: noop, onOpenWorkspaces: noop, onOpenReport: noop, onOpenArtifacts: noop, scopeWorkspace: null, onOpenWorkspaceSettings: noop, ...over } as never));
+  } finally {
+    if (had) g.document = before;
+    else delete g.document;
+  }
 }
 
 test("Home: one scope draws one band first with the name, path, ターミナル and 設定; all draws none", () => {

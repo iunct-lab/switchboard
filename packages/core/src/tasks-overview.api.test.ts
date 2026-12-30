@@ -51,6 +51,15 @@ beforeAll(async () => {
       { objectKind: "issue", externalId: "I_5", remote: issue(7135, { title: "summary" }), fetchState: "fetched" },
       { objectKind: "issue", externalId: "I_7", remote: issue(7140, { title: "waiting PBI", body: PBI, labels: ["type:pbi"] }), fetchState: "fetched" },
       { objectKind: "comment", externalId: "C_1", remote: { issue: 7140, body: "<!-- pbi-complete:release waits=9001 -->", createdAt: "2026-12-03T00:00:00Z" } as never, fetchState: "fetched" },
+      { objectKind: "project-item", externalId: "P_7", remote: { issue: 7140, owner: "acme", project: 1, fields: { Status: "Ready" } } as never, fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_8", remote: issue(7141, { title: "dated PBI", labels: ["type:pbi"] }), fetchState: "fetched" },
+      { objectKind: "project-item", externalId: "P_8", remote: { issue: 7141, owner: "acme", project: 1, fields: { Status: "Ready" } } as never, fetchState: "fetched" },
+      { objectKind: "comment", externalId: "C_2", remote: { issue: 7141, body: "<!-- pbi-complete:release after=2999-01-01T00:00:00Z -->", createdAt: "2026-12-03T00:00:00Z" } as never, fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_9", remote: issue(7142, { title: "yielding PBI", labels: ["type:pbi"] }), fetchState: "fetched" },
+      { objectKind: "project-item", externalId: "P_9", remote: { issue: 7142, owner: "acme", project: 1, fields: { Status: "Ready" } } as never, fetchState: "fetched" },
+      { objectKind: "comment", externalId: "C_3", remote: { issue: 7142, body: "<!-- pbi-complete:release overlap=7144 -->", createdAt: "2026-12-03T00:00:00Z" } as never, fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_10", remote: issue(7143, { title: "working PBI", labels: ["type:pbi"] }), fetchState: "fetched" },
+      { objectKind: "issue", externalId: "I_11", remote: issue(7144, { title: "its Task", parent: 7143 }), fetchState: "fetched" },
       { objectKind: "pull-request", externalId: "PR_9", remote: pull(9001, [7133]) as never, fetchState: "fetched" },
     ],
   });
@@ -227,6 +236,28 @@ test("PBI の待ちで終了した一番新しい工程の Task: 状況の chain
   expect((await detail("tsk_stage")).pbiHold).toBeNull();
   expect((await detail("tsk_plain")).pbiHold).toBeNull();
   expect(ghCalls.length).toBe(gh);
+});
+
+test("期日だけを待つ PBI の工程の Task: 詳細の pbiHold に期日の鍵、状況の chains に期日の道筋", async () => {
+  const ws = core.db.getTask("tsk_stage")!.workspaceId;
+  core.db.insertTask(mkTask("tsk_dated", ws, { issue: 7141, action: "complete" }));
+  const key = "after:2999-01-01T00:00:00Z";
+  const detail = await (await fetch(`${base}/api/tasks/tsk_dated?limit=0`)).json() as { pbiHold: unknown };
+  expect(detail.pbiHold).toEqual({ pbi: 7141, keys: [key] });
+  expect((await overview("tsk_dated")).chains).toEqual([{ from: "pbi", key, steps: [
+    { kind: "wait", wait: { kind: "date", key, label: key, since: Date.parse("2026-12-03T00:00:00Z") }, url: null },
+  ] }]);
+});
+
+test("重なりで譲った PBI の工程の Task: 相手の PBI の工程の Task が動いている間だけ pbiHold が出る", async () => {
+  const ws = core.db.getTask("tsk_stage")!.workspaceId;
+  core.db.insertTask(mkTask("tsk_yielded", ws, { issue: 7142, action: "complete" }));
+  core.db.insertTask(mkTask("tsk_working", ws, { issue: 7143, action: "complete" }));
+  const hold = async () => ((await (await fetch(`${base}/api/tasks/tsk_yielded?limit=0`)).json()) as { pbiHold: unknown }).pbiHold;
+  expect(await hold()).toBeNull();
+  core.db.sqlite.query("UPDATE tasks SET status = 'running' WHERE id = ?").run("tsk_working");
+  expect(await hold()).toEqual({ pbi: 7142, keys: ["issue#7144"] });
+  core.db.sqlite.query("UPDATE tasks SET status = 'done' WHERE id = ?").run("tsk_working");
 });
 
 test("holding: 要対応の工程の Task の応答に、その PBI が止めている PBI がキューの記録から載る。ほかの Task とキューが無効な間は null", async () => {

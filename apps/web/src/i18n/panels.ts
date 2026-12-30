@@ -41,6 +41,7 @@ export const panels = msgs({
   answerChanged: { ja: "答えられませんでした: {error}（{changes}）", en: "Could not answer: {error} ({changes})" },
   answerFailed: { ja: "答えられませんでした: {error}", en: "Could not answer: {error}" },
   answerNotResumed: { ja: "答えは受け付けましたが、Task は続いていません: {why}", en: "The answer was taken, but the Task did not go on: {why}" },
+  answerWaits: { ja: "答えは受け付けました。{why}", en: "The answer was taken. {why}" },
   allow: { ja: "許可", en: "Allow" },
   deny: { ja: "拒否", en: "Deny" },
   approvalsHeading: { ja: "判断待ち", en: "Awaiting you" },

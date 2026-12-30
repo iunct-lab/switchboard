@@ -6,19 +6,20 @@
  * The scan is synchronous, so one pass never overlaps the next. A pass defers (does not move the offset of) a file whose
  * responses belong to a Task, a job or a suggestion turn that is running now: that owner writes its rows when it ends,
  * and the next pass finds them (`sessionHasLiveRow`), so the file is not counted twice.
+ * An owner that died with the daemon wrote no row for its last turn: the next start books that turn's responses itself (`bookCutTurns`).
  * The origins of what a pass booked are then filed as requests, once each (`usage-log-origin.ts`), except what a Task's shell started (`shellTask`).
  * A pass also sums what each file holds (`addFileTotals`), which `ledgerSessions` puts beside the ledger's rows of the session.
  */
 
 import { join } from "node:path";
-import type { LedgerSessionCompare, LoggedResponse } from "@switchboard/protocol";
+import type { LedgerSessionCompare, LoggedResponse, RunnerId, SavedTotal, Task, UsageLogReader } from "@switchboard/protocol";
 import { firstCwd } from "../history.ts";
 import { jstDayStart } from "../db.ts";
 import type { UsageLogFileRow } from "../db/usage-log.ts";
 import { decidesNothing } from "../machine.ts";
 import { suggestionRunning } from "../suggest-llm.ts";
 import { fileOrigins, type OriginSummary, summarizeOrigins } from "../usage-log-origin.ts";
-import { attributionContext, bookLoggedResponses, compareSessions, inWorkspace, shellTask, within, type AttributionContext, type BookResult } from "../usage-log.ts";
+import { attributionContext, bookLoggedResponses, compareSessions, heldByRows, inWorkspace, shellTask, within, type AttributionContext, type BookResult } from "../usage-log.ts";
 import type { ServerContext } from "./context.ts";
 
 /** How often the record files are scanned (a constant; tests give `opts.usageLogMs`). */
@@ -68,7 +69,7 @@ function addFileTotals(row: UsageLogFileRow, responses: readonly LoggedResponse[
   return out;
 }
 
-/** A read that failed is logged once per file and message, not on every pass. */
+/** A failure is logged once per file (or Task) and message, not on every pass. */
 const reported = new Set<string>();
 
 /** Whether a response belongs to an owner still running: its Task is live, its session is a suggestion turn's, or its folder is a running job's (or under it). */
@@ -201,6 +202,98 @@ export function scanUsageLogs(sc: UsageLogScanDeps, now = Date.now(), book: type
   return out;
 }
 
+/**
+ * Books the turns a daemon died in, at the next daemon's start and before anything resumes: a resumed session's cumulative
+ * report does not hold them, and the scan leaves out a session once it has a row of the app's. Of each Task's session (its
+ * subagents' files too) it takes each response written after the app's row of the last ended turn, except a subagent's that
+ * a row of its own turn's end holds and what the terminal import takes. Where the runner's own total holds them too (it
+ * exited by itself, the daemon alone died), the next report grows from that total (`bookRunningTotal`).
+ * Nothing is filed, and no file's read position moves. A file that cannot be read is logged and left out, and so is a Task
+ * that fails. Returns how many it booked.
+ */
+export function bookCutTurns(sc: UsageLogScanDeps, taskIds: readonly string[]): number {
+  const db = sc.db;
+  const since = db.usageSince();
+  const tasks = taskIds.map((id) => db.getTask(id)).filter((t): t is Task => !!t && t.executionMode !== "cloud" && !!t.runnerSessionId);
+  if (since === null || tasks.length === 0) return 0;
+  let ctx: ReturnType<typeof attributionContext> | undefined;
+  const listings = new Map<RunnerId, ReturnType<UsageLogReader["files"]>>();
+  let booked = 0;
+  for (const task of tasks) {
+    const session = task.runnerSessionId!;
+    const reader = sc.adapterMap.get(task.runner)?.usageLog;
+    const dir = sc.cfg.runnerLogDirs[task.runner];
+    if (!reader || !dir) continue;
+    try {
+      const c = (ctx ??= attributionContext(db, sc.cfg.home));
+      let listed = listings.get(task.runner);
+      if (!listed) listings.set(task.runner, (listed = reader.files(dir)));
+      const files: LoggedResponse[][] = [];
+      for (const f of listed) {
+        if (f.mtimeMs < since) continue; // nothing in it is booked, as in the scan
+        // a file neither its path nor an earlier pass names (a new Codex one) is read: its records name the session
+        const named = f.session ?? db.usageLogFile(f.path)?.session;
+        if (named && named !== session) continue;
+        try {
+          files.push(readWhole(reader, f.path).responses.filter((r) => r.session === session));
+        } catch (e) {
+          logOnce(`${task.id} ${f.path}`, `usage-log: ${f.path} could not be read (${(e as Error).message}); left out of the cut turn of ${task.id}`);
+        }
+      }
+      booked += db.sqlite.transaction(() => {
+        const ended = db.lastTurnRowTs(task.runner, session, task.id) ?? -1;
+        const imported = db.getHistoryImport(session) !== null;
+        const subagentRows = db.liveRowsAfter(task.runner, session, ended);
+        // one an earlier start booked is in no row: it must not be taken for a reported one of the same size
+        const unbooked = (r: LoggedResponse) => r.subagent && r.ts > ended && !db.responseBooked(r.runner, r.responseId);
+        const held = new Set(files.flatMap((rs) => [...heldByRows(rs.filter(unbooked), subagentRows)]));
+        const covered = (r: LoggedResponse) => r.ts <= ended || held.has(r) || (imported && r.interactive);
+        return bookLoggedResponses(db, files.flat(), { since, ctx: c, pricing: sc.pricingTable(), readModel: sc.readModel, loginKind: (r) => sc.loginKindOf(r), covered }).booked;
+      })();
+    } catch (e) {
+      logOnce(task.id, `usage-log: the cut turn of ${task.id} was not booked (${(e as Error).message})`);
+    }
+  }
+  return booked;
+}
+
+/** The newest running total the runner saved in the record of the Task's session, empty where it saved none; undefined where no record can be read. */
+export function savedTotalOf(sc: Pick<UsageLogScanDeps, "adapterMap" | "cfg">, task: Task): SavedTotal["usage"] | undefined {
+  const reader = sc.adapterMap.get(task.runner)?.usageLog;
+  const dir = sc.cfg.runnerLogDirs[task.runner];
+  if (!reader || !dir) return undefined;
+  let newest: SavedTotal | undefined;
+  let found = false;
+  try {
+    for (const f of reader.files(dir)) {
+      if (f.session !== task.runnerSessionId) continue;
+      const { saved } = readWhole(reader, f.path);
+      found = true;
+      if (saved && saved.ts >= (newest?.ts ?? 0)) newest = saved;
+    }
+  } catch (e) {
+    logOnce(task.id, `usage-log: the total saved in the record of ${task.id} could not be read (${(e as Error).message})`);
+    return undefined;
+  }
+  return found ? (newest?.usage ?? []) : undefined;
+}
+
+/** A record file from its start to its last complete line. */
+function readWhole(reader: UsageLogReader, path: string): { responses: LoggedResponse[]; saved?: SavedTotal } {
+  const responses: LoggedResponse[] = [];
+  let saved: SavedTotal | undefined;
+  let from = 0;
+  let state = "";
+  for (;;) {
+    const read = reader.read(path, from, state);
+    for (const r of read.responses) responses.push(r);
+    saved = read.saved ?? saved;
+    if (read.offset <= from) return { responses, saved }; // the end, or a line still being written
+    from = read.offset;
+    state = read.state;
+  }
+}
+
 /** The sessions of the last `days` JST days (as `ledgerModels`), the ledger's live rows beside the records' totals (`compareSessions`). */
 export function ledgerSessions(sc: Pick<UsageLogScanDeps, "db" | "cfg" | "tasks">, days: number, now = Date.now()): LedgerSessionCompare {
   const ctx = attributionContext(sc.db, sc.cfg.home);
@@ -216,8 +309,8 @@ export function ledgerSessions(sc: Pick<UsageLogScanDeps, "db" | "cfg" | "tasks"
   });
 }
 
-function logOnce(path: string, message: string) {
-  const key = `${path}\n${message}`;
+function logOnce(subject: string, message: string) {
+  const key = `${subject}\n${message}`;
   if (reported.has(key)) return;
   reported.add(key);
   console.error(message);

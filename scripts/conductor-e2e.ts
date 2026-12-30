@@ -389,7 +389,7 @@ try {
   await shot("pc-conversation");
   await click(`[...document.querySelectorAll('.conductor .conduct-result button')].find((x) => x.textContent === 'Task を開く')`, "(d) Task を開く");
   await until(() => evaluate(`location.pathname.startsWith('/task/') && document.querySelector('.main.task .transcript')?.textContent?.includes('指揮が利用者の発言から起こした依頼')`), "(d) the Task it started");
-  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
+  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home'))`, "Home");
 
   // (d2) the card of the Task that ended: it opens the Task; a follow-up only writes in the box, and the person sends
   const returnsOfConductor = () => core.db.listEvents(conductor).flatMap((e) => (e.ev.t === "conduct.return" ? [e.ev] : []));
@@ -400,7 +400,7 @@ try {
   await shot("pc-return");
   await click(cardButton("Task を開く"), "(d2) Task を開く");
   await until(() => evaluate(`location.pathname === ${JSON.stringify(`/task/${came.taskId}`)} && !!document.querySelector('.main.task')`), "(d2) the Task of the card");
-  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
+  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home'))`, "Home");
   await until(() => evaluate(`!!document.querySelector('.conductor .conduct-return')`), "(d2) the card again");
   await typeWords("目盛りも直して");
   await mode(2);
@@ -475,7 +475,7 @@ try {
   const started = (await evaluate<string>(`location.pathname`)).split("/").at(-1)!;
   assert(started !== conductor && (await tasks()).some((t) => t.id === started && t.origin === "switchboard" && t.workspaceId === workspaceId), "(e2) not an ordinary Task of the chosen Workspace");
   await until(() => evaluate(`!!document.querySelector('.rail-list .it.on')`), "(e2) listed on the left");
-  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
+  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home'))`, "Home");
   await until(() => evaluate(`document.querySelector('.conductor-mode button:nth-child(1)')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('.compose')`), "(e2) starts on the conductor");
 
   // (f) a phone: nothing off the side, the box and the buttons usable, the lower bands there and not under the box
@@ -631,7 +631,7 @@ try {
       if (kind !== "refused") await shot(`${name}-overview-${kind}`);
     }
   }
-  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent === 'Home')`, "Home");
+  await click(`[...document.querySelectorAll('.chrome .tabs button')].find((x) => x.textContent.startsWith('Home'))`, "Home");
 
   // (k) where the conversation is parted: by the app after a context over the set size, and by the person
   await post("/api/settings", { conductor: { rotateTokens: 5000, recentExchanges: 2 } }, "PATCH");
@@ -702,6 +702,8 @@ try {
   const tab = () => evaluate<{ n: string; label: string; header: number }>(`(() => { const b = ${homeTab}?.querySelector('.badge'); return { n: b?.textContent ?? '', label: b?.getAttribute('aria-label') ?? '', header: document.querySelector('.chrome')?.getBoundingClientRect().height ?? 0 }; })()`);
   const line = () => evaluate<{ text: string; top: number; next: string; reports: number; end: boolean } | null>(`(() => { const l = document.querySelector('.conductor-log > .conductor-unread'); if (!l) return null; const main = document.querySelector('.main.home'); const r = l.getBoundingClientRect(); const view = main.getBoundingClientRect();
     return { text: l.textContent, top: Math.round(r.top - view.top), next: l.nextElementSibling?.className ?? '', reports: l.nextElementSibling?.querySelectorAll('.conduct-report').length ?? 0, end: main.scrollHeight - main.scrollTop - main.clientHeight < 2 }; })()`);
+  // the page is gone before anything is recorded, or it would still mark that read
+  const away = async () => { await call("Page.navigate", { url: "about:blank" }); await until(() => evaluate(`location.href === 'about:blank'`), "(l) the page closed"); await Bun.sleep(300); };
   const toBottom = () => evaluate(`(() => { const m = document.querySelector('.main.home'); m.scrollTop = m.scrollHeight; })()`);
   const allRead = async (label: string) => {
     await until(async () => (await read()).unread === 0 && (await tab()).n === "", label);
@@ -715,7 +717,7 @@ try {
     await until(() => evaluate(`!!document.querySelector('.conductor-log .msg')`), `(l) ${name} Home`);
     await toBottom();
     await allRead(`(l) ${name} read to start with`);
-    await call("Page.navigate", { url: "about:blank" });
+    await away();
     const spent = { ledger: ledger(), starts };
     for (const r of reportsMade.slice(0, 2)) core.tasks.record(own, r);
     await call("Page.navigate", { url: `${base}/backlog` });
@@ -737,7 +739,7 @@ try {
     assert((await line()) === null && (await tab()).n === "", `(l) ${name} still unread on opening again`);
 
     // more than the latest page, and more than a view: read back to the line, start there, and stay unread until the end
-    await call("Page.navigate", { url: "about:blank" });
+    await away();
     core.tasks.record(own, { t: "conduct.result", op: "answer", ok: true, text: `${name} の長い結果。${"記録の中身。".repeat(300)}` });
     for (let i = 0; i < 230; i++) core.tasks.record(own, { t: "message.delta", role: "assistant", text: i % 10 === 9 ? "続きです。\n\n" : "続きです。", messageId: `long-${name}` });
     core.tasks.record(own, { t: "session.end", status: "ok" });
@@ -781,7 +783,7 @@ try {
     await allRead(`(l) ${name} read after coming back`);
 
     // a turn that ended with nothing to show counts, so it has its line, and is read at the end like any other
-    await call("Page.navigate", { url: "about:blank" });
+    await away();
     core.tasks.record(own, { t: "session.end", status: "ok" });
     await call("Page.navigate", { url: `${base}/` });
     await until(async () => (await line())?.text === "ここから未読（1）", `(l) ${name} the line of a turn with nothing to show`);

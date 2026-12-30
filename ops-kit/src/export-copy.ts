@@ -54,7 +54,7 @@ function kitVersion(kit: string, now: Date): string {
 }
 
 /** What goes into the copy, from the kit's root. Only `--help`'s config example comes from fixtures/, only `lint`'s default choices from template/. */
-const PARTS = ["README.md", "src", "skills", "bin", "public", "package.json", "fixtures/config-with-phase.json", "template/ops.config.json"];
+const PARTS = ["README.md", "src", "skills", "skill-samples", "bin", "public", "package.json", "fixtures/config-with-phase.json", "template/ops.config.json"];
 
 export interface ExportOptions {
   dest: string;

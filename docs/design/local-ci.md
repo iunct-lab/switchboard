@@ -63,6 +63,28 @@ The source of truth for the steps is `ciSteps` in `scripts/ci.ts` (a list of nam
 
 The perf steps (`perf-bench.ts` and `perf-ratchet.ts check`) run before `bun test`, so a perf result does not wait for the whole test run (about five minutes). They carry `keepGoing: true` in `ciSteps`: when one of them fails, `runCi` does not stop there, `bun test` still runs, and the run fails at the end (`ciExit`). One run therefore reports both the perf result and the test result, and a fix for one does not reveal a red in the other on the next run. Every other step still stops the run at its first failure. Actions prints one `✗ <step>: exit <code>` line per failed step. The steps stay one list for Actions and local-ci, and they never run in parallel: perf-bench is not measured next to another load. A repository without `scripts/ci.ts` (`--repo`) has no `keepGoing` and stops at the first failing `run:` as before.
 
+## Parallel `bun test` (measured, not adopted)
+
+CI runs `bun test` in one process. Two workers were measured on 2026-12-30 and were not adopted, so the `bun test` step carries no flag.
+
+Conditions: Bun 1.5.0, 4 vCPUs, 16 GB, one commit of main, `CI=true` with the recordings (`SWITCHBOARD_FIXTURES`), each run inside a heavy-work slot, the conditions taken in turn. 663 test files. The host was not idle: other heavy work ran beside most runs. "Other slots full" means two more full serial test runs filled the other slots.
+
+| Condition | Runs | Median s (min to max) | Tests (pass + fail + skip) | Red runs | Lowest free memory |
+|---|---|---|---|---|---|
+| serial | 5 | 1195.2 (1180.1 to 1562.9) | 9752 | 2 | 10792 MB |
+| `--parallel=2` | 10 | 683.8 (619.1 to 813.9) | 9752 | 10 | 10469 MB |
+| `--isolate=modules --parallel=2` | 5 | 692.2 (654.4 to 788.8) | 9752 | 5 | 10886 MB |
+| serial, other slots full | 3 | 1552.6 (1507.3 to 1682.5) | 9752, 9752, 9753 | 2 | 8569 MB |
+| `--parallel=2`, other slots full | 3 | 916.0 (901.9 to 1046.7) | 9752 | 3 | 9801 MB |
+
+`--parallel=2` was the candidate: it was the faster of the two, and its saving (512 s against the median of the first five serial runs) is larger than the spread of the serial runs (383 s). The test counts match, and in its ten runs without extra load no test failed only in parallel (the one red test also failed when its file ran alone in one process).
+
+It was not adopted because of the loaded runs. In one of the three, the `ops-kit/src/gh-guard.test.ts` case "gh api's REST, a graphql mutation and gh project item-*" hit the 5 second test timeout. It passed in every serial run under the same load that reached it (the slowest took 4.9 s) and when its file ran alone. The rule was that any test failing only in parallel keeps parallel runs out. This was one timeout of a test that runs close to its limit under load, not evidence of shared state between workers.
+
+The other condition was not adopted: with `--isolate=modules`, one test of `apps/web/src/perf.test.ts` failed in all five runs and passes in serial. More than two workers were not measured, because up to three heavy jobs share the 4 vCPUs.
+
+Memory: the measured run used at most about 2.9 GB resident (the two filler runs beside it were not sampled). When the runs share a systemd unit that has a `MemoryMax`, watch the unit's own headroom (`memory.max` minus `anon` and `shmem` of its cgroup), not only the host's free memory: the unit can reach its limit while the host still has memory free.
+
 ## Reporting the result
 
 Whether or not there is an Actions run, the result is posted to the PR as the forge's `verification` (a PR comment on GitHub; `reportResult`). The first line is the mark, followed by the target (the 40 digits of head and base) and a table of the results of the steps that ran:

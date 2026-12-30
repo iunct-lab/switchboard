@@ -1,6 +1,6 @@
 # The conductor
 
-The first screen is one conversation: the person writes goals into it and answers the questions that wait on them. This document says why it is built the way it is, why its sessions rotate where they do, and how to count what it costs. What it does is in the code: `packages/core/src/server/conductor.ts`, `conductor-ops.ts`, `conductor-context.ts` and `conductor-prompt.ts`.
+The first screen is one conversation: the person writes goals into it and answers the questions that wait on them. This document says why it is built the way it is, why its sessions rotate where they do, and how to count what it costs. What it does is in the code: `packages/core/src/server/conductor.ts`, `conductor-ops.ts`, `conductor-patrol.ts`, `conductor-context.ts` and `conductor-prompt.ts`.
 
 ## One Task that is in no list
 
@@ -10,7 +10,7 @@ It remembers through the app's records, not through its context. Each turn is gi
 
 ## The app carries out the operations
 
-The conductor runs in the runner's read-only mode, in an empty folder of its own. To answer a question, file a request, start a stage or a Task, or tell a Task, it writes a `switchboard-conduct` fence in its reply, and the app carries the fence out after the turn. The same path works with every runner that has a read-only mode, and the app can check each operation before it happens: the turn started from a message the person sent from the screen, the question is open and may be answered by words, and the operation grants nothing. The result is written into the conversation by the app, so what was done does not rest on what the model says it did.
+The conductor runs in the runner's read-only mode, in an empty folder of its own. To answer a question, file a request, start a stage or a Task, tell a Task, or keep how the person wants to be told, it writes a `switchboard-conduct` fence in its reply, and the app carries the fence out after the turn. The same path works with every runner that has a read-only mode, and the app can check each operation before it happens: the turn started from a message the person sent from the screen, the question is open and may be answered by words, and the operation grants nothing. The result is written into the conversation by the app, so what was done does not rest on what the model says it did.
 
 Read-only is the runner's mode, not a sandbox. What the runner runs without asking is the runner's decision (it has run a `curl` that only reads the app's own API), and the app denies every ask it makes.
 
@@ -37,6 +37,22 @@ A Task of no stage stays possible, for an investigation or a review. One about a
 The end of a Task the conductor started or told goes into the conversation as a record the app puts together: the head of the Task's last reply and the Task's id. No turn is used for it. So it costs no tokens, nothing starts because a result arrived, and the Task's words stay a record, not an instruction to the conductor.
 
 A turn that stopped to wait for something the app goes on after is not an end. One request often makes a Task stop several times for CI or a review, and telling the first stop would mean the conclusion never arrives. A turn that stopped on a question to the person is told: a Task that looked something up writes its conclusion and its question in the same reply. It is told again after the answer.
+
+## What moved is told from the records
+
+The person does not watch the Tasks, so a change has to come to them: a Task ended or failed, a question became theirs, a Task is stalled, the queue starts nothing. The app already records each of these, so it tells them as one line each without a turn. It costs no tokens, and it does not depend on a model noticing. What counts as the person's turn is what the list of questions says it is; a second rule would drift from the first. What was already there when the app first looked is not told, or the first day would open with every old question.
+
+Most Tasks that end are ones a schedule or a stage start began, dozens a day. A line for each would push the questions that wait on the person down the screen. So each end is recorded, but those that ran by themselves count as one unread.
+
+## What it watches is kept, not read on opening
+
+The queue, the Tasks and the schedules are shown as one list, made by one function from the app's own records, so whatever else is given the state of the instance sees what the screen shows. The queue and the stalled Tasks need the stored backlog and the questions, and reading the backlog takes seconds on a real instance. The screen is to draw at once, so it is not read when the list is opened: the look for nudges keeps what it made from its own read, and the list says from when that is. It is kept in memory only, and made again by the first look after a start. The rest is cheap and read at each request.
+
+## The patrol is not a turn of the conversation
+
+The conductor looks around by itself every `conductor.patrolEveryMs` and once each morning, and writes what it makes of it into the conversation. It does so in one read-only call of its own, as a summary is made, not in the conversation's session. In the session, a message the person writes would wait behind the patrol, the context would grow with every patrol and rotate sooner, and a patrol with nothing to tell would stay in the conversation. A schedule was not used either: its Tasks would fill the Task list and cannot write into the conversation.
+
+Nothing a patrol writes is carried out by being written. Its words and proposals are given to the next turn of the conversation, so the person can ask for one, and the turn does it the way it does any other. A proposal also runs when the person presses its button: the screen names the record, not the operation, so what runs is what was written and shown, through the same checks, once. An answer to a question is no proposal, and the Task it reaches is told the text is the conductor's and not the person's. A patrol that is not the morning's and finds no new nudge calls no runner.
 
 ## Words do not permit a merge
 
@@ -94,6 +110,15 @@ SELECT
   (SELECT count(*) FROM msg, period WHERE task_id IN conductor AND ts >= a AND ts < b) AS person_messages,
   (SELECT count(*) FROM events e, period WHERE e.task_id IN conductor AND substr(e.json, 1, 18) = '{"t":"session.end"' AND e.ts >= a AND e.ts < b) AS turns,
   (SELECT count(DISTINCT json_extract(e.json, '\$.runnerSessionId')) FROM events e, period WHERE e.task_id IN conductor AND substr(e.json, 1, 20) = '{"t":"session.start"' AND e.ts >= a AND e.ts < b) AS sessions;
+
+-- the turns the app started by itself (the patrols that called a runner) and what they spent; the totals below hold them too
+SELECT count(*) AS app_turns, coalesce(sum(tokens), 0) AS app_tokens, round(coalesce(sum(usd), 0), 2) AS app_usd
+FROM (
+  SELECT sum(l.input_tokens + l.cache_read + l.cache_write + l.output_tokens) AS tokens, sum(l.cost_usd) AS usd
+  FROM patrols p JOIN ledger l ON l.session = p.session AND l.task_id IN conductor, period
+  WHERE p.at >= a AND p.at < b
+  GROUP BY p.id
+);
 
 -- usd is the API price of the tokens, as the runner reported it
 SELECT coalesce(sum(input_tokens), 0) AS input, coalesce(sum(cache_read), 0) AS cache_read, coalesce(sum(cache_write), 0) AS cache_write,

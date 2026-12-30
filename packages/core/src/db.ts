@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { constants, createGzip } from "node:zlib";
 import { MAX_STOP_RESUMES, planResumeAfterStop } from "./interrupted.ts";
-import { IN_FLIGHT } from "./task-status.ts";
+import { ABORTED_AT_START, IN_FLIGHT } from "./task-status.ts";
 import { migrate } from "./db/migrate.ts";
 import { SCHEMA } from "./db/schema.ts";
 import { rowToTask } from "./db/tasks.ts";
 import { CliUpdateQueries } from "./db/cli-updates.ts";
-import { UsageLogQueries } from "./db/usage-log.ts";
+import { PatrolQueries } from "./db/patrols.ts";
 
 export { newId } from "./db/util.ts";
 export { CUSTOM_RUNNERS_KEY } from "./db/core.ts";
@@ -130,7 +130,7 @@ export async function snapshotBeforeMigrate(path: string, home: string, now = ne
  * class extends the one before it (`DbCore` in `db/core.ts` first, `Db` here last), so a method's `this` and its types are
  * the plain class's, with no cast. A new query goes into the file of its feature and nowhere else.
  */
-export class Db extends UsageLogQueries {}
+export class Db extends PatrolQueries {}
 
 /**
  * Tasks still marked running / waiting when a daemon starts belonged to a daemon that is gone: no process can
@@ -158,7 +158,7 @@ export function abortOrphanedTasks(db: Db, now = Date.now(), maxStopResumes = MA
         }
         for (const id of open) db.appendEvent(t.id, { t: "permission.resolved", id, decision: "deny", by: "timeout" });
         const resume = t.runnerSessionId ? "返信すると同じセッションを再開します" : "返信すると新しいセッションで再開します";
-        db.appendEvent(t.id, { t: "session.end", status: "aborted", summary: `前回のデーモンが終了したため中断扱い（${resume}）` });
+        db.appendEvent(t.id, { t: "session.end", status: "aborted", summary: `${ABORTED_AT_START}（${resume}）` });
         db.updateTask(t.id, { status: "aborted" });
         // a daemon that died without its shutdown (killed, the machine lost) cut the turn all the same; one whose
         // shutdown planned it already and was then killed mid-abort must not count the same stop twice

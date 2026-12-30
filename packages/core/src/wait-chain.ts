@@ -4,15 +4,13 @@
  * cannot be followed ends in an `end` step. Words are not made here; each step is a kind and values.
  */
 import { taskLane, type ChainStep, type Job, type Task, type WaitChain, type WaitRecord } from "@switchboard/protocol";
-import type { BacklogCommentData, BacklogIssueData, BacklogProjectItemData, BacklogPullRequestData, BacklogSource, RunVerdict } from "@switchboard/protocol";
+import type { BacklogIssueData, BacklogProjectItemData, BacklogPullRequestData, BacklogSource, RunVerdict } from "@switchboard/protocol";
 import type { HeavyRun, HeavyWait } from "../../../ops-kit/src/heavy.ts";
 import { homedir } from "node:os";
 import { readHeavyState } from "../../../ops-kit/src/heavy.ts";
 import { confirmationsOf, criteria, pullIssues } from "./backlog-item.ts";
-import { judgedComments, storedAnswers } from "./backlog-answers.ts";
-import type { Comment } from "./backlog-comments.ts";
-import { waitsOf } from "./backlog-waits.ts";
-import { shown, storedEnds } from "./backlog-stored.ts";
+import { judgeWaits } from "./backlog-waits.ts";
+import { shown, waitReaderOf, waitRecordsOf } from "./backlog-stored.ts";
 import type { Db } from "./db.ts";
 import { runKind, runVerdict } from "./ops-resources.ts";
 import { WAIT_KEY } from "./stops.ts";
@@ -170,36 +168,31 @@ export function waitChains(task: Task, facts: ChainFacts, now = Date.now()): Wai
   return followed(task).map((w) => ({ from: "task" as const, key: w.key, steps: follow(task, w, facts, now, new Set([task.id]), 0) }));
 }
 
-/** The way from each of the PBI's waits (`pbiHoldOf`) to what holds it, by the same rule as a Task's own wait, taken as one that began when the PBI began to wait. */
+/** The way from each of the PBI's waits (`pbiHoldOf`) to what holds it, by the same rule as a Task's own wait, taken as one that began when the PBI began to wait; a date it waits for is its way alone. */
 export function pbiChains(task: Task, hold: { at: number; keys: string[] }, facts: ChainFacts, now = Date.now()): WaitChain[] {
-  return hold.keys.map((key) => ({ from: "pbi" as const, key, steps: follow(task, { kind: "depends", key, label: key, since: hold.at, until: Number.MAX_SAFE_INTEGER }, facts, now, new Set([task.id]), 0) }));
+  return hold.keys.map((key) => ({ from: "pbi" as const, key, steps: follow(task, { kind: key.startsWith("after:") ? "date" : "depends", key, label: key, since: hold.at, until: Number.MAX_SAFE_INTEGER }, facts, now, new Set([task.id]), 0) }));
 }
 
 /**
- * What holds the PBI a Task ran, when that Task is its newest stage Task and has ended: the PBI's waits (a release mark's
- * `waits=`, read as the backlog's rows read them, from the PBI's stored comments) whose other side is still open, as `pr#N` /
- * `issue#N`; `at` = when the PBI began to wait. null = the Task is not that, the PBI is closed or not stored, or nothing it
- * waits for is open. Only the stored records are read, for this one PBI.
+ * What holds the PBI a Task ran, when that Task is its newest stage Task and is not at work or about to be: what the
+ * backlog's row of the PBI still waits for, by the backlog's own reading and judgement (`waitReaderOf`, `judgeWaits`), as
+ * `pr#N` / `issue#N`, and `after:<date>` until a date it waits for comes; `at` = when the PBI began to wait. `work` = which
+ * PBIs are at work, as the backlog is read with. null = the Task is not that, the PBI is closed or not stored, or nothing
+ * it waits for is left. Only the stored records are read, those this PBI's waits need (`waitRecordsOf`).
  */
-export function pbiHoldOf(db: Db, task: Task, now = Date.now()): { pbi: number; at: number; keys: string[] } | null {
-  if (!task.stage || !task.workspaceId || taskLane(task, undefined, now) !== "ended") return null;
+export function pbiHoldOf(db: Db, task: Task, work: { active?: (pbi: number) => boolean; parked?: (pbi: number) => boolean }, now = Date.now()): { pbi: number; at: number; keys: string[] } | null {
+  if (!task.stage || !task.workspaceId) return null;
+  if (taskLane(task) === "active") return null;
   const pbi = task.stage.issue;
   if (db.lastStageTask(task.workspaceId, pbi)?.id !== task.id) return null;
   const source = db.getWorkspaceBacklogSource(task.workspaceId);
-  if (!source) return null;
-  const issue = storedValue<BacklogIssueData>(db, source, "issue", pbi);
-  if (!issue || issue.state !== "OPEN") return null;
-  const records = db.listBacklogRecords(source);
-  const comments = records.flatMap((r) => {
-    const v = r.objectKind === "comment" ? (shown(r) as BacklogCommentData | null) : null;
-    return v?.issue === pbi ? [v as Comment] : [];
-  });
-  const answers = storedAnswers(db, source, records).get(pbi) ?? [];
-  const wait = waitsOf(judgedComments(comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt)), answers));
+  if (!source || storedValue<BacklogIssueData>(db, source, "issue", pbi)?.state !== "OPEN") return null;
+  const read = waitReaderOf(db, { id: task.workspaceId }, source, waitRecordsOf(db, source, pbi), work);
+  const wait = read.waitOf(pbi);
   if (!wait) return null;
-  const ended = storedEnds(db, { id: task.workspaceId });
-  const isPr = (n: number) => records.some((r) => r.objectKind === "pull-request" && (shown(r) as BacklogPullRequestData | null)?.number === n);
-  const keys = wait.numbers.filter((n) => !ended(n)).map((n) => `${isPr(n) ? "pr" : "issue"}#${n}`);
+  const { waits, until } = judgeWaits(wait, read.targetOf, read.parentOf, read.worked, now);
+  const keys = waits.filter((w) => w.state !== "met").map((w) => `${w.kind}#${w.number}`);
+  if (until && !until.met) keys.push(`after:${until.at}`);
   return keys.length ? { pbi, at: Date.parse(wait.at), keys } : null;
 }
 

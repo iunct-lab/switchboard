@@ -23,7 +23,7 @@ describe("scanIssues", () => {
     const gh = fakeGh([
       () => full,
       () => [row(101, null, "題だけ"), row(102, `一行目\n承認 https://d.example/?user_code=${code}`, "題")],
-      () => [row(7, `コード ${code}`)],
+      () => [{ html_url: "https://github.example/o/r/issues/7#issuecomment-1", body: `コード ${code}` }],
       () => [],
     ]);
     expect(await scanIssues(gh, "o/r")).toEqual({
@@ -31,15 +31,15 @@ describe("scanIssues", () => {
         // the approval URL carries the code, and "user_code" calls it one: both kinds
         { url: "https://github.example/o/r/issues/102", kind: "approval-url", line: 2 },
         { url: "https://github.example/o/r/issues/102", kind: "device-code", line: 2 },
-        { url: "https://github.example/o/r/issues/7", kind: "device-code", line: 1 },
+        { url: "https://github.example/o/r/issues/7#issuecomment-1", kind: "device-code", line: 1 },
       ],
       scanned: 103,
     });
     expect(gh.calls.map((c) => (c.kind === "api" ? c.path : ""))).toEqual([
-      "repos/o/r/issues?state=all&per_page=100&page=1",
-      "repos/o/r/issues?state=all&per_page=100&page=2",
-      "repos/o/r/issues/comments?per_page=100&page=1",
-      "repos/o/r/pulls/comments?per_page=100&page=1",
+      "repos/o/r/issues?state=all&sort=created&direction=asc&per_page=100&page=1",
+      "repos/o/r/issues?state=all&sort=created&direction=asc&per_page=100&page=2",
+      "repos/o/r/issues/comments?sort=created&direction=asc&per_page=100&page=1",
+      "repos/o/r/pulls/comments?sort=created&direction=asc&per_page=100&page=1",
     ]);
   });
 
@@ -89,15 +89,15 @@ describe("scanIssues since", () => {
     const c = fakeGh([() => [pr], () => [], () => [], () => []]);
     expect(await scanIssues(c, "o/r", Bun.sleep, undefined, { since: "2026-10-20T00:00:00Z" })).toEqual({ hits: [], scanned: 1 });
     expect(paths(c)).toEqual([
-      "repos/o/r/issues?since=2026-10-20T00%3A00%3A00Z&state=all&per_page=100&page=1",
-      "repos/o/r/issues/comments?since=2026-10-20T00%3A00%3A00Z&per_page=100&page=1",
-      "repos/o/r/pulls/comments?since=2026-10-20T00%3A00%3A00Z&per_page=100&page=1",
+      "repos/o/r/issues?since=2026-10-20T00%3A00%3A00Z&state=all&sort=created&direction=asc&per_page=100&page=1",
+      "repos/o/r/issues/comments?since=2026-10-20T00%3A00%3A00Z&sort=created&direction=asc&per_page=100&page=1",
+      "repos/o/r/pulls/comments?since=2026-10-20T00%3A00%3A00Z&sort=created&direction=asc&per_page=100&page=1",
       "repos/o/r/pulls/5/reviews?per_page=100&page=1",
     ]);
     // without since: every row, as before
     const all = fakeGh([() => [], () => [], () => []]);
     await scanIssues(all, "o/r");
-    expect(paths(all)).toEqual(["repos/o/r/issues?state=all&per_page=100&page=1", "repos/o/r/issues/comments?per_page=100&page=1", "repos/o/r/pulls/comments?per_page=100&page=1"]);
+    expect(paths(all)).toEqual(["repos/o/r/issues?state=all&sort=created&direction=asc&per_page=100&page=1", "repos/o/r/issues/comments?sort=created&direction=asc&per_page=100&page=1", "repos/o/r/pulls/comments?sort=created&direction=asc&per_page=100&page=1"]);
   });
 
   test("since: an earlier hit outside the difference is read again and stays a hit until its text is fixed or deleted", async () => {
@@ -132,5 +132,71 @@ describe("scanIssues since", () => {
     const id = ["8642", "9753", "1086"].join("");
     const c = fakeGh([() => [], () => [], () => [], () => ({ body: `メモ ${id}` })]);
     expect(await scanIssues(c, "o/r", Bun.sleep, { names: [], accountIds: [id] }, { since: "2026-10-20T00:00:00Z", recheck: [`${gh}/issues/4#issuecomment-1`] })).toEqual({ hits: [{ url: `${gh}/issues/4#issuecomment-1`, kind: "account-id", line: 1 }], scanned: 1 });
+  });
+});
+
+describe("scanIssues past the end GitHub puts on a list", () => {
+  const gh = "https://github.com/o/r";
+  const time = (i: number) => new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString().replace(".000", "");
+  const now = async () => {}; // no real wait between tries
+  type Row = { html_url: string; body: string; created_at?: string; number?: number; pull_request?: object };
+  const issues = (n: number): Row[] => Array.from({ length: n }, (_, i) => ({ html_url: `${gh}/issues/${i + 1}`, body: "x", created_at: time(i) }));
+
+  /** As GitHub answers: the issues created in order, `since` keeps those updated at or after it, no page past the 300th. */
+  const serve = (list: Row[], reviews: Row[] = []) =>
+    fakeGh(Array.from({ length: 1000 }, () => (call) => {
+      const url = new URL(call.kind === "api" ? call.path : "", "https://api.example/");
+      const page = Number(url.searchParams.get("page"));
+      if (url.pathname.endsWith("/reviews")) return reviews.slice((page - 1) * 100, page * 100);
+      if (url.pathname !== "/repos/o/r/issues") return [];
+      const since = url.searchParams.get("since");
+      if (page > 300) throw new GhError("gh: pagination is limited for this resource (HTTP 422)");
+      const rows = since === null ? list : list.filter((r) => Date.parse(r.created_at ?? "") >= Date.parse(since));
+      return rows.slice((page - 1) * 100, page * 100);
+    }));
+  const paths = (c: { calls: Array<{ kind: string; path?: string }> }) => c.calls.map((x) => x.path ?? "");
+
+  test("reads on from the creation time of the 300th page's last row, and counts and reads nothing twice", async () => {
+    const list = issues(30_050);
+    // the row read twice is a pull request with a hit of its own, and the other hit lies past the 300th page
+    list[29_999] = { ...list[29_999]!, html_url: `${gh}/pull/30000`, body: `コード ${code}`, number: 30000, pull_request: {} };
+    list[30_020] = { ...list[30_020]!, body: `コード ${code}` };
+    const c = serve(list, [{ html_url: `${gh}/pull/30000#pullrequestreview-1`, body: "LGTM" }]);
+    expect(await scanIssues(c, "o/r", now)).toEqual({
+      hits: [
+        { url: `${gh}/pull/30000`, kind: "device-code", line: 1 },
+        { url: `${gh}/issues/30021`, kind: "device-code", line: 1 },
+      ],
+      scanned: 30_051,
+    });
+    expect(paths(c)[300]).toBe(`repos/o/r/issues?since=${encodeURIComponent(time(29_999))}&state=all&sort=created&direction=asc&per_page=100&page=1`);
+    expect(paths(c).filter((p) => p.includes("/reviews?"))).toEqual(["repos/o/r/pulls/30000/reviews?per_page=100&page=1"]);
+  });
+
+  test("the review bodies of one pull request are read page by page to the end, without reading on", async () => {
+    const reviews = Array.from({ length: 30_050 }, (_, i) => ({ html_url: `${gh}/pull/1#pullrequestreview-${i + 1}`, body: "LGTM" }));
+    const c = serve([{ html_url: `${gh}/pull/1`, body: "x", number: 1, pull_request: {} }], reviews);
+    expect(await scanIssues(c, "o/r", now)).toEqual({ hits: [], scanned: 30_051 });
+    expect(paths(c).at(-1)).toBe("repos/o/r/pulls/1/reviews?per_page=100&page=301");
+  });
+
+  test("a start that does not move on is no answer, not an empty result and not an endless read", async () => {
+    // every row created at one time: reading on from it gives the same pages
+    const same = serve(issues(30_050).map((r) => ({ ...r, created_at: time(0) })));
+    await expect(scanIssues(same, "o/r", now)).rejects.toBeInstanceOf(ScanFetchError);
+    expect(same.calls.length).toBe(600);
+    // the 300th page ends before the `since` asked for: that `since` is the newer start, and it was read already
+    const old = issues(30_050);
+    const late = fakeGh(Array.from({ length: 300 }, (_, i) => () => old.slice(i * 100, (i + 1) * 100)));
+    await expect(scanIssues(late, "o/r", now, undefined, { since: "2026-10-20T00:00:00Z" })).rejects.toBeInstanceOf(ScanFetchError);
+    expect(late.calls.length).toBe(300);
+  });
+
+  test("a last row of the 300th page without a creation time is no answer", async () => {
+    const list = issues(30_000);
+    delete list[29_999]!.created_at;
+    const c = serve(list);
+    await expect(scanIssues(c, "o/r", now)).rejects.toThrow("created_at");
+    expect(c.calls.length).toBe(300);
   });
 });
